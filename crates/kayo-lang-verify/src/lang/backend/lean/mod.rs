@@ -150,7 +150,6 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
         crate::lang::core_eval::check_constants(core).map_err(|e| project::backend_error(&e))?;
     }
     emit_lean_consts(&mut project.shared, core, types);
-    crate::lang::backend::check_backend_call_targets(core, "lean", false)?;
     for g in &core.grammars {
         if g.scanner_machine().is_some() || g.is_data_dependent() {
             return Err(LangError::Backend {
@@ -161,6 +160,9 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
                 ),
             });
         }
+    }
+    crate::lang::backend::check_backend_call_targets(core, "lean", false)?;
+    for g in &core.grammars {
         let mut grammar = String::new();
         grammar::try_emit_lean_grammar(&mut grammar, g).map_err(|detail| LangError::Backend {
             backend: "lean",

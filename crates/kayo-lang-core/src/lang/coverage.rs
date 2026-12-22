@@ -1077,9 +1077,15 @@ impl CoverageSchema {
                                 .insert(prod.clone());
                             grammar_parse_obligations.push(format!("grammar_parse::{prod}"));
                         }
-                        GrammarRhs::BracketVar(_) => {
+                        GrammarRhs::BracketVar(v) => {
                             for item in &r.items {
-                                if let Some(child_nt) = grammar_item_nonterm(item, &nt.name)
+                                let bound = matches!(
+                                    item,
+                                    GrammarItem::NonTerm(var) | GrammarItem::TypedNonTerm { var, .. }
+                                        if var == v
+                                );
+                                if bound
+                                    && let Some(child_nt) = grammar_item_nonterm(item, &nt.name)
                                     && child_nt != nt.name
                                 {
                                     nt_passthroughs

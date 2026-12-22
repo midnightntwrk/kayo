@@ -80,6 +80,7 @@ fn as_str(t: &Term) -> Option<&str> {
 }
 
 /// The hooked builtins reached by the equations under test (ASCII strings only).
+#[expect(clippy::many_single_char_names, reason = "concise helper closures f/a/i/b/s in test evaluator")]
 fn hook(f: &str, a: &[Term]) -> Option<Term> {
     let i = |k: usize| a.get(k).and_then(as_int);
     let b = |k: usize| a.get(k).and_then(as_bool);

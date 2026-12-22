@@ -1139,15 +1139,15 @@ mod tests {
     use kayo_native_rt::KayoInt;
     use std::sync::Arc;
 
-    fn is_alloc_limit(flow: Option<EvalFlow>) -> bool {
-        matches!(flow, Some(EvalFlow::Incomplete(ref r)) if r == BYTES_ALLOC_LIMIT_REASON)
+    fn is_alloc_limit(flow: Option<&EvalFlow>) -> bool {
+        matches!(flow, Some(EvalFlow::Incomplete(r)) if r == BYTES_ALLOC_LIMIT_REASON)
     }
 
     #[test]
     fn concat_cap_is_checked_before_allocating() {
         assert!(concat_over_cap(MAX_LIST_ALLOC - 1, 1, MAX_LIST_ALLOC).is_none());
-        assert!(is_alloc_limit(concat_over_cap(MAX_LIST_ALLOC, 1, MAX_LIST_ALLOC)));
-        assert!(is_alloc_limit(concat_over_cap(usize::MAX, 1, usize::MAX)));
+        assert!(is_alloc_limit(concat_over_cap(MAX_LIST_ALLOC, 1, MAX_LIST_ALLOC).as_ref()));
+        assert!(is_alloc_limit(concat_over_cap(usize::MAX, 1, usize::MAX).as_ref()));
     }
 
     #[test]
@@ -1155,17 +1155,22 @@ mod tests {
         let half = MAX_BYTES_ALLOC / 2 + 1;
         let s = "x".repeat(half);
         let bs = Val::Bytes(Arc::new(vec![0; half]));
-        assert!(is_alloc_limit(Some(apply_binop(
+        assert!(is_alloc_limit(Some(&apply_binop(
             BinOp::Concat,
             Val::Str(s.clone()),
             Val::Str(s.clone()),
         ))));
-        assert!(is_alloc_limit(eval_str_and_num_qual(
-            B::StrConcat,
-            &[Val::Str(s.clone()), Val::Str(s)],
-        )));
-        assert!(is_alloc_limit(Some(apply_binop(BinOp::Concat, bs.clone(), bs.clone()))));
-        assert!(is_alloc_limit(eval_bytes_qual(B::BytesConcat, &[bs.clone(), bs])));
+        assert!(is_alloc_limit(
+            eval_str_and_num_qual(B::StrConcat, &[Val::Str(s.clone()), Val::Str(s)]).as_ref()
+        ));
+        assert!(is_alloc_limit(Some(&apply_binop(
+            BinOp::Concat,
+            bs.clone(),
+            bs.clone(),
+        ))));
+        assert!(is_alloc_limit(
+            eval_bytes_qual(B::BytesConcat, &[bs.clone(), bs]).as_ref()
+        ));
     }
 
     #[test]

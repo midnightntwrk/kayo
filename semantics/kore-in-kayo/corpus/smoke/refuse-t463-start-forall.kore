@@ -1,0 +1,4 @@
+#run M #default () { \forall{U{}}(X:U{}, X:U{}) }
+[]
+module M
+endmodule []

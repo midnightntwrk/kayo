@@ -1,0 +1,108 @@
+import ast::{
+    KoreApp,
+    KoreDoc,
+    KoreElemVar,
+    KoreHead,
+    KoreMode,
+    KoreModule,
+    KorePattern,
+    KoreReading,
+    KoreSentence,
+    KoreSetVar,
+    KoreSort
+};
+
+tokens KoreLex {
+    #[skip] Ws = "[ \\t\\n\\x0B\\x0C\\r]+",
+    #[skip] #[highlight(comment)] LineComment: Str = "//[^\\n]*",
+    #[skip] #[highlight(block_comment)] BlockComment: Str = "/\\*(?:[^*]|\\*+[^*/])*\\*+/",
+    #[highlight(string)] KoreString: Str = "\"(?:[^\"\\\\]|\\\\[tnfr\"\\\\]|\\\\x[0-9a-fA-F]{2}|\\\\u(?:[0-9a-cA-C][0-9a-fA-F]{3}|[dD][0-7][0-9a-fA-F]{2}|[eEfF][0-9a-fA-F]{3})|\\\\U00(?:10[0-9a-fA-F]{4}|0[1-9a-fA-F][0-9a-fA-F]{4}|00(?:[0-9a-cA-C][0-9a-fA-F]{3}|[dD][0-7][0-9a-fA-F]{2}|[eEfF][0-9a-fA-F]{3})))*\"",
+    KoreSetVarId: Str = "@[A-Za-z][A-Za-z0-9'-]*",
+    KoreSlashId: Str = "\\\\[A-Za-z][A-Za-z0-9'-]*",
+    KoreId: Str = "[A-Za-z][A-Za-z0-9'-]*",
+}
+
+pub grammar Kore: KoreLex <-> KoreDoc {
+    KoreDoc {
+        "[" attrs:{KoreApp ","}* "]" mods:KoreModule+ <-> KoreDoc::Def(attrs, mods);
+        "#run" KoreId(m) mode:KoreMode "(" rs:{KoreReading ","}* ")" "{" start:KorePattern "}" "[" attrs:{KoreApp ","}* "]" mods:KoreModule+ <-> KoreDoc::Request(m, mode, rs, start, attrs, mods);
+    }
+
+    KoreMode {
+        "#default" <-> KoreMode::Default;
+        "#explicit" <-> KoreMode::Explicit;
+    }
+
+    KoreReading {
+        KoreString(k) "=" KoreString(v) <-> KoreReading::Reading(k, v);
+    }
+
+    KoreModule {
+        "module" KoreId(n) ss:KoreSentence* "endmodule" "[" attrs:{KoreApp ","}* "]" <-> KoreModule::Module(n, ss, attrs);
+    }
+
+    KoreSentence {
+        "import" KoreId(n) "[" attrs:{KoreApp ","}* "]" <-> KoreSentence::Import(n, attrs);
+        "sort" KoreId(n) "{" vs:{KoreSortVar ","}* "}" "[" attrs:{KoreApp ","}* "]" <-> KoreSentence::SortDecl(n, vs, attrs);
+        "hooked-sort" KoreId(n) "{" vs:{KoreSortVar ","}* "}" "[" attrs:{KoreApp ","}* "]" <-> KoreSentence::HookedSortDecl(n, vs, attrs);
+        "symbol" h:KoreHead "(" args:{KoreSort ","}* ")" ":" r:KoreSort "[" attrs:{KoreApp ","}* "]" <-> KoreSentence::SymbolDecl(h, args, r, attrs);
+        "hooked-symbol" h:KoreHead "(" args:{KoreSort ","}* ")" ":" r:KoreSort "[" attrs:{KoreApp ","}* "]" <-> KoreSentence::HookedSymbolDecl(h, args, r, attrs);
+        "alias" h:KoreHead "(" args:{KoreSort ","}* ")" ":" r:KoreSort "where" l:KoreApp ":=" p:KorePattern "[" attrs:{KoreApp ","}* "]" <-> KoreSentence::AliasDecl(h, args, r, l, p, attrs);
+        "axiom" "{" vs:{KoreSortVar ","}* "}" p:KorePattern "[" attrs:{KoreApp ","}* "]" <-> KoreSentence::Axiom(vs, p, attrs);
+        "claim" "{" vs:{KoreSortVar ","}* "}" p:KorePattern "[" attrs:{KoreApp ","}* "]" <-> KoreSentence::Claim(vs, p, attrs);
+    }
+
+    KoreSortVar -> Str {
+        KoreId(n) <-> n;
+    }
+
+    KoreHead {
+        KoreId(n) "{" vs:{KoreSortVar ","}* "}" <-> KoreHead::Head(n, vs);
+        KoreSlashId(n) "{" vs:{KoreSortVar ","}* "}" <-> KoreHead::Head(n, vs);
+    }
+
+    KoreSort {
+        KoreId(n) <-> KoreSort::Var(n);
+        KoreId(n) "{" ss:{KoreSort ","}* "}" <-> KoreSort::App(n, ss);
+    }
+
+    KoreElemVar {
+        KoreId(n) ":" s:KoreSort <-> KoreElemVar::ElemVar(n, s);
+    }
+
+    KoreSetVar {
+        KoreSetVarId(n) ":" s:KoreSort <-> KoreSetVar::SetVar(n, s);
+    }
+
+    KoreApp {
+        KoreId(f) "{" ss:{KoreSort ","}* "}" "(" ps:{KorePattern ","}* ")" <-> KoreApp::App(f, ss, ps);
+        KoreSlashId(f) "{" ss:{KoreSort ","}* "}" "(" ps:{KorePattern ","}* ")" <-> KoreApp::App(f, ss, ps);
+    }
+
+    KorePattern {
+        x:KoreElemVar <-> KorePattern::ElemVar(x);
+        x:KoreSetVar <-> KorePattern::SetVar(x);
+        a:KoreApp <-> KorePattern::App(a);
+        KoreString(s) <-> KorePattern::StrLit(s);
+        "\\top" "{" s:KoreSort "}" "(" ")" <-> KorePattern::Top(s);
+        "\\bottom" "{" s:KoreSort "}" "(" ")" <-> KorePattern::Bottom(s);
+        "\\not" "{" s:KoreSort "}" "(" p:KorePattern ")" <-> KorePattern::Not(s, p);
+        "\\and" "{" s:KoreSort "}" "(" ps:{KorePattern ","}* ")" <-> KorePattern::And(s, ps);
+        "\\or" "{" s:KoreSort "}" "(" ps:{KorePattern ","}* ")" <-> KorePattern::Or(s, ps);
+        "\\implies" "{" s:KoreSort "}" "(" p:KorePattern "," q:KorePattern ")" <-> KorePattern::Implies(s, p, q);
+        "\\iff" "{" s:KoreSort "}" "(" p:KorePattern "," q:KorePattern ")" <-> KorePattern::Iff(s, p, q);
+        "\\exists" "{" s:KoreSort "}" "(" x:KoreElemVar "," p:KorePattern ")" <-> KorePattern::Exists(s, x, p);
+        "\\forall" "{" s:KoreSort "}" "(" x:KoreElemVar "," p:KorePattern ")" <-> KorePattern::Forall(s, x, p);
+        "\\mu" "{" "}" "(" x:KoreSetVar "," p:KorePattern ")" <-> KorePattern::Mu(x, p);
+        "\\nu" "{" "}" "(" x:KoreSetVar "," p:KorePattern ")" <-> KorePattern::Nu(x, p);
+        "\\ceil" "{" a:KoreSort "," r:KoreSort "}" "(" p:KorePattern ")" <-> KorePattern::Ceil(a, r, p);
+        "\\floor" "{" a:KoreSort "," r:KoreSort "}" "(" p:KorePattern ")" <-> KorePattern::Floor(a, r, p);
+        "\\equals" "{" a:KoreSort "," r:KoreSort "}" "(" p:KorePattern "," q:KorePattern ")" <-> KorePattern::Equals(a, r, p, q);
+        "\\in" "{" a:KoreSort "," r:KoreSort "}" "(" p:KorePattern "," q:KorePattern ")" <-> KorePattern::In(a, r, p, q);
+        "\\next" "{" s:KoreSort "}" "(" p:KorePattern ")" <-> KorePattern::Next(s, p);
+        "\\rewrites" "{" s:KoreSort "}" "(" p:KorePattern "," q:KorePattern ")" <-> KorePattern::Rewrites(s, p, q);
+        "\\dv" "{" s:KoreSort "}" "(" KoreString(v) ")" <-> KorePattern::Dv(s, v);
+        "\\left-assoc" "{" "}" "(" a:KoreApp ")" <-> KorePattern::LeftAssoc(a);
+        "\\right-assoc" "{" "}" "(" a:KoreApp ")" <-> KorePattern::RightAssoc(a);
+    }
+}

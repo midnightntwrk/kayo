@@ -1,0 +1,17 @@
+#run M #default () {
+f{}(a{}())
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol b{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol c{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol p{}(S{}, S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol q{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol f{}(S{}) : S{} [function{}(),functional{}()]
+  axiom{} \rewrites{S{}}(p{}(X:S{}, X:S{}), a{}()) []
+  axiom{} \rewrites{S{}}(\and{S{}}(q{}(X:S{}), \equals{S{}, S{}}(X:S{}, b{}())), a{}()) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(f{}(X:S{}), \and{S{}}(b{}(), \top{S{}}()))) [priority{}("20")]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(f{}(X:S{}), \and{S{}}(c{}(), \top{S{}}()))) [priority{}("10")]
+endmodule []

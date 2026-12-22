@@ -218,11 +218,15 @@ impl Budget {
 
     /// Releases up to `n` previously charged bytes (saturating at zero).
     pub fn release_bytes(&self, n: usize) {
-        let _ = self
-            .bytes_used
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                Some(used.saturating_sub(n))
-            });
+        let mut used = self.bytes_used.load(Ordering::Relaxed);
+        while let Err(next) = self.bytes_used.compare_exchange_weak(
+            used,
+            used.saturating_sub(n),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            used = next;
+        }
     }
 
     /// Charges `additional * size_of::<T>()` bytes, then reserves exactly `additional` more
@@ -411,27 +415,37 @@ fn charge_usize(
     limit: usize,
     kind: BudgetKind,
 ) -> Result<usize, BudgetError> {
-    counter
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-            used.checked_add(n).filter(|&total| total <= limit)
-        })
-        .map_err(|used| BudgetError {
-            kind,
-            requested: widen(used.saturating_add(n)),
-            limit: widen(limit),
-        })
+    let mut used = counter.load(Ordering::Relaxed);
+    loop {
+        let Some(total) = used.checked_add(n).filter(|&total| total <= limit) else {
+            return Err(BudgetError {
+                kind,
+                requested: widen(used.saturating_add(n)),
+                limit: widen(limit),
+            });
+        };
+        match counter.compare_exchange_weak(used, total, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(prev) => return Ok(prev),
+            Err(next) => used = next,
+        }
+    }
 }
 
 fn charge_u64(counter: &AtomicU64, n: u64, limit: u64, kind: BudgetKind) -> Result<u64, BudgetError> {
-    counter
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-            used.checked_add(n).filter(|&total| total <= limit)
-        })
-        .map_err(|used| BudgetError {
-            kind,
-            requested: used.saturating_add(n),
-            limit,
-        })
+    let mut used = counter.load(Ordering::Relaxed);
+    loop {
+        let Some(total) = used.checked_add(n).filter(|&total| total <= limit) else {
+            return Err(BudgetError {
+                kind,
+                requested: used.saturating_add(n),
+                limit,
+            });
+        };
+        match counter.compare_exchange_weak(used, total, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(prev) => return Ok(prev),
+            Err(next) => used = next,
+        }
+    }
 }
 
 #[cfg(test)]

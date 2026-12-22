@@ -2077,17 +2077,18 @@ fn check_effect_row(
         .iter()
         .map(|(eff, _, _)| eff.as_str())
         .collect();
-    let mut residual: Vec<(&str, &str)> = callee
+    let residual = callee
         .hooks
         .iter()
         .filter(|h| !handled.contains(h.as_str()))
         .map(|h| (h.as_str(), callee.name.as_str()))
-        .collect();
-    for (_, hm, _) in handlers.unwrap_or_default() {
-        if let Some(h) = ctx.machines.get(hm) {
-            residual.extend(h.hooks.iter().map(|e| (e.as_str(), h.name.as_str())));
-        }
-    }
+        .chain(
+            handlers
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|(_, hm, _)| ctx.machines.get(hm))
+                .flat_map(|h| h.hooks.iter().map(|e| (e.as_str(), h.name.as_str()))),
+        );
     match residual
         .into_iter()
         .find(|(eff, _)| !ctx.parent_hooks.contains(*eff))

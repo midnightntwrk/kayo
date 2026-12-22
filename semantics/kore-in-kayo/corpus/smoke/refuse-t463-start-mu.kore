@@ -1,0 +1,4 @@
+#run M #default () { \mu{}(@Z:U{}, @Z:U{}) }
+[]
+module M
+endmodule []

@@ -4,7 +4,7 @@
 //! Two classes of limit exist, and they must never be mixed:
 //!
 //! - [`NormativeLimits`] are part of the language semantics.
-//!   Every leg (CoreEval, native, KORE, Lean, self-hosted, IR) enforces them identically,
+//!   Every leg (`CoreEval`, native, KORE, Lean, self-hosted, IR) enforces them identically,
 //!   and exhaustion produces the canonical reason strings of [`NormativeExhaustion`].
 //!   They are keyed in cache digests.
 //! - [`HostBudgetLimits`] protect the host process.

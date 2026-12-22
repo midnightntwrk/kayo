@@ -1,0 +1,10 @@
+/* leading block comment */
+#run   M #default ( "p"="r" ,"q" = "s" ) { // start
+  c{  }(  )
+}
+[ a{}( ) ]   // definition attributes
+module M
+  // a sort
+  sort S{ } [ ]
+  /* a constructor */ symbol c{}() : S{} [constructor{}()]
+endmodule [ ]

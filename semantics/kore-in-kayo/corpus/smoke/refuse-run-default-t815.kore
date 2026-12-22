@@ -1,0 +1,7 @@
+#run M #default ("dv-outside-domain" = "not-valid") {
+\dv{S{}}("1")
+}
+[]
+module M
+  sort S{} []
+endmodule []

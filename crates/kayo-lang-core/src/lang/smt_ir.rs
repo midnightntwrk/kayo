@@ -430,6 +430,7 @@ struct Observations<'a> {
     effects: &'a BTreeMap<String, FnEffects>,
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "independent SMT lowering mode flags")]
 struct Lower<'a> {
     core: &'a CoreProgram,
     query: Query,

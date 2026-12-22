@@ -67,7 +67,10 @@ def __kayo_canon_Re (x : Re) : String :=
   | .Byte a0 => "ctor(Re::Byte(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Class a0 a1 => "ctor(Re::Class(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Utf8Mb => "ctor(Re::Utf8Mb" ++ String.intercalate ", " [] ++ ")"
+  | .Utf8MbExcept a0 => "ctor(Re::Utf8MbExcept(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Utf8Ws a0 => "ctor(Re::Utf8Ws(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Utf8Tail a0 a1 a2 => "ctor(Re::Utf8Tail(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .Utf8TailExcept a0 a1 a2 a3 => "ctor(Re::Utf8TailExcept(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
   | .StartAnchor => "ctor(Re::StartAnchor" ++ String.intercalate ", " [] ++ ")"
   | .EndAnchor => "ctor(Re::EndAnchor" ++ String.intercalate ", " [] ++ ")"
   | .WordBoundary a0 => "ctor(Re::WordBoundary(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -86,5 +89,11 @@ def __kayo_canon_ReBraceQuant (x : ReBraceQuant) : String :=
   | .Invalid => "ctor(ReBraceQuant::Invalid" ++ String.intercalate ", " [] ++ ")"
 instance : KayoCanon ReBraceQuant := ⟨__kayo_canon_ReBraceQuant⟩
 instance : Repr ReBraceQuant where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_ReGroupHeader (x : ReGroupHeader) : String :=
+  match x with
+  | .Scoped a0 a1 a2 => "ctor(ReGroupHeader::Scoped(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .Inline a0 a1 a2 => "ctor(ReGroupHeader::Inline(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+instance : KayoCanon ReGroupHeader := ⟨__kayo_canon_ReGroupHeader⟩
+instance : Repr ReGroupHeader where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 
 end KayoSpec

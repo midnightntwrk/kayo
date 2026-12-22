@@ -1,0 +1,10 @@
+#run M #default () {
+  o{}(\dv{N{}}("1"), \dv{N{}}("1"))
+}
+[]
+module M
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-symbol o{}(N{}, N{}) : N{} [function{}(), functional{}(), total{}(), hook{}("INT.add")]
+  axiom{R} \equals{N{}, R}(o{}(\dv{N{}}("1"), \dv{N{}}("1")), \dv{N{}}("2")) [priority{}("40")]
+  axiom{R} \equals{N{}, R}(o{}(\dv{N{}}("1"), \dv{N{}}("1")), \dv{N{}}("3")) [priority{}("60")]
+endmodule []

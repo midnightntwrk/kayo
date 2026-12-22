@@ -615,15 +615,15 @@ expect = "linear-already-consumed"
 source = "linear struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let [x,y] = List::fold([a], [], |acc,t| [t,t]); } }"
 
 [[case]]
-expect = "linear-already-consumed"
+expect = "linear-cannot-discard"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::all([a], |t| t == t) }"
 
 [[case]]
-expect = "linear-already-consumed"
+expect = "linear-cannot-discard"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::any([a], |t| t == t) }"
 
 [[case]]
-expect = "linear-already-consumed"
+expect = "linear-cannot-discard"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::filter([a], |t| t == t) }"
 
 [[case]]
@@ -631,7 +631,7 @@ expect = "linear-already-consumed"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::filter_map([a], |t| Option::Some((t,t))) }"
 
 [[case]]
-expect = "linear-already-consumed"
+expect = "linear-cannot-discard"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::find([a], |t| t == t) }"
 
 [[case]]

@@ -1,0 +1,568 @@
+import ast::{KoreEnd, KorePattern, KoreSort};
+import theory::{Coll, Theory, reading};
+import signature::{lit_body, profile_in, result_in};
+import values::{coll_items, dv_domain, surely_valued};
+import builtins_int::{Answer, HVal, OP_AND, OP_OR, OP_XOR, int_bitwise, int_modpow, pow2};
+import builtins_scalar::{encode, literal_of, settle};
+import builtins_bytes::{bytes_family, int_to_bytes};
+import builtins_coll::{CollOut, coll_at, elem_of, item_of, item_sort, sizes, write_coll};
+import mint_width::{parse_word, print_word, width_of, width_unruled};
+
+pub const WORD_RANGE: Str = "list-mint-variants-off-range";
+
+pub const SIGNEDNESS_POINT: Str = "bytes-mint-argument-signedness";
+
+pub const DIVISION: Str = "mint-division-by-zero";
+
+const INTS: Str = "INT.Int";
+
+const BOOLS: Str = "BOOL.Bool";
+
+const OCTETS: Str = "BYTES.Bytes";
+
+pub fn is_word_key(key: Str) -> Bool {
+    Str::starts_with(key, "MINT.") || key == "LIST.getMInt" || key == "LIST.updateMInt" || key == "LIST.sizeMInt" || (Str::starts_with(key, "BYTES.") && Str::ends_with(key, "MInt"))
+}
+
+pub fn mint_wrap(w: Int, n: Int) -> Int {
+    n % pow2(w)
+}
+
+pub fn mint_signed_of(x: Int, half: Int) -> Int {
+    if x >= half {
+        x - 2 * half
+    } else {
+        x
+    }
+}
+
+pub fn mint_signed(w: Int, x: Int) -> Int {
+    mint_signed_of(x, pow2(w - 1))
+}
+
+fn mint_shift(w: Int, y: Int) -> Int {
+    if y < w {
+        y
+    } else {
+        w
+    }
+}
+
+pub fn mint_divides(key: Str) -> Bool {
+    key == "MINT.udiv" || key == "MINT.urem" || key == "MINT.sdiv" || key == "MINT.srem"
+}
+
+pub fn mint_modulus(key: Str) -> Bool {
+    key == "MINT.urem" || key == "MINT.srem"
+}
+
+pub fn mint_binary_op(key: Str, w: Int, x: Int, y: Int) -> Option<Int> {
+    if key == "MINT.add" {
+        Option::Some(mint_wrap(w, x + y))
+    } else if key == "MINT.sub" {
+        Option::Some(mint_wrap(w, x - y))
+    } else if key == "MINT.mul" {
+        Option::Some(mint_wrap(w, x * y))
+    } else if key == "MINT.pow" {
+        Option::Some(int_modpow(x, y, pow2(w)))
+    } else if key == "MINT.and" {
+        Option::Some(int_bitwise(OP_AND, x, y))
+    } else if key == "MINT.or" {
+        Option::Some(int_bitwise(OP_OR, x, y))
+    } else if key == "MINT.xor" {
+        Option::Some(int_bitwise(OP_XOR, x, y))
+    } else if key == "MINT.shl" {
+        Option::Some(mint_wrap(w, x * pow2(mint_shift(w, y))))
+    } else if key == "MINT.lshr" {
+        Option::Some(x / pow2(mint_shift(w, y)))
+    } else if key == "MINT.ashr" {
+        Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(mint_shift(w, y))))
+    } else if key == "MINT.smax" {
+        Option::Some(if mint_signed(w, x) < mint_signed(w, y) {
+            y
+        } else {
+            x
+        })
+    } else if key == "MINT.smin" {
+        Option::Some(if mint_signed(w, x) < mint_signed(w, y) {
+            x
+        } else {
+            y
+        })
+    } else if key == "MINT.umax" {
+        Option::Some(if x < y {
+            y
+        } else {
+            x
+        })
+    } else if key == "MINT.umin" {
+        Option::Some(if x < y {
+            x
+        } else {
+            y
+        })
+    } else if key == "MINT.udiv" {
+        Option::Some(x / y)
+    } else if key == "MINT.urem" {
+        Option::Some(x % y)
+    } else if key == "MINT.sdiv" {
+        Option::Some(mint_wrap(w, Int::trunc_div(mint_signed(w, x), mint_signed(w, y))))
+    } else if key == "MINT.srem" {
+        Option::Some(mint_wrap(w, Int::trunc_rem(mint_signed(w, x), mint_signed(w, y))))
+    } else {
+        Option::None
+    }
+}
+
+pub fn mint_compare_op(key: Str, w: Int, x: Int, y: Int) -> Option<Bool> {
+    if key == "MINT.eq" {
+        Option::Some(x == y)
+    } else if key == "MINT.ne" {
+        Option::Some(x != y)
+    } else if key == "MINT.ult" {
+        Option::Some(x < y)
+    } else if key == "MINT.ule" {
+        Option::Some(x <= y)
+    } else if key == "MINT.ugt" {
+        Option::Some(x > y)
+    } else if key == "MINT.uge" {
+        Option::Some(x >= y)
+    } else if key == "MINT.slt" {
+        Option::Some(mint_signed(w, x) < mint_signed(w, y))
+    } else if key == "MINT.sle" {
+        Option::Some(mint_signed(w, x) <= mint_signed(w, y))
+    } else if key == "MINT.sgt" {
+        Option::Some(mint_signed(w, x) > mint_signed(w, y))
+    } else if key == "MINT.sge" {
+        Option::Some(mint_signed(w, x) >= mint_signed(w, y))
+    } else {
+        Option::None
+    }
+}
+
+pub fn mint_unary_op(key: Str, w: Int, x: Int) -> Option<Int> {
+    if key == "MINT.neg" {
+        Option::Some(mint_wrap(w, 0 - x))
+    } else if key == "MINT.not" {
+        Option::Some(pow2(w) - 1 - x)
+    } else {
+        Option::None
+    }
+}
+
+pub fn mint_observe_op(key: Str, w: Int, x: Int) -> Option<Int> {
+    if key == "MINT.bitwidth" {
+        Option::Some(w)
+    } else if key == "MINT.svalue" {
+        Option::Some(mint_signed(w, x))
+    } else if key == "MINT.uvalue" {
+        Option::Some(x)
+    } else {
+        Option::None
+    }
+}
+
+fn word_out(r: KoreSort, w: Int, x: Int) -> CollOut {
+    CollOut::Val(KorePattern::Dv(r, "\"" ++ print_word(x, w) ++ "\""))
+}
+
+fn word_arg(th: Theory, s: KoreSort, raw: Str) -> Option<(Int, Int)> {
+    match width_of(th.words, s) {
+        Option::Some(w) => match parse_word(th.readings, w, lit_body(raw)) {
+            Option::Some(x) => Option::Some((w, x)),
+            Option::None => Option::None,
+        },
+        Option::None => Option::None,
+    }
+}
+
+fn mint_domain_is(th: Theory, s: KoreSort, d: Str) -> Bool {
+    dv_domain(th, s) == Option::Some(d)
+}
+
+fn mint_integer(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, raw)] => if mint_domain_is(th, s, INTS) {
+            match (literal_of(INTS, raw), width_of(th.words, r)) {
+                (Option::Some(HVal::I(i)), Option::Some(w)) => word_out(r, w, mint_wrap(w, i)),
+                _ => CollOut::Stuck,
+            }
+        } else {
+            CollOut::Stuck
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_round(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, raw)] => match (word_arg(th, s, raw), width_of(th.words, r)) {
+            (Option::Some((w, x)), Option::Some(v)) => if w != v {
+                word_out(r, v, mint_wrap(v, x))
+            } else {
+                CollOut::Stuck
+            },
+            _ => CollOut::Stuck,
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_by_zero(th: Theory, key: Str, r: KoreSort, w: Int, x: Int) -> CollOut {
+    let choice = reading(th, DIVISION);
+    if choice == Option::Some("no-value") {
+        CollOut::NoVal
+    } else if choice == Option::Some("modulus-dividend") && mint_modulus(key) {
+        word_out(r, w, x)
+    } else {
+        CollOut::Stuck
+    }
+}
+
+fn word_binary(th: Theory, key: Str, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, a), KorePattern::Dv(t, b)] => if s != t {
+            CollOut::Stuck
+        } else {
+            match (word_arg(th, s, a), word_arg(th, s, b)) {
+                (Option::Some((w, x)), Option::Some((_, y))) => match mint_compare_op(key, w, x, y) {
+                    Option::Some(holds) => if mint_domain_is(th, r, BOOLS) {
+                        CollOut::Val(encode(r, HVal::B(holds)))
+                    } else {
+                        CollOut::Stuck
+                    },
+                    Option::None => if r != s {
+                        CollOut::Stuck
+                    } else if mint_divides(key) && y == 0 {
+                        mint_by_zero(th, key, r, w, x)
+                    } else {
+                        match mint_binary_op(key, w, x, y) {
+                            Option::Some(z) => word_out(r, w, z),
+                            Option::None => CollOut::Stuck,
+                        }
+                    },
+                },
+                _ => CollOut::Stuck,
+            }
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn word_unary(th: Theory, key: Str, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, a)] => match word_arg(th, s, a) {
+            Option::Some((w, x)) => match mint_observe_op(key, w, x) {
+                Option::Some(n) => if mint_domain_is(th, r, INTS) {
+                    CollOut::Val(encode(r, HVal::I(n)))
+                } else {
+                    CollOut::Stuck
+                },
+                Option::None => match mint_unary_op(key, w, x) {
+                    Option::Some(z) => if r == s {
+                        word_out(r, w, z)
+                    } else {
+                        CollOut::Stuck
+                    },
+                    Option::None => CollOut::Stuck,
+                },
+            },
+            Option::None => CollOut::Stuck,
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_absent(th: Theory) -> CollOut {
+    let choice = reading(th, WORD_RANGE);
+    if choice == Option::Some("unsigned-index-else-none") || choice == Option::Some("no-value") {
+        CollOut::NoVal
+    } else {
+        CollOut::Stuck
+    }
+}
+
+fn mint_list_at(th: Theory, t: KoreSort, p: KorePattern) -> Option<(Coll, List<KorePattern>)> {
+    match coll_at(th, t) {
+        Option::Some(c) => match c {
+            Coll::Coll(fam, _, _, _) => if fam == "LIST" {
+                match coll_items(c, p) {
+                    Option::Some(xs) => Option::Some((c, xs)),
+                    Option::None => Option::None,
+                }
+            } else {
+                Option::None
+            },
+        },
+        Option::None => Option::None,
+    }
+}
+
+fn mint_list_get(th: Theory, ps: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match (ps, args) {
+        ([t, s], [p, KorePattern::Dv(v, raw)]) => if v != s || r != item_sort() {
+            CollOut::Stuck
+        } else {
+            match (word_arg(th, s, raw), mint_list_at(th, t, p)) {
+                (Option::Some((_, i)), Option::Some((_, xs))) => if i < sizes(xs) {
+                    CollOut::Val(item_of(List::get_or(xs, Int::to_u64(i), p)))
+                } else {
+                    mint_absent(th)
+                },
+                _ => CollOut::Stuck,
+            }
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_list_update(th: Theory, ps: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match (ps, args) {
+        ([l, s, k], [p, KorePattern::Dv(v, raw), q]) => if v != s || l != r || k != item_sort() || !surely_valued(th, q) {
+            CollOut::Stuck
+        } else {
+            match (word_arg(th, s, raw), mint_list_at(th, r, p)) {
+                (Option::Some((w, i)), Option::Some((c, xs))) => if i < sizes(xs) {
+                    let choice = reading(th, WORD_RANGE);
+                    if i < pow2(w - 1) || choice == Option::Some("unsigned-index") || choice == Option::Some("unsigned-index-else-none") {
+                        CollOut::Val(write_coll(c, List::set(xs, Int::to_u64(i), elem_of(c, [q]))))
+                    } else {
+                        CollOut::Stuck
+                    }
+                } else {
+                    mint_absent(th)
+                },
+                _ => CollOut::Stuck,
+            }
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_list_size(th: Theory, ps: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match (ps, args, width_of(th.words, r)) {
+        ([s], [p], Option::Some(w)) => match mint_list_at(th, s, p) {
+            Option::Some((_, xs)) => if sizes(xs) < pow2(w) {
+                word_out(r, w, sizes(xs))
+            } else {
+                mint_absent(th)
+            },
+            Option::None => CollOut::Stuck,
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_number(th: Theory, w: Int, x: Int) -> Option<Int> {
+    let choice = reading(th, SIGNEDNESS_POINT);
+    if x < pow2(w - 1) {
+        Option::Some(x)
+    } else if choice == Option::Some("signed") {
+        Option::Some(mint_signed(w, x))
+    } else if choice == Option::Some("unsigned") {
+        Option::Some(x)
+    } else {
+        Option::None
+    }
+}
+
+fn mint_octets(th: Theory, s: KoreSort, raw: Str) -> Option<List<Int>> {
+    if mint_domain_is(th, s, OCTETS) {
+        match literal_of(OCTETS, raw) {
+            Option::Some(HVal::Y(bs)) => Option::Some(bs),
+            _ => Option::None,
+        }
+    } else {
+        Option::None
+    }
+}
+
+fn mint_index(th: Theory, s: KoreSort, raw: Str) -> Option<Int> {
+    match word_arg(th, s, raw) {
+        Option::Some((w, x)) => mint_number(th, w, x),
+        Option::None => Option::None,
+    }
+}
+
+fn mint_octets_out(th: Theory, r: KoreSort, a: Option<Answer>) -> CollOut {
+    match a {
+        Option::Some(found) => match settle(th.readings, found) {
+            Answer::Val(v) => CollOut::Val(encode(r, v)),
+            Answer::NoValue => CollOut::NoVal,
+            Answer::Ticket(t) => CollOut::Halt(KoreEnd::Unsupported(t)),
+            _ => CollOut::Stuck,
+        },
+        Option::None => CollOut::Stuck,
+    }
+}
+
+fn mint_plain_key(key: Str) -> Str {
+    if key == "BYTES.updateMInt" {
+        "BYTES.update"
+    } else if key == "BYTES.substrMInt" {
+        "BYTES.substr"
+    } else if key == "BYTES.padLeftMInt" {
+        "BYTES.padLeft"
+    } else if key == "BYTES.padRightMInt" {
+        "BYTES.padRight"
+    } else {
+        ""
+    }
+}
+
+fn mint_octet_edit(th: Theory, key: Str, ps: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, t), KorePattern::Dv(m, a), KorePattern::Dv(n, b)] => if s != r || m != n || ps != [s, m, m] {
+            CollOut::Stuck
+        } else {
+            match (mint_octets(th, s, t), width_of(th.words, m)) {
+                (Option::Some(bs), Option::Some(_)) => match (mint_index(th, m, a), mint_index(th, m, b)) {
+                    (Option::Some(i), Option::Some(j)) => mint_octets_out(th, r, bytes_family(mint_plain_key(key), [HVal::Y(bs), HVal::I(i), HVal::I(j)])),
+                    _ => CollOut::Stuck,
+                },
+                _ => CollOut::Stuck,
+            }
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_octet_replace(th: Theory, ps: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, t), KorePattern::Dv(m, a), KorePattern::Dv(n, b)] => if s != r || s != n || ps != [s, m, s] {
+            CollOut::Stuck
+        } else {
+            match (mint_octets(th, s, t), mint_octets(th, n, b), mint_index(th, m, a)) {
+                (Option::Some(bs), Option::Some(src), Option::Some(i)) => mint_octets_out(th, r, bytes_family("BYTES.replaceAt", [HVal::Y(bs), HVal::I(i), HVal::Y(src)])),
+                _ => CollOut::Stuck,
+            }
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_octet_length(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, t)] => match (mint_octets(th, s, t), width_of(th.words, r)) {
+            (Option::Some(bs), Option::Some(w)) => {
+                let n = mint_count_codes(bs);
+                if n < pow2(w) && mint_number(th, w, n) == Option::Some(n) {
+                    word_out(r, w, n)
+                } else {
+                    CollOut::Stuck
+                }
+            },
+            _ => CollOut::Stuck,
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_count_codes(bs: List<Int>) -> Int {
+    U64::to_int(List::len(bs))
+}
+
+fn mint_octet_get(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, t), KorePattern::Dv(m, v)] => if r != m {
+            CollOut::Stuck
+        } else {
+            match (mint_octets(th, s, t), word_arg(th, m, v)) {
+                (Option::Some(bs), Option::Some((w, _))) => match mint_index(th, m, v) {
+                    Option::Some(i) => if i < 0 || i >= mint_count_codes(bs) {
+                        CollOut::NoVal
+                    } else {
+                        let n = List::get_or(bs, Int::to_u64(i), 0);
+                        if n < pow2(w) {
+                            word_out(r, w, n)
+                        } else {
+                            CollOut::Stuck
+                        }
+                    },
+                    Option::None => CollOut::Stuck,
+                },
+                _ => CollOut::Stuck,
+            }
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_to_octets(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOut {
+    match args {
+        [KorePattern::Dv(s, t)] => if !mint_domain_is(th, r, OCTETS) {
+            CollOut::Stuck
+        } else {
+            match word_arg(th, s, t) {
+                Option::Some((w, x)) => if w == 256 {
+                    CollOut::Val(encode(r, HVal::Y(int_to_bytes(32, x, true))))
+                } else {
+                    CollOut::Stuck
+                },
+                Option::None => CollOut::Stuck,
+            }
+        },
+        _ => CollOut::Stuck,
+    }
+}
+
+fn mint_unruled(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> Bool {
+    List::len(ss) == 0 && key != "LIST.getMInt" && !Map::contains(th.eqns, f) && List::fold(args, false, |acc, p| acc || match result_in(th.syms, p) {
+        Option::Some(s) => width_unruled(th.words, s),
+        Option::None => false,
+    })
+}
+
+pub fn word_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> CollOut {
+    match profile_in(th.syms, f, ss) {
+        Option::None => CollOut::Stuck,
+        Option::Some(_) => if mint_unruled(th, key, f, ss, args) {
+            CollOut::Halt(KoreEnd::Unsupported("mint-width"))
+        } else {
+            mint_dispatch(th, key, f, ss, args)
+        },
+    }
+}
+
+fn mint_dispatch(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> CollOut {
+    match profile_in(th.syms, f, ss) {
+        Option::None => CollOut::Stuck,
+        Option::Some((ps, r)) => if key == "MINT.integer" {
+            mint_integer(th, r, args)
+        } else if key == "MINT.round" {
+            mint_round(th, r, args)
+        } else if key == "MINT.MInt2bytes" {
+            mint_to_octets(th, r, args)
+        } else if key == "LIST.getMInt" {
+            mint_list_get(th, ps, r, args)
+        } else if key == "LIST.updateMInt" {
+            mint_list_update(th, ps, r, args)
+        } else if key == "LIST.sizeMInt" {
+            mint_list_size(th, ps, r, args)
+        } else if key == "BYTES.lengthMInt" {
+            mint_octet_length(th, r, args)
+        } else if key == "BYTES.getMInt" {
+            mint_octet_get(th, r, args)
+        } else if key == "BYTES.replaceAtMInt" {
+            mint_octet_replace(th, ps, r, args)
+        } else if mint_plain_key(key) != "" {
+            mint_octet_edit(th, key, ps, r, args)
+        } else if List::len(args) == 2 {
+            word_binary(th, key, r, args)
+        } else if List::len(args) == 1 {
+            word_unary(th, key, r, args)
+        } else {
+            CollOut::Stuck
+        },
+    }
+}
+
+law signed_reading_is_in_the_signed_range: forall x: Int, h: Int. h > 0 && x >= 0 && x < 2 * h ==> mint_signed_of(x, h) >= 0 - h && mint_signed_of(x, h) < h && (mint_signed_of(x, h) == x || mint_signed_of(x, h) == x - 2 * h);
+
+law shift_amount_saturates_at_the_width: forall w: Int, y: Int. w >= 0 && y >= 0 ==> mint_shift(w, y) <= w && mint_shift(w, y) <= y && (mint_shift(w, y) == w || mint_shift(w, y) == y);
+
+law signed_reading_is_injective_and_invertible: forall x: Int, y: Int, h: Int. h > 0 && x >= 0 && x < 2 * h && y >= 0 && y < 2 * h ==> (mint_signed_of(x, h) == mint_signed_of(y, h)) == (x == y) && (if mint_signed_of(x, h) < 0 { mint_signed_of(x, h) + 2 * h } else { mint_signed_of(x, h) }) == x;
+
+law signed_order_flips_across_the_half: forall x: Int, y: Int, h: Int. h > 0 && x >= 0 && x < h && y >= h && y < 2 * h ==> mint_signed_of(y, h) < mint_signed_of(x, h);
+
+law shift_amount_is_exact_up_to_the_width: forall w: Int, y: Int. (mint_shift(w, y) == y) == (y <= w) && mint_shift(w, mint_shift(w, y)) == mint_shift(w, y);

@@ -1,0 +1,7 @@
+#run M #explicit ("dv-outside-domain" = "not-valid") {
+\dv{D{}}("1")
+}
+[]
+module M
+  sort D{} [hasDomainValues{}()]
+endmodule []

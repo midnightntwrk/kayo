@@ -1,0 +1,9 @@
+#run M #default () {
+  o{}(\dv{F{}}("1.5p53x11"), \dv{F{}}("1.5p53x11"))
+}
+[]
+module M
+  hooked-sort F{} [hook{}("FLOAT.Float")]
+  hooked-sort B{} [hook{}("BOOL.Bool")]
+  hooked-symbol o{}(F{}, F{}) : B{} [function{}(), functional{}(), total{}(), hook{}("FLOAT.lt")]
+endmodule []

@@ -309,23 +309,6 @@ fn component_package_slug(package_name: Option<&str>) -> Result<String, LangErro
     Ok(kayo_hooks::to_wit_kebab(name.as_str()))
 }
 
-#[cfg(test)]
-mod component_package_tests {
-    use super::component_package_slug;
-
-    #[test]
-    fn package_name_must_be_a_single_safe_component() {
-        assert_eq!(component_package_slug(None).ok().as_deref(), Some("spec"));
-        assert_eq!(
-            component_package_slug(Some("MyPkg_2")).ok().as_deref(),
-            Some("my-pkg-2")
-        );
-        for bad in ["../../etc", "a/b", "..", "", "x y", "/abs", "a\0b"] {
-            assert!(component_package_slug(Some(bad)).is_err(), "{bad:?}");
-        }
-    }
-}
-
 fn finalize_emit_report(
     compiled: &CompiledSpec,
     out_dir: Option<&Path>,
@@ -406,4 +389,21 @@ pub fn write_backend_files(dir: &Path, out: &BackendOutput) -> Result<usize, Lan
         }
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod component_package_tests {
+    use super::component_package_slug;
+
+    #[test]
+    fn package_name_must_be_a_single_safe_component() {
+        assert_eq!(component_package_slug(None).ok().as_deref(), Some("spec"));
+        assert_eq!(
+            component_package_slug(Some("MyPkg_2")).ok().as_deref(),
+            Some("my-pkg-2")
+        );
+        for bad in ["../../etc", "a/b", "..", "", "x y", "/abs", "a\0b"] {
+            assert!(component_package_slug(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
 }

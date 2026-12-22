@@ -29,6 +29,12 @@ impl CompilerCase {
     pub fn file(&self) -> &Path {
         &self.file
     }
+
+    /// Expected diagnostic or refusal code for this fixture.
+    #[must_use]
+    pub fn expect(&self) -> &str {
+        &self.expect
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

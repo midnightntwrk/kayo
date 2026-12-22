@@ -1558,6 +1558,7 @@ fn lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_nati
     );
 }
 
+#[expect(clippy::too_many_lines, reason = "end-to-end Tier-B scanner machine + LR(1) grammar + Z3 refusal integration test")]
 fn tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
     use kayo_dsl::lang::audit::grammar_analysis::{
         GrammarClass, GrammarClassRequirement, analyze_grammar,

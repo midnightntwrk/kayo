@@ -1,0 +1,24 @@
+// definition with every comment and layout shape
+[ ]
+/* a multi-line
+   block comment */
+module M
+  sort S{} /* inline */ []
+
+  symbol c{}() : S{} [constructor{}()] // trailing
+  symbol \sq{}(S{}) : S{} []
+  // kayo-fmt: off
+  symbol   d{}( )   :   S{}   [ ]
+  // kayo-fmt: on
+  // after the on directive
+  symbol e{}() : S{} [] // kayo-fmt: off
+  symbol p{}(
+    S{},
+    S{}
+  ) : S{} []
+  // kayo-fmt: on
+endmodule []
+
+// kayo-fmt: off
+// kayo-fmt: on
+// trailing comment at end of file

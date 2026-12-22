@@ -3742,7 +3742,8 @@ mod tests {
     #[test]
     fn no_cache_hands_consumers_an_explicit_disabled_mode() {
         let hex = "a".repeat(64);
-        let user = Some(PathBuf::from("/tmp/kayo-test-user/.cache/kayo/cas"));
+        let user_path = PathBuf::from("/tmp/kayo-test-user/.cache/kayo/cas");
+        let user = Some(user_path.clone());
         let no_cache = parse_check_args(&["--no-cache"]);
         assert_eq!(
             resolve_check_cache(&no_cache, user.clone(), Some(&hex)).mode(),
@@ -3758,8 +3759,8 @@ mod tests {
             kayo_check::CacheMode::Disabled
         );
         assert_eq!(
-            resolve_check_cache(&default_args, user.clone(), Some(&hex)).mode(),
-            kayo_check::CacheMode::Dir(user.expect("user dir"))
+            resolve_check_cache(&default_args, user, Some(&hex)).mode(),
+            kayo_check::CacheMode::Dir(user_path)
         );
     }
 

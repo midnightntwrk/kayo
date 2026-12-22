@@ -910,7 +910,7 @@ fn filled_table(len: usize, val: CVal) -> Result<Vec<CVal>, String> {
 
 /// Decodes a core module after validating it against [`kayo_hooks::WasmProfile::CORE`], so the
 /// driver accepts exactly the modules the `wasmtime` oracle accepts.
-#[expect(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "decodes all Wasm core sections in one pass")]
 pub(super) fn decode_core_module(bytes: &[u8]) -> Result<DecodedCoreModule, String> {
     kayo_hooks::validate_core_module(bytes)
         .map_err(|e| format!("invalid core module: {e}"))?;
@@ -2647,6 +2647,7 @@ fn pin_core_ret(ret: &WastRetCore<'_>) -> Option<WastOracleVal> {
     })
 }
 
+#[expect(clippy::option_option, reason = "outer Option = oracle supports payload, inner Option = variant carries a payload")]
 fn pin_comp_payload(v: Option<&WastVal<'_>>) -> Option<Option<Box<WastOracleVal>>> {
     match v {
         None => Some(None),

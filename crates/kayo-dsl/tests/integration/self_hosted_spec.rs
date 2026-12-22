@@ -72,7 +72,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     spec_files.sort();
-    assert_eq!(spec_files.len(), 8, "expected 8 self-hosted spec .kayo files");
+    assert_eq!(spec_files.len(), 9, "expected 9 self-hosted spec .kayo files");
     files.extend(spec_files);
 
     let mut parsed_ok = 0usize;
@@ -314,6 +314,16 @@ test t {{ Parse_parse([{tokens}]) is Option::Some(_) }}"#
 
 #[test]
 fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
+    std::thread::Builder::new()
+        .name("self-hosted-oracle".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files_inner)
+        .expect("spawn 64 MiB stack thread")
+        .join()
+        .expect("self-hosted oracle thread");
+}
+
+fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files_inner() {
     use kayo_dsl::lang::compare::canonicalize_val;
     use kayo_dsl::lang::core_eval::eval_program;
     use kayo_dsl::lang::parser::parse_program;
@@ -357,11 +367,12 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
                 other => format!("ok-raw:{other:?}"),
             },
             EvalOutcome::Finished(Val::Err(b)) => match *b {
+                Val::Str(s) if s.starts_with("incomplete:") => s,
                 Val::Str(s) => format!("refused:{s}"),
                 other => format!("err-raw:{other:?}"),
             },
             EvalOutcome::Refused(c) => format!("host-refused:{c}"),
-            EvalOutcome::Incomplete { reason } => format!("host-incomplete:{reason}"),
+            EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             other @ EvalOutcome::Finished(_) => format!("host-other:{other:?}"),
         };
         if got == expected {
@@ -377,6 +388,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
     assert!(mismatches.is_empty(), "{} evaluator mismatches", mismatches.len());
 }
 
+#[expect(clippy::too_many_lines, reason = "compiles self-hosted lib.rs and runs native bootstrap driver over all corpus files")]
 fn run_native_bootstrap_driver(lib_rs_contents: &str, corpus_dir: &std::path::Path) -> BTreeMap<String, String> {
     let tmp_dir = std::env::temp_dir().join(format!(
         "kayo-self-hosted-native-bootstrap-{}",
@@ -428,9 +440,23 @@ fn main() {
     for p in &files {
         let src = fs::read_to_string(p).unwrap();
         let name = p.file_name().unwrap().to_str().unwrap();
-        match kayo_spec::eval_kayo_source(src) {
-            Ok(v) => println!("{name}\tok:{v}"),
-            Err(e) => println!("{name}\trefused:{e}"),
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kayo_spec::eval_kayo_source(src))) {
+            Ok(Ok(v)) => println!("{name}\tok:{v}"),
+            Ok(Err(e)) if e.starts_with("incomplete:") => println!("{name}\t{e}"),
+            Ok(Err(e)) => println!("{name}\trefused:{e}"),
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("");
+                if let Some(rest) = msg.split("\"__kayo_incomplete:").nth(1) {
+                    let reason = rest.split('"').next().unwrap_or("");
+                    println!("{name}\tincomplete:{reason}");
+                } else {
+                    std::panic::resume_unwind(payload);
+                }
+            }
         }
     }
 }
@@ -475,6 +501,16 @@ fn main() {
 
 #[test]
 fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files() {
+    std::thread::Builder::new()
+        .name("self-hosted-bootstrap".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files_inner)
+        .expect("spawn 64 MiB stack thread")
+        .join()
+        .expect("self-hosted bootstrap thread");
+}
+
+fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files_inner() {
     use kayo_dsl::lang::backend::lean::LeanBackend;
     use kayo_dsl::lang::backend::native::NativeBackend;
     use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
@@ -757,19 +793,42 @@ test antimirov_parity {
         (r"[\W]", "é", false),
         (r"\S", "\u{00A0}", false),
         (r"[\S]", "\u{00A0}", false),
+        (r"\S+", "é", true),
+        (r"[\S]+", "é", true),
+        (r"\s", "\u{00A0}", true),
+        (r"[a-z]{1,100}", "abc", true),
+        (r"(?i)ab", "AB", true),
+        (r"(?i:ab)c", "ABc", true),
+        (r"(?i:ab)c", "ABC", false),
+        (r"(?P<n>a)b", "ab", true),
+        (r"(?<n>a)b", "ab", true),
+        (r"(?<0>a)b", "ab", false),
+        (r"(?i)k", "K", true),
+        (r"(?i)k", "\u{212A}", false),
+        (r"(?i)[^k]", "k", false),
+        (r"(?i)[^k]", "K", false),
+        (r"(?i)[^k]", "\u{212A}", true),
+        (r"«[^»]*»", "«hi»", true),
+        (r"«[^»]*»", "«a»b»", false),
+        (r"(?i)[^k»]", "»", false),
+        (r"(?i)[^k»]", "«", true),
+        (r"(?i)[^k»]", "\u{212A}", true),
+        (r"a(?i)*", "a", false),
+        (r"a{2}{2}", "aaaa", true),
         (r"[--a]", "-", true),
         (r"[--a]", "a", true),
         (r"[--]", "-", true),
         (r"[^--a]", "b", true),
         (r"[^--a]", "-", false),
+        // Stacked quantifiers (valid in Rust regex-syntax):
+        ("a**", "aa", true),
+        ("a+*", "aa", true),
         // Fail-closed malformed / unsupported patterns:
         (r"\0", "\0", false),
         ("a{5,2}", "aaa", false),
         ("a{100}", "a", false),
         (r"\x1", "x1", false),
         (r"\x", "x", false),
-        ("a**", "aa", false),
-        ("a+*", "aa", false),
         (r"[a-\d]", "a", false),
         ("a^b", "ab", false),
         ("a$b", "ab", false),
@@ -785,6 +844,73 @@ test antimirov_parity {
             out,
             EvalOutcome::Finished(Val::Bool(want)),
             "re_matches_exact({pat:?}, {tok:?}) expected {want}, got {out:?}"
+        );
+        let rust_match = kayo_lang_eval::lang::grammar_lr::compile_token_dfa(pat)
+            .is_ok_and(|dfa| dfa.longest_prefix(tok) == Some(tok.len()));
+        assert_eq!(
+            rust_match, want,
+            "Rust compile_token_dfa({pat:?}) parity mismatch with eval_base.kayo on {tok:?}"
+        );
+    }
+
+    // Round 17 Lens A P0-3 & P0-4: exact refusal-code parity between Rust `elaborate_spec` and
+    // self-hosted `check_kayo` on struct variants, `Option::Some`, and `List::fold`.
+    let refusal_cases: &[(&str, &str)] = &[
+        ("enum E { S { x: Int } }\nfn f() -> E { E::S(1) }", "type-mismatch"),
+        ("enum E { S { x: Int } }\nfn f() -> E { E::S }", "type-mismatch"),
+        ("enum E { S { x: Int } }\nfn f() -> E { 1 |> E::S }", "type-mismatch"),
+        ("fn f() -> Int { List::fold([1, 2], 0) }", "ctor-arity-mismatch"),
+        ("fn f() -> Int { List::fold([1, 2], 0, nope) }", "unresolved-name"),
+        ("fn f() -> Int { List::fold([1, 2], 0, 42) }", "type-mismatch"),
+        ("fn f() -> Option<Int> { Option::Some(nope, 1) }", "unresolved-name"),
+        ("fn f() -> Option<Int> { Option::Some(1, 2) }", "type-mismatch"),
+        // Round 18 Lens A P1-1 & P1-2: argument resolution before variant arity/struct checks,
+        // unknown variant paths, effect-op bare paths, and QualStruct field checks.
+        ("enum E { T(Int) }\nfn f() -> E { E::T(nope, 1) }", "unresolved-name"),
+        ("enum E { U }\nfn f() -> E { E::U(nope) }", "unresolved-name"),
+        ("enum E { S { x: Int } }\nfn f() -> E { E::S(nope) }", "unresolved-name"),
+        ("enum E { T(Int, Int) }\nfn f() -> E { E::T(nope) }", "unresolved-name"),
+        ("enum E { U }\nfn f() -> E { nope |> E::U }", "unresolved-name"),
+        ("enum E { T(Int) }\nfn f() -> E { nope |> E::T(1) }", "unresolved-name"),
+        ("enum E { S { x: Int } }\nfn f() -> E { nope |> E::S }", "unresolved-name"),
+        ("enum E { T(Int) }\nfn f() -> E { E::T(1, Option::Some(nope)) }", "unresolved-name"),
+        ("enum E { T(Int) }\nfn f() -> E { E::T(1, |x| nope) }", "unresolved-name"),
+        ("enum E { T(Int) }\nfn f() -> E { E::Nope }", "type-mismatch"),
+        ("enum E { T(Int) }\nfn f() -> Int { let x = E::Nope; 1 }", "type-mismatch"),
+        ("enum E { T(Int) }\nfn f() -> E { E::T { x: 1 } }", "type-mismatch"),
+        ("enum E { U }\nfn f() -> E { E::U {} }", "type-mismatch"),
+        ("enum E { S { x: Int } }\nfn f() -> E { E::S {} }", "type-mismatch"),
+        ("enum E { S { x: Int } }\nfn f() -> E { E::S { x: 1, y: 2 } }", "unknown-struct-field"),
+        ("effect Bus { fn read(addr: U8) -> U8; }\nmachine M [Bus] {\n    tapes { x: U8 }\n    rule r { x: _ => Bus::read, }\n}", "ctor-arity-mismatch"),
+        // Round 19 Lens A P1-A & P1-B: QualStruct resolves field values before field/variant checks
+        // and enforces missing/unknown/duplicate fields on generic enum struct variants.
+        ("enum E { S { x: Int } }\nfn f() -> E { E::S { y: nope } }", "unresolved-name"),
+        ("enum E { T(Int) }\nfn f() -> E { E::T { x: nope } }", "unresolved-name"),
+        ("enum E { U }\nfn f() -> E { E::Q { x: nope } }", "unresolved-name"),
+        ("enum E { S { x: Int, y: Int } }\nfn f() -> E { E::S { y: 1, z: nope } }", "unresolved-name"),
+        ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R {} }", "type-mismatch"),
+        ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R { y: 1 } }", "unknown-struct-field"),
+        ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R { x: 1, x: 2 } }", "type-mismatch"),
+    ];
+    for &(prog, want_code) in refusal_cases {
+        let actual_refusal = match kayo_lang_eval::lang::elaborate_spec(prog) {
+            Err(kayo_dsl::lang::LangError::Refusal { code, .. }) => code.to_owned(),
+            other => panic!("Rust elaborate_spec expected refusal on `{prog}`, got {other:?}"),
+        };
+        assert_eq!(
+            actual_refusal, want_code,
+            "Rust elaborate_spec unexpected code on `{prog}`"
+        );
+        let (spec_out, _, _) = eval_fn_with_coverage(
+            &core,
+            "check_kayo_source",
+            vec![Val::Str(prog.to_owned())],
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            spec_out,
+            EvalOutcome::Finished(Val::Err(Box::new(Val::Str(want_code.to_owned())))),
+            "self-hosted check_kayo_source mismatch on `{prog}`"
         );
     }
 }

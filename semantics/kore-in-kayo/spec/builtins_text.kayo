@@ -1,0 +1,571 @@
+import builtins_int::{Answer, HVal, int_literal, ival, pick};
+import pretty::{codes_lit, lit_codes};
+
+pub const STRING: Str = "STRING.String";
+
+pub const BYTES: Str = "BYTES.Bytes";
+
+const TEXT_INT: Str = "INT.Int";
+
+const TEXT_BOOL: Str = "BOOL.Bool";
+
+const MAX_CODE: Int = 1114111;
+
+pub fn text_signature(key: Str) -> Option<(List<Str>, Str)> {
+    if key == "STRING.concat" {
+        Option::Some(([STRING, STRING], STRING))
+    } else if key == "STRING.countAllOccurrences" {
+        Option::Some(([STRING, STRING], TEXT_INT))
+    } else if key == "STRING.length" || key == "STRING.ord" || key == "STRING.string2int" {
+        Option::Some(([STRING], TEXT_INT))
+    } else if key == "STRING.chr" || key == "STRING.int2string" {
+        Option::Some(([TEXT_INT], STRING))
+    } else if key == "STRING.substr" {
+        Option::Some(([STRING, TEXT_INT, TEXT_INT], STRING))
+    } else if key == "STRING.find" || key == "STRING.rfind" || key == "STRING.findChar" || key == "STRING.rfindChar" {
+        Option::Some(([STRING, STRING, TEXT_INT], TEXT_INT))
+    } else if key == "STRING.replace" {
+        Option::Some(([STRING, STRING, STRING, TEXT_INT], STRING))
+    } else if key == "STRING.replaceAll" || key == "STRING.replaceFirst" {
+        Option::Some(([STRING, STRING, STRING], STRING))
+    } else if key == "STRING.base2string" {
+        Option::Some(([TEXT_INT, TEXT_INT], STRING))
+    } else if key == "STRING.string2base" {
+        Option::Some(([STRING, TEXT_INT], TEXT_INT))
+    } else if key == "STRING.eq" || key == "STRING.ne" || key == "STRING.lt" || key == "STRING.le" || key == "STRING.gt" || key == "STRING.ge" {
+        Option::Some(([STRING, STRING], TEXT_BOOL))
+    } else {
+        Option::None
+    }
+}
+
+pub fn decode_text(domain: Str, raw: Str) -> Option<HVal> {
+    let codes = lit_codes(raw);
+    if domain == STRING {
+        Option::Some(HVal::S(codes))
+    } else if domain == BYTES && List::fold(codes, true, |acc, c| acc && c <= 255) {
+        Option::Some(HVal::Y(codes))
+    } else {
+        Option::None
+    }
+}
+
+pub fn encode_text(v: HVal) -> Str {
+    match v {
+        HVal::S(codes) => codes_lit(codes),
+        HVal::Y(codes) => codes_lit(codes),
+        HVal::I(n) => "\"" ++ Int::to_str(n) ++ "\"",
+        HVal::B(_) => "\"\"",
+        HVal::E(t) => "\"" ++ t ++ "\"",
+    }
+}
+
+pub partial fn codes_lt(a: List<Int>, b: List<Int>) -> Bool {
+    match (a, b) {
+        (_, []) => false,
+        ([], _) => true,
+        ([x, xs @ ..], [y, ys @ ..]) => if x == y {
+            codes_lt(xs, ys)
+        } else {
+            x < y
+        },
+    }
+}
+
+fn text_compare(key: Str, a: List<Int>, b: List<Int>) -> Option<Bool> {
+    if key == "STRING.eq" {
+        Option::Some(a == b)
+    } else if key == "STRING.ne" {
+        Option::Some(a != b)
+    } else if key == "STRING.lt" {
+        Option::Some(codes_lt(a, b))
+    } else if key == "STRING.le" {
+        Option::Some(!codes_lt(b, a))
+    } else if key == "STRING.gt" {
+        Option::Some(codes_lt(b, a))
+    } else if key == "STRING.ge" {
+        Option::Some(!codes_lt(a, b))
+    } else {
+        Option::None
+    }
+}
+
+pub fn size(xs: List<Int>) -> Int {
+    U64::to_int(List::len(xs))
+}
+
+pub fn prefix_of(s: List<Int>, n: Int) -> List<Int> {
+    if n <= 0 {
+        []
+    } else {
+        List::take(s, Int::to_u64(n))
+    }
+}
+
+pub fn suffix_from(s: List<Int>, n: Int) -> List<Int> {
+    if n >= size(s) {
+        []
+    } else if n <= 0 {
+        s
+    } else {
+        List::drop(s, Int::to_u64(n))
+    }
+}
+
+pub fn slice_codes(s: List<Int>, b: Int, e: Int) -> List<Int> {
+    prefix_of(suffix_from(s, b), e - b)
+}
+
+pub fn smin(a: Int, b: Int) -> Int {
+    if a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+fn str_val(s: List<Int>) -> Answer {
+    Answer::Val(HVal::S(s))
+}
+
+pub fn substr_answer(s: List<Int>, b: Int, e: Int) -> Answer {
+    let n = size(s);
+    let edge = n > 0 && (b == 0 || b == n);
+    if b > e {
+        pick("substr-start-after-end", "empty-string", str_val([]))
+    } else if b == e && !edge {
+        pick("substr-empty-range-inside", "empty-range", str_val([]))
+    } else if b == e {
+        str_val([])
+    } else if b < 0 {
+        pick("substr-negative-start", "characters-in-range", str_val(prefix_of(s, smin(e, n))))
+    } else if e > n {
+        pick("substr-end-past-length", "characters-in-range", str_val(suffix_from(s, b)))
+    } else {
+        str_val(slice_codes(s, b, e))
+    }
+}
+
+pub partial fn starts_with_codes(s: List<Int>, t: List<Int>) -> Bool {
+    match (s, t) {
+        (_, []) => true,
+        ([], _) => false,
+        ([x, xs @ ..], [y, ys @ ..]) => x == y && starts_with_codes(xs, ys),
+    }
+}
+
+pub partial fn find_from(s: List<Int>, t: List<Int>, i: Int) -> Int {
+    if i > size(s) {
+        0 - 1
+    } else if starts_with_codes(suffix_from(s, i), t) {
+        i
+    } else if i >= size(s) {
+        0 - 1
+    } else {
+        find_from(s, t, i + 1)
+    }
+}
+
+pub fn first_at(s: List<Int>, t: List<Int>) -> Int {
+    if size(s) == 0 {
+        0 - 1
+    } else {
+        find_from(s, t, 0)
+    }
+}
+
+pub partial fn replace_n(s: List<Int>, t: List<Int>, r: List<Int>, n: Int) -> List<Int> {
+    let at = first_at(s, t);
+    if n <= 0 || at < 0 {
+        s
+    } else {
+        List::concat(List::concat(prefix_of(s, at), r), replace_n(suffix_from(s, at + size(t)), t, r, n - 1))
+    }
+}
+
+pub partial fn count_n(s: List<Int>, t: List<Int>, c: Int) -> Int {
+    let at = first_at(s, t);
+    if at < 0 {
+        c
+    } else {
+        count_n(suffix_from(s, at + size(t)), t, c + 1)
+    }
+}
+
+partial fn overlap_from(s: List<Int>, t: List<Int>, prev: Int, i: Int) -> Bool {
+    let at = find_from(s, t, i);
+    if at < 0 || at >= size(s) {
+        false
+    } else if prev >= 0 && at - prev < size(t) {
+        true
+    } else {
+        overlap_from(s, t, at, at + 1)
+    }
+}
+
+pub fn overlap_in(s: List<Int>, t: List<Int>) -> Bool {
+    overlap_from(s, t, 0 - 1, 0)
+}
+
+pub partial fn before_each(s: List<Int>, r: List<Int>, k: Int) -> List<Int> {
+    if k <= 0 {
+        s
+    } else {
+        match s {
+            [] => r,
+            [c, rest @ ..] => List::concat(List::concat(r, [c]), before_each(rest, r, k - 1)),
+        }
+    }
+}
+
+fn replace_empty(s: List<Int>, r: List<Int>, k: Int) -> Answer {
+    if k <= 0 {
+        str_val(s)
+    } else {
+        pick("replace-empty-needle", "description", str_val(before_each(s, r, k)))
+    }
+}
+
+fn count_answer(s: List<Int>, t: List<Int>) -> Answer {
+    if size(t) == 0 {
+        pick("count-empty-needle", "description", ival(size(s) + 1))
+    } else if overlap_in(s, t) {
+        pick("string-count-overlapping-occurrences", "left-to-right", ival(count_n(s, t, 0)))
+    } else {
+        ival(count_n(s, t, 0))
+    }
+}
+
+fn find_answer(s: List<Int>, t: List<Int>, i: Int) -> Answer {
+    let n = size(s);
+    let j = if i < 0 {
+        0
+    } else {
+        i
+    };
+    if j > n {
+        ival(0 - 1)
+    } else if j == n && size(t) == 0 {
+        pick("search-at-length", "occurs-at-length", ival(n))
+    } else if j == n {
+        ival(0 - 1)
+    } else if size(t) == 0 {
+        ival(j)
+    } else {
+        ival(find_from(s, t, j))
+    }
+}
+
+partial fn any_char_from(s: List<Int>, t: List<Int>, i: Int) -> Int {
+    if i >= size(s) {
+        0 - 1
+    } else if List::fold(t, false, |acc, c| acc || List::get_or(s, Int::to_u64(i), 0 - 1) == c) {
+        i
+    } else {
+        any_char_from(s, t, i + 1)
+    }
+}
+
+fn find_char_answer(s: List<Int>, t: List<Int>, i: Int) -> Answer {
+    let j = if i < 0 {
+        0
+    } else {
+        i
+    };
+    if size(t) == 0 || j >= size(s) {
+        ival(0 - 1)
+    } else {
+        ival(any_char_from(s, t, j))
+    }
+}
+
+pub partial fn last_up_to(s: List<Int>, t: List<Int>, j: Int, p: Int, b: Int) -> Int {
+    if j >= size(s) || j > b {
+        p
+    } else {
+        let f = find_from(s, t, j);
+        if f < 0 || f > b || f >= size(s) {
+            p
+        } else {
+            last_up_to(s, t, f + 1, f, b)
+        }
+    }
+}
+
+pub partial fn char_last_up_to(s: List<Int>, t: List<Int>, p: Int) -> Int {
+    if p < 0 {
+        0 - 1
+    } else if List::fold(t, false, |acc, c| acc || List::get_or(s, Int::to_u64(p), 0 - 1) == c) {
+        p
+    } else {
+        char_last_up_to(s, t, p - 1)
+    }
+}
+
+fn direction(whole: Int, bounded: Int, i: Int) -> Answer {
+    let after = if whole >= i {
+        whole
+    } else {
+        0 - 1
+    };
+    if after == bounded {
+        ival(bounded)
+    } else {
+        pick("rfind-direction", "at-or-before", ival(bounded))
+    }
+}
+
+fn rfind_answer(s: List<Int>, t: List<Int>, i: Int) -> Answer {
+    let n = size(s);
+    if i < 0 {
+        pick("rfind-below-zero", "bound-at-or-before", ival(0 - 1))
+    } else if size(t) == 0 && i >= n {
+        pick("search-at-length", "occurs-at-length", ival(n))
+    } else if size(t) == 0 {
+        pick("rfind-direction", "at-or-before", ival(i))
+    } else {
+        direction(last_up_to(s, t, 0, 0 - 1, n), last_up_to(s, t, 0, 0 - 1, smin(i, n)), i)
+    }
+}
+
+fn rfind_char_answer(s: List<Int>, t: List<Int>, i: Int) -> Answer {
+    let n = size(s);
+    if size(t) == 0 {
+        ival(0 - 1)
+    } else if i < 0 {
+        pick("rfind-below-zero", "bound-at-or-before", ival(0 - 1))
+    } else {
+        direction(char_last_up_to(s, t, n - 1), char_last_up_to(s, t, smin(i, n - 1)), i)
+    }
+}
+
+fn replace_answer(s: List<Int>, t: List<Int>, r: List<Int>, k: Int) -> Answer {
+    if k < 0 {
+        pick("replace-negative-count", "no-value", Answer::NoValue)
+    } else if k > 0 && size(t) == 0 {
+        replace_empty(s, r, k)
+    } else {
+        str_val(replace_n(s, t, r, k))
+    }
+}
+
+fn replace_all_answer(s: List<Int>, t: List<Int>, r: List<Int>) -> Answer {
+    if size(t) > 0 {
+        str_val(replace_n(s, t, r, count_n(s, t, 0)))
+    } else {
+        pick("count-empty-needle", "description", replace_empty(s, r, size(s) + 1))
+    }
+}
+
+fn replace_first_answer(s: List<Int>, t: List<Int>, r: List<Int>) -> Answer {
+    if size(t) == 0 && size(s) > 0 {
+        str_val(List::concat(r, s))
+    } else if size(t) == 0 {
+        pick("search-at-length", "occurs-at-length", str_val(r))
+    } else {
+        str_val(replace_n(s, t, r, 1))
+    }
+}
+
+pub fn chr_answer(v: Int) -> Answer {
+    if v < 0 || v > MAX_CODE {
+        Answer::NoValue
+    } else if v >= 55296 && v <= 57343 {
+        pick("string-surrogate-code-points", "scalar-values-only", Answer::NoValue)
+    } else {
+        str_val([v])
+    }
+}
+
+pub fn ord_answer(s: List<Int>) -> Answer {
+    match s {
+        [c] => ival(c),
+        _ => Answer::NoValue,
+    }
+}
+
+fn ascii_text(s: List<Int>) -> Str {
+    List::fold(s, "", |acc, c| acc ++ (if c >= 48 && c <= 57 { Int::to_str(c - 48) } else if c == 43 { "+" } else if c == 45 { "-" } else { "?" }))
+}
+
+#[decreases(Str::len(t) - i)]
+fn text_codes(t: Str, i: U64, acc: List<Int>) -> List<Int> {
+    match Str::byte_at(t, i) {
+        Option::None => acc,
+        Option::Some(b) => text_codes(t, i + 1, List::push(acc, U8::to_int(b))),
+    }
+}
+
+pub fn codes_of(s: Str) -> List<Int> {
+    text_codes(s, 0, [])
+}
+
+pub fn string2int_answer(s: List<Int>) -> Answer {
+    match int_literal(ascii_text(s)) {
+        Option::Some(n) => ival(n),
+        Option::None => Answer::NoValue,
+    }
+}
+
+pub fn int2string_codes(n: Int) -> List<Int> {
+    codes_of(Int::to_str(n))
+}
+
+fn digit_code(d: Int) -> Int {
+    if d < 10 {
+        48 + d
+    } else {
+        87 + d
+    }
+}
+
+partial fn base_digits(n: Int, b: Int, acc: List<Int>) -> List<Int> {
+    if n < b {
+        List::concat([digit_code(n)], acc)
+    } else {
+        base_digits(n / b, b, List::concat([digit_code(n % b)], acc))
+    }
+}
+
+fn radix_in(b: Int) -> Bool {
+    b >= 2 && b <= 36
+}
+
+pub fn base2string_answer(i: Int, b: Int) -> Answer {
+    if !radix_in(b) {
+        Answer::NoValue
+    } else {
+        let mag = base_digits(if i < 0 { 0 - i } else { i }, b, []);
+        let text = if i < 0 {
+            List::concat([45], mag)
+        } else {
+            mag
+        };
+        if List::fold(mag, false, |acc, c| acc || c >= 97) {
+            pick("base2string-letter-case", "lowercase", str_val(text))
+        } else {
+            str_val(text)
+        }
+    }
+}
+
+fn digit_of(c: Int) -> Int {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 122 {
+        c - 87
+    } else if c >= 65 && c <= 90 {
+        c - 55
+    } else {
+        0 - 1
+    }
+}
+
+fn digits_value_in(ds: List<Int>, b: Int) -> Option<Int> {
+    List::fold(ds, Option::Some(0), |acc, c| match acc {
+        Option::None => Option::None,
+        Option::Some(v) => {
+            let d = digit_of(c);
+            if d >= 0 && d < b {
+                Option::Some(v * b + d)
+            } else {
+                Option::None
+            }
+        },
+    })
+}
+
+pub fn string2base_answer(s: List<Int>, b: Int) -> Answer {
+    if !radix_in(b) {
+        Answer::NoValue
+    } else {
+        let (sign, ds) = match s {
+            [c, rest @ ..] => if c == 45 {
+                (0 - 1, rest)
+            } else if c == 43 {
+                (1, rest)
+            } else {
+                (1, s)
+            },
+            [] => (1, s),
+        };
+        if size(ds) == 0 {
+            Answer::NoValue
+        } else {
+            match digits_value_in(ds, b) {
+                Option::Some(v) => ival(sign * v),
+                Option::None => Answer::NoValue,
+            }
+        }
+    }
+}
+
+pub fn text_family(key: Str, args: List<HVal>) -> Option<Answer> {
+    match args {
+        [HVal::S(a), HVal::S(b)] => if key == "STRING.concat" {
+            Option::Some(str_val(List::concat(a, b)))
+        } else if key == "STRING.countAllOccurrences" {
+            Option::Some(count_answer(a, b))
+        } else {
+            match text_compare(key, a, b) {
+                Option::Some(r) => Option::Some(Answer::Val(HVal::B(r))),
+                Option::None => Option::None,
+            }
+        },
+        [HVal::S(a)] => if key == "STRING.length" {
+            Option::Some(ival(size(a)))
+        } else if key == "STRING.ord" {
+            Option::Some(ord_answer(a))
+        } else if key == "STRING.string2int" {
+            Option::Some(string2int_answer(a))
+        } else {
+            Option::None
+        },
+        [HVal::I(v)] => if key == "STRING.chr" {
+            Option::Some(chr_answer(v))
+        } else if key == "STRING.int2string" {
+            Option::Some(str_val(int2string_codes(v)))
+        } else {
+            Option::None
+        },
+        [HVal::I(v), HVal::I(b)] => if key == "STRING.base2string" {
+            Option::Some(base2string_answer(v, b))
+        } else {
+            Option::None
+        },
+        [HVal::S(s), HVal::I(b)] => if key == "STRING.string2base" {
+            Option::Some(string2base_answer(s, b))
+        } else {
+            Option::None
+        },
+        [HVal::S(s), HVal::I(b), HVal::I(e)] => if key == "STRING.substr" {
+            Option::Some(substr_answer(s, b, e))
+        } else {
+            Option::None
+        },
+        [HVal::S(s), HVal::S(t), HVal::I(i)] => if key == "STRING.find" {
+            Option::Some(find_answer(s, t, i))
+        } else if key == "STRING.rfind" {
+            Option::Some(rfind_answer(s, t, i))
+        } else if key == "STRING.findChar" {
+            Option::Some(find_char_answer(s, t, i))
+        } else if key == "STRING.rfindChar" {
+            Option::Some(rfind_char_answer(s, t, i))
+        } else {
+            Option::None
+        },
+        [HVal::S(s), HVal::S(t), HVal::S(r)] => if key == "STRING.replaceAll" {
+            Option::Some(replace_all_answer(s, t, r))
+        } else if key == "STRING.replaceFirst" {
+            Option::Some(replace_first_answer(s, t, r))
+        } else {
+            Option::None
+        },
+        [HVal::S(s), HVal::S(t), HVal::S(r), HVal::I(k)] => if key == "STRING.replace" {
+            Option::Some(replace_answer(s, t, r, k))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}

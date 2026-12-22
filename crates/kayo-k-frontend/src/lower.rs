@@ -4519,6 +4519,7 @@ impl AxiomSymbol {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "emits functional, no-confusion, and subsort constructor axioms")]
 fn emit_constructor_axioms(sentences: &mut Vec<Sentence>) {
     let mut functional: Vec<AxiomSymbol> = Vec::new();
     let mut constructors: Vec<AxiomSymbol> = Vec::new();
@@ -6204,6 +6205,7 @@ fn lower_bubbles_in_parallel(
 
 #[expect(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "reusable per-rule lowering entrypoint shared by parallel lowering and incremental patching"
 )]
 pub(crate) fn lower_single_bubble(
@@ -7867,6 +7869,7 @@ fn lower_cell_lhs_patterns(
 
 #[expect(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "configuration-concretizing lowering path for multi-cell and local-rewrite K rules"
 )]
 fn lower_cell_rewrite_bubble(
@@ -13200,8 +13203,7 @@ endmodule
 "#,
             CompileProfile::default(),
         )
-        .err()
-        .expect("variable used at unrelated sorts must fail")
+        .expect_err("variable used at unrelated sorts must fail")
         .to_string();
         assert!(
             err.contains("no-glb") && err.contains("`X`") && err.contains("no common subsort"),
@@ -13222,8 +13224,7 @@ endmodule
             &config("<top> <k> $PGM:K </k> </tpo>"),
             CompileProfile::default(),
         )
-        .err()
-        .expect("malformed configuration XML must fail")
+        .expect_err("malformed configuration XML must fail")
         .to_string();
         assert!(malformed.contains("configuration"), "{malformed}");
 
@@ -13233,8 +13234,7 @@ endmodule
             &config("<top> <k exit=\"\"> $PGM:K </k> </top>"),
             CompileProfile::default(),
         )
-        .err()
-        .expect("unsupported cell attribute must fail")
+        .expect_err("unsupported cell attribute must fail")
         .to_string();
         assert!(
             unsupported.contains("unsupported K configuration cell attribute `exit`"),
@@ -13348,8 +13348,7 @@ endmodule
             &modules("rule [main-hidden]: f(secret) => open"),
             CompileProfile::default(),
         )
-        .err()
-        .expect("syntax behind a private import must not parse in importing modules");
+        .expect_err("syntax behind a private import must not parse in importing modules");
     }
 
     #[test]

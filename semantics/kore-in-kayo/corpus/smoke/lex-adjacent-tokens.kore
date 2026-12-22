@@ -1,0 +1,1 @@
+[]module M sort S{}[]symbol c{}():S{}[]alias a{}():S{}where a{}():=c{}()[]axiom{}X:S{}[]endmodule[]

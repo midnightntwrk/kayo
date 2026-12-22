@@ -1,0 +1,190 @@
+import ast::{KoreDecision, KoreMode, KoreParam, KoreReading};
+import readings_data::{executable_policies, registry};
+import signature::{has};
+
+pub const READINGS_INADMISSIBLE: Str = "unsupported:readings-inadmissible";
+
+pub const SOURCE_ABSENT: Int = 0;
+
+pub const SOURCE_GIVEN: Int = 1;
+
+pub const SOURCE_DEFAULT: Int = 2;
+
+pub fn param_key(p: KoreParam) -> Str {
+    match p {
+        KoreParam::Param(k, _, _, _, _) => k,
+    }
+}
+
+pub fn param_entry(p: KoreParam) -> Str {
+    match p {
+        KoreParam::Param(_, e, _, _, _) => e,
+    }
+}
+
+pub fn param_alternatives(p: KoreParam) -> List<Str> {
+    match p {
+        KoreParam::Param(_, _, _, alts, _) => alts,
+    }
+}
+
+pub fn param_policy(p: KoreParam) -> Option<Str> {
+    match p {
+        KoreParam::Param(_, _, _, _, KoreDecision::Policy(n, _)) => if has(executable_policies(), n) {
+            Option::Some(n)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn param_default(p: KoreParam) -> Option<Str> {
+    match p {
+        KoreParam::Param(_, _, _, _, KoreDecision::Fixed(v)) => Option::Some(v),
+        KoreParam::Param(_, _, _, _, KoreDecision::Policy(_, _)) => param_policy(p),
+    }
+}
+
+pub fn find_param(key: Str) -> Option<KoreParam> {
+    List::fold(registry(), Option::None, |acc, p| match acc {
+        Option::Some(_) => acc,
+        Option::None => if param_key(p) == key {
+            Option::Some(p)
+        } else {
+            Option::None
+        },
+    })
+}
+
+pub fn value_allowed(in_alternatives: Bool, has_policy: Bool, names_policy: Bool) -> Bool {
+    in_alternatives || (has_policy && names_policy)
+}
+
+pub fn allows(key: Str, v: Str) -> Bool {
+    match find_param(key) {
+        Option::None => false,
+        Option::Some(p) => {
+            let (has_policy, names_policy) = match param_policy(p) {
+                Option::Some(n) => (true, n == v),
+                Option::None => (false, false),
+            };
+            value_allowed(has(param_alternatives(p), v), has_policy, names_policy)
+        },
+    }
+}
+
+pub fn reading_key(r: KoreReading) -> Str {
+    match r {
+        KoreReading::Reading(k, _) => k,
+    }
+}
+
+pub fn reading_value(r: KoreReading) -> Str {
+    match r {
+        KoreReading::Reading(_, v) => v,
+    }
+}
+
+pub fn keys_unique(rs: List<KoreReading>) -> Bool {
+    let (_, ok) = List::fold(rs, (Set::empty(), true), |(seen, ok), r| if Set::contains(seen, reading_key(r)) {
+        (seen, false)
+    } else {
+        (Set::insert(seen, reading_key(r)), ok)
+    });
+    ok
+}
+
+pub fn accepts_readings(rs: List<KoreReading>) -> Bool {
+    keys_unique(rs) && List::fold(rs, true, |acc, r| acc && allows(reading_key(r), reading_value(r)))
+}
+
+pub fn reading_source(default_mode: Bool, is_given: Bool, has_default: Bool) -> Int {
+    if is_given {
+        SOURCE_GIVEN
+    } else if default_mode && has_default {
+        SOURCE_DEFAULT
+    } else {
+        SOURCE_ABSENT
+    }
+}
+
+pub fn explicit_reading(rs: List<KoreReading>, key: Str) -> Option<Str> {
+    List::fold(rs, Option::None, |acc, r| match acc {
+        Option::Some(_) => acc,
+        Option::None => if reading_key(r) == key {
+            Option::Some(reading_value(r))
+        } else {
+            Option::None
+        },
+    })
+}
+
+pub fn is_default_mode(mode: KoreMode) -> Bool {
+    match mode {
+        KoreMode::Default => true,
+        KoreMode::Explicit => false,
+    }
+}
+
+pub fn lookup_reading(mode: KoreMode, rs: List<KoreReading>, key: Str) -> Option<Str> {
+    let given = explicit_reading(rs, key);
+    let fallback = if is_default_mode(mode) {
+        match find_param(key) {
+            Option::Some(p) => param_default(p),
+            Option::None => Option::None,
+        }
+    } else {
+        Option::None
+    };
+    let source = reading_source(is_default_mode(mode), given != Option::None, fallback != Option::None);
+    if source == SOURCE_GIVEN {
+        given
+    } else if source == SOURCE_DEFAULT {
+        fallback
+    } else {
+        Option::None
+    }
+}
+
+pub fn execution_defaults() -> Map<Str, Str> {
+    List::fold(registry(), Map::empty(), |m, p| match param_default(p) {
+        Option::Some(v) => Map::insert(m, param_key(p), v),
+        Option::None => m,
+    })
+}
+
+pub fn resolve_readings(mode: KoreMode, rs: List<KoreReading>) -> Result<Map<Str, Str>, Str> {
+    if !accepts_readings(rs) {
+        Result::Err(READINGS_INADMISSIBLE)
+    } else {
+        let base = if is_default_mode(mode) {
+            execution_defaults()
+        } else {
+            Map::empty()
+        };
+        Result::Ok(List::fold(rs, base, |m, r| Map::insert(m, reading_key(r), reading_value(r))))
+    }
+}
+
+pub fn reading_of(rs: Map<Str, Str>, key: Str) -> Option<Str> {
+    Map::get(rs, key)
+}
+
+law alternatives_are_admissible: forall p: Bool, n: Bool. value_allowed(true, p, n);
+
+law fixed_parameter_admits_only_alternatives: forall n: Bool. !value_allowed(false, false, n);
+
+law policy_name_is_admissible: forall a: Bool. value_allowed(a, true, true);
+
+law foreign_value_is_inadmissible: forall p: Bool. !value_allowed(false, p, false);
+
+law explicit_reading_wins: forall m: Bool, h: Bool. reading_source(m, true, h) == SOURCE_GIVEN;
+
+law explicit_mode_takes_no_default: forall g: Bool, h: Bool. reading_source(false, g, h) != SOURCE_DEFAULT;
+
+law default_mode_fills_absent_reading: forall h: Bool. reading_source(true, false, h) == (if h {
+    SOURCE_DEFAULT
+} else {
+    SOURCE_ABSENT
+});

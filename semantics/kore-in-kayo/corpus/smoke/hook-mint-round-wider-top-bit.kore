@@ -1,0 +1,10 @@
+#run M #default () {
+  o{}(\dv{M{Sort8{}}}("255p8"))
+}
+[]
+module M
+  hooked-sort M{W} [hook{}("MINT.MInt")]
+  sort Sort8{} []
+  sort Sort16{} []
+  hooked-symbol o{}(M{Sort8{}}) : M{Sort16{}} [function{}(), functional{}(), total{}(), hook{}("MINT.round")]
+endmodule []

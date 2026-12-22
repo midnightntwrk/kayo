@@ -2623,7 +2623,11 @@ fn int_fits_width(val: i128, w: IntWidth) -> bool {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "exhaustive core expression verifier")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "exhaustive core expression verifier over all Core IR variants"
+)]
 fn verify_expr(
     e: &Expr,
     params: &[String],

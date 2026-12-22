@@ -209,14 +209,15 @@ impl HostBudgetLimits {
         } = *self;
         let widen = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
         let mut out = [0_u8; 40];
-        for (slot, value) in out.chunks_exact_mut(8).zip([
+        let (chunks, _) = out.as_chunks_mut::<8>();
+        for (slot, value) in chunks.iter_mut().zip([
             widen(ast_depth),
             widen(max_bytes),
             widen(max_limbs),
             const_steps,
             work_steps,
         ]) {
-            slot.copy_from_slice(&value.to_le_bytes());
+            *slot = value.to_le_bytes();
         }
         out
     }

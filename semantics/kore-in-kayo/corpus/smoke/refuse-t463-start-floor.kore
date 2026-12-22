@@ -1,0 +1,4 @@
+#run M #default () { \floor{U{}, U{}}(X:U{}) }
+[]
+module M
+endmodule []

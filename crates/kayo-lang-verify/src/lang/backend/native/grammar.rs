@@ -56,17 +56,24 @@ packed_table_runtime! {
         trans: &[(u8, u8, u32)],
         accept: &[bool],
         start: u32,
-        bytes: &[u8],
+        rest: &str,
     ) -> usize {
         let mut state = start;
         let mut walked = 0usize;
-        for &byte in bytes {
+        let mut last_boundary_walked = 0usize;
+        let mut last_boundary_accept = false;
+        for &byte in rest.as_bytes() {
             let Some(next) = dfa_step(rows, trans, state, byte) else { break; };
             state = next;
             walked += 1;
+            if rest.is_char_boundary(walked) {
+                last_boundary_walked = walked;
+                last_boundary_accept =
+                    usize::try_from(state).ok().and_then(|ix| accept.get(ix)) == Some(&true);
+            }
         }
-        if walked > 0 && usize::try_from(state).ok().and_then(|ix| accept.get(ix)) != Some(&true) {
-            walked
+        if last_boundary_walked > 0 && !last_boundary_accept {
+            last_boundary_walked
         } else {
             0
         }
@@ -684,7 +691,7 @@ fn emit_multi_nonterm_lr_parser(
         };
         let _ = writeln!(
             out,
-            "fn __kayo_cov_lex_prefix_{gname}(state: usize, rest: &str) -> bool {{\n    let _ = state;\n    let bytes = rest.as_bytes();\n    if bytes.is_empty() {{ return false; }}\n    let __first_1b = {first_shadowed_expr};\n    let _ = __first_1b;\n    let mut __best_w: usize = 0;\n    let mut __best_sid: Option<usize> = None;"
+            "fn __kayo_cov_lex_prefix_{gname}(state: usize, rest: &str) -> bool {{\n    let _ = state;\n    let bytes = rest.as_bytes();\n    if bytes.is_empty() {{ return false; }}\n    let __first_1b = {first_shadowed_expr};\n    let _ = __first_1b;\n    let mut __best_w: usize = 0;\n    let mut __best_sids: Vec<usize> = Vec::new();"
         );
         for (tok_idx, comment_idx, _) in crate::lang::cst_runtime::grammar_skip_comment_specs(g) {
             if let Some(sid) =
@@ -693,7 +700,7 @@ fn emit_multi_nonterm_lr_parser(
             {
                 let _ = writeln!(
                     out,
-                    "    {{ let __w = {t}::dfa_non_accepting_walk({t}::DFA_ROWS, {t}::DFA_TRANS, {t}::DFA_ACCEPT, {start}, bytes); if __w > 0 && rest.is_char_boundary(__w) && !(__w == 1 && __first_1b) && __w > __best_w {{ __best_w = __w; __best_sid = Some({sid}); }} }}"
+                    "    {{ let __w = {t}::dfa_non_accepting_walk({t}::DFA_ROWS, {t}::DFA_TRANS, {t}::DFA_ACCEPT, {start}, rest); if __w > 0 && !(__w == 1 && __first_1b) {{ if __w > __best_w {{ __best_w = __w; __best_sids.clear(); __best_sids.push({sid}); }} else if __w == __best_w {{ __best_sids.push({sid}); }} }} }}"
                 );
             }
         }
@@ -705,11 +712,11 @@ fn emit_multi_nonterm_lr_parser(
             {
                 let _ = writeln!(
                     out,
-                    "    if __kayo_lr_act_{gname}(state, {tid}) != 0 {{ let __w = {t}::dfa_non_accepting_walk({t}::DFA_ROWS, {t}::DFA_TRANS, {t}::DFA_ACCEPT, {start}, bytes); if __w > 0 && rest.is_char_boundary(__w) && __w > __best_w {{ __best_w = __w; __best_sid = Some({sid}); }} }}"
+                    "    if __kayo_lr_act_{gname}(state, {tid}) != 0 {{ let __w = {t}::dfa_non_accepting_walk({t}::DFA_ROWS, {t}::DFA_TRANS, {t}::DFA_ACCEPT, {start}, rest); if __w > 0 {{ if __w > __best_w {{ __best_w = __w; __best_sids.clear(); __best_sids.push({sid}); }} else if __w == __best_w {{ __best_sids.push({sid}); }} }} }}"
                 );
             }
         }
-        out.push_str("    let _ = __best_w;\n    if let Some(__sid) = __best_sid { __cov::mark_parse(__sid); true } else { false }\n}\n");
+        out.push_str("    let _ = __best_w;\n    if __best_sids.is_empty() { false } else { for __sid in __best_sids { __cov::mark_parse(__sid); } true }\n}\n");
     }
 
     // 2. Action lookup over the packed table: (state, tid) -> `lr_action_code`, 0 when absent.
@@ -1110,7 +1117,7 @@ fn emit_native_van_wyk_scanner(
 
         out.push_str("    let b = src.as_bytes();\n    while pos < b.len() {\n        let mut skip = 0usize;\n");
         if !overlap_slots.is_empty() {
-            out.push_str("        let mut best_ws = 0usize;\n        let mut best_overlap: Option<usize> = None;\n        let mut best_is_comment = false;\n");
+            out.push_str("        let mut best_ws = 0usize;\n        let mut best_overlaps: Vec<usize> = Vec::new();\n        let mut best_is_comment = false;\n");
         }
         for idx in &skip_idxs {
             let is_comment = comment_tok_set.contains(idx);
@@ -1120,18 +1127,19 @@ fn emit_native_van_wyk_scanner(
                     "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ skip = skip.max(__m); }}"
                 );
             } else {
-                let ov_val = overlap_slots
-                    .get(idx)
-                    .map_or_else(|| "None".to_owned(), |sid| format!("Some({sid})"));
+                let push_stmt = overlap_slots.get(idx).map_or_else(
+                    String::new,
+                    |sid| format!(" best_overlaps.push({sid});"),
+                );
                 if is_comment {
                     let _ = writeln!(
                         out,
-                        "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) && ((!best_is_comment && __m >= skip) || (best_is_comment && __m > skip)) {{ skip = __m; best_overlap = {ov_val}; best_is_comment = true; }}"
+                        "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ if (!best_is_comment && __m >= skip) || (best_is_comment && __m > skip) {{ skip = __m; best_overlaps.clear();{push_stmt} best_is_comment = true; }} else if best_is_comment && __m == skip {{{push_stmt} }} }}"
                     );
                 } else {
                     let _ = writeln!(
                         out,
-                        "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ if __m > best_ws {{ best_ws = __m; }} if __m > skip {{ skip = __m; best_overlap = None; best_is_comment = false; }} }}"
+                        "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ if __m > best_ws {{ best_ws = __m; }} if __m > skip {{ skip = __m; best_overlaps.clear(); best_is_comment = false; }} }}"
                     );
                 }
             }
@@ -1139,7 +1147,7 @@ fn emit_native_van_wyk_scanner(
         if overlap_slots.is_empty() {
             out.push_str("        if skip > 0 { pos += skip; continue; }\n");
         } else {
-            out.push_str("        let _ = best_is_comment;\n        if skip > 0 { if best_ws > 0 && !b[pos..pos + skip].iter().all(u8::is_ascii_whitespace) { if let Some(__sid) = best_overlap { __cov::mark_parse(__sid); } } pos += skip; continue; }\n");
+            out.push_str("        let _ = best_is_comment;\n        if skip > 0 { if best_ws > 0 && !b[pos..pos + skip].iter().all(u8::is_ascii_whitespace) { for __sid in &best_overlaps { __cov::mark_parse(*__sid); } } pos += skip; continue; }\n");
         }
         if has_block_slash_star {
             out.push_str("        if b[pos..].starts_with(b\"/*\") { return Err(pos); }\n");

@@ -324,10 +324,10 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
             continue;
         };
         let local = local_ident(id, &t.name);
-        if !ectx.locals.contains_key(&local) {
+        if let std::collections::btree_map::Entry::Vacant(slot) = ectx.locals.entry(local.clone()) {
             let rt = rust_ident(&t.name);
             let _ = write!(body, "let {local} = (*__tapes.{rt}).clone(); ");
-            ectx.locals.insert(local, t.ty.clone());
+            slot.insert(t.ty.clone());
         }
     }
 

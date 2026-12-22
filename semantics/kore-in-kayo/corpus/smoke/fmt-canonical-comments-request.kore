@@ -1,0 +1,10 @@
+/* request */
+#run M /* mode */ #default ( // readings
+) { // start
+    // the start pattern
+    c {} () // kept
+    // before the brace
+} // end of the request
+[] module M sort S {} [] symbol c {} () : S {} [] endmodule []
+
+// kayo-fmt: on

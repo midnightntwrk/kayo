@@ -1,0 +1,21 @@
+#run S3-ONE-VALUE-DIAGONAL #default () {
+Lblgo{}()
+}
+[]
+module S3-ONE-VALUE-DIAGONAL
+  sort SortS{} []
+  sort SortK{} []
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbldone{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbla{}() : SortK{} []
+  symbol Lblb{}() : SortK{} []
+  symbol Lblp{}(SortK{}, SortK{}) : SortK{} [function{}()]
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, Lbldone{}())) []
+  axiom{R} \exists{R}(V:SortK{}, \equals{SortK{}, R}(V:SortK{}, Lbla{}())) []
+  axiom{R} \exists{R}(V:SortK{}, \equals{SortK{}, R}(V:SortK{}, Lblb{}())) []
+  axiom{} \not{SortK{}}(\and{SortK{}}(Lbla{}(), Lblb{}())) []
+  axiom{R} \exists{R}(V:SortK{}, \equals{SortK{}, R}(V:SortK{}, Lblp{}(X:SortK{}, X:SortK{}))) []
+  axiom{R} \equals{SortK{}, R}(Lblp{}(Lbla{}(), Lblb{}()), \bottom{SortK{}}()) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lbldone{}()) []
+endmodule []

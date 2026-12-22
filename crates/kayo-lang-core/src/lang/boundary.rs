@@ -293,7 +293,7 @@ mod tests {
             "fn f(xs: List<Option<Int>>) -> Option<List<Option<Int>>> { Option::Some(List::filter(xs, |x| x? > 0)) }",
             "fn f(xs: List<Int>, o: Option<Int>) -> Option<Result<Int, Str>> { Option::Some(List::fold(xs, Result::Ok(0), |acc, x| Result::Ok(o? + x))) }",
         ] {
-            assert_eq!(refused_code(src).as_deref(), Some("try-without-target"), "{src}");
+            assert_eq!(refused_code(src), Some("try-without-target"), "{src}");
         }
     }
 
@@ -306,30 +306,30 @@ mod tests {
     #[test]
     fn try_in_closure_inside_test_refused() {
         let src = "test t { List::fold([1], Option::Some(0), |acc, x| Option::Some(acc? + x)) == Option::Some(1) }";
-        assert_eq!(refused_code(src).as_deref(), Some("try-without-target"));
+        assert_eq!(refused_code(src), Some("try-without-target"));
     }
 
     #[test]
     fn try_in_contract_refused() {
         let src = "fn f(x: Option<Int>) -> Option<Int> requires x? > 0 { x }";
-        assert_eq!(refused_code(src).as_deref(), Some("try-without-target"));
+        assert_eq!(refused_code(src), Some("try-without-target"));
     }
 
     #[test]
     fn try_in_const_refused() {
         let src = "const K: Int = Option::Some(1)?;";
-        assert_eq!(refused_code(src).as_deref(), Some("try-without-target"));
+        assert_eq!(refused_code(src), Some("try-without-target"));
     }
 
     #[test]
     fn try_in_law_refused() {
         let src = "law l: Option::Some(1)? == 1;";
-        assert_eq!(refused_code(src).as_deref(), Some("try-without-target"));
+        assert_eq!(refused_code(src), Some("try-without-target"));
     }
 
     #[test]
     fn try_in_fn_body_accepted() {
         let src = "fn f(x: Option<Int>) -> Option<Int> { Option::Some(x? + 1) }";
-        assert_ne!(refused_code(src).as_deref(), Some("try-without-target"));
+        assert_ne!(refused_code(src), Some("try-without-target"));
     }
 }

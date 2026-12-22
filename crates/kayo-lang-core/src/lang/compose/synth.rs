@@ -1912,9 +1912,13 @@ fn build_rule_fn_body(
             v
         }
     };
-    // Invoking a rule by name runs that rule only (its else twins are machine-step rules), exactly
-    // like the effect-handled specialization: a failing `requires … else` / `let … else` is `None`.
-    let else_value = |_: &ElseArm| Expr::None(sp);
+    let else_value = |arm: &ElseArm| {
+        if has_ret {
+            Expr::None(sp)
+        } else {
+            wrap(else_twin_inst(arm, inst_name, state_enum_name, sp))
+        }
+    };
     let inner = wrap_where_clauses(&rule.where_clauses, wrap(ok_val), &else_value, types, sp);
 
     wrap_rule_tape_and_state_binds(

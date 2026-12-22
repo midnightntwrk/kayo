@@ -54,4 +54,48 @@ theorem replace_any_with_conflict_request_run (__k : Nat) (t : KType) :
   cases __kayo_fn_replace_any_with_conflict_fuel __k t <;> rfl
 
 
+theorem unwrap_trivial_block_zero (e : KExpr) :
+    __kayo_fn_unwrap_trivial_block_fuel 0 e = .timeout := rfl
+
+theorem unwrap_trivial_block_raw_succ (__k : Nat) (e : KExpr) :
+    runFuel kayo_unwrap_trivial_block_step (__k + 1) (.call_unwrap_trivial_block e) =
+      tagOutcome kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block (KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block
+
+theorem unwrap_trivial_block_succ (__k : Nat) (e : KExpr) :
+    __kayo_fn_unwrap_trivial_block_fuel (__k + 1) e = KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) := by
+  unfold __kayo_fn_unwrap_trivial_block_fuel
+  rw [unwrap_trivial_block_raw_succ]
+  cases KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) <;> rfl
+
+theorem unwrap_trivial_block_dispatch (__k : Nat) (e : KExpr) :
+    runFuel kayo_unwrap_trivial_block_step __k (.call_unwrap_trivial_block e) = tagOutcome kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block (__kayo_fn_unwrap_trivial_block_fuel __k e) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [unwrap_trivial_block_raw_succ, unwrap_trivial_block_succ]
+
+theorem unwrap_trivial_block_return_tag (__k : Nat) (e : KExpr) (__out : kayo_unwrap_trivial_blockOut)
+    (__h : runFuel kayo_unwrap_trivial_block_step __k (.call_unwrap_trivial_block e) = .ok __out) :
+    ∃ __v : KExpr, __out = .ret_unwrap_trivial_block __v ∧ __kayo_fn_unwrap_trivial_block_fuel __k e = .ok __v := by
+  rw [unwrap_trivial_block_dispatch] at __h
+  cases __r : __kayo_fn_unwrap_trivial_block_fuel __k e <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem unwrap_trivial_block_request_eval {ε : Type} (__k : Nat) (e : KExpr) :
+    KayoProg.eval (__kayo_req_unwrap_trivial_block (ε := ε) e) (runFuel kayo_unwrap_trivial_block_step __k) =
+      match __kayo_fn_unwrap_trivial_block_fuel __k e with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_unwrap_trivial_block KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unwrap_trivial_block_dispatch]
+  cases __kayo_fn_unwrap_trivial_block_fuel __k e <;> rfl
+
+theorem unwrap_trivial_block_request_run (__k : Nat) (e : KExpr) :
+    KayoProg.run (__kayo_req_unwrap_trivial_block (ε := Empty) e) (runFuel kayo_unwrap_trivial_block_step __k) = __kayo_fn_unwrap_trivial_block_fuel __k e := by
+  unfold KayoProg.run
+  rw [unwrap_trivial_block_request_eval]
+  cases __kayo_fn_unwrap_trivial_block_fuel __k e <;> rfl
+
+
 end KayoSpec

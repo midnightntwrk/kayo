@@ -667,7 +667,7 @@ mod tests {
             *target = CalleeTarget::Query("dbl".to_owned());
         });
         assert!(
-            matches!(&query, EvalFlow::Refused(code) if code == "unsupported-const-callee"),
+            matches!(&query, EvalFlow::Refused(refusal) if refusal == "unsupported-const-callee"),
             "a query target is refused even when a fn shares its name"
         );
     }

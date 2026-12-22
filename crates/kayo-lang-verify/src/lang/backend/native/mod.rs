@@ -2066,7 +2066,7 @@ impl Drop for __KayoCallFrame { fn drop(&mut self) { self.0.set(self.0.get() - 1
     let limits = crate::lang::core_eval::NormativeLimits::DEFAULT;
     let _ = writeln!(
         out,
-        r#"impl __KayoHooks {{
+        r"impl __KayoHooks {{
     pub fn __evaluation() -> Self {{
         Self {{ __fuel: Some(alloc::rc::Rc::new(core::cell::Cell::new({fuel}))), ..Self::default() }}
     }}
@@ -2083,7 +2083,7 @@ impl Drop for __KayoCallFrame { fn drop(&mut self) { self.0.set(self.0.get() - 1
         Ok(())
     }}
 }}
-"#,
+",
         fuel = limits.call_fuel,
         depth_limit = limits.call_depth,
         depth_reason = format!("__kayo_incomplete:{}", limits.call_depth_limit_reason()),

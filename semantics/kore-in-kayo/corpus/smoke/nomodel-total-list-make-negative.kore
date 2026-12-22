@@ -1,0 +1,17 @@
+#run M #default () {
+  a{}()
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol d{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  hooked-sort N{} [hook{}("INT.Int")]
+  sort SortKItem{} []
+  hooked-sort L{} [element{}(el{}()), concat{}(cat{}()), unit{}(nil{}()), hook{}("LIST.List")]
+  hooked-symbol el{}(SortKItem{}) : L{} [function{}(), functional{}(), total{}(), hook{}("LIST.element")]
+  hooked-symbol cat{}(L{}, L{}) : L{} [function{}(), functional{}(), total{}(), hook{}("LIST.concat")]
+  hooked-symbol nil{}() : L{} [function{}(), functional{}(), total{}(), hook{}("LIST.unit")]
+  hooked-symbol mk{}(N{}, SortKItem{}) : L{} [function{}(), functional{}(), total{}(), hook{}("LIST.make")]
+endmodule []

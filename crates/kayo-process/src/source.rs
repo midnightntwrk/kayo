@@ -289,6 +289,10 @@ fn git_path_bytes(path: &Path) -> Result<Vec<u8>, SourceError> {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the non-unix signature, which returns None on non-UTF-8 OsStr"
+)]
 fn os_str_bytes(part: &OsStr) -> Option<&[u8]> {
     use std::os::unix::ffi::OsStrExt as _;
     Some(part.as_bytes())

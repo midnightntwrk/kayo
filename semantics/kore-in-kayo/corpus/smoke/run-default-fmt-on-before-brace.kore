@@ -1,0 +1,10 @@
+#run M #default () {
+  c{}()
+  // kayo-fmt: off
+  // kayo-fmt: on
+}
+[]
+module M
+  sort S{} []
+  symbol c{}() : S{} [constructor{}()]
+endmodule []

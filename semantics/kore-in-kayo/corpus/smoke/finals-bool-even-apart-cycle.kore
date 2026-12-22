@@ -1,0 +1,21 @@
+#run M #default () {
+  go{}()
+}
+[]
+module M
+  hooked-sort B{} [hook{}("BOOL.Bool")]
+  sort P{} []
+  symbol a{}() : B{} []
+  symbol b{}() : B{} []
+  symbol c{}() : B{} []
+  symbol d{}() : B{} []
+  symbol go{}() : P{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(V:B{}, \equals{B{}, R}(V:B{}, a{}())) []
+  axiom{R} \exists{R}(V:B{}, \equals{B{}, R}(V:B{}, b{}())) []
+  axiom{R} \exists{R}(V:B{}, \equals{B{}, R}(V:B{}, c{}())) []
+  axiom{R} \exists{R}(V:B{}, \equals{B{}, R}(V:B{}, d{}())) []
+  axiom{} \not{B{}}(\and{B{}}(a{}(), b{}())) []
+  axiom{} \not{B{}}(\and{B{}}(b{}(), c{}())) []
+  axiom{} \not{B{}}(\and{B{}}(c{}(), d{}())) []
+  axiom{} \not{B{}}(\and{B{}}(d{}(), a{}())) []
+endmodule []

@@ -1527,7 +1527,7 @@ impl RewriteEngine {
                                 state,
                                 remaining_predicate,
                                 &substitution,
-                                ctx.knowledge.conjoined_since(&checkpoint),
+                                &ctx.knowledge.conjoined_since(&checkpoint),
                                 fresh_rule_vars,
                             ));
                         }
@@ -1588,7 +1588,7 @@ impl RewriteEngine {
                                 state,
                                 remaining_predicate,
                                 &substitution,
-                                ctx.knowledge.conjoined_since(&checkpoint),
+                                &ctx.knowledge.conjoined_since(&checkpoint),
                                 fresh_rule_vars,
                             ));
                         }
@@ -1663,15 +1663,15 @@ impl RewriteEngine {
         state: &PatternState,
         remaining_predicate: &Predicate,
         substitution: &Substitution,
-        raised: Predicate,
+        raised: &Predicate,
         fresh_rule_vars: &[(u32, SortId)],
     ) -> RuleStepOutcome {
         let next_state =
-            self.instantiate_successor(rule, state, remaining_predicate, substitution, &raised);
+            self.instantiate_successor(rule, state, remaining_predicate, substitution, raised);
         if raised.is_true() {
             return RuleStepOutcome::Unconditional(next_state);
         }
-        let remainder_guard = negate_guard_quantifying_unbound(&raised, fresh_rule_vars);
+        let remainder_guard = negate_guard_quantifying_unbound(raised, fresh_rule_vars);
         RuleStepOutcome::SymbolicBranch {
             next_state,
             lower_priority_guard: remainder_guard.clone(),

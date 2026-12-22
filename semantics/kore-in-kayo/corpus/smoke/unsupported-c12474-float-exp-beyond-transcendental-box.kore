@@ -1,0 +1,11 @@
+#run C12474-FLOAT-EXP-BEYOND-TRANSCENDENTAL-BOX #default () {
+Lblexp{}(\dv{SortF{}}("1.0p1100x11"))
+
+}
+[]
+module C12474-FLOAT-EXP-BEYOND-TRANSCENDENTAL-BOX
+  // F is Float's domain by its sort hook; its name says nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  // expFloat, by its hook attribute, a total function, as K's text declares it (domains.md:1589)
+  hooked-symbol Lblexp{}(SortF{}) : SortF{} [function{}(), functional{}(), total{}(), hook{}("FLOAT.exp")]
+endmodule []

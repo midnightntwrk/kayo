@@ -1,0 +1,7 @@
+[]
+module M
+  sort S{} []
+  symbol c{}() : S{} []
+  symbol p{}(S{}, S{}) : S{} []
+  axiom{} \equals{S{}, S{}}(c{}(), c{}()) [x{}(\left-assoc{}(p{}()))]
+endmodule []

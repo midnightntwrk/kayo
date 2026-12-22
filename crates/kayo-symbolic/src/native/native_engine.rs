@@ -3780,7 +3780,7 @@ fn rename_exists_chain(
         };
     }
     let base = variable.name.as_str();
-    let fresh_name = (0_u32..)
+    let fresh_name = (0_u32..=u32::MAX)
         .map(|n| format!("{base}'KayoRhs{n}"))
         .find(|candidate| !taken.contains(candidate))
         .unwrap_or_else(|| format!("{base}'KayoRhs"));

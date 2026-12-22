@@ -1,0 +1,12 @@
+#run M #default () {
+a{}()
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol b{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol c{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(a{}(), b{}()) [owise{}()]
+  axiom{} \rewrites{S{}}(a{}(), c{}()) []
+endmodule []

@@ -1,0 +1,95 @@
+pub enum KoreDoc {
+    Def(List<KoreApp>, List<KoreModule>),
+    Request(Str, KoreMode, List<KoreReading>, KorePattern, List<KoreApp>, List<KoreModule>),
+}
+
+pub enum KoreMode {
+    Default,
+    Explicit,
+}
+
+pub enum KoreReading {
+    Reading(Str, Str),
+}
+
+pub enum KoreModule {
+    Module(Str, List<KoreSentence>, List<KoreApp>),
+}
+
+pub enum KoreSentence {
+    Import(Str, List<KoreApp>),
+    SortDecl(Str, List<Str>, List<KoreApp>),
+    HookedSortDecl(Str, List<Str>, List<KoreApp>),
+    SymbolDecl(KoreHead, List<KoreSort>, KoreSort, List<KoreApp>),
+    HookedSymbolDecl(KoreHead, List<KoreSort>, KoreSort, List<KoreApp>),
+    AliasDecl(KoreHead, List<KoreSort>, KoreSort, KoreApp, KorePattern, List<KoreApp>),
+    Axiom(List<Str>, KorePattern, List<KoreApp>),
+    Claim(List<Str>, KorePattern, List<KoreApp>),
+}
+
+pub enum KoreHead {
+    Head(Str, List<Str>),
+}
+
+pub enum KoreSort {
+    Var(Str),
+    App(Str, List<KoreSort>),
+}
+
+pub enum KoreElemVar {
+    ElemVar(Str, KoreSort),
+}
+
+pub enum KoreSetVar {
+    SetVar(Str, KoreSort),
+}
+
+pub enum KoreApp {
+    App(Str, List<KoreSort>, List<KorePattern>),
+}
+
+pub enum KorePattern {
+    ElemVar(KoreElemVar),
+    SetVar(KoreSetVar),
+    App(KoreApp),
+    StrLit(Str),
+    Top(KoreSort),
+    Bottom(KoreSort),
+    Not(KoreSort, KorePattern),
+    And(KoreSort, List<KorePattern>),
+    Or(KoreSort, List<KorePattern>),
+    Implies(KoreSort, KorePattern, KorePattern),
+    Iff(KoreSort, KorePattern, KorePattern),
+    Exists(KoreSort, KoreElemVar, KorePattern),
+    Forall(KoreSort, KoreElemVar, KorePattern),
+    Mu(KoreSetVar, KorePattern),
+    Nu(KoreSetVar, KorePattern),
+    Ceil(KoreSort, KoreSort, KorePattern),
+    Floor(KoreSort, KoreSort, KorePattern),
+    Equals(KoreSort, KoreSort, KorePattern, KorePattern),
+    In(KoreSort, KoreSort, KorePattern, KorePattern),
+    Next(KoreSort, KorePattern),
+    Rewrites(KoreSort, KorePattern, KorePattern),
+    Dv(KoreSort, Str),
+    LeftAssoc(KoreApp),
+    RightAssoc(KoreApp),
+}
+
+pub enum KoreEnd {
+    Finals(List<KorePattern>),
+    NoModel(List<Str>),
+    Open(List<Str>),
+    Undetermined(Str),
+    Unwritable(KoreSort, Str),
+    Refused(Str),
+    Unsupported(Str),
+}
+
+pub enum KoreDecision {
+    Fixed(Str),
+    Policy(Str, List<Str>),
+}
+
+pub enum KoreParam {
+    Param(Str, Str, Str, List<Str>, KoreDecision),
+}

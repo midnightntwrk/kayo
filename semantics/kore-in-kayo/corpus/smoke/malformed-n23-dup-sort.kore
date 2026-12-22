@@ -1,0 +1,11 @@
+#run N23-DUP-SORT #default () {
+Lbla{}()
+
+}
+[]
+module N23-DUP-SORT
+  sort SortA{} []
+  // SortA is declared again, as a hooked sort
+  hooked-sort SortA{} []
+  symbol Lbla{}() : SortA{} []
+endmodule []

@@ -1,0 +1,265 @@
+import ast::{KoreApp, KorePattern, KoreSort};
+import signature::{SymInfo, lit_body, subst_sort};
+import builtins_int::{Answer, HVal, bool_literal, bool_text, int_family, int_literal};
+import builtins_text::{decode_text, encode_text, text_family, text_signature};
+import builtins_bytes::{ENDIANNESS, SIGNEDNESS, bytes_family, bytes_signature};
+
+pub const INT: Str = "INT.Int";
+
+pub const BOOL: Str = "BOOL.Bool";
+
+pub const SORT_K: Str = "SortK";
+
+pub enum HookResult {
+    Value(KorePattern),
+    Undefined,
+    Held,
+    Unsupported(Str),
+    Unimplemented,
+}
+
+pub enum Arg {
+    Read(HVal),
+    Held,
+    NoDv,
+}
+
+fn ints(n: U64) -> List<Str> {
+    if n == 1 {
+        [INT]
+    } else if n == 2 {
+        [INT, INT]
+    } else {
+        [INT, INT, INT]
+    }
+}
+
+pub fn int_signature(key: Str) -> Option<(List<Str>, Str)> {
+    if key == "INT.not" || key == "INT.abs" || key == "INT.log2" {
+        Option::Some((ints(1), INT))
+    } else if key == "INT.add" || key == "INT.sub" || key == "INT.mul" || key == "INT.and" || key == "INT.or" || key == "INT.xor" || key == "INT.min" || key == "INT.max" || key == "INT.tdiv" || key == "INT.tmod" || key == "INT.ediv" || key == "INT.emod" || key == "INT.shl" || key == "INT.shr" || key == "INT.pow" {
+        Option::Some((ints(2), INT))
+    } else if key == "INT.powmod" || key == "INT.bitRange" || key == "INT.signExtendBitRange" {
+        Option::Some((ints(3), INT))
+    } else if key == "INT.eq" || key == "INT.ne" || key == "INT.lt" || key == "INT.le" || key == "INT.gt" || key == "INT.ge" {
+        Option::Some((ints(2), BOOL))
+    } else if key == "BOOL.not" {
+        Option::Some(([BOOL], BOOL))
+    } else if key == "BOOL.and" || key == "BOOL.andThen" || key == "BOOL.or" || key == "BOOL.orElse" || key == "BOOL.xor" || key == "BOOL.implies" || key == "BOOL.eq" || key == "BOOL.ne" {
+        Option::Some(([BOOL, BOOL], BOOL))
+    } else if key == "KEQUAL.eq" || key == "KEQUAL.ne" {
+        Option::Some(([SORT_K, SORT_K], BOOL))
+    } else {
+        Option::None
+    }
+}
+
+pub fn hook_signature(key: Str) -> Option<(List<Str>, Str)> {
+    match int_signature(key) {
+        Option::Some(s) => Option::Some(s),
+        Option::None => match text_signature(key) {
+            Option::Some(s) => Option::Some(s),
+            Option::None => bytes_signature(key),
+        },
+    }
+}
+
+pub fn sort_domain(sort_hooks: Map<Str, Str>, s: KoreSort) -> Option<Str> {
+    match s {
+        KoreSort::App(n, []) => Map::get(sort_hooks, n),
+        _ => Option::None,
+    }
+}
+
+fn sort_is(sort_hooks: Map<Str, Str>, s: KoreSort, want: Str) -> Bool {
+    if want == SORT_K {
+        s == KoreSort::App(SORT_K, [])
+    } else if want == ENDIANNESS || want == SIGNEDNESS {
+        match s {
+            KoreSort::App(n, []) => !Map::contains(sort_hooks, n),
+            _ => false,
+        }
+    } else {
+        sort_domain(sort_hooks, s) == Option::Some(want)
+    }
+}
+
+partial fn sorts_are(sort_hooks: Map<Str, Str>, ss: List<KoreSort>, ws: List<Str>) -> Bool {
+    match (ss, ws) {
+        ([], []) => true,
+        ([s, sr @ ..], [w, wr @ ..]) => sort_is(sort_hooks, s, w) && sorts_are(sort_hooks, sr, wr),
+        _ => false,
+    }
+}
+
+pub fn signature_passes(sort_hooks: Map<Str, Str>, info: SymInfo, key: Str) -> Bool {
+    match (info, hook_signature(key)) {
+        (SymInfo::Sym([], args, r), Option::Some((ws, w))) => sort_is(sort_hooks, r, w) && sorts_are(sort_hooks, args, ws),
+        _ => false,
+    }
+}
+
+pub fn literal_of(domain: Str, raw: Str) -> Option<HVal> {
+    let text = lit_body(raw);
+    if domain == INT {
+        match int_literal(text) {
+            Option::Some(n) => Option::Some(HVal::I(n)),
+            Option::None => Option::None,
+        }
+    } else if domain == BOOL {
+        match bool_literal(text) {
+            Option::Some(b) => Option::Some(HVal::B(b)),
+            Option::None => Option::None,
+        }
+    } else {
+        decode_text(domain, raw)
+    }
+}
+
+pub fn read_arg(sort_hooks: Map<Str, Str>, p: KorePattern) -> Arg {
+    match p {
+        KorePattern::Dv(s, raw) => match sort_domain(sort_hooks, s) {
+            Option::Some(d) => match literal_of(d, raw) {
+                Option::Some(v) => Arg::Read(v),
+                Option::None => Arg::Held,
+            },
+            Option::None => Arg::Held,
+        },
+        _ => Arg::NoDv,
+    }
+}
+
+pub fn enum_keyword(f: Str) -> Str {
+    if f == "LbllittleEndianBytes" {
+        "littleEndianBytes"
+    } else if f == "LblbigEndianBytes" {
+        "bigEndianBytes"
+    } else if f == "LblsignedBytes" {
+        "signedBytes"
+    } else if f == "LblunsignedBytes" {
+        "unsignedBytes"
+    } else {
+        ""
+    }
+}
+
+pub fn read_enum(funcs: Set<Str>, hooks: Map<Str, Str>, p: KorePattern) -> Arg {
+    match p {
+        KorePattern::App(KoreApp::App(f, [], [])) => if Set::contains(funcs, f) || Map::contains(hooks, f) {
+            Arg::NoDv
+        } else {
+            Arg::Read(HVal::E(enum_keyword(f)))
+        },
+        _ => Arg::NoDv,
+    }
+}
+
+pub partial fn read_typed(funcs: Set<Str>, hooks: Map<Str, Str>, sort_hooks: Map<Str, Str>, ws: List<Str>, ps: List<KorePattern>) -> List<Arg> {
+    match (ws, ps) {
+        ([w, wr @ ..], [p, pr @ ..]) => List::concat([if w == ENDIANNESS || w == SIGNEDNESS {
+            read_enum(funcs, hooks, p)
+        } else {
+            read_arg(sort_hooks, p)
+        }], read_typed(funcs, hooks, sort_hooks, wr, pr)),
+        _ => [],
+    }
+}
+
+pub fn summarize(reads: List<Arg>) -> Arg {
+    if List::fold(reads, false, |acc, r| acc || r == Arg::NoDv) {
+        Arg::NoDv
+    } else if List::fold(reads, false, |acc, r| acc || r == Arg::Held) {
+        Arg::Held
+    } else {
+        Arg::Read(HVal::I(0))
+    }
+}
+
+pub fn read_values(reads: List<Arg>) -> List<HVal> {
+    List::filter_map(reads, |r| match r {
+        Arg::Read(v) => Option::Some(v),
+        _ => Option::None,
+    })
+}
+
+fn quoted(text: Str) -> Str {
+    "\"" ++ text ++ "\""
+}
+
+pub fn encode(r: KoreSort, v: HVal) -> KorePattern {
+    match v {
+        HVal::I(n) => KorePattern::Dv(r, quoted(Int::to_str(n))),
+        HVal::B(b) => KorePattern::Dv(r, quoted(bool_text(b))),
+        _ => KorePattern::Dv(r, encode_text(v)),
+    }
+}
+
+fn arg_ticket(key: Str) -> Str {
+    if key == "INT.add" {
+        "add-arg"
+    } else {
+        "hook-arg"
+    }
+}
+
+pub partial fn settle(readings: Map<Str, Str>, a: Answer) -> Answer {
+    match a {
+        Answer::Choice(param, alts) => match Map::get(readings, param) {
+            Option::Some(r) => match List::fold(alts, Option::None, |acc, (name, v)| match acc {
+                Option::Some(_) => acc,
+                Option::None => if name == r {
+                    Option::Some(v)
+                } else {
+                    Option::None
+                },
+            }) {
+                Option::Some(v) => settle(readings, v),
+                Option::None => Answer::Ticket("reading:" ++ param),
+            },
+            Option::None => Answer::Ticket("reading:" ++ param),
+        },
+        _ => a,
+    }
+}
+
+pub fn answer_result(r: KoreSort, a: Answer) -> HookResult {
+    match a {
+        Answer::Val(v) => HookResult::Value(encode(r, v)),
+        Answer::NoValue => HookResult::Undefined,
+        Answer::Past => HookResult::Held,
+        Answer::Ticket(t) => HookResult::Unsupported(t),
+        Answer::Choice(p, _) => HookResult::Unsupported("reading:" ++ p),
+    }
+}
+
+fn family(key: Str, vs: List<HVal>) -> Option<Answer> {
+    match int_family(key, vs) {
+        Option::Some(a) => Option::Some(a),
+        Option::None => match text_family(key, vs) {
+            Option::Some(a) => Option::Some(a),
+            Option::None => bytes_family(key, vs),
+        },
+    }
+}
+
+pub fn call_hook(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>, sort_hooks: Map<Str, Str>, readings: Map<Str, Str>, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookResult {
+    match (Map::get(syms, f), hook_signature(key)) {
+        (Option::Some(info), Option::Some((ws, _))) => if !signature_passes(sort_hooks, info, key) {
+            HookResult::Unsupported("hook")
+        } else {
+            let r = match info {
+                SymInfo::Sym(ps, _, res) => subst_sort(ps, ss, res),
+            };
+            let reads = read_typed(funcs, hooks, sort_hooks, ws, args);
+            match summarize(reads) {
+                Arg::NoDv => HookResult::Unsupported(arg_ticket(key)),
+                Arg::Held => HookResult::Held,
+                Arg::Read(_) => match family(key, read_values(reads)) {
+                    Option::Some(a) => answer_result(r, settle(readings, a)),
+                    Option::None => HookResult::Unsupported("hook"),
+                },
+            }
+        },
+        _ => HookResult::Unimplemented,
+    }
+}

@@ -1,0 +1,14 @@
+#run N23-DUP-MODULE #default () {
+Lbla{}()
+
+}
+[]
+module N23-DUP-MODULE
+  sort SortA{} []
+  symbol Lbla{}() : SortA{} []
+endmodule []
+// a second module of the same name, declaring other names
+module N23-DUP-MODULE
+  sort SortB{} []
+  symbol Lblb{}() : SortB{} []
+endmodule []

@@ -1792,6 +1792,7 @@ impl LrStack for CactusCursor<'_, '_> {
 
 /// Bounded Diekmann & Tratt CPCT+ minimal-cost repair search over `(state_stack, byte_pos)` pairs
 /// using the compiled dense runtime (cost <= 3, expanded nodes <= 500, cactus arena <= 64k).
+#[expect(clippy::too_many_lines, reason = "bounded BFS CPCT+ repair search over insert/delete/shift")]
 fn find_cpct_repair(
     rt: &CompiledGrammarRuntime,
     state_stack: &[usize],
@@ -3990,12 +3991,12 @@ grammar SlashG: SlashLex <-> Expr {
         let g = first_grammar(src);
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "/ 1"),
-            None,
+            Vec::<String>::new(),
             "stray single `/` must NOT be misclassified as unterminated `/*` block comment"
         );
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "/* unclosed"),
-            Some("comment_0".to_owned()),
+            vec!["comment_0".to_owned()],
             "actual `/*` opener MUST still classify as `comment_0`"
         );
     }
@@ -4164,7 +4165,7 @@ grammar SharedG: SharedLex <-> Root {
         };
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, after_c as usize, "!"),
-            Some("BangIdent".to_owned()),
+            vec!["BangIdent".to_owned()],
             "state-active 1-byte token prefix must not be suppressed by a literal active only in another state"
         );
     }
@@ -4205,12 +4206,12 @@ grammar R3G: R3Lex <-> Root {
         // 2. Longest-walked tie-breaking: on `"/* unclosed"`, Block (comment_1, len 11) beats Line (comment_0, len 1).
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "/* unclosed"),
-            Some("comment_1".to_owned())
+            vec!["comment_1".to_owned()]
         );
         // 3. Generalized multi-byte comment prefix: OCaml `(* unclosed` is admitted even though `(` is a literal!
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "(* unclosed"),
-            Some("comment_2".to_owned())
+            vec!["comment_2".to_owned()]
         );
         // 4. Longest-walked token tie-breaking: after `"h"`, on `"0x"`, Hex (walked=2) beats Bin (walked=1).
         let h_tid = rt.table.cfg.lit_to_term["h"];
@@ -4219,7 +4220,7 @@ grammar R3G: R3Lex <-> Root {
         };
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, after_h as usize, "0x"),
-            Some("Hex".to_owned())
+            vec!["Hex".to_owned()]
         );
         // 5. Pure whitespace matched by combined ws/comment skip DFA must NOT mark ws_comment_overlap!
         assert!(
@@ -4271,7 +4272,7 @@ grammar MG: MLex <-> E {
         let g = first_grammar(src);
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "-"),
-            Some("comment_0".to_owned()),
+            vec!["comment_0".to_owned()],
             "unshadowed `-` opener in `//|--` must admit `comment_0` even though `/` is a literal"
         );
 
@@ -4290,14 +4291,14 @@ grammar QG: QLex <-> Q {
         let qg = first_grammar(non_ascii_src);
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&qg, 0, "«unclosed"),
-            Some("Quoted".to_owned()),
+            vec!["Quoted".to_owned()],
             "non-ASCII token opener must be admitted in non_accepting_prefix_allowed"
         );
         // Round-7 P1-2: unrelated non-ASCII char sharing leading UTF-8 byte `0xC2` (`§` = `[0xC2, 0xA7]`)
         // must NOT match mid-UTF-8 byte of `«` (`[0xC2, 0xAB]`).
         assert_eq!(
             crate::lang::cst_runtime::grammar_classify_lex_prefix(&qg, 0, "§"),
-            None,
+            Vec::<String>::new(),
             "mid-UTF-8 partial byte walk must NOT falsely classify unrelated Unicode char"
         );
 

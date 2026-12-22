@@ -1,0 +1,16 @@
+#run MAIN #default () {
+Lblc{}(Lblsconcat{}(Lblsconcat{}(Lblitem{}(b{}()), Lblitem{}(ab{}())), Lblitem{}(a{}())))
+}
+[]
+module MAIN
+  sort SortS{} []
+  sort SortKItem{} []
+  hooked-sort SortT{} [concat{}(Lblsconcat{}()), element{}(Lblitem{}()), hook{}("SET.Set"), unit{}(Lblsunit{}())]
+  symbol Lblc{}(SortT{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol a{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  symbol ab{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  symbol b{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblsunit{}() : SortT{} [function{}(), functional{}(), hook{}("SET.unit"), total{}()]
+  hooked-symbol Lblitem{}(SortKItem{}) : SortT{} [function{}(), functional{}(), hook{}("SET.element"), total{}()]
+  hooked-symbol Lblsconcat{}(SortT{}, SortT{}) : SortT{} [function{}(), hook{}("SET.concat"), idem{}()]
+endmodule []

@@ -120,19 +120,19 @@ pub fn grammar_tables_digest(g: &CoreGrammar) -> [u8; 32] {
 #[cfg(test)]
 #[must_use]
 pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
-    encode_kayo_lang_tables_as(g, MAGIC)
+    encode_kayo_lang_tables_as(g, *MAGIC)
 }
 
 /// Encodes `g` as `magic` (`KLT4`, or the legacy `KLT3` layout without section 14).
 #[cfg(test)]
 #[must_use]
 #[expect(clippy::too_many_lines, reason = "compact self-contained binary encoder")]
-fn encode_kayo_lang_tables_as(g: &CoreGrammar, magic: &[u8; 4]) -> Vec<u8> {
+fn encode_kayo_lang_tables_as(g: &CoreGrammar, magic: [u8; 4]) -> Vec<u8> {
     let rt = g.runtime_cache.runtime(g);
     let table = &rt.table;
     let mut out = Vec::with_capacity(40_960);
 
-    out.extend_from_slice(magic);
+    out.extend_from_slice(&magic);
     out.extend_from_slice(&grammar_tables_digest(g));
     write_str(&mut out, &g.fmt_policy_blake3());
 
@@ -335,7 +335,7 @@ fn encode_kayo_lang_tables_as(g: &CoreGrammar, magic: &[u8; 4]) -> Vec<u8> {
     }
 
     // 14. Per-state chain-class terminal sets (`KLT4`, row-deduplicated, delta-packed tids)
-    if magic == MAGIC {
+    if magic == *MAGIC {
         let chain_terms = build_chain_class_terms(table);
         let mut unique_sets: Vec<&Vec<u16>> = Vec::new();
         let mut set_ids: BTreeMap<&Vec<u16>, u32> = BTreeMap::new();
@@ -837,7 +837,7 @@ mod tests {
         // A committed legacy `KLT3` blob stays valid until regenerated: it must equal the `KLT3`
         // layout of the same grammar, and its decode recomputes chain classes from the table.
         let committed_expected = if KAYO_LANG_TABLES_BIN.starts_with(MAGIC_KLT3) {
-            encode_kayo_lang_tables_as(kayo_lang, MAGIC_KLT3)
+            encode_kayo_lang_tables_as(kayo_lang, *MAGIC_KLT3)
         } else {
             encoded.clone()
         };
@@ -906,7 +906,7 @@ mod tests {
             .find(|g| g.name == "KayoLang")
             .expect("KayoLang grammar");
         let v4 = decode_kayo_lang_tables(&encode_kayo_lang_tables(kayo_lang)).expect("KLT4");
-        let v3 = decode_kayo_lang_tables(&encode_kayo_lang_tables_as(kayo_lang, MAGIC_KLT3))
+        let v3 = decode_kayo_lang_tables(&encode_kayo_lang_tables_as(kayo_lang, *MAGIC_KLT3))
             .expect("KLT3");
         let embedded = decode_kayo_lang_tables(KAYO_LANG_TABLES_BIN).expect("embedded");
         let fresh = kayo_lang.runtime_cache.runtime(kayo_lang);

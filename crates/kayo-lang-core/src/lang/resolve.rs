@@ -526,7 +526,7 @@ impl<'a> Declarations<'a> {
         let methods = self
             .methods
             .iter()
-            .filter(|((owner, method), _)| *owner == base && !removed(*method))
+            .filter(|((owner, method), _)| *owner == base && !removed(method))
             .map(|((_, method), t)| ((name, *method), t.clone()))
             .collect::<Vec<_>>();
         for (k, t) in methods {
@@ -535,7 +535,7 @@ impl<'a> Declarations<'a> {
         let rules = self
             .rules
             .iter()
-            .filter(|((owner, method), _)| *owner == base && !removed(*method))
+            .filter(|((owner, method), _)| *owner == base && !removed(method))
             .map(|((_, method), &r)| ((name, *method), r))
             .collect::<Vec<_>>();
         for (k, r) in rules {

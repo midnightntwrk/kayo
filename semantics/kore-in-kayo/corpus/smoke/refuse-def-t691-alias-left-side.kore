@@ -1,0 +1,6 @@
+[]
+module M
+  sort S{} []
+  symbol p{}(S{}, S{}) : S{} []
+  alias a{}(S{}) : S{} where a{}(\left-assoc{}(p{}())) := X:S{} []
+endmodule []

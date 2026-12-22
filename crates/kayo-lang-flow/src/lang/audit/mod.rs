@@ -659,6 +659,10 @@ pub struct ObligationRow {
     /// `Obligation × Leg` never string-parses formatted display strings!).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub witness_cases: Vec<String>,
+    /// True when corpus minimization must pin every witness case individually (e.g. conjunctive
+    /// `query` with explicit `cases = [...]` or `min_hits >= 2`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin_all_witnesses: bool,
 }
 
 /// One graded entry from a sibling `MUTATIONS.toml` catalog.

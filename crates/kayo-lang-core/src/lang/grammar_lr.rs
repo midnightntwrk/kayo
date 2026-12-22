@@ -150,10 +150,769 @@ pub fn validate_regex_pattern(pattern: &str, haystack: Option<&str>) -> Result<b
     Ok(hit.is_some())
 }
 
+const MAX_PORTABLE_REPEAT: u64 = 256;
+const MAX_PORTABLE_NODES: usize = 2048;
+
+const fn is_portable_escapeable_ascii(b: u8) -> bool {
+    b < 128 && !b.is_ascii_alphanumeric() && b != b'<' && b != b'>'
+}
+
+const fn portable_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn parse_portable_escape_byte(bytes: &[u8], idx: usize) -> Option<(u8, usize)> {
+    let &b = bytes.get(idx)?;
+    match b {
+        b'n' => Some((b'\n', idx + 1)),
+        b'r' => Some((b'\r', idx + 1)),
+        b't' => Some((b'\t', idx + 1)),
+        b'f' => Some((0x0C, idx + 1)),
+        b'v' => Some((0x0B, idx + 1)),
+        b'a' => Some((0x07, idx + 1)),
+        b'x' => {
+            let hi = portable_hex_nibble(*bytes.get(idx + 1)?)?;
+            let lo = portable_hex_nibble(*bytes.get(idx + 2)?)?;
+            Some((hi * 16 + lo, idx + 3))
+        }
+        _ if is_portable_escapeable_ascii(b) => Some((b, idx + 1)),
+        _ => None,
+    }
+}
+
+fn emit_portable_byte(out: &mut String, b: u8, ci: bool) {
+    use std::fmt::Write as _;
+    if ci && b.is_ascii_alphabetic() {
+        let up = b.to_ascii_uppercase() as char;
+        let lo = b.to_ascii_lowercase() as char;
+        let _ = write!(out, "[{up}{lo}]");
+    } else if b < 128 {
+        let _ = write!(out, "\\x{b:02x}");
+    } else {
+        out.push(char::from(b));
+    }
+}
+
+fn emit_ascii_bitmap_ranges(out: &mut String, allowed: &[bool; 128]) {
+    use std::fmt::Write as _;
+    let mut b = 0usize;
+    while b < 128 {
+        if !allowed[b] {
+            b += 1;
+            continue;
+        }
+        let lo = b;
+        while b + 1 < 128 && allowed[b + 1] {
+            b += 1;
+        }
+        if lo == b {
+            let _ = write!(out, "\\x{lo:02x}");
+        } else {
+            let _ = write!(out, "\\x{lo:02x}-\\x{b:02x}");
+        }
+        b += 1;
+    }
+}
+
+struct PortableShorthand {
+    ranges: &'static [(u8, u8)],
+    ws: bool,
+    non_ws: bool,
+}
+
+const fn portable_class_shorthand(b: u8) -> Option<PortableShorthand> {
+    match b {
+        b'd' => Some(PortableShorthand {
+            ranges: &[(b'0', b'9')],
+            ws: false,
+            non_ws: false,
+        }),
+        b'D' => Some(PortableShorthand {
+            ranges: &[(0, b'0' - 1), (b'9' + 1, 127)],
+            ws: false,
+            non_ws: false,
+        }),
+        b'w' => Some(PortableShorthand {
+            ranges: &[(b'0', b'9'), (b'A', b'Z'), (b'_', b'_'), (b'a', b'z')],
+            ws: false,
+            non_ws: false,
+        }),
+        b'W' => Some(PortableShorthand {
+            ranges: &[
+                (0, b'0' - 1),
+                (b'9' + 1, b'A' - 1),
+                (b'Z' + 1, b'_' - 1),
+                (b'_' + 1, b'a' - 1),
+                (b'z' + 1, 127),
+            ],
+            ws: false,
+            non_ws: false,
+        }),
+        b's' => Some(PortableShorthand {
+            ranges: &[(9, 13), (32, 32)],
+            ws: true,
+            non_ws: false,
+        }),
+        b'S' => Some(PortableShorthand {
+            ranges: &[(0, 8), (14, 31), (33, 127)],
+            ws: false,
+            non_ws: true,
+        }),
+        _ => None,
+    }
+}
+
+fn portable_class_set_op(bytes: &[u8], idx: usize) -> bool {
+    matches!(
+        (bytes.get(idx), bytes.get(idx + 1)),
+        (Some(b'-'), Some(b'-')) | (Some(b'&'), Some(b'&')) | (Some(b'~'), Some(b'~'))
+    )
+}
+
+fn portable_class_range_hi(bytes: &[u8], pos: usize) -> Option<(u8, usize)> {
+    let &b = bytes.get(pos)?;
+    if b == b'\\' {
+        let &nb = bytes.get(pos + 1)?;
+        if portable_class_shorthand(nb).is_some() {
+            return None;
+        }
+        parse_portable_escape_byte(bytes, pos + 1)
+    } else if b == b'[' || portable_class_set_op(bytes, pos) || b >= 128 {
+        None
+    } else {
+        Some((b, pos + 1))
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exact mirror of self-hosted eval_base.kayo character-class dialect"
+)]
+fn normalize_portable_class(
+    pattern: &str,
+    bytes: &[u8],
+    start: usize,
+    ci: bool,
+) -> Result<(String, usize), String> {
+    let len = bytes.len();
+    let (neg, mut idx) = if bytes.get(start) == Some(&b'^') {
+        (true, start + 1)
+    } else {
+        (false, start)
+    };
+    let mut first = true;
+    let mut has_any_ascii = false;
+    let mut ascii = [false; 128];
+    let mut has_shorthand = false;
+    let mut has_ws = false;
+    let mut has_non_ws = false;
+    let mut mb_chars = String::new();
+
+    while idx < len {
+        let b = bytes[idx];
+        if (!first || has_any_ascii || !mb_chars.is_empty()) && b == b']' {
+            if ci {
+                let mut folded = ascii;
+                for c in b'a'..=b'z' {
+                    if ascii[usize::from(c)] {
+                        folded[usize::from(c - 32)] = true;
+                    }
+                }
+                for c in b'A'..=b'Z' {
+                    if ascii[usize::from(c)] {
+                        folded[usize::from(c + 32)] = true;
+                    }
+                }
+                ascii = folded;
+            }
+            let mut cls = String::new();
+            if neg {
+                if has_shorthand {
+                    let mut inv = [false; 128];
+                    for (i, slot) in inv.iter_mut().enumerate() {
+                        *slot = !ascii[i];
+                    }
+                    if inv.iter().any(|&v| v) {
+                        cls.push('[');
+                        emit_ascii_bitmap_ranges(&mut cls, &inv);
+                        cls.push(']');
+                    } else {
+                        cls.push_str(r"[^\x00-\u{10FFFF}]");
+                    }
+                } else {
+                    cls.push_str("[^");
+                    emit_ascii_bitmap_ranges(&mut cls, &ascii);
+                    cls.push_str(&mb_chars);
+                    cls.push(']');
+                }
+            } else {
+                let any_pos = ascii.iter().any(|&v| v);
+                if !any_pos && mb_chars.is_empty() && !has_ws && !has_non_ws {
+                    cls.push_str(r"[^\x00-\u{10FFFF}]");
+                } else {
+                    cls.push('[');
+                    emit_ascii_bitmap_ranges(&mut cls, &ascii);
+                    cls.push_str(&mb_chars);
+                    if has_ws {
+                        cls.push_str(r"\s");
+                    }
+                    if has_non_ws {
+                        cls.push_str(r"\S");
+                    }
+                    cls.push(']');
+                }
+            }
+            return Ok((cls, idx + 1));
+        }
+        if first && b == b']' {
+            ascii[usize::from(b']')] = true;
+            has_any_ascii = true;
+            first = false;
+            idx += 1;
+        } else if first && b == b'-' {
+            ascii[usize::from(b'-')] = true;
+            has_any_ascii = true;
+            idx += 1;
+        } else if b == b'[' || portable_class_set_op(bytes, idx) {
+            return Err(format!(
+                "unsupported character class operator in token regex `{pattern}`"
+            ));
+        } else if b == b'\\' {
+            let &nb = bytes
+                .get(idx + 1)
+                .ok_or_else(|| format!("unterminated escape in token regex `{pattern}`"))?;
+            if let Some(sh) = portable_class_shorthand(nb) {
+                if bytes.get(idx + 2) == Some(&b'-')
+                    && bytes.get(idx + 3).is_some_and(|&c| c != b']')
+                {
+                    return Err(format!(
+                        "invalid shorthand range in token regex `{pattern}`"
+                    ));
+                }
+                for &(lo, hi) in sh.ranges {
+                    for c in lo..=hi {
+                        ascii[usize::from(c)] = true;
+                    }
+                }
+                has_any_ascii = true;
+                has_shorthand = true;
+                has_ws |= sh.ws;
+                has_non_ws |= sh.non_ws;
+                first = false;
+                idx += 2;
+            } else {
+                let (lo, after_lo) = parse_portable_escape_byte(bytes, idx + 1).ok_or_else(
+                    || format!("unsupported escape in character class of `{pattern}`"),
+                )?;
+                if lo >= 128 {
+                    if bytes.get(after_lo) == Some(&b'-')
+                        && bytes.get(after_lo + 1).is_some_and(|&c| c != b']')
+                    {
+                        return Err(format!(
+                            "unsupported non-ASCII range in character class of `{pattern}`"
+                        ));
+                    }
+                    mb_chars.push(char::from(lo));
+                    first = false;
+                    idx = after_lo;
+                } else if bytes.get(after_lo) == Some(&b'-')
+                    && bytes.get(after_lo + 1).is_some_and(|&c| c != b']')
+                {
+                    if bytes.get(after_lo + 1) == Some(&b'-') {
+                        return Err(format!(
+                            "unsupported `--` operator in character class of `{pattern}`"
+                        ));
+                    }
+                    let (hi, after_hi) = portable_class_range_hi(bytes, after_lo + 1)
+                        .ok_or_else(|| format!("invalid class range in token regex `{pattern}`"))?;
+                    if hi < lo || hi >= 128 {
+                        return Err(format!("invalid class range in token regex `{pattern}`"));
+                    }
+                    for c in lo..=hi {
+                        ascii[usize::from(c)] = true;
+                    }
+                    has_any_ascii = true;
+                    first = false;
+                    idx = after_hi;
+                } else {
+                    ascii[usize::from(lo)] = true;
+                    has_any_ascii = true;
+                    first = false;
+                    idx = after_lo;
+                }
+            }
+        } else if b >= 128 {
+            let ch = pattern[idx..]
+                .chars()
+                .next()
+                .ok_or_else(|| format!("invalid UTF-8 in token regex `{pattern}`"))?;
+            let after_mb = idx + ch.len_utf8();
+            if bytes.get(after_mb) == Some(&b'-')
+                && bytes.get(after_mb + 1).is_some_and(|&c| c != b']')
+            {
+                return Err(format!(
+                    "unsupported non-ASCII range in character class of `{pattern}`"
+                ));
+            }
+            mb_chars.push(ch);
+            first = false;
+            idx = after_mb;
+        } else {
+            let after_lo = idx + 1;
+            if bytes.get(after_lo) == Some(&b'-')
+                && bytes.get(after_lo + 1).is_some_and(|&c| c != b']')
+            {
+                if bytes.get(after_lo + 1) == Some(&b'-') {
+                    return Err(format!(
+                        "unsupported `--` operator in character class of `{pattern}`"
+                    ));
+                }
+                let (hi, after_hi) = portable_class_range_hi(bytes, after_lo + 1)
+                    .ok_or_else(|| format!("invalid class range in token regex `{pattern}`"))?;
+                if hi < b || hi >= 128 {
+                    return Err(format!("invalid class range in token regex `{pattern}`"));
+                }
+                for c in b..=hi {
+                    ascii[usize::from(c)] = true;
+                }
+                has_any_ascii = true;
+                first = false;
+                idx = after_hi;
+            } else {
+                ascii[usize::from(b)] = true;
+                has_any_ascii = true;
+                first = false;
+                idx = after_lo;
+            }
+        }
+    }
+    Err(format!("unterminated character class in token regex `{pattern}`"))
+}
+
+enum PortableGroupHeader {
+    Scoped(bool, bool, usize),
+    Inline(bool, bool, usize),
+}
+
+fn parse_portable_named_group(bytes: &[u8], mut idx: usize, pattern: &str) -> Result<usize, String> {
+    let mut saw = false;
+    while let Some(&b) = bytes.get(idx) {
+        if b == b'>' {
+            if saw {
+                return Ok(idx + 1);
+            }
+            return Err(format!("empty capture group name in token regex `{pattern}`"));
+        }
+        let ok = if saw {
+            b.is_ascii_alphanumeric() || b == b'_'
+        } else {
+            b.is_ascii_alphabetic() || b == b'_'
+        };
+        if !ok {
+            return Err(format!(
+                "invalid capture group name in token regex `{pattern}`"
+            ));
+        }
+        saw = true;
+        idx += 1;
+    }
+    Err(format!(
+        "unterminated capture group name in token regex `{pattern}`"
+    ))
+}
+
+fn parse_portable_flags(
+    bytes: &[u8],
+    mut idx: usize,
+    mut ci: bool,
+    mut dot_nl: bool,
+    pattern: &str,
+) -> Result<PortableGroupHeader, String> {
+    let mut neg = false;
+    let mut saw_any = false;
+    let mut saw_after_neg = false;
+    while let Some(&b) = bytes.get(idx) {
+        match b {
+            b':' => {
+                if saw_any && (!neg || saw_after_neg) {
+                    return Ok(PortableGroupHeader::Scoped(ci, dot_nl, idx + 1));
+                }
+                return Err(format!("invalid group flags in token regex `{pattern}`"));
+            }
+            b')' => {
+                if saw_any && (!neg || saw_after_neg) {
+                    return Ok(PortableGroupHeader::Inline(ci, dot_nl, idx + 1));
+                }
+                return Err(format!("invalid inline flags in token regex `{pattern}`"));
+            }
+            b'-' if !neg => {
+                neg = true;
+                saw_after_neg = false;
+            }
+            b'i' => {
+                ci = !neg;
+                saw_any = true;
+                saw_after_neg |= neg;
+            }
+            b's' => {
+                dot_nl = !neg;
+                saw_any = true;
+                saw_after_neg |= neg;
+            }
+            b'u' if !neg => {
+                saw_any = true;
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported regex flag `{}` in token regex `{pattern}`",
+                    char::from(b)
+                ));
+            }
+        }
+        idx += 1;
+    }
+    Err(format!("unterminated group header in token regex `{pattern}`"))
+}
+
+fn parse_portable_u64(bytes: &[u8], mut idx: usize) -> Option<(u64, bool, usize)> {
+    let mut acc = 0u64;
+    let mut saw = false;
+    let mut overflow = false;
+    while let Some(&b) = bytes.get(idx) {
+        if b.is_ascii_digit() {
+            let d = u64::from(b - b'0');
+            if overflow || acc > MAX_PORTABLE_REPEAT {
+                acc = MAX_PORTABLE_REPEAT;
+                overflow = true;
+            } else {
+                let v = acc * 10 + d;
+                if v > MAX_PORTABLE_REPEAT {
+                    acc = MAX_PORTABLE_REPEAT;
+                    overflow = true;
+                } else {
+                    acc = v;
+                }
+            }
+            saw = true;
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    saw.then_some((acc, overflow, idx))
+}
+
+fn parse_portable_brace_quant(
+    bytes: &[u8],
+    idx: usize,
+    pattern: &str,
+) -> Result<(u64, Option<u64>, usize), String> {
+    let (min_n, min_over, pos1) = parse_portable_u64(bytes, idx)
+        .ok_or_else(|| format!("invalid brace quantifier in token regex `{pattern}`"))?;
+    match bytes.get(pos1) {
+        Some(&b'}') => {
+            if min_over {
+                Err(format!(
+                    "repeat count exceeds portable limit ({MAX_PORTABLE_REPEAT}) in `{pattern}`"
+                ))
+            } else {
+                Ok((min_n, Some(min_n), pos1 + 1))
+            }
+        }
+        Some(&b',') => {
+            let pos2 = pos1 + 1;
+            if bytes.get(pos2) == Some(&b'}') {
+                if min_over {
+                    Err(format!(
+                        "repeat count exceeds portable limit ({MAX_PORTABLE_REPEAT}) in `{pattern}`"
+                    ))
+                } else {
+                    Ok((min_n, None, pos2 + 1))
+                }
+            } else {
+                let (max_n, max_over, pos3) = parse_portable_u64(bytes, pos2)
+                    .ok_or_else(|| format!("invalid brace quantifier in token regex `{pattern}`"))?;
+                if bytes.get(pos3) != Some(&b'}') || min_over || max_over || max_n < min_n {
+                    Err(format!(
+                        "invalid or oversized brace quantifier in token regex `{pattern}`"
+                    ))
+                } else {
+                    Ok((min_n, Some(max_n), pos3 + 1))
+                }
+            }
+        }
+        _ => Err(format!("invalid brace quantifier in token regex `{pattern}`")),
+    }
+}
+
+/// Validates and normalizes `pattern` into the exact portable Kayo token-regex dialect shared
+/// bit-for-bit across Rust `CoreEval`, CST, Native, Lean 4, and self-hosted `eval_base.kayo`:
+/// - ASCII-only `(?i)` case folding (preventing Unicode Kelvin/long-s mismatches),
+/// - ASCII `\d`/`\D`/`\w`/`\W` and Unicode `White_Space` `\s`/`\S`,
+/// - negated character classes with shorthands restricted to ASCII,
+/// - rejects non-portable PCRE/Unicode-property constructs (`\p`, `[[:alpha:]]`, `\u`, `\x{`,
+///   class set ops `--`/`&&`/`~~`, nested `[`, unsupported flags `(?m)`/`(?x)`/`(?U)`/`(?-u)`,
+///   repeat counts `> 256`, or expanded node counts `> 2048`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "single-pass portable token-regex validator and normalizer matching eval_base.kayo"
+)]
+fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
+    use std::fmt::Write as _;
+
+    let bytes = pattern.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + 16);
+    let mut idx = 0usize;
+    let mut ci = false;
+    let mut dot_nl = false;
+    let mut last_nodes: Option<usize> = None;
+    let mut group_nodes: usize = 0;
+    let mut stack: Vec<(bool, bool, usize)> = Vec::new();
+
+    while idx < len {
+        let b = bytes[idx];
+        match b {
+            b'|' => {
+                out.push('|');
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = None;
+                idx += 1;
+            }
+            b'(' => {
+                if bytes.get(idx + 1) == Some(&b'?') {
+                    if bytes.get(idx + 2) == Some(&b':') {
+                        stack.push((ci, dot_nl, group_nodes));
+                        group_nodes = 0;
+                        last_nodes = None;
+                        out.push_str("(?:");
+                        idx += 3;
+                    } else if bytes.get(idx + 2) == Some(&b'P') && bytes.get(idx + 3) == Some(&b'<') {
+                        let next_idx = parse_portable_named_group(bytes, idx + 4, pattern)?;
+                        stack.push((ci, dot_nl, group_nodes));
+                        group_nodes = 0;
+                        last_nodes = None;
+                        out.push_str("(?:");
+                        idx = next_idx;
+                    } else if bytes.get(idx + 2) == Some(&b'<') {
+                        let next_idx = parse_portable_named_group(bytes, idx + 3, pattern)?;
+                        stack.push((ci, dot_nl, group_nodes));
+                        group_nodes = 0;
+                        last_nodes = None;
+                        out.push_str("(?:");
+                        idx = next_idx;
+                    } else {
+                        match parse_portable_flags(bytes, idx + 2, ci, dot_nl, pattern)? {
+                            PortableGroupHeader::Scoped(ci2, dot2, next_idx) => {
+                                stack.push((ci, dot_nl, group_nodes));
+                                ci = ci2;
+                                dot_nl = dot2;
+                                group_nodes = 0;
+                                last_nodes = None;
+                                out.push_str("(?:");
+                                idx = next_idx;
+                            }
+                            PortableGroupHeader::Inline(ci2, dot2, next_idx) => {
+                                ci = ci2;
+                                dot_nl = dot2;
+                                last_nodes = None;
+                                idx = next_idx;
+                            }
+                        }
+                    }
+                } else {
+                    stack.push((ci, dot_nl, group_nodes));
+                    group_nodes = 0;
+                    last_nodes = None;
+                    out.push_str("(?:");
+                    idx += 1;
+                }
+            }
+            b')' => {
+                let (outer_ci, outer_dot, outer_nodes) = stack
+                    .pop()
+                    .ok_or_else(|| format!("unmatched `)` in token regex `{pattern}`"))?;
+                let inner = group_nodes.max(1);
+                ci = outer_ci;
+                dot_nl = outer_dot;
+                group_nodes = outer_nodes.saturating_add(inner);
+                last_nodes = Some(inner);
+                out.push(')');
+                idx += 1;
+            }
+            b'*' | b'+' | b'?' => {
+                let unit = last_nodes.ok_or_else(|| {
+                    format!("quantifier missing target atom in token regex `{pattern}`")
+                })?;
+                out.push(char::from(b));
+                let mut next_idx = idx + 1;
+                if bytes.get(next_idx) == Some(&b'?') {
+                    out.push('?');
+                    next_idx += 1;
+                }
+                let q_nodes = unit.saturating_add(1);
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = Some(q_nodes);
+                idx = next_idx;
+            }
+            b'{' => {
+                let unit = last_nodes.ok_or_else(|| {
+                    format!("brace quantifier missing target atom in token regex `{pattern}`")
+                })?;
+                let (min_n, max_n, after_q) = parse_portable_brace_quant(bytes, idx + 1, pattern)?;
+                let copies = match max_n {
+                    None => usize::try_from(min_n + 1).unwrap_or(usize::MAX),
+                    Some(m) => usize::try_from(m.max(min_n)).unwrap_or(usize::MAX),
+                };
+                if unit > MAX_PORTABLE_NODES
+                    || (copies > 0 && unit.saturating_mul(copies) > MAX_PORTABLE_NODES)
+                {
+                    return Err(format!(
+                        "brace quantifier exceeds portable expansion limit in `{pattern}`"
+                    ));
+                }
+                match max_n {
+                    None => {
+                        let _ = write!(out, "{{{min_n},}}");
+                    }
+                    Some(m) if m == min_n => {
+                        let _ = write!(out, "{{{min_n}}}");
+                    }
+                    Some(m) => {
+                        let _ = write!(out, "{{{min_n},{m}}}");
+                    }
+                }
+                let mut next_idx = after_q;
+                if bytes.get(next_idx) == Some(&b'?') {
+                    out.push('?');
+                    next_idx += 1;
+                }
+                let expanded = unit.saturating_mul(copies.max(1));
+                group_nodes = group_nodes.saturating_add(expanded);
+                last_nodes = Some(expanded);
+                idx = next_idx;
+            }
+            b'[' => {
+                let (cls, after_c) = normalize_portable_class(pattern, bytes, idx + 1, ci)?;
+                out.push_str(&cls);
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = Some(1);
+                idx = after_c;
+            }
+            b'\\' => {
+                let &esc = bytes
+                    .get(idx + 1)
+                    .ok_or_else(|| format!("trailing `\\` in token regex `{pattern}`"))?;
+                match esc {
+                    b'A' => {
+                        out.push_str(r"\A");
+                        idx += 2;
+                    }
+                    b'z' => {
+                        out.push_str(r"\z");
+                        idx += 2;
+                    }
+                    b'b' => {
+                        out.push_str(r"\b");
+                        idx += 2;
+                    }
+                    b'B' => {
+                        out.push_str(r"\B");
+                        idx += 2;
+                    }
+                    b'd' => {
+                        out.push_str("[0-9]");
+                        idx += 2;
+                    }
+                    b'D' => {
+                        out.push_str(r"[\x00-\x2f\x3a-\x7f]");
+                        idx += 2;
+                    }
+                    b'w' => {
+                        out.push_str("[0-9A-Za-z_]");
+                        idx += 2;
+                    }
+                    b'W' => {
+                        out.push_str(r"[\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f]");
+                        idx += 2;
+                    }
+                    b's' => {
+                        out.push_str(r"\s");
+                        idx += 2;
+                    }
+                    b'S' => {
+                        out.push_str(r"\S");
+                        idx += 2;
+                    }
+                    _ => {
+                        let (eb, after_e) = parse_portable_escape_byte(bytes, idx + 1)
+                            .ok_or_else(|| {
+                                format!("unsupported escape `\\{}` in token regex `{pattern}`", char::from(esc))
+                            })?;
+                        emit_portable_byte(&mut out, eb, ci);
+                        idx = after_e;
+                    }
+                }
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = Some(1);
+            }
+            b'.' => {
+                if dot_nl {
+                    out.push_str("(?s:.)");
+                } else {
+                    out.push('.');
+                }
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = Some(1);
+                idx += 1;
+            }
+            b'^' => {
+                out.push_str(r"\A");
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = Some(1);
+                idx += 1;
+            }
+            b'$' => {
+                out.push_str(r"\z");
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = Some(1);
+                idx += 1;
+            }
+            _ if b < 128 => {
+                emit_portable_byte(&mut out, b, ci);
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = Some(1);
+                idx += 1;
+            }
+            _ => {
+                let ch = pattern[idx..]
+                    .chars()
+                    .next()
+                    .ok_or_else(|| format!("invalid UTF-8 in token regex `{pattern}`"))?;
+                out.push(ch);
+                group_nodes = group_nodes.saturating_add(1);
+                last_nodes = Some(1);
+                idx += ch.len_utf8();
+            }
+        }
+    }
+
+    if !stack.is_empty() {
+        return Err(format!("unclosed `(` in token regex `{pattern}`"));
+    }
+    Ok(out)
+}
+
 /// Compile a regex `pattern` into a deterministic, self-contained [`TokenDfa`].
 ///
 /// # Errors
-/// Returns an error message when `pattern` is not a valid regex or exceeds the DFA state cap.
+/// Returns an error message when `pattern` is not a valid portable token regex or exceeds the DFA
+/// state cap.
 pub fn compile_token_dfa(pattern: &str) -> Result<TokenDfa, String> {
     use regex_automata::hybrid::dfa::{self, DFA};
     use regex_automata::{Anchored, Input};
@@ -162,7 +921,8 @@ pub fn compile_token_dfa(pattern: &str) -> Result<TokenDfa, String> {
     if pattern.is_empty() {
         return Err("empty token regex pattern".to_owned());
     }
-    let anchored_pat = format!(r"\A(?:{pattern})\z");
+    let normalized = normalize_portable_token_regex(pattern)?;
+    let anchored_pat = format!(r"\A(?:{normalized})\z");
     let dfa = DFA::builder()
         .configure(dfa::Config::new().unicode_word_boundary(true))
         .build(&anchored_pat)

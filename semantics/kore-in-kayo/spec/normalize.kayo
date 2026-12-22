@@ -1,0 +1,152 @@
+import ast::{KoreApp, KoreModule, KorePattern, KoreSentence, KoreSort};
+import pretty::{print_lit};
+import signature::{children};
+
+pub const T691: Str = "kk:t691-assoc-chain";
+
+pub fn junction(conj: Bool, s: KoreSort, ps: List<KorePattern>) -> KorePattern {
+    let unit = if conj {
+        KorePattern::Top(s)
+    } else {
+        KorePattern::Bottom(s)
+    };
+    match ps {
+        [] => unit,
+        [p] => if conj {
+            KorePattern::And(s, [p, unit])
+        } else {
+            KorePattern::Or(s, [p, unit])
+        },
+        _ => chain_junction(conj, s, ps),
+    }
+}
+
+partial fn chain_junction(conj: Bool, s: KoreSort, ps: List<KorePattern>) -> KorePattern {
+    match ps {
+        [] => if conj {
+            KorePattern::Top(s)
+        } else {
+            KorePattern::Bottom(s)
+        },
+        [p] => p,
+        [p, rest @ ..] => if conj {
+            KorePattern::And(s, [p, chain_junction(conj, s, rest)])
+        } else {
+            KorePattern::Or(s, [p, chain_junction(conj, s, rest)])
+        },
+    }
+}
+
+partial fn chain_right(f: Str, ss: List<KoreSort>, ps: List<KorePattern>) -> KorePattern {
+    match ps {
+        [] => KorePattern::App(KoreApp::App(f, ss, [])),
+        [p] => p,
+        [p, rest @ ..] => KorePattern::App(KoreApp::App(f, ss, [p, chain_right(f, ss, rest)])),
+    }
+}
+
+pub fn assoc(leftward: Bool, f: Str, ss: List<KoreSort>, ps: List<KorePattern>) -> KorePattern {
+    match ps {
+        [] => KorePattern::App(KoreApp::App(f, ss, [])),
+        [x, xs @ ..] => if leftward {
+            List::fold(xs, x, |acc, y| KorePattern::App(KoreApp::App(f, ss, [acc, y])))
+        } else {
+            chain_right(f, ss, ps)
+        },
+    }
+}
+
+pub partial fn empty_chain(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::LeftAssoc(KoreApp::App(_, _, [])) => true,
+        KorePattern::RightAssoc(KoreApp::App(_, _, [])) => true,
+        _ => List::fold(children(p), false, |acc, c| acc || empty_chain(c)),
+    }
+}
+
+pub fn app_empty_chain(a: KoreApp) -> Bool {
+    empty_chain(KorePattern::App(a))
+}
+
+pub fn sentence_empty_chain(s: KoreSentence) -> Bool {
+    match s {
+        KoreSentence::AliasDecl(_, _, _, l, p, _) => app_empty_chain(l) || empty_chain(p),
+        KoreSentence::Axiom(_, p, _) => empty_chain(p),
+        KoreSentence::Claim(_, p, _) => empty_chain(p),
+        _ => false,
+    }
+}
+
+pub fn definition_empty_chain(attrs: List<KoreApp>, mods: List<KoreModule>) -> Bool {
+    List::fold(mods, false, |acc, m| acc || match m {
+        KoreModule::Module(_, ss, _) => List::fold(ss, false, |a, s| a || sentence_empty_chain(s)),
+    })
+}
+
+pub partial fn norm_app(a: KoreApp) -> KoreApp {
+    match a {
+        KoreApp::App(f, ss, ps) => KoreApp::App(f, ss, List::map(ps, |p| norm_pat(p))),
+    }
+}
+
+pub partial fn norm_pat(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::ElemVar(_) => p,
+        KorePattern::SetVar(_) => p,
+        KorePattern::App(a) => KorePattern::App(norm_app(a)),
+        KorePattern::StrLit(s) => KorePattern::StrLit(print_lit(s)),
+        KorePattern::Top(_) => p,
+        KorePattern::Bottom(_) => p,
+        KorePattern::Not(s, x) => KorePattern::Not(s, norm_pat(x)),
+        KorePattern::And(s, xs) => junction(true, s, List::map(xs, |x| norm_pat(x))),
+        KorePattern::Or(s, xs) => junction(false, s, List::map(xs, |x| norm_pat(x))),
+        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, norm_pat(x), norm_pat(y)),
+        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, norm_pat(x), norm_pat(y)),
+        KorePattern::Exists(s, v, x) => KorePattern::Exists(s, v, norm_pat(x)),
+        KorePattern::Forall(s, v, x) => KorePattern::Forall(s, v, norm_pat(x)),
+        KorePattern::Mu(v, x) => KorePattern::Mu(v, norm_pat(x)),
+        KorePattern::Nu(v, x) => KorePattern::Nu(v, norm_pat(x)),
+        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, norm_pat(x)),
+        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, norm_pat(x)),
+        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, norm_pat(x), norm_pat(y)),
+        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, norm_pat(x), norm_pat(y)),
+        KorePattern::Next(s, x) => KorePattern::Next(s, norm_pat(x)),
+        KorePattern::Rewrites(s, x, y) => KorePattern::Rewrites(s, norm_pat(x), norm_pat(y)),
+        KorePattern::Dv(s, v) => KorePattern::Dv(s, print_lit(v)),
+        KorePattern::LeftAssoc(KoreApp::App(f, ss, ps)) => assoc(true, f, ss, List::map(ps, |x| norm_pat(x))),
+        KorePattern::RightAssoc(KoreApp::App(f, ss, ps)) => assoc(false, f, ss, List::map(ps, |x| norm_pat(x))),
+    }
+}
+
+pub fn norm_attrs(attrs: List<KoreApp>) -> List<KoreApp> {
+    List::map(attrs, |a| norm_app(a))
+}
+
+pub fn norm_sentence(s: KoreSentence) -> KoreSentence {
+    match s {
+        KoreSentence::Import(n, attrs) => KoreSentence::Import(n, norm_attrs(attrs)),
+        KoreSentence::SortDecl(n, vs, attrs) => KoreSentence::SortDecl(n, vs, norm_attrs(attrs)),
+        KoreSentence::HookedSortDecl(n, vs, attrs) => KoreSentence::HookedSortDecl(n, vs, norm_attrs(attrs)),
+        KoreSentence::SymbolDecl(h, args, r, attrs) => KoreSentence::SymbolDecl(h, args, r, norm_attrs(attrs)),
+        KoreSentence::HookedSymbolDecl(h, args, r, attrs) => KoreSentence::HookedSymbolDecl(h, args, r, norm_attrs(attrs)),
+        KoreSentence::AliasDecl(h, args, r, l, p, attrs) => KoreSentence::AliasDecl(h, args, r, norm_app(l), norm_pat(p), norm_attrs(attrs)),
+        KoreSentence::Axiom(vs, p, attrs) => KoreSentence::Axiom(vs, norm_pat(p), norm_attrs(attrs)),
+        KoreSentence::Claim(vs, p, attrs) => KoreSentence::Claim(vs, norm_pat(p), norm_attrs(attrs)),
+    }
+}
+
+#[decreases(List::len(ss))]
+fn norm_sentences(ss: List<KoreSentence>) -> List<KoreSentence> {
+    let n = List::len(ss);
+    if n <= 8 {
+        List::map(ss, |s| norm_sentence(s))
+    } else {
+        List::concat(norm_sentences(List::take(ss, n / 2)), norm_sentences(List::drop(ss, n / 2)))
+    }
+}
+
+pub fn norm_modules(mods: List<KoreModule>) -> List<KoreModule> {
+    List::map(mods, |m| match m {
+        KoreModule::Module(n, ss, attrs) => KoreModule::Module(n, norm_sentences(ss), norm_attrs(attrs)),
+    })
+}

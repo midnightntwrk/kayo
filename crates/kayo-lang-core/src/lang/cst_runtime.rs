@@ -491,6 +491,7 @@ impl CompiledGrammarRuntime {
     /// `chain_terms` carries the serialized per-state chain terminal sets (`KLT4`); `None`
     /// (`KLT3`) recomputes them from `table` with [`build_chain_class_terms`].
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "rebuilds dense LR runtime tables and caches from static KLT4 parts")]
     pub(crate) fn from_static_parts(
         table: Arc<LrTable>,
         skip_dfas: Vec<(TokenDfa, String, String, bool)>,
@@ -1184,12 +1185,54 @@ impl CompiledGrammarRuntime {
     }
 
     /// Returns the exact set of user nonterminal classes reachable from `state_error_nt`
-    /// across all LALR(1) states (including full-row states that can still fail on unlexable bytes).
+    /// across LALR(1) states that can actually observe a syntax/lex error (`state 0`, any
+    /// shift-entered state, or any GOTO-entered state lacking an action for a lookahead on
+    /// which an entering reduction can fire).
     #[must_use]
     pub(crate) fn reachable_lr_error_nt_classes(&self) -> Vec<String> {
+        let num_states = self.table.actions.len();
+        let mut can_error = shift_entered_states(&self.table);
+        for (prod_idx, prod) in self.table.cfg.prods.iter().enumerate() {
+            for (s_start, gotos) in self.table.gotos.iter().enumerate() {
+                let Some(&target) = gotos.get(&prod.lhs) else {
+                    continue;
+                };
+                if target >= num_states || can_error[target] {
+                    continue;
+                }
+                let mut cur = s_start;
+                let mut reached = true;
+                for sym in &prod.rhs {
+                    let next = match *sym {
+                        CfgSym::Term(t) => match self.table.actions[cur].get(&t) {
+                            Some(&LrAction::Shift(ns)) => Some(ns),
+                            _ => None,
+                        },
+                        CfgSym::NonTerm(nt) => self.table.gotos[cur].get(&nt).copied(),
+                    };
+                    if let Some(ns) = next
+                        && ns < num_states
+                    {
+                        cur = ns;
+                    } else {
+                        reached = false;
+                        break;
+                    }
+                }
+                if reached
+                    && self.table.actions[cur].iter().any(|(&la, act)| {
+                        *act == LrAction::Reduce(prod_idx)
+                            && !self.table.actions[target].contains_key(&la)
+                            && term_not_subsumed_by_row(self, la, target)
+                    })
+                {
+                    can_error[target] = true;
+                }
+            }
+        }
         let mut out = BTreeSet::new();
-        for nt in &self.state_error_nt {
-            if !nt.is_empty() {
+        for (st, nt) in self.state_error_nt.iter().enumerate() {
+            if !nt.is_empty() && can_error.get(st).copied().unwrap_or(false) {
                 out.insert(nt.clone());
             }
         }
@@ -1229,15 +1272,18 @@ impl CompiledGrammarRuntime {
         self.non_accepting_prefix_allowed.iter().cloned().collect()
     }
 
-    /// Classifies a lex failure at `(state, rest)` by checking whether `rest` enters a live
-    /// non-accepting prefix of any declared unshadowed comment or state-active token DFA.
+    /// Classifies a lex failure at `(state, rest)` by returning ALL declared unshadowed comment
+    /// or state-active token DFAs tied for the longest valid UTF-8 non-accepting prefix walk.
+    /// Crediting all tied maximal-walk candidates guarantees that every unshadowed 1-scalar
+    /// prefix emitted by [`compute_non_accepting_prefix_tokens`] is satisfiable without arbitrary
+    /// declaration-order dominance.
     /// Comment skips additionally guard against misclassifying a 1-byte valid grammar character
     /// (e.g. stray `/`) as a multi-char comment opener (e.g. `/*`).
     #[must_use]
-    pub(crate) fn classify_non_accepting_prefix(&self, state: usize, rest: &str) -> Option<String> {
+    pub(crate) fn classify_non_accepting_prefix(&self, state: usize, rest: &str) -> Vec<String> {
         let bytes = rest.as_bytes();
         if bytes.is_empty() {
-            return None;
+            return Vec::new();
         }
         let first_is_valid_1byte = self.single_byte_valid_in_grammar[usize::from(bytes[0])];
         let non_accepting_walk = |dfa: &FastDfa, guard_1b: bool| -> usize {
@@ -1246,6 +1292,8 @@ impl CompiledGrammarRuntime {
             }
             let mut st = dfa.start;
             let mut walked = 0usize;
+            let mut last_boundary_walked = 0usize;
+            let mut last_boundary_accept = false;
             for &b in bytes {
                 let next = dfa.trans[usize::from(st) * 256 + usize::from(b)];
                 if next == u16::MAX {
@@ -1253,25 +1301,38 @@ impl CompiledGrammarRuntime {
                 }
                 st = next;
                 walked += 1;
+                if rest.is_char_boundary(walked) {
+                    last_boundary_walked = walked;
+                    last_boundary_accept = dfa.accept[usize::from(st)];
+                }
             }
-            if walked > 0
-                && rest.is_char_boundary(walked)
-                && !dfa.accept[usize::from(st)]
-                && !(guard_1b && walked == 1 && first_is_valid_1byte)
+            if last_boundary_walked > 0
+                && !last_boundary_accept
+                && !(guard_1b && last_boundary_walked == 1 && first_is_valid_1byte)
             {
-                walked
+                last_boundary_walked
             } else {
                 0
             }
         };
-        let mut best: Option<(usize, String)> = None;
+        let mut best_w = 0usize;
+        let mut best_names: Vec<String> = Vec::new();
+        let mut record = |walked: usize, name: String| {
+            if walked == 0 {
+                return;
+            }
+            if walked > best_w {
+                best_w = walked;
+                best_names.clear();
+                best_names.push(name);
+            } else if walked == best_w {
+                best_names.push(name);
+            }
+        };
         for (idx, cs) in self.comment_skips.iter().enumerate() {
             let cname = format!("comment_{idx}");
             if self.non_accepting_prefix_allowed.contains(&cname) {
-                let walked = non_accepting_walk(&cs.dfa, true);
-                if walked > 0 && best.as_ref().is_none_or(|(bw, _)| walked > *bw) {
-                    best = Some((walked, cname));
-                }
+                record(non_accepting_walk(&cs.dfa, true), cname);
             }
         }
         let active_row = self.table.actions.get(state);
@@ -1283,13 +1344,10 @@ impl CompiledGrammarRuntime {
             if let Some(CfgTerm::Tok(name)) = self.table.cfg.terms.get(tid)
                 && self.non_accepting_prefix_allowed.contains(name)
             {
-                let walked = non_accepting_walk(&tok.dfa, false);
-                if walked > 0 && best.as_ref().is_none_or(|(bw, _)| walked > *bw) {
-                    best = Some((walked, name.clone()));
-                }
+                record(non_accepting_walk(&tok.dfa, false), name.clone());
             }
         }
-        best.map(|(_, name)| name)
+        best_names
     }
 
     /// Derives deterministic lexer boundary obligation keys for grammar `gname`:
@@ -2153,12 +2211,12 @@ pub fn grammar_non_assoc_key_at(g: &CoreGrammar, state: usize, tid: usize) -> Op
     rt.non_assoc_key_at(state, tid).map(str::to_owned)
 }
 
-/// Classifies a lexer failure at `(state, rest)` into the token/comment name whose DFA entered
-/// a live non-accepting prefix state (e.g. `"0x"`, `"/*"`, `"\"a"`).
+/// Classifies a lexer failure at `(state, rest)` into ALL token/comment names tied for the
+/// longest valid UTF-8 non-accepting prefix walk (e.g. `"0x"`, `"/*"`, `"\"a"`).
 #[must_use]
-pub fn grammar_classify_lex_prefix(g: &CoreGrammar, state: usize, rest: &str) -> Option<String> {
+pub fn grammar_classify_lex_prefix(g: &CoreGrammar, state: usize, rest: &str) -> Vec<String> {
     if g.is_data_dependent() || g.scanner_machine().is_some() {
-        return None;
+        return Vec::new();
     }
     let rt = g.runtime_cache.runtime(g);
     rt.classify_non_accepting_prefix(state, rest)
@@ -2277,33 +2335,41 @@ pub fn grammar_detect_ws_comment_overlaps(g: &CoreGrammar, trivia: &str) -> Vec<
                 best_ws = n;
             }
         }
-        let mut best_comment: Option<(usize, usize)> = None;
+        let mut best_cn = 0usize;
+        let mut best_cidxs: Vec<usize> = Vec::new();
         for (cidx, cs) in rt.comment_skips.iter().enumerate() {
             if let Some(n) = cs.dfa.longest_prefix(rest)
                 && n > 0
                 && trivia.is_char_boundary(pos + n)
-                && best_comment.is_none_or(|(_, bn)| n > bn)
             {
-                best_comment = Some((cidx, n));
+                if n > best_cn {
+                    best_cn = n;
+                    best_cidxs.clear();
+                    best_cidxs.push(cidx);
+                } else if n == best_cn {
+                    best_cidxs.push(cidx);
+                }
             }
         }
-        match best_comment {
-            Some((cidx, cn)) if cn >= best_ws && cn > 0 => {
-                if best_ws > 0
-                    && !rest[..cn].iter().all(u8::is_ascii_whitespace)
-                    && rt.comment_overlaps_ws.get(cidx).copied().unwrap_or(false)
-                {
-                    let key = format!("tok_boundary::{}::comment_{cidx}::ws_comment_overlap", g.name);
-                    if !out.contains(&key) {
-                        out.push(key);
+        if best_cn >= best_ws && best_cn > 0 {
+            if best_ws > 0 && !rest[..best_cn].iter().all(u8::is_ascii_whitespace) {
+                for cidx in best_cidxs {
+                    if rt.comment_overlaps_ws.get(cidx).copied().unwrap_or(false) {
+                        let key = format!(
+                            "tok_boundary::{}::comment_{cidx}::ws_comment_overlap",
+                            g.name
+                        );
+                        if !out.contains(&key) {
+                            out.push(key);
+                        }
                     }
                 }
-                pos += cn;
             }
-            _ if best_ws > 0 => {
-                pos += best_ws;
-            }
-            _ => break,
+            pos += best_cn;
+        } else if best_ws > 0 {
+            pos += best_ws;
+        } else {
+            break;
         }
     }
     out
@@ -2810,16 +2876,197 @@ fn build_comment_overlaps_ws(
         .collect()
 }
 
-fn byte_accepted_by_term(table: &LrTable, tok_dfas: &[CompiledTokDfa], tid: usize, b: u8) -> bool {
+fn bytes_accepted_by_term(
+    table: &LrTable,
+    tok_dfas: &[CompiledTokDfa],
+    tid: usize,
+    bytes: &[u8],
+) -> bool {
     match table.cfg.terms.get(tid) {
-        Some(CfgTerm::Lit(lit)) => lit.as_bytes() == [b],
+        Some(CfgTerm::Lit(lit)) => lit.as_bytes() == bytes,
         Some(CfgTerm::Tok(_)) => tok_dfas.iter().any(|td| {
-            usize::from(td.tid) == tid && !td.dfa.accept.is_empty() && {
-                let next = td.dfa.trans[usize::from(td.dfa.start) * 256 + usize::from(b)];
-                next != u16::MAX && td.dfa.accept[usize::from(next)]
+            if usize::from(td.tid) != tid || td.dfa.accept.is_empty() {
+                return false;
             }
+            let mut st = td.dfa.start;
+            for &b in bytes {
+                st = td.dfa.trans[usize::from(st) * 256 + usize::from(b)];
+                if st == u16::MAX {
+                    return false;
+                }
+            }
+            td.dfa.accept[usize::from(st)]
         }),
         _ => false,
+    }
+}
+
+fn byte_accepted_by_term(table: &LrTable, tok_dfas: &[CompiledTokDfa], tid: usize, b: u8) -> bool {
+    bytes_accepted_by_term(table, tok_dfas, tid, &[b])
+}
+
+enum TargetMatcher<'a> {
+    Lit(&'a [u8]),
+    Dfa(&'a FastDfa),
+}
+
+/// Returns `true` iff there exists at least one valid UTF-8 input matched by lookahead
+/// terminal `la` that, when re-lexed in GOTO-only state `target`, is NOT skipped as trivia,
+/// has NO non-empty prefix accepted by any active terminal in `target`'s action row
+/// (preventing proper-prefix maximal-munch re-lexing like `Digit` matching `"1"` of `Num`),
+/// and is NOT swallowed by `classify_non_accepting_prefix` (`lex_prefix` suppression).
+#[expect(
+    clippy::too_many_lines,
+    reason = "product-automaton prefix-subsumption and lex_prefix satisfiability check"
+)]
+fn term_not_subsumed_by_row(rt: &CompiledGrammarRuntime, la: usize, target: usize) -> bool {
+    use std::collections::{HashSet, VecDeque};
+
+    let target_row = &rt.table.actions[target];
+    let mut targets: Vec<TargetMatcher<'_>> = Vec::new();
+    let mut lex_prefix_starts = [false; 256];
+    for (idx, cs) in rt.comment_skips.iter().enumerate() {
+        if rt
+            .non_accepting_prefix_allowed
+            .contains(&format!("comment_{idx}"))
+        {
+            for (b, &flag) in cs.dfa.start_bytes.iter().enumerate() {
+                if flag {
+                    lex_prefix_starts[b] = true;
+                }
+            }
+        }
+    }
+    for &tid in target_row.keys() {
+        match rt.table.cfg.terms.get(tid) {
+            Some(CfgTerm::Lit(lit)) => targets.push(TargetMatcher::Lit(lit.as_bytes())),
+            Some(CfgTerm::Tok(name)) => {
+                if let Some(td) = rt.tok_dfas.iter().find(|t| usize::from(t.tid) == tid)
+                    && !td.dfa.accept.is_empty()
+                {
+                    if rt.non_accepting_prefix_allowed.contains(name) {
+                        for (b, &flag) in td.dfa.start_bytes.iter().enumerate() {
+                            if flag {
+                                lex_prefix_starts[b] = true;
+                            }
+                        }
+                    }
+                    targets.push(TargetMatcher::Dfa(&td.dfa));
+                }
+            }
+            _ => {}
+        }
+    }
+    let witness_triggers_lr_error = |s: &str| -> bool {
+        rt.skip_trivia_fast(s, 0) == 0 && rt.classify_non_accepting_prefix(target, s).is_empty()
+    };
+
+    match rt.table.cfg.terms.get(la) {
+        Some(CfgTerm::Eof) | None => true,
+        Some(CfgTerm::Lit(lit)) => {
+            let bytes = lit.as_bytes();
+            let prefix_taken = targets.iter().any(|tm| match tm {
+                TargetMatcher::Lit(bs) => !bs.is_empty() && bytes.starts_with(bs),
+                TargetMatcher::Dfa(d) => d.longest_prefix(bytes).is_some(),
+            });
+            !prefix_taken && witness_triggers_lr_error(lit)
+        }
+        Some(CfgTerm::Tok(_)) => {
+            let Some(la_dfa) = rt
+                .tok_dfas
+                .iter()
+                .find(|td| usize::from(td.tid) == la)
+                .map(|td| &td.dfa)
+            else {
+                return true;
+            };
+            if la_dfa.accept.is_empty() {
+                return false;
+            }
+            // Product state: [la_st, had_lex_prefix_start (0/1/2=unset), target_states...]
+            let mut init = Vec::with_capacity(2 + targets.len());
+            init.push(la_dfa.start);
+            init.push(2);
+            for tm in &targets {
+                match tm {
+                    TargetMatcher::Lit(_) => init.push(0),
+                    TargetMatcher::Dfa(d) => init.push(d.start),
+                }
+            }
+            let mut seen: HashSet<Vec<u16>> = HashSet::new();
+            let mut queue: VecDeque<(Vec<u16>, Vec<u8>)> = VecDeque::new();
+            seen.insert(init.clone());
+            queue.push_back((init, Vec::new()));
+            while let Some((cur, bytes)) = queue.pop_front() {
+                let la_st = cur[0];
+                if !bytes.is_empty()
+                    && la_dfa.accept[usize::from(la_st)]
+                    && let Ok(s) = std::str::from_utf8(&bytes)
+                    && witness_triggers_lr_error(s)
+                {
+                    return true;
+                }
+                if seen.len() >= 1024 {
+                    return false;
+                }
+                let row = usize::from(la_st) * 256;
+                for b in 0u8..=255u8 {
+                    let next_la = la_dfa.trans[row + usize::from(b)];
+                    if next_la == u16::MAX {
+                        continue;
+                    }
+                    let mut next = Vec::with_capacity(cur.len());
+                    next.push(next_la);
+                    let lp_flag = if cur[1] == 2 {
+                        u16::from(lex_prefix_starts[usize::from(b)])
+                    } else {
+                        cur[1]
+                    };
+                    next.push(lp_flag);
+                    // Prune any path where ANY target-row terminal accepts this prefix.
+                    let mut prefix_accepted = false;
+                    for (tm, &st) in targets.iter().zip(&cur[2..]) {
+                        let ns = if st == u16::MAX {
+                            u16::MAX
+                        } else {
+                            match tm {
+                                TargetMatcher::Lit(bs) => {
+                                    let idx = usize::from(st);
+                                    if bs.get(idx) == Some(&b) {
+                                        let ni = idx + 1;
+                                        if ni == bs.len() {
+                                            prefix_accepted = true;
+                                            break;
+                                        }
+                                        u16::try_from(ni).unwrap_or(u16::MAX)
+                                    } else {
+                                        u16::MAX
+                                    }
+                                }
+                                TargetMatcher::Dfa(d) => {
+                                    let ns = d.trans[usize::from(st) * 256 + usize::from(b)];
+                                    if ns != u16::MAX && d.accept[usize::from(ns)] {
+                                        prefix_accepted = true;
+                                        break;
+                                    }
+                                    ns
+                                }
+                            }
+                        };
+                        next.push(ns);
+                    }
+                    if prefix_accepted {
+                        continue;
+                    }
+                    if seen.insert(next.clone()) {
+                        let mut nb = bytes.clone();
+                        nb.push(b);
+                        queue.push_back((next, nb));
+                    }
+                }
+            }
+            false
+        }
     }
 }
 
@@ -2916,175 +3163,562 @@ fn compute_formable_merge_hazards(
         .collect()
 }
 
-/// Enumerates `(first_byte, scalar_len, next_state)` for complete RFC-3629-valid UTF-8 scalars
-/// starting at `st` that land in a live non-accepting DFA state. Stops early when `f` returns
-/// `false`. Dead intermediate byte transitions short-circuit immediately so ASCII DFAs execute in
-/// O(128) steps.
-fn for_each_non_accepting_utf8_scalar(
-    dfa: &FastDfa,
-    st: u16,
-    mut f: impl FnMut(u8, u8, u16) -> bool,
-) {
-    let row0 = usize::from(st) * 256;
-    // 1-byte ASCII (0x00..=0x7F).
-    for b0 in 0x00u8..=0x7Fu8 {
-        let s1 = dfa.trans[row0 + usize::from(b0)];
-        if s1 != u16::MAX && !dfa.accept[usize::from(s1)] && !f(b0, 1, s1) {
-            return;
-        }
+fn utf8_3byte_b1_class(b0: u8) -> (usize, std::ops::RangeInclusive<u8>) {
+    match b0 {
+        0xE0 => (0, 0xA0u8..=0xBFu8),
+        0xED => (1, 0x80u8..=0x9Fu8),
+        _ => (2, 0x80u8..=0xBFu8),
     }
-    // 2-byte UTF-8 (0xC2..=0xDF, 0x80..=0xBF).
-    for b0 in 0xC2u8..=0xDFu8 {
-        let s1 = dfa.trans[row0 + usize::from(b0)];
-        if s1 == u16::MAX {
-            continue;
-        }
-        let r1 = usize::from(s1) * 256;
-        for b1 in 0x80u8..=0xBFu8 {
-            let s2 = dfa.trans[r1 + usize::from(b1)];
-            if s2 != u16::MAX && !dfa.accept[usize::from(s2)] && !f(b0, 2, s2) {
-                return;
+}
+
+fn utf8_4byte_b1_class(b0: u8) -> (usize, std::ops::RangeInclusive<u8>) {
+    match b0 {
+        0xF0 => (0, 0x90u8..=0xBFu8),
+        0xF4 => (1, 0x80u8..=0x8Fu8),
+        _ => (2, 0x80u8..=0xBFu8),
+    }
+}
+
+/// Returns `true` iff `dfa` starting from `st` has at least one complete RFC-3629-valid UTF-8
+/// scalar (1-byte ASCII when `allow_ascii`, plus 2-, 3-, and 4-byte UTF-8) landing in a live
+/// non-accepting DFA state. Deduplicates intermediate DFA states so worst-case work is
+/// `O(|Q| × 64)` even on wildcard/negated-class DFAs (never `O(1.1M)`).
+fn has_non_accepting_utf8_scalar(dfa: &FastDfa, st: u16, allow_ascii: bool) -> bool {
+    let n_states = dfa.accept.len();
+    let row0 = usize::from(st) * 256;
+    if allow_ascii {
+        for b0 in 0x00u8..=0x7Fu8 {
+            let s1 = dfa.trans[row0 + usize::from(b0)];
+            if s1 != u16::MAX && !dfa.accept[usize::from(s1)] {
+                return true;
             }
         }
     }
-    // 3-byte UTF-8 (0xE0..=0xEF).
+    // 2-byte UTF-8 (0xC2..=0xDF, 0x80..=0xBF).
+    let mut seen_2_s1 = vec![false; n_states];
+    for b0 in 0xC2u8..=0xDFu8 {
+        let s1 = dfa.trans[row0 + usize::from(b0)];
+        if s1 == u16::MAX || seen_2_s1[usize::from(s1)] {
+            continue;
+        }
+        seen_2_s1[usize::from(s1)] = true;
+        let r1 = usize::from(s1) * 256;
+        for b1 in 0x80u8..=0xBFu8 {
+            let s2 = dfa.trans[r1 + usize::from(b1)];
+            if s2 != u16::MAX && !dfa.accept[usize::from(s2)] {
+                return true;
+            }
+        }
+    }
+    // 3-byte UTF-8 (0xE0..=0xEF): 3 lead-byte classes for b1 bounds.
+    let mut seen_3_s1 = vec![false; 3 * n_states];
+    let mut seen_3_s2 = vec![false; n_states];
     for b0 in 0xE0u8..=0xEFu8 {
         let s1 = dfa.trans[row0 + usize::from(b0)];
         if s1 == u16::MAX {
             continue;
         }
+        let (class, b1_range) = utf8_3byte_b1_class(b0);
+        let key1 = class * n_states + usize::from(s1);
+        if seen_3_s1[key1] {
+            continue;
+        }
+        seen_3_s1[key1] = true;
         let r1 = usize::from(s1) * 256;
-        let b1_range = match b0 {
-            0xE0 => 0xA0u8..=0xBFu8,
-            0xED => 0x80u8..=0x9Fu8,
-            _ => 0x80u8..=0xBFu8,
-        };
         for b1 in b1_range {
             let s2 = dfa.trans[r1 + usize::from(b1)];
-            if s2 == u16::MAX {
+            if s2 == u16::MAX || seen_3_s2[usize::from(s2)] {
                 continue;
             }
+            seen_3_s2[usize::from(s2)] = true;
             let r2 = usize::from(s2) * 256;
             for b2 in 0x80u8..=0xBFu8 {
                 let s3 = dfa.trans[r2 + usize::from(b2)];
-                if s3 != u16::MAX && !dfa.accept[usize::from(s3)] && !f(b0, 3, s3) {
-                    return;
+                if s3 != u16::MAX && !dfa.accept[usize::from(s3)] {
+                    return true;
                 }
             }
         }
     }
-    // 4-byte UTF-8 (0xF0..=0xF4).
+    // 4-byte UTF-8 (0xF0..=0xF4): 3 lead-byte classes for b1 bounds.
+    let mut seen_4_s1 = vec![false; 3 * n_states];
+    let mut seen_4_s2 = vec![false; n_states];
+    let mut seen_4_s3 = vec![false; n_states];
     for b0 in 0xF0u8..=0xF4u8 {
         let s1 = dfa.trans[row0 + usize::from(b0)];
         if s1 == u16::MAX {
             continue;
         }
+        let (class, b1_range) = utf8_4byte_b1_class(b0);
+        let key1 = class * n_states + usize::from(s1);
+        if seen_4_s1[key1] {
+            continue;
+        }
+        seen_4_s1[key1] = true;
         let r1 = usize::from(s1) * 256;
-        let b1_range = match b0 {
-            0xF0 => 0x90u8..=0xBFu8,
-            0xF4 => 0x80u8..=0x8Fu8,
-            _ => 0x80u8..=0xBFu8,
-        };
         for b1 in b1_range {
             let s2 = dfa.trans[r1 + usize::from(b1)];
-            if s2 == u16::MAX {
+            if s2 == u16::MAX || seen_4_s2[usize::from(s2)] {
                 continue;
             }
+            seen_4_s2[usize::from(s2)] = true;
             let r2 = usize::from(s2) * 256;
             for b2 in 0x80u8..=0xBFu8 {
                 let s3 = dfa.trans[r2 + usize::from(b2)];
-                if s3 == u16::MAX {
+                if s3 == u16::MAX || seen_4_s3[usize::from(s3)] {
                     continue;
                 }
+                seen_4_s3[usize::from(s3)] = true;
                 let r3 = usize::from(s3) * 256;
                 for b3 in 0x80u8..=0xBFu8 {
                     let s4 = dfa.trans[r3 + usize::from(b3)];
-                    if s4 != u16::MAX && !dfa.accept[usize::from(s4)] && !f(b0, 4, s4) {
-                        return;
+                    if s4 != u16::MAX && !dfa.accept[usize::from(s4)] {
+                        return true;
                     }
                 }
             }
         }
     }
+    false
 }
 
+/// An active terminal capable of matching a complete single multi-byte UTF-8 scalar.
+enum MultiByteTerm<'a> {
+    /// Single-scalar multi-byte literal (`lit.len() >= 2 && lit.chars().count() == 1`).
+    Lit(&'a [u8]),
+    /// Token DFA with at least one live transition on a UTF-8 lead byte (`0xC2..=0xF4`).
+    Dfa(&'a FastDfa),
+}
+
+fn step_multibyte_product(
+    tok_dfa: &FastDfa,
+    others: &[MultiByteTerm<'_>],
+    cur: &[u16],
+    depth: usize,
+    b: u8,
+) -> Option<Vec<u16>> {
+    let next_tok = tok_dfa.trans[usize::from(cur[0]) * 256 + usize::from(b)];
+    if next_tok == u16::MAX {
+        return None;
+    }
+    let mut next = Vec::with_capacity(cur.len());
+    next.push(next_tok);
+    for (other, &st) in others.iter().zip(&cur[1..]) {
+        let ns = if st == u16::MAX {
+            u16::MAX
+        } else {
+            match other {
+                MultiByteTerm::Lit(bytes) => {
+                    if bytes.get(depth) == Some(&b) {
+                        u16::try_from(depth + 1).unwrap_or(u16::MAX)
+                    } else {
+                        u16::MAX
+                    }
+                }
+                MultiByteTerm::Dfa(dfa) => dfa.trans[usize::from(st) * 256 + usize::from(b)],
+            }
+        };
+        next.push(ns);
+    }
+    Some(next)
+}
+
+fn is_unshadowed_multibyte_leaf(
+    tok_dfa: &FastDfa,
+    others: &[MultiByteTerm<'_>],
+    cur: &[u16],
+    depth: usize,
+    b: u8,
+) -> bool {
+    let next_tok = tok_dfa.trans[usize::from(cur[0]) * 256 + usize::from(b)];
+    if next_tok == u16::MAX || tok_dfa.accept[usize::from(next_tok)] {
+        return false;
+    }
+    let scalar_len = depth + 1;
+    !others.iter().zip(&cur[1..]).any(|(other, &st)| {
+        if st == u16::MAX {
+            return false;
+        }
+        match other {
+            MultiByteTerm::Lit(bytes) => bytes.len() == scalar_len && bytes.get(depth) == Some(&b),
+            MultiByteTerm::Dfa(dfa) => {
+                let ns = dfa.trans[usize::from(st) * 256 + usize::from(b)];
+                ns != u16::MAX && dfa.accept[usize::from(ns)]
+            }
+        }
+    })
+}
+
+/// Exact product-state-deduplicated check: returns `true` iff `tok_dfa` has at least one
+/// multi-byte RFC-3629 UTF-8 scalar landing in a live non-accepting state that NO term in
+/// `others` accepts as a complete token.
+fn has_unshadowed_multibyte_non_accepting_scalar(
+    tok_dfa: &FastDfa,
+    others: &[MultiByteTerm<'_>],
+) -> bool {
+    let mut init = Vec::with_capacity(1 + others.len());
+    init.push(tok_dfa.start);
+    for other in others {
+        match other {
+            MultiByteTerm::Lit(_) => init.push(0),
+            MultiByteTerm::Dfa(dfa) => init.push(dfa.start),
+        }
+    }
+    has_unshadowed_multibyte_with_init(tok_dfa, others, &init)
+}
+
+fn has_unshadowed_multibyte_from_state(
+    tok_dfa: &FastDfa,
+    tok_start: u16,
+    lits: &[&[u8]],
+    dfas: &[(&FastDfa, u16)],
+) -> bool {
+    let mut others: Vec<MultiByteTerm<'_>> = Vec::with_capacity(lits.len() + dfas.len());
+    let mut init = Vec::with_capacity(1 + lits.len() + dfas.len());
+    init.push(tok_start);
+    for &lit in lits {
+        others.push(MultiByteTerm::Lit(lit));
+        init.push(0);
+    }
+    for &(dfa, st) in dfas {
+        others.push(MultiByteTerm::Dfa(dfa));
+        init.push(st);
+    }
+    has_unshadowed_multibyte_with_init(tok_dfa, &others, &init)
+}
+
+fn has_unshadowed_multibyte_with_init(
+    tok_dfa: &FastDfa,
+    others: &[MultiByteTerm<'_>],
+    init: &[u16],
+) -> bool {
+    use std::collections::HashSet;
+
+    // 2-byte UTF-8 (0xC2..=0xDF, 0x80..=0xBF).
+    let mut seen_2_s1: HashSet<Vec<u16>> = HashSet::new();
+    for b0 in 0xC2u8..=0xDFu8 {
+        let Some(s1) = step_multibyte_product(tok_dfa, others, init, 0, b0) else {
+            continue;
+        };
+        if !seen_2_s1.insert(s1.clone()) {
+            continue;
+        }
+        for b1 in 0x80u8..=0xBFu8 {
+            if is_unshadowed_multibyte_leaf(tok_dfa, others, &s1, 1, b1) {
+                return true;
+            }
+        }
+    }
+
+    // 3-byte UTF-8 (0xE0..=0xEF).
+    let mut seen_3_s1: HashSet<(usize, Vec<u16>)> = HashSet::new();
+    let mut seen_3_s2: HashSet<Vec<u16>> = HashSet::new();
+    for b0 in 0xE0u8..=0xEFu8 {
+        let Some(s1) = step_multibyte_product(tok_dfa, others, init, 0, b0) else {
+            continue;
+        };
+        let (class, b1_range) = utf8_3byte_b1_class(b0);
+        if !seen_3_s1.insert((class, s1.clone())) {
+            continue;
+        }
+        for b1 in b1_range {
+            let Some(s2) = step_multibyte_product(tok_dfa, others, &s1, 1, b1) else {
+                continue;
+            };
+            if !seen_3_s2.insert(s2.clone()) {
+                continue;
+            }
+            for b2 in 0x80u8..=0xBFu8 {
+                if is_unshadowed_multibyte_leaf(tok_dfa, others, &s2, 2, b2) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 4-byte UTF-8 (0xF0..=0xF4).
+    let mut seen_4_s1: HashSet<(usize, Vec<u16>)> = HashSet::new();
+    let mut seen_4_s2: HashSet<Vec<u16>> = HashSet::new();
+    let mut seen_4_s3: HashSet<Vec<u16>> = HashSet::new();
+    for b0 in 0xF0u8..=0xF4u8 {
+        let Some(s1) = step_multibyte_product(tok_dfa, others, init, 0, b0) else {
+            continue;
+        };
+        let (class, b1_range) = utf8_4byte_b1_class(b0);
+        if !seen_4_s1.insert((class, s1.clone())) {
+            continue;
+        }
+        for b1 in b1_range {
+            let Some(s2) = step_multibyte_product(tok_dfa, others, &s1, 1, b1) else {
+                continue;
+            };
+            if !seen_4_s2.insert(s2.clone()) {
+                continue;
+            }
+            for b2 in 0x80u8..=0xBFu8 {
+                let Some(s3) = step_multibyte_product(tok_dfa, others, &s2, 2, b2) else {
+                    continue;
+                };
+                if !seen_4_s3.insert(s3.clone()) {
+                    continue;
+                }
+                for b3 in 0x80u8..=0xBFu8 {
+                    if is_unshadowed_multibyte_leaf(tok_dfa, others, &s3, 3, b3) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn multibyte_term_for_tid<'a>(
+    table: &'a LrTable,
+    tok_dfas: &'a [CompiledTokDfa],
+    tid: usize,
+) -> Option<MultiByteTerm<'a>> {
+    match table.cfg.terms.get(tid) {
+        Some(CfgTerm::Lit(lit)) if lit.len() >= 2 && lit.chars().count() == 1 => {
+            Some(MultiByteTerm::Lit(lit.as_bytes()))
+        }
+        Some(CfgTerm::Tok(_)) => tok_dfas.iter().find_map(|td| {
+            if usize::from(td.tid) != tid || td.dfa.accept.is_empty() {
+                return None;
+            }
+            let row0 = usize::from(td.dfa.start) * 256;
+            (0xC2u8..=0xF4u8)
+                .any(|b0| td.dfa.trans[row0 + usize::from(b0)] != u16::MAX)
+                .then_some(MultiByteTerm::Dfa(&td.dfa))
+        }),
+        _ => None,
+    }
+}
+
+/// Returns a mask of LALR(1) states that can initiate a fresh token scan (`state 0` plus every
+/// `LrAction::Shift(next)` target). GOTO-only states only rescan an already-scanned lookahead
+/// token and cannot freely observe arbitrary lex-prefix failures.
+fn shift_entered_states(table: &LrTable) -> Vec<bool> {
+    let num_states = table.actions.len();
+    let mut mask = vec![false; num_states];
+    if num_states > 0 {
+        mask[0] = true;
+    }
+    for row in &table.actions {
+        for act in row.values() {
+            if let LrAction::Shift(next) = *act
+                && next < num_states
+            {
+                mask[next] = true;
+            }
+        }
+    }
+    mask
+}
+
+fn dfa_has_slash_star_non_accepting_prefix(dfa: &FastDfa) -> bool {
+    if dfa.accept.is_empty()
+        || dfa.longest_prefix(b"/* */") != Some(5)
+        || dfa.longest_prefix(b" ").is_some()
+    {
+        return false;
+    }
+    let s1 = dfa.trans[usize::from(dfa.start) * 256 + usize::from(b'/')];
+    if s1 == u16::MAX {
+        return false;
+    }
+    let s2 = dfa.trans[usize::from(s1) * 256 + usize::from(b'*')];
+    s2 != u16::MAX && !dfa.accept[usize::from(s2)]
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "computes unshadowed non-accepting prefix tokens and comments across LR states"
+)]
 fn compute_non_accepting_prefix_tokens(
     table: &LrTable,
     tok_dfas: &[CompiledTokDfa],
     comment_skips: &[SkipCommentDfa],
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
+    let scan_states = shift_entered_states(table);
     for tok in tok_dfas {
-        if tok.dfa.accept.is_empty() || tok.dfa.find_non_accepting_prefix().is_none() {
+        if tok.dfa.accept.is_empty() {
             continue;
         }
         let tid = usize::from(tok.tid);
         let Some(CfgTerm::Tok(name)) = table.cfg.terms.get(tid) else {
             continue;
         };
-        let mut lead_ascii = Vec::new();
-        let mut has_multibyte_non_accepting = false;
-        for_each_non_accepting_utf8_scalar(&tok.dfa, tok.dfa.start, |b0, len, _| {
-            if len == 1 {
-                if (0x21..=0x7E).contains(&b0) {
-                    lead_ascii.push(b0);
-                }
-                true
-            } else {
-                has_multibyte_non_accepting = true;
-                false
-            }
-        });
+        let row0 = usize::from(tok.dfa.start) * 256;
+        let lead_ascii: Vec<u8> = (0x21u8..=0x7Eu8)
+            .filter(|&b0| {
+                let s1 = tok.dfa.trans[row0 + usize::from(b0)];
+                s1 != u16::MAX && !tok.dfa.accept[usize::from(s1)]
+            })
+            .collect();
+        let has_multibyte_non_accepting =
+            has_non_accepting_utf8_scalar(&tok.dfa, tok.dfa.start, false);
         if lead_ascii.is_empty() && !has_multibyte_non_accepting {
             continue;
         }
-        let unshadowed = table.actions.iter().any(|row| {
-            row.contains_key(&tid)
-                && (has_multibyte_non_accepting
-                    || lead_ascii.iter().any(|&b| {
-                        !row.keys().any(|&other| {
-                            other != tid && byte_accepted_by_term(table, tok_dfas, other, b)
-                        })
-                    }))
+        let unshadowed = table.actions.iter().enumerate().any(|(st, row)| {
+            if !scan_states[st] || !row.contains_key(&tid) {
+                return false;
+            }
+            let ascii_unshadowed = lead_ascii.iter().any(|&b| {
+                !row.keys()
+                    .any(|&other| other != tid && byte_accepted_by_term(table, tok_dfas, other, b))
+            });
+            if ascii_unshadowed {
+                return true;
+            }
+            if !has_multibyte_non_accepting {
+                return false;
+            }
+            let mb_others: Vec<MultiByteTerm<'_>> = row
+                .keys()
+                .filter(|&&other| other != tid)
+                .filter_map(|&other| multibyte_term_for_tid(table, tok_dfas, other))
+                .collect();
+            mb_others.is_empty()
+                || has_unshadowed_multibyte_non_accepting_scalar(&tok.dfa, &mb_others)
         });
         if unshadowed {
             out.insert(name.clone());
         }
     }
+    let single_byte_valid = build_single_byte_valid(table, tok_dfas);
     for (idx, cs) in comment_skips.iter().enumerate() {
-        if cs.dfa.find_non_accepting_prefix().is_none() || cs.dfa.accept.is_empty() {
+        if cs.dfa.accept.is_empty() {
             continue;
         }
-        // Admit any multi-scalar comment opener (`/*`, `(*`, `{-`, `<!--`, `«...»`, etc.) whose
-        // complete valid UTF-8 scalar prefix lands in a non-accepting state on a valid char
-        // boundary, OR any comment with a non-whitespace 1-byte ASCII non-accepting lead byte
-        // unshadowed by valid 1-byte grammar tokens/literals.
-        let mut admit = false;
-        for_each_non_accepting_utf8_scalar(&cs.dfa, cs.dfa.start, |b1, len, s1| {
-            if len == 1 && b1.is_ascii_whitespace() {
+        // `try_skip_grammar_trivia_for_grammar` rejects unterminated `/*` before token scanning,
+        // so `/* ... */` block comments can always trigger `lex_prefix` regardless of active LR
+        // terminals. All other comments fall through to contextual scanning, so they are only
+        // satisfiable if some shift-entered LR state leaves a valid non-accepting lead scalar
+        // unshadowed.
+        if dfa_has_slash_star_non_accepting_prefix(&cs.dfa) {
+            out.insert(format!("comment_{idx}"));
+            continue;
+        }
+        let row0 = usize::from(cs.dfa.start) * 256;
+        let mut checked_s1 = vec![false; cs.dfa.accept.len()];
+        let mut has_next_mb_cache = vec![false; cs.dfa.accept.len()];
+        let mut direct_ascii_leads = Vec::new();
+        let mut guarded_ascii_leads: Vec<(u8, u16)> = Vec::new();
+        for b1 in 0x00u8..=0x7Fu8 {
+            if b1.is_ascii_whitespace() {
+                continue;
+            }
+            let s1 = cs.dfa.trans[row0 + usize::from(b1)];
+            if s1 == u16::MAX || cs.dfa.accept[usize::from(s1)] {
+                continue;
+            }
+            if single_byte_valid[usize::from(b1)] {
+                // `guard_1b` blocks 1-byte walk on `b1`, so a 2-scalar prefix `[b1, sc2]` is
+                // required at runtime. Record `(b1, s1)` for per-row 2-scalar shadowing check.
+                guarded_ascii_leads.push((b1, s1));
+            } else {
+                direct_ascii_leads.push(b1);
+            }
+        }
+        let has_multibyte_non_accepting =
+            has_non_accepting_utf8_scalar(&cs.dfa, cs.dfa.start, false);
+        if direct_ascii_leads.is_empty()
+            && guarded_ascii_leads.is_empty()
+            && !has_multibyte_non_accepting
+        {
+            continue;
+        }
+        let unshadowed = table.actions.iter().enumerate().any(|(st, row)| {
+            if !scan_states[st] {
+                return false;
+            }
+            let direct_ok = direct_ascii_leads.iter().any(|&b| {
+                !row.keys()
+                    .any(|&tid| byte_accepted_by_term(table, tok_dfas, tid, b))
+            });
+            if direct_ok {
                 return true;
             }
-            if len >= 2 {
-                admit = true;
-                return false;
-            }
-            if !(0..table.cfg.terms.len()).any(|tid| byte_accepted_by_term(table, tok_dfas, tid, b1))
-            {
-                admit = true;
-                return false;
-            }
-            let mut has_next_non_accepting = false;
-            for_each_non_accepting_utf8_scalar(&cs.dfa, s1, |_, _, _| {
-                has_next_non_accepting = true;
-                false
+            let guarded_ok = guarded_ascii_leads.iter().any(|&(b1, s1)| {
+                if row
+                    .keys()
+                    .any(|&tid| byte_accepted_by_term(table, tok_dfas, tid, b1))
+                {
+                    return false;
+                }
+                let r1 = usize::from(s1) * 256;
+                let has_unshadowed_ascii_2nd = (0x00u8..=0x7Fu8).any(|b2| {
+                    let s2 = cs.dfa.trans[r1 + usize::from(b2)];
+                    s2 != u16::MAX
+                        && !cs.dfa.accept[usize::from(s2)]
+                        && !row
+                            .keys()
+                            .any(|&tid| bytes_accepted_by_term(table, tok_dfas, tid, &[b1, b2]))
+                });
+                if has_unshadowed_ascii_2nd {
+                    return true;
+                }
+                let s1_idx = usize::from(s1);
+                if !checked_s1[s1_idx] {
+                    checked_s1[s1_idx] = true;
+                    has_next_mb_cache[s1_idx] =
+                        has_non_accepting_utf8_scalar(&cs.dfa, s1, false);
+                }
+                if !has_next_mb_cache[s1_idx] {
+                    return false;
+                }
+                // Check whether any active terminal in `row` accepts `[b1, mb_scalar]` after stepping `b1`.
+                let mut stepped_dfa_terms: Vec<(&FastDfa, u16)> = Vec::new();
+                let mut stepped_lits: Vec<&[u8]> = Vec::new();
+                for &tid in row.keys() {
+                    match table.cfg.terms.get(tid) {
+                        Some(CfgTerm::Lit(lit)) => {
+                            if let Some(rest) = lit.as_bytes().strip_prefix(&[b1])
+                                && rest.len() >= 2
+                                && std::str::from_utf8(rest).is_ok_and(|s| s.chars().count() == 1)
+                            {
+                                stepped_lits.push(rest);
+                            }
+                        }
+                        Some(CfgTerm::Tok(_)) => {
+                            if let Some(td) = tok_dfas.iter().find(|t| usize::from(t.tid) == tid)
+                                && !td.dfa.accept.is_empty()
+                            {
+                                let t1 =
+                                    td.dfa.trans[usize::from(td.dfa.start) * 256 + usize::from(b1)];
+                                if t1 != u16::MAX {
+                                    stepped_dfa_terms.push((&td.dfa, t1));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                (stepped_lits.is_empty() && stepped_dfa_terms.is_empty())
+                    || has_unshadowed_multibyte_from_state(
+                        &cs.dfa,
+                        s1,
+                        &stepped_lits,
+                        &stepped_dfa_terms,
+                    )
             });
-            if has_next_non_accepting {
-                admit = true;
+            if guarded_ok {
+                return true;
+            }
+            if !has_multibyte_non_accepting {
                 return false;
             }
-            true
+            let mb_others: Vec<MultiByteTerm<'_>> = row
+                .keys()
+                .filter_map(|&tid| multibyte_term_for_tid(table, tok_dfas, tid))
+                .collect();
+            mb_others.is_empty()
+                || has_unshadowed_multibyte_non_accepting_scalar(&cs.dfa, &mb_others)
         });
-        if admit {
+        if unshadowed {
             out.insert(format!("comment_{idx}"));
         }
     }

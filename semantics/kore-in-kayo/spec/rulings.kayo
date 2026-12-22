@@ -1,0 +1,79 @@
+import ast::{KoreApp, KoreEnd, KoreModule, KorePattern, KoreSentence};
+import signature::{bare_attr, has_attr, scope_sentences, simplification_attr};
+import theory::{Theory, direct_children, reading};
+import refute::{refute};
+import refute_hooks::{hook_clash};
+import conditional::{refine_end};
+
+pub fn before_search(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
+    match hook_clash(th, ss, start) {
+        Option::Some(e) => Option::Some(e),
+        Option::None => if th.unit_void != [] {
+            Option::Some(KoreEnd::NoModel(th.unit_void))
+        } else {
+            match refute(th, ss, start) {
+                Option::Some(KoreEnd::NoModel(ids)) => Option::Some(KoreEnd::NoModel(if th.unit_read && List::fold(ids, false, |acc, x| acc || x == "kk:t836-written-facts-no-denotation") { List::concat(["kk:t100-ctor-unit"], ids) } else { ids })),
+                other => other,
+            }
+        },
+    }
+}
+
+pub fn after_search(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
+    let out = refine_end(th, start, e);
+    if !th.explicit || th.unit_ctors == [] || reading(th, "constructor-attribute-meaning") != Option::None {
+        out
+    } else {
+        match out {
+            KoreEnd::Finals(_) => KoreEnd::Open(unit_points(th, [])),
+            KoreEnd::Open(ids) => KoreEnd::Open(unit_points(th, ids)),
+            _ => out,
+        }
+    }
+}
+
+fn unit_points(th: Theory, ids: List<Str>) -> List<Str> {
+    let marked = List::fold(th.unit_ctors, false, |acc, n| acc || List::fold(th.inj_marks, false, |hit, m| hit || m == n)) && reading(th, "injective-attribute-meaning") == Option::None;
+    List::fold(if marked { ["kk:t396-ctor-attribute-alone", "kk:t493-injective-attribute-alone"] } else { ["kk:t396-ctor-attribute-alone"] }, ids, |acc, x| if List::fold(acc, false, |hit, y| hit || y == x) {
+        acc
+    } else {
+        List::push(acc, x)
+    })
+}
+
+fn priority_marked(attrs: List<KoreApp>) -> Bool {
+    !simplification_attr(attrs) && (bare_attr(attrs, "owise") || has_attr(attrs, "priority"))
+}
+
+pub partial fn off_rule_part(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Or(_, _) => true,
+        KorePattern::Implies(_, KorePattern::Top(_), _) => true,
+        KorePattern::And(_, xs) => List::fold(xs, false, |acc, x| acc || match x {
+            KorePattern::Not(_, KorePattern::Bottom(_)) => true,
+            _ => false,
+        }) || List::fold(xs, false, |acc, x| acc || off_rule_part(x)),
+        _ => List::fold(direct_children(p), false, |acc, x| acc || off_rule_part(x)),
+    }
+}
+
+pub partial fn holds_rule(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Rewrites(_, _, _) => true,
+        _ => List::fold(direct_children(p), false, |acc, x| acc || holds_rule(x)),
+    }
+}
+
+pub fn off_form(body: KorePattern) -> Bool {
+    match body {
+        KorePattern::Rewrites(_, _, _) => off_rule_part(body),
+        _ => holds_rule(body),
+    }
+}
+
+pub fn priority_off_form(mods: List<KoreModule>, root: Str) -> Bool {
+    List::fold(scope_sentences(mods, root), false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, body, attrs) => priority_marked(attrs) && off_form(body),
+        _ => false,
+    })
+}

@@ -1,0 +1,580 @@
+import ast::{KoreApp, KoreElemVar, KorePattern, KoreSetVar, KoreSort};
+import theory::{Coll, Theory, ctors_rigid, direct_children, edge_image, head_key};
+import builtins_int::{bool_literal, bool_text, int_literal};
+import signature::{SymInfo, lit_body};
+import pretty::{lit_codes};
+import helpers::{str_lt};
+
+pub fn is_coll_ctor(key: Str) -> Bool {
+    key == "LIST.unit" || key == "LIST.element" || key == "LIST.concat" || key == "SET.unit" || key == "SET.element" || key == "SET.concat" || key == "MAP.unit" || key == "MAP.element" || key == "MAP.concat" || key == "RANGEMAP.unit" || key == "RANGEMAP.elementRng" || key == "RANGEMAP.concat"
+}
+
+pub partial fn is_value(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, ps)) => {
+            let ctor = match Map::get(th.hooks, f) {
+                Option::Some(h) => is_coll_ctor(h),
+                Option::None => !Set::contains(th.funcs, f),
+            };
+            ctor && List::fold(ps, true, |acc, x| acc && is_value(th, x))
+        },
+        KorePattern::Dv(_, _) => true,
+        _ => false,
+    }
+}
+
+pub fn dv_domain(th: Theory, s: KoreSort) -> Option<Str> {
+    match s {
+        KoreSort::App(n, []) => Map::get(th.sort_hooks, n),
+        _ => Option::None,
+    }
+}
+
+fn dv_quoted(t: Str) -> Str {
+    "\"" ++ t ++ "\""
+}
+
+pub fn canon_dv(th: Theory, s: KoreSort, raw: Str) -> Str {
+    match dv_domain(th, s) {
+        Option::Some(d) => if d == "INT.Int" {
+            match int_literal(lit_body(raw)) {
+                Option::Some(n) => dv_quoted(Int::to_str(n)),
+                Option::None => raw,
+            }
+        } else if d == "BOOL.Bool" {
+            match bool_literal(lit_body(raw)) {
+                Option::Some(b) => dv_quoted(bool_text(b)),
+                Option::None => raw,
+            }
+        } else {
+            raw
+        },
+        Option::None => raw,
+    }
+}
+
+pub partial fn canon(th: Theory, p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::Dv(s, raw) => KorePattern::Dv(s, canon_dv(th, s, raw)),
+        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| canon(th, x)))),
+        KorePattern::Not(s, x) => KorePattern::Not(s, canon(th, x)),
+        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| canon(th, x))),
+        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |x| canon(th, x))),
+        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, canon(th, x), canon(th, y)),
+        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, canon(th, x), canon(th, y)),
+        KorePattern::Exists(s, w, x) => KorePattern::Exists(s, w, canon(th, x)),
+        KorePattern::Forall(s, w, x) => KorePattern::Forall(s, w, canon(th, x)),
+        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, canon(th, x)),
+        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, canon(th, x)),
+        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, canon(th, x), canon(th, y)),
+        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, canon(th, x), canon(th, y)),
+        _ => p,
+    }
+}
+
+pub fn same_value(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
+    if a == b || canon(th, a) == canon(th, b) {
+        Option::Some(true)
+    } else if apart(th, a, b) {
+        Option::Some(false)
+    } else {
+        Option::None
+    }
+}
+
+fn domain_apart(th: Theory, s: KoreSort, x: Str, y: Str) -> Bool {
+    match dv_domain(th, s) {
+        Option::Some(d) => if d == "INT.Int" {
+            match (int_literal(lit_body(x)), int_literal(lit_body(y))) {
+                (Option::Some(m), Option::Some(n)) => m != n,
+                _ => false,
+            }
+        } else if d == "BOOL.Bool" {
+            match (bool_literal(lit_body(x)), bool_literal(lit_body(y))) {
+                (Option::Some(m), Option::Some(n)) => m != n,
+                _ => false,
+            }
+        } else if d == "STRING.String" {
+            lit_codes(x) != lit_codes(y)
+        } else if d == "BYTES.Bytes" {
+            let cx = lit_codes(x);
+            let cy = lit_codes(y);
+            cx != cy && List::fold(cx, true, |acc, c| acc && c <= 255) && List::fold(cy, true, |acc, c| acc && c <= 255)
+        } else {
+            false
+        },
+        Option::None => match Map::get(th.readings, "hookless-token-literal") {
+            Option::Some(r) => (r == "distinct-elements" || r == "distinct-texts") && lit_codes(x) != lit_codes(y),
+            Option::None => false,
+        },
+    }
+}
+
+pub fn coll_of(th: Theory, f: Str, ss: List<KoreSort>) -> Option<Coll> {
+    match Map::get(th.syms, f) {
+        Option::Some(SymInfo::Sym([], _, KoreSort::App(r, []))) => Map::get(th.colls, r),
+        _ => Option::None,
+    }
+}
+
+pub partial fn coll_items(c: Coll, p: KorePattern) -> Option<List<KorePattern>> {
+    match (c, p) {
+        (Coll::Coll(_, u, e, k), KorePattern::App(KoreApp::App(f, _, args))) => if f == u && List::len(args) == 0 {
+            Option::Some([])
+        } else if f == e {
+            Option::Some([p])
+        } else if f == k {
+            match args {
+                [x, y] => match (coll_items(c, x), coll_items(c, y)) {
+                    (Option::Some(xs), Option::Some(ys)) => Option::Some(List::concat(xs, ys)),
+                    _ => Option::None,
+                },
+                _ => Option::None,
+            }
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+partial fn pairwise_apart(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
+    match (xs, ys) {
+        ([x, xr @ ..], [y, yr @ ..]) => apart(th, x, y) || pairwise_apart(th, xr, yr),
+        _ => false,
+    }
+}
+
+partial fn element_apart(th: Theory, x: KorePattern, y: KorePattern) -> Bool {
+    match (x, y) {
+        (KorePattern::App(KoreApp::App(f, _, xs)), KorePattern::App(KoreApp::App(g, _, ys))) => f == g && pairwise_apart(th, xs, ys),
+        _ => false,
+    }
+}
+
+partial fn pairwise_element_apart(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
+    match (xs, ys) {
+        ([x, xr @ ..], [y, yr @ ..]) => element_apart(th, x, y) || pairwise_element_apart(th, xr, yr),
+        _ => false,
+    }
+}
+
+partial fn colls_apart(th: Theory, c: Coll, a: KorePattern, b: KorePattern) -> Bool {
+    match (coll_items(c, a), coll_items(c, b)) {
+        (Option::Some(xs), Option::Some(ys)) => match c {
+            Coll::Coll(fam, _, _, _) => if fam == "RANGEMAP" {
+                false
+            } else if List::len(xs) != List::len(ys) {
+                true
+            } else if fam == "LIST" {
+                pairwise_element_apart(th, xs, ys)
+            } else {
+                List::fold(xs, false, |acc, x| acc || List::fold(ys, true, |all, y| all && element_apart(th, x, y)))
+            },
+        },
+        _ => false,
+    }
+}
+
+fn array_ctor(th: Theory, f: Str) -> Bool {
+    Set::contains(th.ctors, f) && match Map::get(th.syms, f) {
+        Option::Some(SymInfo::Sym([], [KoreSort::App(l, []), KoreSort::App(n, []), k], KoreSort::App(r, []))) => r == "SortArray" && k == KoreSort::App("SortKItem", []) && Map::get(th.sort_hooks, l) == Option::Some("LIST.List") && Map::get(th.sort_hooks, n) == Option::Some("INT.Int"),
+        _ => false,
+    }
+}
+
+fn array_first(th: Theory, xs: List<KorePattern>) -> Option<KorePattern> {
+    match xs {
+        [KorePattern::App(KoreApp::App(g, gs, la)), _, d] => match coll_of(th, g, gs) {
+            Option::Some(c) => match coll_items(c, KorePattern::App(KoreApp::App(g, gs, la))) {
+                Option::Some([]) => Option::Some(d),
+                Option::Some([KorePattern::App(KoreApp::App(_, _, [x])), ..]) => Option::Some(x),
+                _ => Option::None,
+            },
+            Option::None => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+pub partial fn holds_array(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, xs)) => array_ctor(th, f) || List::fold(xs, false, |acc, x| acc || holds_array(th, x)),
+        _ => false,
+    }
+}
+
+fn sorts_has(xs: List<KoreSort>, s: KoreSort) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == s)
+}
+
+const SORT_BOUND: Int = 512;
+
+partial fn grow_down(edges: List<(KoreSort, KoreSort)>, frontier: List<KoreSort>, seen: List<KoreSort>) -> List<KoreSort> {
+    match frontier {
+        [] => seen,
+        [x, rest @ ..] => if U64::to_int(List::len(seen)) > SORT_BOUND {
+            seen
+        } else {
+            let fresh = List::fold(edges, [], |acc, (a, b)| match edge_image(b, a, x) {
+                Option::Some(lower) => if sorts_has(seen, lower) || sorts_has(acc, lower) {
+                    acc
+                } else {
+                    List::push(acc, lower)
+                },
+                Option::None => acc,
+            });
+            grow_down(edges, List::concat(rest, fresh), List::concat(seen, fresh))
+        },
+    }
+}
+
+pub fn sorts_below(th: Theory, s: KoreSort) -> List<KoreSort> {
+    grow_down(th.subsorts, [s], [s])
+}
+
+fn open_below(th: Theory, xs: List<KoreSort>) -> List<KoreSort> {
+    List::fold(th.subsorts, [], |acc, (lo, hi)| if List::fold(xs, false, |hit, x| hit || (edge_image(hi, lo, x) == Option::None && edge_image(hi, hi, x) != Option::None)) {
+        List::push(acc, lo)
+    } else {
+        acc
+    })
+}
+
+partial fn sorts_overlap(a: KoreSort, b: KoreSort) -> Bool {
+    match (a, b) {
+        (KoreSort::App(f, xs), KoreSort::App(g, ys)) => f == g && all_overlap(xs, ys),
+        _ => true,
+    }
+}
+
+partial fn all_overlap(xs: List<KoreSort>, ys: List<KoreSort>) -> Bool {
+    match (xs, ys) {
+        ([], []) => true,
+        ([x, xr @ ..], [y, yr @ ..]) => sorts_overlap(x, y) && all_overlap(xr, yr),
+        _ => false,
+    }
+}
+
+fn may_share(x: KoreSort, ys: List<KoreSort>) -> Bool {
+    List::fold(ys, false, |acc, y| acc || sorts_overlap(x, y))
+}
+
+fn strictly_below(th: Theory, s: KoreSort, t: KoreSort) -> Bool {
+    s != t && sorts_has(sorts_below(th, t), s)
+}
+
+fn unique_cast(th: Theory) -> Bool {
+    th.cast == Option::Some("inj") && match Map::get(th.syms, "inj") {
+        Option::Some(SymInfo::Sym([a, b], [KoreSort::Var(x)], KoreSort::Var(y))) => x == a && y == b && a != b,
+        _ => false,
+    }
+}
+
+pub fn inj_link(th: Theory, a: KoreSort, b: KoreSort) -> Bool {
+    unique_cast(th) && strictly_below(th, a, b)
+}
+
+pub fn linked_cast(th: Theory, f: Str, ss: List<KoreSort>) -> Bool {
+    f == "inj" && match ss {
+        [a, b] => inj_link(th, a, b),
+        _ => false,
+    }
+}
+
+fn direct_injection(th: Theory, ss: List<KoreSort>) -> Bool {
+    linked_cast(th, "inj", ss)
+}
+
+fn default_ctor(th: Theory, g: Str) -> Bool {
+    Set::contains(th.cast_scope, g) || Map::get(th.readings, "constructor-attribute-meaning") == Option::Some("constructors-unless-equated") && Set::contains(th.ctors, g)
+}
+
+fn scoped_head(th: Theory, xs: List<KorePattern>) -> Bool {
+    match xs {
+        [KorePattern::App(KoreApp::App(f, _, _))] => Set::contains(th.cast_scope, f),
+        _ => false,
+    }
+}
+
+fn crossed_casts(th: Theory, fs: List<KoreSort>, xs: List<KorePattern>, gs: List<KoreSort>, ys: List<KorePattern>) -> Bool {
+    match (fs, gs) {
+        ([s, t], [u, v]) => t == v && s != u && direct_injection(th, fs) && direct_injection(th, gs) && !strictly_below(th, s, u) && !strictly_below(th, u, s) && (scoped_head(th, xs) || scoped_head(th, ys)),
+        _ => false,
+    }
+}
+
+partial fn built_over(th: Theory, a: KorePattern, b: KorePattern) -> Bool {
+    match b {
+        KorePattern::App(KoreApp::App(f, fs, ps)) => ((ctors_rigid(th) && Set::contains(th.ctors, f)) || (linked_cast(th, f, fs) && Map::get(th.readings, "constructor-cycle-through-injection") == Option::Some("injection-inclusion"))) && List::fold(ps, false, |acc, p| acc || p == a || built_over(th, a, p)),
+        _ => false,
+    }
+}
+
+fn cycle_apart(th: Theory, f: Str, a: KorePattern, b: KorePattern) -> Bool {
+    Set::contains(th.funcs, f) && !Map::contains(th.hooks, f) && Map::get(th.readings, "constructor-terms-finite") == Option::Some("generated") && built_over(th, a, b)
+}
+
+partial fn idem_apart(th: Theory, f: Str, xs: List<KorePattern>, b: KorePattern) -> Bool {
+    match xs {
+        [x, y] => x == y && Set::contains(th.idems, f) && Map::get(th.readings, "constructor-term-value-count") == Option::Some("one-value") && apart(th, x, b),
+        _ => false,
+    }
+}
+
+fn heads_separate(th: Theory, f: Str, fs: List<KoreSort>, g: Str, gs: List<KoreSort>) -> Bool {
+    f == "inj" && direct_injection(th, fs) && if g == "inj" {
+        match (fs, gs) {
+            ([s, t], [u, v]) => t == v && s != u && direct_injection(th, gs) && {
+                let lower = sorts_below(th, u);
+                let mine = sorts_below(th, s);
+                !List::fold(mine, false, |acc, x| acc || sorts_has(lower, x)) && {
+                    let a = open_below(th, mine);
+                    let b = open_below(th, lower);
+                    !List::fold(a, false, |acc, x| acc || may_share(x, List::concat(lower, b))) && !List::fold(b, false, |acc, x| acc || may_share(x, mine))
+                }
+            },
+            _ => false,
+        }
+    } else {
+        default_ctor(th, g)
+    }
+}
+
+partial fn cast_apart(th: Theory, fs: List<KoreSort>, gs: List<KoreSort>, ys: List<KorePattern>) -> Bool {
+    match (fs, gs, ys) {
+        ([a, t], [v, t2], [KorePattern::App(KoreApp::App(g, hs, _))]) => t == t2 && a != v && v != t && a != t && inj_link(th, a, v) && inj_link(th, v, t) && (heads_separate(th, "inj", [a, v], g, hs) || Set::contains(th.apart, head_key("inj", [a, v]) ++ "|" ++ head_key(g, hs))),
+        _ => false,
+    }
+}
+
+partial fn decomposes(th: Theory, f: Str, xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
+    if !array_ctor(th, f) {
+        true
+    } else {
+        match Map::get(th.readings, "array-value-identity") {
+            Option::Some(r) => if r == "representations" {
+                true
+            } else if r == "rest" {
+                match (array_first(th, xs), array_first(th, ys)) {
+                    (Option::Some(a), Option::Some(b)) => apart(th, a, b),
+                    _ => false,
+                }
+            } else {
+                false
+            },
+            Option::None => false,
+        }
+    }
+}
+
+pub partial fn apart(th: Theory, a: KorePattern, b: KorePattern) -> Bool {
+    match (a, b) {
+        (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => s == t && domain_apart(th, s, x, y),
+        (KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::App(KoreApp::App(g, gs, ys))) => match coll_of(th, f, fs) {
+            Option::Some(c) => coll_of(th, g, gs) == Option::Some(c) && colls_apart(th, c, a, b),
+            Option::None => {
+                let hf = head_key(f, fs);
+                let hg = head_key(g, gs);
+                let rigid = ctors_rigid(th) && Set::contains(th.ctors, f) && Set::contains(th.ctors, g);
+                if hf == hg {
+                    (linked_cast(th, f, fs) || Set::contains(th.injective, hf) || rigid) && decomposes(th, f, xs, ys) && pairwise_apart(th, xs, ys)
+                } else {
+                    rigid || Set::contains(th.apart, hf ++ "|" ++ hg) || heads_separate(th, f, fs, g, gs) || heads_separate(th, g, gs, f, fs) || cast_apart(th, fs, gs, ys) || cast_apart(th, gs, fs, xs) || (f == "inj" && g == "inj" && crossed_casts(th, fs, xs, gs, ys)) || idem_apart(th, f, xs, b) || idem_apart(th, g, ys, a) || cycle_apart(th, f, a, b) || cycle_apart(th, g, b, a)
+                }
+            },
+        },
+        _ => false,
+    }
+}
+
+pub fn rank(p: KorePattern) -> Int {
+    match p {
+        KorePattern::StrLit(_) => 0,
+        KorePattern::ElemVar(_) => 1,
+        KorePattern::SetVar(_) => 1,
+        KorePattern::App(_) => 2,
+        KorePattern::Top(_) => 3,
+        KorePattern::Bottom(_) => 4,
+        KorePattern::And(_, _) => 5,
+        KorePattern::Or(_, _) => 6,
+        KorePattern::Not(_, _) => 7,
+        KorePattern::Next(_, _) => 8,
+        KorePattern::Implies(_, _, _) => 9,
+        KorePattern::Iff(_, _, _) => 10,
+        KorePattern::Rewrites(_, _, _) => 11,
+        KorePattern::Exists(_, _, _) => 12,
+        KorePattern::Forall(_, _, _) => 13,
+        KorePattern::Mu(_, _) => 14,
+        KorePattern::Nu(_, _) => 15,
+        KorePattern::Ceil(_, _, _) => 16,
+        KorePattern::Floor(_, _, _) => 17,
+        KorePattern::Equals(_, _, _, _) => 18,
+        KorePattern::In(_, _, _, _) => 19,
+        KorePattern::Dv(_, _) => 20,
+        KorePattern::LeftAssoc(_) => 21,
+        KorePattern::RightAssoc(_) => 21,
+    }
+}
+
+pub fn str_cmp(a: Str, b: Str) -> Int {
+    if a == b {
+        0
+    } else if str_lt(a, b) {
+        0 - 1
+    } else {
+        1
+    }
+}
+
+pub fn int_cmp(a: Int, b: Int) -> Int {
+    if a < b {
+        0 - 1
+    } else if a > b {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn then(c: Int, next: Int) -> Int {
+    if c != 0 {
+        c
+    } else {
+        next
+    }
+}
+
+pub partial fn codes_cmp(a: List<Int>, b: List<Int>) -> Int {
+    match (a, b) {
+        ([], []) => 0,
+        ([], _) => 0 - 1,
+        (_, []) => 1,
+        ([x, xs @ ..], [y, ys @ ..]) => if x == y {
+            codes_cmp(xs, ys)
+        } else {
+            int_cmp(x, y)
+        },
+    }
+}
+
+pub partial fn sort_cmp(a: KoreSort, b: KoreSort) -> Int {
+    match (a, b) {
+        (KoreSort::Var(x), KoreSort::Var(y)) => str_cmp(x, y),
+        (KoreSort::Var(_), KoreSort::App(_, _)) => 0 - 1,
+        (KoreSort::App(_, _), KoreSort::Var(_)) => 1,
+        (KoreSort::App(x, xs), KoreSort::App(y, ys)) => then(str_cmp(x, y), sorts_cmp(xs, ys)),
+    }
+}
+
+pub partial fn sorts_cmp(xs: List<KoreSort>, ys: List<KoreSort>) -> Int {
+    match (xs, ys) {
+        ([], []) => 0,
+        ([], _) => 0 - 1,
+        (_, []) => 1,
+        ([x, xr @ ..], [y, yr @ ..]) => then(sort_cmp(x, y), sorts_cmp(xr, yr)),
+    }
+}
+
+partial fn kids_cmp(xs: List<KorePattern>, ys: List<KorePattern>) -> Int {
+    match (xs, ys) {
+        ([], []) => 0,
+        ([], _) => 0 - 1,
+        (_, []) => 1,
+        ([x, xr @ ..], [y, yr @ ..]) => then(pat_cmp(x, y), kids_cmp(xr, yr)),
+    }
+}
+
+fn var_cmp(n: Str, s: KoreSort, m: Str, t: KoreSort) -> Int {
+    then(str_cmp(n, m), sort_cmp(s, t))
+}
+
+fn fields_cmp(a: KorePattern, b: KorePattern) -> Int {
+    match (a, b) {
+        (KorePattern::App(KoreApp::App(f, ss, _)), KorePattern::App(KoreApp::App(g, ts, _))) => then(str_cmp(f, g), sorts_cmp(ss, ts)),
+        (KorePattern::StrLit(x), KorePattern::StrLit(y)) => str_cmp(x, y),
+        (KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)), KorePattern::ElemVar(KoreElemVar::ElemVar(m, t))) => var_cmp(n, s, m, t),
+        (KorePattern::ElemVar(_), KorePattern::SetVar(_)) => 0 - 1,
+        (KorePattern::SetVar(_), KorePattern::ElemVar(_)) => 1,
+        (KorePattern::SetVar(KoreSetVar::SetVar(n, s)), KorePattern::SetVar(KoreSetVar::SetVar(m, t))) => var_cmp(n, s, m, t),
+        (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => then(sort_cmp(s, t), codes_cmp(lit_codes(x), lit_codes(y))),
+        (KorePattern::Exists(s, KoreElemVar::ElemVar(n, u), _), KorePattern::Exists(t, KoreElemVar::ElemVar(m, v), _)) => then(sort_cmp(s, t), var_cmp(n, u, m, v)),
+        (KorePattern::Forall(s, KoreElemVar::ElemVar(n, u), _), KorePattern::Forall(t, KoreElemVar::ElemVar(m, v), _)) => then(sort_cmp(s, t), var_cmp(n, u, m, v)),
+        (KorePattern::Mu(KoreSetVar::SetVar(n, u), _), KorePattern::Mu(KoreSetVar::SetVar(m, v), _)) => var_cmp(n, u, m, v),
+        (KorePattern::Nu(KoreSetVar::SetVar(n, u), _), KorePattern::Nu(KoreSetVar::SetVar(m, v), _)) => var_cmp(n, u, m, v),
+        (KorePattern::Ceil(s, r, _), KorePattern::Ceil(t, q, _)) => then(sort_cmp(s, t), sort_cmp(r, q)),
+        (KorePattern::Floor(s, r, _), KorePattern::Floor(t, q, _)) => then(sort_cmp(s, t), sort_cmp(r, q)),
+        (KorePattern::Equals(s, r, _, _), KorePattern::Equals(t, q, _, _)) => then(sort_cmp(s, t), sort_cmp(r, q)),
+        (KorePattern::In(s, r, _, _), KorePattern::In(t, q, _, _)) => then(sort_cmp(s, t), sort_cmp(r, q)),
+        (KorePattern::Top(s), KorePattern::Top(t)) => sort_cmp(s, t),
+        (KorePattern::Bottom(s), KorePattern::Bottom(t)) => sort_cmp(s, t),
+        (KorePattern::And(s, _), KorePattern::And(t, _)) => sort_cmp(s, t),
+        (KorePattern::Or(s, _), KorePattern::Or(t, _)) => sort_cmp(s, t),
+        (KorePattern::Not(s, _), KorePattern::Not(t, _)) => sort_cmp(s, t),
+        (KorePattern::Next(s, _), KorePattern::Next(t, _)) => sort_cmp(s, t),
+        (KorePattern::Implies(s, _, _), KorePattern::Implies(t, _, _)) => sort_cmp(s, t),
+        (KorePattern::Iff(s, _, _), KorePattern::Iff(t, _, _)) => sort_cmp(s, t),
+        (KorePattern::Rewrites(s, _, _), KorePattern::Rewrites(t, _, _)) => sort_cmp(s, t),
+        _ => 0,
+    }
+}
+
+pub partial fn pat_cmp(a: KorePattern, b: KorePattern) -> Int {
+    let ka = direct_children(a);
+    let kb = direct_children(b);
+    then(int_cmp(rank(a), rank(b)), then(fields_cmp(a, b), then(kids_cmp(ka, kb), int_cmp(U64::to_int(List::len(ka)), U64::to_int(List::len(kb))))))
+}
+
+pub fn pat_lt(a: KorePattern, b: KorePattern) -> Bool {
+    pat_cmp(a, b) < 0
+}
+
+pub fn insert_ordered(x: KorePattern, xs: List<KorePattern>) -> List<KorePattern> {
+    let (before, after, placed) = List::fold(xs, ([], [], false), |(b, a, done), y| if done || pat_lt(x, y) {
+        (b, List::push(a, y), true)
+    } else {
+        (List::push(b, y), a, false)
+    });
+    if placed {
+        List::concat(List::push(before, x), after)
+    } else {
+        List::push(before, x)
+    }
+}
+
+pub fn sort_pats(xs: List<KorePattern>) -> List<KorePattern> {
+    List::fold(xs, [], |acc, x| insert_ordered(x, acc))
+}
+
+pub partial fn held(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(s, raw) => match dv_domain(th, s) {
+            Option::Some(d) => if d == "INT.Int" {
+                int_literal(lit_body(raw)) == Option::None
+            } else if d == "BOOL.Bool" {
+                bool_literal(lit_body(raw)) == Option::None
+            } else if d == "BYTES.Bytes" {
+                !List::fold(lit_codes(raw), true, |acc, c| acc && c <= 255)
+            } else {
+                false
+            },
+            Option::None => false,
+        },
+        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, false, |acc, x| acc || held(th, x)),
+        _ => false,
+    }
+}
+
+pub partial fn surely_valued(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(s, _) => match dv_domain(th, s) {
+            Option::Some(d) => (d == "INT.Int" || d == "BOOL.Bool" || d == "STRING.String" || d == "BYTES.Bytes") && !held(th, p),
+            Option::None => true,
+        },
+        KorePattern::App(KoreApp::App(f, ss, ps)) => is_value(th, p) && !(f == "inj" && match ss {
+            [a, b] => a == b,
+            _ => true,
+        }) && List::fold(ps, true, |acc, x| acc && surely_valued(th, x)),
+        _ => false,
+    }
+}

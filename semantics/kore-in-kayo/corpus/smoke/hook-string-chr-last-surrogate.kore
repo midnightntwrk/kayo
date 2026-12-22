@@ -1,0 +1,9 @@
+#run M #default () {
+  o{}(\dv{N{}}("57343"))
+}
+[]
+module M
+  hooked-sort T{} [hook{}("STRING.String")]
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-symbol o{}(N{}) : T{} [function{}(), hook{}("STRING.chr")]
+endmodule []

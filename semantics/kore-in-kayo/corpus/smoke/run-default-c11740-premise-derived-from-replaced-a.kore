@@ -1,0 +1,30 @@
+#run M #default () {
+Lblf{}(Lblk{}(Lbls{}(Lbla{}())), Lbls{}(Lbls{}(Lblb{}())))
+
+}
+[]
+module M
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblone{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbltwo{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbls{}(SortS{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortS{}) : SortS{} [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblone{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbltwo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbls{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblk{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblone{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lbltwo{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblone{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lbltwo{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblone{}(), Lbltwo{}())) []
+  axiom{}\implies{SortS{}} (\and{SortS{}} (Lbls{}(X0:SortS{}), Lbls{}(Y0:SortS{})), Lbls{}(\and{SortS{}} (X0:SortS{}, Y0:SortS{}))) [constructor{}()]
+  symbol Lblf{}(SortS{}, SortS{}) : SortS{} [function{}()]
+  axiom{R} \implies{R} (\and{R} (\in{SortS{}, R} (A:SortS{}, Lblk{}(B:SortS{})), \in{SortS{}, R} (B:SortS{}, Lbls{}(W:SortS{})), \in{SortS{}, R} (C:SortS{}, Lbls{}(B:SortS{})), \equals{SortS{}, R} (W:SortS{}, Lbla{}())), \equals{SortS{}, R} (Lblf{}(A:SortS{}, C:SortS{}), Lblone{}())) []
+  axiom{R} \implies{R} (\top{R} (), \equals{SortS{}, R} (Lblf{}(X0:SortS{}, X1:SortS{}), Lbltwo{}())) [priority{}("60")]
+endmodule []

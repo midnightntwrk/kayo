@@ -90,17 +90,17 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
     .expect("compiler_cases check");
     covered.extend(cc_hits.into_keys());
     // 4. Dedicated compiler-refusals directory
-    let expected_by_file: std::collections::BTreeMap<&str, &str> = audit_meta
+    let expected_by_file: std::collections::BTreeMap<&std::path::Path, &str> = audit_meta
         .audit
         .compiler_cases
         .iter()
-        .map(|c| (c.file.as_str(), c.expect.as_str()))
+        .map(|c| (c.file(), c.expect()))
         .collect();
     for (stem, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
     {
-        let rel = format!("compiler-refusals/{stem}.kayo");
+        let rel = std::path::PathBuf::from(format!("compiler-refusals/{stem}.kayo"));
         let expected = expected_by_file
-            .get(rel.as_str())
+            .get(rel.as_path())
             .copied()
             .unwrap_or(stem.as_str());
         assert_refused(&stem, &src, expected);

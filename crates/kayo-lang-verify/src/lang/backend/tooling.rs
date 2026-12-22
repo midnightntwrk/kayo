@@ -662,6 +662,7 @@ fn posix_class_js(name: &str) -> Option<&'static str> {
 /// inline flag groups other than a leading `(?i)` in JS, `(?s)`/`(?m)`/`(?U)`/`(?R)` in
 /// Oniguruma, `--`/`~~` class operations anywhere, astral `\x{...}` in JS) are refused instead of
 /// being copied with a different meaning.
+#[expect(clippy::too_many_lines, reason = "validates and lowers all Rust regex constructs to JS/Oniguruma dialects")]
 fn lower_regex(pattern: &str, dialect: RegexDialect) -> Result<(String, bool), String> {
     let (body, case_insensitive) = match pattern.strip_prefix("(?i)") {
         Some(rest) if dialect == RegexDialect::Js => (rest, true),
@@ -1016,13 +1017,13 @@ impl<'g> TsLowering<'g> {
                 let b = &base.full;
                 let rest = format!("repeat(seq({s}, {b}))");
                 let list = format!("seq({b}, {rest}{tail})");
-                let nonempty = if !base.nullable {
-                    list.clone()
-                } else {
+                let nonempty = if base.nullable {
                     let sep_led = format!("seq(repeat1(seq({s}, {b})){tail})");
                     base.nonempty.as_ref().map_or(sep_led.clone(), |ne| {
                         format!("choice(seq({ne}, {rest}{tail}), {sep_led})")
                     })
+                } else {
+                    list.clone()
                 };
                 let nullable = !at_least_one || base.nullable;
                 TsForms {

@@ -1,0 +1,42 @@
+#[decreases(Str::len(a) - i)]
+fn str_lt_from(a: Str, b: Str, i: U64) -> Bool {
+    match Str::byte_at(b, i) {
+        Option::None => false,
+        Option::Some(y) => match Str::byte_at(a, i) {
+            Option::None => true,
+            Option::Some(x) => if x == y {
+                str_lt_from(a, b, i + 1)
+            } else {
+                x < y
+            },
+        },
+    }
+}
+
+pub fn str_lt(a: Str, b: Str) -> Bool {
+    str_lt_from(a, b, 0)
+}
+
+pub fn insert_sorted_uniq(x: Str, xs: List<Str>) -> List<Str> {
+    match xs {
+        [] => [x],
+        [y, rest @ ..] => if x == y {
+            xs
+        } else if str_lt(x, y) {
+            List::concat([x], xs)
+        } else {
+            List::concat([y], insert_sorted_uniq(x, rest))
+        },
+    }
+}
+
+pub fn sort_uniq(xs: List<Str>) -> List<Str> {
+    List::fold(xs, [], |acc, x| insert_sorted_uniq(x, acc))
+}
+
+pub fn join(xs: List<Str>, sep: Str) -> Str {
+    match xs {
+        [] => "",
+        [x, rest @ ..] => List::fold(rest, x, |acc, y| acc ++ sep ++ y),
+    }
+}

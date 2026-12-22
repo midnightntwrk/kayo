@@ -1,0 +1,4 @@
+#run M #default () { \iff{U{}}(X:U{}, X:U{}) }
+[]
+module M
+endmodule []

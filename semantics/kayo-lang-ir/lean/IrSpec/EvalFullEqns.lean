@@ -1,8 +1,6 @@
 module
 public import IrSpec.EvalFull
 public import IrSpec.EvalCoreEqns
-import all Init.Data.Int.Repr
-import all Init.Data.Repr
 
 public section
 set_option autoImplicit false
@@ -70,7 +68,7 @@ theorem machine_zero_counter (k : Nat) (m : CoreMachine) (tr : List CoreStep) (s
     {next : CoreStep} (ht : __kayo_fn_is_terminal_state m s.cur_state = .ok false)
     (hf : __kayo_fn_try_auto_rules m m.rules s w = .ok (.Fired next)) :
     __kayo_fn_run_machine_loop_fuel (k + 1) m 0 tr s w =
-      .ok (.error "incomplete:fuel-exhausted:200000") := by
+      .ok (.error __kayo_fn_incomplete_fuel_exhausted) := by
   rw [run_machine_loop_succ]
   simp only [__kayo_body_run_machine_loop, ht, hf, KayoProg.run_bind, KayoProg.run_kLift,
     KayoBody.lift, KayoProg.run_lift, Bool.false_eq_true, ↓reduceIte]
@@ -102,7 +100,7 @@ theorem machine_firing_step (m : CoreMachine) (w : World) (fires : AlwaysFires m
 theorem machine_limit_exact (m : CoreMachine) (w : World) (fires : AlwaysFires m w)
     (n : Nat) (tr : List CoreStep) (s : CoreStep) :
     __kayo_fn_run_machine_loop_fuel (n + 1) m (Int.ofNat n) tr s w =
-      .ok (.error "incomplete:fuel-exhausted:200000") := by
+      .ok (.error __kayo_fn_incomplete_fuel_exhausted) := by
   induction n generalizing tr s with
   | zero =>
     obtain ⟨ht, next, hf⟩ := fires s

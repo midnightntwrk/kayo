@@ -2212,6 +2212,28 @@ fn check_float_call(n: Str, op: Str, w: KType, args: List<KExpr>, env: CheckEnv)
     }
 }
 
+fn find_effect_op_arity(ops: List<(Str, U64)>, tag: Str) -> Option<U64> {
+    match ops {
+        [] => Option::None,
+        [(op, arity), rest @ ..] => if op == tag {
+            Option::Some(arity)
+        } else {
+            find_effect_op_arity(rest, tag)
+        },
+    }
+}
+
+fn find_variant_decl(vs: List<KVariantDecl>, tag: Str) -> Option<KVariantDecl> {
+    match vs {
+        [] => Option::None,
+        [v, rest @ ..] => if variant_name(v) == tag {
+            Option::Some(v)
+        } else {
+            find_variant_decl(rest, tag)
+        },
+    }
+}
+
 fn check_qualified(n: Str, op: Str, args: List<KExpr>, env: CheckEnv) -> Result<Unit, Str> {
     match integer_type(n) {
         Option::Some(w) => check_numeric_call(n, op, w, args, env),
@@ -2257,7 +2279,7 @@ fn check_qualified(n: Str, op: Str, args: List<KExpr>, env: CheckEnv) -> Result<
                         })
                     },
                     ("Map", "empty") | ("Set", "empty") | ("Pool", "empty") | ("Bytes", "empty") => Result::Ok([]),
-                    ("Option", "Some") | ("Result", "Ok") | ("Result", "Err") => Result::Ok([any]),
+                    ("Option", "Some") | ("Result", "Ok") | ("Result", "Err") => Result::Ok(List::map(args, |_| any)),
                     ("Bytes", "from_u8") => Result::Ok([KType::U8]),
                     ("Bytes", "zeros") => Result::Ok([KType::U64]),
                     ("Bytes", "from_list") => Result::Ok([container_type("List", KType::U8)]),
@@ -2276,14 +2298,16 @@ fn check_qualified(n: Str, op: Str, args: List<KExpr>, env: CheckEnv) -> Result<
                     } else {
                         Result::Err("unsupported-operation")
                     },
-                    _ => {
-                        let tags = List::map(Map::get_or(env.variants, n, []), |v| variant_name(v));
-                        let ops = List::map(Map::get_or(env.effect_ops, n, []), |entry| entry.0);
-                        if list_contains_str(tags, op) || list_contains_str(ops, op) || env.recovering {
-                            Result::Ok(List::map(args, |a| any))
-                        } else {
-                            Result::Err("unsupported-operation")
-                        }
+                    _ => match find_variant_decl(Map::get_or(env.variants, n, []), op) {
+                        Option::Some(_) => Result::Ok(List::map(args, |_| any)),
+                        Option::None => {
+                            let ops = List::map(Map::get_or(env.effect_ops, n, []), |entry| entry.0);
+                            if list_contains_str(ops, op) || env.recovering {
+                                Result::Ok(List::map(args, |_| any))
+                            } else {
+                                Result::Err("unsupported-operation")
+                            }
+                        },
                     },
                 })?;
                 check_arguments(args, types, env)
@@ -2437,7 +2461,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             } else {
                 let es = args;
                 let _ = check_qualified(ns, op, es, env)?;
-                List::fold(es, Result::Ok(()), |prev, arg| {
+                let _ = List::fold(es, Result::Ok(()), |prev, arg| {
                     let _ = prev?;
                     match arg {
                         KExpr::Lambda(ps_l, body) => {
@@ -2452,7 +2476,37 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                         },
                         _ => check_expr_static(arg, env, in_world1, in_rule, has_emits, allowed_hooks),
                     }
-                })
+                })?;
+                if (ns == "Option" && op == "Some") || (ns == "Result" && (op == "Ok" || op == "Err")) {
+                    if List::len(es) == 1 {
+                        Result::Ok(())
+                    } else {
+                        Result::Err("type-mismatch")
+                    }
+                } else if ns == "List" && op == "fold" {
+                    match es {
+                        [_, _, cb] => match unwrap_trivial_block(cb) {
+                            KExpr::Lambda(_, _) => Result::Ok(()),
+                            _ => Result::Err("type-mismatch"),
+                        },
+                        _ => Result::Ok(()),
+                    }
+                } else {
+                    match find_variant_decl(Map::get_or(env.variants, ns, []), op) {
+                        Option::Some(KVariantDecl::Unit(_)) | Option::Some(KVariantDecl::TermUnit(_)) => if List::len(es) == 0 {
+                            Result::Ok(())
+                        } else {
+                            Result::Err("ctor-arity-mismatch")
+                        },
+                        Option::Some(KVariantDecl::Tuple(_, ts)) | Option::Some(KVariantDecl::TermTuple(_, ts)) => if List::len(es) == List::len(type_list_vec(ts)) {
+                            Result::Ok(())
+                        } else {
+                            Result::Err("ctor-arity-mismatch")
+                        },
+                        Option::Some(KVariantDecl::Struct(_, _)) | Option::Some(KVariantDecl::TermStruct(_, _)) => Result::Err("type-mismatch"),
+                        Option::None => Result::Ok(()),
+                    }
+                }
             }
         },
         KExpr::Block(b) => check_block_static(b, env, in_world1, in_rule, has_emits, allowed_hooks),
@@ -2471,7 +2525,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 Option::None => Result::Ok(()),
             }
         },
-        KExpr::StructLit(n, fs) | KExpr::QualStruct(n, _, fs) => {
+        KExpr::StructLit(n, fs) => {
             let _ = visible_item("type:" ++ n, env)?;
             let _ = (match Map::get(env.struct_fields, n) {
                 Option::Some(ds) => if Map::contains(env.type_params, n) {
@@ -2482,6 +2536,27 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 Option::None => Result::Ok(()),
             })?;
             check_field_inits_static(fs, env, in_world1, in_rule, has_emits, allowed_hooks)
+        },
+        KExpr::QualStruct(n, tag, fs) => {
+            let _ = visible_item("type:" ++ n, env)?;
+            let _ = check_field_inits_static(fs, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            match find_variant_decl(Map::get_or(env.variants, n, []), tag) {
+                Option::Some(KVariantDecl::Struct(_, ds)) | Option::Some(KVariantDecl::TermStruct(_, ds)) => {
+                    let eff_ds = if Map::contains(env.type_params, n) {
+                        List::map(ds, |d| match d {
+                            KFieldDecl::Field(fn_n, _) => KFieldDecl::Field(fn_n, KType::Any),
+                        })
+                    } else {
+                        ds
+                    };
+                    check_init_fields(fs, eff_ds, env, Map::empty(), false)
+                },
+                _ => if env.recovering {
+                    Result::Ok(())
+                } else {
+                    Result::Err("type-mismatch")
+                },
+            }
         },
         KExpr::MachineInit(n, fs) => {
             let _ = visible_item("machine:" ++ n, env)?;
@@ -2622,7 +2697,20 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             } else if integer_type(n) != Option::None || float_type(n) != Option::None || list_contains_str(["List", "Map", "Pool", "Set", "Str", "Bytes", "Option", "Result"], n) {
                 Result::Err("type-mismatch")
             } else {
-                Result::Ok(())
+                match find_variant_decl(Map::get_or(env.variants, n, []), tag) {
+                    Option::Some(KVariantDecl::Unit(_)) | Option::Some(KVariantDecl::TermUnit(_)) => Result::Ok(()),
+                    Option::Some(KVariantDecl::Tuple(_, _)) | Option::Some(KVariantDecl::TermTuple(_, _)) => Result::Err("ctor-arity-mismatch"),
+                    Option::Some(KVariantDecl::Struct(_, _)) | Option::Some(KVariantDecl::TermStruct(_, _)) => Result::Err("type-mismatch"),
+                    Option::None => match find_effect_op_arity(Map::get_or(env.effect_ops, n, []), tag) {
+                        Option::Some(0) => Result::Ok(()),
+                        Option::Some(_) => Result::Err("ctor-arity-mismatch"),
+                        Option::None => if env.recovering {
+                            Result::Ok(())
+                        } else {
+                            Result::Err("type-mismatch")
+                        },
+                    },
+                }
             }
         },
         KExpr::Unconstrained(t) => visible_types([t], env),
@@ -5687,11 +5775,18 @@ partial fn desugar_block_pipes(b: KBlock) -> Result<KBlock, Str> {
     }
 }
 
+partial fn unwrap_trivial_block(e: KExpr) -> KExpr {
+    match e {
+        KExpr::Block(KBlock::Tail(inner)) => unwrap_trivial_block(inner),
+        _ => e,
+    }
+}
+
 partial fn desugar_expr_pipes(e: KExpr) -> Result<KExpr, Str> {
     match e {
         KExpr::Pipe(lhs, rhs) => {
             let l2 = desugar_expr_pipes(lhs)?;
-            match rhs {
+            match unwrap_trivial_block(rhs) {
                 KExpr::Call(f, args) => Result::Ok(KExpr::Call(f, List::concat([l2], desugar_expr_list_pipes(args)?))),
                 KExpr::QualCall(ns, op, args) => Result::Ok(KExpr::QualCall(ns, op, List::concat([l2], desugar_expr_list_pipes(args)?))),
                 KExpr::Var(f) => Result::Ok(KExpr::Call(f, [l2])),

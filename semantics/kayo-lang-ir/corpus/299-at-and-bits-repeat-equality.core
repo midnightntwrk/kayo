@@ -1,4 +1,4 @@
 core1
 fn same false [] [(0 [Pair U8 U8])] Bool _ _ (Bool match ([Pair U8 U8] var 0) (pair (bind 1) (at 1 (wild))) (Bool true) (wild) (Bool false))
-fn twin false [] [(0 U8)] Bool _ _ (Bool match (U8 var 0) (bits take 1 4 take 1 4) (Bool true) (wild) (Bool false))
-test at_and_take_eq ([Pair [Pair Bool Bool] [Pair Bool Bool]] pair ([Pair Bool Bool] pair (Bool call same ([Pair U8 U8] pair (U8 num 1) (U8 num 2))) (Bool call same ([Pair U8 U8] pair (U8 num 3) (U8 num 3)))) ([Pair Bool Bool] pair (Bool call twin (U8 num 18)) (Bool call twin (U8 num 17))))
+fn b false [] [(0 U8)] Bool _ _ (Bool match (U8 var 0) (bits take 1 4 take 1 4) (Bool true) (wild) (Bool false))
+test at_and_bits_repeat_equality ([Pair [Pair Bool Bool] [Pair Bool Bool]] pair ([Pair Bool Bool] pair (Bool call same ([Pair U8 U8] pair (U8 num 1) (U8 num 2))) (Bool call same ([Pair U8 U8] pair (U8 num 3) (U8 num 3)))) ([Pair Bool Bool] pair (Bool call b (U8 num 18)) (Bool call b (U8 num 17))))

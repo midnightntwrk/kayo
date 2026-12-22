@@ -543,6 +543,7 @@ impl WorkspaceEngine {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "full resilient document analysis pass across CST, typecheck, and index")]
     fn analyze(
         &self,
         uri: &str,
@@ -1862,6 +1863,10 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the non-unix signature, which returns None on invalid UTF-8"
+)]
 fn path_from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt as _;
     Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))

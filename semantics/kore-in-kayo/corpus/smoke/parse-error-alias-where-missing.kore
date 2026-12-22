@@ -1,0 +1,4 @@
+[]
+module M
+alias a{}() : S{} a{}() := c{}() []
+endmodule []

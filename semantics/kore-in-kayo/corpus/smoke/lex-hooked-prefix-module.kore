@@ -1,0 +1,5 @@
+[]
+module hooked- sort S{} []
+endmodule []
+module hooked-- symbol id{X}(X) : X []
+endmodule []

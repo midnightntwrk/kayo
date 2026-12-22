@@ -1,0 +1,9 @@
+#run M #default () {
+  o{}(\dv{F{}}("2.75p53x11"))
+}
+[]
+module M
+  hooked-sort F{} [hook{}("FLOAT.Float")]
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-symbol o{}(F{}) : N{} [function{}(), hook{}("FLOAT.float2int")]
+endmodule []

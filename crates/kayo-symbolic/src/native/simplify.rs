@@ -4672,6 +4672,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names, reason = "short KORE symbol names a/b/c/d/f")]
     fn incomplete_head_halts_instead_of_firing_owise_past_a_dropped_equation() {
         use std::sync::Arc;
 

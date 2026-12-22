@@ -791,6 +791,7 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
             matched: vec!["query:has_let@c1".to_owned()],
             missing: Vec::new(),
             witness_cases: vec!["c1".to_owned()],
+            pin_all_witnesses: false,
         },
         ObligationRow {
             id: "ob-c2".to_owned(),
@@ -800,6 +801,7 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
             matched: vec!["case:c2".to_owned()],
             missing: Vec::new(),
             witness_cases: vec!["c2".to_owned()],
+            pin_all_witnesses: false,
         },
     ];
     let matrix = build_obligation_leg_matrix(
@@ -1778,6 +1780,7 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             matched: vec!["rule:M::step".to_owned()],
             missing: Vec::new(),
             witness_cases: vec!["refusal-case".to_owned()],
+            pin_all_witnesses: false,
         },
         ObligationRow {
             id: "ob-refusal-legacy".to_owned(),
@@ -1787,6 +1790,7 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             matched: vec!["refusal:KY0001 (refusal-case)".to_owned()],
             missing: Vec::new(),
             witness_cases: Vec::new(),
+            pin_all_witnesses: false,
         },
         // Non-corpus `spec:*` witness (e.g. `[[fmt_pattern]] include_spec = true`) MUST NOT
         // produce a false-positive differential blind spot when no corpus leg is `true`!
@@ -1798,6 +1802,7 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             matched: vec!["fmt_pattern:p@spec:syntax.kayo".to_owned()],
             missing: Vec::new(),
             witness_cases: vec!["spec:syntax.kayo".to_owned()],
+            pin_all_witnesses: false,
         },
     ];
     let matrix = build_obligation_leg_matrix(
@@ -3540,6 +3545,14 @@ law trivial: forall x: Int . { x == x };
             zero_sorry: true,
             domain: Vec::new(),
         },
+        ProofLeanRow {
+            case_id: "spec".to_owned(),
+            theorem_name: "M_dead_rule".to_owned(),
+            kind: "user-theorem".to_owned(),
+            status: "proved".to_owned(),
+            zero_sorry: true,
+            domain: Vec::new(),
+        },
     ];
     assert!(
         !is_law_proved_for_waiver_kind(&w_core, "trivial", WaiverTarget::Fmt, &z3_triv, &[]),
@@ -3569,14 +3582,24 @@ law trivial: forall x: Int . { x == x };
         "Lean theorem `Memory_step_sound` must NOT substring-match machine `M`"
     );
     assert!(
-        is_law_proved_for_waiver_kind(
+        !is_law_proved_for_waiver_kind(
             &w_core,
             "M_step_sound",
             WaiverTarget::Machine("M"),
             &[],
             &lean_mem,
         ),
-        "Lean theorem `M_step_sound` MUST prefix-match machine `M`"
+        "generic auto-emitted Lean theorem `M_step_sound` must NOT grant Proved on scoped Machine waiver"
+    );
+    assert!(
+        is_law_proved_for_waiver_kind(
+            &w_core,
+            "M_dead_rule",
+            WaiverTarget::Machine("M"),
+            &[],
+            &lean_mem,
+        ),
+        "user-authored Lean theorem `M_dead_rule` MUST prefix-match machine `M`"
     );
     let fmt_u: BTreeSet<String> = [
         "fmt_2d::block::own_line_comment".to_owned(),
@@ -3757,7 +3780,7 @@ fn head_pos(xs: List<Int>) -> Bool {
         _ => false,
     }
 }
-fn eval_src(s: Str) -> Bool { head_pos([1]) }
+fn eval_src(s: Str) -> Bool { head_pos([1]) && !head_pos([]) }
 law list_law: forall xs: List<Int> . { head_pos(xs) ==> (List::len(xs) > 0) };
 ";
     std::fs::write(tmp2.join("spec/mini.kayo"), list_spec).expect("write list_spec");
@@ -3803,6 +3826,16 @@ expect = "ok:bool(true)"
         rep_list_unwaived.gate_failures,
         rep_list_unwaived.gaps
     );
+    let unwaived_sem_axis = rep_list_unwaived
+        .axes
+        .iter()
+        .find(|a| a.key == "semantic-depth-coverage")
+        .expect("semantic-depth-coverage axis on unwaived Z3-unknown law");
+    assert!(
+        unwaived_sem_axis.uncovered >= 1
+            && unwaived_sem_axis.status != kayo_dsl::lang::audit::AxisStatus::Pass,
+        "unverified unwaived law_antecedent must stay in active_universe as uncovered (never 100% Pass): {unwaived_sem_axis:?}"
+    );
 
     let m_list_waived = format!(
         "{m_list_unwaived}\n[[waiver]]\nscope = \"item\"\nitem = \"law_antecedent::list_law\"\nreason = \"List<Int> outside Z3 scalar fragment\"\nlaw = \"list_law\"\n"
@@ -3823,6 +3856,16 @@ expect = "ok:bool(true)"
         rep_list_waived.gate_ok,
         "waiving Z3-unknown law_antecedent whose fn is hit must pass gate cleanly (no Catch-22 auto-lapse): {:?}",
         rep_list_waived.gate_failures
+    );
+    let waived_sem_axis = rep_list_waived
+        .axes
+        .iter()
+        .find(|a| a.key == "semantic-depth-coverage")
+        .expect("semantic-depth-coverage axis on waived Z3-unknown law");
+    assert!(
+        waived_sem_axis.waived >= 1
+            && waived_sem_axis.status == kayo_dsl::lang::audit::AxisStatus::PassWithWaivers,
+        "waived unverified law_antecedent must report waived >= 1 and PassWithWaivers (not pure green Pass): {waived_sem_axis:?}"
     );
     let _ = std::fs::remove_dir_all(&tmp2);
 
@@ -3875,4 +3918,1032 @@ machine SafeEmit emits Ev {
         "conditional emit calling inlined inc(v) under v < 255 must not produce a false-positive overflow warning: {:?}",
         if_emit_rep.bounds_warnings
     );
+
+    // 12. Round 13 Lens A P1-1, P1-2, P1-3:
+    // (a) P1-1: wildcard/negated-class DFAs must complete `CoverageSchema::from_program` in O(|Q|*64), not O(1.1M).
+    let wildcard_utf8_spec = r#"
+enum E { Tok(Str) }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Comment = "[^\n]+",
+    Tok: Str = "[^0-9]|0x[0-9a-f]+",
+}
+grammar G: L <-> E {
+    Tok(s) <-> E::Tok(s);
+}
+"#;
+    let wildcard_core = elaborate_spec(wildcard_utf8_spec).expect("wildcard_utf8_spec");
+    let t0 = std::time::Instant::now();
+    let wildcard_schema = CoverageSchema::from_program(&wildcard_core);
+    assert!(
+        t0.elapsed().as_millis() < 1000,
+        "state-deduplicated UTF-8 lex_prefix analysis must finish fast, took {:?}",
+        t0.elapsed()
+    );
+    assert!(
+        wildcard_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lex_prefix::G::Tok"),
+        "expected lex_prefix::G::Tok from 0x branch: {:?}",
+        wildcard_schema.static_grammar_negatives
+    );
+
+    // (b) P1-2: `Pair = "αβ"` on `"αγ"` (shared 0xCE lead byte on second scalar) must hit
+    // `lex_prefix::G::Pair` identically in BOTH CoreEval and Native!
+    let mb_shared_lead_spec = r#"
+enum E { Pair(Str) }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    Pair: Str = "αβ",
+}
+grammar G: L <-> E {
+    Pair(s) <-> E::Pair(s);
+}
+fn check(s: Str) -> Option<E> { G_parse_str(s) }
+test t_shared_lead { check("αγ") }
+"#;
+    let mb_core = elaborate_spec(mb_shared_lead_spec).expect("mb_shared_lead_spec");
+    let mb_schema = std::sync::Arc::new(CoverageSchema::from_program(&mb_core));
+    let mb_tests: Vec<_> = mb_core.tests.iter().collect();
+    let mb_native = kayo_dsl::lang::compare::evaluate_native_coverage(
+        &mb_core,
+        &mb_tests,
+        &BTreeMap::new(),
+    )
+    .expect("mb native cov")
+    .expect("mb native supported");
+    let (_, mb_core_cov) = kayo_dsl::lang::core_eval::eval_test_with_shared_schema(
+        &mb_core,
+        mb_tests[0],
+        &mb_schema,
+        &BTreeMap::new(),
+    );
+    assert_eq!(
+        mb_native[0].1, mb_core_cov,
+        "Native vs CoreEval parity mismatch on multi-byte shared-lead lex_prefix"
+    );
+    assert!(
+        mb_core_cov
+            .hit_obligation_ids()
+            .contains("lex_prefix::G::Pair"),
+        "valid 2-byte prefix α before shared-lead γ must mark lex_prefix::G::Pair: {:?}",
+        mb_core_cov.hit_obligation_ids()
+    );
+
+    // (c) P1-3: multi-byte non-accepting prefix `"→"` shadowed by literal `"→"` must NOT emit
+    // unsatisfiable `lex_prefix::G::LongArrow`, while unshadowed `"←"` in `AltArrow` MUST emit!
+    let mb_shadow_spec = r#"
+enum E { Arrow, Long(Str), Alt(Str) }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    LongArrow: Str = "→[a-z]+",
+    AltArrow: Str = "(→|←)[a-z]+",
+}
+grammar G: L <-> E {
+    "→" <-> E::Arrow;
+    LongArrow(s) <-> E::Long(s);
+    AltArrow(s) <-> E::Alt(s);
+}
+"#;
+    let mb_shadow_core = elaborate_spec(mb_shadow_spec).expect("mb_shadow_spec");
+    let mb_shadow_schema = CoverageSchema::from_program(&mb_shadow_core);
+    assert!(
+        !mb_shadow_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lex_prefix::G::LongArrow"),
+        "shadowed multi-byte prefix → must NOT emit lex_prefix::G::LongArrow: {:?}",
+        mb_shadow_schema.static_grammar_negatives
+    );
+    assert!(
+        mb_shadow_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lex_prefix::G::AltArrow"),
+        "unshadowed multi-byte prefix ← MUST emit lex_prefix::G::AltArrow: {:?}",
+        mb_shadow_schema.static_grammar_negatives
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Round 14 TDD regressions across grammar-negative satisfiability, non-vacuous law alignment, fmt mode grouping/gates, corpus minimization, and self-test isolation"
+)]
+fn round14_regressions_grammar_negatives_non_vacuous_fmt_modes_and_minimization() {
+    use kayo_dsl::lang::audit::patterns::compute_corpus_minimization;
+    use kayo_dsl::lang::audit::review::{CaseReviewInfo, CaseReviewStatus};
+    use kayo_dsl::lang::audit::{CaseAuditEntry, FlowPropertySpec, ObligationRow, PropertyRelation};
+    use kayo_dsl::lang::coverage::CoverageSchema;
+
+    // 1. Lens A P0-1: non-`/*` comments shadowed in every LR state (both ASCII `(*` and multi-byte `«`)
+    //    must NOT emit unsatisfiable `lex_prefix::G::comment_0`.
+    let ocaml_shadow_spec = r#"
+enum E { Id(Str), Paren(E), Call(E, E) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Ocaml = "\\(\\*([^*]|\\*+[^*)])*\\*\\)",
+    Id: Str = "[a-z]+",
+}
+grammar G: Lex <-> E {
+    Id(s) <-> E::Id(s);
+    "(" e ")" <-> E::Paren(e);
+    f "(" a ")" <-> E::Call(f, a);
+}
+"#;
+    let ocaml_core = elaborate_spec(ocaml_shadow_spec).expect("ocaml_shadow_spec");
+    let ocaml_schema = CoverageSchema::from_program(&ocaml_core);
+    assert!(
+        !ocaml_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lex_prefix::G::comment_0"),
+        "OCaml comment shadowed in every LR state must not emit lex_prefix::G::comment_0: {:?}",
+        ocaml_schema.static_grammar_negatives
+    );
+
+    let guillemet_shadow_spec = r#"
+enum E { Id(Str), Pre(E), Post(E) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Note = "«[^»]*»",
+    Id: Str = "[a-z]+",
+}
+grammar G: Lex <-> E {
+    Id(s) <-> E::Id(s);
+    "«" e <-> E::Pre(e);
+    e "«" <-> E::Post(e);
+}
+"#;
+    let guillemet_core = elaborate_spec(guillemet_shadow_spec).expect("guillemet_shadow_spec");
+    let guillemet_schema = CoverageSchema::from_program(&guillemet_core);
+    assert!(
+        !guillemet_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lex_prefix::G::comment_0"),
+        "multi-byte comment shadowed in every LR state must not emit lex_prefix::G::comment_0: {:?}",
+        guillemet_schema.static_grammar_negatives
+    );
+
+    // 2. Lens A P0-2: wrapper nonterminal whose only LR state is error-free GOTO-only must NOT emit
+    //    unsatisfiable `lr_error::G::Inner`.
+    let wrapper_nt_spec = r#"
+enum Root { Wrap(Inner) }
+enum Inner { Pair(Leaf) }
+enum Leaf { Num(Int) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar G: Lex <-> Root {
+    Root { x:Inner ";" <-> Root::Wrap(x); }
+    Inner { y:Leaf <-> Inner::Pair(y); }
+    Leaf { Num(n) <-> Leaf::Num(n); }
+}
+"#;
+    let wrapper_core = elaborate_spec(wrapper_nt_spec).expect("wrapper_nt_spec");
+    let wrapper_schema = CoverageSchema::from_program(&wrapper_core);
+    assert!(
+        !wrapper_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lr_error::G::Inner"),
+        "error-free GOTO-only wrapper NT must not emit unsatisfiable lr_error::G::Inner: {:?}",
+        wrapper_schema.static_grammar_negatives
+    );
+
+    // 3. Lens D P1-1: `compute_corpus_minimization` must pin every participant of a multi-case
+    //    `[[property]]` and every explicit `case:<cid>` entry on `[[obligation]]`.
+    let make_case = |id: &str| CaseAuditEntry {
+        id: id.to_owned(),
+        path: format!("cases/{id}.txt"),
+        group_key: "cases".to_owned(),
+        group_label: "cases".to_owned(),
+        description: String::new(),
+        outcome_kind: "holds".to_owned(),
+        outcome_summary: "holds".to_owned(),
+        legs: BTreeMap::new(),
+        parity_ok: true,
+        mutants_killed: Vec::new(),
+        mutants_survived: Vec::new(),
+        rule_hits: BTreeMap::new(),
+        review: CaseReviewInfo {
+            blake3: String::new(),
+            short_hash: String::new(),
+            status: CaseReviewStatus::New,
+            approved_commit: None,
+            reviewer: None,
+            reason: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff: None,
+            outcome_drifted: false,
+        },
+        source: String::new(),
+    };
+    let cases = vec![make_case("p1"), make_case("p2"), make_case("o1"), make_case("o2")];
+    let props = vec![FlowPropertySpec {
+        name: "fmt-converges".to_owned(),
+        description: String::new(),
+        projection: "fmt".to_owned(),
+        relation: PropertyRelation::EquivalentOutputs,
+        cases: vec!["p1".to_owned(), "p2".to_owned()],
+    }];
+    let obls = vec![ObligationRow {
+        id: "both-cases".to_owned(),
+        category: "Core".to_owned(),
+        description: "requires o1 and o2".to_owned(),
+        reached: true,
+        matched: vec!["case:o1".to_owned(), "case:o2".to_owned()],
+        missing: Vec::new(),
+        witness_cases: vec!["o1".to_owned(), "o2".to_owned()],
+        pin_all_witnesses: false,
+    }];
+    let min = compute_corpus_minimization(
+        &cases,
+        &BTreeMap::new(),
+        &obls,
+        &props,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    );
+    assert!(
+        min.zero_marginal_cases.is_empty() && min.minimal_spanning_cases.len() == 4,
+        "all participants of conjunctive multi-case properties and obligations must stay pinned: {min:?}"
+    );
+
+    // 4. Lens C P1-1, D P0-1, D P0-2, D P1-2: end-to-end spec-flow checks.
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-round14-audit-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+    let spec = r#"
+enum Mini { Num(Int), Add(Mini, Mini) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar MiniG: Lex <-> Mini {
+    Num(n) <-> Mini::Num(n);
+    a "+" b <-> Mini::Add(a, b);
+    precedence { left Mini::Add; }
+}
+fn f(x: Int) -> Int { x + 1 }
+fn eval_src(s: Str) -> Int { f(1) }
+query q_self_only(src: Str) -> Bool { src == "test self_marker { f(0) == 1 }" }
+law bad_and: forall x: Int . { (f(x) == f(x)) && ((f(x) < f(x)) ==> false) };
+law bad_if: forall x: Int . { if x >= 0 { (f(x) < f(x)) ==> false } else { x < 0 } };
+test self_marker { f(0) == 1 }
+"#;
+    std::fs::write(tmp.join("spec/mini.kayo"), spec).expect("write spec");
+    std::fs::write(tmp.join("cases/a.txt"), "1").expect("write a");
+
+    // 4a. Unknown `grammar` on `[[projection]] kind = "fmt"` must error (not silently pass).
+    let bad_grammar_manifest = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[audit]
+require_fmt_completeness = true
+
+[[projection]]
+name = "result"
+kind = "end"
+
+[[projection]]
+name = "fmt"
+kind = "fmt"
+grammar = "MiniTypo"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-a"
+file = "cases/a.txt"
+expect = "ok:int(2)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), bad_grammar_manifest).expect("write bad grammar");
+    assert!(
+        run_audit(
+            &tmp.join("hillclimb.toml"),
+            &AuditOptions {
+                legs: vec![CompareLeg::CoreEval],
+                run_mutations: false,
+                run_prove: false,
+                gate: true,
+                ..AuditOptions::default()
+            }
+        )
+        .is_err(),
+        "unknown grammar in [[projection]] kind = \"fmt\" must return Err"
+    );
+
+    // 4b. `require_fmt_completeness = true` with NO `kind = "fmt"` projection must fail gate,
+    //     AND `q_self_only` must NOT be satisfied by `spec-self-tests` (D P1-2),
+    //     AND `bad_and` / `bad_if` must NOT emit Z3-credited `law_antecedent::*` (C P1-1).
+    let no_fmt_manifest = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[coverage]
+depth = 1
+non_vacuous = "strict"
+
+[audit]
+require_fmt_completeness = true
+
+[oracle]
+kind = "none"
+
+[[obligation]]
+id = "self-leak-check"
+category = "Core"
+description = "must not match spec self-tests"
+query = "q_self_only"
+
+[[program]]
+id = "c-a"
+file = "cases/a.txt"
+expect = "ok:int(2)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), no_fmt_manifest).expect("write no fmt");
+    let rep_no_fmt = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: true,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit no_fmt");
+    assert!(
+        !rep_no_fmt.gate_ok
+            && rep_no_fmt
+                .gate_failures
+                .iter()
+                .any(|f| f.contains("require_fmt_completeness")),
+        "require_fmt_completeness = true without fmt projection must fail gate: {:?}",
+        rep_no_fmt.gate_failures
+    );
+    let self_ob = rep_no_fmt
+        .coverage
+        .obligations
+        .iter()
+        .find(|o| o.id == "self-leak-check")
+        .expect("self-leak-check obligation");
+    assert!(
+        !self_ob.reached,
+        "spec-self-tests must NOT satisfy corpus query obligation: {self_ob:?}"
+    );
+    assert!(
+        !rep_no_fmt
+            .gaps
+            .iter()
+            .any(|g| g.id == "law_antecedent::bad_and" || g.id == "law_antecedent::bad_if"),
+        "unconditional-sibling And/If laws must not emit misleading law_antecedent obligations: {:?}",
+        rep_no_fmt.gaps
+    );
+
+    // 4c. Duplicate same-mode `[[projection]] kind = "fmt"` over different domains must NOT double
+    //     `constructs_total` or duplicate `missing_constructs` (D P0-1).
+    let dup_fmt_manifest = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[[projection]]
+name = "result"
+kind = "end"
+
+[[projection]]
+name = "fmt-single"
+kind = "fmt"
+grammar = "MiniG"
+applies_to = "single"
+
+[[projection]]
+name = "fmt-all"
+kind = "fmt"
+grammar = "MiniG"
+applies_to = "all"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-a"
+file = "cases/a.txt"
+expect = "ok:int(2)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), dup_fmt_manifest).expect("write dup fmt");
+    let rep_dup = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: false,
+            gate: false,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit dup fmt");
+    let fc = rep_dup
+        .fmt_completeness
+        .as_ref()
+        .expect("fmt_completeness present");
+    assert_eq!(
+        fc.mode, "grammar:MiniG",
+        "same-mode duplicate fmt projections must stay a single mode (not grammar:MiniG+grammar:MiniG)"
+    );
+    let uniq_missing: BTreeSet<&String> = fc.missing_constructs.iter().collect();
+    assert_eq!(
+        uniq_missing.len(),
+        fc.missing_constructs.len(),
+        "duplicate same-mode fmt projections must not duplicate missing_constructs: {:?}",
+        fc.missing_constructs
+    );
+    assert_eq!(
+        fc.constructs_total, 2,
+        "MiniG has 2 productions (Num, Add), must not double-count to 4: {fc:?}"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Round 15 Opus TDD regressions across lex_prefix ties/GOTO rows, BracketVar passthrough precision, and query/min_hits/fmt corpus minimization"
+)]
+fn round15_opus_regressions_lex_prefix_passthrough_and_minimization() {
+    use kayo_dsl::lang::coverage::CoverageSchema;
+
+    // 1. Lens A P0-1: tied-max walk in `classify_non_accepting_prefix` credits BOTH `comment_0`
+    //    and `Num` on `"-x"` with exact CoreEval vs Native parity!
+    let dash_spec = r#"
+enum E { N(Int) }
+tokens DashLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Dash = "--[^\n]*",
+    Num: Int = "-?[0-9]+",
+}
+grammar DashG: DashLex <-> E {
+    Num(n) <-> E::N(n);
+}
+fn check(s: Str) -> Option<E> { DashG_parse_str(s) }
+test t_dash { check("-x") }
+"#;
+    let dash_core = elaborate_spec(dash_spec).expect("dash_spec");
+    let dash_schema = std::sync::Arc::new(CoverageSchema::from_program(&dash_core));
+    let dash_tests: Vec<_> = dash_core.tests.iter().collect();
+    let dash_native = kayo_dsl::lang::compare::evaluate_native_coverage(
+        &dash_core,
+        &dash_tests,
+        &BTreeMap::new(),
+    )
+    .expect("dash native")
+    .expect("dash supported");
+    let (_, dash_core_cov) = kayo_dsl::lang::core_eval::eval_test_with_shared_schema(
+        &dash_core,
+        dash_tests[0],
+        &dash_schema,
+        &BTreeMap::new(),
+    );
+    assert_eq!(
+        dash_native[0].1, dash_core_cov,
+        "CoreEval vs Native parity mismatch on tied-walk lex_prefix"
+    );
+    let dash_hits = dash_core_cov.hit_obligation_ids();
+    assert!(
+        dash_hits.contains("lex_prefix::DashG::comment_0")
+            && dash_hits.contains("lex_prefix::DashG::Num"),
+        "tied maximal walk on \"-x\" must mark BOTH comment_0 and Num: {dash_hits:?}"
+    );
+
+    // 2. Lens A P0-2: GOTO-only state rows must NOT admit unsatisfiable `lex_prefix::GotoG::Q`.
+    let goto_spec = r#"
+enum R { A(X, Str), B }
+enum X { Mk }
+tokens QLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Q: Str = "'[a-z]*'",
+}
+grammar GotoG: QLex <-> R {
+    R {
+        x:X Q(s) <-> R::A(x, s);
+        "a" "'" "c" <-> R::B;
+    }
+    X {
+        "a" <-> X::Mk;
+    }
+}
+"#;
+    let goto_core = elaborate_spec(goto_spec).expect("goto_spec");
+    let goto_schema = CoverageSchema::from_program(&goto_core);
+    assert!(
+        !goto_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lex_prefix::GotoG::Q"),
+        "GOTO-only state must not emit unsatisfiable lex_prefix::GotoG::Q: {:?}",
+        goto_schema.static_grammar_negatives
+    );
+
+    // 3. Lens B P0-1: `GrammarRhs::BracketVar(v)` must only follow the item bound to `v`
+    //    (not dropped nonterminals like `b:Blk`).
+    let pass_spec = r#"
+enum Root { Rule(Rhs) }
+enum Rhs { Val(Int) }
+enum Blk { Empty }
+tokens PLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar PassG: PLex <-> Root {
+    Root { "r" e:RuleEnd <-> Root::Rule(e); }
+    RuleEnd -> Rhs { "<->" rhs:Rhs "where" b:Blk ";" <-> rhs; }
+    Rhs { Num(n) <-> Rhs::Val(n); }
+    Blk { "{" "}" <-> Blk::Empty; }
+}
+"#;
+    let pass_core = elaborate_spec(pass_spec).expect("pass_spec");
+    let pass_schema = CoverageSchema::from_program(&pass_core);
+    assert!(
+        !pass_schema
+            .static_syntax_paths
+            .iter()
+            .any(|(_, child)| child.contains("Blk::")),
+        "dropped nonterminal b:Blk in BracketVar pass-through must NOT appear in static_syntax_paths: {:?}",
+        pass_schema.static_syntax_paths
+    );
+    assert!(
+        pass_schema
+            .static_syntax_paths
+            .iter()
+            .any(|(p, c)| p == "PassG::Root::Rule" && c == "PassG::Rhs::Val"),
+        "bound nonterminal rhs:Rhs in BracketVar pass-through MUST appear in static_syntax_paths: {:?}",
+        pass_schema.static_syntax_paths
+    );
+
+    // 4. Lens D P1-1 & P1-2: conjunctive `query` + `cases`, `min_hits >= 2`, and sole per-case
+    //    formatter witnesses must ALL be pinned (never reported as `zero_marginal_cases`).
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-round15-minimization-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+    let spec = r#"
+enum Mini { Num(Int), Add(Mini, Mini) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar MiniG: Lex <-> Mini {
+    Num(n) <-> Mini::Num(n);
+    a "+" b <-> Mini::Add(a, b);
+    precedence { left Mini::Add; }
+}
+fn eval_src(s: Str) -> Int { 1 }
+query always_ok(src: Str) -> Bool { true }
+"#;
+    std::fs::write(tmp.join("spec/mini.kayo"), spec).expect("write spec");
+    std::fs::write(tmp.join("cases/q1.txt"), "1").expect("write q1");
+    std::fs::write(tmp.join("cases/q2.txt"), "2").expect("write q2");
+    std::fs::write(tmp.join("cases/fmt_sole.txt"), "1 + 2").expect("write fmt_sole");
+    let manifest = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[[projection]]
+name = "result"
+kind = "end"
+
+[[projection]]
+name = "fmt"
+kind = "fmt"
+grammar = "MiniG"
+
+[oracle]
+kind = "none"
+
+[[obligation]]
+id = "conjunctive-query"
+category = "Core"
+description = "query must hold on both q1 and q2"
+query = "always_ok"
+cases = ["q1", "q2"]
+
+[[program]]
+id = "q1"
+file = "cases/q1.txt"
+expect = "ok:int(1)"
+
+[[program]]
+id = "q2"
+file = "cases/q2.txt"
+expect = "ok:int(1)"
+
+[[program]]
+id = "fmt_sole"
+file = "cases/fmt_sole.txt"
+expect = "ok:int(1)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest).expect("write manifest");
+    let rep = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: false,
+            gate: false,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit round15");
+    let min = rep
+        .coverage
+        .corpus_minimization
+        .as_ref()
+        .expect("corpus_minimization present");
+    assert!(
+        min.zero_marginal_cases.is_empty() && min.minimal_spanning_cases.len() == 3,
+        "q1/q2 (conjunctive query) and fmt_sole (sole Mini::Add formatter witness) must ALL be pinned: {min:?}"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Round 16 Opus TDD regressions across 2-scalar comment shadowing, tied ws_comment_overlap, GOTO lr_error subsumption, law_antecedent standing, and mixed-criteria minimization"
+)]
+fn round16_opus_regressions_grammar_negatives_standing_and_mixed_criteria() {
+    use kayo_dsl::lang::audit::patterns::{
+        WaiverScope, WaiverSpec, WaiverStanding, compute_corpus_minimization,
+        reconcile_waivers_with_fmt_mode,
+    };
+    use kayo_dsl::lang::audit::review::{CaseReviewInfo, CaseReviewStatus};
+    use kayo_dsl::lang::audit::{CaseAuditEntry, ObligationRow, ProofLawRow, ProofLeanRow};
+    use kayo_dsl::lang::coverage::CoverageSchema;
+
+    // 1. Lens A P0-3: comment `<!--...-->` whose 1-byte `<` is blocked by `guard_1b` AND whose
+    //    2-byte `<!` is shadowed by literal `"<!"` must NOT emit `lex_prefix::G2::comment_0`.
+    let html_cmt_spec = r#"
+enum R { A(List<T>) }
+enum T { Bang }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] HtmlCmt = "<!--[^>]*-->",
+}
+grammar G2: L <-> R {
+    R { "<" xs:T* <-> R::A(xs); }
+    T { "<!" <-> T::Bang; }
+}
+"#;
+    let html_core = elaborate_spec(html_cmt_spec).expect("html_cmt_spec");
+    let html_schema = CoverageSchema::from_program(&html_core);
+    assert!(
+        !html_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lex_prefix::G2::comment_0"),
+        "2-scalar shadowed comment must not emit lex_prefix::G2::comment_0: {:?}",
+        html_schema.static_grammar_negatives
+    );
+
+    // 2. Lens A P0-4: tied `ws_comment_overlap` between `Line` and `Doc` must credit BOTH
+    //    `comment_0` and `comment_1` identically in CoreEval and Native!
+    let doc_cmt_spec = r#"
+enum E { N(Int) }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Line = "[ \t]*//[^\n]*",
+    #[skip] Doc = "[ \t]*///[^\n]*",
+    Num: Int = "[0-9]+",
+}
+grammar DocG: L <-> E {
+    Num(n) <-> E::N(n);
+}
+fn check(s: Str) -> Option<E> { DocG_parse_str(s) }
+test t_doc { check("  /// hello\n1") }
+"#;
+    let doc_core = elaborate_spec(doc_cmt_spec).expect("doc_cmt_spec");
+    let doc_schema = std::sync::Arc::new(CoverageSchema::from_program(&doc_core));
+    let doc_tests: Vec<_> = doc_core.tests.iter().collect();
+    let doc_native = kayo_dsl::lang::compare::evaluate_native_coverage(
+        &doc_core,
+        &doc_tests,
+        &BTreeMap::new(),
+    )
+    .expect("doc native")
+    .expect("doc supported");
+    let (_, doc_core_cov) = kayo_dsl::lang::core_eval::eval_test_with_shared_schema(
+        &doc_core,
+        doc_tests[0],
+        &doc_schema,
+        &BTreeMap::new(),
+    );
+    assert_eq!(
+        doc_native[0].1, doc_core_cov,
+        "CoreEval vs Native parity mismatch on tied ws_comment_overlap"
+    );
+    let doc_hits = doc_core_cov.hit_obligation_ids();
+    assert!(
+        doc_hits.contains("tok_boundary::DocG::comment_0::ws_comment_overlap")
+            && doc_hits.contains("tok_boundary::DocG::comment_1::ws_comment_overlap"),
+        "tied ws_comment_overlap must credit both comment_0 and comment_1: {doc_hits:?}"
+    );
+
+    // 3. Lens A P0-5: GOTO-only state entered on `Num` re-lexed by wider active token `Word`
+    //    must NOT emit unsatisfiable `lr_error::G1::M`.
+    let relex_spec = r#"
+enum S { A(M), B(E, Int) }
+enum M { Mk(E, F) }
+enum E { Mk(X) }
+enum X { Mk }
+enum F { W(Str) }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Word: Str = "[a-z0-9]+",
+}
+grammar G1: L <-> S {
+    S {
+        "a" m:M <-> S::A(m);
+        "b" e:E Num(n) <-> S::B(e, n);
+    }
+    M { e:E f:F <-> M::Mk(e, f); }
+    E { x:X <-> E::Mk(x); }
+    X { "x" <-> X::Mk; }
+    F { Word(w) <-> F::W(w); }
+}
+"#;
+    let relex_core = elaborate_spec(relex_spec).expect("relex_spec");
+    let relex_schema = CoverageSchema::from_program(&relex_core);
+    assert!(
+        !relex_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lr_error::G1::M"),
+        "GOTO-only state whose entering lookahead Num is subsumed by active Word must not emit lr_error::G1::M: {:?}",
+        relex_schema.static_grammar_negatives
+    );
+
+    // 4. Lens D P0-1: `law_antecedent::L` must NOT get `WaiverStanding::Proved` via Lean (no
+    //    vacuity check) OR via a different proved law on the same machine!
+    let vac_standing_spec = r"
+fn pos(x: Int) -> Bool { x > 0 }
+machine M {
+    tapes { x: Int }
+    rule inc { x: v => v + 1, }
+}
+law vac_expr: forall x: Int . { (x > 0 && x < 0 && pos(x)) ==> (x == 1) };
+law step_vac: forall [s1, s2] in M::steps . { (s1.tapes.x > 0 && s1.tapes.x < 0) ==> (s2.tapes.x >= 0) };
+law other_m_law: forall x: Int . { x == x };
+";
+    let vs_core = elaborate_spec(vac_standing_spec).expect("vac_standing_spec");
+    let lean_vac = vec![ProofLeanRow {
+        case_id: "spec".to_owned(),
+        theorem_name: "vac_expr".to_owned(),
+        kind: "user-theorem".to_owned(),
+        status: "proved".to_owned(),
+        zero_sorry: true,
+        domain: Vec::new(),
+    }];
+    let z3_other = vec![ProofLawRow {
+        case_id: "spec".to_owned(),
+        law_name: "other_m_law".to_owned(),
+        status: "proved".to_owned(),
+        discharge: None,
+        detail: "proved".to_owned(),
+    }];
+    let vs_u: BTreeSet<String> = [
+        "law_antecedent::vac_expr".to_owned(),
+        "law_antecedent::step_vac".to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let (_, vs_rows, _) = reconcile_waivers_with_fmt_mode(
+        &vs_core,
+        &[
+            WaiverSpec {
+                scope: WaiverScope::Item,
+                item: Some("law_antecedent::vac_expr".to_owned()),
+                reason: "lean only, z3 did not verify".to_owned(),
+                law: Some("vac_expr".to_owned()),
+                ..WaiverSpec::default()
+            },
+            WaiverSpec {
+                scope: WaiverScope::Item,
+                item: Some("law_antecedent::step_vac".to_owned()),
+                reason: "cites different law".to_owned(),
+                law: Some("other_m_law".to_owned()),
+                ..WaiverSpec::default()
+            },
+        ],
+        &vs_u,
+        &BTreeSet::new(),
+        &z3_other,
+        &lean_vac,
+        &[],
+        &BTreeMap::new(),
+        None,
+    );
+    assert!(
+        vs_rows.iter().all(|r| r.standing != WaiverStanding::Proved),
+        "law_antecedent waivers must never get Proved without a Z3 proved row for the waived law itself: {vs_rows:?}"
+    );
+
+    // 5. Lens D P1-2: mixed-criteria obligation (`fmt_pattern` + `refusal`) must pin BOTH witnesses.
+    let mk = |id: &str| CaseAuditEntry {
+        id: id.to_owned(),
+        path: format!("cases/{id}.txt"),
+        group_key: "cases".to_owned(),
+        group_label: "cases".to_owned(),
+        description: String::new(),
+        outcome_kind: "holds".to_owned(),
+        outcome_summary: "holds".to_owned(),
+        legs: BTreeMap::new(),
+        parity_ok: true,
+        mutants_killed: Vec::new(),
+        mutants_survived: Vec::new(),
+        rule_hits: BTreeMap::new(),
+        review: CaseReviewInfo {
+            blake3: String::new(),
+            short_hash: String::new(),
+            status: CaseReviewStatus::New,
+            approved_commit: None,
+            reviewer: None,
+            reason: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff: None,
+            outcome_drifted: false,
+        },
+        source: String::new(),
+    };
+    let mix_cases = vec![mk("r1"), mk("f1")];
+    let mix_obls = vec![ObligationRow {
+        id: "mixed".to_owned(),
+        category: "Core".to_owned(),
+        description: "fmt_pattern + refusal".to_owned(),
+        reached: true,
+        matched: vec![
+            "fmt_pattern:P@f1".to_owned(),
+            "refusal:E1 (r1)".to_owned(),
+        ],
+        missing: Vec::new(),
+        witness_cases: vec!["f1".to_owned(), "r1".to_owned()],
+        pin_all_witnesses: false,
+    }];
+    let mix_min = compute_corpus_minimization(
+        &mix_cases,
+        &BTreeMap::new(),
+        &mix_obls,
+        &[],
+        &BTreeMap::from([("E1".to_owned(), vec!["r1".to_owned()])]),
+        &BTreeMap::new(),
+    );
+    assert!(
+        mix_min.zero_marginal_cases.is_empty() && mix_min.minimal_spanning_cases.len() == 2,
+        "mixed-criteria obligation must pin both refusal witness r1 and fmt_pattern witness f1: {mix_min:?}"
+    );
+}
+
+#[test]
+fn round17_opus_audit_regressions() {
+    use kayo_lang_eval::lang::grammar_lr::compile_token_dfa;
+    use kayo_lang_verify::lang::prove::{
+        ProofLawRow, ProofLeanRow, WaiverTarget, is_law_proved_for_waiver_kind,
+    };
+
+    // 1. Lens C P0-1: A user-authored `Steps` law whose name collides with a generic auto-emitted
+    //    Lean structural theorem (`M_step_sound`, kind `"step-soundness"`) must NOT bypass Z3 I-8
+    //    `_init`/`_base` and earn `Proved` from the generic Lean row.
+    let collide_spec = r"
+machine M {
+    tapes { x: Int }
+    rule inc { x: v => v + 1, }
+}
+law M_step_sound: forall [s1, s2] in M::steps . { s2.tapes.x >= s1.tapes.x };
+";
+    let collide_core = elaborate_spec(collide_spec).expect("collide_spec");
+    let generic_lean = vec![ProofLeanRow {
+        case_id: "spec".to_owned(),
+        theorem_name: "M_step_sound".to_owned(),
+        kind: "step-soundness".to_owned(),
+        status: "proved".to_owned(),
+        zero_sorry: true,
+        domain: Vec::new(),
+    }];
+    let z3_steps_no_init = vec![ProofLawRow {
+        case_id: "spec".to_owned(),
+        law_name: "M_step_sound".to_owned(),
+        status: "proved".to_owned(),
+        discharge: None,
+        detail: "proved".to_owned(),
+    }];
+    assert!(
+        !is_law_proved_for_waiver_kind(
+            &collide_core,
+            "M_step_sound",
+            WaiverTarget::Machine("M"),
+            &z3_steps_no_init,
+            &generic_lean,
+        ),
+        "generic Lean step-soundness row must not mask user Steps law M_step_sound or bypass I-8 _init"
+    );
+
+    // 2. Lens A P0-1: Proper-prefix re-lexing (`Num = [0-9]+` vs `Digit = [0-9]`) and literal
+    //    prefix re-lexing (`"=="` vs `"="`) in GOTO-only states must NOT emit unsatisfiable
+    //    `lr_error::G::M`.
+    let prefix_relex_spec = r#"
+enum S { A(M), B(E, Int), C(E) }
+enum M { Mk(E, F) }
+enum E { Mk(X) }
+enum X { Mk }
+enum F { D(Str), Eq }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Digit: Str = "[0-9]",
+}
+grammar G1: L <-> S {
+    S {
+        "a" m:M <-> S::A(m);
+        "b" e:E Num(n) <-> S::B(e, n);
+        "c" e:E "==" <-> S::C(e);
+    }
+    M { e:E f:F <-> M::Mk(e, f); }
+    E { x:X <-> E::Mk(x); }
+    X { "x" <-> X::Mk; }
+    F {
+        Digit(d) <-> F::D(d);
+        "=" <-> F::Eq;
+    }
+}
+"#;
+    let prefix_core = elaborate_spec(prefix_relex_spec).expect("prefix_relex_spec");
+    let prefix_schema = CoverageSchema::from_program(&prefix_core);
+    assert!(
+        !prefix_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lr_error::G1::M"),
+        "GOTO-only state whose lookaheads are prefix-subsumed must not emit lr_error::G1::M: {:?}",
+        prefix_schema.static_grammar_negatives
+    );
+
+    // 4. Lens A P0-2: Rust `compile_token_dfa` enforces the exact portable Kayo token-regex
+    //    dialect (ASCII `(?i)` / `\d` / `\w`, Unicode `\s`, `(?<name>...)`, rejecting non-portable
+    //    PCRE/Unicode features).
+    let dfa_named = compile_token_dfa(r"(?<n>a)b").expect("named group (?<n>...)");
+    assert_eq!(dfa_named.longest_prefix("ab"), Some(2));
+
+    let dfa_ci_neg = compile_token_dfa(r"(?i)[^k]").expect("(?i)[^k]");
+    assert_eq!(dfa_ci_neg.longest_prefix("k"), None);
+    assert_eq!(dfa_ci_neg.longest_prefix("K"), None);
+    assert_eq!(
+        dfa_ci_neg.longest_prefix("\u{212A}"),
+        Some("\u{212A}".len()),
+        "ASCII-only (?i)[^k] must accept Kelvin sign U+212A consistently with eval_base.kayo"
+    );
+
+    for bad in [
+        r"\p{L}",
+        r"[[:alpha:]]",
+        r"\u0041",
+        r"\x{41}",
+        r"(?m)a",
+        r"(?x)a",
+        r"(?U)a",
+        r"(?-u)a",
+        r"[a-z&&b]",
+        r"a{300}",
+    ] {
+        assert!(
+            compile_token_dfa(bad).is_err(),
+            "compile_token_dfa must reject non-portable regex `{bad}`"
+        );
+    }
 }
