@@ -8,8 +8,9 @@
 
 use crate::lang::ast::{
     EnumDecl, Expr, FieldPat, FnDecl, GrammarDeclBlock, GrammarItem, GrammarItemDecl, HandleArm,
-    HookDecl, LawBody, LawDecl, MachineDecl, MachineItem, MappingArm, MappingDecl, Pat, Program,
-    QueryClause, QueryDecl, RuleDecl, StateExpr, StatePat, TestDecl, TopItem, UnOp, WhereClause,
+    HookDecl, LawBody, LawDecl, LawGroupDecl, MachineDecl, MachineItem, MappingArm, MappingDecl,
+    Pat, Program, QueryClause, QueryDecl, RefinementDecl, RuleDecl, StateExpr, StatePat, TestDecl,
+    TopItem, UnOp, WhereClause,
 };
 use crate::lang::span::{LangError, Span};
 
@@ -46,10 +47,12 @@ pub fn desugar_program(program: &Program) -> Result<Program, LangError> {
 fn desugar_top_item(item: &TopItem) -> Result<TopItem, LangError> {
     Ok(match item {
         TopItem::Import {
+            package,
             module,
             names,
             span,
         } => TopItem::Import {
+            package: package.clone(),
             module: module.clone(),
             names: names.clone(),
             span: *span,
@@ -82,17 +85,25 @@ fn desugar_top_item(item: &TopItem) -> Result<TopItem, LangError> {
             span: *span,
         },
         TopItem::Fn(f) => TopItem::Fn(Box::new(desugar_fn(f)?)),
-        TopItem::Effect(h) => TopItem::Effect(HookDecl {
-            name: h.name.clone(),
-            fns: h.fns.clone(),
-            laws: h
+        TopItem::Effect(h) => TopItem::Effect(desugar_iface(h)?),
+        TopItem::Abi(h) => TopItem::Abi(desugar_iface(h)?),
+        TopItem::Law(l) => TopItem::Law(desugar_law(l)?),
+        TopItem::LawGroup(g) => TopItem::LawGroup(LawGroupDecl {
+            name: g.name.clone(),
+            version: g.version.clone(),
+            laws: g
                 .laws
                 .iter()
                 .map(desugar_law)
                 .collect::<Result<Vec<_>, _>>()?,
-            span: h.span,
+            span: g.span,
         }),
-        TopItem::Law(l) => TopItem::Law(desugar_law(l)?),
+        TopItem::UseLawGroup(u) => TopItem::UseLawGroup(u.clone()),
+        TopItem::Relation(r) => TopItem::Relation(r.clone()),
+        TopItem::Refinement(r) => TopItem::Refinement(Box::new(RefinementDecl {
+            map_expr: r.map_expr.as_ref().map(desugar_expr).transpose()?,
+            ..(**r).clone()
+        })),
         TopItem::Mapping(m) => TopItem::Mapping(desugar_mapping(m)),
         TopItem::Grammar(g) => TopItem::Grammar(desugar_grammar(g)?),
         TopItem::Machine(m) => TopItem::Machine(desugar_machine(m)?),
@@ -103,6 +114,22 @@ fn desugar_top_item(item: &TopItem) -> Result<TopItem, LangError> {
             body: desugar_expr(&q.body)?,
             span: q.span,
         }),
+    })
+}
+
+fn desugar_iface(h: &HookDecl) -> Result<HookDecl, LangError> {
+    Ok(HookDecl {
+        name: h.name.clone(),
+        kind: h.kind,
+        generic_params: h.generic_params.clone(),
+        fns: h.fns.clone(),
+        rules: h.rules.clone(),
+        laws: h
+            .laws
+            .iter()
+            .map(desugar_law)
+            .collect::<Result<Vec<_>, _>>()?,
+        span: h.span,
     })
 }
 
@@ -130,6 +157,7 @@ fn desugar_fn(f: &FnDecl) -> Result<FnDecl, LangError> {
     Ok(FnDecl {
         name: f.name.clone(),
         type_params: f.type_params.clone(),
+        is_transparent: f.is_transparent,
         is_partial: f.is_partial,
         decreases: f.decreases.as_ref().map(desugar_expr).transpose()?,
         requires: f.requires.as_ref().map(desugar_expr).transpose()?,
@@ -178,7 +206,9 @@ fn desugar_law(l: &LawDecl) -> Result<LawDecl, LangError> {
     };
     Ok(LawDecl {
         name: l.name.clone(),
+        is_premise: l.is_premise,
         body,
+        using_groups: l.using_groups.clone(),
         span: l.span,
     })
 }
@@ -292,6 +322,8 @@ fn desugar_machine(m: &MachineDecl) -> Result<MachineDecl, LangError> {
     }
     Ok(MachineDecl {
         name: m.name.clone(),
+        generic_params: m.generic_params.clone(),
+        abi: m.abi.clone(),
         refines: m.refines.clone(),
         hooks: m.hooks.clone(),
         emits: m.emits.clone(),

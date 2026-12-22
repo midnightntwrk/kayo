@@ -440,6 +440,7 @@ fn with_tier1_probe_fns(core: &CoreProgram, g: &CoreGrammar) -> Option<CoreProgr
                 name: name.to_owned(),
                 origin: FnOrigin::Synthesized,
                 type_params: Vec::new(),
+                is_transparent: false,
                 is_partial: false,
                 decreases: None,
                 requires: None,

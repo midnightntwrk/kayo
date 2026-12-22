@@ -46,6 +46,14 @@ pub enum DeclNamespace {
     Tapes,
     /// Token groups.
     Tokens,
+    /// `abi` interfaces.
+    Abi,
+    /// Standalone `refinement` declarations.
+    Refinement,
+    /// `law_group` declarations and `use law_group` bindings.
+    LawGroup,
+    /// `relation` declarations.
+    Relation,
 }
 
 /// Namespace and local declaration name.
@@ -85,8 +93,10 @@ pub struct Program {
 /// Top-level declaration item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum TopItem {
-    /// `import mod::{a, b};`
+    /// `import [pkg::]mod::{a, b};`
     Import {
+        /// Dependency package name (`None` for a module of the current package).
+        package: Option<String>,
         /// Module name.
         module: String,
         /// Imported item names (empty means all public items).
@@ -109,7 +119,7 @@ pub enum TopItem {
     Struct(StructDecl),
     /// `enum Name[<T>] { variants }`
     Enum(EnumDecl),
-    /// `[#[decreases(expr)]] [partial] fn name(params) -> Ret [requires e] { body }`
+    /// `[#[decreases(expr)]] [pub [transparent]] [partial] fn name(params) -> Ret [requires e] { body }`
     Fn(Box<FnDecl>),
     /// `tapes Group { decls }`
     TapesGroup {
@@ -120,10 +130,20 @@ pub enum TopItem {
         /// Source span.
         span: Span,
     },
-    /// `effect Name { fn ...; law ...; }`
+    /// `effect Name { fn ...; law ...; }` (`kind` is [`IfaceKind::Effect`]).
     Effect(HookDecl),
-    /// `law name: LawBody;`
+    /// `abi Name<Generics> { fn ...; rule ...(); law ...; }` (`kind` is [`IfaceKind::Abi`]).
+    Abi(HookDecl),
+    /// `law name: LawBody;` or `premise name: LawBody;`
     Law(LawDecl),
+    /// `law_group name@"ver" { laws and premises }`
+    LawGroup(LawGroupDecl),
+    /// `use law_group [pkg::]mod::name@"ver";`
+    UseLawGroup(UseLawGroupDecl),
+    /// `[#[proof_only]] relation name(params);`
+    Relation(RelationDecl),
+    /// `refinement Name<Generics> : Impl => Spec { ... } [using ...];`
+    Refinement(Box<RefinementDecl>),
     /// `mapping name : Src <-> Dst { arms }`
     Mapping(MappingDecl),
     /// `tokens Group { entries }`
@@ -137,7 +157,7 @@ pub enum TopItem {
     },
     /// `grammar Name : Source <-> AstType { decls }`
     Grammar(GrammarDeclBlock),
-    /// `machine Name [Effects] [refines Base] [emits Ev] { items }`
+    /// `machine Name<Generics> [: Abi] [Effects] [refines Base] [emits Ev] { items }`
     Machine(MachineDecl),
     /// `query name(params) -> Ret { body }`
     Query(QueryDecl),
@@ -324,6 +344,8 @@ pub struct FnDecl {
     pub name: String,
     /// Generic type parameters.
     pub type_params: Vec<String>,
+    /// Whether marked `transparent fn` (body is part of the reviewed interface).
+    pub is_transparent: bool,
     /// Whether marked `partial fn`.
     pub is_partial: bool,
     /// Optional termination measure from `#[decreases(expr)]`.
@@ -363,15 +385,97 @@ pub enum TapeDecl {
     },
 }
 
-/// `extern hook` declaration.
+/// Spelling of an interface declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum IfaceKind {
+    /// `effect Name { ... }`: external hook capability.
+    Effect,
+    /// `abi Name { ... }`: security-agnostic machine interface.
+    Abi,
+}
+
+/// Generic parameter on a declaration header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum GenericParam {
+    /// `T` or `S: StepAbi`
+    Type {
+        /// Parameter name.
+        name: String,
+        /// Optional `abi` bound.
+        abi_bound: Option<TypeExpr>,
+        /// Source span.
+        span: Span,
+    },
+    /// `const N: Nat`
+    ConstNat {
+        /// Parameter name.
+        name: String,
+        /// Source span.
+        span: Span,
+    },
+    /// `R: Impl => Spec`
+    RefBound {
+        /// Parameter name.
+        name: String,
+        /// Implementation side of the bound.
+        impl_ty: TypeExpr,
+        /// Specification side of the bound.
+        spec_ty: TypeExpr,
+        /// Source span.
+        span: Span,
+    },
+}
+
+impl GenericParam {
+    /// Parameter name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Type { name, .. } | Self::ConstNat { name, .. } | Self::RefBound { name, .. } => {
+                name
+            }
+        }
+    }
+
+    /// Source span.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Type { span, .. } | Self::ConstNat { span, .. } | Self::RefBound { span, .. } => {
+                *span
+            }
+        }
+    }
+}
+
+/// Unified `effect` / `abi` interface declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HookDecl {
-    /// Hook namespace name.
+    /// Interface name.
     pub name: String,
-    /// Hook operations.
+    /// Declaration spelling.
+    pub kind: IfaceKind,
+    /// Generic parameters (always empty for [`IfaceKind::Effect`]).
+    pub generic_params: Vec<GenericParam>,
+    /// Operations.
     pub fns: Vec<HookFnSig>,
-    /// Hook algebraic laws.
+    /// `rule name(params) [-> Ret];` signatures (always empty for [`IfaceKind::Effect`]).
+    pub rules: Vec<AbiRuleSig>,
+    /// Algebraic laws.
     pub laws: Vec<LawDecl>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `rule name(params) [-> Ret];` signature inside an `abi`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AbiRuleSig {
+    /// Rule name.
+    pub name: String,
+    /// Parameters.
+    pub params: Vec<Param>,
+    /// Optional return type.
+    pub ret_ty: Option<TypeExpr>,
     /// Source span.
     pub span: Span,
 }
@@ -392,13 +496,94 @@ pub struct HookFnSig {
     pub span: Span,
 }
 
-/// `law` declaration.
+/// `law` or `premise` declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LawDecl {
     /// Law name.
     pub name: String,
+    /// Whether spelled `premise` (an unproved assumption).
+    pub is_premise: bool,
     /// Law body.
     pub body: LawBody,
+    /// `using G@"ver" [except { L }]` activations.
+    pub using_groups: Vec<UsingLawGroup>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `using G@"ver" [except { L, ... }]` activation of a law group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsingLawGroup {
+    /// Law group name bound in scope.
+    pub group: String,
+    /// Pinned law group version.
+    pub version: String,
+    /// Excluded member laws.
+    pub except: Vec<String>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `law_group name@"ver" { laws and premises }` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LawGroupDecl {
+    /// Law group name.
+    pub name: String,
+    /// Law group version.
+    pub version: String,
+    /// Member laws and premises.
+    pub laws: Vec<LawDecl>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `use law_group [pkg::]mod::name@"ver";` binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UseLawGroupDecl {
+    /// Dependency package name (`None` for a module of the current package).
+    pub package: Option<String>,
+    /// Module name.
+    pub module: String,
+    /// Law group name.
+    pub name: String,
+    /// Pinned law group version.
+    pub version: String,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `[#[proof_only]] relation name(params);` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelationDecl {
+    /// Relation name.
+    pub name: String,
+    /// Relation parameters.
+    pub params: Vec<Param>,
+    /// Whether marked `#[proof_only]` (an existential witness, never executable).
+    pub proof_only: bool,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `refinement Name<Generics> : Impl => Spec { map = ...; observes = { ... }; allow_undef = { ... }; } [using ...];`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RefinementDecl {
+    /// Refinement name.
+    pub name: String,
+    /// Generic parameters.
+    pub generic_params: Vec<GenericParam>,
+    /// Implementation machine type.
+    pub impl_ty: TypeExpr,
+    /// Specification machine type.
+    pub spec_ty: TypeExpr,
+    /// Optional `map = expr;` state abstraction.
+    pub map_expr: Option<Expr>,
+    /// `observes = { ... };` observed interface members.
+    pub observes: Vec<String>,
+    /// `allow_undef = { ... };` permitted undefined-behavior labels.
+    pub allow_undef: Vec<String>,
+    /// `using G@"ver" [except { L }]` activations.
+    pub using_groups: Vec<UsingLawGroup>,
     /// Source span.
     pub span: Span,
 }
@@ -1006,6 +1191,10 @@ pub enum MachineItem {
 pub struct MachineDecl {
     /// Machine name.
     pub name: String,
+    /// Generic parameters `<S: StepAbi, const N: Nat>`.
+    pub generic_params: Vec<GenericParam>,
+    /// Optional implemented `abi` (`: Abi`).
+    pub abi: Option<TypeExpr>,
     /// Allowed `extern hook` capabilities `[HookA, HookB]`.
     pub hooks: Vec<String>,
     /// Optional `refines Base`.
@@ -2071,12 +2260,22 @@ fn stamp_program_node_ids(program: &mut Program, start_id: u32, only_missing: bo
                 }
                 s.expr(&mut f.body);
             }
-            TopItem::Effect(h) => {
+            TopItem::Effect(h) | TopItem::Abi(h) => {
                 for l in &mut h.laws {
                     s.law(l);
                 }
             }
             TopItem::Law(l) => s.law(l),
+            TopItem::LawGroup(g) => {
+                for l in &mut g.laws {
+                    s.law(l);
+                }
+            }
+            TopItem::Refinement(r) => {
+                if let Some(e) = &mut r.map_expr {
+                    s.expr(e);
+                }
+            }
             TopItem::Mapping(m) => {
                 for arm in &mut m.arms {
                     s.pat(&mut arm.lhs);
@@ -2130,7 +2329,9 @@ fn stamp_program_node_ids(program: &mut Program, start_id: u32, only_missing: bo
             | TopItem::Struct(_)
             | TopItem::Enum(_)
             | TopItem::TapesGroup { .. }
-            | TopItem::TokensGroup { .. } => {}
+            | TopItem::TokensGroup { .. }
+            | TopItem::UseLawGroup(_)
+            | TopItem::Relation(_) => {}
         }
     }
     for t in &mut program.tests {

@@ -294,11 +294,20 @@ fn collect_imports(
     let mut direct_imports = Vec::new();
     for item in &program.items {
         if let TopItem::Import {
+            package,
             module,
             names,
             span,
         } = item
         {
+            if let Some(pkg) = package {
+                return Err(LangError::refusal(
+                    "package-import-unsupported",
+                    *span,
+                    format!("cross-package import `{pkg}::{module}` is not supported yet"),
+                )
+                .with_source(current_path, current_src));
+            }
             if !direct_imports.contains(module) {
                 direct_imports.push(module.clone());
             }

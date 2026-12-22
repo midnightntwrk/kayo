@@ -1155,7 +1155,12 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 self.grammar(&g.items, &empty)?;
             }
-            TopItem::Import { .. } => {}
+            TopItem::Import { .. }
+            | TopItem::Abi(_)
+            | TopItem::LawGroup(_)
+            | TopItem::UseLawGroup(_)
+            | TopItem::Relation(_)
+            | TopItem::Refinement(_) => {}
         }
         Ok(())
     }

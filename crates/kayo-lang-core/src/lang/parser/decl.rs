@@ -4,7 +4,7 @@
 use super::Parser;
 use crate::lang::ast::{
     AttrItem, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FnDecl, HookBind, HookDecl, HookFnSig,
-    LawBody, LawDecl,
+    IfaceKind, LawBody, LawDecl,
     Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, QueryDecl, RuleDecl,
     StateExpr, StatePat, StateTrans, StructDecl, StuckOptOut, TapeDecl, TapeDiff, TestDecl, TopItem,
     VariantDecl, VariantKind, WhereClause,
@@ -30,6 +30,7 @@ impl Parser {
         }
         let end = self.expect(&TokenKind::Semi, "`;`")?;
         Ok(TopItem::Import {
+            package: None,
             module,
             names,
             span: start.merge(end),
@@ -197,6 +198,7 @@ impl Parser {
         Ok(FnDecl {
             name,
             type_params,
+            is_transparent: false,
             is_partial,
             decreases,
             requires,
@@ -313,7 +315,10 @@ impl Parser {
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(HookDecl {
             name,
+            kind: IfaceKind::Effect,
+            generic_params: Vec::new(),
             fns,
+            rules: Vec::new(),
             laws,
             span: start.merge(end),
         })
@@ -353,7 +358,9 @@ impl Parser {
         let end = self.expect(&TokenKind::Semi, "`;`")?;
         Ok(LawDecl {
             name,
+            is_premise: false,
             body,
+            using_groups: Vec::new(),
             span: start.merge(end),
         })
     }
@@ -547,6 +554,8 @@ impl Parser {
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(MachineDecl {
             name,
+            generic_params: Vec::new(),
+            abi: None,
             hooks,
             refines,
             emits,

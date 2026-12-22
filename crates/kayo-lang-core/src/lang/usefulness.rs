@@ -959,7 +959,12 @@ mod tests {
                 | TopItem::Grammar(_)
                 | TopItem::Query(_)
                 | TopItem::TapesGroup { .. }
-                | TopItem::TokensGroup { .. } => {}
+                | TopItem::TokensGroup { .. }
+                | TopItem::Abi(_)
+                | TopItem::LawGroup(_)
+                | TopItem::UseLawGroup(_)
+                | TopItem::Relation(_)
+                | TopItem::Refinement(_) => {}
             }
         }
         analyze_match(&found.expect("fn with match body"), &sigs)

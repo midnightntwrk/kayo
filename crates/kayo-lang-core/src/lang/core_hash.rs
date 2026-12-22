@@ -14,7 +14,9 @@ use kayo_cas_core::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::core_ir::{
-    BinaryMode, BitField, BuiltinOp, CoreConst, CoreGrammar, CoreGrammarRule, CoreMachine,
+    BinaryMode, BitField, BuiltinOp, CoreAbiRuleSig, CoreConst, CoreGenericParam, CoreGrammar,
+    CoreGrammarRule, CoreLawGroup, CoreMachine, CoreRefinement, CoreRelation, CoreUseLawGroup,
+    CoreUsingLawGroup, IfaceKind,
     CoreNonTerm, CoreProgram, CoreProgramData, CoreTape, CoreTokenSpec, CoreTy, CtorOwner, DeclKey,
     DeclNamespace,
     EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, GrammarItem, GrammarRhs, GrammarSourceKind,
@@ -145,6 +147,9 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
     for h in &program.hooks {
         put(HOOK_HASHERS.entry(&h.name, h, &known));
     }
+    for a in &program.abis {
+        put(ABI_HASHERS.entry(&a.name, a, &known));
+    }
     let parts = kayo_par::map_chunks(&program.fns, 64, 4, |chunk| {
         chunk
             .iter()
@@ -165,6 +170,18 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
     }
     for l in &program.laws {
         put(LAW_HASHERS.entry(&l.name, l, &known));
+    }
+    for g in &program.law_groups {
+        put(LAW_GROUP_HASHERS.entry(&g.name, g, &known));
+    }
+    for u in &program.use_law_groups {
+        put(USE_LAW_GROUP_HASHERS.entry(&u.name, u, &known));
+    }
+    for r in &program.relations {
+        put(RELATION_HASHERS.entry(&r.name, r, &known));
+    }
+    for r in &program.refinements {
+        put(REFINEMENT_HASHERS.entry(&r.name, r, &known));
     }
 
     finish_digest_table(program, &local_digests, direct_deps)
@@ -245,6 +262,36 @@ const LAW_HASHERS: DeclHashers<LawDecl> = DeclHashers {
     semantic: encode_law_semantic,
     deps: collect_law_deps,
 };
+const ABI_HASHERS: DeclHashers<HookDecl> = DeclHashers {
+    ns: DeclNamespace::Abi,
+    interface: encode_hook_interface,
+    semantic: encode_hook_semantic,
+    deps: collect_hook_deps,
+};
+const LAW_GROUP_HASHERS: DeclHashers<CoreLawGroup> = DeclHashers {
+    ns: DeclNamespace::LawGroup,
+    interface: encode_law_group_interface,
+    semantic: encode_law_group_semantic,
+    deps: collect_law_group_deps,
+};
+const USE_LAW_GROUP_HASHERS: DeclHashers<CoreUseLawGroup> = DeclHashers {
+    ns: DeclNamespace::LawGroup,
+    interface: encode_use_law_group,
+    semantic: encode_use_law_group,
+    deps: |_, _, _| {},
+};
+const RELATION_HASHERS: DeclHashers<CoreRelation> = DeclHashers {
+    ns: DeclNamespace::Relation,
+    interface: encode_relation,
+    semantic: encode_relation,
+    deps: collect_relation_deps,
+};
+const REFINEMENT_HASHERS: DeclHashers<CoreRefinement> = DeclHashers {
+    ns: DeclNamespace::Refinement,
+    interface: encode_refinement_interface,
+    semantic: encode_refinement_semantic,
+    deps: collect_refinement_deps,
+};
 
 fn world1_decl_count(program: &CoreProgramData) -> usize {
     program.structs.len()
@@ -256,6 +303,11 @@ fn world1_decl_count(program: &CoreProgramData) -> usize {
         + program.grammars.len()
         + program.machines.len()
         + program.laws.len()
+        + program.abis.len()
+        + program.law_groups.len()
+        + program.use_law_groups.len()
+        + program.relations.len()
+        + program.refinements.len()
 }
 
 fn known_decl_keys(program: &CoreProgramData) -> BTreeSet<DeclKey> {
@@ -276,6 +328,11 @@ fn known_decl_keys(program: &CoreProgramData) -> BTreeSet<DeclKey> {
     add(&mut known, DeclNamespace::Grammar, program.grammars.iter().map(|d| &d.name));
     add(&mut known, DeclNamespace::Machine, program.machines.iter().map(|d| &d.name));
     add(&mut known, DeclNamespace::Law, program.laws.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Abi, program.abis.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::LawGroup, program.law_groups.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::LawGroup, program.use_law_groups.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Relation, program.relations.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Refinement, program.refinements.iter().map(|d| &d.name));
     known
 }
 
@@ -315,6 +372,11 @@ pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeS
     diff(DeclNamespace::Grammar, &old.grammars, &new.grammars, |d| &d.name, &mut out);
     diff(DeclNamespace::Machine, &old.machines, &new.machines, |d| &d.name, &mut out);
     diff(DeclNamespace::Law, &old.laws, &new.laws, |d| &d.name, &mut out);
+    diff(DeclNamespace::Abi, &old.abis, &new.abis, |d| &d.name, &mut out);
+    diff(DeclNamespace::LawGroup, &old.law_groups, &new.law_groups, |d| &d.name, &mut out);
+    diff(DeclNamespace::LawGroup, &old.use_law_groups, &new.use_law_groups, |d| &d.name, &mut out);
+    diff(DeclNamespace::Relation, &old.relations, &new.relations, |d| &d.name, &mut out);
+    diff(DeclNamespace::Refinement, &old.refinements, &new.refinements, |d| &d.name, &mut out);
     out
 }
 
@@ -349,6 +411,21 @@ fn local_decl_entry(
             MACHINE_HASHERS.entry(name, find(&program.machines, name, |d| &d.name)?, known)
         }
         DeclNamespace::Law => LAW_HASHERS.entry(name, find(&program.laws, name, |d| &d.name)?, known),
+        DeclNamespace::Abi => ABI_HASHERS.entry(name, find(&program.abis, name, |d| &d.name)?, known),
+        DeclNamespace::LawGroup => match find(&program.law_groups, name, |d| &d.name) {
+            Some(g) => LAW_GROUP_HASHERS.entry(name, g, known),
+            None => USE_LAW_GROUP_HASHERS.entry(
+                name,
+                find(&program.use_law_groups, name, |d| &d.name)?,
+                known,
+            ),
+        },
+        DeclNamespace::Relation => {
+            RELATION_HASHERS.entry(name, find(&program.relations, name, |d| &d.name)?, known)
+        }
+        DeclNamespace::Refinement => {
+            REFINEMENT_HASHERS.entry(name, find(&program.refinements, name, |d| &d.name)?, known)
+        }
         DeclNamespace::Query | DeclNamespace::Tapes | DeclNamespace::Tokens => return None,
     };
     Some(entry)
@@ -1322,33 +1399,144 @@ fn encode_const_semantic(sink: &mut CanonSink, c: &CoreConst) {
     encode_expr(sink, &c.value, &ty_params, &mut renamer);
 }
 
-fn encode_hook_fn_sig(sink: &mut CanonSink, sig: &HookFnSig) {
+fn encode_hook_fn_sig(sink: &mut CanonSink, sig: &HookFnSig, ty_params: &TypeParamRenamer) {
     let HookFnSig {
         name,
         params,
         ret_ty,
     } = sig;
-    let ty_params = TypeParamRenamer::default();
     sink.write_str(name);
     sink.write_usize(params.len());
     for p in params {
         // Parameter names are omitted for alpha-invariance.
-        encode_type_expr(sink, &p.ty, &ty_params);
+        encode_type_expr(sink, &p.ty, ty_params);
     }
-    encode_type_expr(sink, ret_ty, &ty_params);
+    encode_type_expr(sink, ret_ty, ty_params);
+}
+
+fn generic_param_renamer(params: &[CoreGenericParam]) -> TypeParamRenamer {
+    let names: Vec<String> = params.iter().map(|p| p.name().to_owned()).collect();
+    TypeParamRenamer::from_params(&names)
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn encode_iface_kind(sink: &mut CanonSink, kind: IfaceKind) {
+    sink.write_tag(match kind {
+        IfaceKind::Effect => 0,
+        IfaceKind::Abi => 1,
+    });
+}
+
+/// Parameter names are omitted for alpha-invariance; each parameter is identified by position.
+#[deny(clippy::wildcard_enum_match_arm)]
+fn encode_generic_params(
+    sink: &mut CanonSink,
+    params: &[CoreGenericParam],
+    ty_params: &TypeParamRenamer,
+) {
+    sink.write_usize(params.len());
+    for p in params {
+        match p {
+            CoreGenericParam::Type { name: _, abi_bound } => {
+                sink.write_tag(0);
+                match abi_bound {
+                    Some(ty) => {
+                        sink.write_tag(1);
+                        encode_type_expr(sink, ty, ty_params);
+                    }
+                    None => sink.write_tag(0),
+                }
+            }
+            CoreGenericParam::ConstNat { name: _ } => sink.write_tag(1),
+            CoreGenericParam::RefBound {
+                name: _,
+                impl_ty,
+                spec_ty,
+            } => {
+                sink.write_tag(2);
+                encode_type_expr(sink, impl_ty, ty_params);
+                encode_type_expr(sink, spec_ty, ty_params);
+            }
+        }
+    }
+}
+
+fn encode_abi_rule_sig(sink: &mut CanonSink, sig: &CoreAbiRuleSig, ty_params: &TypeParamRenamer) {
+    let CoreAbiRuleSig {
+        name,
+        params,
+        ret_ty,
+    } = sig;
+    sink.write_str(name);
+    sink.write_usize(params.len());
+    for p in params {
+        // Parameter names are omitted for alpha-invariance.
+        encode_type_expr(sink, &p.ty, ty_params);
+    }
+    match ret_ty {
+        Some(ty) => {
+            sink.write_tag(1);
+            encode_type_expr(sink, ty, ty_params);
+        }
+        None => sink.write_tag(0),
+    }
+}
+
+fn encode_using_law_groups(sink: &mut CanonSink, groups: &[CoreUsingLawGroup]) {
+    sink.write_usize(groups.len());
+    for g in groups {
+        let CoreUsingLawGroup {
+            group,
+            version,
+            except,
+        } = g;
+        sink.write_str(group);
+        sink.write_str(version);
+        let mut sorted: Vec<&str> = except.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        sink.write_usize(sorted.len());
+        for l in sorted {
+            sink.write_str(l);
+        }
+    }
+}
+
+fn encode_name_set(sink: &mut CanonSink, names: &[String]) {
+    let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sink.write_usize(sorted.len());
+    for n in sorted {
+        sink.write_str(n);
+    }
 }
 
 fn encode_hook_interface(sink: &mut CanonSink, h: &HookDecl) {
     let HookDecl {
         name,
+        kind,
+        generic_params,
         fns,
+        rules,
         laws: _,
     } = h;
+    let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(4);
     sink.write_str(name);
     sink.write_usize(fns.len());
     for f in fns {
-        encode_hook_fn_sig(sink, f);
+        encode_hook_fn_sig(sink, f, &ty_params);
+    }
+    // Appended only for v2 interfaces so plain `effect` declarations keep their digests.
+    if *kind != IfaceKind::Effect || !generic_params.is_empty() || !rules.is_empty() {
+        sink.write_tag(1);
+        encode_iface_kind(sink, *kind);
+        encode_generic_params(sink, generic_params, &ty_params);
+        sink.write_usize(rules.len());
+        for r in rules {
+            encode_abi_rule_sig(sink, r, &ty_params);
+        }
     }
 }
 
@@ -1365,6 +1553,7 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
         name,
         origin: _,
         type_params,
+        is_transparent,
         is_partial,
         decreases,
         requires,
@@ -1385,6 +1574,10 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
         encode_type_expr(sink, &p.ty, &ty_params);
     }
     encode_type_expr(sink, ret_ty, &ty_params);
+    // Appended only when set so non-transparent functions keep their digests.
+    if *is_transparent {
+        sink.write_tag(1);
+    }
 }
 
 fn encode_fn_semantic(sink: &mut CanonSink, f: &FnDecl) {
@@ -1724,6 +1917,8 @@ fn encode_rule_interface(sink: &mut CanonSink, r: &RuleDecl, ty_params: &TypePar
 fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
     let CoreMachine {
         name,
+        generic_params,
+        abi,
         hooks,
         refines,
         emits,
@@ -1731,7 +1926,7 @@ fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
         states,
         rules,
     } = m;
-    let ty_params = TypeParamRenamer::default();
+    let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(8);
     sink.write_str(name);
     let mut sorted_hooks: Vec<&str> = hooks.iter().map(String::as_str).collect();
@@ -1759,6 +1954,18 @@ fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
     sink.write_usize(rules.len());
     for r in rules {
         encode_rule_interface(sink, r, &ty_params);
+    }
+    // Appended only for v2 machine headers so existing machines keep their digests.
+    if !generic_params.is_empty() || abi.is_some() {
+        sink.write_tag(1);
+        encode_generic_params(sink, generic_params, &ty_params);
+        match abi {
+            Some(ty) => {
+                sink.write_tag(1);
+                encode_type_expr(sink, ty, &ty_params);
+            }
+            None => sink.write_tag(0),
+        }
     }
 }
 
@@ -1788,7 +1995,7 @@ fn encode_where_clause(
 
 fn encode_machine_semantic(sink: &mut CanonSink, m: &CoreMachine) {
     encode_machine_interface(sink, m);
-    let ty_params = TypeParamRenamer::default();
+    let ty_params = generic_param_renamer(&m.generic_params);
     for r in &m.rules {
         let mut renamer = AlphaRenamer::default();
         // Bind tapes in deterministic machine tape order.
@@ -1855,11 +2062,17 @@ fn encode_machine_semantic(sink: &mut CanonSink, m: &CoreMachine) {
 fn encode_law_interface(sink: &mut CanonSink, l: &LawDecl) {
     let LawDecl {
         name,
+        is_premise,
         inputs: _,
         body: _,
+        using_groups: _,
     } = l;
     sink.write_tag(9);
     sink.write_str(name);
+    // Appended only when set so `law` declarations keep their digests.
+    if *is_premise {
+        sink.write_tag(1);
+    }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
@@ -1931,6 +2144,102 @@ fn encode_law_semantic(sink: &mut CanonSink, l: &LawDecl) {
             encode_expr(sink, body, &ty_params, &mut renamer);
         }
     }
+    // Appended only when present so laws without `using` keep their digests.
+    if !l.using_groups.is_empty() {
+        sink.write_tag(1);
+        encode_using_law_groups(sink, &l.using_groups);
+    }
+}
+
+fn encode_law_group_interface(sink: &mut CanonSink, g: &CoreLawGroup) {
+    let CoreLawGroup {
+        name,
+        version,
+        laws,
+    } = g;
+    sink.write_tag(10);
+    sink.write_str(name);
+    sink.write_str(version);
+    let mut members: Vec<&LawDecl> = laws.iter().collect();
+    members.sort_by(|a, b| a.name.cmp(&b.name));
+    sink.write_usize(members.len());
+    for l in members {
+        encode_law_interface(sink, l);
+    }
+}
+
+fn encode_law_group_semantic(sink: &mut CanonSink, g: &CoreLawGroup) {
+    encode_law_group_interface(sink, g);
+    let mut members: Vec<&LawDecl> = g.laws.iter().collect();
+    members.sort_by(|a, b| a.name.cmp(&b.name));
+    for l in members {
+        encode_law_semantic(sink, l);
+    }
+}
+
+fn encode_use_law_group(sink: &mut CanonSink, u: &CoreUseLawGroup) {
+    let CoreUseLawGroup {
+        package,
+        module,
+        name,
+        version,
+    } = u;
+    sink.write_tag(11);
+    sink.write_opt_str(package.as_deref());
+    sink.write_str(module);
+    sink.write_str(name);
+    sink.write_str(version);
+}
+
+fn encode_relation(sink: &mut CanonSink, r: &CoreRelation) {
+    let CoreRelation {
+        name,
+        params,
+        proof_only,
+    } = r;
+    let ty_params = TypeParamRenamer::default();
+    sink.write_tag(12);
+    sink.write_str(name);
+    sink.write_usize(params.len());
+    for p in params {
+        // Parameter names are omitted for alpha-invariance.
+        encode_type_expr(sink, &p.ty, &ty_params);
+    }
+    sink.write_bool(*proof_only);
+}
+
+fn encode_refinement_interface(sink: &mut CanonSink, r: &CoreRefinement) {
+    let CoreRefinement {
+        name,
+        generic_params,
+        impl_ty,
+        spec_ty,
+        map_expr: _,
+        observes,
+        allow_undef,
+        using_groups: _,
+    } = r;
+    let ty_params = generic_param_renamer(generic_params);
+    sink.write_tag(13);
+    sink.write_str(name);
+    encode_generic_params(sink, generic_params, &ty_params);
+    encode_type_expr(sink, impl_ty, &ty_params);
+    encode_type_expr(sink, spec_ty, &ty_params);
+    encode_name_set(sink, observes);
+    encode_name_set(sink, allow_undef);
+}
+
+fn encode_refinement_semantic(sink: &mut CanonSink, r: &CoreRefinement) {
+    encode_refinement_interface(sink, r);
+    let ty_params = generic_param_renamer(&r.generic_params);
+    match &r.map_expr {
+        Some(expr) => {
+            sink.write_tag(1);
+            encode_expr(sink, expr, &ty_params, &mut AlphaRenamer::default());
+        }
+        None => sink.write_tag(0),
+    }
+    encode_using_law_groups(sink, &r.using_groups);
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
@@ -2933,15 +3242,103 @@ fn collect_const_deps(
 }
 
 fn collect_hook_deps(h: &HookDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
+    collect_generic_param_deps(&h.generic_params, known_keys, deps);
     for f in &h.fns {
         for p in &f.params {
             collect_type_expr_deps(&p.ty, known_keys, deps);
         }
         collect_type_expr_deps(&f.ret_ty, known_keys, deps);
     }
+    for r in &h.rules {
+        for p in &r.params {
+            collect_type_expr_deps(&p.ty, known_keys, deps);
+        }
+        if let Some(ty) = &r.ret_ty {
+            collect_type_expr_deps(ty, known_keys, deps);
+        }
+    }
     for l in &h.laws {
         collect_law_deps(l, known_keys, deps);
     }
+}
+
+fn collect_abi_ref_deps(
+    ty: &TypeExpr,
+    known_keys: &BTreeSet<DeclKey>,
+    deps: &mut BTreeSet<DeclKey>,
+) {
+    if let TypeExpr::Named(name, _) = ty {
+        record_if_known(DeclNamespace::Abi, name, known_keys, deps);
+    }
+    collect_type_expr_deps(ty, known_keys, deps);
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn collect_generic_param_deps(
+    params: &[CoreGenericParam],
+    known_keys: &BTreeSet<DeclKey>,
+    deps: &mut BTreeSet<DeclKey>,
+) {
+    for p in params {
+        match p {
+            CoreGenericParam::Type { abi_bound, .. } => {
+                if let Some(ty) = abi_bound {
+                    collect_abi_ref_deps(ty, known_keys, deps);
+                }
+            }
+            CoreGenericParam::ConstNat { .. } => {}
+            CoreGenericParam::RefBound {
+                impl_ty, spec_ty, ..
+            } => {
+                collect_type_expr_deps(impl_ty, known_keys, deps);
+                collect_type_expr_deps(spec_ty, known_keys, deps);
+            }
+        }
+    }
+}
+
+fn collect_using_law_group_deps(
+    groups: &[CoreUsingLawGroup],
+    known_keys: &BTreeSet<DeclKey>,
+    deps: &mut BTreeSet<DeclKey>,
+) {
+    for g in groups {
+        record_if_known(DeclNamespace::LawGroup, &g.group, known_keys, deps);
+    }
+}
+
+fn collect_law_group_deps(
+    g: &CoreLawGroup,
+    known_keys: &BTreeSet<DeclKey>,
+    deps: &mut BTreeSet<DeclKey>,
+) {
+    for l in &g.laws {
+        collect_law_deps(l, known_keys, deps);
+    }
+}
+
+fn collect_relation_deps(
+    r: &CoreRelation,
+    known_keys: &BTreeSet<DeclKey>,
+    deps: &mut BTreeSet<DeclKey>,
+) {
+    for p in &r.params {
+        collect_type_expr_deps(&p.ty, known_keys, deps);
+    }
+}
+
+fn collect_refinement_deps(
+    r: &CoreRefinement,
+    known_keys: &BTreeSet<DeclKey>,
+    deps: &mut BTreeSet<DeclKey>,
+) {
+    collect_generic_param_deps(&r.generic_params, known_keys, deps);
+    collect_type_expr_deps(&r.impl_ty, known_keys, deps);
+    collect_type_expr_deps(&r.spec_ty, known_keys, deps);
+    if let Some(e) = &r.map_expr {
+        collect_expr_deps(e, known_keys, deps);
+    }
+    collect_using_law_group_deps(&r.using_groups, known_keys, deps);
 }
 
 fn collect_fn_deps(f: &FnDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
@@ -3047,6 +3444,10 @@ fn collect_machine_deps(
     known_keys: &BTreeSet<DeclKey>,
     deps: &mut BTreeSet<DeclKey>,
 ) {
+    collect_generic_param_deps(&m.generic_params, known_keys, deps);
+    if let Some(abi) = &m.abi {
+        collect_abi_ref_deps(abi, known_keys, deps);
+    }
     for h in &m.hooks {
         record_if_known(DeclNamespace::Effect, h, known_keys, deps);
     }
@@ -3098,6 +3499,7 @@ fn collect_machine_deps(
 
 #[deny(clippy::wildcard_enum_match_arm)]
 fn collect_law_deps(l: &LawDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
+    collect_using_law_group_deps(&l.using_groups, known_keys, deps);
     match &l.body {
         LawBody::Expr(expr) => collect_expr_deps(expr, known_keys, deps),
         LawBody::ForallVal { params, body } => {

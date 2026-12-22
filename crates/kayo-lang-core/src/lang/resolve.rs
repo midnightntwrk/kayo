@@ -57,7 +57,11 @@ fn suffixes(ns: Ns) -> &'static [&'static str] {
         | Ns::Effect
         | Ns::Tokens
         | Ns::Tapes
-        | Ns::Law => &[],
+        | Ns::Law
+        | Ns::Abi
+        | Ns::Refinement
+        | Ns::LawGroup
+        | Ns::Relation => &[],
     }
 }
 
@@ -108,7 +112,12 @@ pub(super) fn decl_key(item: &TopItem) -> Option<DeclKey> {
         TopItem::Enum(e) => (Ns::Type, &e.name),
         TopItem::Fn(f) => (Ns::Value, &f.name),
         TopItem::Effect(h) => (Ns::Effect, &h.name),
+        TopItem::Abi(h) => (Ns::Abi, &h.name),
         TopItem::Law(l) => (Ns::Law, &l.name),
+        TopItem::LawGroup(g) => (Ns::LawGroup, &g.name),
+        TopItem::UseLawGroup(u) => (Ns::LawGroup, &u.name),
+        TopItem::Relation(r) => (Ns::Relation, &r.name),
+        TopItem::Refinement(r) => (Ns::Refinement, &r.name),
         TopItem::Mapping(m) => (Ns::Mapping, &m.name),
         TopItem::Grammar(g) => (Ns::Grammar, &g.name),
         TopItem::Machine(m) => (Ns::Machine, &m.name),
@@ -331,6 +340,7 @@ pub fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
 }
 
 impl<'a> Declarations<'a> {
+    #[expect(clippy::too_many_lines, reason = "exhaustive TopItem registration")]
     pub(crate) fn new(program: &'a Program) -> Self {
         let mut this = Self {
             refinement: RefinementClosure::build(program),
@@ -415,7 +425,14 @@ impl<'a> Declarations<'a> {
                 TopItem::Law(l) => {
                     this.laws.insert(&l.name, &l.body);
                 }
-                TopItem::Grammar(_) | TopItem::TokensGroup { .. } | TopItem::Import { .. } => {}
+                TopItem::Grammar(_)
+                | TopItem::TokensGroup { .. }
+                | TopItem::Import { .. }
+                | TopItem::Abi(_)
+                | TopItem::LawGroup(_)
+                | TopItem::UseLawGroup(_)
+                | TopItem::Relation(_)
+                | TopItem::Refinement(_) => {}
             }
         }
         for (name, base) in this.refinement.inheritance_order() {
@@ -708,7 +725,11 @@ fn item_span(item: &TopItem) -> Span {
         TopItem::Law(d) => d.span,
         TopItem::Grammar(d) => d.span,
         TopItem::Mapping(d) => d.span,
-        TopItem::Effect(d) => d.span,
+        TopItem::Effect(d) | TopItem::Abi(d) => d.span,
+        TopItem::LawGroup(d) => d.span,
+        TopItem::UseLawGroup(d) => d.span,
+        TopItem::Relation(d) => d.span,
+        TopItem::Refinement(d) => d.span,
     }
 }
 
@@ -1073,7 +1094,12 @@ impl NameResolver<'_, '_> {
                     }
                 }
             }
-            TopItem::Import { .. } => {}
+            TopItem::Import { .. }
+            | TopItem::Abi(_)
+            | TopItem::LawGroup(_)
+            | TopItem::UseLawGroup(_)
+            | TopItem::Relation(_)
+            | TopItem::Refinement(_) => {}
         }
         Ok(())
     }

@@ -13,6 +13,8 @@ use crate::lang::ast::{
     EnumDecl, Expr,
     FieldDecl, FieldPat, FnDecl, FormatDirective, FormatTarget, GrammarDeclBlock, GrammarItem,
     GrammarItemDecl, GrammarRepeat, GrammarRhs, HandleArm, HookBind, HookDecl, HookFnSig, LawBody,
+    AbiRuleSig, GenericParam, IfaceKind, LawGroupDecl, RefinementDecl, RelationDecl,
+    UseLawGroupDecl, UsingLawGroup,
     LawDecl, Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat, PrecLevel,
     Program, QueryClause, QueryDecl, RuleDecl, StateExpr, StatePat, StateTrans, StructDecl,
     StuckOptOut, TapeDecl, TapeDiff, TestDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl,
@@ -278,6 +280,10 @@ impl CanonEncode for DeclNamespace {
             Self::Effect => 8,
             Self::Tapes => 9,
             Self::Tokens => 10,
+            Self::Abi => 11,
+            Self::Refinement => 12,
+            Self::LawGroup => 13,
+            Self::Relation => 14,
         };
         sink.write_tag(tag);
     }
@@ -305,9 +311,11 @@ impl CanonEncode for Program {
 
 impl CanonEncode for TopItem {
     #[deny(clippy::wildcard_enum_match_arm)]
+    #[expect(clippy::too_many_lines, reason = "exhaustive TopItem encoding")]
     fn canon_encode(&self, sink: &mut CanonSink) {
         match self {
             Self::Import {
+                package,
                 module,
                 names,
                 span: _,
@@ -315,6 +323,11 @@ impl CanonEncode for TopItem {
                 sink.write_tag(0);
                 sink.write_str(module);
                 sink.write_slice(names);
+                // Appended only when present so package-local imports keep their digests.
+                if let Some(package) = package {
+                    sink.write_tag(1);
+                    sink.write_str(package);
+                }
             }
             Self::Const {
                 name,
@@ -381,7 +394,165 @@ impl CanonEncode for TopItem {
                 sink.write_tag(12);
                 q.canon_encode(sink);
             }
+            Self::Abi(h) => {
+                sink.write_tag(13);
+                h.canon_encode(sink);
+            }
+            Self::LawGroup(g) => {
+                sink.write_tag(14);
+                g.canon_encode(sink);
+            }
+            Self::UseLawGroup(u) => {
+                sink.write_tag(15);
+                u.canon_encode(sink);
+            }
+            Self::Relation(r) => {
+                sink.write_tag(16);
+                r.canon_encode(sink);
+            }
+            Self::Refinement(r) => {
+                sink.write_tag(17);
+                r.canon_encode(sink);
+            }
         }
+    }
+}
+
+impl CanonEncode for IfaceKind {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        sink.write_tag(match self {
+            Self::Effect => 0,
+            Self::Abi => 1,
+        });
+    }
+}
+
+impl CanonEncode for GenericParam {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Type {
+                name,
+                abi_bound,
+                span: _,
+            } => {
+                sink.write_tag(0);
+                sink.write_str(name);
+                sink.write_opt(abi_bound.as_ref());
+            }
+            Self::ConstNat { name, span: _ } => {
+                sink.write_tag(1);
+                sink.write_str(name);
+            }
+            Self::RefBound {
+                name,
+                impl_ty,
+                spec_ty,
+                span: _,
+            } => {
+                sink.write_tag(2);
+                sink.write_str(name);
+                impl_ty.canon_encode(sink);
+                spec_ty.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for AbiRuleSig {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            params,
+            ret_ty,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(params);
+        sink.write_opt(ret_ty.as_ref());
+    }
+}
+
+impl CanonEncode for UsingLawGroup {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            group,
+            version,
+            except,
+            span: _,
+        } = self;
+        sink.write_str(group);
+        sink.write_str(version);
+        sink.write_slice(except);
+    }
+}
+
+impl CanonEncode for LawGroupDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            version,
+            laws,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_str(version);
+        sink.write_slice(laws);
+    }
+}
+
+impl CanonEncode for UseLawGroupDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            package,
+            module,
+            name,
+            version,
+            span: _,
+        } = self;
+        sink.write_opt_str(package.as_deref());
+        sink.write_str(module);
+        sink.write_str(name);
+        sink.write_str(version);
+    }
+}
+
+impl CanonEncode for RelationDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            params,
+            proof_only,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(params);
+        sink.write_bool(*proof_only);
+    }
+}
+
+impl CanonEncode for RefinementDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            generic_params,
+            impl_ty,
+            spec_ty,
+            map_expr,
+            observes,
+            allow_undef,
+            using_groups,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(generic_params);
+        impl_ty.canon_encode(sink);
+        spec_ty.canon_encode(sink);
+        sink.write_opt(map_expr.as_ref());
+        sink.write_slice(observes);
+        sink.write_slice(allow_undef);
+        sink.write_slice(using_groups);
     }
 }
 
@@ -541,6 +712,7 @@ impl CanonEncode for FnDecl {
         let Self {
             name,
             type_params,
+            is_transparent,
             is_partial,
             decreases,
             requires,
@@ -557,6 +729,10 @@ impl CanonEncode for FnDecl {
         sink.write_slice(params);
         ret_ty.canon_encode(sink);
         body.canon_encode(sink);
+        // Appended only when set so non-transparent functions keep their digests.
+        if *is_transparent {
+            sink.write_tag(1);
+        }
     }
 }
 
@@ -603,13 +779,23 @@ impl CanonEncode for HookDecl {
     fn canon_encode(&self, sink: &mut CanonSink) {
         let Self {
             name,
+            kind,
+            generic_params,
             fns,
+            rules,
             laws,
             span: _,
         } = self;
         sink.write_str(name);
         sink.write_slice(fns);
         sink.write_slice(laws);
+        // Appended only for v2 interfaces so plain `effect` declarations keep their digests.
+        if *kind != IfaceKind::Effect || !generic_params.is_empty() || !rules.is_empty() {
+            sink.write_tag(1);
+            kind.canon_encode(sink);
+            sink.write_slice(generic_params);
+            sink.write_slice(rules);
+        }
     }
 }
 
@@ -617,11 +803,19 @@ impl CanonEncode for LawDecl {
     fn canon_encode(&self, sink: &mut CanonSink) {
         let Self {
             name,
+            is_premise,
             body,
+            using_groups,
             span: _,
         } = self;
         sink.write_str(name);
         body.canon_encode(sink);
+        // Appended only for v2 laws so plain `law` declarations keep their digests.
+        if *is_premise || !using_groups.is_empty() {
+            sink.write_tag(1);
+            sink.write_bool(*is_premise);
+            sink.write_slice(using_groups);
+        }
     }
 }
 
@@ -1306,6 +1500,8 @@ impl CanonEncode for MachineDecl {
     fn canon_encode(&self, sink: &mut CanonSink) {
         let Self {
             name,
+            generic_params,
+            abi,
             hooks,
             refines,
             emits,
@@ -1322,6 +1518,12 @@ impl CanonEncode for MachineDecl {
         if !stuck.is_empty() {
             sink.write_tag(1);
             sink.write_slice(stuck);
+        }
+        // Appended only for v2 machine headers so existing machines keep their digests.
+        if !generic_params.is_empty() || abi.is_some() {
+            sink.write_tag(2);
+            sink.write_slice(generic_params);
+            sink.write_opt(abi.as_ref());
         }
     }
 }

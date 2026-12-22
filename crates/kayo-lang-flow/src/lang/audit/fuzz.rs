@@ -373,6 +373,10 @@ fn is_forbidden_runtime_bug(code: &str) -> bool {
         || code == "invalid-dispatch"
 }
 
+#[expect(
+    clippy::large_stack_frames,
+    reason = "unwind-isolated parse, check, and seal pipeline holds the sealed Core-IR program"
+)]
 fn eval_rust_core_safe(src: &str) -> Result<(String, Option<RefusalPhase>, Option<CoreProgram>), String> {
     let owned = src.to_owned();
     let caught = std::panic::catch_unwind(move || {

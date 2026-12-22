@@ -30,11 +30,16 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         enums: b_enums,
         consts: b_consts,
         hooks: b_hooks,
+        abis: b_abis,
         fns: b_fns,
         mappings: b_mappings,
         grammars: b_grammars,
         machines: b_machines,
         laws: b_laws,
+        law_groups: b_law_groups,
+        use_law_groups: b_use_law_groups,
+        relations: b_relations,
+        refinements: b_refinements,
         queries: b_queries,
         tests: b_tests,
         tape_groups: _,
@@ -53,11 +58,16 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         enums: o_enums,
         consts: o_consts,
         hooks: o_hooks,
+        abis: o_abis,
         fns: o_fns,
         mappings: o_mappings,
         grammars: o_grammars,
         machines: o_machines,
         laws: o_laws,
+        law_groups: o_law_groups,
+        use_law_groups: o_use_law_groups,
+        relations: o_relations,
+        refinements: o_refinements,
         queries: o_queries,
         tests: o_tests,
         tape_groups: _,
@@ -77,6 +87,11 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         && b_queries == o_queries
         && b_tests == o_tests
         && b_laws == o_laws
+        && b_abis == o_abis
+        && b_law_groups == o_law_groups
+        && b_use_law_groups == o_use_law_groups
+        && b_relations == o_relations
+        && b_refinements == o_refinements
         && b_mappings == o_mappings
         && b_grammars.len() == o_grammars.len()
         && b_grammars
@@ -89,6 +104,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 name: a_name,
                 origin: a_origin,
                 type_params: a_tp,
+                is_transparent: a_transparent,
                 is_partial: a_partial,
                 decreases: a_dec,
                 requires: _,
@@ -100,6 +116,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 name: b_name,
                 origin: b_origin,
                 type_params: b_tp,
+                is_transparent: b_transparent,
                 is_partial: b_partial,
                 decreases: b_dec,
                 requires: _,
@@ -113,12 +130,15 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 && a_ret == b_ret
                 && a_tp == b_tp
                 && a_partial == b_partial
+                && a_transparent == b_transparent
                 && a_dec.is_some() == b_dec.is_some()
         })
         && b_machines.len() == o_machines.len()
         && b_machines.iter().zip(o_machines).all(|(a, b)| {
             let CoreMachine {
                 name: a_name,
+                generic_params: a_generic_params,
+                abi: a_abi,
                 hooks: a_hooks,
                 refines: a_refines,
                 emits: a_emits,
@@ -128,6 +148,8 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
             } = a;
             let CoreMachine {
                 name: b_name,
+                generic_params: b_generic_params,
+                abi: b_abi,
                 hooks: b_hooks,
                 refines: b_refines,
                 emits: b_emits,
@@ -136,6 +158,8 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 rules: b_rules,
             } = b;
             a_name == b_name
+                && a_generic_params == b_generic_params
+                && a_abi == b_abi
                 && a_hooks == b_hooks
                 && a_refines == b_refines
                 && a_emits == b_emits

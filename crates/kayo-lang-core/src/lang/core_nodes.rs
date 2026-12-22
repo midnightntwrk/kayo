@@ -1,7 +1,7 @@
 //! Typed executable nodes. Binder identities are local to a declaration.
 pub use super::ast::{
     Assoc, BinOp, ByteReadKind, DeclKey, DeclModules, DeclNamespace, GrammarRepeat, GrammarRhs,
-    Linearity, TypeExpr, UnOp,
+    IfaceKind, Linearity, TypeExpr, UnOp,
 };
 pub use super::builtin::BuiltinOp;
 use super::core_ir::{FloatWidth, IntWidth};
@@ -236,6 +236,8 @@ pub struct CoreFn {
     pub origin: FnOrigin,
     /// Generic type parameters.
     pub type_params: Vec<String>,
+    /// Whether marked `transparent fn` (body is part of the reviewed interface).
+    pub is_transparent: bool,
     /// Whether marked `partial fn`.
     pub is_partial: bool,
     /// Optional termination measure from `#[decreases(expr)]`.
@@ -250,15 +252,94 @@ pub struct CoreFn {
     pub body: Expr,
 }
 
-/// `extern hook` declaration.
+/// Generic parameter on a Core-IR declaration header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HookDecl {
-    /// Hook namespace name.
+pub enum CoreGenericParam {
+    /// `T` or `S: StepAbi`
+    Type {
+        /// Parameter name.
+        name: String,
+        /// Optional `abi` bound.
+        abi_bound: Option<TypeExpr>,
+    },
+    /// `const N: Nat`
+    ConstNat {
+        /// Parameter name.
+        name: String,
+    },
+    /// `R: Impl => Spec`
+    RefBound {
+        /// Parameter name.
+        name: String,
+        /// Implementation side of the bound.
+        impl_ty: TypeExpr,
+        /// Specification side of the bound.
+        spec_ty: TypeExpr,
+    },
+}
+
+impl CoreGenericParam {
+    /// Erases source spans from a surface generic parameter.
+    #[must_use]
+    pub fn from_ast(p: &super::ast::GenericParam) -> Self {
+        match p {
+            super::ast::GenericParam::Type {
+                name, abi_bound, ..
+            } => Self::Type {
+                name: name.clone(),
+                abi_bound: abi_bound.clone(),
+            },
+            super::ast::GenericParam::ConstNat { name, .. } => {
+                Self::ConstNat { name: name.clone() }
+            }
+            super::ast::GenericParam::RefBound {
+                name,
+                impl_ty,
+                spec_ty,
+                ..
+            } => Self::RefBound {
+                name: name.clone(),
+                impl_ty: impl_ty.clone(),
+                spec_ty: spec_ty.clone(),
+            },
+        }
+    }
+
+    /// Parameter name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Type { name, .. } | Self::ConstNat { name } | Self::RefBound { name, .. } => name,
+        }
+    }
+}
+
+/// Unified `effect` / `abi` interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreIface {
+    /// Interface name.
     pub name: String,
-    /// Hook operations.
+    /// Declaration spelling.
+    pub kind: IfaceKind,
+    /// Generic parameters (always empty for [`IfaceKind::Effect`]).
+    pub generic_params: Vec<CoreGenericParam>,
+    /// Operations.
     pub fns: Vec<HookFnSig>,
-    /// Hook algebraic laws.
+    /// `rule` signatures (always empty for [`IfaceKind::Effect`]).
+    pub rules: Vec<CoreAbiRuleSig>,
+    /// Algebraic laws.
     pub laws: Vec<LawDecl>,
+}
+
+/// `rule name(params) [-> Ret];` signature inside an `abi`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreAbiRuleSig {
+    /// Rule name.
+    pub name: String,
+    /// Parameters.
+    pub params: Vec<Param>,
+    /// Optional return type.
+    pub ret_ty: Option<TypeExpr>,
 }
 
 /// Signature of a foreign hook function.
@@ -272,15 +353,99 @@ pub struct HookFnSig {
     pub ret_ty: TypeExpr,
 }
 
-/// `law` declaration.
+/// `law` or `premise` declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreLaw {
     /// Law name.
     pub name: String,
+    /// Whether spelled `premise` (an unproved assumption).
+    pub is_premise: bool,
     /// Names and binder identities available on entry.
     pub inputs: std::collections::BTreeMap<String, u32>,
     /// Law body.
     pub body: LawBody,
+    /// `using G@"ver" [except { L }]` activations.
+    pub using_groups: Vec<CoreUsingLawGroup>,
+}
+
+/// `using G@"ver" [except { L, ... }]` activation of a law group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreUsingLawGroup {
+    /// Law group name bound in scope.
+    pub group: String,
+    /// Pinned law group version.
+    pub version: String,
+    /// Excluded member laws.
+    pub except: Vec<String>,
+}
+
+impl CoreUsingLawGroup {
+    /// Erases source spans from a surface `using` activation.
+    #[must_use]
+    pub fn from_ast(u: &super::ast::UsingLawGroup) -> Self {
+        Self {
+            group: u.group.clone(),
+            version: u.version.clone(),
+            except: u.except.clone(),
+        }
+    }
+}
+
+/// `law_group name@"ver" { laws and premises }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreLawGroup {
+    /// Law group name.
+    pub name: String,
+    /// Law group version.
+    pub version: String,
+    /// Member laws and premises.
+    pub laws: Vec<LawDecl>,
+}
+
+/// `use law_group [pkg::]mod::name@"ver";` binding of `name` in the [`DeclNamespace::LawGroup`]
+/// namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreUseLawGroup {
+    /// Dependency package name (`None` for a module of the current package).
+    pub package: Option<String>,
+    /// Module name.
+    pub module: String,
+    /// Law group name.
+    pub name: String,
+    /// Pinned law group version.
+    pub version: String,
+}
+
+/// `[#[proof_only]] relation name(params);`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreRelation {
+    /// Relation name.
+    pub name: String,
+    /// Relation parameters.
+    pub params: Vec<Param>,
+    /// Whether marked `#[proof_only]` (an existential witness, never executable).
+    pub proof_only: bool,
+}
+
+/// Standalone `refinement Name<Generics> : Impl => Spec { ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreRefinement {
+    /// Refinement name.
+    pub name: String,
+    /// Generic parameters.
+    pub generic_params: Vec<CoreGenericParam>,
+    /// Implementation machine type.
+    pub impl_ty: TypeExpr,
+    /// Specification machine type.
+    pub spec_ty: TypeExpr,
+    /// Optional `map = expr;` state abstraction.
+    pub map_expr: Option<Expr>,
+    /// Observed interface members.
+    pub observes: Vec<String>,
+    /// Permitted undefined-behavior labels.
+    pub allow_undef: Vec<String>,
+    /// `using G@"ver" [except { L }]` activations.
+    pub using_groups: Vec<CoreUsingLawGroup>,
 }
 
 /// Uniform `forall` + `==>` law body.
@@ -1085,6 +1250,7 @@ pub enum CoreTy {
 pub use CoreExpr as Expr;
 pub use CoreFieldPat as FieldPat;
 pub use CoreFn as FnDecl;
+pub use CoreIface as HookDecl;
 pub use CoreLaw as LawDecl;
 pub use CorePat as Pat;
 pub use CoreQuery as QueryDecl;

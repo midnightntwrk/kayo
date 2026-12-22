@@ -1281,7 +1281,13 @@ fn classify_dep_refs(
             | DeclNamespace::Tokens => {
                 non_fn_q.push(dep.clone());
             }
-            DeclNamespace::Type | DeclNamespace::Effect | DeclNamespace::Mapping => {
+            DeclNamespace::Type
+            | DeclNamespace::Effect
+            | DeclNamespace::Mapping
+            | DeclNamespace::Abi
+            | DeclNamespace::Refinement
+            | DeclNamespace::LawGroup
+            | DeclNamespace::Relation => {
                 transitive_q.push(dep.clone());
             }
             DeclNamespace::Value if table.synthesized_fns.contains(&dep.1) => {

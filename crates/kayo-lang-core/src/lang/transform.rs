@@ -241,7 +241,7 @@ pub fn rotate_independent_decls(src: &str) -> Result<String, LangError> {
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-const fn top_item_span(item: &TopItem) -> Span {
+pub(crate) const fn top_item_span(item: &TopItem) -> Span {
     match item {
         TopItem::Import { span, .. }
         | TopItem::Const { span, .. }
@@ -250,8 +250,12 @@ const fn top_item_span(item: &TopItem) -> Span {
         TopItem::Struct(s) => s.span,
         TopItem::Enum(e) => e.span,
         TopItem::Fn(f) => f.span,
-        TopItem::Effect(h) => h.span,
+        TopItem::Effect(h) | TopItem::Abi(h) => h.span,
         TopItem::Law(l) => l.span,
+        TopItem::LawGroup(g) => g.span,
+        TopItem::UseLawGroup(u) => u.span,
+        TopItem::Relation(r) => r.span,
+        TopItem::Refinement(r) => r.span,
         TopItem::Mapping(m) => m.span,
         TopItem::Grammar(g) => g.span,
         TopItem::Machine(m) => m.span,

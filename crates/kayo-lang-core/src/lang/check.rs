@@ -247,6 +247,17 @@ pub(crate) fn check_and_elaborate_with_options(
         let mut fresh_counter = 0;
         match item {
             TopItem::Import { .. } => {}
+            TopItem::Abi(_)
+            | TopItem::LawGroup(_)
+            | TopItem::UseLawGroup(_)
+            | TopItem::Relation(_)
+            | TopItem::Refinement(_) => {
+                return Err(LangError::refusal(
+                    "v2-item-not-lowered",
+                    super::transform::top_item_span(item),
+                    "`abi`, `law_group`, `use law_group`, `relation`, and `refinement` declarations are not lowered to Core-IR yet",
+                ));
+            }
             TopItem::Struct(s) => {
                 if need_stage_clones {
                     structs.push(s.clone());
@@ -1225,6 +1236,7 @@ fn synthesize_mapping_fns(m: &MappingDecl) -> (FnDecl, FnDecl) {
     let decode_fn = FnDecl {
         name: format!("{}_decode", m.name),
         type_params: Vec::new(),
+        is_transparent: false,
         is_partial: false,
         decreases: None,
         requires: None,
@@ -1251,6 +1263,7 @@ fn synthesize_mapping_fns(m: &MappingDecl) -> (FnDecl, FnDecl) {
     let encode_fn = FnDecl {
         name: format!("{}_encode", m.name),
         type_params: Vec::new(),
+        is_transparent: false,
         is_partial: false,
         decreases: None,
         requires: None,

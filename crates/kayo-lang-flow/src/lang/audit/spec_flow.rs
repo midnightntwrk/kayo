@@ -513,6 +513,7 @@ struct PreparedDriver<'a> {
 
 #[expect(
     clippy::too_many_arguments,
+    clippy::large_stack_frames,
     reason = "audits spec-driven .kayo FLOW.toml flows (spec vs corpus vs oracle)"
 )]
 pub(super) fn run_external_driver_audit(
@@ -3051,6 +3052,7 @@ fn audit_core_transforms(
                 name: "__isolated_rule_probe".to_owned(),
                 origin: crate::lang::core_ir::FnOrigin::Source,
                 type_params: Vec::new(),
+                is_transparent: false,
                 is_partial: false,
                 decreases: None,
                 requires: None,

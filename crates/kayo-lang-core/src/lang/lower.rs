@@ -10,7 +10,7 @@ use super::{
         CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreProgramData,
         CoreTape, CoreTy, CovSite, CtorOwner, ElseOrigin, EnumDecl, Expr, FieldDecl, FieldPat,
         FloatWidth,
-        FnDecl, FnOrigin,
+        FnDecl, FnOrigin, CoreGenericParam, CoreUsingLawGroup,
         GrammarItem, GrammarOp, HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody,
         LawDecl, MappingArm, MappingDecl, MappingDir, OverlapSummary, Param, Pat, QualTarget,
         QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl,
@@ -1214,8 +1214,14 @@ impl<'a> Lower<'a> {
         };
         LawDecl {
             name: l.name.clone(),
+            is_premise: l.is_premise,
             inputs: ids(&s),
             body,
+            using_groups: l
+                .using_groups
+                .iter()
+                .map(CoreUsingLawGroup::from_ast)
+                .collect(),
         }
     }
     /// Lower one sealed rule to `[R, twin_0, twin_1, …]` (one twin per else clause).
@@ -1621,9 +1627,14 @@ pub(super) fn lower_to_core(
         consts: vec![],
         machines: vec![],
         hooks: vec![],
+        abis: vec![],
         mappings: vec![],
         grammars: vec![],
         laws: vec![],
+        law_groups: vec![],
+        use_law_groups: vec![],
+        relations: vec![],
+        refinements: vec![],
         queries: vec![],
         tests: vec![],
         tape_groups,
@@ -1673,6 +1684,7 @@ pub(super) fn lower_to_core(
         let decl = FnDecl {
             name: f.name.clone(),
             origin,
+            is_transparent: f.is_transparent,
             is_partial: f.is_partial,
             type_params: f.type_params.clone(),
             params: l.params(&f.params, &mut s),
@@ -1750,6 +1762,13 @@ pub(super) fn lower_to_core(
                 }
                 core.hooks.push(HookDecl {
                     name: h.name.clone(),
+                    kind: h.kind,
+                    generic_params: h
+                        .generic_params
+                        .iter()
+                        .map(CoreGenericParam::from_ast)
+                        .collect(),
+                    rules: Vec::new(),
                     fns: h
                         .fns
                         .iter()
@@ -1765,6 +1784,12 @@ pub(super) fn lower_to_core(
             I::Machine(m) => {
                 let mut out = CoreMachine {
                     name: m.name.clone(),
+                    generic_params: m
+                        .generic_params
+                        .iter()
+                        .map(CoreGenericParam::from_ast)
+                        .collect(),
+                    abi: m.abi.clone(),
                     hooks: m.hooks.clone(),
                     refines: m.refines.clone(),
                     emits: m.emits.clone(),
@@ -2061,6 +2086,26 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
                 Span::default(),
                 &f.name,
             ));
+        }
+    }
+    for h in &core.hooks {
+        if h.kind != a::IfaceKind::Effect || !h.generic_params.is_empty() || !h.rules.is_empty() {
+            return Err(invalid(&format!(
+                "core effect `{}` is not a plain effect interface",
+                h.name
+            )));
+        }
+    }
+    let mut abis = BTreeSet::new();
+    for h in &core.abis {
+        if h.kind != a::IfaceKind::Abi {
+            return Err(invalid(&format!(
+                "core abi `{}` is not an abi interface",
+                h.name
+            )));
+        }
+        if !abis.insert(h.name.as_str()) {
+            return Err(invalid(&format!("duplicate core abi `{}`", h.name)));
         }
     }
     let mut consts = BTreeSet::new();

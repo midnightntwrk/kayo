@@ -187,6 +187,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
     ctx.fns.push(FnDecl {
         name: format!("{mname}__is_terminal"),
         type_params: Vec::new(),
+        is_transparent: false,
         is_partial: false,
         decreases: None,
         requires: None,
@@ -255,6 +256,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         ctx.fns.push(FnDecl {
             name: format!("{mname}__call_{}", rule.name),
             type_params: Vec::new(),
+            is_transparent: false,
             is_partial: false,
             decreases: None,
             requires: None,
@@ -290,6 +292,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
     ctx.fns.push(FnDecl {
         name: format!("{mname}__step_once"),
         type_params: Vec::new(),
+        is_transparent: false,
         is_partial: false,
         decreases: None,
         requires: None,
@@ -330,6 +333,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         ctx.fns.push(FnDecl {
             name: run_fn_name,
             type_params: Vec::new(),
+            is_transparent: false,
             is_partial: true,
             decreases: None,
             requires: None,
@@ -612,6 +616,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     ctx.fns.push(FnDecl {
         name: fn_name.clone(),
         type_params: Vec::new(),
+        is_transparent: false,
         is_partial: false,
         decreases: None,
         requires: None,
@@ -1590,6 +1595,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     ctx.fns.push(FnDecl {
         name: format!("{pool_name}__empty"),
         type_params: Vec::new(),
+        is_transparent: false,
         is_partial: false,
         decreases: None,
         requires: None,
@@ -1660,6 +1666,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     ctx.fns.push(FnDecl {
         name: format!("{pool_name}__spawn"),
         type_params: Vec::new(),
+        is_transparent: false,
         is_partial: false,
         decreases: None,
         requires: None,
@@ -1739,6 +1746,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     ctx.fns.push(FnDecl {
         name: format!("{pool_name}__prune"),
         type_params: Vec::new(),
+        is_transparent: false,
         is_partial: false,
         decreases: None,
         requires: None,

@@ -303,6 +303,10 @@ pub struct CoreTape {
 pub struct CoreMachine {
     /// Machine name.
     pub name: String,
+    /// Generic parameters `<S: StepAbi, const N: Nat>`.
+    pub generic_params: Vec<CoreGenericParam>,
+    /// Optional implemented `abi` (`: Abi`).
+    pub abi: Option<TypeExpr>,
     /// Allowed `extern hook` namespaces.
     pub hooks: Vec<String>,
     /// Optional refinement base machine name (`refines Base`).
@@ -766,8 +770,10 @@ pub struct CoreProgramData {
     pub enums: Vec<EnumDecl>,
     /// Constants (sealed in topological dependency order).
     pub consts: Vec<CoreConst>,
-    /// Declared foreign hooks.
+    /// Declared `effect` interfaces (every `kind` is [`IfaceKind::Effect`]).
     pub hooks: Vec<HookDecl>,
+    /// Declared `abi` interfaces (every `kind` is [`IfaceKind::Abi`]).
+    pub abis: Vec<CoreIface>,
     /// Pure & partial functions (including synthesized `mapping` `*_decode` / `*_encode`).
     pub fns: Vec<FnDecl>,
     /// Original bidirectional mappings (for Lean roundtrip proofs & metadata).
@@ -776,8 +782,16 @@ pub struct CoreProgramData {
     pub grammars: Vec<CoreGrammar>,
     /// Sealed machines.
     pub machines: Vec<CoreMachine>,
-    /// Named `law` obligations.
+    /// Named `law` obligations and `premise` assumptions.
     pub laws: Vec<LawDecl>,
+    /// `law_group` declarations.
+    pub law_groups: Vec<CoreLawGroup>,
+    /// `use law_group` bindings.
+    pub use_law_groups: Vec<CoreUseLawGroup>,
+    /// `relation` declarations.
+    pub relations: Vec<CoreRelation>,
+    /// Standalone `refinement` declarations.
+    pub refinements: Vec<CoreRefinement>,
     /// World-2 downstream `query` observers (excluded from `semantic_digest`).
     pub queries: Vec<QueryDecl>,
     /// World-2 named `test` blocks (excluded from `semantic_digest`).
@@ -824,11 +838,16 @@ impl CoreProgramData {
             enums: _,
             consts,
             hooks,
+            abis,
             fns,
             mappings: _,
             grammars,
             machines,
             laws,
+            law_groups,
+            use_law_groups: _,
+            relations: _,
+            refinements,
             queries,
             tests,
             tape_groups: _,
@@ -843,7 +862,7 @@ impl CoreProgramData {
         for c in consts {
             f(&c.value);
         }
-        for h in hooks {
+        for h in hooks.iter().chain(abis) {
             for l in &h.laws {
                 visit_law(&l.body, &mut f);
             }
@@ -903,8 +922,13 @@ impl CoreProgramData {
                 }
             }
         }
-        for l in laws {
+        for l in laws.iter().chain(law_groups.iter().flat_map(|g| &g.laws)) {
             visit_law(&l.body, &mut f);
+        }
+        for r in refinements {
+            if let Some(e) = &r.map_expr {
+                f(e);
+            }
         }
         for q in queries {
             f(&q.body);
