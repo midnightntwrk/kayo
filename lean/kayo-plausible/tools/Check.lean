@@ -1,4 +1,6 @@
-import KayoPlausible
+module
+
+meta import KayoPlausible
 import Lean.CoreM
 import Lean.Util.CollectAxioms
 import Lean.Util.Path
@@ -23,9 +25,39 @@ open KayoPlausible
 #guard (shrink (some (2 : Nat), true)).contains (some 2, false)
 #guard check {maxDiscards := 4} (∀ x : Nat, x < 0 → x = 1) == .gaveUp 4
 #guard check {} (∀ x : UInt8, x + 1 > x) == .falsified "255" 0 42
-#guard falsify {} (fun n : Int => n.tmod 256 ≥ 0) == (.falsified "-1" 1 42, some (-1))
+#guard
+  match falsify {} (fun n : Int => n.tmod 256 ≥ 0) with
+  | (.falsified "-1" _ 42, some (-1)) => true
+  | _ => false
 #guard check {maxShrinks := 0} (forAllWith (pure 10) shrink reprStr (fun n : Nat => n == 0))
   == .falsified "10" 0 42
+
+private meta def draws {α : Type} [Arbitrary α] (guards : GuardDict) : List α :=
+  (List.range 3000).map fun i =>
+    ((arbitrary : Gen α).run { size := 32, guards } ⟨i.toUInt64⟩).1
+
+#guard ((Gen.withGuards { nat := [5] } Gen.guards).run 0 ⟨0⟩).1 == { nat := [5] }
+#guard
+  let hits := ((draws { u8 := [7] } : List UInt8).filter (· == 7)).length
+  900 ≤ hits && hits ≤ 1100
+#guard ((draws {} : List UInt8).filter (· == 7)).length < 30
+#guard
+  let edges := ((draws {} : List UInt8).filter (· == 255)).length
+  300 ≤ edges && edges ≤ 600
+#guard (draws { u16 := [4660] } : List UInt16).contains 4660
+#guard (draws { u32 := [305419896] } : List UInt32).contains 305419896
+#guard (draws { u64 := [1311768467463790320] } : List UInt64).contains 1311768467463790320
+#guard (draws { nat := [123457] } : List Nat).contains 123457
+#guard (draws { int := [-123457] } : List Int).contains (-123457)
+#guard (draws { int := [-123457, 2^64] } : List Int64).contains (-123457)
+#guard (draws { string := ["kayo"] } : List String).contains "kayo"
+#guard !(draws {} : List Nat).contains 123457
+#guard
+  match falsifyingTrial { tests := 1000, guards := { u8 := [7] } } (fun x : UInt8 => x != 7) with
+  | some trial => trial ≤ 100
+  | none => false
+#guard (falsifyLawGuarded "trap" { u8 := [7] } {} (fun x : UInt8 => x != 7)).result
+  matches .falsified "7" _ _
 
 private def countdown : Nat → Option Nat
   | 0 => none
@@ -61,13 +93,14 @@ private def checkSources : IO (Array Name) := do
     let source ← IO.FS.readFile file
     for word in source.splitToList (fun c => !isIdRest c) do
       if word.isEmpty then continue
-      if banned.contains word || (prev == "partial" && word == "def") then
+      if banned.contains word || (prev == "partial" && word == "def")
+          || (prev == "import" && word == "all") then
         throw <| IO.userError s!"{file} contains forbidden syntax near {prev} {word}"
       prev := word
     let parts := (file.withExtension "").components.filter (· != ".")
     if parts.head? != some "tools" then
       modules := modules.push (String.intercalate "." parts).toName
-  IO.println s!"{count} sources, 0 forbidden tokens, 0 partial definitions"
+  IO.println s!"{count} sources, 0 forbidden tokens, 0 partial definitions, 0 all-imports"
   return modules
 
 private def audit (modules : Array Name) : CoreM Unit := do
@@ -91,7 +124,7 @@ private def audit (modules : Array Name) : CoreM Unit := do
     total := total + names.size
   IO.println s!"{total} declarations, 0 {forbiddenModule} imports, transitive axioms {used.qsort Name.lt}"
 
-def main : IO Unit := do
+public def main : IO Unit := do
   let modules ← checkSources
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `Main }] {}

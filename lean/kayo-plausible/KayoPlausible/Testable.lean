@@ -1,6 +1,9 @@
-import KayoPlausible.Arbitrary
-import KayoPlausible.Shrink
+module
 
+public import KayoPlausible.Arbitrary
+public import KayoPlausible.Shrink
+
+@[expose] public section
 namespace KayoPlausible
 
 structure Config where
@@ -9,6 +12,7 @@ structure Config where
   maxSize : Nat := 100
   maxShrinks : Nat := 256
   seed : UInt64 := 42
+  guards : GuardDict := {}
   deriving Repr
 
 inductive CheckResult where
@@ -40,35 +44,35 @@ def forAllWith (gen : Gen α) (smaller : α → List α) (render : α → String
 def forAll [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Bool) : Property :=
   forAllWith arbitrary shrink reprStr p
 
-private def constant (b : Option Bool) : Property :=
+def Property.constant (b : Option Bool) : Property :=
   ⟨Unit, pure (some ()), fun _ => [], fun _ => b, fun _ => ""⟩
 
-instance (b : Bool) : Testable b := ⟨constant (some b)⟩
+instance (b : Bool) : Testable b := ⟨Property.constant (some b)⟩
 
 instance (priority := low) (p : Prop) [Decidable p] : Testable p :=
-  ⟨constant (some (decide p))⟩
+  ⟨Property.constant (some (decide p))⟩
 
 instance (pre post : Prop) [Decidable pre] [h : Testable post] : Testable (pre → post) :=
-  ⟨if pre then h.property else constant none⟩
+  ⟨if pre then h.property else Property.constant none⟩
 
-private structure Sample (body : α → Property) where
+structure Property.Sample (body : α → Property) where
   x : α
-  size : Nat
+  cfg : GenConfig
   rng : Rng
   inner : (body x).Input
 
-private def sample (body : α → Property) (size : Nat) (rng : Rng) (x : α) :
-    Option (Sample body) :=
-  ((body x).generate.run size rng).1.map fun inner => ⟨x, size, rng, inner⟩
+def Property.Sample.draw (body : α → Property) (cfg : GenConfig) (rng : Rng) (x : α) :
+    Option (Property.Sample body) :=
+  ((body x).generate.run cfg rng).1.map fun inner => ⟨x, cfg, rng, inner⟩
 
-private def quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Property) : Property where
-  Input := Sample body
-  generate := ⟨fun size r =>
-    let (x, r) := (arbitrary : Gen α).run size r
+def Property.quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Property) : Property where
+  Input := Property.Sample body
+  generate := ⟨fun cfg r =>
+    let (x, r) := (arbitrary : Gen α).run cfg r
     let (inner, next) := r.split
-    (sample body size inner x, next)⟩
+    (Property.Sample.draw body cfg inner x, next)⟩
   shrink s :=
-    (shrink s.x).filterMap (sample body s.size s.rng) ++
+    (Shrinkable.shrink s.x).filterMap (Property.Sample.draw body s.cfg s.rng) ++
       ((body s.x).shrink s.inner).map fun y => { s with inner := y }
   check s := (body s.x).check s.inner
   render s :=
@@ -77,11 +81,11 @@ private def quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Pro
 
 instance [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Prop)
     [h : ∀ x, Testable (p x)] : Testable (∀ x, p x) :=
-  ⟨quantify fun x => (h x).property⟩
+  ⟨Property.quantify fun x => (h x).property⟩
 
 instance [Arbitrary α] [Shrinkable α] [Repr α] {β : Type} (f : α → β)
     [h : ∀ x, Testable (f x)] : Testable f :=
-  ⟨quantify fun x => (h x).property⟩
+  ⟨Property.quantify fun x => (h x).property⟩
 
 instance (priority := high) [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Bool) :
     Testable p := ⟨forAll p⟩
@@ -92,10 +96,10 @@ variable (p : Property)
 
 def Failure := { x : p.Input // p.check x = some false }
 
-private def failure? (x : p.Input) : Option p.Failure :=
+def failure? (x : p.Input) : Option p.Failure :=
   if h : p.check x = some false then some ⟨x, h⟩ else none
 
-private def minimize : Nat → p.Failure → Nat → p.Failure × Nat
+def minimize : Nat → p.Failure → Nat → p.Failure × Nat
   | 0, x, n => (x, n)
   | fuel + 1, x, n =>
     match (p.shrink x.val).findSome? p.failure? with
@@ -105,7 +109,7 @@ private def minimize : Nat → p.Failure → Nat → p.Failure × Nat
 inductive SearchResult where
   | passed (tests : Nat)
   | gaveUp (discards : Nat)
-  | falsified (failure : p.Failure) (steps : Nat)
+  | falsified (failure : p.Failure) (steps : Nat) (trial : Nat)
 
 def search (cfg : Config) : p.SearchResult := Id.run do
   let mut rng : Rng := ⟨cfg.seed⟩
@@ -113,13 +117,14 @@ def search (cfg : Config) : p.SearchResult := Id.run do
   let mut discarded := 0
   for i in [:cfg.tests + cfg.maxDiscards] do
     if passed == cfg.tests then break
-    let (input, next) := p.generate.run (i % (cfg.maxSize + 1)) rng
+    let (input, next) :=
+      p.generate.run { size := i % (cfg.maxSize + 1), guards := cfg.guards } rng
     rng := next
     if let some x := input then
       match h : p.check x with
       | some false =>
         let (failure, steps) := p.minimize cfg.maxShrinks ⟨x, h⟩ 0
-        return .falsified failure steps
+        return .falsified failure steps (i + 1)
       | some true =>
         passed := passed + 1
         continue
@@ -132,14 +137,19 @@ def run (cfg : Config) : CheckResult × Option p.Input :=
   match p.search cfg with
   | .passed n => (.passed n, none)
   | .gaveUp n => (.gaveUp n, none)
-  | .falsified x steps => (.falsified (p.render x.val) steps cfg.seed, some x.val)
+  | .falsified x steps _ => (.falsified (p.render x.val) steps cfg.seed, some x.val)
+
+def falsifyingTrial (cfg : Config) : Option Nat :=
+  match p.search cfg with
+  | .falsified _ _ trial => some trial
+  | _ => none
 
 theorem run_sound (cfg : Config) {x : p.Input} {w : String} {k : Nat} {seed : UInt64}
     (h : p.run cfg = (.falsified w k seed, some x)) :
     p.check x = some false ∧ w = p.render x := by
   unfold run at h
   split at h <;> simp_all
-  rename_i y _ _
+  rename_i y _ _ _
   rw [← h.2]
   exact ⟨y.property, h.1.1.symm⟩
 
@@ -156,5 +166,8 @@ theorem falsify_sound [Arbitrary α] [Shrinkable α] [Repr α] (cfg : Config) (p
 
 def check {P : Sort _} (cfg : Config) (p : P) [h : Testable p] : CheckResult :=
   (h.property.run cfg).1
+
+def falsifyingTrial {P : Sort _} (cfg : Config) (p : P) [h : Testable p] : Option Nat :=
+  h.property.falsifyingTrial cfg
 
 end KayoPlausible

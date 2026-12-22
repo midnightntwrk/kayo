@@ -27,7 +27,9 @@ use crate::guest::{
 };
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
+use crate::tape::{SharedHookTape, TapeEntry, TapeMode, hash_component_args, hash_component_ret};
 use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
+use crate::HookPurity;
 
 struct ComponentStoreState {
     limits: GuestLimits,
@@ -92,6 +94,7 @@ pub struct WasmComponentDispatcher {
     runtime_digest: [u8; 32],
     active_calls: AtomicU32,
     invocations: AtomicU64,
+    tape: SharedHookTape,
 }
 
 fn pre_instantiate(
@@ -110,6 +113,7 @@ impl fmt::Debug for WasmComponentDispatcher {
             .field("export_count", &self.exports.len())
             .field("active_calls", &self.active_calls.load(Ordering::Relaxed))
             .field("invocations", &self.invocations.load(Ordering::Relaxed))
+            .field("tape_mode", &self.tape.mode())
             .finish_non_exhaustive()
     }
 }
@@ -160,6 +164,7 @@ impl WasmComponentDispatcher {
             runtime_digest: guest_runtime_digest(module_identity, &config, &[]),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
+            tape: SharedHookTape::default(),
         })
     }
 
@@ -265,6 +270,7 @@ impl WasmComponentDispatcher {
             runtime_digest: guest_runtime_digest(module_identity, &config, &provider_digests),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
+            tape: SharedHookTape::default(),
         })
     }
 
@@ -313,6 +319,24 @@ impl WasmComponentDispatcher {
         &self.config
     }
 
+    /// Replaces the hook tape with an empty recorder for `mode`.
+    pub fn set_tape_mode(&mut self, mode: TapeMode) {
+        self.tape = SharedHookTape::new(mode);
+    }
+
+    /// Returns this dispatcher recording successful [`Self::invoke_typed`] calls under `mode`.
+    #[must_use]
+    pub fn with_tape_mode(mut self, mode: TapeMode) -> Self {
+        self.set_tape_mode(mode);
+        self
+    }
+
+    /// Borrows the hook tape of this dispatcher.
+    #[must_use]
+    pub const fn hook_tape(&self) -> &SharedHookTape {
+        &self.tape
+    }
+
     /// Returns total completed or attempted invocations across this dispatcher.
     #[must_use]
     pub fn invocation_count(&self) -> u64 {
@@ -345,8 +369,12 @@ impl WasmComponentDispatcher {
     ///
     /// Returns [`HookError::UnknownHook`] if no matching export exists,
     /// [`HookError::DomainError`] if an argument does not fit its WIT parameter type,
-    /// [`HookError::GuestResourceExhausted`] if fuel/memory/pool limits are exceeded, or
-    /// [`HookError::GuestTrap`] if the component traps or returns an unsupported WIT value.
+    /// [`HookError::GuestResourceExhausted`] if fuel/memory/pool limits are exceeded,
+    /// [`HookError::GuestTrap`] if the component traps or returns an unsupported WIT value, or
+    /// [`HookError::AckermannViolation`] if the hook tape rejects the call.
+    ///
+    /// A taped dispatcher records each successful call as a [`HookPurity::Pure`] [`TapeEntry`]
+    /// keyed by the export's position in [`Self::exported_functions`].
     pub fn invoke_typed(
         &self,
         interface: Option<&str>,
@@ -368,7 +396,7 @@ impl WasmComponentDispatcher {
             .map(|(arg, ty)| component_val_to_wasmtime(arg, ty))
             .collect::<Result<Vec<_>, _>>()?;
         let mut results = vec![Val::Bool(false); target.results.len()];
-        let _remaining_fuel =
+        let remaining_fuel =
             self.invoke_resolved(target, &params, &mut results, self.config.fuel_per_call)?;
 
         let values = results
@@ -376,11 +404,29 @@ impl WasmComponentDispatcher {
             .zip(&target.results)
             .map(|(value, ty)| wasmtime_val_to_component(value, ty))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(match <[ComponentVal; 1]>::try_from(values) {
+        let ret = match <[ComponentVal; 1]>::try_from(values) {
             Ok([single]) => single,
             Err(values) if values.is_empty() => ComponentVal::Unit,
             Err(values) => ComponentVal::Tuple(values),
-        })
+        };
+        if self.tape.is_recording() {
+            let fn_id = self
+                .exports
+                .iter()
+                .position(|export| std::ptr::eq(export, target))
+                .and_then(|position| u32::try_from(position).ok())
+                .unwrap_or(u32::MAX);
+            self.tape.record(
+                HookPurity::Pure,
+                TapeEntry {
+                    fn_id,
+                    args_hash: hash_component_args(args),
+                    ret_hash: hash_component_ret(&ret),
+                    fuel_used: self.config.fuel_per_call.saturating_sub(remaining_fuel),
+                },
+            )?;
+        }
+        Ok(ret)
     }
 
     fn resolve_or_unknown(
@@ -1149,6 +1195,7 @@ pub fn run_core_wasm_sequence(
 mod tests {
     use super::{WasmBinaryKind, WasmComponentDispatcher, WasmHookRuntime, interface_matches};
     use crate::HookError;
+    use crate::tape::{TapeMode, hash_component_args, hash_component_ret};
     use crate::guest::{
         CANONICAL_NAN32_BITS, CANONICAL_NAN64_BITS, ComponentVal, GuestPoolConfig, to_wit_kebab,
     };
@@ -1360,6 +1407,41 @@ mod tests {
             .invoke_typed(None, "run", &[crate::guest::ComponentVal::U32(5)])
             .expect("exact match executes");
         assert_eq!(out, crate::guest::ComponentVal::U32(15));
+    }
+
+    #[test]
+    fn component_runtime_tapes_pure_calls() {
+        let wasm = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "inc") (param i32) (result i32)
+                        (i32.add (local.get 0) (i32.const 1))
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $inc (param "x" u32) (result u32) (canon lift (core func $i "inc")))
+                (export "inc" (func $inc))
+            )"#,
+        );
+        let runtime = WasmHookRuntime::from_wasm_bytes(&wasm, GuestPoolConfig::default())
+            .expect("component loads")
+            .with_tape_mode(TapeMode::DedupTable);
+        let WasmHookRuntime::Component(component) = &runtime else {
+            panic!("expected component runtime");
+        };
+        for x in [5_u32, 6, 5] {
+            assert_eq!(
+                component.invoke_typed(None, "inc", &[ComponentVal::U32(x)]),
+                Ok(ComponentVal::U32(x + 1))
+            );
+        }
+        let snapshot = runtime.tape_snapshot().expect("taped");
+        assert_eq!(snapshot.total_calls, 3);
+        assert_eq!(snapshot.entries.len(), 2);
+        assert_eq!(snapshot.entries[0].fn_id, 0);
+        assert_eq!(snapshot.entries[0].args_hash, hash_component_args(&[ComponentVal::U32(5)]));
+        assert_eq!(snapshot.entries[0].ret_hash, hash_component_ret(&ComponentVal::U32(6)));
+        assert!(snapshot.entries[0].fuel_used > 0);
     }
 
     #[test]

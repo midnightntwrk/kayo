@@ -1,3 +1,6 @@
+module
+
+@[expose] public section
 namespace KayoPlausible
 
 structure Rng where
@@ -6,7 +9,7 @@ structure Rng where
 
 namespace Rng
 
-private def mix (x : UInt64) : UInt64 :=
+def mix (x : UInt64) : UInt64 :=
   let x := (x ^^^ (x >>> 30)) * 0xbf58476d1ce4e5b9
   let x := (x ^^^ (x >>> 27)) * 0x94d049bb133111eb
   x ^^^ (x >>> 31)

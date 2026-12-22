@@ -926,7 +926,7 @@ mod tests {
                (invoke "spin")"#,
             r#"(module (func (export "spin") (loop (br 0))))
                (assert_trap (invoke "spin") "unreachable")"#,
-            r#"(module (func $spin (loop (br 0))) (start $spin))"#,
+            r"(module (func $spin (loop (br 0))) (start $spin))",
             r#"(assert_trap (module (func $spin (loop (br 0))) (start $spin)) "unreachable")"#,
             r#"(component
                  (core module $m (func (export "spin") (loop (br 0))))

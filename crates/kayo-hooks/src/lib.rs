@@ -8,6 +8,7 @@ pub mod guest;
 pub mod mint;
 pub mod registry;
 pub mod small_int;
+pub mod tape;
 #[cfg(feature = "wasm-components")]
 pub mod wasm_component;
 #[cfg(not(feature = "wasm-components"))]
@@ -18,6 +19,7 @@ pub mod wast_oracle;
 pub mod wasm_guest;
 #[cfg(feature = "wasm-hooks")]
 mod wasm_limits;
+mod wasm_tape;
 
 use thiserror::Error;
 
@@ -44,6 +46,11 @@ pub use registry::{
     lookup_hook,
 };
 pub use small_int::SmallInt;
+pub use tape::{
+    AckermannViolation, DEFAULT_RING_CAPACITY, HookTapeRecorder, SharedHookTape, TapeDecodeError,
+    TapeEntry, TapeMode, TapeSnapshot, hash_args, hash_component_args, hash_component_ret,
+    hash_ret, verify_ackermann_congruence,
+};
 #[cfg(feature = "wasm-components")]
 pub use wasm_component::{
     CoreWasmVal, WasmComponentDispatcher, WasmHookRuntime, componentize_core_module,
@@ -119,4 +126,7 @@ pub enum HookError {
     /// Guest hook exhausted memory, fuel, or pool capacity.
     #[error("guest hook resource exhausted: {0}")]
     GuestResourceExhausted(String),
+    /// A pure hook returned different results for the same arguments on the hook tape.
+    #[error("pure hook tape Ackermann violation: {0}")]
+    AckermannViolation(Box<AckermannViolation>),
 }

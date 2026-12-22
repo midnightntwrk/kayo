@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::HookError;
-use crate::guest::{
-    ComponentVal, EntryIndex, GuestCallResponse, GuestHookDispatch, GuestPoolConfig,
-};
+use crate::guest::{ComponentVal, GuestPoolConfig};
+#[cfg(not(feature = "wasm-hooks"))]
+use crate::guest::{EntryIndex, GuestCallResponse, GuestHookDispatch};
 
 const DISABLED_MSG: &str =
     "WebAssembly guest hooks require building with `--features wasm-hooks`";
@@ -199,7 +199,7 @@ pub enum WasmHookRuntime {
     Component(Box<WasmComponentDispatcher>),
     /// Core WebAssembly Guest Plugin ABI v1 module.
     #[cfg(feature = "wasm-hooks")]
-    CoreModule(crate::wasm_guest::WasmGuestDispatcher),
+    CoreModule(Box<crate::wasm_guest::WasmGuestDispatcher>),
     /// Disabled Core WebAssembly variant.
     #[cfg(not(feature = "wasm-hooks"))]
     CoreModule(WasmGuestDispatcher),
@@ -263,9 +263,9 @@ impl WasmHookRuntime {
         if crate::guest::WasmBinaryKind::detect(bytes)
             == Some(crate::guest::WasmBinaryKind::CoreModule)
         {
-            return Ok(Self::CoreModule(
+            return Ok(Self::CoreModule(Box::new(
                 crate::wasm_guest::WasmGuestDispatcher::from_wasm_bytes(bytes, config)?,
-            ));
+            )));
         }
         let _ = (bytes, config);
         Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
@@ -287,7 +287,7 @@ impl WasmHookRuntime {
                     path.as_ref().display()
                 ))
             })?;
-            return Self::from_wasm_bytes(&bytes, config);
+            Self::from_wasm_bytes(&bytes, config)
         }
         #[cfg(not(feature = "wasm-hooks"))]
         {

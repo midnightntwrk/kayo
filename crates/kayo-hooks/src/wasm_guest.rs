@@ -32,12 +32,13 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use wasmtime::{Config, Engine, ExternType, InstancePre, Linker, Memory, Module, Store, ValType};
 
-use crate::HookError;
 use crate::guest::{
     CORE_ENGINE_PROFILE, EntryIndex, GUEST_ENGINE_ID, GuestAllocationStrategy, GuestCallResponse,
     GuestHookDispatch, GuestPoolConfig, guest_module_identity, guest_runtime_digest,
 };
+use crate::tape::{SharedHookTape, TapeEntry, TapeMode, hash_args, hash_ret};
 use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
+use crate::{HookError, HookPurity};
 
 /// Required linear memory export name for guest hook modules.
 pub const GUEST_MEMORY_EXPORT: &str = "memory";
@@ -102,6 +103,7 @@ pub struct WasmGuestDispatcher {
     supported_entries: Option<BTreeSet<EntryIndex>>,
     active_calls: AtomicU32,
     invocations: AtomicU64,
+    tape: SharedHookTape,
 }
 
 impl fmt::Debug for WasmGuestDispatcher {
@@ -113,6 +115,7 @@ impl fmt::Debug for WasmGuestDispatcher {
             .field("supported_entries", &self.supported_entries)
             .field("active_calls", &self.active_calls.load(Ordering::Relaxed))
             .field("invocations", &self.invocations.load(Ordering::Relaxed))
+            .field("tape_mode", &self.tape.mode())
             .finish_non_exhaustive()
     }
 }
@@ -143,6 +146,7 @@ impl WasmGuestDispatcher {
             supported_entries: None,
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
+            tape: SharedHookTape::default(),
         })
     }
 
@@ -217,6 +221,25 @@ impl WasmGuestDispatcher {
     #[must_use]
     pub fn invocation_count(&self) -> u64 {
         self.invocations.load(Ordering::Relaxed)
+    }
+
+    /// Replaces the hook tape with an empty recorder for `mode`.
+    pub fn set_tape_mode(&mut self, mode: TapeMode) {
+        self.tape = SharedHookTape::new(mode);
+    }
+
+    /// Returns this dispatcher recording successful [`GuestHookDispatch::invoke`] calls under
+    /// `mode`.
+    #[must_use]
+    pub fn with_tape_mode(mut self, mode: TapeMode) -> Self {
+        self.set_tape_mode(mode);
+        self
+    }
+
+    /// Borrows the hook tape of this dispatcher.
+    #[must_use]
+    pub const fn hook_tape(&self) -> &SharedHookTape {
+        &self.tape
     }
 
     /// Borrows the pool configuration governing this dispatcher.
@@ -334,6 +357,20 @@ impl GuestHookDispatch for WasmGuestDispatcher {
             .map_err(|err| classify_wasmtime_error(&err))?;
 
         let payload = read_packed_guest_response(&store, memory, packed, memory_limit)?;
+        if self.tape.is_recording() {
+            let remaining_fuel = store
+                .get_fuel()
+                .map_err(|err| classify_wasmtime_error(&err))?;
+            self.tape.record(
+                HookPurity::Pure,
+                TapeEntry {
+                    fn_id: entry.0,
+                    args_hash: hash_args(request_payload),
+                    ret_hash: hash_ret(&payload),
+                    fuel_used: self.config.fuel_per_call.saturating_sub(remaining_fuel),
+                },
+            )?;
+        }
         Ok(GuestCallResponse {
             payload,
             strategy_used,
@@ -522,7 +559,11 @@ fn compile_primary_tier(
 #[cfg(test)]
 mod tests {
     use super::{WasmGuestDispatcher, classify_wasmtime_error};
-    use crate::HookError;
+    use crate::tape::{
+        TapeEntry, TapeMode, TapeSnapshot, empty_stream_digest, hash_args, hash_ret,
+        verify_ackermann_congruence,
+    };
+    use crate::{HookError, HookPurity, WasmHookRuntime};
     use crate::guest::{EntryIndex, GuestAllocationStrategy, GuestHookDispatch, GuestPoolConfig, WASM_PAGE_BYTES};
 
     fn push_uleb128(buf: &mut Vec<u8>, mut value: u32) {
@@ -721,6 +762,126 @@ mod tests {
         push_sleb128_i64(&mut body, packed_42);
 
         build_guest_wasm_module(&[], &body, response_int_42)
+    }
+
+    /// Pure echo guest: every entry returns its request bytes unchanged.
+    fn build_echo_wasm() -> Vec<u8> {
+        let body = [
+            0x20, 0x01, // local.get 1 (req_ptr)
+            0xAD, // i64.extend_i32_u
+            0x42, 0x20, // i64.const 32
+            0x86, // i64.shl
+            0x20, 0x02, // local.get 2 (req_len)
+            0xAD, // i64.extend_i32_u
+            0x84, // i64.or
+        ];
+        build_guest_wasm_module(&[], &body, &[])
+    }
+
+    fn echo_runtime(mode: TapeMode) -> WasmHookRuntime {
+        WasmHookRuntime::from_wasm_bytes(&build_echo_wasm(), GuestPoolConfig::default())
+            .expect("echo guest loads")
+            .with_tape_mode(mode)
+    }
+
+    fn call_echo(runtime: &WasmHookRuntime, entry: u32, request: &[u8]) -> Result<Vec<u8>, HookError> {
+        let WasmHookRuntime::CoreModule(guest) = runtime else {
+            panic!("echo guest is a core module");
+        };
+        guest.invoke(EntryIndex(entry), request).map(|resp| resp.payload)
+    }
+
+    /// Deterministic call sequence: 12 calls over 2 entries x 3 distinct requests.
+    fn run_echo_workload(runtime: &WasmHookRuntime) {
+        for i in 0_u8..12 {
+            let request = [1, i % 3, 0xEE];
+            let payload = call_echo(runtime, u32::from(i % 2), &request).expect("echo succeeds");
+            assert_eq!(payload, request);
+        }
+    }
+
+    #[test]
+    fn runtime_tapes_real_pure_guest_calls_in_every_mode() {
+        let untaped = echo_runtime(TapeMode::default());
+        run_echo_workload(&untaped);
+        assert_eq!(untaped.tape_mode(), TapeMode::Untaped);
+        assert_eq!(untaped.hook_purity(), HookPurity::Pure);
+        assert_eq!(untaped.tape_digest(), None);
+        assert_eq!(untaped.take_tape_snapshot(), None);
+
+        let ring = echo_runtime(TapeMode::RingStream { capacity: 4 });
+        let dedup = echo_runtime(TapeMode::DedupTable);
+        let full = echo_runtime(TapeMode::FullCassette);
+        for runtime in [&ring, &dedup, &full] {
+            run_echo_workload(runtime);
+        }
+
+        let cassette = full.tape_snapshot().expect("taped");
+        assert_eq!(cassette.total_calls, 12);
+        assert_eq!(cassette.entries.len(), 12);
+        verify_ackermann_congruence(&cassette.entries).expect("echo guest is congruent");
+        for (i, entry) in (0_u8..).zip(&cassette.entries) {
+            let request = [1, i % 3, 0xEE];
+            assert_eq!(entry.fn_id, u32::from(i % 2));
+            assert_eq!(entry.args_hash, hash_args(&request));
+            assert_eq!(entry.ret_hash, hash_ret(&request));
+            assert!(entry.fuel_used > 0 && entry.fuel_used < GuestPoolConfig::default().fuel_per_call);
+        }
+        assert_eq!(
+            cassette.entries.iter().map(|e| e.fuel_used).collect::<std::collections::BTreeSet<_>>().len(),
+            1,
+            "fuel is deterministic for equal-length requests"
+        );
+        assert_eq!(
+            TapeSnapshot::decode_deterministic(&cassette.encode_deterministic()),
+            Ok(cassette.clone())
+        );
+
+        let digest = full.tape_digest().expect("taped");
+        assert_eq!(ring.tape_digest(), Some(digest));
+        assert_eq!(dedup.tape_digest(), Some(digest));
+        assert_eq!(echo_runtime(TapeMode::FullCassette).tape_digest(), Some(empty_stream_digest()));
+
+        let ring_snapshot = ring.tape_snapshot().expect("taped");
+        assert_eq!(ring_snapshot.entries, cassette.entries[8..]);
+        assert_eq!(ring_snapshot.total_calls, 12);
+
+        let dedup_snapshot = dedup.take_tape_snapshot().expect("taped");
+        assert_eq!(dedup_snapshot.entries, cassette.entries[..6]);
+        assert_eq!(dedup_snapshot.stream_digest, digest);
+        assert_eq!(dedup.tape_mode(), TapeMode::DedupTable);
+        assert_eq!(dedup.tape_digest(), Some(empty_stream_digest()));
+        run_echo_workload(&dedup);
+        assert_eq!(dedup.tape_digest(), Some(digest), "replay after take is bit-identical");
+    }
+
+    #[test]
+    fn runtime_dedup_tape_rejects_incongruent_pure_call() {
+        let runtime = echo_runtime(TapeMode::DedupTable);
+        let request = [1, 2, 3];
+        let tape = runtime.hook_tape().expect("core runtime has a tape");
+        tape.record(
+            HookPurity::Pure,
+            TapeEntry {
+                fn_id: 0,
+                args_hash: hash_args(&request),
+                ret_hash: hash_ret(b"forged"),
+                fuel_used: 1,
+            },
+        )
+        .expect("first entry");
+
+        assert_eq!(call_echo(&runtime, 1, &request), Ok(request.to_vec()), "other fn_id is independent");
+        let err = call_echo(&runtime, 0, &request).expect_err("conflicting result is rejected");
+        let HookError::AckermannViolation(violation) = err else {
+            panic!("expected AckermannViolation, got {err:?}");
+        };
+        assert_eq!(violation.fn_id, 0);
+        assert_eq!(violation.first_index, 0);
+        assert_eq!(violation.conflicting_index, 2);
+        assert_eq!(violation.first_ret_hash, hash_ret(b"forged"));
+        assert_eq!(violation.conflicting_ret_hash, hash_ret(&request));
+        assert_eq!(runtime.tape_snapshot().map(|s| s.total_calls), Some(2));
     }
 
     #[test]

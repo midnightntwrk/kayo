@@ -1,5 +1,8 @@
-import KayoPlausible
+module
 
+public import KayoPlausible
+
+@[expose] public section
 namespace KayoPlausible.Examples
 
 structure TokenBank where

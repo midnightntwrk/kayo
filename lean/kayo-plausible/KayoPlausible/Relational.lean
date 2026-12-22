@@ -1,5 +1,8 @@
-import KayoPlausible.Testable
+module
 
+public import KayoPlausible.Testable
+
+@[expose] public section
 namespace KayoPlausible
 
 class ArbitrarySuchThat {α : Type} (P : α → Prop) where
@@ -63,7 +66,7 @@ def reachable : Gen (State × State) := endpoints step <$> g.paths
 
 def adjacent : Gen (Option (State × State)) := (fun (s, n) => edge step s n) <$> g.paths
 
-private def onPaths (project : State × Nat → Option (State × State))
+def onPaths (project : State × Nat → Option (State × State))
     (law : State → State → Option Bool) (render : State → State → String) : Property where
   Input := State × Nat
   generate := some <$> g.paths

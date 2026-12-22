@@ -1,9 +1,30 @@
-import KayoPlausible.Rng
+module
 
+public import KayoPlausible.Rng
+
+@[expose] public section
 namespace KayoPlausible
 
+structure GuardDict where
+  u8 : List UInt8 := []
+  u16 : List UInt16 := []
+  u32 : List UInt32 := []
+  u64 : List UInt64 := []
+  int : List Int := []
+  nat : List Nat := []
+  string : List String := []
+  deriving BEq, Repr
+
+structure GenConfig where
+  size : Nat
+  guards : GuardDict := {}
+  deriving BEq, Repr
+
+instance : Coe Nat GenConfig := ⟨fun size => { size }⟩
+instance (n : Nat) : OfNat GenConfig n := ⟨{ size := n }⟩
+
 structure Gen (α : Type) where
-  run : Nat → Rng → α × Rng
+  run : GenConfig → Rng → α × Rng
 
 namespace Gen
 
@@ -12,17 +33,22 @@ variable {α β : Type}
 def pure (a : α) : Gen α := ⟨fun _ r => (a, r)⟩
 
 def bind (g : Gen α) (f : α → Gen β) : Gen β :=
-  ⟨fun size r =>
-    let (a, r) := g.run size r
-    (f a).run size r⟩
+  ⟨fun cfg r =>
+    let (a, r) := g.run cfg r
+    (f a).run cfg r⟩
 
 instance : Monad Gen where
   pure := pure
   bind := bind
 
-def size : Gen Nat := ⟨fun n r => (n, r)⟩
+def size : Gen Nat := ⟨fun cfg r => (cfg.size, r)⟩
 
-def resize (n : Nat) (g : Gen α) : Gen α := ⟨fun _ => g.run n⟩
+def guards : Gen GuardDict := ⟨fun cfg r => (cfg.guards, r)⟩
+
+def resize (n : Nat) (g : Gen α) : Gen α := ⟨fun cfg => g.run { cfg with size := n }⟩
+
+def withGuards (guards : GuardDict) (g : Gen α) : Gen α :=
+  ⟨fun cfg => g.run { cfg with guards }⟩
 
 def word : Gen UInt64 := ⟨fun _ => Rng.next⟩
 
@@ -55,6 +81,11 @@ def frequency (first : Nat × Gen α) (rest : List (Nat × Gen α)) : Gen α := 
     if i < weight then return ← g
     i := i - weight
   first.2
+
+def biased (dict : List α) (boundary uniform : Gen α) : Gen α :=
+  match dict with
+  | [] => oneOf boundary [uniform]
+  | d :: ds => oneOf boundary [oneOf (pure d) (ds.map pure), uniform]
 
 def listOf (g : Gen α) : Gen (List α) := do
   let n ← size

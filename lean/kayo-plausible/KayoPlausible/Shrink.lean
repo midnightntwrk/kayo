@@ -1,3 +1,6 @@
+module
+
+@[expose] public section
 namespace KayoPlausible
 
 class Shrinkable (α : Type) where
@@ -40,7 +43,7 @@ instance [Shrinkable α] [Shrinkable β] : Shrinkable (Except α β) where
 instance [Shrinkable α] [Shrinkable β] : Shrinkable (α × β) where
   shrink p := (shrink p.1).map (·, p.2) ++ (shrink p.2).map (p.1, ·)
 
-private def shrinkElements [Shrinkable α] : List α → List (List α)
+def shrinkElements [Shrinkable α] : List α → List (List α)
   | [] => []
   | x :: xs => xs :: ((shrink x).map (· :: xs) ++ (shrinkElements xs).map (x :: ·))
 

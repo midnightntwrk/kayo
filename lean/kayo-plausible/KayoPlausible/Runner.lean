@@ -1,5 +1,8 @@
-import KayoPlausible.Testable
+module
 
+public import KayoPlausible.Testable
+
+@[expose] public section
 namespace KayoPlausible
 
 structure Diagnostic where
@@ -11,16 +14,20 @@ def falsifyLaw {P : Sort _} (name : String) (cfg : Config) (prop : P) [Testable 
     Diagnostic :=
   ⟨name, check cfg prop⟩
 
+def falsifyLawGuarded {P : Sort _} (name : String) (guards : GuardDict) (cfg : Config) (prop : P)
+    [Testable prop] : Diagnostic :=
+  falsifyLaw name { cfg with guards } prop
+
 instance : ToString Diagnostic where
   toString d := match d.result with
     | .passed n => s!"PASS {d.name} ({n} tests)"
     | .gaveUp n => s!"GAVE UP {d.name} ({n} discards)"
     | .falsified w k seed => s!"FALSIFIED {d.name} [{w}] ({k} shrinks, seed {seed})"
 
-private def hexDigit (n : Nat) : Char :=
+def jsonHexDigit (n : Nat) : Char :=
   if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
 
-private def escapeJsonChar (c : Char) : String :=
+def escapeJsonChar (c : Char) : String :=
   match c with
   | '"' => "\\\""
   | '\\' => "\\\\"
@@ -32,8 +39,8 @@ private def escapeJsonChar (c : Char) : String :=
     if n == 0x08 then "\\b"
     else if n == 0x0c then "\\f"
     else if n < 0x20 then
-      let hi := hexDigit ((n / 16) % 16)
-      let lo := hexDigit (n % 16)
+      let hi := jsonHexDigit ((n / 16) % 16)
+      let lo := jsonHexDigit (n % 16)
       String.ofList ['\\', 'u', '0', '0', hi, lo]
     else String.singleton c
 

@@ -10,6 +10,7 @@ lake env lean --run tools/Check.lean
 ```
 
 The executable exits successfully when all three valid laws pass and all four deliberately false laws produce their expected minimal witnesses.
+It also checks a non-exposed `public def` in `KayoPlausible.OpaqueSubject` across a `module` boundary: the `acc == 7` trap must be falsified within 100 trials with the guard-literal dictionary `{7}` and within 5,000 trials without it.
 The JSON output records elapsed nanoseconds and stores the seed as a decimal string to preserve all 64 bits.
 
 ## Checking a law
@@ -29,6 +30,21 @@ A false guard discards the trial.
 Replay a failure with the same configuration and generator definitions.
 The shrinker accepts the first failing candidate at each step and stops at a local minimum or the configured limit.
 For Boolean predicates, `falsify` returns both the diagnostic result and the typed witness used by `falsify_sound`.
+
+## Guard-literal dictionary
+
+`Config.guards` carries a `GuardDict` of `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Int`, `Nat`, and `String` literals that CoreIR extracts from guards.
+The default dictionary is empty.
+
+```lean
+#eval falsifyLaw "trap" { guards := { u8 := [7] } } (fun acc : UInt8 => acc != 7)
+```
+
+An integer generator draws boundary values and uniform values with equal weight when the dictionary for its type is empty.
+When the dictionary is non-empty, it draws boundary values, dictionary values, and uniform values with equal weight.
+`Int64` draws the in-range literals of the `Int` dictionary.
+`String` draws a dictionary literal with weight one third when the `String` dictionary is non-empty.
+`Gen.guards` reads the dictionary inside a generator and `Gen.withGuards` replaces it.
 
 ## Machine invariants
 

@@ -1,2 +1,4 @@
-import KayoPlausible.Relational
-import KayoPlausible.Runner
+module
+
+public import KayoPlausible.Relational
+public import KayoPlausible.Runner
