@@ -32,6 +32,10 @@ pub const TAPE_STREAM_CONTEXT: &str = "kayo/v2/HookTape/1";
 pub const TAPE_ARGS_CONTEXT: &str = "kayo/v2/HookTape/1/args";
 /// BLAKE3 derive-key context of [`hash_ret`].
 pub const TAPE_RET_CONTEXT: &str = "kayo/v2/HookTape/1/ret";
+/// BLAKE3 derive-key context of [`hash_component_args`].
+pub const TAPE_COMPONENT_ARGS_CONTEXT: &str = "kayo/v2/HookTape/1/component-args";
+/// BLAKE3 derive-key context of [`hash_component_ret`].
+pub const TAPE_COMPONENT_RET_CONTEXT: &str = "kayo/v2/HookTape/1/component-ret";
 /// Default ring buffer capacity of [`TapeMode::RingStream`] under `kayo test`.
 pub const DEFAULT_RING_CAPACITY: usize = 65_536;
 /// Magic prefix of the deterministic tape encoding.
@@ -117,10 +121,14 @@ impl TapeEntry {
     /// Decodes the encoding produced by [`TapeEntry::to_le_bytes`].
     #[must_use]
     pub fn from_le_bytes(bytes: &[u8; TAPE_ENTRY_LEN]) -> Self {
-        let (fn_id, rest) = split_array::<4>(bytes);
-        let (args_hash, rest) = split_array::<32>(rest);
-        let (ret_hash, rest) = split_array::<32>(rest);
-        let (fuel_used, _) = split_array::<8>(rest);
+        let mut fn_id = [0; 4];
+        let mut args_hash = [0; 32];
+        let mut ret_hash = [0; 32];
+        let mut fuel_used = [0; 8];
+        fn_id.copy_from_slice(&bytes[..4]);
+        args_hash.copy_from_slice(&bytes[4..36]);
+        ret_hash.copy_from_slice(&bytes[36..68]);
+        fuel_used.copy_from_slice(&bytes[68..]);
         Self {
             fn_id: u32::from_le_bytes(fn_id),
             args_hash,
@@ -134,11 +142,11 @@ impl TapeEntry {
     }
 }
 
-fn split_array<const N: usize>(bytes: &[u8]) -> ([u8; N], &[u8]) {
-    let mut head = [0_u8; N];
-    let (prefix, rest) = bytes.split_at(N.min(bytes.len()));
-    head[..prefix.len()].copy_from_slice(prefix);
-    (head, rest)
+fn split_array<const N: usize>(bytes: &[u8]) -> Result<([u8; N], &[u8]), TapeDecodeError> {
+    bytes
+        .split_first_chunk::<N>()
+        .map(|(head, rest)| (*head, rest))
+        .ok_or(TapeDecodeError::Malformed("truncated header"))
 }
 
 fn context_hasher(cell: &'static OnceLock<blake3::Hasher>, context: &str) -> blake3::Hasher {
@@ -276,23 +284,37 @@ pub fn encode_component_val(value: &ComponentVal, out: &mut Vec<u8>) {
     }
 }
 
-/// Returns [`hash_args`] over the canonical encoding of a component argument list.
+/// Returns the hash of the canonical encoding of a component argument list, domain-separated
+/// from the Core ABI [`hash_args`].
+///
+/// The hash covers `args` as given. Callers taping a call must first convert the arguments to
+/// the export's WIT parameter types, as `WasmComponentDispatcher::invoke_typed` does, so that
+/// equal guest inputs share one hash.
 #[must_use]
 pub fn hash_component_args(args: &[ComponentVal]) -> [u8; 32] {
+    static CELL: OnceLock<blake3::Hasher> = OnceLock::new();
     let mut buf = Vec::new();
     buf.extend_from_slice(&(args.len() as u64).to_le_bytes());
     for arg in args {
         encode_component_val(arg, &mut buf);
     }
-    hash_args(&buf)
+    *context_hasher(&CELL, TAPE_COMPONENT_ARGS_CONTEXT)
+        .update(&buf)
+        .finalize()
+        .as_bytes()
 }
 
-/// Returns [`hash_ret`] over the canonical encoding of a component result.
+/// Returns the hash of the canonical encoding of a component result, domain-separated from the
+/// Core ABI [`hash_ret`].
 #[must_use]
 pub fn hash_component_ret(ret: &ComponentVal) -> [u8; 32] {
+    static CELL: OnceLock<blake3::Hasher> = OnceLock::new();
     let mut buf = Vec::new();
     encode_component_val(ret, &mut buf);
-    hash_ret(&buf)
+    *context_hasher(&CELL, TAPE_COMPONENT_RET_CONTEXT)
+        .update(&buf)
+        .finalize()
+        .as_bytes()
 }
 
 /// Two pure hook calls with equal `(fn_id, args_hash)` returned different results.
@@ -608,7 +630,7 @@ pub enum TapeDecodeError {
     /// The retained entries contradict the header.
     #[error("inconsistent hook tape: {0}")]
     Inconsistent(&'static str),
-    /// A full cassette's entries do not reproduce its stream digest.
+    /// Entries covering every recorded call do not reproduce the stream digest.
     #[error("hook tape stream digest mismatch")]
     DigestMismatch,
     /// The retained entries violate Ackermann congruence.
@@ -616,8 +638,34 @@ pub enum TapeDecodeError {
     Ackermann(#[from] AckermannViolation),
 }
 
+#[derive(Deserialize)]
+struct TapeSnapshotWire {
+    mode: TapeMode,
+    total_calls: u64,
+    stream_digest: [u8; 32],
+    entries: Vec<TapeEntry>,
+}
+
+impl TryFrom<TapeSnapshotWire> for TapeSnapshot {
+    type Error = TapeDecodeError;
+
+    fn try_from(wire: TapeSnapshotWire) -> Result<Self, Self::Error> {
+        let snapshot = Self {
+            mode: wire.mode,
+            total_calls: wire.total_calls,
+            stream_digest: wire.stream_digest,
+            entries: wire.entries,
+        };
+        snapshot.validate()?;
+        Ok(snapshot)
+    }
+}
+
 /// Owned, serializable state of a [`HookTapeRecorder`].
+///
+/// Deserialization applies [`TapeSnapshot::validate`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "TapeSnapshotWire")]
 pub struct TapeSnapshot {
     /// Recording mode.
     pub mode: TapeMode,
@@ -649,19 +697,16 @@ impl TapeSnapshot {
     /// # Errors
     ///
     /// Returns [`TapeDecodeError`] when the encoding is malformed, its entries contradict the
-    /// header, a full cassette does not reproduce its stream digest, or the entries violate
-    /// Ackermann congruence.
+    /// header, entries covering every call do not reproduce the stream digest, or the entries
+    /// violate Ackermann congruence.
     pub fn decode_deterministic(bytes: &[u8]) -> Result<Self, TapeDecodeError> {
-        let header = bytes
-            .get(..TAPE_HEADER_LEN)
-            .ok_or(TapeDecodeError::Malformed("truncated header"))?;
-        let (magic, rest) = split_array::<8>(header);
-        let (version, rest) = split_array::<2>(rest);
-        let ([tag], rest) = split_array::<1>(rest);
-        let (capacity, rest) = split_array::<8>(rest);
-        let (total_calls, rest) = split_array::<8>(rest);
-        let (stream_digest, rest) = split_array::<32>(rest);
-        let (entry_count, _) = split_array::<8>(rest);
+        let (magic, rest) = split_array::<8>(bytes)?;
+        let (version, rest) = split_array::<2>(rest)?;
+        let ([tag], rest) = split_array::<1>(rest)?;
+        let (capacity, rest) = split_array::<8>(rest)?;
+        let (total_calls, rest) = split_array::<8>(rest)?;
+        let (stream_digest, rest) = split_array::<32>(rest)?;
+        let (entry_count, body) = split_array::<8>(rest)?;
         if magic != TAPE_MAGIC {
             return Err(TapeDecodeError::Malformed("bad magic"));
         }
@@ -686,7 +731,6 @@ impl TapeSnapshot {
         }
         let total_calls = u64::from_le_bytes(total_calls);
         let entry_count = u64::from_le_bytes(entry_count);
-        let body = &bytes[TAPE_HEADER_LEN..];
         if (body.len() as u64) != entry_count.saturating_mul(TAPE_ENTRY_LEN as u64) {
             return Err(TapeDecodeError::Malformed("entry section length mismatch"));
         }
@@ -702,7 +746,11 @@ impl TapeSnapshot {
         Ok(snapshot)
     }
 
-    /// Checks the structural invariants of the snapshot for its mode.
+    /// Checks the structural invariants of the snapshot for its mode, the Ackermann congruence
+    /// of its retained entries, and, when they cover every call, its stream digest.
+    ///
+    /// The digest of a ring or dedup snapshot that dropped entries cannot be recomputed and is
+    /// not checked.
     ///
     /// # Errors
     ///
@@ -738,12 +786,12 @@ impl TapeSnapshot {
                 if retained != self.total_calls {
                     return Err(TapeDecodeError::Inconsistent("cassette length mismatch"));
                 }
-                if self.recompute_stream_digest() != self.stream_digest {
-                    return Err(TapeDecodeError::DigestMismatch);
-                }
-                verify_ackermann_congruence(&self.entries)?;
             }
         }
+        if retained == self.total_calls && self.recompute_stream_digest() != self.stream_digest {
+            return Err(TapeDecodeError::DigestMismatch);
+        }
+        verify_ackermann_congruence(&self.entries)?;
         Ok(())
     }
 
@@ -894,6 +942,10 @@ mod tests {
             hash_component_args(&[ComponentVal::F32(0x7fc0_0001)]),
             hash_component_args(&[ComponentVal::F32(0xffc0_0000)]),
         );
+        let mut core = 1_u64.to_le_bytes().to_vec();
+        super::encode_component_val(&ComponentVal::Bool(true), &mut core);
+        assert_ne!(hash_component_args(&[ComponentVal::Bool(true)]), hash_args(&core));
+        assert_ne!(super::hash_component_ret(&ComponentVal::Bool(true)), hash_ret(&core[8..]));
         assert_ne!(
             hash_component_args(&[ComponentVal::List(vec![])]),
             hash_component_args(&[ComponentVal::Tuple(vec![])]),
@@ -1005,6 +1057,80 @@ mod tests {
             TapeSnapshot::decode_deterministic(&bad_magic),
             Err(TapeDecodeError::Malformed("bad magic"))
         );
+    }
+
+    #[test]
+    fn covering_ring_and_dedup_snapshots_are_rechecked() {
+        let entries = workload(20, 20);
+        let modes = [TapeMode::RingStream { capacity: 64 }, TapeMode::DedupTable];
+        for mode in modes {
+            let honest = record_all(mode, &entries).snapshot();
+            assert_eq!(honest.entries.len(), 20);
+            let mut entry_forged = honest.clone();
+            entry_forged.entries[3].ret_hash = [7; 32];
+            let mut digest_forged = honest.clone();
+            digest_forged.stream_digest[0] ^= 1;
+            for forged in [entry_forged, digest_forged] {
+                assert_eq!(
+                    TapeSnapshot::decode_deterministic(&forged.encode_deterministic()),
+                    Err(TapeDecodeError::DigestMismatch),
+                    "{mode:?}"
+                );
+            }
+            let mut empty = HookTapeRecorder::new(mode).snapshot();
+            assert_eq!(empty.validate(), Ok(()));
+            empty.stream_digest = [1; 32];
+            assert_eq!(empty.validate(), Err(TapeDecodeError::DigestMismatch));
+        }
+
+        let mut incongruent = entries[..2].to_vec();
+        incongruent.push(TapeEntry {
+            ret_hash: [9; 32],
+            ..entries[0]
+        });
+        for capacity in [3, 64] {
+            let ring = record_all(TapeMode::RingStream { capacity }, &incongruent);
+            assert!(matches!(
+                TapeSnapshot::decode_deterministic(&ring.encode_deterministic()),
+                Err(TapeDecodeError::Ackermann(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn truncated_headers_are_malformed_at_every_length() {
+        let encoded = record_all(TapeMode::FullCassette, &workload(1, 1)).encode_deterministic();
+        for len in 0..encoded.len() {
+            assert!(
+                matches!(
+                    TapeSnapshot::decode_deterministic(&encoded[..len]),
+                    Err(TapeDecodeError::Malformed(_))
+                ),
+                "length {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn serde_deserialization_validates_snapshots() {
+        let honest = record_all(TapeMode::DedupTable, &workload(20, 20)).snapshot();
+        let json = serde_json::to_string(&honest).expect("encode");
+        assert_eq!(
+            serde_json::from_str::<TapeSnapshot>(&json).expect("decode"),
+            honest
+        );
+        let mut digest_forged = honest.clone();
+        digest_forged.stream_digest[0] ^= 1;
+        let mut count_forged = honest;
+        count_forged.total_calls = 1;
+        for (forged, message) in [
+            (digest_forged, "digest mismatch"),
+            (count_forged, "more entries than calls"),
+        ] {
+            let json = serde_json::to_string(&forged).expect("encode");
+            let err = serde_json::from_str::<TapeSnapshot>(&json).expect_err("forged");
+            assert!(err.to_string().contains(message), "{err}");
+        }
     }
 
     #[test]

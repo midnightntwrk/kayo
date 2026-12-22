@@ -2,9 +2,9 @@
 //! digest-named TOML files (`signoffs/<blake3_hex>.toml`, `revocations/<blake3_hex>.toml`),
 //! merged into the [`TransparencyLog`] by a single CI writer in deterministic digest order.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
@@ -14,14 +14,17 @@ use crate::ContentDigest;
 
 use super::V2Error;
 use super::hash::{V2_FMT_VER, b3, parse_hex32};
-use super::log::TransparencyLog;
-use super::records::{LogEvent, RevocationRecord, SignOffRecord};
+use super::log::{LogState, TransparencyLog};
+use super::records::{LogEvent, RevocationRecord, RevocationScope, SignOffRecord};
 
 /// Directory (under the CRDT root) holding sign-off records.
 pub const SIGNOFFS_DIR: &str = "signoffs";
 
 /// Directory (under the CRDT root) holding revocation records.
 pub const REVOCATIONS_DIR: &str = "revocations";
+
+/// Maximum size in bytes of one CRDT record file.
+pub const MAX_CRDT_FILE_BYTES: u64 = 1024 * 1024;
 
 const SIGNOFF_SCHEMA: &str = "kayo-v2-signoff";
 const REVOCATION_SCHEMA: &str = "kayo-v2-revocation";
@@ -33,8 +36,17 @@ struct SignOffToml {
     fmt_ver: u16,
     #[serde(with = "b3")]
     cert_digest: ContentDigest,
+    #[serde(with = "b3")]
+    verdict_digest: ContentDigest,
     signer: String,
     comment: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopeKind {
+    Cert,
+    Verdict,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -42,8 +54,9 @@ struct SignOffToml {
 struct RevocationToml {
     schema: String,
     fmt_ver: u16,
+    scope: ScopeKind,
     #[serde(with = "b3")]
-    cert_digest: ContentDigest,
+    digest: ContentDigest,
     revoker: String,
     reason: String,
     #[serde(default, with = "b3::opt")]
@@ -80,6 +93,7 @@ impl CrdtRecord for SignOffRecord {
             schema: SIGNOFF_SCHEMA.to_owned(),
             fmt_ver: V2_FMT_VER,
             cert_digest: self.cert_digest,
+            verdict_digest: self.verdict_digest,
             signer: self.signer.clone(),
             comment: self.comment.clone(),
         }
@@ -89,6 +103,7 @@ impl CrdtRecord for SignOffRecord {
         check_header(&wire.schema, wire.fmt_ver, SIGNOFF_SCHEMA)?;
         Ok(Self {
             cert_digest: wire.cert_digest,
+            verdict_digest: wire.verdict_digest,
             signer: wire.signer,
             comment: wire.comment,
         })
@@ -112,7 +127,11 @@ impl CrdtRecord for RevocationRecord {
         RevocationToml {
             schema: REVOCATION_SCHEMA.to_owned(),
             fmt_ver: V2_FMT_VER,
-            cert_digest: self.cert_digest,
+            scope: match self.scope {
+                RevocationScope::Cert(_) => ScopeKind::Cert,
+                RevocationScope::Verdict(_) => ScopeKind::Verdict,
+            },
+            digest: *self.scope.digest(),
             revoker: self.revoker.clone(),
             reason: self.reason.clone(),
             superseded_by: self.superseded_by,
@@ -122,7 +141,10 @@ impl CrdtRecord for RevocationRecord {
     fn from_wire(wire: RevocationToml) -> Result<Self, V2Error> {
         check_header(&wire.schema, wire.fmt_ver, REVOCATION_SCHEMA)?;
         Ok(Self {
-            cert_digest: wire.cert_digest,
+            scope: match wire.scope {
+                ScopeKind::Cert => RevocationScope::Cert(wire.digest),
+                ScopeKind::Verdict => RevocationScope::Verdict(wire.digest),
+            },
             revoker: wire.revoker,
             reason: wire.reason,
             superseded_by: wire.superseded_by,
@@ -138,16 +160,41 @@ impl CrdtRecord for RevocationRecord {
     }
 }
 
+/// Reads at most [`MAX_CRDT_FILE_BYTES`] of `path`, failing closed on a larger file.
+fn read_bounded(path: &Path) -> Result<Vec<u8>, V2Error> {
+    let file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CRDT_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_CRDT_FILE_BYTES {
+        return Err(V2Error::Integrity(format!(
+            "CRDT file {} exceeds {MAX_CRDT_FILE_BYTES} bytes",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
 fn write_record<R: CrdtRecord>(dir: &Path, record: &R) -> Result<PathBuf, V2Error> {
     record.validate()?;
     let text = toml::to_string(&record.to_wire())
         .map_err(|err| V2Error::Serialization(format!("{} TOML encode: {err}", R::SCHEMA)))?;
+    if text.len() as u64 > MAX_CRDT_FILE_BYTES {
+        return Err(V2Error::Invalid(format!(
+            "{} record exceeds {MAX_CRDT_FILE_BYTES} bytes",
+            R::SCHEMA
+        )));
+    }
     let path = dir.join(R::DIR).join(format!("{}.toml", record.digest()));
-    match fs::read(&path) {
+    match read_bounded(&path) {
         Ok(existing) if existing == text.as_bytes() => return Ok(path),
-        Ok(_) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+        Ok(_) => {
+            return Err(V2Error::Integrity(format!(
+                "CRDT file {} already exists with different contents",
+                path.display()
+            )));
+        }
+        Err(V2Error::Io(err)) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
     }
     crate::atomic_replace(&path, text.as_bytes())?;
     Ok(path)
@@ -170,6 +217,12 @@ fn read_records<R: CrdtRecord>(dir: &Path) -> Result<BTreeMap<ContentDigest, R>,
             )));
         };
         if name.starts_with('.') {
+            if name.strip_suffix(".toml").is_some() {
+                return Err(V2Error::Integrity(format!(
+                    "hidden CRDT record {}",
+                    path.display()
+                )));
+            }
             continue;
         }
         let Some(stem) = name.strip_suffix(".toml") else {
@@ -179,7 +232,8 @@ fn read_records<R: CrdtRecord>(dir: &Path) -> Result<BTreeMap<ContentDigest, R>,
             )));
         };
         let expected = ContentDigest::from_bytes(parse_hex32(stem)?);
-        let text = fs::read_to_string(&path)?;
+        let text = String::from_utf8(read_bounded(&path)?)
+            .map_err(|err| V2Error::Integrity(format!("{}: {err}", path.display())))?;
         let wire: R::Wire = toml::from_str(&text)
             .map_err(|err| V2Error::Integrity(format!("{}: {err}", path.display())))?;
         let record = R::from_wire(wire)?;
@@ -200,7 +254,8 @@ fn read_records<R: CrdtRecord>(dir: &Path) -> Result<BTreeMap<ContentDigest, R>,
 /// `fsync` + `rename`; idempotent).
 ///
 /// # Errors
-/// Returns [`V2Error::Invalid`] for a malformed record, or any serialization or I/O error.
+/// Returns [`V2Error::Invalid`] for a malformed or oversized record, [`V2Error::Integrity`] if
+/// the file already exists with different contents, or any serialization or I/O error.
 pub fn write_signoff_crdt_toml(dir: &Path, record: &SignOffRecord) -> Result<PathBuf, V2Error> {
     write_record(dir, record)
 }
@@ -209,7 +264,8 @@ pub fn write_signoff_crdt_toml(dir: &Path, record: &SignOffRecord) -> Result<Pat
 /// `fsync` + `rename`; idempotent).
 ///
 /// # Errors
-/// Returns [`V2Error::Invalid`] for a malformed record, or any serialization or I/O error.
+/// Returns [`V2Error::Invalid`] for a malformed or oversized record, [`V2Error::Integrity`] if
+/// the file already exists with different contents, or any serialization or I/O error.
 pub fn write_revocation_crdt_toml(
     dir: &Path,
     record: &RevocationRecord,
@@ -235,15 +291,15 @@ pub struct CrdtMergeReport {
     pub appended_signoffs: u64,
     /// Records skipped because they were already logged.
     pub skipped_duplicates: u64,
-    /// Sign-offs skipped because their certificate is revoked.
+    /// Sign-offs skipped because their certificate or verdict is revoked.
     pub skipped_revoked: u64,
 }
 
 /// Reads and verifies every record of a CRDT directory; a missing directory is empty.
 ///
 /// # Errors
-/// Returns [`V2Error::Integrity`] for an unexpected file, malformed TOML, a header mismatch,
-/// or a record whose digest does not match its file name.
+/// Returns [`V2Error::Integrity`] for an unexpected, hidden, or oversized file, malformed TOML,
+/// a header mismatch, or a record whose digest does not match its file name.
 pub fn read_crdt_dir(dir: &Path) -> Result<CrdtSnapshot, V2Error> {
     Ok(CrdtSnapshot {
         signoffs: read_records::<SignOffRecord>(dir)?.into_values().collect(),
@@ -262,22 +318,81 @@ pub fn load_crdt_dir(dir: &Path, log: &TransparencyLog) -> Result<CrdtMergeRepor
     log.merge_crdt(&snapshot)
 }
 
+/// Orders not-yet-logged `revocations` so that a revocation naming a replacement precedes any
+/// revocation of that replacement, with ties in digest order.
+fn order_revocations(
+    state: &LogState,
+    revocations: &[RevocationRecord],
+) -> Result<Vec<RevocationRecord>, V2Error> {
+    let mut pending: BTreeMap<ContentDigest, &RevocationRecord> = revocations
+        .iter()
+        .map(|record| (record.digest(), record))
+        .collect();
+    let mut blocked_by: BTreeMap<ContentDigest, usize> = BTreeMap::new();
+    let mut blocks: BTreeMap<ContentDigest, Vec<ContentDigest>> = BTreeMap::new();
+    let mut by_scope: BTreeMap<RevocationScope, Vec<ContentDigest>> = BTreeMap::new();
+    for (digest, record) in &pending {
+        by_scope.entry(record.scope).or_default().push(*digest);
+    }
+    for (digest, record) in &pending {
+        let Some(next) = &record.superseded_by else {
+            continue;
+        };
+        for scope in state.scopes_of(next) {
+            for later in by_scope.get(&scope).into_iter().flatten() {
+                *blocked_by.entry(*later).or_default() += 1;
+                blocks.entry(*digest).or_default().push(*later);
+            }
+        }
+    }
+    let mut ready: BTreeSet<ContentDigest> = pending
+        .keys()
+        .filter(|digest| !blocked_by.contains_key(*digest))
+        .copied()
+        .collect();
+    let mut ordered = Vec::with_capacity(pending.len());
+    while let Some(digest) = ready.pop_first() {
+        ordered.extend(pending.remove(&digest).cloned());
+        for later in blocks.remove(&digest).unwrap_or_default() {
+            if let Some(count) = blocked_by.get_mut(&later) {
+                *count -= 1;
+                if *count == 0 {
+                    ready.insert(later);
+                }
+            }
+        }
+    }
+    if let Some(digest) = pending.keys().next() {
+        return Err(V2Error::Invalid(format!(
+            "revocation record {digest} is in or behind a cycle of revoked replacements"
+        )));
+    }
+    Ok(ordered)
+}
+
 impl TransparencyLog {
     /// Atomically appends every not-yet-logged record of `snapshot`: revocations first (in
-    /// digest order), then sign-offs (in digest order), skipping sign-offs for revoked
-    /// certificates. Merging the same snapshot twice appends nothing.
+    /// digest order, except that a revocation naming a replacement precedes the revocation of
+    /// that replacement), then sign-offs (in digest order), skipping sign-offs for revoked
+    /// certificates or verdicts. Merging the same snapshot twice appends nothing.
     ///
     /// # Errors
-    /// Returns any I/O or integrity error; nothing is written on failure.
+    /// Returns [`V2Error::Revoked`] for a new revocation whose replacement is already revoked in
+    /// the log, [`V2Error::Invalid`] for a cycle of revoked replacements, or any I/O or
+    /// integrity error; nothing is written on failure.
     pub fn merge_crdt(&self, snapshot: &CrdtSnapshot) -> Result<CrdtMergeReport, V2Error> {
         let (_, report) = self.transact(|state| {
             let mut sim = state.clone();
             let mut report = CrdtMergeReport::default();
             let mut events = Vec::new();
-            let candidates = snapshot
+            let (logged, new): (Vec<_>, Vec<_>) = snapshot
                 .revocations
                 .iter()
                 .cloned()
+                .partition(|record| state.has_record(&record.digest()));
+            report.skipped_duplicates += logged.len() as u64;
+            let candidates = order_revocations(state, &new)?
+                .into_iter()
                 .map(LogEvent::Revocation)
                 .chain(snapshot.signoffs.iter().cloned().map(LogEvent::SignOff));
             for event in candidates {
@@ -291,7 +406,7 @@ impl TransparencyLog {
                         events.push(event);
                     }
                     Err(V2Error::Duplicate(_)) => report.skipped_duplicates += 1,
-                    Err(V2Error::Revoked(_)) => report.skipped_revoked += 1,
+                    Err(V2Error::Revoked(_)) if matches!(event, LogEvent::SignOff(_)) => report.skipped_revoked += 1,
                     Err(err) => return Err(err),
                 }
             }
@@ -309,6 +424,7 @@ mod tests {
     fn signoff(cert: u8, signer: &str) -> SignOffRecord {
         SignOffRecord {
             cert_digest: d(cert),
+            verdict_digest: d(cert | 0x80),
             signer: signer.to_owned(),
             comment: "reviewed \"carefully\"\nline two".to_owned(),
         }
@@ -316,7 +432,7 @@ mod tests {
 
     fn revocation(cert: u8) -> RevocationRecord {
         RevocationRecord {
-            cert_digest: d(cert),
+            scope: RevocationScope::Cert(d(cert)),
             revoker: "sec".to_owned(),
             reason: "premise unsound".to_owned(),
             superseded_by: Some(d(0xaa)),
@@ -346,7 +462,7 @@ mod tests {
         write_signoff_crdt_toml(dir.path(), &s1).expect("idempotent");
         assert_eq!(fs::read(&p1).expect("read"), first);
         let text = String::from_utf8(first).expect("utf8");
-        assert!(text.starts_with("schema = \"kayo-v2-signoff\"\nfmt_ver = 1\n"));
+        assert!(text.starts_with("schema = \"kayo-v2-signoff\"\nfmt_ver = 2\n"));
         assert!(text.contains(&format!("cert_digest = \"blake3:{}\"", d(1))));
 
         let no_supersede = RevocationRecord {
@@ -440,5 +556,106 @@ mod tests {
         assert_eq!(again.skipped_duplicates, 4);
         assert_eq!(again.skipped_revoked, 1);
         assert_eq!(log_a.len().expect("len"), 4);
+    }
+
+    #[test]
+    fn conflicting_oversized_and_hidden_files_fail_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let record = signoff(1, "alice");
+        let path = write_signoff_crdt_toml(dir.path(), &record).expect("write");
+        let good = fs::read(&path).expect("read");
+        fs::write(&path, "tampered").expect("tamper");
+        assert!(matches!(
+            write_signoff_crdt_toml(dir.path(), &record),
+            Err(V2Error::Integrity(_))
+        ));
+        assert_eq!(fs::read(&path).expect("read"), b"tampered");
+
+        let mut padded = good.clone();
+        padded.resize(usize::try_from(MAX_CRDT_FILE_BYTES).expect("size") + 1, b'\n');
+        fs::write(&path, &padded).expect("oversize");
+        assert!(matches!(
+            read_crdt_dir(dir.path()),
+            Err(V2Error::Integrity(message)) if message.contains("exceeds")
+        ));
+        let huge = SignOffRecord {
+            comment: "x".repeat(padded.len()),
+            ..record
+        };
+        assert!(matches!(
+            write_signoff_crdt_toml(dir.path(), &huge),
+            Err(V2Error::Invalid(_))
+        ));
+        fs::write(&path, &good).expect("restore");
+
+        let revoked = write_revocation_crdt_toml(dir.path(), &revocation(2)).expect("write");
+        let name = revoked.file_name().and_then(|n| n.to_str()).expect("name");
+        fs::rename(&revoked, revoked.with_file_name(format!(".{name}"))).expect("hide");
+        assert!(matches!(
+            read_crdt_dir(dir.path()),
+            Err(V2Error::Integrity(_))
+        ));
+    }
+
+    #[test]
+    fn verdict_revocation_roundtrips_and_drops_variant_signoffs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let verdict = RevocationRecord {
+            scope: RevocationScope::Verdict(d(0x81)),
+            superseded_by: None,
+            ..revocation(1)
+        };
+        write_revocation_crdt_toml(dir.path(), &verdict).expect("write");
+        for cert in [1, 2] {
+            let mut variant = signoff(cert, "alice");
+            variant.verdict_digest = d(0x81);
+            write_signoff_crdt_toml(dir.path(), &variant).expect("write");
+        }
+        assert_eq!(
+            read_crdt_dir(dir.path()).expect("read").revocations,
+            vec![verdict]
+        );
+        let log = TransparencyLog::open(dir.path().join("log.ndjson")).expect("log");
+        let report = load_crdt_dir(dir.path(), &log).expect("merge");
+        assert_eq!(report.appended_revocations, 1);
+        assert_eq!(report.skipped_revoked, 2);
+        assert_eq!(report.appended_signoffs, 0);
+    }
+
+    #[test]
+    fn merge_orders_replacement_chains_and_rejects_revoked_replacements() {
+        let logs = tempfile::tempdir().expect("tempdir");
+        let replaced_by = |cert: u8, next: u8| RevocationRecord {
+            superseded_by: Some(d(next)),
+            ..revocation(cert)
+        };
+        let chain: Vec<RevocationRecord> = (1..12).map(|c| replaced_by(c, c + 1)).collect();
+        let merge = |name: &str, revocations: Vec<RevocationRecord>| {
+            let log = TransparencyLog::open(logs.path().join(name)).expect("log");
+            let result = log.merge_crdt(&CrdtSnapshot {
+                signoffs: Vec::new(),
+                revocations,
+            });
+            (log, result)
+        };
+        let (log, report) = merge("a", chain.clone());
+        assert_eq!(report.expect("chain").appended_revocations, 11);
+        let (reversed, _) = merge("b", chain.iter().rev().cloned().collect());
+        assert_eq!(
+            log.checkpoint().expect("a"),
+            reversed.checkpoint().expect("b")
+        );
+
+        let (cycle, result) = merge("c", vec![replaced_by(1, 2), replaced_by(2, 1)]);
+        assert!(matches!(result, Err(V2Error::Invalid(_))));
+        assert!(cycle.is_empty().expect("nothing written"));
+
+        assert!(matches!(
+            log.merge_crdt(&CrdtSnapshot {
+                signoffs: Vec::new(),
+                revocations: vec![replaced_by(0x20, 1)],
+            }),
+            Err(V2Error::Revoked(digest)) if digest == d(1)
+        ));
     }
 }

@@ -29,16 +29,16 @@ pub use hash::{
     DigestAlg, RFC6962_LEAF_PREFIX, RFC6962_NODE_PREFIX, TaggedDigest, V2_FMT_VER, base64_std,
     derive_key_blake3, derive_kind_digest, hex_lower, parse_blake3_digest, parse_hex32,
     rfc6962_inclusion_proof, rfc6962_leaf_hash, rfc6962_node_hash, rfc6962_root,
-    rfc6962_verify_inclusion, v2_context,
+    rfc6962_verify_inclusion, rfc9162_consistency_proof, v2_context, verify_consistency_proof,
 };
 pub use records::{
     EdgeCert, ImportPin, JudgeKey, KeyAction, LogEvent, ObligationKey, RevocationRecord,
-    SignOffRecord, log_entry_digest,
+    RevocationScope, SignOffRecord, ToolchainDigest, log_entry_digest,
 };
 
 #[cfg(all(feature = "store", not(target_arch = "wasm32")))]
 pub use crdt::{
-    CrdtMergeReport, CrdtSnapshot, REVOCATIONS_DIR, SIGNOFFS_DIR, load_crdt_dir, read_crdt_dir,
+    CrdtMergeReport, CrdtSnapshot, MAX_CRDT_FILE_BYTES, REVOCATIONS_DIR, SIGNOFFS_DIR, load_crdt_dir, read_crdt_dir,
     write_revocation_crdt_toml, write_signoff_crdt_toml,
 };
 #[cfg(all(feature = "store", not(target_arch = "wasm32")))]
@@ -54,8 +54,9 @@ pub enum V2Error {
     /// A record is structurally invalid.
     #[error("invalid v2 record: {0}")]
     Invalid(String),
-    /// The certificate is permanently revoked and must never be served or re-inserted.
-    #[error("certificate {0} is permanently revoked")]
+    /// The certificate or its verdict is permanently revoked and must never be served or
+    /// re-inserted.
+    #[error("certificate or verdict {0} is permanently revoked")]
     Revoked(ContentDigest),
     /// The record is already present in the transparency log.
     #[error("record {0} is already present in the transparency log")]

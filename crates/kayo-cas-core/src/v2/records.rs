@@ -12,7 +12,8 @@ use super::V2Error;
 use super::edges::EdgeSet;
 use super::hash::{V2_FMT_VER, b3, v2_context};
 
-const LOG_ENTRY_CONTEXT: &str = "kayo/v2/LogEntry/1";
+const LOG_ENTRY_CONTEXT: &str = "kayo/v2/LogEntry/2";
+const VERDICT_CONTEXT: &str = "kayo/v2/Verdict/1";
 
 fn kind_hasher(kind: ArtifactKind) -> blake3::Hasher {
     blake3::Hasher::new_derive_key(&v2_context(kind, V2_FMT_VER))
@@ -52,8 +53,8 @@ fn feed_sorted_strings(hasher: &mut blake3::Hasher, items: &[String]) {
     }
 }
 
-fn canonical_pins(pins: &[ImportPin]) -> Vec<&ImportPin> {
-    let mut sorted: Vec<&ImportPin> = pins.iter().collect();
+fn canonical_pins(pins: &[ImportPin]) -> Vec<ImportPin> {
+    let mut sorted: Vec<ImportPin> = pins.iter().map(ImportPin::canonicalized).collect();
     sorted.sort_unstable();
     sorted.dedup();
     sorted
@@ -116,6 +117,25 @@ pub struct ImportPin {
 }
 
 impl ImportPin {
+    /// Returns `true` when an edge depends on the body of the declaration: every edge except
+    /// [`EdgeSet::IFACE`] and [`EdgeSet::HOOK_IFACE`].
+    #[must_use]
+    pub const fn binds_semantic(&self) -> bool {
+        !EdgeSet::IFACE
+            .union(EdgeSet::HOOK_IFACE)
+            .contains(self.edges)
+    }
+
+    /// Returns a copy without `def_semantic` unless [`Self::binds_semantic`].
+    #[must_use]
+    pub fn canonicalized(&self) -> Self {
+        let mut out = self.clone();
+        if !out.binds_semantic() {
+            out.def_semantic = None;
+        }
+        out
+    }
+
     /// Checks structural well-formedness.
     ///
     /// # Errors
@@ -139,14 +159,21 @@ impl ImportPin {
         Ok(())
     }
 
-    /// Computes the `kayo/v2/ImportPin/1` digest.
+    /// Computes the `kayo/v2/ImportPin/<fmt_ver>` digest.
+    ///
+    /// `def_semantic` is an input only when [`Self::binds_semantic`], so a body edit of a
+    /// declaration used through its interface alone keeps the digest.
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
         let mut hasher = kind_hasher(ArtifactKind::ImportPin);
         feed_str(&mut hasher, &self.pkg_id);
         feed_str(&mut hasher, &self.decl_path);
         hasher.update(self.def_interface.as_bytes());
-        feed_opt_digest(&mut hasher, self.def_semantic.as_ref());
+        let semantic = self
+            .def_semantic
+            .as_ref()
+            .filter(|_| self.binds_semantic());
+        feed_opt_digest(&mut hasher, semantic);
         hasher.update(&self.edges.bits().to_le_bytes());
         finish(&hasher)
     }
@@ -175,6 +202,34 @@ impl ObligationKey {
     }
 }
 
+/// Identity digest of the Lean toolchain and checker binaries that judged a certificate.
+///
+/// It is distinct from [`crate::ToolchainId::digest`], which identifies the running Kayo
+/// executable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ToolchainDigest(#[serde(with = "b3")] ContentDigest);
+
+impl ToolchainDigest {
+    /// Tags a digest computed over the `lean-toolchain` pin and every checker binary.
+    #[must_use]
+    pub const fn from_lean_toolchain(digest: ContentDigest) -> Self {
+        Self(digest)
+    }
+
+    /// Returns the untagged digest.
+    #[must_use]
+    pub const fn content_digest(self) -> ContentDigest {
+        self.0
+    }
+
+    /// Returns the raw 32-byte digest.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+}
+
 /// Dependency-edge certificate recording the frozen 6-tuple
 /// `(stmt_digest, subject_bound(Impl), subject_bound(Spec), ToolchainId, comparator_cfg,
 /// dep_manifest)` plus the per-declaration pins, obligation, kernels, and premises.
@@ -190,9 +245,8 @@ pub struct EdgeCert {
     /// `subject_bound(Spec)` digest.
     #[serde(with = "b3")]
     pub subject_bound_spec: ContentDigest,
-    /// Toolchain identity digest (for example [`crate::ToolchainId::digest`]).
-    #[serde(with = "b3")]
-    pub toolchain_id: ContentDigest,
+    /// Lean toolchain identity.
+    pub toolchain_id: ToolchainDigest,
     /// Comparator configuration digest.
     #[serde(with = "b3")]
     pub comparator_cfg_digest: ContentDigest,
@@ -214,8 +268,7 @@ impl EdgeCert {
     #[must_use]
     pub fn canonicalized(&self) -> Self {
         let mut out = self.clone();
-        out.import_pins.sort_unstable();
-        out.import_pins.dedup();
+        out.import_pins = canonical_pins(&self.import_pins);
         out.kernels_passed.sort_unstable();
         out.kernels_passed.dedup();
         out.premises.sort_unstable();
@@ -239,7 +292,7 @@ impl EdgeCert {
         Ok(())
     }
 
-    /// Computes the order-insensitive `kayo/v2/EdgeCert/1` certificate identity digest.
+    /// Computes the order-insensitive `kayo/v2/EdgeCert/<fmt_ver>` certificate identity digest.
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
         let mut hasher = kind_hasher(ArtifactKind::EdgeCert);
@@ -247,7 +300,7 @@ impl EdgeCert {
             &self.stmt_digest,
             &self.subject_bound_impl,
             &self.subject_bound_spec,
-            &self.toolchain_id,
+            &self.toolchain_id.0,
             &self.comparator_cfg_digest,
             &self.dep_manifest_digest,
         ] {
@@ -260,11 +313,19 @@ impl EdgeCert {
         finish(&hasher)
     }
 
+    /// Computes the verdict identity of this certificate ([`JudgeKey::verdict_digest`]).
+    #[must_use]
+    pub fn verdict_digest(&self) -> ContentDigest {
+        self.judge_key().verdict_digest()
+    }
+
     /// Derives the [`JudgeKey`] under which this certificate is memoized.
     #[must_use]
     pub fn judge_key(&self) -> JudgeKey {
         JudgeKey {
             stmt_digest: self.stmt_digest,
+            subject_bound_impl: self.subject_bound_impl,
+            subject_bound_spec: self.subject_bound_spec,
             obligation: self.obligation,
             toolchain_id: self.toolchain_id,
             comparator_cfg_digest: self.comparator_cfg_digest,
@@ -275,8 +336,10 @@ impl EdgeCert {
 
 /// Judge memoization key.
 ///
-/// Keyed by the statement, obligation, per-declaration import pins, toolchain, and comparator
-/// configuration. `kayo.lock` and [`EdgeCert::dep_manifest_digest`] are never inputs, so an
+/// Keyed by the statement, both Subject-bound digests, obligation, per-declaration import pins,
+/// toolchain, and comparator configuration. The statement digest ignores hidden Subject bodies,
+/// so the Subject-bound digests are what invalidates a verdict when a body changes.
+/// `kayo.lock` and [`EdgeCert::dep_manifest_digest`] are never inputs, so an
 /// unrelated dependency bump that leaves every pinned declaration unchanged is a cache hit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -284,11 +347,16 @@ pub struct JudgeKey {
     /// Frozen statement digest (prevents two statements over identical pins from colliding).
     #[serde(with = "b3")]
     pub stmt_digest: ContentDigest,
+    /// `subject_bound(Impl)` digest.
+    #[serde(with = "b3")]
+    pub subject_bound_impl: ContentDigest,
+    /// `subject_bound(Spec)` digest.
+    #[serde(with = "b3")]
+    pub subject_bound_spec: ContentDigest,
     /// Obligation being judged.
     pub obligation: ObligationKey,
-    /// Toolchain identity digest.
-    #[serde(with = "b3")]
-    pub toolchain_id: ContentDigest,
+    /// Lean toolchain identity.
+    pub toolchain_id: ToolchainDigest,
     /// Comparator configuration digest.
     #[serde(with = "b3")]
     pub comparator_cfg_digest: ContentDigest,
@@ -297,11 +365,32 @@ pub struct JudgeKey {
 }
 
 impl JudgeKey {
-    /// Computes the order-insensitive `kayo/v2/JudgeKey/1` digest.
+    /// Computes the order-insensitive identity of the judged claim: statement, both
+    /// Subject-bound digests, obligation, toolchain, and import pins.
+    ///
+    /// `comparator_cfg_digest` is excluded because it folds in the sandbox and `--paranoid`
+    /// policy, which do not change the claim. A verdict-scoped revocation therefore covers every
+    /// certificate of the claim whatever its comparator policy, dependency manifest, kernels, or
+    /// premises.
+    #[must_use]
+    pub fn verdict_digest(&self) -> ContentDigest {
+        let mut hasher = blake3::Hasher::new_derive_key(VERDICT_CONTEXT);
+        hasher.update(self.stmt_digest.as_bytes());
+        hasher.update(self.subject_bound_impl.as_bytes());
+        hasher.update(self.subject_bound_spec.as_bytes());
+        self.obligation.feed(&mut hasher);
+        hasher.update(self.toolchain_id.as_bytes());
+        feed_pins(&mut hasher, &self.import_pins);
+        finish(&hasher)
+    }
+
+    /// Computes the order-insensitive `kayo/v2/JudgeKey/<fmt_ver>` digest.
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
         let mut hasher = kind_hasher(ArtifactKind::JudgeKey);
         hasher.update(self.stmt_digest.as_bytes());
+        hasher.update(self.subject_bound_impl.as_bytes());
+        hasher.update(self.subject_bound_spec.as_bytes());
         self.obligation.feed(&mut hasher);
         hasher.update(self.toolchain_id.as_bytes());
         hasher.update(self.comparator_cfg_digest.as_bytes());
@@ -325,6 +414,9 @@ pub struct SignOffRecord {
     /// Signed-off certificate identity ([`EdgeCert::digest`]).
     #[serde(with = "b3")]
     pub cert_digest: ContentDigest,
+    /// Verdict identity of the certificate ([`EdgeCert::verdict_digest`]).
+    #[serde(with = "b3")]
+    pub verdict_digest: ContentDigest,
     /// Signer identity.
     pub signer: String,
     /// Free-form sign-off note.
@@ -332,6 +424,17 @@ pub struct SignOffRecord {
 }
 
 impl SignOffRecord {
+    /// Creates a sign-off on `cert`.
+    #[must_use]
+    pub fn new(cert: &EdgeCert, signer: impl Into<String>, comment: impl Into<String>) -> Self {
+        Self {
+            cert_digest: cert.digest(),
+            verdict_digest: cert.verdict_digest(),
+            signer: signer.into(),
+            comment: comment.into(),
+        }
+    }
+
     /// Checks structural well-formedness.
     ///
     /// # Errors
@@ -340,24 +443,62 @@ impl SignOffRecord {
         require_nonempty("sign-off signer", &self.signer)
     }
 
-    /// Computes the `kayo/v2/SignOffRecord/1` digest.
+    /// Computes the `kayo/v2/SignOffRecord/<fmt_ver>` digest.
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
         let mut hasher = kind_hasher(ArtifactKind::SignOffRecord);
         hasher.update(self.cert_digest.as_bytes());
+        hasher.update(self.verdict_digest.as_bytes());
         feed_str(&mut hasher, &self.signer);
         feed_str(&mut hasher, &self.comment);
         finish(&hasher)
     }
 }
 
-/// Permanent revocation of an [`EdgeCert`].
+/// Set of certificates covered by a [`RevocationRecord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevocationScope {
+    /// The one certificate with this identity ([`EdgeCert::digest`]).
+    Cert(#[serde(with = "b3")] ContentDigest),
+    /// Every certificate of this verdict ([`EdgeCert::verdict_digest`]).
+    Verdict(#[serde(with = "b3")] ContentDigest),
+}
+
+impl RevocationScope {
+    /// Returns the revoked certificate or verdict digest.
+    #[must_use]
+    pub const fn digest(&self) -> &ContentDigest {
+        match self {
+            Self::Cert(digest) | Self::Verdict(digest) => digest,
+        }
+    }
+
+    /// Returns `true` when `cert` is in this scope.
+    #[must_use]
+    pub fn covers(&self, cert: &EdgeCert) -> bool {
+        match self {
+            Self::Cert(digest) => cert.digest() == *digest,
+            Self::Verdict(digest) => cert.verdict_digest() == *digest,
+        }
+    }
+
+    fn feed(self, hasher: &mut blake3::Hasher) {
+        let tag = match self {
+            Self::Cert(_) => 0,
+            Self::Verdict(_) => 1,
+        };
+        hasher.update(&[tag]);
+        hasher.update(self.digest().as_bytes());
+    }
+}
+
+/// Permanent revocation of a certificate or of a whole verdict.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevocationRecord {
-    /// Revoked certificate identity ([`EdgeCert::digest`]).
-    #[serde(with = "b3")]
-    pub cert_digest: ContentDigest,
+    /// Revoked certificate or verdict.
+    pub scope: RevocationScope,
     /// Revoker identity.
     pub revoker: String,
     /// Revocation reason.
@@ -368,26 +509,56 @@ pub struct RevocationRecord {
 }
 
 impl RevocationRecord {
+    /// Creates the default revocation of `cert`: one record for its identity and one for its
+    /// verdict.
+    ///
+    /// The verdict record blocks re-certifying the same claim under another dependency manifest
+    /// or comparator policy; the certificate record blocks lookups that hold only the identity.
+    #[must_use]
+    pub fn for_cert(
+        cert: &EdgeCert,
+        revoker: &str,
+        reason: &str,
+        superseded_by: Option<ContentDigest>,
+    ) -> [Self; 2] {
+        [
+            RevocationScope::Cert(cert.digest()),
+            RevocationScope::Verdict(cert.verdict_digest()),
+        ]
+        .map(|scope| Self {
+            scope,
+            revoker: revoker.to_owned(),
+            reason: reason.to_owned(),
+            superseded_by,
+        })
+    }
+
+    /// Returns `true` when this record revokes `cert`.
+    #[must_use]
+    pub fn revokes(&self, cert: &EdgeCert) -> bool {
+        self.scope.covers(cert)
+    }
+
     /// Checks structural well-formedness.
     ///
     /// # Errors
     /// Returns [`V2Error::Invalid`] if `revoker` is empty or the record supersedes itself.
     pub fn validate(&self) -> Result<(), V2Error> {
         require_nonempty("revocation revoker", &self.revoker)?;
-        if self.superseded_by == Some(self.cert_digest) {
+        if self.superseded_by.as_ref() == Some(self.scope.digest()) {
             return Err(V2Error::Invalid(format!(
                 "revocation of {} cannot supersede itself",
-                self.cert_digest
+                self.scope.digest()
             )));
         }
         Ok(())
     }
 
-    /// Computes the `kayo/v2/RevocationRecord/1` digest.
+    /// Computes the `kayo/v2/RevocationRecord/<fmt_ver>` digest.
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
         let mut hasher = kind_hasher(ArtifactKind::RevocationRecord);
-        hasher.update(self.cert_digest.as_bytes());
+        self.scope.feed(&mut hasher);
         feed_str(&mut hasher, &self.revoker);
         feed_str(&mut hasher, &self.reason);
         feed_opt_digest(&mut hasher, self.superseded_by.as_ref());
@@ -426,10 +597,13 @@ pub enum LogEvent {
         /// Included certificate identity.
         #[serde(with = "b3")]
         cert_digest: ContentDigest,
+        /// Verdict identity of the certificate ([`EdgeCert::verdict_digest`]).
+        #[serde(with = "b3")]
+        verdict_digest: ContentDigest,
     },
     /// A certificate was signed off.
     SignOff(SignOffRecord),
-    /// A certificate was permanently revoked.
+    /// A certificate or verdict was permanently revoked.
     Revocation(RevocationRecord),
     /// A certificate was superseded by a newer one without being revoked.
     Supersede {
@@ -453,6 +627,15 @@ pub enum LogEvent {
 }
 
 impl LogEvent {
+    /// Creates the inclusion event of `cert`.
+    #[must_use]
+    pub fn inclusion(cert: &EdgeCert) -> Self {
+        Self::Inclusion {
+            cert_digest: cert.digest(),
+            verdict_digest: cert.verdict_digest(),
+        }
+    }
+
     /// Checks structural well-formedness independent of log state.
     ///
     /// # Errors
@@ -487,9 +670,13 @@ impl LogEvent {
 
     fn feed(&self, hasher: &mut blake3::Hasher) {
         match self {
-            Self::Inclusion { cert_digest } => {
+            Self::Inclusion {
+                cert_digest,
+                verdict_digest,
+            } => {
                 hasher.update(&[1]);
                 hasher.update(cert_digest.as_bytes());
+                hasher.update(verdict_digest.as_bytes());
             }
             Self::SignOff(record) => {
                 hasher.update(&[2]);
@@ -552,7 +739,7 @@ pub(crate) mod tests {
             stmt_digest: d(stmt),
             subject_bound_impl: d(2),
             subject_bound_spec: d(3),
-            toolchain_id: d(4),
+            toolchain_id: ToolchainDigest::from_lean_toolchain(d(4)),
             comparator_cfg_digest: d(5),
             dep_manifest_digest: d(6),
             obligation: ObligationKey::Generic,
@@ -625,22 +812,93 @@ pub(crate) mod tests {
         stmt_change.stmt_digest = d(0x56);
         assert_ne!(stmt_change.judge_key().digest(), cert.judge_key().digest());
         let mut tc = cert.clone();
-        tc.toolchain_id = d(0x57);
+        tc.toolchain_id = ToolchainDigest::from_lean_toolchain(d(0x57));
         assert_ne!(tc.judge_key().digest(), cert.judge_key().digest());
         let mut cfg = cert.clone();
         cfg.comparator_cfg_digest = d(0x58);
         assert_ne!(cfg.judge_key().digest(), cert.judge_key().digest());
+        let mut impl_change = cert.clone();
+        impl_change.subject_bound_impl = d(0x59);
+        assert_ne!(impl_change.judge_key().digest(), cert.judge_key().digest());
+        let mut spec_change = cert.clone();
+        spec_change.subject_bound_spec = d(0x5a);
+        assert_ne!(spec_change.judge_key().digest(), cert.judge_key().digest());
+    }
+
+    #[test]
+    fn verdict_digest_ignores_policy_and_binds_the_claim() {
+        let cert = sample_cert(1);
+        let mut policy = cert.clone();
+        policy.dep_manifest_digest = d(0x71);
+        policy.comparator_cfg_digest = d(0x72);
+        policy.kernels_passed.pop();
+        policy.premises.push("p".to_owned());
+        assert_ne!(policy.digest(), cert.digest());
+        assert_eq!(policy.verdict_digest(), cert.verdict_digest());
+        let edits: [fn(&mut EdgeCert); 6] = [
+            |c| c.stmt_digest = d(0x73),
+            |c| c.subject_bound_impl = d(0x73),
+            |c| c.subject_bound_spec = d(0x73),
+            |c| c.toolchain_id = ToolchainDigest::from_lean_toolchain(d(0x73)),
+            |c| c.obligation = ObligationKey::PerInstance(d(0x73)),
+            |c| c.import_pins[0].def_semantic = Some(d(0x73)),
+        ];
+        for (index, edit) in edits.iter().enumerate() {
+            let mut claim = cert.clone();
+            edit(&mut claim);
+            assert_ne!(claim.verdict_digest(), cert.verdict_digest(), "edit {index}");
+        }
+        let [by_cert, by_verdict] = RevocationRecord::for_cert(&cert, "sec", "bad", None);
+        assert!(by_cert.revokes(&cert) && by_verdict.revokes(&cert));
+        assert!(!by_cert.revokes(&policy) && by_verdict.revokes(&policy));
+        assert_ne!(
+            RevocationRecord {
+                scope: RevocationScope::Cert(d(1)),
+                ..by_cert.clone()
+            }
+            .digest(),
+            RevocationRecord {
+                scope: RevocationScope::Verdict(d(1)),
+                ..by_cert
+            }
+            .digest()
+        );
+    }
+
+    #[test]
+    fn def_semantic_is_hashed_only_for_body_dependent_edges() {
+        let iface = pin("a::b", EdgeSet::IFACE | EdgeSet::HOOK_IFACE, None);
+        let mut noisy = iface.clone();
+        noisy.def_semantic = Some(d(1));
+        assert_eq!(noisy.digest(), iface.digest());
+        let mut cert = sample_cert(1);
+        cert.import_pins = vec![iface.clone(), noisy];
+        cert.validate().expect("equivalent pins do not conflict");
+        assert_eq!(cert.canonicalized().import_pins, vec![iface]);
+        for edges in [
+            EdgeSet::SEM,
+            EdgeSet::REF_IMPL,
+            EdgeSet::LAW_USE,
+            EdgeSet::HOOK_EXEC | EdgeSet::HOOK_IFACE,
+        ] {
+            assert_ne!(
+                pin("a::b", edges, Some(1)).digest(),
+                pin("a::b", edges, Some(2)).digest(),
+                "{edges:?}"
+            );
+        }
     }
 
     #[test]
     fn record_digests_are_kind_separated() {
         let signoff = SignOffRecord {
             cert_digest: d(1),
+            verdict_digest: d(2),
             signer: "ci".to_owned(),
             comment: String::new(),
         };
         let revocation = RevocationRecord {
-            cert_digest: d(1),
+            scope: RevocationScope::Cert(d(1)),
             revoker: "ci".to_owned(),
             reason: String::new(),
             superseded_by: None,
@@ -687,7 +945,7 @@ pub(crate) mod tests {
             event
         );
         let revocation = LogEvent::Revocation(RevocationRecord {
-            cert_digest: d(1),
+            scope: RevocationScope::Verdict(d(1)),
             revoker: "ci".to_owned(),
             reason: "bad".to_owned(),
             superseded_by: Some(d(2)),

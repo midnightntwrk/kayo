@@ -1231,7 +1231,9 @@ impl FrozenSixTuple {
             stmt_digest: self.stmt_digest,
             subject_bound_impl: self.subject_bound_impl,
             subject_bound_spec: self.subject_bound_spec,
-            toolchain_id: self.toolchain_id,
+            toolchain_id: kayo_cas_core::v2::ToolchainDigest::from_lean_toolchain(
+                self.toolchain_id,
+            ),
             comparator_cfg_digest: self.comparator_cfg_digest,
             dep_manifest_digest: self.dep_manifest_digest,
             obligation,
@@ -1249,7 +1251,7 @@ impl FrozenSixTuple {
             stmt_digest: cert.stmt_digest,
             subject_bound_impl: cert.subject_bound_impl,
             subject_bound_spec: cert.subject_bound_spec,
-            toolchain_id: cert.toolchain_id,
+            toolchain_id: cert.toolchain_id.content_digest(),
             comparator_cfg_digest: cert.comparator_cfg_digest,
             dep_manifest_digest: cert.dep_manifest_digest,
         }

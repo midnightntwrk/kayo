@@ -26,6 +26,9 @@ wast = { workspace = true, optional = true }
 wit-component = { workspace = true, optional = true }
 wit-parser = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasmtime = { workspace = true, optional = true, features = ["pulley", "custom-virtual-memory"] }
 

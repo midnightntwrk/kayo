@@ -13,7 +13,7 @@ use crate::{ArtifactKind, ContentDigest};
 use super::V2Error;
 
 /// Format version folded into every v2 derive-key context (`kayo/v2/<kind>/<fmt_ver>`).
-pub const V2_FMT_VER: u16 = 1;
+pub const V2_FMT_VER: u16 = 2;
 
 /// RFC 6962 leaf-hash domain prefix.
 pub const RFC6962_LEAF_PREFIX: u8 = 0x00;
@@ -302,6 +302,102 @@ pub fn rfc6962_verify_inclusion(
     sn == 0 && &r == root
 }
 
+/// Generates the RFC 9162 §2.1.4.1 consistency proof between the tree of the first
+/// `first_size` leaves and the whole tree, or `None` if `first_size` exceeds the tree.
+///
+/// The proof is empty when `first_size` is zero or the whole tree.
+#[must_use]
+pub fn rfc9162_consistency_proof(
+    leaf_hashes: &[[u8; 32]],
+    first_size: usize,
+) -> Option<Vec<[u8; 32]>> {
+    if first_size > leaf_hashes.len() {
+        return None;
+    }
+    let mut path = Vec::new();
+    if first_size > 0 {
+        consistency_path_into(leaf_hashes, first_size, true, &mut path);
+    }
+    Some(path)
+}
+
+fn consistency_path_into(
+    leaf_hashes: &[[u8; 32]],
+    first_size: usize,
+    complete: bool,
+    path: &mut Vec<[u8; 32]>,
+) {
+    if first_size == leaf_hashes.len() {
+        if !complete {
+            path.push(rfc6962_root(leaf_hashes));
+        }
+        return;
+    }
+    let k = split_point(leaf_hashes.len());
+    if first_size <= k {
+        consistency_path_into(&leaf_hashes[..k], first_size, complete, path);
+        path.push(rfc6962_root(&leaf_hashes[k..]));
+    } else {
+        consistency_path_into(&leaf_hashes[k..], first_size - k, false, path);
+        path.push(rfc6962_root(&leaf_hashes[..k]));
+    }
+}
+
+/// Verifies an RFC 9162 §2.1.4.2 consistency proof that the tree of `first_size` leaves with
+/// root `first_root` is a prefix of the tree of `second_size` leaves with root `second_root`.
+///
+/// Equal sizes require equal roots and an empty proof; an empty first tree requires the
+/// empty-tree root and an empty proof.
+#[must_use]
+pub fn verify_consistency_proof(
+    first_size: u64,
+    second_size: u64,
+    first_root: &[u8; 32],
+    second_root: &[u8; 32],
+    proof: &[[u8; 32]],
+) -> bool {
+    if first_size > second_size {
+        return false;
+    }
+    if first_size == second_size {
+        return proof.is_empty() && first_root == second_root;
+    }
+    if first_size == 0 {
+        return proof.is_empty() && *first_root == rfc6962_root(&[]);
+    }
+    let (seed, rest) = if first_size.is_power_of_two() {
+        (first_root, proof)
+    } else {
+        let Some((seed, rest)) = proof.split_first() else {
+            return false;
+        };
+        (seed, rest)
+    };
+    let shift = (first_size - 1).trailing_ones();
+    let mut fn_ = (first_size - 1) >> shift;
+    let mut sn = (second_size - 1) >> shift;
+    let mut fr = *seed;
+    let mut sr = *seed;
+    for c in rest {
+        if sn == 0 {
+            return false;
+        }
+        if fn_ & 1 == 1 || fn_ == sn {
+            fr = rfc6962_node_hash(c, &fr);
+            sr = rfc6962_node_hash(c, &sr);
+            while fn_ & 1 == 0 && fn_ != 0 {
+                fn_ >>= 1;
+                sn >>= 1;
+            }
+        } else {
+            sr = rfc6962_node_hash(&sr, c);
+        }
+        fn_ >>= 1;
+        sn >>= 1;
+    }
+    sn == 0 && fr == *first_root && sr == *second_root
+}
+
 /// Encodes `bytes` as lower-case hexadecimal.
 #[must_use]
 pub fn hex_lower(bytes: &[u8]) -> String {
@@ -578,6 +674,79 @@ mod tests {
     }
 
     #[test]
+    fn rfc9162_consistency_proofs_match_vectors_and_verify() {
+        let hashes: Vec<[u8; 32]> = vector_leaves()
+            .iter()
+            .map(|leaf| rfc6962_leaf_hash(leaf))
+            .collect();
+        assert_eq!(
+            rfc9162_consistency_proof(&hashes, 1).expect("in range"),
+            vec![
+                h("96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7"),
+                h("5f083f0a1a33ca076a95279832580db3e0ef4584bdff1f54c8a360f50de3031e"),
+                h("6b47aaf29ee3c2af9af889bc1fb9254dabd31177f16232dd6aab035ca39bf6e4"),
+            ]
+        );
+        assert_eq!(
+            rfc9162_consistency_proof(&hashes, 6).expect("in range"),
+            vec![
+                h("0ebc5d3437fbe2db158b9f126a1d118e308181031d0a949f8dededebc558ef6a"),
+                h("ca854ea128ed050b41b35ffc1b87b8eb2bde461e9e3b5596ece6b9d5975a0ae0"),
+                h("d37ee418976dd95753c1c73862b9398fa2a2cf9b4ff0fdfe8b30cd95209614b7"),
+            ]
+        );
+        assert_eq!(rfc9162_consistency_proof(&hashes, 9), None);
+
+        let leaves: Vec<[u8; 32]> = (0_u8..20).map(|i| rfc6962_leaf_hash(&[i])).collect();
+        let size = |n: usize| u64::try_from(n).expect("size");
+        for second in 0..=leaves.len() {
+            let second_root = rfc6962_root(&leaves[..second]);
+            for first in 0..=second {
+                let first_root = rfc6962_root(&leaves[..first]);
+                let proof =
+                    rfc9162_consistency_proof(&leaves[..second], first).expect("in range");
+                let check = |first_root: &[u8; 32], second_root: &[u8; 32], proof: &[[u8; 32]]| {
+                    verify_consistency_proof(
+                        size(first),
+                        size(second),
+                        first_root,
+                        second_root,
+                        proof,
+                    )
+                };
+                assert!(check(&first_root, &second_root, &proof), "{first} -> {second}");
+                let mut wrong = first_root;
+                wrong[0] ^= 1;
+                assert!(!check(&wrong, &second_root, &proof), "{first} -> {second}");
+                let mut long = proof.clone();
+                long.push([0; 32]);
+                assert!(!check(&first_root, &second_root, &long), "{first} -> {second}");
+                if first > 0 && first < second {
+                    let mut wrong = second_root;
+                    wrong[0] ^= 1;
+                    assert!(!check(&first_root, &wrong, &proof), "{first} -> {second}");
+                    assert!(!check(&first_root, &second_root, &proof[1..]));
+                    assert!(!check(&first_root, &second_root, &[]));
+                    for index in 0..proof.len() {
+                        let mut bad = proof.clone();
+                        bad[index][0] ^= 1;
+                        assert!(!check(&first_root, &second_root, &bad));
+                    }
+                }
+                if first < second {
+                    assert!(!verify_consistency_proof(
+                        size(second),
+                        size(first),
+                        &second_root,
+                        &first_root,
+                        &proof
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tagged_digest_text_and_wire_roundtrip() {
         let b3 = TaggedDigest::blake3(ContentDigest::from_bytes([0xab; 32]));
         let text = b3.to_string();
@@ -611,7 +780,7 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(
             a,
-            ContentDigest::from_bytes(blake3::derive_key("kayo/v2/ImportPin/1", b"x"))
+            ContentDigest::from_bytes(blake3::derive_key("kayo/v2/ImportPin/2", b"x"))
         );
         assert_ne!(a, crate::digest_bytes(b"x"));
     }

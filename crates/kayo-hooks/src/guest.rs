@@ -168,11 +168,11 @@ pub const CORE_ENGINE_PROFILE: &str = if cfg!(target_arch = "wasm32") {
     "consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions"
 };
 
-/// Explicit `wasmtime::Config` profile of the Component Model hook engine.
+/// Explicit `wasmtime::Config` and store-limit profile of the Component Model hook engine.
 pub const COMPONENT_ENGINE_PROFILE: &str = if cfg!(target_arch = "wasm32") {
-    "component_model;consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions;pulley32;no_signals_traps;guard0;reservation0;no_cow"
+    "component_model;consume_fuel;total_memory_cap;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions;pulley32;no_signals_traps;guard0;reservation0;no_cow"
 } else {
-    "component_model;consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions"
+    "component_model;consume_fuel;total_memory_cap;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions"
 };
 
 /// Whether guest dispatchers serve their pooled tier from a Wasmtime pooling allocator

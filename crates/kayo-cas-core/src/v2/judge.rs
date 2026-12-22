@@ -32,6 +32,9 @@ pub struct JudgePut {
     pub cert_digest: ContentDigest,
     /// CAS blob digest of the stored canonical certificate.
     pub blob: ContentDigest,
+    /// Identity of the different certificate previously memoized under the same key. It remains
+    /// reachable through [`JudgeIndex::get_cert`].
+    pub replaced: Option<ContentDigest>,
 }
 
 /// Counters reported by [`JudgeIndex::sweep_unreferenced`].
@@ -53,8 +56,8 @@ pub struct JudgeSweepReport {
 
 /// Locked, sweepable P2 judge index stored as two named ref tables of a [`CasStore`].
 ///
-/// Revocations recorded in the [`TransparencyLog`] are checked (after a refresh) on every
-/// read and write, so a revoked certificate can never be served or re-inserted, even after
+/// Certificate and verdict revocations recorded in the [`TransparencyLog`] are checked (after a
+/// refresh) on every read and write, so a revoked certificate can never be served or re-inserted, even after
 /// a [`Self::sweep_unreferenced`] followed by CAS garbage collection.
 #[derive(Clone, Debug)]
 pub struct JudgeIndex {
@@ -128,32 +131,51 @@ impl JudgeIndex {
         Ok(Loaded::Cert(Box::new(cert)))
     }
 
-    fn purge(
+    /// Deletes ref `key` under the exclusive lock if it still points at `blob`.
+    fn purge_stale(
         &self,
-        judge_key: Option<&ContentDigest>,
-        cert: &ContentDigest,
+        namespace: &str,
+        key: &ContentDigest,
+        blob: &ContentDigest,
     ) -> Result<(), V2Error> {
-        if let Some(key) = judge_key {
-            self.store.delete_ref(JUDGE_INDEX_NAMESPACE, key)?;
+        let lock = JudgeLock::open(self, true)?;
+        if self.store.get_ref(namespace, key)?.as_ref() == Some(blob) {
+            self.store.delete_ref(namespace, key)?;
         }
-        self.store.delete_ref(CERT_INDEX_NAMESPACE, cert)?;
+        drop(lock);
         Ok(())
+    }
+
+    fn indexed_cert(&self, judge_key: &ContentDigest) -> Result<Option<ContentDigest>, V2Error> {
+        let Some(blob) = self.store.get_ref(JUDGE_INDEX_NAMESPACE, judge_key)? else {
+            return Ok(None);
+        };
+        Ok(match self.load_or_missing(&blob)? {
+            Loaded::Cert(cert) => Some(cert.digest()),
+            Loaded::Missing => None,
+        })
     }
 
     /// Stores `cert` in the CAS and indexes it by its [`JudgeKey`] and identity.
     ///
+    /// The latest certificate of a key wins; [`JudgePut::replaced`] reports a different one that
+    /// it displaced, for example one with another dependency manifest or premise set.
+    ///
     /// # Errors
-    /// Returns [`V2Error::Revoked`] if the certificate is revoked (before or during the write),
-    /// [`V2Error::Invalid`] if it is malformed, or any store or log error.
+    /// Returns [`V2Error::Revoked`] if the certificate or its verdict is revoked (before or
+    /// during the write), [`V2Error::Invalid`] if it is malformed, or any store or log error.
     pub fn put(&self, log: &TransparencyLog, cert: &EdgeCert) -> Result<JudgePut, V2Error> {
         cert.validate()?;
         let cert_digest = cert.digest();
+        let judge_key = cert.judge_key().digest();
+        let lock = JudgeLock::open(self, true)?;
         log.refresh()?;
-        if log.is_revoked(&cert_digest) {
+        if log.is_cert_revoked(cert) {
             return Err(V2Error::Revoked(cert_digest));
         }
-        let judge_key = cert.judge_key().digest();
-        let lock = JudgeLock::open(self, false)?;
+        let replaced = self
+            .indexed_cert(&judge_key)?
+            .filter(|previous| *previous != cert_digest);
         let blob = self.store.put_typed_with_refs(
             ArtifactKind::EdgeCert,
             V2_FMT_VER,
@@ -165,9 +187,9 @@ impl JudgeIndex {
         self.store
             .put_ref(JUDGE_INDEX_NAMESPACE, &judge_key, blob)?;
         log.refresh()?;
-        if log.is_revoked(&cert_digest) {
-            self.purge(Some(&judge_key), &cert_digest)?;
-            drop(lock);
+        if log.is_cert_revoked(cert) {
+            self.store.delete_ref(JUDGE_INDEX_NAMESPACE, &judge_key)?;
+            self.store.delete_ref(CERT_INDEX_NAMESPACE, &cert_digest)?;
             return Err(V2Error::Revoked(cert_digest));
         }
         drop(lock);
@@ -175,6 +197,7 @@ impl JudgeIndex {
             judge_key,
             cert_digest,
             blob,
+            replaced,
         })
     }
 
@@ -183,30 +206,32 @@ impl JudgeIndex {
     /// A dangling entry is purged and reported as a miss.
     ///
     /// # Errors
-    /// Returns [`V2Error::Revoked`] (after purging the entry) if the stored certificate is
-    /// revoked, [`V2Error::Integrity`] if the stored certificate does not match `key`, or any
-    /// store or log error.
+    /// Returns [`V2Error::Revoked`] (after purging the entry) if the stored certificate or its
+    /// verdict is revoked, [`V2Error::Integrity`] if the stored certificate does not match
+    /// `key`, or any store or log error.
     pub fn get(&self, log: &TransparencyLog, key: &JudgeKey) -> Result<Option<EdgeCert>, V2Error> {
         let key_digest = key.digest();
-        log.refresh()?;
         let lock = JudgeLock::open(self, false)?;
+        log.refresh()?;
         let Some(blob) = self.store.get_ref(JUDGE_INDEX_NAMESPACE, &key_digest)? else {
             return Ok(None);
         };
-        let Loaded::Cert(cert) = self.load_blob(&blob)? else {
-            self.store.delete_ref(JUDGE_INDEX_NAMESPACE, &key_digest)?;
+        let loaded = self.load_blob(&blob)?;
+        drop(lock);
+        let Loaded::Cert(cert) = loaded else {
+            self.purge_stale(JUDGE_INDEX_NAMESPACE, &key_digest, &blob)?;
             return Ok(None);
         };
-        let cert_digest = cert.digest();
-        if log.is_revoked(&cert_digest) {
-            self.purge(Some(&key_digest), &cert_digest)?;
-            return Err(V2Error::Revoked(cert_digest));
-        }
-        drop(lock);
         if cert.judge_key().digest() != key_digest {
             return Err(V2Error::Integrity(format!(
                 "judge index entry {key_digest} holds a certificate for a different key"
             )));
+        }
+        if log.is_cert_revoked(&cert) {
+            let cert_digest = cert.digest();
+            self.purge_stale(JUDGE_INDEX_NAMESPACE, &key_digest, &blob)?;
+            self.purge_stale(CERT_INDEX_NAMESPACE, &cert_digest, &blob)?;
+            return Err(V2Error::Revoked(cert_digest));
         }
         Ok(Some(*cert))
     }
@@ -214,35 +239,61 @@ impl JudgeIndex {
     /// Looks up a certificate by its identity ([`EdgeCert::digest`]).
     ///
     /// # Errors
-    /// Returns [`V2Error::Revoked`] (after purging the identity ref) if the certificate is
-    /// revoked, [`V2Error::Integrity`] on an identity mismatch, or any store or log error.
+    /// Returns [`V2Error::Revoked`] (after purging the identity ref) if the certificate or its
+    /// verdict is revoked, [`V2Error::Integrity`] on an identity mismatch, or any store or log
+    /// error.
     pub fn get_cert(
         &self,
         log: &TransparencyLog,
         cert_digest: &ContentDigest,
     ) -> Result<Option<EdgeCert>, V2Error> {
+        let lock = JudgeLock::open(self, false)?;
         log.refresh()?;
-        if log.is_revoked(cert_digest) {
-            let lock = JudgeLock::open(self, false)?;
-            self.purge(None, cert_digest)?;
-            drop(lock);
+        let blob = self.store.get_ref(CERT_INDEX_NAMESPACE, cert_digest)?;
+        let loaded = match &blob {
+            Some(blob) if !log.is_revoked(cert_digest) => self.load_blob(blob)?,
+            _ => Loaded::Missing,
+        };
+        drop(lock);
+        let revoked = match &loaded {
+            Loaded::Cert(cert) if cert.digest() != *cert_digest => {
+                return Err(V2Error::Integrity(format!(
+                    "certificate ref {cert_digest} holds a different certificate"
+                )));
+            }
+            Loaded::Cert(cert) => log.is_cert_revoked(cert),
+            Loaded::Missing => log.is_revoked(cert_digest),
+        };
+        if revoked {
+            if let Some(blob) = &blob {
+                self.purge_stale(CERT_INDEX_NAMESPACE, cert_digest, blob)?;
+            }
             return Err(V2Error::Revoked(*cert_digest));
         }
-        let lock = JudgeLock::open(self, false)?;
-        let Some(blob) = self.store.get_ref(CERT_INDEX_NAMESPACE, cert_digest)? else {
-            return Ok(None);
-        };
-        let loaded = self.load_blob(&blob)?;
-        drop(lock);
-        let Loaded::Cert(cert) = loaded else {
-            return Ok(None);
-        };
-        if cert.digest() != *cert_digest {
-            return Err(V2Error::Integrity(format!(
-                "certificate ref {cert_digest} holds a different certificate"
-            )));
+        Ok(match loaded {
+            Loaded::Cert(cert) => Some(*cert),
+            Loaded::Missing => None,
+        })
+    }
+
+    /// Loads a blob for a sweep, treating an integrity failure as missing.
+    fn load_or_missing(&self, blob: &ContentDigest) -> Result<Loaded, V2Error> {
+        match self.load_blob(blob) {
+            Err(V2Error::Integrity(_) | V2Error::Store(StoreError::Integrity(_))) => {
+                Ok(Loaded::Missing)
+            }
+            loaded => loaded,
         }
-        Ok(Some(*cert))
+    }
+
+    fn is_ref_revoked(
+        &self,
+        log: &TransparencyLog,
+        cert_digest: &ContentDigest,
+        blob: &ContentDigest,
+    ) -> Result<bool, V2Error> {
+        Ok(log.is_revoked(cert_digest)
+            || matches!(self.load_or_missing(blob)?, Loaded::Cert(cert) if log.is_cert_revoked(&cert)))
     }
 
     /// Sweeps judge-index entries whose key is not in `referenced`, whose certificate is
@@ -257,23 +308,17 @@ impl JudgeIndex {
         log: &TransparencyLog,
         referenced: &BTreeSet<ContentDigest>,
     ) -> Result<JudgeSweepReport, V2Error> {
+        let lock = JudgeLock::open(self, true)?;
         log.refresh()?;
         let log_roots = log.gc_roots()?;
-        let lock = JudgeLock::open(self, true)?;
         let mut report = JudgeSweepReport::default();
         let mut live_blobs = BTreeSet::new();
         for (key, blob) in self.store.list_refs(JUDGE_INDEX_NAMESPACE)? {
             report.inspected += 1;
-            let loaded = match self.load_blob(&blob) {
-                Ok(loaded) => loaded,
-                Err(V2Error::Integrity(_) | V2Error::Store(StoreError::Integrity(_))) => {
-                    Loaded::Missing
-                }
-                Err(err) => return Err(err),
-            };
+            let loaded = self.load_or_missing(&blob)?;
             let drop_counter = match &loaded {
                 Loaded::Missing => Some(&mut report.dropped_dangling),
-                Loaded::Cert(cert) if log.is_revoked(&cert.digest()) => {
+                Loaded::Cert(cert) if log.is_cert_revoked(cert) => {
                     Some(&mut report.dropped_revoked)
                 }
                 Loaded::Cert(cert) if cert.judge_key().digest() != key => {
@@ -293,8 +338,8 @@ impl JudgeIndex {
             }
         }
         for (cert_digest, blob) in self.store.list_refs(CERT_INDEX_NAMESPACE)? {
-            let keep = !log.is_revoked(&cert_digest)
-                && (live_blobs.contains(&blob) || log_roots.contains(&cert_digest));
+            let keep = (live_blobs.contains(&blob) || log_roots.contains(&cert_digest))
+                && !self.is_ref_revoked(log, &cert_digest, &blob)?;
             if !keep {
                 report.cert_refs_dropped += 1;
                 self.store.delete_ref(CERT_INDEX_NAMESPACE, &cert_digest)?;
@@ -310,16 +355,17 @@ impl JudgeIndex {
     /// # Errors
     /// Returns any store or log error.
     pub fn cas_roots(&self, log: &TransparencyLog) -> Result<BTreeSet<ContentDigest>, V2Error> {
+        let lock = JudgeLock::open(self, false)?;
         log.refresh()?;
         let roots = log.gc_roots()?;
-        let lock = JudgeLock::open(self, false)?;
-        let refs = self.store.list_refs(CERT_INDEX_NAMESPACE)?;
+        let mut blobs = BTreeSet::new();
+        for (cert, blob) in self.store.list_refs(CERT_INDEX_NAMESPACE)? {
+            if roots.contains(&cert) && !self.is_ref_revoked(log, &cert, &blob)? {
+                blobs.insert(blob);
+            }
+        }
         drop(lock);
-        Ok(refs
-            .into_iter()
-            .filter(|(cert, _)| roots.contains(cert) && !log.is_revoked(cert))
-            .map(|(_, blob)| blob)
-            .collect())
+        Ok(blobs)
     }
 }
 
@@ -328,7 +374,7 @@ mod tests {
     use super::*;
     use crate::store::{ActiveKeySource, GcOptions};
     use crate::v2::records::tests::{d, sample_cert};
-    use crate::v2::{LogEvent, RevocationRecord, SignOffRecord};
+    use crate::v2::{LogEvent, RevocationRecord, RevocationScope, SignOffRecord};
 
     fn fixture() -> (tempfile::TempDir, JudgeIndex, TransparencyLog) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -340,7 +386,7 @@ mod tests {
 
     fn revoke(log: &TransparencyLog, cert: ContentDigest) {
         log.append(LogEvent::Revocation(RevocationRecord {
-            cert_digest: cert,
+            scope: RevocationScope::Cert(cert),
             revoker: "sec".to_owned(),
             reason: "unsound".to_owned(),
             superseded_by: None,
@@ -408,11 +454,7 @@ mod tests {
         let (_dir, index, log) = fixture();
         let cert = sample_cert(1);
         let put = index.put(&log, &cert).expect("put");
-        log.append(LogEvent::SignOff(SignOffRecord {
-            cert_digest: put.cert_digest,
-            signer: "alice".to_owned(),
-            comment: String::new(),
-        }))
+        log.append(LogEvent::SignOff(SignOffRecord::new(&cert, "alice", "")))
         .expect("signoff");
         let report = index
             .sweep_unreferenced(&log, &BTreeSet::new())
@@ -445,9 +487,7 @@ mod tests {
         let survivor = sample_cert(7);
         let put = index.put(&log, &cert).expect("put");
         index.put(&log, &survivor).expect("put survivor");
-        log.append(LogEvent::Inclusion {
-            cert_digest: put.cert_digest,
-        })
+        log.append(LogEvent::inclusion(&cert))
         .expect("include");
 
         let other_process = TransparencyLog::open(log.path()).expect("second handle");
@@ -483,9 +523,7 @@ mod tests {
         ));
         assert!(index.get(&log, &cert.judge_key()).expect("miss").is_none());
         assert!(matches!(
-            log.append(LogEvent::Inclusion {
-                cert_digest: put.cert_digest
-            }),
+            log.append(LogEvent::inclusion(&cert)),
             Err(V2Error::Revoked(_))
         ));
 
@@ -557,5 +595,75 @@ mod tests {
             .expect("sweep");
         assert_eq!(report.dropped_dangling, 1);
         assert!(index.get(&log, &cert.judge_key()).expect("miss").is_none());
+    }
+
+    #[test]
+    fn hidden_subject_body_edit_is_a_cache_miss() {
+        let (_dir, index, log) = fixture();
+        let cert = sample_cert(1);
+        index.put(&log, &cert).expect("put");
+        let mut impl_edit = cert.clone();
+        impl_edit.subject_bound_impl = d(0x44);
+        let mut spec_edit = cert.clone();
+        spec_edit.subject_bound_spec = d(0x45);
+        for edited in [&impl_edit, &spec_edit] {
+            assert_eq!(edited.stmt_digest, cert.stmt_digest);
+            assert_eq!(index.get(&log, &edited.judge_key()).expect("get"), None);
+        }
+        assert_eq!(index.put(&log, &impl_edit).expect("put").replaced, None);
+        assert_eq!(
+            index.get(&log, &cert.judge_key()).expect("get"),
+            Some(cert.canonicalized())
+        );
+    }
+
+    #[test]
+    fn verdict_revocation_blocks_manifest_and_sandbox_variants() {
+        let (_dir, index, log) = fixture();
+        let cert = sample_cert(1);
+        let mut manifest_newline = cert.clone();
+        manifest_newline.dep_manifest_digest = d(0x61);
+        let mut unsandboxed = cert.clone();
+        unsandboxed.comparator_cfg_digest = d(0x62);
+        index.put(&log, &unsandboxed).expect("put variant");
+        log.append(LogEvent::SignOff(SignOffRecord::new(&unsandboxed, "ci", "")))
+            .expect("sign variant");
+        for record in RevocationRecord::for_cert(&cert, "sec", "unsound", None) {
+            log.append(LogEvent::Revocation(record)).expect("revoke");
+        }
+        for variant in [&cert, &manifest_newline, &unsandboxed] {
+            assert!(matches!(
+                index.put(&log, variant),
+                Err(V2Error::Revoked(digest)) if digest == variant.digest()
+            ));
+        }
+        assert!(index.cas_roots(&log).expect("roots").is_empty());
+        assert!(matches!(
+            index.get_cert(&log, &unsandboxed.digest()),
+            Err(V2Error::Revoked(_))
+        ));
+        assert!(matches!(
+            index.get(&log, &unsandboxed.judge_key()),
+            Err(V2Error::Revoked(_))
+        ));
+        assert_eq!(index.get(&log, &unsandboxed.judge_key()).expect("purged"), None);
+    }
+
+    #[test]
+    fn put_reports_a_displaced_certificate() {
+        let (_dir, index, log) = fixture();
+        let cert = sample_cert(1);
+        let mut conditional = cert.clone();
+        conditional.premises.push("p".to_owned());
+        assert_eq!(index.put(&log, &cert).expect("put").replaced, None);
+        assert_eq!(index.put(&log, &cert).expect("again").replaced, None);
+        assert_eq!(
+            index.put(&log, &conditional).expect("displace").replaced,
+            Some(cert.digest())
+        );
+        assert_eq!(
+            index.get_cert(&log, &cert.digest()).expect("get_cert"),
+            Some(cert.canonicalized())
+        );
     }
 }

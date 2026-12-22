@@ -46,10 +46,7 @@ fn refuel<T>(store: &mut Store<T>) -> Result<(), HookError> {
 }
 
 fn new_oracle_store(engine: &Engine, tables: usize) -> Result<Store<OracleStoreState>, HookError> {
-    let limits = GuestLimits {
-        tables,
-        ..Default::default()
-    };
+    let limits = GuestLimits::script(tables);
     let mut store = Store::try_new(engine, OracleStoreState { limits })
         .map_err(|e| classify_wasmtime_error(&e))?;
     store.limiter(|state| &mut state.limits);

@@ -788,10 +788,38 @@ impl ArtifactCache for MemoryCache {
     }
 }
 
-/// Atomically replaces `path` with `bytes` using a sibling temp file, `sync_all`, and `rename`.
+/// Flushes the entries of directory `dir`; a no-op where directories cannot be opened.
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    if cfg!(unix) {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_dir_all_synced(dir: &std::path::Path) -> std::io::Result<()> {
+    let missing: Vec<&std::path::Path> = dir
+        .ancestors()
+        .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
+        .collect();
+    std::fs::create_dir_all(dir)?;
+    for created in missing {
+        let holder = created
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        sync_dir(holder)?;
+    }
+    Ok(())
+}
+
+/// Atomically and durably replaces `path` with `bytes` using a sibling temp file, `sync_all`,
+/// `rename`, and a sync of the parent directory.
 ///
 /// # Errors
 /// Returns an [`std::io::Error`] if directory creation, file writing, syncing, or renaming fails.
+/// A failed directory sync is reported after the rename, when `path` already holds `bytes`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     atomic_replace_inner(path, bytes, true)
@@ -816,8 +844,15 @@ fn atomic_replace_inner(path: &std::path::Path, bytes: &[u8], sync: bool) -> std
 
     static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    fs::create_dir_all(parent)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    if sync {
+        create_dir_all_synced(parent)?;
+    } else {
+        fs::create_dir_all(parent)?;
+    }
     let stem = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -849,7 +884,7 @@ fn atomic_replace_inner(path: &std::path::Path, bytes: &[u8], sync: bool) -> std
                     let _ = fs::remove_file(&temp_path);
                     return Err(err);
                 }
-                return Ok(());
+                return if sync { sync_dir(parent) } else { Ok(()) };
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempt < 32 => {
                 attempt += 1;
@@ -948,6 +983,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("kayo-cas-core-test-{}", std::process::id()));
         let target = dir.join("entry.bin");
+        atomic_replace(&dir.join("a/b/c.bin"), b"nested").expect("nested parents");
         atomic_replace(&target, b"v1").expect("write v1");
         atomic_replace(&target, b"v2").expect("replace v2");
         assert_eq!(std::fs::read(&target).expect("read"), b"v2");

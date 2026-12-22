@@ -6,7 +6,12 @@ use crate::guest::{
 use wasmtime::{ResourceLimiter, Trap};
 
 pub(crate) struct GuestLimits {
+    /// Ceiling of one memory.
     pub memory_bytes: usize,
+    /// Ceiling of all memories of the store together.
+    pub total_memory_bytes: usize,
+    /// Bytes granted to every memory of the store so far.
+    pub granted_memory_bytes: usize,
     pub instances: usize,
     pub memories: usize,
     pub tables: usize,
@@ -14,23 +19,47 @@ pub(crate) struct GuestLimits {
 
 impl Default for GuestLimits {
     fn default() -> Self {
+        Self::component(DEFAULT_MAX_MEMORY_BYTES)
+    }
+}
+
+impl GuestLimits {
+    /// Limits of one call whose memories together hold at most `memory_bytes`.
+    pub fn component(memory_bytes: usize) -> Self {
         Self {
-            memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
+            memory_bytes,
+            total_memory_bytes: memory_bytes,
+            granted_memory_bytes: 0,
             instances: DEFAULT_MAX_COMPONENT_INSTANCES,
             memories: DEFAULT_MAX_MEMORIES,
             tables: DEFAULT_MAX_TABLES,
         }
     }
-}
 
-impl GuestLimits {
     pub fn single(memory_bytes: usize) -> Self {
         Self {
-            memory_bytes,
             instances: 1,
             memories: 1,
-            tables: DEFAULT_MAX_TABLES,
+            ..Self::component(memory_bytes)
         }
+    }
+
+    /// Limits of an oracle store that keeps every memory of a whole script: the per-memory
+    /// ceiling applies to each of the [`DEFAULT_MAX_MEMORIES`] memories.
+    #[cfg(feature = "wasm-components")]
+    pub fn script(tables: usize) -> Self {
+        Self {
+            total_memory_bytes: DEFAULT_MAX_MEMORIES * DEFAULT_MAX_MEMORY_BYTES,
+            tables,
+            ..Self::default()
+        }
+    }
+
+    /// Bytes still available to the memories of this store.
+    #[cfg(feature = "wasm-components")]
+    pub fn remaining_memory_bytes(&self) -> usize {
+        self.total_memory_bytes
+            .saturating_sub(self.granted_memory_bytes)
     }
 
     fn growth(
@@ -54,11 +83,20 @@ impl GuestLimits {
 impl ResourceLimiter for GuestLimits {
     fn memory_growing(
         &mut self,
-        _: usize,
+        current: usize,
         desired: usize,
         maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        Self::growth("memory", desired, maximum, self.memory_bytes)
+        if !Self::growth("memory", desired, maximum, self.memory_bytes)? {
+            return Ok(false);
+        }
+        let total = self
+            .granted_memory_bytes
+            .saturating_sub(current)
+            .saturating_add(desired);
+        Self::growth("total memory", total, None, self.total_memory_bytes)?;
+        self.granted_memory_bytes = total;
+        Ok(true)
     }
 
     fn table_growing(

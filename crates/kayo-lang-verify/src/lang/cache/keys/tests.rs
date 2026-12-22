@@ -1067,11 +1067,7 @@ fn frozen_six_tuple_converts_to_edge_cert_and_judge_key_without_dep_manifest() {
         let judged = changed
             .judge_key(ObligationKey::Generic, vec![pin.clone()])
             .digest();
-        let binds = matches!(
-            *field,
-            "stmt_digest" | "toolchain_id" | "comparator_cfg_digest"
-        );
-        assert_eq!(judged != key.digest(), binds, "{field}");
+        assert_ne!(judged, key.digest(), "{field}");
     }
     assert!(six.drift(&six).is_empty());
 }

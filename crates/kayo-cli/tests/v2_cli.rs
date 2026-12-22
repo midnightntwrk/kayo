@@ -660,8 +660,9 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
     );
 
     let revocation = kayo_cas_core::v2::RevocationRecord {
-        cert_digest: kayo_cas_core::v2::parse_blake3_digest(&format!("blake3:{cert}"))
-            .expect("digest"),
+        scope: kayo_cas_core::v2::RevocationScope::Cert(
+            kayo_cas_core::v2::parse_blake3_digest(&format!("blake3:{cert}")).expect("digest"),
+        ),
         revoker: "security@kayo".to_owned(),
         reason: "kernel bug".to_owned(),
         superseded_by: None,

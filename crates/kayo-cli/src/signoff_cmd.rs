@@ -124,7 +124,7 @@ fn check_crdt(
     let digest = cert.digest();
     let snapshot = read_crdt_dir(crdt)
         .map_err(|e| CliError::PolicyViolation(format!("CRDT directory: {e}")))?;
-    if snapshot.revocations.iter().any(|r| r.cert_digest == digest) {
+    if snapshot.revocations.iter().any(|r| r.revokes(cert)) {
         return Err(CliError::PolicyViolation(format!(
             "certificate {digest} is permanently revoked; refusing to sign off"
         )));
@@ -152,11 +152,7 @@ fn write_signoff(
         }
         let _ = write!(comment, "{}={}", a.file, a.digest);
     }
-    let record = SignOffRecord {
-        cert_digest: cert.digest(),
-        signer: signer.to_owned(),
-        comment,
-    };
+    let record = SignOffRecord::new(cert, signer, comment);
     write_signoff_crdt_toml(crdt, &record)
         .map_err(|e| CliError::InvalidArgument(format!("CRDT sign-off: {e}")))
 }

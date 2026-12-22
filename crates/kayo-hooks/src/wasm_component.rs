@@ -213,6 +213,7 @@ impl WasmComponentDispatcher {
                                     let caller_fuel = store
                                         .get_fuel()
                                         .map_err(|e| wasmtime::format_err!("{e}"))?;
+                                    let memory_budget = store.data().limits.remaining_memory_bytes();
                                     let remaining = prov
                                         .invoke_raw_with_fuel(
                                             Some(&iface_owned),
@@ -220,6 +221,7 @@ impl WasmComponentDispatcher {
                                             params,
                                             results,
                                             caller_fuel,
+                                            memory_budget,
                                         )
                                         .map_err(wasmtime::Error::new)?;
                                     store
@@ -374,7 +376,9 @@ impl WasmComponentDispatcher {
     /// [`HookError::AckermannViolation`] if the hook tape rejects the call.
     ///
     /// A taped dispatcher records each successful call as a [`HookPurity::Pure`] [`TapeEntry`]
-    /// keyed by the export's position in [`Self::exported_functions`].
+    /// keyed by the export's position in [`Self::exported_functions`]. The argument hash covers
+    /// the values the guest received, decoded from their WIT types, so every accepted spelling of
+    /// one argument list has the same hash.
     pub fn invoke_typed(
         &self,
         interface: Option<&str>,
@@ -396,8 +400,13 @@ impl WasmComponentDispatcher {
             .map(|(arg, ty)| component_val_to_wasmtime(arg, ty))
             .collect::<Result<Vec<_>, _>>()?;
         let mut results = vec![Val::Bool(false); target.results.len()];
-        let remaining_fuel =
-            self.invoke_resolved(target, &params, &mut results, self.config.fuel_per_call)?;
+        let remaining_fuel = self.invoke_resolved(
+            target,
+            &params,
+            &mut results,
+            self.config.fuel_per_call,
+            usize::MAX,
+        )?;
 
         let values = results
             .iter()
@@ -416,11 +425,16 @@ impl WasmComponentDispatcher {
                 .position(|export| std::ptr::eq(export, target))
                 .and_then(|position| u32::try_from(position).ok())
                 .unwrap_or(u32::MAX);
+            let received = params
+                .iter()
+                .zip(&target.params)
+                .map(|(value, ty)| wasmtime_val_to_component(value, ty))
+                .collect::<Result<Vec<_>, _>>()?;
             self.tape.record(
                 HookPurity::Pure,
                 TapeEntry {
                     fn_id,
-                    args_hash: hash_component_args(args),
+                    args_hash: hash_component_args(&received),
                     ret_hash: hash_component_ret(&ret),
                     fuel_used: self.config.fuel_per_call.saturating_sub(remaining_fuel),
                 },
@@ -443,10 +457,10 @@ impl WasmComponentDispatcher {
     }
 
     /// Invokes an exported WIT function directly on `wasmtime::component::Val` slices using the
-    /// supplied `fuel_budget`, returning the remaining fuel after the call.
+    /// supplied `fuel_budget` and `memory_budget`, returning the remaining fuel after the call.
     ///
     /// Used by linked-component trampolines so cross-component calls share the caller's single
-    /// fuel budget and avoid lossy `ComponentVal` round-trips.
+    /// fuel budget and remaining memory and avoid lossy `ComponentVal` round-trips.
     fn invoke_raw_with_fuel(
         &self,
         interface: Option<&str>,
@@ -454,6 +468,7 @@ impl WasmComponentDispatcher {
         params: &[Val],
         results: &mut [Val],
         fuel_budget: u64,
+        memory_budget: usize,
     ) -> Result<u64, HookError> {
         let target = self.resolve_or_unknown(interface, func_name)?;
         let params: Vec<Val> = params
@@ -464,7 +479,7 @@ impl WasmComponentDispatcher {
                 param
             })
             .collect();
-        let remaining = self.invoke_resolved(target, &params, results, fuel_budget)?;
+        let remaining = self.invoke_resolved(target, &params, results, fuel_budget, memory_budget)?;
         results.iter_mut().for_each(canonicalize_val_nans);
         Ok(remaining)
     }
@@ -475,6 +490,7 @@ impl WasmComponentDispatcher {
         params: &[Val],
         results: &mut [Val],
         fuel_budget: u64,
+        memory_budget: usize,
     ) -> Result<u64, HookError> {
         let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
         let _guard = ActiveCallGuard {
@@ -483,10 +499,8 @@ impl WasmComponentDispatcher {
         let _strategy = self.config.select_strategy(prev_active)?;
         self.invocations.fetch_add(1, Ordering::Relaxed);
 
-        let limits = GuestLimits {
-            memory_bytes: self.config.per_instance_memory_bytes(),
-            ..Default::default()
-        };
+        let limits =
+            GuestLimits::component(self.config.per_instance_memory_bytes().min(memory_budget));
         let mut store = Store::try_new(&self.engine, ComponentStoreState { limits })
             .map_err(|e| classify_wasmtime_error(&e))?;
         store.limiter(|state| &mut state.limits);
@@ -1445,6 +1459,158 @@ mod tests {
     }
 
     #[test]
+    fn equal_guest_inputs_share_one_args_hash() {
+        let wasm = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "one") (param i32) (result i32) (local.get 0))
+                    (func (export "two") (param i32 i32) (result i32) (local.get 1))
+                    (func (export "tag") (param i32) (result i32) (local.get 0))
+                )
+                (core instance $i (instantiate $m))
+                (type $rec' (record (field "a" u32) (field "b-c" u32)))
+                (export $rec "rec" (type $rec'))
+                (type $color' (enum "red" "blue"))
+                (export $color "color" (type $color'))
+                (func (export "num") (param "x" u32) (result u32) (canon lift (core func $i "one")))
+                (func (export "rec-fn") (param "x" $rec) (result u32) (canon lift (core func $i "two")))
+                (func (export "enum-fn") (param "x" $color) (result u32) (canon lift (core func $i "tag")))
+            )"#,
+        );
+        let dispatcher = WasmComponentDispatcher::from_wasm_bytes(&wasm, GuestPoolConfig::default())
+            .expect("component loads")
+            .with_tape_mode(TapeMode::FullCassette);
+        let field = |name: &str, x: u32| (name.to_owned(), ComponentVal::U32(x));
+        let groups: [(&str, Vec<ComponentVal>); 3] = [
+            (
+                "num",
+                vec![
+                    ComponentVal::U32(5),
+                    ComponentVal::S64(5),
+                    ComponentVal::U8(5),
+                    ComponentVal::String("05".to_owned()),
+                    ComponentVal::String("+5".to_owned()),
+                ],
+            ),
+            (
+                "rec-fn",
+                vec![
+                    ComponentVal::Record(vec![field("a", 1), field("b-c", 2)]),
+                    ComponentVal::Record(vec![field("b-c", 2), field("a", 1)]),
+                    ComponentVal::Record(vec![field("b_c", 2), field("a", 1)]),
+                ],
+            ),
+            (
+                "enum-fn",
+                vec![
+                    ComponentVal::Enum("blue".to_owned()),
+                    ComponentVal::Variant("blue".to_owned(), None),
+                ],
+            ),
+        ];
+        for (name, spellings) in groups {
+            for arg in &spellings {
+                dispatcher
+                    .invoke_typed(None, name, std::slice::from_ref(arg))
+                    .expect("runs");
+            }
+            let snapshot = dispatcher.hook_tape().take_snapshot().expect("taped");
+            assert_eq!(snapshot.entries.len(), spellings.len());
+            for entry in &snapshot.entries {
+                assert_eq!(entry.args_hash, hash_component_args(&spellings[..1]), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn memory_cap_covers_all_memories_of_a_call() {
+        let component = |modules: usize, grow: u32| {
+            let instances: Vec<String> = (0..modules)
+                .map(|n| format!("(core instance $i{n} (instantiate $m))"))
+                .collect();
+            let instances = instances.concat();
+            encode_wat(&format!(
+                r#"(component
+                    (core module $m
+                        (memory 1)
+                        (func (export "grow") (result i32) (memory.grow (i32.const {grow})))
+                    )
+                    {instances}
+                    (func (export "grow") (result u32) (canon lift (core func $i0 "grow")))
+                )"#
+            ))
+        };
+        let config = GuestPoolConfig {
+            max_instances: 0,
+            max_memory_bytes: 4 * 65_536,
+            fallback_to_ondemand: true,
+            ..GuestPoolConfig::default()
+        };
+        let run = |modules, grow| {
+            WasmComponentDispatcher::from_wasm_bytes(&component(modules, grow), config)
+                .expect("component loads")
+                .invoke_typed(None, "grow", &[])
+        };
+        assert_eq!(run(1, 3), Ok(ComponentVal::U32(1)));
+        assert_eq!(run(4, 0), Ok(ComponentVal::U32(1)));
+        assert_eq!(run(3, 1), Ok(ComponentVal::U32(1)));
+        for (modules, grow) in [(5, 0), (3, 2), (1, 4)] {
+            assert!(
+                matches!(run(modules, grow), Err(HookError::GuestResourceExhausted(_))),
+                "{modules} memories growing by {grow}"
+            );
+        }
+    }
+
+    #[test]
+    fn linked_provider_memory_counts_against_the_caller() {
+        let provider = encode_wat(
+            r#"(component
+                (core module $m
+                    (memory 2)
+                    (func (export "calc") (param i32) (result i32) (local.get 0))
+                )
+                (core instance $i (instantiate $m))
+                (func $calc (param "x" u32) (result u32) (canon lift (core func $i "calc")))
+                (instance $math (export "calc" (func $calc)))
+                (export "foo:a/math@0.1.0" (instance $math))
+            )"#,
+        );
+        let consumer = encode_wat(
+            r#"(component
+                (import "foo:a/math@0.1.0" (instance $math
+                    (export "calc" (func (param "x" u32) (result u32)))
+                ))
+                (core func $calc (canon lower (func $math "calc")))
+                (core module $m
+                    (import "env" "calc" (func $c (param i32) (result i32)))
+                    (memory 2)
+                    (func (export "run") (param i32) (result i32) (call $c (local.get 0)))
+                )
+                (core instance $env (export "calc" (func $calc)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (param "x" u32) (result u32) (canon lift (core func $i "run")))
+            )"#,
+        );
+        let run = |pages: usize| {
+            let config = GuestPoolConfig {
+                max_instances: 0,
+                max_memory_bytes: pages * 65_536,
+                fallback_to_ondemand: true,
+                ..GuestPoolConfig::default()
+            };
+            let provider = std::sync::Arc::new(
+                WasmComponentDispatcher::from_wasm_bytes(&provider, config).expect("provider"),
+            );
+            WasmComponentDispatcher::from_linked_components(&consumer, &[provider], config)
+                .expect("links")
+                .invoke_typed(None, "run", &[ComponentVal::U32(5)])
+        };
+        assert_eq!(run(4), Ok(ComponentVal::U32(5)));
+        assert!(matches!(run(3), Err(HookError::GuestResourceExhausted(_))));
+    }
+
+    #[test]
     fn linked_runtime_digest_folds_provider_code_and_ignores_order() {
         let provider = |iface: &str, delta: u32| {
             encode_wat(&format!(
@@ -1715,7 +1881,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            dispatcher.invoke_raw_with_fuel(Some("missing"), "f", &[], &mut [], 1_000),
+            dispatcher.invoke_raw_with_fuel(Some("missing"), "f", &[], &mut [], 1_000, usize::MAX),
             Err(HookError::UnknownHook(_))
         ));
     }

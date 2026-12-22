@@ -2,6 +2,7 @@
 //! until their store is dropped, including instances whose start function trapped.
 //! Mirror imported state at each transition between the two stores, including
 //! trap returns, so writes to the registered provider remain visible.
+use crate::guest::DEFAULT_MAX_TABLES;
 use super::{GuestLimits, OracleStoreState, SCRIPT_TABLES, WAST_ACTION_FUEL, new_oracle_store};
 use wasmtime::{
     AsContextMut, Engine, Extern, Func, Global, Instance, Linker, Memory, Module, Mutability, Ref,
@@ -129,7 +130,7 @@ pub(super) fn instantiate(
     let mut local = Store::try_new(
         engine,
         Inline {
-            limits: GuestLimits::default(),
+            limits: GuestLimits::script(DEFAULT_MAX_TABLES),
             imports: None,
         },
     )?;
