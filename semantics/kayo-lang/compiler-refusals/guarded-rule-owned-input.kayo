@@ -1,0 +1,11 @@
+linear struct Ticket { id: Int }
+
+fn spend(t: Ticket) -> Bool {
+    let Ticket { id } = t;
+    id > 0
+}
+
+machine Vault {
+    tapes { total: Int }
+    rule deposit(t: Ticket) { total: n => if spend(t) { n + 1 } else { n }, } where { requires t.id > 0; }
+}

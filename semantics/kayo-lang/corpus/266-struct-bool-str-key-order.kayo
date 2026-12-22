@@ -1,0 +1,15 @@
+// 266: Struct keys compare fields in declaration order, `false` sorts before `true`, strings sort bytewise.
+struct P {
+    z: U8,
+    a: U8,
+}
+
+test struct_bool_str_key_order {
+    let ms0: Map<P, U8> = Map::empty();
+    let ms = Map::insert(Map::insert(ms0, new P { z: 2, a: 1 }, 0), new P { z: 1, a: 2 }, 0);
+    let mb0: Map<Bool, U8> = Map::empty();
+    let mb = Map::insert(Map::insert(mb0, true, 0), false, 0);
+    let mstr0: Map<Str, U8> = Map::empty();
+    let mstr = Map::insert(Map::insert(mstr0, "b", 0), "a", 0);
+    (List::map(Map::entries(ms), |e| e.0), (List::map(Map::entries(mb), |e| e.0), List::map(Map::entries(mstr), |e| e.0)))
+}

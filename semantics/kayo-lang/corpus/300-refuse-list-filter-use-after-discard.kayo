@@ -1,0 +1,17 @@
+// 300 (Refusal): `List::filter` keeps the element, so its predicate only borrows it and cannot consume it.
+affine struct Pass {
+    id: Int,
+}
+
+fn burn(p: Pass) -> Bool {
+    let Pass { id } = p;
+    id > 0
+}
+
+fn keep(xs: List<Pass>) -> List<Pass> {
+    List::filter(xs, |p| burn(p))
+}
+
+test refuse_list_filter_use_after_discard {
+    0
+}

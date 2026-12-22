@@ -1,0 +1,160 @@
+[meta]
+schema = 1
+description = """
+Cross-leg semantic decisions shared by the Rust CE, the self-hosted spec, the Kayo IR, and the generated Lean leg.
+Every leg must agree with every table in this file;
+a leg that cannot implement a row must refuse or report incomplete rather than diverge.
+"""
+
+[limits]
+source = "crates/kayo-budget NormativeLimits"
+machine_steps = 200000
+call_depth = 512
+call_fuel = 100000
+ast_depth = 256
+sh_spec = "semantics/kayo-lang/spec/limits.kayo"
+ir_spec = "semantics/kayo-lang-ir/spec/limits.kayo"
+machine_steps_reason = "fuel-exhausted:200000"
+call_depth_reason = "call-depth-limit:512"
+call_fuel_reason = "call-fuel-exhausted"
+self_tail_calls_consume_depth = false
+truncate_on_exhaustion = false
+
+[outcomes]
+lattice = ["ok", "refused", "incomplete"]
+ok = "evaluation finished and produced a value"
+refused = "the program is wrong: a static refusal or a dynamic refusal code"
+incomplete = "the evaluator ran out of a normative budget; the program is not judged"
+incomplete_result_encoding = "incomplete:<reason>"
+incomplete_is_not_refused = true
+incomplete_reasons = ["fuel-exhausted:<machine_steps>", "call-depth-limit:<call_depth>", "call-fuel-exhausted"]
+
+[eval_order]
+call_arguments = "left-to-right"
+fn_contract = ["requires", "decreases", "body"]
+requires_failure = "fn-requires-failed"
+requires_inner_refusal = "propagate the inner code unchanged"
+decreases_failure = "decreases-not-decreasing"
+decreases_compares = "same-name caller frame only"
+list_fold = "accumulator seed first, then elements from head to tail"
+list_cons = "head before tail"
+struct_update = "base first, then field initializers in source order"
+tape_init = "tape fields in source order"
+rule_where = "where statements in source order before tape diffs"
+rule_writes = "tape diffs in source order against the pre-state"
+machine_run = "autonomous rules after every fired step until no rule is enabled or a terminal state is reached"
+trace_input_rule = "fire exactly the named input rule once; never run autonomous rules"
+trace_resume = "run autonomous rules from the last state; .resume() takes no arguments and is never a rule name"
+law_shapes = "unrecognized law shapes refuse with law-shape-unsupported; they are never vacuously true"
+
+[value_order]
+description = "the total order used for Map keys, Set members, and printed collections"
+unit = "single value"
+bool = "false before true"
+integers = "numeric order within a width"
+strings = "lexicographic by Unicode scalar"
+tuples = "lexicographic by component"
+lists = "lexicographic by element, shorter prefix first"
+options = "None before Some, then payload"
+results = "Ok before Err, then payload"
+structs = "lexicographic by field in declaration order"
+enums = "variant declaration order, then payload in declaration order"
+mixed_variants = "variant rank decides before any payload comparison"
+
+[try_boundary]
+description = "where `?` has a target that receives the residual"
+fn = "target is the declared return type"
+partial_fn = "target is the declared return type"
+query = "target is the declared return type"
+rule_where = "target is the rule outcome"
+rule_diff = "target is the rule outcome"
+closure = "target only when the callback itself returns the matching Option or Result carrier"
+test = "no target"
+law = "no target"
+requires = "no target"
+decreases = "no target"
+const = "no target"
+handle_arm = "no target"
+refusal = "try-without-target"
+
+[[boundary]]
+id = "fn_body"
+target = "Fn"
+try = "match_ret"
+PropNone = "value_none"
+PropErr = "value_err"
+
+[[boundary]]
+id = "fn_requires"
+target = "None"
+try = "refuse"
+on_false = "Refused:fn-requires-failed"
+order = 1
+
+[[boundary]]
+id = "fn_decreases"
+target = "None"
+try = "refuse"
+order = 2
+measure_key = "same_fn_caller_frame"
+
+[[boundary]]
+id = "law"
+target = "None"
+try = "refuse"
+
+[[boundary]]
+id = "test"
+target = "None"
+try = "refuse"
+
+[[boundary]]
+id = "hook_bind"
+target = "None"
+try = "refuse"
+
+[[boundary]]
+id = "query_body"
+target = "Query"
+try = "match_ret"
+PropNone = "value_none"
+PropErr = "value_err"
+
+[[boundary]]
+id = "rule_step"
+target = "RuleStep"
+try = "option_only"
+PropNone = "stuck"
+
+[[boundary]]
+id = "handle_arg"
+target = "None"
+try = "refuse"
+no_match = "stuck"
+
+[[boundary]]
+id = "init_field"
+target = "inherit"
+
+[[boundary]]
+id = "const"
+target = "None"
+try = "refuse"
+
+[[boundary]]
+id = "callback"
+target = "carrier"
+try = "match_callback_ret"
+
+[[boundary]]
+id = "run_loop"
+Stuck = "quiesce"
+wrong_state = "Refused:input-rule-not-enabled"
+fuel = "Incomplete"
+
+[state_identity]
+stateless_machine_state = "unit"
+stateful_machine_state = "Ctor(machine, variant, payload)"
+refined_machine_state = "the child machine state after into_base keeps the parent variant identity"
+submachine_tape_privacy = "a quantifier over a sub-machine tape reads only public tapes"
+trace_last = "the last step of the trace"

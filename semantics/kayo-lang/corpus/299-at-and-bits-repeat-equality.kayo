@@ -1,0 +1,18 @@
+// 299: A repeated binder in `x @ p` or in `bits!` compares instead of rebinding.
+fn same(p: (U8, U8)) -> Bool {
+    match p {
+        (x, x @ _) => true,
+        _ => false,
+    }
+}
+
+fn b(v: U8) -> Bool {
+    match v {
+        bits![a:4, a:4] => true,
+        _ => false,
+    }
+}
+
+test at_and_bits_repeat_equality {
+    ((same((1, 2)), same((3, 3))), (b(0x12), b(0x11)))
+}

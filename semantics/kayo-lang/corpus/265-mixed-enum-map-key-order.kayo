@@ -1,0 +1,12 @@
+// 265: Enum map keys order by variant declaration order, whatever the variant kind.
+enum K {
+    Zed { x: U8 },
+    Mid,
+    Alp(U8),
+}
+
+test mixed_enum_map_key_order {
+    let m0: Map<K, U8> = Map::empty();
+    let m = Map::insert(Map::insert(Map::insert(m0, K::Alp(1), 1), K::Mid, 2), K::Zed { x: 0 }, 3);
+    List::map(Map::entries(m), |e| e.0)
+}

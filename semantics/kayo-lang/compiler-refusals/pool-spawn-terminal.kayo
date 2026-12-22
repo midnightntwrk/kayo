@@ -1,0 +1,10 @@
+machine Shot {
+    tapes { ttl: U64 }
+    states { Flying, terminal Gone }
+    rule pop: Flying -> Gone { ttl: t => t, }
+}
+
+machine Arena {
+    tapes { shots: Pool<Shot> }
+    rule fire() { shots: p => Pool::spawn(p, Shot::init({ ttl: 3 }).pop()), }
+}

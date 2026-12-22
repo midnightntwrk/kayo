@@ -1,0 +1,3 @@
+fn f(x: Option<Int>) -> Option<Int> requires x? > 0 {
+    x
+}

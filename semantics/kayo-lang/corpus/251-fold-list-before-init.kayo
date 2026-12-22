@@ -1,0 +1,12 @@
+// 251: `List::fold` evaluates its list before its initial accumulator.
+fn zero() -> U8 {
+    0
+}
+
+fn top() -> U8 {
+    255
+}
+
+test fold_list_before_init {
+    List::fold([10 / zero()], top() + 1, |a, x| a + x)
+}

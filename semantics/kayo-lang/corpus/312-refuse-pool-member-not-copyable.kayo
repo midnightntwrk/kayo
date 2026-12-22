@@ -1,0 +1,30 @@
+// 312 (Refusal): a `Pool<M>` prunes and copies members, so a member cannot hold a resource.
+linear struct Ticket {
+    id: Int,
+}
+
+machine Holder {
+    tapes {
+        slot: Option<Ticket>,
+        done: Bool,
+    }
+
+    rule finish {
+        done: false => true,
+    }
+}
+
+machine Farm {
+    tapes {
+        members: Pool<Holder>,
+        n: Int,
+    }
+
+    rule tick {
+        n: k => k + 1,
+    }
+}
+
+test refuse_pool_member_not_copyable {
+    0
+}

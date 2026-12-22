@@ -1386,6 +1386,254 @@ file = "corpus/244-refuse-zero-arg-lambda.kayo"
 expect = "refused:type-mismatch"
 
 [[program]]
+id = "250-native-fold-acc-shadows-list"
+file = "corpus/250-native-fold-acc-shadows-list.kayo"
+expect = "ok:list([int(2), int(3), int(4)])"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "251-fold-list-before-init"
+file = "corpus/251-fold-list-before-init.kayo"
+expect = "refused:div-by-zero"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "252-cons-head-before-tail"
+file = "corpus/252-cons-head-before-tail.kayo"
+expect = "refused:div-by-zero"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "253-struct-update-base-first"
+file = "corpus/253-struct-update-base-first.kayo"
+expect = "refused:div-by-zero"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "254-init-tapes-source-order"
+file = "corpus/254-init-tapes-source-order.kayo"
+expect = "refused:int-overflow"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "256-query-try-option"
+file = "corpus/256-query-try-option.kayo"
+expect = "ok:tuple(none, some(int(4)))"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "257-refuse-try-in-test"
+file = "corpus/257-refuse-try-in-test.kayo"
+expect = "refused:try-without-target"
+
+[[program]]
+id = "258-refuse-try-in-requires"
+file = "corpus/258-refuse-try-in-requires.kayo"
+expect = "refused:try-without-target"
+
+[[program]]
+id = "259-refuse-try-in-law"
+file = "corpus/259-refuse-try-in-law.kayo"
+expect = "refused:try-without-target"
+
+[[program]]
+id = "260-try-in-closure-matching-carrier"
+file = "corpus/260-try-in-closure-matching-carrier.kayo"
+expect = "ok:tuple(ok(int(3)), err(str(\"bad\")))"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "261-refuse-try-in-closure-inside-test"
+file = "corpus/261-refuse-try-in-closure-inside-test.kayo"
+expect = "refused:try-without-target"
+
+[[program]]
+id = "262-trace-input-rule-single-step-and-resume"
+file = "corpus/262-trace-input-rule-single-step-and-resume.kayo"
+expect = "ok:tuple(int(0), tuple(int(3), int(5)))"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "263-user-resume-with-arg-coexists"
+file = "corpus/263-user-resume-with-arg-coexists.kayo"
+expect = "ok:tuple(int(7), int(2))"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "264-refined-trace-into-base-state"
+file = "corpus/264-refined-trace-into-base-state.kayo"
+expect = "ok:tuple(tuple(bool(true), bool(false)), int(2))"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "265-mixed-enum-map-key-order"
+file = "corpus/265-mixed-enum-map-key-order.kayo"
+expect = "ok:list([ctor_struct(K::Zed{x: int(0)}), ctor(K::Mid), ctor(K::Alp(int(1)))])"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "266-struct-bool-str-key-order"
+file = "corpus/266-struct-bool-str-key-order.kayo"
+expect = "ok:tuple(list([struct(P{a: int(2), z: int(1)}), struct(P{a: int(1), z: int(2)})]), tuple(list([bool(false), bool(true)]), list([str(\"a\"), str(\"b\")])))"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "267-stateless-machine-state-unit"
+file = "corpus/267-stateless-machine-state-unit.kayo"
+expect = "ok:unit"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "268-u256-decreases"
+file = "corpus/268-u256-decreases.kayo"
+expect = "ok:int(5)"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "269-refuse-u256-decreases-not-decreasing"
+file = "corpus/269-refuse-u256-decreases-not-decreasing.kayo"
+expect = "refused:decreases-not-decreasing"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "271-contract-requires-before-decreases"
+file = "corpus/271-contract-requires-before-decreases.kayo"
+expect = "refused:fn-requires-failed"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "272-requires-refusal-propagates"
+file = "corpus/272-requires-refusal-propagates.kayo"
+expect = "refused:div-by-zero"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "273-machine-501-steps"
+file = "corpus/273-machine-501-steps.kayo"
+expect = "ok:int(501)"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "274-handle-arm-binding-shadows-outer"
+file = "corpus/274-handle-arm-binding-shadows-outer.kayo"
+expect = "ok:tuple(int(4), int(100))"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "276-call-depth-limit"
+file = "corpus/276-call-depth-limit.kayo"
+expect = "incomplete:call-depth-limit:512"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "277-self-tail-call-depth-exempt"
+file = "corpus/277-self-tail-call-depth-exempt.kayo"
+expect = "ok:int(600)"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "279-law-runs-wild-mid"
+file = "corpus/279-law-runs-wild-mid.kayo"
+expect = "refused:assertion-failed"
+
+[[program]]
+id = "280-law-steps-third-window"
+file = "corpus/280-law-steps-third-window.kayo"
+expect = "refused:assertion-failed"
+
+[[program]]
+id = "281-law-traces-domain"
+file = "corpus/281-law-traces-domain.kayo"
+expect = "refused:assertion-failed"
+
+[[program]]
+id = "288-pipe-precedence"
+file = "corpus/288-pipe-precedence.kayo"
+expect = "ok:bool(false)"
+
+[[program]]
+id = "297-linear-len-borrows"
+file = "corpus/297-linear-len-borrows.kayo"
+expect = "ok:tuple(int(1), int(1))"
+
+[[program]]
+id = "298-refuse-linear-map-key-insert"
+file = "corpus/298-refuse-linear-map-key-insert.kayo"
+expect = "refused:linear-cannot-discard"
+
+[[program]]
+id = "299-at-and-bits-repeat-equality"
+file = "corpus/299-at-and-bits-repeat-equality.kayo"
+expect = "ok:tuple(tuple(bool(false), bool(true)), tuple(bool(false), bool(true)))"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "300-refuse-list-filter-use-after-discard"
+file = "corpus/300-refuse-list-filter-use-after-discard.kayo"
+expect = "refused:linear-already-consumed"
+
+[[program]]
+id = "301-refuse-untyped-grammar-production"
+file = "corpus/301-refuse-untyped-grammar-production.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "302-generic-param-shadows-struct"
+file = "corpus/302-generic-param-shadows-struct.kayo"
+expect = "ok:tuple(int(7), bool(true))"
+
+[[program]]
+id = "303-refuse-refines-inherited-typestate"
+file = "corpus/303-refuse-refines-inherited-typestate.kayo"
+expect = "refused:wrong-submachine-state"
+
+[[program]]
+id = "304-refines-inherited-is-guard"
+file = "corpus/304-refines-inherited-is-guard.kayo"
+expect = "ok:int(2)"
+
+[[program]]
+id = "305-refuse-forall-private-submachine-tape"
+file = "corpus/305-refuse-forall-private-submachine-tape.kayo"
+expect = "refused:private-submachine-tape"
+
+[[program]]
+id = "306-temporal-forall-const-list"
+file = "corpus/306-temporal-forall-const-list.kayo"
+expect = "ok:bool(true)"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "307-refuse-duplicate-type-param"
+file = "corpus/307-refuse-duplicate-type-param.kayo"
+expect = "refused:duplicate-type-param"
+
+[[program]]
+id = "308-refuse-mutual-recursion-measure"
+file = "corpus/308-refuse-mutual-recursion-measure.kayo"
+expect = "refused:mutual-recursion-measure"
+
+[[program]]
+id = "309-refuse-override-signature-mismatch"
+file = "corpus/309-refuse-override-signature-mismatch.kayo"
+expect = "refused:override-signature-mismatch"
+
+[[program]]
+id = "310-refuse-multiple-emits-per-rule"
+file = "corpus/310-refuse-multiple-emits-per-rule.kayo"
+expect = "refused:multiple-emits-per-rule"
+
+[[program]]
+id = "311-refuse-guarded-rule-owned-input"
+file = "corpus/311-refuse-guarded-rule-owned-input.kayo"
+expect = "refused:guarded-rule-owned-input"
+
+[[program]]
+id = "312-refuse-pool-member-not-copyable"
+file = "corpus/312-refuse-pool-member-not-copyable.kayo"
+expect = "refused:pool-member-not-copyable"
+
+[[program]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -2062,11 +2310,24 @@ compiler_cases = [
     { file = "compiler-refusals/reserved-rule-suffix.kayo", expect = "reserved-rule-suffix" },
     { file = "compiler-refusals/stale-stuck-optout.kayo", expect = "stale-stuck-optout" },
     { file = "compiler-refusals/unhandled-variant.kayo", expect = "unhandled-variant" },
+    { file = "compiler-refusals/ast-depth-limit.kayo", expect = "ast-depth-limit" },
+    { file = "compiler-refusals/try-without-target.kayo", expect = "try-without-target" },
+    { file = "compiler-refusals/duplicate-type-param.kayo", expect = "duplicate-type-param" },
+    { file = "compiler-refusals/mutual-recursion-measure.kayo", expect = "mutual-recursion-measure" },
+    { file = "compiler-refusals/override-signature-mismatch.kayo", expect = "override-signature-mismatch" },
+    { file = "compiler-refusals/multiple-emits-per-rule.kayo", expect = "multiple-emits-per-rule" },
+    { file = "compiler-refusals/pool-spawn-terminal.kayo", expect = "pool-spawn-terminal" },
+    { file = "compiler-refusals/effect-escapes-handler.kayo", expect = "effect-escapes-handler" },
+    { file = "compiler-refusals/stateful-effect-handler.kayo", expect = "stateful-effect-handler" },
+    { file = "compiler-refusals/guarded-rule-owned-input.kayo", expect = "guarded-rule-owned-input" },
+    { file = "compiler-refusals/pool-member-not-copyable.kayo", expect = "pool-member-not-copyable" },
     { file = "corpus/compiler/unbound-quantifier-list.kayo", expect = "unbound-quantifier-list" },
     { file = "corpus/compiler/unlowered-expression.kayo", expect = "unlowered-expression" },
     { file = "corpus/compiler/world2-cycle.kayo", expect = "world2-cycle" },
     { file = "corpus/compiler/cycle.kayo", expect = "import-cycle" },
     { file = "corpus/z3-laws/guards.kayo", action = "strict_compile", expect = "unresolved-rule-overlap" },
+    { file = "corpus/z3-laws/try-or-overlap.kayo", action = "strict_compile", expect = "unresolved-rule-overlap" },
+    { file = "corpus/z3-laws/try-if-overlap.kayo", action = "strict_compile", expect = "unresolved-rule-overlap" },
     { file = "corpus/compiler/verifier.kayo", action = "rename_missing", expect = "transform-unknown-fn" },
     { file = "corpus/compiler/verifier.kayo", action = "duplicate_function", expect = "duplicate-core-function" },
     { file = "corpus/compiler/verifier.kayo", action = "mistype_integer", expect = "invalid-core" },
@@ -2457,6 +2718,115 @@ prefixes = ["01-", "02-", "03-", "04-", "05-", "06-", "07-", "08-", "09-", "10-"
 key = "machines-and-laws"
 label = "Machines, Laws & Queries"
 prefixes = ["11-", "12-", "13-", "14-", "15-", "16-", "17-", "18-", "19-", "20-", "21-", "38-"]
+
+[[group]]
+key = "cross-leg-parity"
+label = "Cross-leg parity (cross-leg.toml)"
+prefixes = [
+  "250-", "251-", "252-", "253-", "254-", "256-", "257-", "258-", "259-", "260-",
+  "261-", "262-", "263-", "264-", "265-", "266-", "267-", "268-", "269-", "271-",
+  "272-", "273-", "274-", "276-", "277-", "279-", "280-", "281-", "288-", "297-",
+  "298-", "299-",
+]
+
+[[group]]
+key = "soundness"
+label = "Elaboration, linearity and typestate soundness"
+prefixes = ["300-", "301-", "302-", "303-", "304-", "305-", "306-", "307-", "308-", "309-", "310-", "311-", "312-"]
+
+[[obligation]]
+id = "cross-leg:eval-order"
+category = "Cross-leg parity"
+description = "Operands evaluate in source order: fold list before init, cons heads before tail, struct-update base first, tape initializers in source order"
+cases = ["250-native-fold-acc-shadows-list", "251-fold-list-before-init", "252-cons-head-before-tail", "253-struct-update-base-first", "254-init-tapes-source-order"]
+
+[[obligation]]
+id = "cross-leg:try-boundary"
+category = "Cross-leg parity"
+description = "`?` propagates only from fn, query and rule boundaries; tests, contracts, laws and callbacks inside them refuse `try-without-target`"
+cases = ["256-query-try-option", "257-refuse-try-in-test", "258-refuse-try-in-requires", "259-refuse-try-in-law", "260-try-in-closure-matching-carrier", "261-refuse-try-in-closure-inside-test"]
+rules = ["fn::check_try_targets", "fn::try_ok_expr"]
+
+[[obligation]]
+id = "cross-leg:builtin-methods"
+category = "Cross-leg parity"
+description = "`trace.rule(args)` fires one step; the built-in zero-argument `trace.resume()` runs the auto rules and coexists with a user `resume(x)`"
+cases = ["262-trace-input-rule-single-step-and-resume", "263-user-resume-with-arg-coexists"]
+rules = ["fn::eval_trace_method_call"]
+
+[[obligation]]
+id = "cross-leg:state-identity"
+category = "Cross-leg parity"
+description = "A refined trace viewed as `Trace<Base>` keeps each step's state; a stateless machine carries the unit state"
+cases = ["264-refined-trace-into-base-state", "267-stateless-machine-state-unit"]
+rules = ["fn::stateless_machine_state"]
+
+[[obligation]]
+id = "cross-leg:value-order"
+category = "Cross-leg parity"
+description = "Map and Set keys order enums by variant declaration, structs by field declaration, and `false` before `true`"
+cases = ["265-mixed-enum-map-key-order", "266-struct-bool-str-key-order"]
+rules = ["fn::key_before", "fn::ctor_key_before"]
+
+[[obligation]]
+id = "cross-leg:decreases"
+category = "Cross-leg parity"
+description = "`requires` precedes the same-function caller-frame `#[decreases]` check, refusals inside `requires` propagate, and `U256` measures are natural numbers"
+cases = ["268-u256-decreases", "269-refuse-u256-decreases-not-decreasing", "271-contract-requires-before-decreases", "272-requires-refusal-propagates"]
+rules = ["fn::eval_fn_call", "fn::check_fn_requires", "fn::enter_fn_measure"]
+
+[[obligation]]
+id = "cross-leg:limits"
+category = "Cross-leg parity"
+description = "Normative limits (machine_steps 200000, call_depth 512) end in `incomplete`, never truncation; self tail calls are depth-exempt"
+cases = ["273-machine-501-steps", "276-call-depth-limit", "277-self-tail-call-depth-exempt"]
+rules = ["fn::machine_run_loop"]
+
+[[obligation]]
+id = "cross-leg:handle-scope"
+category = "Cross-leg parity"
+description = "A `handle` arm's state-pattern binder shadows an outer variable inside the arm only"
+cases = ["274-handle-arm-binding-shadows-outer"]
+
+[[obligation]]
+id = "sh:laws"
+category = "Cross-leg parity"
+description = "`runs`, `traces` and `steps` laws are checked on every window; unsupported shapes refuse `law-shape-unsupported`"
+cases = ["279-law-runs-wild-mid", "280-law-steps-third-window", "281-law-traces-domain"]
+rules = ["fn::eval_law_call", "fn::eval_law_runs"]
+
+[[obligation]]
+id = "sh:syntax"
+category = "Cross-leg parity"
+description = "`|>` binds at the `|` tier, tighter than comparisons"
+cases = ["288-pipe-precedence"]
+
+[[obligation]]
+id = "sh:ownership-tables"
+category = "Linearity"
+description = "Builtin ownership is pinned: `len`/`contains` borrow their receiver, lossy builtins cannot drop `linear` parts"
+cases = ["297-linear-len-borrows", "298-refuse-linear-map-key-insert"]
+rules = ["fn::builtin_borrows_receiver", "fn::builtin_drops_linear"]
+
+[[obligation]]
+id = "cross-leg:nonlinear-patterns"
+category = "Cross-leg parity"
+description = "A repeated binder in `x @ p` or `bits!` compares instead of rebinding"
+cases = ["299-at-and-bits-repeat-equality"]
+
+[[obligation]]
+id = "soundness:track-24"
+category = "Soundness"
+description = "Lent callback elements, typed grammar productions, type-parameter scope, single elaboration of refinements, encapsulation inside quantifiers and temporal constant domains"
+cases = ["300-refuse-list-filter-use-after-discard", "301-refuse-untyped-grammar-production", "302-generic-param-shadows-struct", "303-refuse-refines-inherited-typestate", "304-refines-inherited-is-guard", "305-refuse-forall-private-submachine-tape", "306-temporal-forall-const-list"]
+rules = ["fn::lent_binding_moved"]
+
+[[obligation]]
+id = "check:static-refusals-r4"
+category = "Static Checks"
+description = "Self-hosted static refusals: duplicate type parameters, measures on mutual recursion, override signatures, one emit per rule, owned inputs of guarded rules, copyable pool members"
+cases = ["307-refuse-duplicate-type-param", "308-refuse-mutual-recursion-measure", "309-refuse-override-signature-mismatch", "310-refuse-multiple-emits-per-rule", "311-refuse-guarded-rule-owned-input", "312-refuse-pool-member-not-copyable"]
+rules = ["fn::check_type_params_unique", "fn::check_mutual_recursion_measures", "fn::override_mismatch", "fn::block_emit_count", "fn::params_hold_resource", "fn::pool_member_not_copyable"]
 
 [[obligation]]
 id = "compose:pipe-and-soacs"

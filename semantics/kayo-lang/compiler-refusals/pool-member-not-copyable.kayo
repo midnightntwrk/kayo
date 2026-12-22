@@ -1,0 +1,11 @@
+linear struct Ticket { id: Int }
+
+machine Holder {
+    tapes { slot: Option<Ticket>, done: Bool }
+    rule finish { done: false => true, }
+}
+
+machine Farm {
+    tapes { members: Pool<Holder>, n: Int }
+    rule tick { n: k => k + 1, }
+}

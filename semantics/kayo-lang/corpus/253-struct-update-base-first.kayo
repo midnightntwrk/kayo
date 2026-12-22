@@ -1,0 +1,21 @@
+// 253: Struct update evaluates the `..base` spread before the explicit fields.
+struct P {
+    x: U8,
+    y: U8,
+}
+
+fn zero() -> U8 {
+    0
+}
+
+fn top() -> U8 {
+    255
+}
+
+fn mkp() -> P {
+    new P { x: 10 / zero(), y: 0 }
+}
+
+test struct_update_base_first {
+    new P { ..mkp(), x: top() + 1 }
+}

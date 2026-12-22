@@ -1,0 +1,12 @@
+// 298 (Refusal): `Map::insert` may overwrite an entry, so it cannot take a map with `linear` keys.
+linear struct Tk {
+    id: U64,
+}
+
+fn put(m: Map<Tk, U8>, t: Tk) -> Map<Tk, U8> {
+    Map::insert(m, t, 1)
+}
+
+test refuse_linear_map_key_insert {
+    0
+}

@@ -21,6 +21,7 @@ import core_ast::{
     VarId,
     Variant
 };
+import limits::{call_depth_limit, incomplete_call_depth};
 
 enum Exit {
     Fault(Str),
@@ -30,6 +31,7 @@ enum Exit {
 struct Env {
     locals: Map<Int, CoreVal>,
     measure: Option<(Str, Int)>,
+    depth: Int,
 }
 
 pub struct EvalHookEntry {
@@ -53,7 +55,7 @@ pub enum CoreFlow {
 }
 
 fn empty_env() -> Env {
-    new Env { locals: Map::empty(), measure: Option::None }
+    new Env { locals: Map::empty(), measure: Option::None, depth: 0 }
 }
 
 fn bind(env: Env, v: VarId, x: CoreVal) -> Env {
@@ -936,7 +938,17 @@ fn bit_patterns(parts: List<BitPart>, n: Int, env: Env) -> Option<Env> {
                 } else {
                     Option::None
                 },
-                BitPart::Take(v, _) => bit_patterns(rest, n / base, bind(env, v, CoreVal::Num(bit_binder_width(w), digit))),
+                BitPart::Take(v, _) => {
+                    let cell = CoreVal::Num(bit_binder_width(w), digit);
+                    match lookup(env, v) {
+                        Option::Some(prev) => if prev == cell {
+                            bit_patterns(rest, n / base, env)
+                        } else {
+                            Option::None
+                        },
+                        Option::None => bit_patterns(rest, n / base, bind(env, v, cell)),
+                    }
+                },
             }
         },
     }
@@ -952,7 +964,14 @@ partial fn accepts(p: CorePat, x: CoreVal, env: Env) -> Option<Env> {
         } else {
             Option::None
         },
-        (CorePat::At(v, sub), _) => accepts(sub, x, bind(env, v, x)),
+        (CorePat::At(v, sub), _) => match lookup(env, v) {
+            Option::Some(prev) => if prev == x {
+                accepts(sub, x, env)
+            } else {
+                Option::None
+            },
+            Option::None => accepts(sub, x, bind(env, v, x)),
+        },
         (CorePat::Or(a, b), _) => match accepts(a, x, env) {
             Option::None => accepts(b, x, env),
             other => other,
@@ -1078,11 +1097,60 @@ fn contain(out: Result<CoreVal, Exit>, code: Str) -> Result<CoreVal, Exit> {
     }
 }
 
-partial fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<CoreVal, Exit> {
+fn frame_depth(caller: Env, tail: Bool) -> Int {
+    if tail {
+        caller.depth
+    } else {
+        caller.depth + 1
+    }
+}
+
+partial fn select_tail(arms: List<Arm>, v: CoreVal, e: Env, w: World, me: Str) -> Result<CoreVal, Exit> {
+    match arms {
+        [] => Result::Err(Exit::Fault("non-exhaustive-match")),
+        [Arm::Case(p, b), rest @ ..] => match accepts(p, v, e) {
+            Option::None => select_tail(rest, v, e, w, me),
+            Option::Some(next) => eval_tail(b, next, w, me),
+        },
+    }
+}
+
+partial fn eval_tail(x: CoreExpr, e: Env, w: World, me: Str) -> Result<CoreVal, Exit> {
+    let CoreExpr::Typed(_, node) = x;
+    match node {
+        Node::Call(n, xs) => if n == me {
+            invoke(n, arguments(xs, e, w)?, e, w, true)
+        } else {
+            eval(x, e, w)
+        },
+        Node::If(c, a, b) => match eval(c, e, w)? {
+            CoreVal::Bool(true) => eval_tail(a, e, w, me),
+            CoreVal::Bool(false) => eval_tail(b, e, w, me),
+            _ => Result::Err(Exit::Fault("if-non-bool")),
+        },
+        Node::Let(p, ty, a, b) => match accepts(p, annotate(ty, eval(a, e, w)?), e) {
+            Option::Some(next) => eval_tail(b, next, w, me),
+            Option::None => Result::Err(Exit::Fault("let-pattern-mismatch")),
+        },
+        Node::Match(a, arms) => select_tail(arms, eval(a, e, w)?, e, w, me),
+        _ => eval(x, e, w),
+    }
+}
+
+partial fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World, tail: Bool) -> Result<CoreVal, Exit> {
+    if !tail && caller.depth >= call_depth_limit() {
+        Result::Err(Exit::Fault(incomplete_call_depth()))
+    } else {
+        invoke_frame(n, args, caller, w, tail)
+    }
+}
+
+partial fn invoke_frame(n: Str, args: List<CoreVal>, caller: Env, w: World, tail: Bool) -> Result<CoreVal, Exit> {
     match Map::get(w.functions, n) {
         Option::None => Result::Err(Exit::Fault("unknown-fn")),
         Option::Some(CoreFn::Fn(_, _, _, ps, ty, pre, dec, body)) => {
-            let local = params(ps, args, empty_env())?;
+            let bound = params(ps, args, empty_env())?;
+            let local = new Env { ..bound, depth: frame_depth(caller, tail) };
             let valid = match pre {
                 MaybeExpr::Absent => true,
                 MaybeExpr::Present(c) => contain(eval(c, local, w), "fn-requires-failed")? == CoreVal::Bool(true),
@@ -1112,7 +1180,7 @@ partial fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<
                     },
                 };
                 let frame = new Env { ..local, measure: measure? };
-                Result::Ok(annotate(ty, finish(eval(body, frame, w))?))
+                Result::Ok(annotate(ty, finish(eval_tail(body, frame, w, n))?))
             }
         },
     }
@@ -1150,7 +1218,7 @@ partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
             let CoreVal::Seq(xs) = need(lookup(e, list), "unbound-var")?;
             quantify(q == "true", xs, v, b, e, w)
         },
-        Node::Call(n, xs) => invoke(n, arguments(xs, e, w)?, e, w),
+        Node::Call(n, xs) => invoke(n, arguments(xs, e, w)?, e, w, false),
         Node::Builtin(op, xs) => builtin(w.decls, op, arguments(xs, e, w)?),
         Node::Ctor(n, k, xs) => Result::Ok(CoreVal::Ctor(n, k, arguments(xs, e, w)?)),
         Node::Variant(n, k, fs) => Result::Ok(CoreVal::Variant(n, k, assign(fs, Map::empty(), e, w)?)),
@@ -1329,7 +1397,7 @@ pub fn make_world(ds: List<DataDecl>, fs: List<CoreFn>, cs: Map<Str, CoreVal>) -
 }
 
 pub fn eval_core_expr_with_locals(x: CoreExpr, locals: Map<Int, CoreVal>, w: World) -> Result<CoreVal, Str> {
-    let e = new Env { locals: locals, measure: Option::None };
+    let e = new Env { locals: locals, measure: Option::None, depth: 0 };
     match eval(x, e, w) {
         Result::Ok(v) | Result::Err(Exit::Return(v)) => Result::Ok(v),
         Result::Err(Exit::Fault(code)) => Result::Err(code),
@@ -1337,7 +1405,7 @@ pub fn eval_core_expr_with_locals(x: CoreExpr, locals: Map<Int, CoreVal>, w: Wor
 }
 
 pub fn eval_core_expr_flow(x: CoreExpr, locals: Map<Int, CoreVal>, w: World) -> CoreFlow {
-    match eval(x, new Env { locals: locals, measure: Option::None }, w) {
+    match eval(x, new Env { locals: locals, measure: Option::None, depth: 0 }, w) {
         Result::Ok(v) => CoreFlow::Value(v),
         Result::Err(Exit::Return(v)) => CoreFlow::Escape(v),
         Result::Err(Exit::Fault(code)) => CoreFlow::Fault(code),
@@ -1356,7 +1424,7 @@ pub fn eval_core_consts(cs: List<CoreConst>, w: World) -> Result<World, Str> {
 }
 
 pub fn match_core_pat(p: CorePat, v: CoreVal, locals: Map<Int, CoreVal>) -> Option<Map<Int, CoreVal>> {
-    match accepts(p, v, new Env { locals: locals, measure: Option::None }) {
+    match accepts(p, v, new Env { locals: locals, measure: Option::None, depth: 0 }) {
         Option::Some(e) => Option::Some(e.locals),
         Option::None => Option::None,
     }

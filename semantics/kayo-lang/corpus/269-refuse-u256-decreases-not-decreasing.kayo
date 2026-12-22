@@ -1,0 +1,9 @@
+// 269 (Refusal): a `U256` measure that does not strictly decrease refuses `decreases-not-decreasing`.
+#[decreases(n)]
+fn stuck(n: U256) -> U256 {
+    if n == 0 { 0 } else { stuck(n) }
+}
+
+test refuse_u256_decreases_not_decreasing {
+    stuck(3)
+}

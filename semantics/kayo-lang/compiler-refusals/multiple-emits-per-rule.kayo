@@ -1,0 +1,9 @@
+enum Ev { Tick }
+
+machine M emits Ev {
+    tapes { done: Bool }
+    rule finish { done: false => true, } where {
+        emit Ev::Tick;
+        emit Ev::Tick;
+    }
+}

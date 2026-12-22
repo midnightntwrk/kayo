@@ -1,0 +1,5 @@
+// 257 (Refusal): a `test` body has no `?` propagation target.
+test refuse_try_in_test {
+    let o: Option<U8> = Option::None;
+    o?
+}

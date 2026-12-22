@@ -1,0 +1,12 @@
+// 260: `?` inside a fold callback whose result is the matching `Result` carrier propagates out of the callback.
+fn total(xs: List<Result<U8, Str>>) -> Result<U8, Str> {
+    List::fold(xs, Result::Ok(0), |acc, x| {
+        let a = acc?;
+        let v = x?;
+        Result::Ok(a + v)
+    })
+}
+
+test try_in_closure_matching_carrier {
+    (total([Result::Ok(1), Result::Ok(2)]), total([Result::Ok(1), Result::Err("bad"), Result::Ok(3)]))
+}

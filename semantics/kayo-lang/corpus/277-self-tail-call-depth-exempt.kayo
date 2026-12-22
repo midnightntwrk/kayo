@@ -1,0 +1,8 @@
+// 277: Self tail calls do not consume call depth.
+partial fn lp(n: Int, a: Int) -> Int {
+    if n == 0 { a } else { lp(n - 1, a + 1) }
+}
+
+test self_tail_call_depth_exempt {
+    lp(600, 0)
+}

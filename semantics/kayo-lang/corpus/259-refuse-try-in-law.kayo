@@ -1,0 +1,6 @@
+// 259 (Refusal): a `law` body has no `?` propagation target.
+law l: forall o: Option<U8>. o? >= 0;
+
+test refuse_try_in_law {
+    0
+}
