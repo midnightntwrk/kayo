@@ -164,7 +164,7 @@ struct Encoder {
 pub const Z3_DEFAULT_RLIMIT: u64 = 5_000_000;
 
 /// Schema version of the SMT-LIB2 encoder folded into Z3 CAS keys.
-pub const Z3_ENC_VERSION: u32 = 9;
+pub const Z3_ENC_VERSION: u32 = 11;
 
 fn fmt_float_lit(w: FW, bits: u64) -> String {
     match w {

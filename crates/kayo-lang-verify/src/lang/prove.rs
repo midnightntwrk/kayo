@@ -1611,11 +1611,19 @@ pub fn is_law_proved_for_waiver_kind(
         LawBody::Steps { .. } => {
             // Invariant I-8: A 1-step `M::steps` law proves transition preservation only;
             // to grant `standing = "proved"` for unreachability, it must also be backed by a
-            // separate base-case law (`<law_name>_init` or `<law_name>_base`) proved by Z3!
+            // separate base-case law (`<law_name>_init` or `<law_name>_base`) proved by Z3 that
+            // is itself an `Expr`/`ForallVal` law referencing the same target!
             let init_names = [format!("{law_name}_init"), format!("{law_name}_base")];
-            z3_laws
-                .iter()
-                .any(|l| init_names.contains(&l.law_name) && l.status == "proved")
+            init_names.iter().any(|iname| {
+                z3_laws
+                    .iter()
+                    .any(|l| l.law_name == *iname && l.status == "proved")
+                    && core.laws.iter().any(|l| {
+                        l.name == *iname
+                            && matches!(l.body, LawBody::Expr(_) | LawBody::ForallVal { .. })
+                            && target_relevant(l)
+                    })
+            })
         }
         LawBody::Runs { .. } => false,
     }

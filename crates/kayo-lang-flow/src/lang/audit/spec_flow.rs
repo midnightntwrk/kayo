@@ -1344,12 +1344,12 @@ fn audit_prepared_driver<'scope>(
     rich_hits.extend(law_eval.active_hits().cloned());
     let mut waiver_universe = active_universe.clone();
     let mut waiver_hits = rich_hits.clone();
-    // Always include all structurally eligible `law_antecedent::<L>` IDs and their dynamic corpus
-    // hits in `waiver_universe`/`waiver_hits` so valid waivers are never falsely rejected as typos
-    // (including under `--no-prove`, Z3 `unknown`/`tool-error`, or Lean-discharged laws) and
-    // already-covered waivers always auto-lapse.
+    // Always include all structurally eligible `law_antecedent::<L>` IDs in `waiver_universe` so
+    // valid waivers are never falsely rejected as typos (including under `--no-prove`, Z3
+    // `unknown`/`tool-error`, or Lean-discharged laws). Only Z3-verified `active_hits()` (already
+    // in `rich_hits`) auto-lapse a waiver, preventing an unwaivable Catch-22 when Z3 returns
+    // `unknown` or did not run while the antecedent's function is called dynamically.
     waiver_universe.extend(law_eval.waiver_universe().cloned());
-    waiver_hits.extend(law_eval.waiver_hits().cloned());
     if let Some(fc) = &fmt_completeness {
         let (fmt_u, fmt_h) = super::fmt_audit::fmt_obligation_universe_and_hits(fc, &fired_rules);
         waiver_universe.extend(fmt_u);
@@ -1799,8 +1799,6 @@ trait AuditAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError>;
 }
 
-/// Evaluates World-2 implication-law non-vacuity (`law_antecedent::<law_name>`) obligations:
-/// every `P(x) ==> Q(x)` law gets an obligation requiring non-vacuity in Z3 AND corpus execution
 /// Structured evaluation of World-2 implication-law antecedent obligations
 /// (`law_antecedent::<law_name>`) across all Z3 states (`proved`, `refuted`, `unknown`,
 /// `tool-error`, `--no-prove`, or `!z3_available`).
@@ -1827,10 +1825,6 @@ impl LawAntecedentEval {
 
     fn waiver_universe(&self) -> impl Iterator<Item = &String> {
         self.eligible.iter()
-    }
-
-    fn waiver_hits(&self) -> impl Iterator<Item = &String> {
-        self.hits.iter()
     }
 
     /// Returns every eligible, unwaived implication law whose antecedent satisfiability Z3 did
@@ -2024,8 +2018,8 @@ fn guard_mcdc_atom_hint(
 
 /// 4-bucket depth-1/depth-2 semantic coverage (waived obligations never shrink `total`).
 struct SemanticCoverageAxis {
-    /// Structurally eligible `law_antecedent::<L>` obligations that were neither dynamically hit
-    /// nor waived when Z3 did not run/complete; strict `non_vacuous` fails closed if non-empty.
+    /// Structurally eligible, unwaived `law_antecedent::<L>` obligations that Z3 did not verify
+    /// (`!proved && !refuted`); strict `non_vacuous` fails closed and emits proof gaps if non-empty.
     unverified_law_antecedents: Vec<String>,
 }
 
@@ -2046,6 +2040,17 @@ impl AuditAxis for SemanticCoverageAxis {
                 self.unverified_law_antecedents.len(),
                 self.unverified_law_antecedents[0]
             ));
+            for uid in self.unverified_law_antecedents.iter().take(20) {
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Proof,
+                    "non-vacuity",
+                    uid.clone(),
+                    format!("Implication law antecedent `{uid}` could not be verified by Z3 (disabled, unavailable, or inconclusive)"),
+                    format!(
+                        "Run with Z3 proofs enabled so `{uid}` is verified non-vacuous, or add an explicit `[[waiver]]` for `{uid}`"
+                    ),
+                ));
+            }
         }
         let show_semantic_cov = coverage.depth >= 2
             || coverage.rule_windows.effective_depth(coverage.depth) >= 2

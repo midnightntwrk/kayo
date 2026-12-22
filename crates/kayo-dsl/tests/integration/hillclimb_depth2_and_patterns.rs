@@ -1103,7 +1103,7 @@ machine M2 {
 }
 law trivial: forall x: Int . x == x;
 law m2_step: forall [s1, s2] in M2::steps . s2.tapes.x >= s1.tapes.x;
-law m2_step_init: true;
+law m2_step_init: M2::init({ x: 0 }).last.tapes.x >= 0;
 law m1_runs: forall [first, .., last] in M1::runs . last.tapes.x >= first.tapes.x;
 query bad_q(src: Str) -> Bool { src == "never-matches" }
 "#;
@@ -2647,8 +2647,16 @@ expect = "refused:fn-requires-failed"
         !rep_no_prove
             .gaps
             .iter()
-            .any(|g| g.id.starts_with("law_antecedent::")),
-        "--no-prove must not emit false law_antecedent gaps: {:?}",
+            .any(|g| g.id.starts_with("law_antecedent::") && g.summary.contains("was never witnessed as true")),
+        "--no-prove must not emit false dynamic coverage law_antecedent gaps: {:?}",
+        rep_no_prove.gaps
+    );
+    assert!(
+        rep_no_prove
+            .gaps
+            .iter()
+            .any(|g| g.id == "law_antecedent::pos_law" && g.summary.contains("could not be verified by Z3")),
+        "strict non_vacuous under --no-prove must surface an actionable proof gap for --next: {:?}",
         rep_no_prove.gaps
     );
 
@@ -3305,8 +3313,10 @@ expect = "ok:int(1)"
         rep_unv.gate_failures
     );
 
-    // 7b. Stale `law_antecedent::pos_law` waiver MUST auto-lapse even under `--no-prove` when `is_pos` IS hit.
+    // 7b. Under `--no-prove`, a `law_antecedent::pos_law` waiver must NOT falsely auto-lapse
+    // solely on `fn_hits` (avoiding an unwaivable Catch-22), and MUST satisfy `unverified_for_strict`.
     // Also verify a Lean-theorem-backed waiver (`law = "M_step_sound"`) is NOT falsely rejected as unknown under `--no-prove`.
+    // Under `run_prove: true` (where Z3 proves `pos_law` non-vacuous and `is_pos` IS hit), it MUST auto-lapse!
     let m_lapsed_and_lean = r#"
 [spec]
 entry = "spec/mini.kayo"
@@ -3329,7 +3339,7 @@ expect = "ok:int(6)"
 [[waiver]]
 scope = "item"
 item = "law_antecedent::pos_law"
-reason = "stale waiver"
+reason = "waived while Z3 disabled"
 law = "pos_law"
 
 [[waiver]]
@@ -3339,7 +3349,7 @@ reason = "lean theorem backed"
 law = "M_step_sound"
 "#;
     std::fs::write(tmp.join("hillclimb.toml"), m_lapsed_and_lean).expect("write m_lapsed_and_lean");
-    let rep_ll = run_audit(
+    let rep_ll_no_prove = run_audit(
         &tmp.join("hillclimb.toml"),
         &AuditOptions {
             legs: vec![CompareLeg::CoreEval],
@@ -3349,22 +3359,42 @@ law = "M_step_sound"
             ..AuditOptions::default()
         },
     )
-    .expect("run_audit lapsed_and_lean");
+    .expect("run_audit lapsed_and_lean no_prove");
     assert!(
-        rep_ll
+        !rep_ll_no_prove
             .gate_failures
             .iter()
-            .any(|f| f.contains("law_antecedent::pos_law") && f.contains("auto-lapsed")),
-        "hit law_antecedent waiver must auto-lapse even under --no-prove: {:?}",
-        rep_ll.gate_failures
+            .any(|f| f.contains("law_antecedent::pos_law")),
+        "waiving unverified law_antecedent under --no-prove must not falsely auto-lapse or fail unverified_for_strict: {:?}",
+        rep_ll_no_prove.gate_failures
     );
     assert!(
-        !rep_ll
+        !rep_ll_no_prove
             .gate_failures
             .iter()
             .any(|f| f.contains("M_step_sound")),
         "emitted Lean theorem `M_step_sound` must not be falsely rejected as unknown under --no-prove: {:?}",
-        rep_ll.gate_failures
+        rep_ll_no_prove.gate_failures
+    );
+
+    let rep_ll_prove = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: true,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit lapsed_and_lean prove");
+    assert!(
+        rep_ll_prove
+            .gate_failures
+            .iter()
+            .any(|f| f.contains("law_antecedent::pos_law") && f.contains("auto-lapsed")),
+        "Z3-proved & hit law_antecedent waiver MUST auto-lapse under --prove: {:?}",
+        rep_ll_prove.gate_failures
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -3637,9 +3667,212 @@ expect = "ok:int(1)"
             && rep_vac
                 .gate_failures
                 .iter()
-                .any(|f| f.contains("could not verify") && f.contains("law_antecedent::vac_law")),
-        "strict non_vacuous must fail closed on unverified vacuous law even when is_pos is hit: {:?}",
-        rep_vac.gate_failures
+                .any(|f| f.contains("could not verify") && f.contains("law_antecedent::vac_law"))
+            && rep_vac
+                .gaps
+                .iter()
+                .any(|g| g.id == "law_antecedent::vac_law"),
+        "strict non_vacuous must fail closed AND emit a GapItem for --next: fails={:?} gaps={:?}",
+        rep_vac.gate_failures,
+        rep_vac.gaps
     );
     let _ = std::fs::remove_dir_all(&tmp);
+
+    // 7. Round 11 Lens A P0-1: `List::fold` hygiene with `Forall`/`Exists` `list_id` referencing `__fold_acc`/`__fold_elem`.
+    let fold_quant_spec = r"
+test t_forall_acc_capture {
+    let __fold_acc = [-1];
+    List::fold([1], [100], |acc @ _, _| if (forall y in __fold_acc. y > 0) { acc } else { [] }) == []
+}
+test t_exists_elem_capture {
+    let __fold_elem = [-1];
+    List::fold([[100]], 0, |_, elem @ _| if (exists y in __fold_elem. y > 0) { 1 } else { 0 }) == 0
+}
+";
+    let fq_core = elaborate_spec(fold_quant_spec).expect("fold_quant_spec");
+    let fq_schema = std::sync::Arc::new(CoverageSchema::from_program(&fq_core));
+    for t in &fq_core.tests {
+        let (out, _) = kayo_dsl::lang::core_eval::eval_test_with_shared_schema(
+            &fq_core,
+            t,
+            &fq_schema,
+            &BTreeMap::new(),
+        );
+        assert!(
+            format!("{out:?}").contains("Bool(true)"),
+            "List::fold quantifier list_id hygiene test `{}` failed: {out:?}",
+            t.name
+        );
+    }
+
+    // 8. Round 11 Lens C P0-1: `lower_emit_expr` must NOT treat `Call`/`Assert` non-scalar emits as unconditionally total.
+    let bad_call_emit = r"
+enum Ev { A }
+fn bomb(v: Int) -> Ev { let _ = 1 / 0; Ev::A }
+machine Bad emits Ev {
+    tapes { x: Int }
+    rule boom { x: v => v, } where { emit bomb(v); }
+}
+law vacuous_call: forall [s1, s2] in Bad::steps . s2.tapes.x == s1.tapes.x;
+";
+    let bad_call_core = elaborate_spec(bad_call_emit).expect("bad_call_emit");
+    let bad_call_rep = prove_core_laws_with_z3(&bad_call_core).expect("prove bad_call");
+    assert_ne!(
+        bad_call_rep.laws[0].status,
+        LawProofStatus::Proved,
+        "vacuous Steps law with `emit bomb(v)` must NOT be Proved: {:?}",
+        bad_call_rep.laws[0]
+    );
+
+    let bad_assert_emit = r"
+enum Ev { A }
+machine Bad2 emits Ev {
+    tapes { x: Int }
+    rule boom { x: v => v, } where { emit { assert(false); Ev::A }; }
+}
+law vacuous_assert: forall [s1, s2] in Bad2::steps . s2.tapes.x == s1.tapes.x;
+";
+    let bad_assert_core = elaborate_spec(bad_assert_emit).expect("bad_assert_emit");
+    let bad_assert_rep = prove_core_laws_with_z3(&bad_assert_core).expect("prove bad_assert");
+    assert_ne!(
+        bad_assert_rep.laws[0].status,
+        LawProofStatus::Proved,
+        "vacuous Steps law with `emit {{ assert false; Ev::A }}` must NOT be Proved: {:?}",
+        bad_assert_rep.laws[0]
+    );
+
+    // 9. Round 11 Lens D P0-1 + P1-1: Z3-`unknown` `List<Int>` implication law with `head_pos` hit
+    // must fail closed without a waiver (emitting a GapItem) and PASS cleanly WITH a waiver (no Catch-22!).
+    let tmp2 = std::env::temp_dir().join(format!(
+        "kayo-round11-z3-unknown-waiver-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp2);
+    std::fs::create_dir_all(tmp2.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp2.join("cases")).expect("mkdir cases");
+    let list_spec = r"
+fn head_pos(xs: List<Int>) -> Bool {
+    match xs {
+        [x, ..] => x > 0,
+        _ => false,
+    }
+}
+fn eval_src(s: Str) -> Bool { head_pos([1]) }
+law list_law: forall xs: List<Int> . { head_pos(xs) ==> (List::len(xs) > 0) };
+";
+    std::fs::write(tmp2.join("spec/mini.kayo"), list_spec).expect("write list_spec");
+    std::fs::write(tmp2.join("cases/ok.txt"), "ok").expect("write ok");
+    let m_list_unwaived = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[coverage]
+depth = 1
+non_vacuous = "strict"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-ok"
+file = "cases/ok.txt"
+expect = "ok:bool(true)"
+"#;
+    std::fs::write(tmp2.join("hillclimb.toml"), m_list_unwaived).expect("write unwaived");
+    let rep_list_unwaived = run_audit(
+        &tmp2.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: true,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit list unwaived");
+    assert!(
+        !rep_list_unwaived.gate_ok
+            && rep_list_unwaived
+                .gaps
+                .iter()
+                .any(|g| g.id == "law_antecedent::list_law"),
+        "Z3-unknown implication law under strict non_vacuous must fail gate and emit GapItem: fails={:?} gaps={:?}",
+        rep_list_unwaived.gate_failures,
+        rep_list_unwaived.gaps
+    );
+
+    let m_list_waived = format!(
+        "{m_list_unwaived}\n[[waiver]]\nscope = \"item\"\nitem = \"law_antecedent::list_law\"\nreason = \"List<Int> outside Z3 scalar fragment\"\nlaw = \"list_law\"\n"
+    );
+    std::fs::write(tmp2.join("hillclimb.toml"), m_list_waived).expect("write waived");
+    let rep_list_waived = run_audit(
+        &tmp2.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: true,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit list waived");
+    assert!(
+        rep_list_waived.gate_ok,
+        "waiving Z3-unknown law_antecedent whose fn is hit must pass gate cleanly (no Catch-22 auto-lapse): {:?}",
+        rep_list_waived.gate_failures
+    );
+    let _ = std::fs::remove_dir_all(&tmp2);
+
+    // 10. Round 12 Lens A P1-1: single-scalar non-ASCII token/comment branches (`※`) paired with a
+    // shadowed ASCII branch (`//` + literal `/`) must NOT emit unsatisfiable `lex_prefix::` obligations.
+    let utf8_lex_spec = r#"
+enum E { Slash, Special(Str) }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Comment = "//[^\n]*|※[^\n]*",
+    Special: Str = "//|※",
+}
+grammar G: L <-> E {
+    "/" <-> E::Slash;
+    Special(s) <-> E::Special(s);
+}
+"#;
+    let utf8_lex_core = elaborate_spec(utf8_lex_spec).expect("utf8_lex_spec");
+    let utf8_schema = CoverageSchema::from_program(&utf8_lex_core);
+    assert!(
+        !utf8_schema
+            .static_grammar_negatives
+            .iter()
+            .any(|id| id == "lex_prefix::G::comment_0" || id == "lex_prefix::G::Special"),
+        "single-scalar non-ASCII branches must not emit unsatisfiable lex_prefix obligations: {:?}",
+        utf8_schema.static_grammar_negatives
+    );
+
+    // 11. Round 12 Lens C P1-1: `lower_emit_expr` on `Expr::If` must NOT emit unconditioned
+    // false-positive bounds warnings when a branch inlines a pure `Call` containing checked arithmetic.
+    let if_inlined_emit_spec = r"
+enum Ev { Val(U8), Max }
+fn inc(x: U8) -> U8 { x + 1 }
+machine SafeEmit emits Ev {
+    tapes { x: U8, }
+    rule step {
+        x: v => v,
+    } where {
+        emit if v < 255 { Ev::Val(inc(v)) } else { Ev::Max };
+    }
+}
+";
+    let if_emit_core = elaborate_spec(if_inlined_emit_spec).expect("if_emit_core");
+    let if_emit_rep = prove_core_laws_with_z3(&if_emit_core).expect("prove if_emit");
+    assert!(
+        !if_emit_rep
+            .bounds_warnings
+            .iter()
+            .any(|w| w.location.contains("SafeEmit::step")),
+        "conditional emit calling inlined inc(v) under v < 255 must not produce a false-positive overflow warning: {:?}",
+        if_emit_rep.bounds_warnings
+    );
 }

@@ -1849,10 +1849,18 @@ impl<'a> Lower<'a> {
             return Some(());
         }
         match ev {
-            Expr::QualCall { args: None, .. } | Expr::Unit(_) => Some(()),
-            Expr::QualCall { args: Some(es), .. } => {
-                for e in es {
-                    self.lower_emit_expr(e, env)?;
+            Expr::Unit(_) | Expr::Var(..) | Expr::Str(..) | Expr::None(_) => Some(()),
+            Expr::QualCall {
+                builtin: None,
+                owner:
+                    Some(super::core_ir::CtorOwner::Enum | super::core_ir::CtorOwner::MachineState),
+                args,
+                ..
+            } => {
+                if let Some(es) = args {
+                    for e in es {
+                        self.lower_emit_expr(e, env)?;
+                    }
                 }
                 Some(())
             }
@@ -1871,15 +1879,43 @@ impl<'a> Lower<'a> {
                 }
                 Some(())
             }
-            Expr::Tuple(a, b, _) => {
+            Expr::Tuple(a, b, _) | Expr::ListCons { head: a, tail: b, .. } => {
                 self.lower_emit_expr(a, env)?;
                 self.lower_emit_expr(b, env)
             }
-            Expr::Some(inner, _) | Expr::Ok(inner, _) | Expr::Err(inner, _) => {
-                self.lower_emit_expr(inner, env)
+            Expr::List(es, _) => {
+                for e in es {
+                    self.lower_emit_expr(e, env)?;
+                }
+                Some(())
             }
-            Expr::Try(..) => None,
-            _ if !has_checked_arithmetic(ev) && !expr_has_try(ev) => Some(()),
+            Expr::Some(inner, _)
+            | Expr::Ok(inner, _)
+            | Expr::Err(inner, _)
+            | Expr::Field { base: inner, .. }
+            | Expr::Coerce { value: inner, .. } => self.lower_emit_expr(inner, env),
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => {
+                self.lower_emit_expr(cond, env)?;
+                // Inspect post-inlining SMT IR updates rather than only pre-inlining AST so
+                // inlined `Call`/`Const` checked ops inside a branch are never pushed
+                // unconditionally without path conditioning on `cond`.
+                let saved_updates = self.query.updates.len();
+                if self.lower_emit_expr(then_br, env).is_none()
+                    || self.lower_emit_expr(else_br, env).is_none()
+                    || self.query.updates[saved_updates..]
+                        .iter()
+                        .any(|(_, e)| smt_expr_has_checked_op(e))
+                {
+                    self.query.updates.truncate(saved_updates);
+                    return None;
+                }
+                Some(())
+            }
             _ => None,
         }
     }
@@ -2303,6 +2339,37 @@ impl Query {
     }
 }
 
+/// Exhaustive check for any checked arithmetic / bitvector operation inside an already-lowered
+/// [`SmtExpr`] (catches ops introduced by inlining `Call`/`Const`/`Let`).
+fn smt_expr_has_checked_op(e: &E) -> bool {
+    match e {
+        E::Arith(Mode::Checked, ..) | E::Bv(Mode::Checked, ..) => true,
+        E::Var(..) | E::IntLit(..) | E::FloatLit(..) | E::BoolLit(_) => false,
+        E::Outcome(es)
+        | E::Apply(_, _, es)
+        | E::Bv(Mode::Wrapping | Mode::Optional, _, _, es) => {
+            es.iter().any(smt_expr_has_checked_op)
+        }
+        E::Exists(_, inner)
+        | E::Not(inner)
+        | E::FloatUnary(_, _, inner)
+        | E::Coerce(_, _, inner) => smt_expr_has_checked_op(inner),
+        E::Optional(opt) => match opt {
+            SmtOption::None(_) => false,
+            SmtOption::Some(inner) | SmtOption::Payload(inner) => smt_expr_has_checked_op(inner),
+        },
+        E::Bits(_, _, a, b)
+        | E::BoolBin(_, a, b)
+        | E::Cmp(_, a, b)
+        | E::Arith(Mode::Wrapping | Mode::Optional, _, _, a, b)
+        | E::FloatBin(_, _, a, b)
+        | E::Let(_, _, a, b) => smt_expr_has_checked_op(a) || smt_expr_has_checked_op(b),
+        E::Ite(c, t, f) => {
+            smt_expr_has_checked_op(c) || smt_expr_has_checked_op(t) || smt_expr_has_checked_op(f)
+        }
+    }
+}
+
 fn has_checked_arithmetic(e: &Expr) -> bool {
     let div_or_rem = matches!(
         e,
@@ -2660,17 +2727,17 @@ pub fn lower_rule_window(
             c.observations = saved_obs;
             c.projected_pattern = saved_proj;
             let added: Vec<E> = c.query.guards.drain(saved_guards_len..).collect();
-            if lowered_earlier {
-                if added.is_empty() {
-                    // Unconditionally enabled earlier rule in the same state completely shadows `r_a`.
-                    c.query.guards.push(E::BoolLit(false));
-                } else {
-                    let mut conj = added[0].clone();
-                    for g in added.into_iter().skip(1) {
-                        conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
-                    }
-                    c.query.guards.push(E::Not(Box::new(conj)));
+            if !lowered_earlier {
+                c.query.functions.truncate(saved_funcs_len);
+            } else if added.is_empty() {
+                // Unconditionally enabled earlier rule in the same state completely shadows `r_a`.
+                c.query.guards.push(E::BoolLit(false));
+            } else {
+                let mut conj = added[0].clone();
+                for g in added.into_iter().skip(1) {
+                    conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
                 }
+                c.query.guards.push(E::Not(Box::new(conj)));
             }
         }
     }
@@ -2828,17 +2895,17 @@ pub fn lower_rule_window(
             c.observations = saved_obs;
             c.projected_pattern = saved_proj;
             let added: Vec<E> = c.query.guards.drain(saved_guards_len..).collect();
-            if lowered_earlier {
-                if added.is_empty() {
-                    // Unconditionally enabled earlier rule in the same state completely shadows `r_b`.
-                    c.query.guards.push(E::BoolLit(false));
-                } else {
-                    let mut conj = added[0].clone();
-                    for g in added.into_iter().skip(1) {
-                        conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
-                    }
-                    c.query.guards.push(E::Not(Box::new(conj)));
+            if !lowered_earlier {
+                c.query.functions.truncate(saved_funcs_len);
+            } else if added.is_empty() {
+                // Unconditionally enabled earlier rule in the same state completely shadows `r_b`.
+                c.query.guards.push(E::BoolLit(false));
+            } else {
+                let mut conj = added[0].clone();
+                for g in added.into_iter().skip(1) {
+                    conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
                 }
+                c.query.guards.push(E::Not(Box::new(conj)));
             }
         }
     }

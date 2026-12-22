@@ -535,7 +535,30 @@ fn collect_pat_idents(pat: &Pat, out: &mut std::collections::BTreeSet<String>) {
     }
 }
 
+fn collect_state_pat_idents(sp: &StatePat, out: &mut std::collections::BTreeSet<String>) {
+    match sp {
+        StatePat::Unit(_) => {}
+        StatePat::Tuple(_, ps) => {
+            for p in ps {
+                collect_pat_idents(p, out);
+            }
+        }
+        StatePat::Struct(_, fs) => {
+            for fp in fs {
+                match fp {
+                    FieldPat::Named(_, p) => collect_pat_idents(p, out),
+                    FieldPat::Shorthand(name) => {
+                        out.insert(name.clone());
+                    }
+                    FieldPat::Rest => {}
+                }
+            }
+        }
+    }
+}
+
 fn collect_expr_idents(expr: &Expr, out: &mut std::collections::BTreeSet<String>) {
+    // Exhaustive match (no `_ =>`) so every identifier/binder field on `ast::Expr` is collected.
     match expr {
         Expr::Var(name, _) | Expr::Call { callee: name, .. } => {
             out.insert(name.clone());
@@ -557,10 +580,65 @@ fn collect_expr_idents(expr: &Expr, out: &mut std::collections::BTreeSet<String>
             out.insert(acc_var.clone());
             out.insert(elem_var.clone());
         }
-        Expr::Forall { var, .. } | Expr::Exists { var, .. } => {
+        Expr::Forall { var, list_id, .. } | Expr::Exists { var, list_id, .. } => {
             out.insert(var.clone());
+            out.insert(list_id.clone());
         }
-        _ => {}
+        Expr::TemporalMatch {
+            s1,
+            mid,
+            s2,
+            clauses,
+            ..
+        } => {
+            out.insert(s1.clone());
+            out.insert(mid.clone());
+            out.insert(s2.clone());
+            for c in clauses {
+                match c {
+                    QueryClause::Let(p, _, _) => collect_pat_idents(p, out),
+                    QueryClause::Requires(..) => {}
+                    QueryClause::RequiresForall { var, list_id, .. } => {
+                        out.insert(var.clone());
+                        out.insert(list_id.clone());
+                    }
+                }
+            }
+        }
+        Expr::MachineRun { handle_arms, .. } => {
+            for arm in handle_arms {
+                collect_state_pat_idents(&arm.state_pat, out);
+            }
+        }
+        Expr::Unconstrained(..)
+        | Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Float(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::None(_)
+        | Expr::Some(..)
+        | Expr::Ok(..)
+        | Expr::Err(..)
+        | Expr::Try(..)
+        | Expr::Discard(..)
+        | Expr::Pipe { .. }
+        | Expr::Tuple(..)
+        | Expr::TupleList(..)
+        | Expr::List(..)
+        | Expr::ListCons { .. }
+        | Expr::QualCall { .. }
+        | Expr::CtorStruct { .. }
+        | Expr::StructLit { .. }
+        | Expr::MachineInit { .. }
+        | Expr::Field { .. }
+        | Expr::MethodCall { .. }
+        | Expr::Unary { .. }
+        | Expr::Binary { .. }
+        | Expr::If { .. }
+        | Expr::Assert { .. }
+        | Expr::HandleEffect { .. } => {}
     }
     super::ast::for_each_expr_child(expr, &mut |child| collect_expr_idents(child, out));
 }

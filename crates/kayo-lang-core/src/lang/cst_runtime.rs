@@ -2679,6 +2679,98 @@ fn compute_formable_merge_hazards(
         .collect()
 }
 
+/// Enumerates `(first_byte, scalar_len, next_state)` for complete RFC-3629-valid UTF-8 scalars
+/// starting at `st` that land in a live non-accepting DFA state. Stops early when `f` returns
+/// `false`. Dead intermediate byte transitions short-circuit immediately so ASCII DFAs execute in
+/// O(128) steps.
+fn for_each_non_accepting_utf8_scalar(
+    dfa: &FastDfa,
+    st: u16,
+    mut f: impl FnMut(u8, u8, u16) -> bool,
+) {
+    let row0 = usize::from(st) * 256;
+    // 1-byte ASCII (0x00..=0x7F).
+    for b0 in 0x00u8..=0x7Fu8 {
+        let s1 = dfa.trans[row0 + usize::from(b0)];
+        if s1 != u16::MAX && !dfa.accept[usize::from(s1)] && !f(b0, 1, s1) {
+            return;
+        }
+    }
+    // 2-byte UTF-8 (0xC2..=0xDF, 0x80..=0xBF).
+    for b0 in 0xC2u8..=0xDFu8 {
+        let s1 = dfa.trans[row0 + usize::from(b0)];
+        if s1 == u16::MAX {
+            continue;
+        }
+        let r1 = usize::from(s1) * 256;
+        for b1 in 0x80u8..=0xBFu8 {
+            let s2 = dfa.trans[r1 + usize::from(b1)];
+            if s2 != u16::MAX && !dfa.accept[usize::from(s2)] && !f(b0, 2, s2) {
+                return;
+            }
+        }
+    }
+    // 3-byte UTF-8 (0xE0..=0xEF).
+    for b0 in 0xE0u8..=0xEFu8 {
+        let s1 = dfa.trans[row0 + usize::from(b0)];
+        if s1 == u16::MAX {
+            continue;
+        }
+        let r1 = usize::from(s1) * 256;
+        let b1_range = match b0 {
+            0xE0 => 0xA0u8..=0xBFu8,
+            0xED => 0x80u8..=0x9Fu8,
+            _ => 0x80u8..=0xBFu8,
+        };
+        for b1 in b1_range {
+            let s2 = dfa.trans[r1 + usize::from(b1)];
+            if s2 == u16::MAX {
+                continue;
+            }
+            let r2 = usize::from(s2) * 256;
+            for b2 in 0x80u8..=0xBFu8 {
+                let s3 = dfa.trans[r2 + usize::from(b2)];
+                if s3 != u16::MAX && !dfa.accept[usize::from(s3)] && !f(b0, 3, s3) {
+                    return;
+                }
+            }
+        }
+    }
+    // 4-byte UTF-8 (0xF0..=0xF4).
+    for b0 in 0xF0u8..=0xF4u8 {
+        let s1 = dfa.trans[row0 + usize::from(b0)];
+        if s1 == u16::MAX {
+            continue;
+        }
+        let r1 = usize::from(s1) * 256;
+        let b1_range = match b0 {
+            0xF0 => 0x90u8..=0xBFu8,
+            0xF4 => 0x80u8..=0x8Fu8,
+            _ => 0x80u8..=0xBFu8,
+        };
+        for b1 in b1_range {
+            let s2 = dfa.trans[r1 + usize::from(b1)];
+            if s2 == u16::MAX {
+                continue;
+            }
+            let r2 = usize::from(s2) * 256;
+            for b2 in 0x80u8..=0xBFu8 {
+                let s3 = dfa.trans[r2 + usize::from(b2)];
+                if s3 == u16::MAX {
+                    continue;
+                }
+                let r3 = usize::from(s3) * 256;
+                for b3 in 0x80u8..=0xBFu8 {
+                    let s4 = dfa.trans[r3 + usize::from(b3)];
+                    if s4 != u16::MAX && !dfa.accept[usize::from(s4)] && !f(b0, 4, s4) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn compute_non_accepting_prefix_tokens(
     table: &LrTable,
     tok_dfas: &[CompiledTokDfa],
@@ -2693,25 +2785,30 @@ fn compute_non_accepting_prefix_tokens(
         let Some(CfgTerm::Tok(name)) = table.cfg.terms.get(tid) else {
             continue;
         };
-        let row0 = usize::from(tok.dfa.start) * 256;
-        let lead_bytes: Vec<u8> = (0x21u8..=0xFFu8)
-            .filter(|&b| {
-                b != 0x7F && {
-                    let next = tok.dfa.trans[row0 + usize::from(b)];
-                    next != u16::MAX && !tok.dfa.accept[usize::from(next)]
+        let mut lead_ascii = Vec::new();
+        let mut has_multibyte_non_accepting = false;
+        for_each_non_accepting_utf8_scalar(&tok.dfa, tok.dfa.start, |b0, len, _| {
+            if len == 1 {
+                if (0x21..=0x7E).contains(&b0) {
+                    lead_ascii.push(b0);
                 }
-            })
-            .collect();
-        if lead_bytes.is_empty() {
+                true
+            } else {
+                has_multibyte_non_accepting = true;
+                false
+            }
+        });
+        if lead_ascii.is_empty() && !has_multibyte_non_accepting {
             continue;
         }
         let unshadowed = table.actions.iter().any(|row| {
             row.contains_key(&tid)
-                && lead_bytes.iter().any(|&b| {
-                    !row.keys().any(|&other| {
-                        other != tid && byte_accepted_by_term(table, tok_dfas, other, b)
-                    })
-                })
+                && (has_multibyte_non_accepting
+                    || lead_ascii.iter().any(|&b| {
+                        !row.keys().any(|&other| {
+                            other != tid && byte_accepted_by_term(table, tok_dfas, other, b)
+                        })
+                    }))
         });
         if unshadowed {
             out.insert(name.clone());
@@ -2721,37 +2818,36 @@ fn compute_non_accepting_prefix_tokens(
         if cs.dfa.find_non_accepting_prefix().is_none() || cs.dfa.accept.is_empty() {
             continue;
         }
-        // Admit any multi-byte comment opener (`/*`, `(*`, `{-`, `<!--`, `«...»`, etc.) that has a
-        // reachable 2-byte non-accepting prefix starting on a non-whitespace byte, OR any comment
-        // with ANY non-whitespace 1-byte non-accepting lead byte unshadowed by valid 1-byte grammar
-        // tokens/literals (handles multi-opener comments like `//[^\n]*|--[^\n]*` & non-ASCII).
-        let mut has_len2_non_accepting = false;
-        let mut any_first_unshadowed = false;
-        for b1 in 0u8..=255u8 {
-            if b1.is_ascii_whitespace() {
-                continue;
+        // Admit any multi-scalar comment opener (`/*`, `(*`, `{-`, `<!--`, `«...»`, etc.) whose
+        // complete valid UTF-8 scalar prefix lands in a non-accepting state on a valid char
+        // boundary, OR any comment with a non-whitespace 1-byte ASCII non-accepting lead byte
+        // unshadowed by valid 1-byte grammar tokens/literals.
+        let mut admit = false;
+        for_each_non_accepting_utf8_scalar(&cs.dfa, cs.dfa.start, |b1, len, s1| {
+            if len == 1 && b1.is_ascii_whitespace() {
+                return true;
             }
-            let s1 = cs.dfa.trans[usize::from(cs.dfa.start) * 256 + usize::from(b1)];
-            if s1 == u16::MAX || cs.dfa.accept[usize::from(s1)] {
-                continue;
+            if len >= 2 {
+                admit = true;
+                return false;
             }
             if !(0..table.cfg.terms.len()).any(|tid| byte_accepted_by_term(table, tok_dfas, tid, b1))
             {
-                any_first_unshadowed = true;
+                admit = true;
+                return false;
             }
-            if !has_len2_non_accepting
-                && (0u8..=255u8).any(|b2| {
-                    let s2 = cs.dfa.trans[usize::from(s1) * 256 + usize::from(b2)];
-                    s2 != u16::MAX && !cs.dfa.accept[usize::from(s2)]
-                })
-            {
-                has_len2_non_accepting = true;
+            let mut has_next_non_accepting = false;
+            for_each_non_accepting_utf8_scalar(&cs.dfa, s1, |_, _, _| {
+                has_next_non_accepting = true;
+                false
+            });
+            if has_next_non_accepting {
+                admit = true;
+                return false;
             }
-            if any_first_unshadowed || has_len2_non_accepting {
-                break;
-            }
-        }
-        if has_len2_non_accepting || any_first_unshadowed {
+            true
+        });
+        if admit {
             out.insert(format!("comment_{idx}"));
         }
     }
