@@ -1,0 +1,12 @@
+name = "foldiboy-spec"
+defaultTargets = ["FoldiboySpec"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[lean_lib]]
+name = "FoldiboySpec"

@@ -1,0 +1,10 @@
+{
+  "challenge_module": "Diamond.Challenge",
+  "solution_module": "Diamond.Solution",
+  "theorem_names": [
+    "OptIR.refines_srcSpec",
+    "BatchedEmu.refines_optIR",
+    "Diamond.end_to_end"
+  ],
+  "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"]
+}

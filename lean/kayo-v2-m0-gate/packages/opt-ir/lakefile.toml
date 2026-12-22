@@ -1,0 +1,21 @@
+name = "opt-ir"
+defaultTargets = ["OptIR"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[require]]
+name = "common-abi"
+path = "../common-abi"
+
+[[require]]
+name = "src-spec"
+path = "../src-spec"
+
+[[lean_lib]]
+name = "OptIR"
+roots = ["OptIR.Pass", "OptIR.Spec", "OptIR.Proofs"]

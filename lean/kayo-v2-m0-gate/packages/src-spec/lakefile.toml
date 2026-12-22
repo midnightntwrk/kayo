@@ -1,0 +1,16 @@
+name = "src-spec"
+defaultTargets = ["SrcSpec"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[require]]
+name = "common-abi"
+path = "../common-abi"
+
+[[lean_lib]]
+name = "SrcSpec"

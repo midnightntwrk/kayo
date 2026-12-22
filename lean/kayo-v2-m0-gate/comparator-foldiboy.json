@@ -1,0 +1,12 @@
+{
+  "challenge_module": "FoldiboyGate.Challenge",
+  "solution_module": "FoldiboyGate.Solution",
+  "theorem_names": [
+    "Foldiboy.batched_refines_hardware",
+    "Foldiboy.event_before_trap",
+    "Foldiboy.loose_abort_sim_rejected",
+    "Foldiboy.boot_trap_adequate",
+    "Foldiboy.boot_halt_adequate"
+  ],
+  "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"]
+}

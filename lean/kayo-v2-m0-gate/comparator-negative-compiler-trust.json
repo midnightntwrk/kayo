@@ -1,0 +1,6 @@
+{
+  "challenge_module": "Negative.Challenge",
+  "solution_module": "Negative.CompilerTrust",
+  "theorem_names": ["Negative.compiler_trust"],
+  "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"]
+}

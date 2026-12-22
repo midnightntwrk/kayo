@@ -1,0 +1,6 @@
+{
+  "challenge_module": "FoldiboyGate.Challenge",
+  "solution_module": "Negative.Drift",
+  "theorem_names": ["Foldiboy.batched_refines_hardware"],
+  "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"]
+}

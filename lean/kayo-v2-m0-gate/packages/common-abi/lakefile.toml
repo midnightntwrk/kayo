@@ -1,0 +1,12 @@
+name = "common-abi"
+defaultTargets = ["CommonAbi"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[lean_lib]]
+name = "CommonAbi"

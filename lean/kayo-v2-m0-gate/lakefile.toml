@@ -1,0 +1,61 @@
+name = "kayo-v2-m0-gate"
+defaultTargets = ["FoldiboyGate", "DiamondGate", "m0-gate-plausible"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../kayo-prelude"
+
+[[require]]
+name = "kayo-plausible"
+path = "../kayo-plausible"
+
+[[require]]
+name = "foldiboy-spec"
+path = "packages/foldiboy-spec"
+
+[[require]]
+name = "foldiboy-batched"
+path = "packages/foldiboy-batched"
+
+[[require]]
+name = "common-abi"
+path = "packages/common-abi"
+
+[[require]]
+name = "src-spec"
+path = "packages/src-spec"
+
+[[require]]
+name = "opt-ir"
+path = "packages/opt-ir"
+
+[[require]]
+name = "batched-emu"
+path = "packages/batched-emu"
+
+[[lean_lib]]
+name = "FoldiboyGate"
+roots = ["FoldiboyGate.Solution", "FoldiboyGate.Gen"]
+
+[[lean_lib]]
+name = "FoldiboyChallenge"
+roots = ["FoldiboyGate.Challenge"]
+
+[[lean_lib]]
+name = "DiamondGate"
+roots = ["Diamond.Solution", "Diamond.Gen"]
+
+[[lean_lib]]
+name = "DiamondChallenge"
+roots = ["Diamond.Challenge"]
+
+[[lean_lib]]
+name = "Negative"
+roots = ["Negative.Challenge", "Negative.Drift", "Negative.CompilerTrust"]
+
+[[lean_exe]]
+name = "m0-gate-plausible"
+root = "Main"

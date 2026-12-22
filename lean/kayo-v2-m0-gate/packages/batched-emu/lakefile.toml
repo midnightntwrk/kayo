@@ -1,0 +1,21 @@
+name = "batched-emu"
+defaultTargets = ["BatchedEmu"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[require]]
+name = "common-abi"
+path = "../common-abi"
+
+[[require]]
+name = "opt-ir"
+path = "../opt-ir"
+
+[[lean_lib]]
+name = "BatchedEmu"
+roots = ["BatchedEmu.Impl", "BatchedEmu.Proofs"]

@@ -1,0 +1,17 @@
+name = "foldiboy-batched"
+defaultTargets = ["FoldiboyBatched"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[require]]
+name = "foldiboy-spec"
+path = "../foldiboy-spec"
+
+[[lean_lib]]
+name = "FoldiboyBatched"
+roots = ["FoldiboyBatched.Impl", "FoldiboyBatched.Proofs"]
