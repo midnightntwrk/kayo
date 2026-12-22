@@ -11,20 +11,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kayo_cas_core::ContentDigest;
+use kayo_cas_core::v2::{EdgeSet, ImportPin};
 use serde::{Deserialize, Serialize};
 
+use crate::lang::ast::ConstNatExpr;
 use crate::lang::core_ir::{
     BinaryMode, BitField, BuiltinOp, CoreAbiRuleSig, CoreConst, CoreGenericParam, CoreGrammar,
-    CoreGrammarRule, CoreLawGroup, CoreMachine, CoreRefinement, CoreRelation, CoreUseLawGroup,
-    CoreUsingLawGroup, IfaceKind,
-    CoreNonTerm, CoreProgram, CoreProgramData, CoreTape, CoreTokenSpec, CoreTy, CtorOwner, DeclKey,
-    DeclNamespace,
-    EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, GrammarItem, GrammarRhs, GrammarSourceKind,
-    HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody, LawDecl, MappingArm, MappingDecl,
-    Param, Pat, QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff,
-    TestDecl, TryKind, TypeExpr, VarId, VariantDecl, VariantKind, WhereClause,
+    CoreGrammarRule, CoreLawGroup, CoreMachine, CoreNonTerm, CoreProgram, CoreProgramData,
+    CoreRefinement, CoreRelation, CoreTape, CoreTokenSpec, CoreTy, CoreUseLawGroup,
+    CoreUsingLawGroup, CtorOwner, DeclKey, DeclNamespace, EnumDecl, Expr, FieldDecl, FieldPat,
+    FnDecl, GrammarItem, GrammarRhs, GrammarSourceKind, HandleArm, HookBind, HookDecl, HookFnSig,
+    IfaceKind, IntWidth, LawBody, LawDecl, MappingArm, MappingDecl, Param, Pat, QueryClause,
+    QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl, TryKind, TypeExpr,
+    VarId, VariantDecl, VariantKind, WhereClause,
 };
-use crate::lang::ast::ConstNatExpr;
 use crate::lang::hash::{CanonEncode as _, CanonSink};
 
 /// Schema version of canonical Core-IR framing.
@@ -53,13 +53,94 @@ pub struct DefDigest {
     pub transitive: ContentDigest,
 }
 
+/// Package-qualified provenance of one World-1 declaration.
+///
+/// `pkg` is the dependency package name for declarations loaded through `import pkg::mod::{..}`,
+/// and [`QualKey::ROOT_PKG`] (the empty string) for declarations of the package being compiled.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct QualKey {
+    /// Owning package (empty for the root package).
+    pub pkg: String,
+    /// Owning module inside `pkg`.
+    pub module: String,
+    /// Declaration namespace.
+    pub ns: DeclNamespace,
+    /// Declaration name.
+    pub name: String,
+}
+
+impl QualKey {
+    /// Package identifier of declarations owned by the package being compiled.
+    pub const ROOT_PKG: &'static str = "";
+
+    /// Splits a loader module identifier (`"mod"` or `"pkg::mod"`) into `(pkg, mod)`.
+    #[must_use]
+    pub fn split_module_id(module_id: &str) -> (&str, &str) {
+        module_id
+            .split_once("::")
+            .unwrap_or((Self::ROOT_PKG, module_id))
+    }
+
+    /// Builds the provenance of `key` owned by loader module `module_id`.
+    #[must_use]
+    pub fn from_module_id(module_id: &str, key: &DeclKey) -> Self {
+        let (pkg, module) = Self::split_module_id(module_id);
+        Self {
+            pkg: pkg.to_owned(),
+            module: module.to_owned(),
+            ns: key.0,
+            name: key.1.clone(),
+        }
+    }
+
+    /// Package-relative declaration path used as [`ImportPin::decl_path`]
+    /// (`<module>::<name>#<namespace>`).
+    #[must_use]
+    pub fn decl_path(&self) -> String {
+        format!("{}::{}#{}", self.module, self.name, namespace_tag(self.ns))
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+const fn namespace_tag(ns: DeclNamespace) -> &'static str {
+    match ns {
+        DeclNamespace::Constant => "const",
+        DeclNamespace::Value => "fn",
+        DeclNamespace::Query => "query",
+        DeclNamespace::Type => "type",
+        DeclNamespace::Machine => "machine",
+        DeclNamespace::Grammar => "grammar",
+        DeclNamespace::Mapping => "mapping",
+        DeclNamespace::Law => "law",
+        DeclNamespace::Effect => "effect",
+        DeclNamespace::Tapes => "tapes",
+        DeclNamespace::Tokens => "tokens",
+        DeclNamespace::Abi => "abi",
+        DeclNamespace::Refinement => "refinement",
+        DeclNamespace::LawGroup => "law_group",
+        DeclNamespace::Relation => "relation",
+    }
+}
+
+/// Typed out-edges of one declaration.
+pub type TypedDeps = BTreeMap<DeclKey, EdgeSet>;
+
 /// Complete per-declaration Merkle-SCC digest table and dependency graph for a [`CoreProgram`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoreDigestTable {
     /// Stratified [`DefDigest`] per World-1 declaration key.
     pub defs: BTreeMap<DeclKey, DefDigest>,
-    /// Direct World-1 dependencies (`decl -> {referenced World-1 decls}`).
+    /// Direct World-1 dependencies (`decl -> {referenced World-1 decls}`); always the key set of
+    /// [`Self::typed_deps`].
     pub direct_deps: BTreeMap<DeclKey, BTreeSet<DeclKey>>,
+    /// Typed direct World-1 dependencies (`decl -> {referenced decl -> EdgeSet}`).
+    ///
+    /// A hook named only in a header or `abi` row carries [`EdgeSet::HOOK_IFACE`]; only an actual
+    /// `Effect::op(..)` call carries [`EdgeSet::HOOK_EXEC`], so executable hooks never reach pure
+    /// consumers through signature mentions.
+    pub typed_deps: BTreeMap<DeclKey, TypedDeps>,
+    /// Package-qualified provenance of every World-1 declaration.
+    pub qual_keys: BTreeMap<DeclKey, QualKey>,
     /// Generated functions without their own source coverage obligations.
     pub synthesized_fns: BTreeSet<String>,
     /// Order-independent, alpha-invariant World-1 program digest derived from all `defs`.
@@ -71,6 +152,129 @@ impl CoreDigestTable {
     #[must_use]
     pub fn get(&self, key: &DeclKey) -> Option<&DefDigest> {
         self.defs.get(key)
+    }
+
+    /// Returns the typed edge set from `from` to `to` (empty when `from` does not reference `to`).
+    #[must_use]
+    pub fn edge(&self, from: &DeclKey, to: &DeclKey) -> EdgeSet {
+        self.typed_deps
+            .get(from)
+            .and_then(|deps| deps.get(to))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Computes every declaration reachable from `roots` through edges intersecting `mask`,
+    /// returning the union of the incoming edge kinds that reached each declaration (roots that
+    /// exist in the table map to the empty set unless also reached through an edge).
+    #[must_use]
+    pub fn reach(&self, roots: &[DeclKey], mask: EdgeSet) -> BTreeMap<DeclKey, EdgeSet> {
+        let mut reached: BTreeMap<DeclKey, EdgeSet> = BTreeMap::new();
+        let mut stack: Vec<DeclKey> = Vec::new();
+        for root in roots {
+            if self.defs.contains_key(root) && !reached.contains_key(root) {
+                reached.insert(root.clone(), EdgeSet::empty());
+                stack.push(root.clone());
+            }
+        }
+        while let Some(key) = stack.pop() {
+            let Some(deps) = self.typed_deps.get(&key) else {
+                continue;
+            };
+            for (dep, edges) in deps {
+                let used = edges.intersection(mask);
+                if used.is_empty() {
+                    continue;
+                }
+                if let Some(seen) = reached.get_mut(dep) {
+                    *seen |= used;
+                } else {
+                    reached.insert(dep.clone(), used);
+                    stack.push(dep.clone());
+                }
+            }
+        }
+        reached
+    }
+
+    /// Package-qualified provenance of `key`.
+    #[must_use]
+    pub fn qual_key(&self, key: &DeclKey) -> Option<&QualKey> {
+        self.qual_keys.get(key)
+    }
+
+    /// Deterministic per-declaration [`ImportPin`]s for every declaration owned by package
+    /// `pkg_id` that `roots` depend on.
+    ///
+    /// Roots are used through `IFACE | SEM`. A declaration reached only through
+    /// interface edges (`IFACE`, `HOOK_IFACE`) contributes only its interface-level out-edges
+    /// and is pinned by interface digest alone; any other incoming edge pins its semantic digest
+    /// too and follows all of its out-edges except `TEST` and `IMPORT_ALL`. Declarations of
+    /// `pkg_id` that no root reaches (unused functions, ambient laws, unused hooks) never
+    /// produce a pin, so editing them leaves every [`kayo_cas_core::v2::JudgeKey`] unchanged.
+    /// The result is sorted by `decl_path`, and is empty for [`QualKey::ROOT_PKG`]: the package
+    /// being compiled is never imported.
+    #[must_use]
+    pub fn import_pins_for(&self, roots: &[DeclKey], pkg_id: &str) -> Vec<ImportPin> {
+        if pkg_id == QualKey::ROOT_PKG {
+            return Vec::new();
+        }
+        let iface_only = EdgeSet::IFACE | EdgeSet::HOOK_IFACE;
+        let iface_follow = EdgeSet::IFACE | EdgeSet::HOOK_IFACE | EdgeSet::CONFORM;
+        let never = EdgeSet::TEST | EdgeSet::IMPORT_ALL;
+        let mut incoming: BTreeMap<&DeclKey, EdgeSet> = BTreeMap::new();
+        let mut stack: Vec<&DeclKey> = Vec::new();
+        for root in roots {
+            if let Some((key, _)) = self.defs.get_key_value(root) {
+                let entry = incoming.entry(key).or_default();
+                *entry |= EdgeSet::IFACE | EdgeSet::SEM;
+                stack.push(key);
+            }
+        }
+        while let Some(key) = stack.pop() {
+            let into = incoming.get(key).copied().unwrap_or_default();
+            let full = !iface_only.contains(into);
+            let Some(deps) = self.typed_deps.get(key) else {
+                continue;
+            };
+            for (dep, edges) in deps {
+                let mut used = EdgeSet::from_bits_truncate(edges.bits() & !never.bits());
+                if !full {
+                    used = used.intersection(iface_follow);
+                }
+                if used.is_empty() {
+                    continue;
+                }
+                let Some((dep_key, _)) = self.defs.get_key_value(dep) else {
+                    continue;
+                };
+                let slot = incoming.entry(dep_key).or_default();
+                let before = *slot;
+                *slot |= used;
+                if *slot != before {
+                    stack.push(dep_key);
+                }
+            }
+        }
+        let mut pins: Vec<ImportPin> = incoming
+            .into_iter()
+            .filter_map(|(key, edges)| {
+                let qual = self.qual_keys.get(key)?;
+                if qual.pkg != pkg_id || edges.is_empty() {
+                    return None;
+                }
+                let digest = self.defs.get(key)?;
+                Some(ImportPin {
+                    pkg_id: pkg_id.to_owned(),
+                    decl_path: qual.decl_path(),
+                    def_interface: digest.interface,
+                    def_semantic: (!iface_only.contains(edges)).then_some(digest.semantic),
+                    edges,
+                })
+            })
+            .collect();
+        pins.sort_by(|a, b| a.decl_path.cmp(&b.decl_path));
+        pins
     }
 
     /// Computes the set of all World-1 declarations transitively reachable from `roots`.
@@ -130,10 +334,10 @@ impl CoreDigestTable {
 pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
     let known = known_decl_keys(program);
     let mut local_digests: BTreeMap<DeclKey, (ContentDigest, ContentDigest)> = BTreeMap::new();
-    let mut direct_deps: BTreeMap<DeclKey, BTreeSet<DeclKey>> = BTreeMap::new();
+    let mut typed_deps: BTreeMap<DeclKey, TypedDeps> = BTreeMap::new();
     let mut put = |(key, (iface, sem, deps)): (DeclKey, LocalDeclEntry)| {
         local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        typed_deps.insert(key, deps);
     };
 
     for s in &program.structs {
@@ -185,23 +389,25 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
         put(REFINEMENT_HASHERS.entry(&r.name, r, &known));
     }
 
-    finish_digest_table(program, &local_digests, direct_deps)
+    finish_digest_table(program, &local_digests, typed_deps)
 }
 
-type LocalDeclEntry = (ContentDigest, ContentDigest, BTreeSet<DeclKey>);
+type LocalDeclEntry = (ContentDigest, ContentDigest, TypedDeps);
 
 struct DeclHashers<T> {
     ns: DeclNamespace,
+    edge: EdgeSet,
     interface: fn(&mut CanonSink, &T),
     semantic: fn(&mut CanonSink, &T),
-    deps: fn(&T, &BTreeSet<DeclKey>, &mut BTreeSet<DeclKey>),
+    deps: fn(&T, &mut DepSink<'_>),
 }
 
 impl<T> DeclHashers<T> {
     fn entry(&self, name: &str, decl: &T, known: &BTreeSet<DeclKey>) -> (DeclKey, LocalDeclEntry) {
         let key = (self.ns, name.to_owned());
-        let mut deps = BTreeSet::new();
-        (self.deps)(decl, known, &mut deps);
+        let mut sink = DepSink::new(known, self.edge);
+        (self.deps)(decl, &mut sink);
+        let mut deps = sink.out;
         deps.remove(&key);
         let iface = hash_interface(|sink| (self.interface)(sink, decl));
         let sem = hash_semantic(|sink| (self.semantic)(sink, decl));
@@ -211,84 +417,98 @@ impl<T> DeclHashers<T> {
 
 const STRUCT_HASHERS: DeclHashers<StructDecl> = DeclHashers {
     ns: DeclNamespace::Type,
+    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
     interface: encode_struct_decl,
     semantic: encode_struct_decl,
     deps: collect_struct_deps,
 };
 const ENUM_HASHERS: DeclHashers<EnumDecl> = DeclHashers {
     ns: DeclNamespace::Type,
+    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
     interface: encode_enum_decl,
     semantic: encode_enum_decl,
     deps: collect_enum_deps,
 };
 const CONST_HASHERS: DeclHashers<CoreConst> = DeclHashers {
     ns: DeclNamespace::Constant,
+    edge: EdgeSet::SEM,
     interface: encode_const_interface,
     semantic: encode_const_semantic,
     deps: collect_const_deps,
 };
 const HOOK_HASHERS: DeclHashers<HookDecl> = DeclHashers {
     ns: DeclNamespace::Effect,
+    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
     interface: encode_hook_interface,
     semantic: encode_hook_semantic,
     deps: collect_hook_deps,
 };
 const FN_HASHERS: DeclHashers<FnDecl> = DeclHashers {
     ns: DeclNamespace::Value,
+    edge: EdgeSet::SEM,
     interface: encode_fn_interface,
     semantic: encode_fn_semantic,
     deps: collect_fn_deps,
 };
 const MAPPING_HASHERS: DeclHashers<MappingDecl> = DeclHashers {
     ns: DeclNamespace::Mapping,
+    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
     interface: encode_mapping_interface,
     semantic: encode_mapping_semantic,
     deps: collect_mapping_deps,
 };
 const GRAMMAR_HASHERS: DeclHashers<CoreGrammar> = DeclHashers {
     ns: DeclNamespace::Grammar,
+    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
     interface: encode_grammar_interface,
     semantic: encode_grammar_semantic,
     deps: collect_grammar_deps,
 };
 const MACHINE_HASHERS: DeclHashers<CoreMachine> = DeclHashers {
     ns: DeclNamespace::Machine,
+    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
     interface: encode_machine_interface,
     semantic: encode_machine_semantic,
     deps: collect_machine_deps,
 };
 const LAW_HASHERS: DeclHashers<LawDecl> = DeclHashers {
     ns: DeclNamespace::Law,
+    edge: EdgeSet::SEM,
     interface: encode_law_interface,
     semantic: encode_law_semantic,
     deps: collect_law_deps,
 };
 const ABI_HASHERS: DeclHashers<HookDecl> = DeclHashers {
     ns: DeclNamespace::Abi,
+    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
     interface: encode_hook_interface,
     semantic: encode_hook_semantic,
     deps: collect_hook_deps,
 };
 const LAW_GROUP_HASHERS: DeclHashers<CoreLawGroup> = DeclHashers {
     ns: DeclNamespace::LawGroup,
+    edge: EdgeSet::SEM,
     interface: encode_law_group_interface,
     semantic: encode_law_group_semantic,
     deps: collect_law_group_deps,
 };
 const USE_LAW_GROUP_HASHERS: DeclHashers<CoreUseLawGroup> = DeclHashers {
     ns: DeclNamespace::LawGroup,
+    edge: EdgeSet::LAW_USE,
     interface: encode_use_law_group,
     semantic: encode_use_law_group,
-    deps: |_, _, _| {},
+    deps: |_, _| {},
 };
 const RELATION_HASHERS: DeclHashers<CoreRelation> = DeclHashers {
     ns: DeclNamespace::Relation,
+    edge: EdgeSet::IFACE.union(EdgeSet::SEM),
     interface: encode_relation,
     semantic: encode_relation,
     deps: collect_relation_deps,
 };
 const REFINEMENT_HASHERS: DeclHashers<CoreRefinement> = DeclHashers {
     ns: DeclNamespace::Refinement,
+    edge: EdgeSet::SEM,
     interface: encode_refinement_interface,
     semantic: encode_refinement_semantic,
     deps: collect_refinement_deps,
@@ -320,20 +540,76 @@ fn known_decl_keys(program: &CoreProgramData) -> BTreeSet<DeclKey> {
         out.extend(names.map(|n| (ns, n.clone())));
     }
     let mut known = BTreeSet::new();
-    add(&mut known, DeclNamespace::Type, program.structs.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Type, program.enums.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Constant, program.consts.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Effect, program.hooks.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Value, program.fns.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Mapping, program.mappings.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Grammar, program.grammars.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Machine, program.machines.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Law, program.laws.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Abi, program.abis.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::LawGroup, program.law_groups.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::LawGroup, program.use_law_groups.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Relation, program.relations.iter().map(|d| &d.name));
-    add(&mut known, DeclNamespace::Refinement, program.refinements.iter().map(|d| &d.name));
+    add(
+        &mut known,
+        DeclNamespace::Type,
+        program.structs.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Type,
+        program.enums.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Constant,
+        program.consts.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Effect,
+        program.hooks.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Value,
+        program.fns.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Mapping,
+        program.mappings.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Grammar,
+        program.grammars.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Machine,
+        program.machines.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Law,
+        program.laws.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Abi,
+        program.abis.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::LawGroup,
+        program.law_groups.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::LawGroup,
+        program.use_law_groups.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Relation,
+        program.relations.iter().map(|d| &d.name),
+    );
+    add(
+        &mut known,
+        DeclNamespace::Refinement,
+        program.refinements.iter().map(|d| &d.name),
+    );
     known
 }
 
@@ -342,6 +618,10 @@ fn known_decl_keys(program: &CoreProgramData) -> BTreeSet<DeclKey> {
 /// Declarations present on only one side are reported too,
 /// so an empty result means every World-1 declaration is structurally unchanged.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one structural diff per World-1 namespace"
+)]
 pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeSet<DeclKey> {
     fn diff<T: PartialEq>(
         ns: DeclNamespace,
@@ -364,20 +644,104 @@ pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeS
         }
     }
     let mut out = BTreeSet::new();
-    diff(DeclNamespace::Type, &old.structs, &new.structs, |d| &d.name, &mut out);
-    diff(DeclNamespace::Type, &old.enums, &new.enums, |d| &d.name, &mut out);
-    diff(DeclNamespace::Constant, &old.consts, &new.consts, |d| &d.name, &mut out);
-    diff(DeclNamespace::Effect, &old.hooks, &new.hooks, |d| &d.name, &mut out);
-    diff(DeclNamespace::Value, &old.fns, &new.fns, |d| &d.name, &mut out);
-    diff(DeclNamespace::Mapping, &old.mappings, &new.mappings, |d| &d.name, &mut out);
-    diff(DeclNamespace::Grammar, &old.grammars, &new.grammars, |d| &d.name, &mut out);
-    diff(DeclNamespace::Machine, &old.machines, &new.machines, |d| &d.name, &mut out);
-    diff(DeclNamespace::Law, &old.laws, &new.laws, |d| &d.name, &mut out);
-    diff(DeclNamespace::Abi, &old.abis, &new.abis, |d| &d.name, &mut out);
-    diff(DeclNamespace::LawGroup, &old.law_groups, &new.law_groups, |d| &d.name, &mut out);
-    diff(DeclNamespace::LawGroup, &old.use_law_groups, &new.use_law_groups, |d| &d.name, &mut out);
-    diff(DeclNamespace::Relation, &old.relations, &new.relations, |d| &d.name, &mut out);
-    diff(DeclNamespace::Refinement, &old.refinements, &new.refinements, |d| &d.name, &mut out);
+    diff(
+        DeclNamespace::Type,
+        &old.structs,
+        &new.structs,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Type,
+        &old.enums,
+        &new.enums,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Constant,
+        &old.consts,
+        &new.consts,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Effect,
+        &old.hooks,
+        &new.hooks,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Value,
+        &old.fns,
+        &new.fns,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Mapping,
+        &old.mappings,
+        &new.mappings,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Grammar,
+        &old.grammars,
+        &new.grammars,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Machine,
+        &old.machines,
+        &new.machines,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Law,
+        &old.laws,
+        &new.laws,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Abi,
+        &old.abis,
+        &new.abis,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::LawGroup,
+        &old.law_groups,
+        &new.law_groups,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::LawGroup,
+        &old.use_law_groups,
+        &new.use_law_groups,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Relation,
+        &old.relations,
+        &new.relations,
+        |d| &d.name,
+        &mut out,
+    );
+    diff(
+        DeclNamespace::Refinement,
+        &old.refinements,
+        &new.refinements,
+        |d| &d.name,
+        &mut out,
+    );
     out
 }
 
@@ -401,7 +765,9 @@ fn local_decl_entry(
         DeclNamespace::Effect => {
             HOOK_HASHERS.entry(name, find(&program.hooks, name, |d| &d.name)?, known)
         }
-        DeclNamespace::Value => FN_HASHERS.entry(name, find(&program.fns, name, |d| &d.name)?, known),
+        DeclNamespace::Value => {
+            FN_HASHERS.entry(name, find(&program.fns, name, |d| &d.name)?, known)
+        }
         DeclNamespace::Mapping => {
             MAPPING_HASHERS.entry(name, find(&program.mappings, name, |d| &d.name)?, known)
         }
@@ -411,8 +777,12 @@ fn local_decl_entry(
         DeclNamespace::Machine => {
             MACHINE_HASHERS.entry(name, find(&program.machines, name, |d| &d.name)?, known)
         }
-        DeclNamespace::Law => LAW_HASHERS.entry(name, find(&program.laws, name, |d| &d.name)?, known),
-        DeclNamespace::Abi => ABI_HASHERS.entry(name, find(&program.abis, name, |d| &d.name)?, known),
+        DeclNamespace::Law => {
+            LAW_HASHERS.entry(name, find(&program.laws, name, |d| &d.name)?, known)
+        }
+        DeclNamespace::Abi => {
+            ABI_HASHERS.entry(name, find(&program.abis, name, |d| &d.name)?, known)
+        }
         DeclNamespace::LawGroup => match find(&program.law_groups, name, |d| &d.name) {
             Some(g) => LAW_GROUP_HASHERS.entry(name, g, known),
             None => USE_LAW_GROUP_HASHERS.entry(
@@ -455,22 +825,28 @@ pub fn compute_digest_table_delta(
         .iter()
         .map(|(k, d)| (k.clone(), (d.interface, d.semantic)))
         .collect();
-    let mut direct_deps = old.direct_deps.clone();
+    let mut typed_deps = old.typed_deps.clone();
     for key in changed {
         let (iface, sem, deps) = local_decl_entry(program, key, &known)?;
-        if local_digests.get(key).is_none_or(|(old_iface, _)| *old_iface != iface) {
+        if local_digests
+            .get(key)
+            .is_none_or(|(old_iface, _)| *old_iface != iface)
+        {
             return None;
         }
         local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key.clone(), deps);
+        typed_deps.insert(key.clone(), deps);
     }
-    let table = finish_digest_table(program, &local_digests, direct_deps);
+    let table = finish_digest_table(program, &local_digests, typed_deps);
     debug_assert!(
         {
             let dependents = old.reverse_closure(changed);
             table.defs.iter().all(|(k, d)| {
                 dependents.contains(k)
-                    || old.defs.get(k).is_some_and(|o| o.transitive == d.transitive)
+                    || old
+                        .defs
+                        .get(k)
+                        .is_some_and(|o| o.transitive == d.transitive)
             })
         },
         "a transitive digest moved outside the reverse-dependency closure of the edit"
@@ -481,8 +857,12 @@ pub fn compute_digest_table_delta(
 fn finish_digest_table(
     program: &CoreProgramData,
     local_digests: &BTreeMap<DeclKey, (ContentDigest, ContentDigest)>,
-    direct_deps: BTreeMap<DeclKey, BTreeSet<DeclKey>>,
+    typed_deps: BTreeMap<DeclKey, TypedDeps>,
 ) -> CoreDigestTable {
+    let direct_deps: BTreeMap<DeclKey, BTreeSet<DeclKey>> = typed_deps
+        .iter()
+        .map(|(key, deps)| (key.clone(), deps.keys().cloned().collect()))
+        .collect();
     let keys: Vec<DeclKey> = local_digests.keys().cloned().collect();
     let key_to_idx: BTreeMap<&DeclKey, usize> = keys
         .iter()
@@ -505,7 +885,8 @@ fn finish_digest_table(
     }
 
     let (scc_of, sccs) = kosaraju_scc(n, &adj, &rev_adj);
-    let mut scc_digest: Vec<ContentDigest> = vec![ContentDigest::from_bytes([0_u8; 32]); sccs.len()];
+    let mut scc_digest: Vec<ContentDigest> =
+        vec![ContentDigest::from_bytes([0_u8; 32]); sccs.len()];
     let mut scc_rep: Vec<usize> = vec![0; sccs.len()];
     for (scc_idx, members) in sccs.iter().enumerate() {
         scc_rep[scc_idx] = members.iter().copied().min().unwrap_or(0);
@@ -545,9 +926,16 @@ fn finish_digest_table(
 
     let world1_digest = hash_world1_program(&defs);
 
+    let qual_keys = defs
+        .keys()
+        .map(|key| (key.clone(), qual_key_of(program, key)))
+        .collect();
+
     CoreDigestTable {
         defs,
         direct_deps,
+        typed_deps,
+        qual_keys,
         synthesized_fns: program
             .fns
             .iter()
@@ -556,6 +944,28 @@ fn finish_digest_table(
             .collect(),
         world1_digest,
     }
+}
+
+/// Provenance of `key` from the loader's module ownership; synthesized `mapping` / `grammar`
+/// callables inherit the module of their generating declaration.
+fn qual_key_of(program: &CoreProgramData, key: &DeclKey) -> QualKey {
+    let owner = program.decl_modules.get(key.0, &key.1).or_else(|| {
+        if key.0 != DeclNamespace::Value {
+            return None;
+        }
+        program
+            .fns
+            .iter()
+            .find(|f| f.name == key.1)
+            .and_then(|f| match &f.origin {
+                crate::lang::core_ir::FnOrigin::Mapping { mapping, .. } => {
+                    program.decl_modules.get(DeclNamespace::Mapping, mapping)
+                }
+                crate::lang::core_ir::FnOrigin::Source
+                | crate::lang::core_ir::FnOrigin::Synthesized => None,
+            })
+    });
+    QualKey::from_module_id(owner.map_or("main", String::as_str), key)
 }
 
 #[inline(never)]
@@ -706,7 +1116,9 @@ pub fn collect_observer_refs<'a>(
             }
             DeclNamespace::Law => {
                 if let Some(law) = core.laws.iter().find(|l| l.name == key.1) {
-                    collect_law_deps(law, known, &mut pending);
+                    let mut sink = DepSink::new(known, EdgeSet::TEST);
+                    collect_law_deps(law, &mut sink);
+                    pending.extend(sink.into_keys());
                 }
             }
             _ => {}
@@ -722,15 +1134,15 @@ pub fn collect_test_direct_refs(
     test: &TestDecl,
     known_keys: &BTreeSet<DeclKey>,
 ) -> BTreeSet<DeclKey> {
-    let mut deps = BTreeSet::new();
+    let mut deps = DepSink::new(known_keys, EdgeSet::TEST);
     let TestDecl {
         name: _,
         hook_binds,
         body,
     } = test;
-    collect_hook_binds_deps(hook_binds, known_keys, &mut deps);
-    collect_expr_deps(body, known_keys, &mut deps);
-    deps
+    collect_hook_binds_deps(hook_binds, &mut deps);
+    collect_expr_deps(body, &mut deps);
+    deps.into_keys()
 }
 
 /// Collects direct declaration references from a World-2 [`QueryDecl`] filtered to `known_keys`.
@@ -739,7 +1151,7 @@ pub fn collect_query_direct_refs(
     query: &QueryDecl,
     known_keys: &BTreeSet<DeclKey>,
 ) -> BTreeSet<DeclKey> {
-    let mut deps = BTreeSet::new();
+    let mut deps = DepSink::new(known_keys, EdgeSet::TEST);
     let QueryDecl {
         name: _,
         params,
@@ -747,11 +1159,11 @@ pub fn collect_query_direct_refs(
         body,
     } = query;
     for p in params {
-        collect_type_expr_deps(&p.ty, known_keys, &mut deps);
+        collect_type_expr_deps(&p.ty, &mut deps);
     }
-    collect_type_expr_deps(ret_ty, known_keys, &mut deps);
-    collect_expr_deps(body, known_keys, &mut deps);
-    deps
+    collect_type_expr_deps(ret_ty, &mut deps);
+    collect_expr_deps(body, &mut deps);
+    deps.into_keys()
 }
 
 #[inline(never)]
@@ -770,7 +1182,11 @@ fn hash_semantic(f: impl FnOnce(&mut CanonSink)) -> ContentDigest {
 
 /// Iterative Kosaraju SCC returning `(scc_of_node, sccs)` where edges between distinct SCCs go
 /// strictly from lower SCC indices to higher SCC indices (`u -> v` implies `scc_of[u] < scc_of[v]`).
-fn kosaraju_scc(n: usize, adj: &[Vec<usize>], rev_adj: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
+fn kosaraju_scc(
+    n: usize,
+    adj: &[Vec<usize>],
+    rev_adj: &[Vec<usize>],
+) -> (Vec<usize>, Vec<Vec<usize>>) {
     let mut visited = vec![false; n];
     let mut order = Vec::with_capacity(n);
 
@@ -1602,14 +2018,22 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
         encode_type_expr(sink, &p.ty, &ty_params);
     }
     encode_type_expr(sink, ret_ty, &ty_params);
-    // Appended only when set so non-transparent functions keep their digests.
+    // Appended only when set so non-transparent functions keep their digests; a transparent body
+    // is part of the reviewed interface that downstream proofs unfold.
     if *is_transparent {
         sink.write_tag(1);
+        encode_fn_body(sink, f);
     }
 }
 
 fn encode_fn_semantic(sink: &mut CanonSink, f: &FnDecl) {
     encode_fn_interface(sink, f);
+    if !f.is_transparent {
+        encode_fn_body(sink, f);
+    }
+}
+
+fn encode_fn_body(sink: &mut CanonSink, f: &FnDecl) {
     let ty_params = TypeParamRenamer::from_params(&f.type_params);
     let mut renamer = AlphaRenamer::default();
     for p in &f.params {
@@ -3136,24 +3560,52 @@ fn encode_expr(
 // Exhaustive dependency collectors
 // ---------------------------------------------------------------------------
 
-fn record_if_known(
-    ns: DeclNamespace,
-    name: &str,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
-    let key = (ns, name.to_owned());
-    if known_keys.contains(&key) {
-        deps.insert(key);
+/// Typed dependency accumulator: every reference to a known World-1 declaration is recorded with
+/// the [`EdgeSet`] of the syntactic position it occurs in.
+struct DepSink<'k> {
+    known: &'k BTreeSet<DeclKey>,
+    edge: EdgeSet,
+    out: BTreeMap<DeclKey, EdgeSet>,
+}
+
+impl<'k> DepSink<'k> {
+    fn new(known: &'k BTreeSet<DeclKey>, edge: EdgeSet) -> Self {
+        Self {
+            known,
+            edge,
+            out: BTreeMap::new(),
+        }
+    }
+
+    fn record(&mut self, ns: DeclNamespace, name: &str) {
+        self.record_as(ns, name, self.edge);
+    }
+
+    fn record_as(&mut self, ns: DeclNamespace, name: &str, edge: EdgeSet) {
+        let key = (ns, name.to_owned());
+        if self.known.contains(&key) {
+            *self.out.entry(key).or_default() |= edge;
+        }
+    }
+
+    fn with<R>(&mut self, edge: EdgeSet, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = std::mem::replace(&mut self.edge, edge);
+        let result = f(self);
+        self.edge = saved;
+        result
+    }
+
+    fn with_extra<R>(&mut self, extra: EdgeSet, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.with(self.edge | extra, f)
+    }
+
+    fn into_keys(self) -> BTreeSet<DeclKey> {
+        self.out.into_keys().collect()
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_type_expr_deps(
-    ty: &TypeExpr,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_type_expr_deps(ty: &TypeExpr, deps: &mut DepSink<'_>) {
     match ty {
         TypeExpr::Unit
         | TypeExpr::Bool
@@ -3173,27 +3625,30 @@ fn collect_type_expr_deps(
         | TypeExpr::List(a)
         | TypeExpr::Trace(a)
         | TypeExpr::Set(a)
-        | TypeExpr::Pool(a) => collect_type_expr_deps(a, known_keys, deps),
+        | TypeExpr::Pool(a) => collect_type_expr_deps(a, deps),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
-            collect_type_expr_deps(a, known_keys, deps);
-            collect_type_expr_deps(b, known_keys, deps);
+            collect_type_expr_deps(a, deps);
+            collect_type_expr_deps(b, deps);
         }
         TypeExpr::Named(name, args) => {
-            record_if_known(DeclNamespace::Type, name, known_keys, deps);
-            record_if_known(DeclNamespace::Machine, name, known_keys, deps);
-            for arg in args {
-                collect_type_expr_deps(arg, known_keys, deps);
-            }
+            let head = if args.is_empty() {
+                deps.edge
+            } else {
+                deps.edge | EdgeSet::INST_TEMPLATE
+            };
+            deps.record_as(DeclNamespace::Type, name, head);
+            deps.record_as(DeclNamespace::Machine, name, head);
+            deps.with_extra(EdgeSet::INST_ARG, |deps| {
+                for arg in args {
+                    collect_type_expr_deps(arg, deps);
+                }
+            });
         }
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_core_ty_deps(
-    ty: &CoreTy,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_core_ty_deps(ty: &CoreTy, deps: &mut DepSink<'_>) {
     match ty {
         CoreTy::Unit
         | CoreTy::Bool
@@ -3203,380 +3658,359 @@ fn collect_core_ty_deps(
         | CoreTy::Float(_)
         | CoreTy::TypeParam(_) => {}
         CoreTy::List(a) | CoreTy::Option(a) | CoreTy::Set(a) => {
-            collect_core_ty_deps(a, known_keys, deps);
+            collect_core_ty_deps(a, deps);
         }
         CoreTy::Pair(a, b) | CoreTy::Result(a, b) | CoreTy::Map(a, b) => {
-            collect_core_ty_deps(a, known_keys, deps);
-            collect_core_ty_deps(b, known_keys, deps);
+            collect_core_ty_deps(a, deps);
+            collect_core_ty_deps(b, deps);
         }
         CoreTy::Struct(name, args) | CoreTy::Enum(name, args) => {
-            record_if_known(DeclNamespace::Type, name, known_keys, deps);
-            for arg in args {
-                collect_core_ty_deps(arg, known_keys, deps);
-            }
+            let head = if args.is_empty() {
+                deps.edge
+            } else {
+                deps.edge | EdgeSet::INST_TEMPLATE
+            };
+            deps.record_as(DeclNamespace::Type, name, head);
+            deps.with_extra(EdgeSet::INST_ARG, |deps| {
+                for arg in args {
+                    collect_core_ty_deps(arg, deps);
+                }
+            });
         }
         CoreTy::MachineState(name)
         | CoreTy::Trace(name)
         | CoreTy::Step(name)
         | CoreTy::Tapes(name) => {
-            record_if_known(DeclNamespace::Machine, name, known_keys, deps);
+            deps.record(DeclNamespace::Machine, name);
         }
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_variant_deps(
-    v: &VariantDecl,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_variant_deps(v: &VariantDecl, deps: &mut DepSink<'_>) {
     match &v.kind {
         VariantKind::Unit => {}
         VariantKind::Tuple(tys) => {
             for t in tys {
-                collect_type_expr_deps(t, known_keys, deps);
+                collect_type_expr_deps(t, deps);
             }
         }
         VariantKind::Struct(fields) => {
             for f in fields {
-                collect_type_expr_deps(&f.ty, known_keys, deps);
+                collect_type_expr_deps(&f.ty, deps);
             }
         }
     }
 }
 
-fn collect_struct_deps(
-    s: &StructDecl,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_struct_deps(s: &StructDecl, deps: &mut DepSink<'_>) {
     for f in &s.fields {
-        collect_type_expr_deps(&f.ty, known_keys, deps);
+        collect_type_expr_deps(&f.ty, deps);
     }
 }
 
-fn collect_enum_deps(e: &EnumDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
+fn collect_enum_deps(e: &EnumDecl, deps: &mut DepSink<'_>) {
     for v in &e.variants {
-        collect_variant_deps(v, known_keys, deps);
+        collect_variant_deps(v, deps);
     }
 }
 
-fn collect_const_deps(
-    c: &CoreConst,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
-    collect_type_expr_deps(&c.ty, known_keys, deps);
-    collect_expr_deps(&c.value, known_keys, deps);
+fn collect_const_deps(c: &CoreConst, deps: &mut DepSink<'_>) {
+    deps.with(EdgeSet::IFACE | EdgeSet::SEM, |deps| {
+        collect_type_expr_deps(&c.ty, deps);
+    });
+    deps.with(EdgeSet::SEM, |deps| collect_expr_deps(&c.value, deps));
 }
 
-fn collect_hook_deps(h: &HookDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
-    collect_generic_param_deps(&h.generic_params, known_keys, deps);
+fn collect_hook_deps(h: &HookDecl, deps: &mut DepSink<'_>) {
+    collect_generic_param_deps(&h.generic_params, deps);
     for f in &h.fns {
         for p in &f.params {
-            collect_type_expr_deps(&p.ty, known_keys, deps);
+            collect_type_expr_deps(&p.ty, deps);
         }
-        collect_type_expr_deps(&f.ret_ty, known_keys, deps);
+        collect_type_expr_deps(&f.ret_ty, deps);
     }
     for r in &h.rules {
         for p in &r.params {
-            collect_type_expr_deps(&p.ty, known_keys, deps);
+            collect_type_expr_deps(&p.ty, deps);
         }
         if let Some(ty) = &r.ret_ty {
-            collect_type_expr_deps(ty, known_keys, deps);
+            collect_type_expr_deps(ty, deps);
         }
     }
-    for l in &h.laws {
-        collect_law_deps(l, known_keys, deps);
-    }
+    deps.with(EdgeSet::PROOF, |deps| {
+        for l in &h.laws {
+            collect_law_deps(l, deps);
+        }
+    });
 }
 
-fn collect_abi_ref_deps(
-    ty: &TypeExpr,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
-    if let TypeExpr::Named(name, _) = ty {
-        record_if_known(DeclNamespace::Abi, name, known_keys, deps);
-    }
-    collect_type_expr_deps(ty, known_keys, deps);
+fn collect_abi_ref_deps(ty: &TypeExpr, deps: &mut DepSink<'_>) {
+    deps.with_extra(EdgeSet::CONFORM, |deps| {
+        if let TypeExpr::Named(name, _) = ty {
+            deps.record(DeclNamespace::Abi, name);
+        }
+        collect_type_expr_deps(ty, deps);
+    });
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_generic_param_deps(
-    params: &[CoreGenericParam],
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_generic_param_deps(params: &[CoreGenericParam], deps: &mut DepSink<'_>) {
     for p in params {
         match p {
             CoreGenericParam::Type { abi_bound, .. } => {
                 if let Some(ty) = abi_bound {
-                    collect_abi_ref_deps(ty, known_keys, deps);
+                    collect_abi_ref_deps(ty, deps);
                 }
             }
             CoreGenericParam::ConstNat { .. } => {}
             CoreGenericParam::RefBound {
                 impl_ty, spec_ty, ..
             } => {
-                collect_type_expr_deps(impl_ty, known_keys, deps);
-                collect_type_expr_deps(spec_ty, known_keys, deps);
+                deps.with(EdgeSet::REF_IMPL, |deps| {
+                    collect_type_expr_deps(impl_ty, deps);
+                });
+                deps.with(EdgeSet::REF_SPEC, |deps| {
+                    collect_type_expr_deps(spec_ty, deps);
+                });
             }
         }
     }
 }
 
-fn collect_using_law_group_deps(
-    groups: &[CoreUsingLawGroup],
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_using_law_group_deps(groups: &[CoreUsingLawGroup], deps: &mut DepSink<'_>) {
     for g in groups {
-        record_if_known(DeclNamespace::LawGroup, &g.group, known_keys, deps);
+        deps.record_as(DeclNamespace::LawGroup, &g.group, EdgeSet::LAW_USE);
     }
 }
 
-fn collect_law_group_deps(
-    g: &CoreLawGroup,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_law_group_deps(g: &CoreLawGroup, deps: &mut DepSink<'_>) {
     for l in &g.laws {
-        collect_law_deps(l, known_keys, deps);
+        collect_law_deps(l, deps);
     }
 }
 
-fn collect_relation_deps(
-    r: &CoreRelation,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_relation_deps(r: &CoreRelation, deps: &mut DepSink<'_>) {
     for p in &r.params {
-        collect_type_expr_deps(&p.ty, known_keys, deps);
+        collect_type_expr_deps(&p.ty, deps);
     }
 }
 
-fn collect_refinement_deps(
-    r: &CoreRefinement,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
-    collect_generic_param_deps(&r.generic_params, known_keys, deps);
-    collect_type_expr_deps(&r.impl_ty, known_keys, deps);
-    collect_type_expr_deps(&r.spec_ty, known_keys, deps);
+fn collect_refinement_deps(r: &CoreRefinement, deps: &mut DepSink<'_>) {
+    collect_generic_param_deps(&r.generic_params, deps);
+    deps.with(EdgeSet::REF_IMPL, |deps| {
+        collect_type_expr_deps(&r.impl_ty, deps);
+    });
+    deps.with(EdgeSet::REF_SPEC, |deps| {
+        collect_type_expr_deps(&r.spec_ty, deps);
+    });
     if let Some(e) = &r.map_expr {
-        collect_expr_deps(e, known_keys, deps);
+        deps.with(EdgeSet::SEM, |deps| collect_expr_deps(e, deps));
     }
-    collect_using_law_group_deps(&r.using_groups, known_keys, deps);
+    collect_using_law_group_deps(&r.using_groups, deps);
 }
 
-fn collect_fn_deps(f: &FnDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
-    for p in &f.params {
-        collect_type_expr_deps(&p.ty, known_keys, deps);
-    }
-    collect_type_expr_deps(&f.ret_ty, known_keys, deps);
+/// Signature and `requires` references are `IFACE | SEM`; `decreases` is `PROOF`; body references
+/// are `SEM`, plus `IFACE` for a `transparent fn` whose body is part of its reviewed interface.
+fn collect_fn_deps(f: &FnDecl, deps: &mut DepSink<'_>) {
+    deps.with(EdgeSet::IFACE | EdgeSet::SEM, |deps| {
+        for p in &f.params {
+            collect_type_expr_deps(&p.ty, deps);
+        }
+        collect_type_expr_deps(&f.ret_ty, deps);
+        if let Some(r) = &f.requires {
+            collect_expr_deps(r, deps);
+        }
+    });
     if let Some(d) = &f.decreases {
-        collect_expr_deps(d, known_keys, deps);
+        deps.with(EdgeSet::PROOF, |deps| collect_expr_deps(d, deps));
     }
-    if let Some(r) = &f.requires {
-        collect_expr_deps(r, known_keys, deps);
-    }
-    collect_expr_deps(&f.body, known_keys, deps);
+    let body_edge = if f.is_transparent {
+        EdgeSet::IFACE | EdgeSet::SEM
+    } else {
+        EdgeSet::SEM
+    };
+    deps.with(body_edge, |deps| collect_expr_deps(&f.body, deps));
     if let crate::lang::core_ir::FnOrigin::Mapping { mapping, .. } = &f.origin {
-        record_if_known(DeclNamespace::Mapping, mapping, known_keys, deps);
+        deps.record_as(DeclNamespace::Mapping, mapping, EdgeSet::SEM);
     }
 }
 
-fn collect_mapping_deps(
-    m: &MappingDecl,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
-    collect_type_expr_deps(&m.src_ty, known_keys, deps);
-    collect_type_expr_deps(&m.dst_ty, known_keys, deps);
-    for arm in &m.arms {
-        collect_pat_deps(&arm.lhs, known_keys, deps);
-        collect_pat_deps(&arm.rhs, known_keys, deps);
-    }
+fn collect_mapping_deps(m: &MappingDecl, deps: &mut DepSink<'_>) {
+    collect_type_expr_deps(&m.src_ty, deps);
+    collect_type_expr_deps(&m.dst_ty, deps);
+    deps.with(EdgeSet::SEM, |deps| {
+        for arm in &m.arms {
+            collect_pat_deps(&arm.lhs, deps);
+            collect_pat_deps(&arm.rhs, deps);
+        }
+    });
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_grammar_deps(
-    g: &CoreGrammar,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_grammar_deps(g: &CoreGrammar, deps: &mut DepSink<'_>) {
     match &g.source_kind {
         GrammarSourceKind::Str | GrammarSourceKind::Bytes => {}
         GrammarSourceKind::TokensGroup(name) => {
-            record_if_known(DeclNamespace::Tokens, name, known_keys, deps);
+            deps.record(DeclNamespace::Tokens, name);
         }
         GrammarSourceKind::ScannerMachine(name) => {
-            record_if_known(DeclNamespace::Machine, name, known_keys, deps);
+            deps.record(DeclNamespace::Machine, name);
         }
     }
-    record_if_known(DeclNamespace::Type, &g.ast_ty, known_keys, deps);
+    deps.record(DeclNamespace::Type, &g.ast_ty);
     for tok in &g.tokens {
-        collect_type_expr_deps(&tok.ty, known_keys, deps);
+        collect_type_expr_deps(&tok.ty, deps);
     }
     for nt in &g.nonterms {
-        record_if_known(DeclNamespace::Type, &nt.ast_ty, known_keys, deps);
+        deps.record(DeclNamespace::Type, &nt.ast_ty);
         for p in &nt.params {
-            collect_type_expr_deps(&p.ty, known_keys, deps);
+            collect_type_expr_deps(&p.ty, deps);
         }
         for rule in &nt.rules {
-            collect_grammar_rule_deps(rule, known_keys, deps);
+            collect_grammar_rule_deps(rule, deps);
         }
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_grammar_rule_deps(
-    rule: &CoreGrammarRule,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_grammar_rule_deps(rule: &CoreGrammarRule, deps: &mut DepSink<'_>) {
     for item in &rule.items {
         match item {
             GrammarItem::Lit(_) | GrammarItem::TokCap { .. } | GrammarItem::NonTerm(_) => {}
             GrammarItem::TokVariant { enum_name, .. } => {
-                record_if_known(DeclNamespace::Type, enum_name, known_keys, deps);
+                deps.record(DeclNamespace::Type, enum_name);
             }
             GrammarItem::ByteRead { len_expr, .. } => {
                 if let Some(expr) = len_expr {
-                    collect_expr_deps(expr, known_keys, deps);
+                    collect_expr_deps(expr, deps);
                 }
             }
             GrammarItem::TypedNonTerm { nonterm, args, .. } => {
-                record_if_known(DeclNamespace::Mapping, nonterm, known_keys, deps);
-                record_if_known(DeclNamespace::Grammar, nonterm, known_keys, deps);
+                deps.record(DeclNamespace::Mapping, nonterm);
+                deps.record(DeclNamespace::Grammar, nonterm);
                 for arg in args {
-                    collect_expr_deps(arg, known_keys, deps);
+                    collect_expr_deps(arg, deps);
                 }
             }
         }
     }
     match &rule.rhs {
         GrammarRhs::Ctor { enum_name, .. } | GrammarRhs::UnitCtor { enum_name, .. } => {
-            record_if_known(DeclNamespace::Type, enum_name, known_keys, deps);
+            deps.record(DeclNamespace::Type, enum_name);
         }
         GrammarRhs::BracketVar(_) => {}
     }
     if let Some(guard) = &rule.guard {
-        collect_expr_deps(guard, known_keys, deps);
+        collect_expr_deps(guard, deps);
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_machine_deps(
-    m: &CoreMachine,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
-    collect_generic_param_deps(&m.generic_params, known_keys, deps);
+fn collect_machine_deps(m: &CoreMachine, deps: &mut DepSink<'_>) {
+    collect_generic_param_deps(&m.generic_params, deps);
     if let Some(abi) = &m.abi {
-        collect_abi_ref_deps(abi, known_keys, deps);
+        collect_abi_ref_deps(abi, deps);
     }
     for h in &m.hooks {
-        record_if_known(DeclNamespace::Effect, h, known_keys, deps);
+        deps.record_as(DeclNamespace::Effect, h, EdgeSet::HOOK_IFACE);
     }
     if let Some(base) = &m.refines {
-        record_if_known(DeclNamespace::Machine, base, known_keys, deps);
+        deps.record(DeclNamespace::Machine, base);
     }
     if let Some(emits) = &m.emits {
-        collect_type_expr_deps(emits, known_keys, deps);
+        collect_type_expr_deps(emits, deps);
     }
     for t in &m.tapes {
-        collect_type_expr_deps(&t.ty, known_keys, deps);
+        collect_type_expr_deps(&t.ty, deps);
     }
     for st in &m.states {
-        collect_variant_deps(st, known_keys, deps);
+        collect_variant_deps(st, deps);
     }
     for r in &m.rules {
         for (_, ty) in r.input.iter().chain(&r.extra_inputs) {
-            collect_type_expr_deps(ty, known_keys, deps);
+            collect_type_expr_deps(ty, deps);
         }
         if let Some(ret_ty) = &r.ret_ty {
-            collect_type_expr_deps(ret_ty, known_keys, deps);
+            collect_type_expr_deps(ret_ty, deps);
         }
-        if let Some(st) = &r.state_trans {
-            collect_state_pat_deps(&st.from, known_keys, deps);
-            collect_expr_deps(&st.to, known_keys, deps);
-        }
-        for d in &r.diffs {
-            collect_pat_deps(&d.pat, known_keys, deps);
-            if let Some(after) = &d.after {
-                collect_expr_deps(after, known_keys, deps);
-            }
-        }
-        for w in &r.where_clauses {
-            match w {
-                WhereClause::Requires(expr) | WhereClause::Emit(expr) => {
-                    collect_expr_deps(expr, known_keys, deps);
-                }
-                WhereClause::Let(pat, expr) => {
-                    collect_pat_deps(pat, known_keys, deps);
-                    collect_expr_deps(expr, known_keys, deps);
-                }
-            }
-        }
-        if let Some(ret) = &r.ret_expr {
-            collect_expr_deps(ret, known_keys, deps);
-        }
+        deps.with(EdgeSet::SEM, |deps| collect_rule_body_deps(r, deps));
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_law_deps(l: &LawDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
-    collect_using_law_group_deps(&l.using_groups, known_keys, deps);
-    match &l.body {
-        LawBody::Expr(expr) => collect_expr_deps(expr, known_keys, deps),
-        LawBody::ForallVal { params, body } => {
-            for p in params {
-                collect_type_expr_deps(&p.ty, known_keys, deps);
+fn collect_rule_body_deps(r: &RuleDecl, deps: &mut DepSink<'_>) {
+    if let Some(st) = &r.state_trans {
+        collect_state_pat_deps(&st.from, deps);
+        collect_expr_deps(&st.to, deps);
+    }
+    for d in &r.diffs {
+        collect_pat_deps(&d.pat, deps);
+        if let Some(after) = &d.after {
+            collect_expr_deps(after, deps);
+        }
+    }
+    for w in &r.where_clauses {
+        match w {
+            WhereClause::Requires(expr) | WhereClause::Emit(expr) => {
+                collect_expr_deps(expr, deps);
             }
-            collect_expr_deps(body, known_keys, deps);
+            WhereClause::Let(pat, expr) => {
+                collect_pat_deps(pat, deps);
+                collect_expr_deps(expr, deps);
+            }
+        }
+    }
+    if let Some(ret) = &r.ret_expr {
+        collect_expr_deps(ret, deps);
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn collect_law_deps(l: &LawDecl, deps: &mut DepSink<'_>) {
+    collect_using_law_group_deps(&l.using_groups, deps);
+    match &l.body {
+        LawBody::Expr(expr) => collect_expr_deps(expr, deps),
+        LawBody::ForallVal { params, body } => {
+            deps.with_extra(EdgeSet::IFACE, |deps| {
+                for p in params {
+                    collect_type_expr_deps(&p.ty, deps);
+                }
+            });
+            collect_expr_deps(body, deps);
         }
         LawBody::Steps { machine, body, .. } | LawBody::Runs { machine, body, .. } => {
-            record_if_known(DeclNamespace::Machine, machine, known_keys, deps);
-            collect_expr_deps(body, known_keys, deps);
+            deps.record(DeclNamespace::Machine, machine);
+            collect_expr_deps(body, deps);
         }
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_state_pat_deps(
-    sp: &StatePat,
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_state_pat_deps(sp: &StatePat, deps: &mut DepSink<'_>) {
     match sp {
         StatePat::Unit(_) => {}
         StatePat::Tuple(_, pats) => {
             for p in pats {
-                collect_pat_deps(p, known_keys, deps);
+                collect_pat_deps(p, deps);
             }
         }
-        StatePat::Struct(_, fields) => collect_field_pats_deps(fields, known_keys, deps),
+        StatePat::Struct(_, fields) => collect_field_pats_deps(fields, deps),
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_field_pats_deps(
-    fields: &[FieldPat],
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_field_pats_deps(fields: &[FieldPat], deps: &mut DepSink<'_>) {
     for fp in fields {
         match fp {
-            FieldPat::Named(_, pat) => collect_pat_deps(pat, known_keys, deps),
+            FieldPat::Named(_, pat) => collect_pat_deps(pat, deps),
             FieldPat::Shorthand(_) | FieldPat::Rest => {}
         }
     }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
-fn collect_pat_deps(pat: &Pat, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
+fn collect_pat_deps(pat: &Pat, deps: &mut DepSink<'_>) {
     match pat {
         Pat::Wild
         | Pat::Int(_)
@@ -3594,10 +4028,10 @@ fn collect_pat_deps(pat: &Pat, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeS
         | Pat::Some(inner)
         | Pat::Ok(inner)
         | Pat::Err(inner)
-        | Pat::ListSingle(inner) => collect_pat_deps(inner, known_keys, deps),
+        | Pat::ListSingle(inner) => collect_pat_deps(inner, deps),
         Pat::Or(a, b) | Pat::Tuple(a, b) | Pat::ListCons { head: a, tail: b } => {
-            collect_pat_deps(a, known_keys, deps);
-            collect_pat_deps(b, known_keys, deps);
+            collect_pat_deps(a, deps);
+            collect_pat_deps(b, deps);
         }
         Pat::Ctor {
             enum_name,
@@ -3609,9 +4043,9 @@ fn collect_pat_deps(pat: &Pat, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeS
                 CtorOwner::Enum => DeclNamespace::Type,
                 CtorOwner::MachineState => DeclNamespace::Machine,
             };
-            record_if_known(ns, enum_name, known_keys, deps);
+            deps.record(ns, enum_name);
             for arg in args {
-                collect_pat_deps(arg, known_keys, deps);
+                collect_pat_deps(arg, deps);
             }
         }
         Pat::CtorStruct {
@@ -3624,29 +4058,25 @@ fn collect_pat_deps(pat: &Pat, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeS
                 CtorOwner::Enum => DeclNamespace::Type,
                 CtorOwner::MachineState => DeclNamespace::Machine,
             };
-            record_if_known(ns, enum_name, known_keys, deps);
-            collect_field_pats_deps(fields, known_keys, deps);
+            deps.record(ns, enum_name);
+            collect_field_pats_deps(fields, deps);
         }
         Pat::Struct { name, fields } => {
             if let Some(struct_name) = name {
-                record_if_known(DeclNamespace::Type, struct_name, known_keys, deps);
+                deps.record(DeclNamespace::Type, struct_name);
             }
-            collect_field_pats_deps(fields, known_keys, deps);
+            collect_field_pats_deps(fields, deps);
         }
     }
 }
 
-fn collect_hook_binds_deps(
-    binds: &[HookBind],
-    known_keys: &BTreeSet<DeclKey>,
-    deps: &mut BTreeSet<DeclKey>,
-) {
+fn collect_hook_binds_deps(binds: &[HookBind], deps: &mut DepSink<'_>) {
     for hb in binds {
-        record_if_known(DeclNamespace::Effect, &hb.hook, known_keys, deps);
+        deps.record_as(DeclNamespace::Effect, &hb.hook, EdgeSet::EFFECT);
         for arg in &hb.args {
-            collect_expr_deps(arg, known_keys, deps);
+            collect_expr_deps(arg, deps);
         }
-        collect_expr_deps(&hb.result, known_keys, deps);
+        collect_expr_deps(&hb.result, deps);
     }
 }
 
@@ -3655,8 +4085,8 @@ fn collect_hook_binds_deps(
     clippy::too_many_lines,
     reason = "exhaustive CoreExpr declaration dependency collector"
 )]
-fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeSet<DeclKey>) {
-    collect_core_ty_deps(expr.ty(), known_keys, deps);
+fn collect_expr_deps(expr: &Expr, deps: &mut DepSink<'_>) {
+    collect_core_ty_deps(expr.ty(), deps);
     match expr {
         Expr::Unit(_)
         | Expr::Unconstrained(_)
@@ -3668,7 +4098,7 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
         | Expr::Var(..)
         | Expr::None(_) => {}
         Expr::Const(name, _) => {
-            record_if_known(DeclNamespace::Constant, name, known_keys, deps);
+            deps.record(DeclNamespace::Constant, name);
         }
         Expr::Coerce { value, .. }
         | Expr::Quantifier { pred: value, .. }
@@ -3677,14 +4107,14 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
         | Expr::Err(value, _)
         | Expr::Field { base: value, .. }
         | Expr::Try(value, _, _)
-        | Expr::Unary { expr: value, .. } => collect_expr_deps(value, known_keys, deps),
+        | Expr::Unary { expr: value, .. } => collect_expr_deps(value, deps),
         Expr::Tuple(a, b, _)
         | Expr::ListCons {
             head: a, tail: b, ..
         }
         | Expr::Binary { lhs: a, rhs: b, .. } => {
-            collect_expr_deps(a, known_keys, deps);
-            collect_expr_deps(b, known_keys, deps);
+            collect_expr_deps(a, deps);
+            collect_expr_deps(b, deps);
         }
         Expr::MachineInit {
             machine,
@@ -3692,11 +4122,11 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
             hook_binds,
             ..
         } => {
-            record_if_known(DeclNamespace::Machine, machine, known_keys, deps);
+            deps.record(DeclNamespace::Machine, machine);
             for (_, v) in fields {
-                collect_expr_deps(v, known_keys, deps);
+                collect_expr_deps(v, deps);
             }
-            collect_hook_binds_deps(hook_binds, known_keys, deps);
+            collect_hook_binds_deps(hook_binds, deps);
         }
         Expr::MachineRun {
             machine,
@@ -3705,22 +4135,22 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
             hook_binds,
             ..
         } => {
-            record_if_known(DeclNamespace::Machine, machine, known_keys, deps);
+            deps.record(DeclNamespace::Machine, machine);
             for (_, v) in fields {
-                collect_expr_deps(v, known_keys, deps);
+                collect_expr_deps(v, deps);
             }
             for arm in handle_arms {
-                collect_state_pat_deps(&arm.state_pat, known_keys, deps);
-                collect_expr_deps(&arm.arg, known_keys, deps);
+                collect_state_pat_deps(&arm.state_pat, deps);
+                collect_expr_deps(&arm.arg, deps);
             }
-            collect_hook_binds_deps(hook_binds, known_keys, deps);
+            collect_hook_binds_deps(hook_binds, deps);
         }
         Expr::ListFold {
             list, init, body, ..
         } => {
-            collect_expr_deps(list, known_keys, deps);
-            collect_expr_deps(init, known_keys, deps);
-            collect_expr_deps(body, known_keys, deps);
+            collect_expr_deps(list, deps);
+            collect_expr_deps(init, deps);
+            collect_expr_deps(body, deps);
         }
         Expr::QualCall {
             ns,
@@ -3732,21 +4162,21 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
             if builtin.is_none() {
                 match owner {
                     Some(CtorOwner::Enum) => {
-                        record_if_known(DeclNamespace::Type, ns, known_keys, deps);
+                        deps.record(DeclNamespace::Type, ns);
                     }
                     Some(CtorOwner::MachineState) => {
-                        record_if_known(DeclNamespace::Machine, ns, known_keys, deps);
+                        deps.record(DeclNamespace::Machine, ns);
                     }
                     None => {
-                        record_if_known(DeclNamespace::Effect, ns, known_keys, deps);
-                        record_if_known(DeclNamespace::Type, ns, known_keys, deps);
-                        record_if_known(DeclNamespace::Machine, ns, known_keys, deps);
+                        deps.record_as(DeclNamespace::Effect, ns, EdgeSet::HOOK_EXEC);
+                        deps.record(DeclNamespace::Type, ns);
+                        deps.record(DeclNamespace::Machine, ns);
                     }
                 }
             }
             if let Some(xs) = args {
                 for a in xs {
-                    collect_expr_deps(a, known_keys, deps);
+                    collect_expr_deps(a, deps);
                 }
             }
         }
@@ -3760,71 +4190,63 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
                 CtorOwner::Enum => DeclNamespace::Type,
                 CtorOwner::MachineState => DeclNamespace::Machine,
             };
-            record_if_known(ns, enum_name, known_keys, deps);
+            deps.record(ns, enum_name);
             for (_, v) in fields {
-                collect_expr_deps(v, known_keys, deps);
+                collect_expr_deps(v, deps);
             }
         }
         Expr::StructLit {
             name, base, fields, ..
         } => {
-            record_if_known(DeclNamespace::Type, name, known_keys, deps);
+            deps.record(DeclNamespace::Type, name);
             if let Some(b) = base {
-                collect_expr_deps(b, known_keys, deps);
+                collect_expr_deps(b, deps);
             }
             for (_, v) in fields {
-                collect_expr_deps(v, known_keys, deps);
+                collect_expr_deps(v, deps);
             }
         }
         Expr::List(items, _) => {
             for item in items {
-                collect_expr_deps(item, known_keys, deps);
+                collect_expr_deps(item, deps);
             }
         }
-        Expr::Call {
-            target,
-            args,
-            ..
-        } => {
+        Expr::Call { target, args, .. } => {
             use crate::lang::core_ir::CalleeTarget;
             match target {
                 CalleeTarget::Fn(name) => {
-                    record_if_known(DeclNamespace::Value, name, known_keys, deps);
+                    deps.record(DeclNamespace::Value, name);
                 }
                 CalleeTarget::Query(name) => {
-                    record_if_known(DeclNamespace::Query, name, known_keys, deps);
+                    deps.record(DeclNamespace::Query, name);
                 }
                 CalleeTarget::Law(name) => {
-                    record_if_known(DeclNamespace::Law, name, known_keys, deps);
+                    deps.record_as(DeclNamespace::Law, name, deps.edge | EdgeSet::LAW_USE);
                 }
                 CalleeTarget::Grammar { grammar, .. } => {
-                    record_if_known(DeclNamespace::Grammar, grammar, known_keys, deps);
+                    deps.record(DeclNamespace::Grammar, grammar);
                 }
                 CalleeTarget::Mapping { mapping, dir } => {
-                    record_if_known(DeclNamespace::Mapping, mapping, known_keys, deps);
-                    record_if_known(
-                        DeclNamespace::Value,
-                        &format!("{mapping}{}", dir.suffix()),
-                        known_keys,
-                        deps,
-                    );
+                    let mapping_fn_name = format!("{mapping}{}", dir.suffix());
+                    deps.record(DeclNamespace::Mapping, mapping);
+                    deps.record(DeclNamespace::Value, &mapping_fn_name);
                 }
                 CalleeTarget::Builtin(_) => {}
             }
             for a in args {
-                collect_expr_deps(a, known_keys, deps);
+                collect_expr_deps(a, deps);
             }
         }
         Expr::MethodCall { base, args, .. } => {
-            collect_expr_deps(base, known_keys, deps);
+            collect_expr_deps(base, deps);
             for a in args {
-                collect_expr_deps(a, known_keys, deps);
+                collect_expr_deps(a, deps);
             }
         }
         Expr::Assert { cond, rest, .. } => {
-            collect_expr_deps(cond, known_keys, deps);
+            collect_expr_deps(cond, deps);
             if let Some(r) = rest {
-                collect_expr_deps(r, known_keys, deps);
+                collect_expr_deps(r, deps);
             }
         }
         Expr::Let {
@@ -3834,12 +4256,12 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
             body,
             ..
         } => {
-            collect_pat_deps(pat, known_keys, deps);
+            collect_pat_deps(pat, deps);
             if let Some(t) = ty {
-                collect_type_expr_deps(t, known_keys, deps);
+                collect_type_expr_deps(t, deps);
             }
-            collect_expr_deps(value, known_keys, deps);
-            collect_expr_deps(body, known_keys, deps);
+            collect_expr_deps(value, deps);
+            collect_expr_deps(body, deps);
         }
         Expr::If {
             cond,
@@ -3847,17 +4269,17 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
             else_br,
             ..
         } => {
-            collect_expr_deps(cond, known_keys, deps);
-            collect_expr_deps(then_br, known_keys, deps);
-            collect_expr_deps(else_br, known_keys, deps);
+            collect_expr_deps(cond, deps);
+            collect_expr_deps(then_br, deps);
+            collect_expr_deps(else_br, deps);
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            collect_expr_deps(scrutinee, known_keys, deps);
+            collect_expr_deps(scrutinee, deps);
             for (pat, body) in arms {
-                collect_pat_deps(pat, known_keys, deps);
-                collect_expr_deps(body, known_keys, deps);
+                collect_pat_deps(pat, deps);
+                collect_expr_deps(body, deps);
             }
         }
         Expr::TemporalMatch {
@@ -3867,27 +4289,27 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
             else_br,
             ..
         } => {
-            collect_expr_deps(trace, known_keys, deps);
+            collect_expr_deps(trace, deps);
             for clause in clauses {
                 match clause {
-                    QueryClause::Requires(expr) => collect_expr_deps(expr, known_keys, deps),
+                    QueryClause::Requires(expr) => collect_expr_deps(expr, deps),
                     QueryClause::RequiresForall { pred, .. } => {
-                        collect_expr_deps(pred, known_keys, deps);
+                        collect_expr_deps(pred, deps);
                     }
                     QueryClause::Let(pat, expr) => {
-                        collect_pat_deps(pat, known_keys, deps);
-                        collect_expr_deps(expr, known_keys, deps);
+                        collect_pat_deps(pat, deps);
+                        collect_expr_deps(expr, deps);
                     }
                 }
             }
-            collect_expr_deps(then_br, known_keys, deps);
-            collect_expr_deps(else_br, known_keys, deps);
+            collect_expr_deps(then_br, deps);
+            collect_expr_deps(else_br, deps);
         }
         Expr::IsPat {
             expr: inner, pat, ..
         } => {
-            collect_expr_deps(inner, known_keys, deps);
-            collect_pat_deps(pat, known_keys, deps);
+            collect_expr_deps(inner, deps);
+            collect_pat_deps(pat, deps);
         }
     }
 }
@@ -3924,7 +4346,10 @@ pub fn canon_world2_digest(program: &CoreProgram) -> ContentDigest {
 /// (`scope = "hub"`), strictly separated from World-1 [`DefDigest`] so hub-waiver tracking never
 /// perturbs World-1 cache keys (Invariant I-7).
 #[must_use]
-#[expect(clippy::too_many_lines, reason = "covers all four hub-waiver families in one deterministic pass")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers all four hub-waiver families in one deterministic pass"
+)]
 pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"kayo-hub-interface-digest:v1\0");
@@ -4220,8 +4645,14 @@ mod tests {
         let te = compute_digest_table(&edited);
 
         // `leaf`: interface preserved, semantic and transitive rotated.
-        assert_eq!(tb.defs[&fn_key("leaf")].interface, te.defs[&fn_key("leaf")].interface);
-        assert_ne!(tb.defs[&fn_key("leaf")].semantic, te.defs[&fn_key("leaf")].semantic);
+        assert_eq!(
+            tb.defs[&fn_key("leaf")].interface,
+            te.defs[&fn_key("leaf")].interface
+        );
+        assert_ne!(
+            tb.defs[&fn_key("leaf")].semantic,
+            te.defs[&fn_key("leaf")].semantic
+        );
         assert_ne!(
             tb.defs[&fn_key("leaf")].transitive,
             te.defs[&fn_key("leaf")].transitive
@@ -4342,6 +4773,119 @@ mod tests {
         let table = compute_digest_table(&core);
         assert!(!table.defs.is_empty());
         assert_eq!(core.semantic_digest, table.world1_digest.to_string());
-        assert!(table.defs.contains_key(&(DeclNamespace::Type, "KProgram".to_owned())));
+        assert!(
+            table
+                .defs
+                .contains_key(&(DeclNamespace::Type, "KProgram".to_owned()))
+        );
+    }
+
+    #[test]
+    fn transparent_fn_body_is_interface_while_opaque_fn_interface_is_body_invariant() {
+        let src = |opaque: &str, clear: &str| {
+            format!(
+                "pub fn opaque(x: U64) -> U64 {{ {opaque} }}\n\
+                 pub transparent fn clear(x: U64) -> U64 {{ {clear} }}\n\
+                 fn user(x: U64) -> U64 {{ clear(x) }}\n"
+            )
+        };
+        let table = |opaque: &str, clear: &str| {
+            compute_digest_table(&elaborate_spec(&src(opaque, clear)).expect("elaborate"))
+        };
+        let base = table("x + 1", "x + 1");
+        let opaque_edit = table("x + 2", "x + 1");
+        let clear_edit = table("x + 1", "x + 2");
+        let (opaque, clear) = (fn_key("opaque"), fn_key("clear"));
+
+        assert_eq!(
+            base.defs[&opaque].interface,
+            opaque_edit.defs[&opaque].interface
+        );
+        assert_ne!(
+            base.defs[&opaque].semantic,
+            opaque_edit.defs[&opaque].semantic
+        );
+        assert_ne!(
+            base.defs[&clear].interface,
+            clear_edit.defs[&clear].interface
+        );
+        assert_ne!(base.defs[&clear].semantic, clear_edit.defs[&clear].semantic);
+        assert_eq!(
+            base.defs[&clear].interface,
+            opaque_edit.defs[&clear].interface
+        );
+
+        // `clear` is transparent, so its callers see its body as `IFACE | SEM`.
+        assert_eq!(base.edge(&fn_key("user"), &clear), EdgeSet::SEM);
+        assert!(!base.edge(&fn_key("user"), &clear).contains(EdgeSet::IFACE));
+    }
+
+    #[test]
+    fn hook_signature_mentions_are_hook_iface_and_only_calls_are_hook_exec() {
+        let core = elaborate_spec(
+            r"
+            effect Crypto { fn hash(x: U64) -> U64; }
+            machine Cpu [Crypto] {
+                tapes { x: U64, }
+                rule step() { x: v => v + 1, }
+            }
+            fn hashed(x: U64) -> U64 { Crypto::hash(x) }
+            fn pure_user(x: U64) -> U64 { x + 1 }
+            ",
+        )
+        .expect("elaborate");
+        let table = compute_digest_table(&core);
+        let crypto = (DeclNamespace::Effect, "Crypto".to_owned());
+        let cpu = (DeclNamespace::Machine, "Cpu".to_owned());
+
+        assert_eq!(table.edge(&cpu, &crypto), EdgeSet::HOOK_IFACE);
+        assert_eq!(table.edge(&fn_key("hashed"), &crypto), EdgeSet::HOOK_EXEC);
+        assert!(table.edge(&fn_key("pure_user"), &crypto).is_empty());
+        for (key, deps) in &table.typed_deps {
+            let untyped: BTreeSet<DeclKey> = deps.keys().cloned().collect();
+            assert_eq!(
+                table.direct_deps[key], untyped,
+                "direct_deps mirrors typed_deps"
+            );
+            assert!(
+                deps.values().all(|e| !e.is_empty()),
+                "{key:?} has an empty edge"
+            );
+        }
+
+        let exec_reach = EdgeSet::SEM | EdgeSet::HOOK_EXEC;
+        assert!(
+            !table
+                .reach(std::slice::from_ref(&cpu), exec_reach)
+                .contains_key(&crypto)
+        );
+        assert_eq!(
+            table.reach(&[fn_key("hashed")], exec_reach).get(&crypto),
+            Some(&EdgeSet::HOOK_EXEC)
+        );
+
+        let pins = table.import_pins_for(std::slice::from_ref(&cpu), QualKey::ROOT_PKG);
+        assert!(
+            pins.is_empty(),
+            "the root package is never pinned: {pins:?}"
+        );
+    }
+
+    #[test]
+    fn typed_deps_survive_delta_rehash() {
+        let src = |body: &str| {
+            format!("fn helper(x: U64) -> U64 {{ x + 1 }}\nfn caller(x: U64) -> U64 {{ {body} }}\n")
+        };
+        let old = elaborate_spec(&src("helper(x)")).expect("old");
+        let new = elaborate_spec(&src("x + 2")).expect("new");
+        let old_table = compute_digest_table(&old);
+        assert_eq!(
+            old_table.edge(&fn_key("caller"), &fn_key("helper")),
+            EdgeSet::SEM
+        );
+        let changed = changed_decl_keys(&old, &new);
+        let delta = compute_digest_table_delta(&new, &old_table, &changed).expect("delta");
+        assert_eq!(delta, compute_digest_table(&new));
+        assert!(delta.edge(&fn_key("caller"), &fn_key("helper")).is_empty());
     }
 }

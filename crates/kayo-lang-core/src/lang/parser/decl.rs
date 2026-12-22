@@ -15,7 +15,16 @@ use crate::lang::token::TokenKind;
 impl Parser {
     pub(super) fn parse_import(&mut self) -> Result<TopItem, LangError> {
         let start = self.expect(&TokenKind::KwImport, "`import`")?;
-        let (module, _) = self.expect_ident()?;
+        let (first, _) = self.expect_ident()?;
+        let (package, module) = if *self.peek_kind() == TokenKind::ColonColon
+            && matches!(self.peek_at(1).kind, TokenKind::Ident(_))
+        {
+            self.bump();
+            let (module, _) = self.expect_ident()?;
+            (Some(first), module)
+        } else {
+            (None, first)
+        };
         let mut names = Vec::new();
         if self.eat(&TokenKind::ColonColon) {
             self.expect(&TokenKind::LBrace, "`{`")?;
@@ -30,7 +39,7 @@ impl Parser {
         }
         let end = self.expect(&TokenKind::Semi, "`;`")?;
         Ok(TopItem::Import {
-            package: None,
+            package,
             module,
             names,
             span: start.merge(end),
@@ -178,6 +187,11 @@ impl Parser {
             self.expect(&TokenKind::RParen, "`)`")?;
             self.expect(&TokenKind::RBracket, "`]`")?;
         }
+        let is_transparent = self.at_contextual("transparent")
+            && matches!(self.peek_at(1).kind, TokenKind::KwPartial | TokenKind::KwFn);
+        if is_transparent {
+            self.bump();
+        }
         let is_partial = self.eat(&TokenKind::KwPartial);
         self.expect(&TokenKind::KwFn, "`fn`")?;
         let (name, _) = self.expect_ident()?;
@@ -198,7 +212,7 @@ impl Parser {
         Ok(FnDecl {
             name,
             type_params,
-            is_transparent: false,
+            is_transparent,
             is_partial,
             decreases,
             requires,
@@ -303,12 +317,12 @@ impl Parser {
                     functional,
                     span: fsp.merge(end),
                 });
-            } else if *self.peek_kind() == TokenKind::KwLaw {
+            } else if *self.peek_kind() == TokenKind::KwLaw || self.at_contextual("premise") {
                 laws.push(self.parse_law()?);
             } else {
                 return Err(LangError::parse(
                     self.span(),
-                    "expected `fn` or `law` inside `effect`",
+                    "expected `fn`, `law`, or `premise` inside `effect`",
                 ));
             }
         }
@@ -342,8 +356,14 @@ impl Parser {
         Ok(true)
     }
 
+    /// `law name: LawBody [using ...];` or `premise name: LawBody [using ...];`
     pub(super) fn parse_law(&mut self) -> Result<LawDecl, LangError> {
-        let start = self.expect(&TokenKind::KwLaw, "`law`")?;
+        let is_premise = self.at_contextual("premise");
+        let start = if is_premise {
+            self.bump().span
+        } else {
+            self.expect(&TokenKind::KwLaw, "`law` or `premise`")?
+        };
         let (name, _) = self.expect_ident()?;
         self.expect(&TokenKind::Colon, "`:`")?;
         let body = if self.eat(&TokenKind::KwForall) {
@@ -355,12 +375,13 @@ impl Parser {
         } else {
             LawBody::Expr(self.parse_expr()?)
         };
+        let using_groups = self.parse_opt_using()?;
         let end = self.expect(&TokenKind::Semi, "`;`")?;
         Ok(LawDecl {
             name,
-            is_premise: false,
+            is_premise,
             body,
-            using_groups: Vec::new(),
+            using_groups,
             span: start.merge(end),
         })
     }
@@ -505,6 +526,12 @@ impl Parser {
     pub(super) fn parse_machine(&mut self) -> Result<MachineDecl, LangError> {
         let start = self.expect(&TokenKind::KwMachine, "`machine`")?;
         let (name, _) = self.expect_ident()?;
+        let generic_params = self.parse_generic_params()?;
+        let abi = if self.eat(&TokenKind::Colon) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
         let mut hooks = Vec::new();
         if self.eat(&TokenKind::LBracket) {
             while *self.peek_kind() != TokenKind::RBracket {
@@ -554,8 +581,8 @@ impl Parser {
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(MachineDecl {
             name,
-            generic_params: Vec::new(),
-            abi: None,
+            generic_params,
+            abi,
             hooks,
             refines,
             emits,

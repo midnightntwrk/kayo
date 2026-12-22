@@ -4,11 +4,14 @@
 mod decl;
 mod expr;
 mod grammar;
+mod iface;
 mod pat;
+#[cfg(test)]
+mod tests;
 
 pub use crate::lang::fmt::parse_kayo_cst as parse_cst;
 
-use crate::lang::ast::{Program, TopItem, TypeExpr};
+use crate::lang::ast::{ConstNatExpr, Program, TopItem, TypeExpr};
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::{Token, TokenKind, lex};
 
@@ -104,6 +107,11 @@ impl Parser {
         self.peek().span
     }
 
+    /// Span of the most recently consumed token.
+    fn prev_span(&self) -> Span {
+        self.tokens[self.pos.saturating_sub(1)].span
+    }
+
     fn bump(&mut self) -> Token {
         let tok = self.peek().clone();
         if self.pos + 1 < self.tokens.len() {
@@ -134,6 +142,27 @@ impl Parser {
 
     fn expect_gt(&mut self) -> Result<Span, LangError> {
         self.expect(&TokenKind::Gt, "`>`")
+    }
+
+    /// `true` when the next token is the contextual keyword identifier `kw`.
+    fn at_contextual(&self, kw: &str) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(s) if s == kw)
+    }
+
+    /// `true` when the token at `offset` is the contextual keyword identifier `kw`.
+    fn at_contextual_at(&self, offset: usize, kw: &str) -> bool {
+        matches!(&self.peek_at(offset).kind, TokenKind::Ident(s) if s == kw)
+    }
+
+    fn expect_contextual(&mut self, kw: &str) -> Result<Span, LangError> {
+        if self.at_contextual(kw) {
+            Ok(self.bump().span)
+        } else {
+            Err(LangError::parse(
+                self.span(),
+                format!("expected `{kw}`, found `{:?}`", self.peek_kind()),
+            ))
+        }
     }
 
     fn expect_ident(&mut self) -> Result<(String, Span), LangError> {
@@ -233,6 +262,12 @@ impl Parser {
                 let is_pub = self.eat(&TokenKind::KwPub);
                 let item = self.parse_top_item()?;
                 if is_pub {
+                    if matches!(item, TopItem::UseLawGroup(_)) {
+                        return Err(LangError::parse(
+                            pub_sp,
+                            "`use law_group` cannot be marked `pub`",
+                        ));
+                    }
                     if let Some(key) = super::resolve::decl_key(&item) {
                         pub_decls.insert(key);
                     } else {
@@ -264,9 +299,27 @@ impl Parser {
             TokenKind::Hash if self.at_stuck_attr() => {
                 self.parse_stuck_machine().map(TopItem::Machine)
             }
+            TokenKind::Hash if self.at_proof_only_relation() => {
+                self.parse_relation().map(TopItem::Relation)
+            }
             TokenKind::Hash | TokenKind::KwPartial | TokenKind::KwFn => {
                 self.parse_fn().map(|f| TopItem::Fn(Box::new(f)))
             }
+            TokenKind::Ident(kw) => match kw.as_str() {
+                "transparent" => self.parse_fn().map(|f| TopItem::Fn(Box::new(f))),
+                "abi" => self.parse_abi().map(TopItem::Abi),
+                "refinement" => self
+                    .parse_refinement()
+                    .map(|r| TopItem::Refinement(Box::new(r))),
+                "law_group" => self.parse_law_group().map(TopItem::LawGroup),
+                "use" => self.parse_use_law_group().map(TopItem::UseLawGroup),
+                "premise" => self.parse_law().map(TopItem::Law),
+                "relation" => self.parse_relation().map(TopItem::Relation),
+                other => Err(LangError::parse(
+                    self.span(),
+                    format!("unexpected top-level identifier `{other}`"),
+                )),
+            },
             TokenKind::KwTapes => self.parse_tapes_group(),
             TokenKind::KwEffect => self.parse_effect().map(TopItem::Effect),
             TokenKind::KwLaw => self.parse_law().map(TopItem::Law),
@@ -321,47 +374,47 @@ impl Parser {
             "Bytes" => Ok(TypeExpr::Bytes),
             "Option" => {
                 self.expect(&TokenKind::Lt, "`<`")?;
-                let t = self.parse_type()?;
+                let t = self.parse_type_arg()?;
                 self.expect_gt()?;
                 Ok(TypeExpr::Option(Box::new(t)))
             }
             "Result" => {
                 self.expect(&TokenKind::Lt, "`<`")?;
-                let t = self.parse_type()?;
+                let t = self.parse_type_arg()?;
                 self.expect(&TokenKind::Comma, "`,`")?;
-                let e = self.parse_type()?;
+                let e = self.parse_type_arg()?;
                 self.expect_gt()?;
                 Ok(TypeExpr::Result(Box::new(t), Box::new(e)))
             }
             "List" => {
                 self.expect(&TokenKind::Lt, "`<`")?;
-                let t = self.parse_type()?;
+                let t = self.parse_type_arg()?;
                 self.expect_gt()?;
                 Ok(TypeExpr::List(Box::new(t)))
             }
             "Trace" => {
                 self.expect(&TokenKind::Lt, "`<`")?;
-                let m = self.parse_type()?;
+                let m = self.parse_type_arg()?;
                 self.expect_gt()?;
                 Ok(TypeExpr::Trace(Box::new(m)))
             }
             "Map" => {
                 self.expect(&TokenKind::Lt, "`<`")?;
-                let k = self.parse_type()?;
+                let k = self.parse_type_arg()?;
                 self.expect(&TokenKind::Comma, "`,`")?;
-                let v = self.parse_type()?;
+                let v = self.parse_type_arg()?;
                 self.expect_gt()?;
                 Ok(TypeExpr::Map(Box::new(k), Box::new(v)))
             }
             "Set" => {
                 self.expect(&TokenKind::Lt, "`<`")?;
-                let t = self.parse_type()?;
+                let t = self.parse_type_arg()?;
                 self.expect_gt()?;
                 Ok(TypeExpr::Set(Box::new(t)))
             }
             "Pool" => {
                 self.expect(&TokenKind::Lt, "`<`")?;
-                let m = self.parse_type()?;
+                let m = self.parse_type_arg()?;
                 self.expect_gt()?;
                 Ok(TypeExpr::Pool(Box::new(m)))
             }
@@ -369,7 +422,7 @@ impl Parser {
                 let mut args = Vec::new();
                 if self.eat(&TokenKind::Lt) {
                     while *self.peek_kind() != TokenKind::Gt {
-                        args.push(self.parse_type()?);
+                        args.push(self.parse_type_arg()?);
                         if !self.eat(&TokenKind::Comma) {
                             break;
                         }
@@ -379,5 +432,81 @@ impl Parser {
                 Ok(TypeExpr::Named(name, args))
             }
         }
+    }
+
+    /// Generic type argument: a type, or linear const-`Nat` arithmetic over integer literals and
+    /// `const` parameters (`32`, `N + 1`, `2 * N - 1`).
+    ///
+    /// A bare identifier stays [`TypeExpr::Named`]; resolution decides whether it names a type or a
+    /// `const` parameter.
+    fn parse_type_arg(&mut self) -> Result<TypeExpr, LangError> {
+        self.with_depth(|p| p.parse_type_arg_bp(0))
+    }
+
+    fn parse_type_arg_bp(&mut self, min_bp: u8) -> Result<TypeExpr, LangError> {
+        let mut lhs = self.parse_type_arg_atom()?;
+        loop {
+            let (l_bp, r_bp) = match self.peek_kind() {
+                TokenKind::Plus | TokenKind::Minus => (1, 2),
+                TokenKind::Star => (3, 4),
+                _ => break,
+            };
+            if l_bp < min_bp {
+                break;
+            }
+            let op_tok = self.bump();
+            let rhs = self.with_depth(|p| p.parse_type_arg_bp(r_bp))?;
+            let a = const_nat_operand(lhs, op_tok.span)?;
+            let b = const_nat_operand(rhs, op_tok.span)?;
+            let combined = match op_tok.kind {
+                TokenKind::Plus => a.add(&b),
+                TokenKind::Minus => a.sub(&b),
+                _ => {
+                    let (k, e) = if a.terms().is_empty() {
+                        (a.constant(), b)
+                    } else if b.terms().is_empty() {
+                        (b.constant(), a)
+                    } else {
+                        return Err(LangError::parse(
+                            op_tok.span,
+                            "const-generic multiplication must have a literal factor",
+                        ));
+                    };
+                    e.scale(k)
+                }
+            };
+            lhs = TypeExpr::ConstNat(combined.ok_or_else(|| {
+                LangError::parse(op_tok.span, "const-generic arithmetic overflows `i64`")
+            })?);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_type_arg_atom(&mut self) -> Result<TypeExpr, LangError> {
+        if let TokenKind::Int(v) = *self.peek_kind() {
+            let sp = self.bump().span;
+            let lit = u64::try_from(v)
+                .ok()
+                .and_then(ConstNatExpr::lit)
+                .ok_or_else(|| {
+                    LangError::parse(sp, format!("const-generic literal `{v}` exceeds `i64::MAX`"))
+                })?;
+            return Ok(TypeExpr::ConstNat(lit));
+        }
+        self.parse_type()
+    }
+}
+
+/// Converts a const-generic arithmetic operand into its linear form.
+fn const_nat_operand(ty: TypeExpr, op_span: Span) -> Result<ConstNatExpr, LangError> {
+    match ty {
+        TypeExpr::ConstNat(e) => Ok(e),
+        TypeExpr::Named(name, args) if args.is_empty() => Ok(ConstNatExpr::var(name)),
+        other => Err(LangError::parse(
+            op_span,
+            format!(
+                "const-generic arithmetic operand must be an integer literal or a `const` parameter, found `{other:?}`"
+            ),
+        )),
     }
 }

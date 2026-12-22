@@ -73,17 +73,40 @@ fn with_generated(key: &DeclKey) -> impl Iterator<Item = DeclKey> + '_ {
         .chain(std::iter::once(key.clone()))
 }
 
+/// Loader module identifier of `import [package::]module::{..}` written in module `importer`.
+///
+/// Modules of the root package are identified by their bare name; modules of a dependency
+/// package `pkg` by `pkg::module`. An unqualified import names a module of the importer's own
+/// package.
+#[must_use]
+pub fn qualified_module_id(importer: &str, package: Option<&str>, module: &str) -> String {
+    match package.or_else(|| importer.split_once("::").map(|(pkg, _)| pkg)) {
+        Some(pkg) => format!("{pkg}::{module}"),
+        None => module.to_owned(),
+    }
+}
+
 /// Per-module imported names: the `pub` items of the target module whose spelling a direct
-/// `import m::{..}` statement lists, per namespace, plus their generated callables.
+/// `import [pkg::]m::{..}` statement lists, per namespace, plus their generated callables.
+///
+/// Imports bind names only: a selective import never brings the target module's other `law`s,
+/// `law_group`s or `effect` hooks into scope.
 fn module_imports(program: &Program) -> BTreeMap<String, BTreeSet<DeclKey>> {
     let mut scopes: BTreeMap<String, BTreeSet<DeclKey>> = BTreeMap::new();
     for m in &program.modules {
         let scope = scopes.entry(m.id.clone()).or_default();
         for item in program.items.get(m.items.clone()).into_iter().flatten() {
-            let TopItem::Import { module, names, .. } = item else {
+            let TopItem::Import {
+                package,
+                module,
+                names,
+                ..
+            } = item
+            else {
                 continue;
             };
-            let Some(target) = program.modules.iter().find(|t| &t.id == module) else {
+            let target_id = qualified_module_id(&m.id, package.as_deref(), module);
+            let Some(target) = program.modules.iter().find(|t| t.id == target_id) else {
                 continue;
             };
             for key in target.exports.iter().filter(|(_, n)| names.contains(n)) {
@@ -672,7 +695,9 @@ impl ResolvedIndex {
         self.occurrences
             .iter()
             .filter(|occ| {
-                occ.module == module && occ.span.start <= offset && offset < occ.span.end.max(occ.span.start + 1)
+                occ.module == module
+                    && occ.span.start <= offset
+                    && offset < occ.span.end.max(occ.span.start + 1)
             })
             .min_by_key(|occ| occ.span.end.saturating_sub(occ.span.start))
     }
@@ -760,7 +785,10 @@ pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
         let Some(key) = decl_key(item) else { continue };
         let module = owner(id).map_or("main", |m| m.id.as_str());
         let span = item_span(item);
-        table.index.decls.insert(key.clone(), (module.to_owned(), span));
+        table
+            .index
+            .decls
+            .insert(key.clone(), (module.to_owned(), span));
         let entry = ResolvedRef {
             module,
             namespace: key.0,
@@ -1280,7 +1308,10 @@ impl NameResolver<'_, '_> {
                 self.visible(group, *span, &[Ns::Tapes])?;
                 if let Some(ts) = self.decls.groups.get(group.as_str()) {
                     for f in *ts {
-                        if let TapeDecl::Field { name, span: fsp, .. } = f {
+                        if let TapeDecl::Field {
+                            name, span: fsp, ..
+                        } = f
+                        {
                             self.locals.insert(name.clone(), *fsp);
                         }
                     }
@@ -1767,5 +1798,220 @@ fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
         | Pat::Str(..)
         | Pat::None(_)
         | Pat::ListEmpty(_) => {}
+    }
+}
+
+/// On-disk multi-package workspaces for loader, digest and slice tests.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A temporary workspace directory removed on drop.
+    pub(crate) struct TempWorkspace {
+        pub(crate) root: PathBuf,
+    }
+
+    impl TempWorkspace {
+        pub(crate) fn new(tag: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "kayo-w2c-{tag}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("create temp workspace");
+            Self { root }
+        }
+
+        pub(crate) fn write(&self, rel: &str, text: &str) -> PathBuf {
+            let path = self.root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).expect("mkdir");
+            std::fs::write(&path, text).expect("write fixture");
+            path
+        }
+    }
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    pub(crate) const STDLIB_TOML: &str =
+        "[package]\nname = \"stdlib\"\nversion = \"0.1.0\"\nentry = \"src/lib.kayo\"\n";
+    pub(crate) const APP_TOML: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\
+         edition = \"2026\"\nentry = \"main.kayo\"\n\n[dependencies]\nstdlib = { path = \"../stdlib\" }\n";
+
+    /// `stdlib::math` with a used `add_wrapping`, an unused `sqrt` (with an ambient law) and an
+    /// unused executable `Keccak::keccak256` hook.
+    pub(crate) fn stdlib_math(
+        add_body: &str,
+        sqrt_body: &str,
+        keccak_params: &str,
+        keccak_call: &str,
+    ) -> String {
+        format!(
+            "effect Keccak {{ fn keccak256({keccak_params}) -> U64; }}\n\
+             pub fn add_wrapping(a: U64, b: U64) -> U64 {{ {add_body} }}\n\
+             pub fn sqrt(x: U64) -> U64 {{ {sqrt_body} }}\n\
+             pub fn digest(x: U64) -> U64 {{ Keccak::keccak256({keccak_call}) }}\n\
+             law sqrt_bounded: forall x: U64. sqrt(x) <= x;\n"
+        )
+    }
+
+    pub(crate) const APP_MAIN: &str = "import stdlib::math::{add_wrapping};\n\
+         pub fn bump(x: U64) -> U64 { add_wrapping(x, 1) }\n\
+         test bump_one { bump(1) }\n";
+
+    /// Writes the two-package `app -> stdlib` workspace and returns the `app` entry path.
+    pub(crate) fn two_package(ws: &TempWorkspace, math: &str, app_main: &str) -> PathBuf {
+        ws.write("stdlib/kayo.toml", STDLIB_TOML);
+        ws.write("stdlib/src/lib.kayo", "pub fn version() -> U64 { 1 }\n");
+        ws.write("stdlib/src/math.kayo", math);
+        ws.write("app/kayo.toml", APP_TOML);
+        ws.write("app/main.kayo", app_main)
+    }
+
+    pub(crate) fn default_math() -> String {
+        stdlib_math("a + b", "x / 2", "x: U64", "x")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{APP_MAIN, TempWorkspace, default_math, two_package};
+    use super::*;
+    use crate::lang::core_hash::QualKey;
+    use crate::lang::load_and_elaborate_with_overrides;
+
+    fn load(entry: &std::path::Path) -> Result<crate::lang::core_ir::CoreProgram, LangError> {
+        load_and_elaborate_with_overrides(entry, &BTreeMap::new()).map(|(_, core)| core)
+    }
+
+    #[test]
+    fn qualifies_module_ids_by_importer_package() {
+        assert_eq!(qualified_module_id("main", None, "lib"), "lib");
+        assert_eq!(
+            qualified_module_id("main", Some("stdlib"), "math"),
+            "stdlib::math"
+        );
+        assert_eq!(
+            qualified_module_id("stdlib::math", None, "bits"),
+            "stdlib::bits"
+        );
+        assert_eq!(
+            qualified_module_id("stdlib::math", Some("base"), "x"),
+            "base::x"
+        );
+    }
+
+    #[test]
+    fn cross_package_import_binds_names_only_and_records_qualified_provenance() {
+        let ws = TempWorkspace::new("names");
+        let entry = two_package(&ws, &default_math(), APP_MAIN);
+        let core = load(&entry).expect("two-package workspace elaborates");
+        let table = core.digest_table();
+        let add = (Ns::Value, "add_wrapping".to_owned());
+        assert_eq!(
+            table.qual_key(&add),
+            Some(&QualKey {
+                pkg: "stdlib".to_owned(),
+                module: "math".to_owned(),
+                ns: Ns::Value,
+                name: "add_wrapping".to_owned(),
+            })
+        );
+        let bump = table
+            .qual_key(&(Ns::Value, "bump".to_owned()))
+            .expect("bump");
+        assert_eq!(
+            (bump.pkg.as_str(), bump.module.as_str()),
+            (QualKey::ROOT_PKG, "main")
+        );
+        assert!(core.modules.iter().any(|m| m.id == "stdlib::math"));
+        let main = core
+            .modules
+            .iter()
+            .find(|m| m.id == "main")
+            .expect("main module");
+        assert_eq!(main.imports, ["stdlib::math"]);
+
+        for (sneak, what) in [
+            (
+                "pub fn s(x: U64) -> U64 { sqrt(x) }\n",
+                "an unimported pub fn",
+            ),
+            (
+                "pub fn s(x: U64) -> U64 { Keccak::keccak256(x) }\n",
+                "an ambient hook",
+            ),
+            (
+                "pub fn s(x: U64) -> Bool { sqrt_bounded(x) }\n",
+                "an ambient law",
+            ),
+        ] {
+            let ws = TempWorkspace::new("sneak");
+            let entry = two_package(&ws, &default_math(), &format!("{APP_MAIN}{sneak}"));
+            let err = load(&entry).expect_err(what);
+            assert_eq!(err.refusal_code(), Some("private-import"), "{what}: {err}");
+        }
+    }
+
+    #[test]
+    fn cross_package_import_enforces_pub_and_declared_dependencies() {
+        let ws = TempWorkspace::new("private");
+        let math = default_math().replace("pub fn sqrt", "fn sqrt");
+        let entry = two_package(&ws, &math, "import stdlib::math::{sqrt};\n");
+        let err = load(&entry).expect_err("private item");
+        assert_eq!(err.refusal_code(), Some("private-import"), "{err}");
+
+        let ws = TempWorkspace::new("undeclared");
+        let entry = two_package(&ws, &default_math(), "import other::math::{sqrt};\n");
+        let err = load(&entry).expect_err("undeclared dependency");
+        assert!(
+            err.to_string().contains("not a declared dependency"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn cross_package_dependency_cycle_is_refused() {
+        let ws = TempWorkspace::new("cycle");
+        let entry = two_package(&ws, &default_math(), APP_MAIN);
+        ws.write(
+            "stdlib/kayo.toml",
+            &format!(
+                "{}\n[dependencies]\napp = {{ path = \"../app\" }}\n",
+                super::fixtures::STDLIB_TOML
+            ),
+        );
+        let err = load(&entry).expect_err("package cycle");
+        assert_eq!(err.refusal_code(), Some("import-cycle"), "{err}");
+        assert!(err.to_string().contains("app -> stdlib -> app"), "{err}");
+    }
+
+    #[test]
+    fn kayo_lock_is_never_a_digest_input() {
+        let ws = TempWorkspace::new("lock");
+        let entry = two_package(&ws, &default_math(), APP_MAIN);
+        let before = load(&entry).expect("load").digest_table();
+        let workspace = crate::lang::manifest::KayoWorkspace::load(
+            crate::lang::manifest::KayoManifest::load(&ws.root.join("app")).expect("manifest"),
+        )
+        .expect("workspace");
+        let mut lock = crate::lang::lockfile::KayoLock::from_workspace(&workspace).expect("lock");
+        assert_eq!(lock.packages["stdlib"].source, "path+../stdlib");
+        lock.min_checkpoint = Some(format!("3:{}", "ab".repeat(32)));
+        lock.store(&workspace.packages["app"].manifest)
+            .expect("store");
+        let after = load(&entry).expect("reload").digest_table();
+        assert_eq!(before, after);
+        let roots = [(Ns::Value, "bump".to_owned())];
+        assert_eq!(
+            before.import_pins_for(&roots, "stdlib"),
+            after.import_pins_for(&roots, "stdlib")
+        );
     }
 }

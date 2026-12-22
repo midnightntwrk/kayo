@@ -327,14 +327,14 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
                 },
                 KTopItem::Fn(fd) => {
                     let (attrs, n, pl, ret, req, body) = match fd {
-                        KFnDecl::Fn(a, nm, _, p, r, rq, b) | KFnDecl::PartialFn(a, nm, _, p, r, rq, b) => (a, nm, p, r, rq, b),
+                        KFnDecl::Fn(a, nm, _, p, r, rq, b) | KFnDecl::TransparentFn(a, nm, _, p, r, rq, b) | KFnDecl::PartialFn(a, nm, _, p, r, rq, b) | KFnDecl::TransparentPartialFn(a, nm, _, p, r, rq, b) => (a, nm, p, r, rq, b),
                     };
                     let sf = new SealedFn { name: n, params: pl, ret_ty: ret, req: req, decreases: find_decreases_attr(attrs), body: body };
                     new EvalWorld { ..w, fns: Map::insert(w.fns, n, sf) }
                 },
                 KTopItem::Query(n, pl, ret, body) => new EvalWorld { ..w, queries: Map::insert(w.queries, n, (pl, ret, body)) },
-                KTopItem::Law(KLawDecl::Law(n, body)) => new EvalWorld { ..w, laws: Map::insert(w.laws, n, body) },
-                KTopItem::Machine(KMachineDecl::Machine(_, mname, _, opt_ref, _, mitems)) => {
+                KTopItem::Law(KLawDecl::Law(n, body) | KLawDecl::LawUsing(n, body, _) | KLawDecl::Premise(n, body, _)) => new EvalWorld { ..w, laws: Map::insert(w.laws, n, body) },
+                KTopItem::Machine(KMachineDecl::Machine(_, mname, _, opt_ref, _, mitems) | KMachineDecl::Typed(_, mname, _, _, opt_ref, _, mitems)) => {
                     let (bt, bro, bs, btm, br) = match opt_ref {
                         Option::Some(bn) => match Map::get(w.machines, bn) {
                             Option::Some(bm) => (bm.tps, bm.ro_tps, bm.sts, bm.terminals, bm.rls),

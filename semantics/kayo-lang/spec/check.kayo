@@ -232,7 +232,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                 },
                 KTopItem::Const(n, ty, _) => new CheckEnv { ..env, local_types: Map::insert(env.local_types, n, ty), bound_vars: Set::insert(env.bound_vars, n) },
                 KTopItem::Machine(md) => match md {
-                    KMachineDecl::Machine(_, n, _, opt_ref, opt_emits, body) => {
+                    KMachineDecl::Machine(_, n, _, opt_ref, opt_emits, body) | KMachineDecl::Typed(_, n, _, _, opt_ref, opt_emits, body) => {
                         let variants = List::fold(body, Map::insert(env.variants, n, []), |acc, mi| match mi {
                             KMachineItem::States(vs) => Map::insert(acc, n, vs),
                             _ => acc,
@@ -256,7 +256,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                         }
                     },
                 },
-                KTopItem::Law(KLawDecl::Law(n, _)) => new CheckEnv { ..env, queries: Set::insert(env.queries, n), fns_ret: Map::insert(env.fns_ret, n, KType::Bool) },
+                KTopItem::Law(KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) | KLawDecl::Premise(n, _, _)) => new CheckEnv { ..env, queries: Set::insert(env.queries, n), fns_ret: Map::insert(env.fns_ret, n, KType::Bool) },
                 KTopItem::Query(n, ps, ret, _) => new CheckEnv {
                     ..env,
                     queries: Set::insert(env.queries, n),
@@ -264,7 +264,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                     fn_args: Map::insert(env.fn_args, n, all_params(ps)),
                 },
                 KTopItem::Fn(fd) => match fd {
-                    KFnDecl::Fn(_, n, tps, ps, ret, _, _) | KFnDecl::PartialFn(_, n, tps, ps, ret, _, _) => new CheckEnv { ..env, fns_ret: Map::insert(env.fns_ret, n, ret), fn_args: match tps {
+                    KFnDecl::Fn(_, n, tps, ps, ret, _, _) | KFnDecl::TransparentFn(_, n, tps, ps, ret, _, _) | KFnDecl::PartialFn(_, n, tps, ps, ret, _, _) | KFnDecl::TransparentPartialFn(_, n, tps, ps, ret, _, _) => new CheckEnv { ..env, fns_ret: Map::insert(env.fns_ret, n, ret), fn_args: match tps {
                         KOptTypeParams::None => Map::insert(env.fn_args, n, all_params(ps)),
                         KOptTypeParams::Some(_) => env.fn_args,
                     }, generic_fns: match tps {
@@ -282,7 +282,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                 _ => env2.type_params,
             };
             let locals = match item {
-                KTopItem::Machine(KMachineDecl::Machine(_, n, _, _, Option::Some(t), _)) => Map::insert(env2.local_types, "#event:" ++ n, KType::Named(t)),
+                KTopItem::Machine(KMachineDecl::Machine(_, n, _, _, Option::Some(t), _) | KMachineDecl::Typed(_, n, _, _, _, Option::Some(t), _)) => Map::insert(env2.local_types, "#event:" ++ n, KType::Named(t)),
                 _ => env2.local_types,
             };
             collect_decls(rest, new CheckEnv { ..env2, type_params: params, local_types: locals })
@@ -3888,7 +3888,7 @@ fn check_attrs_static(attrs: List<KAttr>, env: CheckEnv) -> Result<Unit, Str> {
 
 fn check_fn_decl(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
     let (attrs, tps, ps, ret_ty, req, body) = match fd {
-        KFnDecl::Fn(a, _, t, pl, rt, rq, b) | KFnDecl::PartialFn(a, _, t, pl, rt, rq, b) => (a, t, pl, rt, rq, b),
+        KFnDecl::Fn(a, _, t, pl, rt, rq, b) | KFnDecl::TransparentFn(a, _, t, pl, rt, rq, b) | KFnDecl::PartialFn(a, _, t, pl, rt, rq, b) | KFnDecl::TransparentPartialFn(a, _, t, pl, rt, rq, b) => (a, t, pl, rt, rq, b),
     };
     let env_t = with_type_params(tps, env);
     let _ = visible_types([ret_ty], env_t)?;
@@ -4356,7 +4356,7 @@ fn check_machine_rules(
 
 partial fn check_machine_decl_with_seen(md: KMachineDecl, env: CheckEnv, resolving: Set<Str>) -> Result<CheckEnv, Str> {
     match md {
-        KMachineDecl::Machine(_, mname, opt_hooks, opt_ref, opt_emits, items) => {
+        KMachineDecl::Machine(_, mname, opt_hooks, opt_ref, opt_emits, items) | KMachineDecl::Typed(_, mname, _, opt_hooks, opt_ref, opt_emits, items) => {
             let _ = (match opt_emits {
                 Option::Some(name) => if list_contains_str(["Unit", "Bool", "Str", "Bytes", "U8", "U16", "U32", "U64", "I64", "Int", "U256", "F32", "F64"], name) {
                     Result::Ok(())
@@ -5119,7 +5119,7 @@ fn check_hier_machine(tps: Map<Str, (Bool, KType)>, sts: List<Str>, rls: List<KR
 
 fn check_law_decl(ld: KLawDecl, env: CheckEnv) -> Result<Unit, Str> {
     match ld {
-        KLawDecl::Law(_, KLawBody::ForallSlice(es, mname, dom, body)) => {
+        KLawDecl::Law(_, KLawBody::ForallSlice(es, mname, dom, body)) | KLawDecl::LawUsing(_, KLawBody::ForallSlice(es, mname, dom, body), _) | KLawDecl::Premise(_, KLawBody::ForallSlice(es, mname, dom, body), _) => {
             let _ = visible_item("machine:" ++ mname, env)?;
             if !Set::contains(env.declared_machines, mname) {
                 Result::Err("unknown-law-machine")
@@ -5132,12 +5132,12 @@ fn check_law_decl(ld: KLawDecl, env: CheckEnv) -> Result<Unit, Str> {
                 check_body_resources([], KBlock::Tail(body), scope)
             }
         },
-        KLawDecl::Law(_, KLawBody::Expr(body)) => {
+        KLawDecl::Law(_, KLawBody::Expr(body)) | KLawDecl::LawUsing(_, KLawBody::Expr(body), _) | KLawDecl::Premise(_, KLawBody::Expr(body), _) => {
             let _ = check_expr_static(body, env, false, false, true, Set::empty())?;
             let _ = check_expected(body, KType::Bool, env)?;
             check_body_resources([], KBlock::Tail(body), env)
         },
-        KLawDecl::Law(_, KLawBody::ForallVals(ps, body)) => {
+        KLawDecl::Law(_, KLawBody::ForallVals(ps, body)) | KLawDecl::LawUsing(_, KLawBody::ForallVals(ps, body), _) | KLawDecl::Premise(_, KLawBody::ForallVals(ps, body), _) => {
             let scope = param_scope(ps, env)?;
             let _ = check_expr_static(body, scope, false, false, true, Set::empty())?;
             let _ = check_expected(body, KType::Bool, scope)?;
@@ -5398,7 +5398,7 @@ fn check_deferred_machines_round(
     match pending {
         [] => Result::Ok((env, still, progressed)),
         [(md, stg), rest @ ..] => match md {
-            KMachineDecl::Machine(_, _, _, Option::Some(bname), _, _) => if Set::contains(env.declared_machines, bname) && !Map::contains(env.machines, bname) {
+            KMachineDecl::Machine(_, _, _, Option::Some(bname), _, _) | KMachineDecl::Typed(_, _, _, _, Option::Some(bname), _, _) => if Set::contains(env.declared_machines, bname) && !Map::contains(env.machines, bname) {
                 check_deferred_machines_round(rest, env, List::push(still, (md, stg)), progressed)
             } else {
                 let env2 = check_machine_decl(md, new CheckEnv { ..env, seen_tapes_groups: stg })?;
@@ -5474,7 +5474,7 @@ fn check_top_items_loop(items: List<KTopItem>, env: CheckEnv, deferred: List<(KM
                 check_top_items_loop(rest, env, deferred)
             },
             KTopItem::Machine(md) => match md {
-                KMachineDecl::Machine(_, _, _, Option::Some(bname), _, _) => if Set::contains(env.declared_machines, bname) && !Map::contains(env.machines, bname) {
+                KMachineDecl::Machine(_, _, _, Option::Some(bname), _, _) | KMachineDecl::Typed(_, _, _, _, Option::Some(bname), _, _) => if Set::contains(env.declared_machines, bname) && !Map::contains(env.machines, bname) {
                     check_top_items_loop(rest, env, List::push(deferred, (md, env.seen_tapes_groups)))
                 } else {
                     let env2 = check_machine_decl(md, env)?;
@@ -5583,7 +5583,7 @@ fn check_structural_items(
                 let _ = check_grammar_inline_token_regexes(ds)?;
                 check_structural_items(rest, env, seen_tapes, seen_tokens, seen_machines)
             },
-            KTopItem::Machine(KMachineDecl::Machine(_, mname, _, opt_ref, _, mitems)) => {
+            KTopItem::Machine(KMachineDecl::Machine(_, mname, _, opt_ref, _, mitems) | KMachineDecl::Typed(_, mname, _, _, opt_ref, _, mitems)) => {
                 let _ = (match opt_ref {
                     Option::Some(bname) => if !Set::contains(seen_machines, bname) {
                         Result::Err("unknown-refines-base")
@@ -5631,13 +5631,14 @@ fn top_item_name(it: KTopItem) -> Option<Str> {
         KTopItem::Const(n, _, _) => Option::Some(n),
         KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) => Option::Some(n),
         KTopItem::Enum(n, _, _) => Option::Some(n),
-        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _, _)) => Option::Some(n),
-        KTopItem::Machine(KMachineDecl::Machine(_, n, _, _, _, _)) => Option::Some(n),
+        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _, _) | KFnDecl::TransparentFn(_, n, _, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _, _) | KFnDecl::TransparentPartialFn(_, n, _, _, _, _, _)) => Option::Some(n),
+        KTopItem::Machine(KMachineDecl::Machine(_, n, _, _, _, _) | KMachineDecl::Typed(_, n, _, _, _, _, _)) => Option::Some(n),
         KTopItem::Mapping(n, _, _, _) => Option::Some(n),
         KTopItem::Grammar(n, _, _, _) => Option::Some(n),
-        KTopItem::Query(n, _, _, _) | KTopItem::Law(KLawDecl::Law(n, _)) => Option::Some(n),
+        KTopItem::Query(n, _, _, _) | KTopItem::Law(KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) | KLawDecl::Premise(n, _, _)) => Option::Some(n),
         KTopItem::TapesGroup(n, _) | KTopItem::TokensGroup(n, _) | KTopItem::Effect(n, _) => Option::Some(n),
-        KTopItem::Pub(_) | KTopItem::Import(_, _) => Option::None,
+        KTopItem::Abi(n, _, _) | KTopItem::Refinement(n, _, _, _, _, _) | KTopItem::LawGroup(n, _, _) | KTopItem::Relation(_, n, _) => Option::Some(n),
+        KTopItem::Pub(_) | KTopItem::Import(_, _) | KTopItem::ImportPkg(_, _, _) | KTopItem::UseLawGroup(_, _) => Option::None,
     }
 }
 
@@ -5689,8 +5690,8 @@ fn private_keys(it: KTopItem) -> List<Str> {
     match it {
         KTopItem::Const(n, _, _) => ["const:" ++ n],
         KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) => ["type:" ++ n],
-        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _, _)) => ["fn:" ++ n],
-        KTopItem::Machine(KMachineDecl::Machine(_, n, _, _, _, _)) => ["machine:" ++ n],
+        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _, _) | KFnDecl::TransparentFn(_, n, _, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _, _) | KFnDecl::TransparentPartialFn(_, n, _, _, _, _, _)) => ["fn:" ++ n],
+        KTopItem::Machine(KMachineDecl::Machine(_, n, _, _, _, _) | KMachineDecl::Typed(_, n, _, _, _, _, _)) => ["machine:" ++ n],
         KTopItem::Mapping(n, _, _, _) => ["mapping:" ++ n, "fn:" ++ n ++ "_encode", "fn:" ++ n ++ "_decode"],
         KTopItem::Grammar(n, _, _, _) => [
             "grammar:" ++ n,
@@ -5705,11 +5706,15 @@ fn private_keys(it: KTopItem) -> List<Str> {
             "fn:" ++ n ++ "_highlight",
         ],
         KTopItem::Query(n, _, _, _) => ["query:" ++ n],
-        KTopItem::Law(KLawDecl::Law(n, _)) => ["law:" ++ n],
+        KTopItem::Law(KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) | KLawDecl::Premise(n, _, _)) => ["law:" ++ n],
         KTopItem::TapesGroup(n, _) => ["tapes:" ++ n],
         KTopItem::TokensGroup(n, _) => ["tokens:" ++ n],
         KTopItem::Effect(n, _) => ["hook:" ++ n],
-        KTopItem::Pub(_) | KTopItem::Import(_, _) => [],
+        KTopItem::Abi(n, _, _) => ["abi:" ++ n],
+        KTopItem::Refinement(n, _, _, _, _, _) => ["refinement:" ++ n],
+        KTopItem::LawGroup(n, _, _) => ["law_group:" ++ n],
+        KTopItem::Relation(_, n, _) => ["relation:" ++ n],
+        KTopItem::Pub(_) | KTopItem::Import(_, _) | KTopItem::ImportPkg(_, _, _) | KTopItem::UseLawGroup(_, _) => [],
     }
 }
 
@@ -5794,7 +5799,7 @@ fn collect_imported_seen(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
         [] => env,
         [KTopItem::TapesGroup(n, _), rest @ ..] => collect_imported_seen(rest, new CheckEnv { ..env, seen_tapes_groups: Set::insert(env.seen_tapes_groups, n) }),
         [KTopItem::TokensGroup(n, _), rest @ ..] => collect_imported_seen(rest, new CheckEnv { ..env, seen_tokens_groups: Set::insert(env.seen_tokens_groups, n) }),
-        [KTopItem::Machine(KMachineDecl::Machine(_, n, _, _, _, _)), rest @ ..] => collect_imported_seen(rest, new CheckEnv { ..env, seen_machines: Set::insert(env.seen_machines, n) }),
+        [KTopItem::Machine(KMachineDecl::Machine(_, n, _, _, _, _) | KMachineDecl::Typed(_, n, _, _, _, _, _)), rest @ ..] => collect_imported_seen(rest, new CheckEnv { ..env, seen_machines: Set::insert(env.seen_machines, n) }),
         [_, rest @ ..] => collect_imported_seen(rest, env),
     }
 }
@@ -6142,11 +6147,19 @@ partial fn desugar_machine_items_pipes(items: List<KMachineItem>) -> Result<List
     }
 }
 
+partial fn desugar_law_body_pipes(body: KLawBody) -> Result<KLawBody, Str> {
+    match body {
+        KLawBody::Expr(e) => Result::Ok(KLawBody::Expr(desugar_expr_pipes(e)?)),
+        KLawBody::ForallSlice(ps, m, s, e) => Result::Ok(KLawBody::ForallSlice(ps, m, s, desugar_expr_pipes(e)?)),
+        KLawBody::ForallVals(ps, e) => Result::Ok(KLawBody::ForallVals(ps, desugar_expr_pipes(e)?)),
+    }
+}
+
 partial fn desugar_law_pipes(decl: KLawDecl) -> Result<KLawDecl, Str> {
     match decl {
-        KLawDecl::Law(n, KLawBody::Expr(e)) => Result::Ok(KLawDecl::Law(n, KLawBody::Expr(desugar_expr_pipes(e)?))),
-        KLawDecl::Law(n, KLawBody::ForallSlice(ps, m, s, e)) => Result::Ok(KLawDecl::Law(n, KLawBody::ForallSlice(ps, m, s, desugar_expr_pipes(e)?))),
-        KLawDecl::Law(n, KLawBody::ForallVals(ps, e)) => Result::Ok(KLawDecl::Law(n, KLawBody::ForallVals(ps, desugar_expr_pipes(e)?))),
+        KLawDecl::Law(n, b) => Result::Ok(KLawDecl::Law(n, desugar_law_body_pipes(b)?)),
+        KLawDecl::LawUsing(n, b, us) => Result::Ok(KLawDecl::LawUsing(n, desugar_law_body_pipes(b)?, us)),
+        KLawDecl::Premise(n, b, us) => Result::Ok(KLawDecl::Premise(n, desugar_law_body_pipes(b)?, us)),
     }
 }
 
@@ -6267,7 +6280,24 @@ partial fn desugar_top_item_pipes(item: KTopItem) -> Result<KTopItem, Str> {
             };
             Result::Ok(KTopItem::Fn(KFnDecl::PartialFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
         },
+        KTopItem::Fn(KFnDecl::TransparentFn(attrs, n, tps, ps, rt, req, body)) => {
+            let attrs2 = desugar_attrs_pipes(attrs)?;
+            let req2 = match req {
+                Option::Some(r) => Option::Some(desugar_expr_pipes(r)?),
+                Option::None => Option::None,
+            };
+            Result::Ok(KTopItem::Fn(KFnDecl::TransparentFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
+        },
+        KTopItem::Fn(KFnDecl::TransparentPartialFn(attrs, n, tps, ps, rt, req, body)) => {
+            let attrs2 = desugar_attrs_pipes(attrs)?;
+            let req2 = match req {
+                Option::Some(r) => Option::Some(desugar_expr_pipes(r)?),
+                Option::None => Option::None,
+            };
+            Result::Ok(KTopItem::Fn(KFnDecl::TransparentPartialFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
+        },
         KTopItem::Machine(KMachineDecl::Machine(attrs, n, tps, ext, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Machine(desugar_attrs_pipes(attrs)?, n, tps, ext, uses, desugar_machine_items_pipes(items)?))),
+        KTopItem::Machine(KMachineDecl::Typed(attrs, n, sig, tps, ext, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Typed(desugar_attrs_pipes(attrs)?, n, sig, tps, ext, uses, desugar_machine_items_pipes(items)?))),
         KTopItem::Effect(n, hs) => Result::Ok(KTopItem::Effect(n, desugar_hook_items_pipes(hs)?)),
         KTopItem::Law(l) => Result::Ok(KTopItem::Law(desugar_law_pipes(l)?)),
         KTopItem::Grammar(n, s, t, items) => Result::Ok(KTopItem::Grammar(n, s, t, desugar_grammar_items_pipes(items)?)),
@@ -6637,6 +6667,28 @@ fn resolve_item_literals(item: KTopItem, env: CheckEnv) -> KTopItem {
                 };
                 KFnDecl::PartialFn(attrs, n, tps, ps, rt, req2, resolve_block_typed(body, literal_target_opt(rt), env2))
             },
+            KFnDecl::TransparentFn(attrs, n, tps, ps, rt, req, body) => {
+                let scope = List::fold(ps, env.local_types, |ls, p| match p {
+                    KParam::Param(pn, pt) => Map::insert(ls, pn, pt),
+                });
+                let env2 = new CheckEnv { ..env, local_types: scope };
+                let req2 = match req {
+                    Option::Some(r) => Option::Some(resolve_expr_typed(r, Option::None, env2)),
+                    Option::None => Option::None,
+                };
+                KFnDecl::TransparentFn(attrs, n, tps, ps, rt, req2, resolve_block_typed(body, literal_target_opt(rt), env2))
+            },
+            KFnDecl::TransparentPartialFn(attrs, n, tps, ps, rt, req, body) => {
+                let scope = List::fold(ps, env.local_types, |ls, p| match p {
+                    KParam::Param(pn, pt) => Map::insert(ls, pn, pt),
+                });
+                let env2 = new CheckEnv { ..env, local_types: scope };
+                let req2 = match req {
+                    Option::Some(r) => Option::Some(resolve_expr_typed(r, Option::None, env2)),
+                    Option::None => Option::None,
+                };
+                KFnDecl::TransparentPartialFn(attrs, n, tps, ps, rt, req2, resolve_block_typed(body, literal_target_opt(rt), env2))
+            },
         }),
         KTopItem::Query(n, ps, rt, body) => {
             let scope = List::fold(ps, env.local_types, |ls, p| match p {
@@ -6902,9 +6954,9 @@ fn resolve_attrs_names(attrs: List<KAttr>, locals: Set<Str>, env: CheckEnv) -> R
 
 fn resolve_law_names(ld: KLawDecl, env: CheckEnv) -> Result<Unit, Str> {
     match ld {
-        KLawDecl::Law(_, KLawBody::ForallSlice(es, _, _, body)) => resolve_expr_names(body, bind_pat_names_set(KPat::List(es), Set::empty()), env),
-        KLawDecl::Law(_, KLawBody::Expr(body)) => resolve_expr_names(body, Set::empty(), env),
-        KLawDecl::Law(_, KLawBody::ForallVals(ps, body)) => resolve_expr_names(body, bind_params_names_set(ps, Set::empty()), env),
+        KLawDecl::Law(_, KLawBody::ForallSlice(es, _, _, body)) | KLawDecl::LawUsing(_, KLawBody::ForallSlice(es, _, _, body), _) | KLawDecl::Premise(_, KLawBody::ForallSlice(es, _, _, body), _) => resolve_expr_names(body, bind_pat_names_set(KPat::List(es), Set::empty()), env),
+        KLawDecl::Law(_, KLawBody::Expr(body)) | KLawDecl::LawUsing(_, KLawBody::Expr(body), _) | KLawDecl::Premise(_, KLawBody::Expr(body), _) => resolve_expr_names(body, Set::empty(), env),
+        KLawDecl::Law(_, KLawBody::ForallVals(ps, body)) | KLawDecl::LawUsing(_, KLawBody::ForallVals(ps, body), _) | KLawDecl::Premise(_, KLawBody::ForallVals(ps, body), _) => resolve_expr_names(body, bind_params_names_set(ps, Set::empty()), env),
     }
 }
 
@@ -6949,7 +7001,7 @@ fn collect_initial_machine_tapes(
     match items {
         [] => (mtapes, refs),
         [KTopItem::TapesGroup(g, ts), rest @ ..] => collect_initial_machine_tapes(rest, Map::insert(seen_groups, g, ts), mtapes, refs),
-        [KTopItem::Machine(KMachineDecl::Machine(_, mname, _, opt_ref, _, mitems)), rest @ ..] => {
+        [KTopItem::Machine(KMachineDecl::Machine(_, mname, _, opt_ref, _, mitems) | KMachineDecl::Typed(_, mname, _, _, opt_ref, _, mitems)), rest @ ..] => {
             let own_t = collect_machine_item_tape_names(mitems, seen_groups, []);
             let refs2 = match opt_ref {
                 Option::Some(bname) => List::push(refs, (mname, bname)),
@@ -7016,7 +7068,7 @@ partial fn refines_reaches(cur: Str, target: Str, refs: Map<Str, Str>, visited: 
 fn check_refines_cycles(items: List<KTopItem>, refs: Map<Str, Str>) -> Result<Unit, Str> {
     match items {
         [] => Result::Ok(()),
-        [KTopItem::Machine(KMachineDecl::Machine(_, mname, _, _, _, _)), rest @ ..] => if refines_reaches(mname, mname, refs, Set::empty()) {
+        [KTopItem::Machine(KMachineDecl::Machine(_, mname, _, _, _, _) | KMachineDecl::Typed(_, mname, _, _, _, _, _)), rest @ ..] => if refines_reaches(mname, mname, refs, Set::empty()) {
             Result::Err("cyclic-refines")
         } else {
             check_refines_cycles(rest, refs)
@@ -7149,7 +7201,7 @@ fn resolve_top_items_names(items: List<KTopItem>, env: CheckEnv, mtapes: Map<Str
         [it, rest @ ..] => {
             let _ = (match it {
                 KTopItem::Const(_, _, val) => resolve_expr_names(val, Set::empty(), env),
-                KTopItem::Fn(KFnDecl::Fn(attrs, _, _, ps, _, req, body) | KFnDecl::PartialFn(attrs, _, _, ps, _, req, body)) => {
+                KTopItem::Fn(KFnDecl::Fn(attrs, _, _, ps, _, req, body) | KFnDecl::TransparentFn(attrs, _, _, ps, _, req, body) | KFnDecl::PartialFn(attrs, _, _, ps, _, req, body) | KFnDecl::TransparentPartialFn(attrs, _, _, ps, _, req, body)) => {
                     let b = bind_params_names_set(ps, Set::empty());
                     let _ = resolve_attrs_names(attrs, b, env)?;
                     let _ = (match req {
@@ -7166,7 +7218,7 @@ fn resolve_top_items_names(items: List<KTopItem>, env: CheckEnv, mtapes: Map<Str
                 KTopItem::Law(ld) => resolve_law_names(ld, env),
                 KTopItem::Effect(_, hs) => resolve_hook_items_names(hs, env),
                 KTopItem::Grammar(_, _, _, ds) => resolve_grammar_items_names(ds, Set::empty(), env),
-                KTopItem::Machine(KMachineDecl::Machine(_, mname, _, _, _, mitems)) => resolve_machine_items_names(mitems, bind_str_list_set(Map::get_or(mtapes, mname, []), Set::empty()), env),
+                KTopItem::Machine(KMachineDecl::Machine(_, mname, _, _, _, mitems) | KMachineDecl::Typed(_, mname, _, _, _, _, mitems)) => resolve_machine_items_names(mitems, bind_str_list_set(Map::get_or(mtapes, mname, []), Set::empty()), env),
                 _ => Result::Ok(()),
             })?;
             resolve_top_items_names(rest, env, mtapes)
@@ -7207,7 +7259,7 @@ fn check_items(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
             let _ = resolve_tests_names(tests, env0)?;
             let env1 = check_top_items(items, env0)?;
             let observers = List::filter_map(items, |item| match item {
-                KTopItem::Query(n, _, _, _) | KTopItem::Law(KLawDecl::Law(n, _)) => Option::Some((n, item)),
+                KTopItem::Query(n, _, _, _) | KTopItem::Law(KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) | KLawDecl::Premise(n, _, _)) => Option::Some((n, item)),
                 _ => Option::None,
             });
             let pending = List::fold(observers, Map::empty(), |acc, entry| Map::insert(acc, entry.0, true));

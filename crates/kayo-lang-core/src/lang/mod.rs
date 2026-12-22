@@ -27,11 +27,13 @@ pub mod grammar_lr;
 mod grammar_obligations;
 pub mod hash;
 pub mod ide;
+pub mod lockfile;
 #[doc(hidden)]
 pub mod lower;
 pub mod manifest;
 pub mod parser;
 pub mod resolve;
+pub mod slice;
 #[doc(hidden)]
 pub mod smt_ir;
 pub mod span;
@@ -169,7 +171,7 @@ fn load_program_and_sources(
         let mut to_preparse: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         let mut seen_pre = BTreeSet::new();
         for item in &root.items {
-            if let TopItem::Import { module, .. } = item {
+            if let TopItem::Import { package: None, module, .. } = item {
                 let mod_path = base_dir.join(format!("{module}.kayo"));
                 let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
                 if canon != root_canon
@@ -198,8 +200,11 @@ fn load_program_and_sources(
             }
         }
     }
+    let root_id = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_owned();
+    let mut packages = PackageLoader::new(entry);
     let root_imports = collect_imports(
         &root,
+        &root_id,
         &entry_display,
         &src,
         base_dir,
@@ -212,14 +217,10 @@ fn load_program_and_sources(
         &mut loaded_sources,
         overrides,
         &mut preparsed,
+        &mut packages,
     )?;
     visiting.remove(&root_canon);
     visited.insert(root_canon);
-    let root_id = entry
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("main")
-        .to_owned();
     let root_rel = entry
         .file_name()
         .and_then(|s| s.to_str())
@@ -275,6 +276,7 @@ fn read_kayo_with_overrides(
 )]
 fn collect_imports(
     program: &Program,
+    current_id: &str,
     current_path: &str,
     current_src: &str,
     base_dir: &Path,
@@ -290,6 +292,7 @@ fn collect_imports(
         std::path::PathBuf,
         (String, Result<Program, LangError>),
     >,
+    packages: &mut PackageLoader,
 ) -> Result<Vec<String>, LangError> {
     let mut direct_imports = Vec::new();
     for item in &program.items {
@@ -300,18 +303,17 @@ fn collect_imports(
             span,
         } = item
         {
-            if let Some(pkg) = package {
-                return Err(LangError::refusal(
-                    "package-import-unsupported",
-                    *span,
-                    format!("cross-package import `{pkg}::{module}` is not supported yet"),
-                )
-                .with_source(current_path, current_src));
+            let target_id = resolve::qualified_module_id(current_id, package.as_deref(), module);
+            if !direct_imports.contains(&target_id) {
+                direct_imports.push(target_id.clone());
             }
-            if !direct_imports.contains(module) {
-                direct_imports.push(module.clone());
-            }
-            let mod_path = base_dir.join(format!("{module}.kayo"));
+            let mod_path = match package {
+                Some(pkg) => packages
+                    .module_dir(current_id, pkg, *span)
+                    .map_err(|e| e.with_source(current_path, current_src))?
+                    .join(format!("{module}.kayo")),
+                None => base_dir.join(format!("{module}.kayo")),
+            };
             let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
             if visiting.contains(&canon) {
                 return Err(LangError::refusal(
@@ -337,6 +339,7 @@ fn collect_imports(
                 let sub_dir = mod_path.parent().unwrap_or(base_dir);
                 let sub_imports = collect_imports(
                     &sub,
+                    &target_id,
                     &mod_display,
                     &src,
                     sub_dir,
@@ -349,26 +352,88 @@ fn collect_imports(
                     loaded_sources,
                     overrides,
                     preparsed,
+                    packages,
                 )?;
                 visiting.remove(&canon);
                 visited.insert(canon);
                 pub_decls.extend(sub.pub_decls.iter().cloned());
-                let items = resolve::merge(sub.items, module, out_items, decl_modules);
+                let items = resolve::merge(sub.items, &target_id, out_items, decl_modules);
                 out_modules.push(ModuleInfo {
-                    id: module.clone(),
-                    rel_path: format!("{module}.kayo"),
+                    rel_path: format!("{}.kayo", target_id.replace("::", "/")),
+                    id: target_id.clone(),
                     imports: sub_imports,
                     items,
                     exports: sub.pub_decls,
                 });
             }
-            if let Some(target) = out_modules.iter().find(|m| &m.id == module) {
+            if let Some(target) = out_modules.iter().find(|m| m.id == target_id) {
                 resolve::check_import(target, names, *span)
                     .map_err(|e| e.with_source(current_path, current_src))?;
             }
         }
     }
     Ok(direct_imports)
+}
+
+/// Lazily resolved package graph for `import pkg::mod::{..}` items, located from the entry file's
+/// nearest enclosing `kayo.toml`.
+struct PackageLoader {
+    entry: std::path::PathBuf,
+    workspace: Option<manifest::KayoWorkspace>,
+}
+
+impl PackageLoader {
+    fn new(entry: &Path) -> Self {
+        Self {
+            entry: entry.to_path_buf(),
+            workspace: None,
+        }
+    }
+
+    fn workspace(&mut self, span: Span) -> Result<&manifest::KayoWorkspace, LangError> {
+        if self.workspace.is_none() {
+            let entry = std::fs::canonicalize(&self.entry).unwrap_or_else(|_| self.entry.clone());
+            let manifest_dir = entry
+                .ancestors()
+                .skip(1)
+                .find(|dir| dir.join("kayo.toml").is_file())
+                .ok_or_else(|| LangError::Io {
+                    context: self.entry.display().to_string(),
+                    detail: "package imports require an enclosing kayo.toml with [dependencies]"
+                        .to_owned(),
+                })?;
+            let root = manifest::KayoManifest::load(manifest_dir)?;
+            let ws =
+                manifest::KayoWorkspace::load(root).map_err(|e| e.into_lang_error(span))?;
+            self.workspace = Some(ws);
+        }
+        self.workspace.as_ref().ok_or_else(|| LangError::Io {
+            context: self.entry.display().to_string(),
+            detail: "package workspace unavailable".to_owned(),
+        })
+    }
+
+    /// Module directory of dependency `pkg` as imported from loader module `importer`.
+    fn module_dir(
+        &mut self,
+        importer: &str,
+        pkg: &str,
+        span: Span,
+    ) -> Result<std::path::PathBuf, LangError> {
+        let ws = self.workspace(span)?;
+        let (importer_pkg, _) = core_hash::QualKey::split_module_id(importer);
+        let importer_pkg = if importer_pkg.is_empty() {
+            ws.root.as_str()
+        } else {
+            importer_pkg
+        };
+        ws.dependency_of(importer_pkg, pkg)
+            .map(|dep| dep.manifest.module_dir())
+            .ok_or_else(|| LangError::Io {
+                context: format!("kayo.toml [dependencies] of `{importer_pkg}`"),
+                detail: format!("package `{pkg}` is not a declared dependency"),
+            })
+    }
 }
 
 /// Elaborate a `.kayo` file, `kayo.toml`, or project directory into a sealed [`CoreProgram`]

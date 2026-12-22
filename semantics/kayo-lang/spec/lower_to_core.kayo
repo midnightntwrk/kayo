@@ -1274,8 +1274,8 @@ fn find_decreases(attrs: List<KAttr>) -> Option<KExpr> {
 
 partial fn lower_fn_decl(f: KFnDecl, base: LowerCtx) -> Result<Str, Str> {
     match f {
-        KFnDecl::Fn(a, n, t, p, r, q, b) => lower_fn_parts(false, a, n, t, p, r, q, b, base),
-        KFnDecl::PartialFn(a, n, t, p, r, q, b) => lower_fn_parts(true, a, n, t, p, r, q, b, base),
+        KFnDecl::Fn(a, n, t, p, r, q, b) | KFnDecl::TransparentFn(a, n, t, p, r, q, b) => lower_fn_parts(false, a, n, t, p, r, q, b, base),
+        KFnDecl::PartialFn(a, n, t, p, r, q, b) | KFnDecl::TransparentPartialFn(a, n, t, p, r, q, b) => lower_fn_parts(true, a, n, t, p, r, q, b, base),
     }
 }
 
@@ -1350,6 +1350,11 @@ partial fn lower_items(items: List<KTopItem>, base: LowerCtx, datas: List<Str>, 
             KTopItem::Mapping(_, _, _, _) => Result::Err("unsupported:mapping"),
             KTopItem::Grammar(_, _, _, _) => Result::Err("unsupported:grammar"),
             KTopItem::Query(_, _, _, _) => Result::Err("unsupported:query"),
+            KTopItem::ImportPkg(_, _, _) => Result::Err("unsupported:import_pkg"),
+            KTopItem::UseLawGroup(_, _) | KTopItem::LawGroup(_, _, _) => Result::Err("unsupported:law_group"),
+            KTopItem::Abi(_, _, _) => Result::Err("unsupported:abi"),
+            KTopItem::Refinement(_, _, _, _, _, _) => Result::Err("unsupported:refinement"),
+            KTopItem::Relation(_, _, _) => Result::Err("unsupported:relation"),
             KTopItem::Pub(inner) => lower_items([inner] ++ rest, base, datas, c_decls, f_decls),
         },
     }

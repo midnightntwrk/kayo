@@ -22,11 +22,51 @@ pub enum KTopItem {
     Grammar(Str, Str, Str, List<KGrammarItemDecl>),
     Query(Str, List<KParam>, KType, KBlock),
     Pub(KTopItem),
+    ImportPkg(Str, Str, KIdList),
+    UseLawGroup(List<Str>, Str),
+    Abi(Str, KGenericParams, List<KAbiItem>),
+    Refinement(Str, KGenericParams, KType, KType, List<KRefineField>, KUsing),
+    LawGroup(Str, Str, List<KLawDecl>),
+    Relation(List<KAttr>, Str, List<KParam>),
 }
 
 pub enum KOptTypeParams {
     None,
     Some(KIdList),
+}
+
+pub enum KGenericParams {
+    None,
+    Some(List<KGenericParam>),
+}
+
+pub enum KGenericParam {
+    Type(Str),
+    Bound(Str, KType),
+    RefBound(Str, KType, KType),
+    ConstNat(Str),
+}
+
+pub enum KAbiItem {
+    FnSig(Str, List<KParam>, KType),
+    RuleSig(Str, List<KParam>, Option<KType>),
+    Law(KLawDecl),
+}
+
+pub enum KRefineField {
+    Map(KExpr),
+    Observes(KIdList),
+    AllowUndef(KIdList),
+}
+
+pub enum KUsing {
+    None,
+    Groups(List<KUsingGroup>),
+}
+
+pub enum KUsingGroup {
+    Group(Str, Str),
+    Except(Str, Str, KIdList),
 }
 
 pub enum KAttr {
@@ -58,6 +98,10 @@ pub enum KType {
     MachineTapes(KType),
     Generic(Str, KTypeList),
     Tuple(KType, KTypeList),
+    NatLit(Int),
+    NatAdd(KType, KType),
+    NatSub(KType, KType),
+    NatMul(KType, KType),
 }
 
 pub enum KFieldDecl {
@@ -80,6 +124,8 @@ pub enum KParam {
 pub enum KFnDecl {
     Fn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
     PartialFn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
+    TransparentFn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
+    TransparentPartialFn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
 }
 
 pub enum KTapeDecl {
@@ -90,6 +136,13 @@ pub enum KTapeDecl {
 
 pub enum KMachineDecl {
     Machine(List<KAttr>, Str, Option<KIdList>, Option<Str>, Option<Str>, List<KMachineItem>),
+    Typed(List<KAttr>, Str, KMachineSig, Option<KIdList>, Option<Str>, Option<Str>, List<KMachineItem>),
+}
+
+pub enum KMachineSig {
+    Generic(List<KGenericParam>),
+    GenericAbi(List<KGenericParam>, KType),
+    Abi(KType),
 }
 
 pub enum KMachineItem {
@@ -167,6 +220,8 @@ pub enum KHookItem {
 
 pub enum KLawDecl {
     Law(Str, KLawBody),
+    LawUsing(Str, KLawBody, KUsing),
+    Premise(Str, KLawBody, KUsing),
 }
 
 pub enum KLawBody {

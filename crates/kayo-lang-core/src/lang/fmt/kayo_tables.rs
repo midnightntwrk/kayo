@@ -719,6 +719,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn kayo_lang_grammar_is_conflict_free_lalr1() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");
+        let core = crate::lang::elaborate_project_or_path(&spec_path)
+            .expect("elaborate self-hosted kayo-lang spec");
+        let kayo_lang = core
+            .grammars
+            .iter()
+            .find(|g| g.name == "KayoLang")
+            .expect("KayoLang grammar");
+        let table = &kayo_lang.runtime_cache.runtime(kayo_lang).table;
+        assert!(
+            table.conflicts.is_empty(),
+            "syntax.kayo has unresolved LALR(1) conflicts: {:#?}",
+            table.conflicts
+        );
+        assert!(!table.state_limit_exceeded, "syntax.kayo LALR(1) state limit exceeded");
+        assert!(
+            table.lexical_clashes.is_empty(),
+            "syntax.kayo has per-state lexical clashes: {:#?}",
+            table.lexical_clashes
+        );
+        eprintln!(
+            "KayoLang LALR(1): {} states, {} productions, 0 conflicts",
+            table.state_count,
+            table.cfg.prods.len()
+        );
+    }
+
+    #[test]
     fn kayo_lang_static_tables_are_fresh_and_match_syntax_kayo() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");
