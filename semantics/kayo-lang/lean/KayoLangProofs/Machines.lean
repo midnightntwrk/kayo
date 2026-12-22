@@ -1,5 +1,5 @@
 import Spec.Check
-import Spec.Eval
+import Spec.EvalEqns
 
 open KayoSpec
 namespace KayoLangProofs
@@ -212,6 +212,16 @@ theorem skip_disabled (sm : SealedMachine) (r : SealedRule) (rs : List SealedRul
     split <;> simp [KayoProg.run, KayoProg.eval, KayoProg.run_kRefuse, Outcome.bind, bind, pure]
   | _ => rfl
 
+theorem machine_budget_exhausted (sm : SealedMachine) (steps : List KVal) (cur : KVal)
+    (arms : List KHandleArm) (w : EvalWorld) (env : Tapes) (n : Nat) (budget : Int)
+    (exhausted : budget ≤ 0) {next value : KVal}
+    (hit : __kayo_fn_try_auto_rules_fuel n sm sm.rls cur w = .ok (.Fired next value)) :
+    __kayo_fn_machine_run_loop_fuel (n + 1) sm steps cur arms w env budget =
+      .ok (.Incomplete (__kayo_fn_machine_fuel_reason w.limits)) := by
+  rw [machine_run_loop_succ]
+  simp only [__kayo_body_machine_run_loop, KayoProg.run_bind, try_auto_rules_request_run,
+    hit, KayoProg.run_pure, decide_eq_true_eq, exhausted, ↓reduceIte]
+
 theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
     (machine : String) (tps ro params matched bindings effs effs1 : Tapes) (st ev : KVal)
     (w : EvalWorld) (block : KBlock) (n : Nat)
@@ -219,7 +229,7 @@ theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
     (bound : __kayo_fn_bind_fn_params r.params args ro = .ok params)
     (state : (match r.trans with
       | none => Outcome.ok (some params)
-      | some (pat, _) => __kayo_fn_match_state_pat pat sm.name st params) = .ok (some matched))
+      | some (pat, _) => __kayo_fn_match_state_pat pat sm.state_owner st params) = .ok (some matched))
     (diffs : __kayo_fn_match_rule_diffs r.diffs tps matched = .ok (some bindings))
     (guard : r.wh = some block)
     (failed : __kayo_fn_eval_rule_where_eff_fuel n block
@@ -249,7 +259,7 @@ theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
   | some pair =>
     rcases pair with ⟨pat, target⟩
     rw [trans] at state
-    change __kayo_fn_match_state_pat pat sm.name st params = _ at state
+    change __kayo_fn_match_state_pat pat sm.state_owner st params = _ at state
     cases hmode : w.in_rule_mode <;>
       simp only [hmode, Bool.false_eq_true, ↓reduceIte, state, run_bind, run_bind_fn, run_pure,
         ok_bind, run_request, diffs, guard, KayoProg.run_lift] at call ⊢ <;>

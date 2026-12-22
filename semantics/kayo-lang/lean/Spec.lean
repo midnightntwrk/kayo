@@ -9,6 +9,7 @@ public import Spec.EvalBase
 public import Spec.EvalBaseEqns
 public import Spec.Helpers
 public import Spec.HelpersEqns
+public import Spec.Limits
 public import Spec.LowerToCore
 public import Spec.LowerToCoreEqns
 public import Spec.Main

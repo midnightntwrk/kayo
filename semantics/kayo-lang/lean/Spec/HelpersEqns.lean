@@ -7,3 +7,4 @@ public import Spec.HelpersEqns3
 public import Spec.HelpersEqns4
 public import Spec.HelpersEqns5
 public import Spec.HelpersEqns6
+public import Spec.HelpersEqns7

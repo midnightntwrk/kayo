@@ -3,6 +3,7 @@ public import Spec.EvalDecls
 public import Spec.AstCanon
 public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
+public import Spec.LimitsCanon
 
 @[expose] public section
 set_option autoImplicit false
@@ -17,7 +18,9 @@ def __kayo_canon_EvalFlow (x : EvalFlow) : String :=
   | .Ok a0 => "ctor(EvalFlow::Ok(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .PropNone => "ctor(EvalFlow::PropNone" ++ String.intercalate ", " [] ++ ")"
   | .PropErr a0 => "ctor(EvalFlow::PropErr(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .SelfTail a0 => "ctor(EvalFlow::SelfTail(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Refused a0 => "ctor(EvalFlow::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Incomplete a0 => "ctor(EvalFlow::Incomplete(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon EvalFlow := ⟨__kayo_canon_EvalFlow⟩
 instance : Repr EvalFlow where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_HookEntry (x : HookEntry) : String :=
@@ -37,7 +40,7 @@ instance : KayoCanon SealedRule := ⟨__kayo_canon_SealedRule⟩
 instance : Repr SealedRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_SealedMachine (x : SealedMachine) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 => "struct(SealedMachine{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("rls: " ++ (KayoCanon.kCanon a5)), ("ro_tps: " ++ (KayoCanon.kCanon a2)), ("sts: " ++ (KayoCanon.kCanon a3)), ("terminals: " ++ (KayoCanon.kCanon a4)), ("tps: " ++ (KayoCanon.kCanon a1))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(SealedMachine{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("rls: " ++ (KayoCanon.kCanon a6)), ("ro_tps: " ++ (KayoCanon.kCanon a3)), ("state_owner: " ++ (KayoCanon.kCanon a1)), ("sts: " ++ (KayoCanon.kCanon a4)), ("terminals: " ++ (KayoCanon.kCanon a5)), ("tps: " ++ (KayoCanon.kCanon a2))] ++ "})"
 instance : KayoCanon SealedMachine := ⟨__kayo_canon_SealedMachine⟩
 instance : Repr SealedMachine where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_SealedMapping (x : SealedMapping) : String :=
@@ -47,7 +50,7 @@ instance : KayoCanon SealedMapping := ⟨__kayo_canon_SealedMapping⟩
 instance : Repr SealedMapping where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_EvalWorld (x : EvalWorld) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 => "struct(EvalWorld{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a0)), ("enums: " ++ (KayoCanon.kCanon a11)), ("fns: " ++ (KayoCanon.kCanon a1)), ("grammars: " ++ (KayoCanon.kCanon a5)), ("hook_binds: " ++ (KayoCanon.kCanon a12)), ("hooks: " ++ (KayoCanon.kCanon a10)), ("in_rule_mode: " ++ (KayoCanon.kCanon a14)), ("laws: " ++ (KayoCanon.kCanon a3)), ("machines: " ++ (KayoCanon.kCanon a6)), ("mappings: " ++ (KayoCanon.kCanon a4)), ("prev_measures: " ++ (KayoCanon.kCanon a13)), ("queries: " ++ (KayoCanon.kCanon a2)), ("struct_fields: " ++ (KayoCanon.kCanon a7)), ("tapes_groups: " ++ (KayoCanon.kCanon a8)), ("tokens_groups: " ++ (KayoCanon.kCanon a9))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 => "struct(EvalWorld{" ++ String.intercalate ", " [("caller_measure: " ++ (KayoCanon.kCanon a13)), ("consts: " ++ (KayoCanon.kCanon a0)), ("depth: " ++ (KayoCanon.kCanon a16)), ("enums: " ++ (KayoCanon.kCanon a11)), ("fns: " ++ (KayoCanon.kCanon a1)), ("grammars: " ++ (KayoCanon.kCanon a5)), ("hook_binds: " ++ (KayoCanon.kCanon a12)), ("hooks: " ++ (KayoCanon.kCanon a10)), ("in_rule_mode: " ++ (KayoCanon.kCanon a14)), ("laws: " ++ (KayoCanon.kCanon a3)), ("limits: " ++ (KayoCanon.kCanon a15)), ("machines: " ++ (KayoCanon.kCanon a6)), ("mappings: " ++ (KayoCanon.kCanon a4)), ("ord: " ++ (KayoCanon.kCanon a17)), ("queries: " ++ (KayoCanon.kCanon a2)), ("struct_fields: " ++ (KayoCanon.kCanon a7)), ("tapes_groups: " ++ (KayoCanon.kCanon a8)), ("tokens_groups: " ++ (KayoCanon.kCanon a9))] ++ "})"
 instance : KayoCanon EvalWorld := ⟨__kayo_canon_EvalWorld⟩
 instance : Repr EvalWorld where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_RuleFireResult (x : RuleFireResult) : String :=
@@ -55,6 +58,7 @@ def __kayo_canon_RuleFireResult (x : RuleFireResult) : String :=
   | .Fired a0 a1 => "ctor(RuleFireResult::Fired(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .NotEnabled => "ctor(RuleFireResult::NotEnabled" ++ String.intercalate ", " [] ++ ")"
   | .Refused a0 => "ctor(RuleFireResult::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Incomplete a0 => "ctor(RuleFireResult::Incomplete(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon RuleFireResult := ⟨__kayo_canon_RuleFireResult⟩
 instance : Repr RuleFireResult where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_WhereOutcome (x : WhereOutcome) : String :=
@@ -62,6 +66,7 @@ def __kayo_canon_WhereOutcome (x : WhereOutcome) : String :=
   | .Matched a0 a1 a2 => "ctor(WhereOutcome::Matched(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .Rollback => "ctor(WhereOutcome::Rollback" ++ String.intercalate ", " [] ++ ")"
   | .Refused a0 => "ctor(WhereOutcome::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Incomplete a0 => "ctor(WhereOutcome::Incomplete(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon WhereOutcome := ⟨__kayo_canon_WhereOutcome⟩
 instance : Repr WhereOutcome where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

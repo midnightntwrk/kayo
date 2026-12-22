@@ -1,30 +1,5 @@
 module
 public import Spec.Check
-public import Spec.HelpersEqns
-public import Spec.CheckEqns0
-public import Spec.CheckEqns1
-public import Spec.CheckEqns2
-public import Spec.CheckEqns3
-public import Spec.CheckEqns4
-public import Spec.CheckEqns5
-public import Spec.CheckEqns6
-public import Spec.CheckEqns7
-public import Spec.CheckEqns8
-public import Spec.CheckEqns9
-public import Spec.CheckEqns10
-public import Spec.CheckEqns11
-public import Spec.CheckEqns12
-public import Spec.CheckEqns13
-public import Spec.CheckEqns14
-public import Spec.CheckEqns15
-public import Spec.CheckEqns16
-public import Spec.CheckEqns17
-public import Spec.CheckEqns18
-public import Spec.CheckEqns19
-public import Spec.CheckEqns20
-public import Spec.CheckEqns21
-public import Spec.CheckEqns22
-public import Spec.CheckEqns23
 
 public section
 set_option autoImplicit false
@@ -35,39 +10,136 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem check_expr_static_Unit (k : Nat) (env : CheckEnv) (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) .Unit env w r em hs = .ok (.ok ()) := by
-  rw [check_expr_static_succ]
-  rfl
+theorem try_ok_machine_items_zero (items : (List KMachineItem)) :
+    __kayo_fn_try_ok_machine_items_fuel 0 items = .timeout := rfl
 
-theorem check_expr_static_Block (k : Nat) (b : KBlock) (env : CheckEnv)
-    (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) (.Block b) env w r em hs =
-      __kayo_fn_check_block_static_fuel k b env w r em hs := by
-  rw [check_expr_static_succ]
-  simp only [__kayo_body_check_expr_static, KayoBody.finish, KayoProg.run_finish, check_block_static_request_eval]
-  cases __kayo_fn_check_block_static_fuel k b env w r em hs <;> rfl
+theorem try_ok_machine_items_raw_succ (__k : Nat) (items : (List KMachineItem)) :
+    runFuel kayo_try_ok_machine_items_step (__k + 1) (.call_try_ok_machine_items items) =
+      tagOutcome kayo_try_ok_machine_itemsOut.ret_try_ok_machine_items (KayoProg.run (__kayo_body_try_ok_machine_items items) (runFuel kayo_try_ok_machine_items_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_try_ok_machine_items items) (runFuel kayo_try_ok_machine_items_step __k) kayo_try_ok_machine_itemsOut.ret_try_ok_machine_items
 
-theorem check_expr_static_Unconstrained (k : Nat) (t : KType) (env : CheckEnv)
-    (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) (.Unconstrained t) env w r em hs =
-      __kayo_fn_visible_types [t] env := by
-  rw [check_expr_static_succ]
-  simp only [__kayo_body_check_expr_static]
-  cases __kayo_fn_visible_types [t] env <;> rfl
+theorem try_ok_machine_items_succ (__k : Nat) (items : (List KMachineItem)) :
+    __kayo_fn_try_ok_machine_items_fuel (__k + 1) items = KayoProg.run (__kayo_body_try_ok_machine_items items) (runFuel kayo_try_ok_machine_items_step __k) := by
+  unfold __kayo_fn_try_ok_machine_items_fuel
+  rw [try_ok_machine_items_raw_succ]
+  cases KayoProg.run (__kayo_body_try_ok_machine_items items) (runFuel kayo_try_ok_machine_items_step __k) <;> rfl
 
-theorem normalize_pat_Var (k : Nat) (x : String) :
-    __kayo_fn_normalize_pat_fuel (k + 1) (.Var x) = .ok [(.Wild, [x], false)] := by
-  rw [normalize_pat_succ]
-  rfl
+theorem try_ok_machine_items_dispatch (__k : Nat) (items : (List KMachineItem)) :
+    runFuel kayo_try_ok_machine_items_step __k (.call_try_ok_machine_items items) = tagOutcome kayo_try_ok_machine_itemsOut.ret_try_ok_machine_items (__kayo_fn_try_ok_machine_items_fuel __k items) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [try_ok_machine_items_raw_succ, try_ok_machine_items_succ]
 
-theorem normalize_pat_Or (k : Nat) (l r : KPat) :
-    __kayo_fn_normalize_pat_fuel (k + 1) (.Or l r) =
-      (do let xs ← __kayo_fn_normalize_pat_fuel k l
-          let ys ← __kayo_fn_normalize_pat_fuel k r
-          pure (xs ++ ys)) := by
-  rw [normalize_pat_succ]
-  simp only [__kayo_body_normalize_pat, KayoProg.run_bind, normalize_pat_request_run]
-  cases __kayo_fn_normalize_pat_fuel k l <;> cases __kayo_fn_normalize_pat_fuel k r <;> rfl
+theorem try_ok_machine_items_return_tag (__k : Nat) (items : (List KMachineItem)) (__out : kayo_try_ok_machine_itemsOut)
+    (__h : runFuel kayo_try_ok_machine_items_step __k (.call_try_ok_machine_items items) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_try_ok_machine_items __v ∧ __kayo_fn_try_ok_machine_items_fuel __k items = .ok __v := by
+  rw [try_ok_machine_items_dispatch] at __h
+  cases __r : __kayo_fn_try_ok_machine_items_fuel __k items <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem try_ok_machine_items_request_eval {ε : Type} (__k : Nat) (items : (List KMachineItem)) :
+    KayoProg.eval (__kayo_req_try_ok_machine_items (ε := ε) items) (runFuel kayo_try_ok_machine_items_step __k) =
+      match __kayo_fn_try_ok_machine_items_fuel __k items with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_try_ok_machine_items KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, try_ok_machine_items_dispatch]
+  cases __kayo_fn_try_ok_machine_items_fuel __k items <;> rfl
+
+theorem try_ok_machine_items_request_run (__k : Nat) (items : (List KMachineItem)) :
+    KayoProg.run (__kayo_req_try_ok_machine_items (ε := Empty) items) (runFuel kayo_try_ok_machine_items_step __k) = __kayo_fn_try_ok_machine_items_fuel __k items := by
+  unfold KayoProg.run
+  rw [try_ok_machine_items_request_eval]
+  cases __kayo_fn_try_ok_machine_items_fuel __k items <;> rfl
+
+
+theorem try_ok_top_item_zero (item : KTopItem) :
+    __kayo_fn_try_ok_top_item_fuel 0 item = .timeout := rfl
+
+theorem try_ok_top_item_raw_succ (__k : Nat) (item : KTopItem) :
+    runFuel kayo_try_ok_top_item_step (__k + 1) (.call_try_ok_top_item item) =
+      tagOutcome kayo_try_ok_top_itemOut.ret_try_ok_top_item (KayoProg.run (__kayo_body_try_ok_top_item item) (runFuel kayo_try_ok_top_item_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_try_ok_top_item item) (runFuel kayo_try_ok_top_item_step __k) kayo_try_ok_top_itemOut.ret_try_ok_top_item
+
+theorem try_ok_top_item_succ (__k : Nat) (item : KTopItem) :
+    __kayo_fn_try_ok_top_item_fuel (__k + 1) item = KayoProg.run (__kayo_body_try_ok_top_item item) (runFuel kayo_try_ok_top_item_step __k) := by
+  unfold __kayo_fn_try_ok_top_item_fuel
+  rw [try_ok_top_item_raw_succ]
+  cases KayoProg.run (__kayo_body_try_ok_top_item item) (runFuel kayo_try_ok_top_item_step __k) <;> rfl
+
+theorem try_ok_top_item_dispatch (__k : Nat) (item : KTopItem) :
+    runFuel kayo_try_ok_top_item_step __k (.call_try_ok_top_item item) = tagOutcome kayo_try_ok_top_itemOut.ret_try_ok_top_item (__kayo_fn_try_ok_top_item_fuel __k item) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [try_ok_top_item_raw_succ, try_ok_top_item_succ]
+
+theorem try_ok_top_item_return_tag (__k : Nat) (item : KTopItem) (__out : kayo_try_ok_top_itemOut)
+    (__h : runFuel kayo_try_ok_top_item_step __k (.call_try_ok_top_item item) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_try_ok_top_item __v ∧ __kayo_fn_try_ok_top_item_fuel __k item = .ok __v := by
+  rw [try_ok_top_item_dispatch] at __h
+  cases __r : __kayo_fn_try_ok_top_item_fuel __k item <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem try_ok_top_item_request_eval {ε : Type} (__k : Nat) (item : KTopItem) :
+    KayoProg.eval (__kayo_req_try_ok_top_item (ε := ε) item) (runFuel kayo_try_ok_top_item_step __k) =
+      match __kayo_fn_try_ok_top_item_fuel __k item with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_try_ok_top_item KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, try_ok_top_item_dispatch]
+  cases __kayo_fn_try_ok_top_item_fuel __k item <;> rfl
+
+theorem try_ok_top_item_request_run (__k : Nat) (item : KTopItem) :
+    KayoProg.run (__kayo_req_try_ok_top_item (ε := Empty) item) (runFuel kayo_try_ok_top_item_step __k) = __kayo_fn_try_ok_top_item_fuel __k item := by
+  unfold KayoProg.run
+  rw [try_ok_top_item_request_eval]
+  cases __kayo_fn_try_ok_top_item_fuel __k item <;> rfl
+
+
+theorem try_ok_top_items_zero (items : (List KTopItem)) :
+    __kayo_fn_try_ok_top_items_fuel 0 items = .timeout := rfl
+
+theorem try_ok_top_items_raw_succ (__k : Nat) (items : (List KTopItem)) :
+    runFuel kayo_try_ok_top_items_step (__k + 1) (.call_try_ok_top_items items) =
+      tagOutcome kayo_try_ok_top_itemsOut.ret_try_ok_top_items (KayoProg.run (__kayo_body_try_ok_top_items items) (runFuel kayo_try_ok_top_items_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_try_ok_top_items items) (runFuel kayo_try_ok_top_items_step __k) kayo_try_ok_top_itemsOut.ret_try_ok_top_items
+
+theorem try_ok_top_items_succ (__k : Nat) (items : (List KTopItem)) :
+    __kayo_fn_try_ok_top_items_fuel (__k + 1) items = KayoProg.run (__kayo_body_try_ok_top_items items) (runFuel kayo_try_ok_top_items_step __k) := by
+  unfold __kayo_fn_try_ok_top_items_fuel
+  rw [try_ok_top_items_raw_succ]
+  cases KayoProg.run (__kayo_body_try_ok_top_items items) (runFuel kayo_try_ok_top_items_step __k) <;> rfl
+
+theorem try_ok_top_items_dispatch (__k : Nat) (items : (List KTopItem)) :
+    runFuel kayo_try_ok_top_items_step __k (.call_try_ok_top_items items) = tagOutcome kayo_try_ok_top_itemsOut.ret_try_ok_top_items (__kayo_fn_try_ok_top_items_fuel __k items) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [try_ok_top_items_raw_succ, try_ok_top_items_succ]
+
+theorem try_ok_top_items_return_tag (__k : Nat) (items : (List KTopItem)) (__out : kayo_try_ok_top_itemsOut)
+    (__h : runFuel kayo_try_ok_top_items_step __k (.call_try_ok_top_items items) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_try_ok_top_items __v ∧ __kayo_fn_try_ok_top_items_fuel __k items = .ok __v := by
+  rw [try_ok_top_items_dispatch] at __h
+  cases __r : __kayo_fn_try_ok_top_items_fuel __k items <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem try_ok_top_items_request_eval {ε : Type} (__k : Nat) (items : (List KTopItem)) :
+    KayoProg.eval (__kayo_req_try_ok_top_items (ε := ε) items) (runFuel kayo_try_ok_top_items_step __k) =
+      match __kayo_fn_try_ok_top_items_fuel __k items with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_try_ok_top_items KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, try_ok_top_items_dispatch]
+  cases __kayo_fn_try_ok_top_items_fuel __k items <;> rfl
+
+theorem try_ok_top_items_request_run (__k : Nat) (items : (List KTopItem)) :
+    KayoProg.run (__kayo_req_try_ok_top_items (ε := Empty) items) (runFuel kayo_try_ok_top_items_step __k) = __kayo_fn_try_ok_top_items_fuel __k items := by
+  unfold KayoProg.run
+  rw [try_ok_top_items_request_eval]
+  cases __kayo_fn_try_ok_top_items_fuel __k items <;> rfl
+
 
 end KayoSpec

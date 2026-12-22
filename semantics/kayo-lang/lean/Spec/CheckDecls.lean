@@ -41,6 +41,7 @@ structure CheckEnv where
   tapes_groups : (KayoMap String (List KTapeDecl))
   tokens_groups : (KayoSet String)
   tokens_group_names : (KayoMap String (List String))
+  tokens_group_types : (KayoMap String (KayoMap String KType))
   hooks : (KayoSet String)
   effect_ops : (KayoMap String (List (String × UInt64)))
   queries : (KayoSet String)

@@ -10,268 +10,180 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem check_hier_match_arms_zero (arms : (List KMatchArm)) (scr_var : (Option String)) (scr_sh : SubValShape) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (acc : SubValShape) :
-    __kayo_fn_check_hier_match_arms_fuel 0 arms scr_var scr_sh env vars acc = .timeout := rfl
+theorem check_grammar_arg_types_zero (args : (List String)) (exp_tys : (List KType)) (caps : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_arg_types_fuel 0 args exp_tys caps env = .timeout := rfl
 
-theorem check_hier_match_arms_raw_succ (__k : Nat) (arms : (List KMatchArm)) (scr_var : (Option String)) (scr_sh : SubValShape) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (acc : SubValShape) :
-    runFuel kayo_check_hier_match_arms_step (__k + 1) (.call_check_hier_match_arms arms scr_var scr_sh env vars acc) =
-      tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_match_arms (KayoProg.run (__kayo_body_check_hier_match_arms arms scr_var scr_sh env vars acc) (runFuel kayo_check_hier_match_arms_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_hier_match_arms arms scr_var scr_sh env vars acc) (runFuel kayo_check_hier_match_arms_step __k) kayo_check_hier_match_armsOut.ret_check_hier_match_arms
+theorem check_grammar_arg_types_raw_succ (__k : Nat) (args : (List String)) (exp_tys : (List KType)) (caps : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_arg_types_step (__k + 1) (.call_check_grammar_arg_types args exp_tys caps env) =
+      tagOutcome kayo_check_grammar_arg_typesOut.ret_check_grammar_arg_types (KayoProg.run (__kayo_body_check_grammar_arg_types args exp_tys caps env) (runFuel kayo_check_grammar_arg_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_grammar_arg_types args exp_tys caps env) (runFuel kayo_check_grammar_arg_types_step __k) kayo_check_grammar_arg_typesOut.ret_check_grammar_arg_types
 
-theorem check_hier_match_arms_succ (__k : Nat) (arms : (List KMatchArm)) (scr_var : (Option String)) (scr_sh : SubValShape) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (acc : SubValShape) :
-    __kayo_fn_check_hier_match_arms_fuel (__k + 1) arms scr_var scr_sh env vars acc = KayoProg.run (__kayo_body_check_hier_match_arms arms scr_var scr_sh env vars acc) (runFuel kayo_check_hier_match_arms_step __k) := by
-  unfold __kayo_fn_check_hier_match_arms_fuel
-  rw [check_hier_match_arms_raw_succ]
-  cases KayoProg.run (__kayo_body_check_hier_match_arms arms scr_var scr_sh env vars acc) (runFuel kayo_check_hier_match_arms_step __k) <;> rfl
+theorem check_grammar_arg_types_succ (__k : Nat) (args : (List String)) (exp_tys : (List KType)) (caps : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_arg_types_fuel (__k + 1) args exp_tys caps env = KayoProg.run (__kayo_body_check_grammar_arg_types args exp_tys caps env) (runFuel kayo_check_grammar_arg_types_step __k) := by
+  unfold __kayo_fn_check_grammar_arg_types_fuel
+  rw [check_grammar_arg_types_raw_succ]
+  cases KayoProg.run (__kayo_body_check_grammar_arg_types args exp_tys caps env) (runFuel kayo_check_grammar_arg_types_step __k) <;> rfl
 
-theorem check_hier_match_arms_dispatch (__k : Nat) (arms : (List KMatchArm)) (scr_var : (Option String)) (scr_sh : SubValShape) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (acc : SubValShape) :
-    runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_match_arms arms scr_var scr_sh env vars acc) = tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_match_arms (__kayo_fn_check_hier_match_arms_fuel __k arms scr_var scr_sh env vars acc) := by
+theorem check_grammar_arg_types_dispatch (__k : Nat) (args : (List String)) (exp_tys : (List KType)) (caps : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_arg_types_step __k (.call_check_grammar_arg_types args exp_tys caps env) = tagOutcome kayo_check_grammar_arg_typesOut.ret_check_grammar_arg_types (__kayo_fn_check_grammar_arg_types_fuel __k args exp_tys caps env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [check_hier_match_arms_raw_succ, check_hier_match_arms_succ]
+  | succ k => rw [check_grammar_arg_types_raw_succ, check_grammar_arg_types_succ]
 
-theorem check_hier_match_arms_return_tag (__k : Nat) (arms : (List KMatchArm)) (scr_var : (Option String)) (scr_sh : SubValShape) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (acc : SubValShape) (__out : kayo_check_hier_match_armsOut)
-    (__h : runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_match_arms arms scr_var scr_sh env vars acc) = .ok __out) :
-    ∃ __v : (Except String SubValShape), __out = .ret_check_hier_match_arms __v ∧ __kayo_fn_check_hier_match_arms_fuel __k arms scr_var scr_sh env vars acc = .ok __v := by
-  rw [check_hier_match_arms_dispatch] at __h
-  cases __r : __kayo_fn_check_hier_match_arms_fuel __k arms scr_var scr_sh env vars acc <;> rw [__r] at __h <;> cases __h
+theorem check_grammar_arg_types_return_tag (__k : Nat) (args : (List String)) (exp_tys : (List KType)) (caps : (KayoMap String KType)) (env : CheckEnv) (__out : kayo_check_grammar_arg_typesOut)
+    (__h : runFuel kayo_check_grammar_arg_types_step __k (.call_check_grammar_arg_types args exp_tys caps env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_grammar_arg_types __v ∧ __kayo_fn_check_grammar_arg_types_fuel __k args exp_tys caps env = .ok __v := by
+  rw [check_grammar_arg_types_dispatch] at __h
+  cases __r : __kayo_fn_check_grammar_arg_types_fuel __k args exp_tys caps env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_hier_match_arms_request_eval {ε : Type} (__k : Nat) (arms : (List KMatchArm)) (scr_var : (Option String)) (scr_sh : SubValShape) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (acc : SubValShape) :
-    KayoProg.eval (__kayo_req_check_hier_match_arms (ε := ε) arms scr_var scr_sh env vars acc) (runFuel kayo_check_hier_match_arms_step __k) =
-      match __kayo_fn_check_hier_match_arms_fuel __k arms scr_var scr_sh env vars acc with
+theorem check_grammar_arg_types_request_eval {ε : Type} (__k : Nat) (args : (List String)) (exp_tys : (List KType)) (caps : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_grammar_arg_types (ε := ε) args exp_tys caps env) (runFuel kayo_check_grammar_arg_types_step __k) =
+      match __kayo_fn_check_grammar_arg_types_fuel __k args exp_tys caps env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_check_hier_match_arms KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_hier_match_arms_dispatch]
-  cases __kayo_fn_check_hier_match_arms_fuel __k arms scr_var scr_sh env vars acc <;> rfl
+  unfold __kayo_req_check_grammar_arg_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_grammar_arg_types_dispatch]
+  cases __kayo_fn_check_grammar_arg_types_fuel __k args exp_tys caps env <;> rfl
 
-theorem check_hier_match_arms_request_run (__k : Nat) (arms : (List KMatchArm)) (scr_var : (Option String)) (scr_sh : SubValShape) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (acc : SubValShape) :
-    KayoProg.run (__kayo_req_check_hier_match_arms (ε := Empty) arms scr_var scr_sh env vars acc) (runFuel kayo_check_hier_match_arms_step __k) = __kayo_fn_check_hier_match_arms_fuel __k arms scr_var scr_sh env vars acc := by
+theorem check_grammar_arg_types_request_run (__k : Nat) (args : (List String)) (exp_tys : (List KType)) (caps : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_grammar_arg_types (ε := Empty) args exp_tys caps env) (runFuel kayo_check_grammar_arg_types_step __k) = __kayo_fn_check_grammar_arg_types_fuel __k args exp_tys caps env := by
   unfold KayoProg.run
-  rw [check_hier_match_arms_request_eval]
-  cases __kayo_fn_check_hier_match_arms_fuel __k arms scr_var scr_sh env vars acc <;> rfl
+  rw [check_grammar_arg_types_request_eval]
+  cases __kayo_fn_check_grammar_arg_types_fuel __k args exp_tys caps env <;> rfl
 
 
-theorem check_hier_field_inits_zero (fs : (List KFieldInit)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_field_inits_fuel 0 fs env vars = .timeout := rfl
+theorem collect_grammar_ctors_zero (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    __kayo_fn_collect_grammar_ctors_fuel 0 ds acc = .timeout := rfl
 
-theorem check_hier_field_inits_raw_succ (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step (__k + 1) (.call_check_hier_field_inits fs env vars) =
-      tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_field_inits (KayoProg.run (__kayo_body_check_hier_field_inits fs env vars) (runFuel kayo_check_hier_match_arms_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_hier_field_inits fs env vars) (runFuel kayo_check_hier_match_arms_step __k) kayo_check_hier_match_armsOut.ret_check_hier_field_inits
+theorem collect_grammar_ctors_raw_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    runFuel kayo_collect_grammar_ctors_step (__k + 1) (.call_collect_grammar_ctors ds acc) =
+      tagOutcome kayo_collect_grammar_ctorsOut.ret_collect_grammar_ctors (KayoProg.run (__kayo_body_collect_grammar_ctors ds acc) (runFuel kayo_collect_grammar_ctors_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_collect_grammar_ctors ds acc) (runFuel kayo_collect_grammar_ctors_step __k) kayo_collect_grammar_ctorsOut.ret_collect_grammar_ctors
 
-theorem check_hier_field_inits_succ (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_field_inits_fuel (__k + 1) fs env vars = KayoProg.run (__kayo_body_check_hier_field_inits fs env vars) (runFuel kayo_check_hier_match_arms_step __k) := by
-  unfold __kayo_fn_check_hier_field_inits_fuel
-  rw [check_hier_field_inits_raw_succ]
-  cases KayoProg.run (__kayo_body_check_hier_field_inits fs env vars) (runFuel kayo_check_hier_match_arms_step __k) <;> rfl
+theorem collect_grammar_ctors_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    __kayo_fn_collect_grammar_ctors_fuel (__k + 1) ds acc = KayoProg.run (__kayo_body_collect_grammar_ctors ds acc) (runFuel kayo_collect_grammar_ctors_step __k) := by
+  unfold __kayo_fn_collect_grammar_ctors_fuel
+  rw [collect_grammar_ctors_raw_succ]
+  cases KayoProg.run (__kayo_body_collect_grammar_ctors ds acc) (runFuel kayo_collect_grammar_ctors_step __k) <;> rfl
 
-theorem check_hier_field_inits_dispatch (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_field_inits fs env vars) = tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_field_inits (__kayo_fn_check_hier_field_inits_fuel __k fs env vars) := by
+theorem collect_grammar_ctors_dispatch (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    runFuel kayo_collect_grammar_ctors_step __k (.call_collect_grammar_ctors ds acc) = tagOutcome kayo_collect_grammar_ctorsOut.ret_collect_grammar_ctors (__kayo_fn_collect_grammar_ctors_fuel __k ds acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [check_hier_field_inits_raw_succ, check_hier_field_inits_succ]
+  | succ k => rw [collect_grammar_ctors_raw_succ, collect_grammar_ctors_succ]
 
-theorem check_hier_field_inits_return_tag (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (__out : kayo_check_hier_match_armsOut)
-    (__h : runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_field_inits fs env vars) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_check_hier_field_inits __v ∧ __kayo_fn_check_hier_field_inits_fuel __k fs env vars = .ok __v := by
-  rw [check_hier_field_inits_dispatch] at __h
-  cases __r : __kayo_fn_check_hier_field_inits_fuel __k fs env vars <;> rw [__r] at __h <;> cases __h
+theorem collect_grammar_ctors_return_tag (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) (__out : kayo_collect_grammar_ctorsOut)
+    (__h : runFuel kayo_collect_grammar_ctors_step __k (.call_collect_grammar_ctors ds acc) = .ok __out) :
+    ∃ __v : (KayoSet String), __out = .ret_collect_grammar_ctors __v ∧ __kayo_fn_collect_grammar_ctors_fuel __k ds acc = .ok __v := by
+  rw [collect_grammar_ctors_dispatch] at __h
+  cases __r : __kayo_fn_collect_grammar_ctors_fuel __k ds acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_hier_field_inits_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.eval (__kayo_req_check_hier_field_inits (ε := ε) fs env vars) (runFuel kayo_check_hier_match_arms_step __k) =
-      match __kayo_fn_check_hier_field_inits_fuel __k fs env vars with
+theorem collect_grammar_ctors_request_eval {ε : Type} (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_collect_grammar_ctors (ε := ε) ds acc) (runFuel kayo_collect_grammar_ctors_step __k) =
+      match __kayo_fn_collect_grammar_ctors_fuel __k ds acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_check_hier_field_inits KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_hier_field_inits_dispatch]
-  cases __kayo_fn_check_hier_field_inits_fuel __k fs env vars <;> rfl
+  unfold __kayo_req_collect_grammar_ctors KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, collect_grammar_ctors_dispatch]
+  cases __kayo_fn_collect_grammar_ctors_fuel __k ds acc <;> rfl
 
-theorem check_hier_field_inits_request_run (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.run (__kayo_req_check_hier_field_inits (ε := Empty) fs env vars) (runFuel kayo_check_hier_match_arms_step __k) = __kayo_fn_check_hier_field_inits_fuel __k fs env vars := by
+theorem collect_grammar_ctors_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    KayoProg.run (__kayo_req_collect_grammar_ctors (ε := Empty) ds acc) (runFuel kayo_collect_grammar_ctors_step __k) = __kayo_fn_collect_grammar_ctors_fuel __k ds acc := by
   unfold KayoProg.run
-  rw [check_hier_field_inits_request_eval]
-  cases __kayo_fn_check_hier_field_inits_fuel __k fs env vars <;> rfl
+  rw [collect_grammar_ctors_request_eval]
+  cases __kayo_fn_collect_grammar_ctors_fuel __k ds acc <;> rfl
 
 
-theorem check_hier_exprs_zero (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_exprs_fuel 0 es env vars = .timeout := rfl
+theorem find_variant_tuple_types_zero (vs : (List KVariantDecl)) (vn : String) :
+    __kayo_fn_find_variant_tuple_types_fuel 0 vs vn = .timeout := rfl
 
-theorem check_hier_exprs_raw_succ (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step (__k + 1) (.call_check_hier_exprs es env vars) =
-      tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_exprs (KayoProg.run (__kayo_body_check_hier_exprs es env vars) (runFuel kayo_check_hier_match_arms_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_hier_exprs es env vars) (runFuel kayo_check_hier_match_arms_step __k) kayo_check_hier_match_armsOut.ret_check_hier_exprs
+theorem find_variant_tuple_types_raw_succ (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    runFuel kayo_find_variant_tuple_types_step (__k + 1) (.call_find_variant_tuple_types vs vn) =
+      tagOutcome kayo_find_variant_tuple_typesOut.ret_find_variant_tuple_types (KayoProg.run (__kayo_body_find_variant_tuple_types vs vn) (runFuel kayo_find_variant_tuple_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_find_variant_tuple_types vs vn) (runFuel kayo_find_variant_tuple_types_step __k) kayo_find_variant_tuple_typesOut.ret_find_variant_tuple_types
 
-theorem check_hier_exprs_succ (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_exprs_fuel (__k + 1) es env vars = KayoProg.run (__kayo_body_check_hier_exprs es env vars) (runFuel kayo_check_hier_match_arms_step __k) := by
-  unfold __kayo_fn_check_hier_exprs_fuel
-  rw [check_hier_exprs_raw_succ]
-  cases KayoProg.run (__kayo_body_check_hier_exprs es env vars) (runFuel kayo_check_hier_match_arms_step __k) <;> rfl
+theorem find_variant_tuple_types_succ (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    __kayo_fn_find_variant_tuple_types_fuel (__k + 1) vs vn = KayoProg.run (__kayo_body_find_variant_tuple_types vs vn) (runFuel kayo_find_variant_tuple_types_step __k) := by
+  unfold __kayo_fn_find_variant_tuple_types_fuel
+  rw [find_variant_tuple_types_raw_succ]
+  cases KayoProg.run (__kayo_body_find_variant_tuple_types vs vn) (runFuel kayo_find_variant_tuple_types_step __k) <;> rfl
 
-theorem check_hier_exprs_dispatch (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_exprs es env vars) = tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_exprs (__kayo_fn_check_hier_exprs_fuel __k es env vars) := by
+theorem find_variant_tuple_types_dispatch (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    runFuel kayo_find_variant_tuple_types_step __k (.call_find_variant_tuple_types vs vn) = tagOutcome kayo_find_variant_tuple_typesOut.ret_find_variant_tuple_types (__kayo_fn_find_variant_tuple_types_fuel __k vs vn) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [check_hier_exprs_raw_succ, check_hier_exprs_succ]
+  | succ k => rw [find_variant_tuple_types_raw_succ, find_variant_tuple_types_succ]
 
-theorem check_hier_exprs_return_tag (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (__out : kayo_check_hier_match_armsOut)
-    (__h : runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_exprs es env vars) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_check_hier_exprs __v ∧ __kayo_fn_check_hier_exprs_fuel __k es env vars = .ok __v := by
-  rw [check_hier_exprs_dispatch] at __h
-  cases __r : __kayo_fn_check_hier_exprs_fuel __k es env vars <;> rw [__r] at __h <;> cases __h
+theorem find_variant_tuple_types_return_tag (__k : Nat) (vs : (List KVariantDecl)) (vn : String) (__out : kayo_find_variant_tuple_typesOut)
+    (__h : runFuel kayo_find_variant_tuple_types_step __k (.call_find_variant_tuple_types vs vn) = .ok __out) :
+    ∃ __v : (Option (List KType)), __out = .ret_find_variant_tuple_types __v ∧ __kayo_fn_find_variant_tuple_types_fuel __k vs vn = .ok __v := by
+  rw [find_variant_tuple_types_dispatch] at __h
+  cases __r : __kayo_fn_find_variant_tuple_types_fuel __k vs vn <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_hier_exprs_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.eval (__kayo_req_check_hier_exprs (ε := ε) es env vars) (runFuel kayo_check_hier_match_arms_step __k) =
-      match __kayo_fn_check_hier_exprs_fuel __k es env vars with
+theorem find_variant_tuple_types_request_eval {ε : Type} (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    KayoProg.eval (__kayo_req_find_variant_tuple_types (ε := ε) vs vn) (runFuel kayo_find_variant_tuple_types_step __k) =
+      match __kayo_fn_find_variant_tuple_types_fuel __k vs vn with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_check_hier_exprs KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_hier_exprs_dispatch]
-  cases __kayo_fn_check_hier_exprs_fuel __k es env vars <;> rfl
+  unfold __kayo_req_find_variant_tuple_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, find_variant_tuple_types_dispatch]
+  cases __kayo_fn_find_variant_tuple_types_fuel __k vs vn <;> rfl
 
-theorem check_hier_exprs_request_run (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.run (__kayo_req_check_hier_exprs (ε := Empty) es env vars) (runFuel kayo_check_hier_match_arms_step __k) = __kayo_fn_check_hier_exprs_fuel __k es env vars := by
+theorem find_variant_tuple_types_request_run (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    KayoProg.run (__kayo_req_find_variant_tuple_types (ε := Empty) vs vn) (runFuel kayo_find_variant_tuple_types_step __k) = __kayo_fn_find_variant_tuple_types_fuel __k vs vn := by
   unfold KayoProg.run
-  rw [check_hier_exprs_request_eval]
-  cases __kayo_fn_check_hier_exprs_fuel __k es env vars <;> rfl
+  rw [find_variant_tuple_types_request_eval]
+  cases __kayo_fn_find_variant_tuple_types_fuel __k vs vn <;> rfl
 
 
-theorem check_hier_expr_shapes_zero (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_expr_shapes_fuel 0 es env vars = .timeout := rfl
+theorem check_grammar_prod_types_zero (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_prod_types_fuel 0 ds tok_tys nt_tys env = .timeout := rfl
 
-theorem check_hier_expr_shapes_raw_succ (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step (__k + 1) (.call_check_hier_expr_shapes es env vars) =
-      tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_expr_shapes (KayoProg.run (__kayo_body_check_hier_expr_shapes es env vars) (runFuel kayo_check_hier_match_arms_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_hier_expr_shapes es env vars) (runFuel kayo_check_hier_match_arms_step __k) kayo_check_hier_match_armsOut.ret_check_hier_expr_shapes
+theorem check_grammar_prod_types_raw_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_prod_types_step (__k + 1) (.call_check_grammar_prod_types ds tok_tys nt_tys env) =
+      tagOutcome kayo_check_grammar_prod_typesOut.ret_check_grammar_prod_types (KayoProg.run (__kayo_body_check_grammar_prod_types ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_grammar_prod_types ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) kayo_check_grammar_prod_typesOut.ret_check_grammar_prod_types
 
-theorem check_hier_expr_shapes_succ (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_expr_shapes_fuel (__k + 1) es env vars = KayoProg.run (__kayo_body_check_hier_expr_shapes es env vars) (runFuel kayo_check_hier_match_arms_step __k) := by
-  unfold __kayo_fn_check_hier_expr_shapes_fuel
-  rw [check_hier_expr_shapes_raw_succ]
-  cases KayoProg.run (__kayo_body_check_hier_expr_shapes es env vars) (runFuel kayo_check_hier_match_arms_step __k) <;> rfl
+theorem check_grammar_prod_types_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_prod_types_fuel (__k + 1) ds tok_tys nt_tys env = KayoProg.run (__kayo_body_check_grammar_prod_types ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) := by
+  unfold __kayo_fn_check_grammar_prod_types_fuel
+  rw [check_grammar_prod_types_raw_succ]
+  cases KayoProg.run (__kayo_body_check_grammar_prod_types ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) <;> rfl
 
-theorem check_hier_expr_shapes_dispatch (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_expr_shapes es env vars) = tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_expr_shapes (__kayo_fn_check_hier_expr_shapes_fuel __k es env vars) := by
+theorem check_grammar_prod_types_dispatch (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_prod_types_step __k (.call_check_grammar_prod_types ds tok_tys nt_tys env) = tagOutcome kayo_check_grammar_prod_typesOut.ret_check_grammar_prod_types (__kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [check_hier_expr_shapes_raw_succ, check_hier_expr_shapes_succ]
+  | succ k => rw [check_grammar_prod_types_raw_succ, check_grammar_prod_types_succ]
 
-theorem check_hier_expr_shapes_return_tag (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (__out : kayo_check_hier_match_armsOut)
-    (__h : runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_expr_shapes es env vars) = .ok __out) :
-    ∃ __v : (Except String (List SubValShape)), __out = .ret_check_hier_expr_shapes __v ∧ __kayo_fn_check_hier_expr_shapes_fuel __k es env vars = .ok __v := by
-  rw [check_hier_expr_shapes_dispatch] at __h
-  cases __r : __kayo_fn_check_hier_expr_shapes_fuel __k es env vars <;> rw [__r] at __h <;> cases __h
+theorem check_grammar_prod_types_return_tag (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) (__out : kayo_check_grammar_prod_typesOut)
+    (__h : runFuel kayo_check_grammar_prod_types_step __k (.call_check_grammar_prod_types ds tok_tys nt_tys env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_grammar_prod_types __v ∧ __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env = .ok __v := by
+  rw [check_grammar_prod_types_dispatch] at __h
+  cases __r : __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_hier_expr_shapes_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.eval (__kayo_req_check_hier_expr_shapes (ε := ε) es env vars) (runFuel kayo_check_hier_match_arms_step __k) =
-      match __kayo_fn_check_hier_expr_shapes_fuel __k es env vars with
+theorem check_grammar_prod_types_request_eval {ε : Type} (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_grammar_prod_types (ε := ε) ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) =
+      match __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_check_hier_expr_shapes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_hier_expr_shapes_dispatch]
-  cases __kayo_fn_check_hier_expr_shapes_fuel __k es env vars <;> rfl
+  unfold __kayo_req_check_grammar_prod_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_grammar_prod_types_dispatch]
+  cases __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env <;> rfl
 
-theorem check_hier_expr_shapes_request_run (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.run (__kayo_req_check_hier_expr_shapes (ε := Empty) es env vars) (runFuel kayo_check_hier_match_arms_step __k) = __kayo_fn_check_hier_expr_shapes_fuel __k es env vars := by
+theorem check_grammar_prod_types_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_grammar_prod_types (ε := Empty) ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) = __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env := by
   unfold KayoProg.run
-  rw [check_hier_expr_shapes_request_eval]
-  cases __kayo_fn_check_hier_expr_shapes_fuel __k es env vars <;> rfl
-
-
-theorem check_hier_expr_zero (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_expr_fuel 0 e env vars = .timeout := rfl
-
-theorem check_hier_expr_raw_succ (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step (__k + 1) (.call_check_hier_expr e env vars) =
-      tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_expr (KayoProg.run (__kayo_body_check_hier_expr e env vars) (runFuel kayo_check_hier_match_arms_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_hier_expr e env vars) (runFuel kayo_check_hier_match_arms_step __k) kayo_check_hier_match_armsOut.ret_check_hier_expr
-
-theorem check_hier_expr_succ (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_expr_fuel (__k + 1) e env vars = KayoProg.run (__kayo_body_check_hier_expr e env vars) (runFuel kayo_check_hier_match_arms_step __k) := by
-  unfold __kayo_fn_check_hier_expr_fuel
-  rw [check_hier_expr_raw_succ]
-  cases KayoProg.run (__kayo_body_check_hier_expr e env vars) (runFuel kayo_check_hier_match_arms_step __k) <;> rfl
-
-theorem check_hier_expr_dispatch (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_expr e env vars) = tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_expr (__kayo_fn_check_hier_expr_fuel __k e env vars) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [check_hier_expr_raw_succ, check_hier_expr_succ]
-
-theorem check_hier_expr_return_tag (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (__out : kayo_check_hier_match_armsOut)
-    (__h : runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_expr e env vars) = .ok __out) :
-    ∃ __v : (Except String SubValShape), __out = .ret_check_hier_expr __v ∧ __kayo_fn_check_hier_expr_fuel __k e env vars = .ok __v := by
-  rw [check_hier_expr_dispatch] at __h
-  cases __r : __kayo_fn_check_hier_expr_fuel __k e env vars <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem check_hier_expr_request_eval {ε : Type} (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.eval (__kayo_req_check_hier_expr (ε := ε) e env vars) (runFuel kayo_check_hier_match_arms_step __k) =
-      match __kayo_fn_check_hier_expr_fuel __k e env vars with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_check_hier_expr KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_hier_expr_dispatch]
-  cases __kayo_fn_check_hier_expr_fuel __k e env vars <;> rfl
-
-theorem check_hier_expr_request_run (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.run (__kayo_req_check_hier_expr (ε := Empty) e env vars) (runFuel kayo_check_hier_match_arms_step __k) = __kayo_fn_check_hier_expr_fuel __k e env vars := by
-  unfold KayoProg.run
-  rw [check_hier_expr_request_eval]
-  cases __kayo_fn_check_hier_expr_fuel __k e env vars <;> rfl
-
-
-theorem check_hier_block_zero (b : KBlock) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_block_fuel 0 b env vars = .timeout := rfl
-
-theorem check_hier_block_raw_succ (__k : Nat) (b : KBlock) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step (__k + 1) (.call_check_hier_block b env vars) =
-      tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_block (KayoProg.run (__kayo_body_check_hier_block b env vars) (runFuel kayo_check_hier_match_arms_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_hier_block b env vars) (runFuel kayo_check_hier_match_arms_step __k) kayo_check_hier_match_armsOut.ret_check_hier_block
-
-theorem check_hier_block_succ (__k : Nat) (b : KBlock) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    __kayo_fn_check_hier_block_fuel (__k + 1) b env vars = KayoProg.run (__kayo_body_check_hier_block b env vars) (runFuel kayo_check_hier_match_arms_step __k) := by
-  unfold __kayo_fn_check_hier_block_fuel
-  rw [check_hier_block_raw_succ]
-  cases KayoProg.run (__kayo_body_check_hier_block b env vars) (runFuel kayo_check_hier_match_arms_step __k) <;> rfl
-
-theorem check_hier_block_dispatch (__k : Nat) (b : KBlock) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_block b env vars) = tagOutcome kayo_check_hier_match_armsOut.ret_check_hier_block (__kayo_fn_check_hier_block_fuel __k b env vars) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [check_hier_block_raw_succ, check_hier_block_succ]
-
-theorem check_hier_block_return_tag (__k : Nat) (b : KBlock) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (__out : kayo_check_hier_match_armsOut)
-    (__h : runFuel kayo_check_hier_match_arms_step __k (.call_check_hier_block b env vars) = .ok __out) :
-    ∃ __v : (Except String SubValShape), __out = .ret_check_hier_block __v ∧ __kayo_fn_check_hier_block_fuel __k b env vars = .ok __v := by
-  rw [check_hier_block_dispatch] at __h
-  cases __r : __kayo_fn_check_hier_block_fuel __k b env vars <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem check_hier_block_request_eval {ε : Type} (__k : Nat) (b : KBlock) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.eval (__kayo_req_check_hier_block (ε := ε) b env vars) (runFuel kayo_check_hier_match_arms_step __k) =
-      match __kayo_fn_check_hier_block_fuel __k b env vars with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_check_hier_block KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_hier_block_dispatch]
-  cases __kayo_fn_check_hier_block_fuel __k b env vars <;> rfl
-
-theorem check_hier_block_request_run (__k : Nat) (b : KBlock) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
-    KayoProg.run (__kayo_req_check_hier_block (ε := Empty) b env vars) (runFuel kayo_check_hier_match_arms_step __k) = __kayo_fn_check_hier_block_fuel __k b env vars := by
-  unfold KayoProg.run
-  rw [check_hier_block_request_eval]
-  cases __kayo_fn_check_hier_block_fuel __k b env vars <;> rfl
+  rw [check_grammar_prod_types_request_eval]
+  cases __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env <;> rfl
 
 
 end KayoSpec

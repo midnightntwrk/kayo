@@ -10,48 +10,224 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem parse_float_lit_val_zero (text : String) :
-    __kayo_fn_parse_float_lit_val_fuel 0 text = .timeout := rfl
+theorem resolve_return_zero (b : KBlock) (ty : KType) :
+    __kayo_fn_resolve_return_fuel 0 b ty = .timeout := rfl
 
-theorem parse_float_lit_val_raw_succ (__k : Nat) (text : String) :
-    runFuel kayo_parse_float_lit_val_step (__k + 1) (.call_parse_float_lit_val text) =
-      tagOutcome kayo_parse_float_lit_valOut.ret_parse_float_lit_val (KayoProg.run (__kayo_body_parse_float_lit_val text) (runFuel kayo_parse_float_lit_val_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_parse_float_lit_val text) (runFuel kayo_parse_float_lit_val_step __k) kayo_parse_float_lit_valOut.ret_parse_float_lit_val
+theorem resolve_return_raw_succ (__k : Nat) (b : KBlock) (ty : KType) :
+    runFuel kayo_resolve_return_step (__k + 1) (.call_resolve_return b ty) =
+      tagOutcome kayo_resolve_returnOut.ret_resolve_return (KayoProg.run (__kayo_body_resolve_return b ty) (runFuel kayo_resolve_return_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_return b ty) (runFuel kayo_resolve_return_step __k) kayo_resolve_returnOut.ret_resolve_return
 
-theorem parse_float_lit_val_succ (__k : Nat) (text : String) :
-    __kayo_fn_parse_float_lit_val_fuel (__k + 1) text = KayoProg.run (__kayo_body_parse_float_lit_val text) (runFuel kayo_parse_float_lit_val_step __k) := by
-  unfold __kayo_fn_parse_float_lit_val_fuel
-  rw [parse_float_lit_val_raw_succ]
-  cases KayoProg.run (__kayo_body_parse_float_lit_val text) (runFuel kayo_parse_float_lit_val_step __k) <;> rfl
+theorem resolve_return_succ (__k : Nat) (b : KBlock) (ty : KType) :
+    __kayo_fn_resolve_return_fuel (__k + 1) b ty = KayoProg.run (__kayo_body_resolve_return b ty) (runFuel kayo_resolve_return_step __k) := by
+  unfold __kayo_fn_resolve_return_fuel
+  rw [resolve_return_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_return b ty) (runFuel kayo_resolve_return_step __k) <;> rfl
 
-theorem parse_float_lit_val_dispatch (__k : Nat) (text : String) :
-    runFuel kayo_parse_float_lit_val_step __k (.call_parse_float_lit_val text) = tagOutcome kayo_parse_float_lit_valOut.ret_parse_float_lit_val (__kayo_fn_parse_float_lit_val_fuel __k text) := by
+theorem resolve_return_dispatch (__k : Nat) (b : KBlock) (ty : KType) :
+    runFuel kayo_resolve_return_step __k (.call_resolve_return b ty) = tagOutcome kayo_resolve_returnOut.ret_resolve_return (__kayo_fn_resolve_return_fuel __k b ty) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [parse_float_lit_val_raw_succ, parse_float_lit_val_succ]
+  | succ k => rw [resolve_return_raw_succ, resolve_return_succ]
 
-theorem parse_float_lit_val_return_tag (__k : Nat) (text : String) (__out : kayo_parse_float_lit_valOut)
-    (__h : runFuel kayo_parse_float_lit_val_step __k (.call_parse_float_lit_val text) = .ok __out) :
-    ∃ __v : KVal, __out = .ret_parse_float_lit_val __v ∧ __kayo_fn_parse_float_lit_val_fuel __k text = .ok __v := by
-  rw [parse_float_lit_val_dispatch] at __h
-  cases __r : __kayo_fn_parse_float_lit_val_fuel __k text <;> rw [__r] at __h <;> cases __h
+theorem resolve_return_return_tag (__k : Nat) (b : KBlock) (ty : KType) (__out : kayo_resolve_returnOut)
+    (__h : runFuel kayo_resolve_return_step __k (.call_resolve_return b ty) = .ok __out) :
+    ∃ __v : KBlock, __out = .ret_resolve_return __v ∧ __kayo_fn_resolve_return_fuel __k b ty = .ok __v := by
+  rw [resolve_return_dispatch] at __h
+  cases __r : __kayo_fn_resolve_return_fuel __k b ty <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem parse_float_lit_val_request_eval {ε : Type} (__k : Nat) (text : String) :
-    KayoProg.eval (__kayo_req_parse_float_lit_val (ε := ε) text) (runFuel kayo_parse_float_lit_val_step __k) =
-      match __kayo_fn_parse_float_lit_val_fuel __k text with
+theorem resolve_return_request_eval {ε : Type} (__k : Nat) (b : KBlock) (ty : KType) :
+    KayoProg.eval (__kayo_req_resolve_return (ε := ε) b ty) (runFuel kayo_resolve_return_step __k) =
+      match __kayo_fn_resolve_return_fuel __k b ty with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_parse_float_lit_val KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, parse_float_lit_val_dispatch]
-  cases __kayo_fn_parse_float_lit_val_fuel __k text <;> rfl
+  unfold __kayo_req_resolve_return KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_return_dispatch]
+  cases __kayo_fn_resolve_return_fuel __k b ty <;> rfl
 
-theorem parse_float_lit_val_request_run (__k : Nat) (text : String) :
-    KayoProg.run (__kayo_req_parse_float_lit_val (ε := Empty) text) (runFuel kayo_parse_float_lit_val_step __k) = __kayo_fn_parse_float_lit_val_fuel __k text := by
+theorem resolve_return_request_run (__k : Nat) (b : KBlock) (ty : KType) :
+    KayoProg.run (__kayo_req_resolve_return (ε := Empty) b ty) (runFuel kayo_resolve_return_step __k) = __kayo_fn_resolve_return_fuel __k b ty := by
   unfold KayoProg.run
-  rw [parse_float_lit_val_request_eval]
-  cases __kayo_fn_parse_float_lit_val_fuel __k text <;> rfl
+  rw [resolve_return_request_eval]
+  cases __kayo_fn_resolve_return_fuel __k b ty <;> rfl
+
+
+theorem resolve_list_literals_zero (xs : (List KListElem)) (t : KType) :
+    __kayo_fn_resolve_list_literals_fuel 0 xs t = .timeout := rfl
+
+theorem resolve_list_literals_raw_succ (__k : Nat) (xs : (List KListElem)) (t : KType) :
+    runFuel kayo_resolve_return_step (__k + 1) (.call_resolve_list_literals xs t) =
+      tagOutcome kayo_resolve_returnOut.ret_resolve_list_literals (KayoProg.run (__kayo_body_resolve_list_literals xs t) (runFuel kayo_resolve_return_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_list_literals xs t) (runFuel kayo_resolve_return_step __k) kayo_resolve_returnOut.ret_resolve_list_literals
+
+theorem resolve_list_literals_succ (__k : Nat) (xs : (List KListElem)) (t : KType) :
+    __kayo_fn_resolve_list_literals_fuel (__k + 1) xs t = KayoProg.run (__kayo_body_resolve_list_literals xs t) (runFuel kayo_resolve_return_step __k) := by
+  unfold __kayo_fn_resolve_list_literals_fuel
+  rw [resolve_list_literals_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_list_literals xs t) (runFuel kayo_resolve_return_step __k) <;> rfl
+
+theorem resolve_list_literals_dispatch (__k : Nat) (xs : (List KListElem)) (t : KType) :
+    runFuel kayo_resolve_return_step __k (.call_resolve_list_literals xs t) = tagOutcome kayo_resolve_returnOut.ret_resolve_list_literals (__kayo_fn_resolve_list_literals_fuel __k xs t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_list_literals_raw_succ, resolve_list_literals_succ]
+
+theorem resolve_list_literals_return_tag (__k : Nat) (xs : (List KListElem)) (t : KType) (__out : kayo_resolve_returnOut)
+    (__h : runFuel kayo_resolve_return_step __k (.call_resolve_list_literals xs t) = .ok __out) :
+    ∃ __v : (List KListElem), __out = .ret_resolve_list_literals __v ∧ __kayo_fn_resolve_list_literals_fuel __k xs t = .ok __v := by
+  rw [resolve_list_literals_dispatch] at __h
+  cases __r : __kayo_fn_resolve_list_literals_fuel __k xs t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_list_literals_request_eval {ε : Type} (__k : Nat) (xs : (List KListElem)) (t : KType) :
+    KayoProg.eval (__kayo_req_resolve_list_literals (ε := ε) xs t) (runFuel kayo_resolve_return_step __k) =
+      match __kayo_fn_resolve_list_literals_fuel __k xs t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_list_literals KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_list_literals_dispatch]
+  cases __kayo_fn_resolve_list_literals_fuel __k xs t <;> rfl
+
+theorem resolve_list_literals_request_run (__k : Nat) (xs : (List KListElem)) (t : KType) :
+    KayoProg.run (__kayo_req_resolve_list_literals (ε := Empty) xs t) (runFuel kayo_resolve_return_step __k) = __kayo_fn_resolve_list_literals_fuel __k xs t := by
+  unfold KayoProg.run
+  rw [resolve_list_literals_request_eval]
+  cases __kayo_fn_resolve_list_literals_fuel __k xs t <;> rfl
+
+
+theorem fixed_literals_zero (e : KExpr) (t : KType) :
+    __kayo_fn_fixed_literals_fuel 0 e t = .timeout := rfl
+
+theorem fixed_literals_raw_succ (__k : Nat) (e : KExpr) (t : KType) :
+    runFuel kayo_resolve_return_step (__k + 1) (.call_fixed_literals e t) =
+      tagOutcome kayo_resolve_returnOut.ret_fixed_literals (KayoProg.run (__kayo_body_fixed_literals e t) (runFuel kayo_resolve_return_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_fixed_literals e t) (runFuel kayo_resolve_return_step __k) kayo_resolve_returnOut.ret_fixed_literals
+
+theorem fixed_literals_succ (__k : Nat) (e : KExpr) (t : KType) :
+    __kayo_fn_fixed_literals_fuel (__k + 1) e t = KayoProg.run (__kayo_body_fixed_literals e t) (runFuel kayo_resolve_return_step __k) := by
+  unfold __kayo_fn_fixed_literals_fuel
+  rw [fixed_literals_raw_succ]
+  cases KayoProg.run (__kayo_body_fixed_literals e t) (runFuel kayo_resolve_return_step __k) <;> rfl
+
+theorem fixed_literals_dispatch (__k : Nat) (e : KExpr) (t : KType) :
+    runFuel kayo_resolve_return_step __k (.call_fixed_literals e t) = tagOutcome kayo_resolve_returnOut.ret_fixed_literals (__kayo_fn_fixed_literals_fuel __k e t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [fixed_literals_raw_succ, fixed_literals_succ]
+
+theorem fixed_literals_return_tag (__k : Nat) (e : KExpr) (t : KType) (__out : kayo_resolve_returnOut)
+    (__h : runFuel kayo_resolve_return_step __k (.call_fixed_literals e t) = .ok __out) :
+    ∃ __v : KExpr, __out = .ret_fixed_literals __v ∧ __kayo_fn_fixed_literals_fuel __k e t = .ok __v := by
+  rw [fixed_literals_dispatch] at __h
+  cases __r : __kayo_fn_fixed_literals_fuel __k e t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem fixed_literals_request_eval {ε : Type} (__k : Nat) (e : KExpr) (t : KType) :
+    KayoProg.eval (__kayo_req_fixed_literals (ε := ε) e t) (runFuel kayo_resolve_return_step __k) =
+      match __kayo_fn_fixed_literals_fuel __k e t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_fixed_literals KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, fixed_literals_dispatch]
+  cases __kayo_fn_fixed_literals_fuel __k e t <;> rfl
+
+theorem fixed_literals_request_run (__k : Nat) (e : KExpr) (t : KType) :
+    KayoProg.run (__kayo_req_fixed_literals (ε := Empty) e t) (runFuel kayo_resolve_return_step __k) = __kayo_fn_fixed_literals_fuel __k e t := by
+  unfold KayoProg.run
+  rw [fixed_literals_request_eval]
+  cases __kayo_fn_fixed_literals_fuel __k e t <;> rfl
+
+
+theorem resolve_literals_zero (e : KExpr) (expected : (Option KType)) :
+    __kayo_fn_resolve_literals_fuel 0 e expected = .timeout := rfl
+
+theorem resolve_literals_raw_succ (__k : Nat) (e : KExpr) (expected : (Option KType)) :
+    runFuel kayo_resolve_return_step (__k + 1) (.call_resolve_literals e expected) =
+      tagOutcome kayo_resolve_returnOut.ret_resolve_literals (KayoProg.run (__kayo_body_resolve_literals e expected) (runFuel kayo_resolve_return_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_literals e expected) (runFuel kayo_resolve_return_step __k) kayo_resolve_returnOut.ret_resolve_literals
+
+theorem resolve_literals_succ (__k : Nat) (e : KExpr) (expected : (Option KType)) :
+    __kayo_fn_resolve_literals_fuel (__k + 1) e expected = KayoProg.run (__kayo_body_resolve_literals e expected) (runFuel kayo_resolve_return_step __k) := by
+  unfold __kayo_fn_resolve_literals_fuel
+  rw [resolve_literals_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_literals e expected) (runFuel kayo_resolve_return_step __k) <;> rfl
+
+theorem resolve_literals_dispatch (__k : Nat) (e : KExpr) (expected : (Option KType)) :
+    runFuel kayo_resolve_return_step __k (.call_resolve_literals e expected) = tagOutcome kayo_resolve_returnOut.ret_resolve_literals (__kayo_fn_resolve_literals_fuel __k e expected) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_literals_raw_succ, resolve_literals_succ]
+
+theorem resolve_literals_return_tag (__k : Nat) (e : KExpr) (expected : (Option KType)) (__out : kayo_resolve_returnOut)
+    (__h : runFuel kayo_resolve_return_step __k (.call_resolve_literals e expected) = .ok __out) :
+    ∃ __v : KExpr, __out = .ret_resolve_literals __v ∧ __kayo_fn_resolve_literals_fuel __k e expected = .ok __v := by
+  rw [resolve_literals_dispatch] at __h
+  cases __r : __kayo_fn_resolve_literals_fuel __k e expected <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_literals_request_eval {ε : Type} (__k : Nat) (e : KExpr) (expected : (Option KType)) :
+    KayoProg.eval (__kayo_req_resolve_literals (ε := ε) e expected) (runFuel kayo_resolve_return_step __k) =
+      match __kayo_fn_resolve_literals_fuel __k e expected with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_literals KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_literals_dispatch]
+  cases __kayo_fn_resolve_literals_fuel __k e expected <;> rfl
+
+theorem resolve_literals_request_run (__k : Nat) (e : KExpr) (expected : (Option KType)) :
+    KayoProg.run (__kayo_req_resolve_literals (ε := Empty) e expected) (runFuel kayo_resolve_return_step __k) = __kayo_fn_resolve_literals_fuel __k e expected := by
+  unfold KayoProg.run
+  rw [resolve_literals_request_eval]
+  cases __kayo_fn_resolve_literals_fuel __k e expected <;> rfl
+
+
+theorem width_hint_zero (e : KExpr) (scope : (KayoMap String WidthHint)) :
+    __kayo_fn_width_hint_fuel 0 e scope = .timeout := rfl
+
+theorem width_hint_raw_succ (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
+    runFuel kayo_width_hint_step (__k + 1) (.call_width_hint e scope) =
+      tagOutcome kayo_width_hintOut.ret_width_hint (KayoProg.run (__kayo_body_width_hint e scope) (runFuel kayo_width_hint_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_width_hint e scope) (runFuel kayo_width_hint_step __k) kayo_width_hintOut.ret_width_hint
+
+theorem width_hint_succ (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
+    __kayo_fn_width_hint_fuel (__k + 1) e scope = KayoProg.run (__kayo_body_width_hint e scope) (runFuel kayo_width_hint_step __k) := by
+  unfold __kayo_fn_width_hint_fuel
+  rw [width_hint_raw_succ]
+  cases KayoProg.run (__kayo_body_width_hint e scope) (runFuel kayo_width_hint_step __k) <;> rfl
+
+theorem width_hint_dispatch (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
+    runFuel kayo_width_hint_step __k (.call_width_hint e scope) = tagOutcome kayo_width_hintOut.ret_width_hint (__kayo_fn_width_hint_fuel __k e scope) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [width_hint_raw_succ, width_hint_succ]
+
+theorem width_hint_return_tag (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) (__out : kayo_width_hintOut)
+    (__h : runFuel kayo_width_hint_step __k (.call_width_hint e scope) = .ok __out) :
+    ∃ __v : WidthHint, __out = .ret_width_hint __v ∧ __kayo_fn_width_hint_fuel __k e scope = .ok __v := by
+  rw [width_hint_dispatch] at __h
+  cases __r : __kayo_fn_width_hint_fuel __k e scope <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem width_hint_request_eval {ε : Type} (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
+    KayoProg.eval (__kayo_req_width_hint (ε := ε) e scope) (runFuel kayo_width_hint_step __k) =
+      match __kayo_fn_width_hint_fuel __k e scope with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_width_hint KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, width_hint_dispatch]
+  cases __kayo_fn_width_hint_fuel __k e scope <;> rfl
+
+theorem width_hint_request_run (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
+    KayoProg.run (__kayo_req_width_hint (ε := Empty) e scope) (runFuel kayo_width_hint_step __k) = __kayo_fn_width_hint_fuel __k e scope := by
+  unfold KayoProg.run
+  rw [width_hint_request_eval]
+  cases __kayo_fn_width_hint_fuel __k e scope <;> rfl
 
 
 end KayoSpec

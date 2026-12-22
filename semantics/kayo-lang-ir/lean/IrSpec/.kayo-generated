@@ -20,5 +20,6 @@ Spec/EvalFullCanon.lean
 Spec/EvalFullCmp.lean
 Spec/EvalFullDecls.lean
 Spec/EvalFullEqns.lean
+Spec/Limits.lean
 Spec/Main.lean
 Spec/Types.lean
