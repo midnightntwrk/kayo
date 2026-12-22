@@ -175,11 +175,13 @@ fn cell_below(t: Text) -> List<Str> {
 }
 
 fn world_sorts(t: Text) -> List<Str> {
-    List::fold(t.hooked, [], |acc, h| if has_attr(h.attrs, "total") || !undomained(t.ss, h.result) || h.result == plain_sort("SortKItem") {
+    List::fold(t.hooked, [], |acc, h| if has(["BYTES.decodeBytes", "BYTES.getMInt", "BYTES.updateMInt", "BYTES.substrMInt", "BYTES.replaceAtMInt"], h.key) && !has_attr(h.attrs, "total") && foreign_arrays(t) && calls_hook(t, h.key) {
+        List::concat(acc, [T03, T207])
+    } else if has_attr(h.attrs, "total") || !undomained(t.ss, h.result) || h.result == plain_sort("SortKItem") {
         acc
     } else if has(["IO.open", "IO.tell", "IO.getc", "IO.read"], h.key) && h.result != plain_sort("SortK") && !Str::starts_with(head_sort(h.result), "SortIO") {
         List::concat(acc, if List::fold(t.rules, calls_symbol(h.name, t.start), |b, (_, r)| b || calls_symbol(h.name, r)) { [T03, T207, T787] } else { [T207, T787] })
-    } else if h.key == "FFI.free" && h.args != [plain_sort("SortKItem")] && List::fold(t.rules, false, |b, (_, r)| b || calls_symbol(h.name, r)) {
+    } else if h.key == "FFI.free" && List::len(h.args) == 1 && h.args != [plain_sort("SortKItem")] && List::fold(t.rules, false, |b, (_, r)| b || calls_symbol(h.name, r)) {
         List::concat(acc, [T03, T207])
     } else {
         acc
@@ -220,7 +222,7 @@ partial fn token_literals(ss: List<KoreSentence>, p: KorePattern) -> Bool {
 }
 
 fn token_written(t: Text) -> List<Str> {
-    if List::fold(t.rules, false, |acc, (_, r)| acc || token_literals(t.ss, r)) { [T03, T440] } else { [] }
+    if List::fold(t.rules, false, |acc, (_, r)| acc || token_literals(t.ss, r)) { if calls_hook(t, "STRING.token2string") { [T440] } else { [T03, T440] } } else { [] }
 }
 
 partial fn equation_head(p: KorePattern) -> Option<Str> {
@@ -377,10 +379,24 @@ partial fn holds_literal(ss: List<KoreSentence>, p: KorePattern) -> Bool {
     }
 }
 
+fn no_denotation(e: KoreEnd) -> Bool {
+    match e {
+        KoreEnd::NoModel(_) => true,
+        _ => false,
+    }
+}
+
+fn never_steps(t: Text) -> Bool {
+    List::fold(t.ss, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, KorePattern::Not(_, KorePattern::Next(_, _)), _) => true,
+        _ => false,
+    }) && List::fold(t.rules, false, |acc, (l, _)| acc || l == t.start)
+}
+
 fn loose_literals(t: Text, rs: List<KoreReading>, base: KoreEnd, e: KoreEnd) -> KoreEnd {
     let blocks = !List::fold(rs, false, |acc, r| acc || match r {
         KoreReading::Reading(k, _) => k == "rule-blocks-with-undefined-result",
-    }) && List::fold(t.rules, false, |acc, (_, r)| acc || holds_literal(t.ss, r));
+    }) && List::fold(t.rules, false, |acc, (_, r)| acc || holds_literal(t.ss, r)) && !never_steps(t);
     match e {
         KoreEnd::Finals(_) => if blocks && base == KoreEnd::Finals([]) { KoreEnd::Open([T03]) } else { e },
         KoreEnd::Open(ids) => if blocks && ids == [T411] {
@@ -414,7 +430,7 @@ pub fn with_points(ss: List<KoreSentence>, start: KorePattern, rs: List<KoreRead
     };
     match ids {
         Option::None => loose_literals(t, rs, base, kept),
-        Option::Some(xs) => match List::filter(List::concat(unfixed_counts(t, base), List::concat(stated_points(t), beside_points(t, xs))), |id| not_given(rs, keys, id)) {
+        Option::Some(xs) => match List::filter(List::concat(unfixed_counts(t, base), List::concat(stated_points(t), beside_points(t, xs))), |id| not_given(rs, keys, id) && !(kept == base && no_denotation(base) && (id == T03 || id == T207))) {
             [] => loose_literals(t, rs, base, kept),
             more => KoreEnd::Open(List::fold(more, xs, |acc, id| insert_sorted_uniq(id, acc))),
         },

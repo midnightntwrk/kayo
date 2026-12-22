@@ -500,6 +500,25 @@ pub fn made_of(th: Theory, p: KorePattern) -> Option<(Int, KorePattern)> {
     }
 }
 
+pub partial fn list_count(th: Theory, p: KorePattern) -> Option<Int> {
+    match p {
+        KorePattern::App(KoreApp::App(f, [], ps)) => match (Map::get_or(th.hooks, f, ""), ps) {
+            ("LIST.unit", []) => Option::Some(0),
+            ("LIST.element", [_]) => Option::Some(1),
+            ("LIST.make", [n, _]) => match int_arg(th, n) {
+                Option::Some(k) => if k >= 0 { Option::Some(k) } else { Option::None },
+                Option::None => Option::None,
+            },
+            ("LIST.concat", [a, b]) => match (list_count(th, a), list_count(th, b)) {
+                (Option::Some(m), Option::Some(n)) => Option::Some(m + n),
+                _ => Option::None,
+            },
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
 fn on_made(th: Theory, key: Str, r: KoreSort, args: List<KorePattern>) -> Option<CollOut> {
     if key == "LIST.size" {
         match args {
@@ -509,7 +528,10 @@ fn on_made(th: Theory, key: Str, r: KoreSort, args: List<KorePattern>) -> Option
                 } else {
                     Option::None
                 },
-                Option::None => Option::None,
+                Option::None => match list_count(th, p) {
+                    Option::Some(k) => if int_domain(th, r) { Option::Some(CollOut::Val(encode(r, HVal::I(k)))) } else { Option::None },
+                    Option::None => Option::None,
+                },
             },
             _ => Option::None,
         }
@@ -909,7 +931,7 @@ fn settle_value(th: Theory, key: Str, app: KorePattern, args: List<KorePattern>,
     match out {
         CollOut::Val(v) => if copies_free_literal(th, app) {
             CollOut::Val(app)
-        } else if is_coll_ctor(key) || List::fold(args, true, |acc, a| acc && List::fold(loose_atoms(th, a), true, |ok, x| ok && occurs_in(x, v))) {
+        } else if is_coll_ctor(key) || List::fold(args, true, |acc, a| acc && List::fold(loose_atoms(th, a), true, |ok, x| ok && occurs_in(x, v))) || !Map::contains(th.readings, "#unnamed") {
             out
         } else {
             CollOut::Halt(KoreEnd::Unsupported("residual-dropped"))

@@ -2,10 +2,10 @@ import ast::{KoreEnd, KorePattern, KoreSort};
 import theory::{Coll, Theory, reading};
 import signature::{lit_body, profile_in, result_in};
 import values::{coll_items, dv_domain, surely_valued};
-import builtins_int::{Answer, HVal, OP_AND, OP_OR, OP_XOR, int_bitwise, int_modpow, pow2};
+import builtins_int::{Answer, HVal, OP_AND, OP_OR, OP_XOR, int_bits, int_bitwise, int_modpow, pow2};
 import builtins_scalar::{encode, literal_of, settle};
 import builtins_bytes::{bytes_family, int_to_bytes};
-import builtins_coll::{CollOut, coll_at, elem_of, item_of, item_sort, sizes, write_coll};
+import builtins_coll::{CollOut, coll_at, elem_of, item_of, item_sort, list_count, sizes, write_coll};
 import mint_width::{parse_word, print_word, width_of, width_unruled};
 
 pub const WORD_RANGE: Str = "list-mint-variants-off-range";
@@ -25,7 +25,15 @@ pub fn is_word_key(key: Str) -> Bool {
 }
 
 pub fn mint_wrap(w: Int, n: Int) -> Int {
-    n % pow2(w)
+    if w > 256 && n >= 0 && int_bits(n) <= w {
+        n
+    } else {
+        n % pow2(w)
+    }
+}
+
+fn fits_word(w: Int, n: Int) -> Bool {
+    n >= 0 && (w > 256 && int_bits(n) <= w || n < pow2(w))
 }
 
 pub fn mint_signed_of(x: Int, half: Int) -> Int {
@@ -342,14 +350,21 @@ fn mint_list_update(th: Theory, ps: List<KoreSort>, r: KoreSort, args: List<Kore
 fn mint_list_size(th: Theory, ps: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> CollOut {
     match (ps, args, width_of(th.words, r)) {
         ([s], [p], Option::Some(w)) => match mint_list_at(th, s, p) {
-            Option::Some((_, xs)) => if sizes(xs) < pow2(w) {
-                word_out(r, w, sizes(xs))
-            } else {
-                mint_absent(th)
+            Option::Some((_, xs)) => mint_count(th, r, w, sizes(xs)),
+            Option::None => match list_count(th, p) {
+                Option::Some(n) => mint_count(th, r, w, n),
+                Option::None => CollOut::Stuck,
             },
-            Option::None => CollOut::Stuck,
         },
         _ => CollOut::Stuck,
+    }
+}
+
+fn mint_count(th: Theory, r: KoreSort, w: Int, n: Int) -> CollOut {
+    if fits_word(w, n) {
+        word_out(r, w, n)
+    } else {
+        mint_absent(th)
     }
 }
 

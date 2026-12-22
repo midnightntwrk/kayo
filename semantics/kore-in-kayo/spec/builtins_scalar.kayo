@@ -14,6 +14,7 @@ pub enum HookResult {
     Value(KorePattern),
     Undefined,
     Held,
+    Past,
     Unsupported(Str),
     Unimplemented,
 }
@@ -236,7 +237,7 @@ pub fn answer_result(r: KoreSort, a: Answer) -> HookResult {
     match a {
         Answer::Val(v) => HookResult::Value(encode(r, v)),
         Answer::NoValue => HookResult::Undefined,
-        Answer::Past => HookResult::Held,
+        Answer::Past => HookResult::Past,
         Answer::Ticket(t) => HookResult::Unsupported(t),
         Answer::Choice(p, _) => HookResult::Unsupported("reading:" ++ p),
     }

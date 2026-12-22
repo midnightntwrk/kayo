@@ -219,7 +219,7 @@ test requests_end_at_their_normalized_start {
 }
 
 test requests_end_at_their_normalized_assoc_start {
-    assert(is_ok(eval_kore_source(run_with("#default () { \\left-assoc{}(p{}(c{}(), c{}(), X:S{})) }", "")), "unsupported:symbolic"));
+    assert(is_ok(eval_kore_source(run_with("#default () { \\left-assoc{}(p{}(c{}(), c{}(), X:S{})) }", "")), "finals:[p{}(p{}(c{}(),c{}()),X:S{})]"));
     assert(is_ok(eval_kore_source(run_with("#default () { \\right-assoc{}(p{}(c{}(), c{}(), c{}())) }", "")), "finals:[p{}(c{}(),p{}(c{}(),c{}()))]"));
     assert(is_ok(eval_kore_source(run_with("#default () { \\right-assoc{}(p{}(c{}())) }", "")), "finals:[c{}()]"));
     true

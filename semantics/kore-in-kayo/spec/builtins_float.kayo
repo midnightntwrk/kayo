@@ -3465,6 +3465,26 @@ pub fn literal_datum(th: Theory, raw: Str) -> Option<FP> {
     }
 }
 
+pub fn literals_agree(th: Theory, a: Str, b: Str) -> Option<Bool> {
+    match (literal_datum(th, a), literal_datum(th, b)) {
+        (Option::Some(x), Option::Some(y)) => if !may_coincide(x, y) {
+            Option::Some(false)
+        } else if respelled(th.readings, a) == respelled(th.readings, b) {
+            Option::Some(true)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn nan_literal(th: Theory, raw: Str) -> Option<Bool> {
+    match literal_datum(th, raw) {
+        Option::Some(x) => Option::Some(is_nan_v(fp_v(x))),
+        Option::None => Option::None,
+    }
+}
+
 pub fn class_apart(x: FP, k: FD) -> Option<Bool> {
     match k {
         FD::S(Spread::Zero(p, e)) => if is_zero_v(fp_v(x)) && fp_p(x) == p && fp_e(x) == e {

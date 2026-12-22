@@ -4,6 +4,7 @@ import signature::{SymInfo, has, has_attr, lit_body, simplification_attr};
 import domain::{hook_name};
 import builtins_int::{HVal, bool_literal, int_literal};
 import builtins_scalar::{encode};
+import values::{held};
 import builtins_coll::{facts_read};
 
 pub enum RangeOut {
@@ -297,7 +298,14 @@ fn outsider(b: Basis, d: Str, p: KorePattern) -> Bool {
 }
 
 fn alien(b: Basis, p: KorePattern) -> Bool {
-    outsider(b, "BOOL.Bool", p) || outsider(b, "STRING.String", p)
+    outsider(b, "BOOL.Bool", p) || outsider(b, "STRING.String", p) || held_outsider(b, p)
+}
+
+fn held_outsider(b: Basis, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App("inj", [s, k], [KorePattern::Dv(t, raw)])) => k == item() && s == t && held(b.th, KorePattern::Dv(t, raw)) && domain_of(b, s) != Option::Some("INT.Int") && unique_injection(b) && flat(b) && s != item() && subsorted(b, s) && domain_of(b, item()) != Option::Some("INT.Int"),
+        _ => false,
+    }
 }
 
 fn rm_bound(b: Basis, p: KorePattern) -> Bound {

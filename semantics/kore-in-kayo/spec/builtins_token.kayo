@@ -1,0 +1,322 @@
+import ast::{KoreApp, KorePattern, KoreSentence, KoreSort};
+import signature::{SymInfo, lit_body, subst_sort};
+import theory::{Theory};
+import pretty::{codes_lit, lit_codes};
+import values::{dv_domain};
+import builtins_int::{Answer, HVal, bool_literal, int_literal, pick};
+import builtins_scalar::{HookResult, answer_result, encode, settle};
+import builtins_text::{BYTES, STRING, size};
+
+pub const WIDE_LE: Int = 0;
+
+pub const WIDE_BE: Int = 1;
+
+fn codec_name(name: List<Int>) -> Str {
+    lit_body(codes_lit(name))
+}
+
+fn listed_codec(name: Str) -> Bool {
+    name == "UTF-8" || name == "UTF-16LE" || name == "UTF-16BE" || name == "UTF-32LE" || name == "UTF-32BE"
+}
+
+fn codec_width(name: Str) -> Int {
+    if name == "UTF-8" {
+        1
+    } else if name == "UTF-16LE" || name == "UTF-16BE" {
+        2
+    } else {
+        4
+    }
+}
+
+fn codec_order(name: Str) -> Int {
+    if name == "UTF-16BE" || name == "UTF-32BE" {
+        WIDE_BE
+    } else {
+        WIDE_LE
+    }
+}
+
+pub fn scalar_value(c: Int) -> Bool {
+    c >= 0 && c <= 1114111 && !(c >= 55296 && c <= 57343)
+}
+
+fn unit_bytes(order: Int, width: Int, u: Int) -> List<Int> {
+    let low = [u % 256, (u / 256) % 256];
+    let le = if width == 2 { low } else { List::concat(low, [(u / 65536) % 256, (u / 16777216) % 256]) };
+    if order == WIDE_BE {
+        List::reverse(le)
+    } else {
+        le
+    }
+}
+
+fn code_octets(c: Int) -> List<Int> {
+    if c < 128 {
+        [c]
+    } else if c < 2048 {
+        [192 + c / 64, 128 + c % 64]
+    } else if c < 65536 {
+        [224 + c / 4096, 128 + (c / 64) % 64, 128 + c % 64]
+    } else {
+        [240 + c / 262144, 128 + (c / 4096) % 64, 128 + (c / 64) % 64, 128 + c % 64]
+    }
+}
+
+fn code_bytes(name: Str, c: Int) -> List<Int> {
+    let width = codec_width(name);
+    let order = codec_order(name);
+    if width == 1 {
+        code_octets(c)
+    } else if width == 2 && c >= 65536 {
+        List::concat(unit_bytes(order, 2, 55296 + (c - 65536) / 1024), unit_bytes(order, 2, 56320 + (c - 65536) % 1024))
+    } else {
+        unit_bytes(order, width, c)
+    }
+}
+
+fn trail(b: Int) -> Bool {
+    b >= 128 && b <= 191
+}
+
+partial fn octet_codes(bs: List<Int>, acc: List<Int>) -> Option<List<Int>> {
+    match bs {
+        [] => Option::Some(List::reverse(acc)),
+        [a, r1 @ ..] => if a < 128 {
+            octet_codes(r1, List::concat([a], acc))
+        } else {
+            match r1 {
+                [b, r2 @ ..] => if a >= 194 && a <= 223 && trail(b) {
+                    octet_codes(r2, List::concat([(a - 192) * 64 + b - 128], acc))
+                } else {
+                    match r2 {
+                        [c, r3 @ ..] => if a >= 224 && a <= 239 && trail(b) && trail(c) && (a != 224 || b >= 160) && (a != 237 || b <= 159) {
+                            octet_codes(r3, List::concat([(a - 224) * 4096 + (b - 128) * 64 + c - 128], acc))
+                        } else {
+                            match r3 {
+                                [d, r4 @ ..] => if a >= 240 && a <= 244 && trail(b) && trail(c) && trail(d) && (a != 240 || b >= 144) && (a != 244 || b <= 143) {
+                                    octet_codes(r4, List::concat([(a - 240) * 262144 + (b - 128) * 4096 + (c - 128) * 64 + d - 128], acc))
+                                } else {
+                                    Option::None
+                                },
+                                [] => Option::None,
+                            }
+                        },
+                        [] => Option::None,
+                    }
+                },
+                [] => Option::None,
+            }
+        },
+    }
+}
+
+partial fn code_units(order: Int, width: Int, bs: List<Int>, acc: List<Int>) -> List<Int> {
+    match bs {
+        [] => List::reverse(acc),
+        _ => {
+            let here = List::take(bs, Int::to_u64(width));
+            let msb = if order == WIDE_BE { here } else { List::reverse(here) };
+            code_units(order, width, List::drop(bs, Int::to_u64(width)), List::concat([List::fold(msb, 0, |n, b| n * 256 + b)], acc))
+        },
+    }
+}
+
+partial fn paired_units(us: List<Int>, acc: List<Int>) -> Option<List<Int>> {
+    match us {
+        [] => Option::Some(List::reverse(acc)),
+        [u, rest @ ..] => if u < 55296 || u > 57343 {
+            paired_units(rest, List::concat([u], acc))
+        } else {
+            match rest {
+                [v, more @ ..] => if u <= 56319 && v >= 56320 && v <= 57343 {
+                    paired_units(more, List::concat([65536 + (u - 55296) * 1024 + v - 56320], acc))
+                } else {
+                    Option::None
+                },
+                [] => Option::None,
+            }
+        },
+    }
+}
+
+fn codec_text(name: Str, bs: List<Int>) -> Option<List<Int>> {
+    let width = codec_width(name);
+    if width == 1 {
+        octet_codes(bs, [])
+    } else {
+        let us = code_units(codec_order(name), width, bs, []);
+        if width == 2 {
+            paired_units(us, [])
+        } else if List::fold(us, true, |acc, u| acc && scalar_value(u)) {
+            Option::Some(us)
+        } else {
+            Option::None
+        }
+    }
+}
+
+fn codec_read(name: Str, bs: List<Int>) -> Answer {
+    if !listed_codec(name) {
+        Answer::Past
+    } else if size(bs) % codec_width(name) != 0 {
+        Answer::NoValue
+    } else {
+        match codec_text(name, bs) {
+            Option::Some(cs) => Answer::Val(HVal::S(cs)),
+            Option::None => pick("decodebytes-ill-formed-input", "no-value", Answer::NoValue),
+        }
+    }
+}
+
+fn codec_write(name: Str, cs: List<Int>) -> Answer {
+    if listed_codec(name) && List::fold(cs, true, |acc, c| acc && scalar_value(c)) {
+        Answer::Val(HVal::Y(List::fold(cs, [], |acc, c| List::concat(acc, code_bytes(name, c)))))
+    } else {
+        Answer::Past
+    }
+}
+
+fn hex_answer(bs: List<Int>) -> Answer {
+    if List::fold(bs, true, |acc, b| acc && b / 16 <= 9 && b % 16 <= 9) {
+        Answer::Val(HVal::S(List::fold(bs, [], |acc, b| List::concat(acc, [48 + b / 16, 48 + b % 16]))))
+    } else {
+        Answer::Past
+    }
+}
+
+pub fn is_token_key(key: Str) -> Bool {
+    key == "BYTES.decodeBytes" || key == "BYTES.encodeBytes" || key == "BYTES.bytes2hex" || key == "STRING.string2token" || key == "STRING.token2string" || Str::starts_with(key, "BUFFER.")
+}
+
+fn token_bearing(th: Theory, s: KoreSort) -> Bool {
+    match s {
+        KoreSort::App(n, []) => List::fold(th.sentences, false, |acc, x| acc || match x {
+            KoreSentence::SortDecl(m, _, attrs) => m == n && List::fold(attrs, false, |b, a| b || match a {
+                KoreApp::App("hasDomainValues", _, _) => true,
+                _ => false,
+            }),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+fn word_letter(c: Int) -> Bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn variable_name(cs: List<Int>) -> Bool {
+    match cs {
+        [c, more @ ..] => word_letter(c) && List::fold(more, true, |acc, d| acc && (word_letter(d) || (d >= 48 && d <= 57) || d == 39)),
+        [] => false,
+    }
+}
+
+fn token_answer(th: Theory, r: KoreSort, raw: Str) -> HookResult {
+    let text = lit_body(raw);
+    match dv_domain(th, r) {
+        Option::Some(d) => if d == "INT.Int" {
+            match int_literal(text) {
+                Option::Some(n) => HookResult::Value(encode(r, HVal::I(n))),
+                Option::None => HookResult::Past,
+            }
+        } else if d == "BOOL.Bool" {
+            match bool_literal(text) {
+                Option::Some(b) => HookResult::Value(encode(r, HVal::B(b))),
+                Option::None => HookResult::Past,
+            }
+        } else if d == "KVAR.KVar" && variable_name(lit_codes(raw)) {
+            HookResult::Value(KorePattern::Dv(r, codes_lit(lit_codes(raw))))
+        } else {
+            HookResult::Past
+        },
+        Option::None => if token_bearing(th, r) {
+            HookResult::Value(KorePattern::Dv(r, codes_lit(lit_codes(raw))))
+        } else {
+            HookResult::Past
+        },
+    }
+}
+
+fn codes_at(th: Theory, p: KorePattern, domain: Str) -> Option<List<Int>> {
+    match p {
+        KorePattern::Dv(s, raw) => if dv_domain(th, s) == Option::Some(domain) {
+            Option::Some(lit_codes(raw))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn hook_on(th: Theory, p: KorePattern) -> Str {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, _)) => Map::get_or(th.hooks, f, ""),
+        _ => "",
+    }
+}
+
+fn buffer_text(th: Theory, p: KorePattern) -> Option<List<Int>> {
+    match (hook_on(th, p), p) {
+        ("BUFFER.empty", _) => Option::Some([]),
+        ("BUFFER.concat", KorePattern::App(KoreApp::App(_, _, [b, t]))) => if hook_on(th, b) == "BUFFER.empty" {
+            codes_at(th, t, STRING)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn buffer_answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> HookResult {
+    match args {
+        [b] => match (key, buffer_text(th, b)) {
+            ("BUFFER.toString", Option::Some(cs)) => HookResult::Value(encode(r, HVal::S(cs))),
+            _ => HookResult::Past,
+        },
+        [b, t] => match (codes_at(th, t, STRING), buffer_text(th, b), b) {
+            (Option::Some([]), Option::Some(_), _) => HookResult::Value(b),
+            (Option::Some(more), Option::Some(cs), KorePattern::App(KoreApp::App(_, _, [e, KorePattern::Dv(s, _)]))) => HookResult::Value(KorePattern::App(KoreApp::App(f, ss, [e, encode(s, HVal::S(List::concat(cs, more)))]))),
+            _ => HookResult::Past,
+        },
+        _ => HookResult::Past,
+    }
+}
+
+pub fn token_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookResult {
+    match Map::get(th.syms, f) {
+        Option::None => HookResult::Unimplemented,
+        Option::Some(SymInfo::Sym(ps, _, r0)) => {
+            let r = subst_sort(ps, ss, r0);
+            if Str::starts_with(key, "BUFFER.") {
+                buffer_answer(th, key, f, ss, r, args)
+            } else if key == "STRING.string2token" {
+                match args {
+                    [KorePattern::Dv(s, raw)] => if dv_domain(th, s) == Option::Some(STRING) { token_answer(th, r, raw) } else { HookResult::Past },
+                    _ => HookResult::Past,
+                }
+            } else if key == "STRING.token2string" {
+                match args {
+                    [KorePattern::Dv(s, raw)] => if dv_domain(th, s) == Option::None && dv_domain(th, r) == Option::Some(STRING) { HookResult::Value(encode(r, HVal::S(lit_codes(raw)))) } else { HookResult::Past },
+                    _ => HookResult::Past,
+                }
+            } else {
+                match args {
+                    [n, b] => match (codes_at(th, n, STRING), codes_at(th, b, BYTES), codes_at(th, b, STRING)) {
+                        (Option::Some(name), Option::Some(bs), _) => if key == "BYTES.decodeBytes" { answer_result(r, settle(th.readings, codec_read(codec_name(name), bs))) } else { HookResult::Past },
+                        (Option::Some(name), _, Option::Some(cs)) => if key == "BYTES.encodeBytes" { answer_result(r, codec_write(codec_name(name), cs)) } else { HookResult::Past },
+                        _ => HookResult::Past,
+                    },
+                    [b] => match codes_at(th, b, BYTES) {
+                        Option::Some(bs) => if th.explicit { HookResult::Unimplemented } else if key == "BYTES.bytes2hex" { answer_result(r, hex_answer(bs)) } else { HookResult::Past },
+                        Option::None => HookResult::Past,
+                    },
+                    _ => HookResult::Past,
+                }
+            }
+        },
+    }
+}
+
+law surrogates_are_not_scalar_values: forall c: Int. scalar_value(c) ==> c < 55296 || c > 57343;

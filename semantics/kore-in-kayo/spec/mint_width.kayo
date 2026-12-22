@@ -5,7 +5,7 @@ import domain::{hook_name};
 
 pub const MINT: Str = "MINT.MInt";
 
-pub const MAX_WIDTH: Int = 65536;
+pub const MAX_WIDTH: Int = 16777216;
 
 pub const PRINT_WIDTH: Int = 16384;
 

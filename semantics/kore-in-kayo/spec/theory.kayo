@@ -7,7 +7,7 @@ import validate::{T409, checked, references};
 import domain::{erase_dup_strs, hook_name, hook_strings};
 import mint_width::{Words, literal_ticket, respell_sentences, word_table};
 import hook_views::{JwView, build_view};
-import overload::{Link, Overloads, no_overloads, overload_link};
+import overload::{Link, Overloads, attr_pairs, no_overloads, overload_link};
 
 pub const T03: Str = "kk:t03-applied-rule-blocks";
 
@@ -2427,7 +2427,10 @@ fn collect(rd: Reader, aliases: Map<Str, AliasDef>, closed: Map<Str, AliasDef>, 
                     Collected::Collected(rules, eqns, bottom, unread, List::push(flat, s))
                 } else {
                     let direct = direct_equation(rd.funcs, body);
-                    List::fold(sentence_pieces(KoreSort::Var("R"), [], body), acc, |a, piece| collect_piece(rd, params, direct, attrs, a, piece))
+                    match sentence_pieces(KoreSort::Var("R"), [], body) {
+                        [] => Collected::Collected(rules, eqns, bottom, unread, if attr_pairs(attrs) == [] { flat } else { List::push(flat, s) }),
+                        pieces => List::fold(pieces, acc, |a, piece| collect_piece(rd, params, direct, attrs, a, piece)),
+                    }
                 },
             },
             _ => Collected::Collected(rules, eqns, bottom, unread, List::push(flat, s)),

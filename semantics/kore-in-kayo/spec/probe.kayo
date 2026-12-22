@@ -15,7 +15,7 @@ import hooks::{HELD, AS_WRITTEN, leaves_unnamed, marked_unnamed};
 import mint_width::{respell};
 import domain::{hook_name};
 import points::{with_points};
-import eval::{settled_rules, evaluate, T396, UNDECIDED_MATCH};
+import eval::{settled_rules, evaluate, PROBING, T396, UNDECIDED_MATCH};
 import readings::{find_param, param_alternatives, param_default, param_entry, param_key, resolve_readings};
 import readings_data::{registry};
 
@@ -72,11 +72,18 @@ fn end_under(nmods: List<KoreModule>, root: Str, mode: KoreMode, rs: List<KoreRe
     }
 }
 
+fn probing_end(nmods: List<KoreModule>, root: Str, rs: List<KoreReading>, start: KorePattern) -> KoreEnd {
+    match resolve_readings(KoreMode::Default, rs) {
+        Result::Err(ticket) => KoreEnd::Unsupported(ticket),
+        Result::Ok(resolved) => end_under(nmods, root, KoreMode::Default, rs, Map::insert(marked_unnamed(resolved), PROBING, "on"), start),
+    }
+}
+
 fn probe(nmods: List<KoreModule>, root: Str, rs: List<KoreReading>, start: KorePattern, checked: Bool) -> Probe {
     if checked && priority_differs(scope_sentences(nmods, root), KoreMode::Default, rs, start) {
         Probe::Refused
     } else {
-        probe_of(end_at(nmods, root, KoreMode::Default, rs, start))
+        probe_of(probing_end(nmods, root, rs, start))
     }
 }
 
@@ -224,9 +231,24 @@ fn rests_on(e: KoreEnd, id: Str) -> Bool {
     }
 }
 
+partial fn doubts_literal(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::And(_, ps) => List::fold(ps, false, |acc, x| acc || doubts_literal(x)),
+        KorePattern::Ceil(_, _, KorePattern::Dv(_, _)) => true,
+        _ => false,
+    }
+}
+
+fn needs_literal(e: KoreEnd) -> Bool {
+    match e {
+        KoreEnd::Finals(ps) => List::fold(ps, false, |acc, p| acc || doubts_literal(p)),
+        _ => false,
+    }
+}
+
 fn tried(t: Traits, base: KoreEnd, key: Str) -> List<Str> {
     let dead = no_model(base);
-    if key == BLOCKS && t.steps >= 2 && !dead {
+    if key == BLOCKS && (t.steps >= 2 || (t.steps == 1 && needs_literal(base))) && !dead {
         ["undefined-rhs-does-not-block"]
     } else if key == "constructor-attribute-meaning" && t.ctors && rests_on(base, T396) {
         if has_end(base) { ["stated-laws-only"] } else if dead { ["no-confusion", "stated-laws-only"] } else { ["no-confusion"] }
@@ -599,6 +621,7 @@ fn unparted(a: Ask) -> Bool {
 
 fn conclude(old: KoreEnd, base: KoreEnd, points: List<Point>, seen: Seen) -> KoreEnd {
     match old {
+        KoreEnd::Undetermined(_) => old,
         KoreEnd::Open(ids) => {
             match cite_all(List::filter(seen.parts, |id| id != T396 || List::fold(refuting(base), false, |acc, x| acc || x == T396)), List::filter(ids, |id| !idle(points, seen, id))) {
                 [] => base,
@@ -619,7 +642,7 @@ fn conclude(old: KoreEnd, base: KoreEnd, points: List<Point>, seen: Seen) -> Kor
 fn over_end(a: Ask, mode: KoreMode, over: List<(Str, Str)>, start: KorePattern) -> KoreEnd {
     match resolve_readings(mode, a.rs) {
         Result::Err(ticket) => KoreEnd::Unsupported(ticket),
-        Result::Ok(rs) => end_under(a.nmods, a.root, mode, a.rs, marked_unnamed(List::fold(over, rs, |m, (k, v)| Map::insert(m, k, v))), start),
+        Result::Ok(rs) => end_under(a.nmods, a.root, mode, a.rs, Map::insert(marked_unnamed(List::fold(over, rs, |m, (k, v)| Map::insert(m, k, v))), PROBING, "on"), start),
     }
 }
 
