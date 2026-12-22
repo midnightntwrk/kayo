@@ -70,7 +70,9 @@ fn encode_state_lean(m: &CoreMachine, state: &Val) -> Option<String> {
         return Some("()".to_owned());
     }
     match state {
-        Val::Ctor(_, variant, args) if args.is_empty() => Some(format!("{}State.{variant}", m.name)),
+        Val::Ctor(owner, variant, args) if args.is_empty() => {
+            Some(format!("{owner}State.{variant}"))
+        }
         _ => None,
     }
 }

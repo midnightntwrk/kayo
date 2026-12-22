@@ -125,7 +125,12 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     emit_lean_tape_groups(&mut project.shared, core);
     if early_types {
         for m in topo_sort_machines(&core.machines) {
-            machine::emit_machine_types(&mut project.shared, m, &core.tape_groups);
+            machine::emit_machine_types(
+                &mut project.shared,
+                m,
+                m.state_enum(&core.machines),
+                &core.tape_groups,
+            );
         }
         let items = data_items(core);
         for (scc, recursive) in deferred {

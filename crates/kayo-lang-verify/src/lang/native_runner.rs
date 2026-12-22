@@ -57,8 +57,6 @@ const PROFILE: &[&str] = &[
     "overflow-checks=off",
     "-C",
     "debug-assertions=off",
-    "-D",
-    "warnings",
     "-F",
     "unsafe-code",
 ];

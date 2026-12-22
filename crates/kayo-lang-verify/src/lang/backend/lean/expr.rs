@@ -3050,7 +3050,7 @@ pub(super) fn emit_state_expr_lean(
     m: &crate::lang::core_ir::CoreMachine,
     se: &Expr,
 ) -> String {
-    let mn = &m.name;
+    let mn = ectx.types.state_owner(&m.name).to_owned();
     match se {
         Expr::QualCall {
             op: v, args: None, ..

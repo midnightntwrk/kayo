@@ -817,9 +817,8 @@ fn native_call_fuel_stops_before_lazy_initializer_and_resets_per_case() {
         test fresh { run(1) }";
     let core = elaborate_spec(src).expect("binary recursion");
     let rows = native_parity(&core);
-    let exhausted = CanonicalOutcome::Refused {
-        phase: RefusalPhase::Runtime,
-        code: "call-fuel-exhausted".into(),
+    let exhausted = CanonicalOutcome::Incomplete {
+        reason: "call-fuel-exhausted".into(),
     };
     assert_eq!(rows[0].0, exhausted);
     assert!(!rows[0].1.fn_hits.contains_key("initialize"));

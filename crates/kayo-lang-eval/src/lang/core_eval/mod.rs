@@ -6,6 +6,8 @@ mod expr;
 mod grammar;
 mod grammar_codec;
 mod grammar_ddg;
+#[cfg(test)]
+mod limits_tests;
 mod machine;
 mod pattern;
 mod stdlib;
@@ -23,8 +25,10 @@ pub use crate::lang::val::{
     EvalOutcome, HookRuntime, Val, cmp_val_decl_order, mask_width, ordered_entries,
     ordered_set_elements,
 };
+use crate::lang::boundary::{self, Boundary};
 use crate::lang::val::{Env, EvalFlow};
 use expr::{eval_call_fn, eval_expr};
+pub use kayo_budget::NormativeLimits;
 use kayo_hooks::WasmHookRuntime;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -121,9 +125,11 @@ pub(super) struct World<'a> {
     /// Side-channel CST node ID of the most recently evaluated variable/field/parse result.
     pub(super) last_node_id: Rc<Cell<Option<u64>>>,
     /// Active non-tail function call recursion depth guard.
-    pub(super) call_depth: Rc<Cell<u32>>,
+    pub(super) call_depth: Rc<Cell<usize>>,
     /// Deterministic fuel budget across function calls and tail-call iterations.
     pub(super) call_fuel: Rc<Cell<u64>>,
+    /// Normative machine-step, call-depth and call-fuel limits shared by every leg.
+    pub(super) limits: NormativeLimits,
     /// Opt-in dense semantic coverage collector (`None` during normal evaluation = zero overhead).
     pub(super) rich_cov: Option<Rc<RefCell<crate::lang::coverage::RichCoverageCollector>>>,
     /// Lazily computed local slot count per function, used to presize call frames.
@@ -181,13 +187,40 @@ impl World<'_> {
     }
 }
 
-/// Host stack-safety guard on nested non-tail function call depth in `core_eval`.
-pub(super) const MAX_CALL_DEPTH: u32 = 512;
+/// Normative non-tail call depth limit ([`NormativeLimits::DEFAULT_CALL_DEPTH`]).
+pub const MAX_CALL_DEPTH: usize = NormativeLimits::DEFAULT_CALL_DEPTH;
 
-/// Deterministic function-call / tail-call fuel budget per test or top-level evaluation.
-pub const DEFAULT_CALL_FUEL: u64 = 100_000;
+/// Normative function-call / tail-call fuel per test or top-level evaluation
+/// ([`NormativeLimits::DEFAULT_CALL_FUEL`]).
+pub const DEFAULT_CALL_FUEL: u64 = NormativeLimits::DEFAULT_CALL_FUEL;
 
-pub(super) struct CallDepthGuard(pub(super) Rc<Cell<u32>>);
+/// Normative machine-run transition budget ([`NormativeLimits::DEFAULT_MACHINE_STEPS`]).
+pub const MAX_MACHINE_STEPS: u64 = NormativeLimits::DEFAULT_MACHINE_STEPS;
+
+/// Final outcome of a `flow` that completed the boundary `boundary`.
+///
+/// A failing `?` that reaches a boundary without a propagation target
+/// ([`boundary::Abrupt::Refused`]) is refused with `try-without-target`;
+/// at a `fn` or `query` boundary the residual becomes the boundary's own result.
+pub(super) fn outcome_at(boundary: Boundary, flow: EvalFlow) -> EvalOutcome {
+    match (flow, boundary::absorb(boundary)) {
+        (EvalFlow::Ok(v), _) => EvalOutcome::Finished(v),
+        (EvalFlow::Refused(r), _) => EvalOutcome::Refused(r),
+        (EvalFlow::Incomplete(reason), _) => EvalOutcome::Incomplete { reason },
+        (EvalFlow::PropNone | EvalFlow::PropErr(_), boundary::Abrupt::Refused) => {
+            EvalOutcome::Refused(TRY_WITHOUT_TARGET.to_owned())
+        }
+        (EvalFlow::PropNone, boundary::Abrupt::Propagate(_)) => EvalOutcome::Finished(Val::None),
+        (EvalFlow::PropErr(e), boundary::Abrupt::Propagate(_)) => {
+            EvalOutcome::Finished(Val::Err(Box::new(e)))
+        }
+    }
+}
+
+/// Refusal code of a `?` whose boundary has no propagation target.
+pub(super) const TRY_WITHOUT_TARGET: &str = "try-without-target";
+
+pub(super) struct CallDepthGuard(pub(super) Rc<Cell<usize>>);
 
 impl Drop for CallDepthGuard {
     fn drop(&mut self) {
@@ -292,6 +325,22 @@ pub fn eval_program_all_tests(program: &CoreProgram) -> Vec<(String, EvalOutcome
     eval_program_all_tests_with_grammar_coverage(program, &BTreeMap::new()).0
 }
 
+/// Evaluate every `test` block independently under explicit normative `limits`.
+#[must_use]
+pub fn eval_program_all_tests_with_limits(
+    program: &CoreProgram,
+    limits: NormativeLimits,
+) -> Vec<(String, EvalOutcome)> {
+    program
+        .tests
+        .iter()
+        .map(|test| {
+            let mut world = function_world_with_limits(program, &BTreeMap::new(), limits);
+            (test.name.clone(), eval_test_in_world(test, &mut world))
+        })
+        .collect()
+}
+
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] and return its outcome,
 /// dynamic machine rule/step hit counts, function call hit counts, and grammar production hit counts.
 #[must_use]
@@ -340,13 +389,7 @@ fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'
         }
         Err(flow) => flow,
     };
-    match result {
-        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
-        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
-        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
-        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
-        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
-    }
+    outcome_at(Boundary::Test, result)
 }
 
 pub(super) fn eval_hook_binds(
@@ -400,13 +443,7 @@ pub fn eval_fn_with_coverage(
             world.fn_hits.borrow().clone(),
         );
     };
-    let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
-        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
-        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
-        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
-        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
-        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
-    };
+    let outcome = outcome_at(Boundary::Fn, eval_call_fn(func, args, &Env::new(), &world));
     (
         outcome,
         world.rule_hits.borrow().clone(),
@@ -437,6 +474,7 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         last_node_id: Rc::clone(&w.last_node_id),
         call_depth: Rc::clone(&w.call_depth),
         call_fuel: Rc::clone(&w.call_fuel),
+        limits: w.limits,
         rich_cov: w.rich_cov.as_ref().map(Rc::clone),
         frame_lens: Rc::clone(&w.frame_lens),
     }
@@ -465,6 +503,7 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, extra: Vec<HookEntry>) -> World<'a> 
         last_node_id: Rc::clone(&w.last_node_id),
         call_depth: Rc::clone(&w.call_depth),
         call_fuel: Rc::clone(&w.call_fuel),
+        limits: w.limits,
         rich_cov: w.rich_cov.as_ref().map(Rc::clone),
         frame_lens: Rc::clone(&w.frame_lens),
     }
@@ -473,6 +512,14 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, extra: Vec<HookEntry>) -> World<'a> 
 fn function_world<'a>(
     program: &'a CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> World<'a> {
+    function_world_with_limits(program, wasm_hooks, NormativeLimits::DEFAULT)
+}
+
+fn function_world_with_limits<'a>(
+    program: &'a CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
 ) -> World<'a> {
     let const_slots: Rc<[OnceCell<Val>]> = (0..program.consts.len())
         .map(|_| OnceCell::new())
@@ -525,7 +572,8 @@ fn function_world<'a>(
         next_cst_id: Rc::new(Cell::new(1)),
         last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
-        call_fuel: Rc::new(Cell::new(DEFAULT_CALL_FUEL)),
+        call_fuel: Rc::new(Cell::new(limits.call_fuel)),
+        limits,
         rich_cov: None,
         frame_lens: Rc::new(RefCell::new(BTreeMap::new())),
     }
@@ -616,13 +664,7 @@ pub fn eval_fn_with_rich_coverage(
         let cov = collector.borrow().into_summary();
         return (EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}")), cov);
     };
-    let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
-        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
-        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
-        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
-        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
-        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
-    };
+    let outcome = outcome_at(Boundary::Fn, eval_call_fn(func, args, &Env::new(), &world));
     let mut cov = collector.borrow().into_summary();
     for (label, count) in world.grammar_hits.borrow().iter() {
         *cov.grammar_label_hits.entry(label.clone()).or_default() +=
@@ -658,10 +700,7 @@ pub fn eval_query_by_name(
     }
     match eval_expr(&q.body, &world, &mut qenv) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(coerce_type(&q.ret_ty, v)),
-        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
-        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
-        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
-        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
+        flow => outcome_at(Boundary::Query, flow),
     }
 }
 

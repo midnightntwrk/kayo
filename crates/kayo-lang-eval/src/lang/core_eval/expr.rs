@@ -3,14 +3,12 @@
 
 use super::grammar::{grammar_highlight, grammar_parse, grammar_parse_str};
 use super::machine::{
-    eval_init_tapes, init_machine_state, invoke_input_rule, run_machine_loop, try_auto_rules,
-    try_handle_arms,
+    eval_init_tapes, init_machine_state, invoke_input_rule, next_machine_step, run_machine_loop,
 };
 use super::pattern::{Scope, eval_query_clauses, match_into};
 use super::stdlib::{apply_binop, checked_int, coerce_type, eval_qual_call};
 use super::{
-    CallDepthGuard, Env, EvalFlow, MAX_CALL_DEPTH, StepFlow, Val, World, eval_hook_binds,
-    with_hooks, with_mode,
+    CallDepthGuard, Env, EvalFlow, StepFlow, Val, World, eval_hook_binds, with_hooks, with_mode,
 };
 use crate::lang::core_ir::{
     BinOp, Expr, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause, TypeExpr, UnOp, VarId,
@@ -224,6 +222,19 @@ pub(super) fn eval_tuple(a: &Expr, b: &Expr, w: &World<'_>, env: &mut Env) -> Ev
     })
 }
 
+/// Value of the list a `forall`/`exists` quantifies over: a local binding, else a top-level `const`.
+///
+/// Shared by expression quantifiers and temporal `requires forall` clauses.
+pub(super) fn resolve_quantified_list(list_id: &VarId, w: &World<'_>, env: &Env) -> EvalFlow {
+    if let Some(v) = env.get(list_id.id) {
+        EvalFlow::Ok(v.clone())
+    } else if w.const_index.contains_key(&list_id.name_hint) {
+        w.resolve_const(&list_id.name_hint)
+    } else {
+        EvalFlow::Refused(format!("unbound-var:{}", list_id.name_hint))
+    }
+}
+
 pub(super) fn eval_quantifier(
     is_forall: bool,
     var: &VarId,
@@ -232,15 +243,9 @@ pub(super) fn eval_quantifier(
     w: &World<'_>,
     env: &mut Env,
 ) -> EvalFlow {
-    let list_v = if let Some(v) = env.get(list_id.id) {
-        v.clone()
-    } else if w.const_index.contains_key(&list_id.name_hint) {
-        match w.resolve_const(&list_id.name_hint) {
-            EvalFlow::Ok(v) => v,
-            other => return other,
-        }
-    } else {
-        return EvalFlow::Refused(format!("unbound-var:{}", list_id.name_hint));
+    let list_v = match resolve_quantified_list(list_id, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
     };
     let Val::List(elems) = list_v else {
         let code = if is_forall {
@@ -292,9 +297,9 @@ pub(super) fn eval_machine_init(
     let w2 = with_hooks(w, extra);
     let init_tapes = match eval_init_tapes(fields, m, &w2, env) {
         Ok(t) => t,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(flow) => return flow,
     };
-    let init_st = init_machine_state(m);
+    let init_st = init_machine_state(m, &w.program.machines);
     EvalFlow::Ok(Val::List(
         vec![Val::Step {
             machine: m.name.clone(),
@@ -327,57 +332,32 @@ pub(super) fn eval_machine_run_last(
     let w2 = with_hooks(w, extra);
     let mut tapes = match eval_init_tapes(fields, m, &w2, env) {
         Ok(t) => t,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(flow) => return flow,
     };
-    let mut cur_st = init_machine_state(m);
+    let mut cur_st = init_machine_state(m, &w.program.machines);
     let mut last_event = Val::None;
     let rule_world = with_mode(&w2, 1);
     let mut prev_rule_id: Option<u32> = None;
-    let mut halted = false;
-    for _ in 0..200_000 {
-        match try_auto_rules(m, &tapes, &cur_st, &rule_world) {
-            StepFlow::Stepped(step) => {
-                if let Some(cur_rid) = step.fired_rule_id {
-                    if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w2.rich_cov) {
-                        rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
-                    }
-                    prev_rule_id = Some(cur_rid);
-                }
-                tapes = step.tapes;
-                cur_st = step.state;
-                last_event = step.event;
-            }
-            StepFlow::Refused(r) => return EvalFlow::Refused(r),
-            StepFlow::Incomplete(r) => return EvalFlow::Incomplete(r),
-            StepFlow::Stuck => {
-                if handle_arms.is_empty() {
-                    halted = true;
-                    break;
-                }
-                match try_handle_arms(handle_arms, env, m, &tapes, &cur_st, &w2) {
-                    StepFlow::Stepped(step) => {
-                        if let Some(cur_rid) = step.fired_rule_id {
-                            if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w2.rich_cov) {
-                                rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
-                            }
-                            prev_rule_id = Some(cur_rid);
-                        }
-                        tapes = step.tapes;
-                        cur_st = step.state;
-                        last_event = step.event;
-                    }
-                    StepFlow::Stuck => {
-                        halted = true;
-                        break;
-                    }
-                    StepFlow::Refused(r) => return EvalFlow::Refused(r),
-                    StepFlow::Incomplete(r) => return EvalFlow::Incomplete(r),
-                }
-            }
+    let mut taken: u64 = 0;
+    loop {
+        let step = match next_machine_step(m, &tapes, &cur_st, handle_arms, env, &rule_world, &w2) {
+            Ok(Some(step)) => step,
+            Ok(None) => break,
+            Err(flow) => return flow,
+        };
+        if taken == w.limits.machine_steps {
+            return EvalFlow::Incomplete(w.limits.fuel_exhausted_reason());
         }
-    }
-    if !halted {
-        return EvalFlow::Incomplete("fuel-exhausted:200000".to_owned());
+        taken += 1;
+        if let Some(cur_rid) = step.fired_rule_id {
+            if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w2.rich_cov) {
+                rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
+            }
+            prev_rule_id = Some(cur_rid);
+        }
+        tapes = step.tapes;
+        cur_st = step.state;
+        last_event = step.event;
     }
     EvalFlow::Ok(Val::Step {
         machine: m.name.clone(),
@@ -408,16 +388,16 @@ pub(super) fn eval_machine_run(
     let w2 = with_hooks(w, extra);
     let init_tapes = match eval_init_tapes(fields, m, &w2, env) {
         Ok(t) => t,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(flow) => return flow,
     };
-    let init_st = init_machine_state(m);
+    let init_st = init_machine_state(m, &w.program.machines);
     let trace = ListVal::from(vec![Val::Step {
         machine: m.name.clone(),
         tapes: init_tapes.clone(),
         state: Box::new(init_st.clone()),
         event: Box::new(Val::None),
     }]);
-    run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, 200_000, &w2)
+    run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, &w2)
 }
 
 pub(super) fn eval_method_call(
@@ -457,7 +437,7 @@ pub(super) fn eval_method_call(
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
     if method == "resume" && arg_vals.is_empty() {
-        return run_machine_loop(m, tapes, *state, &[], env, trace, 200_000, w);
+        return run_machine_loop(m, tapes, *state, &[], env, trace, w);
     }
     match invoke_input_rule(m, method, arg_vals, &tapes, &state, w) {
         StepFlow::Stepped(step) => {
@@ -1388,8 +1368,8 @@ pub(super) fn eval_call_fn(
     w: &World<'_>,
 ) -> EvalFlow {
     let cur_depth = w.call_depth.get();
-    if cur_depth >= MAX_CALL_DEPTH {
-        return EvalFlow::Incomplete(format!("call-depth-limit:{MAX_CALL_DEPTH}"));
+    if cur_depth >= w.limits.call_depth {
+        return EvalFlow::Incomplete(w.limits.call_depth_limit_reason());
     }
     w.call_depth.set(cur_depth + 1);
     let _depth_guard = CallDepthGuard(Rc::clone(&w.call_depth));
@@ -1420,7 +1400,7 @@ pub(super) fn eval_call_fn(
     loop {
         let rem = fn_world.call_fuel.get();
         if rem == 0 {
-            return EvalFlow::Refused("call-fuel-exhausted".to_owned());
+            return EvalFlow::Incomplete(fn_world.limits.call_fuel_exhausted_reason().to_owned());
         }
         fn_world.call_fuel.set(rem - 1);
         *fn_world
