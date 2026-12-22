@@ -8,6 +8,7 @@ pub(crate) mod coverage;
 pub mod expr;
 pub mod grammar;
 pub mod machine;
+mod places;
 pub(crate) mod schemata;
 pub mod types;
 
@@ -310,6 +311,22 @@ fn emit_wit_hook_bridge_arm(
     let _ = writeln!(out, "            Some({ret_conv})\n        }}");
 }
 
+/// Type context of `core` with the parameter-passing mode of every internal function.
+pub(crate) fn native_types(core: &CoreProgram) -> TypeCtx {
+    let mut types = TypeCtx::from_core(core);
+    places::infer_borrowed_params(core, &mut types);
+    types
+}
+
+/// Argument expressions `args` as `__kayo_fn_<name>` takes them, from owned values.
+pub(crate) fn pass_owned_args(types: &TypeCtx, name: &str, args: &mut [String]) {
+    for (i, arg) in args.iter_mut().enumerate() {
+        if types.param_by_ref(name, i) {
+            arg.insert(0, '&');
+        }
+    }
+}
+
 fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx, visibility: &str) {
     emit_prelude(out, &core.semantic_digest, !core.consts.is_empty());
 
@@ -391,7 +408,7 @@ fn __kayo_lazy_{0}(__kayo_hooks: &__KayoHooks) -> Result<{ty}, &'static str> {{
 }
 
 pub(crate) fn emit_coverage_lib(core: &CoreProgram) -> (String, coverage::Slots) {
-    let mut ctx = TypeCtx::from_core(core);
+    let mut ctx = native_types(core);
     ctx.coverage = Some(coverage::Slots::new(core));
     let mut out = String::new();
     emit_lib_rs_world1(&mut out, core, &ctx, "pub ");
@@ -400,7 +417,7 @@ pub(crate) fn emit_coverage_lib(core: &CoreProgram) -> (String, coverage::Slots)
 }
 
 pub(crate) fn emit_runner_lib(core: &CoreProgram) -> String {
-    let ctx = TypeCtx::from_core(core);
+    let ctx = native_types(core);
     let mut out = String::new();
     emit_lib_rs_world1(&mut out, core, &ctx, "pub ");
     export_constants(&mut out, core);
@@ -418,7 +435,7 @@ fn emit_with_observers(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
 }
 
 fn emit_lib_rs(core: &CoreProgram) -> String {
-    let ctx = TypeCtx::from_core(core);
+    let ctx = native_types(core);
     let mut out = String::with_capacity(8192);
     emit_with_observers(&mut out, core, &ctx);
     emit_test_main(&mut out, core, &ctx);
@@ -434,7 +451,7 @@ pub fn emit_batch_native_lib(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> String {
-    let ctx = TypeCtx::from_core(core);
+    let ctx = native_types(core);
     let mut out = String::with_capacity(16_384);
     emit_with_observers(&mut out, core, &ctx);
     for (idx, test) in tests.iter().enumerate() {
@@ -1648,9 +1665,7 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
     };
 
     let mut ectx = EmitCtx::new(ctx, try_mode);
-    for p in &f.params {
-        ectx.locals.insert(p.name.clone(), p.ty.clone());
-    }
+    ectx.bind_params(f);
 
     let mut extra_body = String::new();
     if let Some(slots) = &ctx.coverage
@@ -1792,9 +1807,14 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
     let mut params: Vec<String> = f
         .params
         .iter()
-        .map(|p| format!("{}: {}", bare_ident(&p.name), rust_type(&p.ty)))
+        .enumerate()
+        .map(|(i, p)| {
+            let by_ref = if ctx.param_by_ref(&f.name, i) { "&" } else { "" };
+            format!("{}: {by_ref}{}", bare_ident(&p.name), rust_type(&p.ty))
+        })
         .collect();
-    let pnames: Vec<String> = f.params.iter().map(|p| bare_ident(&p.name)).collect();
+    let mut call_args: Vec<String> = f.params.iter().map(|p| bare_ident(&p.name)).collect();
+    pass_owned_args(ctx, &f.name, &mut call_args);
     let ret = rust_type(&f.ret_ty);
     params.push("__kayo_hooks: &__KayoHooks".to_owned());
     if f.decreases.is_some() {
@@ -1835,7 +1855,6 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
         .iter()
         .map(|p| format!("{}: {}", bare_ident(&p.name), rust_type(&p.ty)))
         .collect();
-    let mut call_args = pnames;
     call_args.push("&__KayoHooks::default()".to_owned());
     if f.decreases.is_some() {
         call_args.push("None".to_owned());
@@ -2093,6 +2112,124 @@ mod tests {
         emit_law(&mut out, &core.laws[0], &TypeCtx::from_core(&core));
         assert!(out.contains("if __n < 2 { return Ok(true); }"), "{out}");
         assert!(!out.contains("__n == 0"), "{out}");
+    }
+
+    fn assert_emits(decls: &str, expected: &[&str]) {
+        let src = format!(
+            "struct Theory {{ flag: Bool, hooks: Map<Str, Int>, rules: List<Int> }}\n{decls}"
+        );
+        let core = crate::lang::elaborate_spec(&src).expect("valid spec");
+        let out = emit_batch_native_lib(&core, &[]);
+        for code in expected {
+            assert!(out.contains(code), "missing `{code}` in:\n{out}");
+        }
+    }
+
+    #[test]
+    fn reads_borrow_locals_and_clone_only_the_projected_field() {
+        assert_emits(
+            "fn flag(th: Theory) -> Bool { th.flag }
+             fn size(th: Theory) -> U64 { List::len(th.rules) }
+             fn count(xs: List<Int>) -> U64 { List::len(xs) }
+             fn hook(th: Theory, k: Str) -> Option<Int> { Map::get(th.hooks, k) }
+             fn same(a: Theory, b: Theory) -> Bool { a.rules == b.rules }",
+            &[
+                "Ok((*th).flag.clone())",
+                "Ok(((*th).rules.len() as u64))",
+                "Ok(((*xs).len() as u64))",
+                "Ok(__kayo_map_get(&(*th).hooks, &(*k)))",
+                "Ok((((*a).rules) == ((*b).rules)))",
+            ],
+        );
+    }
+
+    #[test]
+    fn struct_update_clones_only_the_retained_fields() {
+        assert_emits(
+            "fn enable(th: Theory) -> Theory { new Theory { ..th, flag: true } }",
+            &["Ok(Theory { flag: true, ..th })"],
+        );
+        assert_emits(
+            "fn enable(th: Theory, on: Bool) -> Theory {
+                 if on { new Theory { ..th, flag: true } } else { new Theory { flag: false, hooks: Map::empty(), rules: [] } }
+             }",
+            &["Theory { flag: true, hooks: (*th).hooks.clone(), rules: (*th).rules.clone() }"],
+        );
+    }
+
+    #[test]
+    fn read_only_params_are_borrowed_through_the_call_stack() {
+        assert_emits(
+            "fn leaf(th: Theory, n: Int) -> Bool { th.flag && n > 0 }
+             fn mid(th: Theory, n: Int) -> Bool { leaf(th, n) || leaf(th, n + 1) }
+             fn top(th: Theory) -> Bool { mid(new Theory { ..th, flag: true }, 1) && mid(th, 2) }",
+            &[
+                "fn __kayo_fn_leaf(th: &Theory, n: KayoInt, __kayo_hooks",
+                "fn __kayo_fn_mid(th: &Theory, n: KayoInt, __kayo_hooks",
+                "__kayo_fn_leaf(&(*th), ",
+                "__kayo_fn_mid(&(*th), ",
+                "__kayo_fn_mid(&(Theory { flag: true, hooks: ",
+                "pub fn mid(th: Theory, n: KayoInt) -> bool { __kayo_fn_mid(&th, n, ",
+            ],
+        );
+    }
+
+    #[test]
+    fn recursive_accumulators_stay_owned_and_are_moved() {
+        assert_emits(
+            "partial fn go(xs: List<Int>, n: U64, acc: List<Int>) -> List<Int> {
+                 match List::get(xs, n) {
+                     Option::Some(x) => if x > 0 { go(xs, n + 1, List::push(acc, x)) } else { skip(xs, n + 1, acc) },
+                     Option::None => acc,
+                 }
+             }
+             partial fn skip(xs: List<Int>, n: U64, acc: List<Int>) -> List<Int> { go(xs, n, acc) }",
+            &[
+                "fn __kayo_fn_go(xs: &Vec<KayoInt>, n: u64, acc: Vec<KayoInt>, __kayo_hooks",
+                "fn __kayo_fn_skip(xs: &Vec<KayoInt>, n: u64, acc: Vec<KayoInt>, __kayo_hooks",
+                "__kayo_list_push(acc, ",
+                "__kayo_fn_go(&(*xs), n, acc, __kayo_hooks)",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_argument_is_not_moved_while_the_same_call_borrows_it() {
+        assert_emits(
+            "fn size(xs: List<Int>, ys: List<Int>) -> List<Int> { if List::len(xs) > 0 { ys } else { ys } }
+             fn both(xs: List<Int>) -> List<Int> { let ys = xs ++ xs; size(ys, ys) }",
+            &[
+                "fn __kayo_fn_size(xs: &Vec<KayoInt>, ys: Vec<KayoInt>, __kayo_hooks",
+                "__kayo_fn_size(&ys, (ys).clone(), __kayo_hooks)",
+            ],
+        );
+    }
+
+    #[test]
+    fn folds_borrow_the_list_and_move_the_accumulator() {
+        assert_emits(
+            "fn copy(xs: List<Int>) -> List<Int> { List::fold(xs, [], |acc, x| List::push(acc, x)) }
+             fn extend(th: Theory, xs: List<Int>) -> Theory {
+                 List::fold(xs, th, |acc, x| new Theory { ..acc, rules: List::push(acc.rules, x) })
+             }
+             fn twice(xs: List<Int>) -> List<Int> {
+                 List::fold(xs, xs, |acc, x| if List::len(acc) == 0 { acc } else { acc ++ acc })
+             }",
+            &[
+                "let __items_0 = (*xs).iter();",
+                "acc = __kayo_list_push(acc, (x).clone());",
+                "acc = Theory { rules: __kayo_list_push(acc.rules, (x).clone()), ..acc };",
+                "{ acc } else { __kayo_list_concat((acc).clone(), acc) }",
+            ],
+        );
+    }
+
+    #[test]
+    fn fold_list_is_evaluated_outside_the_accumulator_scope() {
+        assert_emits(
+            "fn total(acc: List<Int>) -> Int { List::fold(acc, 0, |acc, x| acc + x) }",
+            &["let __items_0 = (*acc).iter(); let mut acc = "],
+        );
     }
 
     #[test]

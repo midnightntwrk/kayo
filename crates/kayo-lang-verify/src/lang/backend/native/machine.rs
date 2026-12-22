@@ -518,10 +518,9 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &Expr, ectx: &mut EmitCtx<'_>)
             scrutinee, arms, ..
         } => {
             let st_ty = scrutinee.ty().repr();
-            let s_expr = ectx.emit_expr(scrutinee, None);
-            let s_var = ectx.fresh("st_scrut");
+            let (bind, access) = ectx.emit_subject(scrutinee, None, "st_scrut");
             let m_lbl = ectx.fresh("st_match");
-            let mut out = format!("'{m_lbl}: {{ let {s_var} = {s_expr}; ");
+            let mut out = format!("'{m_lbl}: {{ {bind} ");
             for (i, (pat, arm_st)) in arms.iter().enumerate() {
                 let a_lbl = format!("{m_lbl}_a{i}");
                 let saved = ectx.locals.clone();
@@ -532,7 +531,7 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &Expr, ectx: &mut EmitCtx<'_>)
                 let mut bound = BTreeSet::new();
                 ectx.emit_pat_check(
                     &mut pat_code,
-                    &s_var,
+                    &access,
                     pat,
                     st_ty.as_ref(),
                     &mut bound,
@@ -809,13 +808,19 @@ fn emit_rule_where_clauses(
             }
             WhereClause::Let(pat, expr) => {
                 let vt = expr.ty().repr();
-                let ve = ectx.emit_expr(expr, None);
-                let lv = ectx.fresh("wlet");
+                let (bind, access) = ectx.emit_subject(expr, None, "wlet");
                 if let Some(ref ty) = vt {
                     ectx.types.bind_pat_types(pat, ty, &mut ectx.locals);
                 }
-                let _ = write!(body, "let {lv} = {ve}; ");
-                ectx.emit_pat_check(body, &lv, pat, vt.as_ref(), &mut BTreeSet::new(), fail_stmt);
+                let _ = write!(body, "{bind} ");
+                ectx.emit_pat_check(
+                    body,
+                    &access,
+                    pat,
+                    vt.as_ref(),
+                    &mut BTreeSet::new(),
+                    fail_stmt,
+                );
             }
             WhereClause::Emit(ev) => {
                 let ev_e = ectx.emit_expr(ev, m.emits.as_ref());

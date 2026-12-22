@@ -3951,6 +3951,33 @@ fn self_test_batches(
     .collect()
 }
 
+/// Whether `outcome` is a passing self-test result.
+///
+/// Self-tests may finish with any observation (`unit` after `assert`, or a canonical tuple), so
+/// `bool(false)` is the only finished value that states a failure.
+fn self_test_passes(outcome: &CanonicalOutcome) -> bool {
+    matches!(outcome, CanonicalOutcome::Finished { value } if value != "bool(false)")
+}
+
+/// Judges one self-test leg: agreement with `reference` holds only for a passing outcome.
+fn judge_self_test(
+    leg: CompareLeg,
+    reference: &CanonicalOutcome,
+    actual: &CanonicalOutcome,
+) -> LegVerdict {
+    match judge_leg(leg, reference, actual) {
+        LegVerdict::Agree | LegVerdict::StaticRefusalAgree if !self_test_passes(actual) => {
+            LegVerdict::Disagree {
+                expected: CanonicalOutcome::Finished {
+                    value: "bool(true)".to_owned(),
+                },
+                actual: actual.clone(),
+            }
+        }
+        verdict => verdict,
+    }
+}
+
 fn spec_self_tests(
     prepared: &PreparedDriver<'_>,
     ledger: &ReviewLedger,
@@ -3982,7 +4009,7 @@ fn spec_self_tests(
                 .iter()
                 .map(|(&leg, batch)| {
                     let out = &batch[idx];
-                    let verdict = judge_leg(leg, reference, out);
+                    let verdict = judge_self_test(leg, reference, out);
                     let output = describe_canonical_outcome(out).1;
                     (
                         leg.as_str().to_owned(),
@@ -4443,6 +4470,124 @@ refusals=["code"]"#,
             (disabled.hits.load(Relaxed), disabled.misses.load(Relaxed)),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn self_test_verdict_requires_a_passing_outcome() {
+        let finished = |value: &str| CanonicalOutcome::Finished {
+            value: value.to_owned(),
+        };
+        let refused = |phase| CanonicalOutcome::Refused {
+            code: "assertion-failed".to_owned(),
+            phase,
+        };
+        let same = |out: &CanonicalOutcome| judge_self_test(CompareLeg::Native, out, out);
+        for value in ["bool(true)", "unit", "int(0)", "tuple(bool(false), unit)"] {
+            assert_eq!(same(&finished(value)), LegVerdict::Agree, "{value}");
+        }
+        for out in [
+            finished("bool(false)"),
+            refused(RefusalPhase::Runtime),
+            refused(RefusalPhase::Static),
+        ] {
+            let verdict = same(&out);
+            assert!(
+                matches!(&verdict, LegVerdict::Disagree { actual, .. } if *actual == out),
+                "{verdict:?}"
+            );
+        }
+        let incomplete = CanonicalOutcome::Incomplete {
+            reason: "fuel-exhausted:1".to_owned(),
+        };
+        assert!(matches!(
+            same(&incomplete),
+            LegVerdict::Incomplete { .. }
+        ));
+        assert!(matches!(
+            judge_self_test(
+                CompareLeg::Native,
+                &finished("bool(false)"),
+                &finished("bool(true)")
+            ),
+            LegVerdict::Disagree { .. }
+        ));
+    }
+
+    #[test]
+    fn failing_self_tests_fail_the_gate_when_every_leg_agrees() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit = |tests: &str| {
+            std::fs::write(
+                dir.path().join("spec.kayo"),
+                format!("fn eval_src(s: Str) -> Int {{ 1 }}\n{tests}\n"),
+            )
+            .expect("write spec");
+            std::fs::write(dir.path().join("a.txt"), "a").expect("write case");
+            std::fs::write(
+                dir.path().join("hillclimb.toml"),
+                r#"
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "a"
+file = "a.txt"
+expect = "ok:int(1)"
+"#,
+            )
+            .expect("write manifest");
+            let opts = AuditOptions {
+                legs: vec![CompareLeg::CoreEval],
+                run_mutations: false,
+                run_prove: false,
+                run_fuzz: false,
+                ..AuditOptions::default()
+            };
+            super::super::run_audit(&dir.path().join("hillclimb.toml"), &opts).expect("audit")
+        };
+
+        let good = audit("test holds { 1 == 1 }\ntest asserts { assert(1 == 1) }");
+        assert!(good.soundness_ok, "{:?}", good.soundness_failures);
+
+        let bad = audit("test is_false { 1 == 2 }\ntest asserts { assert(1 == 2); true }");
+        assert!(!bad.soundness_ok && !bad.gate_ok);
+        for id in ["spec::is_false", "spec::asserts"] {
+            let case = bad.cases.iter().find(|c| c.id == id).expect("self-test");
+            assert!(!case.parity_ok, "{id}");
+            for leg in ["core-eval", "native"] {
+                let cell = &case.legs[leg];
+                assert_eq!(cell.status, LegCellStatus::Disagree, "{id} {leg}: {cell:?}");
+                let failure = format!("Self-test `{id}` failed on `{leg}`");
+                assert!(
+                    bad.gate_failures.contains(&failure),
+                    "{:?}",
+                    bad.gate_failures
+                );
+            }
+        }
+        assert_eq!(
+            bad.cases
+                .iter()
+                .find(|c| c.id == "spec::is_false")
+                .expect("self-test")
+                .legs["native"]
+                .output
+                .as_deref(),
+            Some("bool(false)")
+        );
+        let axis = bad
+            .axes
+            .iter()
+            .find(|a| a.key == "spec-self-tests")
+            .expect("self-test axis");
+        assert_eq!(axis.passed, 0, "{axis:?}");
+        assert!(axis.failed >= 4, "{axis:?}");
     }
 
     #[cfg(feature = "wasm-hooks")]

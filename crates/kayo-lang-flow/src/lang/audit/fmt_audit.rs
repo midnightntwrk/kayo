@@ -253,7 +253,13 @@ impl FmtAuditBackend<'_> {
     fn applicable_mutants(self) -> Vec<GenericFmtMutantKind> {
         match self {
             Self::KayoLang { .. } => GenericFmtMutantKind::ALL.to_vec(),
-            Self::Generic(g) => crate::lang::cst::grammar_applicable_fmt_mutants(g),
+            Self::Generic(g) => {
+                let mut kinds = crate::lang::cst::grammar_applicable_fmt_mutants(g);
+                if !has_token_merge_hazard(g) {
+                    kinds.retain(|kind| *kind != GenericFmtMutantKind::DropMaximalMunchGuard);
+                }
+                kinds
+            }
         }
     }
 
@@ -313,6 +319,29 @@ struct Fmt2dAccumulator {
     lint_pos_rules: BTreeSet<String>,
     lint_neg_exemptions: BTreeSet<String>,
     dirty_transform_cases: usize,
+}
+
+/// Whether two adjacent grammar tokens can print as one longer literal or as a comment opener.
+///
+/// `grammar_formable_merge_hazards` lists every comment opener, including those that no token pair
+/// can spell. The maximal-munch guard never acts on such an opener. Token adjacency is unknown for
+/// scanner and data-dependent grammars, so those keep every listed hazard.
+fn has_token_merge_hazard(g: &CoreGrammar) -> bool {
+    if g.is_data_dependent() || g.scanner_machine().is_some() {
+        return true;
+    }
+    let table = crate::lang::grammar_lr::cached_lalr1_table(g);
+    let literals = &table.cfg.lit_to_term;
+    crate::lang::cst::grammar_formable_merge_hazards(g)
+        .iter()
+        .any(|hazard| {
+            literals.contains_key(hazard)
+                || hazard.char_indices().skip(1).any(|(split, _)| {
+                    let (left, right) = hazard.split_at(split);
+                    crate::lang::cst_runtime::grammar_detect_merge_hazard_boundary(g, left, right)
+                        .is_some()
+                })
+        })
 }
 
 fn parse_trivia_shape(name: &str) -> Option<FmtTriviaShape> {
@@ -1177,6 +1206,97 @@ pub(super) fn fmt_obligation_universe_and_hits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn munch_guard_applies(spec: &str) -> bool {
+        let core = crate::lang::elaborate_spec(spec).expect("elaborate grammar");
+        let kinds = FmtAuditBackend::Generic(&core.grammars[0]).applicable_mutants();
+        assert!(kinds.contains(&GenericFmtMutantKind::DropTrailingComment));
+        assert!(kinds.contains(&GenericFmtMutantKind::BreakTightPair));
+        kinds.contains(&GenericFmtMutantKind::DropMaximalMunchGuard)
+    }
+
+    #[test]
+    fn munch_guard_mutant_applies_to_literal_merge_hazard() {
+        let spec = r#"
+enum M { Two(Str), Or(Str) }
+tokens MLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar MergeG: MLex <-> M {
+    M {
+        "|" "|" Ident(a) <-> M::Two(a);
+        "||" Ident(a) <-> M::Or(a);
+    }
+    format {
+        tight M::Two;
+    }
+}
+"#;
+        assert!(munch_guard_applies(spec));
+        let core = crate::lang::elaborate_spec(spec).expect("elaborate MergeG");
+        let backend = FmtAuditBackend::Generic(&core.grammars[0]);
+        let canon = backend.format_plain("| | foo\n").expect("canonical format");
+        let mutated =
+            backend.format_with_mutant("| | foo\n", GenericFmtMutantKind::DropMaximalMunchGuard);
+        assert!(mutated.is_err() || mutated.is_ok_and(|out| out != canon));
+    }
+
+    #[test]
+    fn munch_guard_mutant_applies_when_tokens_spell_a_comment_opener() {
+        assert!(munch_guard_applies(
+            r#"
+enum S { Two(Str) }
+tokens SLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar SlashG: SLex <-> S {
+    S {
+        "/" "/" Ident(a) <-> S::Two(a);
+    }
+    format {
+        tight S::Two;
+    }
+}
+"#
+        ));
+    }
+
+    #[test]
+    fn munch_guard_mutant_skips_comment_only_hazards() {
+        let spec = r#"
+enum K { App(Str, KList) }
+enum KList { Nil, Cons(K, KList) }
+tokens KLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    #[skip] BlockComment = "/\\*([^*]|\\*+[^*/])*\\*+/",
+    Ident: Str = "[a-z]+",
+}
+grammar KoreLike: KLex <-> K {
+    K {
+        Ident(f) "(" ks:KList ")" <-> K::App(f, ks);
+    }
+    KList {
+        <-> KList::Nil;
+        k:K rest:KList <-> KList::Cons(k, rest);
+    }
+    format {
+        tight_inside "(" ")";
+        tight_before "(";
+    }
+}
+"#;
+        let core = crate::lang::elaborate_spec(spec).expect("elaborate KoreLike");
+        assert_eq!(
+            crate::lang::cst::grammar_formable_merge_hazards(&core.grammars[0]),
+            ["/*", "//"]
+        );
+        assert!(!munch_guard_applies(spec));
+    }
 
     #[test]
     fn merge_fmt_completeness_qualifies_colliding_missing_ids() {

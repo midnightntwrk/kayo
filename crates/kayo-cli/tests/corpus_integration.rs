@@ -487,7 +487,7 @@ fn generic_multi_sort_stateful_semantics_lowers_checks_and_mutates() {
     let loaded_bundle = CompiledBundle::load(bundle_dir.path()).expect("reload DSL bundle");
     assert_eq!(loaded_bundle.manifest, saved_manifest);
 
-    let mutants = generate_core_mutants(&compiled.core, 32);
+    let mutants = generate_core_mutants(&compiled.core, 32, &BTreeSet::new());
     assert!(!mutants.is_empty(), "expected generated Core-IR mutants");
     let mut killed = 0_usize;
     for (id, mutated) in &mutants {

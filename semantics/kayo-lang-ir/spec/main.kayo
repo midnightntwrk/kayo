@@ -21,6 +21,7 @@ import core_ast::{
     CoreHookBind,
     CoreMapping,
     CoreMappingArm,
+    BuiltinOp,
 };
 import core_syntax::{CoreDump};
 import eval_core::{eval_program, residue, make_world, render_core_val, lookup_hook_bind};
@@ -316,6 +317,49 @@ test full_program_installs_test_hook_binds {
     };
     assert(match eval_full_program(prog) {
         Result::Ok([(a, Result::Ok(x)), (b, Result::Err(y))]) => a == "bound" && x == "int(99)" && b == "unbound" && y == "hook-unbound",
+        _ => false,
+    })
+}
+
+test full_program_orders_machine_states_by_declaration {
+    let state_ty = CoreTy::App("Enum", [CoreTy::Atom("M")]);
+    let state_set = CoreTy::App("Set", [state_ty]);
+    let empty = CoreExpr::Typed(state_set, Node::Builtin(BuiltinOp::SetEmpty, []));
+    let first = CoreExpr::Typed(state_ty, Node::Ctor("M", "Zeta", []));
+    let second = CoreExpr::Typed(state_ty, Node::Ctor("M", "Alpha", []));
+    let one = CoreExpr::Typed(state_set, Node::Builtin(BuiltinOp::SetInsert, [empty, second]));
+    let prog = new CoreProgramFull {
+        semantic_digest: "",
+        structs: [],
+        enums: [],
+        consts: [],
+        hooks: [],
+        fns: [],
+        mappings: [],
+        grammars: [],
+        machines: [new CoreMachine {
+            name: "M",
+            emits_ty: Option::None,
+            refines_base: Option::None,
+            tape_decls: [],
+            state_decls: [Variant::Unit("Zeta"), Variant::Unit("Alpha")],
+            terminals: [],
+            rules: [],
+        }],
+        laws: [],
+        queries: [],
+        tests: [new CoreTestFull {
+            name: "t",
+            hook_binds: [],
+            body: CoreExpr::Typed(state_set, Node::Builtin(BuiltinOp::SetInsert, [one, first])),
+        }],
+        tape_groups: [],
+        overlaps: [],
+        modules: [],
+        decl_modules: [],
+    };
+    assert(match eval_full_program(prog) {
+        Result::Ok([(_, Result::Ok(out))]) => out == "set({ctor(M::Zeta), ctor(M::Alpha)})",
         _ => false,
     })
 }

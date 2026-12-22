@@ -132,7 +132,7 @@ fn corpus_64_to_79_deep_surface_mutation_kill_rate_exceeds_85_percent() {
             "[{file}] expected Finished baseline, got {baseline:?}"
         );
 
-        let mutants = generate_surface_mutants(&prog, 16);
+        let mutants = generate_surface_mutants(&prog, 16, &BTreeSet::new());
         assert!(
             !mutants.is_empty(),
             "[{file}] expected at least 1 surface mutant"

@@ -511,7 +511,12 @@ mod tests {
                     assert_eq!(expected.0.len(), count);
                     assert!(expected.0.iter().all(|entry| entry.holds
                         && matches!(entry.status.as_str(), "killed" | "static_refused")));
-                    assert_eq!((expected.1.killed, expected.1.total), (8, 8));
+                    assert_eq!(
+                        (expected.1.killed, expected.1.total),
+                        (8, 8),
+                        "{spec} survived: {:?}",
+                        expected.1.survived
+                    );
                     campaign.hunt(&base, &loaded, &baseline, &edits, deps);
                     let native_ids: Vec<_> = campaign
                         .killers

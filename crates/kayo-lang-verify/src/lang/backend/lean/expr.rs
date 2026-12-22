@@ -1804,7 +1804,7 @@ impl<'a> LeanEmitCtx<'a> {
                     let (lets, vars) = self.emit_call_args(args, &ptys);
                     let call = format!(
                         "__kayo_query_{}{} __kayo_hooks {}",
-                        lean_ident(callee),
+                        callee,
                         if self.law_fuel_param && self.types.world_fuel.contains(callee) {
                             "_fuel __kayo_fuel"
                         } else {
@@ -1825,7 +1825,7 @@ impl<'a> LeanEmitCtx<'a> {
                     let (lets, vars) = self.emit_call_args(args, &ptys);
                     let call = format!(
                         "__kayo_law_{}{} __kayo_hooks {}",
-                        lean_ident(callee),
+                        callee,
                         if self.law_fuel_param && self.types.world_fuel.contains(callee) {
                             "_fuel __kayo_fuel"
                         } else {
@@ -2255,7 +2255,7 @@ impl<'a> LeanEmitCtx<'a> {
             self.locals = saved_locals;
             let invoke = format!(
                 "(do let {av} ← {ea}; let stepResult ← {machine}_input_step_{} {hvar} {cfg_v} {av}; match stepResult with | some pair => pure (some pair) | none => .refused \"input-rule-not-enabled\")",
-                lean_ident(&arm.rule_name)
+                arm.rule_name
             );
             let mut bound = BTreeSet::new();
             chain = self.emit_pat_cps(&st_v, &pat, None, &mut bound, &invoke, &chain);
@@ -2363,7 +2363,7 @@ impl<'a> LeanEmitCtx<'a> {
         format!(
             "(do {}; ({mn}_input_{} __kayo_hooks {vb}{extra}))",
             lets.join("; "),
-            lean_ident(method)
+            method
         )
     }
 

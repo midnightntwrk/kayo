@@ -1332,7 +1332,7 @@ fn run_dsl_mutations(file: &Path, json_output: bool) -> Result<(bool, String), C
     let parse_micros = duration_micros_u64(parse_start.elapsed());
 
     let gen_start = Instant::now();
-    let mut generated = generate_core_mutants(&core, 256);
+    let mut generated = generate_core_mutants(&core, 256, &BTreeSet::new());
     let grammar_cap = 256_usize.saturating_sub(generated.len());
     generated.extend(
         kayo_dsl::lang::hillclimb::generate_grammar_auto_mutants_standalone(&core, grammar_cap),

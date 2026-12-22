@@ -162,7 +162,7 @@ impl Inputs {
                 .map(|(_, t)| self.add(t))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let rn = format!("{}_{idx}", lean_ident(&r.name));
+            let rn = format!("{}_{idx}", r.name);
             let label = if args.is_empty() {
                 format!(".input_{rn}")
             } else {
@@ -191,7 +191,7 @@ impl Inputs {
 }
 
 fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -> String {
-    let n = lean_ident(&law.name);
+    let n = &law.name;
     let call = format!("__kayo_law_{n} __KayoHooks.empty");
     let mut inputs = Inputs::default();
     let body = match &law.body {
@@ -412,7 +412,7 @@ fn generators(core: &CoreProgram, mut needed: BTreeSet<String>) -> String {
 #[doc(hidden)]
 #[must_use]
 pub fn statement(_core: &CoreProgram, law: &LawDecl) -> String {
-    let name = lean_ident(&law.name);
+    let name = &law.name;
     format!("def {name}_stmt : Prop := KayoSpec.law_{name}")
 }
 
@@ -424,7 +424,7 @@ fn statements(core: &CoreProgram, report: &ProveReport) -> String {
         if entry.status != LawProofStatus::Unknown {
             continue;
         }
-        let n = lean_ident(&law.name);
+        let n = &law.name;
         let label = lean_str_lit(&law.name);
         let stmt = statement(core, law);
         let pred = predicate(core, law, &mut needed);

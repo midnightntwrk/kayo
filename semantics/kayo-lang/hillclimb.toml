@@ -1386,6 +1386,11 @@ file = "corpus/244-refuse-zero-arg-lambda.kayo"
 expect = "refused:type-mismatch"
 
 [[program]]
+id = "245-refuse-trace-of-other-machine"
+file = "corpus/245-refuse-trace-of-other-machine.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
