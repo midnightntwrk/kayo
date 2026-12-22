@@ -3,8 +3,8 @@ import signature::{SymInfo, lit_body, subst_sort};
 import theory::{Theory};
 import values::{apart, dv_domain, held, holds_array, is_value, one_value, same_value, surely_valued};
 import builtins_scalar::{HookResult, call_hook, encode, signature_passes};
-import builtins_int::{HVal, bool_literal, int_literal};
-import builtins_coll::{CollOut, coll_hook, is_coll_key};
+import builtins_int::{HVal, bool_literal};
+import builtins_coll::{CollOut, coll_hook, int_arg, is_coll_key};
 import builtins_mint::{is_word_key, word_hook};
 import builtins_json::{JwOut};
 import builtins_world::{jw_hook};
@@ -111,17 +111,6 @@ fn ite(th: Theory, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookO
     }
 }
 
-fn int_read(th: Theory, p: KorePattern) -> Option<Int> {
-    match p {
-        KorePattern::Dv(s, raw) => if dv_domain(th, s) == Option::Some("INT.Int") {
-            int_literal(lit_body(raw))
-        } else {
-            Option::None
-        },
-        _ => Option::None,
-    }
-}
-
 fn result_sort(th: Theory, f: Str, ss: List<KoreSort>) -> Option<KoreSort> {
     match Map::get(th.syms, f) {
         Option::Some(SymInfo::Sym(ps, _, r)) => Option::Some(subst_sort(ps, ss, r)),
@@ -132,8 +121,8 @@ fn result_sort(th: Theory, f: Str, ss: List<KoreSort>) -> Option<KoreSort> {
 fn absorbed(th: Theory, key: Str, args: List<KorePattern>) -> Option<HVal> {
     match args {
         [a, b] => {
-            let x = int_read(th, a);
-            let y = int_read(th, b);
+            let x = int_arg(th, a);
+            let y = int_arg(th, b);
             let zero = x == Option::Some(0) || y == Option::Some(0);
             if (key == "INT.mul" || key == "INT.and") && zero {
                 Option::Some(HVal::I(0))
@@ -163,7 +152,7 @@ fn no_literal_value(th: Theory, key: Str, args: List<KorePattern>) -> Bool {
         _ => false,
     };
     let second = match args {
-        [_, b, ..] => int_read(th, b),
+        [_, b, ..] => int_arg(th, b),
         _ => Option::None,
     };
     (first && (key == "STRING.string2base" || key == "BYTES.get")) || ((key == "INT.tdiv" || key == "INT.tmod" || key == "INT.ediv" || key == "INT.emod") && second == Option::Some(0))
@@ -222,9 +211,9 @@ pub fn number_named(th: Theory, p: KorePattern) -> KorePattern {
             p
         } else {
             List::fold(th.sentences, p, |acc, x| match x {
-                KoreSentence::Axiom(_, KorePattern::Equals(_, _, a, b), _) => if a == p && int_read(th, b) != Option::None {
+                KoreSentence::Axiom(_, KorePattern::Equals(_, _, a, b), _) => if a == p && int_arg(th, b) != Option::None {
                     b
-                } else if b == p && int_read(th, a) != Option::None {
+                } else if b == p && int_arg(th, a) != Option::None {
                     a
                 } else {
                     acc
@@ -235,7 +224,11 @@ pub fn number_named(th: Theory, p: KorePattern) -> KorePattern {
                     acc
                 },
                 KoreSentence::Axiom(_, KorePattern::Or(_, alts), _) => match List::filter(alts, |q| !left_out(th, p, q)) {
-                    [q] => if int_read(th, q) != Option::None { q } else { acc },
+                    [q] => if int_arg(th, q) != Option::None {
+                        q
+                    } else {
+                        acc
+                    },
                     _ => acc,
                 },
                 _ => acc,
@@ -259,7 +252,11 @@ partial fn left_out(th: Theory, p: KorePattern, q: KorePattern) -> Bool {
 
 partial fn byte_count(th: Theory, p: KorePattern) -> Option<Int> {
     match p {
-        KorePattern::Dv(s, raw) => if dv_domain(th, s) == Option::Some("BYTES.Bytes") { Option::Some(U64::to_int(List::len(lit_codes(raw)))) } else { Option::None },
+        KorePattern::Dv(s, raw) => if dv_domain(th, s) == Option::Some("BYTES.Bytes") {
+            Option::Some(U64::to_int(List::len(lit_codes(raw))))
+        } else {
+            Option::None
+        },
         KorePattern::App(KoreApp::App(f, _, [a, b])) => if Map::get(th.hooks, f) == Option::Some("BYTES.concat") {
             match (byte_count(th, a), byte_count(th, b)) {
                 (Option::Some(m), Option::Some(n)) => Option::Some(m + n),
@@ -270,17 +267,25 @@ partial fn byte_count(th: Theory, p: KorePattern) -> Option<Int> {
         },
         KorePattern::App(KoreApp::App(f, _, [a, b, c])) => {
             let key = Map::get_or(th.hooks, f, "");
-            if key == "BYTES.int2bytes" && int_read(th, b) != Option::None && one_value(th, c) {
-                match int_read(th, a) {
-                    Option::Some(n) => if n >= 0 { Option::Some(n) } else { Option::None },
+            if key == "BYTES.int2bytes" && int_arg(th, b) != Option::None && one_value(th, c) {
+                match int_arg(th, a) {
+                    Option::Some(n) => if n >= 0 {
+                        Option::Some(n)
+                    } else {
+                        Option::None
+                    },
                     Option::None => Option::None,
                 }
-            } else if (key == "BYTES.padLeft" || key == "BYTES.padRight") && !List::fold([c], false, |acc, v| acc || match int_read(th, v) {
+            } else if (key == "BYTES.padLeft" || key == "BYTES.padRight") && !List::fold([c], false, |acc, v| acc || match int_arg(th, v) {
                 Option::Some(n) => n < 0 || n > 255,
                 Option::None => true,
             }) {
-                match (byte_count(th, a), int_read(th, b)) {
-                    (Option::Some(m), Option::Some(n)) => Option::Some(if m >= n { m } else { n }),
+                match (byte_count(th, a), int_arg(th, b)) {
+                    (Option::Some(m), Option::Some(n)) => Option::Some(if m >= n {
+                        m
+                    } else {
+                        n
+                    }),
                     _ => Option::None,
                 }
             } else {
@@ -319,7 +324,7 @@ fn float_answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<Kor
 }
 
 fn at_least(th: Theory, p: KorePattern, low: Int) -> Bool {
-    match int_read(th, p) {
+    match int_arg(th, p) {
         Option::Some(n) => n >= low,
         Option::None => false,
     }
@@ -342,11 +347,23 @@ partial fn holds_format(th: Theory, p: KorePattern) -> Bool {
 
 partial fn floats_equal(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
     if a == b {
-        if holds_format(th, a) || is_value(th, a) { Option::Some(true) } else { Option::None }
+        if holds_format(th, a) || is_value(th, a) {
+            Option::Some(true)
+        } else {
+            Option::None
+        }
     } else {
         match (a, b) {
-            (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => if s == t && float_sort(th, s) { literals_agree(th, x, y) } else { same_value(th, a, b) },
-            (KorePattern::App(KoreApp::App(f, _, [KorePattern::Dv(s, x)])), KorePattern::Dv(t, y)) => if Map::get(th.hooks, f) == Option::Some("FLOAT.neg") && s == t && nan_literal(th, x) == Option::Some(true) && nan_literal(th, y) == Option::Some(false) { Option::Some(false) } else { Option::None },
+            (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => if s == t && float_sort(th, s) {
+                literals_agree(th, x, y)
+            } else {
+                same_value(th, a, b)
+            },
+            (KorePattern::App(KoreApp::App(f, _, [KorePattern::Dv(s, x)])), KorePattern::Dv(t, y)) => if Map::get(th.hooks, f) == Option::Some("FLOAT.neg") && s == t && nan_literal(th, x) == Option::Some(true) && nan_literal(th, y) == Option::Some(false) {
+                Option::Some(false)
+            } else {
+                Option::None
+            },
             (KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::App(KoreApp::App(g, gs, ys))) => if f == g && fs == gs && List::len(xs) == List::len(ys) && one_way_head(th, f, fs) {
                 float_args(th, xs, ys, true)
             } else {
@@ -364,7 +381,11 @@ partial fn float_args(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>, 
             Option::Some(false) => Option::Some(false),
             Option::None => float_args(th, xr, yr, false),
         },
-        _ => if sure { Option::Some(true) } else { Option::None },
+        _ => if sure {
+            Option::Some(true)
+        } else {
+            Option::None
+        },
     }
 }
 
@@ -378,12 +399,24 @@ fn scalar_answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<Ko
             _ => out,
         }
     } else if out == HookOut::Unknown {
-        let named = if Str::starts_with(key, "INT.") { List::map(args, |a| number_named(th, a)) } else { args };
+        let named = if Str::starts_with(key, "INT.") {
+            List::map(args, |a| number_named(th, a))
+        } else {
+            args
+        };
         if named != args {
             from_scalar(call_hook(th.syms, th.funcs, th.hooks, th.sort_hooks, th.readings, key, f, ss, named))
         } else {
-            match (if same_args(args) { absorbed(th, key, args) } else { Option::None }, result_sort(th, f, ss)) {
-                (Option::Some(v), Option::Some(r)) => if List::fold(args, true, |acc, a| acc && one_value(th, a)) { HookOut::Value(encode(r, v)) } else { out },
+            match (if same_args(args) {
+                absorbed(th, key, args)
+            } else {
+                Option::None
+            }, result_sort(th, f, ss)) {
+                (Option::Some(v), Option::Some(r)) => if List::fold(args, true, |acc, a| acc && one_value(th, a)) {
+                    HookOut::Value(encode(r, v))
+                } else {
+                    out
+                },
                 _ => out,
             }
         }

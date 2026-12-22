@@ -1,0 +1,12 @@
+#run M #explicit () {
+  a{}()
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}()]
+  symbol d{}() : S{} [constructor{}(), functional{}()]
+  axiom{} \rewrites{S{}}(a{}(), b{}()) [priority{}("40"), priority{}("60")]
+  axiom{} \rewrites{S{}}(a{}(), d{}()) []
+endmodule []

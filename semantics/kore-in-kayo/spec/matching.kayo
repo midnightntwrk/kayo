@@ -1,9 +1,9 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
-import theory::{Coll, Theory, has_vars, bind_sort, ctors_rigid, edge_image, head_key, replace_vars, var_key};
-import values::{apart, coll_items, covered_equal, dv_domain, family_apart, is_coll_ctor, linked_cast, same_value};
-import overload::{Inverse, cast_up, common_parent, linked, raised, sorts_of, touches};
+import theory::{Coll, Theory, bind_sort, ctors_rigid, edge_image, has_vars, head_key, replace_vars, var_key};
+import values::{apart, coll_items, covered_equal, dv_domain, family_apart, has_kore_sort, is_coll_ctor, linked_cast, same_value};
+import overload::{cast_up, common_parent, linked, raised, sorts_of, touches};
 import builtins_int::{int_literal, int_tdiv};
-import signature::{has_attr, lit_body};
+import signature::{has, has_attr, lit_body};
 import builtins_coll::{write_coll};
 import builtins_float::{float_literal_meets, float_sort, pins_float_args};
 
@@ -20,18 +20,14 @@ pub fn empty_env() -> Env {
 
 pub fn is_subsort(edges: List<(KoreSort, KoreSort)>, lo: KoreSort, hi: KoreSort) -> Bool {
     let reach = List::fold(edges, [lo], |seen, _| List::fold(edges, seen, |acc, (a, b)| List::fold(acc, acc, |out, s| match edge_image(a, b, s) {
-        Option::Some(t) => if in_sorts(out, t) {
+        Option::Some(t) => if has_kore_sort(out, t) {
             out
         } else {
             List::push(out, t)
         },
         Option::None => out,
     })));
-    lo != hi && in_sorts(reach, hi)
-}
-
-fn in_sorts(xs: List<KoreSort>, s: KoreSort) -> Bool {
-    List::fold(xs, false, |acc, x| acc || x == s)
+    lo != hi && has_kore_sort(reach, hi)
 }
 
 pub partial fn match_sort(env: Env, p: KoreSort, t: KoreSort) -> Option<Env> {
@@ -194,7 +190,7 @@ fn under_head(th: Theory, f: Str, fs: List<KoreSort>, env: Env, m: Matches) -> M
         } else if es == [] {
             doubted(env)
         } else {
-            Matches::Envs(List::map(es, |e| new Env { ..e, loose: List::fold(Map::entries(e.terms), e.loose, |acc, (k, _)| if Map::contains(env.terms, k) || has_key(acc, k) {
+            Matches::Envs(List::map(es, |e| new Env { ..e, loose: List::fold(Map::entries(e.terms), e.loose, |acc, (k, _)| if Map::contains(env.terms, k) || has(acc, k) {
                 acc
             } else {
                 List::push(acc, k)
@@ -202,10 +198,6 @@ fn under_head(th: Theory, f: Str, fs: List<KoreSort>, env: Env, m: Matches) -> M
         },
         _ => m,
     }
-}
-
-fn has_key(ks: List<Str>, k: Str) -> Bool {
-    List::fold(ks, false, |acc, x| acc || x == k)
 }
 
 pub fn without_loose(env: Env) -> Env {
@@ -557,7 +549,11 @@ partial fn match_preimage(th: Theory, env: Env, f: Str, ps: List<KorePattern>, t
                     }
                 } else if v.generated && linked_cast(th, "inj", [lo, hi]) {
                     match Map::get(th.readings, "overloading-constructor-in-left-side") {
-                        Option::Some(r) => if r == "terms-only" { none_matched() } else { doubted(env) },
+                        Option::Some(r) => if r == "terms-only" {
+                            none_matched()
+                        } else {
+                            doubted(env)
+                        },
                         Option::None => Matches::Unsure,
                     }
                 } else {
@@ -669,7 +665,7 @@ fn is_elem_pat(c: Coll, p: KorePattern) -> Bool {
     }
 }
 
-fn is_frame(p: KorePattern) -> Bool {
+pub fn is_elem_var(p: KorePattern) -> Bool {
     match p {
         KorePattern::ElemVar(_) => true,
         _ => false,
@@ -678,7 +674,7 @@ fn is_frame(p: KorePattern) -> Bool {
 
 partial fn match_coll(th: Theory, env: Env, c: Coll, p: KorePattern, t: KorePattern) -> Matches {
     let pis = pat_items(c, p);
-    if !List::fold(pis, true, |acc, x| acc && (is_elem_pat(c, x) || is_frame(x))) {
+    if !List::fold(pis, true, |acc, x| acc && (is_elem_pat(c, x) || is_elem_var(x))) {
         Matches::Unsure
     } else {
         match coll_items(c, t) {
@@ -686,7 +682,7 @@ partial fn match_coll(th: Theory, env: Env, c: Coll, p: KorePattern, t: KorePatt
                 Coll::Coll(fam, _, _, _) => if fam == "LIST" {
                     match_seq(th, env, c, pis, vis)
                 } else {
-                    match_bag(th, env, c, List::filter(pis, |x| is_elem_pat(c, x)), List::filter(pis, |x| is_frame(x)), vis)
+                    match_bag(th, env, c, List::filter(pis, |x| is_elem_pat(c, x)), List::filter(pis, |x| is_elem_var(x)), vis)
                 },
             },
             Option::None => match t {
@@ -702,7 +698,7 @@ partial fn match_coll(th: Theory, env: Env, c: Coll, p: KorePattern, t: KorePatt
 }
 
 fn frames_in(xs: List<KorePattern>) -> Int {
-    List::fold(xs, 0, |acc, x| if is_frame(x) {
+    List::fold(xs, 0, |acc, x| if is_elem_var(x) {
         acc + 1
     } else {
         acc
@@ -716,7 +712,7 @@ partial fn match_seq(th: Theory, env: Env, c: Coll, pis: List<KorePattern>, vis:
         } else {
             none_matched()
         },
-        [pi, rest @ ..] => if is_frame(pi) {
+        [pi, rest @ ..] => if is_elem_var(pi) {
             let n = U64::to_int(List::len(vis));
             let fixed = U64::to_int(List::len(rest)) - frames_in(rest);
             if frames_in(rest) == 0 {

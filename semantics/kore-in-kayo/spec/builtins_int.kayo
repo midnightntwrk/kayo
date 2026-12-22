@@ -412,7 +412,7 @@ fn digits_value(s: Str, i: U64, acc: Int) -> Option<Int> {
     }
 }
 
-fn unsigned_literal(s: Str) -> Option<Int> {
+pub fn unsigned_literal(s: Str) -> Option<Int> {
     if Str::len(s) == 0 {
         Option::None
     } else {
@@ -530,19 +530,19 @@ pub fn int_family(key: Str, args: List<HVal>) -> Option<Answer> {
             Option::Some(power_answer(a, b))
         } else {
             match int_compare(key, a, b) {
-            Option::Some(r) => Option::Some(Answer::Val(HVal::B(r))),
-            Option::None => match int_binary(key, a, b) {
-                Option::Some(r) => Option::Some(from_int_answer(r)),
-                Option::None => Option::None,
-            },
+                Option::Some(r) => Option::Some(Answer::Val(HVal::B(r))),
+                Option::None => match int_binary(key, a, b) {
+                    Option::Some(r) => Option::Some(from_int_answer(r)),
+                    Option::None => Option::None,
+                },
             }
         },
         [HVal::I(a), HVal::I(b), HVal::I(c)] => if key == "INT.powmod" {
             Option::Some(powmod_answer(a, b, c))
         } else {
             match int_ternary(key, a, b, c) {
-            Option::Some(r) => Option::Some(from_int_answer(r)),
-            Option::None => Option::None,
+                Option::Some(r) => Option::Some(from_int_answer(r)),
+                Option::None => Option::None,
             }
         },
         [HVal::B(a)] => match bool_unary(key, a) {

@@ -1,6 +1,7 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KorePattern, KoreSort};
-import theory::{direct_children, var_key};
-import values::{pat_cmp};
+import theory::{direct_children, unique_pats, var_key};
+import values::{has_part, pat_cmp};
+import normalize::{chain_junction};
 
 partial fn ef_leaves(conj: Bool, s: KoreSort, p: KorePattern) -> List<KorePattern> {
     match p {
@@ -18,22 +19,6 @@ partial fn ef_leaves(conj: Bool, s: KoreSort, p: KorePattern) -> List<KorePatter
     }
 }
 
-partial fn ef_chain(conj: Bool, s: KoreSort, xs: List<KorePattern>) -> KorePattern {
-    match xs {
-        [] => if conj {
-            KorePattern::Top(s)
-        } else {
-            KorePattern::Bottom(s)
-        },
-        [x] => x,
-        [x, rest @ ..] => if conj {
-            KorePattern::And(s, [x, ef_chain(conj, s, rest)])
-        } else {
-            KorePattern::Or(s, [x, ef_chain(conj, s, rest)])
-        },
-    }
-}
-
 fn ef_state(p: KorePattern) -> Bool {
     match p {
         KorePattern::App(_) => true,
@@ -43,16 +28,9 @@ fn ef_state(p: KorePattern) -> Bool {
     }
 }
 
-partial fn ef_applied(t: KorePattern, p: KorePattern) -> Bool {
-    p == t || match p {
-        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, false, |acc, x| acc || ef_applied(t, x)),
-        _ => false,
-    }
-}
-
 fn ef_absorbed(xs: List<KorePattern>) -> List<KorePattern> {
     List::filter(xs, |x| match x {
-        KorePattern::Ceil(_, _, t) => !List::fold(xs, false, |acc, y| acc || (ef_state(y) && ef_applied(t, y))),
+        KorePattern::Ceil(_, _, t) => !List::fold(xs, false, |acc, y| acc || (ef_state(y) && has_part(t, y))),
         _ => true,
     })
 }
@@ -158,22 +136,14 @@ fn ef_ordered(xs: List<KorePattern>) -> List<KorePattern> {
     List::map(List::fold(xs, [], |acc, x| ef_insert((alpha_form(x), x), acc)), |(_, x)| x)
 }
 
-fn ef_distinct(xs: List<KorePattern>) -> List<KorePattern> {
-    List::fold(xs, [], |acc, x| if List::fold(acc, false, |b, y| b || y == x) {
-        acc
-    } else {
-        List::push(acc, x)
-    })
-}
-
 fn ef_junction(conj: Bool, s: KoreSort, ps: List<KorePattern>) -> KorePattern {
-    let unit = ef_chain(conj, s, []);
-    let zero = ef_chain(!conj, s, []);
+    let unit = chain_junction(conj, s, []);
+    let zero = chain_junction(!conj, s, []);
     let xs = List::filter(List::fold(ps, [], |acc, x| List::concat(acc, ef_leaves(conj, s, x))), |x| x != unit);
     if List::fold(xs, false, |acc, x| acc || x == zero) {
         zero
     } else {
-        ef_chain(conj, s, ef_distinct(ef_ordered(if conj {
+        chain_junction(conj, s, unique_pats(ef_ordered(if conj {
             ef_absorbed(xs)
         } else {
             xs
@@ -214,7 +184,7 @@ pub partial fn end_pattern(p: KorePattern) -> KorePattern {
 }
 
 pub fn end_list(ps: List<KorePattern>) -> List<KorePattern> {
-    ef_distinct(List::map(List::fold(ps, [], |acc, p| {
+    unique_pats(List::map(List::fold(ps, [], |acc, p| {
         let q = end_pattern(p);
         List::concat(acc, match q {
             KorePattern::Or(s, _) => ef_leaves(false, s, q),

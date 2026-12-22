@@ -1,9 +1,26 @@
-import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
-import theory::{T425, Theory, prio_value, priority_of, apart_heads, ctors_rigid, has_vars, head_key, injective_app, is_predicate, one_value_app, reading, replace_vars, sort_key, var_key};
+import ast::{KoreApp, KoreElemVar, KorePattern, KoreSentence, KoreSort};
+import theory::{
+    T425,
+    Theory,
+    apart_heads,
+    ctors_rigid,
+    has_vars,
+    head_key,
+    injective_app,
+    is_predicate,
+    one_value_app,
+    prio_value,
+    priority_of,
+    replace_vars,
+    sort_key,
+    var_key
+};
 import signature::{SymInfo, subst_sort};
-import refute::{rf_asserted, rf_is_rule, rf_sort_closed};
+import refute::{is_literal, rf_asserted, rf_is_rule};
 import values::{apart, linked_cast, one_value};
 import pretty::{print_pat};
+import hook_views::{ground};
+import unwritten::{result_sorts};
 
 const FC_INSTANCES: Int = 216;
 
@@ -56,7 +73,7 @@ partial fn fc_term(p: KorePattern) -> Bool {
     match p {
         KorePattern::ElemVar(_) => true,
         KorePattern::Dv(_, _) => true,
-        KorePattern::App(KoreApp::App(_, ss, ps)) => List::fold(ss, true, |acc, s| acc && rf_sort_closed(s)) && List::fold(ps, true, |acc, x| acc && fc_term(x)),
+        KorePattern::App(KoreApp::App(_, ss, ps)) => List::fold(ss, true, |acc, s| acc && ground(s)) && List::fold(ps, true, |acc, x| acc && fc_term(x)),
         _ => false,
     }
 }
@@ -399,7 +416,7 @@ fn fc_axioms(th: Theory) -> List<KorePattern> {
             let p = fc_simple(body);
             let closed = List::fold(fc_vars(p, [], []), p, |b, v| KorePattern::Forall(KoreSort::Var("R"), v, b));
             let sorts = fc_all_vars(p, []);
-            if List::fold(sorts, true, |acc, s| acc && rf_sort_closed(s)) {
+            if List::fold(sorts, true, |acc, s| acc && ground(s)) {
                 Option::Some(closed)
             } else {
                 Option::None
@@ -423,7 +440,7 @@ fn fc_apart_bodies(th: Theory) -> List<KorePattern> {
 fn fc_sorts(ps: List<KorePattern>) -> List<KoreSort> {
     List::fold(ps, [], |acc, p| {
         let mine = match fc_body_sort(p) {
-            Option::Some(s) => if is_predicate(p) || !rf_sort_closed(s) {
+            Option::Some(s) => if is_predicate(p) || !ground(s) {
                 []
             } else {
                 [s]
@@ -438,27 +455,20 @@ fn fc_sorts(ps: List<KorePattern>) -> List<KoreSort> {
     })
 }
 
-fn fc_plain_sorts(th: Theory) -> List<KoreSort> {
-    List::fold(Map::entries(th.syms), [], |acc, (_, info)| match info {
-        SymInfo::Sym([], _, s) => if List::fold(acc, false, |b, x| b || x == s) { acc } else { List::push(acc, s) },
-        _ => acc,
-    })
-}
-
 fn fc_images(th: Theory, sorts: List<KoreSort>, us: Map<Str, List<KorePattern>>) -> Map<Str, List<KorePattern>> {
-    let casts = List::fold(th.subsorts, us, |acc, (lo, hi)| if rf_sort_closed(lo) && rf_sort_closed(hi) && List::fold(sorts, false, |b, s| b || s == hi) {
+    let casts = List::fold(th.subsorts, us, |acc, (lo, hi)| if ground(lo) && ground(hi) && List::fold(sorts, false, |b, s| b || s == hi) {
         List::fold(fc_at(us, lo), acc, |a, x| fc_add(th, a, KorePattern::App(KoreApp::App("inj", [lo, hi], [x]))))
     } else {
         acc
     });
     List::fold(Map::entries(th.syms), casts, |acc, (f, info)| match info {
-        SymInfo::Sym([], [lo], hi) => if !Set::contains(th.funcs, f) && !Map::contains(th.hooks, f) && List::fold(sorts, false, |b, s| b || s == hi) && fc_way(th, f, []) {
+        SymInfo::Sym([], [lo], hi) => if !Set::contains(th.funcs, f) && !Map::contains(th.hooks, f) && List::fold(sorts, false, |b, s| b || s == hi) && injective_head(th, f, []) {
             List::fold(fc_at(us, lo), acc, |a, x| fc_add(th, a, KorePattern::App(KoreApp::App(f, [], [x]))))
         } else {
             acc
         },
         SymInfo::Sym([v], [KoreSort::Var(w)], hi) => if v == w && !Set::contains(th.funcs, f) && !Map::contains(th.hooks, f) && List::fold(sorts, false, |b, s| b || s == hi) && ctors_rigid(th) && Set::contains(th.ctors, f) {
-            List::fold(fc_plain_sorts(th), acc, |a, lo| if lo == hi {
+            List::fold(result_sorts(th), acc, |a, lo| if lo == hi {
                 a
             } else {
                 List::fold(fc_at(us, lo), a, |b, x| fc_add(th, b, KorePattern::App(KoreApp::App(f, [lo], [x]))))
@@ -470,7 +480,7 @@ fn fc_images(th: Theory, sorts: List<KoreSort>, us: Map<Str, List<KorePattern>>)
     })
 }
 
-fn fc_way(th: Theory, f: Str, fs: List<KoreSort>) -> Bool {
+pub fn injective_head(th: Theory, f: Str, fs: List<KoreSort>) -> Bool {
     linked_cast(th, f, fs) || Set::contains(th.injective, head_key(f, fs)) || (ctors_rigid(th) && Set::contains(th.ctors, f))
 }
 
@@ -493,7 +503,11 @@ partial fn fc_width(p: KorePattern, us: Map<Str, List<KorePattern>>) -> Int {
 fn fc_stated(th: Theory, wide: Map<Str, List<KorePattern>>, narrow: Map<Str, List<KorePattern>>, ps: List<KorePattern>) -> List<Fm> {
     let (out, _) = List::fold(ps, ([], 0), |(acc, n), p| {
         let path = Int::to_str(n) ++ "x";
-        let us = if fc_width(p, wide) > FC_INSTANCES { narrow } else { wide };
+        let us = if fc_width(p, wide) > FC_INSTANCES {
+            narrow
+        } else {
+            wide
+        };
         if fc_width(p, us) > FC_INSTANCES {
             (acc, n + 1)
         } else {
@@ -530,12 +544,32 @@ partial fn fc_open_body(p: KorePattern) -> KorePattern {
 
 partial fn fc_push(f: Fm, neg: Bool) -> Fm {
     match f {
-        Fm::True => if neg { Fm::False } else { f },
-        Fm::False => if neg { Fm::True } else { f },
+        Fm::True => if neg {
+            Fm::False
+        } else {
+            f
+        },
+        Fm::False => if neg {
+            Fm::True
+        } else {
+            f
+        },
         Fm::Neg(x) => fc_push(x, !neg),
-        Fm::All(xs) => if neg { Fm::Any(List::map(xs, |x| fc_push(x, true))) } else { Fm::All(List::map(xs, |x| fc_push(x, false))) },
-        Fm::Any(xs) => if neg { Fm::All(List::map(xs, |x| fc_push(x, true))) } else { Fm::Any(List::map(xs, |x| fc_push(x, false))) },
-        _ => if neg { Fm::Neg(f) } else { f },
+        Fm::All(xs) => if neg {
+            Fm::Any(List::map(xs, |x| fc_push(x, true)))
+        } else {
+            Fm::All(List::map(xs, |x| fc_push(x, false)))
+        },
+        Fm::Any(xs) => if neg {
+            Fm::All(List::map(xs, |x| fc_push(x, true)))
+        } else {
+            Fm::Any(List::map(xs, |x| fc_push(x, false)))
+        },
+        _ => if neg {
+            Fm::Neg(f)
+        } else {
+            f
+        },
     }
 }
 
@@ -545,7 +579,7 @@ partial fn fc_node(th: Theory, p: KorePattern, m: Map<Str, Node>) -> Map<Str, No
         m
     } else {
         match p {
-            KorePattern::App(KoreApp::App(f, fs, ps)) => Map::insert(List::fold(ps, m, |a, x| fc_node(th, x, a)), key, new Node { key: key, head: head_key(f, fs), args: List::map(ps, |x| print_pat(x)), pat: p, one: fc_one(th, p), way: fc_way(th, f, fs) }),
+            KorePattern::App(KoreApp::App(f, fs, ps)) => Map::insert(List::fold(ps, m, |a, x| fc_node(th, x, a)), key, new Node { key: key, head: head_key(f, fs), args: List::map(ps, |x| print_pat(x)), pat: p, one: fc_one(th, p), way: injective_head(th, f, fs) }),
             _ => Map::insert(m, key, new Node { key: key, head: "", args: [], pat: p, one: true, way: false }),
         }
     }
@@ -615,7 +649,15 @@ partial fn fc_close(th: Theory, nodes: List<Node>, reps: Map<Str, Str>, rounds: 
             (m, (n.one || o.one) && apart(th, n.pat, o.pat))
         });
         let (reps2, bad) = folded;
-        new Pass { reps: reps2, sigs: if n.args == [] { a.sigs } else { Map::insert(a.sigs, fc_sig(a.reps, n), n.key) }, held: if n.head == "" && !fc_literal(n.pat) { a.held } else { Map::insert(a.held, r, List::push(mates, n)) }, clash: bad }
+        new Pass { reps: reps2, sigs: if n.args == [] {
+            a.sigs
+        } else {
+            Map::insert(a.sigs, fc_sig(a.reps, n), n.key)
+        }, held: if n.head == "" && !is_literal(n.pat) {
+            a.held
+        } else {
+            Map::insert(a.held, r, List::push(mates, n))
+        }, clash: bad }
     });
     if out.clash {
         new Classes { reps: out.reps, clash: true }
@@ -623,13 +665,6 @@ partial fn fc_close(th: Theory, nodes: List<Node>, reps: Map<Str, Str>, rounds: 
         new Classes { reps: out.reps, clash: false }
     } else {
         fc_close(th, nodes, out.reps, rounds - 1)
-    }
-}
-
-fn fc_literal(p: KorePattern) -> Bool {
-    match p {
-        KorePattern::Dv(_, _) => true,
-        _ => false,
     }
 }
 
@@ -651,7 +686,11 @@ partial fn fc_reduce(k: Known, reps: Map<Str, Str>, f: Fm) -> Fm {
             }
         },
         Fm::Free(n) => match Map::get(k.props, n) {
-            Option::Some(b) => if b { Fm::True } else { Fm::False },
+            Option::Some(b) => if b {
+                Fm::True
+            } else {
+                Fm::False
+            },
             Option::None => f,
         },
         Fm::Neg(x) => match fc_reduce(k, reps, x) {
@@ -710,8 +749,16 @@ partial fn fc_refuted(th: Theory, nodes: List<Node>, fs: List<Fm>, k: Known, ste
                     let (more, rest) = List::fold(parts, (k, []), |(m, out), x| match x {
                         Fm::Same(a, b, _, _) => (new Known { ..m, same: List::push(m.same, (a, b)) }, out),
                         Fm::Neg(Fm::Same(a, b, _, _)) => (new Known { ..m, apart: List::push(m.apart, (a, b)) }, out),
-                        Fm::Free(n) => (new Known { ..m, props: Map::insert(m.props, n, true) }, if Map::get(m.props, n) == Option::Some(false) { List::push(out, Fm::False) } else { out }),
-                        Fm::Neg(Fm::Free(n)) => (new Known { ..m, props: Map::insert(m.props, n, false) }, if Map::get(m.props, n) == Option::Some(true) { List::push(out, Fm::False) } else { out }),
+                        Fm::Free(n) => (new Known { ..m, props: Map::insert(m.props, n, true) }, if Map::get(m.props, n) == Option::Some(false) {
+                            List::push(out, Fm::False)
+                        } else {
+                            out
+                        }),
+                        Fm::Neg(Fm::Free(n)) => (new Known { ..m, props: Map::insert(m.props, n, false) }, if Map::get(m.props, n) == Option::Some(true) {
+                            List::push(out, Fm::False)
+                        } else {
+                            out
+                        }),
                         _ => (m, List::push(out, x)),
                     });
                     if List::len(rest) != List::len(parts) {
@@ -728,7 +775,11 @@ partial fn fc_refuted(th: Theory, nodes: List<Node>, fs: List<Fm>, k: Known, ste
 partial fn fc_branch(th: Theory, nodes: List<Node>, fs: List<Fm>, k: Known, steps: Int) -> (Bool, Int) {
     let least = List::fold(fs, Option::None, |acc, f| match (acc, f) {
         (Option::None, Fm::Any(xs)) => Option::Some(xs),
-        (Option::Some(ys), Fm::Any(xs)) => if List::len(xs) < List::len(ys) { Option::Some(xs) } else { acc },
+        (Option::Some(ys), Fm::Any(xs)) => if List::len(xs) < List::len(ys) {
+            Option::Some(xs)
+        } else {
+            acc
+        },
         _ => acc,
     });
     match least {

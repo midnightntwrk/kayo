@@ -2,6 +2,7 @@ import ast::{KoreApp, KorePattern, KoreSentence, KoreSort};
 import signature::{lit_body};
 import builtins_int::{int_bits, int_literal, pow2};
 import domain::{hook_name};
+import hook_views::{ground};
 
 pub const MINT: Str = "MINT.MInt";
 
@@ -172,13 +173,6 @@ fn word_sole(xs: List<Int>) -> Option<Int> {
     }
 }
 
-pub partial fn word_ground(s: KoreSort) -> Bool {
-    match s {
-        KoreSort::Var(_) => false,
-        KoreSort::App(_, xs) => List::fold(xs, true, |acc, x| acc && word_ground(x)),
-    }
-}
-
 pub partial fn word_dvs_of(p: KorePattern, acc: List<(KoreSort, Str)>) -> List<(KoreSort, Str)> {
     match p {
         KorePattern::Dv(s, raw) => List::push(acc, (s, lit_body(raw))),
@@ -215,7 +209,7 @@ fn word_bodies(ss: List<KoreSentence>) -> List<KorePattern> {
 
 fn word_parametric(ss: List<KoreSentence>) -> Bool {
     List::fold(ss, false, |acc, s| acc || match s {
-        KoreSentence::AliasDecl(_, _, _, _, rhs, _) => List::fold(word_dvs_of(rhs, []), false, |a, (t, text)| a || (!word_ground(t) && word_parts(text) != Option::None)),
+        KoreSentence::AliasDecl(_, _, _, _, rhs, _) => List::fold(word_dvs_of(rhs, []), false, |a, (t, text)| a || (!ground(t) && word_parts(text) != Option::None)),
         _ => false,
     })
 }

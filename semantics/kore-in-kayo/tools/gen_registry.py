@@ -98,8 +98,6 @@ def render(rows: list) -> str:
     out = [
         "import ast::{KoreDecision, KoreParam};",
         "",
-        f"pub const REGISTRY_SIZE: U64 = {len(rows)};",
-        "",
         "pub fn executable_policies() -> List<Str> {",
         "    [",
     ]

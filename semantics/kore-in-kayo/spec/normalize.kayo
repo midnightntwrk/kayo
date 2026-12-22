@@ -21,7 +21,7 @@ pub fn junction(conj: Bool, s: KoreSort, ps: List<KorePattern>) -> KorePattern {
     }
 }
 
-partial fn chain_junction(conj: Bool, s: KoreSort, ps: List<KorePattern>) -> KorePattern {
+pub partial fn chain_junction(conj: Bool, s: KoreSort, ps: List<KorePattern>) -> KorePattern {
     match ps {
         [] => if conj {
             KorePattern::Top(s)
@@ -77,7 +77,7 @@ pub fn sentence_empty_chain(s: KoreSentence) -> Bool {
     }
 }
 
-pub fn definition_empty_chain(attrs: List<KoreApp>, mods: List<KoreModule>) -> Bool {
+pub fn definition_empty_chain(mods: List<KoreModule>) -> Bool {
     List::fold(mods, false, |acc, m| acc || match m {
         KoreModule::Module(_, ss, _) => List::fold(ss, false, |a, s| a || sentence_empty_chain(s)),
     })

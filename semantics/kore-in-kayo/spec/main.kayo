@@ -1,22 +1,22 @@
-import ast::{KoreDoc, KoreEnd, KoreMode, KoreModule, KorePattern, KoreReading, KoreSentence};
 import syntax::{Kore};
-import pretty::{end_result, print_end, print_lit, utf8_width, escape_width, hex_value};
-import faults::{FAULT_CONTROL, FAULT_NONE, FAULT_NON_ASCII, T492, T807, worst};
+import ast::{KoreDoc, KoreEnd, KoreMode, KoreModule, KorePattern, KoreReading, KoreSentence};
+import pretty::{end_result, escape_width, hex_value, print_end, print_lit, utf8_width};
+import faults::{FAULT_CONTROL, FAULT_NONE, FAULT_NON_ASCII, T492, T807};
 import validate::{Admitted, P1Outcome, admit_request, check_doc};
 import normalize::{norm_pat};
 import endform::{end_list};
 import rulings::{priority_off_form};
 import probe::{end_at, probed};
-import priority::{default_priority, least_candidate, parse_nat, parse_signed};
+import priority::{default_priority, least_candidate, parse_signed};
 import domain::{float_literal};
-import readings::{SOURCE_ABSENT, SOURCE_GIVEN, accepts_readings, allows, is_default_mode, resolve_readings, reading_of, reading_source};
-import helpers::{str_lt, sort_uniq};
+import readings::{SOURCE_ABSENT, SOURCE_GIVEN, accepts_readings, allows, is_default_mode, reading_of, reading_source, resolve_readings};
+import helpers::{sort_uniq, str_lt};
 import values::{int_cmp, then};
-import builtins_int::{int_abs, int_min, int_max, int_not, int_ediv, int_emod, int_tdiv, int_tmod};
+import builtins_int::{int_abs, int_ediv, int_emod, int_max, int_min, int_not, int_tdiv, int_tmod, unsigned_literal};
 import builtins_float::{fdiv, respelled, to_nat};
 import builtins_mint::{mint_signed_of};
 import builtins_json::{blank, digit, hex_digit};
-import builtins_rangemap::{span_apart, cut_low, cut_high};
+import builtins_rangemap::{span_apart};
 
 pub fn parse_kore_ok(src: Str) -> Bool {
     match Kore_parse_str(src) {
@@ -91,13 +91,13 @@ pub fn canon_end_source(src: Str) -> Str {
     }
 }
 
-law fault_worst_is_an_upper_bound: forall a: Int, b: Int. worst(a, b) >= a && worst(a, b) >= b && (worst(a, b) == a || worst(a, b) == b);
+law fault_worst_is_an_upper_bound: forall a: Int, b: Int. int_max(a, b) >= a && int_max(a, b) >= b && (int_max(a, b) == a || int_max(a, b) == b);
 
-law fault_worst_commutes: forall a: Int, b: Int. worst(a, b) == worst(b, a);
+law fault_worst_commutes: forall a: Int, b: Int. int_max(a, b) == int_max(b, a);
 
-law non_ascii_outranks_control: forall a: Int, b: Int. a >= FAULT_NONE && a <= FAULT_NON_ASCII && b >= FAULT_NONE && b <= FAULT_NON_ASCII && (a == FAULT_NON_ASCII || b == FAULT_NON_ASCII) ==> worst(a, b) == FAULT_NON_ASCII;
+law non_ascii_outranks_control: forall a: Int, b: Int. a >= FAULT_NONE && a <= FAULT_NON_ASCII && b >= FAULT_NONE && b <= FAULT_NON_ASCII && (a == FAULT_NON_ASCII || b == FAULT_NON_ASCII) ==> int_max(a, b) == FAULT_NON_ASCII;
 
-law control_without_non_ascii_is_control: forall a: Int, b: Int. a >= FAULT_NONE && a <= FAULT_CONTROL && b >= FAULT_NONE && b <= FAULT_CONTROL && (a == FAULT_CONTROL || b == FAULT_CONTROL) ==> worst(a, b) == FAULT_CONTROL;
+law control_without_non_ascii_is_control: forall a: Int, b: Int. a >= FAULT_NONE && a <= FAULT_CONTROL && b >= FAULT_NONE && b <= FAULT_CONTROL && (a == FAULT_CONTROL || b == FAULT_CONTROL) ==> int_max(a, b) == FAULT_CONTROL;
 
 law hex_value_is_a_digit: forall b: Int. hex_value(b) >= 0 && hex_value(b) <= 15;
 
@@ -135,7 +135,7 @@ law mint_signed_reading_is_negative_exactly_above_half: forall x: Int, h: Int. h
 
 law json_digit_is_a_hex_digit_and_no_blank: forall c: Int. digit(c) ==> hex_digit(c) && !blank(c);
 
-law rangemap_cut_never_widens: forall lo: Int, hi: Int, i: Int, j: Int. cut_low(hi, i) <= hi && cut_low(hi, i) <= i && cut_high(lo, j) >= lo && cut_high(lo, j) >= j;
+law rangemap_cut_never_widens: forall lo: Int, hi: Int, i: Int, j: Int. int_min(hi, i) <= hi && int_min(hi, i) <= i && int_max(lo, j) >= lo && int_max(lo, j) >= j;
 
 law rangemap_nested_span_meets: forall a: Int, b: Int, c: Int, d: Int. a <= c && d <= b && c < d ==> !span_apart(a, b, c, d);
 
@@ -157,7 +157,7 @@ law priority_candidate_is_monotone: forall m: Int, n: Int. m <= n ==> least_cand
 
 law reading_source_is_exact: forall m: Bool, g: Bool, h: Bool. (reading_source(m, g, h) == SOURCE_ABSENT) == (!g && !(m && h)) && (reading_source(m, g, h) == SOURCE_GIVEN) == g;
 
-law fault_worst_is_the_least_upper_bound: forall a: Int, b: Int, c: Int. a <= c && b <= c ==> worst(a, b) <= c;
+law fault_worst_is_the_least_upper_bound: forall a: Int, b: Int, c: Int. a <= c && b <= c ==> int_max(a, b) <= c;
 
 law lexicographic_order_is_exact: forall a: Int, b: Int, c: Int, d: Int. (then(int_cmp(a, c), int_cmp(b, d)) < 0) == (a < c || (a == c && b < d));
 
@@ -313,8 +313,8 @@ test priority_pair_differs {
     assert(is_err(check_kore_source(run_with("#default () { a{}() }", rules)), "kk:t409-priority-not-numeral"));
     assert(is_ok(check_kore_source(run_with("#explicit () { a{}() }", rules)), "ok"));
     assert(is_ok(check_kore_source(run_with("#default () { b{}() }", rules)), "ok"));
-    assert(parse_nat("0042") == Option::Some(42));
-    assert(parse_nat("") == Option::None);
+    assert(unsigned_literal("0042") == Option::Some(42));
+    assert(unsigned_literal("") == Option::None);
     assert(parse_signed("+7") == Option::Some(7));
     assert(parse_signed("-7") == Option::Some(0 - 7));
     assert(parse_signed("+-7") == Option::None);
@@ -394,6 +394,8 @@ test division_helpers_are_total {
     assert(int_ediv(0 - 7, 2) == 0 - 4 && int_emod(0 - 7, 2) == 1);
     assert(int_tdiv(0 - 7, 2) == 0 - 3 && int_tmod(0 - 7, 2) == 0 - 1);
     assert(fdiv(7, 0 - 2) == 0 - 4);
+    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"INT.tmod\")]", "#default", "o{}(\\dv{I{}}(\"-7\"), \\dv{I{}}(\"2\"))")), "finals:[\\dv{I{}}(\"-1\")]"));
+    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), hook{}(\"INT.tdiv\")]", "#default", "o{}(\\dv{I{}}(\"-7\"), \\dv{I{}}(\"0\"))")), "finals:[]"));
     true
 }
 
@@ -409,7 +411,7 @@ test least_priority_rule_is_selected {
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), d{}()) [priority{}(\"60\")] axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\")] ", "#default", "a{}()")), "finals:[b{}()]"));
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\")] axiom{} \\rewrites{S{}}(a{}(), d{}()) [priority{}(\"60\")] ", "#default", "a{}()")), "finals:[b{}()]"));
     assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), d{}()) [owise{}()] axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "a{}()")), "finals:[b{}()]"));
-    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\"), priority{}(\"60\")] axiom{} \\rewrites{S{}}(a{}(), d{}()) [] ", "#explicit", "a{}()")), "open:[kk:t410-two-priority-attributes]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\"), priority{}(\"60\")] axiom{} \\rewrites{S{}}(a{}(), d{}()) [] ", "#default", "a{}()")), "finals:[b{}()]"));
     true
 }
 
@@ -421,8 +423,6 @@ test equations_apply_to_function_symbols {
 
 test hooks_compute_values {
     assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"INT.add\")]", "#default", "o{}(\\dv{I{}}(\"2\"), \\dv{I{}}(\"-5\"))")), "finals:[\\dv{I{}}(\"-3\")]"));
-    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"INT.tmod\")]", "#default", "o{}(\\dv{I{}}(\"-7\"), \\dv{I{}}(\"2\"))")), "finals:[\\dv{I{}}(\"-1\")]"));
-    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), hook{}(\"INT.tdiv\")]", "#default", "o{}(\\dv{I{}}(\"-7\"), \\dv{I{}}(\"0\"))")), "finals:[]"));
     assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(B{}, B{}) : B{} [function{}(), functional{}(), total{}(), hook{}(\"BOOL.and\")]", "#default", "o{}(\\dv{B{}}(\"true\"), \\dv{B{}}(\"false\"))")), "finals:[\\dv{B{}}(\"false\")]"));
     assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(T{}, T{}) : T{} [function{}(), functional{}(), total{}(), hook{}(\"STRING.concat\")]", "#default", "o{}(\\dv{T{}}(\"ab\"), \\dv{T{}}(\"c\"))")), "finals:[\\dv{T{}}(\"abc\")]"));
     assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(T{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"STRING.length\")]", "#default", "o{}(\\dv{T{}}(\"abc\"))")), "finals:[\\dv{I{}}(\"3\")]"));

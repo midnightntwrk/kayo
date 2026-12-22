@@ -43,7 +43,11 @@ pub fn scalar_value(c: Int) -> Bool {
 
 fn unit_bytes(order: Int, width: Int, u: Int) -> List<Int> {
     let low = [u % 256, (u / 256) % 256];
-    let le = if width == 2 { low } else { List::concat(low, [(u / 65536) % 256, (u / 16777216) % 256]) };
+    let le = if width == 2 {
+        low
+    } else {
+        List::concat(low, [(u / 65536) % 256, (u / 16777216) % 256])
+    };
     if order == WIDE_BE {
         List::reverse(le)
     } else {
@@ -116,7 +120,11 @@ partial fn code_units(order: Int, width: Int, bs: List<Int>, acc: List<Int>) -> 
         [] => List::reverse(acc),
         _ => {
             let here = List::take(bs, Int::to_u64(width));
-            let msb = if order == WIDE_BE { here } else { List::reverse(here) };
+            let msb = if order == WIDE_BE {
+                here
+            } else {
+                List::reverse(here)
+            };
             code_units(order, width, List::drop(bs, Int::to_u64(width)), List::concat([List::fold(msb, 0, |n, b| n * 256 + b)], acc))
         },
     }
@@ -293,23 +301,45 @@ pub fn token_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<K
                 buffer_answer(th, key, f, ss, r, args)
             } else if key == "STRING.string2token" {
                 match args {
-                    [KorePattern::Dv(s, raw)] => if dv_domain(th, s) == Option::Some(STRING) { token_answer(th, r, raw) } else { HookResult::Past },
+                    [KorePattern::Dv(s, raw)] => if dv_domain(th, s) == Option::Some(STRING) {
+                        token_answer(th, r, raw)
+                    } else {
+                        HookResult::Past
+                    },
                     _ => HookResult::Past,
                 }
             } else if key == "STRING.token2string" {
                 match args {
-                    [KorePattern::Dv(s, raw)] => if dv_domain(th, s) == Option::None && dv_domain(th, r) == Option::Some(STRING) { HookResult::Value(encode(r, HVal::S(lit_codes(raw)))) } else { HookResult::Past },
+                    [KorePattern::Dv(s, raw)] => if dv_domain(th, s) == Option::None && dv_domain(th, r) == Option::Some(STRING) {
+                        HookResult::Value(encode(r, HVal::S(lit_codes(raw))))
+                    } else {
+                        HookResult::Past
+                    },
                     _ => HookResult::Past,
                 }
             } else {
                 match args {
                     [n, b] => match (codes_at(th, n, STRING), codes_at(th, b, BYTES), codes_at(th, b, STRING)) {
-                        (Option::Some(name), Option::Some(bs), _) => if key == "BYTES.decodeBytes" { answer_result(r, settle(th.readings, codec_read(codec_name(name), bs))) } else { HookResult::Past },
-                        (Option::Some(name), _, Option::Some(cs)) => if key == "BYTES.encodeBytes" { answer_result(r, codec_write(codec_name(name), cs)) } else { HookResult::Past },
+                        (Option::Some(name), Option::Some(bs), _) => if key == "BYTES.decodeBytes" {
+                            answer_result(r, settle(th.readings, codec_read(codec_name(name), bs)))
+                        } else {
+                            HookResult::Past
+                        },
+                        (Option::Some(name), _, Option::Some(cs)) => if key == "BYTES.encodeBytes" {
+                            answer_result(r, codec_write(codec_name(name), cs))
+                        } else {
+                            HookResult::Past
+                        },
                         _ => HookResult::Past,
                     },
                     [b] => match codes_at(th, b, BYTES) {
-                        Option::Some(bs) => if th.explicit { HookResult::Unimplemented } else if key == "BYTES.bytes2hex" { answer_result(r, hex_answer(bs)) } else { HookResult::Past },
+                        Option::Some(bs) => if th.explicit {
+                            HookResult::Unimplemented
+                        } else if key == "BYTES.bytes2hex" {
+                            answer_result(r, hex_answer(bs))
+                        } else {
+                            HookResult::Past
+                        },
                         Option::None => HookResult::Past,
                     },
                     _ => HookResult::Past,

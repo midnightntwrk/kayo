@@ -1,11 +1,10 @@
 import ast::{KoreApp, KoreEnd, KorePattern, KoreSentence, KoreSort};
-import signature::{SymInfo, lit_body, profile_in, subst_sort};
+import signature::{SymInfo, has, lit_body, profile_in, subst_sort};
 import theory::{Theory, free_in, reading};
 import matching::{Env};
 import pretty::{lit_codes, print_sort};
 import builtins_int::{bool_literal, int_literal};
-import builtins_scalar::{sort_domain};
-import builtins_json::{JwOut, below, json_hook};
+import builtins_json::{JwOut, below, json_hook, reading_is, sort_domain_is};
 import hook_views::{ffi_key, ground, io_key, json_key, jw_key, named_sort, subst_key, world_key};
 
 pub const T778: Str = "kk:t778-ffi-hooks-ffitype";
@@ -26,16 +25,12 @@ pub enum SEntry {
     Entry(Str, KorePattern, List<Str>),
 }
 
-fn world_holds(th: Theory, key: Str, val: Str) -> Bool {
-    reading(th, key) == Option::Some(val)
-}
-
 fn ticket(param: Str) -> JwOut {
     JwOut::Halt(KoreEnd::Unsupported("reading:" ++ param))
 }
 
 fn carries(th: Theory) -> Bool {
-    world_holds(th, "hook-at-declared-sort", "hook-carries") || world_holds(th, "hook-at-declared-sort", "dedup")
+    reading_is(th, "hook-at-declared-sort", "hook-carries") || reading_is(th, "hook-at-declared-sort", "dedup")
 }
 
 fn dotk() -> KorePattern {
@@ -74,13 +69,9 @@ fn off_sort(th: Theory, r: KoreSort) -> Bool {
     }
 }
 
-fn world_domain_is(th: Theory, a: KoreSort, d: Str) -> Bool {
-    sort_domain(th.sort_hooks, a) == Option::Some(d)
-}
-
 fn unit_decl(th: Theory, key: Str, dargs: List<KoreSort>, r: KoreSort) -> Bool {
     r == named_sort(K_SORT) && writer(th) && match dargs {
-        [a, b] => key == "IO.log" && world_domain_is(th, a, "STRING.String") && world_domain_is(th, b, "STRING.String"),
+        [a, b] => key == "IO.log" && sort_domain_is(th, a, "STRING.String") && sort_domain_is(th, b, "STRING.String"),
         [a] => key == "IO.traceTerm" && (a == named_sort(SORT_KITEM) || a == named_sort(K_SORT)),
         _ => false,
     }
@@ -177,15 +168,11 @@ pub fn kvar_name(raw: Str) -> Bool {
 }
 
 fn kvar(th: Theory, s: KoreSort, raw: Str) -> Bool {
-    world_domain_is(th, s, KVAR) && kvar_name(raw)
+    sort_domain_is(th, s, KVAR) && kvar_name(raw)
 }
 
 fn var_of(s: KoreSort, raw: Str) -> Str {
     print_sort(s) ++ ":" ++ lit_body(raw)
-}
-
-fn has_str(xs: List<Str>, x: Str) -> Bool {
-    List::fold(xs, false, |acc, y| acc || y == x)
 }
 
 fn value_stated(th: Theory, n: Str) -> Bool {
@@ -196,7 +183,7 @@ fn value_stated(th: Theory, n: Str) -> Bool {
 }
 
 fn one_value_ctor(th: Theory, n: Str) -> Bool {
-    value_stated(th, n) || (Set::contains(th.jw.sc_fn, n) && world_holds(th, "functional-attribute-meaning", "functional-axiom")) || (Set::contains(th.jw.sc_term, n) && world_holds(th, "constructor-term-value-count", "one-value"))
+    value_stated(th, n) || (Set::contains(th.jw.sc_fn, n) && reading_is(th, "functional-attribute-meaning", "functional-axiom")) || (Set::contains(th.jw.sc_term, n) && reading_is(th, "constructor-term-value-count", "one-value"))
 }
 
 fn canonical(p: KorePattern) -> Bool {
@@ -222,7 +209,7 @@ fn binder_shape(ps: List<KorePattern>) -> Option<(KorePattern, List<KorePattern>
 
 pub partial fn walk_ok(th: Theory, p: KorePattern) -> Bool {
     match p {
-        KorePattern::Dv(s, raw) => kvar(th, s, raw) || world_domain_is(th, s, "STRING.String") || (world_domain_is(th, s, "INT.Int") && int_literal(lit_body(raw)) != Option::None) || (world_domain_is(th, s, "BOOL.Bool") && bool_literal(lit_body(raw)) != Option::None),
+        KorePattern::Dv(s, raw) => kvar(th, s, raw) || sort_domain_is(th, s, "STRING.String") || (sort_domain_is(th, s, "INT.Int") && int_literal(lit_body(raw)) != Option::None) || (sort_domain_is(th, s, "BOOL.Bool") && bool_literal(lit_body(raw)) != Option::None),
         KorePattern::App(KoreApp::App(f, [a, b], [q])) => f == "inj" && canonical(p) && cast_ok(th, a, b) && walk_ok(th, q),
         KorePattern::App(KoreApp::App(n, [], ps)) => Set::contains(th.jw.sc_ok, n) && one_value_ctor(th, n) && List::fold(ps, true, |acc, x| acc && walk_ok(th, x)) && (!Set::contains(th.jw.sc_binder, n) || match binder_shape(ps) {
             Option::Some((KorePattern::Dv(s, raw), _, _)) => kvar(th, s, raw),
@@ -293,7 +280,7 @@ fn place(th: Theory, s: KoreSort, v: KorePattern) -> SAns {
 }
 
 fn occurrence(th: Theory, entries: List<SEntry>, bound: List<Str>, k: Str, s: KoreSort, original: KorePattern) -> SAns {
-    if has_str(bound, k) {
+    if has(bound, k) {
         SAns::Term(original)
     } else {
         match List::fold(entries, Option::None, |acc, e| match (acc, e) {
@@ -307,7 +294,7 @@ fn occurrence(th: Theory, entries: List<SEntry>, bound: List<Str>, k: Str, s: Ko
             Option::None => SAns::Term(original),
             Option::Some((v, fr)) => match place(th, s, v) {
                 SAns::Uncovered => SAns::Uncovered,
-                placed => if List::fold(fr, false, |acc, x| acc || has_str(bound, x)) {
+                placed => if List::fold(fr, false, |acc, x| acc || has(bound, x)) {
                     SAns::Capture
                 } else {
                     placed
@@ -392,7 +379,7 @@ fn position_unread(th: Theory, key: Str) -> Bool {
 }
 
 fn variable_first(th: Theory, key: Str) -> Bool {
-    world_holds(th, key, "variable-first")
+    reading_is(th, key, "variable-first")
 }
 
 fn subst_result(th: Theory, a: SAns) -> JwOut {
@@ -406,7 +393,11 @@ fn subst_result(th: Theory, a: SAns) -> JwOut {
 fn uncovered_result(th: Theory) -> JwOut {
     match reading(th, "substitution-uncovered-argument") {
         Option::None => ticket("substitution-uncovered-argument"),
-        Option::Some(v) => if v == "uncovered-no-value" { JwOut::NoVal } else { JwOut::Unknown },
+        Option::Some(v) => if v == "uncovered-no-value" {
+            JwOut::NoVal
+        } else {
+            JwOut::Unknown
+        },
     }
 }
 
@@ -451,7 +442,7 @@ fn subst_pairs(th: Theory, p: KorePattern, pairs: List<(KorePattern, KorePattern
     } else {
         let free = walk_free(th, p);
         let bearing = List::filter(pairs, |(k, _)| match named_variable(th, k) {
-            Option::Some(x) => has_str(free, x),
+            Option::Some(x) => has(free, x),
             Option::None => true,
         });
         let entries = List::filter_map(bearing, |(k, v)| entry_of(th, k, v));
@@ -463,12 +454,16 @@ fn subst_pairs(th: Theory, p: KorePattern, pairs: List<(KorePattern, KorePattern
     }
 }
 
-pub fn subst_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: List<KorePattern>) -> JwOut {
+pub fn subst_hook(th: Theory, f: Str, hs: List<KoreSort>, args: List<KorePattern>) -> JwOut {
     if kvar_sorts(th) == [] {
         JwOut::Unknown
     } else {
         let place = match args {
-            [p, ..] => if middle_binder(th, p) { "binder-middle-variable-position" } else { "substitution-variable-position" },
+            [p, ..] => if middle_binder(th, p) {
+                "binder-middle-variable-position"
+            } else {
+                "substitution-variable-position"
+            },
             _ => "substitution-variable-position",
         };
         match (subst_ready(th, f, hs), args) {
@@ -476,11 +471,11 @@ pub fn subst_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: List<K
                 JwOut::Unknown
             } else if position_unread(th, place) {
                 ticket(place)
-            } else if world_holds(th, place, "position-rest") {
+            } else if reading_is(th, place, "position-rest") {
                 JwOut::Unknown
             } else if variable_first(th, place) {
                 subst_pairs(th, p, [(a, b)])
-            } else if world_holds(th, place, "variable-last") {
+            } else if reading_is(th, place, "variable-last") {
                 subst_pairs(th, p, [(b, a)])
             } else {
                 ticket(place)
@@ -505,7 +500,7 @@ pub partial fn jw_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: L
     if json_key(key) {
         json_hook(th, key, f, hs, args)
     } else if subst_key(key) {
-        subst_hook(th, key, f, hs, args)
+        subst_hook(th, f, hs, args)
     } else if world_key(key) {
         world_hook(th, key, f, args)
     } else {

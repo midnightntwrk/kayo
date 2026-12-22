@@ -1,9 +1,10 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
-import signature::{SymInfo, bare_attr, distinct_vars, has, has_attr, lit_body, simplification_attr};
-import theory::{Eqn, Theory, apart_heads, direct_children, edge_image, injective_app, one_value_app};
-import overload::{Inverse, Link, Overloads, args_of, attr_names, attr_pairs, link_key, no_overloads, overload_link, plain_sig, plain_result};
+import signature::{SymInfo, bare, distinct_vars, has, has_attr, lit_body, simplification_attr};
+import theory::{Eqn, Theory, apart_heads, direct_children, edge_image, flatten_and, injective_app, one_value_app, open_sort, stated_body};
+import overload::{Inverse, Link, Overloads, args_of, attr_names, attr_pairs, link_key, no_overloads, overload_link, plain_result, plain_sig};
 import validate::{references};
 import builtins_int::{int_literal};
+import values::{has_kore_sort};
 
 pub enum Meet {
     At(List<KoreSort>),
@@ -11,16 +12,12 @@ pub enum Meet {
     Unknown,
 }
 
-fn sort_listed(xs: List<KoreSort>, s: KoreSort) -> Bool {
-    List::fold(xs, false, |acc, x| acc || x == s)
-}
-
 partial fn grow_up(edges: List<(KoreSort, KoreSort)>, frontier: List<KoreSort>, seen: List<KoreSort>) -> List<KoreSort> {
     match frontier {
         [] => seen,
         [x, rest @ ..] => {
             let fresh = List::fold(edges, [], |acc, (a, b)| match edge_image(a, b, x) {
-                Option::Some(up) => if sort_listed(seen, up) || sort_listed(acc, up) {
+                Option::Some(up) => if has_kore_sort(seen, up) || has_kore_sort(acc, up) {
                     acc
                 } else {
                     List::push(acc, up)
@@ -32,19 +29,12 @@ partial fn grow_up(edges: List<(KoreSort, KoreSort)>, frontier: List<KoreSort>, 
     }
 }
 
-partial fn sort_open(s: KoreSort) -> Bool {
-    match s {
-        KoreSort::Var(_) => true,
-        KoreSort::App(_, xs) => List::fold(xs, false, |acc, x| acc || sort_open(x)),
-    }
-}
-
 fn edges_open(edges: List<(KoreSort, KoreSort)>) -> Bool {
-    List::fold(edges, false, |acc, (a, b)| acc || sort_open(a) || sort_open(b))
+    List::fold(edges, false, |acc, (a, b)| acc || open_sort(a) || open_sort(b))
 }
 
 fn sort_beneath(edges: List<(KoreSort, KoreSort)>, lo: KoreSort, hi: KoreSort) -> Bool {
-    lo != hi && sort_listed(grow_up(edges, [lo], [lo]), hi)
+    lo != hi && has_kore_sort(grow_up(edges, [lo], [lo]), hi)
 }
 
 fn has_above(edges: List<(KoreSort, KoreSort)>, s: KoreSort) -> Bool {
@@ -52,7 +42,7 @@ fn has_above(edges: List<(KoreSort, KoreSort)>, s: KoreSort) -> Bool {
 }
 
 fn lower_bounds(edges: List<(KoreSort, KoreSort)>, a: KoreSort, b: KoreSort) -> List<KoreSort> {
-    List::fold(edges, [], |acc, (x, _)| if !sort_listed(acc, x) && sort_beneath(edges, x, a) && sort_beneath(edges, x, b) {
+    List::fold(edges, [], |acc, (x, _)| if !has_kore_sort(acc, x) && sort_beneath(edges, x, a) && sort_beneath(edges, x, b) {
         List::push(acc, x)
     } else {
         acc
@@ -95,9 +85,19 @@ partial fn family_of(pairs: List<(Str, Str)>, todo: List<Str>, seen: List<Str>) 
         [] => seen,
         [m, rest @ ..] => {
             let fresh = List::fold(pairs, [], |acc, (a, b)| {
-                let other = if a == m { Option::Some(b) } else if b == m { Option::Some(a) } else { Option::None };
+                let other = if a == m {
+                    Option::Some(b)
+                } else if b == m {
+                    Option::Some(a)
+                } else {
+                    Option::None
+                };
                 match other {
-                    Option::Some(x) => if has(seen, x) || has(acc, x) { acc } else { List::push(acc, x) },
+                    Option::Some(x) => if has(seen, x) || has(acc, x) {
+                        acc
+                    } else {
+                        List::push(acc, x)
+                    },
                     Option::None => acc,
                 }
             });
@@ -126,7 +126,11 @@ fn app_spot(syms: Map<Str, SymInfo>, f: Str, ss: List<KoreSort>) -> Spot {
     match Map::get(syms, f) {
         Option::Some(SymInfo::Sym([], _, r)) => Spot::Sort(r),
         Option::Some(SymInfo::Sym([_, _], _, _)) => match ss {
-            [_, hi] => if f == "inj" { Spot::Sort(hi) } else { Spot::Anywhere },
+            [_, hi] => if f == "inj" {
+                Spot::Sort(hi)
+            } else {
+                Spot::Anywhere
+            },
             _ => Spot::Anywhere,
         },
         _ => Spot::Anywhere,
@@ -244,7 +248,7 @@ fn covers_sort(syms: Map<Str, SymInfo>, marked: Set<Str>, edges: List<(KoreSort,
     let gens = generators(ds);
     List::fold(Map::entries(syms), true, |acc, (f, info)| acc && match info {
         SymInfo::Sym([], _, r) => r != s || !Set::contains(marked, f) || generates(gens, f, []),
-        SymInfo::Sym(_, _, r) => !Set::contains(marked, f) || !sort_open(r),
+        SymInfo::Sym(_, _, r) => !Set::contains(marked, f) || !open_sort(r),
     }) && List::fold(edges, true, |acc, (lo, hi)| acc && (hi != s || generates(gens, "inj", [lo, s]) || List::fold(gens, false, |hit, (g, gs)| hit || match gs {
         [mid, top] => g == "inj" && top == s && sort_beneath(edges, lo, mid) && sort_beneath(edges, mid, s),
         _ => false,
@@ -300,13 +304,6 @@ struct Written {
     spots: List<Spot>,
 }
 
-partial fn beneath_foralls(p: KorePattern) -> KorePattern {
-    match p {
-        KorePattern::Forall(_, _, x) => beneath_foralls(x),
-        _ => p,
-    }
-}
-
 partial fn bare_side(p: KorePattern) -> KorePattern {
     match p {
         KorePattern::And(_, xs) => match List::filter(xs, |x| !nothing_asked([x])) {
@@ -317,18 +314,10 @@ partial fn bare_side(p: KorePattern) -> KorePattern {
     }
 }
 
-partial fn premise_atoms(p: KorePattern) -> List<KorePattern> {
-    match p {
-        KorePattern::And(_, xs) => List::fold(xs, [], |acc, x| List::concat(acc, premise_atoms(x))),
-        KorePattern::Top(_) => [],
-        _ => [p],
-    }
-}
-
 fn inverse_parts(p: KorePattern) -> Option<(Str, KorePattern, KorePattern)> {
     match p {
         KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, [], [x])), b) => Option::Some((f, x, bare_side(b))),
-        KorePattern::Implies(_, req, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, [], [x])), b)) => match premise_atoms(req) {
+        KorePattern::Implies(_, req, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, [], [x])), b)) => match flatten_and(req) {
             [] => Option::Some((f, x, bare_side(b))),
             [KorePattern::In(_, _, y, image)] => if x == y {
                 Option::Some((f, image, bare_side(b)))
@@ -343,14 +332,14 @@ fn inverse_parts(p: KorePattern) -> Option<(Str, KorePattern, KorePattern)> {
     }
 }
 
-fn left_inverse(syms: Map<Str, SymInfo>, funcs: Set<Str>, named: Set<Str>, edges: List<(KoreSort, KoreSort)>, ss: List<KoreSentence>, p: KorePattern) -> Bool {
+fn left_inverse(funcs: Set<Str>, named: Set<Str>, edges: List<(KoreSort, KoreSort)>, ss: List<KoreSentence>, p: KorePattern) -> Bool {
     match inverse_parts(p) {
         Option::Some((f, KorePattern::App(KoreApp::App("inj", [lo, hi], [x])), k)) => x == k && Set::contains(funcs, f) && !Set::contains(named, f) && (match k {
             KorePattern::ElemVar(_) => true,
             _ => false,
         }) && sort_beneath(edges, lo, hi) && !sort_beneath(edges, hi, lo) && !edges_open(edges) && List::fold(ss, true, |acc, s| acc && match s {
             KoreSentence::Axiom(_, KorePattern::Rewrites(_, _, _), _) => true,
-            KoreSentence::Axiom(_, body, attrs) => simplification_attr(attrs) || !has(references(body), f) || one_value_app(beneath_foralls(body)) != Option::None || inverse_parts(beneath_foralls(body)) == inverse_parts(p),
+            KoreSentence::Axiom(_, body, attrs) => simplification_attr(attrs) || !has(references(body), f) || one_value_app(stated_body(body)) != Option::None || inverse_parts(stated_body(body)) == inverse_parts(p),
             _ => true,
         }),
         _ => false,
@@ -362,8 +351,8 @@ fn written_facts(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>,
     List::fold(ss, new Written { names: Set::empty(), spots: [] }, |acc, s| match s {
         KoreSentence::Axiom(_, KorePattern::Rewrites(_, _, _), _) => acc,
         KoreSentence::Axiom(_, body, attrs) => {
-            let p = beneath_foralls(body);
-            let plain = simplification_attr(attrs) || no_equation(p) || left_inverse(syms, funcs, named, edges, ss, p) || overload_link(syms, funcs, hooks, p, attrs) != Link::Unlinked || match p {
+            let p = stated_body(body);
+            let plain = simplification_attr(attrs) || no_equation(p) || left_inverse(funcs, named, edges, ss, p) || overload_link(syms, funcs, hooks, p, attrs) != Link::Unlinked || match p {
                 KorePattern::Or(t, _) => covers_sort(syms, marked, edges, t, disjuncts(p)),
                 KorePattern::Top(_) => true,
                 _ => false,
@@ -381,7 +370,7 @@ fn written_facts(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>,
 fn spot_hits(cone: List<KoreSort>, x: Spot) -> Bool {
     match x {
         Spot::Anywhere => true,
-        Spot::Sort(s) => sort_open(s) || sort_listed(cone, s),
+        Spot::Sort(s) => open_sort(s) || has_kore_sort(cone, s),
     }
 }
 
@@ -411,8 +400,16 @@ fn times_factor(hooks: Map<Str, Str>, e: Eqn) -> Option<Int> {
             Option::None
         } else {
             match (a, b) {
-                (KorePattern::Dv(_, raw), KorePattern::ElemVar(w)) => if v == w { int_literal(lit_body(raw)) } else { Option::None },
-                (KorePattern::ElemVar(w), KorePattern::Dv(_, raw)) => if v == w { int_literal(lit_body(raw)) } else { Option::None },
+                (KorePattern::Dv(_, raw), KorePattern::ElemVar(w)) => if v == w {
+                    int_literal(lit_body(raw))
+                } else {
+                    Option::None
+                },
+                (KorePattern::ElemVar(w), KorePattern::Dv(_, raw)) => if v == w {
+                    int_literal(lit_body(raw))
+                } else {
+                    Option::None
+                },
                 _ => Option::None,
             }
         },
@@ -422,7 +419,7 @@ fn times_factor(hooks: Map<Str, Str>, e: Eqn) -> Option<Int> {
 
 fn two_generators(ss: List<KoreSentence>, q: Str, lo: KoreSort, hi: KoreSort) -> Bool {
     List::fold(ss, false, |acc, s| acc || match s {
-        KoreSentence::Axiom(_, body, attrs) => !simplification_attr(attrs) && match beneath_foralls(body) {
+        KoreSentence::Axiom(_, body, attrs) => !simplification_attr(attrs) && match stated_body(body) {
             KorePattern::Or(t, ds) => {
                 let real = disjuncts(KorePattern::Or(t, ds));
                 let gens = generators(real);
@@ -435,22 +432,43 @@ fn two_generators(ss: List<KoreSentence>, q: Str, lo: KoreSort, hi: KoreSort) ->
 }
 
 fn only_generators(ss: List<KoreSentence>, named: Set<Str>, q: Str, lo: KoreSort, hi: KoreSort, edges: List<(KoreSort, KoreSort)>) -> Bool {
-    List::fold(edges, true, |acc, (a, b)| acc && !sort_open(b) && (b != hi || a == lo)) && List::fold(ss, true, |acc, s| acc && match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, r, attrs) => n == q || (r != hi && !sort_open(r)) || (has_attr(attrs, "sortInjection") && !has_attr(attrs, "constructor") && !Set::contains(named, n)) || (has_attr(attrs, "function") && !has_attr(attrs, "constructor") && !has_attr(attrs, "sortInjection") && !Set::contains(named, n)),
-        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, r, attrs) => (r != hi && !sort_open(r)) || (has_attr(attrs, "function") && !has_attr(attrs, "constructor") && !Set::contains(named, n)),
+    List::fold(edges, true, |acc, (a, b)| acc && !open_sort(b) && (b != hi || a == lo)) && List::fold(ss, true, |acc, s| acc && match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, r, attrs) => n == q || (r != hi && !open_sort(r)) || (has_attr(attrs, "sortInjection") && !has_attr(attrs, "constructor") && !Set::contains(named, n)) || (has_attr(attrs, "function") && !has_attr(attrs, "constructor") && !has_attr(attrs, "sortInjection") && !Set::contains(named, n)),
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, r, attrs) => (r != hi && !open_sort(r)) || (has_attr(attrs, "function") && !has_attr(attrs, "constructor") && !Set::contains(named, n)),
         _ => true,
     })
 }
 
-fn inverse_of(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>, sort_hooks: Map<Str, Str>, named: Set<Str>, edges: List<(KoreSort, KoreSort)>, eqns: Map<Str, List<Eqn>>, ss: List<KoreSentence>, body: KorePattern, attrs: List<KoreApp>) -> Option<(Str, Inverse)> {
+fn inverse_of(
+    syms: Map<Str, SymInfo>,
+    funcs: Set<Str>,
+    hooks: Map<Str, Str>,
+    sort_hooks: Map<Str, Str>,
+    named: Set<Str>,
+    edges: List<(KoreSort, KoreSort)>,
+    eqns: Map<Str, List<Eqn>>,
+    ss: List<KoreSentence>,
+    body: KorePattern,
+    attrs: List<KoreApp>,
+) -> Option<(Str, Inverse)> {
     match (overload_link(syms, funcs, hooks, body, attrs), body) {
-        (Link::Function(q, p), KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(_, _, [KorePattern::App(KoreApp::App(_, [lo, hi], [_]))])), KorePattern::App(KoreApp::App(_, [lo2, hi2], _)))) => match (lo, Map::get_or(eqns, p, [])) {
+        (Link::Function(q, p), KorePattern::Equals(
+            _,
+            _,
+            KorePattern::App(KoreApp::App(_, _, [KorePattern::App(KoreApp::App(_, [lo, hi], [_]))])),
+            KorePattern::App(KoreApp::App(_, [lo2, hi2], _)),
+        )) => match (lo, Map::get_or(eqns, p, [])) {
             (KoreSort::App(n, []), [e]) => if lo == lo2 && hi == hi2 && Map::get(sort_hooks, n) == Option::Some("INT.Int") {
                 match times_factor(hooks, e) {
                     Option::Some(c) => if c == 0 {
                         Option::None
                     } else {
-                        Option::Some((q, new Inverse { lower: lo, upper: hi, factor: c, generated: !literal_sort(ss, hi) && two_generators(ss, q, lo, hi) && only_generators(ss, named, q, lo, hi, edges) }))
+                        Option::Some((q, new Inverse {
+                            lower: lo,
+                            upper: hi,
+                            factor: c,
+                            generated: !literal_sort(ss, hi) && two_generators(ss, q, lo, hi) && only_generators(ss, named, q, lo, hi, edges),
+                        }))
                     },
                     Option::None => Option::None,
                 }
@@ -472,7 +490,7 @@ partial fn commute_up(axioms: List<(Str, Str)>, syms: Map<Str, SymInfo>, own: Se
 
 fn commuting_members(ss: List<KoreSentence>, syms: Map<Str, SymInfo>, axioms: List<(Str, Str)>, laws: Set<Str>) -> Set<Str> {
     let own = List::fold(ss, Set::empty(), |acc, s| match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, []), args, r, attrs) => if args == [r, r] && bare_attr(attrs, "comm") && !has_attr(attrs, "assoc") && !has_attr(attrs, "idem") && !has_attr(attrs, "unit") {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, []), args, r, attrs) => if args == [r, r] && bare(attrs, "comm") && !has_attr(attrs, "assoc") && !has_attr(attrs, "idem") && !has_attr(attrs, "unit") {
             Set::insert(acc, n)
         } else {
             acc
@@ -498,7 +516,15 @@ fn table_of(xs: List<Str>) -> Set<Str> {
     List::fold(xs, Set::empty(), |acc, x| Set::insert(acc, x))
 }
 
-fn overload_table(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>, sort_hooks: Map<Str, Str>, edges: List<(KoreSort, KoreSort)>, eqns: Map<Str, List<Eqn>>, ss: List<KoreSentence>) -> Overloads {
+fn overload_table(
+    syms: Map<Str, SymInfo>,
+    funcs: Set<Str>,
+    hooks: Map<Str, Str>,
+    sort_hooks: Map<Str, Str>,
+    edges: List<(KoreSort, KoreSort)>,
+    eqns: Map<Str, List<Eqn>>,
+    ss: List<KoreSentence>,
+) -> Overloads {
     let written = List::fold(ss, [], |acc, s| match s {
         KoreSentence::Axiom(_, body, attrs) => match attr_pairs(attrs) {
             [] => acc,
@@ -520,12 +546,20 @@ fn overload_table(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>
             _ => acc,
         });
         let members = List::fold(List::concat(axioms, tops), Set::empty(), |acc, (a, b)| Set::insert(Set::insert(acc, a), b));
-        let names = List::filter_map(Map::entries(syms), |(n, _)| if Set::contains(members, n) { Option::Some(n) } else { Option::None });
+        let names = List::filter_map(Map::entries(syms), |(n, _)| if Set::contains(members, n) {
+            Option::Some(n)
+        } else {
+            Option::None
+        });
         let all_read = List::fold(pairs, true, |acc, (a, b)| acc && Set::contains(members, a) && Set::contains(members, b));
         let parametric = edges_open(edges);
         let shapes = List::map(names, |n| {
             let fam = family_of(pairs, [n], [n]);
-            (n, fam, if all_read && !parametric { family_meets(edges, syms, fam) } else { Option::None })
+            (n, fam, if all_read && !parametric {
+                family_meets(edges, syms, fam)
+            } else {
+                Option::None
+            })
         });
         let facts = written_facts(syms, funcs, hooks, named, edges, ss);
         let laws = law_marked(ss);
@@ -537,19 +571,43 @@ fn overload_table(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>
             links: List::fold(axioms, Set::empty(), |acc, (q, p)| Set::insert(acc, link_key(q, p))),
             parents: List::fold(axioms, Map::empty(), |acc, (q, p)| {
                 let old = Map::get_or(acc, p, []);
-                if has(old, q) { acc } else { Map::insert(acc, p, List::push(old, q)) }
+                if has(old, q) {
+                    acc
+                } else {
+                    Map::insert(acc, p, List::push(old, q))
+                }
             }),
-            closed: table_of(List::filter_map(shapes, |(n, _, m)| if m == Option::Some(true) { Option::Some(n) } else { Option::None })),
-            open: table_of(List::filter_map(shapes, |(n, _, m)| if m == Option::Some(false) { Option::Some(n) } else { Option::None })),
-            clean: table_of(List::filter_map(shapes, |(n, fam, _)| if clean_family(syms, reach, facts, fam) { Option::Some(n) } else { Option::None })),
+            closed: table_of(List::filter_map(shapes, |(n, _, m)| if m == Option::Some(true) {
+                Option::Some(n)
+            } else {
+                Option::None
+            })),
+            open: table_of(List::filter_map(shapes, |(n, _, m)| if m == Option::Some(false) {
+                Option::Some(n)
+            } else {
+                Option::None
+            })),
+            clean: table_of(List::filter_map(shapes, |(n, fam, _)| if clean_family(syms, reach, facts, fam) {
+                Option::Some(n)
+            } else {
+                Option::None
+            })),
             commuting: commuting_members(ss, syms, axioms, laws),
-            lawful: table_of(List::filter_map(shapes, |(n, fam, _)| if List::fold(fam, false, |acc, m| acc || Set::contains(laws, m)) { Option::Some(n) } else { Option::None })),
+            lawful: table_of(List::filter_map(shapes, |(n, fam, _)| if List::fold(fam, false, |acc, m| acc || Set::contains(laws, m)) {
+                Option::Some(n)
+            } else {
+                Option::None
+            })),
             fn_heads: List::fold(written, Set::empty(), |acc, (body, attrs, _)| match overload_link(syms, funcs, hooks, body, attrs) {
                 Link::Function(q, _) => Set::insert(acc, q),
                 _ => acc,
             }),
             inverse: List::fold(written, Map::empty(), |acc, (body, attrs, _)| match inverse_of(syms, funcs, hooks, sort_hooks, named, edges, eqns, ss, body, attrs) {
-                Option::Some((q, v)) => if Map::contains(acc, q) { Map::insert(acc, q, new Inverse { ..v, factor: 0 }) } else { Map::insert(acc, q, v) },
+                Option::Some((q, v)) => if Map::contains(acc, q) {
+                    Map::insert(acc, q, new Inverse { ..v, factor: 0 })
+                } else {
+                    Map::insert(acc, q, v)
+                },
                 Option::None => acc,
             }),
             marked: Set::empty(),

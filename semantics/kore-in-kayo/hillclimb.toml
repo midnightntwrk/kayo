@@ -1216,6 +1216,11 @@ file = "corpus/smoke/run-explicit-texts-t410.kore"
 expect = "ok:open:[kk:t410-two-priority-attributes]"
 
 [[program]]
+id = "open-t410-constructors-explicit"
+file = "corpus/smoke/open-t410-constructors-explicit.kore"
+expect = "ok:open:[kk:t410-two-priority-attributes]"
+
+[[program]]
 id = "undetermined-c402-setvar-rhs-both-sides"
 file = "corpus/smoke/undetermined-c402-setvar-rhs-both-sides.kore"
 expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)"
@@ -2203,7 +2208,7 @@ expect = "ok:finals:[Lbltwo{}()]"
 [[program]]
 id = "run-default-c12306-step-function-variable-unstated-meet"
 file = "corpus/smoke/run-default-c12306-step-function-variable-unstated-meet.kore"
-expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lblb{}()),\\exists{SortT{}}(X:SortS{},Lblst{}(Lblf{}(X:SortS{})))))), \\and{SortT{}}(Lblst{}(Lblb{}()),\\not{SortT{}}(\\exists{SortT{}}(X:SortS{},Lblst{}(Lblf{}(X:SortS{})))))]"
+expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lblb{}()),\\exists{SortT{}}(VarAlpha0:SortS{},Lblst{}(Lblf{}(VarAlpha0:SortS{})))))), \\and{SortT{}}(Lblst{}(Lblb{}()),\\not{SortT{}}(\\exists{SortT{}}(VarAlpha0:SortS{},Lblst{}(Lblf{}(VarAlpha0:SortS{})))))]"
 
 [[program]]
 id = "run-default-c12406-attr-form-rule-marks-twin"
@@ -2775,7 +2780,7 @@ rules = ["fn::resolve_priority", "fn::choose", "fn::outcome", "fn::apply_functio
 id = "p2:open-points"
 category = "P2 Rewriting"
 description = "Explicit mode leaves the priority and blocking open points open (`t03`, `t409`, `t410`, `t424`, `t425`)"
-cases = ["open-t03-explicit", "open-t409-explicit", "run-explicit-texts-t410", "open-t424-texts-explicit", "open-t425-texts-explicit"]
+cases = ["open-t03-explicit", "open-t409-explicit", "run-explicit-texts-t410", "open-t410-constructors-explicit", "open-t424-texts-explicit", "open-t425-texts-explicit"]
 
 [[obligation]]
 id = "p2:default-explicit-parting"
@@ -2988,7 +2993,7 @@ id = "hook:rangemap"
 category = "Builtin Hooks"
 description = "`RANGEMAP` `lookup`, `find_range`, `in_keys`, `keys_list` and their `t355`, `t359`, `t469`, `t717` points"
 cases = ["hook-rangemap-c1400-rangebuf-rangemap-in-keys-or-default", "hook-rangemap-c1401-rangebuf-rangemap-lookup-find-range", "hook-rangemap-c1413-range5-rangemap-keys-lists", "m4d-rangemap-t355-concat-overlap", "m4d-rangemap-t359-remove", "m4d-rangemap-t469-merged-find-range", "m4d-rangemap-t717-remove-improper"]
-rules = ["fn::range_hook", "fn::span_apart", "fn::cut_low", "fn::cut_high"]
+rules = ["fn::range_hook", "fn::span_apart", "fn::int_min", "fn::int_max"]
 
 [[obligation]]
 id = "hook:json"
@@ -3072,7 +3077,7 @@ id = "match:list-frames"
 category = "Matching"
 description = "A list pattern with frames matches in every split"
 cases = ["run-default-c1909-kdlistpat-t38-list-two-frames", "run-default-c1904-kdlistpat-t38-list-head-beside-frame", "run-default-c1905-kdlistpat-t38-list-tail-beside-frame", "run-default-c1906-kdlistpat-t38-list-empty-frame"]
-rules = ["fn::match_seq", "fn::seq_splits", "fn::is_frame"]
+rules = ["fn::match_seq", "fn::seq_splits", "fn::is_elem_var"]
 
 [[obligation]]
 id = "match:bag-frames"

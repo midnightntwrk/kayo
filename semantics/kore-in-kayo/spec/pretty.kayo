@@ -1,4 +1,4 @@
-import ast::{KoreApp, KoreElemVar, KoreEnd, KoreMode, KorePattern, KoreReading, KoreSetVar, KoreSort};
+import ast::{KoreApp, KoreElemVar, KoreEnd, KorePattern, KoreSetVar, KoreSort};
 import helpers::{join, sort_uniq};
 
 const HEX_DIGITS: Str = "0123456789abcdef";
@@ -267,23 +267,6 @@ pub partial fn print_pat(p: KorePattern) -> Str {
         KorePattern::LeftAssoc(a) => "\\left-assoc{}(" ++ print_app(a) ++ ")",
         KorePattern::RightAssoc(a) => "\\right-assoc{}(" ++ print_app(a) ++ ")",
     }
-}
-
-pub fn print_mode(m: KoreMode) -> Str {
-    match m {
-        KoreMode::Default => "#default",
-        KoreMode::Explicit => "#explicit",
-    }
-}
-
-pub fn print_reading(r: KoreReading) -> Str {
-    match r {
-        KoreReading::Reading(k, v) => print_lit(k) ++ "=" ++ print_lit(v),
-    }
-}
-
-pub fn print_readings(rs: List<KoreReading>) -> Str {
-    "(" ++ join(List::map(rs, |r| print_reading(r)), ",") ++ ")"
 }
 
 pub fn bracket_list(xs: List<Str>) -> Str {

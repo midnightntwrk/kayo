@@ -3,6 +3,7 @@ import signature::{SymInfo, lit_body, subst_sort};
 import builtins_int::{Answer, HVal, bool_literal, bool_text, int_family, int_literal};
 import builtins_text::{decode_text, encode_text, text_family, text_signature};
 import builtins_bytes::{ENDIANNESS, SIGNEDNESS, bytes_family, bytes_signature};
+import values::{dv_quoted};
 
 pub const INT: Str = "INT.Int";
 
@@ -193,14 +194,10 @@ pub fn read_values(reads: List<Arg>) -> List<HVal> {
     })
 }
 
-fn quoted(text: Str) -> Str {
-    "\"" ++ text ++ "\""
-}
-
 pub fn encode(r: KoreSort, v: HVal) -> KorePattern {
     match v {
-        HVal::I(n) => KorePattern::Dv(r, quoted(Int::to_str(n))),
-        HVal::B(b) => KorePattern::Dv(r, quoted(bool_text(b))),
+        HVal::I(n) => KorePattern::Dv(r, dv_quoted(Int::to_str(n))),
+        HVal::B(b) => KorePattern::Dv(r, dv_quoted(bool_text(b))),
         _ => KorePattern::Dv(r, encode_text(v)),
     }
 }
@@ -225,7 +222,11 @@ pub partial fn settle(readings: Map<Str, Str>, a: Answer) -> Answer {
                 },
             }) {
                 Option::Some(v) => settle(readings, v),
-                Option::None => if r == "no-value" || r == "letter" { Answer::NoValue } else { Answer::Ticket("reading:" ++ param) },
+                Option::None => if r == "no-value" || r == "letter" {
+                    Answer::NoValue
+                } else {
+                    Answer::Ticket("reading:" ++ param)
+                },
             },
             Option::None => Answer::Ticket("reading:" ++ param),
         },
@@ -253,7 +254,17 @@ fn family(key: Str, vs: List<HVal>) -> Option<Answer> {
     }
 }
 
-pub fn call_hook(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>, sort_hooks: Map<Str, Str>, readings: Map<Str, Str>, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookResult {
+pub fn call_hook(
+    syms: Map<Str, SymInfo>,
+    funcs: Set<Str>,
+    hooks: Map<Str, Str>,
+    sort_hooks: Map<Str, Str>,
+    readings: Map<Str, Str>,
+    key: Str,
+    f: Str,
+    ss: List<KoreSort>,
+    args: List<KorePattern>,
+) -> HookResult {
     match (Map::get(syms, f), hook_signature(key)) {
         (Option::Some(info), Option::Some((ws, _))) => if !signature_passes(sort_hooks, info, key) {
             HookResult::Unsupported("hook")
@@ -263,7 +274,11 @@ pub fn call_hook(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>,
             };
             let reads = read_typed(funcs, hooks, sort_hooks, ws, args);
             match summarize(reads) {
-                Arg::NoDv => HookResult::Unsupported(if silent_enum(funcs, hooks, ws, args) { "bytes-enum" } else { arg_ticket(key) }),
+                Arg::NoDv => HookResult::Unsupported(if silent_enum(funcs, hooks, ws, args) {
+                    "bytes-enum"
+                } else {
+                    arg_ticket(key)
+                }),
                 Arg::Held => HookResult::Held,
                 Arg::Read(_) => match family(key, read_values(reads)) {
                     Option::Some(a) => answer_result(r, settle(readings, a)),

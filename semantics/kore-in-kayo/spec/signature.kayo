@@ -313,10 +313,12 @@ pub fn app_name(a: KoreApp) -> Str {
 }
 
 pub fn has_attr(attrs: List<KoreApp>, key: Str) -> Bool {
-    List::fold(attrs, false, |acc, a| acc || app_name(a) == key)
+    List::fold(attrs, false, |acc, a| acc || match a {
+        KoreApp::App(n, _, _) => n == key,
+    })
 }
 
-pub fn bare_attr(attrs: List<KoreApp>, name: Str) -> Bool {
+pub fn bare(attrs: List<KoreApp>, name: Str) -> Bool {
     List::fold(attrs, false, |acc, a| acc || match a {
         KoreApp::App(n, [], []) => n == name,
         _ => false,
@@ -344,7 +346,11 @@ pub fn lit_body(raw: Str) -> Str {
 fn all_digits_from(s: Str, i: U64) -> Bool {
     match Str::byte_at(s, i) {
         Option::None => true,
-        Option::Some(b) => b >= 48 && b <= 57 && all_digits_from(s, i + 1),
+        Option::Some(b) => if b >= 48 && b <= 57 {
+            all_digits_from(s, i + 1)
+        } else {
+            false
+        },
     }
 }
 

@@ -1,4 +1,4 @@
-import builtins_int::{Answer, HVal, int_literal, ival, pick};
+import builtins_int::{Answer, HVal, int_literal, int_min, ival, pick};
 import pretty::{codes_lit, lit_codes};
 
 pub const STRING: Str = "STRING.String";
@@ -116,14 +116,6 @@ pub fn slice_codes(s: List<Int>, b: Int, e: Int) -> List<Int> {
     prefix_of(suffix_from(s, b), e - b)
 }
 
-pub fn smin(a: Int, b: Int) -> Int {
-    if a <= b {
-        a
-    } else {
-        b
-    }
-}
-
 fn str_val(s: List<Int>) -> Answer {
     Answer::Val(HVal::S(s))
 }
@@ -138,7 +130,7 @@ pub fn substr_answer(s: List<Int>, b: Int, e: Int) -> Answer {
     } else if b == e {
         str_val([])
     } else if b < 0 {
-        pick("substr-negative-start", "characters-in-range", str_val(prefix_of(s, smin(e, n))))
+        pick("substr-negative-start", "characters-in-range", str_val(prefix_of(s, int_min(e, n))))
     } else if e > n {
         pick("substr-end-past-length", "characters-in-range", str_val(suffix_from(s, b)))
     } else {
@@ -324,7 +316,7 @@ fn rfind_answer(s: List<Int>, t: List<Int>, i: Int) -> Answer {
     } else if size(t) == 0 {
         direction(n, i, i)
     } else {
-        direction(last_up_to(s, t, 0, 0 - 1, n), last_up_to(s, t, 0, 0 - 1, smin(i, n)), i)
+        direction(last_up_to(s, t, 0, 0 - 1, n), last_up_to(s, t, 0, 0 - 1, int_min(i, n)), i)
     }
 }
 
@@ -335,7 +327,7 @@ fn rfind_char_answer(s: List<Int>, t: List<Int>, i: Int) -> Answer {
     } else if i < 0 {
         pick("rfind-below-zero", "bound-at-or-before", ival(0 - 1))
     } else {
-        direction(char_last_up_to(s, t, n - 1), char_last_up_to(s, t, smin(i, n - 1)), i)
+        direction(char_last_up_to(s, t, n - 1), char_last_up_to(s, t, int_min(i, n - 1)), i)
     }
 }
 
@@ -385,7 +377,15 @@ pub fn ord_answer(s: List<Int>) -> Answer {
 }
 
 fn ascii_text(s: List<Int>) -> Str {
-    List::fold(s, "", |acc, c| acc ++ (if c >= 48 && c <= 57 { Int::to_str(c - 48) } else if c == 43 { "+" } else if c == 45 { "-" } else { "?" }))
+    List::fold(s, "", |acc, c| acc ++ (if c >= 48 && c <= 57 {
+        Int::to_str(c - 48)
+    } else if c == 43 {
+        "+"
+    } else if c == 45 {
+        "-"
+    } else {
+        "?"
+    }))
 }
 
 #[decreases(Str::len(t) - i)]
@@ -435,7 +435,11 @@ pub fn base2string_answer(i: Int, b: Int) -> Answer {
     if !radix_in(b) {
         Answer::NoValue
     } else {
-        let mag = base_digits(if i < 0 { 0 - i } else { i }, b, []);
+        let mag = base_digits(if i < 0 {
+            0 - i
+        } else {
+            i
+        }, b, []);
         let text = if i < 0 {
             List::concat([45], mag)
         } else {

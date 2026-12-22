@@ -5,6 +5,7 @@ import pretty::{lit_codes};
 import builtins_int::{bool_literal, int_literal};
 import builtins_scalar::{sort_domain};
 import hook_views::{JKEY_SORT, JSONS_SORT, JSON_SORT, ground, named_sort};
+import values::{has_kore_sort};
 
 pub enum JwOut {
     Val(KorePattern),
@@ -289,12 +290,12 @@ pub const LOOSE: Int = 2;
 
 pub const UNRULED: Int = 3;
 
-fn json_holds(th: Theory, key: Str, val: Str) -> Bool {
+pub fn reading_is(th: Theory, key: Str, val: Str) -> Bool {
     reading(th, key) == Option::Some(val)
 }
 
 fn by_id(th: Theory) -> Bool {
-    json_holds(th, "hook-constant-recognition", "by-id")
+    reading_is(th, "hook-constant-recognition", "by-id")
 }
 
 fn kind(th: Theory, g: Str, gs: List<KoreSort>) -> Option<Str> {
@@ -316,17 +317,13 @@ pub fn unhooked(th: Theory, a: KoreSort) -> Bool {
     }
 }
 
-fn sorts_have(xs: List<KoreSort>, s: KoreSort) -> Bool {
-    List::fold(xs, false, |acc, x| acc || x == s)
-}
-
 pub fn above(es: List<(KoreSort, KoreSort)>, a: KoreSort) -> List<KoreSort> {
-    let first = List::fold(es, [], |acc, (x, y)| if x == a && !sorts_have(acc, y) {
+    let first = List::fold(es, [], |acc, (x, y)| if x == a && !has_kore_sort(acc, y) {
         List::push(acc, y)
     } else {
         acc
     });
-    List::fold(es, first, |seen, _| List::fold(es, seen, |acc, (x, y)| if sorts_have(acc, x) && !sorts_have(acc, y) {
+    List::fold(es, first, |seen, _| List::fold(es, seen, |acc, (x, y)| if has_kore_sort(acc, x) && !has_kore_sort(acc, y) {
         List::push(acc, y)
     } else {
         acc
@@ -334,19 +331,19 @@ pub fn above(es: List<(KoreSort, KoreSort)>, a: KoreSort) -> List<KoreSort> {
 }
 
 pub fn below(es: List<(KoreSort, KoreSort)>, a: KoreSort, b: KoreSort) -> Bool {
-    sorts_have(above(es, a), b)
+    has_kore_sort(above(es, a), b)
 }
 
-pub fn json_domain_is(th: Theory, a: KoreSort, d: Str) -> Bool {
+pub fn sort_domain_is(th: Theory, a: KoreSort, d: Str) -> Bool {
     sort_domain(th.sort_hooks, a) == Option::Some(d)
 }
 
 fn text_domain(th: Theory, a: KoreSort) -> Bool {
-    json_domain_is(th, a, "STRING.String")
+    sort_domain_is(th, a, "STRING.String")
 }
 
 fn scalar_domain(th: Theory, a: KoreSort) -> Bool {
-    json_domain_is(th, a, "STRING.String") || json_domain_is(th, a, "INT.Int") || json_domain_is(th, a, "FLOAT.Float") || json_domain_is(th, a, "BOOL.Bool")
+    sort_domain_is(th, a, "STRING.String") || sort_domain_is(th, a, "INT.Int") || sort_domain_is(th, a, "FLOAT.Float") || sort_domain_is(th, a, "BOOL.Bool")
 }
 
 fn constructs(th: Theory, name: Str, a: KoreSort) -> Bool {
@@ -375,7 +372,7 @@ fn library(th: Theory, f: Str, hs: List<KoreSort>) -> Bool {
 }
 
 fn unextended(th: Theory, f: Str, hs: List<KoreSort>) -> Bool {
-    library(th, f, hs) && !loose_subsort(th) && (json_holds(th, "json-subsort-extension", "own-sort-productions") || !inherits(th))
+    library(th, f, hs) && !loose_subsort(th) && (reading_is(th, "json-subsort-extension", "own-sort-productions") || !inherits(th))
 }
 
 fn cast(th: Theory, g: Str, gs: List<KoreSort>) -> Bool {
@@ -387,7 +384,7 @@ fn cast(th: Theory, g: Str, gs: List<KoreSort>) -> Bool {
 
 fn literal_class(th: Theory, a: KoreSort, raw: Str) -> Int {
     let text = lit_body(raw);
-    if text_domain(th, a) || (json_domain_is(th, a, "INT.Int") && int_literal(text) != Option::None) || (json_domain_is(th, a, "BOOL.Bool") && bool_literal(text) != Option::None) {
+    if text_domain(th, a) || (sort_domain_is(th, a, "INT.Int") && int_literal(text) != Option::None) || (sort_domain_is(th, a, "BOOL.Bool") && bool_literal(text) != Option::None) {
         WRITTEN
     } else {
         UNRULED
@@ -486,13 +483,13 @@ pub fn top_class(th: Theory, p: KorePattern) -> Int {
 
 fn ruled(th: Theory, p: KorePattern) -> Bool {
     let c = top_class(th, p);
-    let foreign = json_holds(th, "json2string-non-json-term", "converted");
+    let foreign = reading_is(th, "json2string-non-json-term", "converted");
     if c == WRITTEN {
         true
     } else if c == FOREIGN {
         foreign
     } else if c == LOOSE {
-        foreign && json_holds(th, "json2string-object-non-entry", "converted")
+        foreign && reading_is(th, "json2string-object-non-entry", "converted")
     } else {
         false
     }
@@ -500,7 +497,7 @@ fn ruled(th: Theory, p: KorePattern) -> Bool {
 
 pub partial fn single(th: Theory, p: KorePattern) -> Bool {
     match p {
-        KorePattern::Dv(s, raw) => text_domain(th, s) || (json_domain_is(th, s, "INT.Int") && int_literal(lit_body(raw)) != Option::None) || (json_domain_is(th, s, "BOOL.Bool") && bool_literal(lit_body(raw)) != Option::None),
+        KorePattern::Dv(s, raw) => text_domain(th, s) || (sort_domain_is(th, s, "INT.Int") && int_literal(lit_body(raw)) != Option::None) || (sort_domain_is(th, s, "BOOL.Bool") && bool_literal(lit_body(raw)) != Option::None),
         KorePattern::App(KoreApp::App(f, _, ps)) => Set::contains(th.total, f) && List::fold(ps, true, |acc, x| acc && single(th, x)),
         _ => false,
     }

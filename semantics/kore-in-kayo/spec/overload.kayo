@@ -31,7 +31,21 @@ pub struct Overloads {
 }
 
 pub fn no_overloads() -> Overloads {
-    new Overloads { on: false, named: Set::empty(), members: Set::empty(), links: Set::empty(), parents: Map::empty(), closed: Set::empty(), open: Set::empty(), clean: Set::empty(), lawful: Set::empty(), commuting: Set::empty(), fn_heads: Set::empty(), inverse: Map::empty(), marked: Set::empty() }
+    new Overloads {
+        on: false,
+        named: Set::empty(),
+        members: Set::empty(),
+        links: Set::empty(),
+        parents: Map::empty(),
+        closed: Set::empty(),
+        open: Set::empty(),
+        clean: Set::empty(),
+        lawful: Set::empty(),
+        commuting: Set::empty(),
+        fn_heads: Set::empty(),
+        inverse: Map::empty(),
+        marked: Set::empty(),
+    }
 }
 
 pub fn link_key(wide: Str, narrow: Str) -> Str {
@@ -152,7 +166,11 @@ pub fn cast_up(p: KoreSort, q: KoreSort, t: KorePattern) -> KorePattern {
 
 pub partial fn raised(ps: List<KoreSort>, qs: List<KoreSort>, ts: List<KorePattern>) -> List<KorePattern> {
     match (ps, qs, ts) {
-        ([p, pr @ ..], [q, qr @ ..], [t, tr @ ..]) => List::concat([if p == q { t } else { cast_up(p, q, t) }], raised(pr, qr, tr)),
+        ([p, pr @ ..], [q, qr @ ..], [t, tr @ ..]) => List::concat([if p == q {
+            t
+        } else {
+            cast_up(p, q, t)
+        }], raised(pr, qr, tr)),
         _ => ts,
     }
 }

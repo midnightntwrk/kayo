@@ -1,16 +1,4 @@
-import ast::{
-    KoreApp,
-    KoreDoc,
-    KoreElemVar,
-    KoreHead,
-    KoreMode,
-    KoreModule,
-    KorePattern,
-    KoreReading,
-    KoreSentence,
-    KoreSetVar,
-    KoreSort
-};
+import ast::{KoreApp, KoreDoc, KoreElemVar, KoreHead, KoreMode, KoreModule, KorePattern, KoreReading, KoreSentence, KoreSetVar, KoreSort};
 
 tokens KoreLex {
     #[skip] Ws = "[ \\t\\n\\x0B\\x0C\\r]+",
@@ -104,5 +92,22 @@ pub grammar Kore: KoreLex <-> KoreDoc {
         "\\dv" "{" s:KoreSort "}" "(" KoreString(v) ")" <-> KorePattern::Dv(s, v);
         "\\left-assoc" "{" "}" "(" a:KoreApp ")" <-> KorePattern::LeftAssoc(a);
         "\\right-assoc" "{" "}" "(" a:KoreApp ")" <-> KorePattern::RightAssoc(a);
+    }
+
+    format {
+        blank_line KoreDoc::Def.mods, KoreDoc::Request.mods;
+        line KoreModule::Module.ss;
+
+        in KoreSort, KoreHead {
+            tight_before "{";
+            tight_inside "{" "}";
+        }
+        in KoreApp, KorePattern, KoreSentence {
+            tight_before "{", "(";
+            tight_inside "{" "}";
+        }
+        in KoreElemVar, KoreSetVar {
+            tight_around ":";
+        }
     }
 }

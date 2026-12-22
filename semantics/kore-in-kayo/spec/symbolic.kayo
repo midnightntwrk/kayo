@@ -99,7 +99,7 @@ pub fn with_fresh(p: KorePattern, tied: List<KorePattern>) -> KorePattern {
     })
 }
 
-partial fn bound_over(s: KoreSort, vs: List<KoreElemVar>, p: KorePattern) -> KorePattern {
+pub partial fn bound_over(s: KoreSort, vs: List<KoreElemVar>, p: KorePattern) -> KorePattern {
     match vs {
         [] => p,
         [v, rest @ ..] => KorePattern::Exists(s, v, bound_over(s, rest, p)),
