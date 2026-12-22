@@ -10,14 +10,15 @@ use kayo_check::flow_gate::{
     FlowBoundaryRequest, FlowCase, FlowConfig, FlowDerivationProvider, RuledWhy, Ruling,
     RulingEnd, RulingPattern, RulingPredicate, kast_term_to_ruling_pattern, relative_forward_slash,
 };
-use kayo_check::CheckError;
+use kayo_check::{CacheMode, CheckError};
 use kayo_kore::{Identifier, Pattern, Sentence, Sort, parse_definition, parse_pattern, pattern_to_kast};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::boundary_index::{
     BoundaryIndexOptions, BoundaryVerdict, RuledReason, compute_boundary_snapshot,
     evaluate_boundary,
 };
+use crate::end_shape::KORE_ANSWER_SHAPE;
 
 /// Default `FlowDerivationProvider` implementing KORE-in-K `BOUNDARY`/`OWED`/`RULED` derivation
 /// and `end.toml` / `entry.toml` ruling synthesis.
@@ -118,9 +119,15 @@ impl FlowDerivationProvider for KoreFlowDerivationProvider {
 /// Returns [`CheckError`] on I/O, TOML decode, or malformed ruling/ledger errors.
 pub fn load_kore_flow(manifest_path: &Path) -> Result<FlowConfig, CheckError> {
     FlowConfig::load_with_provider(manifest_path, None, Some(&KoreFlowDerivationProvider))
+        .map(|flow| flow.with_answer_shape(KORE_ANSWER_SHAPE))
 }
 
-/// Loads a KORE-in-K flow manifest with optional CAS directory and full corpus derivation enabled.
+/// Loads a KORE-in-K flow manifest with the caller's resolved CAS directory and full corpus
+/// derivation enabled.
+///
+/// `cas_dir = None` is the caller's decision that caching is off (`--no-cache`, an ephemeral
+/// toolchain, or no user cache directory): it maps to [`CacheMode::Disabled`] and never falls
+/// back to the manifest's `[boundary] cas_dir` or a repository-relative `.kayo/`.
 ///
 /// # Errors
 /// Returns [`CheckError`] on I/O, TOML decode, or malformed ruling/ledger errors.
@@ -128,7 +135,21 @@ pub fn load_kore_flow_with_cas(
     manifest_path: &Path,
     cas_dir: Option<&Path>,
 ) -> Result<FlowConfig, CheckError> {
-    FlowConfig::load_with_provider(manifest_path, cas_dir, Some(&KoreFlowDerivationProvider))
+    let cache = cas_dir.map_or(CacheMode::Disabled, |dir| CacheMode::Dir(dir.to_path_buf()));
+    load_kore_flow_with_cache(manifest_path, &cache)
+}
+
+/// Loads a KORE-in-K flow manifest under an explicit [`CacheMode`] with full corpus derivation
+/// enabled.
+///
+/// # Errors
+/// Returns [`CheckError`] on I/O, TOML decode, or malformed ruling/ledger errors.
+pub fn load_kore_flow_with_cache(
+    manifest_path: &Path,
+    cache: &CacheMode,
+) -> Result<FlowConfig, CheckError> {
+    FlowConfig::load_with_cache(manifest_path, cache, Some(&KoreFlowDerivationProvider))
+        .map(|flow| flow.with_answer_shape(KORE_ANSWER_SHAPE))
 }
 
 fn boundary_status_from_verdict(verdict: BoundaryVerdict) -> BoundaryStatus {
@@ -1117,6 +1138,60 @@ fn build_ruling_from_entry_toml(
     Ok(vec![(case, derived)])
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ReadingBlock {
+    Admissible,
+    RuledInadmissible,
+}
+
+/// Classifies an `[[end]]` block's `readings` the way `end_coherence` does
+/// (`ReadingsTable::check_admissible`), but fails closed instead of dropping the block.
+///
+/// - An ID with no `READINGS` row is a schema error, whatever the end says.
+/// - Two IDs at one open point make the block inadmissible; that is a ruling only when the end
+///   is `unsupported(<inadmissible ticket>)`, and the block is then skipped.
+/// - An end that states the inadmissible ticket over admissible readings is an error.
+fn reading_block_admissibility(
+    reading_ids: &[String],
+    block_end: &DerivedEndSpec,
+    ctx: &EndTomlDerivationContext,
+    block_where: &str,
+) -> Result<ReadingBlock, CheckError> {
+    let mut points: FxHashMap<&str, &str> = FxHashMap::default();
+    let mut shared_point: Option<String> = None;
+    for id in reading_ids {
+        let Some(row) = ctx.readings.get(id) else {
+            let what = if id.contains('#') {
+                "unknown"
+            } else {
+                "malformed"
+            };
+            return Err(CheckError::Serialization(format!(
+                "{block_where}.readings: {what} reading id `{id}`: no READINGS hypothesis row"
+            )));
+        };
+        if let Some(other) = points.insert(row.point.as_str(), id.as_str()) {
+            shared_point.get_or_insert_with(|| {
+                format!("`{other}` and `{id}` share the open point `{}`", row.point)
+            });
+        }
+    }
+    let states_inadmissible =
+        matches!(block_end, DerivedEndSpec::Unsupported(t) if t == &ctx.inadmissible_ticket);
+    match (shared_point, states_inadmissible) {
+        (Some(_), true) => Ok(ReadingBlock::RuledInadmissible),
+        (None, false) => Ok(ReadingBlock::Admissible),
+        (Some(reason), false) => Err(CheckError::Serialization(format!(
+            "{block_where}: readings are inadmissible ({reason}), so the end must be `unsupported = \"{}\"`",
+            ctx.inadmissible_ticket
+        ))),
+        (None, true) => Err(CheckError::Serialization(format!(
+            "{block_where}: end states the inadmissible-readings ticket `{}`, but the readings are admissible",
+            ctx.inadmissible_ticket
+        ))),
+    }
+}
+
 #[inline(never)]
 #[expect(
     clippy::too_many_lines,
@@ -1226,28 +1301,12 @@ fn build_ruling_from_control_or_malformed_end(
             }
         }
 
-        // Skip inadmissible reading blocks (unknown hypothesis or duplicate point).
         let (doc_name, sorted_readings) = if reading_ids.is_empty() {
             ("kore-k.toml".to_owned(), Vec::new())
         } else {
-            let mut seen_points: FxHashSet<&str> = FxHashSet::default();
-            let mut admissible = true;
-            for id in &reading_ids {
-                let Some(row) = ctx.readings.get(id) else {
-                    admissible = false;
-                    break;
-                };
-                if !seen_points.insert(row.point.as_str()) {
-                    admissible = false;
-                    break;
-                }
-            }
-            if !admissible {
-                continue;
-            }
-            if matches!(&block_end, DerivedEndSpec::Unsupported(t) if t == &ctx.inadmissible_ticket)
-            {
-                continue;
+            match reading_block_admissibility(&reading_ids, &block_end, ctx, &block_where)? {
+                ReadingBlock::RuledInadmissible => continue,
+                ReadingBlock::Admissible => {}
             }
             reading_ids.sort();
             let parts: Vec<String> = reading_ids
@@ -1588,6 +1647,94 @@ finals = ["a{}()"]
                 r#"readings{}("kk:t03-applied-rule-blocks#undefined-rhs-does-not-block")"#.to_owned()
             ))
         );
+    }
+
+    fn reading_block_flow(block: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::write(
+            root.join("READINGS.toml"),
+            r#"
+[[hypothesis]]
+id = "kk:t03-applied-rule-blocks#applied-blocks"
+entry = "t03-applied-rule-blocks"
+reading = "applied-blocks"
+point = "t03-applied-rule-blocks"
+
+[[hypothesis]]
+id = "kk:t03-applied-rule-blocks#undefined-rhs-does-not-block"
+entry = "t03-applied-rule-blocks"
+reading = "undefined-rhs-does-not-block"
+point = "t03-applied-rule-blocks"
+"#,
+        )
+        .expect("write readings");
+        let c_dir = root.join("controls/c901-reading-ids");
+        fs::create_dir_all(&c_dir).expect("mkdir");
+        fs::write(
+            c_dir.join("c901-reading-ids.kore"),
+            "[]\nmodule M\n  sort S{} []\n  symbol a{}() : S{} [constructor{}(), functional{}()]\nendmodule []\n",
+        )
+        .expect("write kore");
+        fs::write(c_dir.join("start.kore"), "a{}()").expect("write start");
+        fs::write(
+            c_dir.join("end.toml"),
+            format!(
+                "module = \"M\"\nargument = \"reading ids\"\n\n[[end]]\nfinals = [\"a{{}}()\"]\n\n[[end]]\n{block}\n"
+            ),
+        )
+        .expect("write end.toml");
+        let flow_path = root.join("FLOW.toml");
+        fs::write(
+            &flow_path,
+            "[spec]\nentry = \"kore.k\"\nmain_module = \"KORE-NATIVE\"\n[[program]]\ncases = \"controls/*/end.toml\"\n",
+        )
+        .expect("write flow");
+        (dir, flow_path)
+    }
+
+    #[test]
+    fn unknown_or_malformed_reading_ids_fail_the_load() {
+        for (label, block, needle) in [
+            (
+                "typo",
+                "readings = [\"kk:t03-applied-rule-blocks#redaing\"]\nfinals = [\"a{}()\"]",
+                "unknown reading id",
+            ),
+            (
+                "typo under the inadmissible ticket",
+                "readings = [\"kk:t03-applied-rule-blocks#redaing\"]\nunsupported = \"unsupported:readings-inadmissible\"",
+                "unknown reading id",
+            ),
+            (
+                "no reading part",
+                "readings = [\"kk:t03-applied-rule-blocks\"]\nfinals = [\"a{}()\"]",
+                "malformed reading id",
+            ),
+            (
+                "shared point without the ticket",
+                "readings = [\"kk:t03-applied-rule-blocks#applied-blocks\", \"kk:t03-applied-rule-blocks#undefined-rhs-does-not-block\"]\nfinals = [\"a{}()\"]",
+                "readings are inadmissible",
+            ),
+            (
+                "ticket over admissible readings",
+                "readings = [\"kk:t03-applied-rule-blocks#applied-blocks\"]\nunsupported = \"unsupported:readings-inadmissible\"",
+                "but the readings are admissible",
+            ),
+        ] {
+            let (_dir, flow_path) = reading_block_flow(block);
+            let err = load_kore_flow(&flow_path).expect_err(label);
+            assert!(err.to_string().contains(needle), "{label}: {err}");
+        }
+    }
+
+    #[test]
+    fn ruled_inadmissible_reading_block_is_skipped() {
+        let (_dir, flow_path) = reading_block_flow(
+            "readings = [\"kk:t03-applied-rule-blocks#applied-blocks\", \"kk:t03-applied-rule-blocks#undefined-rhs-does-not-block\"]\nunsupported = \"unsupported:readings-inadmissible\"",
+        );
+        let cfg = load_kore_flow(&flow_path).expect("ruled inadmissible block loads");
+        assert_eq!(cfg.cases.len(), 1, "strict case only");
     }
 
     #[test]
@@ -1989,7 +2136,6 @@ finals = ["a{}()"]
             Some(&Determination::DoesNotHold)
         );
     }
-
 
     #[test]
     fn case_document_without_expect_reads_sibling_end_toml_instead_of_silently_holding() {

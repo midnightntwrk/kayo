@@ -22,11 +22,11 @@ pub use boundary_index::{
     diff_boundary_snapshots, evaluate_boundary,
 };
 pub use end_shape::{
-    EndShapeViolation, EndShapeViolationKind, end_shape_violation, end_shape_violation_finals,
-    end_shape_violation_kore,
+    EndShapeViolation, EndShapeViolationKind, KORE_ANSWER_SHAPE, end_shape_violation,
+    end_shape_violation_finals, end_shape_violation_kore, kore_answer_shape_violation,
 };
 pub use flow_derivation::{
     DerivedEndRuling, EndTomlDerivationContext, KoreFlowDerivationProvider,
     build_ruling_from_end_toml, derive_cases_from_end_toml, load_kore_flow,
-    load_kore_flow_with_cas,
+    load_kore_flow_with_cache, load_kore_flow_with_cas,
 };

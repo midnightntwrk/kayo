@@ -24,8 +24,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::{
-    BoundaryClause, BoundaryFact, BoundaryReason as CoreBoundaryReason,
-    BoundaryVerdict as CoreBoundaryVerdict, StatedFact, kompile_boundary, stated_fact_axioms,
+    BoundaryFact, BoundaryReason as CoreBoundaryReason, BoundaryVerdict as CoreBoundaryVerdict,
+    StatedFact, is_claim, kompile_boundary, stated_fact_axioms,
 };
 
 const BOUNDARY_CACHE_DOMAIN: &[u8] = b"kayo-check:v2:boundary-index-entry";
@@ -608,12 +608,7 @@ pub fn evaluate_boundary(
                 });
             }
 
-            let mut filtered_unjudged_count = 0_usize;
             for reason in &checked.unjudged {
-                if is_bare_top_unread_axiom(&reason.clause) {
-                    continue;
-                }
-                filtered_unjudged_count += 1;
                 raw_reasons.push(RawReason {
                     clause: None,
                     kind: reason.clause.name().to_owned(),
@@ -628,10 +623,7 @@ pub fn evaluate_boundary(
                 &mut raw_reasons,
             );
 
-            text_inside = checked.verdict == CoreBoundaryVerdict::Inside
-                || (checked.verdict == CoreBoundaryVerdict::Unjudged
-                    && !checked.unjudged.is_empty()
-                    && filtered_unjudged_count == 0);
+            text_inside = core_admits_inside(checked.verdict);
         }
         Err(err_message) => {
             raw_reasons.push(RawReason {
@@ -689,10 +681,10 @@ fn prepare_subsort_theory(definition_text: &str) -> Result<Definition, String> {
             let Sentence::Axiom { attributes, .. } = sentence else {
                 continue;
             };
-            let is_claim = attributes.find_by_symbol("simplification").is_some();
+            let claim = is_claim(attributes);
             let mut kept = Vec::with_capacity(attributes.len());
             for attr in &attributes.0 {
-                if !is_named_subsort(attr) || (!is_claim && is_well_formed_subsort_attr(attr)) {
+                if !is_named_subsort(attr) || (!claim && is_well_formed_subsort_attr(attr)) {
                     kept.push(attr.clone());
                 }
             }
@@ -1022,7 +1014,7 @@ fn collect_schematic_subsort_reasons(
             else {
                 continue;
             };
-            if attributes.find_by_symbol("simplification").is_some() {
+            if is_claim(attributes) {
                 continue;
             }
 
@@ -1081,8 +1073,10 @@ fn collect_schematic_subsort_reasons(
     }
 }
 
-fn is_bare_top_unread_axiom(clause: &BoundaryClause) -> bool {
-    matches!(clause, BoundaryClause::UnreadAxiom { form } if form == "top")
+/// The index adds clauses (non-ground start, schematic subsort) but never rewrites the core
+/// verdict: a core `Unjudged`, whatever its unread forms, is never an index `Inside`.
+const fn core_admits_inside(core: CoreBoundaryVerdict) -> bool {
+    matches!(core, CoreBoundaryVerdict::Inside)
 }
 
 fn format_checker_reason(reason: &CoreBoundaryReason) -> String {
@@ -2203,6 +2197,102 @@ mod tests {
         boundary_checker_identity, boundary_checker_identity_for, compute_boundary_snapshot,
         diff_boundary_snapshots, evaluate_boundary, evaluate_targets_parallel_with_identity,
     };
+    use super::{CoreBoundaryVerdict, core_admits_inside};
+    use crate::boundary::kompile_boundary;
+    use kayo_kore::parse_definition;
+
+    const CLAIM_FIXTURE_HEAD: &str = r"[]
+module M
+  sort SortS{} []
+  sort SortT{} []
+  symbol a{}() : SortS{} [constructor{}(), functional{}()]
+  symbol b{}() : SortS{} [constructor{}(), functional{}()]
+  symbol f{}(SortS{}, SortS{}) : SortS{} [function{}()]
+  axiom{} \rewrites{SortS{}}(b{}(), a{}()) []
+";
+
+    fn index_verdict_of(core: CoreBoundaryVerdict) -> BoundaryVerdict {
+        match core {
+            CoreBoundaryVerdict::Inside => BoundaryVerdict::Inside,
+            CoreBoundaryVerdict::Outside => BoundaryVerdict::Outside,
+            CoreBoundaryVerdict::Unjudged => BoundaryVerdict::Unjudged,
+        }
+    }
+
+    #[test]
+    fn kompile_and_index_agree_on_claim_forms() {
+        for (attr, claim) in [
+            ("simplification{}()", true),
+            (r#"simplification{}("")"#, true),
+            (r#"simplification{}("17")"#, true),
+            (r#"simplification{}("note")"#, false),
+            ("simplification{SortS{}}()", false),
+            ("simplification{}(a{}())", false),
+        ] {
+            for axiom in [
+                format!("  axiom{{R}} \\bottom{{R}}() [{attr}]\n"),
+                format!("  axiom{{R}} \\equals{{SortS{{}}, R}}(a{{}}(), b{{}}()) [{attr}]\n"),
+            ] {
+                let text = format!("{CLAIM_FIXTURE_HEAD}{axiom}endmodule []\n");
+                let core = kompile_boundary(&parse_definition(&text).expect("parses"), Some("M"));
+                let (index, _) = evaluate_boundary(&text, "M", "a{}()");
+                assert_eq!(index, index_verdict_of(core.verdict), "{attr} / {axiom}");
+                assert_eq!(
+                    index == BoundaryVerdict::Inside,
+                    claim,
+                    "{attr} / {axiom}: a claim is set aside, anything else is read"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_claim_simplification_keeps_schematic_subsort_clause() {
+        let schematic = |simp: &str| {
+            format!(
+                r"[]
+module M
+  sort SortA{{}} []
+  sort SortB{{S}} []
+  symbol inj{{From, To}}(From) : To [sortInjection{{}}()]
+  axiom{{S}} \exists{{SortB{{S}}}}(V:SortB{{S}}, \equals{{SortB{{S}}, SortB{{S}}}}(V:SortB{{S}}, inj{{SortA{{}}, SortB{{S}}}}(X:SortA{{}}))) [subsort{{SortA{{}}, SortB{{S}}}}(), {simp}]
+endmodule []
+"
+            )
+        };
+        let has_schematic = |text: &str| {
+            let (verdict, reasons) = evaluate_boundary(text, "M", r"\top{SortA{}}()");
+            (
+                verdict,
+                reasons
+                    .iter()
+                    .any(|r| r.clause.as_deref() == Some("schematic-subsort")),
+            )
+        };
+        let (verdict, schematic_reason) = has_schematic(&schematic("simplification{SortA{}}()"));
+        assert_eq!(verdict, BoundaryVerdict::Outside);
+        assert!(schematic_reason, "a non-claim simplification form states nothing");
+        let (_, claim_reason) = has_schematic(&schematic("simplification{}()"));
+        assert!(!claim_reason, "a declared claim is no sentence of the theory");
+    }
+
+    #[test]
+    fn core_unjudged_is_never_index_inside() {
+        assert!(core_admits_inside(CoreBoundaryVerdict::Inside));
+        assert!(!core_admits_inside(CoreBoundaryVerdict::Unjudged));
+        assert!(!core_admits_inside(CoreBoundaryVerdict::Outside));
+
+        for axiom in [
+            "  axiom{R} \\top{R}() []\n",
+            "  axiom{R} \\bottom{R}() []\n",
+            "  axiom{R} \\and{R}(\\top{R}(), \\top{R}()) []\n",
+        ] {
+            let text = format!("{CLAIM_FIXTURE_HEAD}{axiom}endmodule []\n");
+            let core = kompile_boundary(&parse_definition(&text).expect("parses"), Some("M"));
+            let (index, _) = evaluate_boundary(&text, "M", "a{}()");
+            assert_eq!(index, index_verdict_of(core.verdict), "{axiom}: {core:?}");
+        }
+    }
 
     #[test]
     fn evaluate_boundary_handles_inside_outside_schematic_and_non_ground_start() {

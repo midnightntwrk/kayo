@@ -15,7 +15,7 @@ pub use cas::{
     current_exe_digest, lockfile_source, parse_digest_hex, run_keys_source,
 };
 pub use flow_gate::{
-    AnswerKind, AnswerTerm, BoundaryStatus, CaseGateOutcome, CaseInput, CompiledFlowSpec,
+    AnswerKind, AnswerShapeCheck, AnswerTerm, BoundaryStatus, CaseGateOutcome, CaseInput, CompiledFlowSpec,
     DEFAULT_PER_WORKER_MIB, DEFAULT_RESERVE_RAM_GIB, DEFAULT_WORK_FACTOR, DeclaredEnd,
     DerivedBoundaryLedger, DerivedEndMeta, Determination, EndSourceDeriver, FlowBoundaryRequest,
     FlowBudgetConfig, FlowCase, FlowConfig, FlowDerivationProvider, FlowGateOptions,
@@ -44,6 +44,7 @@ pub use frontend::{
     KPatchOutcome, KRuleBubble, KRulePatch, KSource, KSourceSet, KSyntaxParser, KWorkspace,
     RustKFrontend, SYNTAX_FALLBACK_UNAVAILABLE,
 };
+pub use kayo_cas_core::fs::CacheMode;
 pub use lockfile::{
     CaseHint, HINTS_SCHEMA_VERSION, HintsFile, LOCKFILE_SCHEMA_VERSION, LockDiff, LockSectionDiff,
     LockVerdictEntry, Lockfile, ReachableAssumptions,
