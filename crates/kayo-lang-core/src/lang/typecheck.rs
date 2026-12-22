@@ -973,6 +973,22 @@ impl<'a> TypeChecker<'a, '_> {
                     }
                     return Ok(());
                 }
+                if let Some(generics) = self.d.machine_generics.get(n.as_str()) {
+                    if ts.len() != generics.len() {
+                        return Err(mismatch(
+                            sp,
+                            format!(
+                                "machine `{n}` expects {} generic argument(s), found {}",
+                                generics.len(),
+                                ts.len()
+                            ),
+                        ));
+                    }
+                    for arg in ts {
+                        self.validate_type_expr(arg, sp)?;
+                    }
+                    return Ok(());
+                }
                 if self.d.effects.contains_key(n.as_str())
                     || self.d.methods.contains_key(&(n.as_str(), "run"))
                 {
@@ -1071,14 +1087,7 @@ impl<'a> TypeChecker<'a, '_> {
                 self.validate_type_expr(ty, *span)?;
                 self.expr(value, &empty, Some(self.ty(ty)))?;
             }
-            TopItem::Law(l) => {
-                if let LawBody::ForallVal { params, .. } = &l.body {
-                    for p in params {
-                        self.validate_type_expr(&p.ty, p.span)?;
-                    }
-                }
-                self.law(l)?;
-            }
+            TopItem::Law(l) => self.law_item(l)?,
             TopItem::Effect(h) => {
                 for f in &h.fns {
                     for p in &f.params {
@@ -1098,58 +1107,14 @@ impl<'a> TypeChecker<'a, '_> {
                 self.effect_scope = None;
             }
             TopItem::Machine(m) => {
-                if let Some(emits) = &m.emits {
-                    self.validate_type_expr(emits, m.span)?;
-                }
-                for mi in &m.items {
-                    match mi {
-                        MachineItem::Tapes(ts, _) => {
-                            for td in ts {
-                                if let super::ast::TapeDecl::Field { ty, span, .. } = td {
-                                    self.validate_type_expr(ty, *span)?;
-                                }
-                            }
-                        }
-                        MachineItem::States(vs, _) => {
-                            for v in vs {
-                                match &v.kind {
-                                    VariantKind::Unit => {}
-                                    VariantKind::Tuple(ts) => {
-                                        for t in ts {
-                                            self.validate_type_expr(t, v.span)?;
-                                        }
-                                    }
-                                    VariantKind::Struct(fs) => {
-                                        for f in fs {
-                                            self.validate_type_expr(&f.ty, f.span)?;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        MachineItem::Rule(_) | MachineItem::RemoveRule(..) => {}
-                    }
-                }
-                let tapes = self
-                    .d
-                    .tapes
+                self.active_type_params = m
+                    .generic_params
                     .iter()
-                    .filter(|((name, _), _)| *name == m.name)
-                    .map(|((_, k), t)| ((*k).into(), self.ty(t)))
+                    .map(|p| p.name().to_owned())
                     .collect();
-                self.in_rule = true;
-                for mi in &m.items {
-                    if let MachineItem::Rule(r) = mi {
-                        for (_, ty) in r.input.iter().chain(&r.extra_inputs) {
-                            self.validate_type_expr(ty, r.span)?;
-                        }
-                        if let Some(ret) = &r.ret_ty {
-                            self.validate_type_expr(ret, r.span)?;
-                        }
-                        self.rule(&m.name, r, &tapes)?;
-                    }
-                }
-                self.in_rule = false;
+                let res = self.machine(m);
+                self.active_type_params.clear();
+                res?;
             }
             TopItem::Mapping(m) => {
                 self.validate_type_expr(&m.src_ty, m.span)?;
@@ -1172,12 +1137,129 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 self.grammar(&g.items, &empty)?;
             }
-            TopItem::Import { .. }
-            | TopItem::Abi(_)
-            | TopItem::LawGroup(_)
-            | TopItem::UseLawGroup(_)
-            | TopItem::Relation(_)
-            | TopItem::Refinement(_) => {}
+            TopItem::Abi(h) => {
+                self.active_type_params = h
+                    .generic_params
+                    .iter()
+                    .map(|p| p.name().to_owned())
+                    .collect();
+                let res = self.abi_signatures(h);
+                self.active_type_params.clear();
+                res?;
+                for l in &h.laws {
+                    self.law_item(l)?;
+                }
+            }
+            TopItem::LawGroup(g) => {
+                for l in &g.laws {
+                    self.law_item(l)?;
+                }
+            }
+            TopItem::Relation(r) => {
+                for p in &r.params {
+                    self.validate_type_expr(&p.ty, p.span)?;
+                }
+            }
+            TopItem::Refinement(r) => {
+                self.active_type_params = r
+                    .generic_params
+                    .iter()
+                    .map(|p| p.name().to_owned())
+                    .collect();
+                let res = [&r.impl_ty, &r.spec_ty].into_iter().try_for_each(|t| {
+                    // A machine subject's generic arity is a `refinement-invalid-subject`
+                    // refusal of the v2 checker; only its arguments are validated here.
+                    match t {
+                        TypeExpr::Named(n, args) if self.d.machines.contains(n.as_str()) => args
+                            .iter()
+                            .try_for_each(|a| self.validate_type_expr(a, r.span)),
+                        _ => self.validate_type_expr(t, r.span),
+                    }
+                });
+                self.active_type_params.clear();
+                res?;
+            }
+            TopItem::Import { .. } | TopItem::UseLawGroup(_) => {}
+        }
+        Ok(())
+    }
+    fn machine(&mut self, m: &'a super::ast::MachineDecl) -> Checked<()> {
+        if let Some(emits) = &m.emits {
+            self.validate_type_expr(emits, m.span)?;
+        }
+        for mi in &m.items {
+            match mi {
+                MachineItem::Tapes(ts, _) => {
+                    for td in ts {
+                        if let super::ast::TapeDecl::Field { ty, span, .. } = td {
+                            self.validate_type_expr(ty, *span)?;
+                        }
+                    }
+                }
+                MachineItem::States(vs, _) => {
+                    for v in vs {
+                        match &v.kind {
+                            VariantKind::Unit => {}
+                            VariantKind::Tuple(ts) => {
+                                for t in ts {
+                                    self.validate_type_expr(t, v.span)?;
+                                }
+                            }
+                            VariantKind::Struct(fs) => {
+                                for f in fs {
+                                    self.validate_type_expr(&f.ty, f.span)?;
+                                }
+                            }
+                        }
+                    }
+                }
+                MachineItem::Rule(_) | MachineItem::RemoveRule(..) => {}
+            }
+        }
+        let tapes = self
+            .d
+            .tapes
+            .iter()
+            .filter(|((name, _), _)| *name == m.name)
+            .map(|((_, k), t)| ((*k).into(), self.ty(t)))
+            .collect();
+        self.in_rule = true;
+        for mi in &m.items {
+            if let MachineItem::Rule(r) = mi {
+                for (_, ty) in r.input.iter().chain(&r.extra_inputs) {
+                    self.validate_type_expr(ty, r.span)?;
+                }
+                if let Some(ret) = &r.ret_ty {
+                    self.validate_type_expr(ret, r.span)?;
+                }
+                self.rule(&m.name, r, &tapes)?;
+            }
+        }
+        self.in_rule = false;
+        Ok(())
+    }
+    fn law_item(&mut self, l: &'a LawDecl) -> Checked<()> {
+        if let LawBody::ForallVal { params, .. } = &l.body {
+            for p in params {
+                self.validate_type_expr(&p.ty, p.span)?;
+            }
+        }
+        self.law(l)
+    }
+    fn abi_signatures(&self, h: &super::ast::HookDecl) -> Checked<()> {
+        for f in &h.fns {
+            for p in &f.params {
+                self.validate_type_expr(&p.ty, p.span)?;
+            }
+            self.validate_type_expr(&f.ret_ty, f.span)?;
+        }
+        for r in &h.rules {
+            for p in &r.params {
+                self.validate_type_expr(&p.ty, p.span)?;
+            }
+            if let Some(t) = &r.ret_ty {
+                self.validate_type_expr(t, r.span)?;
+            }
         }
         Ok(())
     }
@@ -1998,6 +2080,9 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             };
             return Some(fun(args, Ty::Bool));
+        }
+        if let Some(r) = self.d.relations.get(n) {
+            return Some(fun(r.params.iter().map(|p| self.ty(&p.ty)).collect(), Ty::Bool));
         }
         None
     }

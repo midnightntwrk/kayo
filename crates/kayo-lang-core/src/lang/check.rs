@@ -210,6 +210,9 @@ pub(crate) fn check_and_elaborate_with_options(
     let pre = collect_prepass(program);
     let (typed, unresolved) = super::typecheck::check_recovering(program)?;
     let decls = &typed.decls;
+    if unresolved.is_none() {
+        v2::check(program, decls)?;
+    }
     let struct_linearity = &typed.resources;
     let check_law_resources = |law: &LawDecl| match &law.body {
         LawBody::ForallVal { params, body } => {
@@ -246,18 +249,12 @@ pub(crate) fn check_and_elaborate_with_options(
     for item in &program.items {
         let mut fresh_counter = 0;
         match item {
-            TopItem::Import { .. } => {}
-            TopItem::Abi(_)
-            | TopItem::LawGroup(_)
+            TopItem::Import { .. }
             | TopItem::UseLawGroup(_)
             | TopItem::Relation(_)
-            | TopItem::Refinement(_) => {
-                return Err(LangError::refusal(
-                    "v2-item-not-lowered",
-                    super::transform::top_item_span(item),
-                    "`abi`, `law_group`, `use law_group`, `relation`, and `refinement` declarations are not lowered to Core-IR yet",
-                ));
-            }
+            | TopItem::Refinement(_) => {}
+            TopItem::Abi(h) => h.laws.iter().try_for_each(check_law_resources)?,
+            TopItem::LawGroup(g) => g.laws.iter().try_for_each(check_law_resources)?,
             TopItem::Struct(s) => {
                 if need_stage_clones {
                     structs.push(s.clone());
@@ -541,6 +538,11 @@ pub(crate) fn check_and_elaborate_with_options(
                         | TopItem::Grammar(_)
                         | TopItem::TokensGroup { .. }
                         | TopItem::TapesGroup { .. }
+                        | TopItem::Abi(_)
+                        | TopItem::LawGroup(_)
+                        | TopItem::UseLawGroup(_)
+                        | TopItem::Relation(_)
+                        | TopItem::Refinement(_)
                 )
             })
             .cloned()
@@ -549,7 +551,25 @@ pub(crate) fn check_and_elaborate_with_options(
         items.extend(enums.into_iter().map(TopItem::Enum));
         items.extend(hooks.into_iter().map(TopItem::Effect));
         items.extend(fns.into_iter().map(|f| TopItem::Fn(Box::new(f))));
-        items.extend(machines.into_iter().map(CoreMachine::into_item));
+        let headers: BTreeMap<&str, &MachineDecl> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopItem::Machine(m) => Some((m.name.as_str(), m)),
+                _ => None,
+            })
+            .collect();
+        items.extend(machines.into_iter().map(|m| {
+            let mut item = m.into_item();
+            // Staged machines carry no v2 header; restore `<generics>` and `: Abi` from source.
+            if let TopItem::Machine(md) = &mut item
+                && let Some(src) = headers.get(md.name.as_str())
+            {
+                md.generic_params.clone_from(&src.generic_params);
+                md.abi.clone_from(&src.abi);
+            }
+            item
+        }));
         items.extend(laws.into_iter().map(TopItem::Law));
         items.extend(queries.into_iter().map(TopItem::Query));
         let mut stage = Program {
@@ -2379,6 +2399,922 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
     }
 }
 
+/// Static checks over the v2 declaration surface: `transparent fn`, `abi` conformance,
+/// standalone `refinement` well-formedness, `#[proof_only] relation` placement, `law_group`
+/// activation scoping, and const-`Nat` polymorphic recursion.
+mod v2 {
+    use crate::lang::ast::DeclNamespace as Ns;
+    use crate::lang::ast::{
+        ElseItem, Expr, GenericParam, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem,
+        Program, RefinementDecl, RuleDecl, StateExpr, TopItem, TypeExpr, UseLawGroupDecl,
+        UsingLawGroup, WhereClause,
+    };
+    use crate::lang::resolve::{Declarations, ResolvedTarget, qualified_module_id, substitute};
+    use crate::lang::span::{LangError, Span};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn refuse(code: &'static str, span: Span, msg: impl Into<String>) -> LangError {
+        LangError::refusal(code, span, msg.into())
+    }
+
+    /// Module identifier owning top-level item `idx`.
+    fn item_module(program: &Program, idx: usize) -> &str {
+        program
+            .modules
+            .iter()
+            .find(|m| m.items.contains(&idx))
+            .map_or("main", |m| m.id.as_str())
+    }
+
+    /// Runs every v2 static check over a desugared, resolved and typechecked program.
+    pub(super) fn check(program: &Program, decls: &Declarations<'_>) -> Result<(), LangError> {
+        let has_v2 = program.items.iter().any(|item| match item {
+            TopItem::Abi(_)
+            | TopItem::LawGroup(_)
+            | TopItem::UseLawGroup(_)
+            | TopItem::Relation(_)
+            | TopItem::Refinement(_) => true,
+            TopItem::Fn(f) => f.is_transparent,
+            TopItem::Law(l) => l.is_premise || !l.using_groups.is_empty(),
+            TopItem::Effect(h) => h
+                .laws
+                .iter()
+                .any(|l| l.is_premise || !l.using_groups.is_empty()),
+            TopItem::Machine(m) => m.abi.is_some() || !m.generic_params.is_empty(),
+            _ => false,
+        });
+        if !has_v2 {
+            return Ok(());
+        }
+        check_transparent_fns(program)?;
+        check_relation_placement(program, decls)?;
+        let machines: BTreeMap<&str, &MachineDecl> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopItem::Machine(m) => Some((m.name.as_str(), m)),
+                _ => None,
+            })
+            .collect();
+        for m in machines.values() {
+            if let Some(abi) = &m.abi {
+                check_abi_conformance(m, abi, decls)?;
+            }
+        }
+        check_const_recursion(&machines)?;
+        let scopes = LawGroupScopes::build(program)?;
+        for (idx, item) in program.items.iter().enumerate() {
+            let module = item_module(program, idx);
+            match item {
+                TopItem::Law(l) => scopes.check_law(module, l)?,
+                TopItem::LawGroup(g) => {
+                    for l in &g.laws {
+                        scopes.check_law(module, l)?;
+                    }
+                }
+                TopItem::Abi(h) | TopItem::Effect(h) => {
+                    for l in &h.laws {
+                        scopes.check_law(module, l)?;
+                    }
+                }
+                TopItem::Refinement(r) => {
+                    check_refinement(r, decls, &machines)?;
+                    scopes.check_using(module, &r.using_groups)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// `transparent partial fn` is refused, and a `pub transparent fn` (whose body is part of its
+    /// reviewed interface) may only reference `pub` declarations, builtins and locals.
+    fn check_transparent_fns(program: &Program) -> Result<(), LangError> {
+        let mut public_transparent = Vec::new();
+        for (idx, item) in program.items.iter().enumerate() {
+            let TopItem::Fn(f) = item else { continue };
+            if !f.is_transparent {
+                continue;
+            }
+            if f.is_partial {
+                return Err(refuse(
+                    "transparent-partial-fn",
+                    f.span,
+                    format!(
+                        "`transparent fn {}` cannot be `partial`: a transparent body is part of the reviewed interface and must terminate",
+                        f.name
+                    ),
+                ));
+            }
+            if program.pub_decls.contains(&(Ns::Value, f.name.clone())) {
+                public_transparent.push((item_module(program, idx), f));
+            }
+        }
+        if public_transparent.is_empty() {
+            return Ok(());
+        }
+        let index = crate::lang::resolve::resolve_program_index(program);
+        for (module, f) in public_transparent {
+            for occ in &index.occurrences {
+                let ResolvedTarget::Decl {
+                    namespace, name, ..
+                } = &occ.target
+                else {
+                    continue;
+                };
+                if occ.module != module
+                    || occ.span.start < f.span.start
+                    || occ.span.end > f.span.end
+                    || (*namespace == Ns::Value && *name == f.name)
+                {
+                    continue;
+                }
+                if !program.pub_decls.contains(&(*namespace, name.clone())) {
+                    return Err(refuse(
+                        "transparent-private-ref",
+                        occ.span,
+                        format!(
+                            "`pub transparent fn {}` references non-`pub` {namespace:?} declaration `{name}`; a transparent body may only reference `pub` declarations",
+                            f.name
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn rule_exprs(r: &RuleDecl) -> Vec<&Expr> {
+        let mut out: Vec<&Expr> = Vec::new();
+        let mut states: Vec<&StateExpr> = Vec::new();
+        for wc in &r.where_clauses {
+            match wc {
+                WhereClause::Let(_, e, _)
+                | WhereClause::Requires(e, _)
+                | WhereClause::Emit(e, _) => {
+                    out.push(e);
+                }
+                WhereClause::RequiresElse(e, arm, _) | WhereClause::LetElse(_, e, arm, _) => {
+                    out.push(e);
+                    for item in &arm.items {
+                        match item {
+                            ElseItem::Let(_, x, _)
+                            | ElseItem::Emit(x, _)
+                            | ElseItem::Update(_, x, _) => out.push(x),
+                            ElseItem::Goto(st, _) => states.push(st),
+                        }
+                    }
+                }
+            }
+        }
+        out.extend(r.diffs.iter().filter_map(|d| d.after.as_ref()));
+        out.extend(&r.ret_expr);
+        if let Some(st) = &r.state_trans {
+            states.push(&st.to);
+        }
+        for st in states {
+            collect_state_exprs(st, &mut out);
+        }
+        out
+    }
+
+    fn collect_state_exprs<'e>(st: &'e StateExpr, out: &mut Vec<&'e Expr>) {
+        match st {
+            StateExpr::Unit(_) => {}
+            StateExpr::Tuple(_, es) => out.extend(es),
+            StateExpr::Struct(_, fs) => out.extend(fs.iter().map(|(_, e)| e)),
+            StateExpr::If {
+                cond,
+                then_st,
+                else_st,
+            } => {
+                out.push(cond);
+                collect_state_exprs(then_st, out);
+                collect_state_exprs(else_st, out);
+            }
+            StateExpr::Match { scrutinee, arms } => {
+                out.push(scrutinee);
+                for (_, s) in arms {
+                    collect_state_exprs(s, out);
+                }
+            }
+        }
+    }
+
+    /// `relation`s are abstract predicates: they may be named by `refinement` `map` and called in
+    /// `law` / `premise` bodies, never in executable `fn`, `const`, `query`, `rule`, `mapping`,
+    /// `grammar` or `test` bodies.
+    fn check_relation_placement(
+        program: &Program,
+        decls: &Declarations<'_>,
+    ) -> Result<(), LangError> {
+        if decls.relations.is_empty() {
+            return Ok(());
+        }
+        let find = |e: &Expr| -> Option<(String, Span)> {
+            let mut hit = None;
+            visit_calls(e, &mut |callee, span| {
+                if hit.is_none() && decls.relations.contains_key(callee) {
+                    hit = Some((callee.to_owned(), span));
+                }
+            });
+            hit
+        };
+        let mut exec: Vec<(&str, &Expr)> = Vec::new();
+        for item in &program.items {
+            match item {
+                TopItem::Fn(f) => {
+                    exec.extend(
+                        f.requires
+                            .iter()
+                            .chain(&f.decreases)
+                            .chain([&f.body])
+                            .map(|e| (f.name.as_str(), e)),
+                    );
+                }
+                TopItem::Const { name, value, .. } => exec.push((name.as_str(), value)),
+                TopItem::Query(q) => exec.push((q.name.as_str(), &q.body)),
+                TopItem::Machine(m) => {
+                    for mi in &m.items {
+                        if let MachineItem::Rule(r) = mi {
+                            exec.extend(rule_exprs(r).into_iter().map(|e| (r.name.as_str(), e)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for t in &program.tests {
+            exec.extend(
+                t.hook_binds
+                    .iter()
+                    .flat_map(|hb| hb.args.iter().chain([&hb.result]))
+                    .chain([&t.body])
+                    .map(|e| (t.name.as_str(), e)),
+            );
+        }
+        for (owner, e) in exec {
+            if let Some((name, span)) = find(e) {
+                let proof_only = decls
+                    .relations
+                    .get(name.as_str())
+                    .is_some_and(|r| r.proof_only);
+                let (code, what) = if proof_only {
+                    ("proof-only-relation-in-exec", "`#[proof_only] relation`")
+                } else {
+                    ("relation-in-exec", "`relation`")
+                };
+                return Err(refuse(
+                    code,
+                    span,
+                    format!(
+                        "{what} `{name}` is called in executable code `{owner}`; relations may only appear in `refinement` `map`, `law` and `premise`"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_calls(e: &Expr, f: &mut dyn FnMut(&str, Span)) {
+        if let Expr::Call { callee, span, .. } = e {
+            f(callee, *span);
+        }
+        crate::lang::ast::for_each_expr_child(e, &mut |c| visit_calls(c, f));
+    }
+
+    /// Parameter names and arguments of `abi` `name<args>` as seen from `span`.
+    fn resolve_abi<'d>(
+        ty: &TypeExpr,
+        decls: &'d Declarations<'_>,
+        span: Span,
+    ) -> Result<(&'d HookDecl, Vec<String>, Vec<TypeExpr>), LangError> {
+        let TypeExpr::Named(name, args) = ty else {
+            return Err(refuse(
+                "abi-not-an-abi",
+                span,
+                format!("`{ty:?}` is not an `abi`"),
+            ));
+        };
+        let Some(abi) = decls.abis.get(name.as_str()).copied() else {
+            let kind = if decls.records.contains_key(name.as_str()) {
+                Some("struct")
+            } else if decls.params.contains_key(name.as_str()) {
+                Some("enum")
+            } else if decls.machines.contains(name.as_str()) {
+                Some("machine")
+            } else if decls.effects.contains_key(name.as_str()) {
+                Some("effect")
+            } else {
+                None
+            };
+            return Err(match kind {
+                Some(kind) => refuse(
+                    "abi-not-an-abi",
+                    span,
+                    format!("`{name}` is a {kind}, not an `abi`"),
+                ),
+                None => refuse("unknown-abi", span, format!("unknown `abi` `{name}`")),
+            });
+        };
+        if args.len() != abi.generic_params.len() {
+            return Err(refuse(
+                "abi-arity-mismatch",
+                span,
+                format!(
+                    "`abi {name}` expects {} generic argument(s), found {}",
+                    abi.generic_params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        for (p, a) in abi.generic_params.iter().zip(args) {
+            let ok = match p {
+                GenericParam::ConstNat { .. } => matches!(a, TypeExpr::ConstNat(_)),
+                GenericParam::Type { .. } => !matches!(a, TypeExpr::ConstNat(_)),
+                GenericParam::RefBound { .. } => false,
+            };
+            if !ok {
+                return Err(refuse(
+                    "abi-arity-mismatch",
+                    span,
+                    format!(
+                        "generic argument `{a:?}` of `abi {name}` does not match parameter `{}`",
+                        p.name()
+                    ),
+                ));
+            }
+        }
+        let params = abi
+            .generic_params
+            .iter()
+            .map(|p| p.name().to_owned())
+            .collect();
+        Ok((abi, params, args.clone()))
+    }
+
+    fn unit_if_none(t: Option<&TypeExpr>) -> TypeExpr {
+        t.cloned().unwrap_or(TypeExpr::Unit)
+    }
+
+    /// `machine M : Abi<args>` implements every `abi` `rule` and `fn` with a rule of the same name,
+    /// parameter types and return type (after substituting `args`).
+    fn check_abi_conformance(
+        m: &MachineDecl,
+        abi_ty: &TypeExpr,
+        decls: &Declarations<'_>,
+    ) -> Result<(), LangError> {
+        let (abi, params, args) = resolve_abi(abi_ty, decls, m.span)?;
+        let consts: BTreeSet<&str> = m
+            .generic_params
+            .iter()
+            .filter_map(|p| match p {
+                GenericParam::ConstNat { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        for a in &args {
+            if let TypeExpr::ConstNat(e) = a
+                && let Some(v) = e.vars().find(|v| !consts.contains(v))
+            {
+                return Err(refuse(
+                    "abi-arity-mismatch",
+                    m.span,
+                    format!(
+                        "unknown const parameter `{v}` in `abi` header of machine `{}`",
+                        m.name
+                    ),
+                ));
+            }
+        }
+        let inst = |t: &TypeExpr| {
+            let mut t = t.clone();
+            substitute(&mut t, &params, &args);
+            t
+        };
+        let members = abi
+            .rules
+            .iter()
+            .map(|r| {
+                (
+                    "rule",
+                    r.name.as_str(),
+                    r.params.iter().map(|p| inst(&p.ty)).collect::<Vec<_>>(),
+                    inst(&unit_if_none(r.ret_ty.as_ref())),
+                    r.span,
+                )
+            })
+            .chain(abi.fns.iter().map(|f| {
+                (
+                    "fn",
+                    f.name.as_str(),
+                    f.params.iter().map(|p| inst(&p.ty)).collect(),
+                    inst(&f.ret_ty),
+                    f.span,
+                )
+            }));
+        for (kind, name, want_params, want_ret, _) in members {
+            let Some(rule) = decls.rules.get(&(m.name.as_str(), name)) else {
+                return Err(refuse(
+                    "abi-missing-member",
+                    m.span,
+                    format!(
+                        "machine `{}` does not implement `abi {}` {kind} `{name}`",
+                        m.name, abi.name
+                    ),
+                ));
+            };
+            let got_params: Vec<TypeExpr> = rule
+                .input
+                .iter()
+                .chain(&rule.extra_inputs)
+                .map(|(_, t)| t.clone())
+                .collect();
+            let got_ret = unit_if_none(rule.ret_ty.as_ref());
+            if got_params != want_params || got_ret != want_ret {
+                return Err(refuse(
+                    "abi-signature-mismatch",
+                    rule.span,
+                    format!(
+                        "rule `{}::{name}` has signature ({got_params:?}) -> {got_ret:?}, but `abi {}` {kind} `{name}` requires ({want_params:?}) -> {want_ret:?}",
+                        m.name, abi.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Machine instantiation edges `M -> N<args>` from the types a machine declares.
+    fn instantiation_edges<'m>(m: &'m MachineDecl, out: &mut Vec<(&'m str, Vec<TypeExpr>)>) {
+        fn walk<'m>(t: &'m TypeExpr, out: &mut Vec<(&'m str, Vec<TypeExpr>)>) {
+            match t {
+                TypeExpr::Named(n, args) => {
+                    if !args.is_empty() {
+                        out.push((n.as_str(), args.clone()));
+                    }
+                    for a in args {
+                        walk(a, out);
+                    }
+                }
+                TypeExpr::Option(x)
+                | TypeExpr::List(x)
+                | TypeExpr::Set(x)
+                | TypeExpr::Pool(x)
+                | TypeExpr::Trace(x) => walk(x, out),
+                TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+                    walk(a, out);
+                    walk(b, out);
+                }
+                _ => {}
+            }
+        }
+        for item in &m.items {
+            match item {
+                MachineItem::Tapes(ts, _) => {
+                    for t in ts {
+                        if let crate::lang::ast::TapeDecl::Field { ty, .. } = t {
+                            walk(ty, out);
+                        }
+                    }
+                }
+                MachineItem::States(vs, _) => {
+                    for v in vs {
+                        match &v.kind {
+                            crate::lang::ast::VariantKind::Unit => {}
+                            crate::lang::ast::VariantKind::Tuple(ts) => {
+                                for t in ts {
+                                    walk(t, out);
+                                }
+                            }
+                            crate::lang::ast::VariantKind::Struct(fs) => {
+                                for f in fs {
+                                    walk(&f.ty, out);
+                                }
+                            }
+                        }
+                    }
+                }
+                MachineItem::Rule(r) => {
+                    for (_, t) in r.input.iter().chain(&r.extra_inputs) {
+                        walk(t, out);
+                    }
+                    if let Some(t) = &r.ret_ty {
+                        walk(t, out);
+                    }
+                }
+                MachineItem::RemoveRule(..) => {}
+            }
+        }
+    }
+
+    /// Refuses polymorphic recursion in const-`Nat` arguments: inside a strongly connected
+    /// component of the machine instantiation graph every const argument must be a closed literal
+    /// or a lone parameter, so the set of instances reachable from any root is finite and
+    /// monomorphization terminates.
+    fn check_const_recursion(machines: &BTreeMap<&str, &MachineDecl>) -> Result<(), LangError> {
+        let mut edges: BTreeMap<&str, Vec<(&str, Vec<TypeExpr>)>> = BTreeMap::new();
+        for (&name, m) in machines {
+            let mut out = Vec::new();
+            instantiation_edges(m, &mut out);
+            out.retain(|(target, _)| machines.contains_key(target));
+            edges.insert(name, out);
+        }
+        let reaches = |from: &str, to: &str| -> bool {
+            let mut seen = BTreeSet::new();
+            let mut stack = vec![from];
+            while let Some(cur) = stack.pop() {
+                if cur == to {
+                    return true;
+                }
+                if seen.insert(cur) {
+                    stack.extend(edges.get(cur).into_iter().flatten().map(|(t, _)| *t));
+                }
+            }
+            false
+        };
+        for (&from, out) in &edges {
+            for (to, args) in out {
+                if !reaches(to, from) {
+                    continue;
+                }
+                for a in args {
+                    if let TypeExpr::ConstNat(e) = a {
+                        let lone_param = e.constant() == 0
+                            && e.terms().len() == 1
+                            && e.terms().values().all(|&c| c == 1);
+                        if e.is_lit().is_none() && !lone_param {
+                            return Err(refuse(
+                                "polymorphic-const-recursion",
+                                machines.get(from).map_or_else(Span::default, |m| m.span),
+                                format!(
+                                    "machine `{from}` recursively instantiates `{to}<{e}>`; const-`Nat` arguments on an instantiation cycle must be a literal or a lone parameter so monomorphization terminates"
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A refinement subject: a declared machine instance or a generic parameter of the refinement.
+    enum Subject<'p> {
+        Machine(&'p str, &'p [TypeExpr]),
+        Param(&'p str, Option<&'p TypeExpr>),
+    }
+
+    fn subject<'p>(
+        ty: &'p TypeExpr,
+        generics: &'p [GenericParam],
+        decls: &Declarations<'_>,
+        side: &str,
+        span: Span,
+    ) -> Result<Subject<'p>, LangError> {
+        let invalid = |why: String| refuse("refinement-invalid-subject", span, why);
+        let TypeExpr::Named(name, args) = ty else {
+            return Err(invalid(format!(
+                "refinement {side} `{ty:?}` is not a machine"
+            )));
+        };
+        if let Some(p) = generics.iter().find(|p| p.name() == name) {
+            return match p {
+                GenericParam::Type { abi_bound, .. } if args.is_empty() => {
+                    Ok(Subject::Param(name, abi_bound.as_ref()))
+                }
+                _ => Err(invalid(format!(
+                    "refinement {side} `{name}` names a generic parameter that is not a machine type"
+                ))),
+            };
+        }
+        if decls.machines.contains(name.as_str()) {
+            let want = decls
+                .machine_generics
+                .get(name.as_str())
+                .map_or(0, |g| g.len());
+            if want != args.len() {
+                return Err(invalid(format!(
+                    "machine `{name}` expects {want} generic argument(s), found {}",
+                    args.len()
+                )));
+            }
+            return Ok(Subject::Machine(name, args));
+        }
+        Err(invalid(format!(
+            "refinement {side} `{name}` is not a declared machine"
+        )))
+    }
+
+    /// `abi` members and emitted events a refinement may observe on `s`.
+    fn observable(
+        s: &Subject<'_>,
+        decls: &Declarations<'_>,
+        machines: &BTreeMap<&str, &MachineDecl>,
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut add_abi = |abi: &TypeExpr| {
+            if let TypeExpr::Named(n, _) = abi
+                && let Some(h) = decls.abis.get(n.as_str())
+            {
+                out.extend(h.fns.iter().map(|f| f.name.clone()));
+                out.extend(h.rules.iter().map(|r| r.name.clone()));
+            }
+        };
+        match s {
+            Subject::Param(_, bound) => {
+                if let Some(b) = bound {
+                    add_abi(b);
+                }
+            }
+            Subject::Machine(name, _) => {
+                let mut cur = machines.get(name).copied();
+                let mut hops = 0;
+                while let Some(m) = cur {
+                    if let Some(abi) = &m.abi {
+                        add_abi(abi);
+                    }
+                    hops += 1;
+                    cur = m
+                        .refines
+                        .as_deref()
+                        .filter(|_| hops <= machines.len())
+                        .and_then(|b| machines.get(b).copied());
+                }
+                if let Some(TypeExpr::Named(ev, _)) = decls.events.get(name).copied()
+                    && let Some(vs) = decls.variants.get(ev.as_str())
+                {
+                    out.extend(vs.iter().map(|v| v.name.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    fn is_state_of(t: &TypeExpr, s: &Subject<'_>) -> bool {
+        let t = match t {
+            TypeExpr::Trace(inner) => inner.as_ref(),
+            other => other,
+        };
+        match (t, s) {
+            (TypeExpr::Named(n, args), Subject::Machine(m, margs)) => n == m && args == margs,
+            (TypeExpr::Named(n, args), Subject::Param(p, _)) => n == p && args.is_empty(),
+            _ => false,
+        }
+    }
+
+    fn check_refinement(
+        r: &RefinementDecl,
+        decls: &Declarations<'_>,
+        machines: &BTreeMap<&str, &MachineDecl>,
+    ) -> Result<(), LangError> {
+        for p in &r.generic_params {
+            match p {
+                GenericParam::RefBound {
+                    impl_ty,
+                    spec_ty,
+                    span,
+                    ..
+                } => {
+                    subject(
+                        impl_ty,
+                        &r.generic_params,
+                        decls,
+                        "bound implementation",
+                        *span,
+                    )?;
+                    subject(
+                        spec_ty,
+                        &r.generic_params,
+                        decls,
+                        "bound specification",
+                        *span,
+                    )?;
+                }
+                GenericParam::Type {
+                    abi_bound: Some(b),
+                    span,
+                    ..
+                } => {
+                    resolve_abi(b, decls, *span)?;
+                }
+                GenericParam::Type {
+                    abi_bound: None, ..
+                }
+                | GenericParam::ConstNat { .. } => {}
+            }
+        }
+        let imp = subject(
+            &r.impl_ty,
+            &r.generic_params,
+            decls,
+            "implementation",
+            r.span,
+        )?;
+        let spec = subject(
+            &r.spec_ty,
+            &r.generic_params,
+            decls,
+            "specification",
+            r.span,
+        )?;
+        let mut valid = observable(&imp, decls, machines);
+        valid.extend(observable(&spec, decls, machines));
+        let mut seen = BTreeSet::new();
+        for o in &r.observes {
+            if !seen.insert(o.as_str()) {
+                return Err(refuse(
+                    "refinement-invalid-observes",
+                    r.span,
+                    format!("refinement `{}` observes `{o}` twice", r.name),
+                ));
+            }
+            if !valid.contains(o) {
+                return Err(refuse(
+                    "refinement-invalid-observes",
+                    r.span,
+                    format!(
+                        "refinement `{}` observes `{o}`, which is not an `abi` member or emitted event of its implementation or specification",
+                        r.name
+                    ),
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        if let Some(label) = r.allow_undef.iter().find(|l| !seen.insert(l.as_str())) {
+            return Err(refuse(
+                "refinement-invalid-allow-undef",
+                r.span,
+                format!("refinement `{}` allows `undef({label})` twice", r.name),
+            ));
+        }
+        if let Some(map) = &r.map_expr {
+            check_refinement_map(r, map, &imp, &spec, decls)?;
+        }
+        Ok(())
+    }
+
+    fn check_refinement_map(
+        r: &RefinementDecl,
+        map: &Expr,
+        imp: &Subject<'_>,
+        spec: &Subject<'_>,
+        decls: &Declarations<'_>,
+    ) -> Result<(), LangError> {
+        let invalid = |why: String| refuse("refinement-invalid-map", map.span(), why);
+        let Expr::Var(name, _) = map else {
+            return Err(invalid(format!(
+                "refinement `{}` `map` must name a declared `relation` or `fn` over `(Impl, Spec)` states",
+                r.name
+            )));
+        };
+        let params: Vec<&TypeExpr> = if let Some(rel) = decls.relations.get(name.as_str()) {
+            rel.params.iter().map(|p| &p.ty).collect()
+        } else if let Some(f) = decls.functions.get(name.as_str()) {
+            if f.ret_ty != TypeExpr::Bool {
+                return Err(invalid(format!(
+                    "refinement `{}` `map` fn `{name}` must return `Bool`",
+                    r.name
+                )));
+            }
+            f.params.iter().map(|p| &p.ty).collect()
+        } else {
+            return Err(invalid(format!(
+                "refinement `{}` `map` `{name}` is not a declared `relation` or `fn`",
+                r.name
+            )));
+        };
+        match params.as_slice() {
+            [i, s] if is_state_of(i, imp) && is_state_of(s, spec) => Ok(()),
+            _ => Err(invalid(format!(
+                "refinement `{}` `map` `{name}` must relate `({:?}, {:?})` states",
+                r.name, r.impl_ty, r.spec_ty
+            ))),
+        }
+    }
+
+    /// Per-module `law_group` declarations and `use law_group` activations.
+    struct LawGroupScopes<'p> {
+        local: BTreeMap<(&'p str, &'p str), &'p LawGroupDecl>,
+        used: BTreeMap<(&'p str, &'p str), (&'p UseLawGroupDecl, &'p LawGroupDecl)>,
+    }
+
+    impl<'p> LawGroupScopes<'p> {
+        fn build(program: &'p Program) -> Result<Self, LangError> {
+            let mut local = BTreeMap::new();
+            for (idx, item) in program.items.iter().enumerate() {
+                if let TopItem::LawGroup(g) = item {
+                    let module = item_module(program, idx);
+                    let mut members = BTreeSet::new();
+                    if let Some(dup) = g.laws.iter().find(|l| !members.insert(l.name.as_str())) {
+                        return Err(refuse(
+                            "duplicate-declaration",
+                            dup.span,
+                            format!("duplicate member `{}` in `law_group {}`", dup.name, g.name),
+                        ));
+                    }
+                    local.insert((module, g.name.as_str()), g);
+                }
+            }
+            let mut used = BTreeMap::new();
+            for (idx, item) in program.items.iter().enumerate() {
+                let TopItem::UseLawGroup(u) = item else {
+                    continue;
+                };
+                let module = item_module(program, idx);
+                if local.contains_key(&(module, u.name.as_str()))
+                    || used.contains_key(&(module, u.name.as_str()))
+                {
+                    return Err(refuse(
+                        "duplicate-declaration",
+                        u.span,
+                        format!(
+                            "`law_group` name `{}` is already bound in module `{module}`",
+                            u.name
+                        ),
+                    ));
+                }
+                let target = qualified_module_id(module, u.package.as_deref(), &u.module);
+                let Some(g) = local.get(&(target.as_str(), u.name.as_str())).copied() else {
+                    return Err(refuse(
+                        "unknown-law-group",
+                        u.span,
+                        format!("module `{target}` declares no `law_group {}`", u.name),
+                    ));
+                };
+                if g.version != u.version {
+                    return Err(refuse(
+                        "law-group-version-mismatch",
+                        u.span,
+                        format!(
+                            "`use law_group {target}::{}@\"{}\"` pins a version other than the declared `@\"{}\"`",
+                            u.name, u.version, g.version
+                        ),
+                    ));
+                }
+                if target != module && !program.pub_decls.contains(&(Ns::LawGroup, u.name.clone()))
+                {
+                    return Err(refuse(
+                        "private-import",
+                        u.span,
+                        format!("`law_group {}` is private in module `{target}`", u.name),
+                    ));
+                }
+                used.insert((module, u.name.as_str()), (u, g));
+            }
+            Ok(Self { local, used })
+        }
+
+        fn check_law(&self, module: &str, l: &LawDecl) -> Result<(), LangError> {
+            self.check_using(module, &l.using_groups)
+        }
+
+        /// `using G@"ver" except { L }` requires `G` declared in, or activated by `use law_group`
+        /// into, the current module at exactly `ver`, and every `L` to be a member of `G`.
+        fn check_using(&self, module: &str, usings: &[UsingLawGroup]) -> Result<(), LangError> {
+            for u in usings {
+                let key = (module, u.group.as_str());
+                let (version, group) = if let Some(g) = self.local.get(&key) {
+                    (g.version.as_str(), *g)
+                } else if let Some((binding, g)) = self.used.get(&key) {
+                    (binding.version.as_str(), *g)
+                } else {
+                    return Err(refuse(
+                        "unknown-law-group",
+                        u.span,
+                        format!(
+                            "`law_group {}` is neither declared in nor activated by `use law_group` into module `{module}`",
+                            u.group
+                        ),
+                    ));
+                };
+                if version != u.version {
+                    return Err(refuse(
+                        "law-group-version-mismatch",
+                        u.span,
+                        format!(
+                            "`using {}@\"{}\"` does not match the bound version `@\"{version}\"`",
+                            u.group, u.version
+                        ),
+                    ));
+                }
+                if let Some(missing) = u
+                    .except
+                    .iter()
+                    .find(|l| !group.laws.iter().any(|m| &m.name == *l))
+                {
+                    return Err(refuse(
+                        "unknown-law-group-member",
+                        u.span,
+                        format!("`law_group {}` has no member `{missing}`", u.group),
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod world1_tests {
     use super::check_world1_expr;
@@ -2469,5 +3405,836 @@ mod world1_tests {
             ),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod v2_tests {
+    use crate::lang::LangError;
+    use crate::lang::ast::{ConstNatExpr, DeclNamespace as Ns, TypeExpr};
+    use crate::lang::core_ir::CoreProgram;
+    use crate::lang::instantiate::InstantiationSpec;
+    use crate::lang::resolve::fixtures::TempWorkspace;
+    use crate::lang::slice::SliceProfile;
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+
+    fn elaborate(src: &str) -> Result<CoreProgram, LangError> {
+        let program = crate::lang::parser::parse_program(src)
+            .unwrap_or_else(|e| panic!("parse failed: {e}\n{src}"));
+        super::check_and_elaborate(&program)
+    }
+
+    fn load(entry: &Path) -> Result<CoreProgram, LangError> {
+        crate::lang::load_and_elaborate_with_overrides(entry, &BTreeMap::new()).map(|(_, c)| c)
+    }
+
+    #[track_caller]
+    fn refusal(result: Result<CoreProgram, LangError>) -> String {
+        match result {
+            Ok(_) => panic!("expected a refusal"),
+            Err(e) => e
+                .refusal_code()
+                .map_or_else(|| format!("non-refusal: {e}"), str::to_owned),
+        }
+    }
+
+    fn nat(n: u64) -> TypeExpr {
+        TypeExpr::ConstNat(ConstNatExpr::lit(n).expect("literal"))
+    }
+
+    fn package(ws: &TempWorkspace, name: &str, modules: &[(&str, &str)]) {
+        ws.write(
+            &format!("{name}/kayo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.kayo\"\n"
+            ),
+        );
+        ws.write(
+            &format!("{name}/src/lib.kayo"),
+            "pub fn version() -> U64 { 1 }\n",
+        );
+        for (module, src) in modules {
+            ws.write(&format!("{name}/src/{module}.kayo"), src);
+        }
+    }
+
+    fn app(ws: &TempWorkspace, deps: &[&str], main: &str) -> PathBuf {
+        let mut toml = String::from(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"main.kayo\"\n\n[dependencies]\n",
+        );
+        for d in deps {
+            writeln!(toml, "{d} = {{ path = \"../{d}\" }}").expect("write");
+        }
+        ws.write("app/kayo.toml", &toml);
+        ws.write("app/main.kayo", main)
+    }
+
+    const STDLIB_U256: &str = r#"
+pub fn add_wrapping(a: U256, b: U256) -> U256 { U256::wrapping_add(a, b) }
+pub fn mul_wrapping(a: U256, b: U256) -> U256 { U256::wrapping_mul(a, b) }
+pub fn zero() -> U256 { 0 }
+pub fn sqrt(x: U256) -> U256 { x }
+law sqrt_le: forall x: U256. sqrt(x) <= x;
+pub law_group ring@"1.0.0" {
+    law add_comm: forall a: U256, b: U256. add_wrapping(a, b) == add_wrapping(b, a);
+    law mul_distrib: forall a: U256, b: U256, c: U256.
+        mul_wrapping(a, add_wrapping(b, c)) == add_wrapping(mul_wrapping(a, b), mul_wrapping(a, c));
+    law mul_zero: forall a: U256. mul_wrapping(zero(), a) == zero();
+}
+"#;
+
+    /// Vignette A: selective package import + `use law_group` + `using ... except`.
+    const VIGNETTE_A: &str = r#"
+import stdlib::u256::{add_wrapping, mul_wrapping, zero};
+use law_group stdlib::u256::ring@"1.0.0";
+
+pub fn mac(a: U256, b: U256, c: U256) -> U256 {
+    add_wrapping(mul_wrapping(a, b), c)
+}
+
+pub law mac_zero: forall b: U256, c: U256.
+    mac(zero(), b, c) == c
+    using ring@"1.0.0" except { mul_distrib };
+"#;
+
+    fn vignette_a(ws: &TempWorkspace, main: &str) -> PathBuf {
+        package(ws, "stdlib", &[("u256", STDLIB_U256)]);
+        app(ws, &["stdlib"], main)
+    }
+
+    /// Vignette B: security-agnostic `abi`, const-`Nat` batched machine, standalone refinement.
+    const VIGNETTE_B: &str = r"
+effect BusMem { fn read(addr: U16) -> U8; }
+
+pub struct Batch<N> { width: U64 }
+
+pub abi GbAbi {
+    fn rom_len() -> U64;
+    rule cycle();
+}
+
+tapes GbDevices { rom: List<U8>, pc: U16, a: U8 }
+
+pub machine HardwareGb : GbAbi [BusMem] {
+    tapes { ..GbDevices, cycles: U64 }
+    rule cycle() {
+        pc: p => p + 1,
+        a: av => U8::wrapping_add(av, op),
+        cycles: cy => cy + 4,
+    } where {
+        let op = BusMem::read(p);
+    }
+    rule rom_len() -> U64 {
+        rom: r,
+    } where {
+        List::len(r)
+    }
+}
+
+pub machine ZkBatchedGb<const N: Nat> : GbAbi [BusMem] {
+    tapes { ..GbDevices, cycles: U64, batch: Batch<N> }
+    rule cycle() {
+        pc: p => p + 2,
+        a: av => U8::wrapping_add(U8::wrapping_add(av, op0), op1),
+        cycles: cy => cy + 8,
+    } where {
+        let op0 = BusMem::read(p);
+        let op1 = BusMem::read(p + 1);
+    }
+    rule rom_len() -> U64 {
+        rom: r,
+    } where {
+        List::len(r)
+    }
+}
+
+refinement ZkRefinesHw : ZkBatchedGb<2> => HardwareGb {
+    observes = { cycle };
+}
+";
+
+    const RISCV_RV32IM: &str = "
+pub machine Rv32Core {
+    tapes { pc: U32 }
+    rule step() {
+        pc: p => p + 4,
+    }
+}
+";
+
+    const FRI_VERIFIER: &str = "
+pub struct FriParams { rounds: U64 }
+pub fn fri_accepts(p: FriParams) -> Bool { p.rounds > 0 }
+";
+
+    /// Vignette C: `law_group` + `premise` + `#[proof_only] relation` + `ChipAbi<32>` +
+    /// `pub transparent fn` disclosure + `refinement ... using`.
+    const VIGNETTE_C: &str = r#"
+import riscv::rv32im::{Rv32Core};
+import fri::verifier::{FriParams, fri_accepts};
+
+law_group hash_ro@"1.0.0" {
+    premise poseidon_collision_resistant: forall x: Bytes, y: Bytes.
+        poseidon(x) == poseidon(y) ==> x == y;
+}
+
+premise fri_algebraic_folding: forall p: FriParams. fri_accepts(p);
+
+#[proof_only] relation trace_ok(c: Rv32Chip, t: Rv32Core);
+
+pub struct Digest { lo: U64, hi: U64 }
+pub struct Witness<W> { cells: List<U64> }
+
+pub fn poseidon(x: Bytes) -> Digest { new Digest { lo: Bytes::len(x), hi: 0 } }
+pub fn fri_ok(p: FriParams) -> Bool { fri_accepts(p) }
+
+pub abi ChipAbi<const W: Nat> {
+    fn io_commit() -> Digest;
+    fn witness_trace() -> Witness<W>;
+    rule verify();
+}
+
+pub machine Rv32Chip : ChipAbi<32> [] {
+    tapes { commit: Digest, key: Bytes, cells: List<U64>, params: FriParams, ok: Bool }
+    rule verify() {
+        params: fp,
+        ok: _ => fri_accepts(fp),
+    }
+    rule io_commit() -> Digest {
+        commit: d,
+    } where {
+        d
+    }
+    rule witness_trace() -> Witness<32> {
+        cells: cs,
+    } where {
+        new Witness { cells: cs }
+    }
+    rule witness_key() -> Bytes {
+        key: k,
+    } where {
+        k
+    }
+}
+
+pub transparent fn chip_disclosed(c: Trace<Rv32Chip>) -> (Digest, Digest) {
+    (c.last.tapes.commit, poseidon(c.last.tapes.key))
+}
+
+refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
+    map      = trace_ok;
+    observes = { io_commit };
+} using hash_ro@"1.0.0";
+"#;
+
+    fn vignette_c(ws: &TempWorkspace, main: &str) -> PathBuf {
+        package(ws, "riscv", &[("rv32im", RISCV_RV32IM)]);
+        package(ws, "fri", &[("verifier", FRI_VERIFIER)]);
+        app(ws, &["riscv", "fri"], main)
+    }
+
+    #[test]
+    fn vignette_a_elaborates_with_use_law_group_and_using_except() {
+        let ws = TempWorkspace::new("v2a");
+        let core = load(&vignette_a(&ws, VIGNETTE_A)).expect("vignette A elaborates");
+        let ring = core
+            .law_groups
+            .iter()
+            .find(|g| g.name == "ring")
+            .expect("law_group ring lowered");
+        assert_eq!(ring.version, "1.0.0");
+        assert_eq!(ring.laws.len(), 3);
+        assert!(core.use_law_groups.iter().any(|u| u.name == "ring"
+            && u.package.as_deref() == Some("stdlib")
+            && u.module == "u256"
+            && u.version == "1.0.0"));
+        let law = core
+            .laws
+            .iter()
+            .find(|l| l.name == "mac_zero")
+            .expect("law");
+        assert!(!law.is_premise);
+        assert_eq!(law.using_groups[0].except, ["mul_distrib"]);
+        assert_eq!(
+            core.decl_modules
+                .get(Ns::LawGroup, "ring")
+                .map(String::as_str),
+            Some("stdlib::u256")
+        );
+        let main = core.modules.iter().find(|m| m.id == "main").expect("main");
+        assert_eq!(main.imports, ["stdlib::u256"]);
+
+        let roots = [(Ns::Law, "mac_zero".to_owned())];
+        let z3 = core.slice(&roots, SliceProfile::Z3);
+        assert!(
+            z3.fns.iter().all(|f| f.name != "sqrt"),
+            "sqrt is tree-shaken"
+        );
+        assert!(
+            z3.laws.iter().all(|l| l.name != "sqrt_le"),
+            "ambient law never enters"
+        );
+        let kept: Vec<&str> = z3.law_groups[0]
+            .laws
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(kept, ["add_comm", "mul_zero"], "`except` member excluded");
+    }
+
+    #[test]
+    fn vignette_a_law_group_refusals() {
+        for (edit, code) in [
+            (
+                ("except { mul_distrib }", "except { mul_assoc }"),
+                "unknown-law-group-member",
+            ),
+            (
+                ("using ring@\"1.0.0\"", "using ring@\"2.0.0\""),
+                "law-group-version-mismatch",
+            ),
+            (
+                ("ring@\"1.0.0\";", "ring@\"0.9.0\";"),
+                "law-group-version-mismatch",
+            ),
+            (
+                ("use law_group stdlib::u256::ring@\"1.0.0\";\n", ""),
+                "unknown-law-group",
+            ),
+            (("ring@\"1.0.0\";", "field@\"1.0.0\";"), "unknown-law-group"),
+        ] {
+            let ws = TempWorkspace::new("v2a-refuse");
+            let main = VIGNETTE_A.replacen(edit.0, edit.1, 1);
+            assert_ne!(main, VIGNETTE_A, "edit {edit:?} applies");
+            assert_eq!(refusal(load(&vignette_a(&ws, &main))), code, "{edit:?}");
+        }
+        let ws = TempWorkspace::new("v2a-private");
+        package(
+            &ws,
+            "stdlib",
+            &[("u256", &STDLIB_U256.replace("pub law_group", "law_group"))],
+        );
+        let entry = app(&ws, &["stdlib"], VIGNETTE_A);
+        assert_eq!(refusal(load(&entry)), "private-import");
+    }
+
+    #[test]
+    fn ambient_laws_of_another_module_are_never_visible() {
+        let ws = TempWorkspace::new("v2a-ambient");
+        let main = format!("{VIGNETTE_A}law peek: forall x: U256. sqrt_le(x);\n");
+        assert_eq!(refusal(load(&vignette_a(&ws, &main))), "private-import");
+    }
+
+    #[test]
+    fn vignette_b_elaborates_and_monomorphizes_zk_batched_gb_2() {
+        let core = elaborate(VIGNETTE_B).expect("vignette B elaborates");
+        let abi = core.abis.iter().find(|a| a.name == "GbAbi").expect("abi");
+        assert_eq!(abi.kind, crate::lang::ast::IfaceKind::Abi);
+        assert_eq!(abi.rules[0].name, "cycle");
+        let zk = core
+            .machines
+            .iter()
+            .find(|m| m.name == "ZkBatchedGb")
+            .expect("template");
+        assert_eq!(zk.generic_params.len(), 1);
+        assert_eq!(zk.abi, Some(TypeExpr::Named("GbAbi".into(), vec![])));
+        let batch = zk
+            .tapes
+            .iter()
+            .find(|t| t.name == "batch")
+            .expect("batch tape");
+        assert_eq!(
+            batch.ty,
+            TypeExpr::Named(
+                "Batch".into(),
+                vec![TypeExpr::ConstNat(ConstNatExpr::var("N".into()))]
+            ),
+            "bare `N` normalizes to a const-Nat variable"
+        );
+        let r = &core.refinements[0];
+        assert_eq!(
+            r.impl_ty,
+            TypeExpr::Named("ZkBatchedGb".into(), vec![nat(2)])
+        );
+        assert_eq!(r.observes, ["cycle"]);
+
+        let uses = InstantiationSpec::closed_uses(&core);
+        assert_eq!(
+            uses,
+            [InstantiationSpec::machine("ZkBatchedGb", vec![nat(2)])]
+        );
+        assert_eq!(uses[0].mangled_name(), "ZkBatchedGb__2");
+        let mono = core.instantiate(&uses).expect("monomorphizes");
+        assert!(mono.machines.iter().all(|m| m.generic_params.is_empty()));
+        assert!(mono.machines.iter().all(|m| m.name != "ZkBatchedGb"));
+        let inst = mono
+            .machines
+            .iter()
+            .find(|m| m.name == "ZkBatchedGb__2")
+            .expect("instance");
+        let batch = inst
+            .tapes
+            .iter()
+            .find(|t| t.name == "batch")
+            .expect("batch");
+        assert_eq!(batch.ty, TypeExpr::Named("Batch".into(), vec![nat(2)]));
+        assert_eq!(inst.rules.len(), zk.rules.len());
+        assert_eq!(
+            mono.refinements[0].impl_ty,
+            TypeExpr::Named("ZkBatchedGb__2".into(), vec![])
+        );
+        assert_ne!(mono.semantic_digest, core.semantic_digest);
+        assert_eq!(
+            core.instantiate(&uses)
+                .expect("deterministic")
+                .semantic_digest,
+            mono.semantic_digest
+        );
+        let twice = core
+            .instantiate(&[
+                InstantiationSpec::machine("ZkBatchedGb", vec![nat(2)]),
+                InstantiationSpec::machine("ZkBatchedGb", vec![nat(4)]),
+            ])
+            .expect("two instances");
+        let names: Vec<&str> = twice
+            .machines
+            .iter()
+            .filter(|m| m.name.starts_with("ZkBatchedGb"))
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+
+    }
+
+    #[test]
+    fn instantiate_refuses_malformed_specs() {
+        let core = elaborate(VIGNETTE_B).expect("vignette B elaborates");
+        for (bad, code) in [
+            (
+                InstantiationSpec::machine("ZkBatchedGb", vec![]),
+                "instantiate-arity-mismatch",
+            ),
+            (
+                InstantiationSpec::machine("ZkBatchedGb", vec![TypeExpr::U8]),
+                "instantiate-arity-mismatch",
+            ),
+            (
+                InstantiationSpec::machine("HardwareGb", vec![nat(1)]),
+                "instantiate-unknown-decl",
+            ),
+            (
+                InstantiationSpec::machine(
+                    "ZkBatchedGb",
+                    vec![TypeExpr::ConstNat(ConstNatExpr::var("K".into()))],
+                ),
+                "instantiate-open-argument",
+            ),
+        ] {
+            assert_eq!(
+                refusal(core.instantiate(std::slice::from_ref(&bad))),
+                code,
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vignette_b_abi_conformance_refusals() {
+        for (from, to, code) in [
+            (
+                "pub machine HardwareGb : GbAbi",
+                "pub machine HardwareGb : Batch",
+                "abi-not-an-abi",
+            ),
+            (
+                "pub machine HardwareGb : GbAbi",
+                "pub machine HardwareGb : NoSuchAbi",
+                "unknown-abi",
+            ),
+            (
+                "pub machine HardwareGb : GbAbi",
+                "pub machine HardwareGb : GbAbi<3>",
+                "abi-arity-mismatch",
+            ),
+            (
+                "    fn rom_len() -> U64;\n",
+                "    fn rom_len() -> U64;\n    rule reset();\n",
+                "abi-missing-member",
+            ),
+            (
+                "    fn rom_len() -> U64;",
+                "    fn rom_len() -> U32;",
+                "abi-signature-mismatch",
+            ),
+            (
+                "    rule cycle();",
+                "    rule cycle(n: U8);",
+                "abi-signature-mismatch",
+            ),
+        ] {
+            let src = VIGNETTE_B.replacen(from, to, 1);
+            assert_ne!(src, VIGNETTE_B, "edit applies: {from}");
+            assert_eq!(refusal(elaborate(&src)), code, "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn vignette_b_refinement_refusals() {
+        for (from, to, code) in [
+            (
+                "observes = { cycle };",
+                "observes = { pc };",
+                "refinement-invalid-observes",
+            ),
+            (
+                "observes = { cycle };",
+                "observes = { nope };",
+                "refinement-invalid-observes",
+            ),
+            (
+                "observes = { cycle };",
+                "observes = { cycle, cycle };",
+                "refinement-invalid-observes",
+            ),
+            (
+                "ZkBatchedGb<2> =>",
+                "Batch<2> =>",
+                "refinement-invalid-subject",
+            ),
+            (
+                "ZkBatchedGb<2> =>",
+                "ZkBatchedGb =>",
+                "refinement-invalid-subject",
+            ),
+            (
+                "observes = { cycle };",
+                "observes = { cycle };\n    map = (1 == 1);",
+                "refinement-invalid-map",
+            ),
+            (
+                "observes = { cycle };",
+                "observes = { cycle };\n    allow_undef = { div_zero, div_zero };",
+                "refinement-invalid-allow-undef",
+            ),
+        ] {
+            let src = VIGNETTE_B.replacen(from, to, 1);
+            assert_ne!(src, VIGNETTE_B, "edit applies: {from}");
+            assert_eq!(refusal(elaborate(&src)), code, "{from} -> {to}");
+        }
+        let with_map = format!(
+            "{VIGNETTE_B}relation lockstep(i: ZkBatchedGb<2>, s: HardwareGb);\n\
+             refinement Mapped : ZkBatchedGb<2> => HardwareGb {{ map = lockstep; observes = {{ rom_len }}; }}\n\
+             relation flipped(s: HardwareGb, i: ZkBatchedGb<2>);\n"
+        );
+        let core = elaborate(&with_map).expect("relation map over (Impl, Spec)");
+        let mapped = core
+            .refinements
+            .iter()
+            .find(|r| r.name == "Mapped")
+            .expect("Mapped");
+        assert!(
+            matches!(&mapped.map_expr, Some(crate::lang::core_ir::Expr::Const(n, _)) if n == "lockstep")
+        );
+        let flipped = with_map.replacen("map = lockstep", "map = flipped", 1);
+        assert_eq!(refusal(elaborate(&flipped)), "refinement-invalid-map");
+    }
+
+    #[test]
+    fn vignette_c_elaborates_with_premise_proof_only_relation_and_transparent_fn() {
+        let ws = TempWorkspace::new("v2c");
+        let core = load(&vignette_c(&ws, VIGNETTE_C)).expect("vignette C elaborates");
+        let group = core
+            .law_groups
+            .iter()
+            .find(|g| g.name == "hash_ro")
+            .expect("group");
+        assert!(group.laws[0].is_premise);
+        assert!(
+            core.laws
+                .iter()
+                .any(|l| l.name == "fri_algebraic_folding" && l.is_premise)
+        );
+        let rel = core
+            .relations
+            .iter()
+            .find(|r| r.name == "trace_ok")
+            .expect("relation");
+        assert!(rel.proof_only);
+        let f = core
+            .fns
+            .iter()
+            .find(|f| f.name == "chip_disclosed")
+            .expect("fn");
+        assert!(f.is_transparent && !f.is_partial);
+        let chip = core
+            .machines
+            .iter()
+            .find(|m| m.name == "Rv32Chip")
+            .expect("chip");
+        assert_eq!(
+            chip.abi,
+            Some(TypeExpr::Named("ChipAbi".into(), vec![nat(32)]))
+        );
+        let r = core
+            .refinements
+            .iter()
+            .find(|r| r.name == "ChipRunsRv32")
+            .expect("refinement");
+        assert_eq!(r.using_groups[0].group, "hash_ro");
+        assert!(
+            matches!(&r.map_expr, Some(crate::lang::core_ir::Expr::Const(n, _)) if n == "trace_ok")
+        );
+        let ledger = core.slice_keys(
+            &[(Ns::Refinement, "ChipRunsRv32".to_owned())],
+            SliceProfile::TrustLedger,
+        );
+        assert!(
+            ledger.contains(&(Ns::LawGroup, "hash_ro".to_owned())),
+            "{ledger:?}"
+        );
+    }
+
+    #[test]
+    fn vignette_c_refusals() {
+        for (from, to, code) in [
+            (
+                "pub transparent fn chip_disclosed",
+                "pub transparent partial fn chip_disclosed",
+                "transparent-partial-fn",
+            ),
+            (
+                "pub fn poseidon(x: Bytes)",
+                "fn poseidon(x: Bytes)",
+                "transparent-private-ref",
+            ),
+            (
+                "pub struct Digest",
+                "struct Digest",
+                "transparent-private-ref",
+            ),
+            (
+                "observes = { io_commit };",
+                "observes = { witness_key };",
+                "refinement-invalid-observes",
+            ),
+            (
+                "observes = { io_commit };",
+                "observes = { commit };",
+                "refinement-invalid-observes",
+            ),
+            (
+                "pub fn fri_ok(p: FriParams) -> Bool { fri_accepts(p) }",
+                "pub fn fri_ok(p: FriParams, c: Rv32Chip, t: Rv32Core) -> Bool { fri_accepts(p) && trace_ok(c, t) }",
+                "proof-only-relation-in-exec",
+            ),
+            (
+                "} using hash_ro@\"1.0.0\";",
+                "} using hash_ro@\"1.0.1\";",
+                "law-group-version-mismatch",
+            ),
+            (
+                "pub machine Rv32Chip : ChipAbi<32>",
+                "pub machine Rv32Chip : ChipAbi<64>",
+                "abi-signature-mismatch",
+            ),
+            (
+                "pub machine Rv32Chip : ChipAbi<32>",
+                "pub machine Rv32Chip : ChipAbi",
+                "abi-arity-mismatch",
+            ),
+        ] {
+            let ws = TempWorkspace::new("v2c-refuse");
+            let main = VIGNETTE_C.replacen(from, to, 1);
+            assert_ne!(main, VIGNETTE_C, "edit applies: {from}");
+            assert_eq!(
+                refusal(load(&vignette_c(&ws, &main))),
+                code,
+                "{from} -> {to}"
+            );
+        }
+    }
+
+    #[test]
+    fn proof_only_relations_are_refused_in_every_executable_body() {
+        let decls = "#[proof_only] relation r(a: U8, b: U8);\nrelation plain(a: U8);\n";
+        for (body, code) in [
+            (
+                "fn f(x: U8) -> Bool { r(x, x) }",
+                "proof-only-relation-in-exec",
+            ),
+            (
+                "fn f(x: U8) -> Bool requires r(x, x) { true }",
+                "proof-only-relation-in-exec",
+            ),
+            ("const C: Bool = r(1, 2);", "proof-only-relation-in-exec"),
+            ("test t { r(1, 2) }", "proof-only-relation-in-exec"),
+            (
+                "machine M { tapes { n: U8 } rule step() { n: v => v + 1 } where { requires r(v, v); } }",
+                "proof-only-relation-in-exec",
+            ),
+            ("fn f(x: U8) -> Bool { plain(x) }", "relation-in-exec"),
+        ] {
+            assert_eq!(
+                refusal(elaborate(&format!("{decls}{body}\n"))),
+                code,
+                "{body}"
+            );
+        }
+        let law = format!("{decls}law uses_r: forall x: U8. r(x, x) ==> plain(x);\n");
+        let core = elaborate(&law).expect("relations are allowed in law bodies");
+        assert_eq!(core.relations.len(), 2);
+    }
+
+    #[test]
+    fn transparent_fns_only_reference_pub_declarations() {
+        let ok = "pub fn helper(x: U8) -> U8 { x }\nconst K: U8 = 1;\n\
+                  pub transparent fn view(x: U8) -> U8 { let y = helper(x); y }\n";
+        elaborate(ok).expect("pub helper and locals are fine");
+        let private_const = "const K: U8 = 1;\npub transparent fn view(x: U8) -> U8 { x + K }\n";
+        assert_eq!(refusal(elaborate(private_const)), "transparent-private-ref");
+        let private_fn =
+            "fn helper(x: U8) -> U8 { x }\npub transparent fn view(x: U8) -> U8 { helper(x) }\n";
+        assert_eq!(refusal(elaborate(private_fn)), "transparent-private-ref");
+        let private_transparent =
+            "fn helper(x: U8) -> U8 { x }\ntransparent fn view(x: U8) -> U8 { helper(x) }\n";
+        elaborate(private_transparent).expect("a private transparent fn may use private helpers");
+        assert_eq!(
+            refusal(elaborate(
+                "transparent partial fn spin(x: U8) -> U8 { spin(x) }\n"
+            )),
+            "transparent-partial-fn"
+        );
+    }
+
+    #[test]
+    fn transparent_private_ref_spans_modules() {
+        let ws = TempWorkspace::new("v2-transparent-mod");
+        ws.write(
+            "lib.kayo",
+            "pub fn open(x: U8) -> U8 { x }\nfn hidden(x: U8) -> U8 { x }\n",
+        );
+        let entry = ws.write(
+            "main.kayo",
+            "import lib::{open};\nfn local(x: U8) -> U8 { x }\npub transparent fn view(x: U8) -> U8 { open(local(x)) }\n",
+        );
+        assert_eq!(refusal(load(&entry)), "transparent-private-ref");
+        let entry = ws.write(
+            "main.kayo",
+            "import lib::{open};\npub transparent fn view(x: U8) -> U8 { open(x) }\n",
+        );
+        load(&entry).expect("imported pub fn is fine");
+    }
+
+    #[test]
+    fn polymorphic_const_recursion_is_refused() {
+        let base = "pub struct Word<N> { bits: List<Bool> }\n";
+        let grow = format!(
+            "{base}machine Grow<const N: Nat> {{ tapes {{ w: Word<N>, next: Option<Grow<N + 1>> }} rule step() {{ w: x => x }} }}\n"
+        );
+        assert_eq!(refusal(elaborate(&grow)), "polymorphic-const-recursion");
+        let mutual = format!(
+            "{base}machine A<const N: Nat> {{ tapes {{ b: Option<B<N>> }} rule step() {{ b: x => x }} }}\n\
+             machine B<const M: Nat> {{ tapes {{ a: Option<A<2 * M>> }} rule step() {{ a: x => x }} }}\n"
+        );
+        assert_eq!(refusal(elaborate(&mutual)), "polymorphic-const-recursion");
+        let finite = format!(
+            "{base}machine A<const N: Nat> {{ tapes {{ w: Word<N + 1>, b: Option<B<N>> }} rule step() {{ w: x => x }} }}\n\
+             machine B<const M: Nat> {{ tapes {{ a: Option<A<M>>, c: Option<A<3>> }} rule step() {{ a: x => x }} }}\n"
+        );
+        // Recursive machine containment through `Option` is not elaborated by composition yet;
+        // only the termination check itself is under test here.
+        if let Err(e) = elaborate(&finite) {
+            assert_ne!(
+                e.refusal_code(),
+                Some("polymorphic-const-recursion"),
+                "lone parameters and literals on a cycle terminate: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn law_group_scoping_in_a_single_module() {
+        let src = r#"
+fn inc(x: U8) -> U8 { U8::wrapping_add(x, 1) }
+law_group arith@"1.0.0" {
+    law inc_ne: forall x: U8. inc(x) != x;
+    premise inc_mono: forall x: U8. x < 255 ==> inc(x) > x;
+}
+law uses: forall x: U8. inc(inc(x)) != inc(x) using arith@"1.0.0" except { inc_mono };
+"#;
+        let core = elaborate(src).expect("local law_group");
+        assert_eq!(core.law_groups[0].laws.len(), 2);
+        assert!(core.law_groups[0].laws[1].is_premise);
+        assert_eq!(
+            refusal(elaborate(
+                &src.replace("except { inc_mono }", "except { nope }")
+            )),
+            "unknown-law-group-member"
+        );
+        assert_eq!(
+            refusal(elaborate(
+                &src.replace("using arith@\"1.0.0\"", "using arith@\"1.1.0\"")
+            )),
+            "law-group-version-mismatch"
+        );
+        assert_eq!(
+            refusal(elaborate(&src.replace("using arith", "using other"))),
+            "unknown-law-group"
+        );
+        assert_eq!(
+            refusal(elaborate(&format!(
+                "{src}use law_group lib::other@\"1.0.0\";\n"
+            ))),
+            "unknown-law-group"
+        );
+        assert_eq!(
+            refusal(elaborate(&src.replace("law inc_ne", "law inc_mono"))),
+            "duplicate-declaration"
+        );
+    }
+
+    #[test]
+    fn use_law_group_does_not_collide_with_the_declared_group() {
+        let ws = TempWorkspace::new("v2-use-collide");
+        ws.write(
+            "lib.kayo",
+            "pub fn one() -> U8 { 1 }\npub law_group g@\"1\" { law one_pos: one() > 0; }\n",
+        );
+        let entry = ws.write(
+            "main.kayo",
+            "import lib::{one};\nuse law_group lib::g@\"1\";\nlaw two: one() + one() > 1 using g@\"1\";\n",
+        );
+        let core = load(&entry).expect("use law_group binds without a duplicate declaration");
+        assert_eq!(core.law_groups.len(), 1);
+        assert_eq!(core.use_law_groups.len(), 1);
+        let entry = ws.write(
+            "main.kayo",
+            "use law_group lib::g@\"1\";\nlaw_group g@\"1\" { law l: true; }\n",
+        );
+        assert_eq!(refusal(load(&entry)), "duplicate-declaration");
+    }
+
+    #[test]
+    fn effect_laws_using_law_groups_are_checked() {
+        let src = "effect Bus {\n    fn read(a: U8) -> U8;\n    law l: true using ring@\"1\";\n}\n";
+        assert_eq!(refusal(elaborate(src)), "unknown-law-group");
+    }
+
+    #[test]
+    fn refinement_subject_generic_arity_is_a_subject_refusal() {
+        let machines = "machine Hw<const N: Nat> { tapes { x: U8, } rule step() { x: v => v, } }\n\
+                        machine Zk { tapes { x: U8, } rule step() { x: v => v, } }\n";
+        for (subject, code) in [
+            ("Zk => Hw", "refinement-invalid-subject"),
+            ("Zk => Hw<1, 2>", "refinement-invalid-subject"),
+            ("Zk => Hw<Nope>", "type-mismatch"),
+        ] {
+            let src = format!("{machines}refinement R : {subject} {{ }}\n");
+            assert_eq!(refusal(elaborate(&src)), code, "{subject}");
+        }
+        let src = format!("{machines}refinement R : Zk => Hw<4> {{ }}\n");
+        elaborate(&src).expect("a fully applied machine subject elaborates");
     }
 }

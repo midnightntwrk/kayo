@@ -1,8 +1,19 @@
 // Self-hosted lowering pass from checked surface `kayo-lang` AST (`ast.kayo`)
 // to canonical Core IR (`core1 ...`) S-expression dumps consumable by
 // `semantics/kayo-lang-ir/spec/main.kayo::eval_core_dump`.
+// v2 declarations without executable content (`abi`, `relation`, `refinement`,
+// `use law_group`) are erased from `core1` and lowered by `lower_program_to_v2_dump`.
 
 import ast::{
+    KAbiItem,
+    KGenericParam,
+    KGenericParams,
+    KLawDecl,
+    KMachineDecl,
+    KMachineSig,
+    KRefineField,
+    KUsing,
+    KUsingGroup,
     KProgram,
     KTopItem,
     KOptTypeParams,
@@ -27,9 +38,11 @@ import ast::{
     KCondExpr,
     KExpr
 };
+import syntax::{KayoLang};
 import check::{
     KChecked,
     CheckEnv,
+    check_program_typed,
     call_arg_types,
     component_type,
     container_type,
@@ -1351,10 +1364,17 @@ partial fn lower_items(items: List<KTopItem>, base: LowerCtx, datas: List<Str>, 
             KTopItem::Grammar(_, _, _, _) => Result::Err("unsupported:grammar"),
             KTopItem::Query(_, _, _, _) => Result::Err("unsupported:query"),
             KTopItem::ImportPkg(_, _, _) => Result::Err("unsupported:import_pkg"),
-            KTopItem::UseLawGroup(_, _) | KTopItem::LawGroup(_, _, _) => Result::Err("unsupported:law_group"),
-            KTopItem::Abi(_, _, _) => Result::Err("unsupported:abi"),
-            KTopItem::Refinement(_, _, _, _, _, _) => Result::Err("unsupported:refinement"),
-            KTopItem::Relation(_, _, _) => Result::Err("unsupported:relation"),
+            KTopItem::UseLawGroup(_, _) | KTopItem::Relation(_, _, _) | KTopItem::Refinement(_, _, _, _, _, _) => lower_items(rest, base, datas, c_decls, f_decls),
+            KTopItem::LawGroup(_, _, ls) => if List::len(ls) == 0 {
+                lower_items(rest, base, datas, c_decls, f_decls)
+            } else {
+                Result::Err("unsupported:law")
+            },
+            KTopItem::Abi(_, _, its) => if List::len(lv2_abi_laws(its)) == 0 {
+                lower_items(rest, base, datas, c_decls, f_decls)
+            } else {
+                Result::Err("unsupported:law")
+            },
             KTopItem::Pub(inner) => lower_items([inner] ++ rest, base, datas, c_decls, f_decls),
         },
     }
@@ -1397,4 +1417,168 @@ pub fn lower_program_to_core_dump(checked: KChecked) -> Result<Str, Str> {
     let (datas, c_decls, f_decls) = lower_items(items, base, [], [], [])?;
     let t_decls = lower_tests(tests, base)?;
     Result::Ok(join_space(["core1"] ++ datas ++ c_decls ++ f_decls ++ t_decls))
+}
+
+// ----- v2 declarations: `abi`, `law_group`, `use law_group`, `relation`, `refinement` -----
+
+fn lv2_abi_laws(its: List<KAbiItem>) -> List<KLawDecl> {
+    List::filter_map(its, |it| match it {
+        KAbiItem::Law(l) => Option::Some(l),
+        _ => Option::None,
+    })
+}
+
+partial fn lv2_ty(t: KType) -> Str {
+    match t {
+        KType::NatLit(n) => "(nat " ++ Int::to_str(n) ++ ")",
+        KType::NatAdd(a, b) => "(+ " ++ lv2_ty(a) ++ " " ++ lv2_ty(b) ++ ")",
+        KType::NatSub(a, b) => "(- " ++ lv2_ty(a) ++ " " ++ lv2_ty(b) ++ ")",
+        KType::NatMul(a, b) => "(* " ++ lv2_ty(a) ++ " " ++ lv2_ty(b) ++ ")",
+        KType::Generic(n, args) => "[" ++ join_space([if is_container(n) {
+            n
+        } else {
+            "Named " ++ n
+        }] ++ List::map(type_list_vec(args), |a| lv2_ty(a))) ++ "]",
+        _ => sig_ty(t),
+    }
+}
+
+fn lv2_opt_ty(t: Option<KType>) -> Str {
+    match t {
+        Option::Some(x) => lv2_ty(x),
+        Option::None => "_",
+    }
+}
+
+fn lv2_params(ps: List<KParam>) -> Str {
+    "[" ++ join_space(List::map(ps, |p| match p {
+        KParam::Param(n, t) => "(" ++ n ++ " " ++ lv2_ty(t) ++ ")",
+    })) ++ "]"
+}
+
+fn lv2_generic_params(g: KGenericParams) -> Str {
+    let ps = match g {
+        KGenericParams::None => [],
+        KGenericParams::Some(xs) => xs,
+    };
+    "[" ++ join_space(List::map(ps, |p| match p {
+        KGenericParam::Type(n) => "(type " ++ n ++ ")",
+        KGenericParam::Bound(n, b) => "(type " ++ n ++ " " ++ lv2_ty(b) ++ ")",
+        KGenericParam::RefBound(n, i, sp) => "(refines " ++ n ++ " " ++ lv2_ty(i) ++ " " ++ lv2_ty(sp) ++ ")",
+        KGenericParam::ConstNat(n) => "(const " ++ n ++ ")",
+    })) ++ "]"
+}
+
+fn lv2_names(xs: List<Str>) -> Str {
+    "[" ++ join_space(xs) ++ "]"
+}
+
+fn lv2_using(u: KUsing) -> Str {
+    match u {
+        KUsing::None => "[]",
+        KUsing::Groups(gs) => "[" ++ join_space(List::map(gs, |g| match g {
+            KUsingGroup::Group(n, v) => "(" ++ n ++ " " ++ v ++ " [])",
+            KUsingGroup::Except(n, v, ids) => "(" ++ n ++ " " ++ v ++ " " ++ lv2_names(id_list_vec(ids)) ++ ")",
+        })) ++ "]",
+    }
+}
+
+fn lv2_law(l: KLawDecl) -> Str {
+    match l {
+        KLawDecl::Law(n, _) => "(law " ++ n ++ " [])",
+        KLawDecl::LawUsing(n, _, u) => "(law " ++ n ++ " " ++ lv2_using(u) ++ ")",
+        KLawDecl::Premise(n, _, u) => "(premise " ++ n ++ " " ++ lv2_using(u) ++ ")",
+    }
+}
+
+fn lv2_has_flag(attrs: List<KAttr>, flag: Str) -> Bool {
+    List::fold(attrs, false, |found, a| match a {
+        KAttr::Flag(f) => found || f == flag,
+        _ => found,
+    })
+}
+
+fn lv2_module_path(segs: List<Str>) -> (Str, Str) {
+    List::fold(segs, ("", ""), |acc, seg| {
+        let (prefix, last) = acc;
+        if last == "" {
+            (prefix, seg)
+        } else if prefix == "" {
+            (last, seg)
+        } else {
+            (prefix ++ "::" ++ last, seg)
+        }
+    })
+}
+
+fn lv2_refine_fields(fs: List<KRefineField>) -> (Str, List<Str>, List<Str>) {
+    List::fold(fs, ("_", [], []), |acc, f| {
+        let (map, observes, undefs) = acc;
+        match f {
+            KRefineField::Map(KExpr::Var(r)) => (r, observes, undefs),
+            KRefineField::Map(_) => ("?", observes, undefs),
+            KRefineField::Observes(ids) => (map, List::concat(observes, id_list_vec(ids)), undefs),
+            KRefineField::AllowUndef(ids) => (map, observes, List::concat(undefs, id_list_vec(ids))),
+        }
+    })
+}
+
+// One `core1`-style S-expression per v2 declaration or v2 header (`transparent fn`, `premise`,
+// `law ... using`, generic or `abi`-typed `machine`), in declaration order.
+fn lower_v2_item(item: KTopItem) -> List<Str> {
+    match unwrap_pub(item) {
+        KTopItem::Abi(n, g, its) => {
+            let fns = List::filter_map(its, |it| match it {
+                KAbiItem::FnSig(f, ps, rt) => Option::Some("(fn " ++ f ++ " " ++ lv2_params(ps) ++ " " ++ lv2_ty(rt) ++ ")"),
+                _ => Option::None,
+            });
+            let rules = List::filter_map(its, |it| match it {
+                KAbiItem::RuleSig(r, ps, rt) => Option::Some("(rule " ++ r ++ " " ++ lv2_params(ps) ++ " " ++ lv2_opt_ty(rt) ++ ")"),
+                _ => Option::None,
+            });
+            ["abi " ++ n ++ " " ++ lv2_generic_params(g) ++ " [" ++ join_space(fns) ++ "] [" ++ join_space(rules) ++ "] [" ++ join_space(List::map(lv2_abi_laws(its), |l| lv2_law(l))) ++ "]"]
+        },
+        KTopItem::LawGroup(n, v, ls) => ["law_group " ++ n ++ " " ++ v ++ " [" ++ join_space(List::map(ls, |l| lv2_law(l))) ++ "]"],
+        KTopItem::UseLawGroup(path, v) => {
+            let (module, n) = lv2_module_path(path);
+            ["use_law_group " ++ (if module == "" {
+                "_"
+            } else {
+                module
+            }) ++ " " ++ n ++ " " ++ v]
+        },
+        KTopItem::Relation(attrs, n, ps) => ["relation " ++ n ++ " " ++ (if lv2_has_flag(attrs, "proof_only") {
+            "true"
+        } else {
+            "false"
+        }) ++ " " ++ lv2_params(ps)],
+        KTopItem::Refinement(n, g, imp, spec, fs, u) => {
+            let (map, observes, undefs) = lv2_refine_fields(fs);
+            ["refinement " ++ n ++ " " ++ lv2_generic_params(g) ++ " " ++ lv2_ty(imp) ++ " " ++ lv2_ty(spec) ++ " " ++ map ++ " " ++ lv2_names(observes) ++ " " ++ lv2_names(undefs) ++ " " ++ lv2_using(u)]
+        },
+        KTopItem::Fn(KFnDecl::TransparentFn(_, n, _, _, _, _, _) | KFnDecl::TransparentPartialFn(_, n, _, _, _, _, _)) => ["transparent " ++ n],
+        KTopItem::Law(KLawDecl::LawUsing(n, b, u)) => [lv2_law(KLawDecl::LawUsing(n, b, u))],
+        KTopItem::Law(KLawDecl::Premise(n, b, u)) => [lv2_law(KLawDecl::Premise(n, b, u))],
+        KTopItem::Machine(KMachineDecl::Typed(_, n, sig, _, _, _, _)) => {
+            let (g, abi) = match sig {
+                KMachineSig::Generic(ps) => (KGenericParams::Some(ps), Option::None),
+                KMachineSig::GenericAbi(ps, a) => (KGenericParams::Some(ps), Option::Some(a)),
+                KMachineSig::Abi(a) => (KGenericParams::None, Option::Some(a)),
+            };
+            ["machine_header " ++ n ++ " " ++ lv2_generic_params(g) ++ " " ++ lv2_opt_ty(abi)]
+        },
+        _ => [],
+    }
+}
+
+pub fn lower_program_to_v2_dump(checked: KChecked) -> Result<Str, Str> {
+    let KProgram::Program(items, _) = checked.prog;
+    Result::Ok(join_space(["core1-v2"] ++ List::fold(items, [], |acc, item| List::concat(acc, lower_v2_item(item)))))
+}
+
+pub fn lower_kayo_to_v2_dump(src: Str) -> Result<Str, Str> {
+    match KayoLang_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(prog) => lower_program_to_v2_dump(check_program_typed(prog)?),
+    }
 }

@@ -417,3 +417,92 @@ pub struct CoreProgramFull {
     modules: List<CoreModule>,
     decl_modules: List<CoreDeclMod>,
 }
+
+// --- v2 Core-IR declarations mirroring `crates/kayo-lang-core/src/lang/core_nodes.rs` ---
+// Additive: `CoreProgramFull`, `CoreMachine` and `CoreLaw` keep their v1 shapes (including
+// `refines_base`); `CoreProgramV2` carries the v2 tables and per-declaration v2 headers.
+
+pub enum CoreGenericParam {
+    Type(Str, Option<CoreTy>),
+    ConstNat(Str),
+    RefBound(Str, CoreTy, CoreTy),
+}
+
+pub struct CoreUsingLawGroup {
+    group: Str,
+    version: Str,
+    except: List<Str>,
+}
+
+pub struct CoreAbiFnSig {
+    name: Str,
+    params: List<Param>,
+    ret_ty: CoreTy,
+}
+
+pub struct CoreAbiRuleSig {
+    name: Str,
+    params: List<Param>,
+    ret_ty: Option<CoreTy>,
+}
+
+pub struct CoreLawHeader {
+    name: Str,
+    is_premise: Bool,
+    using_groups: List<CoreUsingLawGroup>,
+}
+
+pub struct CoreAbi {
+    name: Str,
+    generic_params: List<CoreGenericParam>,
+    fns: List<CoreAbiFnSig>,
+    rules: List<CoreAbiRuleSig>,
+    laws: List<CoreLawHeader>,
+}
+
+pub struct CoreLawGroup {
+    name: Str,
+    version: Str,
+    laws: List<CoreLawHeader>,
+}
+
+pub struct CoreUseLawGroup {
+    package: Option<Str>,
+    module: Str,
+    name: Str,
+    version: Str,
+}
+
+pub struct CoreRelation {
+    name: Str,
+    params: List<Param>,
+    proof_only: Bool,
+}
+
+pub struct CoreRefinement {
+    name: Str,
+    generic_params: List<CoreGenericParam>,
+    impl_ty: CoreTy,
+    spec_ty: CoreTy,
+    map_relation: Option<Str>,
+    observes: List<Str>,
+    allow_undef: List<Str>,
+    using_groups: List<CoreUsingLawGroup>,
+}
+
+pub struct CoreMachineHeader {
+    name: Str,
+    generic_params: List<CoreGenericParam>,
+    abi: Option<CoreTy>,
+}
+
+pub struct CoreProgramV2 {
+    abis: List<CoreAbi>,
+    law_groups: List<CoreLawGroup>,
+    use_law_groups: List<CoreUseLawGroup>,
+    relations: List<CoreRelation>,
+    refinements: List<CoreRefinement>,
+    transparent_fns: List<Str>,
+    law_headers: List<CoreLawHeader>,
+    machine_headers: List<CoreMachineHeader>,
+}

@@ -6,6 +6,7 @@
 // transitive linear/affine resource checking.
 
 import ast::{
+    KAbiItem,
     KAttr,
     KBitField,
     KBlock,
@@ -16,6 +17,8 @@ import ast::{
     KFieldPat,
     KFieldPatList,
     KFnDecl,
+    KGenericParam,
+    KGenericParams,
     KGrammarIdentTail,
     KGrammarItemDecl,
     KGrammarRhs,
@@ -29,6 +32,7 @@ import ast::{
     KListPatElem,
     KMachineDecl,
     KMachineItem,
+    KMachineSig,
     KMappingArm,
     KMatchArm,
     KOptCallArgs,
@@ -40,6 +44,7 @@ import ast::{
     KPrecLevel,
     KProgram,
     KQualCtor,
+    KRefineField,
     KRuleBody,
     KRuleDecl,
     KRuleSecondBrace,
@@ -55,6 +60,8 @@ import ast::{
     KTopItem,
     KType,
     KTypeList,
+    KUsing,
+    KUsingGroup,
     KVariantDecl
 };
 import eval_base::{re_is_valid_token_regex};
@@ -257,6 +264,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                     },
                 },
                 KTopItem::Law(KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) | KLawDecl::Premise(n, _, _)) => new CheckEnv { ..env, queries: Set::insert(env.queries, n), fns_ret: Map::insert(env.fns_ret, n, KType::Bool) },
+                KTopItem::Relation(_, n, ps) => new CheckEnv { ..env, fns_ret: Map::insert(env.fns_ret, n, KType::Bool), fn_args: Map::insert(env.fn_args, n, all_params(ps)) },
                 KTopItem::Query(n, ps, ret, _) => new CheckEnv {
                     ..env,
                     queries: Set::insert(env.queries, n),
@@ -5779,8 +5787,8 @@ fn prefixed_names(keys: List<Str>, a: Str, b: Str, c: Str) -> List<Str> {
 // Callables share one name space, as do types, machines and effects.
 fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
     let keys = List::fold(items, [], |acc, item| List::concat(acc, private_keys(item)));
-    let callables = prefixed_names(keys, "fn:", "query:", "law:");
-    let type_like = prefixed_names(keys, "type:", "machine:", "hook:");
+    let callables = List::concat(prefixed_names(keys, "fn:", "query:", "law:"), prefixed_names(keys, "relation:", "relation:", "relation:"));
+    let type_like = List::concat(prefixed_names(keys, "type:", "machine:", "hook:"), prefixed_names(keys, "abi:", "abi:", "abi:"));
     if has_dup_str(callables, Set::insert(Set::empty(), "span_of")) || has_dup_str(type_like, Set::empty()) || list_contains_str(List::filter_map(items, |it| top_item_name(it)), "span_of") {
         Result::Err("duplicate-declaration")
     } else {
@@ -5791,6 +5799,10 @@ fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
 pub fn check_module_imports(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     let items = List::fold(mods, [], |acc, m| List::concat(acc, strip_pub(program_items(m.1))));
     let _ = check_callable_names(items)?;
+    let _ = List::fold(mods, Result::Ok(()), |prev, m| {
+        let _ = prev?;
+        check_v2_module(m.0, m.1, items, mods)
+    })?;
     check_module_imports_from(mods, mods)
 }
 
@@ -5829,13 +5841,833 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
 }
 
 pub fn check_program_typed(prog: KProgram) -> Result<KChecked, Str> {
-    let _ = check_callable_names(strip_pub(program_items(prog)))?;
+    let items = strip_pub(program_items(prog));
+    let _ = check_callable_names(items)?;
+    let _ = check_v2_module("", prog, items, [])?;
     check_in_scope(prog, empty_check_env())
 }
 
 pub fn check_program(prog: KProgram) -> Result<KProgram, Str> {
     let checked = check_program_typed(prog)?;
     Result::Ok(checked.prog)
+}
+
+// ----- v2 static checks: `transparent fn`, `relation`, `abi`, `refinement`, `law_group` -----
+
+fn v2_present(items: List<KTopItem>) -> Bool {
+    List::fold(items, false, |found, item| found || (match item {
+        KTopItem::Abi(_, _, _) | KTopItem::LawGroup(_, _, _) | KTopItem::UseLawGroup(_, _) | KTopItem::Relation(_, _, _) | KTopItem::Refinement(_, _, _, _, _, _) => true,
+        KTopItem::Fn(KFnDecl::TransparentFn(_, _, _, _, _, _, _) | KFnDecl::TransparentPartialFn(_, _, _, _, _, _, _)) => true,
+        KTopItem::Law(KLawDecl::LawUsing(_, _, _) | KLawDecl::Premise(_, _, _)) => true,
+        KTopItem::Machine(KMachineDecl::Typed(_, _, _, _, _, _, _)) => true,
+        KTopItem::Effect(_, hs) => List::fold(hs, false, |f, h| f || (match h {
+            KHookItem::Law(KLawDecl::LawUsing(_, _, _) | KLawDecl::Premise(_, _, _)) => true,
+            _ => false,
+        })),
+        _ => false,
+    }))
+}
+
+partial fn v2_type_names(t: KType, acc: Set<Str>) -> Set<Str> {
+    match t {
+        KType::Named(n) => Set::insert(acc, n),
+        KType::Generic(n, ts) => List::fold(type_list_vec(ts), Set::insert(acc, n), |s, x| v2_type_names(x, s)),
+        KType::Tuple(a, ts) => List::fold(type_list_vec(ts), v2_type_names(a, acc), |s, x| v2_type_names(x, s)),
+        KType::MachineStep(a) | KType::MachineTapes(a) => v2_type_names(a, acc),
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_type_names(b, v2_type_names(a, acc)),
+        _ => acc,
+    }
+}
+
+partial fn v2_exprs_names(es: List<KExpr>, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
+    List::fold(es, acc, |s, e| v2_expr_names(e, bound, s))
+}
+
+partial fn v2_inits_names(fs: List<KFieldInit>, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
+    List::fold(fs, acc, |s, f| match f {
+        KFieldInit::Shorthand(n) => v2_expr_names(KExpr::Var(n), bound, s),
+        KFieldInit::Init(_, e) | KFieldInit::Spread(e) => v2_expr_names(e, bound, s),
+    })
+}
+
+partial fn v2_block_scope(b: KBlock, bound: Set<Str>, acc: Set<Str>) -> (Set<Str>, Set<Str>) {
+    match b {
+        KBlock::Empty => (bound, acc),
+        KBlock::Tail(e) => (bound, v2_expr_names(e, bound, acc)),
+        KBlock::ExprSeq(e, rest) => v2_block_scope(rest, bound, v2_expr_names(e, bound, acc)),
+        KBlock::StmtSeq(KStmt::Let(p, t, v), rest) => {
+            let typed = match t {
+                Option::Some(ty) => v2_type_names(ty, acc),
+                Option::None => acc,
+            };
+            v2_block_scope(rest, bind_pat_names_set(p, bound), v2_expr_names(v, bound, typed))
+        },
+        KBlock::StmtSeq(KStmt::Requires(v) | KStmt::Emit(v) | KStmt::Discard(v) | KStmt::Expr(v), rest) => v2_block_scope(rest, bound, v2_expr_names(v, bound, acc)),
+    }
+}
+
+partial fn v2_block_names(b: KBlock, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
+    v2_block_scope(b, bound, acc).1
+}
+
+partial fn v2_expr_names(e: KExpr, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
+    match e {
+        KExpr::Var(n) => if Set::contains(bound, n) {
+            acc
+        } else {
+            Set::insert(acc, n)
+        },
+        KExpr::Unconstrained(t) => v2_type_names(t, acc),
+        KExpr::Block(b) => v2_block_names(b, bound, acc),
+        KExpr::Tuple(a, rest) => v2_exprs_names(rest, bound, v2_expr_names(a, bound, acc)),
+        KExpr::List(es) => List::fold(es, acc, |s, el| match el {
+            KListElem::Expr(x) | KListElem::Spread(x) => v2_expr_names(x, bound, s),
+        }),
+        KExpr::StructLit(n, fs) | KExpr::QualStruct(n, _, fs) | KExpr::MachineInit(n, fs) | KExpr::MachineRun(n, fs) => v2_inits_names(fs, bound, Set::insert(acc, n)),
+        KExpr::Call(n, args) | KExpr::QualCall(n, _, args) => v2_exprs_names(args, bound, v2_expr_names(KExpr::Var(n), bound, acc)),
+        KExpr::QualPath(n, _) => Set::insert(acc, n),
+        KExpr::MethodCall(b, _, args) => v2_exprs_names(args, bound, v2_expr_names(b, bound, acc)),
+        KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Try(a) | KExpr::IsPat(a, _) | KExpr::Neg(a) | KExpr::Not(a) => v2_expr_names(a, bound, acc),
+        KExpr::Handle(a, arms) => List::fold(arms, v2_expr_names(a, bound, acc), |s, arm| match arm {
+            KHandleArm::Arm(sp, rhs) => v2_expr_names(rhs, bind_state_pat_names_set(sp, bound), s),
+        }),
+        KExpr::HandleEffect(a, binds) => List::fold(effect_binds_vec(binds), v2_expr_names(a, bound, acc), |s, b| v2_expr_names(KExpr::Var(b.1), bound, s)),
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) | KExpr::Pipe(a, b) => v2_expr_names(b, bound, v2_expr_names(a, bound, acc)),
+        KExpr::If(KCondExpr::Wrap(c), tb, el) => {
+            let s1 = v2_block_names(tb, bound, v2_expr_names(c, bound, acc));
+            match el {
+                Option::Some(x) => v2_expr_names(x, bound, s1),
+                Option::None => s1,
+            }
+        },
+        KExpr::Match(KCondExpr::Wrap(scr), arms) => List::fold(arms, v2_expr_names(scr, bound, acc), |s, arm| match arm {
+            KMatchArm::Arm(p, wh, rhs) => {
+                let (b2, s2) = match wh {
+                    Option::Some(wb) => v2_block_scope(wb, bind_pat_names_set(p, bound), s),
+                    Option::None => (bind_pat_names_set(p, bound), s),
+                };
+                v2_expr_names(rhs, b2, s2)
+            },
+        }),
+        KExpr::Lambda(ps, body) => v2_expr_names(body, bind_pats_names_set(pat_list_vec(ps), bound), acc),
+        KExpr::Forall(x, dom, body) | KExpr::Exists(x, dom, body) => v2_expr_names(body, Set::insert(bound, x), v2_expr_names(KExpr::Var(dom), bound, acc)),
+        KExpr::Let(p, t, v, body) => {
+            let typed = match t {
+                Option::Some(ty) => v2_type_names(ty, acc),
+                Option::None => acc,
+            };
+            v2_expr_names(body, bind_pat_names_set(p, bound), v2_expr_names(v, bound, typed))
+        },
+        _ => acc,
+    }
+}
+
+partial fn v2_state_expr_names(se: KStateExpr, acc: Set<Str>) -> Set<Str> {
+    match se {
+        KStateExpr::Unit(_) => acc,
+        KStateExpr::Tuple(_, es) => v2_exprs_names(es, Set::empty(), acc),
+        KStateExpr::Struct(_, fs) => v2_inits_names(fs, Set::empty(), acc),
+        KStateExpr::If(KCondExpr::Wrap(c), a, b) => v2_state_expr_names(b, v2_state_expr_names(a, v2_expr_names(c, Set::empty(), acc))),
+        KStateExpr::Match(KCondExpr::Wrap(c), arms) => List::fold(arms, v2_expr_names(c, Set::empty(), acc), |s, arm| match arm {
+            KStateMatchArm::Arm(_, x) => v2_state_expr_names(x, s),
+        }),
+    }
+}
+
+partial fn v2_diffs_names(ds: List<KTapeDiff>, acc: Set<Str>) -> Set<Str> {
+    List::fold(ds, acc, |s, d| match d {
+        KTapeDiff::Write(_, _, e) => v2_expr_names(e, Set::empty(), s),
+        KTapeDiff::Read(_, _) => s,
+    })
+}
+
+partial fn v2_rule_names(r: KRuleDecl, acc: Set<Str>) -> Set<Str> {
+    match r {
+        KRuleDecl::Rule(_, _, _, body, wh) | KRuleDecl::OverrideRule(_, _, _, body, wh) => {
+            let a1 = match wh {
+                Option::Some(b) => v2_block_names(b, Set::empty(), acc),
+                Option::None => acc,
+            };
+            match body {
+                KRuleBody::Plain(ds) => v2_diffs_names(ds, a1),
+                KRuleBody::TransTuple(_, _, es, ds) => v2_diffs_names(ds, v2_exprs_names(es, Set::empty(), a1)),
+                KRuleBody::TransIf(_, c, a, b, ds) => v2_diffs_names(ds, v2_state_expr_names(KStateExpr::If(c, a, b), a1)),
+                KRuleBody::TransMatch(_, c, arms, ds) => v2_diffs_names(ds, v2_state_expr_names(KStateExpr::Match(c, arms), a1)),
+                KRuleBody::TransBrace(_, _, tis, second) => {
+                    let a2 = List::fold(tis, a1, |s, ti| match ti {
+                        KTapeOrInit::ReadOrInit(_, x) | KTapeOrInit::WriteWild(_, x) => v2_expr_names(x, Set::empty(), s),
+                        KTapeOrInit::WriteExpr(_, x, y) => v2_expr_names(y, Set::empty(), v2_expr_names(x, Set::empty(), s)),
+                        KTapeOrInit::ReadWild(_) => s,
+                    });
+                    match second {
+                        KRuleSecondBrace::None => a2,
+                        KRuleSecondBrace::Diffs(ds) => v2_diffs_names(ds, a2),
+                    }
+                },
+            }
+        },
+    }
+}
+
+partial fn v2_fn_names(attrs: List<KAttr>, req: Option<KExpr>, body: KBlock, bound: Set<Str>, acc: Set<Str>) -> Set<Str> {
+    let a0 = match req {
+        Option::Some(r) => v2_expr_names(r, bound, acc),
+        Option::None => acc,
+    };
+    let a1 = List::fold(attrs, a0, |s, at| match at {
+        KAttr::Decreases(d) => v2_expr_names(d, bound, s),
+        _ => s,
+    });
+    v2_block_names(body, bound, a1)
+}
+
+// Names referenced by executable code: `fn`, `const`, `query` and machine `rule` bodies.
+partial fn v2_exec_names(item: KTopItem) -> Set<Str> {
+    match item {
+        KTopItem::Fn(KFnDecl::Fn(attrs, _, _, _, _, req, body) | KFnDecl::TransparentFn(attrs, _, _, _, _, req, body) | KFnDecl::PartialFn(attrs, _, _, _, _, req, body) | KFnDecl::TransparentPartialFn(attrs, _, _, _, _, req, body)) => v2_fn_names(attrs, req, body, Set::empty(), Set::empty()),
+        KTopItem::Const(_, _, v) => v2_expr_names(v, Set::empty(), Set::empty()),
+        KTopItem::Query(_, _, _, body) => v2_block_names(body, Set::empty(), Set::empty()),
+        KTopItem::Machine(KMachineDecl::Machine(_, _, _, _, _, mitems) | KMachineDecl::Typed(_, _, _, _, _, _, mitems)) => List::fold(mitems, Set::empty(), |s, mi| match mi {
+            KMachineItem::Rule(r) => v2_rule_names(r, s),
+            _ => s,
+        }),
+        _ => Set::empty(),
+    }
+}
+
+partial fn v2_test_names(t: KTestDecl) -> Set<Str> {
+    let KTestDecl::Test(_, binds, body) = t;
+    let a0 = match binds {
+        Option::Some(KOptWith::With(bs)) => List::fold(bs, Set::empty(), |s, b| match b {
+            KHookBind::Bind(_, _, args, result) => v2_expr_names(result, Set::empty(), v2_exprs_names(args, Set::empty(), s)),
+        }),
+        Option::None => Set::empty(),
+    };
+    v2_block_names(body, Set::empty(), a0)
+}
+
+fn v2_has_flag(attrs: List<KAttr>, flag: Str) -> Bool {
+    List::fold(attrs, false, |found, a| match a {
+        KAttr::Flag(f) => found || f == flag,
+        _ => found,
+    })
+}
+
+fn v2_relation_hit(names: Set<Str>, rels: List<(Str, Bool)>) -> Result<Unit, Str> {
+    List::fold(rels, Result::Ok(()), |prev, rel| {
+        let _ = prev?;
+        if !Set::contains(names, rel.0) {
+            Result::Ok(())
+        } else if rel.1 {
+            Result::Err("proof-only-relation-in-exec")
+        } else {
+            Result::Err("relation-in-exec")
+        }
+    })
+}
+
+// A `relation` may only appear in `refinement` `map`, `law` and `premise` bodies.
+fn v2_check_relations(items: List<KTopItem>, tests: List<KTestDecl>, rels: List<(Str, Bool)>) -> Result<Unit, Str> {
+    if List::len(rels) == 0 {
+        Result::Ok(())
+    } else {
+        let _ = List::fold(items, Result::Ok(()), |prev, it| {
+            let _ = prev?;
+            v2_relation_hit(v2_exec_names(it), rels)
+        })?;
+        List::fold(tests, Result::Ok(()), |prev, t| {
+            let _ = prev?;
+            v2_relation_hit(v2_test_names(t), rels)
+        })
+    }
+}
+
+// `transparent partial fn` is refused; a `pub transparent fn` only references `pub` declarations.
+fn v2_check_transparent(pub_items: List<KTopItem>) -> Result<Unit, Str> {
+    let _ = List::fold(strip_pub(pub_items), Result::Ok(()), |prev, it| {
+        let _ = prev?;
+        match it {
+            KTopItem::Fn(KFnDecl::TransparentPartialFn(_, _, _, _, _, _, _)) => Result::Err("transparent-partial-fn"),
+            _ => Result::Ok(()),
+        }
+    })?;
+    let private = List::filter_map(pub_items, |it| match it {
+        KTopItem::Pub(_) => Option::None,
+        _ => top_item_name(it),
+    });
+    List::fold(pub_items, Result::Ok(()), |prev, it| {
+        let _ = prev?;
+        match it {
+            KTopItem::Pub(KTopItem::Fn(KFnDecl::TransparentFn(attrs, n, tps, ps, rt, req, body))) => {
+                let tparams = match tps {
+                    KOptTypeParams::Some(ids) => id_list_vec(ids),
+                    KOptTypeParams::None => [],
+                };
+                let sig = List::fold(all_params(ps), v2_type_names(rt, Set::empty()), |s, t| v2_type_names(t, s));
+                let refs = v2_fn_names(attrs, req, body, bind_params_names_set(ps, Set::empty()), sig);
+                if List::fold(private, false, |bad, x| bad || (x != n && Set::contains(refs, x) && !list_contains_str(tparams, x))) {
+                    Result::Err("transparent-private-ref")
+                } else {
+                    Result::Ok(())
+                }
+            },
+            _ => Result::Ok(()),
+        }
+    })
+}
+
+fn v2_generic_params(g: KGenericParams) -> List<KGenericParam> {
+    match g {
+        KGenericParams::None => [],
+        KGenericParams::Some(ps) => ps,
+    }
+}
+
+fn v2_param_name(p: KGenericParam) -> Str {
+    match p {
+        KGenericParam::Type(n) | KGenericParam::Bound(n, _) | KGenericParam::RefBound(n, _, _) | KGenericParam::ConstNat(n) => n,
+    }
+}
+
+fn v2_const_params(ps: List<KGenericParam>) -> Set<Str> {
+    List::fold(ps, Set::empty(), |s, p| match p {
+        KGenericParam::ConstNat(n) => Set::insert(s, n),
+        _ => s,
+    })
+}
+
+fn v2_machine_sig(md: KMachineDecl) -> (List<KGenericParam>, Option<KType>) {
+    match md {
+        KMachineDecl::Typed(_, _, KMachineSig::Generic(ps), _, _, _, _) => (ps, Option::None),
+        KMachineDecl::Typed(_, _, KMachineSig::GenericAbi(ps, a), _, _, _, _) => (ps, Option::Some(a)),
+        KMachineDecl::Typed(_, _, KMachineSig::Abi(a), _, _, _, _) => ([], Option::Some(a)),
+        KMachineDecl::Machine(_, _, _, _, _, _) => ([], Option::None),
+    }
+}
+
+fn v2_machine_parts(md: KMachineDecl) -> (Option<Str>, Option<Str>, List<KMachineItem>) {
+    match md {
+        KMachineDecl::Machine(_, _, _, r, e, mitems) | KMachineDecl::Typed(_, _, _, _, r, e, mitems) => (r, e, mitems),
+    }
+}
+
+struct V2Decls {
+    abis: Map<Str, (List<KGenericParam>, List<KAbiItem>)>,
+    machines: Map<Str, KMachineDecl>,
+    kinds: Set<Str>,
+    variants: Map<Str, List<Str>>,
+    relations: Map<Str, List<KType>>,
+    rel_flags: List<(Str, Bool)>,
+    fns: Map<Str, (List<KType>, KType)>,
+}
+
+fn v2_decls(items: List<KTopItem>) -> V2Decls {
+    List::fold(items, new V2Decls { abis: Map::empty(), machines: Map::empty(), kinds: Set::empty(), variants: Map::empty(), relations: Map::empty(), rel_flags: [], fns: Map::empty() }, |d, it| match it {
+        KTopItem::Abi(n, g, its) => new V2Decls { ..d, abis: Map::insert(d.abis, n, (v2_generic_params(g), its)) },
+        KTopItem::Machine(md) => {
+            let n = v2_machine_name(md);
+            new V2Decls { ..d, machines: Map::insert(d.machines, n, md), kinds: Set::insert(d.kinds, n) }
+        },
+        KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Effect(n, _) => new V2Decls { ..d, kinds: Set::insert(d.kinds, n) },
+        KTopItem::Enum(n, _, vs) => new V2Decls { ..d, kinds: Set::insert(d.kinds, n), variants: Map::insert(d.variants, n, List::map(vs, |v| variant_name(v))) },
+        KTopItem::Relation(attrs, n, ps) => new V2Decls { ..d, relations: Map::insert(d.relations, n, all_params(ps)), rel_flags: List::push(d.rel_flags, (n, v2_has_flag(attrs, "proof_only"))) },
+        KTopItem::Fn(KFnDecl::Fn(_, n, _, ps, rt, _, _) | KFnDecl::TransparentFn(_, n, _, ps, rt, _, _) | KFnDecl::PartialFn(_, n, _, ps, rt, _, _) | KFnDecl::TransparentPartialFn(_, n, _, ps, rt, _, _)) => new V2Decls { ..d, fns: Map::insert(d.fns, n, (all_params(ps), rt)) },
+        _ => d,
+    })
+}
+
+fn v2_machine_name(md: KMachineDecl) -> Str {
+    match md {
+        KMachineDecl::Machine(_, n, _, _, _, _) | KMachineDecl::Typed(_, n, _, _, _, _, _) => n,
+    }
+}
+
+partial fn v2_is_nat_form(t: KType, consts: Set<Str>) -> Bool {
+    match t {
+        KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => true,
+        KType::Named(x) => Set::contains(consts, x),
+        _ => false,
+    }
+}
+
+partial fn v2_is_nat_arg(t: KType, consts: Set<Str>) -> Bool {
+    match t {
+        KType::NatLit(_) => true,
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_is_nat_arg(a, consts) && v2_is_nat_arg(b, consts),
+        KType::Named(x) => Set::contains(consts, x),
+        _ => false,
+    }
+}
+
+partial fn v2_args_match(ps: List<KGenericParam>, args: List<KType>, consts: Set<Str>) -> Bool {
+    match (ps, args) {
+        ([], []) => true,
+        ([p, pr @ ..], [a, ar @ ..]) => (match p {
+            KGenericParam::ConstNat(_) => v2_is_nat_arg(a, consts),
+            KGenericParam::RefBound(_, _, _) => false,
+            _ => !v2_is_nat_form(a, consts),
+        }) && v2_args_match(pr, ar, consts),
+        _ => false,
+    }
+}
+
+fn v2_type_head(t: KType) -> Option<(Str, List<KType>)> {
+    match t {
+        KType::Named(n) => Option::Some((n, type_list_vec(KTypeList::Nil))),
+        KType::Generic(n, ts) => Option::Some((n, type_list_vec(ts))),
+        _ => Option::None,
+    }
+}
+
+// Parameter names, arguments and members of `abi` `name<args>`.
+fn v2_resolve_abi(t: KType, consts: Set<Str>, d: V2Decls) -> Result<(List<Str>, List<KType>, List<KAbiItem>), Str> {
+    match v2_type_head(t) {
+        Option::None => Result::Err("abi-not-an-abi"),
+        Option::Some((a, args)) => match Map::get(d.abis, a) {
+            Option::None => if Set::contains(d.kinds, a) {
+                Result::Err("abi-not-an-abi")
+            } else {
+                Result::Err("unknown-abi")
+            },
+            Option::Some((gps, its)) => if List::len(gps) == List::len(args) && v2_args_match(gps, args, consts) {
+                Result::Ok((List::map(gps, |p| v2_param_name(p)), args, its))
+            } else {
+                Result::Err("abi-arity-mismatch")
+            },
+        },
+    }
+}
+
+partial fn v2_subst(t: KType, m: Map<Str, KType>) -> KType {
+    match t {
+        KType::Named(n) => Map::get_or(m, n, t),
+        KType::Generic(n, ts) => KType::Generic(n, v2_subst_list(ts, m)),
+        KType::Tuple(a, ts) => KType::Tuple(v2_subst(a, m), v2_subst_list(ts, m)),
+        KType::MachineStep(a) => KType::MachineStep(v2_subst(a, m)),
+        KType::MachineTapes(a) => KType::MachineTapes(v2_subst(a, m)),
+        KType::NatAdd(a, b) => KType::NatAdd(v2_subst(a, m), v2_subst(b, m)),
+        KType::NatSub(a, b) => KType::NatSub(v2_subst(a, m), v2_subst(b, m)),
+        KType::NatMul(a, b) => KType::NatMul(v2_subst(a, m), v2_subst(b, m)),
+        _ => t,
+    }
+}
+
+partial fn v2_subst_list(ts: KTypeList, m: Map<Str, KType>) -> KTypeList {
+    match ts {
+        KTypeList::Nil => KTypeList::Nil,
+        KTypeList::Single(a) => KTypeList::Single(v2_subst(a, m)),
+        KTypeList::Cons(a, rest) => KTypeList::Cons(v2_subst(a, m), v2_subst_list(rest, m)),
+    }
+}
+
+partial fn v2_bind(names: List<Str>, args: List<KType>, acc: Map<Str, KType>) -> Map<Str, KType> {
+    match (names, args) {
+        ([n, nr @ ..], [a, ar @ ..]) => v2_bind(nr, ar, Map::insert(acc, n, a)),
+        _ => acc,
+    }
+}
+
+fn v2_rule_name(r: KRuleDecl) -> Str {
+    match r {
+        KRuleDecl::Rule(n, _, _, _, _) | KRuleDecl::OverrideRule(n, _, _, _, _) => n,
+    }
+}
+
+fn v2_find_rule(mitems: List<KMachineItem>, n: Str) -> Option<KRuleDecl> {
+    List::fold(mitems, Option::None, |found, mi| match (found, mi) {
+        (Option::None, KMachineItem::Rule(r)) => if v2_rule_name(r) == n {
+            Option::Some(r)
+        } else {
+            Option::None
+        },
+        _ => found,
+    })
+}
+
+fn v2_inst_params(ps: List<KParam>, m: Map<Str, KType>) -> List<KType> {
+    List::map(all_params(ps), |x| v2_subst(x, m))
+}
+
+fn v2_unit_if_none(t: Option<KType>) -> KType {
+    match t {
+        Option::Some(x) => x,
+        Option::None => KType::Unit,
+    }
+}
+
+fn v2_check_member(mitems: List<KMachineItem>, n: Str, want_ps: List<KType>, want_ret: KType) -> Result<Unit, Str> {
+    match v2_find_rule(mitems, n) {
+        Option::None => Result::Err("abi-missing-member"),
+        Option::Some(KRuleDecl::Rule(_, ops, oret, _, _) | KRuleDecl::OverrideRule(_, ops, oret, _, _)) => if all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret {
+            Result::Ok(())
+        } else {
+            Result::Err("abi-signature-mismatch")
+        },
+    }
+}
+
+// `machine M : Abi<args>` implements every `abi` `rule` and `fn` with a rule of the same signature.
+fn v2_check_machine_abi(md: KMachineDecl, d: V2Decls) -> Result<Unit, Str> {
+    let (gps, abi) = v2_machine_sig(md);
+    match abi {
+        Option::None => Result::Ok(()),
+        Option::Some(t) => {
+            let (names, args, its) = v2_resolve_abi(t, v2_const_params(gps), d)?;
+            let m = v2_bind(names, args, Map::empty());
+            let (_, _, mitems) = v2_machine_parts(md);
+            let _ = List::fold(its, Result::Ok(()), |prev, it| {
+                let _ = prev?;
+                match it {
+                    KAbiItem::RuleSig(n, ps, ort) => v2_check_member(mitems, n, v2_inst_params(ps, m), v2_subst(v2_unit_if_none(ort), m)),
+                    _ => Result::Ok(()),
+                }
+            })?;
+            List::fold(its, Result::Ok(()), |prev, it| {
+                let _ = prev?;
+                match it {
+                    KAbiItem::FnSig(n, ps, rt) => v2_check_member(mitems, n, v2_inst_params(ps, m), v2_subst(rt, m)),
+                    _ => Result::Ok(()),
+                }
+            })
+        },
+    }
+}
+
+fn v2_find_param(gps: List<KGenericParam>, x: Str) -> Option<KGenericParam> {
+    List::fold(gps, Option::None, |found, p| match found {
+        Option::Some(_) => found,
+        Option::None => if v2_param_name(p) == x {
+            Option::Some(p)
+        } else {
+            Option::None
+        },
+    })
+}
+
+// A refinement subject: `(is_param, name, args, abi_bound)`.
+fn v2_subject(t: KType, gps: List<KGenericParam>, d: V2Decls) -> Result<(Bool, Str, List<KType>, Option<KType>), Str> {
+    match v2_type_head(t) {
+        Option::None => Result::Err("refinement-invalid-subject"),
+        Option::Some((x, args)) => match v2_find_param(gps, x) {
+            Option::Some(KGenericParam::Type(_)) => if List::len(args) == 0 {
+                Result::Ok((true, x, args, Option::None))
+            } else {
+                Result::Err("refinement-invalid-subject")
+            },
+            Option::Some(KGenericParam::Bound(_, b)) => if List::len(args) == 0 {
+                Result::Ok((true, x, args, Option::Some(b)))
+            } else {
+                Result::Err("refinement-invalid-subject")
+            },
+            Option::Some(_) => Result::Err("refinement-invalid-subject"),
+            Option::None => match Map::get(d.machines, x) {
+                Option::Some(md) => if List::len(v2_machine_sig(md).0) == List::len(args) {
+                    Result::Ok((false, x, args, Option::None))
+                } else {
+                    Result::Err("refinement-invalid-subject")
+                },
+                Option::None => Result::Err("refinement-invalid-subject"),
+            },
+        },
+    }
+}
+
+fn v2_abi_members(t: Option<KType>, d: V2Decls) -> List<Str> {
+    match t {
+        Option::Some(KType::Named(a) | KType::Generic(a, _)) => match Map::get(d.abis, a) {
+            Option::Some((_, its)) => List::filter_map(its, |it| match it {
+                KAbiItem::FnSig(n, _, _) | KAbiItem::RuleSig(n, _, _) => Option::Some(n),
+                KAbiItem::Law(_) => Option::None,
+            }),
+            Option::None => [],
+        },
+        _ => [],
+    }
+}
+
+partial fn v2_machine_observable(name: Str, d: V2Decls, hops: U64) -> List<Str> {
+    match Map::get(d.machines, name) {
+        Option::None => [],
+        Option::Some(md) => {
+            let own = v2_abi_members(v2_machine_sig(md).1, d);
+            match v2_machine_parts(md).0 {
+                Option::Some(base) => if hops > 0 {
+                    List::concat(own, v2_machine_observable(base, d, hops - 1))
+                } else {
+                    own
+                },
+                Option::None => own,
+            }
+        },
+    }
+}
+
+// `abi` members and emitted events a refinement may observe on a subject.
+fn v2_observable(s: (Bool, Str, List<KType>, Option<KType>), d: V2Decls) -> List<Str> {
+    let (is_param, name, _, bound) = s;
+    if is_param {
+        v2_abi_members(bound, d)
+    } else {
+        let events = match Map::get(d.machines, name) {
+            Option::Some(md) => match v2_machine_parts(md).1 {
+                Option::Some(ev) => Map::get_or(d.variants, ev, []),
+                Option::None => [],
+            },
+            Option::None => [],
+        };
+        List::concat(v2_machine_observable(name, d, List::len(Map::entries(d.machines))), events)
+    }
+}
+
+fn v2_is_state_of(t: KType, s: (Bool, Str, List<KType>, Option<KType>)) -> Bool {
+    let inner = match t {
+        KType::Generic("Trace", KTypeList::Single(x)) => x,
+        _ => t,
+    };
+    let (_, name, args, _) = s;
+    match v2_type_head(inner) {
+        Option::Some((n, targs)) => n == name && targs == args,
+        Option::None => false,
+    }
+}
+
+fn v2_check_map(e: KExpr, imp: (Bool, Str, List<KType>, Option<KType>), spec: (Bool, Str, List<KType>, Option<KType>), d: V2Decls) -> Result<Unit, Str> {
+    let params = (match e {
+        KExpr::Var(n) => match Map::get(d.relations, n) {
+            Option::Some(ps) => Result::Ok(ps),
+            Option::None => match Map::get(d.fns, n) {
+                Option::Some((ps, rt)) => if rt == KType::Bool {
+                    Result::Ok(ps)
+                } else {
+                    Result::Err("refinement-invalid-map")
+                },
+                Option::None => Result::Err("refinement-invalid-map"),
+            },
+        },
+        _ => Result::Err("refinement-invalid-map"),
+    })?;
+    match params {
+        [i, s] => if v2_is_state_of(i, imp) && v2_is_state_of(s, spec) {
+            Result::Ok(())
+        } else {
+            Result::Err("refinement-invalid-map")
+        },
+        _ => Result::Err("refinement-invalid-map"),
+    }
+}
+
+fn v2_check_refinement(g: KGenericParams, imp_ty: KType, spec_ty: KType, fs: List<KRefineField>, d: V2Decls) -> Result<Unit, Str> {
+    let gps = v2_generic_params(g);
+    let consts = v2_const_params(gps);
+    let _ = List::fold(gps, Result::Ok(()), |prev, p| {
+        let _ = prev?;
+        match p {
+            KGenericParam::RefBound(_, i, s) => {
+                let _ = v2_subject(i, gps, d)?;
+                let _ = v2_subject(s, gps, d)?;
+                Result::Ok(())
+            },
+            KGenericParam::Bound(_, b) => {
+                let _ = v2_resolve_abi(b, consts, d)?;
+                Result::Ok(())
+            },
+            _ => Result::Ok(()),
+        }
+    })?;
+    let imp = v2_subject(imp_ty, gps, d)?;
+    let spec = v2_subject(spec_ty, gps, d)?;
+    let valid = List::concat(v2_observable(imp, d), v2_observable(spec, d));
+    let observes = List::fold(fs, [], |acc, f| match f {
+        KRefineField::Observes(ids) => List::concat(acc, id_list_vec(ids)),
+        _ => acc,
+    });
+    let undefs = List::fold(fs, [], |acc, f| match f {
+        KRefineField::AllowUndef(ids) => List::concat(acc, id_list_vec(ids)),
+        _ => acc,
+    });
+    if has_dup_str(observes, Set::empty()) || List::fold(observes, false, |bad, o| bad || !list_contains_str(valid, o)) {
+        Result::Err("refinement-invalid-observes")
+    } else if has_dup_str(undefs, Set::empty()) {
+        Result::Err("refinement-invalid-allow-undef")
+    } else {
+        List::fold(fs, Result::Ok(()), |prev, f| {
+            let _ = prev?;
+            match f {
+                KRefineField::Map(e) => v2_check_map(e, imp, spec, d),
+                _ => Result::Ok(()),
+            }
+        })
+    }
+}
+
+fn v2_law_name(l: KLawDecl) -> Str {
+    match l {
+        KLawDecl::Law(n, _) | KLawDecl::LawUsing(n, _, _) | KLawDecl::Premise(n, _, _) => n,
+    }
+}
+
+fn v2_law_using(l: KLawDecl) -> KUsing {
+    match l {
+        KLawDecl::Law(_, _) => KUsing::None,
+        KLawDecl::LawUsing(_, _, u) | KLawDecl::Premise(_, _, u) => u,
+    }
+}
+
+// `law_group` name -> `(is_pub, version, members)` declared by `items`.
+fn v2_find_group(items: List<KTopItem>, g: Str) -> Option<(Bool, Str, List<Str>)> {
+    List::fold(items, Option::None, |found, it| match (found, it) {
+        (Option::None, KTopItem::LawGroup(n, v, ls)) => if n == g {
+            Option::Some((false, v, List::map(ls, |l| v2_law_name(l))))
+        } else {
+            Option::None
+        },
+        (Option::None, KTopItem::Pub(KTopItem::LawGroup(n, v, ls))) => if n == g {
+            Option::Some((true, v, List::map(ls, |l| v2_law_name(l))))
+        } else {
+            Option::None
+        },
+        _ => found,
+    })
+}
+
+fn v2_module_path(segs: List<Str>) -> (Str, Str) {
+    List::fold(segs, ("", ""), |acc, seg| {
+        let (prefix, last) = acc;
+        if last == "" {
+            (prefix, seg)
+        } else if prefix == "" {
+            (last, seg)
+        } else {
+            (prefix ++ "::" ++ last, seg)
+        }
+    })
+}
+
+fn v2_module_items(mods: List<(Str, KProgram)>, target: Str) -> List<KTopItem> {
+    List::fold(mods, [], |acc, m| if m.0 == target {
+        program_items(m.1)
+    } else {
+        acc
+    })
+}
+
+// Law groups visible in module `name`: its own `law_group`s and its `use law_group` bindings.
+fn v2_law_group_scope(name: Str, pub_items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Map<Str, (Str, List<Str>)>, Str> {
+    let items = strip_pub(pub_items);
+    let local = List::fold(items, Result::Ok(Map::empty()), |prev, it| {
+        let acc = prev?;
+        match it {
+            KTopItem::LawGroup(n, v, ls) => {
+                let members = List::map(ls, |l| v2_law_name(l));
+                if has_dup_str(members, Set::empty()) {
+                    Result::Err("duplicate-declaration")
+                } else {
+                    Result::Ok(Map::insert(acc, n, (v, members)))
+                }
+            },
+            _ => Result::Ok(acc),
+        }
+    })?;
+    List::fold(items, Result::Ok(local), |prev, it| {
+        let acc = prev?;
+        match it {
+            KTopItem::UseLawGroup(path, v) => {
+                let (target, g) = v2_module_path(path);
+                let found = if target == name {
+                    v2_find_group(pub_items, g)
+                } else {
+                    v2_find_group(v2_module_items(mods, target), g)
+                };
+                if Map::contains(acc, g) {
+                    Result::Err("duplicate-declaration")
+                } else {
+                    match found {
+                        Option::None => Result::Err("unknown-law-group"),
+                        Option::Some((is_pub, ver, members)) => if ver != v {
+                            Result::Err("law-group-version-mismatch")
+                        } else if target != name && !is_pub {
+                            Result::Err("private-import")
+                        } else {
+                            Result::Ok(Map::insert(acc, g, (v, members)))
+                        },
+                    }
+                }
+            },
+            _ => Result::Ok(acc),
+        }
+    })
+}
+
+// `using G@"ver" except { L }` requires `G` bound in the module at `ver` and every `L` in `G`.
+fn v2_check_using(us: KUsing, scope: Map<Str, (Str, List<Str>)>) -> Result<Unit, Str> {
+    match us {
+        KUsing::None => Result::Ok(()),
+        KUsing::Groups(gs) => List::fold(gs, Result::Ok(()), |prev, g| {
+            let _ = prev?;
+            let (n, v, except) = match g {
+                KUsingGroup::Group(n, v) => (n, v, []),
+                KUsingGroup::Except(n, v, ids) => (n, v, id_list_vec(ids)),
+            };
+            match Map::get(scope, n) {
+                Option::None => Result::Err("unknown-law-group"),
+                Option::Some((ver, members)) => if ver != v {
+                    Result::Err("law-group-version-mismatch")
+                } else if List::fold(except, false, |bad, x| bad || !list_contains_str(members, x)) {
+                    Result::Err("unknown-law-group-member")
+                } else {
+                    Result::Ok(())
+                },
+            }
+        }),
+    }
+}
+
+fn v2_check_laws(laws: List<KLawDecl>, scope: Map<Str, (Str, List<Str>)>) -> Result<Unit, Str> {
+    List::fold(laws, Result::Ok(()), |prev, l| {
+        let _ = prev?;
+        v2_check_using(v2_law_using(l), scope)
+    })
+}
+
+// v2 checks of module `name`; `all` holds the declarations of every module and `mods` the modules.
+fn check_v2_module(name: Str, prog: KProgram, all: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    let KProgram::Program(pub_items, tests) = prog;
+    if !v2_present(all) {
+        Result::Ok(())
+    } else {
+        let items = strip_pub(pub_items);
+        let d = v2_decls(all);
+        let _ = v2_check_transparent(pub_items)?;
+        let _ = v2_check_relations(items, tests, d.rel_flags)?;
+        let _ = List::fold(items, Result::Ok(()), |prev, it| {
+            let _ = prev?;
+            match it {
+                KTopItem::Machine(md) => v2_check_machine_abi(md, d),
+                _ => Result::Ok(()),
+            }
+        })?;
+        let scope = v2_law_group_scope(name, pub_items, mods)?;
+        List::fold(items, Result::Ok(()), |prev, it| {
+            let _ = prev?;
+            match it {
+                KTopItem::Law(l) => v2_check_using(v2_law_using(l), scope),
+                KTopItem::LawGroup(_, _, ls) => v2_check_laws(ls, scope),
+                KTopItem::Abi(_, _, its) => v2_check_laws(List::filter_map(its, |ai| match ai {
+                    KAbiItem::Law(l) => Option::Some(l),
+                    _ => Option::None,
+                }), scope),
+                KTopItem::Effect(_, hs) => v2_check_laws(List::filter_map(hs, |h| match h {
+                    KHookItem::Law(l) => Option::Some(l),
+                    _ => Option::None,
+                }), scope),
+                KTopItem::Refinement(_, g, imp, spec, fs, us) => {
+                    let _ = v2_check_refinement(g, imp, spec, fs, d)?;
+                    v2_check_using(us, scope)
+                },
+                _ => Result::Ok(()),
+            }
+        })
+    }
 }
 
 fn check_observer(item: KTopItem, env: CheckEnv) -> Result<Unit, Str> {

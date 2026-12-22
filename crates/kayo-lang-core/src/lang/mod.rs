@@ -27,6 +27,7 @@ pub mod grammar_lr;
 mod grammar_obligations;
 pub mod hash;
 pub mod ide;
+pub mod instantiate;
 pub mod lockfile;
 #[doc(hidden)]
 pub mod lower;
@@ -296,12 +297,17 @@ fn collect_imports(
 ) -> Result<Vec<String>, LangError> {
     let mut direct_imports = Vec::new();
     for item in &program.items {
-        if let TopItem::Import {
-            package,
-            module,
-            names,
-            span,
-        } = item
+        // `use law_group [pkg::]mod::G@"v";` loads `mod` like an import but binds no names.
+        let (package, module, names, span) = match item {
+            TopItem::Import {
+                package,
+                module,
+                names,
+                span,
+            } => (package, module, Some(names), span),
+            TopItem::UseLawGroup(u) => (&u.package, &u.module, None, &u.span),
+            _ => continue,
+        };
         {
             let target_id = resolve::qualified_module_id(current_id, package.as_deref(), module);
             if !direct_imports.contains(&target_id) {
@@ -366,7 +372,9 @@ fn collect_imports(
                     exports: sub.pub_decls,
                 });
             }
-            if let Some(target) = out_modules.iter().find(|m| m.id == target_id) {
+            if let Some(names) = names
+                && let Some(target) = out_modules.iter().find(|m| m.id == target_id)
+            {
                 resolve::check_import(target, names, *span)
                     .map_err(|e| e.with_source(current_path, current_src))?;
             }

@@ -10,7 +10,8 @@ use super::{
         CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreProgramData,
         CoreTape, CoreTy, CovSite, CtorOwner, ElseOrigin, EnumDecl, Expr, FieldDecl, FieldPat,
         FloatWidth,
-        FnDecl, FnOrigin, CoreGenericParam, CoreUsingLawGroup,
+        FnDecl, FnOrigin, CoreAbiRuleSig, CoreGenericParam, CoreLawGroup, CoreRefinement,
+        CoreRelation, CoreUseLawGroup, CoreUsingLawGroup,
         GrammarItem, GrammarOp, HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody,
         LawDecl, MappingArm, MappingDecl, MappingDir, OverlapSummary, Param, Pat, QualTarget,
         QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl,
@@ -148,7 +149,13 @@ impl<'a> Lower<'a> {
             constants: &checked.decls.constants,
             functions: checked.decls.functions.keys().copied().collect(),
             queries: checked.decls.queries.keys().copied().collect(),
-            laws: checked.decls.laws.keys().copied().collect(),
+            laws: checked
+                .decls
+                .laws
+                .keys()
+                .chain(checked.decls.relations.keys())
+                .copied()
+                .collect(),
             effects: checked.decls.effects.keys().copied().collect(),
             effect_ops: checked
                 .decls
@@ -1750,6 +1757,68 @@ pub(super) fn lower_to_core(
                 body: l.expr(&q.body, &s),
             }),
             I::Law(law) => core.laws.push(l.law(law)),
+            I::LawGroup(g) => core.law_groups.push(CoreLawGroup {
+                name: g.name.clone(),
+                version: g.version.clone(),
+                laws: g.laws.iter().map(|law| l.law(law)).collect(),
+            }),
+            I::UseLawGroup(u) => core.use_law_groups.push(CoreUseLawGroup {
+                package: u.package.clone(),
+                module: u.module.clone(),
+                name: u.name.clone(),
+                version: u.version.clone(),
+            }),
+            I::Relation(r) => core.relations.push(CoreRelation {
+                name: r.name.clone(),
+                params: l.params(&r.params, &mut s),
+                proof_only: r.proof_only,
+            }),
+            I::Refinement(r) => core.refinements.push(CoreRefinement {
+                name: r.name.clone(),
+                generic_params: r
+                    .generic_params
+                    .iter()
+                    .map(CoreGenericParam::from_ast)
+                    .collect(),
+                impl_ty: r.impl_ty.clone(),
+                spec_ty: r.spec_ty.clone(),
+                map_expr: r.map_expr.as_ref().map(lower_refinement_map).transpose()?,
+                observes: r.observes.clone(),
+                allow_undef: r.allow_undef.clone(),
+                using_groups: r
+                    .using_groups
+                    .iter()
+                    .map(CoreUsingLawGroup::from_ast)
+                    .collect(),
+            }),
+            I::Abi(h) => core.abis.push(HookDecl {
+                name: h.name.clone(),
+                kind: h.kind,
+                generic_params: h
+                    .generic_params
+                    .iter()
+                    .map(CoreGenericParam::from_ast)
+                    .collect(),
+                fns: h
+                    .fns
+                    .iter()
+                    .map(|f| HookFnSig {
+                        name: f.name.clone(),
+                        params: new().params(&f.params, &mut Scope::new()),
+                        ret_ty: f.ret_ty.clone(),
+                    })
+                    .collect(),
+                rules: h
+                    .rules
+                    .iter()
+                    .map(|r| CoreAbiRuleSig {
+                        name: r.name.clone(),
+                        params: new().params(&r.params, &mut Scope::new()),
+                        ret_ty: r.ret_ty.clone(),
+                    })
+                    .collect(),
+                laws: h.laws.iter().map(|law| new().law(law)).collect(),
+            }),
             I::Effect(h) => {
                 let mut laws = Vec::with_capacity(h.laws.len());
                 for law in &h.laws {
@@ -1862,6 +1931,19 @@ pub(super) fn lower_to_core(
     core.fns = fns_res?;
     core.grammars = gram_res?;
     Ok(core)
+}
+
+/// Lowers a checked `refinement` `map = R;` naming a declared `relation` or `fn` to the named
+/// reference `Const(R, Bool)`: the map is a predicate over `(Impl, Spec)` states, never a value.
+fn lower_refinement_map(e: &X) -> Result<Expr, LangError> {
+    match e {
+        X::Var(name, _) => Ok(Expr::Const(name.clone(), T::Bool)),
+        other => Err(LangError::refusal(
+            "refinement-invalid-map",
+            other.span(),
+            "`map` must name a declared `relation` or `fn` over `(Impl, Spec)` states",
+        )),
+    }
 }
 
 /// Topologically order `data.consts` by direct and transitive (`fn`) constant dependencies,
@@ -2131,6 +2213,14 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             return Err(invalid(&format!("duplicate core law `{}`", l.name)));
         }
     }
+    for r in &core.relations {
+        if law_arities.insert(r.name.as_str(), r.params.len()).is_some() {
+            return Err(invalid(&format!(
+                "core relation `{}` collides with a law or relation",
+                r.name
+            )));
+        }
+    }
     let mut grammars = BTreeSet::new();
     for g in &core.grammars {
         if !grammars.insert(g.name.as_str()) {
@@ -2293,10 +2383,13 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         }
         verify_expr(&t.body, &[], &empty, &ctx)?;
     }
+    verify_core_v2(core, &ctx)?;
     for l in core
         .laws
         .iter()
         .chain(core.hooks.iter().flat_map(|h| &h.laws))
+        .chain(core.abis.iter().flat_map(|h| &h.laws))
+        .chain(core.law_groups.iter().flat_map(|g| &g.laws))
     {
         let mut scope: BTreeSet<u32> = l.inputs.values().copied().collect();
         match &l.body {
@@ -2312,6 +2405,7 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         }
     }
     for m in &core.machines {
+        let mparams: Vec<String> = m.generic_params.iter().map(|p| p.name().to_owned()).collect();
         for r in &m.rules {
             let mut scope: BTreeSet<u32> = r.inputs.values().copied().collect();
             if let Some(st) = &r.state_trans {
@@ -2323,10 +2417,10 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             for c in &r.where_clauses {
                 match c {
                     WhereClause::Requires(e) | WhereClause::Emit(e) => {
-                        verify_expr(e, &[], &scope, &ctx)?;
+                        verify_expr(e, &mparams, &scope, &ctx)?;
                     }
                     WhereClause::Let(p, e) => {
-                        verify_expr(e, &[], &scope, &ctx)?;
+                        verify_expr(e, &mparams, &scope, &ctx)?;
                         let mut bound = BTreeSet::new();
                         verify_pat(p, &mut bound)?;
                         scope.extend(bound);
@@ -2339,13 +2433,13 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
                 .filter_map(|d| d.after.as_ref())
                 .chain(&r.ret_expr)
             {
-                verify_expr(e, &[], &scope, &ctx)?;
+                verify_expr(e, &mparams, &scope, &ctx)?;
             }
             if let Some(st) = &r.state_trans {
                 if !matches!(st.to.ty(), T::MachineState(n) if n == &m.name) {
                     return Err(invalid("transition belongs to another machine"));
                 }
-                verify_expr(&st.to, &[], &scope, &ctx)?;
+                verify_expr(&st.to, &mparams, &scope, &ctx)?;
             }
         }
     }
@@ -2466,6 +2560,71 @@ fn invalid(detail: &str) -> LangError {
 }
 
 #[inline(never)]
+/// Invariants of the v2 `abi`, `relation`, `law_group` and `refinement` declarations.
+fn verify_core_v2(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
+    for h in &core.abis {
+        let params: Vec<String> = h.generic_params.iter().map(|p| p.name().to_owned()).collect();
+        let mut members = BTreeSet::new();
+        for (name, tys) in h
+            .fns
+            .iter()
+            .map(|f| (&f.name, f.params.iter().map(|p| &p.ty).chain([&f.ret_ty]).collect()))
+            .chain(h.rules.iter().map(|r| {
+                (
+                    &r.name,
+                    r.params.iter().map(|p| &p.ty).chain(&r.ret_ty).collect::<Vec<_>>(),
+                )
+            }))
+        {
+            if !members.insert(name.as_str()) {
+                return Err(invalid(&format!("duplicate member `{name}` in core abi `{}`", h.name)));
+            }
+            tys.into_iter()
+                .try_for_each(|t| verify_type_expr(t, &params, ctx))?;
+        }
+    }
+    for r in &core.relations {
+        for p in &r.params {
+            verify_type_expr(&p.ty, &[], ctx)?;
+        }
+    }
+    let mut groups = BTreeSet::new();
+    for g in &core.law_groups {
+        if !groups.insert(g.name.as_str()) {
+            return Err(invalid(&format!("duplicate core law_group `{}`", g.name)));
+        }
+        let mut members = BTreeSet::new();
+        for l in &g.laws {
+            if !members.insert(l.name.as_str()) {
+                return Err(invalid(&format!(
+                    "duplicate member `{}` in core law_group `{}`",
+                    l.name, g.name
+                )));
+            }
+        }
+    }
+    let relations: BTreeSet<&str> = core.relations.iter().map(|r| r.name.as_str()).collect();
+    let mut refinements = BTreeSet::new();
+    for r in &core.refinements {
+        if !refinements.insert(r.name.as_str()) {
+            return Err(invalid(&format!("duplicate core refinement `{}`", r.name)));
+        }
+        match &r.map_expr {
+            None => {}
+            Some(Expr::Const(name, T::Bool))
+                if relations.contains(name.as_str())
+                    || ctx.fn_arities.contains_key(name.as_str()) => {}
+            Some(_) => {
+                return Err(invalid(&format!(
+                    "core refinement `{}` map is not a named relation or fn",
+                    r.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_core_decl_types(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
     for s in &core.structs {
         for f in &s.fields {
@@ -2579,9 +2738,21 @@ fn verify_type_expr(
     }
 }
 
+/// Whether rigid type index `p` (a type parameter, or a rendered const-`Nat` form such as `32` or
+/// `N + 1`) mentions only the generic parameters in `params`.
+fn rigid_index_bound(p: &str, params: &[String]) -> bool {
+    params.iter().any(|q| q == p)
+        || p.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|tok| tok.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+            .all(|tok| params.iter().any(|q| q == tok))
+            && p.chars().any(|c| c.is_ascii_digit() || c.is_ascii_alphabetic())
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '+' | '-' | '*'))
+}
+
 fn verify_type(ty: &T, params: &[String], ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
     match ty {
-        T::TypeParam(p) if !params.contains(p) => {
+        T::TypeParam(p) if !rigid_index_bound(p, params) => {
             Err(invalid(&format!("unbound type parameter {p}")))
         }
         T::List(t) | T::Option(t) | T::Set(t) => verify_type(t, params, ctx),

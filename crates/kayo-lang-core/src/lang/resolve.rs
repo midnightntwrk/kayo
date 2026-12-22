@@ -3,9 +3,9 @@
 
 use super::ast::DeclNamespace as Ns;
 use super::ast::{
-    ConstNatExpr, DeclKey, Expr, FieldDecl, HookBind, HookDecl, LawBody, MachineItem, Param, Pat,
-    Program, QueryClause, QueryDecl, RuleDecl, StateExpr, StatePat, TapeDecl, TopItem, TypeExpr,
-    VariantDecl, VariantKind, WhereClause,
+    ConstNatExpr, DeclKey, Expr, FieldDecl, GenericParam, HookBind, HookDecl, LawBody, MachineItem,
+    Param, Pat, Program, QueryClause, QueryDecl, RelationDecl, RuleDecl, StateExpr, StatePat,
+    TapeDecl, TopItem, TypeExpr, VariantDecl, VariantKind, WhereClause,
 };
 use super::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,9 +125,13 @@ fn private(name: &str, module: &str, span: Span) -> LangError {
     )
 }
 
+/// Declaration key of a top-level item.
+///
+/// `import` and `use law_group` are bindings rather than declarations: a `use law_group` names a
+/// `law_group` owned by another module, so it never claims the [`Ns::LawGroup`] key itself.
 pub(super) fn decl_key(item: &TopItem) -> Option<DeclKey> {
     let (ns, name) = match item {
-        TopItem::Import { .. } => return None,
+        TopItem::Import { .. } | TopItem::UseLawGroup(_) => return None,
         TopItem::Const { name, .. } => (Ns::Constant, name),
         TopItem::TapesGroup { name, .. } => (Ns::Tapes, name),
         TopItem::TokensGroup { name, .. } => (Ns::Tokens, name),
@@ -138,7 +142,6 @@ pub(super) fn decl_key(item: &TopItem) -> Option<DeclKey> {
         TopItem::Abi(h) => (Ns::Abi, &h.name),
         TopItem::Law(l) => (Ns::Law, &l.name),
         TopItem::LawGroup(g) => (Ns::LawGroup, &g.name),
-        TopItem::UseLawGroup(u) => (Ns::LawGroup, &u.name),
         TopItem::Relation(r) => (Ns::Relation, &r.name),
         TopItem::Refinement(r) => (Ns::Refinement, &r.name),
         TopItem::Mapping(m) => (Ns::Mapping, &m.name),
@@ -317,6 +320,12 @@ pub(crate) struct Declarations<'a> {
     pub(crate) methods: BTreeMap<(&'a str, &'a str), TypeExpr>,
     pub(crate) tapes: BTreeMap<(&'a str, &'a str), &'a TypeExpr>,
     pub(crate) groups: BTreeMap<&'a str, &'a [TapeDecl]>,
+    /// Declared `abi` interfaces.
+    pub(crate) abis: BTreeMap<&'a str, &'a HookDecl>,
+    /// Declared `relation`s (callable as `Bool` predicates in `law` / `premise` bodies only).
+    pub(crate) relations: BTreeMap<&'a str, &'a RelationDecl>,
+    /// Generic parameters of generic machines.
+    pub(crate) machine_generics: BTreeMap<&'a str, &'a [GenericParam]>,
 }
 
 pub(crate) fn unknown_type() -> TypeExpr {
@@ -417,6 +426,9 @@ impl<'a> Declarations<'a> {
                 }
                 TopItem::Machine(m) => {
                     this.machines.insert(&m.name);
+                    if !m.generic_params.is_empty() {
+                        this.machine_generics.insert(&m.name, &m.generic_params);
+                    }
                     if let Some(t) = &m.emits {
                         this.events.insert(&m.name, t);
                     }
@@ -459,13 +471,17 @@ impl<'a> Declarations<'a> {
                 TopItem::Law(l) => {
                     this.laws.insert(&l.name, &l.body);
                 }
+                TopItem::Abi(h) => {
+                    this.abis.insert(&h.name, h);
+                }
+                TopItem::Relation(r) => {
+                    this.relations.insert(&r.name, r);
+                }
                 TopItem::Grammar(_)
                 | TopItem::TokensGroup { .. }
                 | TopItem::Import { .. }
-                | TopItem::Abi(_)
                 | TopItem::LawGroup(_)
                 | TopItem::UseLawGroup(_)
-                | TopItem::Relation(_)
                 | TopItem::Refinement(_) => {}
             }
         }
@@ -866,9 +882,9 @@ pub(crate) fn resolve<'a>(
             table.by_module.insert((module, k.0, k.1.clone()), id);
             if k.1 == SPAN_OF
                 || (k.0 == Ns::Constant && decls.generated.contains_key(&k.1))
-                || (matches!(k.0, Ns::Value | Ns::Query | Ns::Law)
+                || (matches!(k.0, Ns::Value | Ns::Query | Ns::Law | Ns::Relation)
                     && !callables.insert(k.1.clone()))
-                || (matches!(k.0, Ns::Type | Ns::Machine | Ns::Effect)
+                || (matches!(k.0, Ns::Type | Ns::Machine | Ns::Effect | Ns::Abi)
                     && !type_like.insert(k.1.clone()))
                 || table.items.insert(k.clone(), entry).is_some()
             {
@@ -1075,6 +1091,10 @@ impl NameResolver<'_, '_> {
                 self.expr(&f.body)?;
             }
             TopItem::Machine(m) => {
+                self.generic_params(&m.generic_params)?;
+                if let Some(abi) = &m.abi {
+                    self.abi_ref(abi, m.span)?;
+                }
                 self.machine_header(&m.hooks, m.refines.as_deref(), m.emits.as_ref(), m.span)?;
                 self.locals.extend(
                     self.decls
@@ -1133,14 +1153,92 @@ impl NameResolver<'_, '_> {
                     }
                 }
             }
-            TopItem::Import { .. }
-            | TopItem::Abi(_)
+            TopItem::Abi(_)
             | TopItem::LawGroup(_)
-            | TopItem::UseLawGroup(_)
             | TopItem::Relation(_)
-            | TopItem::Refinement(_) => {}
+            | TopItem::Refinement(_) => self.v2_item(item)?,
+            TopItem::Import { .. } | TopItem::UseLawGroup(_) => {}
         }
         Ok(())
+    }
+
+    /// Resolves the v2 `abi`, `law_group`, `relation` and `refinement` declarations.
+    fn v2_item(&mut self, item: &TopItem) -> Result<(), LangError> {
+        match item {
+            TopItem::Abi(h) => {
+                self.generic_params(&h.generic_params)?;
+                for l in &h.laws {
+                    self.clone().law(l)?;
+                }
+                for f in &h.fns {
+                    self.clone().params(&f.params)?;
+                    self.ty(&f.ret_ty, f.span)?;
+                }
+                for r in &h.rules {
+                    self.clone().params(&r.params)?;
+                    if let Some(t) = &r.ret_ty {
+                        self.ty(t, r.span)?;
+                    }
+                }
+            }
+            TopItem::LawGroup(g) => {
+                for l in &g.laws {
+                    self.clone().law(l)?;
+                }
+            }
+            TopItem::Relation(r) => self.params(&r.params)?,
+            TopItem::Refinement(r) => {
+                self.generic_params(&r.generic_params)?;
+                self.ty(&r.impl_ty, r.span)?;
+                self.ty(&r.spec_ty, r.span)?;
+                match &r.map_expr {
+                    Some(Expr::Var(name, span)) => {
+                        self.visible(name, *span, &[Ns::Relation, Ns::Value])?;
+                    }
+                    Some(e) => self.expr(e)?,
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Resolves the bounds of declaration generic parameters.
+    fn generic_params(&self, params: &[GenericParam]) -> Result<(), LangError> {
+        for p in params {
+            match p {
+                GenericParam::Type {
+                    abi_bound: Some(bound),
+                    span,
+                    ..
+                } => self.abi_ref(bound, *span)?,
+                GenericParam::RefBound {
+                    impl_ty,
+                    spec_ty,
+                    span,
+                    ..
+                } => {
+                    self.ty(impl_ty, *span)?;
+                    self.ty(spec_ty, *span)?;
+                }
+                GenericParam::Type {
+                    abi_bound: None, ..
+                }
+                | GenericParam::ConstNat { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves an `abi` reference `Abi<args>` in a machine header or generic bound.
+    fn abi_ref(&self, abi: &TypeExpr, span: Span) -> Result<(), LangError> {
+        if let TypeExpr::Named(name, args) = abi {
+            self.visible(name, span, &[Ns::Abi, Ns::Type, Ns::Machine, Ns::Effect])?;
+            args.iter().try_for_each(|a| self.ty(a, span))
+        } else {
+            self.ty(abi, span)
+        }
     }
 
     fn law(&mut self, l: &super::ast::LawDecl) -> Result<(), LangError> {
@@ -1253,6 +1351,8 @@ impl NameResolver<'_, '_> {
                         &[Ns::Type]
                     } else if self.decls.effects.contains_key(n.as_str()) {
                         &[Ns::Effect]
+                    } else if self.decls.abis.contains_key(n.as_str()) {
+                        &[Ns::Abi]
                     } else {
                         &[Ns::Machine]
                     },
@@ -1686,6 +1786,8 @@ impl NameResolver<'_, '_> {
                     &[Ns::Value]
                 } else if self.decls.queries.contains_key(callee.as_str()) {
                     &[Ns::Query]
+                } else if self.decls.relations.contains_key(callee.as_str()) {
+                    &[Ns::Relation]
                 } else {
                     &[Ns::Value, Ns::Law]
                 };

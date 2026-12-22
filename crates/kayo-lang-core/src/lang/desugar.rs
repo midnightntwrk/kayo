@@ -12,7 +12,9 @@ use crate::lang::ast::{
     Pat, Program, QueryClause, QueryDecl, RefinementDecl, RuleDecl, StateExpr, StatePat, TestDecl,
     TopItem, UnOp, WhereClause,
 };
+use crate::lang::ast::{ConstNatExpr, GenericParam, TapeDecl, TypeExpr, VariantKind};
 use crate::lang::span::{LangError, Span};
+use std::collections::BTreeSet;
 
 /// Desugar a parsed surface [`Program`] prior to resolution, typechecking, and Core lowering.
 ///
@@ -100,10 +102,17 @@ fn desugar_top_item(item: &TopItem) -> Result<TopItem, LangError> {
         }),
         TopItem::UseLawGroup(u) => TopItem::UseLawGroup(u.clone()),
         TopItem::Relation(r) => TopItem::Relation(r.clone()),
-        TopItem::Refinement(r) => TopItem::Refinement(Box::new(RefinementDecl {
-            map_expr: r.map_expr.as_ref().map(desugar_expr).transpose()?,
-            ..(**r).clone()
-        })),
+        TopItem::Refinement(r) => {
+            let consts = const_nat_params(&r.generic_params);
+            let mut out = RefinementDecl {
+                map_expr: r.map_expr.as_ref().map(desugar_expr).transpose()?,
+                ..(**r).clone()
+            };
+            normalize_generic_params(&mut out.generic_params, &consts);
+            normalize_const_nat(&mut out.impl_ty, &consts);
+            normalize_const_nat(&mut out.spec_ty, &consts);
+            TopItem::Refinement(Box::new(out))
+        }
         TopItem::Mapping(m) => TopItem::Mapping(desugar_mapping(m)),
         TopItem::Grammar(g) => TopItem::Grammar(desugar_grammar(g)?),
         TopItem::Machine(m) => TopItem::Machine(desugar_machine(m)?),
@@ -118,12 +127,27 @@ fn desugar_top_item(item: &TopItem) -> Result<TopItem, LangError> {
 }
 
 fn desugar_iface(h: &HookDecl) -> Result<HookDecl, LangError> {
+    let consts = const_nat_params(&h.generic_params);
+    let mut generic_params = h.generic_params.clone();
+    normalize_generic_params(&mut generic_params, &consts);
+    let mut fns = h.fns.clone();
+    for f in &mut fns {
+        normalize_params(&mut f.params, &consts);
+        normalize_const_nat(&mut f.ret_ty, &consts);
+    }
+    let mut rules = h.rules.clone();
+    for r in &mut rules {
+        normalize_params(&mut r.params, &consts);
+        if let Some(t) = &mut r.ret_ty {
+            normalize_const_nat(t, &consts);
+        }
+    }
     Ok(HookDecl {
         name: h.name.clone(),
         kind: h.kind,
-        generic_params: h.generic_params.clone(),
-        fns: h.fns.clone(),
-        rules: h.rules.clone(),
+        generic_params,
+        fns,
+        rules,
         laws: h
             .laws
             .iter()
@@ -311,22 +335,34 @@ fn desugar_grammar_item(it: &GrammarItemDecl) -> Result<GrammarItemDecl, LangErr
 }
 
 fn desugar_machine(m: &MachineDecl) -> Result<MachineDecl, LangError> {
+    let consts = const_nat_params(&m.generic_params);
     let mut items = Vec::with_capacity(m.items.len());
     for it in &m.items {
-        items.push(match it {
+        let mut item = match it {
             MachineItem::Tapes(ts, sp) => MachineItem::Tapes(ts.clone(), *sp),
             MachineItem::States(ss, sp) => MachineItem::States(ss.clone(), *sp),
             MachineItem::Rule(r) => MachineItem::Rule(Box::new(desugar_rule(r)?)),
             MachineItem::RemoveRule(n, sp) => MachineItem::RemoveRule(n.clone(), *sp),
-        });
+        };
+        if !consts.is_empty() {
+            normalize_machine_item(&mut item, &consts);
+        }
+        items.push(item);
+    }
+    let mut generic_params = m.generic_params.clone();
+    normalize_generic_params(&mut generic_params, &consts);
+    let mut abi = m.abi.clone();
+    let mut emits = m.emits.clone();
+    for t in abi.iter_mut().chain(emits.iter_mut()) {
+        normalize_const_nat(t, &consts);
     }
     Ok(MachineDecl {
         name: m.name.clone(),
-        generic_params: m.generic_params.clone(),
-        abi: m.abi.clone(),
+        generic_params,
+        abi,
         refines: m.refines.clone(),
         hooks: m.hooks.clone(),
-        emits: m.emits.clone(),
+        emits,
         items,
         stuck: m.stuck.clone(),
         span: m.span,
@@ -1237,4 +1273,123 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             span: *span,
         },
     })
+}
+
+/// Names of the `const N: Nat` parameters among `params`.
+fn const_nat_params(params: &[GenericParam]) -> BTreeSet<String> {
+    params
+        .iter()
+        .filter_map(|p| match p {
+            GenericParam::ConstNat { name, .. } => Some(name.clone()),
+            GenericParam::Type { .. } | GenericParam::RefBound { .. } => None,
+        })
+        .collect()
+}
+
+/// Rewrites every bare `N` naming a `const N: Nat` parameter in `consts` into the canonical
+/// [`TypeExpr::ConstNat`] form, so `ChipAbi<N>`, `ChipAbi<N + 0>` and `ChipAbi<0 + N>` coincide.
+pub(crate) fn normalize_const_nat(ty: &mut TypeExpr, consts: &BTreeSet<String>) {
+    if consts.is_empty() {
+        return;
+    }
+    match ty {
+        TypeExpr::Named(name, args) => {
+            if args.is_empty() && consts.contains(name.as_str()) {
+                *ty = TypeExpr::ConstNat(ConstNatExpr::var(name.clone()));
+            } else {
+                for a in args {
+                    normalize_const_nat(a, consts);
+                }
+            }
+        }
+        TypeExpr::Option(x)
+        | TypeExpr::List(x)
+        | TypeExpr::Set(x)
+        | TypeExpr::Pool(x)
+        | TypeExpr::Trace(x) => normalize_const_nat(x, consts),
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            normalize_const_nat(a, consts);
+            normalize_const_nat(b, consts);
+        }
+        TypeExpr::ConstNat(_)
+        | TypeExpr::Unit
+        | TypeExpr::Bool
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::I64
+        | TypeExpr::U256
+        | TypeExpr::F32
+        | TypeExpr::F64
+        | TypeExpr::Int
+        | TypeExpr::Str
+        | TypeExpr::Bytes => {}
+    }
+}
+
+fn normalize_params(params: &mut [crate::lang::ast::Param], consts: &BTreeSet<String>) {
+    for p in params {
+        normalize_const_nat(&mut p.ty, consts);
+    }
+}
+
+fn normalize_generic_params(params: &mut [GenericParam], consts: &BTreeSet<String>) {
+    for p in params {
+        match p {
+            GenericParam::Type {
+                abi_bound: Some(t), ..
+            } => normalize_const_nat(t, consts),
+            GenericParam::RefBound {
+                impl_ty, spec_ty, ..
+            } => {
+                normalize_const_nat(impl_ty, consts);
+                normalize_const_nat(spec_ty, consts);
+            }
+            GenericParam::Type {
+                abi_bound: None, ..
+            }
+            | GenericParam::ConstNat { .. } => {}
+        }
+    }
+}
+
+fn normalize_variants(vs: &mut [crate::lang::ast::VariantDecl], consts: &BTreeSet<String>) {
+    for v in vs {
+        match &mut v.kind {
+            VariantKind::Unit => {}
+            VariantKind::Tuple(ts) => {
+                for t in ts {
+                    normalize_const_nat(t, consts);
+                }
+            }
+            VariantKind::Struct(fs) => {
+                for f in fs {
+                    normalize_const_nat(&mut f.ty, consts);
+                }
+            }
+        }
+    }
+}
+
+fn normalize_machine_item(item: &mut MachineItem, consts: &BTreeSet<String>) {
+    match item {
+        MachineItem::Tapes(ts, _) => {
+            for t in ts {
+                if let TapeDecl::Field { ty, .. } = t {
+                    normalize_const_nat(ty, consts);
+                }
+            }
+        }
+        MachineItem::States(vs, _) => normalize_variants(vs, consts),
+        MachineItem::Rule(r) => {
+            for (_, t) in r.input.iter_mut().chain(r.extra_inputs.iter_mut()) {
+                normalize_const_nat(t, consts);
+            }
+            if let Some(t) = &mut r.ret_ty {
+                normalize_const_nat(t, consts);
+            }
+        }
+        MachineItem::RemoveRule(..) => {}
+    }
 }
