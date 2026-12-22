@@ -770,6 +770,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kayo-budget"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "kayo-bundle"
 version = "0.1.0"
 dependencies = [
@@ -793,6 +800,7 @@ dependencies = [
  "blake3",
  "kayo-par",
  "postcard",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -1055,6 +1063,7 @@ name = "kayo-process"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "tempfile",
  "thiserror",
 ]
 

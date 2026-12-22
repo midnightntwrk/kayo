@@ -442,7 +442,12 @@ impl<T> SealedLedger<T> {
     pub fn unrecorded_count(&self) -> usize {
         self.entries
             .values()
-            .filter(|entry| entry.evidence == Evidence::ToolError(ToolErrorKind::Unrecorded))
+            .filter(|entry| {
+                matches!(
+                    entry.evidence,
+                    Evidence::ToolError(ToolErrorKind::Unrecorded)
+                )
+            })
             .count()
     }
 }

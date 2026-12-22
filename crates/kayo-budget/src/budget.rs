@@ -220,7 +220,7 @@ impl Budget {
     pub fn release_bytes(&self, n: usize) {
         let _ = self
             .bytes_used
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 Some(used.saturating_sub(n))
             });
     }
@@ -412,7 +412,7 @@ fn charge_usize(
     kind: BudgetKind,
 ) -> Result<usize, BudgetError> {
     counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
             used.checked_add(n).filter(|&total| total <= limit)
         })
         .map_err(|used| BudgetError {
@@ -424,7 +424,7 @@ fn charge_usize(
 
 fn charge_u64(counter: &AtomicU64, n: u64, limit: u64, kind: BudgetKind) -> Result<u64, BudgetError> {
     counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
             used.checked_add(n).filter(|&total| total <= limit)
         })
         .map_err(|used| BudgetError {
