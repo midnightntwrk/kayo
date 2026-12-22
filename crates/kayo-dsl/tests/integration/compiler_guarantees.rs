@@ -90,10 +90,21 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
     .expect("compiler_cases check");
     covered.extend(cc_hits.into_keys());
     // 4. Dedicated compiler-refusals directory
-    for (code, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
+    let expected_by_file: std::collections::BTreeMap<&str, &str> = audit_meta
+        .audit
+        .compiler_cases
+        .iter()
+        .map(|c| (c.file.as_str(), c.expect.as_str()))
+        .collect();
+    for (stem, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
     {
-        assert_refused(&code, &src, &code);
-        covered.insert(code);
+        let rel = format!("compiler-refusals/{stem}.kayo");
+        let expected = expected_by_file
+            .get(rel.as_str())
+            .copied()
+            .unwrap_or(stem.as_str());
+        assert_refused(&stem, &src, expected);
+        covered.insert(expected.to_owned());
     }
 
     let missing: Vec<&String> = required.difference(&covered).collect();

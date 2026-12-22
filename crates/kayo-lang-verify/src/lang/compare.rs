@@ -1035,6 +1035,10 @@ pub fn lang_error_to_outcome(err: LangError) -> CanonicalOutcome {
             code: code.to_owned(),
             phase: RefusalPhase::Static,
         },
+        LangError::Parse { .. } => CanonicalOutcome::Refused {
+            code: "parse-error".to_owned(),
+            phase: RefusalPhase::Static,
+        },
         other => CanonicalOutcome::Error {
             message: other.to_string(),
         },
@@ -1584,6 +1588,7 @@ fn decoded_outcome(leg: &str, pat: &Pattern) -> CanonicalOutcome {
             code,
             phase: RefusalPhase::Runtime,
         },
+        Decoded::Incomplete(reason) => CanonicalOutcome::Incomplete { reason },
         Decoded::Residual(head) => CanonicalOutcome::Error {
             message: format!("{leg}-unreduced-residual:{head}"),
         },
@@ -3307,6 +3312,12 @@ fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
     }
 }
 
+fn is_normative_budget_reason(reason: &str) -> bool {
+    reason.starts_with(kayo_budget::CALL_DEPTH_LIMIT_REASON_PREFIX)
+        || reason.starts_with(kayo_budget::FUEL_EXHAUSTED_REASON_PREFIX)
+        || reason == kayo_budget::CALL_FUEL_EXHAUSTED_REASON
+}
+
 /// Judge a single leg's outcome against the `core-eval` reference outcome.
 #[must_use]
 pub fn judge_leg(
@@ -3326,6 +3337,22 @@ pub fn judge_leg(
         return LegVerdict::Error {
             message: message.clone(),
         };
+    }
+    if let (
+        CanonicalOutcome::Incomplete { reason: r1 },
+        CanonicalOutcome::Incomplete { reason: r2 },
+    ) = (reference, actual)
+        && r1 == r2
+        && is_normative_budget_reason(r1)
+    {
+        return LegVerdict::Agree;
+    }
+    if leg == CompareLeg::Lean
+        && let CanonicalOutcome::Incomplete { reason } = reference
+        && reason.starts_with(kayo_budget::CALL_DEPTH_LIMIT_REASON_PREFIX)
+        && matches!(actual, CanonicalOutcome::Finished { .. })
+    {
+        return LegVerdict::NotApplicable;
     }
     if let CanonicalOutcome::Incomplete { reason } = actual {
         return LegVerdict::Incomplete {

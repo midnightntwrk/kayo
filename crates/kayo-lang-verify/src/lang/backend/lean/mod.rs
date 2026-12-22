@@ -112,14 +112,22 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     let mut planned = types.clone();
     planned.plan_entry_fuel(core, &order);
     let types = &planned;
-    if !types.timeout.is_empty() {
+    let query_needs_err_try = core
+        .queries
+        .iter()
+        .any(|q| matches!(q.ret_ty, TypeExpr::Result(..)) && expr_contains_try(&q.body));
+    let query_needs_opt_try = core
+        .queries
+        .iter()
+        .any(|q| matches!(q.ret_ty, TypeExpr::Option(_)) && expr_contains_try(&q.body));
+    if !types.timeout.is_empty() || query_needs_err_try {
         project.shared.push_str(include_str!("Fuel.lean"));
         project.shared.push_str(functions::FUEL_API);
     }
     let deferred = emit_data_decls_topo(project, core);
     project.flush_shared_types();
     let early_types = !deferred.is_empty();
-    if !core.machines.is_empty() {
+    if !core.machines.is_empty() || query_needs_opt_try {
         project.shared.push_str(include_str!("Rule.lean"));
     }
     emit_lean_tape_groups(&mut project.shared, core);
@@ -754,14 +762,56 @@ fn visit_const_topo<'a>(
     }
 }
 
+fn expr_contains_try(e: &crate::lang::core_ir::Expr) -> bool {
+    if matches!(e, crate::lang::core_ir::Expr::Try(..)) {
+        return true;
+    }
+    let mut found = false;
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        if !found && expr_contains_try(child) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn wrap_query_body(monad: LeanMonad, ret_ty: &TypeExpr, body: String) -> String {
+    let ty = lean_type(ret_ty);
+    match monad {
+        LeanMonad::Res => body,
+        LeanMonad::Opt => format!(
+            "match ({body} : KayoRule {ty}) with | .ok v => .ok v | .propNone => .ok none | .refused c => .refused c | .timeout => .timeout"
+        ),
+        LeanMonad::Err => {
+            let err = if let TypeExpr::Result(_, e) = ret_ty {
+                lean_type(e)
+            } else {
+                "Unit".to_owned()
+            };
+            format!(
+                "(KayoBody.finish ({body} : KayoBody Unit Unit {err} {ty}) Except.error).run (fun _ => .timeout)"
+            )
+        }
+    }
+}
+
 fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &QueryDecl) {
-    let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
+    let monad = if expr_contains_try(&q.body) {
+        match &q.ret_ty {
+            TypeExpr::Option(_) => LeanMonad::Opt,
+            TypeExpr::Result(..) => LeanMonad::Err,
+            _ => LeanMonad::Res,
+        }
+    } else {
+        LeanMonad::Res
+    };
+    let mut ectx = LeanEmitCtx::new(core, types, monad);
     let mut params = vec!["(__kayo_hooks : __KayoHooks)".to_owned()];
     for p in &q.params {
         ectx.locals.insert(p.name.clone(), p.ty.clone());
         params.push(format!("({} : {})", lean_ident(&p.name), lean_type(&p.ty)));
     }
-    let body = ectx.emit_expr(&q.body, Some(&q.ret_ty));
+    let body = wrap_query_body(monad, &q.ret_ty, ectx.emit_expr(&q.body, Some(&q.ret_ty)));
     let _ = writeln!(
         out,
         "def __kayo_query_{} {} : Outcome {} :=\n  {body}\n",
@@ -771,7 +821,7 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
     );
     if types.world_fuel.contains(&q.name) {
         ectx.law_fuel_param = true;
-        let body = ectx.emit_expr(&q.body, Some(&q.ret_ty));
+        let body = wrap_query_body(monad, &q.ret_ty, ectx.emit_expr(&q.body, Some(&q.ret_ty)));
         let _ = writeln!(
             out,
             "def __kayo_query_{}_fuel (__kayo_fuel : Nat) {} : Outcome {} :=\n  {body}\n",

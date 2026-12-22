@@ -63,6 +63,7 @@ impl TypeCtx {
             );
             if let Some(Expr::Var(n, _)) = &f.decreases
                 && let Some(i) = f.params.iter().position(|p| p.id == n.id)
+                && !all_self_calls_fix_all_params(f)
             {
                 measured.insert(f.name.clone(), i);
             }
@@ -755,6 +756,34 @@ pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &
                 .push_str(MACHINE_EQNS);
         }
     }
+}
+
+fn all_self_calls_fix_all_params(f: &FnDecl) -> bool {
+    fn visit(e: &Expr, f: &FnDecl, saw_call: &mut bool, all_fixed: &mut bool) {
+        if !*all_fixed {
+            return;
+        }
+        if let Expr::Call { callee, args, .. } = e
+            && callee == &f.name
+        {
+            *saw_call = true;
+            let fixed = args.len() == f.params.len()
+                && args.iter().zip(&f.params).all(|(a, p)| {
+                    matches!(a, Expr::Var(v, _) if v.id == p.id)
+                });
+            if !fixed {
+                *all_fixed = false;
+                return;
+            }
+        }
+        crate::lang::core_ir::for_each_child(e, &mut |child| {
+            visit(child, f, saw_call, all_fixed);
+        });
+    }
+    let mut saw_call = false;
+    let mut all_fixed = true;
+    visit(&f.body, f, &mut saw_call, &mut all_fixed);
+    saw_call && all_fixed
 }
 
 fn emit_function(out: &mut String, core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) {

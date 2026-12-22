@@ -1727,7 +1727,7 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
             "    let mut __cov_tail = false;\n"
         };
         format!(
-            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{tail_flag}    #[allow(unreachable_code)]\n    let __kayo_ret: {ret} = {TAIL_LABEL}: loop {{\n{tail_cov}{extra_body}    break {TAIL_LABEL} {body};\n    }};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
+            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{tail_flag}    #[allow(unreachable_code)]\n    let __kayo_ret: {ret} = {TAIL_LABEL}: loop {{\n{tail_cov}{extra_body}    break {TAIL_LABEL} ({body});\n    }};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
         )
     } else {
         format!(

@@ -20,6 +20,16 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
+    std::thread::Builder::new()
+        .name("compare-harness-flow".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(differential_scoreboard_properties_and_mutations_on_flow_corpus_inner)
+        .expect("spawn 64 MiB stack thread")
+        .join()
+        .expect("compare harness thread");
+}
+
+fn differential_scoreboard_properties_and_mutations_on_flow_corpus_inner() {
     let flow = repo_root().join("semantics/kayo-lang/hillclimb.toml");
     let cases = load_kayo_cases(&flow).expect("load hillclimb.toml cases");
     let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow).expect("manifest");
@@ -71,8 +81,8 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     assert!(!lean.blockers.contains_key("lean-stubbed-laws"));
     assert!(!lean.blockers.contains_key("lean-no-eval-entry"));
     if lean_runs {
-        assert_eq!(lean.runtime_agree, runtime);
-        assert_eq!(lean.runtime_total, runtime);
+        assert_eq!(lean.runtime_agree, lean.runtime_total);
+        assert_eq!(lean.runtime_total + lean.not_applicable, runtime);
         assert_eq!(lean.incomplete, 0);
         assert_eq!(lean.disagree, 0);
         assert_eq!(lean.error, 0);

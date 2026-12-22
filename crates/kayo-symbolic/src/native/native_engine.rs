@@ -2214,14 +2214,43 @@ fn strip_forall(mut pattern: &Pattern) -> &Pattern {
     pattern
 }
 
+fn pattern_contains_rewrites(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Rewrites { .. } => true,
+        Pattern::Not { arg: inner, .. }
+        | Pattern::Ceil { arg: inner, .. }
+        | Pattern::Floor { arg: inner, .. }
+        | Pattern::Exists { body: inner, .. }
+        | Pattern::Forall { body: inner, .. }
+        | Pattern::Mu { body: inner, .. }
+        | Pattern::Nu { body: inner, .. } => pattern_contains_rewrites(inner),
+        Pattern::Implies { left, right, .. }
+        | Pattern::Iff { left, right, .. }
+        | Pattern::Equals { left, right, .. }
+        | Pattern::In { left, right, .. } => {
+            pattern_contains_rewrites(left) || pattern_contains_rewrites(right)
+        }
+        Pattern::And { args, .. }
+        | Pattern::Or { args, .. }
+        | Pattern::Application { args, .. } => args.iter().any(pattern_contains_rewrites),
+        _ => false,
+    }
+}
+
 fn dropped_axiom_taint(pattern: &Pattern, attributes: &Attributes) -> DroppedAxiomTaint {
+    if pattern_contains_rewrites(pattern) {
+        return DroppedAxiomTaint::Rewrites;
+    }
     let lhs_sides: [Option<&Pattern>; 2] = match strip_forall(pattern) {
         Pattern::Implies { right, .. } => match extract_equation_body(right) {
             Some((lhs, _, _)) => [Some(lhs), None],
-            None => return DroppedAxiomTaint::Rewrites,
+            None => return DroppedAxiomTaint::None,
         },
         Pattern::Equals { left, right, .. } => [Some(left.as_ref()), Some(right.as_ref())],
-        _ => return DroppedAxiomTaint::Rewrites,
+        // Structural axioms (`\exists` functional, `\not(\and(...))` no-confusion, `\or(...)`
+        // no-junk, `\ceil`, etc.) without `\rewrites` or top-level `\equals` are not dropped
+        // rewrite rules.
+        _ => return DroppedAxiomTaint::None,
     };
     let mut heads: Vec<Arc<str>> = Vec::new();
     for side in lhs_sides.into_iter().flatten() {
@@ -2237,7 +2266,7 @@ fn dropped_axiom_taint(pattern: &Pattern, attributes: &Attributes) -> DroppedAxi
         }
     }
     if heads.is_empty() {
-        return DroppedAxiomTaint::Rewrites;
+        return DroppedAxiomTaint::None;
     }
     let priority = effective_rule_priority(attributes)
         .map_or(RulePriority::new(0), |(priority, _, _)| priority);

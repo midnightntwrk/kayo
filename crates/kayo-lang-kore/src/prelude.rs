@@ -149,6 +149,7 @@ sym BNil() : V ctor
 sym BCons(I, V) : V ctor
 sym Abr(V) : V ctor
 sym Refused(T) : V ctor
+sym Incomplete(T) : V ctor
 sym PropNone() : V ctor
 sym PropErr(V) : V ctor
 sym HNil() : V ctor

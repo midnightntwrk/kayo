@@ -240,6 +240,18 @@ pub(super) fn run_kayo_corpus_audit(
                     }
                     continue;
                 }
+                if matches!(e, LangError::Refusal { .. })
+                    && entry.extension().is_none_or(|ext| ext != "toml")
+                {
+                    if let CanonicalOutcome::Refused { code, .. } = lang_error_to_outcome(e) {
+                        static_refusals.entry(code).or_default().push(id.clone());
+                    }
+                    if case_ledger.is_declared(id) {
+                        let _ = case_ledger
+                            .record(id, Evidence::NotRun(NotRunCause::UnsupportedByLeg));
+                    }
+                    continue;
+                }
                 load_failure = load_error_kind(&e);
                 let refusal = lang_error_to_outcome(e);
                 no_tests = false;

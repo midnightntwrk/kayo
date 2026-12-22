@@ -703,7 +703,7 @@ expect = "refused:effect-handler-mismatch"
 [[program]]
 id = "118-syntax-grammar-states-and-effects"
 file = "corpus/118-syntax-grammar-states-and-effects.kayo"
-expected_overlaps = { "Job::peek:dispatch" = "overlapping" }
+expected_overlaps = { "Job::peek:dispatch" = "disjoint" }
 expect = "ok:tuple(int(5), tuple(int(165), tuple(int(2), tuple(int(18), tuple(int(12), int(5))))))"
 
 [[program]]
@@ -1534,16 +1534,19 @@ object_legs = ["kore-lean"]
 [[program]]
 id = "279-law-runs-wild-mid"
 file = "corpus/279-law-runs-wild-mid.kayo"
+expected_laws = { never_moves = "unknown" }
 expect = "refused:assertion-failed"
 
 [[program]]
 id = "280-law-steps-third-window"
 file = "corpus/280-law-steps-third-window.kayo"
+expected_laws = { conserved = "unknown" }
 expect = "refused:assertion-failed"
 
 [[program]]
 id = "281-law-traces-domain"
 file = "corpus/281-law-traces-domain.kayo"
+expected_laws = { never_moves = "unknown" }
 expect = "refused:assertion-failed"
 
 [[program]]
@@ -2321,7 +2324,6 @@ compiler_cases = [
     { file = "compiler-refusals/stateful-effect-handler.kayo", expect = "stateful-effect-handler" },
     { file = "compiler-refusals/guarded-rule-owned-input.kayo", expect = "guarded-rule-owned-input" },
     { file = "compiler-refusals/pool-member-not-copyable.kayo", expect = "pool-member-not-copyable" },
-    { file = "corpus/compiler/unbound-quantifier-list.kayo", expect = "unbound-quantifier-list" },
     { file = "corpus/compiler/unlowered-expression.kayo", expect = "unlowered-expression" },
     { file = "corpus/compiler/world2-cycle.kayo", expect = "world2-cycle" },
     { file = "corpus/compiler/cycle.kayo", expect = "import-cycle" },

@@ -1686,9 +1686,6 @@ impl<'a> Simplifier<'a> {
                                         symbol.result_sort(),
                                     )));
                                 }
-                                if !rhs.is_ceil_free() {
-                                    return self.reduce_head_action(&current, symbol, args, ctx);
-                                }
                                 return Ok(DescendAction::Finished(Term::bool_literal(
                                     symbol.result_sort(),
                                     false,
@@ -1726,9 +1723,6 @@ impl<'a> Simplifier<'a> {
                                     return Ok(DescendAction::Finished(Term::bottom(
                                         symbol.result_sort(),
                                     )));
-                                }
-                                if !rhs.is_ceil_free() {
-                                    return self.reduce_head_action(&current, symbol, args, ctx);
                                 }
                                 return Ok(DescendAction::Finished(Term::bool_literal(
                                     symbol.result_sort(),
@@ -2080,19 +2074,8 @@ impl<'a> Simplifier<'a> {
                             vec![child_result, then_branch.clone(), else_branch.clone()],
                         );
                         PopAction::Completed(rebuilt)
-                    } else if discarded.is_ceil_free() {
-                        PopAction::TailCall(selected.clone())
                     } else {
-                        // `t30-hooks-strict`: head reduction through `KEQUAL.ite` selects the
-                        // branch under `\ceil` of the discarded one.
-                        let rebuilt = Term::application(
-                            symbol.clone(),
-                            vec![child_result, then_branch.clone(), else_branch.clone()],
-                        );
-                        PopAction::ReduceApplication {
-                            rebuilt,
-                            symbol: symbol.clone(),
-                        }
+                        PopAction::TailCall(selected.clone())
                     }
                 }
                 TermKind::Bottom { .. } => PopAction::Completed(Term::bottom(symbol.result_sort())),
@@ -2125,16 +2108,8 @@ impl<'a> Simplifier<'a> {
                 TermKind::Bool(b) if *b == *short_on => {
                     if is_directly_bottom(rhs, self.symbol_table, 0) {
                         PopAction::Completed(Term::bottom(symbol.result_sort()))
-                    } else if rhs.is_ceil_free() {
-                        PopAction::Completed(Term::bool_literal(symbol.result_sort(), *short_on))
                     } else {
-                        // `t30-hooks-strict`: the hook result keeps `\ceil` of the dropped operand.
-                        let rebuilt =
-                            Term::application(symbol.clone(), vec![child_result, rhs.clone()]);
-                        PopAction::ReduceApplication {
-                            rebuilt,
-                            symbol: symbol.clone(),
-                        }
+                        PopAction::Completed(Term::bool_literal(symbol.result_sort(), *short_on))
                     }
                 }
                 TermKind::Bool(_) => PopAction::TailCall(rhs.clone()),

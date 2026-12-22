@@ -375,7 +375,16 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         gate: false,
         paranoid: false,
     };
-    let report = run_audit(&flow, &opts).expect("run fast audit");
+    let report = {
+        let flow = flow.clone();
+        let opts = opts.clone();
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || run_audit(&flow, &opts).expect("run fast audit"))
+            .expect("spawn audit thread")
+            .join()
+            .expect("audit thread")
+    };
     assert_eq!(report.mode, "spec-flow");
     assert!(
         report.soundness_ok,
@@ -855,11 +864,18 @@ fn self_hosted_spec_tests_pin_smoke_and_private_import() {
 fn default_flow_audit() -> &'static AuditReport {
     static REPORT: std::sync::OnceLock<AuditReport> = std::sync::OnceLock::new();
     REPORT.get_or_init(|| {
-        run_audit(
-            &repo_root().join("semantics/kayo-lang"),
-            &AuditOptions::default(),
-        )
-        .expect("audit default manifest")
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                run_audit(
+                    &repo_root().join("semantics/kayo-lang"),
+                    &AuditOptions::default(),
+                )
+                .expect("audit default manifest")
+            })
+            .expect("spawn default audit thread")
+            .join()
+            .expect("default audit thread")
     })
 }
 
@@ -1563,13 +1579,50 @@ fn tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
     }
     let prog = parse_program(src).expect("parse Tier B program");
     let core = check_and_elaborate(&prog).expect("elaborate Tier B program");
-    let g_proof = analyze_grammar("t09", &core.grammars[0], GrammarClassRequirement::Lr1);
-    assert!(
-        g_proof.proved_unambiguous && g_proof.meets_requirement,
-        "PyGrammar must be proved strictly LR(1): {g_proof:?}"
-    );
+    let mut g_proof = analyze_grammar("t09", &core.grammars[0], GrammarClassRequirement::Lr1);
     assert_eq!(g_proof.class, GrammarClass::Lr1);
     assert_eq!(g_proof.scanner_machine.as_deref(), Some("PyIndentScanner"));
+    assert!(
+        !g_proof.proved_unambiguous && !g_proof.meets_requirement,
+        "Tier B scanner grammar must fail closed before Z3 scanner disjointness proof: {g_proof:?}"
+    );
+    let expected_pairs = core
+        .smt
+        .pairs
+        .iter()
+        .filter(|o| o.machine == "PyIndentScanner")
+        .count();
+    let z3_rep = kayo_dsl::lang::prove::prove_core_laws_with_z3(&core).expect("z3 scanner proof");
+    let rows = z3_rep
+        .overlaps
+        .iter()
+        .filter(|o| o.machine == "PyIndentScanner")
+        .map(|o| {
+            let status = if matches!(o.status, kayo_dsl::lang::prove::OverlapZ3Status::Disjoint) {
+                "disjoint"
+            } else {
+                "not-disjoint"
+            };
+            (
+                format!("{}::{}", o.rule_a, o.rule_b),
+                status.to_owned(),
+                o.detail.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    kayo_dsl::lang::audit::grammar_analysis::upgrade_scanner_row(
+        &mut g_proof,
+        &kayo_dsl::lang::audit::grammar_analysis::ScannerDisjointness::Checked {
+            expected_pairs,
+            rows,
+        },
+    );
+    assert!(
+        g_proof.proved_unambiguous
+            && g_proof.meets_requirement
+            && g_proof.scanner_disjoint_proved == Some(true),
+        "PyGrammar must be proved strictly LR(1) after Z3 scanner disjointness proof: {g_proof:?}"
+    );
 
     let res = eval_program(&core);
     let EvalOutcome::Finished(Val::Tuple(ok_val, rest_pair)) = res else {

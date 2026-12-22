@@ -8,6 +8,7 @@ repository.workspace = true
 description = "kayo-lang SymbolicLayer: sealed Core-IR to self-validated KORE lowering, frozen prelude, and strict final-term decoding"
 
 [dependencies]
+kayo-budget = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-lang-core = { workspace = true }
 kayo-native-rt = { workspace = true }

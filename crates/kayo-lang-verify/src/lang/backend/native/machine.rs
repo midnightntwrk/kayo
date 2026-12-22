@@ -876,7 +876,7 @@ fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine, ctx: &TypeCtx
                         }
                         None => continue,
                     };
-                let rn = prefixed_ident("__kayo_rule_", &r.name);
+                let rn = rust_ident(&r.name);
                 let input_fn = prefixed_ident(&format!("__kayo_input_{mn}_"), &r.name);
                 let rp = rust_ident(pname);
                 let from_h = typestate_handle_name(mn, from_s);

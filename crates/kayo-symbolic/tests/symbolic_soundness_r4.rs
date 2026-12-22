@@ -186,21 +186,21 @@ endmodule []
 }
 
 #[test]
-fn short_circuit_hooks_keep_definedness_of_the_skipped_operand() {
+fn strict_boolean_hooks_keep_definedness_of_the_skipped_operand() {
     let kore = r#"[]
 module STRICT-HOOKS
   hooked-sort SortBool{} [hook{}("BOOL.Bool")]
   hooked-sort SortInt{} [hook{}("INT.Int")]
-  hooked-symbol LblandThenBool{}(SortBool{}, SortBool{}) : SortBool{} [function{}(), functional{}(), total{}(), hook{}("BOOL.andThen")]
-  hooked-symbol LblorElseBool{}(SortBool{}, SortBool{}) : SortBool{} [function{}(), functional{}(), total{}(), hook{}("BOOL.orElse")]
+  hooked-symbol LblandBool{}(SortBool{}, SortBool{}) : SortBool{} [function{}(), functional{}(), total{}(), hook{}("BOOL.and")]
+  hooked-symbol LblorBool{}(SortBool{}, SortBool{}) : SortBool{} [function{}(), functional{}(), total{}(), hook{}("BOOL.or")]
   hooked-symbol LblimpliesBool{}(SortBool{}, SortBool{}) : SortBool{} [function{}(), functional{}(), total{}(), hook{}("BOOL.implies")]
   symbol Lblpartial{}(SortInt{}) : SortBool{} [function{}()]
 endmodule []
 "#;
     let engine = engine(kore, "STRICT-HOOKS");
     for (hook, short) in [
-        ("LblandThenBool", FALSE),
-        ("LblorElseBool", TRUE),
+        ("LblandBool", FALSE),
+        ("LblorBool", TRUE),
         ("LblimpliesBool", FALSE),
     ] {
         let start = format!("{hook}{{}}({short}, Lblpartial{{}}(VarX:SortInt{{}}))");

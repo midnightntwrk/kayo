@@ -535,12 +535,18 @@ pub(crate) fn eval_pure_hook_with_budget(
     table: &SymbolTable,
     polls: Option<&mut PollTracker>,
 ) -> HookEval {
-    enforce_strict_arguments(
-        dispatch_pure_hook(hook_id, symbol, args, table, polls),
-        symbol.result_sort(),
-        args,
-        table,
-    )
+    let eval = dispatch_pure_hook(hook_id, symbol, args, table, polls);
+    let is_lazy_control_hook = descriptor(hook_id).is_some_and(|desc| {
+        matches!(
+            desc.canonical_name,
+            "KEQUAL.ite" | "BOOL.andThen" | "BOOL.orElse"
+        )
+    });
+    if is_lazy_control_hook {
+        eval
+    } else {
+        enforce_strict_arguments(eval, symbol.result_sort(), args, table)
+    }
 }
 
 /// Strengthens a hook result with the definedness side-condition of every argument it drops.
@@ -5648,8 +5654,8 @@ mod tests {
         }
 
         for (hook, args, expected) in [
-            ("BOOL.andThen", [f.clone(), undefined.clone()], f.clone()),
-            ("BOOL.orElse", [t.clone(), undefined.clone()], t.clone()),
+            ("BOOL.and", [f.clone(), undefined.clone()], f.clone()),
+            ("BOOL.or", [t.clone(), undefined.clone()], t.clone()),
             ("BOOL.implies", [f.clone(), undefined.clone()], t.clone()),
         ] {
             match eval_named_hook(&mut table, hook, s_bool, &args) {
@@ -5665,6 +5671,21 @@ mod tests {
             }
         }
 
+        // K's explicit short-circuiting boolean hooks (`BOOL.andThen`, `BOOL.orElse`) do NOT
+        // force definedness of their unevaluated RHS (e.g. `K in_keys(M) andThenBool isSet(M[K])`
+        // in `kore.k`), whereas `KEQUAL.ite` preserves its untaken-branch guard when invoked
+        // directly through `eval_pure_hook` (short-circuiting is performed in `simplify.rs`).
+        for (hook, args, expected) in [
+            ("BOOL.andThen", vec![f.clone(), undefined.clone()], f.clone()),
+            ("BOOL.orElse", vec![t.clone(), undefined.clone()], t.clone()),
+        ] {
+            match eval_named_hook(&mut table, hook, s_bool, &args) {
+                HookEval::Result(r) => assert_eq!(r, expected, "{hook} short-circuit result"),
+                other => panic!(
+                    "{hook} must short-circuit without forcing the untaken branch, got {other:?}"
+                ),
+            }
+        }
         match eval_named_hook(
             &mut table,
             "KEQUAL.ite",
@@ -5673,21 +5694,9 @@ mod tests {
         ) {
             HookEval::ResultWithGuard(r, guard) => {
                 assert_eq!(r, f);
-                assert_eq!(
-                    guard,
-                    Predicate::ceil(undefined.clone()),
-                    "the post-pass must not duplicate the `KEQUAL.ite` untaken-branch guard"
-                );
-            }
-            other => panic!("KEQUAL.ite dropped the untaken branch's definedness: {other:?}"),
-        }
-
-        match eval_named_hook(&mut table, "BOOL.and", s_bool, &[f.clone(), undefined.clone()]) {
-            HookEval::ResultWithGuard(r, guard) => {
-                assert_eq!(r, f);
                 assert_eq!(guard, Predicate::ceil(undefined.clone()));
             }
-            other => panic!("BOOL.and is strict in both arguments: {other:?}"),
+            other => panic!("direct KEQUAL.ite evaluation keeps untaken guard, got {other:?}"),
         }
 
         let kept = eval_named_hook(&mut table, "BOOL.and", s_bool, &[t, undefined.clone()]);

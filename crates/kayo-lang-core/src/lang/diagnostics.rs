@@ -162,14 +162,6 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Check the function name and supply the source file that declares it.",
     },
     DiagnosticDoc {
-        code: "unbound-quantifier-list",
-        phase: DiagnosticPhase::Static,
-        category: DiagnosticCategory::PatternsAndTypes,
-        summary: "A quantifier has no local binding for its input list",
-        explanation: "List quantifiers refer to the identity of a list parameter or a binding in the surrounding scope.",
-        how_to_fix: "Bind the list with a local `let` before the quantifier and use that name after `in`.",
-    },
-    DiagnosticDoc {
         code: "unlowered-expression",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::EffectsAndHooks,

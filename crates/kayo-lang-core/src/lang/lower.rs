@@ -558,9 +558,9 @@ impl<'a> Lower<'a> {
     fn lookup(&mut self, s: &Scope, n: &str) -> VarId {
         s.get(n).cloned().unwrap_or_else(|| {
             self.error = Some(LangError::refusal(
-                "unbound-quantifier-list",
+                "invalid-core",
                 Span::default(),
-                n,
+                format!("unbound quantifier list `{n}`"),
             ));
             self.fresh(n)
         })

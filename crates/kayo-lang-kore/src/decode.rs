@@ -24,15 +24,18 @@ pub enum Decoded {
     Value(Val),
     /// Runtime refusal code.
     Refused(String),
+    /// Normative resource-limit incompleteness reason.
+    Incomplete(String),
     /// Unreduced function application with this head symbol.
     Residual(String),
     /// Ill-formed final term (internal sentinel, wrong arity, bad literal).
     Malformed(String),
 }
 
-const SENTINELS: [&str; 20] = [
+const SENTINELS: [&str; 21] = [
     "LblAbr",
     "LblRefused",
+    "LblIncomplete",
     "LblPropNone",
     "LblPropErr",
     "LblHNil",
@@ -270,6 +273,10 @@ pub fn decode_final(p: &Pattern) -> Decoded {
         return match app(inner) {
             Some(("LblRefused", [c])) => match string(c) {
                 Ok(code) => Decoded::Refused(code),
+                Err(e) => e,
+            },
+            Some(("LblIncomplete", [c])) => match string(c) {
+                Ok(reason) => Decoded::Incomplete(reason),
                 Err(e) => e,
             },
             _ => Decoded::Malformed(format!("internal-sentinel:{}", head(inner))),

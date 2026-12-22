@@ -1020,6 +1020,7 @@ dependencies = [
 name = "kayo-lang-kore"
 version = "0.1.0"
 dependencies = [
+ "kayo-budget",
  "kayo-kore",
  "kayo-lang-core",
  "kayo-native-rt",
@@ -1032,6 +1033,7 @@ name = "kayo-lang-verify"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "kayo-budget",
  "kayo-cas-core",
  "kayo-hooks",
  "kayo-kore",
