@@ -1,0 +1,7 @@
+tokens Bad {
+    T: Str = "\\p{L}+",
+}
+
+fn f() -> U8 {
+    true
+}

@@ -2,6 +2,7 @@ module
 public import Spec.LowerToCoreDecls
 public import Spec.AstCanon
 public import Spec.CheckCanon
+public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
 
 @[expose] public section

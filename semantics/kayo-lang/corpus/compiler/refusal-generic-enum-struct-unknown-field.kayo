@@ -1,0 +1,9 @@
+// Refusal: generic enum struct variant given an unknown field (`unknown-struct-field`).
+enum O<T> {
+    N,
+    R { x: T },
+}
+
+fn f() -> O<Int> {
+    O::R { y: 1 }
+}

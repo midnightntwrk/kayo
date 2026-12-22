@@ -1,0 +1,8 @@
+// Refusal: `E::T(nope, 1)` reports `unresolved-name` before `ctor-arity-mismatch`.
+enum E {
+    T(Int),
+}
+
+fn f() -> E {
+    E::T(nope, 1)
+}

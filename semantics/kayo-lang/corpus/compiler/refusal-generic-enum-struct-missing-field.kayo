@@ -1,0 +1,9 @@
+// Refusal: generic enum struct variant missing required field (`type-mismatch`).
+enum O<T> {
+    N,
+    R { x: T },
+}
+
+fn f() -> O<Int> {
+    O::R {}
+}

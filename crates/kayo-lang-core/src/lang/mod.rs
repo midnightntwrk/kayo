@@ -25,6 +25,7 @@ pub mod diagnostics;
 pub mod fmt;
 pub mod grammar_gen;
 pub mod grammar_lr;
+mod grammar_obligations;
 pub mod hash;
 pub mod ide;
 #[doc(hidden)]

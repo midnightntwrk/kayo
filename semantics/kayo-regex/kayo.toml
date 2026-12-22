@@ -1,0 +1,8 @@
+[package]
+name = "kayo-regex"
+version = "0.1.0"
+entry = "spec/main.kayo"
+
+[[grammar]]
+name = "RegexCase"
+extensions = ["rxcase"]

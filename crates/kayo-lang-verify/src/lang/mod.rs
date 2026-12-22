@@ -357,7 +357,7 @@ fn finalize_emit_report(
         mutant_count: if max_mutants == 0 {
             0
         } else {
-            hillclimb::generate_core_mutants(core, max_mutants).len()
+            hillclimb::generate_core_mutants(core, max_mutants, &std::collections::BTreeSet::new()).len()
         },
     })
 }

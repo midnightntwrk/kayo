@@ -1,5 +1,6 @@
 module
 public import Spec.Check
+public import Spec.EvalBaseEqns
 public import Spec.HelpersEqns
 public import Spec.CheckEqns0
 public import Spec.CheckEqns1
@@ -32,3 +33,8 @@ public import Spec.CheckEqns27
 public import Spec.CheckEqns28
 public import Spec.CheckEqns29
 public import Spec.CheckEqns30
+public import Spec.CheckEqns31
+public import Spec.CheckEqns32
+public import Spec.CheckEqns33
+public import Spec.CheckEqns34
+public import Spec.CheckEqns35

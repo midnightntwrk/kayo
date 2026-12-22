@@ -1,0 +1,4 @@
+// Refusal: `List::fold` given a non-lambda callback (`type-mismatch`).
+fn f() -> Int {
+    List::fold([1, 2], 0, 42)
+}

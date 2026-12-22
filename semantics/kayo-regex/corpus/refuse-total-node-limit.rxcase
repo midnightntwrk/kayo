@@ -1,0 +1,2 @@
+// Whole-pattern total source-atom node cap (> 2048 across combined brace quantifiers).
+check "(?:a*){256}{4}(?:b*){256}{4}" "a"

@@ -1,0 +1,8 @@
+// Refusal: unresolved identifier inside unknown struct-variant field reports `unresolved-name` first.
+enum E {
+    S { x: Int },
+}
+
+fn f() -> E {
+    E::S { y: nope }
+}

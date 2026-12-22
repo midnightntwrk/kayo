@@ -518,8 +518,16 @@ mod tests {
                         })
                         .map(|e| (e.id.as_str(), e.status.as_str(), e.holds, e.detail.as_deref()))
                         .collect();
-                    assert!(bad.is_empty(), "{spec} unexpected curated mutant statuses: {bad:?}");
-                    assert_eq!((expected.1.killed, expected.1.total), (8, 8));
+                    assert!(
+                        bad.is_empty(),
+                        "{spec} unexpected curated mutant statuses: {bad:?}"
+                    );
+                    assert_eq!(
+                        (expected.1.killed, expected.1.total),
+                        (8, 8),
+                        "{spec} survived: {:?}",
+                        expected.1.survived
+                    );
                     campaign.hunt(&base, &loaded, &baseline, &edits, deps);
                     let native_ids: Vec<_> = campaign
                         .killers

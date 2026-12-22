@@ -1,0 +1,8 @@
+// Refusal: wrong generic type argument arity (`type-mismatch`).
+struct Box<T> {
+    v: T,
+}
+
+fn f(x: Box<Int, Int>) -> Int {
+    0
+}

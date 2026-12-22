@@ -50,9 +50,9 @@ fn parity(root: &Path, count: usize, supported: bool) {
         assert_eq!(
             projections,
             BTreeMap::from([
-                ("result", 356),
-                ("static-check", 356),
-                ("modules-check", 52),
+                ("result", 404),
+                ("static-check", 404),
+                ("modules-check", 53),
             ])
         );
     }
@@ -64,8 +64,9 @@ fn native_coverage_full_corpora() {
         .stack_size(128 * 1024 * 1024)
         .spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
-            parity(&root.join("kayo-lang-ir"), 119, true);
-            parity(&root.join("kayo-lang"), 764, true);
+            parity(&root.join("kayo-regex"), 32, true);
+            parity(&root.join("kayo-lang-ir"), 122, true);
+            parity(&root.join("kayo-lang"), 861, true);
         })
         .expect("spawn parity worker")
         .join()
@@ -928,7 +929,7 @@ fn repeated_automatic_edits_keep_distinct_inconclusive_entries() {
     let (_, loaded, mut baseline) = run_kayo_flow(&path, None, None).expect("baseline");
     let core = check_and_elaborate(&loaded.base_program).expect("core");
     let auto = generate_auto(&core, &loaded, 10);
-    for edits in [&auto, &generate_core_mutants(&core, 10)] {
+    for edits in [&auto, &generate_core_mutants(&core, 10, &std::collections::BTreeSet::new())] {
         assert_eq!(edits.len(), 2);
         assert_ne!(edits[0].0, edits[1].0);
     }
@@ -937,6 +938,29 @@ fn repeated_automatic_edits_keep_distinct_inconclusive_entries() {
     let report = grade_auto(&loaded, &baseline, None, &campaign, None);
     assert_eq!(report.total, 2);
     assert_eq!(report.inconclusive.len(), 2, "{report:?}");
+}
+
+#[test]
+fn automatic_edits_reach_dead_declarations_last() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "fn leaf(x: Int) -> Int { x + 1 } fn root(x: Int) -> Int { leaf(x) + 2 }
+        fn helper(x: Int) -> Int { x + 3 } fn unused(x: Int) -> Int { helper(x) + 4 }
+        test t { root(1) } test self_only { unused(1) }";
+    let path = named_flow(dir.path(), src, &["t"]);
+    let (_, loaded, baseline) = run_kayo_flow(&path, None, None).expect("baseline");
+    let core = check_and_elaborate(&loaded.base_program).expect("core");
+    let is_live = |tag: &str| matches!(tag.split('.').nth(1), Some("leaf" | "root"));
+
+    let all = generate_auto(&core, &loaded, 64);
+    let live = all.iter().take_while(|(tag, _)| is_live(tag)).count();
+    assert!(live > 0 && live < all.len());
+    assert!(all[live..].iter().all(|(tag, _)| !is_live(tag)));
+
+    let scoped = generate_auto(&core, &loaded, live);
+    assert!(scoped.iter().all(|(tag, _)| is_live(tag)));
+    let campaign = schemata::Campaign::prepare(None, &loaded, &[], 1, scoped);
+    let report = grade_auto(&loaded, &baseline, None, &campaign, None);
+    assert_eq!((report.killed, report.total), (live, live), "{report:?}");
 }
 
 #[test]

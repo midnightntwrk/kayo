@@ -1,0 +1,26 @@
+// Positive regression: bare `NonTerm` binders (`a`, `b`, `e`) are in scope inside grammar `where` guards.
+enum E {
+    Num(Int),
+    Add(E, E),
+    Neg(E),
+}
+
+tokens Lex {
+    Num: Int = "[0-9]+",
+}
+
+grammar G: Lex <-> E {
+    E {
+        Num(n) <-> E::Num(n);
+        a "+" b <-> E::Add(a, b) where {
+            requires a == b;
+        };
+        "-" e <-> E::Neg(e) where {
+            requires e == e;
+        };
+    }
+}
+
+test t {
+    0
+}

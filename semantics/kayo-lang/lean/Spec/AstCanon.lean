@@ -360,6 +360,24 @@ def __kayo_canon_KFieldDecl (x : KFieldDecl) : String :=
   | .Field a0 a1 => "ctor(KFieldDecl::Field(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 instance : KayoCanon KFieldDecl := ⟨__kayo_canon_KFieldDecl⟩
 instance : Repr KFieldDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KAttr (x : KAttr) : String :=
+  match x with
+  | .Flag a0 => "ctor(KAttr::Flag(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Arg a0 a1 => "ctor(KAttr::Arg(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Decreases a0 => "ctor(KAttr::Decreases(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Stuck a0 a1 a2 a3 a4 => "ctor(KAttr::Stuck(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4)] ++ "))"
+instance : KayoCanon KAttr := ⟨__kayo_canon_KAttr⟩
+instance : Repr KAttr where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_canon_KIdList (x : KIdList) : String :=
+  match x with
+  | .Nil => "ctor(KIdList::Nil" ++ String.intercalate ", " [] ++ ")"
+  | .Single a0 => "ctor(KIdList::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Cons a0 a1 => "ctor(KIdList::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KIdList a1)] ++ "))"
+termination_by structural x
+end
+instance : KayoCanon KIdList := ⟨__kayo_canon_KIdList⟩
+instance : Repr KIdList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KTapeDecl (x : KTapeDecl) : String :=
   match x with
   | .Rw a0 a1 => "ctor(KTapeDecl::Rw(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
@@ -385,6 +403,11 @@ def __kayo_canon_KMachineItem (x : KMachineItem) : String :=
   | .RemoveRule a0 => "ctor(KMachineItem::RemoveRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon KMachineItem := ⟨__kayo_canon_KMachineItem⟩
 instance : Repr KMachineItem where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KMachineDecl (x : KMachineDecl) : String :=
+  match x with
+  | .Machine a0 a1 a2 a3 a4 a5 => "ctor(KMachineDecl::Machine(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5)] ++ "))"
+instance : KayoCanon KMachineDecl := ⟨__kayo_canon_KMachineDecl⟩
+instance : Repr KMachineDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KLawBody (x : KLawBody) : String :=
   match x with
   | .Expr a0 => "ctor(KLawBody::Expr(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -397,14 +420,6 @@ def __kayo_canon_KMappingArm (x : KMappingArm) : String :=
   | .Arm a0 a1 => "ctor(KMappingArm::Arm(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 instance : KayoCanon KMappingArm := ⟨__kayo_canon_KMappingArm⟩
 instance : Repr KMappingArm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_KAttr (x : KAttr) : String :=
-  match x with
-  | .Flag a0 => "ctor(KAttr::Flag(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Arg a0 a1 => "ctor(KAttr::Arg(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .Decreases a0 => "ctor(KAttr::Decreases(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Stuck a0 a1 a2 a3 a4 => "ctor(KAttr::Stuck(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4)] ++ "))"
-instance : KayoCanon KAttr := ⟨__kayo_canon_KAttr⟩
-instance : Repr KAttr where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KHookBind (x : KHookBind) : String :=
   match x with
   | .Bind a0 a1 a2 a3 => "ctor(KHookBind::Bind(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
@@ -420,16 +435,6 @@ def __kayo_canon_KTestDecl (x : KTestDecl) : String :=
   | .Test a0 a1 a2 => "ctor(KTestDecl::Test(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
 instance : KayoCanon KTestDecl := ⟨__kayo_canon_KTestDecl⟩
 instance : Repr KTestDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-mutual
-def __kayo_canon_KIdList (x : KIdList) : String :=
-  match x with
-  | .Nil => "ctor(KIdList::Nil" ++ String.intercalate ", " [] ++ ")"
-  | .Single a0 => "ctor(KIdList::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Cons a0 a1 => "ctor(KIdList::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KIdList a1)] ++ "))"
-termination_by structural x
-end
-instance : KayoCanon KIdList := ⟨__kayo_canon_KIdList⟩
-instance : Repr KIdList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KOptTypeParams (x : KOptTypeParams) : String :=
   match x with
   | .None => "ctor(KOptTypeParams::None" ++ String.intercalate ", " [] ++ ")"
@@ -471,11 +476,15 @@ termination_by structural x
 end
 instance : KayoCanon KFormatDir := ⟨__kayo_canon_KFormatDir⟩
 instance : Repr KFormatDir where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
 def __kayo_canon_KGrammarRhs (x : KGrammarRhs) : String :=
   match x with
   | .Ctor a0 a1 a2 => "ctor(KGrammarRhs::Ctor(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .UnitCtor a0 a1 => "ctor(KGrammarRhs::UnitCtor(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .BracketVar a0 => "ctor(KGrammarRhs::BracketVar(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Guarded a0 a1 => "ctor(KGrammarRhs::Guarded(" ++ String.intercalate ", " [(__kayo_canon_KGrammarRhs a0), (KayoCanon.kCanon a1)] ++ "))"
+termination_by structural x
+end
 instance : KayoCanon KGrammarRhs := ⟨__kayo_canon_KGrammarRhs⟩
 instance : Repr KGrammarRhs where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KOptCallArgs (x : KOptCallArgs) : String :=
@@ -565,11 +574,6 @@ def __kayo_canon_KHookItem (x : KHookItem) : String :=
   | .Law a0 => "ctor(KHookItem::Law(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon KHookItem := ⟨__kayo_canon_KHookItem⟩
 instance : Repr KHookItem where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_KMachineDecl (x : KMachineDecl) : String :=
-  match x with
-  | .Machine a0 a1 a2 a3 a4 a5 => "ctor(KMachineDecl::Machine(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5)] ++ "))"
-instance : KayoCanon KMachineDecl := ⟨__kayo_canon_KMachineDecl⟩
-instance : Repr KMachineDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KTokenDecl (x : KTokenDecl) : String :=
   match x with
   | .Spread a0 => "ctor(KTokenDecl::Spread(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"

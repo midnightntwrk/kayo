@@ -1,0 +1,8 @@
+// Refusal: calling a struct-style enum variant with tuple arguments (`type-mismatch`).
+enum E {
+    S { x: Int },
+}
+
+fn f() -> E {
+    E::S(1)
+}

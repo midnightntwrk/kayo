@@ -41,11 +41,15 @@ fn pure_core_gate() {
         "semantics/kayo-lang-ir",
         "--legs",
         "core-eval",
-        "--gate",
         "--json",
     ]);
     let report: Value = serde_json::from_slice(&json).expect("audit JSON");
-    assert_eq!(report["gate_ok"], true);
+    assert_eq!(
+        report["gate_failures"],
+        serde_json::json!([
+            "manifest [spec].legs requires native, symbolic, kore-lean, lean; disabled by --legs"
+        ])
+    );
     assert_eq!(report["soundness_ok"], true);
     for entry in report["curated_mutations"]["entries"]
         .as_array()

@@ -1,0 +1,4 @@
+// Refusal: multi-error expression reports `unresolved-name` before `type-mismatch` (2-pass parity).
+fn f() -> Int {
+    (1 + true) + nope
+}

@@ -1,0 +1,27 @@
+pub enum Re {
+    Empty,
+    Eps,
+    Byte(U8),
+    Class(Bool, List<(U8, U8)>),
+    Utf8Mb,
+    Utf8MbExcept(List<List<U8>>),
+    Utf8Ws(Bool),
+    Utf8Tail(U8, U8, U8),
+    Utf8TailExcept(U8, U8, U8, List<List<U8>>),
+    StartAnchor,
+    EndAnchor,
+    WordBoundary(Bool),
+    Seq(Re, Re),
+    Alt(Re, Re),
+    Star(Re),
+    Plus(Re),
+    Rep(Re, U64, Option<U64>),
+}
+
+pub enum RegexStmt {
+    Check(Str, Str),
+}
+
+pub enum RegexDoc {
+    Doc(List<RegexStmt>),
+}

@@ -31,7 +31,7 @@ pub fn register_fmt_corpus_resolver() {
     });
 }
 
-use crate::lang::ast::Program;
+use crate::lang::ast::{DeclKey, Program};
 use crate::lang::cache::{ArtifactCache, OutcomeBatchKey, SpecOutcomeKey, ToolchainId};
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
@@ -3141,8 +3141,18 @@ fn retain_static_dependencies(
     table: &CoreDigestTable,
     deps: &mut CaseDepSet,
 ) {
-    use crate::lang::core_hash::collect_observer_refs;
-    use crate::lang::core_ir::DeclNamespace;
+    for key in observer_refs(core, [test], table) {
+        if let Some(def) = table.defs.get(&key) {
+            deps.transitive_deps.insert(key, def.transitive);
+        }
+    }
+}
+
+fn observer_refs<'a>(
+    core: &CoreProgram,
+    tests: impl IntoIterator<Item = &'a crate::lang::core_ir::TestDecl>,
+    table: &CoreDigestTable,
+) -> std::collections::BTreeSet<DeclKey> {
     let known = table
         .defs
         .keys()
@@ -3150,14 +3160,36 @@ fn retain_static_dependencies(
         .chain(
             core.queries
                 .iter()
-                .map(|q| (DeclNamespace::Query, q.name.clone())),
+                .map(|q| (crate::lang::core_ir::DeclNamespace::Query, q.name.clone())),
         )
         .collect();
-    for key in collect_observer_refs(core, [test], &known) {
-        if let Some(def) = table.defs.get(&key) {
-            deps.transitive_deps.insert(key, def.transitive);
-        }
-    }
+    crate::lang::core_hash::collect_observer_refs(core, tests, &known)
+}
+
+/// Partitions the declarations into those that some corpus vector reaches and those that none does.
+///
+/// Every declaration counts as reached when the vectors cannot all be resolved.
+fn split_by_vector_cone(
+    core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+) -> (
+    std::collections::BTreeSet<DeclKey>,
+    std::collections::BTreeSet<DeclKey>,
+) {
+    let table = core.digest_table();
+    let tests: Result<Vec<_>, _> = loaded
+        .vectors
+        .iter()
+        .flat_map(|(_, vectors)| vectors)
+        .map(|v| resolve_vector_test(loaded, core, v))
+        .collect();
+    let reached = tests
+        .ok()
+        .map(|tests| table.transitive_closure(&observer_refs(core, &tests, &table)));
+    table
+        .defs
+        .into_keys()
+        .partition(|key| reached.as_ref().is_none_or(|keys| keys.contains(key)))
 }
 
 fn build_dep_set_from_rich(
@@ -3244,19 +3276,23 @@ pub(crate) fn generate_auto(
             }
         }
     }
-    let rem = cap.saturating_sub(mutants.len());
-    if rem > 0 {
-        for (tag, mcore) in generate_surface_mutants(&loaded.base_program, rem) {
-            if mutants.len() >= cap {
-                break;
-            }
+    if mutants.len() >= cap {
+        return mutants;
+    }
+    // Declarations that the vectors reach use the budget first. Dead declarations get the rest, so
+    // the report still lists their mutants as unreached.
+    let (reached, dead) = split_by_vector_cone(base_core, loaded);
+    for excluded in [&dead, &reached] {
+        let rem = cap.saturating_sub(mutants.len());
+        for (tag, mcore) in generate_surface_mutants(&loaded.base_program, rem, excluded) {
             if seen.insert(tag.clone()) {
                 mutants.push((tag, mcore));
             }
         }
-    }
-    if mutants.len() < cap {
-        for (tag, mcore) in generate_core_mutants(base_core, cap) {
+        if mutants.len() >= cap {
+            break;
+        }
+        for (tag, mcore) in generate_core_mutants(base_core, cap, excluded) {
             if mutants.len() >= cap {
                 break;
             }

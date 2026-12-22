@@ -473,6 +473,7 @@ mod tests {
             overlaps: Vec::new(),
             bounds_safe: 0,
             bounds_warnings: Vec::new(),
+            unsupported_bounds: Vec::new(),
         };
         let mut summary = ProofAuditSummary::default();
         fold_prove_report("spec", &report, &mut summary);

@@ -346,6 +346,16 @@ pub(crate) fn check_and_elaborate_with_options(
                             }
                         }
                         TokenGroupEntry::Token(td) => {
+                            crate::lang::grammar_lr::validate_portable_token_regex(&td.pattern)
+                                .map_err(|detail| {
+                                    LangError::parse(
+                                        td.span,
+                                        format!(
+                                            "tokens `{name}` token `{}` regex failed to compile: {detail}",
+                                            td.name
+                                        ),
+                                    )
+                                })?;
                             let spec = token_decl_to_spec(td);
                             if !specs.contains(&spec) {
                                 specs.push(spec);

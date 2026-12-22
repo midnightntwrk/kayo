@@ -1,0 +1,4 @@
+tokens Lex {
+    A: Nope = "a",
+    B: Str = "\\p{L}+",
+}

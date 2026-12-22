@@ -1,0 +1,14 @@
+// Refusal: oversized repeat count `a{300}` in grammar token regex (`parse-error`).
+enum Tok {
+    A(Str),
+}
+
+tokens BadLex {
+    A: Str = "a{300}",
+}
+
+grammar G: BadLex <-> Tok {
+    Tok {
+        A(a) <-> Tok::A(a);
+    }
+}

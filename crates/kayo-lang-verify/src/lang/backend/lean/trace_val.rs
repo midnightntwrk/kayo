@@ -250,9 +250,8 @@ pub fn assert_false_law_unprovable_in_lean(
             let _ = writeln!(file.contents, "\nlean_lib FalseLawCheck");
         }
     }
-    let lname = lean_ident(law_name);
     let check_src = format!(
-        "import KayoPrelude\nimport Spec\nopen KayoSpec\nset_option autoImplicit false\ntheorem should_fail : law_{lname} := by\n  {tactic_attempt}\n"
+        "import KayoPrelude\nimport Spec\nopen KayoSpec\nset_option autoImplicit false\ntheorem should_fail : law_{law_name} := by\n  {tactic_attempt}\n"
     );
     LeanBackend::write_project(pkg, dir.path())?;
     fs::write(dir.path().join("FalseLawCheck.lean"), check_src).map_err(|e| backend_error(&e))?;

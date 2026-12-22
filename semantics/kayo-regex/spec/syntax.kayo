@@ -1,0 +1,21 @@
+import ast::{RegexDoc, RegexStmt};
+
+tokens RegexLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Quoted: Str = "\"(?:[^\"\\\\\r\n]|\\\\.)*\"",
+}
+
+pub grammar RegexCase: RegexLex <-> RegexDoc {
+    RegexDoc {
+        ss:RegexStmt+ <-> RegexDoc::Doc(ss);
+    }
+
+    RegexStmt {
+        "check" Quoted(pat) Quoted(tok) <-> RegexStmt::Check(pat, tok);
+    }
+
+    format {
+        line RegexDoc::Doc.ss;
+    }
+}

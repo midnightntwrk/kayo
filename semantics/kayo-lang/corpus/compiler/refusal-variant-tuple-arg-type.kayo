@@ -1,0 +1,8 @@
+// Refusal: tuple enum variant argument with wrong type (`type-mismatch`).
+enum E {
+    T(Int),
+}
+
+fn f() -> E {
+    E::T(true)
+}

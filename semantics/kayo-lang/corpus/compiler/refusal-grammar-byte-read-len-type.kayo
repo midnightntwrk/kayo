@@ -1,0 +1,10 @@
+// Refusal: non-`Int` length argument to `Bytes::take(...)` in binary grammar rule (`type-mismatch`).
+enum Pkt {
+    Raw(Bytes),
+}
+
+grammar G: Bytes <-> Pkt {
+    Pkt {
+        bs:Bytes::take(true) <-> Pkt::Raw(bs);
+    }
+}

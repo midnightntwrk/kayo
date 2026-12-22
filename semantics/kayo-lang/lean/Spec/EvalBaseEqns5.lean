@@ -54,92 +54,92 @@ theorem re_skip_named_group_request_run (__k : Nat) (pat : String) (idx : UInt64
   cases __kayo_fn_re_skip_named_group_fuel __k pat idx len saw <;> rfl
 
 
-theorem re_parse_loop_zero (pat : String) (idx : UInt64) (len : UInt64) (alts : (List Re)) («prefix» : (Option Re)) (last : (Option Re)) (ci : Bool) (dot_nl : Bool) (stack : (List ((List Re) × ((Option Re) × (Bool × Bool))))) :
-    __kayo_fn_re_parse_loop_fuel 0 pat idx len alts «prefix» last ci dot_nl stack = .timeout := rfl
+theorem re_parse_drive_zero (pat : String) (len : UInt64) (st : ReParseState) (steps : UInt64) :
+    __kayo_fn_re_parse_drive_fuel 0 pat len st steps = .timeout := rfl
 
-theorem re_parse_loop_raw_succ (__k : Nat) (pat : String) (idx : UInt64) (len : UInt64) (alts : (List Re)) («prefix» : (Option Re)) (last : (Option Re)) (ci : Bool) (dot_nl : Bool) (stack : (List ((List Re) × ((Option Re) × (Bool × Bool))))) :
-    runFuel kayo_re_parse_loop_step (__k + 1) (.call_re_parse_loop pat idx len alts «prefix» last ci dot_nl stack) =
-      tagOutcome kayo_re_parse_loopOut.ret_re_parse_loop (KayoProg.run (__kayo_body_re_parse_loop pat idx len alts «prefix» last ci dot_nl stack) (runFuel kayo_re_parse_loop_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_re_parse_loop pat idx len alts «prefix» last ci dot_nl stack) (runFuel kayo_re_parse_loop_step __k) kayo_re_parse_loopOut.ret_re_parse_loop
+theorem re_parse_drive_raw_succ (__k : Nat) (pat : String) (len : UInt64) (st : ReParseState) (steps : UInt64) :
+    runFuel kayo_re_parse_drive_step (__k + 1) (.call_re_parse_drive pat len st steps) =
+      tagOutcome kayo_re_parse_driveOut.ret_re_parse_drive (KayoProg.run (__kayo_body_re_parse_drive pat len st steps) (runFuel kayo_re_parse_drive_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_re_parse_drive pat len st steps) (runFuel kayo_re_parse_drive_step __k) kayo_re_parse_driveOut.ret_re_parse_drive
 
-theorem re_parse_loop_succ (__k : Nat) (pat : String) (idx : UInt64) (len : UInt64) (alts : (List Re)) («prefix» : (Option Re)) (last : (Option Re)) (ci : Bool) (dot_nl : Bool) (stack : (List ((List Re) × ((Option Re) × (Bool × Bool))))) :
-    __kayo_fn_re_parse_loop_fuel (__k + 1) pat idx len alts «prefix» last ci dot_nl stack = KayoProg.run (__kayo_body_re_parse_loop pat idx len alts «prefix» last ci dot_nl stack) (runFuel kayo_re_parse_loop_step __k) := by
-  unfold __kayo_fn_re_parse_loop_fuel
-  rw [re_parse_loop_raw_succ]
-  cases KayoProg.run (__kayo_body_re_parse_loop pat idx len alts «prefix» last ci dot_nl stack) (runFuel kayo_re_parse_loop_step __k) <;> rfl
+theorem re_parse_drive_succ (__k : Nat) (pat : String) (len : UInt64) (st : ReParseState) (steps : UInt64) :
+    __kayo_fn_re_parse_drive_fuel (__k + 1) pat len st steps = KayoProg.run (__kayo_body_re_parse_drive pat len st steps) (runFuel kayo_re_parse_drive_step __k) := by
+  unfold __kayo_fn_re_parse_drive_fuel
+  rw [re_parse_drive_raw_succ]
+  cases KayoProg.run (__kayo_body_re_parse_drive pat len st steps) (runFuel kayo_re_parse_drive_step __k) <;> rfl
 
-theorem re_parse_loop_dispatch (__k : Nat) (pat : String) (idx : UInt64) (len : UInt64) (alts : (List Re)) («prefix» : (Option Re)) (last : (Option Re)) (ci : Bool) (dot_nl : Bool) (stack : (List ((List Re) × ((Option Re) × (Bool × Bool))))) :
-    runFuel kayo_re_parse_loop_step __k (.call_re_parse_loop pat idx len alts «prefix» last ci dot_nl stack) = tagOutcome kayo_re_parse_loopOut.ret_re_parse_loop (__kayo_fn_re_parse_loop_fuel __k pat idx len alts «prefix» last ci dot_nl stack) := by
+theorem re_parse_drive_dispatch (__k : Nat) (pat : String) (len : UInt64) (st : ReParseState) (steps : UInt64) :
+    runFuel kayo_re_parse_drive_step __k (.call_re_parse_drive pat len st steps) = tagOutcome kayo_re_parse_driveOut.ret_re_parse_drive (__kayo_fn_re_parse_drive_fuel __k pat len st steps) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [re_parse_loop_raw_succ, re_parse_loop_succ]
+  | succ k => rw [re_parse_drive_raw_succ, re_parse_drive_succ]
 
-theorem re_parse_loop_return_tag (__k : Nat) (pat : String) (idx : UInt64) (len : UInt64) (alts : (List Re)) («prefix» : (Option Re)) (last : (Option Re)) (ci : Bool) (dot_nl : Bool) (stack : (List ((List Re) × ((Option Re) × (Bool × Bool))))) (__out : kayo_re_parse_loopOut)
-    (__h : runFuel kayo_re_parse_loop_step __k (.call_re_parse_loop pat idx len alts «prefix» last ci dot_nl stack) = .ok __out) :
-    ∃ __v : (Option Re), __out = .ret_re_parse_loop __v ∧ __kayo_fn_re_parse_loop_fuel __k pat idx len alts «prefix» last ci dot_nl stack = .ok __v := by
-  rw [re_parse_loop_dispatch] at __h
-  cases __r : __kayo_fn_re_parse_loop_fuel __k pat idx len alts «prefix» last ci dot_nl stack <;> rw [__r] at __h <;> cases __h
+theorem re_parse_drive_return_tag (__k : Nat) (pat : String) (len : UInt64) (st : ReParseState) (steps : UInt64) (__out : kayo_re_parse_driveOut)
+    (__h : runFuel kayo_re_parse_drive_step __k (.call_re_parse_drive pat len st steps) = .ok __out) :
+    ∃ __v : ReParseStep, __out = .ret_re_parse_drive __v ∧ __kayo_fn_re_parse_drive_fuel __k pat len st steps = .ok __v := by
+  rw [re_parse_drive_dispatch] at __h
+  cases __r : __kayo_fn_re_parse_drive_fuel __k pat len st steps <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem re_parse_loop_request_eval {ε : Type} (__k : Nat) (pat : String) (idx : UInt64) (len : UInt64) (alts : (List Re)) («prefix» : (Option Re)) (last : (Option Re)) (ci : Bool) (dot_nl : Bool) (stack : (List ((List Re) × ((Option Re) × (Bool × Bool))))) :
-    KayoProg.eval (__kayo_req_re_parse_loop (ε := ε) pat idx len alts «prefix» last ci dot_nl stack) (runFuel kayo_re_parse_loop_step __k) =
-      match __kayo_fn_re_parse_loop_fuel __k pat idx len alts «prefix» last ci dot_nl stack with
+theorem re_parse_drive_request_eval {ε : Type} (__k : Nat) (pat : String) (len : UInt64) (st : ReParseState) (steps : UInt64) :
+    KayoProg.eval (__kayo_req_re_parse_drive (ε := ε) pat len st steps) (runFuel kayo_re_parse_drive_step __k) =
+      match __kayo_fn_re_parse_drive_fuel __k pat len st steps with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_re_parse_loop KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, re_parse_loop_dispatch]
-  cases __kayo_fn_re_parse_loop_fuel __k pat idx len alts «prefix» last ci dot_nl stack <;> rfl
+  unfold __kayo_req_re_parse_drive KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, re_parse_drive_dispatch]
+  cases __kayo_fn_re_parse_drive_fuel __k pat len st steps <;> rfl
 
-theorem re_parse_loop_request_run (__k : Nat) (pat : String) (idx : UInt64) (len : UInt64) (alts : (List Re)) («prefix» : (Option Re)) (last : (Option Re)) (ci : Bool) (dot_nl : Bool) (stack : (List ((List Re) × ((Option Re) × (Bool × Bool))))) :
-    KayoProg.run (__kayo_req_re_parse_loop (ε := Empty) pat idx len alts «prefix» last ci dot_nl stack) (runFuel kayo_re_parse_loop_step __k) = __kayo_fn_re_parse_loop_fuel __k pat idx len alts «prefix» last ci dot_nl stack := by
+theorem re_parse_drive_request_run (__k : Nat) (pat : String) (len : UInt64) (st : ReParseState) (steps : UInt64) :
+    KayoProg.run (__kayo_req_re_parse_drive (ε := Empty) pat len st steps) (runFuel kayo_re_parse_drive_step __k) = __kayo_fn_re_parse_drive_fuel __k pat len st steps := by
   unfold KayoProg.run
-  rw [re_parse_loop_request_eval]
-  cases __kayo_fn_re_parse_loop_fuel __k pat idx len alts «prefix» last ci dot_nl stack <;> rfl
+  rw [re_parse_drive_request_eval]
+  cases __kayo_fn_re_parse_drive_fuel __k pat len st steps <;> rfl
 
 
-theorem re_step_bytes_zero (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_re_step_bytes_fuel 0 rs has_wb prev_non_ascii prev_w s idx len = .timeout := rfl
+theorem re_step_drive_zero (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    __kayo_fn_re_step_drive_fuel 0 has_wb s len st steps = .timeout := rfl
 
-theorem re_step_bytes_raw_succ (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_re_step_bytes_step (__k + 1) (.call_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) =
-      tagOutcome kayo_re_step_bytesOut.ret_re_step_bytes (KayoProg.run (__kayo_body_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) kayo_re_step_bytesOut.ret_re_step_bytes
+theorem re_step_drive_raw_succ (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    runFuel kayo_re_step_drive_step (__k + 1) (.call_re_step_drive has_wb s len st steps) =
+      tagOutcome kayo_re_step_driveOut.ret_re_step_drive (KayoProg.run (__kayo_body_re_step_drive has_wb s len st steps) (runFuel kayo_re_step_drive_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_re_step_drive has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) kayo_re_step_driveOut.ret_re_step_drive
 
-theorem re_step_bytes_succ (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_re_step_bytes_fuel (__k + 1) rs has_wb prev_non_ascii prev_w s idx len = KayoProg.run (__kayo_body_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) := by
-  unfold __kayo_fn_re_step_bytes_fuel
-  rw [re_step_bytes_raw_succ]
-  cases KayoProg.run (__kayo_body_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) <;> rfl
+theorem re_step_drive_succ (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    __kayo_fn_re_step_drive_fuel (__k + 1) has_wb s len st steps = KayoProg.run (__kayo_body_re_step_drive has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) := by
+  unfold __kayo_fn_re_step_drive_fuel
+  rw [re_step_drive_raw_succ]
+  cases KayoProg.run (__kayo_body_re_step_drive has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) <;> rfl
 
-theorem re_step_bytes_dispatch (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_re_step_bytes_step __k (.call_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) = tagOutcome kayo_re_step_bytesOut.ret_re_step_bytes (__kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len) := by
+theorem re_step_drive_dispatch (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    runFuel kayo_re_step_drive_step __k (.call_re_step_drive has_wb s len st steps) = tagOutcome kayo_re_step_driveOut.ret_re_step_drive (__kayo_fn_re_step_drive_fuel __k has_wb s len st steps) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [re_step_bytes_raw_succ, re_step_bytes_succ]
+  | succ k => rw [re_step_drive_raw_succ, re_step_drive_succ]
 
-theorem re_step_bytes_return_tag (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) (__out : kayo_re_step_bytesOut)
-    (__h : runFuel kayo_re_step_bytes_step __k (.call_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_re_step_bytes __v ∧ __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len = .ok __v := by
-  rw [re_step_bytes_dispatch] at __h
-  cases __r : __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len <;> rw [__r] at __h <;> cases __h
+theorem re_step_drive_return_tag (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) (__out : kayo_re_step_driveOut)
+    (__h : runFuel kayo_re_step_drive_step __k (.call_re_step_drive has_wb s len st steps) = .ok __out) :
+    ∃ __v : ReStepRes, __out = .ret_re_step_drive __v ∧ __kayo_fn_re_step_drive_fuel __k has_wb s len st steps = .ok __v := by
+  rw [re_step_drive_dispatch] at __h
+  cases __r : __kayo_fn_re_step_drive_fuel __k has_wb s len st steps <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem re_step_bytes_request_eval {ε : Type} (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.eval (__kayo_req_re_step_bytes (ε := ε) rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) =
-      match __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len with
+theorem re_step_drive_request_eval {ε : Type} (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    KayoProg.eval (__kayo_req_re_step_drive (ε := ε) has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) =
+      match __kayo_fn_re_step_drive_fuel __k has_wb s len st steps with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_re_step_bytes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, re_step_bytes_dispatch]
-  cases __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len <;> rfl
+  unfold __kayo_req_re_step_drive KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, re_step_drive_dispatch]
+  cases __kayo_fn_re_step_drive_fuel __k has_wb s len st steps <;> rfl
 
-theorem re_step_bytes_request_run (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.run (__kayo_req_re_step_bytes (ε := Empty) rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) = __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len := by
+theorem re_step_drive_request_run (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    KayoProg.run (__kayo_req_re_step_drive (ε := Empty) has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) = __kayo_fn_re_step_drive_fuel __k has_wb s len st steps := by
   unfold KayoProg.run
-  rw [re_step_bytes_request_eval]
-  cases __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len <;> rfl
+  rw [re_step_drive_request_eval]
+  cases __kayo_fn_re_step_drive_fuel __k has_wb s len st steps <;> rfl
 
 
 theorem scan_block_comment_end_zero (s : String) (idx : UInt64) (len : UInt64) :

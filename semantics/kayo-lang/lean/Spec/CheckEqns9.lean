@@ -10,268 +10,180 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem tuple_malts_zero (ps : (List KPat)) :
-    __kayo_fn_tuple_malts_fuel 0 ps = .timeout := rfl
+theorem conflicting_type_zero (t : KType) :
+    __kayo_fn_conflicting_type_fuel 0 t = .timeout := rfl
 
-theorem tuple_malts_raw_succ (__k : Nat) (ps : (List KPat)) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_tuple_malts ps) =
-      tagOutcome kayo_tuple_maltsOut.ret_tuple_malts (KayoProg.run (__kayo_body_tuple_malts ps) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_tuple_malts ps) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_tuple_malts
+theorem conflicting_type_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_conflicting_type_step (__k + 1) (.call_conflicting_type t) =
+      tagOutcome kayo_conflicting_typeOut.ret_conflicting_type (KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) kayo_conflicting_typeOut.ret_conflicting_type
 
-theorem tuple_malts_succ (__k : Nat) (ps : (List KPat)) :
-    __kayo_fn_tuple_malts_fuel (__k + 1) ps = KayoProg.run (__kayo_body_tuple_malts ps) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_tuple_malts_fuel
-  rw [tuple_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_tuple_malts ps) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem conflicting_type_succ (__k : Nat) (t : KType) :
+    __kayo_fn_conflicting_type_fuel (__k + 1) t = KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) := by
+  unfold __kayo_fn_conflicting_type_fuel
+  rw [conflicting_type_raw_succ]
+  cases KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) <;> rfl
 
-theorem tuple_malts_dispatch (__k : Nat) (ps : (List KPat)) :
-    runFuel kayo_tuple_malts_step __k (.call_tuple_malts ps) = tagOutcome kayo_tuple_maltsOut.ret_tuple_malts (__kayo_fn_tuple_malts_fuel __k ps) := by
+theorem conflicting_type_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_conflicting_type_step __k (.call_conflicting_type t) = tagOutcome kayo_conflicting_typeOut.ret_conflicting_type (__kayo_fn_conflicting_type_fuel __k t) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [tuple_malts_raw_succ, tuple_malts_succ]
+  | succ k => rw [conflicting_type_raw_succ, conflicting_type_succ]
 
-theorem tuple_malts_return_tag (__k : Nat) (ps : (List KPat)) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_tuple_malts ps) = .ok __out) :
-    ∃ __v : (List (MPat × ((List String) × Bool))), __out = .ret_tuple_malts __v ∧ __kayo_fn_tuple_malts_fuel __k ps = .ok __v := by
-  rw [tuple_malts_dispatch] at __h
-  cases __r : __kayo_fn_tuple_malts_fuel __k ps <;> rw [__r] at __h <;> cases __h
+theorem conflicting_type_return_tag (__k : Nat) (t : KType) (__out : kayo_conflicting_typeOut)
+    (__h : runFuel kayo_conflicting_type_step __k (.call_conflicting_type t) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_conflicting_type __v ∧ __kayo_fn_conflicting_type_fuel __k t = .ok __v := by
+  rw [conflicting_type_dispatch] at __h
+  cases __r : __kayo_fn_conflicting_type_fuel __k t <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem tuple_malts_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) :
-    KayoProg.eval (__kayo_req_tuple_malts (ε := ε) ps) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_tuple_malts_fuel __k ps with
+theorem conflicting_type_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_conflicting_type (ε := ε) t) (runFuel kayo_conflicting_type_step __k) =
+      match __kayo_fn_conflicting_type_fuel __k t with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_tuple_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, tuple_malts_dispatch]
-  cases __kayo_fn_tuple_malts_fuel __k ps <;> rfl
+  unfold __kayo_req_conflicting_type KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, conflicting_type_dispatch]
+  cases __kayo_fn_conflicting_type_fuel __k t <;> rfl
 
-theorem tuple_malts_request_run (__k : Nat) (ps : (List KPat)) :
-    KayoProg.run (__kayo_req_tuple_malts (ε := Empty) ps) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_tuple_malts_fuel __k ps := by
+theorem conflicting_type_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_conflicting_type (ε := Empty) t) (runFuel kayo_conflicting_type_step __k) = __kayo_fn_conflicting_type_fuel __k t := by
   unfold KayoProg.run
-  rw [tuple_malts_request_eval]
-  cases __kayo_fn_tuple_malts_fuel __k ps <;> rfl
+  rw [conflicting_type_request_eval]
+  cases __kayo_fn_conflicting_type_fuel __k t <;> rfl
 
 
-theorem entry_pat_malts_zero (es : (List (String × KPat))) :
-    __kayo_fn_entry_pat_malts_fuel 0 es = .timeout := rfl
+theorem effective_emits_zero (m : String) (env : CheckEnv) (fuel : UInt64) :
+    __kayo_fn_effective_emits_fuel 0 m env fuel = .timeout := rfl
 
-theorem entry_pat_malts_raw_succ (__k : Nat) (es : (List (String × KPat))) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_entry_pat_malts es) =
-      tagOutcome kayo_tuple_maltsOut.ret_entry_pat_malts (KayoProg.run (__kayo_body_entry_pat_malts es) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_entry_pat_malts es) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_entry_pat_malts
+theorem effective_emits_raw_succ (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
+    runFuel kayo_effective_emits_step (__k + 1) (.call_effective_emits m env fuel) =
+      tagOutcome kayo_effective_emitsOut.ret_effective_emits (KayoProg.run (__kayo_body_effective_emits m env fuel) (runFuel kayo_effective_emits_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_effective_emits m env fuel) (runFuel kayo_effective_emits_step __k) kayo_effective_emitsOut.ret_effective_emits
 
-theorem entry_pat_malts_succ (__k : Nat) (es : (List (String × KPat))) :
-    __kayo_fn_entry_pat_malts_fuel (__k + 1) es = KayoProg.run (__kayo_body_entry_pat_malts es) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_entry_pat_malts_fuel
-  rw [entry_pat_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_entry_pat_malts es) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem effective_emits_succ (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
+    __kayo_fn_effective_emits_fuel (__k + 1) m env fuel = KayoProg.run (__kayo_body_effective_emits m env fuel) (runFuel kayo_effective_emits_step __k) := by
+  unfold __kayo_fn_effective_emits_fuel
+  rw [effective_emits_raw_succ]
+  cases KayoProg.run (__kayo_body_effective_emits m env fuel) (runFuel kayo_effective_emits_step __k) <;> rfl
 
-theorem entry_pat_malts_dispatch (__k : Nat) (es : (List (String × KPat))) :
-    runFuel kayo_tuple_malts_step __k (.call_entry_pat_malts es) = tagOutcome kayo_tuple_maltsOut.ret_entry_pat_malts (__kayo_fn_entry_pat_malts_fuel __k es) := by
+theorem effective_emits_dispatch (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
+    runFuel kayo_effective_emits_step __k (.call_effective_emits m env fuel) = tagOutcome kayo_effective_emitsOut.ret_effective_emits (__kayo_fn_effective_emits_fuel __k m env fuel) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [entry_pat_malts_raw_succ, entry_pat_malts_succ]
+  | succ k => rw [effective_emits_raw_succ, effective_emits_succ]
 
-theorem entry_pat_malts_return_tag (__k : Nat) (es : (List (String × KPat))) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_entry_pat_malts es) = .ok __out) :
-    ∃ __v : (List (List (MPat × ((List String) × Bool)))), __out = .ret_entry_pat_malts __v ∧ __kayo_fn_entry_pat_malts_fuel __k es = .ok __v := by
-  rw [entry_pat_malts_dispatch] at __h
-  cases __r : __kayo_fn_entry_pat_malts_fuel __k es <;> rw [__r] at __h <;> cases __h
+theorem effective_emits_return_tag (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) (__out : kayo_effective_emitsOut)
+    (__h : runFuel kayo_effective_emits_step __k (.call_effective_emits m env fuel) = .ok __out) :
+    ∃ __v : (Option String), __out = .ret_effective_emits __v ∧ __kayo_fn_effective_emits_fuel __k m env fuel = .ok __v := by
+  rw [effective_emits_dispatch] at __h
+  cases __r : __kayo_fn_effective_emits_fuel __k m env fuel <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem entry_pat_malts_request_eval {ε : Type} (__k : Nat) (es : (List (String × KPat))) :
-    KayoProg.eval (__kayo_req_entry_pat_malts (ε := ε) es) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_entry_pat_malts_fuel __k es with
+theorem effective_emits_request_eval {ε : Type} (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
+    KayoProg.eval (__kayo_req_effective_emits (ε := ε) m env fuel) (runFuel kayo_effective_emits_step __k) =
+      match __kayo_fn_effective_emits_fuel __k m env fuel with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_entry_pat_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, entry_pat_malts_dispatch]
-  cases __kayo_fn_entry_pat_malts_fuel __k es <;> rfl
+  unfold __kayo_req_effective_emits KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, effective_emits_dispatch]
+  cases __kayo_fn_effective_emits_fuel __k m env fuel <;> rfl
 
-theorem entry_pat_malts_request_run (__k : Nat) (es : (List (String × KPat))) :
-    KayoProg.run (__kayo_req_entry_pat_malts (ε := Empty) es) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_entry_pat_malts_fuel __k es := by
+theorem effective_emits_request_run (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
+    KayoProg.run (__kayo_req_effective_emits (ε := Empty) m env fuel) (runFuel kayo_effective_emits_step __k) = __kayo_fn_effective_emits_fuel __k m env fuel := by
   unfold KayoProg.run
-  rw [entry_pat_malts_request_eval]
-  cases __kayo_fn_entry_pat_malts_fuel __k es <;> rfl
+  rw [effective_emits_request_eval]
+  cases __kayo_fn_effective_emits_fuel __k m env fuel <;> rfl
 
 
-theorem rec_malts_zero (key : String) (fps : KFieldPatList) :
-    __kayo_fn_rec_malts_fuel 0 key fps = .timeout := rfl
+theorem refinement_incompatible_zero (m : String) (base : String) (env : CheckEnv) :
+    __kayo_fn_refinement_incompatible_fuel 0 m base env = .timeout := rfl
 
-theorem rec_malts_raw_succ (__k : Nat) (key : String) (fps : KFieldPatList) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_rec_malts key fps) =
-      tagOutcome kayo_tuple_maltsOut.ret_rec_malts (KayoProg.run (__kayo_body_rec_malts key fps) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_rec_malts key fps) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_rec_malts
+theorem refinement_incompatible_raw_succ (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
+    runFuel kayo_refinement_incompatible_step (__k + 1) (.call_refinement_incompatible m base env) =
+      tagOutcome kayo_refinement_incompatibleOut.ret_refinement_incompatible (KayoProg.run (__kayo_body_refinement_incompatible m base env) (runFuel kayo_refinement_incompatible_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_refinement_incompatible m base env) (runFuel kayo_refinement_incompatible_step __k) kayo_refinement_incompatibleOut.ret_refinement_incompatible
 
-theorem rec_malts_succ (__k : Nat) (key : String) (fps : KFieldPatList) :
-    __kayo_fn_rec_malts_fuel (__k + 1) key fps = KayoProg.run (__kayo_body_rec_malts key fps) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_rec_malts_fuel
-  rw [rec_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_rec_malts key fps) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem refinement_incompatible_succ (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
+    __kayo_fn_refinement_incompatible_fuel (__k + 1) m base env = KayoProg.run (__kayo_body_refinement_incompatible m base env) (runFuel kayo_refinement_incompatible_step __k) := by
+  unfold __kayo_fn_refinement_incompatible_fuel
+  rw [refinement_incompatible_raw_succ]
+  cases KayoProg.run (__kayo_body_refinement_incompatible m base env) (runFuel kayo_refinement_incompatible_step __k) <;> rfl
 
-theorem rec_malts_dispatch (__k : Nat) (key : String) (fps : KFieldPatList) :
-    runFuel kayo_tuple_malts_step __k (.call_rec_malts key fps) = tagOutcome kayo_tuple_maltsOut.ret_rec_malts (__kayo_fn_rec_malts_fuel __k key fps) := by
+theorem refinement_incompatible_dispatch (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
+    runFuel kayo_refinement_incompatible_step __k (.call_refinement_incompatible m base env) = tagOutcome kayo_refinement_incompatibleOut.ret_refinement_incompatible (__kayo_fn_refinement_incompatible_fuel __k m base env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [rec_malts_raw_succ, rec_malts_succ]
+  | succ k => rw [refinement_incompatible_raw_succ, refinement_incompatible_succ]
 
-theorem rec_malts_return_tag (__k : Nat) (key : String) (fps : KFieldPatList) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_rec_malts key fps) = .ok __out) :
-    ∃ __v : (List (MPat × ((List String) × Bool))), __out = .ret_rec_malts __v ∧ __kayo_fn_rec_malts_fuel __k key fps = .ok __v := by
-  rw [rec_malts_dispatch] at __h
-  cases __r : __kayo_fn_rec_malts_fuel __k key fps <;> rw [__r] at __h <;> cases __h
+theorem refinement_incompatible_return_tag (__k : Nat) (m : String) (base : String) (env : CheckEnv) (__out : kayo_refinement_incompatibleOut)
+    (__h : runFuel kayo_refinement_incompatible_step __k (.call_refinement_incompatible m base env) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_refinement_incompatible __v ∧ __kayo_fn_refinement_incompatible_fuel __k m base env = .ok __v := by
+  rw [refinement_incompatible_dispatch] at __h
+  cases __r : __kayo_fn_refinement_incompatible_fuel __k m base env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem rec_malts_request_eval {ε : Type} (__k : Nat) (key : String) (fps : KFieldPatList) :
-    KayoProg.eval (__kayo_req_rec_malts (ε := ε) key fps) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_rec_malts_fuel __k key fps with
+theorem refinement_incompatible_request_eval {ε : Type} (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_refinement_incompatible (ε := ε) m base env) (runFuel kayo_refinement_incompatible_step __k) =
+      match __kayo_fn_refinement_incompatible_fuel __k m base env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_rec_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, rec_malts_dispatch]
-  cases __kayo_fn_rec_malts_fuel __k key fps <;> rfl
+  unfold __kayo_req_refinement_incompatible KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, refinement_incompatible_dispatch]
+  cases __kayo_fn_refinement_incompatible_fuel __k m base env <;> rfl
 
-theorem rec_malts_request_run (__k : Nat) (key : String) (fps : KFieldPatList) :
-    KayoProg.run (__kayo_req_rec_malts (ε := Empty) key fps) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_rec_malts_fuel __k key fps := by
+theorem refinement_incompatible_request_run (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_refinement_incompatible (ε := Empty) m base env) (runFuel kayo_refinement_incompatible_step __k) = __kayo_fn_refinement_incompatible_fuel __k m base env := by
   unfold KayoProg.run
-  rw [rec_malts_request_eval]
-  cases __kayo_fn_rec_malts_fuel __k key fps <;> rfl
+  rw [refinement_incompatible_request_eval]
+  cases __kayo_fn_refinement_incompatible_fuel __k m base env <;> rfl
 
 
-theorem pats_malts_zero (ps : (List KPat)) :
-    __kayo_fn_pats_malts_fuel 0 ps = .timeout := rfl
+theorem machine_subsumes_loop_zero (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
+    __kayo_fn_machine_subsumes_loop_fuel 0 cur sup env fuel = .timeout := rfl
 
-theorem pats_malts_raw_succ (__k : Nat) (ps : (List KPat)) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_pats_malts ps) =
-      tagOutcome kayo_tuple_maltsOut.ret_pats_malts (KayoProg.run (__kayo_body_pats_malts ps) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_pats_malts ps) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_pats_malts
+theorem machine_subsumes_loop_raw_succ (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
+    runFuel kayo_machine_subsumes_loop_step (__k + 1) (.call_machine_subsumes_loop cur sup env fuel) =
+      tagOutcome kayo_machine_subsumes_loopOut.ret_machine_subsumes_loop (KayoProg.run (__kayo_body_machine_subsumes_loop cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_machine_subsumes_loop cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) kayo_machine_subsumes_loopOut.ret_machine_subsumes_loop
 
-theorem pats_malts_succ (__k : Nat) (ps : (List KPat)) :
-    __kayo_fn_pats_malts_fuel (__k + 1) ps = KayoProg.run (__kayo_body_pats_malts ps) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_pats_malts_fuel
-  rw [pats_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_pats_malts ps) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem machine_subsumes_loop_succ (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
+    __kayo_fn_machine_subsumes_loop_fuel (__k + 1) cur sup env fuel = KayoProg.run (__kayo_body_machine_subsumes_loop cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) := by
+  unfold __kayo_fn_machine_subsumes_loop_fuel
+  rw [machine_subsumes_loop_raw_succ]
+  cases KayoProg.run (__kayo_body_machine_subsumes_loop cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) <;> rfl
 
-theorem pats_malts_dispatch (__k : Nat) (ps : (List KPat)) :
-    runFuel kayo_tuple_malts_step __k (.call_pats_malts ps) = tagOutcome kayo_tuple_maltsOut.ret_pats_malts (__kayo_fn_pats_malts_fuel __k ps) := by
+theorem machine_subsumes_loop_dispatch (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
+    runFuel kayo_machine_subsumes_loop_step __k (.call_machine_subsumes_loop cur sup env fuel) = tagOutcome kayo_machine_subsumes_loopOut.ret_machine_subsumes_loop (__kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [pats_malts_raw_succ, pats_malts_succ]
+  | succ k => rw [machine_subsumes_loop_raw_succ, machine_subsumes_loop_succ]
 
-theorem pats_malts_return_tag (__k : Nat) (ps : (List KPat)) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_pats_malts ps) = .ok __out) :
-    ∃ __v : (List (List (MPat × ((List String) × Bool)))), __out = .ret_pats_malts __v ∧ __kayo_fn_pats_malts_fuel __k ps = .ok __v := by
-  rw [pats_malts_dispatch] at __h
-  cases __r : __kayo_fn_pats_malts_fuel __k ps <;> rw [__r] at __h <;> cases __h
+theorem machine_subsumes_loop_return_tag (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) (__out : kayo_machine_subsumes_loopOut)
+    (__h : runFuel kayo_machine_subsumes_loop_step __k (.call_machine_subsumes_loop cur sup env fuel) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_machine_subsumes_loop __v ∧ __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel = .ok __v := by
+  rw [machine_subsumes_loop_dispatch] at __h
+  cases __r : __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem pats_malts_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) :
-    KayoProg.eval (__kayo_req_pats_malts (ε := ε) ps) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_pats_malts_fuel __k ps with
+theorem machine_subsumes_loop_request_eval {ε : Type} (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
+    KayoProg.eval (__kayo_req_machine_subsumes_loop (ε := ε) cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) =
+      match __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_pats_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, pats_malts_dispatch]
-  cases __kayo_fn_pats_malts_fuel __k ps <;> rfl
+  unfold __kayo_req_machine_subsumes_loop KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, machine_subsumes_loop_dispatch]
+  cases __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel <;> rfl
 
-theorem pats_malts_request_run (__k : Nat) (ps : (List KPat)) :
-    KayoProg.run (__kayo_req_pats_malts (ε := Empty) ps) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_pats_malts_fuel __k ps := by
+theorem machine_subsumes_loop_request_run (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
+    KayoProg.run (__kayo_req_machine_subsumes_loop (ε := Empty) cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) = __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel := by
   unfold KayoProg.run
-  rw [pats_malts_request_eval]
-  cases __kayo_fn_pats_malts_fuel __k ps <;> rfl
-
-
-theorem list_malts_zero (es : (List KListPatElem)) :
-    __kayo_fn_list_malts_fuel 0 es = .timeout := rfl
-
-theorem list_malts_raw_succ (__k : Nat) (es : (List KListPatElem)) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_list_malts es) =
-      tagOutcome kayo_tuple_maltsOut.ret_list_malts (KayoProg.run (__kayo_body_list_malts es) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_list_malts es) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_list_malts
-
-theorem list_malts_succ (__k : Nat) (es : (List KListPatElem)) :
-    __kayo_fn_list_malts_fuel (__k + 1) es = KayoProg.run (__kayo_body_list_malts es) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_list_malts_fuel
-  rw [list_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_list_malts es) (runFuel kayo_tuple_malts_step __k) <;> rfl
-
-theorem list_malts_dispatch (__k : Nat) (es : (List KListPatElem)) :
-    runFuel kayo_tuple_malts_step __k (.call_list_malts es) = tagOutcome kayo_tuple_maltsOut.ret_list_malts (__kayo_fn_list_malts_fuel __k es) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [list_malts_raw_succ, list_malts_succ]
-
-theorem list_malts_return_tag (__k : Nat) (es : (List KListPatElem)) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_list_malts es) = .ok __out) :
-    ∃ __v : (List (MPat × ((List String) × Bool))), __out = .ret_list_malts __v ∧ __kayo_fn_list_malts_fuel __k es = .ok __v := by
-  rw [list_malts_dispatch] at __h
-  cases __r : __kayo_fn_list_malts_fuel __k es <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem list_malts_request_eval {ε : Type} (__k : Nat) (es : (List KListPatElem)) :
-    KayoProg.eval (__kayo_req_list_malts (ε := ε) es) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_list_malts_fuel __k es with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_list_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, list_malts_dispatch]
-  cases __kayo_fn_list_malts_fuel __k es <;> rfl
-
-theorem list_malts_request_run (__k : Nat) (es : (List KListPatElem)) :
-    KayoProg.run (__kayo_req_list_malts (ε := Empty) es) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_list_malts_fuel __k es := by
-  unfold KayoProg.run
-  rw [list_malts_request_eval]
-  cases __kayo_fn_list_malts_fuel __k es <;> rfl
-
-
-theorem normalize_pat_zero (p : KPat) :
-    __kayo_fn_normalize_pat_fuel 0 p = .timeout := rfl
-
-theorem normalize_pat_raw_succ (__k : Nat) (p : KPat) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_normalize_pat p) =
-      tagOutcome kayo_tuple_maltsOut.ret_normalize_pat (KayoProg.run (__kayo_body_normalize_pat p) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_normalize_pat p) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_normalize_pat
-
-theorem normalize_pat_succ (__k : Nat) (p : KPat) :
-    __kayo_fn_normalize_pat_fuel (__k + 1) p = KayoProg.run (__kayo_body_normalize_pat p) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_normalize_pat_fuel
-  rw [normalize_pat_raw_succ]
-  cases KayoProg.run (__kayo_body_normalize_pat p) (runFuel kayo_tuple_malts_step __k) <;> rfl
-
-theorem normalize_pat_dispatch (__k : Nat) (p : KPat) :
-    runFuel kayo_tuple_malts_step __k (.call_normalize_pat p) = tagOutcome kayo_tuple_maltsOut.ret_normalize_pat (__kayo_fn_normalize_pat_fuel __k p) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [normalize_pat_raw_succ, normalize_pat_succ]
-
-theorem normalize_pat_return_tag (__k : Nat) (p : KPat) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_normalize_pat p) = .ok __out) :
-    ∃ __v : (List (MPat × ((List String) × Bool))), __out = .ret_normalize_pat __v ∧ __kayo_fn_normalize_pat_fuel __k p = .ok __v := by
-  rw [normalize_pat_dispatch] at __h
-  cases __r : __kayo_fn_normalize_pat_fuel __k p <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem normalize_pat_request_eval {ε : Type} (__k : Nat) (p : KPat) :
-    KayoProg.eval (__kayo_req_normalize_pat (ε := ε) p) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_normalize_pat_fuel __k p with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_normalize_pat KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, normalize_pat_dispatch]
-  cases __kayo_fn_normalize_pat_fuel __k p <;> rfl
-
-theorem normalize_pat_request_run (__k : Nat) (p : KPat) :
-    KayoProg.run (__kayo_req_normalize_pat (ε := Empty) p) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_normalize_pat_fuel __k p := by
-  unfold KayoProg.run
-  rw [normalize_pat_request_eval]
-  cases __kayo_fn_normalize_pat_fuel __k p <;> rfl
+  rw [machine_subsumes_loop_request_eval]
+  cases __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel <;> rfl
 
 
 end KayoSpec

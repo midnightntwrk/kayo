@@ -1,0 +1,22 @@
+// Positive regression: standalone `tokens` with >1024-state NFA/DFA pattern + grammar using `a{256}{4}` (`<= 2048` nodes, `<= 4096` DFA states).
+enum Tok {
+    A(Str),
+}
+
+tokens Big {
+    T: Str = "[ab]*a[ab]{10}",
+}
+
+tokens Rep {
+    A: Str = "a{256}{4}",
+}
+
+grammar G: Rep <-> Tok {
+    Tok {
+        A(s) <-> Tok::A(s);
+    }
+}
+
+test t {
+    0
+}

@@ -1,0 +1,16 @@
+// Refusal: cyclic `refines` is caught in Pass 1 before typechecking (`cyclic-refines`).
+machine A refines B {
+    tapes {
+        x: Int,
+    }
+
+    rule r {
+        x: 0 => true
+    }
+}
+
+machine B refines A {
+    tapes {
+        y: Int,
+    }
+}

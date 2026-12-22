@@ -891,10 +891,25 @@ test antimirov_parity {
         ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R {} }", "type-mismatch"),
         ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R { y: 1 } }", "unknown-struct-field"),
         ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R { x: 1, x: 2 } }", "type-mismatch"),
+        // 2-pass name resolution before type/arity checks, effect-op arity, tuple-variant arg types,
+        // and portable token-regex validation in `check.kayo`.
+        ("fn f() -> Int { (1 + true) + nope }", "unresolved-name"),
+        ("enum E { T(Int) }\nfn f() -> E { E::T(true) }", "type-mismatch"),
+        ("effect Bus { fn read(addr: U8) -> U8; }\nmachine M [Bus] {\n    tapes { x: U8 }\n    rule r { x: _ => Bus::read(1, 2), }\n}", "ctor-arity-mismatch"),
+        ("enum E { S { x: Int } }\nfn f() -> E { E::S { y: 1 + true } }", "unknown-struct-field"),
+        ("tokens Bad { T: Str = \"\\p{L}+\", }", "parse-error"),
+        ("tokens Bad { T: Str = \"\", }", "parse-error"),
     ];
     for &(prog, want_code) in refusal_cases {
         let actual_refusal = match kayo_lang_eval::lang::elaborate_spec(prog) {
             Err(kayo_dsl::lang::LangError::Refusal { code, .. }) => code.to_owned(),
+            Err(kayo_dsl::lang::LangError::Parse { message, .. }) => {
+                assert!(
+                    message.contains("regex failed to compile"),
+                    "expected token-regex compile error on `{prog}`, got: {message}"
+                );
+                "parse-error".to_owned()
+            }
             other => panic!("Rust elaborate_spec expected refusal on `{prog}`, got {other:?}"),
         };
         assert_eq!(
@@ -913,4 +928,192 @@ test antimirov_parity {
             "self-hosted check_kayo_source mismatch on `{prog}`"
         );
     }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "runs 3-way differential parity across semantics/kayo-regex, Rust compile_token_dfa, and semantics/kayo-lang"
+)]
+fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
+    let regex_toml = repo_root().join("semantics/kayo-regex/kayo.toml");
+    let regex_proj =
+        load_project_with_overrides(&regex_toml, &BTreeMap::new()).expect("load kayo-regex");
+    let regex_core = check_and_elaborate(&regex_proj.program).expect("elaborate kayo-regex");
+
+    let lang_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let lang_proj =
+        load_project_with_overrides(&lang_toml, &BTreeMap::new()).expect("load kayo-lang");
+    let lang_core = check_and_elaborate(&lang_proj.program).expect("elaborate kayo-lang");
+
+    let corpus_dir = repo_root().join("semantics/kayo-regex/corpus");
+    let mut files: Vec<PathBuf> = fs::read_dir(&corpus_dir)
+        .expect("read kayo-regex corpus")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "rxcase"))
+        .collect();
+    files.sort();
+    assert_eq!(
+        files.len(),
+        32,
+        "expected full kayo-regex corpus (32 .rxcase files), found {}",
+        files.len()
+    );
+
+    let unescape_lit = |raw: &str| -> String {
+        let inner = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw);
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('\\') | None => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+
+    let mut total_checks = 0usize;
+    let mut syntax_refusals = 0usize;
+    for path in &files {
+        let src = fs::read_to_string(path).expect("read rxcase");
+        let name = path.file_name().expect("filename").to_string_lossy();
+        let (doc_out, _, _) = eval_fn_with_coverage(
+            &regex_core,
+            "eval_regex_case",
+            vec![Val::Str(src.clone())],
+            &BTreeMap::new(),
+        );
+        let Some(tree) = kayo_dsl::lang::cst::parse_cst_lr(&regex_core.grammars[0], &src) else {
+            assert_eq!(
+                doc_out,
+                EvalOutcome::Finished(Val::Err(Box::new(Val::Str("parse-error".to_owned())))),
+                "{name}: unparseable .rxcase must return Err(\"parse-error\")"
+            );
+            syntax_refusals += 1;
+            continue;
+        };
+        let Val::Ctor(_, _, doc_args) = tree.ast else {
+            panic!("{name}: expected RegexDoc::Doc");
+        };
+        let Some(Val::List(stmts)) = doc_args.first() else {
+            panic!("{name}: expected statement list");
+        };
+
+        let mut expected_bits = String::new();
+        let mut first_err: Option<String> = None;
+        for stmt in stmts {
+            let Val::Ctor(_, _, args) = stmt else {
+                panic!("{name}: expected RegexStmt::Check");
+            };
+            let (Some(Val::Str(pat_lit)), Some(Val::Str(tok_lit))) = (args.first(), args.get(1))
+            else {
+                panic!("{name}: expected two string literals in Check");
+            };
+            let pat = unescape_lit(pat_lit);
+            let tok = unescape_lit(tok_lit);
+            total_checks += 1;
+
+            // 1. Standalone `semantics/kayo-regex` (`re_parse_and_match`)
+            let (rx_out, _, _) = eval_fn_with_coverage(
+                &regex_core,
+                "re_parse_and_match",
+                vec![Val::Str(pat.clone()), Val::Str(tok.clone())],
+                &BTreeMap::new(),
+            );
+            let rx_res: Result<bool, String> = match rx_out {
+                EvalOutcome::Finished(Val::Ok(b)) => match *b {
+                    Val::Bool(v) => Ok(v),
+                    other => panic!("{name}: unexpected kayo-regex Ok({other:?})"),
+                },
+                EvalOutcome::Finished(Val::Err(e)) => match *e {
+                    Val::Str(s) => Err(s),
+                    other => panic!("{name}: unexpected kayo-regex Err({other:?})"),
+                },
+                other => panic!("{name}: unexpected kayo-regex outcome {other:?}"),
+            };
+
+            // 2. Rust `compile_token_dfa`
+            let rust_res: Result<bool, String> =
+                match kayo_lang_eval::lang::grammar_lr::compile_token_dfa(&pat) {
+                    Ok(dfa) => {
+                        if tok.is_empty() {
+                            Ok(dfa.states.get(dfa.start as usize).is_some_and(|s| s.accept))
+                        } else {
+                            Ok(dfa.matches_exact(&tok))
+                        }
+                    }
+                    Err(_) => Err("invalid-regex".to_owned()),
+                };
+
+            // 3. `semantics/kayo-lang` (`re_is_valid_token_regex` + `re_matches_exact`)
+            let (lang_valid, _, _) = eval_fn_with_coverage(
+                &lang_core,
+                "re_is_valid_token_regex",
+                vec![Val::Str(pat.clone())],
+                &BTreeMap::new(),
+            );
+            let lang_res: Result<bool, String> = match lang_valid {
+                EvalOutcome::Finished(Val::Bool(false)) => Err("invalid-regex".to_owned()),
+                EvalOutcome::Finished(Val::Bool(true)) => {
+                    let (m, _, _) = eval_fn_with_coverage(
+                        &lang_core,
+                        "re_matches_exact",
+                        vec![Val::Str(pat.clone()), Val::Str(tok.clone())],
+                        &BTreeMap::new(),
+                    );
+                    match m {
+                        EvalOutcome::Finished(Val::Bool(v)) => Ok(v),
+                        other => panic!("{name}: unexpected kayo-lang match {other:?}"),
+                    }
+                }
+                other => panic!("{name}: unexpected kayo-lang valid {other:?}"),
+            };
+
+            assert_eq!(
+                rx_res, rust_res,
+                "{name}: kayo-regex vs Rust compile_token_dfa mismatch on pat={pat:?} tok={tok:?}"
+            );
+            assert_eq!(
+                lang_res, rust_res,
+                "{name}: kayo-lang vs Rust compile_token_dfa mismatch on pat={pat:?} tok={tok:?}"
+            );
+
+            match &rust_res {
+                Ok(true) => expected_bits.push('T'),
+                Ok(false) => expected_bits.push('F'),
+                Err(code) if first_err.is_none() => first_err = Some(code.clone()),
+                Err(_) => {}
+            }
+        }
+
+        let want_doc = match first_err {
+            Some(code) => EvalOutcome::Finished(Val::Err(Box::new(Val::Str(code)))),
+            None => EvalOutcome::Finished(Val::Ok(Box::new(Val::Str(expected_bits)))),
+        };
+        assert_eq!(doc_out, want_doc, "{name}: eval_regex_case aggregate mismatch");
+    }
+    assert_eq!(
+        syntax_refusals, 3,
+        "expected exact syntax refusal count (3), got {syntax_refusals}"
+    );
+    assert!(
+        total_checks >= 120,
+        "expected broad 3-way coverage, got checks={total_checks}"
+    );
 }

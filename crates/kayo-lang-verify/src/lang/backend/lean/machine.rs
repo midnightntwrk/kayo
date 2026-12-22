@@ -1116,7 +1116,7 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
             continue;
         }
         let rn = rule_fn_name(r, idx);
-        let rmethod = lean_ident(&r.name);
+        let rmethod = &r.name;
         let mut param_sigs = String::new();
         let mut param_args = String::new();
         if let Some((pname, pty)) = &r.input {
@@ -1221,5 +1221,5 @@ theorem {mn}_run_with_sound (hooks : __KayoHooks) (tapes : {mn}Tapes)
 }
 
 fn rule_fn_name(r: &RuleDecl, idx: usize) -> String {
-    format!("{}_{idx}", lean_ident(&r.name))
+    format!("{}_{idx}", r.name)
 }

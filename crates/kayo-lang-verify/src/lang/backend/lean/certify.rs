@@ -719,7 +719,7 @@ theorem trace_encodes : valList (encodeList toKore trace) = expectedTracePat := 
         if let LawBody::Steps { machine, .. } = &law.body
             && machine == name
         {
-            let l = lean_ident(&law.name);
+            let l = &law.name;
             let _ = writeln!(
                 out,
                 "theorem trace_{l} : __kayo_law_{l} hooks trace = .ok true := rfl"

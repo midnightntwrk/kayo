@@ -22,6 +22,7 @@ mod object;
 pub use object::ObjectOptions;
 pub mod grammar_analysis;
 pub mod html;
+mod law_antecedents;
 pub mod mutant_dominators;
 pub mod patterns;
 mod plan;

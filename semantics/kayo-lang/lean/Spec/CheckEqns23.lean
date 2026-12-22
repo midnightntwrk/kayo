@@ -10,224 +10,180 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem try_ok_state_expr_zero (se : KStateExpr) :
-    __kayo_fn_try_ok_state_expr_fuel 0 se = .timeout := rfl
+theorem resolve_field_inits_typed_zero (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_field_inits_typed_fuel 0 fs ftys env = .timeout := rfl
 
-theorem try_ok_state_expr_raw_succ (__k : Nat) (se : KStateExpr) :
-    runFuel kayo_try_ok_state_expr_step (__k + 1) (.call_try_ok_state_expr se) =
-      tagOutcome kayo_try_ok_state_exprOut.ret_try_ok_state_expr (KayoProg.run (__kayo_body_try_ok_state_expr se) (runFuel kayo_try_ok_state_expr_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_state_expr se) (runFuel kayo_try_ok_state_expr_step __k) kayo_try_ok_state_exprOut.ret_try_ok_state_expr
+theorem resolve_field_inits_typed_raw_succ (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_field_inits_typed_step (__k + 1) (.call_resolve_field_inits_typed fs ftys env) =
+      tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_field_inits_typed (KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) kayo_resolve_field_inits_typedOut.ret_resolve_field_inits_typed
 
-theorem try_ok_state_expr_succ (__k : Nat) (se : KStateExpr) :
-    __kayo_fn_try_ok_state_expr_fuel (__k + 1) se = KayoProg.run (__kayo_body_try_ok_state_expr se) (runFuel kayo_try_ok_state_expr_step __k) := by
-  unfold __kayo_fn_try_ok_state_expr_fuel
-  rw [try_ok_state_expr_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_state_expr se) (runFuel kayo_try_ok_state_expr_step __k) <;> rfl
+theorem resolve_field_inits_typed_succ (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_field_inits_typed_fuel (__k + 1) fs ftys env = KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) := by
+  unfold __kayo_fn_resolve_field_inits_typed_fuel
+  rw [resolve_field_inits_typed_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) <;> rfl
 
-theorem try_ok_state_expr_dispatch (__k : Nat) (se : KStateExpr) :
-    runFuel kayo_try_ok_state_expr_step __k (.call_try_ok_state_expr se) = tagOutcome kayo_try_ok_state_exprOut.ret_try_ok_state_expr (__kayo_fn_try_ok_state_expr_fuel __k se) := by
+theorem resolve_field_inits_typed_dispatch (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_field_inits_typed fs ftys env) = tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_field_inits_typed (__kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_state_expr_raw_succ, try_ok_state_expr_succ]
+  | succ k => rw [resolve_field_inits_typed_raw_succ, resolve_field_inits_typed_succ]
 
-theorem try_ok_state_expr_return_tag (__k : Nat) (se : KStateExpr) (__out : kayo_try_ok_state_exprOut)
-    (__h : runFuel kayo_try_ok_state_expr_step __k (.call_try_ok_state_expr se) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_state_expr __v ∧ __kayo_fn_try_ok_state_expr_fuel __k se = .ok __v := by
-  rw [try_ok_state_expr_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_state_expr_fuel __k se <;> rw [__r] at __h <;> cases __h
+theorem resolve_field_inits_typed_return_tag (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) (__out : kayo_resolve_field_inits_typedOut)
+    (__h : runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_field_inits_typed fs ftys env) = .ok __out) :
+    ∃ __v : (List KFieldInit), __out = .ret_resolve_field_inits_typed __v ∧ __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env = .ok __v := by
+  rw [resolve_field_inits_typed_dispatch] at __h
+  cases __r : __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_state_expr_request_eval {ε : Type} (__k : Nat) (se : KStateExpr) :
-    KayoProg.eval (__kayo_req_try_ok_state_expr (ε := ε) se) (runFuel kayo_try_ok_state_expr_step __k) =
-      match __kayo_fn_try_ok_state_expr_fuel __k se with
+theorem resolve_field_inits_typed_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_field_inits_typed (ε := ε) fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) =
+      match __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_state_expr KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_state_expr_dispatch]
-  cases __kayo_fn_try_ok_state_expr_fuel __k se <;> rfl
+  unfold __kayo_req_resolve_field_inits_typed KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_field_inits_typed_dispatch]
+  cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rfl
 
-theorem try_ok_state_expr_request_run (__k : Nat) (se : KStateExpr) :
-    KayoProg.run (__kayo_req_try_ok_state_expr (ε := Empty) se) (runFuel kayo_try_ok_state_expr_step __k) = __kayo_fn_try_ok_state_expr_fuel __k se := by
+theorem resolve_field_inits_typed_request_run (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_field_inits_typed (ε := Empty) fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) = __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env := by
   unfold KayoProg.run
-  rw [try_ok_state_expr_request_eval]
-  cases __kayo_fn_try_ok_state_expr_fuel __k se <;> rfl
+  rw [resolve_field_inits_typed_request_eval]
+  cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rfl
 
 
-theorem try_ok_state_arms_zero (arms : (List KStateMatchArm)) :
-    __kayo_fn_try_ok_state_arms_fuel 0 arms = .timeout := rfl
+theorem resolve_args_with_types_zero (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_args_with_types_fuel 0 args tys env = .timeout := rfl
 
-theorem try_ok_state_arms_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) :
-    runFuel kayo_try_ok_state_expr_step (__k + 1) (.call_try_ok_state_arms arms) =
-      tagOutcome kayo_try_ok_state_exprOut.ret_try_ok_state_arms (KayoProg.run (__kayo_body_try_ok_state_arms arms) (runFuel kayo_try_ok_state_expr_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_state_arms arms) (runFuel kayo_try_ok_state_expr_step __k) kayo_try_ok_state_exprOut.ret_try_ok_state_arms
+theorem resolve_args_with_types_raw_succ (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_field_inits_typed_step (__k + 1) (.call_resolve_args_with_types args tys env) =
+      tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_args_with_types (KayoProg.run (__kayo_body_resolve_args_with_types args tys env) (runFuel kayo_resolve_field_inits_typed_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_args_with_types args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) kayo_resolve_field_inits_typedOut.ret_resolve_args_with_types
 
-theorem try_ok_state_arms_succ (__k : Nat) (arms : (List KStateMatchArm)) :
-    __kayo_fn_try_ok_state_arms_fuel (__k + 1) arms = KayoProg.run (__kayo_body_try_ok_state_arms arms) (runFuel kayo_try_ok_state_expr_step __k) := by
-  unfold __kayo_fn_try_ok_state_arms_fuel
-  rw [try_ok_state_arms_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_state_arms arms) (runFuel kayo_try_ok_state_expr_step __k) <;> rfl
+theorem resolve_args_with_types_succ (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_args_with_types_fuel (__k + 1) args tys env = KayoProg.run (__kayo_body_resolve_args_with_types args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) := by
+  unfold __kayo_fn_resolve_args_with_types_fuel
+  rw [resolve_args_with_types_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_args_with_types args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) <;> rfl
 
-theorem try_ok_state_arms_dispatch (__k : Nat) (arms : (List KStateMatchArm)) :
-    runFuel kayo_try_ok_state_expr_step __k (.call_try_ok_state_arms arms) = tagOutcome kayo_try_ok_state_exprOut.ret_try_ok_state_arms (__kayo_fn_try_ok_state_arms_fuel __k arms) := by
+theorem resolve_args_with_types_dispatch (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_args_with_types args tys env) = tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_args_with_types (__kayo_fn_resolve_args_with_types_fuel __k args tys env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_state_arms_raw_succ, try_ok_state_arms_succ]
+  | succ k => rw [resolve_args_with_types_raw_succ, resolve_args_with_types_succ]
 
-theorem try_ok_state_arms_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (__out : kayo_try_ok_state_exprOut)
-    (__h : runFuel kayo_try_ok_state_expr_step __k (.call_try_ok_state_arms arms) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_state_arms __v ∧ __kayo_fn_try_ok_state_arms_fuel __k arms = .ok __v := by
-  rw [try_ok_state_arms_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_state_arms_fuel __k arms <;> rw [__r] at __h <;> cases __h
+theorem resolve_args_with_types_return_tag (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (__out : kayo_resolve_field_inits_typedOut)
+    (__h : runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_args_with_types args tys env) = .ok __out) :
+    ∃ __v : (List KExpr), __out = .ret_resolve_args_with_types __v ∧ __kayo_fn_resolve_args_with_types_fuel __k args tys env = .ok __v := by
+  rw [resolve_args_with_types_dispatch] at __h
+  cases __r : __kayo_fn_resolve_args_with_types_fuel __k args tys env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_state_arms_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) :
-    KayoProg.eval (__kayo_req_try_ok_state_arms (ε := ε) arms) (runFuel kayo_try_ok_state_expr_step __k) =
-      match __kayo_fn_try_ok_state_arms_fuel __k arms with
+theorem resolve_args_with_types_request_eval {ε : Type} (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_args_with_types (ε := ε) args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) =
+      match __kayo_fn_resolve_args_with_types_fuel __k args tys env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_state_arms KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_state_arms_dispatch]
-  cases __kayo_fn_try_ok_state_arms_fuel __k arms <;> rfl
+  unfold __kayo_req_resolve_args_with_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_args_with_types_dispatch]
+  cases __kayo_fn_resolve_args_with_types_fuel __k args tys env <;> rfl
 
-theorem try_ok_state_arms_request_run (__k : Nat) (arms : (List KStateMatchArm)) :
-    KayoProg.run (__kayo_req_try_ok_state_arms (ε := Empty) arms) (runFuel kayo_try_ok_state_expr_step __k) = __kayo_fn_try_ok_state_arms_fuel __k arms := by
+theorem resolve_args_with_types_request_run (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_args_with_types (ε := Empty) args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) = __kayo_fn_resolve_args_with_types_fuel __k args tys env := by
   unfold KayoProg.run
-  rw [try_ok_state_arms_request_eval]
-  cases __kayo_fn_try_ok_state_arms_fuel __k arms <;> rfl
+  rw [resolve_args_with_types_request_eval]
+  cases __kayo_fn_resolve_args_with_types_fuel __k args tys env <;> rfl
 
 
-theorem try_ok_tape_diffs_zero (ds : (List KTapeDiff)) :
-    __kayo_fn_try_ok_tape_diffs_fuel 0 ds = .timeout := rfl
+theorem resolve_expr_typed_zero (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_expr_typed_fuel 0 e expected env = .timeout := rfl
 
-theorem try_ok_tape_diffs_raw_succ (__k : Nat) (ds : (List KTapeDiff)) :
-    runFuel kayo_try_ok_tape_diffs_step (__k + 1) (.call_try_ok_tape_diffs ds) =
-      tagOutcome kayo_try_ok_tape_diffsOut.ret_try_ok_tape_diffs (KayoProg.run (__kayo_body_try_ok_tape_diffs ds) (runFuel kayo_try_ok_tape_diffs_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_tape_diffs ds) (runFuel kayo_try_ok_tape_diffs_step __k) kayo_try_ok_tape_diffsOut.ret_try_ok_tape_diffs
+theorem resolve_expr_typed_raw_succ (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_field_inits_typed_step (__k + 1) (.call_resolve_expr_typed e expected env) =
+      tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_expr_typed (KayoProg.run (__kayo_body_resolve_expr_typed e expected env) (runFuel kayo_resolve_field_inits_typed_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_expr_typed e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) kayo_resolve_field_inits_typedOut.ret_resolve_expr_typed
 
-theorem try_ok_tape_diffs_succ (__k : Nat) (ds : (List KTapeDiff)) :
-    __kayo_fn_try_ok_tape_diffs_fuel (__k + 1) ds = KayoProg.run (__kayo_body_try_ok_tape_diffs ds) (runFuel kayo_try_ok_tape_diffs_step __k) := by
-  unfold __kayo_fn_try_ok_tape_diffs_fuel
-  rw [try_ok_tape_diffs_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_tape_diffs ds) (runFuel kayo_try_ok_tape_diffs_step __k) <;> rfl
+theorem resolve_expr_typed_succ (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_expr_typed_fuel (__k + 1) e expected env = KayoProg.run (__kayo_body_resolve_expr_typed e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) := by
+  unfold __kayo_fn_resolve_expr_typed_fuel
+  rw [resolve_expr_typed_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_expr_typed e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) <;> rfl
 
-theorem try_ok_tape_diffs_dispatch (__k : Nat) (ds : (List KTapeDiff)) :
-    runFuel kayo_try_ok_tape_diffs_step __k (.call_try_ok_tape_diffs ds) = tagOutcome kayo_try_ok_tape_diffsOut.ret_try_ok_tape_diffs (__kayo_fn_try_ok_tape_diffs_fuel __k ds) := by
+theorem resolve_expr_typed_dispatch (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_expr_typed e expected env) = tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_expr_typed (__kayo_fn_resolve_expr_typed_fuel __k e expected env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_tape_diffs_raw_succ, try_ok_tape_diffs_succ]
+  | succ k => rw [resolve_expr_typed_raw_succ, resolve_expr_typed_succ]
 
-theorem try_ok_tape_diffs_return_tag (__k : Nat) (ds : (List KTapeDiff)) (__out : kayo_try_ok_tape_diffsOut)
-    (__h : runFuel kayo_try_ok_tape_diffs_step __k (.call_try_ok_tape_diffs ds) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_tape_diffs __v ∧ __kayo_fn_try_ok_tape_diffs_fuel __k ds = .ok __v := by
-  rw [try_ok_tape_diffs_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_tape_diffs_fuel __k ds <;> rw [__r] at __h <;> cases __h
+theorem resolve_expr_typed_return_tag (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) (__out : kayo_resolve_field_inits_typedOut)
+    (__h : runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_expr_typed e expected env) = .ok __out) :
+    ∃ __v : KExpr, __out = .ret_resolve_expr_typed __v ∧ __kayo_fn_resolve_expr_typed_fuel __k e expected env = .ok __v := by
+  rw [resolve_expr_typed_dispatch] at __h
+  cases __r : __kayo_fn_resolve_expr_typed_fuel __k e expected env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_tape_diffs_request_eval {ε : Type} (__k : Nat) (ds : (List KTapeDiff)) :
-    KayoProg.eval (__kayo_req_try_ok_tape_diffs (ε := ε) ds) (runFuel kayo_try_ok_tape_diffs_step __k) =
-      match __kayo_fn_try_ok_tape_diffs_fuel __k ds with
+theorem resolve_expr_typed_request_eval {ε : Type} (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_expr_typed (ε := ε) e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) =
+      match __kayo_fn_resolve_expr_typed_fuel __k e expected env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_tape_diffs KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_tape_diffs_dispatch]
-  cases __kayo_fn_try_ok_tape_diffs_fuel __k ds <;> rfl
+  unfold __kayo_req_resolve_expr_typed KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_expr_typed_dispatch]
+  cases __kayo_fn_resolve_expr_typed_fuel __k e expected env <;> rfl
 
-theorem try_ok_tape_diffs_request_run (__k : Nat) (ds : (List KTapeDiff)) :
-    KayoProg.run (__kayo_req_try_ok_tape_diffs (ε := Empty) ds) (runFuel kayo_try_ok_tape_diffs_step __k) = __kayo_fn_try_ok_tape_diffs_fuel __k ds := by
+theorem resolve_expr_typed_request_run (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_expr_typed (ε := Empty) e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) = __kayo_fn_resolve_expr_typed_fuel __k e expected env := by
   unfold KayoProg.run
-  rw [try_ok_tape_diffs_request_eval]
-  cases __kayo_fn_try_ok_tape_diffs_fuel __k ds <;> rfl
+  rw [resolve_expr_typed_request_eval]
+  cases __kayo_fn_resolve_expr_typed_fuel __k e expected env <;> rfl
 
 
-theorem try_ok_tape_or_inits_zero (xs : (List KTapeOrInit)) :
-    __kayo_fn_try_ok_tape_or_inits_fuel 0 xs = .timeout := rfl
+theorem resolve_block_typed_zero (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_block_typed_fuel 0 b expected env = .timeout := rfl
 
-theorem try_ok_tape_or_inits_raw_succ (__k : Nat) (xs : (List KTapeOrInit)) :
-    runFuel kayo_try_ok_tape_or_inits_step (__k + 1) (.call_try_ok_tape_or_inits xs) =
-      tagOutcome kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits (KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits
+theorem resolve_block_typed_raw_succ (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_field_inits_typed_step (__k + 1) (.call_resolve_block_typed b expected env) =
+      tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_block_typed (KayoProg.run (__kayo_body_resolve_block_typed b expected env) (runFuel kayo_resolve_field_inits_typed_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_block_typed b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) kayo_resolve_field_inits_typedOut.ret_resolve_block_typed
 
-theorem try_ok_tape_or_inits_succ (__k : Nat) (xs : (List KTapeOrInit)) :
-    __kayo_fn_try_ok_tape_or_inits_fuel (__k + 1) xs = KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) := by
-  unfold __kayo_fn_try_ok_tape_or_inits_fuel
-  rw [try_ok_tape_or_inits_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_tape_or_inits xs) (runFuel kayo_try_ok_tape_or_inits_step __k) <;> rfl
+theorem resolve_block_typed_succ (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_block_typed_fuel (__k + 1) b expected env = KayoProg.run (__kayo_body_resolve_block_typed b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) := by
+  unfold __kayo_fn_resolve_block_typed_fuel
+  rw [resolve_block_typed_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_block_typed b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) <;> rfl
 
-theorem try_ok_tape_or_inits_dispatch (__k : Nat) (xs : (List KTapeOrInit)) :
-    runFuel kayo_try_ok_tape_or_inits_step __k (.call_try_ok_tape_or_inits xs) = tagOutcome kayo_try_ok_tape_or_initsOut.ret_try_ok_tape_or_inits (__kayo_fn_try_ok_tape_or_inits_fuel __k xs) := by
+theorem resolve_block_typed_dispatch (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_block_typed b expected env) = tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_block_typed (__kayo_fn_resolve_block_typed_fuel __k b expected env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_tape_or_inits_raw_succ, try_ok_tape_or_inits_succ]
+  | succ k => rw [resolve_block_typed_raw_succ, resolve_block_typed_succ]
 
-theorem try_ok_tape_or_inits_return_tag (__k : Nat) (xs : (List KTapeOrInit)) (__out : kayo_try_ok_tape_or_initsOut)
-    (__h : runFuel kayo_try_ok_tape_or_inits_step __k (.call_try_ok_tape_or_inits xs) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_tape_or_inits __v ∧ __kayo_fn_try_ok_tape_or_inits_fuel __k xs = .ok __v := by
-  rw [try_ok_tape_or_inits_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rw [__r] at __h <;> cases __h
+theorem resolve_block_typed_return_tag (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) (__out : kayo_resolve_field_inits_typedOut)
+    (__h : runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_block_typed b expected env) = .ok __out) :
+    ∃ __v : KBlock, __out = .ret_resolve_block_typed __v ∧ __kayo_fn_resolve_block_typed_fuel __k b expected env = .ok __v := by
+  rw [resolve_block_typed_dispatch] at __h
+  cases __r : __kayo_fn_resolve_block_typed_fuel __k b expected env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_tape_or_inits_request_eval {ε : Type} (__k : Nat) (xs : (List KTapeOrInit)) :
-    KayoProg.eval (__kayo_req_try_ok_tape_or_inits (ε := ε) xs) (runFuel kayo_try_ok_tape_or_inits_step __k) =
-      match __kayo_fn_try_ok_tape_or_inits_fuel __k xs with
+theorem resolve_block_typed_request_eval {ε : Type} (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_block_typed (ε := ε) b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) =
+      match __kayo_fn_resolve_block_typed_fuel __k b expected env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_tape_or_inits KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_tape_or_inits_dispatch]
-  cases __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rfl
+  unfold __kayo_req_resolve_block_typed KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_block_typed_dispatch]
+  cases __kayo_fn_resolve_block_typed_fuel __k b expected env <;> rfl
 
-theorem try_ok_tape_or_inits_request_run (__k : Nat) (xs : (List KTapeOrInit)) :
-    KayoProg.run (__kayo_req_try_ok_tape_or_inits (ε := Empty) xs) (runFuel kayo_try_ok_tape_or_inits_step __k) = __kayo_fn_try_ok_tape_or_inits_fuel __k xs := by
+theorem resolve_block_typed_request_run (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_block_typed (ε := Empty) b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) = __kayo_fn_resolve_block_typed_fuel __k b expected env := by
   unfold KayoProg.run
-  rw [try_ok_tape_or_inits_request_eval]
-  cases __kayo_fn_try_ok_tape_or_inits_fuel __k xs <;> rfl
-
-
-theorem try_ok_rule_body_zero (body : KRuleBody) :
-    __kayo_fn_try_ok_rule_body_fuel 0 body = .timeout := rfl
-
-theorem try_ok_rule_body_raw_succ (__k : Nat) (body : KRuleBody) :
-    runFuel kayo_try_ok_rule_body_step (__k + 1) (.call_try_ok_rule_body body) =
-      tagOutcome kayo_try_ok_rule_bodyOut.ret_try_ok_rule_body (KayoProg.run (__kayo_body_try_ok_rule_body body) (runFuel kayo_try_ok_rule_body_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_rule_body body) (runFuel kayo_try_ok_rule_body_step __k) kayo_try_ok_rule_bodyOut.ret_try_ok_rule_body
-
-theorem try_ok_rule_body_succ (__k : Nat) (body : KRuleBody) :
-    __kayo_fn_try_ok_rule_body_fuel (__k + 1) body = KayoProg.run (__kayo_body_try_ok_rule_body body) (runFuel kayo_try_ok_rule_body_step __k) := by
-  unfold __kayo_fn_try_ok_rule_body_fuel
-  rw [try_ok_rule_body_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_rule_body body) (runFuel kayo_try_ok_rule_body_step __k) <;> rfl
-
-theorem try_ok_rule_body_dispatch (__k : Nat) (body : KRuleBody) :
-    runFuel kayo_try_ok_rule_body_step __k (.call_try_ok_rule_body body) = tagOutcome kayo_try_ok_rule_bodyOut.ret_try_ok_rule_body (__kayo_fn_try_ok_rule_body_fuel __k body) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [try_ok_rule_body_raw_succ, try_ok_rule_body_succ]
-
-theorem try_ok_rule_body_return_tag (__k : Nat) (body : KRuleBody) (__out : kayo_try_ok_rule_bodyOut)
-    (__h : runFuel kayo_try_ok_rule_body_step __k (.call_try_ok_rule_body body) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_rule_body __v ∧ __kayo_fn_try_ok_rule_body_fuel __k body = .ok __v := by
-  rw [try_ok_rule_body_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_rule_body_fuel __k body <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem try_ok_rule_body_request_eval {ε : Type} (__k : Nat) (body : KRuleBody) :
-    KayoProg.eval (__kayo_req_try_ok_rule_body (ε := ε) body) (runFuel kayo_try_ok_rule_body_step __k) =
-      match __kayo_fn_try_ok_rule_body_fuel __k body with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_rule_body KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_rule_body_dispatch]
-  cases __kayo_fn_try_ok_rule_body_fuel __k body <;> rfl
-
-theorem try_ok_rule_body_request_run (__k : Nat) (body : KRuleBody) :
-    KayoProg.run (__kayo_req_try_ok_rule_body (ε := Empty) body) (runFuel kayo_try_ok_rule_body_step __k) = __kayo_fn_try_ok_rule_body_fuel __k body := by
-  unfold KayoProg.run
-  rw [try_ok_rule_body_request_eval]
-  cases __kayo_fn_try_ok_rule_body_fuel __k body <;> rfl
+  rw [resolve_block_typed_request_eval]
+  cases __kayo_fn_resolve_block_typed_fuel __k b expected env <;> rfl
 
 
 end KayoSpec

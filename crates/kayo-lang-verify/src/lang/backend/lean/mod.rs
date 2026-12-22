@@ -817,7 +817,7 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
     let _ = writeln!(
         out,
         "def __kayo_query_{} {} : Outcome {} :=\n  {body}\n",
-        lean_ident(&q.name),
+        q.name,
         params.join(" "),
         lean_type(&q.ret_ty)
     );
@@ -827,7 +827,7 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
         let _ = writeln!(
             out,
             "def __kayo_query_{}_fuel (__kayo_fuel : Nat) {} : Outcome {} :=\n  {body}\n",
-            lean_ident(&q.name),
+            q.name,
             params.join(" "),
             lean_type(&q.ret_ty)
         );
@@ -839,7 +839,7 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
     reason = "emits Expr, ForallVal (with WF & fuel-free statements), Steps, and Runs laws"
 )]
 fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &LawDecl) {
-    let lname = lean_ident(&law.name);
+    let lname = &law.name;
     let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
     match &law.body {
         LawBody::Expr(e) => {
@@ -1163,7 +1163,11 @@ pub(super) fn lean_ident(raw: &str) -> String {
         | "deriving" | "macro" | "macro_rules" | "syntax" | "notation" | "set_option"
         | "private" | "protected" | "noncomputable" | "local" | "scoped" | "meta" | "attribute"
         | "mut" | "nomatch" | "nofun" | "rec" | "cond" | "elab" | "elab_rules" | "simproc"
-        | "unif_hint" => {
+        | "unif_hint" | "ensures" | "requires" | "given" | "throws" | "invariant"
+        | "decreasing" | "termination_by" | "decreasing_by" | "forall" | "exists" | "Type"
+        | "Prop" | "Sort" | "initialize" | "public" | "nonrec" | "extends" | "using"
+        | "generalizing" | "matches" | "coinductive" | "include" | "omit" | "renaming"
+        | "hiding" | "bif" | "haveI" | "letI" | "seal" | "unseal" | "recall" => {
             format!("«{raw}»")
         }
         _ => raw.to_owned(),
@@ -1217,6 +1221,36 @@ mod correspondence {
             "{stdout}\nexpected {expected}"
         );
         assert_eq!(actual, expected, "CoreEval disagrees with the Lean result");
+    }
+
+    #[test]
+    fn contextual_keywords_are_escaped() {
+        for word in [
+            "ensures",
+            "requires",
+            "given",
+            "throws",
+            "termination_by",
+            "exists",
+            "end",
+        ] {
+            assert_eq!(lean_ident(word), format!("«{word}»"));
+        }
+        for word in ["decreases", "ensures_all", "acc"] {
+            assert_eq!(lean_ident(word), word);
+        }
+    }
+
+    #[test]
+    fn keyword_named_params_and_declarations_elaborate() {
+        parity(
+            r"
+fn both(ensures: Bool, throws: Bool) -> Bool { ensures && throws }
+law given: both(true, true);
+test t { both(true, true) }
+",
+            "finished:bool(true)",
+        );
     }
 
     #[test]

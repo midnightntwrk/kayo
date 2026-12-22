@@ -1,0 +1,9 @@
+enum Ast {
+    A(Int),
+}
+
+grammar G : Str <-> Ast {
+    token A: Nope = "a";
+
+    A(x) <-> Ast::A(x);
+}

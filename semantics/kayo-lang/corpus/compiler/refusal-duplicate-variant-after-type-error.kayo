@@ -1,0 +1,8 @@
+enum E {
+    A,
+    A,
+}
+
+fn f() -> U8 {
+    true
+}

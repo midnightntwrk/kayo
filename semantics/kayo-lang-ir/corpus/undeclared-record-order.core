@@ -1,0 +1,2 @@
+core1
+test undeclared_record_order ([Set [Struct P]] builtin SetInsert ([Set [Struct P]] builtin SetInsert ([Set [Struct P]] builtin SetEmpty) ([Struct P] record P _ (a (Int num 2)) (b (Int num 3)))) ([Struct P] record P _ (a (Int num 1)) (b (Int num 9))))

@@ -1,0 +1,8 @@
+// Refusal: struct enum variant supplied with an unknown field (`unknown-struct-field`).
+enum E {
+    S { x: Int },
+}
+
+fn f() -> E {
+    E::S { x: 1, y: 2 }
+}

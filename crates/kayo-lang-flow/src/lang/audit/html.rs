@@ -430,7 +430,7 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             let lbl = match ax.key.as_str() {
                 "mutations" | "curated-mutations" => "survived",
                 "canonical-legs" => "NOT RUN",
-                "spec-self-tests" => "incomplete or not run",
+                "spec-self-tests" => "not run",
                 "rule-obligations" | "grammar-obligations" => "unreached (0 hits)",
                 "declared-obligations" => "unreached",
                 "z3-laws" | "z3-overlaps" => "inconclusive",

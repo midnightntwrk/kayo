@@ -192,7 +192,7 @@ fn rules(m: &CoreMachine, callable: bool) -> Vec<Rule<'_>> {
             }
             Rule {
                 decl: r,
-                name: format!("{}_rule_{}_{i}", m.name, lean_ident(&r.name)),
+                name: format!("{}_rule_{}_{i}", m.name, r.name),
                 reads: inputs,
                 writes,
             }
@@ -486,7 +486,7 @@ fn input_rule_entries(m: &CoreMachine) -> Vec<(String, &RuleDecl)> {
         .iter()
         .enumerate()
         .filter(|(_, r)| r.has_input_parens || r.input.is_some())
-        .map(|(i, r)| (format!("{}_{i}", lean_ident(&r.name)), r))
+        .map(|(i, r)| (format!("{}_{i}", r.name), r))
         .collect()
 }
 

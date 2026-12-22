@@ -1139,6 +1139,7 @@ fn resolve_rhs_action(rhs: KGrammarRhs, binds: List<(Str, U64)>) -> CfgAction {
         KGrammarRhs::Ctor(en, vn, ids) => CfgAction::Ctor(en, vn, List::map(id_list_vec(ids), |id| find_bound_pos(binds, id))),
         KGrammarRhs::UnitCtor(en, vn) => CfgAction::UnitCtor(en, vn),
         KGrammarRhs::BracketVar(v) => CfgAction::Pass(find_bound_pos(binds, v)),
+        KGrammarRhs::Guarded(inner, _) => resolve_rhs_action(inner, binds),
     }
 }
 
@@ -1385,6 +1386,14 @@ fn record_infix_tok_prec(rhs: List<CfgSym>, idx: U64, lvl: Int, assoc: Str, acc:
     }
 }
 
+fn rhs_prec_key(rhs: KGrammarRhs, pmap: Map<Str, (Int, Str)>) -> (Int, Str) {
+    match rhs {
+        KGrammarRhs::Ctor(en, vn, _) | KGrammarRhs::UnitCtor(en, vn) => Map::get_or(pmap, en ++ "::" ++ vn, (0, "")),
+        KGrammarRhs::BracketVar(_) => (0, ""),
+        KGrammarRhs::Guarded(inner, _) => rhs_prec_key(inner, pmap),
+    }
+}
+
 fn lower_all_obj_rules(
     raw: List<(Str, List<KGrammarSym>, KGrammarRhs)>,
     pmap: Map<Str, (Int, Str)>,
@@ -1400,10 +1409,7 @@ fn lower_all_obj_rules(
     match raw {
         [] => (List::concat(rules, helpers), tok_prec, lits, hl_lits, lit_list),
         [(lhs, syms, rhs), rest @ ..] => {
-            let (lvl, assoc) = match rhs {
-                KGrammarRhs::Ctor(en, vn, _) | KGrammarRhs::UnitCtor(en, vn) => Map::get_or(pmap, en ++ "::" ++ vn, (0, "")),
-                KGrammarRhs::BracketVar(_) => (0, ""),
-            };
+            let (lvl, assoc) = rhs_prec_key(rhs, pmap);
             let (cfg_rhs, binds, sh2, h2, lits2, hl2, ll2) = lower_rule_syms(lhs, syms, 0, tok_names, [], [], seen_helpers, helpers, lits, hl_lits, lit_list);
             let act = resolve_rhs_action(rhs, binds);
             let tp2 = record_infix_tok_prec(cfg_rhs, 0, lvl, assoc, tok_prec);
@@ -1547,6 +1553,9 @@ fn fit_obj_tok_int(ty: KType, n: Int) -> Option<KVal> {
 
 // Exact Antimirov partial-derivative regex matcher (`\w`/`\d`/`\s`/`\b`/`\B` use ASCII
 // word/digit/whitespace classes; literals, `.`, and negated classes handle full UTF-8 scalars).
+// TODO(cross-project-imports): Replace this inline portable token-regex engine with
+// `import kayo_regex::{re_parse, re_matches_exact, re_is_valid_token_regex};` once
+// cross-project `kayo.toml` imports land (see `semantics/kayo-regex/README.md`).
 enum Re {
     Empty,
     Eps,
@@ -1564,6 +1573,7 @@ enum Re {
     Alt(Re, Re),
     Star(Re),
     Plus(Re),
+    Rep(Re, U64, Option<U64>),
 }
 
 fn re_mk_seq(a: Re, b: Re) -> Re {
@@ -1633,6 +1643,7 @@ fn re_nullable_at(r: Re, at_start: Bool, at_end: Bool, prev_non_ascii: Bool, nex
         Re::Empty | Re::Byte(_) | Re::Class(_, _) | Re::Utf8Mb | Re::Utf8MbExcept(_) | Re::Utf8Ws(_) | Re::Utf8Tail(_, _, _) | Re::Utf8TailExcept(_, _, _, _) => false,
         Re::Eps | Re::Star(_) => true,
         Re::Plus(a) => re_nullable_at(a, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w),
+        Re::Rep(a, min_n, _) => min_n == 0 || re_nullable_at(a, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w),
         Re::StartAnchor => at_start,
         Re::EndAnchor => at_end,
         Re::WordBoundary(pos_wb) => re_boundary_ok(pos_wb, prev_non_ascii, next_non_ascii, prev_w, next_w),
@@ -1648,6 +1659,7 @@ fn re_has_word_boundary(r: Re) -> Bool {
         Re::Alt(a, b) => re_has_word_boundary(a) || re_has_word_boundary(b),
         Re::Star(a) => re_has_word_boundary(a),
         Re::Plus(a) => re_has_word_boundary(a),
+        Re::Rep(a, _, _) => re_has_word_boundary(a),
         _ => false,
     }
 }
@@ -1848,6 +1860,26 @@ fn re_deriv(r: Re, at_start: Bool, prev_non_ascii: Bool, prev_w: Bool, b: U8) ->
         },
         Re::Star(a) => re_seq_list(re_deriv(a, at_start, prev_non_ascii, prev_w, b), Re::Star(a)),
         Re::Plus(a) => re_seq_list(re_deriv(a, at_start, prev_non_ascii, prev_w, b), Re::Star(a)),
+        Re::Rep(a, min_n, max_n) => match max_n {
+            Option::Some(0) => [],
+            _ => {
+                let next_min = if min_n == 0 || re_nullable_at(a, at_start, false, prev_non_ascii, b >= 128, prev_w, re_is_word_byte(b)) {
+                    0
+                } else {
+                    min_n - 1
+                };
+                let next_max = match max_n {
+                    Option::None => Option::None,
+                    Option::Some(m) => Option::Some(m - 1),
+                };
+                let tail = match (next_min, next_max) {
+                    (_, Option::Some(0)) => Re::Eps,
+                    (0, Option::None) => re_mk_star(a),
+                    _ => Re::Rep(a, next_min, next_max),
+                };
+                re_seq_list(re_deriv(a, at_start, prev_non_ascii, prev_w, b), tail)
+            },
+        },
     }
 }
 
@@ -1865,43 +1897,27 @@ fn re_any_nullable_at(rs: List<Re>, at_start: Bool, at_end: Bool, prev_non_ascii
     }
 }
 
-fn re_node_count(r: Re, limit: U64) -> U64 {
-    match r {
-        Re::Seq(a, b) => if limit <= 1 {
-            limit
-        } else {
-            let c1 = re_node_count(a, limit - 1);
-            if c1 >= limit - 1 {
-                limit
-            } else {
-                1 + c1 + re_node_count(b, limit - 1 - c1)
-            }
-        },
-        Re::Alt(a, b) => if limit <= 1 {
-            limit
-        } else {
-            let c1 = re_node_count(a, limit - 1);
-            if c1 >= limit - 1 {
-                limit
-            } else {
-                1 + c1 + re_node_count(b, limit - 1 - c1)
-            }
-        },
-        Re::Star(a) => if limit <= 1 {
-            limit
-        } else {
-            1 + re_node_count(a, limit - 1)
-        },
-        Re::Plus(a) => if limit <= 1 {
-            limit
-        } else {
-            1 + re_node_count(a, limit - 1)
-        },
-        _ => if limit == 0 {
-            0
-        } else {
-            1
-        },
+fn re_add_nodes(a: U64, b: U64) -> Option<U64> {
+    if a > 2048 || b > 2048 || a + b > 2048 {
+        Option::None
+    } else {
+        Option::Some(a + b)
+    }
+}
+
+fn re_sat_add(a: U64, b: U64) -> U64 {
+    if a >= 4096 || b >= 4096 {
+        4096
+    } else {
+        a + b
+    }
+}
+
+fn re_max_u64(a: U64, b: U64) -> U64 {
+    if a >= b {
+        a
+    } else {
+        b
     }
 }
 
@@ -2017,24 +2033,7 @@ fn re_parse_utf8_literal(pat: Str, idx: U64, len: U64, b0: U8) -> Option<(Re, U6
     Option::Some((re_bytes_to_re(bs), next))
 }
 
-partial fn re_repeat_exact(a: Re, n: U64) -> Re {
-    if n == 0 {
-        Re::Eps
-    } else {
-        re_mk_seq(a, re_repeat_exact(a, n - 1))
-    }
-}
-
-partial fn re_repeat_opt(a: Re, n: U64) -> Re {
-    if n == 0 {
-        Re::Eps
-    } else {
-        re_mk_alt(Re::Eps, re_mk_seq(a, re_repeat_opt(a, n - 1)))
-    }
-}
-
-fn re_apply_quant(a: Re, min_n: U64, max_n: Option<U64>) -> Option<Re> {
-    let unit = re_node_count(a, 2049);
+fn re_apply_quant(a: Re, unit: U64, min_n: U64, max_n: Option<U64>) -> Option<(Re, U64)> {
     let copies = match max_n {
         Option::None => min_n + 1,
         Option::Some(m) => if m <= min_n {
@@ -2046,16 +2045,28 @@ fn re_apply_quant(a: Re, min_n: U64, max_n: Option<U64>) -> Option<Re> {
     if unit > 2048 || (copies > 0 && unit * copies > 2048) {
         Option::None
     } else {
-        let base = re_repeat_exact(a, min_n);
         let res = match max_n {
-            Option::None => re_mk_seq(base, re_mk_star(a)),
-            Option::Some(m) => if m <= min_n {
-                base
+            Option::Some(0) => Re::Eps,
+            Option::Some(1) => if min_n == 0 {
+                re_mk_alt(Re::Eps, a)
             } else {
-                re_mk_seq(base, re_repeat_opt(a, m - min_n))
+                a
             },
+            Option::None => if min_n == 0 {
+                re_mk_star(a)
+            } else if min_n == 1 {
+                re_mk_plus(a)
+            } else {
+                Re::Rep(a, min_n, Option::None)
+            },
+            Option::Some(m) => Re::Rep(a, min_n, Option::Some(m)),
         };
-        Option::Some(res)
+        let eff_copies = if copies == 0 {
+            1
+        } else {
+            copies
+        };
+        Option::Some((res, unit * eff_copies))
     }
 }
 
@@ -2285,6 +2296,22 @@ partial fn re_parse_class_loop(
     }
 }
 
+partial fn re_balanced_alt(xs: List<Re>) -> Re {
+    let n = List::len(xs);
+    if n == 0 {
+        Re::Empty
+    } else if n == 1 {
+        List::get_or(xs, 0, Re::Empty)
+    } else {
+        let mid = n / 2;
+        re_mk_alt(re_balanced_alt(List::take(xs, mid)), re_balanced_alt(List::drop(xs, mid)))
+    }
+}
+
+fn re_flush_alts(alts: List<Re>, tail: Re) -> Re {
+    re_balanced_alt(List::push(alts, tail))
+}
+
 fn re_build_class_atom(neg: Bool, ranges: List<(U8, U8)>, has_unicode_shorthand: Bool, mb_atoms: List<Re>, neg_mb: List<List<U8>>, ci: Bool) -> Re {
     let eff_ranges = if ci {
         re_fold_ci_ranges(ranges)
@@ -2448,28 +2475,30 @@ fn re_parse_brace_quant(pat: Str, idx: U64, len: U64) -> ReBraceQuant {
     }
 }
 
-fn re_flush_seq(prefix: Option<Re>, last: Option<Re>) -> Re {
-    match (prefix, last) {
-        (Option::None, Option::None) => Re::Eps,
-        (Option::Some(p), Option::None) => p,
-        (Option::None, Option::Some(l)) => l,
-        (Option::Some(p), Option::Some(l)) => re_mk_seq(p, l),
+partial fn re_balanced_seq(xs: List<Re>) -> Re {
+    let n = List::len(xs);
+    if n == 0 {
+        Re::Eps
+    } else if n == 1 {
+        List::get_or(xs, 0, Re::Eps)
+    } else {
+        let mid = n / 2;
+        re_mk_seq(re_balanced_seq(List::take(xs, mid)), re_balanced_seq(List::drop(xs, mid)))
     }
 }
 
-fn re_flush_alts(alts: List<Re>, tail: Re) -> Re {
-    match alts {
-        [] => tail,
-        [h, rest @ ..] => re_mk_alt(h, re_flush_alts(rest, tail)),
-    }
+fn re_flush_seq(prefix: List<Re>, last: Option<Re>) -> Re {
+    let xs = match last {
+        Option::Some(l) => List::push(prefix, l),
+        Option::None => prefix,
+    };
+    re_balanced_seq(xs)
 }
 
-fn re_push_atom(prefix: Option<Re>, last: Option<Re>, atom: Re) -> (Option<Re>, Option<Re>) {
-    match (prefix, last) {
-        (Option::None, Option::None) => (Option::None, Option::Some(atom)),
-        (Option::None, Option::Some(l)) => (Option::Some(l), Option::Some(atom)),
-        (Option::Some(p), Option::None) => (Option::Some(p), Option::Some(atom)),
-        (Option::Some(p), Option::Some(l)) => (Option::Some(re_mk_seq(p, l)), Option::Some(atom)),
+fn re_push_atom(prefix: List<Re>, last: Option<Re>, atom: Re) -> (List<Re>, Option<Re>) {
+    match last {
+        Option::None => (prefix, Option::Some(atom)),
+        Option::Some(l) => (List::push(prefix, l), Option::Some(atom)),
     }
 }
 
@@ -2481,150 +2510,406 @@ fn re_skip_lazy_q(pat: Str, idx: U64, len: U64) -> U64 {
     }
 }
 
-partial fn re_parse_loop(
-    pat: Str,
-    idx: U64,
-    len: U64,
+struct ReParseFrame {
     alts: List<Re>,
-    prefix: Option<Re>,
+    prefix: List<Re>,
+    ci: Bool,
+    dot_nl: Bool,
+    group_nodes: U64,
+    group_max_depth: U64,
+}
+
+struct ReParseState {
+    idx: U64,
+    alts: List<Re>,
+    prefix: List<Re>,
     last: Option<Re>,
     ci: Bool,
     dot_nl: Bool,
-    stack: List<(List<Re>, Option<Re>, Bool, Bool)>,
-) -> Option<Re> {
-    if idx >= len {
-        match stack {
-            [] => Option::Some(re_flush_alts(alts, re_flush_seq(prefix, last))),
-            _ => Option::None,
-        }
+    group_nodes: U64,
+    last_nodes: U64,
+    group_max_depth: U64,
+    last_depth: U64,
+    stack_len: U64,
+    stack: List<ReParseFrame>,
+}
+
+enum ReParseStep {
+    More(ReParseState),
+    Done(Option<Re>),
+}
+
+fn re_parse_push_group(st: ReParseState, next_idx: U64, ci2: Bool, dot2: Bool, saved_prefix: List<Re>) -> ReParseStep {
+    if st.stack_len + 1 > 64 {
+        ReParseStep::Done(Option::None)
     } else {
-        let b = Str::byte_at(pat, idx)?;
-        if b == 124 {
-            let branch = re_flush_seq(prefix, last);
-            re_parse_loop(pat, idx + 1, len, List::push(alts, branch), Option::None, Option::None, ci, dot_nl, stack)
-        } else if b == 40 {
-            let saved_prefix = match (prefix, last) {
-                (Option::None, Option::None) => Option::None,
-                (p, l) => Option::Some(re_flush_seq(p, l)),
-            };
-            if idx + 1 < len && Str::byte_at(pat, idx + 1) == Option::Some(63) {
-                if idx + 2 < len && Str::byte_at(pat, idx + 2) == Option::Some(58) {
-                    re_parse_loop(pat, idx + 3, len, [], Option::None, Option::None, ci, dot_nl, List::concat([(alts, saved_prefix, ci, dot_nl)], stack))
-                } else if idx + 3 < len && Str::byte_at(pat, idx + 2) == Option::Some(80) && Str::byte_at(pat, idx + 3) == Option::Some(60) {
-                    let next_idx = re_skip_named_group(pat, idx + 4, len, false)?;
-                    re_parse_loop(pat, next_idx, len, [], Option::None, Option::None, ci, dot_nl, List::concat([(alts, saved_prefix, ci, dot_nl)], stack))
-                } else if idx + 2 < len && Str::byte_at(pat, idx + 2) == Option::Some(60) {
-                    let next_idx = re_skip_named_group(pat, idx + 3, len, false)?;
-                    re_parse_loop(pat, next_idx, len, [], Option::None, Option::None, ci, dot_nl, List::concat([(alts, saved_prefix, ci, dot_nl)], stack))
-                } else {
-                    match re_parse_flags_loop(pat, idx + 2, len, false, false, false, ci, dot_nl)? {
-                        ReGroupHeader::Scoped(ci2, dot2, next_idx) => re_parse_loop(pat, next_idx, len, [], Option::None, Option::None, ci2, dot2, List::concat([(alts, saved_prefix, ci, dot_nl)], stack)),
-                        ReGroupHeader::Inline(ci2, dot2, next_idx) => re_parse_loop(pat, next_idx, len, alts, saved_prefix, Option::None, ci2, dot2, stack),
-                    }
-                }
-            } else {
-                re_parse_loop(pat, idx + 1, len, [], Option::None, Option::None, ci, dot_nl, List::concat([(alts, saved_prefix, ci, dot_nl)], stack))
-            }
-        } else if b == 41 {
-            match stack {
-                [] => Option::None,
-                [(outer_alts, outer_prefix, outer_ci, outer_dot), rest @ ..] => {
-                    let inner = re_flush_alts(alts, re_flush_seq(prefix, last));
-                    re_parse_loop(pat, idx + 1, len, outer_alts, outer_prefix, Option::Some(inner), outer_ci, outer_dot, rest)
-                },
-            }
-        } else if b == 42 {
-            let a = last?;
-            let next_idx = re_skip_lazy_q(pat, idx + 1, len);
-            re_parse_loop(pat, next_idx, len, alts, prefix, Option::Some(re_mk_star(a)), ci, dot_nl, stack)
-        } else if b == 43 {
-            let a = last?;
-            let next_idx = re_skip_lazy_q(pat, idx + 1, len);
-            re_parse_loop(pat, next_idx, len, alts, prefix, Option::Some(re_mk_plus(a)), ci, dot_nl, stack)
-        } else if b == 63 {
-            let a = last?;
-            let next_idx = re_skip_lazy_q(pat, idx + 1, len);
-            re_parse_loop(pat, next_idx, len, alts, prefix, Option::Some(re_mk_alt(Re::Eps, a)), ci, dot_nl, stack)
-        } else if b == 123 {
-            match re_parse_brace_quant(pat, idx + 1, len) {
-                ReBraceQuant::Valid(min_n, max_n, after_q) => {
-                    let a = last?;
-                    let q = re_apply_quant(a, min_n, max_n)?;
-                    let next_idx = re_skip_lazy_q(pat, after_q, len);
-                    re_parse_loop(pat, next_idx, len, alts, prefix, Option::Some(q), ci, dot_nl, stack)
-                },
-                ReBraceQuant::Invalid | ReBraceQuant::NotQuant => Option::None,
-            }
-        } else if b == 91 {
-            let (neg, c_start) = if idx + 1 < len && Str::byte_at(pat, idx + 1) == Option::Some(94) {
-                (true, idx + 2)
-            } else {
-                (false, idx + 1)
-            };
-            let (ranges, has_non_ascii, mb_atoms, neg_mb, after_c) = re_parse_class_loop(pat, c_start, len, true, neg, [], false, [], [])?;
-            let (p2, l2) = re_push_atom(prefix, last, re_build_class_atom(neg, ranges, has_non_ascii, mb_atoms, neg_mb, ci));
-            re_parse_loop(pat, after_c, len, alts, p2, l2, ci, dot_nl, stack)
-        } else if b == 92 {
-            let esc_b = Str::byte_at(pat, idx + 1)?;
-            if esc_b == 65 {
-                let (p2, l2) = re_push_atom(prefix, last, Re::StartAnchor);
-                re_parse_loop(pat, idx + 2, len, alts, p2, l2, ci, dot_nl, stack)
-            } else if esc_b == 122 {
-                let (p2, l2) = re_push_atom(prefix, last, Re::EndAnchor);
-                re_parse_loop(pat, idx + 2, len, alts, p2, l2, ci, dot_nl, stack)
-            } else {
-                let (atom, after_e) = re_escape_atom(pat, idx + 1, len, ci)?;
-                let (p2, l2) = re_push_atom(prefix, last, atom);
-                re_parse_loop(pat, after_e, len, alts, p2, l2, ci, dot_nl, stack)
-            }
-        } else if b == 46 {
-            let (p2, l2) = re_push_atom(prefix, last, re_any_scalar(dot_nl));
-            re_parse_loop(pat, idx + 1, len, alts, p2, l2, ci, dot_nl, stack)
-        } else if b == 94 {
-            let (p2, l2) = re_push_atom(prefix, last, Re::StartAnchor);
-            re_parse_loop(pat, idx + 1, len, alts, p2, l2, ci, dot_nl, stack)
-        } else if b == 36 {
-            let (p2, l2) = re_push_atom(prefix, last, Re::EndAnchor);
-            re_parse_loop(pat, idx + 1, len, alts, p2, l2, ci, dot_nl, stack)
-        } else {
-            let (atom, after_c) = if ci && b < 128 {
-                (re_fold_ci_byte(b), idx + 1)
-            } else {
-                re_parse_utf8_literal(pat, idx, len, b)?
-            };
-            let (p2, l2) = re_push_atom(prefix, last, atom);
-            re_parse_loop(pat, after_c, len, alts, p2, l2, ci, dot_nl, stack)
+        let frame = new ReParseFrame {
+            alts: st.alts,
+            prefix: saved_prefix,
+            ci: st.ci,
+            dot_nl: st.dot_nl,
+            group_nodes: st.group_nodes,
+            group_max_depth: st.group_max_depth,
+        };
+        ReParseStep::More(new ReParseState {
+            idx: next_idx,
+            alts: [],
+            prefix: [],
+            last: Option::None,
+            ci: ci2,
+            dot_nl: dot2,
+            group_nodes: 0,
+            last_nodes: 0,
+            group_max_depth: 0,
+            last_depth: 0,
+            stack_len: st.stack_len + 1,
+            stack: List::concat([frame], st.stack),
+        })
+    }
+}
+
+fn re_parse_leaf_step(st: ReParseState, next_idx: U64, atom: Re) -> ReParseStep {
+    match re_add_nodes(st.group_nodes, 1) {
+        Option::None => ReParseStep::Done(Option::None),
+        Option::Some(gn2) => {
+            let (p2, l2) = re_push_atom(st.prefix, st.last, atom);
+            ReParseStep::More(new ReParseState {
+                ..st,
+                idx: next_idx,
+                prefix: p2,
+                last: l2,
+                group_nodes: gn2,
+                last_nodes: 1,
+                group_max_depth: re_max_u64(st.group_max_depth, 1),
+                last_depth: 1,
+            })
+        },
+    }
+}
+
+fn re_parse_unary_quant(pat: Str, len: U64, st: ReParseState, q: Re) -> ReParseStep {
+    let d1 = st.last_depth + 1;
+    if st.stack_len + d1 > 64 {
+        ReParseStep::Done(Option::None)
+    } else {
+        match re_add_nodes(st.group_nodes, 1) {
+            Option::None => ReParseStep::Done(Option::None),
+            Option::Some(gn2) => {
+                let next_idx = re_skip_lazy_q(pat, st.idx + 1, len);
+                ReParseStep::More(new ReParseState {
+                    ..st,
+                    idx: next_idx,
+                    last: Option::Some(q),
+                    group_nodes: gn2,
+                    last_nodes: re_sat_add(st.last_nodes, 1),
+                    group_max_depth: re_max_u64(st.group_max_depth, d1),
+                    last_depth: d1,
+                })
+            },
         }
     }
 }
 
-fn re_parse(pat: Str) -> Option<Re> {
-    re_parse_loop(pat, 0, Str::len(pat), [], Option::None, Option::None, false, false, [])
+fn re_parse_step(pat: Str, len: U64, st: ReParseState) -> ReParseStep {
+    if st.idx >= len {
+        match st.stack {
+            [] => ReParseStep::Done(Option::Some(re_flush_alts(st.alts, re_flush_seq(st.prefix, st.last)))),
+            _ => ReParseStep::Done(Option::None),
+        }
+    } else {
+        match Str::byte_at(pat, st.idx) {
+            Option::None => ReParseStep::Done(Option::None),
+            Option::Some(b) => if b == 124 {
+                match re_add_nodes(st.group_nodes, 1) {
+                    Option::None => ReParseStep::Done(Option::None),
+                    Option::Some(gn2) => {
+                        let branch = re_flush_seq(st.prefix, st.last);
+                        ReParseStep::More(new ReParseState {
+                            ..st,
+                            idx: st.idx + 1,
+                            alts: List::push(st.alts, branch),
+                            prefix: [],
+                            last: Option::None,
+                            group_nodes: gn2,
+                            last_nodes: 0,
+                            last_depth: 0,
+                        })
+                    },
+                }
+            } else if b == 40 {
+                let saved_prefix = match st.last {
+                    Option::None => st.prefix,
+                    Option::Some(l) => List::push(st.prefix, l),
+                };
+                if st.idx + 1 < len && Str::byte_at(pat, st.idx + 1) == Option::Some(63) {
+                    if st.idx + 2 < len && Str::byte_at(pat, st.idx + 2) == Option::Some(58) {
+                        re_parse_push_group(st, st.idx + 3, st.ci, st.dot_nl, saved_prefix)
+                    } else if st.idx + 3 < len && Str::byte_at(pat, st.idx + 2) == Option::Some(80) && Str::byte_at(pat, st.idx + 3) == Option::Some(60) {
+                        match re_skip_named_group(pat, st.idx + 4, len, false) {
+                            Option::None => ReParseStep::Done(Option::None),
+                            Option::Some(next_idx) => re_parse_push_group(st, next_idx, st.ci, st.dot_nl, saved_prefix),
+                        }
+                    } else if st.idx + 2 < len && Str::byte_at(pat, st.idx + 2) == Option::Some(60) {
+                        match re_skip_named_group(pat, st.idx + 3, len, false) {
+                            Option::None => ReParseStep::Done(Option::None),
+                            Option::Some(next_idx) => re_parse_push_group(st, next_idx, st.ci, st.dot_nl, saved_prefix),
+                        }
+                    } else {
+                        match re_parse_flags_loop(pat, st.idx + 2, len, false, false, false, st.ci, st.dot_nl) {
+                            Option::None => ReParseStep::Done(Option::None),
+                            Option::Some(ReGroupHeader::Scoped(ci2, dot2, next_idx)) => re_parse_push_group(st, next_idx, ci2, dot2, saved_prefix),
+                            Option::Some(ReGroupHeader::Inline(ci2, dot2, next_idx)) => ReParseStep::More(new ReParseState {
+                                ..st,
+                                idx: next_idx,
+                                prefix: saved_prefix,
+                                last: Option::None,
+                                ci: ci2,
+                                dot_nl: dot2,
+                                last_nodes: 0,
+                                last_depth: 0,
+                            }),
+                        }
+                    }
+                } else {
+                    re_parse_push_group(st, st.idx + 1, st.ci, st.dot_nl, saved_prefix)
+                }
+            } else if b == 41 {
+                match st.stack {
+                    [] => ReParseStep::Done(Option::None),
+                    [frame, rest @ ..] => {
+                        let inner = re_flush_alts(st.alts, re_flush_seq(st.prefix, st.last));
+                        let inner_nodes = if st.group_nodes == 0 {
+                            1
+                        } else {
+                            st.group_nodes
+                        };
+                        let inner_depth = (if st.group_max_depth == 0 {
+                            1
+                        } else {
+                            st.group_max_depth
+                        }) + 1;
+                        let sl2 = st.stack_len - 1;
+                        if sl2 + inner_depth > 64 {
+                            ReParseStep::Done(Option::None)
+                        } else {
+                            match re_add_nodes(frame.group_nodes, inner_nodes) {
+                                Option::None => ReParseStep::Done(Option::None),
+                                Option::Some(gn2) => ReParseStep::More(new ReParseState {
+                                    idx: st.idx + 1,
+                                    alts: frame.alts,
+                                    prefix: frame.prefix,
+                                    last: Option::Some(inner),
+                                    ci: frame.ci,
+                                    dot_nl: frame.dot_nl,
+                                    group_nodes: gn2,
+                                    last_nodes: inner_nodes,
+                                    group_max_depth: re_max_u64(frame.group_max_depth, inner_depth),
+                                    last_depth: inner_depth,
+                                    stack_len: sl2,
+                                    stack: rest,
+                                }),
+                            }
+                        }
+                    },
+                }
+            } else if b == 42 {
+                match st.last {
+                    Option::None => ReParseStep::Done(Option::None),
+                    Option::Some(a) => re_parse_unary_quant(pat, len, st, re_mk_star(a)),
+                }
+            } else if b == 43 {
+                match st.last {
+                    Option::None => ReParseStep::Done(Option::None),
+                    Option::Some(a) => re_parse_unary_quant(pat, len, st, re_mk_plus(a)),
+                }
+            } else if b == 63 {
+                match st.last {
+                    Option::None => ReParseStep::Done(Option::None),
+                    Option::Some(a) => re_parse_unary_quant(pat, len, st, re_mk_alt(Re::Eps, a)),
+                }
+            } else if b == 123 {
+                match re_parse_brace_quant(pat, st.idx + 1, len) {
+                    ReBraceQuant::Valid(min_n, max_n, after_q) => match st.last {
+                        Option::None => ReParseStep::Done(Option::None),
+                        Option::Some(a) => {
+                            let d1 = st.last_depth + 1;
+                            if st.stack_len + d1 > 64 {
+                                ReParseStep::Done(Option::None)
+                            } else {
+                                match re_apply_quant(a, st.last_nodes, min_n, max_n) {
+                                    Option::None => ReParseStep::Done(Option::None),
+                                    Option::Some((q, expanded)) => match re_add_nodes(st.group_nodes, expanded) {
+                                        Option::None => ReParseStep::Done(Option::None),
+                                        Option::Some(gn2) => {
+                                            let next_idx = re_skip_lazy_q(pat, after_q, len);
+                                            ReParseStep::More(new ReParseState {
+                                                ..st,
+                                                idx: next_idx,
+                                                last: Option::Some(q),
+                                                group_nodes: gn2,
+                                                last_nodes: expanded,
+                                                group_max_depth: re_max_u64(st.group_max_depth, d1),
+                                                last_depth: d1,
+                                            })
+                                        },
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    ReBraceQuant::Invalid | ReBraceQuant::NotQuant => ReParseStep::Done(Option::None),
+                }
+            } else if b == 91 {
+                let (neg, c_start) = if st.idx + 1 < len && Str::byte_at(pat, st.idx + 1) == Option::Some(94) {
+                    (true, st.idx + 2)
+                } else {
+                    (false, st.idx + 1)
+                };
+                match re_parse_class_loop(pat, c_start, len, true, neg, [], false, [], []) {
+                    Option::None => ReParseStep::Done(Option::None),
+                    Option::Some((ranges, has_non_ascii, mb_atoms, neg_mb, after_c)) => re_parse_leaf_step(st, after_c, re_build_class_atom(neg, ranges, has_non_ascii, mb_atoms, neg_mb, st.ci)),
+                }
+            } else if b == 92 {
+                match Str::byte_at(pat, st.idx + 1) {
+                    Option::None => ReParseStep::Done(Option::None),
+                    Option::Some(65) => re_parse_leaf_step(st, st.idx + 2, Re::StartAnchor),
+                    Option::Some(122) => re_parse_leaf_step(st, st.idx + 2, Re::EndAnchor),
+                    Option::Some(_) => match re_escape_atom(pat, st.idx + 1, len, st.ci) {
+                        Option::None => ReParseStep::Done(Option::None),
+                        Option::Some((atom, after_e)) => re_parse_leaf_step(st, after_e, atom),
+                    },
+                }
+            } else if b == 46 {
+                re_parse_leaf_step(st, st.idx + 1, re_any_scalar(st.dot_nl))
+            } else if b == 94 {
+                re_parse_leaf_step(st, st.idx + 1, Re::StartAnchor)
+            } else if b == 36 {
+                re_parse_leaf_step(st, st.idx + 1, Re::EndAnchor)
+            } else if st.ci && b < 128 {
+                re_parse_leaf_step(st, st.idx + 1, re_fold_ci_byte(b))
+            } else {
+                match re_parse_utf8_literal(pat, st.idx, len, b) {
+                    Option::None => ReParseStep::Done(Option::None),
+                    Option::Some((atom, after_c)) => re_parse_leaf_step(st, after_c, atom),
+                }
+            },
+        }
+    }
 }
 
-partial fn re_step_bytes(rs: List<Re>, has_wb: Bool, prev_non_ascii: Bool, prev_w: Bool, s: Str, idx: U64, len: U64) -> Bool {
-    match rs {
-        [] => false,
-        _ => if idx >= len {
-            re_any_nullable_at(rs, idx == 0, true, prev_non_ascii, false, prev_w, false)
+partial fn re_parse_drive(pat: Str, len: U64, st: ReParseState, steps: U64) -> ReParseStep {
+    if steps <= 1 {
+        re_parse_step(pat, len, st)
+    } else {
+        let half = steps / 2;
+        match re_parse_drive(pat, len, st, half) {
+            ReParseStep::More(st2) => re_parse_drive(pat, len, st2, steps - half),
+            ReParseStep::Done(res) => ReParseStep::Done(res),
+        }
+    }
+}
+
+pub fn re_parse(pat: Str) -> Option<Re> {
+    let len = Str::len(pat);
+    if len == 0 {
+        Option::None
+    } else {
+        let init = new ReParseState {
+            idx: 0,
+            alts: [],
+            prefix: [],
+            last: Option::None,
+            ci: false,
+            dot_nl: false,
+            group_nodes: 0,
+            last_nodes: 0,
+            group_max_depth: 0,
+            last_depth: 0,
+            stack_len: 0,
+            stack: [],
+        };
+        match re_parse_drive(pat, len, init, len + 1) {
+            ReParseStep::Done(res) => res,
+            ReParseStep::More(_) => Option::None,
+        }
+    }
+}
+
+pub fn re_is_valid_token_regex(pat: Str) -> Bool {
+    match re_parse(pat) {
+        Option::Some(_) => true,
+        Option::None => false,
+    }
+}
+
+struct ReStepState {
+    rs: List<Re>,
+    prev_non_ascii: Bool,
+    prev_w: Bool,
+    idx: U64,
+}
+
+enum ReStepRes {
+    More(ReStepState),
+    Done(Bool),
+}
+
+fn re_step_one(has_wb: Bool, s: Str, len: U64, st: ReStepState) -> ReStepRes {
+    match st.rs {
+        [] => ReStepRes::Done(false),
+        _ => if st.idx >= len {
+            ReStepRes::Done(re_any_nullable_at(st.rs, st.idx == 0, true, st.prev_non_ascii, false, st.prev_w, false))
         } else {
-            match Str::byte_at(s, idx) {
+            match Str::byte_at(s, st.idx) {
                 Option::Some(b) => if has_wb && b >= 128 {
                     // Match Rust `compile_token_dfa` (`.unicode_word_boundary(true)` quit bytes):
                     // any pattern containing `\b`/`\B` quits on non-ASCII bytes anywhere in input.
-                    false
+                    ReStepRes::Done(false)
                 } else {
-                    re_step_bytes(re_deriv_set(rs, idx == 0, prev_non_ascii, prev_w, b, []), has_wb, b >= 128, re_is_word_byte(b), s, idx + 1, len)
+                    let rs2 = re_deriv_set(st.rs, st.idx == 0, st.prev_non_ascii, st.prev_w, b, []);
+                    match rs2 {
+                        [] => ReStepRes::Done(false),
+                        _ => ReStepRes::More(new ReStepState {
+                            rs: rs2,
+                            prev_non_ascii: b >= 128,
+                            prev_w: re_is_word_byte(b),
+                            idx: st.idx + 1,
+                        }),
+                    }
                 },
-                Option::None => false,
+                Option::None => ReStepRes::Done(false),
             }
         },
     }
 }
 
+partial fn re_step_drive(has_wb: Bool, s: Str, len: U64, st: ReStepState, steps: U64) -> ReStepRes {
+    if steps <= 1 {
+        re_step_one(has_wb, s, len, st)
+    } else {
+        let half = steps / 2;
+        match re_step_drive(has_wb, s, len, st, half) {
+            ReStepRes::More(st2) => re_step_drive(has_wb, s, len, st2, steps - half),
+            ReStepRes::Done(res) => ReStepRes::Done(res),
+        }
+    }
+}
+
 pub fn re_matches_exact(pat: Str, tok: Str) -> Bool {
     match re_parse(pat) {
-        Option::Some(r) => re_step_bytes([r], re_has_word_boundary(r), false, false, tok, 0, Str::len(tok)),
+        Option::Some(r) => {
+            let len = Str::len(tok);
+            let init = new ReStepState {
+                rs: [r],
+                prev_non_ascii: false,
+                prev_w: false,
+                idx: 0,
+            };
+            match re_step_drive(re_has_word_boundary(r), tok, len, init, len + 1) {
+                ReStepRes::Done(b) => b,
+                ReStepRes::More(_) => false,
+            }
+        },
         Option::None => false,
     }
 }

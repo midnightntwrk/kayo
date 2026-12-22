@@ -1,0 +1,14 @@
+// Refusal: bare effect operation path missing required argument (`ctor-arity-mismatch`).
+effect Bus {
+    fn read(addr: U8) -> U8;
+}
+
+machine M [Bus] {
+    tapes {
+        x: U8,
+    }
+
+    rule r {
+        x: _ => Bus::read,
+    }
+}

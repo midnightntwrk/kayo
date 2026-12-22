@@ -1,0 +1,8 @@
+// Refusal: struct literal syntax applied to a tuple enum variant (`type-mismatch`).
+enum E {
+    T(Int),
+}
+
+fn f() -> E {
+    E::T { x: 1 }
+}

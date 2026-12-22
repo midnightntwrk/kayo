@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::finalize::finalize_audit_report;
+use super::law_antecedents::{LawAntecedentEval, evaluate_law_antecedent_obligations};
 use super::proofs::{collect_core_proofs, proof_package, run_single_core_proof};
 use super::properties::Assertions;
 use super::review::{
@@ -1925,211 +1926,6 @@ impl AxisContext<'_, '_> {
 /// exactly where the monolithic pipeline did.
 trait AuditAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError>;
-}
-
-/// Structured evaluation of World-2 implication-law antecedent obligations
-/// (`law_antecedent::<law_name>`) across all Z3 states (`proved`, `refuted`, `unknown`,
-/// `tool-error`, `--no-prove`, or `!z3_available`).
-#[derive(Default)]
-struct LawAntecedentEval {
-    /// All structurally eligible implication laws (independent of Z3 availability/verdict).
-    eligible: BTreeSet<String>,
-    /// Eligible laws whose antecedent dynamic target(s) were hit by a `Holds` corpus case.
-    hits: BTreeSet<String>,
-    /// Eligible laws Z3 verified as `proved` (non-vacuous).
-    proved: BTreeSet<String>,
-    /// Eligible laws Z3 refuted (already failed by soundness).
-    refuted: BTreeSet<String>,
-}
-
-impl LawAntecedentEval {
-    fn active_obligations(&self) -> impl Iterator<Item = &String> {
-        self.eligible.iter()
-    }
-
-    fn active_hits(&self) -> impl Iterator<Item = &String> {
-        self.proved.iter().filter(|id| self.hits.contains(*id))
-    }
-
-    /// Returns every eligible, unwaived implication law whose antecedent satisfiability Z3 did
-    /// not verify (`!proved && !refuted`), regardless of dynamic `hits` (since `fn_hits` alone
-    /// cannot witness joint antecedent satisfiability).
-    fn unverified_for_strict(&self, waived: &BTreeSet<String>) -> Vec<String> {
-        self.eligible
-            .iter()
-            .filter(|id| {
-                !waived.contains(*id) && !self.proved.contains(*id) && !self.refuted.contains(*id)
-            })
-            .cloned()
-            .collect()
-    }
-}
-
-/// Evaluates World-2 implication-law non-vacuity (`law_antecedent::<law_name>`) obligations:
-/// structurally eligible implication laws (`==>`) with World-1 dynamic targets, crossed against
-/// Z3 proof verdicts and dynamic corpus hits.
-#[expect(
-    clippy::too_many_lines,
-    reason = "peels implication antecedents across Let/Implies/And/If and filters to World-1 coverage targets"
-)]
-fn evaluate_law_antecedent_obligations(
-    core: &crate::lang::core_ir::CoreProgram,
-    rich: &crate::lang::coverage::RichCaseCoverage,
-    z3_laws: &[super::ProofLawRow],
-    z3_checked: bool,
-) -> LawAntecedentEval {
-    use crate::lang::ast::BinOp;
-    use crate::lang::core_ir::{CalleeTarget, Expr, LawBody};
-
-    fn collect_antecedents<'a>(
-        e: &'a Expr,
-        let_vals: &mut Vec<&'a Expr>,
-        out: &mut Vec<&'a Expr>,
-    ) -> bool {
-        match e {
-            Expr::Let { value, body, .. } => {
-                if collect_antecedents(body, let_vals, out) {
-                    let_vals.push(value);
-                    true
-                } else {
-                    false
-                }
-            }
-            Expr::Binary {
-                op: BinOp::Implies,
-                lhs,
-                rhs,
-                ..
-            } => {
-                out.push(lhs);
-                let _ = collect_antecedents(rhs, let_vals, out);
-                true
-            }
-            Expr::Binary {
-                op: BinOp::And,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let saved_let = let_vals.len();
-                let saved_out = out.len();
-                let left_guarded = collect_antecedents(lhs, let_vals, out);
-                let right_guarded = collect_antecedents(rhs, let_vals, out);
-                if left_guarded && right_guarded {
-                    true
-                } else {
-                    let_vals.truncate(saved_let);
-                    out.truncate(saved_out);
-                    false
-                }
-            }
-            Expr::If {
-                cond,
-                then_br,
-                else_br,
-                ..
-            } => {
-                let saved_let = let_vals.len();
-                let saved_out = out.len();
-                let then_guarded = collect_antecedents(then_br, let_vals, out);
-                let else_guarded = collect_antecedents(else_br, let_vals, out);
-                if then_guarded && else_guarded {
-                    let_vals.push(cond);
-                    true
-                } else {
-                    let_vals.truncate(saved_let);
-                    out.truncate(saved_out);
-                    false
-                }
-            }
-            _ => false,
-        }
-    }
-
-    fn collect_fn_calls(e: &Expr, cov_fns: &BTreeSet<&str>, out: &mut BTreeSet<String>) {
-        match e {
-            Expr::Call {
-                target: CalleeTarget::Fn(_),
-                callee,
-                ..
-            } => {
-                if cov_fns.contains(callee.as_str()) {
-                    out.insert(callee.clone());
-                }
-            }
-            Expr::Call {
-                target: CalleeTarget::Mapping { mapping, dir },
-                ..
-            } => {
-                let name = format!("{mapping}{}", dir.suffix());
-                if cov_fns.contains(name.as_str()) {
-                    out.insert(name);
-                }
-            }
-            _ => {}
-        }
-        crate::lang::core_ir::for_each_child(e, &mut |child| collect_fn_calls(child, cov_fns, out));
-    }
-
-    let cov_fns: BTreeSet<&str> = core
-        .fns
-        .iter()
-        .filter(|f| f.origin != crate::lang::core_ir::FnOrigin::Synthesized)
-        .map(|f| f.name.as_str())
-        .collect();
-
-    let mut out = LawAntecedentEval::default();
-    for law in &core.laws {
-        let body_expr = match &law.body {
-            LawBody::Expr(e) | LawBody::ForallVal { body: e, .. } | LawBody::Steps { body: e, .. } => {
-                e
-            }
-            LawBody::Runs { .. } => continue,
-        };
-        let mut let_vals = Vec::new();
-        let mut ants = Vec::new();
-        collect_antecedents(body_expr, &mut let_vals, &mut ants);
-        if ants.is_empty() {
-            continue;
-        }
-        let mut fns = BTreeSet::new();
-        for a in ants.iter().chain(&let_vals) {
-            collect_fn_calls(a, &cov_fns, &mut fns);
-        }
-        if matches!(&law.body, LawBody::Expr(_) | LawBody::ForallVal { .. }) && fns.is_empty() {
-            continue;
-        }
-
-        let oid = format!("law_antecedent::{}", law.name);
-        out.eligible.insert(oid.clone());
-
-        if z3_checked
-            && let Some(z3_row) = z3_laws.iter().find(|r| r.law_name == law.name)
-        {
-            match z3_row.status.as_str() {
-                "proved" => {
-                    out.proved.insert(oid.clone());
-                }
-                "refuted" => {
-                    out.refuted.insert(oid.clone());
-                }
-                _ => {}
-            }
-        }
-
-        let covered = match &law.body {
-            LawBody::Expr(_) | LawBody::ForallVal { .. } => fns
-                .iter()
-                .all(|fname| rich.fn_hits.get(fname).copied().unwrap_or(0) > 0),
-            // `LawBody::Steps` antecedents are state-pair predicates (`s1.tapes.x > ...`);
-            // firing an arbitrary rule of `machine` does not prove the antecedent was ever true.
-            LawBody::Steps { .. } | LawBody::Runs { .. } => false,
-        };
-        if covered {
-            out.hits.insert(oid);
-        }
-    }
-    out
 }
 
 fn guard_mcdc_atom_hint(
@@ -4281,6 +4077,33 @@ fn self_test_batches(
     .collect()
 }
 
+/// Whether `outcome` is a passing self-test result.
+///
+/// Self-tests may finish with any observation (`unit` after `assert`, or a canonical tuple), so
+/// `bool(false)` is the only finished value that states a failure.
+fn self_test_passes(outcome: &CanonicalOutcome) -> bool {
+    matches!(outcome, CanonicalOutcome::Finished { value } if value != "bool(false)")
+}
+
+/// Judges one self-test leg: agreement with `reference` holds only for a passing outcome.
+fn judge_self_test(
+    leg: CompareLeg,
+    reference: &CanonicalOutcome,
+    actual: &CanonicalOutcome,
+) -> LegVerdict {
+    match judge_leg(leg, reference, actual) {
+        LegVerdict::Agree | LegVerdict::StaticRefusalAgree if !self_test_passes(actual) => {
+            LegVerdict::Disagree {
+                expected: CanonicalOutcome::Finished {
+                    value: "bool(true)".to_owned(),
+                },
+                actual: actual.clone(),
+            }
+        }
+        verdict => verdict,
+    }
+}
+
 fn spec_self_tests(
     prepared: &PreparedDriver<'_>,
     ledger: &ReviewLedger,
@@ -4312,7 +4135,7 @@ fn spec_self_tests(
                 .iter()
                 .map(|(&leg, batch)| {
                     let out = &batch[idx];
-                    let verdict = judge_leg(leg, reference, out);
+                    let verdict = judge_self_test(leg, reference, out);
                     let output = describe_canonical_outcome(out).1;
                     (
                         leg.as_str().to_owned(),
@@ -4884,6 +4707,124 @@ refusals=["code"]"#,
         );
     }
 
+    #[test]
+    fn self_test_verdict_requires_a_passing_outcome() {
+        let finished = |value: &str| CanonicalOutcome::Finished {
+            value: value.to_owned(),
+        };
+        let refused = |phase| CanonicalOutcome::Refused {
+            code: "assertion-failed".to_owned(),
+            phase,
+        };
+        let same = |out: &CanonicalOutcome| judge_self_test(CompareLeg::Native, out, out);
+        for value in ["bool(true)", "unit", "int(0)", "tuple(bool(false), unit)"] {
+            assert_eq!(same(&finished(value)), LegVerdict::Agree, "{value}");
+        }
+        for out in [
+            finished("bool(false)"),
+            refused(RefusalPhase::Runtime),
+            refused(RefusalPhase::Static),
+        ] {
+            let verdict = same(&out);
+            assert!(
+                matches!(&verdict, LegVerdict::Disagree { actual, .. } if *actual == out),
+                "{verdict:?}"
+            );
+        }
+        let incomplete = CanonicalOutcome::Incomplete {
+            reason: "fuel-exhausted:1".to_owned(),
+        };
+        assert!(matches!(
+            same(&incomplete),
+            LegVerdict::Incomplete { .. }
+        ));
+        assert!(matches!(
+            judge_self_test(
+                CompareLeg::Native,
+                &finished("bool(false)"),
+                &finished("bool(true)")
+            ),
+            LegVerdict::Disagree { .. }
+        ));
+    }
+
+    #[test]
+    fn failing_self_tests_fail_the_gate_when_every_leg_agrees() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit = |tests: &str| {
+            std::fs::write(
+                dir.path().join("spec.kayo"),
+                format!("fn eval_src(s: Str) -> Int {{ 1 }}\n{tests}\n"),
+            )
+            .expect("write spec");
+            std::fs::write(dir.path().join("a.txt"), "a").expect("write case");
+            std::fs::write(
+                dir.path().join("hillclimb.toml"),
+                r#"
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "a"
+file = "a.txt"
+expect = "ok:int(1)"
+"#,
+            )
+            .expect("write manifest");
+            let opts = AuditOptions {
+                legs: vec![CompareLeg::CoreEval],
+                run_mutations: false,
+                run_prove: false,
+                run_fuzz: false,
+                ..AuditOptions::default()
+            };
+            super::super::run_audit(&dir.path().join("hillclimb.toml"), &opts).expect("audit")
+        };
+
+        let good = audit("test holds { 1 == 1 }\ntest asserts { assert(1 == 1) }");
+        assert!(good.soundness_ok, "{:?}", good.soundness_failures);
+
+        let bad = audit("test is_false { 1 == 2 }\ntest asserts { assert(1 == 2); true }");
+        assert!(!bad.soundness_ok && !bad.gate_ok);
+        for id in ["spec::is_false", "spec::asserts"] {
+            let case = bad.cases.iter().find(|c| c.id == id).expect("self-test");
+            assert!(!case.parity_ok, "{id}");
+            for leg in ["core-eval", "native"] {
+                let cell = &case.legs[leg];
+                assert_eq!(cell.status, LegCellStatus::Disagree, "{id} {leg}: {cell:?}");
+                let failure = format!("Self-test `{id}` failed on `{leg}`");
+                assert!(
+                    bad.gate_failures.contains(&failure),
+                    "{:?}",
+                    bad.gate_failures
+                );
+            }
+        }
+        assert_eq!(
+            bad.cases
+                .iter()
+                .find(|c| c.id == "spec::is_false")
+                .expect("self-test")
+                .legs["native"]
+                .output
+                .as_deref(),
+            Some("bool(false)")
+        );
+        let axis = bad
+            .axes
+            .iter()
+            .find(|a| a.key == "spec-self-tests")
+            .expect("self-test axis");
+        assert_eq!(axis.passed, 0, "{axis:?}");
+        assert!(axis.failed >= 4, "{axis:?}");
+    }
+
     #[cfg(feature = "wasm-hooks")]
     #[test]
     fn self_test_cache_tracks_hook_code_and_fuel() {
@@ -5099,28 +5040,6 @@ refusals=["code"]"#,
                     .any(|f| f == crate::lang::audit::plan::UNMET_PROOFS),
             "extern hook law must fail --no-prove --gate in corpus mode: {:?}",
             rep.gate_failures
-        );
-    }
-
-    #[test]
-    fn steps_law_antecedent_not_auto_credited_from_rule_fired() {
-        let src = r"
-machine M {
-    tapes { x: Int }
-    rule inc { x: v => v + 1, }
-}
-law big_step: forall [s1, s2] in M::steps . { (s1.tapes.x > 1000000) ==> (s2.tapes.x > 1000000) };
-";
-        let core = kayo_lang_eval::lang::elaborate_spec(src).expect("elaborate");
-        let mut rich = kayo_lang_eval::lang::coverage::RichCaseCoverage::default();
-        rich.rule_fired.insert("M::inc".to_owned(), 1);
-        let eval = evaluate_law_antecedent_obligations(&core, &rich, &[], false);
-        assert!(
-            eval.eligible.contains("law_antecedent::big_step")
-                && !eval.hits.contains("law_antecedent::big_step"),
-            "LawBody::Steps implication must stay eligible and NOT auto-credit from rule_fired: eligible={:?}, hits={:?}",
-            eval.eligible,
-            eval.hits
         );
     }
 }

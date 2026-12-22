@@ -1,0 +1,9 @@
+pub machine Base {
+    tapes {
+        x: Int,
+    }
+
+    rule bump {
+        x: n => n + 1
+    }
+}

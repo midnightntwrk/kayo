@@ -1,0 +1,57 @@
+import ast::{Re, RegexDoc, RegexStmt};
+import syntax::{RegexCase};
+import regex::{
+    re_parse,
+    re_is_valid_token_regex,
+    re_parse_and_match,
+    re_matches_exact,
+    re_is_word_byte,
+    re_is_escapeable_ascii,
+    re_hex_nibble,
+    re_class_match,
+    re_mk_star,
+    re_mk_seq,
+    re_mk_alt,
+};
+
+fn eval_stmts(ss: List<RegexStmt>, acc: Str) -> Result<Str, Str> {
+    match ss {
+        [] => Result::Ok(acc),
+        [RegexStmt::Check(pat_lit, tok_lit), rest @ ..] => {
+            let pat = Str::unescape_lit(pat_lit);
+            let tok = Str::unescape_lit(tok_lit);
+            let hit = re_parse_and_match(pat, tok)?;
+            let ch = if hit {
+                "T"
+            } else {
+                "F"
+            };
+            eval_stmts(rest, acc ++ ch)
+        },
+    }
+}
+
+pub fn eval_regex_case(src: Str) -> Result<Str, Str> {
+    match RegexCase_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(RegexDoc::Doc(ss)) => eval_stmts(ss, ""),
+    }
+}
+
+law word_byte_is_ascii: forall b: U8. re_is_word_byte(b) ==> b < 128;
+
+law escapeable_excludes_alnum: forall b: U8. re_is_escapeable_ascii(b) ==> !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122));
+
+law hex_nibble_in_range: forall b: U8. match re_hex_nibble(b) {
+    Option::Some(n) => n < 16,
+    Option::None => true,
+};
+
+law escapeable_rejects_angle_brackets: forall b: U8. re_is_escapeable_ascii(b) ==> b != 60 && b != 62;
+
+test smoke_match {
+    assert(eval_regex_case("check \"(?i)[^k]\" \"K\"") == Result::Ok("F"));
+    assert(eval_regex_case("check \"(?<n>a)b\" \"ab\"") == Result::Ok("T"));
+    assert(eval_regex_case("check \"\\p{L}\" \"a\"") == Result::Err("invalid-regex"));
+    assert(eval_regex_case("bad syntax") == Result::Err("parse-error"))
+}

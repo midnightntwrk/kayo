@@ -1,0 +1,12 @@
+// Refusal: forward `refines` still typechecks child tape writes in Pass 2 before Pass 3 ordering (`type-mismatch`).
+machine Child refines Base {
+    rule r {
+        x: 0 => true
+    }
+}
+
+machine Base {
+    tapes {
+        x: Int,
+    }
+}

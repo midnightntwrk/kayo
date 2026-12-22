@@ -2,6 +2,7 @@ module
 public import KayoPrelude
 public import Spec.AstDecls
 public import Spec.CheckDecls
+public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
 
 @[expose] public section

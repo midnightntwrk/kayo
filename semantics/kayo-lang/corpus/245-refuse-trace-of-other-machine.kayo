@@ -1,0 +1,26 @@
+// 245 (Refusal): A trace of `Left` is not accepted where the machine type `Right` is expected
+// (`type-mismatch`).
+machine Left {
+    tapes {
+        n: U8,
+    }
+
+    rule inc {
+        n: 0 => 1,
+    }
+}
+
+machine Right {
+    tapes {
+        n: U8,
+    }
+
+    rule inc {
+        n: 0 => 1,
+    }
+}
+
+test refuse_trace_of_other_machine {
+    let t: Right = Left::init({ n: 0 });
+    1
+}

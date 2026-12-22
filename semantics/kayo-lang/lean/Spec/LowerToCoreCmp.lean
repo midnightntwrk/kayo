@@ -2,6 +2,7 @@ module
 public import Spec.LowerToCoreDecls
 public import Spec.AstCmp
 public import Spec.CheckCmp
+public import Spec.EvalBaseCmp
 public import Spec.HelpersCmp
 
 @[expose] public section

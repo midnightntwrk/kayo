@@ -212,6 +212,15 @@ inductive KRuleDecl where
   | OverrideRule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
 inductive KFieldDecl where
   | Field : String → KType → KFieldDecl
+inductive KAttr where
+  | Flag : String → KAttr
+  | Arg : String → String → KAttr
+  | Decreases : KExpr → KAttr
+  | Stuck : String → String → String → String → String → KAttr
+inductive KIdList where
+  | Nil : KIdList
+  | Single : String → KIdList
+  | Cons : String → KIdList → KIdList
 inductive KTapeDecl where
   | Rw : String → KType → KTapeDecl
   | Ro : String → KType → KTapeDecl
@@ -228,27 +237,20 @@ inductive KMachineItem where
   | States : (List KVariantDecl) → KMachineItem
   | Rule : KRuleDecl → KMachineItem
   | RemoveRule : String → KMachineItem
+inductive KMachineDecl where
+  | Machine : (List KAttr) → String → (Option KIdList) → (Option String) → (Option String) → (List KMachineItem) → KMachineDecl
 inductive KLawBody where
   | Expr : KExpr → KLawBody
   | ForallSlice : KListPatElemList → String → String → KExpr → KLawBody
   | ForallVals : (List KParam) → KExpr → KLawBody
 inductive KMappingArm where
   | Arm : KPat → KPat → KMappingArm
-inductive KAttr where
-  | Flag : String → KAttr
-  | Arg : String → String → KAttr
-  | Decreases : KExpr → KAttr
-  | Stuck : String → String → String → String → String → KAttr
 inductive KHookBind where
   | Bind : String → String → (List KExpr) → KExpr → KHookBind
 inductive KOptWith where
   | With : (List KHookBind) → KOptWith
 inductive KTestDecl where
   | Test : String → (Option KOptWith) → KBlock → KTestDecl
-inductive KIdList where
-  | Nil : KIdList
-  | Single : String → KIdList
-  | Cons : String → KIdList → KIdList
 inductive KOptTypeParams where
   | None : KOptTypeParams
   | Some : KIdList → KOptTypeParams
@@ -271,6 +273,7 @@ inductive KGrammarRhs where
   | Ctor : String → String → KIdList → KGrammarRhs
   | UnitCtor : String → String → KGrammarRhs
   | BracketVar : String → KGrammarRhs
+  | Guarded : KGrammarRhs → (List KStmt) → KGrammarRhs
 inductive KOptCallArgs where
   | None : KOptCallArgs
   | Some : (List KExpr) → KOptCallArgs
@@ -327,8 +330,6 @@ inductive KLawDecl where
 inductive KHookItem where
   | FnSig : (List KAttr) → String → (List KParam) → KType → KHookItem
   | Law : KLawDecl → KHookItem
-inductive KMachineDecl where
-  | Machine : (List KAttr) → String → (Option KIdList) → (Option String) → (Option String) → (List KMachineItem) → KMachineDecl
 inductive KTokenDecl where
   | Spread : String → KTokenDecl
   | Token : (List KAttr) → String → (Option KType) → String → KTokenDecl

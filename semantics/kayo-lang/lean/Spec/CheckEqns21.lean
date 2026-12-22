@@ -10,224 +10,224 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem try_ok_expr_zero (e : KExpr) (t : Bool) :
-    __kayo_fn_try_ok_expr_fuel 0 e t = .timeout := rfl
+theorem check_grammar_guard_stmts_zero (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    __kayo_fn_check_grammar_guard_stmts_fuel 0 stmts env untyped shadowed = .timeout := rfl
 
-theorem try_ok_expr_raw_succ (__k : Nat) (e : KExpr) (t : Bool) :
-    runFuel kayo_try_ok_expr_step (__k + 1) (.call_try_ok_expr e t) =
-      tagOutcome kayo_try_ok_exprOut.ret_try_ok_expr (KayoProg.run (__kayo_body_try_ok_expr e t) (runFuel kayo_try_ok_expr_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_expr e t) (runFuel kayo_try_ok_expr_step __k) kayo_try_ok_exprOut.ret_try_ok_expr
+theorem check_grammar_guard_stmts_raw_succ (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    runFuel kayo_check_grammar_guard_stmts_step (__k + 1) (.call_check_grammar_guard_stmts stmts env untyped shadowed) =
+      tagOutcome kayo_check_grammar_guard_stmtsOut.ret_check_grammar_guard_stmts (KayoProg.run (__kayo_body_check_grammar_guard_stmts stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_grammar_guard_stmts stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) kayo_check_grammar_guard_stmtsOut.ret_check_grammar_guard_stmts
 
-theorem try_ok_expr_succ (__k : Nat) (e : KExpr) (t : Bool) :
-    __kayo_fn_try_ok_expr_fuel (__k + 1) e t = KayoProg.run (__kayo_body_try_ok_expr e t) (runFuel kayo_try_ok_expr_step __k) := by
-  unfold __kayo_fn_try_ok_expr_fuel
-  rw [try_ok_expr_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_expr e t) (runFuel kayo_try_ok_expr_step __k) <;> rfl
+theorem check_grammar_guard_stmts_succ (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    __kayo_fn_check_grammar_guard_stmts_fuel (__k + 1) stmts env untyped shadowed = KayoProg.run (__kayo_body_check_grammar_guard_stmts stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) := by
+  unfold __kayo_fn_check_grammar_guard_stmts_fuel
+  rw [check_grammar_guard_stmts_raw_succ]
+  cases KayoProg.run (__kayo_body_check_grammar_guard_stmts stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) <;> rfl
 
-theorem try_ok_expr_dispatch (__k : Nat) (e : KExpr) (t : Bool) :
-    runFuel kayo_try_ok_expr_step __k (.call_try_ok_expr e t) = tagOutcome kayo_try_ok_exprOut.ret_try_ok_expr (__kayo_fn_try_ok_expr_fuel __k e t) := by
+theorem check_grammar_guard_stmts_dispatch (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    runFuel kayo_check_grammar_guard_stmts_step __k (.call_check_grammar_guard_stmts stmts env untyped shadowed) = tagOutcome kayo_check_grammar_guard_stmtsOut.ret_check_grammar_guard_stmts (__kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_expr_raw_succ, try_ok_expr_succ]
+  | succ k => rw [check_grammar_guard_stmts_raw_succ, check_grammar_guard_stmts_succ]
 
-theorem try_ok_expr_return_tag (__k : Nat) (e : KExpr) (t : Bool) (__out : kayo_try_ok_exprOut)
-    (__h : runFuel kayo_try_ok_expr_step __k (.call_try_ok_expr e t) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_expr __v ∧ __kayo_fn_try_ok_expr_fuel __k e t = .ok __v := by
-  rw [try_ok_expr_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_expr_fuel __k e t <;> rw [__r] at __h <;> cases __h
+theorem check_grammar_guard_stmts_return_tag (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) (__out : kayo_check_grammar_guard_stmtsOut)
+    (__h : runFuel kayo_check_grammar_guard_stmts_step __k (.call_check_grammar_guard_stmts stmts env untyped shadowed) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_grammar_guard_stmts __v ∧ __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed = .ok __v := by
+  rw [check_grammar_guard_stmts_dispatch] at __h
+  cases __r : __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_expr_request_eval {ε : Type} (__k : Nat) (e : KExpr) (t : Bool) :
-    KayoProg.eval (__kayo_req_try_ok_expr (ε := ε) e t) (runFuel kayo_try_ok_expr_step __k) =
-      match __kayo_fn_try_ok_expr_fuel __k e t with
+theorem check_grammar_guard_stmts_request_eval {ε : Type} (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_check_grammar_guard_stmts (ε := ε) stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) =
+      match __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_expr KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_expr_dispatch]
-  cases __kayo_fn_try_ok_expr_fuel __k e t <;> rfl
+  unfold __kayo_req_check_grammar_guard_stmts KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_grammar_guard_stmts_dispatch]
+  cases __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed <;> rfl
 
-theorem try_ok_expr_request_run (__k : Nat) (e : KExpr) (t : Bool) :
-    KayoProg.run (__kayo_req_try_ok_expr (ε := Empty) e t) (runFuel kayo_try_ok_expr_step __k) = __kayo_fn_try_ok_expr_fuel __k e t := by
+theorem check_grammar_guard_stmts_request_run (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    KayoProg.run (__kayo_req_check_grammar_guard_stmts (ε := Empty) stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) = __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed := by
   unfold KayoProg.run
-  rw [try_ok_expr_request_eval]
-  cases __kayo_fn_try_ok_expr_fuel __k e t <;> rfl
+  rw [check_grammar_guard_stmts_request_eval]
+  cases __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed <;> rfl
 
 
-theorem try_ok_exprs_zero (es : (List KExpr)) (t : Bool) :
-    __kayo_fn_try_ok_exprs_fuel 0 es t = .timeout := rfl
+theorem collect_grammar_ctors_zero (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    __kayo_fn_collect_grammar_ctors_fuel 0 ds acc = .timeout := rfl
 
-theorem try_ok_exprs_raw_succ (__k : Nat) (es : (List KExpr)) (t : Bool) :
-    runFuel kayo_try_ok_expr_step (__k + 1) (.call_try_ok_exprs es t) =
-      tagOutcome kayo_try_ok_exprOut.ret_try_ok_exprs (KayoProg.run (__kayo_body_try_ok_exprs es t) (runFuel kayo_try_ok_expr_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_exprs es t) (runFuel kayo_try_ok_expr_step __k) kayo_try_ok_exprOut.ret_try_ok_exprs
+theorem collect_grammar_ctors_raw_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    runFuel kayo_collect_grammar_ctors_step (__k + 1) (.call_collect_grammar_ctors ds acc) =
+      tagOutcome kayo_collect_grammar_ctorsOut.ret_collect_grammar_ctors (KayoProg.run (__kayo_body_collect_grammar_ctors ds acc) (runFuel kayo_collect_grammar_ctors_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_collect_grammar_ctors ds acc) (runFuel kayo_collect_grammar_ctors_step __k) kayo_collect_grammar_ctorsOut.ret_collect_grammar_ctors
 
-theorem try_ok_exprs_succ (__k : Nat) (es : (List KExpr)) (t : Bool) :
-    __kayo_fn_try_ok_exprs_fuel (__k + 1) es t = KayoProg.run (__kayo_body_try_ok_exprs es t) (runFuel kayo_try_ok_expr_step __k) := by
-  unfold __kayo_fn_try_ok_exprs_fuel
-  rw [try_ok_exprs_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_exprs es t) (runFuel kayo_try_ok_expr_step __k) <;> rfl
+theorem collect_grammar_ctors_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    __kayo_fn_collect_grammar_ctors_fuel (__k + 1) ds acc = KayoProg.run (__kayo_body_collect_grammar_ctors ds acc) (runFuel kayo_collect_grammar_ctors_step __k) := by
+  unfold __kayo_fn_collect_grammar_ctors_fuel
+  rw [collect_grammar_ctors_raw_succ]
+  cases KayoProg.run (__kayo_body_collect_grammar_ctors ds acc) (runFuel kayo_collect_grammar_ctors_step __k) <;> rfl
 
-theorem try_ok_exprs_dispatch (__k : Nat) (es : (List KExpr)) (t : Bool) :
-    runFuel kayo_try_ok_expr_step __k (.call_try_ok_exprs es t) = tagOutcome kayo_try_ok_exprOut.ret_try_ok_exprs (__kayo_fn_try_ok_exprs_fuel __k es t) := by
+theorem collect_grammar_ctors_dispatch (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    runFuel kayo_collect_grammar_ctors_step __k (.call_collect_grammar_ctors ds acc) = tagOutcome kayo_collect_grammar_ctorsOut.ret_collect_grammar_ctors (__kayo_fn_collect_grammar_ctors_fuel __k ds acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_exprs_raw_succ, try_ok_exprs_succ]
+  | succ k => rw [collect_grammar_ctors_raw_succ, collect_grammar_ctors_succ]
 
-theorem try_ok_exprs_return_tag (__k : Nat) (es : (List KExpr)) (t : Bool) (__out : kayo_try_ok_exprOut)
-    (__h : runFuel kayo_try_ok_expr_step __k (.call_try_ok_exprs es t) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_exprs __v ∧ __kayo_fn_try_ok_exprs_fuel __k es t = .ok __v := by
-  rw [try_ok_exprs_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_exprs_fuel __k es t <;> rw [__r] at __h <;> cases __h
+theorem collect_grammar_ctors_return_tag (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) (__out : kayo_collect_grammar_ctorsOut)
+    (__h : runFuel kayo_collect_grammar_ctors_step __k (.call_collect_grammar_ctors ds acc) = .ok __out) :
+    ∃ __v : (KayoSet String), __out = .ret_collect_grammar_ctors __v ∧ __kayo_fn_collect_grammar_ctors_fuel __k ds acc = .ok __v := by
+  rw [collect_grammar_ctors_dispatch] at __h
+  cases __r : __kayo_fn_collect_grammar_ctors_fuel __k ds acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_exprs_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (t : Bool) :
-    KayoProg.eval (__kayo_req_try_ok_exprs (ε := ε) es t) (runFuel kayo_try_ok_expr_step __k) =
-      match __kayo_fn_try_ok_exprs_fuel __k es t with
+theorem collect_grammar_ctors_request_eval {ε : Type} (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_collect_grammar_ctors (ε := ε) ds acc) (runFuel kayo_collect_grammar_ctors_step __k) =
+      match __kayo_fn_collect_grammar_ctors_fuel __k ds acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_exprs KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_exprs_dispatch]
-  cases __kayo_fn_try_ok_exprs_fuel __k es t <;> rfl
+  unfold __kayo_req_collect_grammar_ctors KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, collect_grammar_ctors_dispatch]
+  cases __kayo_fn_collect_grammar_ctors_fuel __k ds acc <;> rfl
 
-theorem try_ok_exprs_request_run (__k : Nat) (es : (List KExpr)) (t : Bool) :
-    KayoProg.run (__kayo_req_try_ok_exprs (ε := Empty) es t) (runFuel kayo_try_ok_expr_step __k) = __kayo_fn_try_ok_exprs_fuel __k es t := by
+theorem collect_grammar_ctors_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) (acc : (KayoSet String)) :
+    KayoProg.run (__kayo_req_collect_grammar_ctors (ε := Empty) ds acc) (runFuel kayo_collect_grammar_ctors_step __k) = __kayo_fn_collect_grammar_ctors_fuel __k ds acc := by
   unfold KayoProg.run
-  rw [try_ok_exprs_request_eval]
-  cases __kayo_fn_try_ok_exprs_fuel __k es t <;> rfl
+  rw [collect_grammar_ctors_request_eval]
+  cases __kayo_fn_collect_grammar_ctors_fuel __k ds acc <;> rfl
 
 
-theorem try_ok_block_zero (b : KBlock) (t : Bool) :
-    __kayo_fn_try_ok_block_fuel 0 b t = .timeout := rfl
+theorem find_variant_tuple_types_zero (vs : (List KVariantDecl)) (vn : String) :
+    __kayo_fn_find_variant_tuple_types_fuel 0 vs vn = .timeout := rfl
 
-theorem try_ok_block_raw_succ (__k : Nat) (b : KBlock) (t : Bool) :
-    runFuel kayo_try_ok_block_step (__k + 1) (.call_try_ok_block b t) =
-      tagOutcome kayo_try_ok_blockOut.ret_try_ok_block (KayoProg.run (__kayo_body_try_ok_block b t) (runFuel kayo_try_ok_block_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_block b t) (runFuel kayo_try_ok_block_step __k) kayo_try_ok_blockOut.ret_try_ok_block
+theorem find_variant_tuple_types_raw_succ (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    runFuel kayo_find_variant_tuple_types_step (__k + 1) (.call_find_variant_tuple_types vs vn) =
+      tagOutcome kayo_find_variant_tuple_typesOut.ret_find_variant_tuple_types (KayoProg.run (__kayo_body_find_variant_tuple_types vs vn) (runFuel kayo_find_variant_tuple_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_find_variant_tuple_types vs vn) (runFuel kayo_find_variant_tuple_types_step __k) kayo_find_variant_tuple_typesOut.ret_find_variant_tuple_types
 
-theorem try_ok_block_succ (__k : Nat) (b : KBlock) (t : Bool) :
-    __kayo_fn_try_ok_block_fuel (__k + 1) b t = KayoProg.run (__kayo_body_try_ok_block b t) (runFuel kayo_try_ok_block_step __k) := by
-  unfold __kayo_fn_try_ok_block_fuel
-  rw [try_ok_block_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_block b t) (runFuel kayo_try_ok_block_step __k) <;> rfl
+theorem find_variant_tuple_types_succ (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    __kayo_fn_find_variant_tuple_types_fuel (__k + 1) vs vn = KayoProg.run (__kayo_body_find_variant_tuple_types vs vn) (runFuel kayo_find_variant_tuple_types_step __k) := by
+  unfold __kayo_fn_find_variant_tuple_types_fuel
+  rw [find_variant_tuple_types_raw_succ]
+  cases KayoProg.run (__kayo_body_find_variant_tuple_types vs vn) (runFuel kayo_find_variant_tuple_types_step __k) <;> rfl
 
-theorem try_ok_block_dispatch (__k : Nat) (b : KBlock) (t : Bool) :
-    runFuel kayo_try_ok_block_step __k (.call_try_ok_block b t) = tagOutcome kayo_try_ok_blockOut.ret_try_ok_block (__kayo_fn_try_ok_block_fuel __k b t) := by
+theorem find_variant_tuple_types_dispatch (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    runFuel kayo_find_variant_tuple_types_step __k (.call_find_variant_tuple_types vs vn) = tagOutcome kayo_find_variant_tuple_typesOut.ret_find_variant_tuple_types (__kayo_fn_find_variant_tuple_types_fuel __k vs vn) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_block_raw_succ, try_ok_block_succ]
+  | succ k => rw [find_variant_tuple_types_raw_succ, find_variant_tuple_types_succ]
 
-theorem try_ok_block_return_tag (__k : Nat) (b : KBlock) (t : Bool) (__out : kayo_try_ok_blockOut)
-    (__h : runFuel kayo_try_ok_block_step __k (.call_try_ok_block b t) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_block __v ∧ __kayo_fn_try_ok_block_fuel __k b t = .ok __v := by
-  rw [try_ok_block_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_block_fuel __k b t <;> rw [__r] at __h <;> cases __h
+theorem find_variant_tuple_types_return_tag (__k : Nat) (vs : (List KVariantDecl)) (vn : String) (__out : kayo_find_variant_tuple_typesOut)
+    (__h : runFuel kayo_find_variant_tuple_types_step __k (.call_find_variant_tuple_types vs vn) = .ok __out) :
+    ∃ __v : (Option (List KType)), __out = .ret_find_variant_tuple_types __v ∧ __kayo_fn_find_variant_tuple_types_fuel __k vs vn = .ok __v := by
+  rw [find_variant_tuple_types_dispatch] at __h
+  cases __r : __kayo_fn_find_variant_tuple_types_fuel __k vs vn <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_block_request_eval {ε : Type} (__k : Nat) (b : KBlock) (t : Bool) :
-    KayoProg.eval (__kayo_req_try_ok_block (ε := ε) b t) (runFuel kayo_try_ok_block_step __k) =
-      match __kayo_fn_try_ok_block_fuel __k b t with
+theorem find_variant_tuple_types_request_eval {ε : Type} (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    KayoProg.eval (__kayo_req_find_variant_tuple_types (ε := ε) vs vn) (runFuel kayo_find_variant_tuple_types_step __k) =
+      match __kayo_fn_find_variant_tuple_types_fuel __k vs vn with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_block KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_block_dispatch]
-  cases __kayo_fn_try_ok_block_fuel __k b t <;> rfl
+  unfold __kayo_req_find_variant_tuple_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, find_variant_tuple_types_dispatch]
+  cases __kayo_fn_find_variant_tuple_types_fuel __k vs vn <;> rfl
 
-theorem try_ok_block_request_run (__k : Nat) (b : KBlock) (t : Bool) :
-    KayoProg.run (__kayo_req_try_ok_block (ε := Empty) b t) (runFuel kayo_try_ok_block_step __k) = __kayo_fn_try_ok_block_fuel __k b t := by
+theorem find_variant_tuple_types_request_run (__k : Nat) (vs : (List KVariantDecl)) (vn : String) :
+    KayoProg.run (__kayo_req_find_variant_tuple_types (ε := Empty) vs vn) (runFuel kayo_find_variant_tuple_types_step __k) = __kayo_fn_find_variant_tuple_types_fuel __k vs vn := by
   unfold KayoProg.run
-  rw [try_ok_block_request_eval]
-  cases __kayo_fn_try_ok_block_fuel __k b t <;> rfl
+  rw [find_variant_tuple_types_request_eval]
+  cases __kayo_fn_find_variant_tuple_types_fuel __k vs vn <;> rfl
 
 
-theorem try_ok_tests_zero (tests : (List KTestDecl)) :
-    __kayo_fn_try_ok_tests_fuel 0 tests = .timeout := rfl
+theorem check_grammar_prod_types_zero (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_prod_types_fuel 0 ds tok_tys nt_tys env = .timeout := rfl
 
-theorem try_ok_tests_raw_succ (__k : Nat) (tests : (List KTestDecl)) :
-    runFuel kayo_try_ok_tests_step (__k + 1) (.call_try_ok_tests tests) =
-      tagOutcome kayo_try_ok_testsOut.ret_try_ok_tests (KayoProg.run (__kayo_body_try_ok_tests tests) (runFuel kayo_try_ok_tests_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_tests tests) (runFuel kayo_try_ok_tests_step __k) kayo_try_ok_testsOut.ret_try_ok_tests
+theorem check_grammar_prod_types_raw_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_prod_types_step (__k + 1) (.call_check_grammar_prod_types ds tok_tys nt_tys env) =
+      tagOutcome kayo_check_grammar_prod_typesOut.ret_check_grammar_prod_types (KayoProg.run (__kayo_body_check_grammar_prod_types ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_grammar_prod_types ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) kayo_check_grammar_prod_typesOut.ret_check_grammar_prod_types
 
-theorem try_ok_tests_succ (__k : Nat) (tests : (List KTestDecl)) :
-    __kayo_fn_try_ok_tests_fuel (__k + 1) tests = KayoProg.run (__kayo_body_try_ok_tests tests) (runFuel kayo_try_ok_tests_step __k) := by
-  unfold __kayo_fn_try_ok_tests_fuel
-  rw [try_ok_tests_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_tests tests) (runFuel kayo_try_ok_tests_step __k) <;> rfl
+theorem check_grammar_prod_types_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_prod_types_fuel (__k + 1) ds tok_tys nt_tys env = KayoProg.run (__kayo_body_check_grammar_prod_types ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) := by
+  unfold __kayo_fn_check_grammar_prod_types_fuel
+  rw [check_grammar_prod_types_raw_succ]
+  cases KayoProg.run (__kayo_body_check_grammar_prod_types ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) <;> rfl
 
-theorem try_ok_tests_dispatch (__k : Nat) (tests : (List KTestDecl)) :
-    runFuel kayo_try_ok_tests_step __k (.call_try_ok_tests tests) = tagOutcome kayo_try_ok_testsOut.ret_try_ok_tests (__kayo_fn_try_ok_tests_fuel __k tests) := by
+theorem check_grammar_prod_types_dispatch (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_prod_types_step __k (.call_check_grammar_prod_types ds tok_tys nt_tys env) = tagOutcome kayo_check_grammar_prod_typesOut.ret_check_grammar_prod_types (__kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_tests_raw_succ, try_ok_tests_succ]
+  | succ k => rw [check_grammar_prod_types_raw_succ, check_grammar_prod_types_succ]
 
-theorem try_ok_tests_return_tag (__k : Nat) (tests : (List KTestDecl)) (__out : kayo_try_ok_testsOut)
-    (__h : runFuel kayo_try_ok_tests_step __k (.call_try_ok_tests tests) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_tests __v ∧ __kayo_fn_try_ok_tests_fuel __k tests = .ok __v := by
-  rw [try_ok_tests_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_tests_fuel __k tests <;> rw [__r] at __h <;> cases __h
+theorem check_grammar_prod_types_return_tag (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) (__out : kayo_check_grammar_prod_typesOut)
+    (__h : runFuel kayo_check_grammar_prod_types_step __k (.call_check_grammar_prod_types ds tok_tys nt_tys env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_grammar_prod_types __v ∧ __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env = .ok __v := by
+  rw [check_grammar_prod_types_dispatch] at __h
+  cases __r : __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_tests_request_eval {ε : Type} (__k : Nat) (tests : (List KTestDecl)) :
-    KayoProg.eval (__kayo_req_try_ok_tests (ε := ε) tests) (runFuel kayo_try_ok_tests_step __k) =
-      match __kayo_fn_try_ok_tests_fuel __k tests with
+theorem check_grammar_prod_types_request_eval {ε : Type} (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_grammar_prod_types (ε := ε) ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) =
+      match __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_tests KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_tests_dispatch]
-  cases __kayo_fn_try_ok_tests_fuel __k tests <;> rfl
+  unfold __kayo_req_check_grammar_prod_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_grammar_prod_types_dispatch]
+  cases __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env <;> rfl
 
-theorem try_ok_tests_request_run (__k : Nat) (tests : (List KTestDecl)) :
-    KayoProg.run (__kayo_req_try_ok_tests (ε := Empty) tests) (runFuel kayo_try_ok_tests_step __k) = __kayo_fn_try_ok_tests_fuel __k tests := by
+theorem check_grammar_prod_types_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) (tok_tys : (KayoMap String KType)) (nt_tys : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_grammar_prod_types (ε := Empty) ds tok_tys nt_tys env) (runFuel kayo_check_grammar_prod_types_step __k) = __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env := by
   unfold KayoProg.run
-  rw [try_ok_tests_request_eval]
-  cases __kayo_fn_try_ok_tests_fuel __k tests <;> rfl
+  rw [check_grammar_prod_types_request_eval]
+  cases __kayo_fn_check_grammar_prod_types_fuel __k ds tok_tys nt_tys env <;> rfl
 
 
-theorem try_ok_attrs_zero (attrs : (List KAttr)) :
-    __kayo_fn_try_ok_attrs_fuel 0 attrs = .timeout := rfl
+theorem check_grammar_types_and_guards_zero (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_types_and_guards_fuel 0 ds env = .timeout := rfl
 
-theorem try_ok_attrs_raw_succ (__k : Nat) (attrs : (List KAttr)) :
-    runFuel kayo_try_ok_attrs_step (__k + 1) (.call_try_ok_attrs attrs) =
-      tagOutcome kayo_try_ok_attrsOut.ret_try_ok_attrs (KayoProg.run (__kayo_body_try_ok_attrs attrs) (runFuel kayo_try_ok_attrs_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_attrs attrs) (runFuel kayo_try_ok_attrs_step __k) kayo_try_ok_attrsOut.ret_try_ok_attrs
+theorem check_grammar_types_and_guards_raw_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_types_and_guards_step (__k + 1) (.call_check_grammar_types_and_guards ds env) =
+      tagOutcome kayo_check_grammar_types_and_guardsOut.ret_check_grammar_types_and_guards (KayoProg.run (__kayo_body_check_grammar_types_and_guards ds env) (runFuel kayo_check_grammar_types_and_guards_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_grammar_types_and_guards ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) kayo_check_grammar_types_and_guardsOut.ret_check_grammar_types_and_guards
 
-theorem try_ok_attrs_succ (__k : Nat) (attrs : (List KAttr)) :
-    __kayo_fn_try_ok_attrs_fuel (__k + 1) attrs = KayoProg.run (__kayo_body_try_ok_attrs attrs) (runFuel kayo_try_ok_attrs_step __k) := by
-  unfold __kayo_fn_try_ok_attrs_fuel
-  rw [try_ok_attrs_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_attrs attrs) (runFuel kayo_try_ok_attrs_step __k) <;> rfl
+theorem check_grammar_types_and_guards_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_types_and_guards_fuel (__k + 1) ds env = KayoProg.run (__kayo_body_check_grammar_types_and_guards ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) := by
+  unfold __kayo_fn_check_grammar_types_and_guards_fuel
+  rw [check_grammar_types_and_guards_raw_succ]
+  cases KayoProg.run (__kayo_body_check_grammar_types_and_guards ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) <;> rfl
 
-theorem try_ok_attrs_dispatch (__k : Nat) (attrs : (List KAttr)) :
-    runFuel kayo_try_ok_attrs_step __k (.call_try_ok_attrs attrs) = tagOutcome kayo_try_ok_attrsOut.ret_try_ok_attrs (__kayo_fn_try_ok_attrs_fuel __k attrs) := by
+theorem check_grammar_types_and_guards_dispatch (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_types_and_guards_step __k (.call_check_grammar_types_and_guards ds env) = tagOutcome kayo_check_grammar_types_and_guardsOut.ret_check_grammar_types_and_guards (__kayo_fn_check_grammar_types_and_guards_fuel __k ds env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [try_ok_attrs_raw_succ, try_ok_attrs_succ]
+  | succ k => rw [check_grammar_types_and_guards_raw_succ, check_grammar_types_and_guards_succ]
 
-theorem try_ok_attrs_return_tag (__k : Nat) (attrs : (List KAttr)) (__out : kayo_try_ok_attrsOut)
-    (__h : runFuel kayo_try_ok_attrs_step __k (.call_try_ok_attrs attrs) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_attrs __v ∧ __kayo_fn_try_ok_attrs_fuel __k attrs = .ok __v := by
-  rw [try_ok_attrs_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_attrs_fuel __k attrs <;> rw [__r] at __h <;> cases __h
+theorem check_grammar_types_and_guards_return_tag (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) (__out : kayo_check_grammar_types_and_guardsOut)
+    (__h : runFuel kayo_check_grammar_types_and_guards_step __k (.call_check_grammar_types_and_guards ds env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_grammar_types_and_guards __v ∧ __kayo_fn_check_grammar_types_and_guards_fuel __k ds env = .ok __v := by
+  rw [check_grammar_types_and_guards_dispatch] at __h
+  cases __r : __kayo_fn_check_grammar_types_and_guards_fuel __k ds env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem try_ok_attrs_request_eval {ε : Type} (__k : Nat) (attrs : (List KAttr)) :
-    KayoProg.eval (__kayo_req_try_ok_attrs (ε := ε) attrs) (runFuel kayo_try_ok_attrs_step __k) =
-      match __kayo_fn_try_ok_attrs_fuel __k attrs with
+theorem check_grammar_types_and_guards_request_eval {ε : Type} (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_grammar_types_and_guards (ε := ε) ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) =
+      match __kayo_fn_check_grammar_types_and_guards_fuel __k ds env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_attrs KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_attrs_dispatch]
-  cases __kayo_fn_try_ok_attrs_fuel __k attrs <;> rfl
+  unfold __kayo_req_check_grammar_types_and_guards KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_grammar_types_and_guards_dispatch]
+  cases __kayo_fn_check_grammar_types_and_guards_fuel __k ds env <;> rfl
 
-theorem try_ok_attrs_request_run (__k : Nat) (attrs : (List KAttr)) :
-    KayoProg.run (__kayo_req_try_ok_attrs (ε := Empty) attrs) (runFuel kayo_try_ok_attrs_step __k) = __kayo_fn_try_ok_attrs_fuel __k attrs := by
+theorem check_grammar_types_and_guards_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_grammar_types_and_guards (ε := Empty) ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) = __kayo_fn_check_grammar_types_and_guards_fuel __k ds env := by
   unfold KayoProg.run
-  rw [try_ok_attrs_request_eval]
-  cases __kayo_fn_try_ok_attrs_fuel __k attrs <;> rfl
+  rw [check_grammar_types_and_guards_request_eval]
+  cases __kayo_fn_check_grammar_types_and_guards_fuel __k ds env <;> rfl
 
 
 end KayoSpec

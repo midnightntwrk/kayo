@@ -1,0 +1,13 @@
+machine M {
+    tapes {
+        ..G,
+    }
+
+    rule bump {
+        x: 0 => 1,
+    }
+}
+
+tapes G {
+    x: Int,
+}

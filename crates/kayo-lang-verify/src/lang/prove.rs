@@ -187,6 +187,10 @@ pub struct ProveReport {
     /// Checked fixed-width arithmetic sites where Z3 found a reachable overflow/underflow.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bounds_warnings: Vec<BoundsWarning>,
+    /// Declarations with checked arithmetic that SMT lowering cannot express, so no bounds
+    /// obligation was checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_bounds: Vec<String>,
 }
 
 impl ProveReport {
@@ -229,9 +233,13 @@ impl ProveReport {
     #[must_use]
     pub fn render_text(&self) -> String {
         let mut out = String::new();
+        let unlowered = match self.unsupported_bounds.len() {
+            0 => String::new(),
+            n => format!(", {n} unlowered"),
+        };
         let _ = writeln!(
             out,
-            "dsl prove (Z3): {} laws ({} proved, {} refuted, {} unknown, {} tool_err) | {} overlaps ({} z3-disjoint) | bounds ({} safe, {} possible-overflow)",
+            "dsl prove (Z3): {} laws ({} proved, {} refuted, {} unknown, {} tool_err) | {} overlaps ({} z3-disjoint) | bounds ({} safe, {} possible-overflow{unlowered})",
             self.total,
             self.proved,
             self.refuted,
@@ -276,6 +284,9 @@ impl ProveReport {
                 "  [bounds warn] {} ({}): {}",
                 w.location, w.op, w.counterexample
             );
+        }
+        for location in &self.unsupported_bounds {
+            let _ = writeln!(out, "  [bounds unlowered] {location}");
         }
         out
     }
@@ -381,6 +392,7 @@ fn prove_with_session(
         overlaps: vec![],
         bounds_safe: 0,
         bounds_warnings: vec![],
+        unsupported_bounds: core.smt.unsupported_bounds.clone(),
     };
 
     for law in &core.smt.laws {
@@ -1547,11 +1559,52 @@ pub enum WaiverTarget<'a> {
         /// Optional AST type / nonterminal / token symbol.
         symbol: Option<&'a str>,
     },
+    /// Implication-law non-vacuity obligation (`law_antecedent::<L>`).
+    /// Only a Z3 `proved` verdict for `L` itself proves non-vacuity of `L`'s antecedent.
+    LawAntecedent(&'a str),
     /// Host formatter / lint obligation (`fmt_2d::`, `fmt-lr:`, `fmt-trivia:`, `fmt-hazard:`, `fmt-construct:`, `fmt-slot:`, `fmt-pair:`).
     /// Pure World-1 Z3/Lean laws do not prove host formatter obligations.
     Fmt,
     /// Unscoped check (legacy helper only).
     Unscoped,
+}
+
+/// Exhaustive proof-standing classification for a `[[waiver]]` entry (single source of truth
+/// shared across `Item` and `Hub` waivers and all obligation families).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaiverProofStanding {
+    /// No law cited, or cited law does not exist as a Core-IR law (and was not proved in Lean).
+    Text,
+    /// Cited law exists in Core-IR (non-`Runs`) but has not been proved for the waived target.
+    Connected,
+    /// Cited law is a `LawBody::Runs` property (checked dynamically on corpus runs, never `Proved`).
+    CheckedOnRuns,
+    /// Cited law/theorem is verified by Z3 (with I-8 `_init`/`_base` for `Steps`) or zero-`sorry`
+    /// Lean and covers the waived target.
+    Proved,
+}
+
+/// Single-source-of-truth decision table mapping `(law_name, target, z3_laws, lean_theorems)` to
+/// [`WaiverProofStanding`].
+#[must_use]
+pub fn classify_waiver_proof_standing(
+    core: &CoreProgram,
+    law_name: Option<&str>,
+    target: WaiverTarget<'_>,
+    z3_laws: &[ProofLawRow],
+    lean_theorems: &[ProofLeanRow],
+) -> WaiverProofStanding {
+    let Some(law_name) = law_name else {
+        return WaiverProofStanding::Text;
+    };
+    if is_law_proved_for_waiver_kind(core, law_name, target, z3_laws, lean_theorems) {
+        return WaiverProofStanding::Proved;
+    }
+    match core.laws.iter().find(|l| l.name == law_name) {
+        Some(law) if matches!(law.body, LawBody::Runs { .. }) => WaiverProofStanding::CheckedOnRuns,
+        Some(_) => WaiverProofStanding::Connected,
+        None => WaiverProofStanding::Text,
+    }
 }
 
 /// Checks whether `law_name` qualifies for `standing = "proved"` on a `[[waiver]]` with typed
@@ -1597,6 +1650,15 @@ pub fn is_law_proved_for_waiver_kind(
     if target == WaiverTarget::Fmt {
         return false;
     }
+    if let WaiverTarget::LawAntecedent(waived_law) = target {
+        // `law_antecedent::<L>` checks non-vacuity of `L`'s antecedent, which ONLY Z3 verifies
+        // (Lean proves vacuous implications, and another law on the same machine proves nothing
+        // about `L`'s antecedent). Grant `Proved` strictly when `law_name == L` AND Z3 proved `L`.
+        return law_name == waived_law
+            && z3_laws
+                .iter()
+                .any(|l| l.law_name == waived_law && l.status == "proved");
+    }
     let core_law = core.laws.iter().find(|l| l.name == law_name);
 
     let target_relevant = |law: &super::core_ir::LawDecl| -> bool {
@@ -1621,7 +1683,7 @@ pub fn is_law_proved_for_waiver_kind(
                 LawBody::Steps { body, .. } => expr_references_grammar(body, grammar, symbol),
                 LawBody::Runs { .. } => false,
             },
-            WaiverTarget::Fmt => false,
+            WaiverTarget::LawAntecedent(_) | WaiverTarget::Fmt => false,
             WaiverTarget::Unscoped => true,
         }
     };
@@ -1651,7 +1713,7 @@ pub fn is_law_proved_for_waiver_kind(
                 lean_theorem_targets_symbol(law_name, grammar)
                     || symbol.is_some_and(|s| lean_theorem_targets_symbol(law_name, s))
             }
-            WaiverTarget::Fmt => false,
+            WaiverTarget::LawAntecedent(_) | WaiverTarget::Fmt => false,
             WaiverTarget::Unscoped => true,
         };
     }
@@ -2054,6 +2116,43 @@ mod tests {
         assert_eq!(report.bounds_safe, 0);
     }
 
+    #[test]
+    fn unlowered_bounds_are_reported_only_when_present() {
+        let core = elaborate_spec("test t { true }").expect("fixture");
+        let mut report = prove_core_laws_with_z3(&core).expect("empty plan");
+        assert!(report.unsupported_bounds.is_empty());
+        let text = report.render_text();
+        assert!(
+            text.contains("bounds (0 safe, 0 possible-overflow)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("unlowered"), "{text}");
+
+        report.unsupported_bounds = vec!["fn wrap".into(), "const LIMIT".into()];
+        let text = report.render_text();
+        assert!(
+            text.contains("bounds (0 safe, 0 possible-overflow, 2 unlowered)\n"),
+            "{text}"
+        );
+        assert!(text.contains("  [bounds unlowered] fn wrap\n"), "{text}");
+        assert!(text.contains("  [bounds unlowered] const LIMIT\n"), "{text}");
+        assert!(report.is_clean());
+    }
+
+    #[test]
+    fn unlowered_function_reaches_the_prove_report() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(
+            "fn total(xs: List<Int>, d: U64) -> U64 { List::len(xs) / d }\ntest t { total([1], 1) }",
+        )
+        .expect("fixture");
+        let report = prove_core_laws_with_z3(&core).expect("prove");
+        assert_eq!(report.unsupported_bounds, core.smt.unsupported_bounds);
+        assert_eq!(report.unsupported_bounds, ["fn total"]);
+    }
+
     fn law_status(src: &str) -> LawProofStatus {
         let core = elaborate_spec(src).expect("elaborate law fixture");
         let report = prove_core_laws_with_z3(&core).expect("run z3");
@@ -2262,6 +2361,238 @@ mod tests {
             absurd.status,
             LawProofStatus::Refuted,
             "guardless rule with overflowing update must never prove `false`: {absurd:?}"
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive decision-table test over every WaiverTarget and WaiverProofStanding"
+    )]
+    fn classify_waiver_proof_standing_covers_every_target_and_standing() {
+        use super::{
+            ProofLawRow, ProofLeanRow, WaiverProofStanding, WaiverTarget,
+            classify_waiver_proof_standing,
+        };
+        let core = elaborate_spec(
+            r#"
+            fn f(x: Int) -> Int { x + 1 }
+            enum Ast { Num(Int) }
+            tokens Lex { N: Int = "[0-9]+", }
+            grammar G: Lex <-> Ast {
+                N(n) <-> Ast::Num(n);
+            }
+            machine M {
+                tapes { x: Int }
+                rule inc { x: n => n + 1, }
+            }
+            law fn_law: forall x: Int. (x >= 0) ==> (f(x) > x);
+            law g_law: forall n: Int. G_parse([""]) is Option::None;
+            law m_step: forall [s1, s2] in M::steps. s2.tapes.x >= s1.tapes.x;
+            law m_step_init: forall n: Int. (n >= 0) ==> (M::run({ x: n }).last.tapes.x >= 0);
+            law m_runs: forall [s1, .., s2] in M::runs. s2.tapes.x >= s1.tapes.x;
+            law other_law: forall x: Int. x == x;
+            "#,
+        )
+        .expect("elaborate standing fixture");
+
+        let z3_row = |name: &str, status: &str| ProofLawRow {
+            case_id: "spec".to_owned(),
+            law_name: name.to_owned(),
+            discharge: None,
+            status: status.to_owned(),
+            detail: String::new(),
+        };
+        let lean_row = |name: &str, status: &str, zero_sorry: bool| ProofLeanRow {
+            case_id: "spec".to_owned(),
+            theorem_name: name.to_owned(),
+            domain: Vec::new(),
+            kind: "user-law".to_owned(),
+            status: status.to_owned(),
+            zero_sorry,
+        };
+
+        let z3_proved = vec![
+            z3_row("fn_law", "proved"),
+            z3_row("g_law", "proved"),
+            z3_row("m_step", "proved"),
+            z3_row("m_step_init", "proved"),
+            z3_row("other_law", "proved"),
+        ];
+        let z3_unknown = vec![z3_row("fn_law", "unknown")];
+        let lean_proved = vec![lean_row("fn_law", "proved", true)];
+
+        // LawAntecedent target: Proved iff cited law == waived law AND Z3 proved it;
+        // Lean-only or different Z3 law -> Connected; Runs law -> CheckedOnRuns; None/unknown -> Text.
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("fn_law"),
+                WaiverTarget::LawAntecedent("fn_law"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Proved
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("fn_law"),
+                WaiverTarget::LawAntecedent("fn_law"),
+                &z3_unknown,
+                &lean_proved,
+            ),
+            WaiverProofStanding::Connected
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("other_law"),
+                WaiverTarget::LawAntecedent("fn_law"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Connected
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("m_runs"),
+                WaiverTarget::LawAntecedent("m_runs"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::CheckedOnRuns
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                None,
+                WaiverTarget::LawAntecedent("fn_law"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Text
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("nonexistent"),
+                WaiverTarget::LawAntecedent("fn_law"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Text
+        );
+
+        // Fn, Grammar, Machine, and Fmt targets:
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("fn_law"),
+                WaiverTarget::Fn("f"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Proved
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("fn_law"),
+                WaiverTarget::Fn("f"),
+                &z3_unknown,
+                &lean_proved,
+            ),
+            WaiverProofStanding::Proved
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("g_law"),
+                WaiverTarget::Grammar {
+                    grammar: "G",
+                    symbol: None,
+                },
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Proved
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("m_step"),
+                WaiverTarget::Machine("M"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Proved
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("m_runs"),
+                WaiverTarget::Machine("M"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::CheckedOnRuns
+        );
+        // Host formatter waivers never reach Proved from World-1 Z3/Lean laws:
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("fn_law"),
+                WaiverTarget::Fmt,
+                &z3_proved,
+                &lean_proved,
+            ),
+            WaiverProofStanding::Connected
+        );
+        // Unscoped, Grammar with symbol, and Text/Connected on non-LawAntecedent targets:
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("other_law"),
+                WaiverTarget::Unscoped,
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Proved
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("g_law"),
+                WaiverTarget::Grammar {
+                    grammar: "G",
+                    symbol: Some("Ast"),
+                },
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Proved
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                Some("fn_law"),
+                WaiverTarget::Fn("f"),
+                &z3_unknown,
+                &[],
+            ),
+            WaiverProofStanding::Connected
+        );
+        assert_eq!(
+            classify_waiver_proof_standing(
+                &core,
+                None,
+                WaiverTarget::Machine("M"),
+                &z3_proved,
+                &[],
+            ),
+            WaiverProofStanding::Text
         );
     }
 }

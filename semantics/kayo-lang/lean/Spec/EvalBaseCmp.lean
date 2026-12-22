@@ -102,6 +102,7 @@ def __kayo_tag_Re : Re → Nat
   | .Alt _ _ => 13
   | .Star _ => 14
   | .Plus _ => 15
+  | .Rep _ _ _ => 16
 mutual
 def __kayo_cmp_Re (x y : Re) : Ordering :=
   match x with
@@ -121,6 +122,7 @@ def __kayo_cmp_Re (x y : Re) : Ordering :=
   | .Alt a0 a1 => match y with | .Alt b0 b1 => (match (__kayo_cmp_Re a0 b0) with | .eq => (__kayo_cmp_Re a1 b1) | o => o) | _ => compare 13 (__kayo_tag_Re y)
   | .Star a0 => match y with | .Star b0 => (__kayo_cmp_Re a0 b0) | _ => compare 14 (__kayo_tag_Re y)
   | .Plus a0 => match y with | .Plus b0 => (__kayo_cmp_Re a0 b0) | _ => compare 15 (__kayo_tag_Re y)
+  | .Rep a0 a1 a2 => match y with | .Rep b0 b1 b2 => (match (__kayo_cmp_Re a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o) | _ => compare 16 (__kayo_tag_Re y)
 termination_by structural x
 end
 instance : KayoCmp Re := ⟨__kayo_cmp_Re⟩
@@ -148,5 +150,43 @@ def __kayo_cmp_ReGroupHeader (x y : ReGroupHeader) : Ordering :=
 instance : KayoCmp ReGroupHeader := ⟨__kayo_cmp_ReGroupHeader⟩
 instance : BEq ReGroupHeader := ⟨fun x y => __kayo_cmp_ReGroupHeader x y == .eq⟩
 instance : KayoKeyOrd ReGroupHeader := ⟨fun x y => __kayo_cmp_ReGroupHeader x y == .lt⟩
+def __kayo_cmp_ReParseFrame (x y : ReParseFrame) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 => match y with | .mk b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp ReParseFrame := ⟨__kayo_cmp_ReParseFrame⟩
+instance : BEq ReParseFrame := ⟨fun x y => __kayo_cmp_ReParseFrame x y == .eq⟩
+instance : KayoKeyOrd ReParseFrame := ⟨fun x y => __kayo_cmp_ReParseFrame x y == .lt⟩
+def __kayo_cmp_ReParseState (x y : ReParseState) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (match (KayoCmp.kCmp a10 b10) with | .eq => (KayoCmp.kCmp a11 b11) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp ReParseState := ⟨__kayo_cmp_ReParseState⟩
+instance : BEq ReParseState := ⟨fun x y => __kayo_cmp_ReParseState x y == .eq⟩
+instance : KayoKeyOrd ReParseState := ⟨fun x y => __kayo_cmp_ReParseState x y == .lt⟩
+def __kayo_tag_ReParseStep : ReParseStep → Nat
+  | .More _ => 0
+  | .Done _ => 1
+def __kayo_cmp_ReParseStep (x y : ReParseStep) : Ordering :=
+  match x with
+  | .More a0 => match y with | .More b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_ReParseStep y)
+  | .Done a0 => match y with | .Done b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_ReParseStep y)
+instance : KayoCmp ReParseStep := ⟨__kayo_cmp_ReParseStep⟩
+instance : BEq ReParseStep := ⟨fun x y => __kayo_cmp_ReParseStep x y == .eq⟩
+instance : KayoKeyOrd ReParseStep := ⟨fun x y => __kayo_cmp_ReParseStep x y == .lt⟩
+def __kayo_cmp_ReStepState (x y : ReStepState) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp ReStepState := ⟨__kayo_cmp_ReStepState⟩
+instance : BEq ReStepState := ⟨fun x y => __kayo_cmp_ReStepState x y == .eq⟩
+instance : KayoKeyOrd ReStepState := ⟨fun x y => __kayo_cmp_ReStepState x y == .lt⟩
+def __kayo_tag_ReStepRes : ReStepRes → Nat
+  | .More _ => 0
+  | .Done _ => 1
+def __kayo_cmp_ReStepRes (x y : ReStepRes) : Ordering :=
+  match x with
+  | .More a0 => match y with | .More b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_ReStepRes y)
+  | .Done a0 => match y with | .Done b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_ReStepRes y)
+instance : KayoCmp ReStepRes := ⟨__kayo_cmp_ReStepRes⟩
+instance : BEq ReStepRes := ⟨fun x y => __kayo_cmp_ReStepRes x y == .eq⟩
+instance : KayoKeyOrd ReStepRes := ⟨fun x y => __kayo_cmp_ReStepRes x y == .lt⟩
 
 end KayoSpec

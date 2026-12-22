@@ -3,7 +3,7 @@
 //! `NativeLayer` (`A3`).
 
 use crate::lang::core_ir::{CoreMachine, CoreProgram};
-use crate::lang::core_ir::{Expr, FieldPat, Pat, TypeExpr, VarId, VariantKind};
+use crate::lang::core_ir::{CalleeTarget, Expr, FieldPat, Pat, TypeExpr, VarId, VariantKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Type lookup table built once from a sealed [`CoreProgram`].
@@ -26,6 +26,8 @@ pub struct TypeCtx {
     pub recursive_enums: BTreeSet<String>,
     /// Function signatures: `fn_name -> (param_types, ret_type, has_decreases)`.
     pub fns: BTreeMap<String, (Vec<TypeExpr>, TypeExpr, bool)>,
+    /// Per function, whether `__kayo_fn_<name>` takes each parameter as `&T`.
+    pub(super) by_ref: BTreeMap<String, Vec<bool>>,
     /// Query signatures: `query_name -> (param_types, ret_type)`.
     pub queries: BTreeMap<String, (Vec<TypeExpr>, TypeExpr)>,
     /// Hook op signatures: `(hook_name, op_name) -> (param_types, ret_type)`.
@@ -70,6 +72,7 @@ impl TypeCtx {
             enum_structs: BTreeMap::new(),
             recursive_enums: BTreeSet::new(),
             fns: BTreeMap::new(),
+            by_ref: BTreeMap::new(),
             queries: BTreeMap::new(),
             hooks: BTreeMap::new(),
             laws: BTreeMap::new(),
@@ -123,6 +126,25 @@ impl TypeCtx {
             ctx.machines.insert(m.name.clone(), m.clone());
         }
         ctx
+    }
+
+    /// Whether `__kayo_fn_<name>` takes parameter `index` as `&T`.
+    pub(super) fn param_by_ref(&self, name: &str, index: usize) -> bool {
+        self.by_ref
+            .get(name)
+            .and_then(|params| params.get(index))
+            .is_some_and(|by_ref| *by_ref)
+    }
+
+    /// Whether the emitted call of `callee` takes argument `index` as `&T`.
+    pub(super) fn call_borrows_arg(
+        &self,
+        callee: &str,
+        target: &CalleeTarget,
+        index: usize,
+    ) -> bool {
+        matches!(target, CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. })
+            && self.param_by_ref(callee, index)
     }
 
     fn register_data_decls(&mut self, core: &CoreProgram) {

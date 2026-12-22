@@ -1,0 +1,4 @@
+// Refusal: `List::fold` missing its callback argument (`ctor-arity-mismatch`).
+fn f() -> Int {
+    List::fold([1, 2], 0)
+}

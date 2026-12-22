@@ -1,0 +1,8 @@
+enum E<T> {
+    A(U8),
+    B(T),
+}
+
+fn f() -> E<Int> {
+    E::A(true)
+}
