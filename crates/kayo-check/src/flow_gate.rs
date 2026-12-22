@@ -2386,15 +2386,6 @@ impl FlowConfig {
         Self::load_with_provider(manifest_path, None, None)
     }
 
-    /// Loads and resolves a flow manifest from disk, supplying an optional CAS directory for
-    /// in-memory derived boundary/owed/ruled evaluation (`[boundary] derived = true`).
-    ///
-    /// # Errors
-    /// Returns [`CheckError`] on I/O, TOML decode, or malformed ruling/ledger errors.
-    pub fn load_with_cas(manifest_path: &Path, cas_dir: Option<&Path>) -> Result<Self, CheckError> {
-        Self::load_with_provider(manifest_path, cas_dir, None)
-    }
-
     /// Loads and resolves a flow manifest from disk with an optional CAS directory and
     /// corpus-specific [`FlowDerivationProvider`].
     ///
@@ -2418,19 +2409,6 @@ impl FlowConfig {
     /// Returns [`CheckError`] on TOML decode, case loading, or ledger parsing errors.
     pub fn from_toml_str(content: &str, manifest_dir: &Path) -> Result<Self, CheckError> {
         Self::from_toml_str_with_provider(content, manifest_dir, None, None)
-    }
-
-    /// Parses a flow manifest string using `manifest_dir` as the base for relative paths and an
-    /// optional CAS directory for derived boundary/owed/ruled computation.
-    ///
-    /// # Errors
-    /// Returns [`CheckError`] on TOML decode, case loading, or ledger parsing errors.
-    pub fn from_toml_str_with_cas(
-        content: &str,
-        manifest_dir: &Path,
-        cas_dir: Option<&Path>,
-    ) -> Result<Self, CheckError> {
-        Self::from_toml_str_with_provider(content, manifest_dir, cas_dir, None)
     }
 
     /// Parses a flow manifest string using `manifest_dir` as the base for relative paths, an

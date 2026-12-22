@@ -795,13 +795,12 @@ fn lang_error_to_diagnostic(src: &str, err: &LangError) -> IdeDiagnostic {
     );
     let slug = err.refusal_code().unwrap_or("parse-error");
     let doc = lookup_diagnostic(slug);
-    let code = doc.map_or_else(|| slug.to_owned(), |d| d.code.to_owned());
     IdeDiagnostic {
         range,
         severity: IdeSeverity::Error,
-        code: Some(code),
+        code: Some(slug.to_owned()),
         message: err.to_string(),
-        hint: doc.map(|d| format!("{} — run `kayo explain {}`", d.summary, d.code)),
+        hint: doc.map(|d| format!("{} — run `kayo explain {slug}`", d.summary)),
         fix: None,
     }
 }

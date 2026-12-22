@@ -49,11 +49,9 @@ pub use lockfile::{
     LockVerdictEntry, Lockfile, ReachableAssumptions,
 };
 pub use model::{
-    ArtifactStore, CHECK_SUMMARY_SCHEMA, CHECK_SUMMARY_SCHEMA_VERSION, CaseId, CheckDefinition,
-    CheckError, CheckEvidence, CheckSummary, EvaluatorId, EvaluatorMismatch, JudgeMode,
-    JudgePolicy, MetamorphicRelation, MutantOutcome, ProjectedValue, Projection, ProjectionKind,
-    PropertyCheck, PropertyEvidence, PropertyViolation, RunArtifact, SpecId, Verdict, VerdictKind,
-    evaluate_check, evaluate_property, gate_passed,
+    ArtifactStore, CHECK_SUMMARY_SCHEMA, CHECK_SUMMARY_SCHEMA_VERSION, CaseId, CheckError,
+    CheckSummary, EvaluatorId, MutantOutcome, RunArtifact, SpecId, Verdict, VerdictKind,
+    gate_passed,
 };
 pub use mutation::{
     DEFAULT_MUTATION_FILE, MutationCatalog, MutationCatalogStats, MutationEdit,

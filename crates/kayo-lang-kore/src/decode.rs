@@ -12,7 +12,7 @@
 
 use kayo_lang_core::lang::core_ir::IntWidth;
 use kayo_lang_core::lang::u256::KayoU256;
-use kayo_lang_eval::lang::core_eval::Val;
+use kayo_lang_core::lang::val::Val;
 use kayo_kore::{Pattern, Sort};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

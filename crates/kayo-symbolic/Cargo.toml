@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Native symbolic KORE execution, matching, simplification, Z3 SMT integration, and confluence engine"
+description = "Native symbolic KORE execution, matching, simplification, and Z3 SMT integration"
 
 [features]
 default = []

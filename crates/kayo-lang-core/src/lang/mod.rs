@@ -54,8 +54,8 @@ use check::check_and_elaborate;
 use core_ir::CoreProgram;
 pub use diagnostics::{
     DIAGNOSTIC_CATALOG, DiagnosticCategory, DiagnosticDoc, DiagnosticPhase, StructuredDiagnostic,
-    all_diagnostics, lookup_diagnostic, render_lang_error, static_refusal_codes,
-    suggest_similar_codes,
+    all_diagnostics, lookup_diagnostic, lookup_diagnostic_family, render_lang_error,
+    static_refusal_codes, suggest_similar_codes,
 };
 use parser::parse_program;
 pub use span::{DiagnosticContext, DiagnosticLabel, LangError, Span};

@@ -10,7 +10,6 @@ description = "kayo-lang SymbolicLayer: sealed Core-IR to self-validated KORE lo
 [dependencies]
 kayo-kore = { workspace = true }
 kayo-lang-core = { workspace = true }
-kayo-lang-eval = { workspace = true }
 kayo-native-rt = { workspace = true }
 kayo-par = { workspace = true }
 serde_json = { workspace = true }

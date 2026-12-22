@@ -2499,12 +2499,6 @@ pub fn try_skip_grammar_trivia(src: &str, mut pos: usize) -> Result<usize, Trivi
     Ok(pos)
 }
 
-/// Advance `pos` past leading ASCII whitespace and `//` / `/* ... */` comments.
-#[must_use]
-pub fn skip_grammar_trivia(src: &str, pos: usize) -> usize {
-    try_skip_grammar_trivia(src, pos).unwrap_or(src.len())
-}
-
 /// Match the longest prefix of `rest` accepted by `spec.pattern` using a compiled deterministic
 /// [`TokenDfa`], returning its byte length.
 #[must_use]

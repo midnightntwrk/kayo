@@ -18,5 +18,6 @@ pub use lang::{
     all_diagnostics, build_spec_component_bytes, compile_path, compile_project_or_path,
     compile_spec, elaborate_project_or_path, elaborate_project_or_path_for_check, elaborate_spec,
     emit_editor_bundles_for_path, emit_spec_path_to_dir, emit_wit_for_path, eval_spec,
-    lookup_diagnostic, render_lang_error, static_refusal_codes, suggest_similar_codes,
+    lookup_diagnostic, lookup_diagnostic_family, render_lang_error, static_refusal_codes,
+    suggest_similar_codes,
 };

@@ -1132,6 +1132,9 @@ impl<'a> Lowerer<'a> {
         cx: &Cx,
     ) -> String {
         let Some(args) = args else {
+            if STDLIB_NS.contains(&ns) {
+                return rf("unknown-qual-call");
+            }
             return format!("VCtor({}, {}, LNil())", lit_str(ns), lit_str(op));
         };
 
@@ -2769,6 +2772,16 @@ impl<'a> Lowerer<'a> {
                 "QMiss({}, op, as) => {} @30",
                 lit_str(&h.name),
                 rf("hook-unbound")
+            ));
+        }
+        for ns in STDLIB_NS {
+            if hooks.iter().any(|h| h.name == ns) {
+                continue;
+            }
+            self.eq(&format!(
+                "QMiss({}, op, as) => {} @30",
+                lit_str(ns),
+                rf("invalid-builtin-arguments")
             ));
         }
         self.eq(super::prelude::CONSTRUCTOR_FALLBACK);

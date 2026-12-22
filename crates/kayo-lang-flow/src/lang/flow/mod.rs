@@ -3675,6 +3675,40 @@ bogus_key = true
     }
 
     #[test]
+    fn kayo_lang_program_numeric_prefixes_are_unique() {
+        const LEGACY_DUPLICATE_PREFIXES: &[&str] = &["140", "225", "226", "227", "228", "229", "230"];
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest = super::KayoFlowManifest::load(&root.join("semantics/kayo-lang/hillclimb.toml"))
+            .expect("semantics/kayo-lang/hillclimb.toml must load");
+        let mut owners: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for prog in &manifest.program {
+            let digits = prog
+                .id
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(prog.id.len());
+            if digits > 0 {
+                owners.entry(&prog.id[..digits]).or_default().push(&prog.id);
+            }
+        }
+        for (prefix, ids) in &owners {
+            if ids.len() > 1 {
+                assert!(
+                    LEGACY_DUPLICATE_PREFIXES.contains(prefix),
+                    "numeric prefix `{prefix}` is shared by {ids:?}; every new [[program]] needs a fresh prefix"
+                );
+                assert_eq!(ids.len(), 2, "legacy prefix `{prefix}` gained another program: {ids:?}");
+            }
+        }
+        for prefix in LEGACY_DUPLICATE_PREFIXES {
+            assert!(
+                owners.get(prefix).is_some_and(|ids| ids.len() == 2),
+                "legacy prefix `{prefix}` is no longer duplicated; remove it from LEGACY_DUPLICATE_PREFIXES"
+            );
+        }
+    }
+
+    #[test]
     fn load_mutations_toml_rejects_empty_ambiguous_noop_and_duplicate_entries() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let kayo_muts = super::load_mutations_toml(

@@ -2330,34 +2330,6 @@ impl NativeSymbolicEngine {
         self.external_hooks.as_ref()
     }
 
-    /// Returns a cloned engine bound to `patched` that shares this engine's normal-form cache
-    /// Returns a cloned engine bound to `patched` backed by a copy-on-write child
-    /// [`BucketTaggedNormalFormCache`] containing ONLY baseline entries unaffected by
-    /// `touched_buckets` (never mutating the parent cache or leaking across sibling mutants).
-    #[must_use]
-    pub fn with_patched_theory(
-        &self,
-        patched: Arc<NativeTheory>,
-        touched_buckets: &[ConsultedBucket],
-    ) -> Self {
-        let child_cache = {
-            let guard = self
-                .normal_form_cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            guard.fork_invalidated_for_theory(touched_buckets, patched.definition_digest)
-        };
-        let smt_decider = build_smt_decider(&patched, &self.config).ok().flatten();
-        Self {
-            theory: patched,
-            config: Arc::clone(&self.config),
-            normal_form_cache: Arc::new(Mutex::new(child_cache)),
-            smt_decider,
-            external_hooks: self.external_hooks.clone(),
-            aliases: Arc::clone(&self.aliases),
-        }
-    }
-
     /// Borrows the compiled [`NativeTheory`] backing this engine.
     #[must_use]
     pub const fn theory(&self) -> &Arc<NativeTheory> {
@@ -4986,9 +4958,7 @@ mod tests {
     }
 
     #[test]
-    fn cow_patched_theory_cache_isolates_mutants_and_run_to_text_matches_run() {
-        use std::sync::Arc;
-
+    fn run_to_text_matches_run() {
         use crate::SearchMode;
 
         let def = parse_definition(SAMPLE_DEFINITION).expect("sample definition parses");
@@ -5009,28 +4979,6 @@ mod tests {
             .expect("base simplify");
         assert_eq!(base.normal_form_cache().lock().expect("lock").len(), 1);
 
-        // Fork a CoW patched engine touching `inc`: parent cache must remain intact!
-        let inc_sym = base
-            .theory()
-            .symbol_table
-            .symbol_by_name("inc")
-            .expect("inc symbol");
-        let child = base.with_patched_theory(
-            Arc::clone(base.theory()),
-            &[ConsultedBucket::new(TheoryKind::Function, inc_sym.id().raw(), 50)],
-        );
-        assert_eq!(
-            base.normal_form_cache().lock().expect("lock").len(),
-            1,
-            "parent cache must not be mutated by child fork"
-        );
-        assert_eq!(
-            child.normal_form_cache().lock().expect("lock").len(),
-            0,
-            "child cache must drop touched bucket"
-        );
-
-        // `run_to_text` streams identical KORE text to `run()`.
         let req = RunRequest {
             initial: inc_five,
             search_mode: SearchMode::SinglePath,

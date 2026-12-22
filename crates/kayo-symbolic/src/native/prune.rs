@@ -1,26 +1,19 @@
 //! Sound dependency-tracked pruning decisions and bucket-tagged normal-form memo reuse.
 
 use std::hash::{Hash, Hasher};
-use std::ops::ControlFlow;
 
 use kayo_kore::ContentDigest;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 
 use crate::native::index::{CompiledRule, WILDCARD_HEAD_SYMBOL_INDEX};
-use crate::native::patch::TheoryRuleEdit;
 use crate::native::rewrite::NativeTheory;
-use crate::native::symbol::{Symbol, SymbolFlags, SymbolId};
+use crate::native::symbol::SymbolId;
 use crate::native::term::{Term, TermKind};
-use crate::request::{ConsultedBucket, EvalTrace, ReadingPolicy, TheoryKind};
+use crate::request::{ConsultedBucket, ReadingPolicy, TheoryKind};
 
 /// Default maximum entry count for [`BucketTaggedNormalFormCache`].
 pub const DEFAULT_NORMAL_FORM_CACHE_CAPACITY: usize = 16_384;
-
-const TRACKED_PROPERTY_FLAGS: SymbolFlags = SymbolFlags::TOTAL
-    .union(SymbolFlags::FUNCTIONAL)
-    .union(SymbolFlags::INJECTIVE)
-    .union(SymbolFlags::CEIL_FREE);
 
 /// Whether a [`DependencyTrace`] captured every symbol-property read made during its run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,67 +40,6 @@ pub struct DependencyTrace {
     /// Completeness of the symbol-property access recording above.
     #[serde(default)]
     pub symbol_access: SymbolAccessRecording,
-}
-
-impl DependencyTrace {
-    /// Creates an empty dependency trace.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            consulted_buckets: Vec::new(),
-            accessed_total_symbols: Vec::new(),
-            accessed_functional_symbols: Vec::new(),
-            smt_queries: 0,
-            symbol_access: SymbolAccessRecording::NotRecorded,
-        }
-    }
-
-    /// Builds a dependency trace seeded from an [`EvalTrace`] and observed SMT query count.
-    ///
-    /// The evaluator does not instrument symbol-property reads, so the result is
-    /// [`SymbolAccessRecording::NotRecorded`].
-    #[must_use]
-    pub fn from_eval_trace(trace: &EvalTrace, smt_queries: u64) -> Self {
-        Self {
-            consulted_buckets: trace.consulted_buckets.clone(),
-            accessed_total_symbols: Vec::new(),
-            accessed_functional_symbols: Vec::new(),
-            smt_queries,
-            symbol_access: SymbolAccessRecording::NotRecorded,
-        }
-    }
-
-    /// Records a pre-narrowing [`ConsultedBucket`] consulted during rule lookup.
-    pub fn record_consulted_bucket(&mut self, bucket: ConsultedBucket) {
-        if !self.consulted_buckets.contains(&bucket) {
-            self.consulted_buckets.push(bucket);
-        }
-    }
-
-    /// Adds `count` to the observed SMT query counter.
-    pub const fn record_smt_queries(&mut self, count: u64) {
-        self.smt_queries = self.smt_queries.saturating_add(count);
-    }
-
-    /// Instrumented accessor for `Symbol::is_total`, recording `symbol.id()` before returning.
-    #[must_use]
-    pub fn query_symbol_is_total(&mut self, symbol: &Symbol) -> bool {
-        let id = symbol.id();
-        if !self.accessed_total_symbols.contains(&id) {
-            self.accessed_total_symbols.push(id);
-        }
-        symbol.is_total()
-    }
-
-    /// Instrumented accessor for `Symbol::is_functional`, recording `symbol.id()` before returning.
-    #[must_use]
-    pub fn query_symbol_is_functional(&mut self, symbol: &Symbol) -> bool {
-        let id = symbol.id();
-        if !self.accessed_functional_symbols.contains(&id) {
-            self.accessed_functional_symbols.push(id);
-        }
-        symbol.is_functional()
-    }
 }
 
 /// Summary of a theory edit used by [`decide_prune`] to fail closed on every soundness edge case.
@@ -311,128 +243,39 @@ fn head_symbol_name(mut term: &Term) -> Option<&str> {
     }
 }
 
-/// Builds a sound [`TheoryEditSummary`] describing how `edits` impact `base`.
-#[must_use]
-pub fn summarize_theory_edits(
-    base: &NativeTheory,
-    edits: &[TheoryRuleEdit],
-) -> TheoryEditSummary {
-    let mut acc = EditSummaryAccumulator::default();
-    for edit in edits {
-        acc.record_edit(base, edit);
-    }
-    acc.finish()
-}
-
 #[derive(Default)]
 struct EditSummaryAccumulator {
     touched_set: FxHashSet<ConsultedBucket>,
-    changed_props_set: FxHashSet<SymbolId>,
     added_to_equation_free_constructor: bool,
     added_wildcard_catch_all: bool,
     edited_smt_lemma: bool,
 }
 
 impl EditSummaryAccumulator {
-    fn record_edit(&mut self, base: &NativeTheory, edit: &TheoryRuleEdit) {
-        match edit {
-            TheoryRuleEdit::Replace {
-                rule_id,
-                replacement,
-            } => {
-                if let Some(existing) = base.rule(*rule_id) {
-                    self.touched_set.insert(rule_bucket(existing));
-                    if existing.theory == TheoryKind::Predicate {
-                        self.edited_smt_lemma = true;
-                    }
-                }
-                self.inspect_rule(base, replacement);
-            }
-            TheoryRuleEdit::Remove { rule_id } => {
-                if let Some(existing) = base.rule(*rule_id) {
-                    self.touched_set.insert(rule_bucket(existing));
-                    if existing.theory == TheoryKind::Predicate {
-                        self.edited_smt_lemma = true;
-                    }
-                }
-            }
-            TheoryRuleEdit::Add(rule) => {
-                self.inspect_rule(base, rule);
-            }
-        }
-    }
-
-    fn inspect_rule(&mut self, base: &NativeTheory, rule: &CompiledRule) {
-        self.touched_set.insert(rule_bucket(rule));
-        if rule.theory == TheoryKind::Predicate {
-            self.edited_smt_lemma = true;
-        }
-        if rule.head_symbol.is_none() {
-            self.added_wildcard_catch_all = true;
-        } else if let Some(head_id) = rule.head_symbol
-            && rule.theory != TheoryKind::Rewrite
-            && let Some(sym) = base.symbol_table.symbol(head_id)
-            && sym.is_constructor()
-            && !sym.is_function()
-            && base.equation_index.bucket(rule.theory, Some(head_id)).is_none()
-        {
-            self.added_to_equation_free_constructor = true;
-        }
-
-        let mut scan = |term: &Term| {
-            if let TermKind::Application { symbol, .. } = term.kind()
-                && let Some(base_sym) = base
-                    .symbol_table
-                    .symbol(symbol.id())
-                    .filter(|s| s.name() == symbol.name())
-                    .or_else(|| base.symbol_table.symbol_by_name(symbol.name()))
-                && (base_sym.flags() & TRACKED_PROPERTY_FLAGS)
-                    != (symbol.flags() & TRACKED_PROPERTY_FLAGS)
-            {
-                self.changed_props_set.insert(base_sym.id());
-            }
-            ControlFlow::Continue(())
-        };
-        let _ = rule.lhs.visit_terms(&mut scan);
-        let _ = rule.rhs.visit_terms(&mut scan);
-        let _ = rule.requires.visit_terms(&mut scan);
-        let _ = rule.ensures.visit_terms(&mut scan);
-    }
-
     fn finish(self) -> TheoryEditSummary {
         let mut touched_buckets: Vec<ConsultedBucket> = self.touched_set.into_iter().collect();
         touched_buckets.sort();
-        let mut changed_symbol_properties: Vec<SymbolId> =
-            self.changed_props_set.into_iter().collect();
-        changed_symbol_properties.sort_unstable();
 
         TheoryEditSummary {
             touched_buckets,
             added_to_equation_free_constructor: self.added_to_equation_free_constructor,
             added_wildcard_catch_all: self.added_wildcard_catch_all,
             edited_smt_lemma: self.edited_smt_lemma,
-            changed_symbol_properties,
+            changed_symbol_properties: Vec::new(),
         }
     }
-}
-
-fn rule_bucket(rule: &CompiledRule) -> ConsultedBucket {
-    let head = rule
-        .head_symbol
-        .map_or(WILDCARD_HEAD_SYMBOL_INDEX, SymbolId::raw);
-    ConsultedBucket::new(rule.theory, head, u64::from(rule.effective_priority().raw()))
 }
 
 #[derive(Clone, Debug)]
 struct NormalFormCacheKey {
     cached_hash: u64,
-    theory_digest: Option<ContentDigest>,
+    theory_digest: ContentDigest,
     term: Term,
     policy: ReadingPolicy,
 }
 
 impl NormalFormCacheKey {
-    fn new(theory_digest: Option<ContentDigest>, term: Term, policy: ReadingPolicy) -> Self {
+    fn new(theory_digest: ContentDigest, term: Term, policy: ReadingPolicy) -> Self {
         let mut hasher = FxHasher::default();
         theory_digest.hash(&mut hasher);
         term.cached_hash().hash(&mut hasher);
@@ -492,8 +335,7 @@ struct CachedNormalForm {
 ///
 /// Entries are keyed by `(theory_digest, Term, ReadingPolicy)` using `Term`'s cached `u64` hash
 /// and `Term::ptr_eq` fast path, and tagged with the pre-narrowing [`ConsultedBucket`]s consulted
-/// during simplification so [`Self::invalidate_buckets`] or [`Self::fork_invalidated_for_theory`]
-/// drops ONLY affected entries without mutating shared parent caches.
+/// during simplification so [`Self::invalidate_buckets`] drops ONLY affected entries.
 #[derive(Clone, Debug)]
 pub struct BucketTaggedNormalFormCache {
     max_entries: usize,
@@ -534,33 +376,6 @@ impl BucketTaggedNormalFormCache {
         self.entries.is_empty()
     }
 
-    /// Returns the configured maximum entry capacity.
-    #[must_use]
-    pub const fn capacity(&self) -> usize {
-        self.max_entries
-    }
-
-    /// Looks up the cached normal form for `(term, policy)` (untagged theory digest).
-    #[must_use]
-    pub fn lookup(&self, term: &Term, policy: ReadingPolicy) -> Option<&Term> {
-        let key = NormalFormCacheKey::new(None, term.clone(), policy);
-        self.entries.get(&key).map(|entry| &entry.normal_form)
-    }
-
-    /// Looks up both the cached normal form and its consulted dependency buckets for
-    /// `(term, policy)` (untagged theory digest).
-    #[must_use]
-    pub fn lookup_with_buckets(
-        &self,
-        term: &Term,
-        policy: ReadingPolicy,
-    ) -> Option<(&Term, &[ConsultedBucket])> {
-        let key = NormalFormCacheKey::new(None, term.clone(), policy);
-        self.entries
-            .get(&key)
-            .map(|entry| (&entry.normal_form, entry.consulted_buckets.as_ref()))
-    }
-
     /// Looks up a theory-digest-keyed cached normal form with full `(polls, memory, coverage)`
     /// replay metadata.
     #[must_use]
@@ -570,7 +385,7 @@ impl BucketTaggedNormalFormCache {
         term: &Term,
         policy: ReadingPolicy,
     ) -> Option<CachedNormalFormHit<'_>> {
-        let key = NormalFormCacheKey::new(Some(theory_digest), term.clone(), policy);
+        let key = NormalFormCacheKey::new(theory_digest, term.clone(), policy);
         self.entries.get(&key).map(|entry| CachedNormalFormHit {
             normal_form: &entry.normal_form,
             consulted_buckets: entry.consulted_buckets.as_ref(),
@@ -578,26 +393,6 @@ impl BucketTaggedNormalFormCache {
             polls: entry.polls,
             allocated_bytes: entry.allocated_bytes,
         })
-    }
-
-    /// Inserts `(normal_form, consulted_buckets)` keyed by `(term, policy)`.
-    pub fn insert(
-        &mut self,
-        term: Term,
-        policy: ReadingPolicy,
-        normal_form: Term,
-        consulted_buckets: Box<[ConsultedBucket]>,
-    ) {
-        self.insert_inner(
-            None,
-            term,
-            policy,
-            normal_form,
-            consulted_buckets,
-            Box::new([]),
-            0,
-            0,
-        );
     }
 
     /// Inserts a theory-digest-keyed normal form with full `(polls, memory, coverage)` replay
@@ -609,33 +404,6 @@ impl BucketTaggedNormalFormCache {
     pub fn insert_for_theory(
         &mut self,
         theory_digest: ContentDigest,
-        term: Term,
-        policy: ReadingPolicy,
-        normal_form: Term,
-        consulted_buckets: Box<[ConsultedBucket]>,
-        hit_rules: Box<[u32]>,
-        polls: u64,
-        allocated_bytes: u64,
-    ) {
-        self.insert_inner(
-            Some(theory_digest),
-            term,
-            policy,
-            normal_form,
-            consulted_buckets,
-            hit_rules,
-            polls,
-            allocated_bytes,
-        );
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal insertion helper backing both insert and insert_for_theory"
-    )]
-    fn insert_inner(
-        &mut self,
-        theory_digest: Option<ContentDigest>,
         term: Term,
         policy: ReadingPolicy,
         normal_form: Term,
@@ -663,30 +431,6 @@ impl BucketTaggedNormalFormCache {
         );
     }
 
-    /// Returns a copy-on-write child cache containing ONLY entries unaffected by `touched`,
-    /// re-keyed under `target_theory_digest` so parallel mutants reuse unaffected baseline entries
-    /// without mutating or leaking into sibling caches.
-    #[must_use]
-    pub fn fork_invalidated_for_theory(
-        &self,
-        touched: &[ConsultedBucket],
-        target_theory_digest: ContentDigest,
-    ) -> Self {
-        let mut child = FxHashMap::default();
-        for (key, entry) in &self.entries {
-            if !touched.is_empty() && buckets_intersect(&entry.consulted_buckets, touched) {
-                continue;
-            }
-            let rekeyed =
-                NormalFormCacheKey::new(Some(target_theory_digest), key.term.clone(), key.policy);
-            child.insert(rekeyed, entry.clone());
-        }
-        Self {
-            max_entries: self.max_entries,
-            entries: child,
-        }
-    }
-
     /// Invalidates ONLY cached normal forms whose consulted buckets intersect `touched`,
     /// returning the number of removed entries.
     pub fn invalidate_buckets(&mut self, touched: &[ConsultedBucket]) -> usize {
@@ -698,17 +442,12 @@ impl BucketTaggedNormalFormCache {
             .retain(|_, entry| !buckets_intersect(&entry.consulted_buckets, touched));
         before.saturating_sub(self.entries.len())
     }
-
-    /// Removes all cached entries, returning the number of cleared entries.
-    pub fn clear(&mut self) -> usize {
-        let removed = self.entries.len();
-        self.entries.clear();
-        removed
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use kayo_kore::digest_bytes;
+
     use super::{
         BucketTaggedNormalFormCache, DependencyTrace, PruneDecision, PruneRerunReason,
         SymbolAccessRecording, TheoryEditSummary, decide_prune,
@@ -744,11 +483,17 @@ mod tests {
             None,
         );
 
-        let mut trace = DependencyTrace::new();
-        trace.record_consulted_bucket(ConsultedBucket::new(TheoryKind::Function, sym_f.id().raw(), 50));
-        assert!(trace.query_symbol_is_total(&sym_f));
-        assert!(trace.query_symbol_is_functional(&sym_g));
-        trace.record_smt_queries(2);
+        let trace = DependencyTrace {
+            consulted_buckets: vec![ConsultedBucket::new(
+                TheoryKind::Function,
+                sym_f.id().raw(),
+                50,
+            )],
+            accessed_total_symbols: vec![sym_f.id()],
+            accessed_functional_symbols: vec![sym_g.id()],
+            smt_queries: 2,
+            symbol_access: SymbolAccessRecording::NotRecorded,
+        };
 
         // Disjoint edit -> ReuseBaseline
         let disjoint_edit = TheoryEditSummary {
@@ -852,7 +597,7 @@ mod tests {
 
         let trace = DependencyTrace {
             consulted_buckets: vec![ConsultedBucket::new(TheoryKind::Function, sym_f.id().raw(), 50)],
-            ..DependencyTrace::new()
+            ..DependencyTrace::default()
         };
         assert_eq!(trace.symbol_access, SymbolAccessRecording::NotRecorded);
         let edit = TheoryEditSummary {
@@ -861,12 +606,6 @@ mod tests {
         };
         assert_eq!(
             decide_prune(&trace, &edit),
-            PruneDecision::MustRerun(PruneRerunReason::SymbolAccessUntracked)
-        );
-
-        let from_eval = DependencyTrace::from_eval_trace(&crate::request::EvalTrace::default(), 0);
-        assert_eq!(
-            decide_prune(&from_eval, &edit),
             PruneDecision::MustRerun(PruneRerunReason::SymbolAccessUntracked)
         );
     }
@@ -919,7 +658,7 @@ mod tests {
                 head_at_60,
                 ConsultedBucket::new(TheoryKind::Rewrite, WILDCARD_HEAD_SYMBOL_INDEX, 60),
             ],
-            ..DependencyTrace::new()
+            ..DependencyTrace::default()
         };
         let edit = TheoryEditSummary {
             touched_buckets: vec![head_at_60],
@@ -946,31 +685,42 @@ mod tests {
         let bucket_f = ConsultedBucket::new(TheoryKind::Function, sym_f.id().raw(), 50);
         let bucket_g = ConsultedBucket::new(TheoryKind::Function, sym_g.id().raw(), 50);
 
+        let digest = digest_bytes(b"prune-cache-test-theory");
+        let lookup = |cache: &BucketTaggedNormalFormCache, term: &Term, policy| {
+            cache
+                .lookup_for_theory(digest, term, policy)
+                .map(|hit| hit.normal_form.clone())
+        };
+
         let mut cache = BucketTaggedNormalFormCache::new();
-        cache.insert(
-            f_call.clone(),
-            ReadingPolicy::strict(),
-            nf_f.clone(),
-            Box::new([bucket_f]),
-        );
-        cache.insert(
-            g_call.clone(),
-            ReadingPolicy::strict(),
-            nf_g.clone(),
-            Box::new([bucket_g]),
-        );
+        for (call, nf, bucket) in [(&f_call, &nf_f, bucket_f), (&g_call, &nf_g, bucket_g)] {
+            cache.insert_for_theory(
+                digest,
+                call.clone(),
+                ReadingPolicy::strict(),
+                nf.clone(),
+                Box::new([bucket]),
+                Box::new([]),
+                0,
+                0,
+            );
+        }
 
         assert_eq!(cache.len(), 2);
-        assert_eq!(cache.lookup(&f_call, ReadingPolicy::strict()), Some(&nf_f));
-        assert_eq!(cache.lookup(&g_call, ReadingPolicy::strict()), Some(&nf_g));
-        assert_eq!(cache.lookup(&f_call, ReadingPolicy::strict_abort_open()), None);
+        assert_eq!(lookup(&cache, &f_call, ReadingPolicy::strict()), Some(nf_f));
+        assert_eq!(lookup(&cache, &g_call, ReadingPolicy::strict()), Some(nf_g.clone()));
+        assert_eq!(lookup(&cache, &f_call, ReadingPolicy::strict_abort_open()), None);
+        assert!(
+            cache
+                .lookup_for_theory(digest_bytes(b"other-theory"), &f_call, ReadingPolicy::strict())
+                .is_none()
+        );
 
-        // Editing bucket_f invalidates ONLY f_call, leaving g_call warm for cross-mutant reuse.
         let invalidated = cache.invalidate_buckets(&[bucket_f]);
         assert_eq!(invalidated, 1);
         assert_eq!(cache.len(), 1);
-        assert_eq!(cache.lookup(&f_call, ReadingPolicy::strict()), None);
-        assert_eq!(cache.lookup(&g_call, ReadingPolicy::strict()), Some(&nf_g));
+        assert_eq!(lookup(&cache, &f_call, ReadingPolicy::strict()), None);
+        assert_eq!(lookup(&cache, &g_call, ReadingPolicy::strict()), Some(nf_g));
     }
 
     #[test]
@@ -998,7 +748,7 @@ mod tests {
                 sym_f.id().raw(),
                 50,
             )],
-            ..DependencyTrace::new()
+            ..DependencyTrace::default()
         };
         assert_eq!(
             decide_prune(&matched_trace, &owise_edit),
@@ -1012,7 +762,7 @@ mod tests {
                 ConsultedBucket::new(TheoryKind::Function, sym_f.id().raw(), 50),
                 ConsultedBucket::new(TheoryKind::Function, sym_f.id().raw(), EXHAUSTED_PRIORITY),
             ],
-            ..DependencyTrace::new()
+            ..DependencyTrace::default()
         };
         assert_eq!(
             decide_prune(&stuck_trace, &owise_edit),

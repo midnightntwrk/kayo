@@ -1010,7 +1010,6 @@ version = "0.1.0"
 dependencies = [
  "kayo-kore",
  "kayo-lang-core",
- "kayo-lang-eval",
  "kayo-native-rt",
  "kayo-par",
  "serde_json",
