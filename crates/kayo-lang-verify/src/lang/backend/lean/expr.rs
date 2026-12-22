@@ -1962,48 +1962,9 @@ impl<'a> LeanEmitCtx<'a> {
             } else {
                 self.operand(&mut lets, "arg", a, expected)
             };
-            let projected = self.maybe_project_refined_trace(&av, expected, actual_ty.as_ref());
-            vars.push(projected);
+            vars.push(av);
         }
         (lets, vars)
-    }
-
-    fn maybe_project_refined_trace(
-        &self,
-        var: &str,
-        expected: Option<&TypeExpr>,
-        actual: Option<&TypeExpr>,
-    ) -> String {
-        if let (Some(TypeExpr::Trace(exp_m)), Some(TypeExpr::Trace(act_m))) = (expected, actual)
-            && let (TypeExpr::Named(base_name, _), TypeExpr::Named(child_name, _)) =
-                (exp_m.as_ref(), act_m.as_ref())
-            && base_name != child_name
-        {
-            let mut chain: Vec<&str> = Vec::new();
-            let mut cur = child_name.as_str();
-            let mut visited = BTreeSet::new();
-            while cur != base_name.as_str() && visited.insert(cur) {
-                let Some(parent) = self
-                    .types
-                    .machines
-                    .get(cur)
-                    .and_then(|m| m.refines.as_deref())
-                else {
-                    chain.clear();
-                    break;
-                };
-                chain.push(cur);
-                cur = parent;
-            }
-            if cur == base_name.as_str() && !chain.is_empty() {
-                let mut expr = var.to_owned();
-                for step in chain {
-                    expr = format!("({step}_into_base {expr})");
-                }
-                return expr;
-            }
-        }
-        var.to_owned()
     }
 
     fn emit_quantifier(

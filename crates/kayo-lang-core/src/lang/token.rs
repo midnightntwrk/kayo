@@ -50,16 +50,10 @@ pub enum TokenKind {
     KwMachine,
     /// `effect`
     KwEffect,
-    /// `refines`
-    KwRefines,
     /// `emits`
     KwEmits,
     /// `rule`
     KwRule,
-    /// `override`
-    KwOverride,
-    /// `remove`
-    KwRemove,
     /// `where`
     KwWhere,
     /// `requires`
@@ -604,11 +598,8 @@ impl<'a> Lexer<'a> {
             "readonly" => TokenKind::KwReadonly,
             "machine" => TokenKind::KwMachine,
             "effect" => TokenKind::KwEffect,
-            "refines" => TokenKind::KwRefines,
             "emits" => TokenKind::KwEmits,
             "rule" => TokenKind::KwRule,
-            "override" => TokenKind::KwOverride,
-            "remove" => TokenKind::KwRemove,
             "where" => TokenKind::KwWhere,
             "requires" => TokenKind::KwRequires,
             "pub" => TokenKind::KwPub,

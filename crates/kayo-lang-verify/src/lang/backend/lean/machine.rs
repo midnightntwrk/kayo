@@ -32,7 +32,7 @@ pub(super) fn emit_lean_machine(
     }
     emit_machine_rules(out, core, types, m);
     emit_machine_step_and_proof(out, m);
-    emit_machine_runtime(out, core, m);
+    emit_machine_runtime(out, m);
     if has_inst && m.hooks.is_empty() {
         emit_instance_step_bridge(out, core, types, m);
     }
@@ -1082,11 +1082,7 @@ theorem {n}_readonly_handled_star (hooks : __KayoHooks) (a b : {n}Cfg) (h : {n}H
     );
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "emits machine runtime loops, Trace/Run predicates, and run_with soundness proofs"
-)]
-fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
+fn emit_machine_runtime(out: &mut String, m: &CoreMachine) {
     let mn = &m.name;
     let ev_ty = m
         .emits
@@ -1183,34 +1179,6 @@ theorem {mn}_run_with_sound (hooks : __KayoHooks) (tapes : {mn}Tapes)
     200000 ({mn}_init_trace tapes) tr (KayoRun.single ⟨rfl, rfl⟩) h_run
 "
     );
-
-    if let Some(base_name) = &m.refines
-        && let Some(base_m) = core.machines.iter().find(|bm| bm.name == *base_name)
-    {
-        let _ = writeln!(
-            out,
-            "abbrev {mn}_refines_{base_name} (hooks : __KayoHooks) (Rel : {mn}Cfg → {base_name}Cfg → Prop) :=\n  KayoRefinement ({mn}StepRel hooks) ({base_name}StepRel hooks) Rel\n"
-        );
-        let tape_proj: Vec<String> = base_m
-            .tapes
-            .iter()
-            .map(|t| format!("{} := s.tapes.{}", lean_ident(&t.name), lean_ident(&t.name)))
-            .collect();
-        let base_st = base_m.states.first().map_or_else(
-            || "()".to_owned(),
-            |s| format!("{base_name}State.{}", s.name),
-        );
-        let ev_proj = if m.emits == base_m.emits {
-            "s.event"
-        } else {
-            "Option.none"
-        };
-        let _ = writeln!(
-            out,
-            "def {mn}_into_base (tr : List {mn}StepRec) : List {base_name}StepRec :=\n  tr.map (fun s => {{ tapes := {{ {} }}, state := {base_st}, event := {ev_proj} }})\n",
-            tape_proj.join(", ")
-        );
-    }
 }
 
 fn rule_fn_name(r: &RuleDecl, idx: usize) -> String {

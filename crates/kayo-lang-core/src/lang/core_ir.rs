@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Canonical sealed Core-IR for `kayo-lang`.
 //!
-//! All surface sugar (`tapes { ..Group }`, `refines`/`override`/`remove`, `tokens` spreads,
+//! All surface sugar (`tapes { ..Group }`, `tokens` spreads,
 //! constructor-keyed `precedence { ... }`, `mapping` decode/encode synthesis, `states { ... }`
 //! typestate resolution) is checked and elaborated ONCE into [`CoreProgram`] so all four sibling
 //! backends (`SymbolicLayer`, `NativeLayer`, `LeanLayer`, `ToolingLayer`) consume one tiny,
@@ -297,8 +297,8 @@ pub struct CoreTape {
     pub ty: TypeExpr,
 }
 
-/// Sealed machine in Core-IR (all `..Group` spreads, `refines`, `override`, `remove`, and
-/// `states { ... }` checks already resolved and validated).
+/// Sealed machine in Core-IR (all `..Group` spreads and `states { ... }` checks already resolved
+/// and validated).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreMachine {
     /// Machine name.
@@ -309,8 +309,6 @@ pub struct CoreMachine {
     pub abi: Option<TypeExpr>,
     /// Allowed `extern hook` namespaces.
     pub hooks: Vec<String>,
-    /// Optional refinement base machine name (`refines Base`).
-    pub refines: Option<String>,
     /// Optional emitted event type.
     pub emits: Option<TypeExpr>,
     /// Ordered, disjoint sealed tapes.

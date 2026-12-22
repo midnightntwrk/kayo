@@ -684,9 +684,10 @@ mod tests {
 
     fn named_unit(id: usize, theorems: usize, dependent: bool) -> EquationUnit {
         EquationUnit {
-            body: (0..theorems)
-                .map(|k| format!("\ntheorem t{id}_{k} : True := trivial\n"))
-                .collect(),
+            body: (0..theorems).fold(String::new(), |mut out, k| {
+                let _ = write!(out, "\ntheorem t{id}_{k} : True := trivial\n");
+                out
+            }),
             dependent,
         }
     }

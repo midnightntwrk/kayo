@@ -28,7 +28,7 @@ use crate::lang::core_ir::{
 use crate::lang::hash::{CanonEncode as _, CanonSink};
 
 /// Schema version of canonical Core-IR framing.
-pub const CANON_CORE_VERSION: u32 = 1;
+pub const CANON_CORE_VERSION: u32 = 2;
 
 const DOMAIN_DECL_INTERFACE: &[u8] = b"kayo-dsl:v1:core-decl-interface\0";
 const DOMAIN_DECL_SEMANTIC: &[u8] = b"kayo-dsl:v1:core-decl-semantic\0";
@@ -2332,7 +2332,6 @@ fn encode_rule_interface(sink: &mut CanonSink, r: &RuleDecl, ty_params: &TypePar
     let RuleDecl {
         name,
         inputs: _,
-        is_override,
         has_input_parens,
         input,
         extra_inputs,
@@ -2352,7 +2351,6 @@ fn encode_rule_interface(sink: &mut CanonSink, r: &RuleDecl, ty_params: &TypePar
         )),
         None => sink.write_str(name),
     }
-    sink.write_bool(*is_override);
     sink.write_bool(*has_input_parens);
     match input {
         Some((_, ty)) => {
@@ -2380,7 +2378,6 @@ fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
         generic_params,
         abi,
         hooks,
-        refines,
         emits,
         tapes,
         states,
@@ -2395,7 +2392,6 @@ fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
     for h in sorted_hooks {
         sink.write_str(h);
     }
-    sink.write_opt_str(refines.as_deref());
     match emits {
         Some(ty) => {
             sink.write_tag(1);
@@ -3922,9 +3918,6 @@ fn collect_machine_deps(m: &CoreMachine, deps: &mut DepSink<'_>) {
     }
     for h in &m.hooks {
         deps.record_as(DeclNamespace::Effect, h, EdgeSet::HOOK_IFACE);
-    }
-    if let Some(base) = &m.refines {
-        deps.record(DeclNamespace::Machine, base);
     }
     if let Some(emits) = &m.emits {
         collect_type_expr_deps(emits, deps);

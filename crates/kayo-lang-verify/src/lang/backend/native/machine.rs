@@ -551,10 +551,6 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &Expr, ectx: &mut EmitCtx<'_>)
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "emits trace struct, step helpers, refinement projection, and input methods"
-)]
 fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let mn = &m.name;
     let init_st = m.states.first().map_or_else(
@@ -621,31 +617,6 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         out,
         "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        {run}for _ in 0..200_000usize {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            if let Some((tapes, state, event)) = __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            if let Some((tapes, state, event)) = handler(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            return Ok(tr);\n        }}\n        Err(\"__kayo_incomplete:fuel-exhausted:200000\")\n    }}"
     );
-    if let Some(base_name) = &m.refines
-        && let Some(base) = ctx.machines.get(base_name)
-    {
-        let tape_maps: Vec<String> = base
-            .tapes
-            .iter()
-            .map(|t| {
-                format!(
-                    "{}: s.tapes.{}.clone()",
-                    rust_ident(&t.name),
-                    rust_ident(&t.name)
-                )
-            })
-            .collect();
-        let st_map = if base.states.is_empty() {
-            "()".to_owned()
-        } else {
-            format!("{base_name}State::{}", base.states[0].name)
-        };
-        let _ = writeln!(
-            out,
-            "    pub fn into_base(&self) -> {base_name}Trace {{\n        let steps = self.steps.iter().map(|s| {base_name}Step {{ tapes: {base_name}Tapes {{ {} }}, state: {st_map}, event: s.event.clone() }}).collect();\n        {base_name}Trace {{ steps, hooks: self.hooks.clone() }}\n    }}",
-            tape_maps.join(", ")
-        );
-    }
     for rule in &m.rules {
         if !rule.has_input_parens && rule.input.is_none() {
             continue;

@@ -1559,7 +1559,7 @@ fn lower_v2_item(item: KTopItem) -> List<Str> {
         KTopItem::Fn(KFnDecl::TransparentFn(_, n, _, _, _, _, _) | KFnDecl::TransparentPartialFn(_, n, _, _, _, _, _)) => ["transparent " ++ n],
         KTopItem::Law(KLawDecl::LawUsing(n, b, u)) => [lv2_law(KLawDecl::LawUsing(n, b, u))],
         KTopItem::Law(KLawDecl::Premise(n, b, u)) => [lv2_law(KLawDecl::Premise(n, b, u))],
-        KTopItem::Machine(KMachineDecl::Typed(_, n, sig, _, _, _, _)) => {
+        KTopItem::Machine(KMachineDecl::Typed(_, n, sig, _, _, _)) => {
             let (g, abi) = match sig {
                 KMachineSig::Generic(ps) => (KGenericParams::Some(ps), Option::None),
                 KMachineSig::GenericAbi(ps, a) => (KGenericParams::Some(ps), Option::Some(a)),

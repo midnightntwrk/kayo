@@ -157,7 +157,7 @@ pub enum TopItem {
     },
     /// `grammar Name : Source <-> AstType { decls }`
     Grammar(GrammarDeclBlock),
-    /// `machine Name<Generics> [: Abi] [Effects] [refines Base] [emits Ev] { items }`
+    /// `machine Name<Generics> [: Abi] [Effects] [emits Ev] { items }`
     Machine(MachineDecl),
     /// `query name(params) -> Ret { body }`
     Query(QueryDecl),
@@ -1335,13 +1335,11 @@ pub enum ElseItem {
     Goto(StateExpr, Span),
 }
 
-/// Rule declaration (regular or `override`).
+/// Rule declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RuleDecl {
     /// Rule name.
     pub name: String,
-    /// Whether `override rule`.
-    pub is_override: bool,
     /// Whether declared with explicit `(...)` parameter list (even if 0-arg `rule poll() -> U8`).
     pub has_input_parens: bool,
     /// Primary host input parameter `(arg: Ty)` (for 1-arg compatibility).
@@ -1375,10 +1373,8 @@ pub enum MachineItem {
     Tapes(Vec<TapeDecl>, Span),
     /// Consolidated `states { ... }`
     States(Vec<VariantDecl>, Span),
-    /// `rule` or `override rule`
+    /// `rule`
     Rule(Box<RuleDecl>),
-    /// `remove rule name;`
-    RemoveRule(String, Span),
 }
 
 /// `machine` declaration.
@@ -1392,8 +1388,6 @@ pub struct MachineDecl {
     pub abi: Option<TypeExpr>,
     /// Allowed `extern hook` capabilities `[HookA, HookB]`.
     pub hooks: Vec<String>,
-    /// Optional `refines Base`.
-    pub refines: Option<String>,
     /// Optional `emits EventType`.
     pub emits: Option<TypeExpr>,
     /// Machine items.

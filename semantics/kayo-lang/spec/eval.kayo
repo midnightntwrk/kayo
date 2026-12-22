@@ -1,6 +1,6 @@
 // Complete self-hosted operational semantics evaluator for `kayo-lang`.
 // Evaluates expressions, functions (`#[decreases]`, `requires`, `?`), collections & SOACs,
-// `mapping` codecs, `grammar` parse/highlight, stateful `machine`s (with `refines`, `where`,
+// `mapping` codecs, `grammar` parse/highlight, stateful `machine`s (with `where`,
 // `emits`, `handle`), stateful `compose` (with `Pool`, `Map::map_step`, `Map::get_mut`,
 // `while`/`for`), `law`s, temporal `query` observers, and `test` blocks.
 
@@ -216,28 +216,6 @@ partial fn expand_eval_tapes_ro(ts: List<KTapeDecl>, groups: Map<Str, List<KTape
     }
 }
 
-fn replace_sealed_rule(rls: List<SealedRule>, target: Str, new_r: SealedRule) -> List<SealedRule> {
-    match rls {
-        [] => [new_r],
-        [r, rest @ ..] => if r.name == target {
-            List::concat([new_r], rest)
-        } else {
-            List::concat([r], replace_sealed_rule(rest, target, new_r))
-        },
-    }
-}
-
-fn remove_sealed_rule(rls: List<SealedRule>, target: Str) -> List<SealedRule> {
-    match rls {
-        [] => [],
-        [r, rest @ ..] => if r.name == target {
-            rest
-        } else {
-            List::concat([r], remove_sealed_rule(rest, target))
-        },
-    }
-}
-
 fn eval_variant_name(v: KVariantDecl) -> Str {
     match v {
         KVariantDecl::Unit(n) | KVariantDecl::Tuple(n, _) | KVariantDecl::Struct(n, _) | KVariantDecl::TermUnit(n) | KVariantDecl::TermTuple(n, _) | KVariantDecl::TermStruct(n, _) => n,
@@ -282,23 +260,16 @@ fn seal_machine_items(
                 seal_machine_items(rest, groups, tps2, ro2, sts, terms, rls)
             },
             KMachineItem::States(vs) => seal_machine_items(rest, groups, tps, ro_tps, vs, collect_eval_terms(vs, terms), rls),
-            KMachineItem::RemoveRule(rn) => seal_machine_items(rest, groups, tps, ro_tps, sts, terms, remove_sealed_rule(rls, rn)),
             KMachineItem::Rule(rd) => {
-                let (is_ov, rn, opt_ps, ret_ty, rb, wh) = match rd {
-                    KRuleDecl::Rule(n, ps, rt, b, w) => (false, n, ps, rt, b, w),
-                    KRuleDecl::OverrideRule(n, ps, rt, b, w) => (true, n, ps, rt, b, w),
+                let (rn, opt_ps, ret_ty, rb, wh) = match rd {
+                    KRuleDecl::Rule(n, ps, rt, b, w) => (n, ps, rt, b, w),
                 };
                 let (has_ps, ps_vec) = match opt_ps {
                     Option::Some(KOptRuleParams::Params(pl)) => (true, pl),
                     Option::None => (false, []),
                 };
                 let sr = new SealedRule { name: rn, has_params: has_ps, params: ps_vec, ret_ty: ret_ty, trans: rule_body_trans(rb), diffs: rule_body_diffs(rb), wh: wh };
-                let rls2 = if is_ov {
-                    replace_sealed_rule(rls, rn, sr)
-                } else {
-                    List::push(rls, sr)
-                };
-                seal_machine_items(rest, groups, tps, ro_tps, sts, terms, rls2)
+                seal_machine_items(rest, groups, tps, ro_tps, sts, terms, List::push(rls, sr))
             },
         },
     }
@@ -334,15 +305,8 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
                 },
                 KTopItem::Query(n, pl, ret, body) => new EvalWorld { ..w, queries: Map::insert(w.queries, n, (pl, ret, body)) },
                 KTopItem::Law(KLawDecl::Law(n, body) | KLawDecl::LawUsing(n, body, _) | KLawDecl::Premise(n, body, _)) => new EvalWorld { ..w, laws: Map::insert(w.laws, n, body) },
-                KTopItem::Machine(KMachineDecl::Machine(_, mname, _, opt_ref, _, mitems) | KMachineDecl::Typed(_, mname, _, _, opt_ref, _, mitems)) => {
-                    let (bt, bro, bs, btm, br) = match opt_ref {
-                        Option::Some(bn) => match Map::get(w.machines, bn) {
-                            Option::Some(bm) => (bm.tps, bm.ro_tps, bm.sts, bm.terminals, bm.rls),
-                            Option::None => (Map::empty(), Set::empty(), [], Set::empty(), []),
-                        },
-                        Option::None => (Map::empty(), Set::empty(), [], Set::empty(), []),
-                    };
-                    let (tps, ro_tps, sts, terms, rls) = seal_machine_items(mitems, w.tapes_groups, bt, bro, bs, btm, br);
+                KTopItem::Machine(KMachineDecl::Machine(_, mname, _, _, mitems) | KMachineDecl::Typed(_, mname, _, _, _, mitems)) => {
+                    let (tps, ro_tps, sts, terms, rls) = seal_machine_items(mitems, w.tapes_groups, Map::empty(), Set::empty(), [], Set::empty(), []);
                     let sm = new SealedMachine { name: mname, tps: tps, ro_tps: ro_tps, sts: sts, terminals: terms, rls: rls };
                     let m_variants = if List::len(sts) == 0 {
                         Set::insert(Set::empty(), "Running")

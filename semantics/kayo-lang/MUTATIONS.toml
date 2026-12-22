@@ -287,8 +287,8 @@ id = "shadowed-rule-allowed"
 misunderstanding = "a duplicate rule name inside one machine is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "else if !is_ov && Map::contains(rules, rname) {\n                    Result::Err(\"shadowed-rule\")"
-  replace = "else if false && !is_ov && Map::contains(rules, rname) {\n                    Result::Err(\"shadowed-rule\")"
+  find = "if Map::contains(rules, rname) {\n                    Result::Err(\"shadowed-rule\")"
+  replace = "if false && Map::contains(rules, rname) {\n                    Result::Err(\"shadowed-rule\")"
 
 [[mutation]]
 id = "missing-state-transition-allowed"

@@ -135,8 +135,8 @@ pub enum KTapeDecl {
 }
 
 pub enum KMachineDecl {
-    Machine(List<KAttr>, Str, Option<KIdList>, Option<Str>, Option<Str>, List<KMachineItem>),
-    Typed(List<KAttr>, Str, KMachineSig, Option<KIdList>, Option<Str>, Option<Str>, List<KMachineItem>),
+    Machine(List<KAttr>, Str, Option<KIdList>, Option<Str>, List<KMachineItem>),
+    Typed(List<KAttr>, Str, KMachineSig, Option<KIdList>, Option<Str>, List<KMachineItem>),
 }
 
 pub enum KMachineSig {
@@ -149,12 +149,10 @@ pub enum KMachineItem {
     Tapes(List<KTapeDecl>),
     States(List<KVariantDecl>),
     Rule(KRuleDecl),
-    RemoveRule(Str),
 }
 
 pub enum KRuleDecl {
     Rule(Str, Option<KOptRuleParams>, Option<KType>, KRuleBody, Option<KBlock>),
-    OverrideRule(Str, Option<KOptRuleParams>, Option<KType>, KRuleBody, Option<KBlock>),
 }
 
 pub enum KOptRuleParams {

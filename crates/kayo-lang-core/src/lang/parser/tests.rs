@@ -164,7 +164,7 @@ fn vignette_b_abi_const_nat_machine_and_standalone_refinement() {
     };
     assert_eq!(hw.abi, Some(named("GbAbi", vec![])));
     assert_eq!(hw.hooks, ["BusMem"]);
-    assert!(hw.generic_params.is_empty() && hw.refines.is_none());
+    assert!(hw.generic_params.is_empty());
 
     let TopItem::Machine(zk) = &prog.items[3] else {
         panic!("expected machine");
@@ -389,8 +389,7 @@ fn generic_refinement_with_refinement_bound_and_except_lists() {
 fn abi_and_machine_generic_headers() {
     let prog = parse(
         "abi StepAbi<S: StepAbi, const N: Nat> { rule step(x: U8) -> U8; law l: true; premise p: true; }\n\
-         machine M<S: StepAbi, const N: Nat> : StepAbi<S, N> [Bus] emits Ev { }\n\
-         machine Legacy refines Base { }",
+         machine M<S: StepAbi, const N: Nat> : StepAbi<S, N> [Bus] emits Ev { }",
     );
     let TopItem::Abi(abi) = &prog.items[0] else {
         panic!("expected abi");
@@ -412,11 +411,38 @@ fn abi_and_machine_generic_headers() {
     );
     assert_eq!(m.hooks, ["Bus"]);
     assert_eq!(m.emits, Some(named("Ev", vec![])));
-    let TopItem::Machine(legacy) = &prog.items[2] else {
-        panic!("expected machine");
-    };
-    assert_eq!(legacy.refines.as_deref(), Some("Base"));
-    assert!(legacy.abi.is_none() && legacy.generic_params.is_empty());
+}
+
+#[test]
+fn retired_v1_inheritance_is_refused_with_migration_hint() {
+    for src in [
+        "machine A { } machine B refines A { }",
+        "machine B { tapes { n: U8 } override rule step() { n: x => x, } }",
+        "machine B { tapes { n: U8 } rule step() { n: x => x, } remove rule step; }",
+    ] {
+        assert!(
+            !crate::lang::fmt::parse_kayo_cst(src).is_ok(),
+            "syntax.kayo must reject {src}"
+        );
+        let err = parse_program(src).expect_err("v1 inheritance must be refused");
+        assert_eq!(err.refusal_code(), Some("retired-v1-refines"), "{src}: {err}");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("retired in Kayo v2")
+                && msg.contains("shared `abi`")
+                && msg.contains("refinement Name : Impl => Spec"),
+            "{src}: {msg}"
+        );
+    }
+}
+
+#[test]
+fn retired_v1_words_stay_ordinary_identifiers() {
+    let prog = parse(
+        "fn refines(remove: U8, override: U8) -> U8 { remove }\n\
+         machine M { tapes { remove: U8 } rule step() { remove: x => x, } }",
+    );
+    assert_eq!(prog.items.len(), 2);
 }
 
 #[test]

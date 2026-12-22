@@ -316,8 +316,6 @@ pub struct CoreMachine {
     emits_ty: Option<CoreTy>,
     // v2 `machine Name : Abi` header (security-agnostic shared interface).
     abi: Option<CoreTy>,
-    // Retired v1 `refines Base` link: always `None` for v2 sources; removed in the clean-removal step.
-    refines_base: Option<Str>,
     tape_decls: List<CoreTape>,
     state_decls: List<Variant>,
     terminals: List<Str>,
@@ -423,8 +421,7 @@ pub struct CoreProgramFull {
 
 // --- v2 Core-IR declarations mirroring `crates/kayo-lang-core/src/lang/core_nodes.rs` ---
 // Additive: `CoreProgramFull` and `CoreLaw` keep their v1 shapes; `CoreMachine` carries the v2
-// `abi` header next to the retired `refines_base`; `CoreProgramV2` carries the v2 tables and
-// per-declaration v2 headers.
+// `abi` header; `CoreProgramV2` carries the v2 tables and per-declaration v2 headers.
 
 pub enum CoreGenericParam {
     Type(Str, Option<CoreTy>),

@@ -1272,7 +1272,6 @@ impl<'a> Lower<'a> {
         let mut out = vec![RuleDecl {
             name: r.name.clone(),
             inputs,
-            is_override: r.is_override,
             has_input_parens: r.has_input_parens,
             input: r.input.clone(),
             extra_inputs: r.extra_inputs.clone(),
@@ -1444,7 +1443,6 @@ impl<'a> Lower<'a> {
                 .clone()
                 .unwrap_or_else(|| format!("{}__else{}", ctx.r.name, ctx.k)),
             inputs: ctx.inputs.clone(),
-            is_override: ctx.r.is_override,
             has_input_parens: false,
             input: None,
             extra_inputs: Vec::new(),
@@ -1860,7 +1858,6 @@ pub(super) fn lower_to_core(
                         .collect(),
                     abi: m.abi.clone(),
                     hooks: m.hooks.clone(),
-                    refines: m.refines.clone(),
                     emits: m.emits.clone(),
                     tapes: vec![],
                     states: vec![],
@@ -1877,7 +1874,6 @@ pub(super) fn lower_to_core(
                             let rules = l.rule(&out, r);
                             out.rules.extend(rules);
                         }
-                        a::MachineItem::RemoveRule(..) => unreachable!("sealed machine"),
                     }
                 }
                 core.machines.push(out);

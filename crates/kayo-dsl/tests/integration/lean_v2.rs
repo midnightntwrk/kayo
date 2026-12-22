@@ -624,12 +624,19 @@ example : ¬ instruction_well_formed (.Load 64) := by simp [instruction_well_for
 fn readonly_and_refinement() {
     let core = elaborate_spec(
         r"
-machine Base {
+abi Finisher {
+    rule finish();
+}
+machine Base : Finisher {
     tapes { readonly limit: U8, done: Bool }
     rule finish { done: false => true, }
 }
-machine Fast refines Base {
-    override rule finish { done: false => true, }
+machine Fast : Finisher {
+    tapes { readonly limit: U8, done: Bool }
+    rule finish { done: false => true, }
+}
+refinement FastRefinesBase : Fast => Base {
+    observes = { finish };
 }
 machine Pair {
     tapes { readonly delta: U8, readonly cap: U8, count: U8 }
@@ -649,9 +656,11 @@ test go { Fast::run({ limit: 1, done: false }).last.tapes.done }
 #check Pair_reset_1_readonly_input
 def related (a : FastCfg) (b : BaseCfg) := a.tapes.limit = b.tapes.limit ∧ a.tapes.done = b.tapes.done
 
-theorem sim (hooks : __KayoHooks) : Fast_refines_Base hooks related := by
-  constructor
-  rintro a a' b ⟨ev, step⟩ ⟨limit, done⟩
+theorem sim (hooks : __KayoHooks) {a a' : FastCfg} {b : BaseCfg}
+    (h : FastStepRel hooks a a') (r : related a b) :
+    ∃ b', BaseStar hooks b b' ∧ related a' b' := by
+  obtain ⟨ev, step⟩ := h
+  obtain ⟨limit, done⟩ := r
   cases step with
   | auto ha =>
     cases ha with
@@ -661,13 +670,6 @@ theorem sim (hooks : __KayoHooks) : Fast_refines_Base hooks related := by
       refine ⟨⟨⟨b.tapes.limit, true⟩, ()⟩, .step ⟨none, .auto (.rule_finish_0 ?_)⟩ .refl, limit, rfl⟩
       simp_all [Base_rule_finish_0, Bind.bind, pure, KayoStepOut.toRule]
     | skip_finish_0 _ next => cases next
-
-example (hooks : __KayoHooks) (a a' : FastCfg) (b : BaseCfg)
-    (path : FastStar hooks a a') (r : related a b) :
-    ∃ b', BaseStar hooks b b' ∧ related a' b' := (sim hooks).star path r
-
-example (hooks : __KayoHooks) (I : BaseCfg → Prop) (inv : BasePreserved hooks I) :
-    FastPreserved hooks (fun a => ∃ b, related a b ∧ I b) := (sim hooks).preserves inv
 
 example (hooks : __KayoHooks) (a b : BaseCfg) (path : BaseStar hooks a b) :
     b.tapes.limit = a.tapes.limit := Base_readonly_star hooks a b path

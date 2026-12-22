@@ -1,0 +1,7 @@
+machine Counter {
+    tapes { n: U8 }
+    rule step {
+        n: x => U8::wrapping_add(x, 1),
+    }
+    remove rule step;
+}

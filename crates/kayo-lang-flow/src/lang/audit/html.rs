@@ -2192,8 +2192,8 @@ fn render_diff_html(diff: &str) -> String {
 fn highlight_kayo(src: &str) -> String {
     const KEYWORDS: &[&str] = &[
         "import", "const", "struct", "linear", "affine", "enum", "fn", "partial", "tapes",
-        "states", "terminal", "readonly", "machine", "compose", "refines", "emits", "rule",
-        "step", "run", "override", "remove", "where", "requires", "let", "emit", "discard",
+        "states", "terminal", "readonly", "machine", "compose", "emits", "rule", "step",
+        "run", "abi", "refinement", "where", "requires", "let", "emit", "discard",
         "extern", "hook", "law", "forall", "exists", "in", "mapping", "tokens", "token", "grammar",
         "precedence", "query", "match", "if", "else", "for", "while", "new", "is", "test",
         "assert", "handle", "with", "true", "false",

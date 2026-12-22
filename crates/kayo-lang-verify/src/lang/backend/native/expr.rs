@@ -1412,7 +1412,7 @@ impl<'a> EmitCtx<'a> {
                         .enumerate()
                         .map(|(i, a)| {
                             if self.types.call_borrows_arg(callee, target, i) {
-                                self.emit_arg_borrow(a, ptys.get(i))
+                                self.emit_expr_borrow(a, ptys.get(i))
                             } else {
                                 self.emit_arg(a, ptys.get(i))
                             }
@@ -1495,59 +1495,7 @@ impl<'a> EmitCtx<'a> {
     }
 
     fn emit_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
-        let steps = self.refinement_steps(arg, expected);
-        let mut code = self.emit_expr(arg, expected);
-        for _ in 0..steps {
-            code = format!("({code}).into_base()");
-        }
-        code
-    }
-
-    fn emit_arg_borrow(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
-        if self.refinement_steps(arg, expected) == 0 {
-            self.emit_expr_borrow(arg, expected)
-        } else {
-            format!("&({})", self.emit_arg(arg, expected))
-        }
-    }
-
-    /// Projections from the machine trace `arg` to the base trace `expected`, including
-    /// multi-level refinements; zero when `arg` already has the expected type.
-    fn refinement_steps(&self, arg: &Expr, expected: Option<&TypeExpr>) -> usize {
-        let actual_ty = match arg {
-            Expr::Var(v, _) => self
-                .locals
-                .get(&v.name_hint)
-                .cloned()
-                .or_else(|| arg.ty().repr()),
-            _ => arg.ty().repr(),
-        };
-        if let (Some(TypeExpr::Trace(exp_m)), Some(TypeExpr::Trace(act_m))) = (expected, &actual_ty)
-            && let (TypeExpr::Named(base_name, _), TypeExpr::Named(child_name, _)) =
-                (exp_m.as_ref(), act_m.as_ref())
-            && base_name != child_name
-        {
-            let mut steps = 0usize;
-            let mut cur = child_name.as_str();
-            let mut visited = BTreeSet::new();
-            while cur != base_name.as_str() && visited.insert(cur) {
-                let Some(parent) = self
-                    .types
-                    .machines
-                    .get(cur)
-                    .and_then(|m| m.refines.as_deref())
-                else {
-                    steps = 0;
-                    break;
-                };
-                steps += 1;
-                cur = parent;
-            }
-            if cur == base_name.as_str() {
-                return steps;
-            }
-        }
-        0
+        self.emit_expr(arg, expected)
     }
 
     fn emit_quantifier(

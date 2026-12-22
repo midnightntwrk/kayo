@@ -543,12 +543,7 @@ impl Parser {
             }
             self.expect(&TokenKind::RBracket, "`]`")?;
         }
-        let refines = if self.eat(&TokenKind::KwRefines) {
-            let (base, _) = self.expect_ident()?;
-            Some(base)
-        } else {
-            None
-        };
+        self.refuse_retired_v1_refines("refines")?;
         let emits = if self.eat(&TokenKind::KwEmits) {
             Some(self.parse_type()?)
         } else {
@@ -557,6 +552,8 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut items = Vec::new();
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
+            self.refuse_retired_v1_refines("override")?;
+            self.refuse_retired_v1_refines("remove")?;
             let sp = self.span();
             let item = if self.eat(&TokenKind::KwTapes) {
                 self.expect(&TokenKind::LBrace, "`{`")?;
@@ -568,11 +565,6 @@ impl Parser {
                 let variants = self.parse_variant_decls(true)?;
                 let end = self.expect(&TokenKind::RBrace, "`}`")?;
                 MachineItem::States(variants, sp.merge(end))
-            } else if self.eat(&TokenKind::KwRemove) {
-                self.expect(&TokenKind::KwRule, "`rule`")?;
-                let (rname, _) = self.expect_ident()?;
-                let end = self.expect(&TokenKind::Semi, "`;`")?;
-                MachineItem::RemoveRule(rname, sp.merge(end))
             } else {
                 MachineItem::Rule(Box::new(self.parse_rule_decl(sp)?))
             };
@@ -584,12 +576,27 @@ impl Parser {
             generic_params,
             abi,
             hooks,
-            refines,
             emits,
             items,
             stuck: Vec::new(),
             span: start.merge(end),
         })
+    }
+
+    /// Refuses the Kayo v1 inheritance keyword `word` (`refines`, `override`, or `remove`) with
+    /// the `retired-v1-refines` migration hint.
+    fn refuse_retired_v1_refines(&self, word: &str) -> Result<(), LangError> {
+        if matches!(self.peek_kind(), TokenKind::Ident(n) if n == word) {
+            return Err(LangError::refusal(
+                "retired-v1-refines",
+                self.span(),
+                format!(
+                    "`{word}`: `refines`/`override`/`remove` were retired in Kayo v2; extract a \
+                     shared `abi` and write a standalone `refinement Name : Impl => Spec {{ ... }}`"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// `true` when the next tokens are `# [ stuck`.
@@ -647,7 +654,6 @@ impl Parser {
     }
 
     pub(super) fn parse_rule_decl(&mut self, sp: Span) -> Result<RuleDecl, LangError> {
-        let is_override = self.eat(&TokenKind::KwOverride);
         self.expect(&TokenKind::KwRule, "`rule`")?;
         let (rname, _) = self.expect_ident()?;
         let mut has_input_parens = false;
@@ -697,7 +703,6 @@ impl Parser {
         }
         Ok(RuleDecl {
             name: rname,
-            is_override,
             has_input_parens,
             input,
             extra_inputs,

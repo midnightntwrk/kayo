@@ -7,8 +7,6 @@ pub struct StageMachine {
     pub name: String,
     /// Allowed `extern hook` namespaces.
     pub hooks: Vec<String>,
-    /// Optional refinement base machine name (`refines Base`).
-    pub refines: Option<String>,
     /// Optional emitted event type.
     pub emits: Option<TypeExpr>,
     /// Ordered, disjoint sealed tapes.
@@ -91,7 +89,6 @@ impl StageMachine {
             generic_params: Vec::new(),
             abi: None,
             hooks: self.hooks,
-            refines: self.refines,
             emits: self.emits,
             items,
             // Opt-outs are read from the source program by `variant_cover`, not from stages.

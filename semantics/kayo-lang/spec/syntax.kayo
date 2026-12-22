@@ -82,7 +82,7 @@ tokens KayoLex {
     NumLit: Int = "[0-9][0-9_]*",
     Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
     #[highlight(attribute)] Attr: Str = "#\\[[^\\]]*\\]",
-    #[highlight(keyword)] Keyword: Str = "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|transparent|tapes|states|terminal|readonly|machine|refines|emits|rule|run|override|remove|where|requires|let|emit|discard|effect|abi|refinement|law_group|premise|relation|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|new|is|test|assert|handle|with)\\b|bits!",
+    #[highlight(keyword)] Keyword: Str = "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|transparent|tapes|states|terminal|readonly|machine|emits|rule|run|where|requires|let|emit|discard|effect|abi|refinement|law_group|premise|relation|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|new|is|test|assert|handle|with)\\b|bits!",
     #[highlight(constant)] BoolLit: Str = "\\b(?:true|false)\\b",
     #[highlight(type)] BuiltinType: Str = "\\b(?:Unit|Bool|U8|U16|U32|U64|I64|U256|F32|F64|Int|Str|Bytes|Option|Result|List|Map|Set|Pool|Trace)\\b",
     #[highlight(type)] TypeIdent: Str = "\\b[A-Z][a-zA-Z0-9_]*\\b",
@@ -225,10 +225,6 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         ".." Ident(g) <-> KTapeDecl::Spread(g);
     }
 
-    KOptRefines -> Str {
-        "refines" Ident(base) <-> base;
-    }
-
     KOptHooks -> KIdList {
         "[" hs:KIdList "]" <-> hs;
     }
@@ -238,8 +234,8 @@ pub grammar KayoLang: KayoLex <-> KProgram {
     }
 
     KMachineDecl {
-        attrs:KAttr* "machine" Ident(n) hs:KOptHooks? rf:KOptRefines? em:KOptEmits? "{" items:KMachineItem* "}" <-> KMachineDecl::Machine(attrs, n, hs, rf, em, items);
-        attrs:KAttr* "machine" Ident(n) sig:KMachineSig hs:KOptHooks? rf:KOptRefines? em:KOptEmits? "{" items:KMachineItem* "}" <-> KMachineDecl::Typed(attrs, n, sig, hs, rf, em, items);
+        attrs:KAttr* "machine" Ident(n) hs:KOptHooks? em:KOptEmits? "{" items:KMachineItem* "}" <-> KMachineDecl::Machine(attrs, n, hs, em, items);
+        attrs:KAttr* "machine" Ident(n) sig:KMachineSig hs:KOptHooks? em:KOptEmits? "{" items:KMachineItem* "}" <-> KMachineDecl::Typed(attrs, n, sig, hs, em, items);
     }
 
     // `machine Name<Generics> : Abi` header (generics, `abi`, or both).
@@ -253,7 +249,6 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "tapes" "{" ts:{KTapeDecl ","?}* "}" <-> KMachineItem::Tapes(ts);
         "states" "{" vs:{KVariantDecl ","?}* "}" <-> KMachineItem::States(vs);
         r:KRuleDecl <-> KMachineItem::Rule(r);
-        "remove" "rule" Ident(n) ";" <-> KMachineItem::RemoveRule(n);
     }
 
     KOptRuleParams {
@@ -270,7 +265,6 @@ pub grammar KayoLang: KayoLex <-> KProgram {
 
     KRuleDecl {
         "rule" Ident(n) ps:KOptRuleParams? ret:KOptRetTy? body:KRuleBody wh:KOptWhere? <-> KRuleDecl::Rule(n, ps, ret, body, wh);
-        "override" "rule" Ident(n) ps:KOptRuleParams? ret:KOptRetTy? body:KRuleBody wh:KOptWhere? <-> KRuleDecl::OverrideRule(n, ps, ret, body, wh);
     }
 
     KRuleBody {

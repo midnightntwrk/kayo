@@ -51,31 +51,6 @@ theorem Star.preserved (ab : Star R a b) (inv : Preserved R I) (ha : I a) : I b 
   | refl => exact ha
   | step h _ ih => exact ih (inv h ha)
 
-structure KayoRefinement {α : Type u} {β : Type v}
-    (impl : α → α → Prop) (spec : β → β → Prop) (Rel : α → β → Prop) : Prop where
-  step : ∀ ⦃x x' y⦄, impl x x' → Rel x y → ∃ y', Star spec y y' ∧ Rel x' y'
-
-namespace KayoRefinement
-variable {α : Type u} {β : Type v} {impl : α → α → Prop} {spec : β → β → Prop}
-  {Rel : α → β → Prop}
-
-theorem star (sim : KayoRefinement impl spec Rel) {x x' : α} {y : β}
-    (path : Star impl x x') (related : Rel x y) : ∃ y', Star spec y y' ∧ Rel x' y' := by
-  induction path generalizing y with
-  | refl => exact ⟨_, .refl, related⟩
-  | step h _ ih =>
-    obtain ⟨_, first, mid⟩ := sim.step h related
-    obtain ⟨_, rest, last⟩ := ih mid
-    exact ⟨_, first.trans rest, last⟩
-
-theorem preserves (sim : KayoRefinement impl spec Rel) {P : β → Prop} (inv : Preserved spec P) :
-    Preserved impl (fun x => ∃ y, Rel x y ∧ P y) := by
-  rintro x x' h ⟨y, related, hy⟩
-  obtain ⟨y', path, related'⟩ := sim.step h related
-  exact ⟨y', related', path.preserved inv hy⟩
-
-end KayoRefinement
-
 def Progress (R : σ → σ → Prop) (I Final : σ → Prop) : Prop :=
   ∀ ⦃a⦄, I a → Final a ∨ ∃ b, R a b
 

@@ -342,7 +342,6 @@ fn desugar_machine(m: &MachineDecl) -> Result<MachineDecl, LangError> {
             MachineItem::Tapes(ts, sp) => MachineItem::Tapes(ts.clone(), *sp),
             MachineItem::States(ss, sp) => MachineItem::States(ss.clone(), *sp),
             MachineItem::Rule(r) => MachineItem::Rule(Box::new(desugar_rule(r)?)),
-            MachineItem::RemoveRule(n, sp) => MachineItem::RemoveRule(n.clone(), *sp),
         };
         if !consts.is_empty() {
             normalize_machine_item(&mut item, &consts);
@@ -360,7 +359,6 @@ fn desugar_machine(m: &MachineDecl) -> Result<MachineDecl, LangError> {
         name: m.name.clone(),
         generic_params,
         abi,
-        refines: m.refines.clone(),
         hooks: m.hooks.clone(),
         emits,
         items,
@@ -1390,6 +1388,5 @@ fn normalize_machine_item(item: &mut MachineItem, consts: &BTreeSet<String>) {
                 normalize_const_nat(t, consts);
             }
         }
-        MachineItem::RemoveRule(..) => {}
     }
 }

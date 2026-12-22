@@ -367,22 +367,6 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Add `-> RetTy` to the rule header or turn the trailing expression into `requires ...;` or `let _ = ...;`.",
     },
     DiagnosticDoc {
-        code: "invalid-override",
-        phase: DiagnosticPhase::Static,
-        category: DiagnosticCategory::MachinesAndTypestates,
-        summary: "`override rule` targets a rule name that does not exist in the refined base machine",
-        explanation: "Refinement `override rule <name>` must replace an existing rule inherited from the base machine so typoed overrides cannot silently add new rules.",
-        how_to_fix: "Fix the rule name to match a rule in the base machine, or declare a regular `rule` instead of `override rule`.",
-    },
-    DiagnosticDoc {
-        code: "invalid-remove",
-        phase: DiagnosticPhase::Static,
-        category: DiagnosticCategory::MachinesAndTypestates,
-        summary: "`remove rule` targets a rule name that does not exist in the refined base machine",
-        explanation: "Refinement `remove rule <name>` must refer to a rule actually present in the base machine.",
-        how_to_fix: "Check the rule name in the base machine or remove the stale `remove rule` clause.",
-    },
-    DiagnosticDoc {
         code: "missing-state-transition",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,
@@ -559,20 +543,12 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Declare or import the machine `M`, or fix the type argument to `Pool<...>`.",
     },
     DiagnosticDoc {
-        code: "unknown-refines-base",
+        code: "retired-v1-refines",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,
-        summary: "`machine B refines A` references an undeclared base machine `A`",
-        explanation: "A refining machine must name an existing base `machine` declared earlier in the program or imported modules.",
-        how_to_fix: "Declare or import the base machine before the refining machine, or correct its name.",
-    },
-    DiagnosticDoc {
-        code: "cyclic-refines",
-        phase: DiagnosticPhase::Static,
-        category: DiagnosticCategory::MachinesAndTypestates,
-        summary: "A chain of `machine B refines A` declarations forms a cycle",
-        explanation: "The `refines` relation must be well-founded: no machine may refine itself directly or through intermediate machines.",
-        how_to_fix: "Remove one `refines` clause on the cycle so that every chain ends at a base machine.",
+        summary: "Kayo v1 machine inheritance (`refines Base`, `override rule`, `remove rule`) was retired in Kayo v2",
+        explanation: "Kayo v2 has no machine inheritance: a machine never copies tapes, states, or rules from another machine. Shared behaviour is stated once as an `abi` that both machines implement, and the relation between an implementation and its specification is a standalone `refinement` declaration checked by the refinement pipeline.",
+        how_to_fix: "Extract the shared interface into an `abi`, declare each machine standalone as `machine Impl : Abi { ... }` with all of its rules, and write `refinement Name : Impl => Spec { map = ...; observes = { ... }; }`.",
     },
     // --- v2 `abi` conformance, standalone `refinement`, transparency, relations and `law_group` scoping ---
     DiagnosticDoc {

@@ -119,6 +119,7 @@ pub(super) fn cdc_shard_units(units: &[CdcUnit], bounds: &CdcBounds) -> Vec<Vec<
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    use std::fmt::Write as _;
 
     const BOUNDS: CdcBounds = CdcBounds {
         max_theorems: 40,
@@ -128,9 +129,10 @@ mod tests {
 
     fn body(id: usize) -> String {
         let theorems = 1 + id % 4;
-        (0..theorems)
-            .map(|k| format!("\ntheorem eq_{id}_{k} : f{id} {k} = {k} := rfl\n"))
-            .collect()
+        (0..theorems).fold(String::new(), |mut out, k| {
+            let _ = write!(out, "\ntheorem eq_{id}_{k} : f{id} {k} = {k} := rfl\n");
+            out
+        })
     }
 
     fn cdc_unit(body: &str) -> CdcUnit {

@@ -211,24 +211,22 @@ fn fixed_width_signature(wd: W, op: &str) -> Option<Ty> {
     })
 }
 
-struct Unifier<'d> {
+struct Unifier {
     vars: Vec<Option<Ty>>,
     numbers: std::collections::BTreeSet<usize>,
     floats: std::collections::BTreeSet<usize>,
     scalars: std::collections::BTreeSet<usize>,
     initializers: Vec<(usize, String)>,
-    refines: &'d resolve::RefinementClosure<'d>,
 }
 
-impl<'d> Unifier<'d> {
-    fn new(refines: &'d resolve::RefinementClosure<'d>) -> Self {
+impl Unifier {
+    fn new() -> Self {
         Self {
             vars: Vec::new(),
             numbers: std::collections::BTreeSet::new(),
             floats: std::collections::BTreeSet::new(),
             scalars: std::collections::BTreeSet::new(),
             initializers: Vec::new(),
-            refines,
         }
     }
 
@@ -301,7 +299,6 @@ impl<'d> Unifier<'d> {
     }
     /// Constrain `a` (the actual type) to be a subtype of `b` (the expected type) and return
     /// the expected-side type.
-    #[expect(clippy::too_many_lines, reason = "bidirectional type unification table")]
     fn unify(&mut self, a: Ty, b: Ty, sp: Span, code: &'static str) -> Checked<Ty> {
         let a = self.resolve(a);
         let b = self.resolve(b);
@@ -346,7 +343,6 @@ impl<'d> Unifier<'d> {
                 return Ok(v.clone());
             }
             (Ty::Discarded, _) | (_, Ty::Discarded) => return Ok(Ty::Discarded),
-            (Ty::Trace(x), Ty::Trace(y)) if self.refines.subsumes(x, y) => return Ok(b),
             (Ty::Trace(m), Ty::List(elem)) => {
                 let elem = self.unify(Ty::Step(m.clone()), *elem.clone(), sp, code)?;
                 return Ok(list(elem));
@@ -422,7 +418,7 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
 pub(super) fn check_recovering(
     program: &Program,
 ) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
-    check_with_grammars(program, &[], &std::collections::BTreeSet::new())
+    check_with_grammars(program, &[])
 }
 
 // The sealed productions have their own node identities after precedence sorting.
@@ -431,12 +427,8 @@ pub(super) fn check_recovering(
 pub(super) fn check_with_grammars<'a>(
     program: &'a Program,
     grammars: &'a [super::stage::StageGrammar],
-    extra_incompatible_refinements: &std::collections::BTreeSet<String>,
 ) -> Checked<(TypedProgram<'a>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
-    decls
-        .refinement
-        .extend_incompatible(extra_incompatible_refinements);
     let names = resolve::resolve(program, &decls)?;
     let structs: Vec<_> = program
         .items
@@ -453,7 +445,7 @@ pub(super) fn check_with_grammars<'a>(
     let make_checker = || TypeChecker {
         resources: &resources,
         d: &decls,
-        u: Unifier::new(&decls.refinement),
+        u: Unifier::new(),
         table: TypeTable::default(),
         numeric_exprs: vec![],
         numeric_patterns: vec![],
@@ -620,10 +612,7 @@ fn finish_typechecker<'a>(
         let t = u.resolve(Ty::Var(i));
         if let Ty::Var(j) = t {
             u.vars[j] = Some(Ty::Trace(m));
-        } else if t != Ty::Machine(m.clone())
-            && t != Ty::Trace(m.clone())
-            && !matches!(&t, Ty::Trace(base) if u.refines.subsumes(&m, base))
-        {
+        } else if t != Ty::Machine(m.clone()) && t != Ty::Trace(m.clone()) {
             return Err(mismatch(
                 Span::default(),
                 format!("invalid initializer for {m}: {t:?}"),
@@ -644,7 +633,7 @@ fn finish_typechecker<'a>(
 }
 
 fn resolve_numeric_types(
-    u: &mut Unifier<'_>,
+    u: &mut Unifier,
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
     numeric_exprs: Vec<(&Expr, Ty)>,
 ) -> Checked<()> {
@@ -741,7 +730,7 @@ fn check_integer_literal(n: &kayo_native_rt::KayoInt, width: W, span: Span) -> C
 struct TypeChecker<'a, 'd> {
     resources: &'d BTreeMap<String, super::ast::Linearity>,
     d: &'d Declarations<'a>,
-    u: Unifier<'d>,
+    u: Unifier,
     table: TypeTable,
     numeric_exprs: Vec<(&'a Expr, Ty)>,
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
@@ -1213,7 +1202,7 @@ impl<'a> TypeChecker<'a, '_> {
                         }
                     }
                 }
-                MachineItem::Rule(_) | MachineItem::RemoveRule(..) => {}
+                MachineItem::Rule(_) => {}
             }
         }
         let tapes = self
@@ -2749,68 +2738,10 @@ impl<'a> TypeChecker<'a, '_> {
 
 #[cfg(test)]
 mod refinement_tests {
-    use std::fmt::Write as _;
-
-    /// `items` top-level items: two trace consumers first, padding, then `B`, `D refines B`
-    /// and `C refines D`, plus a `test` block that exercises the tail checker.
-    fn refines_program(items: usize, cyclic: bool) -> String {
-        let mut src = String::new();
-        src.push_str(
-            "query from_d(t: Trace<D>) -> Bool { let u: Trace<B> = t; u.last.tapes.done }\n",
-        );
-        src.push_str(
-            "query from_c(t: Trace<C>) -> Bool { let u: Trace<B> = t; u.last.tapes.done }\n",
-        );
-        for i in 0..items - 5 {
-            writeln!(src, "fn pad_{i}(x: U8) -> U8 {{ x }}").expect("write");
-        }
-        let b_refines = if cyclic { " refines C" } else { "" };
-        writeln!(
-            src,
-            "machine B{b_refines} {{ tapes {{ done: Bool }} rule finish {{ done: false => true, }} }}"
-        )
-        .expect("write");
-        src.push_str("machine D refines B { override rule finish { done: false => true, } }\n");
-        src.push_str("machine C refines D { override rule finish { done: false => true, } }\n");
-        src.push_str(
-            "test go { let u: Trace<B> = C::run({ done: false }); u.last.tapes.done }\n",
-        );
-        src
-    }
-
     fn typecheck(src: &str) -> Result<(), crate::lang::LangError> {
         let parsed = crate::lang::parser::parse_program(src).expect("parse");
         let program = crate::lang::desugar::desugar_program(&parsed)?;
         super::check(&program).map(|_| ())
-    }
-
-    #[test]
-    fn refines_closure_is_chunk_independent() {
-        for items in [10, 63, 64, 70] {
-            let src = refines_program(items, false);
-            if let Err(e) = typecheck(&src) {
-                panic!("{items} items: transitive refinement must typecheck: {e}");
-            }
-        }
-    }
-
-    #[test]
-    fn cyclic_refines_refused() {
-        for items in [10, 70] {
-            let err = typecheck(&refines_program(items, true)).expect_err("cycle must refuse");
-            assert_eq!(err.refusal_code(), Some("cyclic-refines"), "{err}");
-        }
-    }
-
-    #[test]
-    fn refinement_is_directional() {
-        let err = typecheck(
-            "machine B { tapes { done: Bool } rule finish { done: false => true, } }
-             machine D refines B { override rule finish { done: false => true, } }
-             query back(t: Trace<B>) -> Bool { let u: Trace<D> = t; u.last.tapes.done }",
-        )
-        .expect_err("a base trace is not a refined trace");
-        assert_eq!(err.refusal_code(), Some("type-mismatch"), "{err}");
     }
 
     #[test]
@@ -2844,58 +2775,12 @@ mod refinement_tests {
         assert_eq!(err.refusal_code(), Some("type-mismatch"), "{err}");
     }
 
-    #[test]
-    fn refined_trace_unifies_to_base_supertype() {
-        let src = "machine B { tapes { done: Bool } rule finish { done: false => true, } }
-             machine D refines B { override rule finish { done: false => true, } }";
-        let parsed = crate::lang::parser::parse_program(src).expect("parse");
-        let program = crate::lang::desugar::desugar_program(&parsed).expect("desugar");
-        let decls = super::Declarations::new(&program);
-        let mut u = super::Unifier::new(&decls.refinement);
-        let joined = u
-            .unify(
-                super::Ty::Trace("D".into()),
-                super::Ty::Trace("B".into()),
-                super::Span::default(),
-                "type-mismatch",
-            )
-            .expect("D refines B");
-        assert_eq!(joined, super::Ty::Trace("B".into()));
-    }
-
     const BASE: &str = "machine B { tapes { done: Bool }
         rule finish { done: false => true, }
         rule extra { done: true => false, } }\n";
 
     fn refused(src: &str) -> Option<&'static str> {
         typecheck(src).err().and_then(|e| e.refusal_code())
-    }
-
-    #[test]
-    fn incompatible_refinement_is_not_a_trace_subtype() {
-        let upcast = "query q(t: Trace<D>) -> Bool { let u: Trace<B> = t; u.last.tapes.done }";
-        for sub in [
-            "machine D refines B { remove rule extra; }",
-            "machine D refines B { states { Start, terminal Done, } }",
-            "enum Ev { Tick } machine D refines B emits Ev { }",
-        ] {
-            assert_eq!(
-                refused(&format!("{BASE}{sub}\n{upcast}")),
-                Some("type-mismatch"),
-                "{sub}"
-            );
-        }
-    }
-
-    #[test]
-    fn removed_rule_refinement_stays_usable_nominally() {
-        assert_eq!(
-            refused(&format!(
-                "{BASE}machine D refines B {{ remove rule extra; }}
-                 query q(t: Trace<D>) -> Bool {{ t.last.tapes.done }}"
-            )),
-            None
-        );
     }
 
     #[test]

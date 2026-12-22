@@ -493,6 +493,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one end-to-end scenario: live package, six-kernel judgement, and frozen-statement drift checks"
+    )]
     fn v2_refinement_is_judged_by_six_sandboxed_kernels_and_freezes_its_statement() {
         let _lock = lake_lock();
         let tmp = tempfile::tempdir().expect("tempdir");

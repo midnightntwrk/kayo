@@ -140,7 +140,6 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 generic_params: a_generic_params,
                 abi: a_abi,
                 hooks: a_hooks,
-                refines: a_refines,
                 emits: a_emits,
                 tapes: a_tapes,
                 states: a_states,
@@ -151,7 +150,6 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 generic_params: b_generic_params,
                 abi: b_abi,
                 hooks: b_hooks,
-                refines: b_refines,
                 emits: b_emits,
                 tapes: b_tapes,
                 states: b_states,
@@ -161,7 +159,6 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 && a_generic_params == b_generic_params
                 && a_abi == b_abi
                 && a_hooks == b_hooks
-                && a_refines == b_refines
                 && a_emits == b_emits
                 && a_tapes == b_tapes
                 && a_states == b_states
@@ -170,7 +167,6 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                     let RuleDecl {
                         name: r_name,
                         inputs: _,
-                        is_override: _,
                         has_input_parens: r_parens,
                         input: r_in,
                         extra_inputs: r_extra,
@@ -184,7 +180,6 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                     let RuleDecl {
                         name: s_name,
                         inputs: _,
-                        is_override: _,
                         has_input_parens: s_parens,
                         input: s_in,
                         extra_inputs: s_extra,

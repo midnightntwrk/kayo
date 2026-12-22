@@ -193,7 +193,6 @@ impl Parser {
             TokenKind::KwGrammar => "grammar".to_owned(),
             TokenKind::KwQuery => "query".to_owned(),
             TokenKind::KwRule => "rule".to_owned(),
-            TokenKind::KwRemove => "remove".to_owned(),
             TokenKind::KwHandle => "handle".to_owned(),
             TokenKind::KwTest => "test".to_owned(),
             TokenKind::KwLaw => "law".to_owned(),

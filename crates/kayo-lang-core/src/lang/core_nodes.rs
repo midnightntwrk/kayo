@@ -619,15 +619,13 @@ pub enum WhereClause {
     Emit(Expr),
 }
 
-/// Rule declaration (regular or `override`).
+/// Rule declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreRule {
     /// Rule name.
     pub name: String,
     /// Names and binder identities available on entry.
     pub inputs: std::collections::BTreeMap<String, u32>,
-    /// Whether `override rule`.
-    pub is_override: bool,
     /// Whether declared with explicit `(...)` parameter list (even if 0-arg `rule poll() -> U8`).
     pub has_input_parens: bool,
     /// Primary host input parameter `(arg: Ty)` (for 1-arg compatibility).

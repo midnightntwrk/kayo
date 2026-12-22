@@ -1457,7 +1457,6 @@ impl CanonEncode for RuleDecl {
     fn canon_encode(&self, sink: &mut CanonSink) {
         let Self {
             name,
-            is_override,
             has_input_parens,
             input,
             extra_inputs,
@@ -1469,7 +1468,6 @@ impl CanonEncode for RuleDecl {
             span: _,
         } = self;
         sink.write_str(name);
-        sink.write_bool(*is_override);
         sink.write_bool(*has_input_parens);
         sink.write_opt(input.as_ref());
         sink.write_slice(extra_inputs);
@@ -1497,10 +1495,6 @@ impl CanonEncode for MachineItem {
                 sink.write_tag(2);
                 rule.canon_encode(sink);
             }
-            Self::RemoveRule(name, _) => {
-                sink.write_tag(3);
-                sink.write_str(name);
-            }
         }
     }
 }
@@ -1512,7 +1506,6 @@ impl CanonEncode for MachineDecl {
             generic_params,
             abi,
             hooks,
-            refines,
             emits,
             items,
             stuck,
@@ -1520,7 +1513,6 @@ impl CanonEncode for MachineDecl {
         } = self;
         sink.write_str(name);
         sink.write_slice(hooks);
-        sink.write_opt_str(refines.as_deref());
         sink.write_opt(emits.as_ref());
         sink.write_slice(items);
         // Appended only when present so machines without opt-outs keep their digests.

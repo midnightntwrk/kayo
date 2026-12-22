@@ -1,0 +1,9 @@
+machine Base {
+    tapes { done: Bool }
+    rule finish { done: false => true, }
+}
+
+machine Fast refines Base {
+    tapes { done: Bool }
+    rule finish { done: false => true, }
+}

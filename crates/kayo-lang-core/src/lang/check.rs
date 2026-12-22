@@ -357,7 +357,7 @@ pub(crate) fn check_and_elaborate_with_options(
                 let prev_structs = structs.len();
                 let prev_enums = enums.len();
                 let prev_fns = fns.len();
-                let mut sealed = seal_machine(m, &tape_groups, &machine_map, &pre)?;
+                let mut sealed = seal_machine(m, &tape_groups, &pre)?;
                 super::compose::check_machine_linearity(&sealed, m, struct_linearity, decls)?;
                 let mut sctx = SubmachineContext {
                     structs: &mut structs,
@@ -582,11 +582,7 @@ pub(crate) fn check_and_elaborate_with_options(
         // Stamp fresh unique NodeIds well above existing parsed IDs so cloned/composed subtrees
         // inside `stage` never alias each other or `grammars` in `check_with_grammars`.
         crate::lang::ast::assign_node_ids_from(&mut stage, 0x4000_0000);
-        let (checked, error) = super::typecheck::check_with_grammars(
-            &stage,
-            &grammars,
-            typed.decls.refinement.incompatible_names(),
-        )?;
+        let (checked, error) = super::typecheck::check_with_grammars(&stage, &grammars)?;
         if let Some(e) = error {
             return Err(e);
         }
@@ -802,7 +798,7 @@ fn validate_tier_b_scanner(
                     }
                 }
             }
-            _ => {}
+            MachineItem::Rule(_) => {}
         }
     }
     if !(has_src_str && has_tokens_list && has_non_term_start && has_term_eof) {
@@ -1485,47 +1481,23 @@ fn encode_bit_fields(bfs: &[BitField], rem: u32, ty: &TypeExpr, sp: Span) -> Exp
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "seals inherited tapes, states, rules, and else-arm validations in one pass"
-)]
 fn seal_machine(
     m: &MachineDecl,
     tape_groups: &BTreeMap<String, Vec<CoreTape>>,
-    existing_machines: &BTreeMap<String, CoreMachine>,
     pre: &PrePass,
 ) -> Result<CoreMachine, LangError> {
-    let (mut hooks, mut emits, mut tapes, mut states, mut rules) =
-        if let Some(base_name) = &m.refines {
-            let Some(base) = existing_machines.get(base_name) else {
-                return Err(LangError::refusal(
-                    "unknown-refines-base",
-                    m.span,
-                    format!("machine `{}` refines unknown base `{base_name}`", m.name),
-                ));
-            };
-            (
-                base.hooks.clone(),
-                base.emits.clone(),
-                base.tapes.clone(),
-                base.states.clone(),
-                base.rules.clone(),
-            )
-        } else {
-            (Vec::new(), None, Vec::new(), Vec::new(), Vec::new())
-        };
-
+    let mut hooks: Vec<String> = Vec::new();
     for h in &m.hooks {
         if !hooks.contains(h) {
             hooks.push(h.clone());
         }
     }
-    if m.emits.is_some() {
-        emits.clone_from(&m.emits);
-    }
-
-    let mut seen_tapes: BTreeSet<String> = tapes.iter().map(|t| t.name.clone()).collect();
-    let mut had_states_block = !states.is_empty();
+    let emits = m.emits.clone();
+    let mut tapes: Vec<CoreTape> = Vec::new();
+    let mut states = Vec::new();
+    let mut rules: Vec<RuleDecl> = Vec::new();
+    let mut seen_tapes: BTreeSet<String> = BTreeSet::new();
+    let mut had_states_block = false;
 
     for item in &m.items {
         match item {
@@ -1552,17 +1524,15 @@ fn seal_machine(
                 had_states_block = true;
                 states.clone_from(vs);
             }
-            MachineItem::Rule(r) => apply_machine_rule(&mut rules, r)?,
-            MachineItem::RemoveRule(rname, sp) => {
-                if let Some(pos) = rules.iter().position(|x| x.name == *rname) {
-                    rules.remove(pos);
-                } else {
+            MachineItem::Rule(r) => {
+                if rules.iter().any(|x| x.name == r.name) {
                     return Err(LangError::refusal(
-                        "invalid-remove",
-                        *sp,
-                        format!("`remove rule {rname}` has no base rule to remove"),
+                        "shadowed-rule",
+                        r.span,
+                        format!("duplicate rule `{}`", r.name),
                     ));
                 }
+                rules.push((**r).clone());
             }
         }
     }
@@ -1615,36 +1585,11 @@ fn seal_machine(
     Ok(CoreMachine {
         name: m.name.clone(),
         hooks,
-        refines: m.refines.clone(),
         emits,
         tapes,
         states,
         rules,
     })
-}
-
-fn apply_machine_rule(rules: &mut Vec<RuleDecl>, r: &RuleDecl) -> Result<(), LangError> {
-    if r.is_override {
-        if let Some(pos) = rules.iter().position(|x| x.name == r.name) {
-            rules[pos] = r.clone();
-            Ok(())
-        } else {
-            Err(LangError::refusal(
-                "invalid-override",
-                r.span,
-                format!("`override rule {}` has no base rule to override", r.name),
-            ))
-        }
-    } else if rules.iter().any(|x| x.name == r.name) {
-        Err(LangError::refusal(
-            "shadowed-rule",
-            r.span,
-            format!("duplicate rule `{}` (use `override rule`)", r.name),
-        ))
-    } else {
-        rules.push(r.clone());
-        Ok(())
-    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "rule validation context")]
@@ -2903,7 +2848,6 @@ mod v2 {
                         walk(t, out);
                     }
                 }
-                MachineItem::RemoveRule(..) => {}
             }
         }
     }
@@ -3028,18 +2972,8 @@ mod v2 {
                 }
             }
             Subject::Machine(name, _) => {
-                let mut cur = machines.get(name).copied();
-                let mut hops = 0;
-                while let Some(m) = cur {
-                    if let Some(abi) = &m.abi {
-                        add_abi(abi);
-                    }
-                    hops += 1;
-                    cur = m
-                        .refines
-                        .as_deref()
-                        .filter(|_| hops <= machines.len())
-                        .and_then(|b| machines.get(b).copied());
+                if let Some(abi) = machines.get(name).and_then(|m| m.abi.as_ref()) {
+                    add_abi(abi);
                 }
                 if let Some(TypeExpr::Named(ev, _)) = decls.events.get(name).copied()
                     && let Some(vs) = decls.variants.get(ev.as_str())

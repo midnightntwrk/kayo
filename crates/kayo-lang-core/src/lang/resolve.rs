@@ -152,158 +152,8 @@ pub(super) fn decl_key(item: &TopItem) -> Option<DeclKey> {
     Some((ns, name.clone()))
 }
 
-/// Transitive closure of `machine M refines B`, built once per program before any checker
-/// runs and shared read-only by every checker, so refinement never depends on item order,
-/// chunking, or which checker visits the machine declaration.
-#[derive(Debug, Default)]
-pub(crate) struct RefinementClosure<'a> {
-    parent: BTreeMap<&'a str, &'a str>,
-    ancestors: BTreeMap<&'a str, BTreeSet<&'a str>>,
-    cycle: Option<&'a str>,
-    /// Refinements whose traces are not traces of their direct base: they declare a different
-    /// `emits` type, a different `states` block, or `remove rule`.
-    incompatible: BTreeSet<String>,
-}
-
-impl<'a> RefinementClosure<'a> {
-    fn build(program: &'a Program) -> Self {
-        let machines: BTreeMap<&'a str, &'a super::ast::MachineDecl> = program
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                TopItem::Machine(m) => Some((m.name.as_str(), m)),
-                _ => None,
-            })
-            .collect();
-        let parent: BTreeMap<&'a str, &'a str> = machines
-            .values()
-            .filter_map(|&m| m.refines.as_deref().map(|b| (m.name.as_str(), b)))
-            .collect();
-        let effective_emits = |start: &'a str| -> Option<&'a TypeExpr> {
-            let mut cur = start;
-            for _ in 0..=parent.len() {
-                let m = *machines.get(cur)?;
-                if let Some(t) = &m.emits {
-                    return Some(t);
-                }
-                cur = *parent.get(cur)?;
-            }
-            None
-        };
-        let effective_states = |start: &'a str| -> Vec<(&'a str, &'a VariantKind, bool)> {
-            let mut cur = start;
-            for _ in 0..=parent.len() {
-                let Some(m) = machines.get(cur) else {
-                    break;
-                };
-                if let Some(vs) = m.items.iter().find_map(|item| match item {
-                    MachineItem::States(vs, _) if !vs.is_empty() => Some(vs),
-                    _ => None,
-                }) {
-                    return vs
-                        .iter()
-                        .map(|v| (v.name.as_str(), &v.kind, v.is_terminal))
-                        .collect();
-                }
-                let Some(&next) = parent.get(cur) else {
-                    break;
-                };
-                cur = next;
-            }
-            Vec::new()
-        };
-        let incompatible = parent
-            .iter()
-            .filter(|&(&m, &base)| {
-                machines.get(m).is_some_and(|decl| {
-                    decl.items
-                        .iter()
-                        .any(|item| matches!(item, MachineItem::RemoveRule(..)))
-                        || effective_states(m) != effective_states(base)
-                        || effective_emits(m) != effective_emits(base)
-                })
-            })
-            .map(|(&m, _)| m.to_owned())
-            .collect();
-        let mut cycle = None;
-        let mut ancestors = BTreeMap::new();
-        for &m in parent.keys() {
-            let mut seen = BTreeSet::new();
-            let mut cur = m;
-            while let Some(&b) = parent.get(cur) {
-                if b == m {
-                    cycle.get_or_insert(m);
-                    break;
-                }
-                if !seen.insert(b) {
-                    break;
-                }
-                cur = b;
-            }
-            ancestors.insert(m, seen);
-        }
-        Self {
-            parent,
-            ancestors,
-            cycle,
-            incompatible,
-        }
-    }
-
-    /// Whether `sub` refines `base` directly or transitively.
-    #[must_use]
-    pub(crate) fn refines(&self, sub: &str, base: &str) -> bool {
-        self.ancestors.get(sub).is_some_and(|a| a.contains(base))
-    }
-
-    pub(crate) fn incompatible_names(&self) -> &BTreeSet<String> {
-        &self.incompatible
-    }
-
-    pub(crate) fn extend_incompatible(&mut self, names: &BTreeSet<String>) {
-        self.incompatible.extend(names.iter().cloned());
-    }
-
-    /// Whether `Trace<sub>` is a subtype of `Trace<base>`: `sub` refines `base` and no
-    /// machine on the chain changes the `emits` type, the `states` block, or removes a rule.
-    #[must_use]
-    pub(crate) fn subsumes(&self, sub: &str, base: &str) -> bool {
-        if !self.refines(sub, base) {
-            return false;
-        }
-        let mut cur = sub;
-        for _ in 0..=self.parent.len() {
-            if cur == base {
-                return true;
-            }
-            if self.incompatible.contains(cur) {
-                return false;
-            }
-            let Some(&next) = self.parent.get(cur) else {
-                return false;
-            };
-            cur = next;
-        }
-        false
-    }
-
-    /// A machine that lies on a `refines` cycle, if any.
-    #[must_use]
-    pub(crate) const fn cycle(&self) -> Option<&'a str> {
-        self.cycle
-    }
-
-    /// `(machine, direct base)` pairs ordered so that every base precedes its refinements.
-    fn inheritance_order(&self) -> Vec<(&'a str, &'a str)> {
-        let mut order: Vec<_> = self.parent.iter().map(|(&m, &b)| (m, b)).collect();
-        order.sort_by_key(|&(m, _)| (self.ancestors.get(m).map_or(0, BTreeSet::len), m));
-        order
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Declarations<'a> {
-    pub(crate) refinement: RefinementClosure<'a>,
     pub(crate) types: super::typed_ir::TypeTable,
     pub(crate) effects: BTreeMap<&'a str, &'a HookDecl>,
     pub(crate) records: BTreeMap<&'a str, &'a [FieldDecl]>,
@@ -383,12 +233,8 @@ pub fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
 }
 
 impl<'a> Declarations<'a> {
-    #[expect(clippy::too_many_lines, reason = "exhaustive TopItem registration")]
     pub(crate) fn new(program: &'a Program) -> Self {
-        let mut this = Self {
-            refinement: RefinementClosure::build(program),
-            ..Self::default()
-        };
+        let mut this = Self::default();
         for item in &program.items {
             match item {
                 TopItem::Struct(s) => {
@@ -456,14 +302,11 @@ impl<'a> Declarations<'a> {
                                 );
                             }
                             MachineItem::Tapes(ts, _) => this.add_tapes(&m.name, ts),
-                            MachineItem::RemoveRule(..) => {}
                         }
                     }
-                    if m.refines.is_none() {
-                        this.methods
-                            .entry((&m.name, "run"))
-                            .or_insert_with(|| TypeExpr::Named(m.name.clone(), Vec::new()));
-                    }
+                    this.methods
+                        .entry((&m.name, "run"))
+                        .or_insert_with(|| TypeExpr::Named(m.name.clone(), Vec::new()));
                 }
                 TopItem::Effect(h) => {
                     this.effects.insert(&h.name, h);
@@ -484,9 +327,6 @@ impl<'a> Declarations<'a> {
                 | TopItem::UseLawGroup(_)
                 | TopItem::Refinement(_) => {}
             }
-        }
-        for (name, base) in this.refinement.inheritance_order() {
-            this.inherit(name, base);
         }
         for item in &program.items {
             if let TopItem::Grammar(g) = item {
@@ -565,47 +405,6 @@ impl<'a> Declarations<'a> {
         );
         register("unparse_bytes", ast, T::Bytes);
         register("unparse_cst", cst, T::Str);
-    }
-
-    /// Copy the declarations of `base` (already inherited from its own ancestors) onto `name`.
-    /// Declarations owned by `name` itself take precedence over inherited ones.
-    fn inherit(&mut self, name: &'a str, base: &'a str) {
-        if let Some(&t) = self.events.get(base) {
-            self.events.entry(name).or_insert(t);
-        }
-        if let Some(&states) = self.variants.get(base) {
-            self.variants.entry(name).or_insert(states);
-        }
-        let tapes = self
-            .tapes
-            .iter()
-            .filter(|((owner, _), _)| *owner == base)
-            .map(|((_, field), &t)| ((name, *field), t))
-            .collect::<Vec<_>>();
-        for (k, t) in tapes {
-            self.tapes.entry(k).or_insert(t);
-        }
-        let methods = self
-            .methods
-            .iter()
-            .filter(|((owner, _), _)| *owner == base)
-            .map(|((_, method), t)| ((name, *method), t.clone()))
-            .collect::<Vec<_>>();
-        for (k, t) in methods {
-            self.methods.entry(k).or_insert(t);
-        }
-        let rules = self
-            .rules
-            .iter()
-            .filter(|((owner, _), _)| *owner == base)
-            .map(|((_, method), &r)| ((name, *method), r))
-            .collect::<Vec<_>>();
-        for (k, r) in rules {
-            self.rules.entry(k).or_insert(r);
-        }
-        self.methods
-            .entry((name, "run"))
-            .or_insert_with(|| TypeExpr::Named(name.to_owned(), Vec::new()));
     }
 
     fn add_tapes(&mut self, owner: &'a str, ts: &'a [TapeDecl]) {
@@ -896,21 +695,6 @@ pub(crate) fn resolve<'a>(
             }
         }
     }
-    if let Some(m) = decls.refinement.cycle() {
-        let span = program
-            .items
-            .iter()
-            .find_map(|item| match item {
-                TopItem::Machine(d) if d.name == m => Some(d.span),
-                _ => None,
-            })
-            .unwrap_or_default();
-        return Err(LangError::refusal(
-            "cyclic-refines",
-            span,
-            format!("machine `{m}` refines itself through a `refines` cycle"),
-        ));
-    }
     let occurrences = std::cell::RefCell::new(Vec::new());
     let context = |module| NameResolver {
         program,
@@ -959,27 +743,11 @@ impl NameResolver<'_, '_> {
     fn machine_header(
         &mut self,
         hooks: &[String],
-        refines: Option<&str>,
         emits: Option<&TypeExpr>,
         span: Span,
     ) -> Result<(), LangError> {
         for h in hooks {
             self.visible(h, span, &[Ns::Effect])?;
-        }
-        if let Some(base) = refines {
-            if self.table.lookup(Ns::Machine, base).is_none() && self.strict {
-                return Err(LangError::refusal(
-                    "unknown-refines-base",
-                    span,
-                    format!("unknown base machine {base}"),
-                ));
-            }
-            self.visible(base, span, &[Ns::Machine])?;
-            for (owner, name) in self.decls.tapes.keys() {
-                if *owner == base {
-                    self.locals.insert((*name).to_owned(), span);
-                }
-            }
         }
         if let Some(t) = emits {
             self.ty(t, span)?;
@@ -1095,7 +863,7 @@ impl NameResolver<'_, '_> {
                 if let Some(abi) = &m.abi {
                     self.abi_ref(abi, m.span)?;
                 }
-                self.machine_header(&m.hooks, m.refines.as_deref(), m.emits.as_ref(), m.span)?;
+                self.machine_header(&m.hooks, m.emits.as_ref(), m.span)?;
                 self.locals.extend(
                     self.decls
                         .tapes
@@ -1112,7 +880,7 @@ impl NameResolver<'_, '_> {
                     match mi {
                         MachineItem::Rule(r) => self.clone().rule(r)?,
                         MachineItem::States(vs, _) => self.variants(vs)?,
-                        MachineItem::Tapes(..) | MachineItem::RemoveRule(..) => {}
+                        MachineItem::Tapes(..) => {}
                     }
                 }
             }
