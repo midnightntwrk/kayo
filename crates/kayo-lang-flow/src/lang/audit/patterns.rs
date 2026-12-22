@@ -16,7 +16,6 @@ use crate::lang::fmt::generic::{
     CompiledFormatPolicy, DirectiveMask, FmtDirectiveKind, child_binding_directive,
     scoped_node_directives, token_trivia_shapes,
 };
-use crate::lang::prove::is_law_proved_for_waiver_target;
 use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
 
 use super::{CaseAuditEntry, LegCellStatus, ObligationRow, ProofLawRow, ProofLeanRow};
@@ -194,10 +193,12 @@ pub fn reconcile_waivers_with_fmt_mode(
     let mut failures = Vec::new();
 
     for w in waivers {
+        let mut law_valid = true;
         if let Some(law_name) = w.law.as_deref() {
             let law_exists = program.laws.iter().any(|l| l.name == law_name)
                 || lean_theorems.iter().any(|t| t.theorem_name == law_name);
             if !law_exists {
+                law_valid = false;
                 let wid = match w.scope {
                     WaiverScope::Item => w.item.clone().unwrap_or_default(),
                     WaiverScope::Hub => format!(
@@ -214,32 +215,39 @@ pub fn reconcile_waivers_with_fmt_mode(
         match w.scope {
             WaiverScope::Item => {
                 let item = w.item.clone().unwrap_or_default();
-                let (target_machine, target_fn) = parse_obligation_target(program, &item);
+                let owned_target = parse_obligation_target(program, &item);
                 let standing = if let Some(waived_law) = item.strip_prefix("law_antecedent::") {
                     // Require the cited law to either be the waived law itself or share its target.
-                    if w.law.as_deref() == Some(waived_law)
-                        || target_machine.is_some()
-                        || target_fn.is_some()
-                    {
-                        compute_waiver_standing(
+                    match &owned_target {
+                        OwnedWaiverTarget::Machine(_) => compute_waiver_standing(
                             program,
                             w,
-                            target_machine.as_deref(),
-                            target_fn.as_deref(),
+                            owned_target.as_ref(),
                             z3_laws,
                             lean_theorems,
-                        )
-                    } else if w.law.is_some() {
-                        WaiverStanding::Connected
-                    } else {
-                        WaiverStanding::Text
+                        ),
+                        OwnedWaiverTarget::Law if w.law.as_deref() == Some(waived_law) => {
+                            compute_waiver_standing(
+                                program,
+                                w,
+                                crate::lang::prove::WaiverTarget::Unscoped,
+                                z3_laws,
+                                lean_theorems,
+                            )
+                        }
+                        _ => match w.law.as_deref().and_then(|ln| program.laws.iter().find(|l| l.name == ln)) {
+                            Some(law) if matches!(law.body, LawBody::Runs { .. }) => {
+                                WaiverStanding::CheckedOnRuns
+                            }
+                            Some(_) => WaiverStanding::Connected,
+                            None => WaiverStanding::Text,
+                        },
                     }
                 } else {
                     compute_waiver_standing(
                         program,
                         w,
-                        target_machine.as_deref(),
-                        target_fn.as_deref(),
+                        owned_target.as_ref(),
                         z3_laws,
                         lean_theorems,
                     )
@@ -254,7 +262,7 @@ pub fn reconcile_waivers_with_fmt_mode(
                     failures.push(format!(
                         "Waiver `{item}` does not match any active obligation in the coverage universe (typo or stale [[waiver]])"
                     ));
-                } else {
+                } else if law_valid {
                     waived_ids.insert(item.clone());
                     matched = 1;
                 }
@@ -273,16 +281,11 @@ pub fn reconcile_waivers_with_fmt_mode(
                 let family = w.family.as_deref().unwrap_or("");
                 let target = w.target.as_deref().unwrap_or("");
                 let id = format!("hub:{family}:{target}");
-                let (target_machine, target_fn) = match family {
-                    "rule_windows" | "effect_edges" => (Some(target), None),
-                    "call_edges" => (None, Some(target)),
-                    _ => (None, None),
-                };
+                let hub_target = parse_hub_waiver_target(program, family, target);
                 let standing = compute_waiver_standing(
                     program,
                     w,
-                    target_machine,
-                    target_fn,
+                    hub_target.as_ref(),
                     z3_laws,
                     lean_theorems,
                 );
@@ -360,11 +363,18 @@ pub fn reconcile_waivers_with_fmt_mode(
                 let mut matched = 0usize;
                 for obl in universe {
                     if !hits.contains(obl)
-                        && hub_waiver_matches_obligation(family, target, w.edges, obl, fmt_mode)
+                        && hub_valid
+                        && law_valid
+                        && hub_waiver_matches_obligation(
+                            Some(program),
+                            family,
+                            target,
+                            w.edges,
+                            obl,
+                            fmt_mode,
+                        )
                     {
-                        if hub_valid {
-                            waived_ids.insert(obl.clone());
-                        }
+                        waived_ids.insert(obl.clone());
                         matched += 1;
                     }
                 }
@@ -385,71 +395,141 @@ pub fn reconcile_waivers_with_fmt_mode(
     (waived_ids, rows, failures)
 }
 
-fn parse_obligation_target(
-    program: &CoreProgram,
-    item: &str,
-) -> (Option<String>, Option<String>) {
-    let Some((prefix, rest)) = item.split_once("::") else {
-        return (None, None);
-    };
-    match prefix {
-        "rule" | "rule_win" | "effect_edge" | "pool" => {
-            let mach = rest.split("::").next().unwrap_or("").to_owned();
-            if mach.is_empty() {
-                (None, None)
+enum OwnedWaiverTarget {
+    Machine(String),
+    Fn(String),
+    Grammar {
+        grammar: String,
+        symbol: Option<String>,
+    },
+    Law,
+    Fmt,
+}
+
+impl OwnedWaiverTarget {
+    fn as_ref(&self) -> crate::lang::prove::WaiverTarget<'_> {
+        use crate::lang::prove::WaiverTarget;
+        match self {
+            Self::Machine(m) => WaiverTarget::Machine(m.as_str()),
+            Self::Fn(f) => WaiverTarget::Fn(f.as_str()),
+            Self::Grammar { grammar, symbol } => WaiverTarget::Grammar {
+                grammar: grammar.as_str(),
+                symbol: symbol.as_deref(),
+            },
+            Self::Law | Self::Fmt => WaiverTarget::Fmt,
+        }
+    }
+}
+
+fn parse_hub_waiver_target(program: &CoreProgram, family: &str, target: &str) -> OwnedWaiverTarget {
+    match family {
+        "rule_windows" => OwnedWaiverTarget::Machine(target.to_owned()),
+        "effect_edges" => {
+            if program.machines.iter().any(|m| m.name == target) {
+                OwnedWaiverTarget::Machine(target.to_owned())
             } else {
-                (Some(mach), None)
+                OwnedWaiverTarget::Fn(target.to_owned())
             }
         }
-        "fn" => (None, Some(rest.to_owned())),
-        "fn_arm" | "fn_if" | "bits" => {
-            let fname = rest.split('#').next().unwrap_or("").to_owned();
-            if fname.is_empty() {
-                (None, None)
-            } else {
-                (None, Some(fname))
-            }
-        }
-        "call_edge" => {
-            let caller = rest.split("->").next().unwrap_or("").to_owned();
-            if caller.is_empty() {
-                (None, None)
-            } else {
-                (None, Some(caller))
-            }
-        }
-        "mcdc" | "non_vacuous" => {
-            if let Some(fn_rest) = rest.strip_prefix("fn::") {
-                let fname = fn_rest.split("::").next().unwrap_or("").to_owned();
-                if fname.is_empty() {
-                    (None, None)
-                } else {
-                    (None, Some(fname))
+        "call_edges" => OwnedWaiverTarget::Fn(target.to_owned()),
+        "syntax_paths" | "grammar_slots" | "grammar_negatives" | "lexer_boundaries" => {
+            if let Some((g_name, sym)) = target.split_once("::") {
+                OwnedWaiverTarget::Grammar {
+                    grammar: g_name.to_owned(),
+                    symbol: Some(sym.to_owned()),
                 }
-            } else if let Some(rule_rest) = rest.strip_prefix("rule::") {
-                let mach = rule_rest.split("::").next().unwrap_or("").to_owned();
-                if mach.is_empty() {
-                    (None, None)
-                } else {
-                    (Some(mach), None)
+            } else if let Some(g) = program.grammars.iter().find(|g| {
+                g.name == target
+                    || g.ast_ty == target
+                    || g.nonterms
+                        .iter()
+                        .any(|nt| nt.name == target || nt.ast_ty == target)
+                    || g.tokens.iter().any(|t| t.name == target)
+            }) {
+                OwnedWaiverTarget::Grammar {
+                    grammar: g.name.clone(),
+                    symbol: (g.name != target).then(|| target.to_owned()),
                 }
             } else {
-                (None, None)
+                OwnedWaiverTarget::Grammar {
+                    grammar: target.to_owned(),
+                    symbol: None,
+                }
             }
         }
-        "law_antecedent" => {
-            if let Some(law) = program.laws.iter().find(|l| l.name == rest) {
+        _ => OwnedWaiverTarget::Fmt,
+    }
+}
+
+fn parse_obligation_target(program: &CoreProgram, item: &str) -> OwnedWaiverTarget {
+    use crate::lang::coverage::ObligationId;
+
+    match ObligationId::parse(item) {
+        Some(
+            ObligationId::Rule { machine, .. }
+            | ObligationId::RuleWindow { machine, .. }
+            | ObligationId::EffectEdge { machine, .. }
+            | ObligationId::Pool { machine, .. }
+            | ObligationId::McdcRule { machine, .. }
+            | ObligationId::NonVacuousRule { machine, .. },
+        ) => OwnedWaiverTarget::Machine(machine.to_owned()),
+        Some(
+            ObligationId::Fn { name }
+            | ObligationId::FnArm { fn_name: name, .. }
+            | ObligationId::FnIf { fn_name: name, .. }
+            | ObligationId::Bits { fn_name: name, .. }
+            | ObligationId::CallEdge { caller: name, .. }
+            | ObligationId::Effect { effect: name, .. }
+            | ObligationId::McdcFn { fn_name: name, .. }
+            | ObligationId::NonVacuousFn { fn_name: name, .. },
+        ) => OwnedWaiverTarget::Fn(name.to_owned()),
+        Some(
+            ObligationId::GrammarParse { grammar, prod }
+            | ObligationId::GrammarUnparse { grammar, prod },
+        ) => OwnedWaiverTarget::Grammar {
+            grammar: grammar.to_owned(),
+            symbol: prod.split_once("::").map(|(t, _)| t.to_owned()),
+        },
+        Some(
+            ObligationId::SyntaxPath { parent, .. } | ObligationId::SyntaxSlot { parent, .. },
+        ) => {
+            let (head, sym, _) = ObligationId::split_grammar_prod(parent);
+            OwnedWaiverTarget::Grammar {
+                grammar: head.to_owned(),
+                symbol: sym.map(str::to_owned),
+            }
+        }
+        Some(ObligationId::LrNonAssoc { grammar, op }) => OwnedWaiverTarget::Grammar {
+            grammar: grammar.to_owned(),
+            symbol: op.split_once("::").map(|(t, _)| t.to_owned()),
+        },
+        Some(ObligationId::LrError { grammar, nonterm }) => OwnedWaiverTarget::Grammar {
+            grammar: grammar.to_owned(),
+            symbol: Some(nonterm.to_owned()),
+        },
+        Some(ObligationId::LexPrefix { grammar, token }) => OwnedWaiverTarget::Grammar {
+            grammar: grammar.to_owned(),
+            symbol: Some(token.to_owned()),
+        },
+        Some(ObligationId::TokBoundary { grammar, .. }) => OwnedWaiverTarget::Grammar {
+            grammar: grammar.to_owned(),
+            symbol: None,
+        },
+        Some(ObligationId::LawAntecedent { law: law_name }) => {
+            if let Some(law) = program.laws.iter().find(|l| l.name == law_name) {
                 match &law.body {
                     LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
-                        (Some(machine.clone()), None)
+                        OwnedWaiverTarget::Machine(machine.clone())
                     }
-                    LawBody::Expr(_) | LawBody::ForallVal { .. } => (None, None),
+                    LawBody::Expr(_) | LawBody::ForallVal { .. } => OwnedWaiverTarget::Law,
                 }
             } else {
-                (None, None)
+                OwnedWaiverTarget::Fmt
             }
         }
-        _ => (None, None),
+        Some(ObligationId::Fmt2d { .. } | ObligationId::FmtLr { .. }) | None => {
+            OwnedWaiverTarget::Fmt
+        }
     }
 }
 
@@ -459,13 +539,30 @@ fn hub_target_exists(program: &CoreProgram, family: &str, target: &str) -> bool 
     }
     match family {
         "syntax_paths" | "grammar_slots" | "grammar_negatives" => {
+            if let Some((g_name, nt_or_ty)) = target.split_once("::") {
+                return program.grammars.iter().any(|g| {
+                    g.name == g_name
+                        && (g.ast_ty == nt_or_ty
+                            || g.nonterms
+                                .iter()
+                                .any(|nt| nt.name == nt_or_ty || nt.ast_ty == nt_or_ty))
+                });
+            }
             program.grammars.iter().any(|g| {
-                g.name == target || g.nonterms.iter().any(|nt| nt.name == target)
+                g.name == target
+                    || g.ast_ty == target
+                    || g.nonterms
+                        .iter()
+                        .any(|nt| nt.name == target || nt.ast_ty == target)
             })
         }
         "lexer_boundaries" => program.grammars.iter().any(|g| g.name == target),
         "call_edges" => program.fns.iter().any(|f| f.name == target),
-        "rule_windows" | "effect_edges" => program.machines.iter().any(|m| m.name == target),
+        "rule_windows" => program.machines.iter().any(|m| m.name == target),
+        "effect_edges" => {
+            program.machines.iter().any(|m| m.name == target)
+                || program.hooks.iter().any(|h| h.name == target)
+        }
         "fmt_2d" => crate::lang::fmt::FmtDirectiveKind::ALL
             .iter()
             .any(|dk| dk.name() == target),
@@ -479,19 +576,17 @@ fn hub_target_exists(program: &CoreProgram, family: &str, target: &str) -> bool 
 fn compute_waiver_standing(
     program: &CoreProgram,
     w: &WaiverSpec,
-    target_machine: Option<&str>,
-    target_fn: Option<&str>,
+    target: crate::lang::prove::WaiverTarget<'_>,
     z3_laws: &[ProofLawRow],
     lean_theorems: &[ProofLeanRow],
 ) -> WaiverStanding {
     let Some(law_name) = w.law.as_deref() else {
         return WaiverStanding::Text;
     };
-    if is_law_proved_for_waiver_target(
+    if crate::lang::prove::is_law_proved_for_waiver_kind(
         program,
         law_name,
-        target_machine,
-        target_fn,
+        target,
         z3_laws,
         lean_theorems,
     ) {
@@ -508,95 +603,149 @@ fn compute_waiver_standing(
     }
 }
 
+fn grammar_prod_matches_hub_target(
+    program: Option<&CoreProgram>,
+    side: &str,
+    target: &str,
+) -> bool {
+    use crate::lang::coverage::ObligationId;
+
+    if side == target {
+        return true;
+    }
+    let (head, mid, variant) = ObligationId::split_grammar_prod(side);
+    // Support qualified `"Grammar::NonTerm"` / `"Grammar::AstTy"` targets as well as unqualified
+    // grammar name (`head == target`) or AST enum / nonterminal (`mid == Some(target)`).
+    if let Some((g_filter, nt_filter)) = target.split_once("::") {
+        if head != g_filter {
+            return false;
+        }
+        if mid == Some(nt_filter) {
+            return true;
+        }
+        if let (Some(prog), Some(en), Some(vn)) = (program, mid, variant)
+            && let Some(g) = prog.grammars.iter().find(|g| g.name == g_filter)
+        {
+            return g.nonterms.iter().any(|nt| {
+                (nt.name == nt_filter || nt.ast_ty == nt_filter)
+                    && nt.rules.iter().any(|r| match &r.rhs {
+                        crate::lang::core_ir::GrammarRhs::Ctor {
+                            enum_name, variant, ..
+                        }
+                        | crate::lang::core_ir::GrammarRhs::UnitCtor { enum_name, variant } => {
+                            enum_name == en && variant == vn
+                        }
+                        crate::lang::core_ir::GrammarRhs::BracketVar(_) => false,
+                    })
+            });
+        }
+        return false;
+    }
+    if head == target || mid == Some(target) {
+        return true;
+    }
+    // Check whether an alias nonterminal `target` (e.g. `KNoBraceExpr -> KExpr`) in grammar `head`
+    // defines a production with constructor `mid::variant`.
+    if let (Some(prog), Some(en), Some(vn)) = (program, mid, variant)
+        && let Some(g) = prog.grammars.iter().find(|g| g.name == head)
+    {
+        return g.nonterms.iter().any(|nt| {
+            (nt.name == target || nt.ast_ty == target)
+                && nt.rules.iter().any(|r| match &r.rhs {
+                    crate::lang::core_ir::GrammarRhs::Ctor {
+                        enum_name, variant, ..
+                    }
+                    | crate::lang::core_ir::GrammarRhs::UnitCtor { enum_name, variant } => {
+                        enum_name == en && variant == vn
+                    }
+                    crate::lang::core_ir::GrammarRhs::BracketVar(_) => false,
+                })
+        });
+    }
+    false
+}
+
 fn hub_waiver_matches_obligation(
+    program: Option<&CoreProgram>,
     family: &str,
     target: &str,
     edges: HubEdges,
     obligation_id: &str,
     fmt_mode: Option<&str>,
 ) -> bool {
-    fn owner(side: &str) -> &str {
-        side.split("::").next().unwrap_or(side)
-    }
+    use crate::lang::coverage::ObligationId;
+
     if target.is_empty() {
         return false;
     }
-    if family == "fmt_2d" {
-        return obligation_id
-            .strip_prefix("fmt_2d::")
-            .and_then(|r| r.split_once("::"))
-            .is_some_and(|(dir, _)| dir == target);
-    }
-    if family == "fmt_lr" {
-        let Some(key) = obligation_id.strip_prefix("fmt-lr:") else {
-            return false;
-        };
-        let target_mode = if target == "kayo-lang" {
-            "kayo-dsl-fmt".to_owned()
-        } else {
-            format!("grammar:{target}")
-        };
-        if key
-            .strip_prefix(target_mode.as_str())
-            .is_some_and(|rest| rest.starts_with("::"))
-        {
-            return true;
-        }
-        // Unqualified keys come from a single formatter mode.
-        return fmt_mode == Some(target_mode.as_str());
-    }
-    if family == "grammar_negatives" {
-        return (obligation_id.starts_with("lr_non_assoc::")
-            || obligation_id.starts_with("lr_error::")
-            || obligation_id.starts_with("lex_prefix::"))
-            && (obligation_id.contains(&format!("::{target}::"))
-                || obligation_id.ends_with(&format!("::{target}")));
-    }
-    if family == "lexer_boundaries" {
-        return obligation_id.starts_with(&format!("tok_boundary::{target}::"));
-    }
-    let Some((prefix, rest)) = obligation_id.split_once("::") else {
+    let Some(parsed) = ObligationId::parse(obligation_id) else {
         return false;
     };
-    let expected_prefix = match family {
-        "syntax_paths" => "syntax_path",
-        "grammar_slots" => "syntax_slot",
-        "call_edges" => "call_edge",
-        "rule_windows" => "rule_win",
-        "effect_edges" => "effect_edge",
-        _ => return false,
-    };
-    if prefix != expected_prefix {
-        return false;
-    }
-    let Some((lhs, rhs)) = rest.split_once("->") else {
-        return false;
-    };
-    let (lhs_hit, rhs_hit) = match family {
-        // `call_edge::caller->callee`: whole function names.
-        "call_edges" => (lhs == target, rhs == target),
-        // `rule_win::M::r1->r2`: both rules belong to machine `M`.
-        "rule_windows" => {
-            let hit = owner(lhs) == target;
-            (hit, hit)
-        }
-        // `syntax_path::parent->child`: grammar (first segment) or exact nonterminal.
-        "syntax_paths" => {
-            let seg_hit = |side: &str| {
-                side == target
-                    || owner(side) == target
-                    || side.rsplit("::").next() == Some(target)
-            };
-            (seg_hit(lhs), seg_hit(rhs))
-        }
-        // `effect_edge::M::r->Eff::op`: owning machine / effect segment.
-        _ => (owner(lhs) == target, owner(rhs) == target),
-    };
-    match edges {
+    let select_edges = |lhs_hit: bool, rhs_hit: bool| match edges {
         HubEdges::SelfOnly => lhs_hit && rhs_hit,
         HubEdges::Out => lhs_hit,
         HubEdges::In => rhs_hit,
         HubEdges::Both => lhs_hit || rhs_hit,
+    };
+
+    match (family, parsed) {
+        ("fmt_2d", ObligationId::Fmt2d { directive, .. }) => directive == target,
+        ("fmt_lr", ObligationId::FmtLr { key }) => {
+            let target_mode = if target == "kayo-lang" {
+                "kayo-dsl-fmt".to_owned()
+            } else {
+                format!("grammar:{target}")
+            };
+            if key
+                .strip_prefix(target_mode.as_str())
+                .is_some_and(|rest| rest.starts_with("::"))
+            {
+                return true;
+            }
+            let key_is_mode_qualified =
+                key.starts_with("kayo-dsl-fmt::") || key.starts_with("grammar:");
+            !key_is_mode_qualified && fmt_mode == Some(target_mode.as_str())
+        }
+        ("grammar_negatives", ObligationId::LrError { grammar, nonterm }) => {
+            let nt_matches_ast_ty = |g_name: &str, filter: &str| {
+                program.is_some_and(|p| {
+                    p.grammars.iter().any(|g| {
+                        g.name == g_name
+                            && g.nonterms
+                                .iter()
+                                .any(|nt| nt.name == nonterm && nt.ast_ty == filter)
+                    })
+                })
+            };
+            if let Some((g_filter, nt_filter)) = target.split_once("::") {
+                grammar == g_filter
+                    && (nonterm == nt_filter || nt_matches_ast_ty(grammar, nt_filter))
+            } else {
+                grammar == target || nonterm == target || nt_matches_ast_ty(grammar, target)
+            }
+        }
+        ("grammar_negatives", ObligationId::LrNonAssoc { grammar, op }) => {
+            grammar == target
+                || grammar_prod_matches_hub_target(program, &format!("{grammar}::{op}"), target)
+        }
+        ("grammar_negatives", ObligationId::LexPrefix { grammar, .. })
+        | ("lexer_boundaries", ObligationId::TokBoundary { grammar, .. }) => grammar == target,
+        ("call_edges", ObligationId::CallEdge { caller, callee }) => {
+            select_edges(caller == target, callee == target)
+        }
+        ("rule_windows", ObligationId::RuleWindow { machine, .. }) => {
+            let hit = machine == target;
+            select_edges(hit, hit)
+        }
+        ("effect_edges", ObligationId::EffectEdge { machine, effect, .. }) => {
+            select_edges(machine == target, effect == target)
+        }
+        ("syntax_paths", ObligationId::SyntaxPath { parent, child })
+        | ("grammar_slots", ObligationId::SyntaxSlot { parent, child, .. }) => select_edges(
+            grammar_prod_matches_hub_target(program, parent, target),
+            grammar_prod_matches_hub_target(program, child, target),
+        ),
+        _ => false,
     }
 }
 
@@ -1314,6 +1463,9 @@ pub fn compute_corpus_minimization(
         .collect();
 
     // 2a. World-1 dynamic rich coverage (merging `case::proj` keys onto base corpus case IDs).
+    let mut merged_mcdc: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    let mut single_case_mcdc: BTreeSet<String> = BTreeSet::new();
+    let mut per_case_mcdc: BTreeMap<String, BTreeMap<String, BTreeSet<u64>>> = BTreeMap::new();
     for (raw_cid, rich) in per_case_rich {
         let base_id = raw_cid.split("::").next().unwrap_or(raw_cid.as_str());
         let target_id = if eligible_ids.contains(raw_cid.as_str()) {
@@ -1326,7 +1478,66 @@ pub fn compute_corpus_minimization(
         if let Some(cid) = target_id
             && let Some(set) = case_obls.get_mut(cid)
         {
-            set.extend(rich.hit_obligation_ids());
+            let hit_ids = rich.hit_obligation_ids();
+            for hid in &hit_ids {
+                if hid.starts_with("mcdc::") {
+                    single_case_mcdc.insert(hid.clone());
+                }
+            }
+            set.extend(hit_ids);
+            let entry = per_case_mcdc.entry(cid.to_owned()).or_default();
+            for (gkey, vecs) in &rich.guard_mcdc_vectors {
+                merged_mcdc
+                    .entry(gkey.clone())
+                    .or_default()
+                    .extend(vecs.iter().copied());
+                entry
+                    .entry(gkey.clone())
+                    .or_default()
+                    .extend(vecs.iter().copied());
+            }
+        }
+    }
+
+    // 2a-bis. Cross-case Guard MC/DC independence-pair witnesses: when an atom flip spans two
+    // distinct cases (neither case covers `mcdc::<g>::atom_<i>` alone), pin a canonical pair
+    // `(v1, v2)` as per-case obligations so neither witness is falsely marked zero-marginal.
+    let mut cross_case_mcdc_vecs: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    for (gkey, vecs) in &merged_mcdc {
+        let atom_count = vecs
+            .iter()
+            .map(|&v| usize::try_from(v >> 56).unwrap_or(0))
+            .max()
+            .unwrap_or(0)
+            .min(crate::lang::coverage::MAX_MCDC_ATOMS);
+        if atom_count < 2 {
+            continue;
+        }
+        for atom_idx in 0..atom_count {
+            let mid = format!("mcdc::{gkey}::atom_{atom_idx}");
+            if single_case_mcdc.contains(&mid) {
+                continue;
+            }
+            if let Some((v1, v2)) =
+                crate::lang::coverage::mcdc_atom_witness_vectors(vecs, atom_count, atom_idx)
+            {
+                let slot = cross_case_mcdc_vecs.entry(gkey.clone()).or_default();
+                slot.insert(v1);
+                slot.insert(v2);
+            }
+        }
+    }
+    if !cross_case_mcdc_vecs.is_empty() {
+        for (cid, gmap) in &per_case_mcdc {
+            if let Some(set) = case_obls.get_mut(cid) {
+                for (gkey, needed) in &cross_case_mcdc_vecs {
+                    if let Some(obs) = gmap.get(gkey) {
+                        for &v in obs.intersection(needed) {
+                            set.insert(format!("mcdc_vec::{gkey}::{v:016x}"));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1487,7 +1698,17 @@ pub fn compute_corpus_minimization(
 
 #[cfg(test)]
 mod hub_match_tests {
-    use super::{HubEdges, hub_waiver_matches_obligation as m};
+    use super::{HubEdges, hub_waiver_matches_obligation};
+
+    fn m(
+        family: &str,
+        target: &str,
+        edges: HubEdges,
+        obligation_id: &str,
+        fmt_mode: Option<&str>,
+    ) -> bool {
+        hub_waiver_matches_obligation(None, family, target, edges, obligation_id, fmt_mode)
+    }
 
     #[test]
     fn fmt_lr_hub_waiver_is_scoped_to_its_target() {
@@ -1513,6 +1734,61 @@ mod hub_match_tests {
         assert!(!m("effect_edges", "M", HubEdges::In, "effect_edge::M::r->Eff::op", None));
         assert!(m("syntax_paths", "Expr", HubEdges::In, "syntax_path::Stmt->Expr", None));
         assert!(!m("syntax_paths", "Exp", HubEdges::Both, "syntax_path::Stmt->Expr", None));
+    }
+
+    #[test]
+    fn grammar_hub_waivers_match_grammar_and_nonterm_precisely() {
+        use crate::lang::coverage::ObligationId;
+
+        // `grammar_slots` matches both grammar name AND 2nd-segment nonterminal / AST enum,
+        // without falsely matching constructor variant names.
+        let slot = "syntax_slot::CoreIr::CorePat::Tuple#1->CoreIr::CorePat::Var";
+        assert!(m("grammar_slots", "CoreIr", HubEdges::Both, slot, None));
+        assert!(m("grammar_slots", "CorePat", HubEdges::Out, slot, None));
+        assert!(m("grammar_slots", "CorePat", HubEdges::In, slot, None));
+        assert!(!m("grammar_slots", "Tuple", HubEdges::Both, slot, None));
+        assert!(!m("grammar_slots", "Var", HubEdges::Both, slot, None));
+
+        // `syntax_paths` matches 2nd-segment nonterminal, NOT variant name.
+        let sp = "syntax_path::KayoLang::KExpr::Add->KayoLang::KExpr::Mul";
+        assert!(m("syntax_paths", "KayoLang", HubEdges::Both, sp, None));
+        assert!(m("syntax_paths", "KExpr", HubEdges::Both, sp, None));
+        assert!(!m("syntax_paths", "Add", HubEdges::Both, sp, None));
+        assert!(!m("syntax_paths", "Mul", HubEdges::Both, sp, None));
+
+        // `grammar_negatives` matches exact grammar / nonterm / operator enum without substring leaks.
+        assert!(m("grammar_negatives", "KayoLang", HubEdges::Both, "lr_error::KayoLang::KExpr", None));
+        assert!(m("grammar_negatives", "KExpr", HubEdges::Both, "lr_error::KayoLang::KExpr", None));
+        assert!(!m("grammar_negatives", "StrLit", HubEdges::Both, "lex_prefix::KayoLang::StrLit", None));
+        assert!(m("grammar_negatives", "KayoLang", HubEdges::Both, "lex_prefix::KayoLang::StrLit", None));
+        assert!(m("grammar_negatives", "KExpr", HubEdges::Both, "lr_non_assoc::KayoLang::KExpr::Eq", None));
+        assert!(!m("grammar_negatives", "Eq", HubEdges::Both, "lr_non_assoc::KayoLang::KExpr::Eq", None));
+        assert!(m("syntax_paths", "KayoLang::KExpr", HubEdges::Both, sp, None));
+        assert!(m("grammar_slots", "CoreIr::CorePat", HubEdges::Both, slot, None));
+        assert!(m("grammar_negatives", "KayoLang::KExpr", HubEdges::Both, "lr_error::KayoLang::KExpr", None));
+        assert!(!m("grammar_negatives", "OtherG::KExpr", HubEdges::Both, "lr_error::KayoLang::KExpr", None));
+
+        // Verify `ObligationId::parse` round-trips `non_vacuous::fn::<name>`, `effect::`, and `grammar_unparse::`.
+        assert_eq!(
+            ObligationId::parse("non_vacuous::fn::positive_only"),
+            Some(ObligationId::NonVacuousFn {
+                fn_name: "positive_only"
+            })
+        );
+        assert_eq!(
+            ObligationId::parse("effect::State::get"),
+            Some(ObligationId::Effect {
+                effect: "State",
+                op: "get"
+            })
+        );
+        assert_eq!(
+            ObligationId::parse("grammar_unparse::CalcG::CalcAst::Add"),
+            Some(ObligationId::GrammarUnparse {
+                grammar: "CalcG",
+                prod: "CalcAst::Add"
+            })
+        );
     }
 }
 
@@ -1634,6 +1910,100 @@ mod witness_tests {
                 .unique_witness_cases
                 .iter()
                 .any(|row| row.case_id == "b" && row.unique_obligations == ["declared::ob"])
+        );
+    }
+
+    #[test]
+    fn grammar_negatives_lr_error_hub_waiver_matches_ast_type_targets() {
+        use super::{HubEdges, hub_waiver_matches_obligation};
+        let src = r#"
+enum CalcAst { Num(Int) }
+tokens CalcLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar CalcG: CalcLex <-> CalcAst {
+    Num(n) <-> CalcAst::Num(n);
+}
+"#;
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        assert!(hub_waiver_matches_obligation(
+            Some(&core),
+            "grammar_negatives",
+            "CalcG::CalcAst",
+            HubEdges::Both,
+            "lr_error::CalcG::CalcG",
+            None,
+        ));
+        assert!(hub_waiver_matches_obligation(
+            Some(&core),
+            "grammar_negatives",
+            "CalcAst",
+            HubEdges::Both,
+            "lr_error::CalcG::CalcG",
+            None,
+        ));
+        assert!(!hub_waiver_matches_obligation(
+            Some(&core),
+            "grammar_negatives",
+            "OtherG::CalcAst",
+            HubEdges::Both,
+            "lr_error::CalcG::CalcG",
+            None,
+        ));
+    }
+
+    #[test]
+    fn syntax_paths_hub_digest_tracks_incoming_and_passthrough_edges_and_isolates_unrelated_nts() {
+        let base_src = r#"
+enum Stmt { ExprStmt(Expr), Return(Expr), Other(Int) }
+enum Expr { Num(Int), Add(Expr, Expr), Wrap(Expr) }
+tokens GLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar G: GLex <-> Stmt {
+    Stmt {
+        e:Expr ";" <-> Stmt::ExprStmt(e);
+        o:Other ";" <-> Stmt::Other(o);
+    }
+    Expr {
+        a:Atom <-> a;
+        a:Expr "+" b:Expr <-> Expr::Add(a, b);
+    }
+    Atom -> Expr {
+        Num(n) <-> Expr::Num(n);
+    }
+    Other -> Int {
+        Num(n) <-> n;
+    }
+}
+"#;
+        let base = crate::lang::elaborate_spec(base_src).expect("base");
+        let d_base = crate::lang::core_hash::hub_interface_digest(&base, "syntax_paths", "G::Expr");
+
+        // Adding an incoming parent edge `Stmt::Return -> Expr` MUST rotate `G::Expr` digest!
+        let incoming = crate::lang::elaborate_spec(&base_src.replace(
+            "o:Other \";\" <-> Stmt::Other(o);",
+            "o:Other \";\" <-> Stmt::Other(o);\n        \"ret\" e:Expr \";\" <-> Stmt::Return(e);",
+        ))
+        .expect("incoming");
+        assert_ne!(
+            d_base,
+            crate::lang::core_hash::hub_interface_digest(&incoming, "syntax_paths", "G::Expr"),
+            "adding an incoming parent edge to Expr must rotate syntax_paths hub digest"
+        );
+
+        // Adding a rule to passthrough `Atom -> Expr` MUST rotate `G::Expr` digest!
+        let passthrough = crate::lang::elaborate_spec(&base_src.replace(
+            "Num(n) <-> Expr::Num(n);",
+            "Num(n) <-> Expr::Num(n);\n        \"(\" e:Expr \")\" <-> Expr::Wrap(e);",
+        ))
+        .expect("passthrough");
+        assert_ne!(
+            d_base,
+            crate::lang::core_hash::hub_interface_digest(&passthrough, "syntax_paths", "G::Expr"),
+            "adding a production through BracketVar passthrough must rotate syntax_paths hub digest"
         );
     }
 }

@@ -457,8 +457,9 @@ fn grammar_item_subsumes(
             GrammarItem::TypedNonTerm {
                 nonterm,
                 repeat: GrammarRepeat::One,
+                args,
                 ..
-            } => Some(nonterm.as_str()),
+            } if args.is_empty() => Some(nonterm.as_str()),
             _ => None,
         }
     }
@@ -486,20 +487,44 @@ fn grammar_item_subsumes(
             GrammarItem::TypedNonTerm {
                 nonterm: nx,
                 repeat: rx,
+                args: ax,
                 ..
             },
             GrammarItem::TypedNonTerm {
                 nonterm: ny,
                 repeat: ry,
+                args: ay,
                 ..
             },
-        ) => rx == ry && (nx == ny || (nx == child_nt && ny == parent_nt)),
+        ) => rx == ry && ax == ay && (nx == ny || (nx == child_nt && ny == parent_nt)),
         _ => false,
     }
 }
 
-fn grammar_rhs_subsumes(a: &GrammarRhs, b: &GrammarRhs) -> bool {
-    match (a, b) {
+fn capture_slot(items: &[GrammarItem], var: &str) -> Option<(usize, usize)> {
+    for (idx, item) in items.iter().enumerate() {
+        match item {
+            GrammarItem::TokCap { var: v, .. }
+            | GrammarItem::ByteRead { var: v, .. }
+            | GrammarItem::NonTerm(v)
+            | GrammarItem::TypedNonTerm { var: v, .. } => {
+                if v == var {
+                    return Some((idx, 0));
+                }
+            }
+            GrammarItem::TokVariant { vars, .. } => {
+                if let Some(sub_idx) = vars.iter().position(|v| v == var) {
+                    return Some((idx, sub_idx));
+                }
+            }
+            GrammarItem::Lit(_) => {}
+        }
+    }
+    None
+}
+
+fn grammar_rhs_subsumes(child_rule: &CoreGrammarRule, parent_rule: &CoreGrammarRule) -> bool {
+    match (&child_rule.rhs, &parent_rule.rhs) {
         (
             GrammarRhs::UnitCtor {
                 enum_name: ea,
@@ -521,38 +546,73 @@ fn grammar_rhs_subsumes(a: &GrammarRhs, b: &GrammarRhs) -> bool {
                 variant: vb,
                 args: ab,
             },
-        ) => ea == eb && va == vb && aa.len() == ab.len(),
-        (GrammarRhs::BracketVar(_), GrammarRhs::BracketVar(_)) => true,
+        ) => {
+            ea == eb
+                && va == vb
+                && aa.len() == ab.len()
+                && aa.iter().zip(ab).all(|(va_n, vb_n)| {
+                    let sa = capture_slot(&child_rule.items, va_n);
+                    sa.is_some() && sa == capture_slot(&parent_rule.items, vb_n)
+                })
+        }
+        (GrammarRhs::BracketVar(va), GrammarRhs::BracketVar(vb)) => {
+            let sa = capture_slot(&child_rule.items, va);
+            sa.is_some() && sa == capture_slot(&parent_rule.items, vb)
+        }
         _ => false,
     }
 }
 
 /// Structural subsumption check: returns `true` iff every rule of `sub` (including
-/// `BracketVar` pass-throughs) is structurally producible by `sup` with identical RHS,
-/// compatible items (modulo `sub -> sup` self-substitution), and non-weaker precedence/assoc.
+/// `BracketVar` pass-throughs) is structurally producible by `sup` with identical RHS
+/// (including exact capture-variable slot mapping), compatible items (modulo `sub -> sup`
+/// self-substitution), non-stronger guards, and non-weaker precedence/assoc.
 #[must_use]
 fn nt_structurally_subsumes(
     g: &CoreGrammar,
     sup: &CoreNonTerm,
     sub: &CoreNonTerm,
-    seen: &mut BTreeSet<(String, String)>,
+    active: &mut BTreeSet<(String, String)>,
+    memo: &mut BTreeMap<(String, String), bool>,
 ) -> bool {
     if sup.name == sub.name {
         return true;
     }
-    if sup.ast_ty != sub.ast_ty || !seen.insert((sup.name.clone(), sub.name.clone())) {
+    if sup.ast_ty != sub.ast_ty {
         return false;
     }
+    let key = (sup.name.clone(), sub.name.clone());
+    if let Some(&cached) = memo.get(&key) {
+        return cached;
+    }
+    if !active.insert(key.clone()) {
+        return false;
+    }
+    let res = nt_structurally_subsumes_inner(g, sup, sub, active, memo);
+    active.remove(&key);
+    memo.insert(key, res);
+    res
+}
+
+fn nt_structurally_subsumes_inner(
+    g: &CoreGrammar,
+    sup: &CoreNonTerm,
+    sub: &CoreNonTerm,
+    active: &mut BTreeSet<(String, String)>,
+    memo: &mut BTreeMap<(String, String), bool>,
+) -> bool {
     // Direct pass-through `x:sub <-> x` in `sup` guarantees L(sub) ⊆ L(sup).
     if sup.rules.iter().any(|r| {
-        matches!(&r.rhs, GrammarRhs::BracketVar(_))
+        r.guard.is_none()
+            && matches!(&r.rhs, GrammarRhs::BracketVar(_))
             && matches!(
                 r.items.as_slice(),
                 [GrammarItem::TypedNonTerm {
                     nonterm,
                     repeat: GrammarRepeat::One,
+                    args,
                     ..
-                }] if nonterm == &sub.name
+                }] if args.is_empty() && nonterm == &sub.name
             )
     }) {
         return true;
@@ -567,23 +627,27 @@ fn nt_structurally_subsumes(
                 GrammarItem::TypedNonTerm {
                     nonterm,
                     repeat: GrammarRepeat::One,
+                    args,
                     ..
                 },
             ] = r_sub.items.as_slice()
+            && args.is_empty()
             && let Some(inner) = g.nonterms.iter().find(|n| n.name == *nonterm)
-            && nt_structurally_subsumes(g, sup, inner, seen)
+            && nt_structurally_subsumes(g, sup, inner, active, memo)
         {
             continue;
         }
         let Some(r_sup) = sup.rules.iter().find(|r_sup| {
-            grammar_rhs_subsumes(&r_sub.rhs, &r_sup.rhs)
+            (r_sup.guard.is_none() || r_sub.guard == r_sup.guard)
+                && grammar_rhs_subsumes(r_sub, r_sup)
                 && r_sub.items.len() == r_sup.items.len()
                 && r_sub
                     .items
                     .iter()
                     .zip(&r_sup.items)
                     .all(|(ia, ib)| grammar_item_subsumes(ia, ib, &sub.name, &sup.name))
-                && (r_sub.level == 0 || (r_sup.level > 0 && r_sup.assoc == r_sub.assoc))
+                && ((r_sub.level == 0 && r_sup.level == 0)
+                    || (r_sub.level > 0 && r_sup.level > 0 && r_sup.assoc == r_sub.assoc))
         }) else {
             return false;
         };
@@ -633,8 +697,15 @@ pub fn find_bracket_delims<'a>(
                                 .iter()
                                 .find(|candidate| candidate.name == *nonterm)
                                 .is_some_and(|candidate| {
-                                    let mut seen = BTreeSet::new();
-                                    nt_structurally_subsumes(g, candidate, target, &mut seen)
+                                    let mut active = BTreeSet::new();
+                                    let mut memo = BTreeMap::new();
+                                    nt_structurally_subsumes(
+                                        g,
+                                        candidate,
+                                        target,
+                                        &mut active,
+                                        &mut memo,
+                                    )
                                 })
                     }
                     _ => false,
@@ -3599,5 +3670,362 @@ grammar FfG: FfLex <-> PairAst {
         let cst = parse_grammar_cst_resilient(&g, "a\x0cb\x0c");
         assert!(cst.diagnostics.is_empty(), "diagnostics={:?}", cst.diagnostics);
         assert_eq!(cst.arena.full_text(), "a\x0cb\x0c");
+    }
+
+    #[test]
+    fn stray_slash_is_not_misclassified_as_block_comment_prefix() {
+        let src = r#"
+enum Expr {
+    Num(Int),
+    Div(Expr, Expr),
+}
+tokens SlashLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Block = "/\\*([^*]|\\*+[^*/])*\\*+/",
+    Num: Int = "[0-9]+",
+}
+grammar SlashG: SlashLex <-> Expr {
+    Num(n) <-> Expr::Num(n);
+    a "/" b <-> Expr::Div(a, b);
+    precedence {
+        left Expr::Div;
+    }
+}
+"#;
+        let g = first_grammar(src);
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "/ 1"),
+            None,
+            "stray single `/` must NOT be misclassified as unterminated `/*` block comment"
+        );
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "/* unclosed"),
+            Some("comment_0".to_owned()),
+            "actual `/*` opener MUST still classify as `comment_0`"
+        );
+    }
+
+    #[test]
+    fn ebnf_sep_helper_states_attribute_lr_errors_to_enclosing_user_nt() {
+        let src = r#"
+enum Root { Wrap(Inner) }
+enum Inner { Items(List<Str>) }
+tokens SepLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}
+grammar SepG: SepLex <-> Root {
+    Root {
+        "wrap" x:Inner <-> Root::Wrap(x);
+    }
+    Inner {
+        "[" xs:{Id ","}+ "]" <-> Inner::Items(xs);
+    }
+}
+"#;
+        let g = first_grammar(src);
+        let rt = g.runtime_cache.runtime(&g);
+        let classes = rt.reachable_lr_error_nt_classes();
+        assert!(
+            classes.iter().any(|nt| nt == "Inner"),
+            "EBNF sep1 helper states inside `Inner` must attribute `lr_error` to `Inner`, got {classes:?}"
+        );
+    }
+
+    #[test]
+    fn nt_structurally_subsumes_rejects_permuted_args_and_handles_diamonds() {
+        let src_perm = r#"
+enum Pair { Mk(Str, Str) }
+tokens PLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}
+grammar PG: PLex <-> Pair {
+    Sup -> Pair {
+        Id(a) "," Id(b) <-> Pair::Mk(a, b);
+    }
+    Sub -> Pair {
+        Id(a) "," Id(b) <-> Pair::Mk(b, a);
+    }
+}
+"#;
+        let gp = first_grammar(src_perm);
+        let mut active = BTreeSet::new();
+        let mut memo = BTreeMap::new();
+        assert!(
+            !nt_structurally_subsumes(&gp, &gp.nonterms[0], &gp.nonterms[1], &mut active, &mut memo),
+            "permuted constructor args (a, b) vs (b, a) must NOT be treated as subsumed"
+        );
+
+        let src_diamond = r#"
+enum Leaf { One(Str) }
+tokens DLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}
+grammar DG: DLex <-> Leaf {
+    Sup -> Leaf {
+        Id(a) <-> Leaf::One(a);
+    }
+    Sub -> Leaf {
+        m1:Mid1 <-> m1;
+        m2:Mid2 <-> m2;
+    }
+    Mid1 -> Leaf {
+        x:Base <-> x;
+    }
+    Mid2 -> Leaf {
+        x:Base <-> x;
+    }
+    Base -> Leaf {
+        Id(a) <-> Leaf::One(a);
+    }
+}
+"#;
+        let gd = first_grammar(src_diamond);
+        let mut active2 = BTreeSet::new();
+        let mut memo2 = BTreeMap::new();
+        assert!(
+            nt_structurally_subsumes(&gd, &gd.nonterms[0], &gd.nonterms[1], &mut active2, &mut memo2),
+            "diamond pass-through Sub -> Mid1|Mid2 -> Base must succeed with memoized DFS"
+        );
+
+        // Round-5 P1 regression: `r_sub.level == 0` must NOT match a `r_sup.level > 0`
+        // (e.g. `non_assoc`) rule in `sup`, because `Sup` can reject forms `Sub` accepts!
+        let src_non_assoc = r#"
+enum E { Num(Int), Neg(E) }
+tokens NLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar NG: NLex <-> E {
+    Sup -> E {
+        Num(n) <-> E::Num(n);
+        "-" a:Sup <-> E::Neg(a);
+        precedence {
+            non_assoc E::Neg;
+        }
+    }
+    Sub -> E {
+        Num(n) <-> E::Num(n);
+        "-" a:Sub <-> E::Neg(a);
+    }
+}
+"#;
+        let gn = first_grammar(src_non_assoc);
+        let mut active3 = BTreeSet::new();
+        let mut memo3 = BTreeMap::new();
+        assert!(
+            !nt_structurally_subsumes(&gn, &gn.nonterms[0], &gn.nonterms[1], &mut active3, &mut memo3),
+            "level-0 rule in Sub must NOT be subsumed by non_assoc level>0 rule in Sup"
+        );
+    }
+
+    #[test]
+    fn shared_ebnf_helper_attributes_errors_per_enclosing_user_nt_and_ws_overlap_requires_ws() {
+        let src = r#"
+enum Root { A(A), B(B), C(Str), D }
+enum A { Mk(List<Str>) }
+enum B { Mk(List<Str>) }
+tokens SharedLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Line = "[ \t]*//[^\n]*",
+    Id: Str = "[a-z]+",
+    BangIdent: Str = "![a-z]+",
+}
+grammar SharedG: SharedLex <-> Root {
+    Root {
+        "a" x:A <-> Root::A(x);
+        "b" y:B <-> Root::B(y);
+        "c" BangIdent(s) <-> Root::C(s);
+        "d" "!" <-> Root::D;
+    }
+    A { "(" xs:{Id ","}+ ")" <-> A::Mk(xs); }
+    B { "[" xs:{Id ","}+ "]" <-> B::Mk(xs); }
+}
+"#;
+        let g = first_grammar(src);
+        let rt = g.runtime_cache.runtime(&g);
+        let classes = rt.reachable_lr_error_nt_classes();
+        assert!(
+            classes.iter().any(|nt| nt == "A") && classes.iter().any(|nt| nt == "B"),
+            "shared EBNF helper must attribute states to both A and B, got {classes:?}"
+        );
+        // No leading whitespace -> best_ws == 0 -> must NOT falsely mark ws_comment_overlap!
+        assert!(
+            crate::lang::cst_runtime::grammar_detect_ws_comment_overlaps(&g, "// no leading ws")
+                .is_empty(),
+            "comment without leading whitespace must NOT trigger ws_comment_overlap"
+        );
+        assert!(
+            !crate::lang::cst_runtime::grammar_detect_ws_comment_overlaps(&g, "  // with ws")
+                .is_empty(),
+            "comment overlapping leading whitespace MUST trigger ws_comment_overlap"
+        );
+        // State after `"c"` expects `BangIdent` (not `"!"`), so `"!"` MUST classify as `BangIdent`!
+        let c_tid = rt.table.cfg.lit_to_term["c"];
+        let crate::lang::cst_runtime::PackedAction::Shift(after_c) = rt.action(0, c_tid) else {
+            panic!("expected shift on `c`");
+        };
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, after_c as usize, "!"),
+            Some("BangIdent".to_owned()),
+            "state-active 1-byte token prefix must not be suppressed by a literal active only in another state"
+        );
+    }
+
+    #[test]
+    fn round3_prefix_longest_walk_ocaml_comment_rhs0_helper_and_pure_ws_guard() {
+        let src = r#"
+enum Root { B(B), H(Str), N(Str), P }
+enum B { Mk(List<Str>) }
+tokens R3Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Line = "//[^\n]*",
+    #[skip] Block = "/\*([^*]|\*+[^*/])*\*/",
+    #[skip] Ocaml = "\(\*([^*]|\*+[^*)])*\*\)",
+    #[skip] WsOrHash = "[ \t]+(#[^\n]*)?",
+    Id: Str = "[a-z]+",
+    Bin: Str = "0b[01]+",
+    Hex: Str = "0x[0-9a-f]+",
+}
+grammar R3G: R3Lex <-> Root {
+    Root {
+        "b" y:B <-> Root::B(y);
+        "h" Bin(s) <-> Root::H(s);
+        "h" Hex(s) <-> Root::N(s);
+        "(" ")" <-> Root::P;
+    }
+    B { xs:{Id ","}+ ":" <-> B::Mk(xs); }
+}
+"#;
+        let g = first_grammar(src);
+        let rt = g.runtime_cache.runtime(&g);
+        // 1. RHS-position-0 EBNF helper inside `B` must attribute states to `B`, not `Root`.
+        let classes = rt.reachable_lr_error_nt_classes();
+        assert!(
+            classes.iter().any(|nt| nt == "B"),
+            "RHS-pos-0 EBNF helper inside B must attribute states to B, got {classes:?}"
+        );
+        // 2. Longest-walked tie-breaking: on `"/* unclosed"`, Block (comment_1, len 11) beats Line (comment_0, len 1).
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "/* unclosed"),
+            Some("comment_1".to_owned())
+        );
+        // 3. Generalized multi-byte comment prefix: OCaml `(* unclosed` is admitted even though `(` is a literal!
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "(* unclosed"),
+            Some("comment_2".to_owned())
+        );
+        // 4. Longest-walked token tie-breaking: after `"h"`, on `"0x"`, Hex (walked=2) beats Bin (walked=1).
+        let h_tid = rt.table.cfg.lit_to_term["h"];
+        let crate::lang::cst_runtime::PackedAction::Shift(after_h) = rt.action(0, h_tid) else {
+            panic!("expected shift on `h`");
+        };
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, after_h as usize, "0x"),
+            Some("Hex".to_owned())
+        );
+        // 5. Pure whitespace matched by combined ws/comment skip DFA must NOT mark ws_comment_overlap!
+        assert!(
+            crate::lang::cst_runtime::grammar_detect_ws_comment_overlaps(&g, "   ").is_empty(),
+            "pure whitespace matched by combined ws/comment skip DFA must not mark ws_comment_overlap"
+        );
+        assert!(
+            !crate::lang::cst_runtime::grammar_detect_ws_comment_overlaps(&g, "  # hi").is_empty(),
+            "actual comment overlapping leading whitespace must still mark ws_comment_overlap"
+        );
+    }
+
+    #[test]
+    fn parser_multi_arg_option_result_and_none_call_refuse_as_type_mismatch() {
+        for bad in [
+            "test t { 1 |> Option::Some(2, 3) }",
+            "test t { Option::Some(1, 2) }",
+            "test t { 1 |> Option::None() }",
+            "test t { Option::None() }",
+            "test t { 1 |> Result::Ok(2, 3) }",
+            "test t { 1 |> Result::Err(2, 3) }",
+            "test t { [1] |> List::fold }",
+            "test t { List::fold }",
+            "test t { [1] |> List::fold([2], 0, |a, b| a + b) }",
+            "test t { List::fold([1], 0, 42) }",
+        ] {
+            let err = elaborate_spec(bad).expect_err(bad);
+            assert!(
+                matches!(err, crate::lang::span::LangError::Refusal { .. }),
+                "expected static type-mismatch refusal (not parse-error) on {bad:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_opener_comment_scans_all_non_ws_lead_bytes_for_unshadowed_prefix() {
+        let src = r#"
+enum E { Num(Int), Div(E, E) }
+tokens MLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Line = "//[^\n]*|--[^\n]*",
+    Num: Int = "[0-9]+",
+}
+grammar MG: MLex <-> E {
+    Num(n) <-> E::Num(n);
+    a "/" b <-> E::Div(a, b);
+}
+"#;
+        let g = first_grammar(src);
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&g, 0, "-"),
+            Some("comment_0".to_owned()),
+            "unshadowed `-` opener in `//|--` must admit `comment_0` even though `/` is a literal"
+        );
+
+        // Round-6 P1-2: non-ASCII token & comment lead bytes (`«...»` / `※...`) are admitted.
+        let non_ascii_src = r#"
+enum Q { Str(Str) }
+tokens QLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Note = "※[^\n]*",
+    Quoted: Str = "«[^»]*»",
+}
+grammar QG: QLex <-> Q {
+    Quoted(s) <-> Q::Str(s);
+}
+"#;
+        let qg = first_grammar(non_ascii_src);
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&qg, 0, "«unclosed"),
+            Some("Quoted".to_owned()),
+            "non-ASCII token opener must be admitted in non_accepting_prefix_allowed"
+        );
+        // Round-7 P1-2: unrelated non-ASCII char sharing leading UTF-8 byte `0xC2` (`§` = `[0xC2, 0xA7]`)
+        // must NOT match mid-UTF-8 byte of `«` (`[0xC2, 0xAB]`).
+        assert_eq!(
+            crate::lang::cst_runtime::grammar_classify_lex_prefix(&qg, 0, "§"),
+            None,
+            "mid-UTF-8 partial byte walk must NOT falsely classify unrelated Unicode char"
+        );
+
+        // Round-7 P1-1: nested EBNF helper `{Id ","}*` (`__sep0 -> __sep1`) at RHS pos 0 of `B`
+        // must attribute states to `B`, NOT get locked out by outer `Root = 0`!
+        let sep0_src = r#"
+enum Root { B(B) }
+enum B { Mk(List<Str>) }
+tokens SLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}
+grammar SG: SLex <-> Root {
+    Root { "b" y:B <-> Root::B(y); }
+    B { xs:{Id ","}* ":" <-> B::Mk(xs); }
+}
+"#;
+        let sg = first_grammar(sep0_src);
+        let srt = sg.runtime_cache.runtime(&sg);
+        let sclasses = srt.reachable_lr_error_nt_classes();
+        assert!(
+            sclasses.iter().any(|nt| nt == "B"),
+            "nested `{{Id \",\"}}*` inside B must attribute states to B, got {sclasses:?}"
+        );
     }
 }

@@ -1882,6 +1882,138 @@ id = "fmt-off-doc-and-block-close-out"
 file = "corpus/fmt/fmt-off-doc-and-block-close.out.kayo"
 expect = "ok:list([int(2), int(4), int(6)])"
 
+[[program]]
+id = "230-pipe-prec-and-unconstrained-merge"
+file = "corpus/230-pipe-prec-and-unconstrained-merge.kayo"
+expect = "ok:tuple(bool(true), tuple(bool(true), tuple(bool(true), tuple(bool(true), tuple(int(201), tuple(int(4), tuple(int(2), tuple(bool(true), tuple(bool(true), tuple(bool(true), tuple(bool(true), bool(true))))))))))))"
+
+# --- Negative Syntax, Lexer-Prefix & Non-Associativity Corpus (`grammar_negatives`) ---
+
+[[program]]
+id = "syntax-refusal-bad-hex-prefix"
+file = "corpus/compiler/syntax-refusal-bad-hex-prefix.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-double-comma"
+file = "corpus/compiler/syntax-refusal-double-comma.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-format-lit-trailing-comma"
+file = "corpus/compiler/syntax-refusal-format-lit-trailing-comma.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-format-target-trailing-comma"
+file = "corpus/compiler/syntax-refusal-format-target-trailing-comma.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-illegal-token"
+file = "corpus/compiler/syntax-refusal-illegal-token.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-linear-enum"
+file = "corpus/compiler/syntax-refusal-linear-enum.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-missing-rhs"
+file = "corpus/compiler/syntax-refusal-missing-rhs.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-precedence-trailing-comma"
+file = "corpus/compiler/syntax-refusal-precedence-trailing-comma.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-pub-import"
+file = "corpus/compiler/syntax-refusal-pub-import.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-trailing-dot-float"
+file = "corpus/compiler/syntax-refusal-trailing-dot-float.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-unclosed-brace"
+file = "corpus/compiler/syntax-refusal-unclosed-brace.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-unclosed-bracket"
+file = "corpus/compiler/syntax-refusal-unclosed-bracket.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-unclosed-paren"
+file = "corpus/compiler/syntax-refusal-unclosed-paren.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-unterminated-block-comment"
+file = "corpus/compiler/syntax-refusal-unterminated-block-comment.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-unterminated-string"
+file = "corpus/compiler/syntax-refusal-unterminated-string.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-non-assoc-eq"
+file = "corpus/compiler/syntax-refusal-non-assoc-eq.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-non-assoc-ne"
+file = "corpus/compiler/syntax-refusal-non-assoc-ne.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-non-assoc-lt"
+file = "corpus/compiler/syntax-refusal-non-assoc-lt.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-non-assoc-le"
+file = "corpus/compiler/syntax-refusal-non-assoc-le.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-non-assoc-gt"
+file = "corpus/compiler/syntax-refusal-non-assoc-gt.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-non-assoc-ge"
+file = "corpus/compiler/syntax-refusal-non-assoc-ge.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-non-assoc-eq-is"
+file = "corpus/compiler/syntax-refusal-non-assoc-eq-is.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-pipe-rhs"
+file = "corpus/compiler/syntax-refusal-bad-pipe-rhs.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "refusal-linear-field-borrow-pipe"
+file = "corpus/compiler/refusal-linear-field-borrow-pipe.kayo"
+expect = "refused:linear-field-borrow"
+
+[[program]]
+id = "refusal-result-try-pipe-in-rule"
+file = "corpus/compiler/refusal-result-try-pipe-in-rule.kayo"
+expect = "refused:result-try-in-rule"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -2776,11 +2908,52 @@ category = "Grammar & Lexer Parity"
 description = "Default `G_lex` skips `//` and `/* ... */`, scans `\"...\"` strings, falls back to single UTF-8 chars for undeclared punctuation, and user `*_lex`/`*_parse`/`*_decode` functions resolve cleanly across all legs"
 cases = ["229-grammar-lex-comments-strings-and-suffix-fn-hygiene"]
 
+[[obligation]]
+id = "grammar:negatives-non-assoc-and-lexer-boundaries"
+category = "Grammar & Lexer Parity"
+description = "Covers 100% of reachable lexer prefixes (StrLit, block comment), all 6 non-associative comparison operators (Eq/Ne/Lt/Le/Gt/Ge + Eq-Is), `|>` precedence/desugaring/KNoBraceExpr alignment, syntax refusals, and all 4 LALR(1)-formable lexer merge hazards (>=, >>, ||, unconstrained<)"
+cases = [
+    "230-pipe-prec-and-unconstrained-merge",
+    "syntax-refusal-bad-hex-prefix",
+    "syntax-refusal-double-comma",
+    "syntax-refusal-format-lit-trailing-comma",
+    "syntax-refusal-format-target-trailing-comma",
+    "syntax-refusal-illegal-token",
+    "syntax-refusal-linear-enum",
+    "syntax-refusal-missing-rhs",
+    "syntax-refusal-precedence-trailing-comma",
+    "syntax-refusal-pub-import",
+    "syntax-refusal-trailing-dot-float",
+    "syntax-refusal-unclosed-brace",
+    "syntax-refusal-unclosed-bracket",
+    "syntax-refusal-unclosed-paren",
+    "syntax-refusal-unterminated-string",
+    "syntax-refusal-unterminated-block-comment",
+    "syntax-refusal-non-assoc-eq",
+    "syntax-refusal-non-assoc-ne",
+    "syntax-refusal-non-assoc-lt",
+    "syntax-refusal-non-assoc-le",
+    "syntax-refusal-non-assoc-gt",
+    "syntax-refusal-non-assoc-ge",
+    "syntax-refusal-non-assoc-eq-is",
+    "syntax-refusal-bad-pipe-rhs",
+    "refusal-linear-field-borrow-pipe",
+    "refusal-result-try-pipe-in-rule",
+]
+
 [coverage]
 depth = 1
 fn_branches = "advisory"
+guard_mcdc = "advisory"
+non_vacuous = "advisory"
 
 [coverage.syntax_paths]
+depth = 2
+
+[coverage.grammar_negatives]
+depth = 2
+
+[coverage.lexer_boundaries]
 depth = 2
 
 # --- Host-Side CST Formatter Patterns (`[[fmt_pattern]]`) ---

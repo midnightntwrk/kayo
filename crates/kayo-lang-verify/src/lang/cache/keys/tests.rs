@@ -53,7 +53,7 @@ fn survives_lean_bump(key: &dyn Fn(ToolchainId) -> CacheKey) -> bool {
 
 fn upgraded(key: &CacheKey, old: &CacheKey) {
     assert_eq!(key.domain, old.domain);
-    assert_eq!(key.schema_version, old.schema_version + 1);
+    assert!(key.schema_version > old.schema_version);
     assert_ne!(key.payload_digest, old.payload_digest);
     assert_ne!(key.digest(), old.digest());
     let mut old_schema = key.clone();
@@ -183,7 +183,7 @@ fn fuzz_summary_binds_tables_effective_legs_and_hooks() {
         key,
         legacy(
             "hillclimb-fuzz-summary",
-            3,
+            4,
             &[
                 b"kayo-dsl:v1:fuzz-summary-key\0",
                 b"base",
@@ -203,7 +203,7 @@ fn fuzz_summary_binds_tables_effective_legs_and_hooks() {
         native_only.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "hillclimb-fuzz-summary",
-            3,
+            4,
             &[
                 b"kayo-dsl:v1:fuzz-summary-key\0",
                 b"base",
@@ -462,7 +462,9 @@ fn killer_on(leg: &'static str) -> MutantKillWitnessKey<'static> {
     MutantKillWitnessKey {
         baseline_world1: digest(1),
         mutant_world1: digest(2),
+        mutant_world2: digest(6),
         leg,
+        corpus_digest: digest(4),
     }
 }
 
@@ -707,18 +709,46 @@ fn killer_hint_keeps_ordered_world_digests_and_leg() {
     let input = sensitive!(MutantKillWitnessKey {
         baseline_world1: digest(1) => digest(3),
         mutant_world1: digest(2) => digest(3),
+        mutant_world2: digest(6) => digest(7),
         leg: "core-eval" => "native",
+        corpus_digest: digest(4) => digest(5),
     });
     assert_eq!(
         input.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "mutant-kill-witness",
-            1,
+            4,
             &[
-                b"kayo-dsl:v1:mutant-kill-key\0",
+                b"kayo-dsl:v3:mutant-kill-key\0",
                 &[1; 32],
                 &[2; 32],
-                b"core-eval"
+                &[6; 32],
+                b"core-eval",
+                &[4; 32],
+            ]
+        )
+    );
+}
+
+#[test]
+fn schemata_hunt_receipt_key_tracks_all_fields() {
+    let input = sensitive!(SchemataHuntReceiptKey {
+        baseline_world1: digest(1) => digest(9),
+        corpus_digest: digest(2) => digest(9),
+        campaign_digest: digest(3) => digest(9),
+        matrix_budget: 1024 => 2048,
+    });
+    assert_eq!(
+        input.to_cache_key(ToolchainId::ephemeral()),
+        legacy(
+            "schemata-hunt-receipt",
+            1,
+            &[
+                b"kayo-dsl:v1:schemata-hunt-receipt\0",
+                &[1; 32],
+                &[2; 32],
+                &[3; 32],
+                &1024u64.to_le_bytes(),
             ]
         )
     );

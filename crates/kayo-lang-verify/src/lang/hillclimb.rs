@@ -37,18 +37,28 @@ pub struct PropertyOutcome {
 }
 
 /// Ammann–Delamaro–Offutt (ICST '14) / Kurtz (FSE '14) mutant subsumption & dominator summary.
+///
+/// Reports orthogonal, strictly monotonic mutation metrics (raw kills, sound dynamic dominators
+/// under partial/complete kill matrices, minimal killing suite size, and surviving dominators).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MutantDominatorSummary {
-    /// Size of the minimal dynamic dominator set `D_killed` over killed mutants (`∅ != K(m1) ⊆ K(m2)`).
+    /// Size of the minimal dynamic dominator set `D_killed` over killed mutants.
+    /// Sound under partial kill matrices: only mutants whose full in-cone kill matrix was
+    /// evaluated can claim dominance or collapse into kill-equivalence classes.
     pub dynamic_dominators: usize,
-    /// Killed mutants subsumed by a harder mutant or kill-equivalent cluster.
+    /// Killed mutants provably subsumed by a complete harder mutant or complete equivalent cluster.
     pub dynamic_subsumed: usize,
-    /// Number of minimal static-dominator root survivors (after operator/site subsumption).
+    /// Size of a deterministic greedy set cover over the minimal killed dominator classes.
+    #[serde(default)]
+    pub minimal_killing_suite_size: usize,
+    /// Number of surviving root mutants (strictly decreases whenever a survivor is killed).
     pub surviving_dominators: usize,
-    /// Surviving sibling mutants statically subsumed by a harder root survivor at the same site.
-    pub surviving_subsumed: usize,
-    /// Dominator mutation score in tenths of a percent (`1000` = `100.0%`).
-    pub dominator_score_pct_tenths: u32,
+    /// Total killed mutants included in the dominator matrix (`dynamic_dominators + dynamic_subsumed`).
+    #[serde(default)]
+    pub total_killed: usize,
+    /// Count of killed mutants whose full in-cone kill matrix was evaluated (`complete = true`).
+    #[serde(default)]
+    pub complete_matrix_mutants: usize,
 }
 
 /// Summary of Core-IR semantic mutation testing across valid specs.
@@ -68,6 +78,9 @@ pub struct MutationKillReport {
     /// `MutantSchemata` (eliminates killer-first bias in corpus minimization & dynamic dominators).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub killed_by_all: std::collections::BTreeMap<String, Vec<String>>,
+    /// Killed mutant tags whose entire in-cone candidate set was evaluated (exact kill set `K(m)`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub complete_kill_matrix_tags: std::collections::BTreeSet<String>,
     /// Mutants that survived (potential corpus coverage blind spots).
     pub survived: Vec<String>,
     /// Mutants without a confirmed kill whose replay did not complete.
@@ -564,23 +577,35 @@ pub fn mutate_program(
         let got = crate::lang::core_eval::eval_program_all_tests(&mutated);
         let tag = format!("{id}::{label}");
         let mut issue = None;
-        let changed = baseline
-            .iter()
-            .zip(&got)
-            .any(|((name, before), (_, after))| {
-                if let EvalOutcome::Incomplete { reason } = before {
-                    issue = Some(format!("incomplete baseline on {name}: {reason}"));
-                    return false;
-                }
-                if let EvalOutcome::Incomplete { reason } = after {
-                    issue = Some(format!("incomplete mutant on {name}: {reason}"));
-                    return false;
-                }
-                before != after
-            });
-        if changed {
+        let mut killers: Vec<String> = Vec::new();
+        for ((name, before), (_, after)) in baseline.iter().zip(&got) {
+            if let EvalOutcome::Incomplete { reason } = before {
+                issue = Some(format!("incomplete baseline on {name}: {reason}"));
+                continue;
+            }
+            if let EvalOutcome::Incomplete { reason } = after {
+                issue = Some(format!("incomplete mutant on {name}: {reason}"));
+                continue;
+            }
+            if before != after {
+                let killer_id = if baseline.len() == 1 || name == id {
+                    id.to_owned()
+                } else {
+                    format!("{id}::{name}")
+                };
+                killers.push(killer_id);
+            }
+        }
+        killers.sort();
+        killers.dedup();
+        if let Some(first_killer) = killers.first().cloned() {
             report.killed += 1;
-            report.killed_tags.push(tag);
+            report.killed_tags.push(tag.clone());
+            report.killed_by.push(Some(first_killer));
+            report.killed_by_all.insert(tag.clone(), killers);
+            if issue.is_none() {
+                report.complete_kill_matrix_tags.insert(tag);
+            }
         } else if let Some(detail) = issue {
             report.inconclusive.insert(tag, detail);
         } else {

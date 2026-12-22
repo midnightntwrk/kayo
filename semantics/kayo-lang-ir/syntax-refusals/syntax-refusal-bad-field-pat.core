@@ -1,0 +1,3 @@
+core1
+struct S [] [(x Int)]
+test t (Int match (S record S _ (x (Int num 1))) (record S (123 (wild))) (Int num 0))

@@ -3461,6 +3461,34 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
     }
 }
 
+/// Canonical digest of a [`CoreProgram`]'s World-2 `query` and `test` declarations, used by
+/// mutation caches that must distinguish edits touching World-2 items (which leave `world1_digest`
+/// unchanged).
+#[must_use]
+pub fn canon_world2_digest(program: &CoreProgram) -> ContentDigest {
+    let mut h = blake3::Hasher::new();
+    h.update(b"kayo-core:world2-digest:v1\0");
+    let mut queries: Vec<&QueryDecl> = program.queries.iter().collect();
+    queries.sort_by(|a, b| a.name.cmp(&b.name));
+    for q in queries {
+        h.update(b"q:");
+        h.update(q.name.as_bytes());
+        h.update(b"=");
+        h.update(canon_core_query(q).as_bytes());
+        h.update(b"\0");
+    }
+    let mut tests: Vec<&TestDecl> = program.tests.iter().collect();
+    tests.sort_by(|a, b| a.name.cmp(&b.name));
+    for t in tests {
+        h.update(b"t:");
+        h.update(t.name.as_bytes());
+        h.update(b"=");
+        h.update(canon_core_test(t).as_bytes());
+        h.update(b"\0");
+    }
+    ContentDigest::from_bytes(*h.finalize().as_bytes())
+}
+
 /// Computes a deterministic 1-hop child-interface BLAKE3 digest for a hub-scoped `[[waiver]]`
 /// (`scope = "hub"`), strictly separated from World-1 [`DefDigest`] so hub-waiver tracking never
 /// perturbs World-1 cache keys (Invariant I-7).
@@ -3478,17 +3506,27 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
     let table = program.digest_table();
     match family {
         "syntax_paths" => {
-            // Target may be `"Grammar::NonTerm"` or `"NonTerm"`.
+            // Target may be `"Grammar"`, `"Grammar::NonTerm"`, or `"NonTerm"`.
             let (g_filter, nt_filter) = target
                 .split_once("::")
                 .map_or((None, target), |(g, nt)| (Some(g), nt));
             for g in &program.grammars {
+                if g_filter.is_none() && g.name == target {
+                    h.update(canon_core_grammar(g).as_bytes());
+                    h.update(b"\0");
+                    continue;
+                }
                 if g_filter.is_some_and(|gf| gf != g.name) {
                     continue;
                 }
-                let mut child_nts = BTreeSet::new();
+                let matched_ast_tys: BTreeSet<&str> = g
+                    .nonterms
+                    .iter()
+                    .filter(|nt| nt.name == nt_filter || nt.ast_ty == nt_filter)
+                    .map(|nt| nt.ast_ty.as_str())
+                    .collect();
                 for nt in &g.nonterms {
-                    if nt.name != nt_filter {
+                    if nt.name != nt_filter && nt.ast_ty != nt_filter {
                         continue;
                     }
                     h.update(b"nt:");
@@ -3508,38 +3546,25 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
                         };
                         h.update(key.as_bytes());
                         h.update(b";");
-                        for item in &r.items {
-                            match item {
-                                GrammarItem::TypedNonTerm { nonterm, .. } => {
-                                    child_nts.insert(nonterm.clone());
-                                }
-                                GrammarItem::NonTerm(_) => {
-                                    child_nts.insert(nt.name.clone());
-                                }
-                                _ => {}
-                            }
-                        }
                     }
                 }
-                // 1-hop child nonterminal production signatures.
-                for child_nt in child_nts {
-                    if let Some(nt) = g.nonterms.iter().find(|n| n.name == child_nt) {
-                        h.update(b"child:");
-                        h.update(nt.name.as_bytes());
-                        h.update(b":");
-                        for r in &nt.rules {
-                            let key = match &r.rhs {
-                                GrammarRhs::Ctor {
-                                    enum_name, variant, ..
-                                }
-                                | GrammarRhs::UnitCtor { enum_name, variant } => {
-                                    format!("{enum_name}::{variant}")
-                                }
-                                GrammarRhs::BracketVar(_) => "pass".to_owned(),
-                            };
-                            h.update(key.as_bytes());
-                            h.update(b",");
-                        }
+                // Hash every static syntax_path edge touching any matched nonterminal/AST type in
+                // this grammar (covers incoming parent edges, per-rule outgoing edges, and
+                // transitive BracketVar passthroughs while keeping unrelated nonterminals isolated).
+                let g_prefix = format!("{}::", g.name);
+                let prod_matches = |prod: &str| -> bool {
+                    let Some(rest) = prod.strip_prefix(g_prefix.as_str()) else {
+                        return false;
+                    };
+                    let head = rest.split("::").next().unwrap_or(rest);
+                    head == nt_filter || matched_ast_tys.contains(head)
+                };
+                for (parent, child) in &schema.static_syntax_paths {
+                    if prod_matches(parent) || prod_matches(child) {
+                        h.update(b"edge:");
+                        h.update(parent.as_bytes());
+                        h.update(b"->");
+                        h.update(child.as_bytes());
                         h.update(b"\0");
                     }
                 }
@@ -3602,12 +3627,19 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
             }
         }
         "grammar_slots" | "grammar_negatives" | "lexer_boundaries" => {
+            let (g_filter, nt_filter) = target
+                .split_once("::")
+                .map_or((None, target), |(g, nt)| (Some(g), nt));
             for g in &program.grammars {
-                if g.name == target {
+                if g_filter.is_none() && g.name == target {
                     h.update(canon_core_grammar(g).as_bytes());
                     h.update(b"\0");
                 } else if family != "lexer_boundaries"
-                    && g.nonterms.iter().any(|nt| nt.name == target)
+                    && g_filter.is_none_or(|gf| gf == g.name)
+                    && (g.ast_ty == nt_filter
+                        || g.nonterms
+                            .iter()
+                            .any(|nt| nt.name == nt_filter || nt.ast_ty == nt_filter))
                 {
                     h.update(g.name.as_bytes());
                     h.update(b"::");

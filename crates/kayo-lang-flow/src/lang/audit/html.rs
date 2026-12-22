@@ -1333,23 +1333,16 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
     if let Some(cur) = &report.curated_mutations
         && cur.executed
     {
+        let survived: Vec<_> = cur.entries.iter().filter(|e| !e.holds).collect();
+        let holding: Vec<_> = cur.entries.iter().filter(|e| e.holds).collect();
         let _ = writeln!(
             out,
-            "  <h2>Spec Misunderstandings (MUTATIONS.toml) — {} / {} killed ({} survived)</h2>",
-            cur.killed,
+            "  <h2>Spec Misunderstandings (MUTATIONS.toml) — {} / {} holding ({} killed, {} survived)</h2>",
+            holding.len(),
             cur.total,
+            cur.killed,
             cur.survived.len()
         );
-        let survived: Vec<_> = cur
-            .entries
-            .iter()
-            .filter(|e| !e.holds || e.status == "survived")
-            .collect();
-        let killed: Vec<_> = cur
-            .entries
-            .iter()
-            .filter(|e| e.holds && e.status != "survived")
-            .collect();
         if survived.is_empty() {
             out.push_str("  <p class=\"muted\">0 surviving spec misunderstandings.</p>\n");
         } else {
@@ -1370,11 +1363,11 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
             }
             out.push_str("    </tbody></table>\n  </div>\n");
         }
-        if !killed.is_empty() {
+        if !holding.is_empty() {
             let mut tbl = String::from(
                 "  <table class=\"data-tbl\"><thead><tr><th class=\"num\">#</th><th>Mutation ID</th><th>Description</th><th>Status</th><th>Killed By</th></tr></thead><tbody>\n",
             );
-            for (i, e) in killed.iter().enumerate() {
+            for (i, e) in holding.iter().enumerate() {
                 let _ = writeln!(
                     tbl,
                     "    <tr><td class=\"num muted\">{}</td><td><code>{}</code></td><td>{}</td><td class=\"mono c-ok\">{}</td><td><code>{}</code></td></tr>",
@@ -1389,8 +1382,8 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
             render_fold_bar(
                 out,
                 FoldTone::Ok,
-                killed.len(),
-                &format!("Killed Spec Misunderstandings ({} killed)", killed.len()),
+                holding.len(),
+                &format!("Holding Spec Misunderstandings ({} holding)", holding.len()),
                 &tbl,
             );
         }
@@ -1417,15 +1410,17 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
     if let Some(dom) = &report.mutations.dominator_summary
         && (dom.dynamic_dominators > 0 || dom.surviving_dominators > 0)
     {
+        let total = dom.total_killed + dom.surviving_dominators;
         let _ = writeln!(
             out,
-            "  <p class=\"muted\">Ammann/Kurtz dominator score: <strong>{}.{}%</strong> ({}/{} dominators &middot; {} dynamic subsumed &middot; {} surviving siblings subsumed)</p>",
-            dom.dominator_score_pct_tenths / 10,
-            dom.dominator_score_pct_tenths % 10,
+            "  <p class=\"muted\">Ammann/Kurtz dominators (combined curated + auto): <strong>{}/{} killed</strong> &middot; {} dynamic dominators ({} subsumed, {} complete) &middot; min killing suite {} &middot; {} surviving</p>",
+            dom.total_killed,
+            total,
             dom.dynamic_dominators,
-            dom.dynamic_dominators + dom.surviving_dominators,
             dom.dynamic_subsumed,
-            dom.surviving_subsumed,
+            dom.complete_matrix_mutants,
+            dom.minimal_killing_suite_size,
+            dom.surviving_dominators,
         );
     }
     for (id, detail) in &report.mutations.inconclusive {

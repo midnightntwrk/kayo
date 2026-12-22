@@ -1,0 +1,3 @@
+fn bad_non_assoc_le(a: Int, b: Int, c: Int) -> Bool {
+    a <= b <= c
+}

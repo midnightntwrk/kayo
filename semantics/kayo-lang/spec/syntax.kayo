@@ -572,6 +572,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         a "&&" b <-> KExpr::And(a, b);
         a "||" b <-> KExpr::Or(a, b);
         a "==>" b <-> KExpr::Implies(a, b);
+        a "|>" b <-> KExpr::Pipe(a, b);
 
         precedence {
             left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try;
@@ -581,7 +582,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
             left KExpr::Shl, KExpr::Shr;
             left KExpr::BitAnd;
             left KExpr::BitXor;
-            left KExpr::BitOr;
+            left KExpr::BitOr, KExpr::Pipe;
             non_assoc KExpr::IsPat, KExpr::Eq, KExpr::Ne, KExpr::Lt, KExpr::Le, KExpr::Gt, KExpr::Ge;
             left KExpr::And;
             left KExpr::Or;
@@ -657,12 +658,11 @@ pub grammar KayoLang: KayoLex <-> KProgram {
             left KExpr::Shl, KExpr::Shr;
             left KExpr::BitAnd;
             left KExpr::BitXor;
-            left KExpr::BitOr;
+            left KExpr::BitOr, KExpr::Pipe;
             non_assoc KExpr::IsPat, KExpr::Eq, KExpr::Ne, KExpr::Lt, KExpr::Le, KExpr::Gt, KExpr::Ge;
             left KExpr::And;
             left KExpr::Or;
             right KExpr::Implies;
-            left KExpr::Pipe;
             right KExpr::Lambda, KExpr::Forall, KExpr::Exists;
         }
     }

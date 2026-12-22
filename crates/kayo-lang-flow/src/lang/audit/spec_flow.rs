@@ -563,7 +563,7 @@ pub(super) fn run_external_driver_audit(
 fn curated_kills(curated: Option<&CuratedMutationSummary>) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
     for e in curated.into_iter().flat_map(|c| &c.entries) {
-        if !matches!(e.status.as_str(), "killed" | "static_refused") {
+        if !e.holds || !matches!(e.status.as_str(), "killed" | "static_refused") {
             continue;
         }
         if !e.killer_cases.is_empty() {
@@ -901,7 +901,6 @@ fn audit_prepared_driver<'scope>(
         proposals.join().expect("native proposals")
     })?;
     clock.record(|t| &mut t.curated_mutations_ms);
-    let deferred = native.needs_deferred_search();
     let corpus_len = case_entries.len();
     // Dynamic rule, function, depth-2 & grammar-production coverage of `[spec]` accumulated
     // ONLY from `Holds` corpus vectors (Invariant I-4; preserves intentional `expect = "refused:*"`!).
@@ -994,7 +993,34 @@ fn audit_prepared_driver<'scope>(
     }
 
     clock.record(|t| &mut t.coverage_ms);
-    if deferred {
+    loaded.seed_base_core(base_core);
+    let hunt_ctx = if plan.mutations.value {
+        objects.cache.map(|cache| {
+            let base_table = base_core.digest_table();
+            let toolchain = crate::lang::cache::detect_external_tools();
+            let baseline_by_id: BTreeMap<&str, &crate::lang::flow::KayoFlowCaseReport> =
+                flow_report.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+            let corpus_digest = crate::lang::flow::baseline_corpus_digest(
+                loaded,
+                Some(base_core),
+                Some(manifest),
+                &baseline_by_id,
+                CompareLeg::CoreEval,
+            );
+            (cache, toolchain, base_table.world1_digest, corpus_digest)
+        })
+    } else {
+        None
+    };
+    let need_hunt = if !plan.mutations.value || campaign.hunted {
+        false
+    } else if let Some((cache, toolchain, base_w1, corpus_digest)) = &hunt_ctx {
+        campaign.needs_matrix_hunt(*cache, toolchain, *base_w1, *corpus_digest)
+    } else {
+        true
+    };
+    if need_hunt {
+        campaign.compile_if_needed(base_core, loaded);
         campaign.hunt(
             base_core,
             loaded,
@@ -1030,7 +1056,7 @@ fn audit_prepared_driver<'scope>(
             cur.survived = mrep
                 .entries
                 .iter()
-                .filter(|e| e.status == "survived")
+                .filter(|e| e.status == "survived" && !e.holds)
                 .map(|e| e.id.clone())
                 .collect();
             cur.entries = mrep
@@ -1043,6 +1069,7 @@ fn audit_prepared_driver<'scope>(
                     holds: e.holds,
                     killer_case: e.killer_case.clone(),
                     killer_cases: e.killer_cases.clone(),
+                    kill_matrix_complete: e.kill_matrix_complete,
                 })
                 .collect();
             cur.executed = true;
@@ -1061,6 +1088,7 @@ fn audit_prepared_driver<'scope>(
             cache,
             toolchain: &cov_toolchain,
             base,
+            manifest: Some(manifest),
         });
     let mutations = grade_auto(
         loaded,
@@ -1069,6 +1097,11 @@ fn audit_prepared_driver<'scope>(
         &campaign,
         witnesses.as_ref(),
     );
+    // Commit the schemata hunt receipt ONLY AFTER both `grade_curated` and `grade_auto` have
+    // finished persisting their `MutantKillWitness` entries to CAS.
+    if let Some((cache, toolchain, base_w1, corpus_digest)) = &hunt_ctx {
+        campaign.record_hunt_receipt(*cache, toolchain, *base_w1, *corpus_digest);
+    }
     drop(timer);
     // The graded reports own their witnesses. Release the independent IR trees
     // while proofs run, and charge any outstanding wait to the campaign.
@@ -1128,9 +1161,13 @@ fn audit_prepared_driver<'scope>(
             z3_available: z3_available(),
             ..ProofAuditSummary::default()
         };
-        super::proofs::collect_grammar_proofs(
+        // Populate emitted Lean theorem names (zero Lean/Z3 execution; `zero_sorry = false`)
+        // alongside grammar proofs so `--no-prove` does not falsely reject valid Lean-theorem
+        // `[[waiver]]` entries as unknown typos.
+        super::proofs::collect_lean_and_grammar_proofs(
             &spec_label,
             base_core,
+            false,
             flow_meta.audit.grammar_class,
             &flow_meta.audit.grammar_class_overrides,
             &mut summary,
@@ -1268,6 +1305,27 @@ fn audit_prepared_driver<'scope>(
         });
     }
 
+    // Finalize Lean/Z3 proof assertions BEFORE waiver reconciliation so verified Lean theorems
+    // (`zero_sorry = true`, `status = "proved"`) are visible to `compute_waiver_standing`.
+    let mut assertions = Assertions::with_paranoid(opts.paranoid);
+    let timer = crate::lang::Profile::start("proof.assert");
+    if let Some(job) = live {
+        let (result, elapsed) = job.join().expect("Lean audit worker");
+        clock.record_proof_worker(elapsed);
+        assertions.live = Some(result);
+    }
+    assertions.inspect(&spec_label, base_core, &flow_meta.audit, &proofs, &sources);
+    let dir = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref());
+    let properties_checked = assertions.finish(
+        &flow_meta.audit,
+        &mut proofs,
+        ledger,
+        dir.as_deref(),
+        objects.cache,
+    );
+    drop(timer);
+    clock.record(|t| &mut t.proofs_ms);
+
     // Reconcile unified `[[waiver]]` entries against BOTH the active World-1 `[coverage]` universe
     // AND active formatter completeness / 2D obligations (so `fmt_2d::*`, `fmt-lr:*`,
     // `fmt-hazard:*`, `fmt-trivia:*`, `fmt-construct:*`, `fmt-slot:*`, `fmt-pair:*` share the
@@ -1275,16 +1333,23 @@ fn audit_prepared_driver<'scope>(
     let cov_schema = crate::lang::coverage::CoverageSchema::from_program(base_core);
     let mut active_universe = cov_schema.obligations_for_config(&flow_meta.coverage);
     let mut rich_hits = spec_cov.rich.hit_obligation_ids();
-    if flow_meta.coverage.non_vacuous != crate::lang::coverage::FnBranchMode::Off
-        && plan.z3_proofs.value
-    {
-        let (law_u, law_h) =
-            evaluate_law_antecedent_obligations(base_core, &spec_cov.rich, &proofs.laws);
-        active_universe.extend(law_u);
-        rich_hits.extend(law_h);
-    }
+    let z3_checked =
+        plan.z3_proofs.value && proofs.z3_available && proofs.checked_specs.contains(&spec_label);
+    let law_eval = if flow_meta.coverage.non_vacuous == crate::lang::coverage::FnBranchMode::Off {
+        LawAntecedentEval::default()
+    } else {
+        evaluate_law_antecedent_obligations(base_core, &spec_cov.rich, &proofs.laws, z3_checked)
+    };
+    active_universe.extend(law_eval.active_obligations().cloned());
+    rich_hits.extend(law_eval.active_hits().cloned());
     let mut waiver_universe = active_universe.clone();
     let mut waiver_hits = rich_hits.clone();
+    // Always include all structurally eligible `law_antecedent::<L>` IDs and their dynamic corpus
+    // hits in `waiver_universe`/`waiver_hits` so valid waivers are never falsely rejected as typos
+    // (including under `--no-prove`, Z3 `unknown`/`tool-error`, or Lean-discharged laws) and
+    // already-covered waivers always auto-lapse.
+    waiver_universe.extend(law_eval.waiver_universe().cloned());
+    waiver_hits.extend(law_eval.waiver_hits().cloned());
     if let Some(fc) = &fmt_completeness {
         let (fmt_u, fmt_h) = super::fmt_audit::fmt_obligation_universe_and_hits(fc, &fired_rules);
         waiver_universe.extend(fmt_u);
@@ -1302,6 +1367,7 @@ fn audit_prepared_driver<'scope>(
             &loaded.wasm_hooks,
             fmt_completeness.as_ref().map(|fc| fc.mode.as_str()),
         );
+    let unverified_law_antecedents = law_eval.unverified_for_strict(&waived_obligation_ids);
 
     clock.record(|t| &mut t.coverage_ms);
     let timer = crate::lang::Profile::start("proof.windows");
@@ -1404,24 +1470,6 @@ fn audit_prepared_driver<'scope>(
         evaluate_flow_properties(&flow_meta.property, &case_entries, &projection_label);
 
     clock.record(|t| &mut t.flow_ms);
-    let mut assertions = Assertions::with_paranoid(opts.paranoid);
-    let timer = crate::lang::Profile::start("proof.assert");
-    if let Some(job) = live {
-        let (result, elapsed) = job.join().expect("Lean audit worker");
-        clock.record_proof_worker(elapsed);
-        assertions.live = Some(result);
-    }
-    assertions.inspect(&spec_label, base_core, &flow_meta.audit, &proofs, &sources);
-    let dir = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref());
-    let properties_checked = assertions.finish(
-        &flow_meta.audit,
-        &mut proofs,
-        ledger,
-        dir.as_deref(),
-        objects.cache,
-    );
-    drop(timer);
-    clock.record(|t| &mut t.proofs_ms);
     cleanup.join().expect("mutation cleanup");
     clock.record(|t| &mut t.auto_mutations_ms);
     let mut report = finalize_audit_report(
@@ -1464,7 +1512,10 @@ fn audit_prepared_driver<'scope>(
         waived: &waived_obligation_ids,
     };
     clock.record(|t| &mut t.flow_ms);
-    SemanticCoverageAxis.attach(&axes, &mut report)?;
+    SemanticCoverageAxis {
+        unverified_law_antecedents,
+    }
+    .attach(&axes, &mut report)?;
     GrammarObligationBnfEnricher.attach(&axes, &mut report)?;
     LegBlindSpotAxis.attach(&axes, &mut report)?;
     WaiverGateAxis {
@@ -1491,7 +1542,11 @@ fn audit_prepared_driver<'scope>(
         .unwrap_or_default();
     let survivor_ranking = super::mutant_dominators::rank_surviving_mutants(
         &curated_survived,
-        &report.mutations.survived,
+        if plan.mutations.value {
+            &report.mutations.survived
+        } else {
+            &[]
+        },
         &report.mutations.coverage_lies,
         &report.mutations.unreached,
     );
@@ -1746,12 +1801,65 @@ trait AuditAxis {
 
 /// Evaluates World-2 implication-law non-vacuity (`law_antecedent::<law_name>`) obligations:
 /// every `P(x) ==> Q(x)` law gets an obligation requiring non-vacuity in Z3 AND corpus execution
-/// of the antecedent's machine/functions.
+/// Structured evaluation of World-2 implication-law antecedent obligations
+/// (`law_antecedent::<law_name>`) across all Z3 states (`proved`, `refuted`, `unknown`,
+/// `tool-error`, `--no-prove`, or `!z3_available`).
+#[derive(Default)]
+struct LawAntecedentEval {
+    /// All structurally eligible implication laws (independent of Z3 availability/verdict).
+    eligible: BTreeSet<String>,
+    /// Eligible laws whose antecedent dynamic target(s) were hit by a `Holds` corpus case.
+    hits: BTreeSet<String>,
+    /// Eligible laws Z3 verified as `proved` (non-vacuous).
+    proved: BTreeSet<String>,
+    /// Eligible laws Z3 refuted (already failed by soundness).
+    refuted: BTreeSet<String>,
+}
+
+impl LawAntecedentEval {
+    fn active_obligations(&self) -> impl Iterator<Item = &String> {
+        self.proved.iter()
+    }
+
+    fn active_hits(&self) -> impl Iterator<Item = &String> {
+        self.proved.iter().filter(|id| self.hits.contains(*id))
+    }
+
+    fn waiver_universe(&self) -> impl Iterator<Item = &String> {
+        self.eligible.iter()
+    }
+
+    fn waiver_hits(&self) -> impl Iterator<Item = &String> {
+        self.hits.iter()
+    }
+
+    /// Returns every eligible, unwaived implication law whose antecedent satisfiability Z3 did
+    /// not verify (`!proved && !refuted`), regardless of dynamic `hits` (since `fn_hits` alone
+    /// cannot witness joint antecedent satisfiability).
+    fn unverified_for_strict(&self, waived: &BTreeSet<String>) -> Vec<String> {
+        self.eligible
+            .iter()
+            .filter(|id| {
+                !waived.contains(*id) && !self.proved.contains(*id) && !self.refuted.contains(*id)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+/// Evaluates World-2 implication-law non-vacuity (`law_antecedent::<law_name>`) obligations:
+/// structurally eligible implication laws (`==>`) with World-1 dynamic targets, crossed against
+/// Z3 proof verdicts and dynamic corpus hits.
+#[expect(
+    clippy::too_many_lines,
+    reason = "peels implication antecedents across Let/Implies/And/If and filters to World-1 coverage targets"
+)]
 fn evaluate_law_antecedent_obligations(
     core: &crate::lang::core_ir::CoreProgram,
     rich: &crate::lang::coverage::RichCaseCoverage,
     z3_laws: &[super::ProofLawRow],
-) -> (BTreeSet<String>, BTreeSet<String>) {
+    z3_checked: bool,
+) -> LawAntecedentEval {
     use crate::lang::ast::BinOp;
     use crate::lang::core_ir::{CalleeTarget, Expr, LawBody};
 
@@ -1773,30 +1881,71 @@ fn evaluate_law_antecedent_obligations(
                 out.push(lhs);
                 collect_antecedents(rhs, let_vals, out);
             }
+            Expr::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } => {
+                collect_antecedents(lhs, let_vals, out);
+                collect_antecedents(rhs, let_vals, out);
+            }
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => {
+                let before = out.len();
+                collect_antecedents(then_br, let_vals, out);
+                collect_antecedents(else_br, let_vals, out);
+                if out.len() > before {
+                    let_vals.push(cond);
+                }
+            }
             _ => {}
         }
     }
 
-    fn collect_fn_calls(e: &Expr, out: &mut BTreeSet<String>) {
-        if let Expr::Call {
-            target: CalleeTarget::Fn(_),
-            callee,
-            ..
-        } = e
-        {
-            out.insert(callee.clone());
+    fn collect_fn_calls(e: &Expr, cov_fns: &BTreeSet<&str>, out: &mut BTreeSet<String>) {
+        match e {
+            Expr::Call {
+                target: CalleeTarget::Fn(_),
+                callee,
+                ..
+            } => {
+                if cov_fns.contains(callee.as_str()) {
+                    out.insert(callee.clone());
+                }
+            }
+            Expr::Call {
+                target: CalleeTarget::Mapping { mapping, dir },
+                ..
+            } => {
+                let name = format!("{mapping}{}", dir.suffix());
+                if cov_fns.contains(name.as_str()) {
+                    out.insert(name);
+                }
+            }
+            _ => {}
         }
-        crate::lang::core_ir::for_each_child(e, &mut |child| collect_fn_calls(child, out));
+        crate::lang::core_ir::for_each_child(e, &mut |child| collect_fn_calls(child, cov_fns, out));
     }
 
-    let mut universe = BTreeSet::new();
-    let mut hits = BTreeSet::new();
+    let cov_fns: BTreeSet<&str> = core
+        .fns
+        .iter()
+        .filter(|f| f.origin != crate::lang::core_ir::FnOrigin::Synthesized)
+        .map(|f| f.name.as_str())
+        .collect();
+
+    let mut out = LawAntecedentEval::default();
     for law in &core.laws {
         let body_expr = match &law.body {
-            LawBody::Expr(e)
-            | LawBody::ForallVal { body: e, .. }
-            | LawBody::Steps { body: e, .. }
-            | LawBody::Runs { body: e, .. } => e,
+            LawBody::Expr(e) | LawBody::ForallVal { body: e, .. } | LawBody::Steps { body: e, .. } => {
+                e
+            }
+            LawBody::Runs { .. } => continue,
         };
         let mut let_vals = Vec::new();
         let mut ants = Vec::new();
@@ -1804,47 +1953,48 @@ fn evaluate_law_antecedent_obligations(
         if ants.is_empty() {
             continue;
         }
-        let z3_row = z3_laws.iter().find(|r| r.law_name == law.name);
-        // Skip laws outside the SMT fragment when their antecedent references no World-1 fns
-        // (corpus cases cannot flip a non-SMT `Unknown` law).
         let mut fns = BTreeSet::new();
         for a in ants.iter().chain(&let_vals) {
-            collect_fn_calls(a, &mut fns);
+            collect_fn_calls(a, &cov_fns, &mut fns);
         }
-        let is_non_smt_unknown = z3_row.is_some_and(|r| r.status == "unknown");
-        if is_non_smt_unknown
-            && matches!(&law.body, LawBody::Expr(_) | LawBody::ForallVal { .. })
-            && fns.is_empty()
-        {
+        if matches!(&law.body, LawBody::Expr(_) | LawBody::ForallVal { .. }) && fns.is_empty() {
             continue;
         }
 
         let oid = format!("law_antecedent::{}", law.name);
-        universe.insert(oid.clone());
+        out.eligible.insert(oid.clone());
 
-        let z3_proved_non_vacuous = z3_row.is_some_and(|r| r.status == "proved");
-        if !z3_proved_non_vacuous {
-            continue;
+        if z3_checked
+            && let Some(z3_row) = z3_laws.iter().find(|r| r.law_name == law.name)
+        {
+            match z3_row.status.as_str() {
+                "proved" => {
+                    out.proved.insert(oid.clone());
+                }
+                "refuted" => {
+                    out.refuted.insert(oid.clone());
+                }
+                _ => {}
+            }
         }
+
         let covered = match &law.body {
-            LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
+            LawBody::Steps { machine, .. } => {
                 let pref = format!("{machine}::");
                 rich.rule_fired
                     .iter()
                     .any(|(k, &v)| v > 0 && k.starts_with(&pref))
             }
-            LawBody::Expr(_) | LawBody::ForallVal { .. } => {
-                fns.is_empty()
-                    || fns
-                        .iter()
-                        .all(|fname| rich.fn_hits.get(fname).copied().unwrap_or(0) > 0)
-            }
+            LawBody::Expr(_) | LawBody::ForallVal { .. } => fns
+                .iter()
+                .all(|fname| rich.fn_hits.get(fname).copied().unwrap_or(0) > 0),
+            LawBody::Runs { .. } => false,
         };
         if covered {
-            hits.insert(oid);
+            out.hits.insert(oid);
         }
     }
-    (universe, hits)
+    out
 }
 
 fn guard_mcdc_atom_hint(
@@ -1873,7 +2023,11 @@ fn guard_mcdc_atom_hint(
 }
 
 /// 4-bucket depth-1/depth-2 semantic coverage (waived obligations never shrink `total`).
-struct SemanticCoverageAxis;
+struct SemanticCoverageAxis {
+    /// Structurally eligible `law_antecedent::<L>` obligations that were neither dynamically hit
+    /// nor waived when Z3 did not run/complete; strict `non_vacuous` fails closed if non-empty.
+    unverified_law_antecedents: Vec<String>,
+}
 
 impl AuditAxis for SemanticCoverageAxis {
     #[expect(
@@ -1883,7 +2037,21 @@ impl AuditAxis for SemanticCoverageAxis {
     )]
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
         let coverage = &ctx.flow_meta.coverage;
+        if coverage.non_vacuous == crate::lang::coverage::FnBranchMode::Strict
+            && !self.unverified_law_antecedents.is_empty()
+        {
+            report.gate_ok = false;
+            report.gate_failures.push(format!(
+                "Strict non_vacuous coverage could not verify {} implication-law antecedent obligation(s) because Z3 did not verify them (e.g. `{}`)",
+                self.unverified_law_antecedents.len(),
+                self.unverified_law_antecedents[0]
+            ));
+        }
         let show_semantic_cov = coverage.depth >= 2
+            || coverage.rule_windows.effective_depth(coverage.depth) >= 2
+            || coverage.call_edges.effective_depth(coverage.depth) >= 2
+            || coverage.effect_edges.effective_depth(coverage.depth) >= 2
+            || coverage.bits_pairs.effective_depth(coverage.depth) >= 2
             || coverage.syntax_paths.effective_depth(coverage.depth) >= 2
             || coverage.grammar_slots.effective_depth(coverage.depth) >= 2
             || coverage.grammar_negatives.effective_depth(coverage.depth) >= 2
@@ -2223,6 +2391,14 @@ impl AuditAxis for SemanticCoverageAxis {
                 } else {
                     String::new()
                 };
+                let (g_or_head, nt_opt, _) =
+                    crate::lang::coverage::ObligationId::split_grammar_prod(
+                        ps.rsplit_once('#').map_or(ps.as_str(), |(p, _)| p),
+                    );
+                let waiver_target = nt_opt.map_or_else(
+                    || g_or_head.to_owned(),
+                    |nt| format!("{g_or_head}::{nt}"),
+                );
                 report.gaps.push(ctx.gap(
                     super::GapSeverity::Coverage,
                     "grammar-slots",
@@ -2233,7 +2409,7 @@ impl AuditAxis for SemanticCoverageAxis {
                         preview.join(", ")
                     ),
                     format!(
-                        "Add a corpus case placing one of [{}] in slot `{ps}` (or waive)",
+                        "Add a corpus case placing one of [{}] in slot `{ps}` (or add a hub waiver with scope = \"hub\", family = \"grammar_slots\", target = \"{waiver_target}\")",
                         preview.join(", ")
                     ),
                 ));
@@ -2304,6 +2480,8 @@ struct GrammarObligationBnfEnricher;
 
 impl AuditAxis for GrammarObligationBnfEnricher {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        use crate::lang::coverage::ObligationId;
+
         for gap in &mut report.gaps {
             if gap.axis == "grammar-obligations"
                 && let Some((gname, label)) = parse_grammar_obligation_id(&gap.id)
@@ -2314,26 +2492,59 @@ impl AuditAxis for GrammarObligationBnfEnricher {
                 gap.action = format!(
                     "Add a corpus case exercising `{label}` (BNF: `{bnf}`) in `{gname}`"
                 );
-            } else if gap.axis == "grammar-negatives"
-                && let Some(rest) = gap.id.strip_prefix("lex_prefix::")
-                && let Some((gname, tname)) = rest.split_once("::")
+            } else if gap.axis == "grammar-slots"
+                && let Some(rest) = gap.id.strip_prefix("syntax_slot::")
+                && let Some((parent, slot_s)) = rest.rsplit_once('#')
+                && let Some((gname, label)) = parent.split_once("::")
                 && let Some(g) = ctx.base_core.grammars.iter().find(|g| g.name == gname)
-                && let Some(tok) = g.tokens.iter().find(|t| t.name == tname)
+                && let Some(bnf) =
+                    crate::lang::grammar_gen::render_production_bnf_for_grammar(g, label)
             {
-                gap.action = format!(
-                    "Add a negative corpus case with an incomplete prefix of token `{tname}` (regex shape: `{}`) in `{gname}`",
-                    tok.pattern
-                );
-            } else if gap.axis == "grammar-negatives"
-                && let Some(rest) = gap.id.strip_prefix("lr_error::")
-                && let Some((gname, nt_name)) = rest.split_once("::")
-                && let Some(g) = ctx.base_core.grammars.iter().find(|g| g.name == gname)
-                && let Some(nt) = g.nonterms.iter().find(|n| n.name == nt_name)
-            {
-                gap.action = format!(
-                    "Add a negative corpus case failing inside nonterminal `{nt_name}` ({} production(s)) in `{gname}`",
-                    nt.rules.len()
-                );
+                gap.action = format!("{} (slot #{slot_s} in BNF: `{bnf}`)", gap.action);
+            } else if gap.axis == "grammar-negatives" {
+                match ObligationId::parse(&gap.id) {
+                    Some(ObligationId::LexPrefix { grammar, token }) => {
+                        if let Some(g) = ctx.base_core.grammars.iter().find(|g| g.name == grammar) {
+                            if let Some(cidx_s) = token.strip_prefix("comment_")
+                                && let Ok(cidx) = cidx_s.parse::<usize>()
+                                && let Some(&(tok_idx, _, _)) =
+                                    crate::lang::cst_runtime::grammar_skip_comment_specs(g)
+                                        .iter()
+                                        .find(|&&(_, idx, _)| idx == cidx)
+                                && let Some(tok) = g.tokens.get(tok_idx)
+                            {
+                                gap.action = format!(
+                                    "Add a negative corpus case with an incomplete prefix of skipped comment `{}` (`{token}`, regex shape: `{}`) in `{grammar}`",
+                                    tok.name, tok.pattern
+                                );
+                            } else if let Some(tok) = g.tokens.iter().find(|t| t.name == token) {
+                                gap.action = format!(
+                                    "Add a negative corpus case with an incomplete prefix of token `{token}` (regex shape: `{}`) in `{grammar}`",
+                                    tok.pattern
+                                );
+                            }
+                        }
+                    }
+                    Some(ObligationId::LrError { grammar, nonterm }) => {
+                        if let Some(g) = ctx.base_core.grammars.iter().find(|g| g.name == grammar)
+                            && let Some(nt) = g.nonterms.iter().find(|n| n.name == nonterm)
+                        {
+                            gap.action = format!(
+                                "Add a negative corpus case failing inside nonterminal `{nonterm}` ({} production(s)) in `{grammar}`",
+                                nt.rules.len()
+                            );
+                        }
+                    }
+                    Some(ObligationId::LrNonAssoc { grammar, op }) => {
+                        if let Some(g) = ctx.base_core.grammars.iter().find(|g| g.name == grammar)
+                            && let Some(bnf) =
+                                crate::lang::grammar_gen::render_production_bnf_for_grammar(g, op)
+                        {
+                            gap.action = format!("{} (operator BNF: `{bnf}`)", gap.action);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         Ok(())

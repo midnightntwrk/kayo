@@ -164,7 +164,7 @@ struct Encoder {
 pub const Z3_DEFAULT_RLIMIT: u64 = 5_000_000;
 
 /// Schema version of the SMT-LIB2 encoder folded into Z3 CAS keys.
-pub const Z3_ENC_VERSION: u32 = 4;
+pub const Z3_ENC_VERSION: u32 = 9;
 
 fn fmt_float_lit(w: FW, bits: u64) -> String {
     match w {
@@ -661,7 +661,7 @@ impl Query {
             .goal
             .as_ref()
             .and_then(extract_implication_premises);
-        if self.guards.is_empty() && antecedent.is_none() {
+        if self.guards.is_empty() && self.updates.is_empty() && antecedent.is_none() {
             return None;
         }
         let mut enc = Encoder::new(self);
@@ -681,6 +681,31 @@ impl Query {
             let val = enc.expr(ant, "true");
             enc.require_defined();
             let _ = writeln!(enc.text, "(assert {val})");
+        }
+        Some(enc.text)
+    }
+
+    /// Emits a rule-guards-only SMT script (without the law's implication antecedent), so
+    /// multi-case `Steps` proofs can distinguish genuinely dead rules from rules that are merely
+    /// disjoint from a state-specific law antecedent.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn rule_guards_only_script(&self) -> Option<String> {
+        if self.guards.is_empty() && self.updates.is_empty() {
+            return None;
+        }
+        let mut enc = Encoder::new(self);
+        let mut post = vec![];
+        for (target, expr) in &self.updates {
+            let val = enc.expr(expr, "true");
+            if let Some(var) = target {
+                let lhs = enc.expr(var, "true");
+                post.push(format!("(= {lhs} {val})"));
+            }
+            enc.require_defined();
+        }
+        for eq in post {
+            let _ = writeln!(enc.text, "(assert {eq})");
         }
         Some(enc.text)
     }
@@ -751,9 +776,14 @@ impl Query {
     }
 }
 
-/// Recursively peels chained implications (`A ==> (B ==> C)`) and enclosing `let` bindings
-/// (`let y = e; A ==> B`) into a single joint premise expression whose satisfiability verifies
-/// non-vacuity of the implication law.
+/// Recursively peels chained implications (`A ==> (B ==> C)`), enclosing `let` bindings,
+/// conditional branches (`if c { P1 ==> Q1 } else { P2 ==> Q2 }`), and conjunctions of
+/// implications into a joint premise expression whose satisfiability verifies non-vacuity.
+///
+/// An expression returning `None` is an *unconditional* obligation (effective premise `true`),
+/// so `And(P ==> Q, Unconditional)` returns `None` (never vacuous) and
+/// `Ite(c, P ==> Q, Unconditional)` returns `Some(Ite(c, P, true))` (vacuous only if BOTH
+/// `c && P` and `!c` are unsatisfiable).
 fn extract_implication_premises(e: &E) -> Option<E> {
     match e {
         E::Let(id, sort, val, body) => {
@@ -767,6 +797,24 @@ fn extract_implication_premises(e: &E) -> Option<E> {
                 Some((**lhs).clone())
             }
         }
+        E::BoolBin(SmtBoolOp::And, a, b) => match (
+            extract_implication_premises(a),
+            extract_implication_premises(b),
+        ) {
+            (Some(pa), Some(pb)) => Some(E::BoolBin(SmtBoolOp::Or, Box::new(pa), Box::new(pb))),
+            _ => None,
+        },
+        E::Ite(cond, then_e, else_e) => match (
+            extract_implication_premises(then_e),
+            extract_implication_premises(else_e),
+        ) {
+            (None, None) => None,
+            (pt, pe) => Some(E::Ite(
+                cond.clone(),
+                Box::new(pt.unwrap_or(E::BoolLit(true))),
+                Box::new(pe.unwrap_or(E::BoolLit(true))),
+            )),
+        },
         _ => None,
     }
 }

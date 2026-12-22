@@ -527,6 +527,9 @@ pub struct KayoFlowMutationEntry {
     /// All known vector cases that killed the mutant (populated from in-cone kill matrix).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub killer_cases: Vec<String>,
+    /// `true` iff every in-cone candidate vector was evaluated for this mutant.
+    #[serde(default)]
+    pub kill_matrix_complete: bool,
     /// Diagnostic detail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -592,6 +595,7 @@ pub struct LoadedFlowSpec {
     // All vectors share the checked specification. Preserve individual diagnostics
     // by falling back to separate elaboration if any vector fails in the batch.
     vector_tests: std::sync::OnceLock<BTreeMap<String, crate::lang::core_ir::TestDecl>>,
+    base_core_cache: std::sync::OnceLock<Option<CoreProgram>>,
     /// Root directory containing `FLOW.toml`.
     pub flow_dir: PathBuf,
     /// Resolved `[spec] entry` path.
@@ -605,6 +609,16 @@ pub struct LoadedFlowSpec {
 }
 
 impl LoadedFlowSpec {
+    pub(crate) fn seed_base_core(&self, core: &CoreProgram) {
+        let _ = self.base_core_cache.set(Some(core.clone()));
+    }
+
+    fn base_core_cached(&self) -> Option<&CoreProgram> {
+        self.base_core_cache
+            .get_or_init(|| check_and_elaborate(&self.base_program).ok())
+            .as_ref()
+    }
+
     fn lower_vectors(&self) -> Result<BTreeMap<String, crate::lang::core_ir::TestDecl>, LangError> {
         let mut program = self.base_program.clone();
         program.tests.clear();
@@ -706,6 +720,7 @@ pub fn prepare_kayo_flow(
         manifest,
         LoadedFlowSpec {
             vector_tests: std::sync::OnceLock::new(),
+            base_core_cache: std::sync::OnceLock::new(),
             flow_dir,
             entry_path,
             base_program,
@@ -782,7 +797,8 @@ pub(crate) struct NativeBatch {
 }
 
 impl NativeBatch {
-    pub fn needs_deferred_search(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn needs_deferred_search(&self) -> bool {
         !self.cache_hit && self.coverage.is_empty()
     }
 }
@@ -1127,6 +1143,7 @@ pub fn run_kayo_flow_mutations_cached(
         Vec::new(),
     );
     if let Some(base) = base {
+        loaded.seed_base_core(&base);
         campaign.hunt(&base, loaded, baseline, mutations, case_dep_sets);
     }
     let mut report = grade_curated(
@@ -1166,6 +1183,7 @@ pub(crate) fn grade_curated(
     let started = Instant::now();
     let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
         baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let corpus_digest = baseline_corpus_digest(loaded, None, Some(manifest), &baseline_by_id, mut_leg);
     let results = crate::lang::compare::ordered_workers(
         mutations.len(),
         manifest.oracle.jobs.unwrap_or(1),
@@ -1174,6 +1192,7 @@ pub(crate) fn grade_curated(
                 &mutations[i],
                 loaded,
                 &baseline_by_id,
+                corpus_digest,
                 mut_leg,
                 full,
                 base_table,
@@ -1183,6 +1202,7 @@ pub(crate) fn grade_curated(
                 &campaign.curated[i],
                 campaign.killers[i],
                 campaign.all_killers.get(i).map_or(&[], Vec::as_slice),
+                campaign.matrix_complete.get(i).copied().unwrap_or(false),
             )
         },
     );
@@ -1370,25 +1390,143 @@ fn mutation_priority(
     }
 }
 
-fn verify_extra_killers_on_leg(
+/// Computes a content digest over the entire `Holds` non-waived baseline corpus
+/// (including live Wasm hooks, canonical World-2 queries, vector projections, canonical test
+/// bodies, expectations, and baseline outcomes on `leg`). Binding `MutantKillWitnessKey` to this
+/// digest isolates corpus edits/reverts in CAS, keeps warm hits 1-eval fast with cold==warm
+/// determinism, and immediately invalidates secondary killers whenever any corpus dependency shifts.
+pub(crate) fn baseline_corpus_digest(
+    loaded: &LoadedFlowSpec,
+    base_core: Option<&CoreProgram>,
+    manifest: Option<&KayoFlowManifest>,
+    baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
+    leg: CompareLeg,
+) -> kayo_cas_core::ContentDigest {
+    let mut h = blake3::Hasher::new();
+    h.update(b"kayo-flow:baseline-corpus-digest:v2\0");
+    h.update(leg.as_str().as_bytes());
+    h.update(b"\0");
+    h.update(crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks).as_bytes());
+    h.update(b"\0");
+    let resolved_core = base_core.or_else(|| loaded.base_core_cached());
+    if let Some(core) = resolved_core {
+        let mut queries: Vec<&crate::lang::core_ir::QueryDecl> = core.queries.iter().collect();
+        queries.sort_by(|a, b| a.name.cmp(&b.name));
+        for q in queries {
+            h.update(q.name.as_bytes());
+            h.update(b"=");
+            h.update(crate::lang::core_hash::canon_core_query(q).as_bytes());
+            h.update(b"\0");
+        }
+    } else {
+        let mut queries: Vec<_> = loaded
+            .base_program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                crate::lang::ast::TopItem::Query(q) => Some(q),
+                _ => None,
+            })
+            .collect();
+        queries.sort_by(|a, b| a.name.cmp(&b.name));
+        for q in queries {
+            h.update(format!("{q:?}").as_bytes());
+            h.update(b"\0");
+        }
+    }
+    h.update(b"\x1e");
+    let mut rows: Vec<(&PreparedVector, &KayoFlowCaseReport)> = loaded
+        .vectors
+        .iter()
+        .filter(|(entry, _)| entry.waive.is_none())
+        .flat_map(|(_, vecs)| vecs.iter())
+        .filter_map(|v| {
+            let bc = baseline_by_id.get(v.id.as_str()).copied()?;
+            (bc.holds && !bc.waived).then_some((v, bc))
+        })
+        .collect();
+    rows.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
+    for (v, bc) in rows {
+        h.update(v.id.as_bytes());
+        h.update(b"\0");
+        h.update(v.test_name.as_bytes());
+        h.update(b"\0");
+        h.update(format!("{:?}", v.projection).as_bytes());
+        if let VectorProjection::Named(idx) = v.projection
+            && let Some(proj) = manifest.and_then(|m| m.projection.get(idx))
+        {
+            h.update(b":");
+            h.update(format!("{proj:?}").as_bytes());
+        }
+        h.update(b"\0");
+        if v.kayo_test_src.is_empty() {
+            if let Some(t) = resolved_core
+                .and_then(|core| core.tests.iter().find(|t| t.name == v.test_name))
+            {
+                h.update(crate::lang::core_hash::canon_core_test(t).as_bytes());
+            } else if let Some(t) = loaded
+                .base_program
+                .tests
+                .iter()
+                .find(|t| t.name == v.test_name)
+            {
+                h.update(format!("{t:?}").as_bytes());
+            }
+        } else {
+            h.update(v.kayo_test_src.as_bytes());
+        }
+        h.update(b"\0");
+        if let Some(pin) = &v.pinned_expect {
+            h.update(pin.as_bytes());
+        }
+        h.update(b"\0");
+        if let Some(out) = bc.legs.get(leg.as_str()).or(bc.oracle.as_ref()) {
+            h.update(out.as_bytes());
+        }
+        h.update(b"\x1f");
+    }
+    kayo_cas_core::ContentDigest::from_bytes(*h.finalize().as_bytes())
+}
+
+/// Independently verifies proposed secondary killers (from native schemata or an older corpus
+/// witness) on `mut_leg` (`CoreEval`) before persisting them as `CoreEval` kill witnesses.
+/// Returns `(verified_extras, all_proposals_consistent)`.
+///
+/// `all_proposals_consistent` becomes `false` both if any native proposal fails to kill on
+/// `mut_leg` (false positive) AND if any `CoreEval`-confirmed killer (`primary_id` or a
+/// verified `prior_extra`) was absent from `suggested_killers` when `suggested_complete` was
+/// claimed (false negative contradicting native completeness).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "independently verifies proposed and prior secondary killers on mut_leg"
+)]
+fn verify_secondary_killers_on_leg(
     loaded: &LoadedFlowSpec,
     patched_core: &CoreProgram,
     baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
     mut_leg: CompareLeg,
     primary_id: &str,
-    extra_ids: &[String],
+    prior_extras: &[String],
     suggested_killers: &[(usize, usize)],
-) -> Vec<String> {
-    const MAX_VERIFIED_EXTRAS: usize = 4;
+    suggested_complete: bool,
+) -> (Vec<String>, bool) {
+    let suggested_ids: std::collections::BTreeSet<&str> = suggested_killers
+        .iter()
+        .filter_map(|&(si, vi)| loaded.vectors.get(si)?.1.get(vi).map(|v| v.id.as_str()))
+        .collect();
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     seen.insert(primary_id.to_owned());
     let mut verified: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut all_ok = !suggested_complete || suggested_ids.contains(primary_id);
 
-    let mut check_vector = |v: &PreparedVector| {
-        if verified.len() >= MAX_VERIFIED_EXTRAS || !seen.insert(v.id.clone()) {
+    let mut check_vector = |v: &PreparedVector, strict_proposal: bool| {
+        if !seen.insert(v.id.clone()) {
             return;
         }
         let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
+            if strict_proposal {
+                all_ok = false;
+            }
             return;
         };
         if !base_case.holds || base_case.waived {
@@ -1404,28 +1542,33 @@ fn verify_extra_killers_on_leg(
             false,
         );
         if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
+            if !strict_proposal && suggested_complete && !suggested_ids.contains(v.id.as_str()) {
+                all_ok = false;
+            }
             verified.insert(v.id.clone());
+        } else if strict_proposal {
+            all_ok = false;
         }
     };
 
-    for id in extra_ids {
+    for &(si, vi) in suggested_killers {
+        if let Some((_, vecs)) = loaded.vectors.get(si)
+            && let Some(v) = vecs.get(vi)
+        {
+            check_vector(v, true);
+        }
+    }
+    for id in prior_extras {
         if let Some(v) = loaded
             .vectors
             .iter()
             .flat_map(|(_, vecs)| vecs.iter())
             .find(|v| v.id == *id)
         {
-            check_vector(v);
+            check_vector(v, false);
         }
     }
-    for &(si, vi) in suggested_killers {
-        if let Some((_, vecs)) = loaded.vectors.get(si)
-            && let Some(v) = vecs.get(vi)
-        {
-            check_vector(v);
-        }
-    }
-    verified.into_iter().collect()
+    (verified.into_iter().collect(), all_ok)
 }
 
 #[expect(
@@ -1437,6 +1580,7 @@ fn eval_single_mutation(
     m: &KayoFlowMutationInput,
     loaded: &LoadedFlowSpec,
     baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
+    corpus_digest: kayo_cas_core::ContentDigest,
     mut_leg: CompareLeg,
     full: bool,
     base_table: Option<&CoreDigestTable>,
@@ -1446,6 +1590,7 @@ fn eval_single_mutation(
     patched: &Result<CoreProgram, LangError>,
     suggested: Option<(usize, usize)>,
     suggested_killers: &[(usize, usize)],
+    suggested_complete: bool,
 ) -> KayoFlowMutationEntry {
     let inconclusive = |status: &str, detail: String| KayoFlowMutationEntry {
         id: m.id.clone(),
@@ -1454,6 +1599,7 @@ fn eval_single_mutation(
         holds: false,
         killer_case: None,
         killer_cases: Vec::new(),
+        kill_matrix_complete: false,
         detail: Some(detail),
     };
     let patched_core = match patched {
@@ -1469,6 +1615,7 @@ fn eval_single_mutation(
                 holds: !m.expect_survive,
                 killer_case: None,
                 killer_cases: Vec::new(),
+                kill_matrix_complete: true,
                 detail: Some(format!("statically refused, no vector executed: {err}")),
             };
         }
@@ -1476,17 +1623,32 @@ fn eval_single_mutation(
 
     let patched_table = (cache.is_some() || case_dep_sets.is_some())
         .then(|| patched_core.digest_table());
+    let patched_w2 = cache
+        .is_some()
+        .then(|| crate::lang::core_hash::canon_world2_digest(patched_core));
 
     // 1-eval MutantKillWitness re-verification: never trust a bare cached boolean —
     // re-evaluate ONLY the recorded killer case on `patched_core` to confirm it still kills.
     if !full
-        && let (Some(c), Some(tc), Some(bt), Some(pt)) =
-            (cache, toolchain, base_table, patched_table.as_ref())
-        && let Ok(Some(witness)) =
-            MutantKillWitness::lookup(c, tc, bt.world1_digest, pt.world1_digest, mut_leg.as_str())
-                .inspect_err(|err| {
-                    eprintln!("mutant witness lookup failed, replaying candidates: {err}");
-                })
+        && let (Some(c), Some(tc), Some(bt), Some(pt), Some(pw2)) = (
+            cache,
+            toolchain,
+            base_table,
+            patched_table.as_ref(),
+            patched_w2,
+        )
+        && let Ok(Some(witness)) = MutantKillWitness::lookup(
+            c,
+            tc,
+            bt.world1_digest,
+            pt.world1_digest,
+            pw2,
+            mut_leg.as_str(),
+            corpus_digest,
+        )
+        .inspect_err(|err| {
+            eprintln!("mutant witness lookup failed, replaying candidates: {err}");
+        })
         && let Some(base_case) = baseline_by_id.get(witness.killer_case_id.as_str())
         && base_case.holds
         && !base_case.waived
@@ -1511,27 +1673,55 @@ fn eval_single_mutation(
         );
         let got_val = res.legs.get(mut_leg.as_str());
         if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
-            let verified_extras = verify_extra_killers_on_leg(
-                loaded,
-                patched_core,
-                baseline_by_id,
-                mut_leg,
-                &v.id,
-                &witness.extra_killer_case_ids,
-                suggested_killers,
-            );
-            let mut killer_cases: std::collections::BTreeSet<String> =
-                verified_extras.iter().cloned().collect();
-            killer_cases.insert(v.id.clone());
-            if verified_extras != witness.extra_killer_case_ids {
-                let updated = MutantKillWitness {
-                    extra_killer_case_ids: verified_extras,
-                    ..witness
+            let can_upgrade = !witness.kill_matrix_complete
+                && (suggested_complete
+                    || suggested_killers.iter().any(|&(si, vi)| {
+                        loaded
+                            .vectors
+                            .get(si)
+                            .and_then(|(_, vs)| vs.get(vi))
+                            .is_some_and(|sv| {
+                                sv.id != witness.killer_case_id
+                                    && !witness.extra_killer_case_ids.contains(&sv.id)
+                            })
+                    }));
+            let (verified_extras, matrix_complete) =
+                if witness.extra_killers_corpus_digest == Some(corpus_digest) && !can_upgrade {
+                    // Exact corpus digest match and no richer schemata matrix to upgrade:
+                    // 1-eval warm cache hit with 0 extra evals!
+                    (
+                        witness.extra_killer_case_ids.clone(),
+                        witness.kill_matrix_complete,
+                    )
+                } else {
+                    // Upgrade an incomplete witness with newly proposed schemata killers (or
+                    // re-verify if digest mismatched) on CoreEval before persisting.
+                    let (extras, proposals_ok) = verify_secondary_killers_on_leg(
+                        loaded,
+                        patched_core,
+                        baseline_by_id,
+                        mut_leg,
+                        &v.id,
+                        &witness.extra_killer_case_ids,
+                        suggested_killers,
+                        suggested_complete,
+                    );
+                    let complete = suggested_complete && proposals_ok;
+                    let updated = MutantKillWitness {
+                        mutant_world2_digest: Some(pw2),
+                        extra_killer_case_ids: extras.clone(),
+                        extra_killers_corpus_digest: Some(corpus_digest),
+                        kill_matrix_complete: complete,
+                        ..witness
+                    };
+                    if let Err(err) = updated.store(c, tc) {
+                        eprintln!("mutant witness cache update failed: {err}");
+                    }
+                    (extras, complete)
                 };
-                if let Err(err) = updated.store(c, tc) {
-                    eprintln!("mutant witness cache update failed: {err}");
-                }
-            }
+            let mut killer_cases: std::collections::BTreeSet<String> =
+                verified_extras.into_iter().collect();
+            killer_cases.insert(v.id.clone());
             return KayoFlowMutationEntry {
                 id: m.id.clone(),
                 misunderstanding: m.misunderstanding.clone(),
@@ -1539,6 +1729,7 @@ fn eval_single_mutation(
                 holds: !m.expect_survive,
                 killer_case: Some(v.id.clone()),
                 killer_cases: killer_cases.into_iter().collect(),
+                kill_matrix_complete: matrix_complete,
                 detail: Some(format!(
                     "witness-reverified: baseline={base_val:?} vs mutant={got_val:?}"
                 )),
@@ -1611,10 +1802,13 @@ fn eval_single_mutation(
     }
 
     if let Some((kcase, detail, base_out, mut_out)) = killing_hit {
-        let verified_extras = if full {
-            full_extra_killers.into_iter().collect()
+        let (verified_extras, matrix_complete) = if full {
+            (
+                full_extra_killers.into_iter().collect::<Vec<_>>(),
+                issue.is_none(),
+            )
         } else {
-            verify_extra_killers_on_leg(
+            let (extras, proposals_ok) = verify_secondary_killers_on_leg(
                 loaded,
                 patched_core,
                 baseline_by_id,
@@ -1622,18 +1816,29 @@ fn eval_single_mutation(
                 &kcase,
                 &[],
                 suggested_killers,
-            )
+                suggested_complete,
+            );
+            (extras, suggested_complete && proposals_ok && issue.is_none())
         };
-        if let (Some(c), Some(tc), Some(bt), Some(pt), Some(b), Some(mu)) =
-            (cache, toolchain, base_table, patched_table.as_ref(), base_out, mut_out)
-            && b != mu
+        if let (Some(c), Some(tc), Some(bt), Some(pt), Some(pw2), Some(b), Some(mu)) = (
+            cache,
+            toolchain,
+            base_table,
+            patched_table.as_ref(),
+            patched_w2,
+            base_out,
+            mut_out,
+        ) && b != mu
         {
             let witness = MutantKillWitness {
                 mutant_id: m.id.clone(),
                 baseline_world1_digest: bt.world1_digest,
                 mutant_world1_digest: pt.world1_digest,
+                mutant_world2_digest: Some(pw2),
                 killer_case_id: kcase.clone(),
                 extra_killer_case_ids: verified_extras.clone(),
+                extra_killers_corpus_digest: Some(corpus_digest),
+                kill_matrix_complete: matrix_complete,
                 leg: mut_leg.as_str().to_owned(),
                 baseline_outcome: b,
                 mutant_outcome: mu,
@@ -1653,6 +1858,7 @@ fn eval_single_mutation(
             holds: !m.expect_survive,
             killer_case: Some(kcase),
             killer_cases: killer_cases.into_iter().collect(),
+            kill_matrix_complete: matrix_complete,
             detail: Some(detail),
         }
     } else if let Some(entry) = issue {
@@ -1665,6 +1871,7 @@ fn eval_single_mutation(
             holds: m.expect_survive,
             killer_case: None,
             killer_cases: Vec::new(),
+            kill_matrix_complete: true,
             detail: if m.expect_survive {
                 None
             } else {
@@ -1975,13 +2182,34 @@ pub(super) fn escape_kayo_str_lit(s: &str) -> String {
     out
 }
 
+/// Canonicalize static [`LangError`]s that represent language-level refusals
+/// (`LangError::Refusal` or `LangError::Parse`, including desugar-time parse errors)
+/// uniformly across CLI, object audit, and fuzzing.
+pub(crate) fn canonicalize_static_lang_error(err: &LangError) -> Option<CanonicalOutcome> {
+    if let Some(code) = err.refusal_code() {
+        Some(CanonicalOutcome::Refused {
+            code: code.to_owned(),
+            phase: RefusalPhase::Static,
+        })
+    } else if matches!(err, LangError::Parse { .. }) {
+        Some(CanonicalOutcome::Refused {
+            code: "parse-error".to_owned(),
+            phase: RefusalPhase::Static,
+        })
+    } else {
+        None
+    }
+}
+
 fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
     let prog = match parse_program(src) {
         Ok(p) => p,
-        Err(LangError::Refusal { code, .. }) => {
-            return (format!("refused:{code}"), Some(RefusalPhase::Static));
-        }
-        Err(err) => {
+        Err(ref err) => {
+            if let Some(CanonicalOutcome::Refused { code, phase }) =
+                canonicalize_static_lang_error(err)
+            {
+                return (format!("refused:{code}"), Some(phase));
+            }
             return (
                 format!("refused:parse-error:{err}"),
                 Some(RefusalPhase::Static),
@@ -1990,10 +2218,12 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
     };
     let core = match check_and_elaborate(&prog) {
         Ok(c) => c,
-        Err(LangError::Refusal { code, .. }) => {
-            return (format!("refused:{code}"), Some(RefusalPhase::Static));
-        }
-        Err(err) => {
+        Err(ref err) => {
+            if let Some(CanonicalOutcome::Refused { code, phase }) =
+                canonicalize_static_lang_error(err)
+            {
+                return (format!("refused:{code}"), Some(phase));
+            }
             return (
                 format!("refused:check-error:{err}"),
                 Some(RefusalPhase::Static),
@@ -2859,29 +3089,43 @@ pub(crate) struct AutoWitnesses<'a> {
     pub cache: &'a dyn ArtifactCache,
     pub toolchain: &'a ToolchainId,
     pub base: &'a CoreDigestTable,
+    pub manifest: Option<&'a KayoFlowManifest>,
 }
 
 impl AutoWitnesses<'_> {
-    fn witness(&self, mutant: &CoreDigestTable) -> Option<(String, Vec<String>)> {
+    fn witness(
+        &self,
+        mutant: &CoreDigestTable,
+        mutant_world2: kayo_cas_core::ContentDigest,
+        corpus_digest: kayo_cas_core::ContentDigest,
+    ) -> Option<MutantKillWitness> {
         MutantKillWitness::lookup(
             self.cache,
             self.toolchain,
             self.base.world1_digest,
             mutant.world1_digest,
+            mutant_world2,
             CompareLeg::CoreEval.as_str(),
+            corpus_digest,
         )
         .inspect_err(|err| eprintln!("automatic witness lookup failed: {err}"))
         .ok()?
-        .map(|w| (w.killer_case_id, w.extra_killer_case_ids))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "persists verified primary/secondary witness along with corpus digest and completeness flag"
+    )]
     fn record(
         &self,
         mutant: &CoreDigestTable,
+        mutant_world2: kayo_cas_core::ContentDigest,
         tag: &str,
         before: &KayoFlowCaseReport,
         after: &KayoFlowCaseReport,
         extra_killer_case_ids: Vec<String>,
+        corpus_digest: kayo_cas_core::ContentDigest,
+        kill_matrix_complete: bool,
     ) {
         let leg = CompareLeg::CoreEval.as_str();
         let (Some(baseline), Some(outcome)) = (
@@ -2894,8 +3138,11 @@ impl AutoWitnesses<'_> {
             mutant_id: tag.to_owned(),
             baseline_world1_digest: self.base.world1_digest,
             mutant_world1_digest: mutant.world1_digest,
+            mutant_world2_digest: Some(mutant_world2),
             killer_case_id: before.id.clone(),
             extra_killer_case_ids,
+            extra_killers_corpus_digest: Some(corpus_digest),
+            kill_matrix_complete,
             leg: leg.to_owned(),
             baseline_outcome: baseline.clone(),
             mutant_outcome: outcome.clone(),
@@ -2943,6 +3190,13 @@ pub(crate) fn grade_auto(
 ) -> MutationKillReport {
     let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
         baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let corpus_digest = baseline_corpus_digest(
+        loaded,
+        None,
+        witnesses.and_then(|w| w.manifest),
+        &baseline_by_id,
+        CompareLeg::CoreEval,
+    );
     let spec_label = loaded
         .entry_path
         .file_stem()
@@ -2960,20 +3214,35 @@ pub(crate) fn grade_auto(
         let mut issue = None;
         let mut any_replayed = false;
         let mut any_reached = false;
-        let mutated_table = spec_cov.map(|_| mutated_core.digest_table());
-        let cache = witnesses.zip(mutated_table.as_ref());
-        let cached_witness = cache.and_then(|(store, table)| store.witness(table));
-        let cached = cached_witness.as_ref().map(|(primary, _)| primary.clone());
+        let mutated_table =
+            (spec_cov.is_some() || witnesses.is_some()).then(|| mutated_core.digest_table());
+        let mutated_w2 = witnesses
+            .is_some()
+            .then(|| crate::lang::core_hash::canon_world2_digest(mutated_core));
+        let cache = witnesses.zip(mutated_table.as_ref()).zip(mutated_w2);
+        let cached_witness = cache
+            .and_then(|((store, table), w2)| store.witness(table, w2, corpus_digest));
+        let cached = cached_witness.as_ref().map(|w| w.killer_case_id.clone());
         let cached_extras: &[String] = cached_witness
             .as_ref()
-            .map_or(&[], |(_, extras)| extras.as_slice());
-        let first = campaign.killers[campaign.curated.len() + index].or_else(|| {
-            let killer = cached.as_ref()?;
+            .map_or(&[], |w| w.extra_killer_case_ids.as_slice());
+        let cached_corpus_ok = cached_witness
+            .as_ref()
+            .is_some_and(|w| w.extra_killers_corpus_digest == Some(corpus_digest));
+        let cached_complete = cached_witness
+            .as_ref()
+            .is_some_and(|w| w.kill_matrix_complete);
+        let cached_candidate = cached.as_ref().and_then(|killer| {
             candidates
                 .iter()
                 .copied()
                 .find(|&(si, vi)| loaded.vectors[si].1[vi].id == *killer)
         });
+        let first = if cached_corpus_ok {
+            cached_candidate.or(campaign.killers[campaign.curated.len() + index])
+        } else {
+            campaign.killers[campaign.curated.len() + index].or(cached_candidate)
+        };
         let mut primary_pair: Option<(&KayoFlowCaseReport, KayoFlowCaseReport)> = None;
         for (si, vi) in first
             .into_iter()
@@ -3019,25 +3288,72 @@ pub(crate) fn grade_auto(
             }
         }
         let mut all_killers: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let suggested_complete = campaign
+            .matrix_complete
+            .get(campaign.curated.len() + index)
+            .copied()
+            .unwrap_or(false);
+        let mut matrix_complete = false;
         if let Some(k) = &killed_by_case {
             let suggested_extras = campaign
                 .all_killers
                 .get(campaign.curated.len() + index)
                 .map_or(&[][..], Vec::as_slice);
-            let verified_extras = verify_extra_killers_on_leg(
-                loaded,
-                mutated_core,
-                &baseline_by_id,
-                CompareLeg::CoreEval,
-                k,
-                cached_extras,
-                suggested_extras,
-            );
-            if let (Some((store, table)), Some((bc, res))) = (cache, primary_pair.as_ref())
-                && (cached.as_ref() != Some(k) || verified_extras.as_slice() != cached_extras)
-            {
-                store.record(table, &full_tag, bc, res, verified_extras.clone());
-            }
+            let can_upgrade = !cached_complete
+                && (suggested_complete
+                    || suggested_extras.iter().any(|&(si, vi)| {
+                        loaded
+                            .vectors
+                            .get(si)
+                            .and_then(|(_, vs)| vs.get(vi))
+                            .is_some_and(|sv| sv.id != *k && !cached_extras.contains(&sv.id))
+                    }));
+            let (verified_extras, complete) =
+                if cached_corpus_ok && cached.as_ref() == Some(k) && !can_upgrade {
+                    // 1-eval warm cache hit with exact corpus digest match and no richer matrix!
+                    (cached_extras.to_vec(), cached_complete)
+                } else {
+                    let mut prior_all: Vec<String> = Vec::with_capacity(
+                        usize::from(cached.is_some()) + cached_extras.len(),
+                    );
+                    if let Some(prev_primary) = &cached {
+                        prior_all.push(prev_primary.clone());
+                    }
+                    prior_all.extend(cached_extras.iter().cloned());
+                    let (extras, proposals_ok) = verify_secondary_killers_on_leg(
+                        loaded,
+                        mutated_core,
+                        &baseline_by_id,
+                        CompareLeg::CoreEval,
+                        k,
+                        &prior_all,
+                        suggested_extras,
+                        suggested_complete,
+                    );
+                    let all_prior_preserved =
+                        prior_all.iter().all(|id| id == k || extras.contains(id));
+                    let comp = (cached_corpus_ok
+                        && cached_complete
+                        && all_prior_preserved
+                        && issue.is_none())
+                        || (suggested_complete && proposals_ok && issue.is_none());
+                    if let (Some(((store, table), w2)), Some((bc, res))) =
+                        (cache, primary_pair.as_ref())
+                    {
+                        store.record(
+                            table,
+                            w2,
+                            &full_tag,
+                            bc,
+                            res,
+                            extras.clone(),
+                            corpus_digest,
+                            comp,
+                        );
+                    }
+                    (extras, comp)
+                };
+            matrix_complete = complete;
             all_killers.extend(verified_extras);
             all_killers.insert(k.clone());
         }
@@ -3045,19 +3361,32 @@ pub(crate) fn grade_auto(
             full_tag,
             killed_by_case,
             all_killers.into_iter().collect::<Vec<String>>(),
+            matrix_complete,
             any_replayed,
             any_reached,
             issue,
         )
     });
-    for (full_tag, killed_by_case, all_killers, any_replayed, any_reached, issue) in results {
+    for (
+        full_tag,
+        killed_by_case,
+        all_killers,
+        matrix_complete,
+        any_replayed,
+        any_reached,
+        issue,
+    ) in results
+    {
         report.total += 1;
         if let Some(killer) = killed_by_case {
             report.killed += 1;
             report.killed_tags.push(full_tag.clone());
             report.killed_by.push(Some(killer));
             if !all_killers.is_empty() {
-                report.killed_by_all.insert(full_tag, all_killers);
+                report.killed_by_all.insert(full_tag.clone(), all_killers);
+            }
+            if matrix_complete {
+                report.complete_kill_matrix_tags.insert(full_tag);
             }
         } else if let Some(detail) = issue {
             report.inconclusive.insert(full_tag, detail);

@@ -179,11 +179,8 @@ impl Driver<'_> {
         let reference = match &core {
             Ok(c) => evaluate_core_leg(CompareLeg::CoreEval, c),
             Err(e) => {
-                if let Some(code) = e.refusal_code() {
-                    CanonicalOutcome::Refused {
-                        code: code.into(),
-                        phase: crate::lang::compare::RefusalPhase::Static,
-                    }
+                if let Some(outcome) = crate::lang::flow::canonicalize_static_lang_error(e) {
+                    outcome
                 } else {
                     return Err(error(e.to_string()));
                 }

@@ -50,8 +50,8 @@ fn parity(root: &Path, count: usize, supported: bool) {
         assert_eq!(
             projections,
             BTreeMap::from([
-                ("result", 285),
-                ("static-check", 285),
+                ("result", 311),
+                ("static-check", 311),
                 ("modules-check", 52),
             ])
         );
@@ -64,8 +64,8 @@ fn native_coverage_full_corpora() {
         .stack_size(128 * 1024 * 1024)
         .spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
-            parity(&root.join("kayo-lang-ir"), 102, true);
-            parity(&root.join("kayo-lang"), 622, true);
+            parity(&root.join("kayo-lang-ir"), 118, true);
+            parity(&root.join("kayo-lang"), 674, true);
         })
         .expect("spawn parity worker")
         .join()
@@ -248,13 +248,26 @@ fn warm_native_batch_replays_witness_without_deferred_search() {
             warm
         );
         if warm {
-            let mutant = campaign.curated[0].as_ref().expect("mutant").digest_table();
+            let mutant_core = campaign.curated[0].as_ref().expect("mutant");
+            let mutant = mutant_core.digest_table();
+            let mutant_w2 = crate::lang::core_hash::canon_world2_digest(mutant_core);
+            let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
+                baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+            let corpus_digest = baseline_corpus_digest(
+                &loaded,
+                Some(&core),
+                Some(&manifest),
+                &baseline_by_id,
+                CompareLeg::CoreEval,
+            );
             let mut witness = MutantKillWitness::lookup(
                 &store,
                 &tc,
                 base.world1_digest,
                 mutant.world1_digest,
+                mutant_w2,
                 CompareLeg::CoreEval.as_str(),
+                corpus_digest,
             )
             .expect("lookup")
             .expect("witness");
@@ -276,6 +289,7 @@ fn automatic_kill_witness_is_only_a_candidate_for_core_replay() {
     let core = check_and_elaborate(&loaded.base_program).expect("base");
     let mutant = crate::lang::elaborate_spec(&src.replace("{ x }", "{ x + x }")).expect("edit");
     let table = mutant.digest_table();
+    let mutant_w2 = crate::lang::core_hash::canon_world2_digest(&mutant);
     let coverage = collect_flow_spec_coverage(&core, &loaded);
     let campaign =
         schemata::Campaign::prepare(None, &loaded, &[], 1, vec![("edit".into(), mutant)]);
@@ -292,18 +306,30 @@ fn automatic_kill_witness_is_only_a_candidate_for_core_replay() {
                 cache: &store,
                 toolchain: &tc,
                 base: &base,
+                manifest: None,
             }),
         )
     };
     let cold = grade(&baseline);
     assert_eq!(cold.killed_by, [Some("b".into())]);
+    let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
+        baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let corpus_digest = baseline_corpus_digest(
+        &loaded,
+        Some(&core),
+        None,
+        &baseline_by_id,
+        CompareLeg::CoreEval,
+    );
     let witness = || {
         MutantKillWitness::lookup(
             &store,
             &tc,
             base.world1_digest,
             table.world1_digest,
+            mutant_w2,
             CompareLeg::CoreEval.as_str(),
+            corpus_digest,
         )
         .expect("lookup")
         .expect("witness")
@@ -788,5 +814,281 @@ fn spec_scope_id_is_repo_relative_and_machine_independent() {
     assert!(
         scope == "solo.kayo" || !Path::new(&scope).is_absolute(),
         "outside a repository the scope never embeds an absolute path: {scope}"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises cold, warm, and corpus-edit witness invalidation"
+)]
+fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus_edit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_v1 = "fn f(x: Int) -> Int { x + 1 } test a { f(1) } test b { f(2) } test c { f(0) }";
+    let path = named_flow(dir.path(), src_v1, &["a", "b", "c"]);
+    let (manifest_v1, loaded_v1, baseline_v1) =
+        run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None).expect("flow v1");
+    let core_v1 = check_and_elaborate(&loaded_v1.base_program).expect("core v1");
+    let cov_v1 = collect_flow_spec_coverage(&core_v1, &loaded_v1);
+    let base_v1 = core_v1.digest_table();
+    let edit_v1 = KayoFlowMutationInput {
+        id: "add-to-sub".into(),
+        misunderstanding: String::new(),
+        expect_survive: false,
+        overrides: BTreeMap::from([(
+            loaded_v1.entry_path.clone(),
+            src_v1.replace("x + 1", "x - 1"),
+        )]),
+    };
+    let store = crate::lang::cache::MemoryCache::new();
+    let tc = ToolchainId::ephemeral();
+    let mut campaign_v1 = schemata::Campaign::prepare(
+        Some(&core_v1),
+        &loaded_v1,
+        std::slice::from_ref(&edit_v1),
+        1,
+        Vec::new(),
+    );
+    campaign_v1.hunt(
+        &core_v1,
+        &loaded_v1,
+        &baseline_v1,
+        std::slice::from_ref(&edit_v1),
+        Some(&cov_v1.case_dep_sets),
+    );
+    assert!(campaign_v1.matrix_complete[0]);
+
+    // Cold run: verifies schemata's proposed secondary killers on CoreEval and persists witness.
+    let cold = grade_curated(
+        &manifest_v1,
+        &loaded_v1,
+        &baseline_v1,
+        std::slice::from_ref(&edit_v1),
+        CompareLeg::CoreEval,
+        false,
+        Some(&base_v1),
+        Some(&cov_v1.case_dep_sets),
+        Some(&store),
+        Some(&tc),
+        &campaign_v1,
+    );
+    assert_eq!(cold.entries.len(), 1);
+    assert!(cold.entries[0].kill_matrix_complete);
+    let expected_all = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+    assert_eq!(cold.entries[0].killer_cases, expected_all);
+
+    // Warm run with unchanged corpus (and empty campaign, as on a warm native batch):
+    // 1-eval witness fast path preserves exact complete kill set!
+    let warm_campaign = schemata::Campaign::prepare(
+        None,
+        &loaded_v1,
+        std::slice::from_ref(&edit_v1),
+        1,
+        Vec::new(),
+    );
+    let warm = grade_curated(
+        &manifest_v1,
+        &loaded_v1,
+        &baseline_v1,
+        std::slice::from_ref(&edit_v1),
+        CompareLeg::CoreEval,
+        false,
+        Some(&base_v1),
+        Some(&cov_v1.case_dep_sets),
+        Some(&store),
+        Some(&tc),
+        &warm_campaign,
+    );
+    assert!(
+        warm.entries[0]
+            .detail
+            .as_deref()
+            .expect("detail")
+            .starts_with("witness-reverified")
+    );
+    assert!(warm.entries[0].kill_matrix_complete);
+    assert_eq!(warm.entries[0].killer_cases, expected_all);
+
+    // Now edit test `b` so it no longer calls `f` (making `b` a non-killer) while `f` itself
+    // keeps the exact same World-1 digest! The cached witness's `extra_killers_corpus_digest`
+    // must NOT match the edited corpus, so stale `b` must NOT be reported as a killer.
+    let src_v2 = "fn f(x: Int) -> Int { x + 1 } test a { f(1) } test b { 42 } test c { f(0) }";
+    let path_v2 = named_flow(dir.path(), src_v2, &["a", "b", "c"]);
+    let (manifest_v2, loaded_v2, baseline_v2) =
+        run_kayo_flow(&path_v2, Some(&[CompareLeg::CoreEval]), None).expect("flow v2");
+    let core_v2 = check_and_elaborate(&loaded_v2.base_program).expect("core v2");
+    let cov_v2 = collect_flow_spec_coverage(&core_v2, &loaded_v2);
+    let base_v2 = core_v2.digest_table();
+    let edit_v2 = KayoFlowMutationInput {
+        id: "add-to-sub".into(),
+        misunderstanding: String::new(),
+        expect_survive: false,
+        overrides: BTreeMap::from([(
+            loaded_v2.entry_path.clone(),
+            src_v2.replace("x + 1", "x - 1"),
+        )]),
+    };
+    assert_eq!(
+        base_v1.world1_digest, base_v2.world1_digest,
+        "editing only a test body keeps World-1 digest identical — the exact stale-witness trap"
+    );
+    let mut campaign_v2 =
+        schemata::Campaign::prepare(None, &loaded_v2, std::slice::from_ref(&edit_v2), 1, Vec::new());
+    campaign_v2.propose(
+        &core_v2,
+        &loaded_v2,
+        &baseline_v2,
+        std::slice::from_ref(&edit_v2),
+        &NativeBatch::default(),
+    );
+    let after_edit = grade_curated(
+        &manifest_v2,
+        &loaded_v2,
+        &baseline_v2,
+        std::slice::from_ref(&edit_v2),
+        CompareLeg::CoreEval,
+        false,
+        Some(&base_v2),
+        Some(&cov_v2.case_dep_sets),
+        Some(&store),
+        Some(&tc),
+        &campaign_v2,
+    );
+    assert_eq!(after_edit.entries[0].status, "killed");
+    assert!(
+        !after_edit.entries[0].killer_cases.iter().any(|id| id == "b"),
+        "stale secondary killer `b` leaked across corpus edit: {:?}",
+        after_edit.entries[0].killer_cases
+    );
+
+    // Revert back to `v1` with an empty campaign (warm baseline): because `MutantKillWitnessKey`
+    // isolates witnesses per `corpus_digest`, `v1`'s exact complete kill set `[a, b, c]` MUST
+    // still be recovered in 1 eval without having been poisoned by `v2`!
+    let reverted = grade_curated(
+        &manifest_v1,
+        &loaded_v1,
+        &baseline_v1,
+        std::slice::from_ref(&edit_v1),
+        CompareLeg::CoreEval,
+        false,
+        Some(&base_v1),
+        Some(&cov_v1.case_dep_sets),
+        Some(&store),
+        Some(&tc),
+        &warm_campaign,
+    );
+    assert!(reverted.entries[0].kill_matrix_complete);
+    assert_eq!(reverted.entries[0].killer_cases, expected_all);
+
+    // Upgrade test: `v2` stored an incomplete witness (`warm_campaign` had no schemata). Running
+    // schemata on `v2` later MUST upgrade `v2`'s cached witness to `kill_matrix_complete = true`!
+    let mut upgrade_campaign_v2 = schemata::Campaign::prepare(
+        Some(&core_v2),
+        &loaded_v2,
+        std::slice::from_ref(&edit_v2),
+        1,
+        Vec::new(),
+    );
+    upgrade_campaign_v2.hunt(
+        &core_v2,
+        &loaded_v2,
+        &baseline_v2,
+        std::slice::from_ref(&edit_v2),
+        Some(&cov_v2.case_dep_sets),
+    );
+    let upgraded_v2 = grade_curated(
+        &manifest_v2,
+        &loaded_v2,
+        &baseline_v2,
+        std::slice::from_ref(&edit_v2),
+        CompareLeg::CoreEval,
+        false,
+        Some(&base_v2),
+        Some(&cov_v2.case_dep_sets),
+        Some(&store),
+        Some(&tc),
+        &upgrade_campaign_v2,
+    );
+    assert!(upgraded_v2.entries[0].kill_matrix_complete);
+    assert_eq!(
+        upgraded_v2.entries[0].killer_cases,
+        vec!["a".to_owned(), "c".to_owned()]
+    );
+
+    // Round-4 P0 regression: `grade_auto` sharing the same mutant World-1 digest with a cached
+    // witness whose primary killer (`b`) differs from `campaign.killers` (`a`) MUST preserve
+    // `b` in `killed_by_all` and NEVER overwrite CAS with a shrunken complete matrix!
+    let base_by_id_v1: BTreeMap<&str, &KayoFlowCaseReport> =
+        baseline_v1.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let cd_v1 = baseline_corpus_digest(
+        &loaded_v1,
+        Some(&core_v1),
+        Some(&manifest_v1),
+        &base_by_id_v1,
+        CompareLeg::CoreEval,
+    );
+    let mut_core_v1 = campaign_v1.curated[0]
+        .as_ref()
+        .expect("mut_core_v1")
+        .clone();
+    let mut_table_v1 = mut_core_v1.digest_table();
+    let mut_w2_v1 = crate::lang::core_hash::canon_world2_digest(&mut_core_v1);
+    let mut seeded = MutantKillWitness::lookup(
+        &store,
+        &tc,
+        base_v1.world1_digest,
+        mut_table_v1.world1_digest,
+        mut_w2_v1,
+        CompareLeg::CoreEval.as_str(),
+        cd_v1,
+    )
+    .expect("lookup")
+    .expect("witness");
+    // Swap primary killer to `b` with extras `[a, c]` and complete = true.
+    seeded.killer_case_id = "b".into();
+    seeded.extra_killer_case_ids = vec!["a".into(), "c".into()];
+    seeded.kill_matrix_complete = true;
+    seeded.store(&store, &tc).expect("store seeded");
+
+    // Simulate an auto campaign where schemata only proposed `(0, 0)` (`a`) with incomplete matrix.
+    let mut auto_camp =
+        schemata::Campaign::prepare(None, &loaded_v1, &[], 1, vec![("m".into(), mut_core_v1)]);
+    auto_camp.killers[0] = Some((0, 0));
+    auto_camp.all_killers[0] = vec![(0, 0)];
+    auto_camp.matrix_complete[0] = false;
+    let auto_rep = grade_auto(
+        &loaded_v1,
+        &baseline_v1,
+        Some(&cov_v1),
+        &auto_camp,
+        Some(&AutoWitnesses {
+            cache: &store,
+            toolchain: &tc,
+            base: &base_v1,
+            manifest: Some(&manifest_v1),
+        }),
+    );
+    let tag = &auto_rep.killed_tags[0];
+    assert_eq!(auto_rep.killed_by_all[tag], expected_all);
+    assert!(auto_rep.complete_kill_matrix_tags.contains(tag));
+
+    // Round-4 P1 regression: hunt receipt prevents repeated warm-cache re-hunting even when a
+    // campaign contains surviving mutants!
+    let survivor_core =
+        crate::lang::elaborate_spec(&src_v1.replace("x + 1", "x + 1 + 0"))
+            .expect("survivor");
+    let mut surv_camp = schemata::Campaign::prepare(
+        Some(&core_v1),
+        &loaded_v1,
+        &[],
+        1,
+        vec![("noop-survivor".into(), survivor_core)],
+    );
+    assert!(surv_camp.needs_matrix_hunt(&store, &tc, base_v1.world1_digest, cd_v1));
+    surv_camp.hunt(&core_v1, &loaded_v1, &baseline_v1, &[], Some(&cov_v1.case_dep_sets));
+    surv_camp.record_hunt_receipt(&store, &tc, base_v1.world1_digest, cd_v1);
+    assert!(
+        !surv_camp.needs_matrix_hunt(&store, &tc, base_v1.world1_digest, cd_v1),
+        "hunt receipt must stop warm-cache re-hunting even when a campaign has surviving mutants"
     );
 }

@@ -59,9 +59,15 @@ inductive Re where
   | Eps : Re
   | Byte : UInt8 → Re
   | Class : Bool → (List (UInt8 × UInt8)) → Re
+  | Utf8Mb : Re
+  | Utf8Tail : UInt8 → UInt8 → UInt8 → Re
+  | StartAnchor : Re
+  | EndAnchor : Re
+  | WordBoundary : Bool → Re
   | Seq : Re → Re → Re
   | Alt : Re → Re → Re
   | Star : Re → Re
+  | Plus : Re → Re
 inductive ReBraceQuant where
   | NotQuant : ReBraceQuant
   | Valid : UInt64 → (Option UInt64) → UInt64 → ReBraceQuant

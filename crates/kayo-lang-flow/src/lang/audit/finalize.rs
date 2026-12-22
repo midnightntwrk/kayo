@@ -432,14 +432,21 @@ pub(super) fn finalize_audit_report(
     );
     let mut combined_kill_matrix: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         std::collections::BTreeMap::new();
+    let mut complete_mutants: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     if let Some(cur) = &curated_mutations
         && cur.executed
     {
         for e in &cur.entries {
+            if !e.holds {
+                continue;
+            }
+            let key = format!("curated::{}", e.id);
             if e.status == "static_refused" {
                 let mut ks = std::collections::BTreeSet::new();
-                ks.insert("<static-check>".to_owned());
-                combined_kill_matrix.insert(format!("curated::{}", e.id), ks);
+                ks.insert(format!("<static-check:{}>", e.id));
+                combined_kill_matrix.insert(key.clone(), ks);
+                complete_mutants.insert(key);
             } else if e.status == "killed" {
                 let mut ks: std::collections::BTreeSet<String> =
                     e.killer_cases.iter().cloned().collect();
@@ -447,7 +454,10 @@ pub(super) fn finalize_audit_report(
                     ks.insert(k.clone());
                 }
                 if !ks.is_empty() {
-                    combined_kill_matrix.insert(format!("curated::{}", e.id), ks);
+                    combined_kill_matrix.insert(key.clone(), ks);
+                    if e.kill_matrix_complete {
+                        complete_mutants.insert(key);
+                    }
                 }
             }
         }
@@ -466,12 +476,16 @@ pub(super) fn finalize_audit_report(
             }
             if !ks.is_empty() {
                 combined_kill_matrix.insert(tag.clone(), ks);
+                if mutations.complete_kill_matrix_tags.contains(tag) {
+                    complete_mutants.insert(tag.clone());
+                }
             }
         }
     }
     if !combined_kill_matrix.is_empty() || survivor_ranking.surviving_dominators > 0 {
         mutations.dominator_summary = Some(super::mutant_dominators::build_dominator_summary(
             &combined_kill_matrix,
+            &complete_mutants,
             &survivor_ranking,
         ));
     }
@@ -479,15 +493,22 @@ pub(super) fn finalize_audit_report(
         && cur.executed
         && cur.total > 0
     {
+        let cur_passed = cur.entries.iter().filter(|e| e.holds).count();
+        let cur_uncovered = cur.survived.len();
+        let cur_failed = cur
+            .entries
+            .iter()
+            .filter(|e| !e.holds && e.status != "survived")
+            .count();
         axes.push(AxisScore::build(
             "coverage",
             "curated-mutations",
             "Spec Misunderstandings (MUTATIONS.toml)",
             false,
-            cur.killed,
-            cur.total.saturating_sub(cur.killed + cur.survived.len()),
+            cur_passed,
+            cur_failed,
             0,
-            cur.survived.len(),
+            cur_uncovered,
             "mutations",
         ));
         for row in cur
@@ -502,6 +523,24 @@ pub(super) fn finalize_audit_report(
                 file: Some(cur.path.clone()),
                 summary: format!("Mutation {} was inconclusive ({})", row.id, row.status),
                 action: "Check the replay diagnostic and rerun the campaign".to_owned(),
+            });
+        }
+        for row in cur.entries.iter().filter(|r| {
+            !r.holds && matches!(r.status.as_str(), "killed" | "static_refused")
+        }) {
+            gaps.push(GapItem {
+                severity: GapSeverity::Mutation,
+                axis: "curated-mutations".to_owned(),
+                id: row.id.clone(),
+                file: Some(cur.path.clone()),
+                summary: format!(
+                    "Mutation `{}` in `{}` expected to survive but was {}",
+                    row.id, cur.path, row.status
+                ),
+                action: format!(
+                    "Inspect `{}` in `{}` (either update expect_survive or fix the spec/corpus)",
+                    row.id, cur.path
+                ),
             });
         }
         for mid in &cur.survived {
@@ -557,18 +596,6 @@ pub(super) fn finalize_audit_report(
         for s in &mutations.survived {
             let (cid, mtag) = s.split_once("::").unwrap_or((s.as_str(), ""));
             let is_lie = mutations.coverage_lies.contains(s);
-            let dom_note = match survivor_ranking.by_id.get(s) {
-                Some(info) if info.subsumes_count > 0 => {
-                    format!(" [dominates +{} sibling survivor(s)]", info.subsumes_count)
-                }
-                Some(info) if info.subsumed_by.is_some() => {
-                    format!(
-                        " [subsumed by `{}`]",
-                        info.subsumed_by.as_deref().unwrap_or("")
-                    )
-                }
-                _ => String::new(),
-            };
             let action = if mtag.starts_with("grammar.") {
                 format!("Add a corpus case exercising the grammar distinction `{mtag}`")
             } else {
@@ -584,9 +611,9 @@ pub(super) fn finalize_audit_report(
                 id: s.clone(),
                 file: cases.iter().find(|c| c.id == cid).map(|c| c.path.clone()),
                 summary: if is_lie {
-                    format!("Coverage lie: `{mtag}` in `{cid}` was reached yet mutant survived{dom_note}")
+                    format!("Coverage lie: `{mtag}` in `{cid}` was reached yet mutant survived")
                 } else {
-                    format!("Surviving mutant `{mtag}` in `{cid}`{dom_note}")
+                    format!("Surviving mutant `{mtag}` in `{cid}`")
                 },
                 action,
             });

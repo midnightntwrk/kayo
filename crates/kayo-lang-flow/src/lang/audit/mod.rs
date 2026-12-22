@@ -678,6 +678,9 @@ pub struct CuratedMutationRow {
     /// All corpus cases known to kill the mutant (from the in-cone kill matrix).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub killer_cases: Vec<String>,
+    /// `true` iff every in-cone candidate vector was evaluated for this mutant.
+    #[serde(default)]
+    pub kill_matrix_complete: bool,
 }
 
 /// Summary of an optional sibling curated `MUTATIONS.toml` catalog.
@@ -1489,15 +1492,17 @@ pub fn render_summary_text(report: &AuditReport) -> String {
     if let Some(dom) = &report.mutations.dominator_summary
         && (dom.dynamic_dominators > 0 || dom.surviving_dominators > 0)
     {
+        let total = dom.total_killed + dom.surviving_dominators;
         let _ = writeln!(
             out,
-            "Mutant dominators: score={}.{}% ({}/{} dominators) | dynamic_subsumed={} | surviving_subsumed={}",
-            dom.dominator_score_pct_tenths / 10,
-            dom.dominator_score_pct_tenths % 10,
+            "Mutant dominators: killed={}/{} | dynamic_dominators={} (subsumed={}, complete={}) | min_suite={} | surviving={}",
+            dom.total_killed,
+            total,
             dom.dynamic_dominators,
-            dom.dynamic_dominators + dom.surviving_dominators,
             dom.dynamic_subsumed,
-            dom.surviving_subsumed,
+            dom.complete_matrix_mutants,
+            dom.minimal_killing_suite_size,
+            dom.surviving_dominators,
         );
     }
     if !report.gate_failures.is_empty() {

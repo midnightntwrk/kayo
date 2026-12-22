@@ -207,44 +207,5 @@ pub(super) fn pat_is_irrefutable(p: &Pat) -> bool {
 }
 
 fn expr_contains_try(e: &Expr) -> bool {
-    match e {
-        Expr::Try(_, _) => true,
-        Expr::Tuple(a, b, _, _)
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::ListCons {
-            head: a, tail: b, ..
-        } => expr_contains_try(a) || expr_contains_try(b),
-        Expr::Unary { expr: x, .. }
-        | Expr::Some(x, _)
-        | Expr::Ok(x, _)
-        | Expr::Err(x, _)
-        | Expr::Field { base: x, .. }
-        | Expr::IsPat { expr: x, .. }
-        | Expr::Discard(x, _) => expr_contains_try(x),
-        Expr::Let { value, body, .. } => expr_contains_try(value) || expr_contains_try(body),
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => expr_contains_try(cond) || expr_contains_try(then_br) || expr_contains_try(else_br),
-        Expr::Match {
-            scrutinee, arms, ..
-        } => expr_contains_try(scrutinee) || arms.iter().any(|(_, b)| expr_contains_try(b)),
-        Expr::Call { args, .. }
-        | Expr::List(args, _)
-        | Expr::QualCall {
-            args: Some(args), ..
-        } => args.iter().any(expr_contains_try),
-        Expr::MethodCall { base, args, .. } => {
-            expr_contains_try(base) || args.iter().any(expr_contains_try)
-        }
-        Expr::HandleEffect { expr, handlers, .. } => {
-            expr_contains_try(expr) || handlers.iter().any(|(_, h)| expr_contains_try(h))
-        }
-        Expr::CtorStruct { fields, .. } | Expr::StructLit { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_contains_try(v))
-        }
-        _ => false,
-    }
+    crate::lang::ast::expr_any(e, &|x| matches!(x, Expr::Try(..)))
 }

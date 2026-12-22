@@ -59,7 +59,11 @@ fn prec_bits_cmp_logic(a: U32, b: U32, c: U32) -> Bool {
 
 fn prec_pipe_and_quant(xs: List<Int>) -> Bool {
     let sum = xs |> List::push(1) |> List::fold(0, |acc, n| acc + n);
-    sum > 0
+    if xs |> List::len > 0 {
+        sum > 0
+    } else {
+        false
+    }
 }
 
 law prec_law: forall i: Int. i == i ==> true;

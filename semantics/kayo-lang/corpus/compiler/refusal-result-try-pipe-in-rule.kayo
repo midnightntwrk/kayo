@@ -1,0 +1,20 @@
+// Refusal: `?` on a piped `Result` call inside a machine rule `where` block must refuse `result-try-in-rule`.
+fn fail_res(n: U64) -> Result<U64, Str> {
+    Result::Err("boom")
+}
+
+machine BadPipeTry {
+    tapes { x: U64 }
+
+    rule bad_rule {
+        x: v => v + 1,
+    } where {
+        requires v < 1;
+        let y = (v |> fail_res)?;
+        requires y > 0;
+    }
+}
+
+test refuse_result_try_pipe_in_rule {
+    BadPipeTry::run({ x: 0 }).last.tapes
+}

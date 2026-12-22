@@ -7,7 +7,7 @@ struct Counters {
     edges: BTreeSet<usize>,
     mcdc: BTreeSet<(usize, u64)>,
     calls: Vec<usize>,
-    runs: Vec<Option<usize>>,
+    runs: Vec<(&'static str, Option<usize>)>,
     rules: Vec<Vec<usize>>,
     cst: Option<Vec<usize>>,
     unparse: Vec<usize>,
@@ -91,8 +91,8 @@ impl Drop for Call {
 }
 
 pub struct Run;
-pub fn run() -> Run {
-    LOCAL.with_borrow_mut(|c| c.runs.push(None));
+pub fn run(machine: &'static str) -> Run {
+    LOCAL.with_borrow_mut(|c| c.runs.push((machine, None)));
     Run
 }
 impl Drop for Run {
@@ -103,20 +103,26 @@ impl Drop for Run {
     }
 }
 
-pub struct Rule;
-pub fn matched(id: usize) -> Rule {
+pub struct Rule {
+    machine: &'static str,
+}
+pub fn matched(machine: &'static str, id: usize) -> Rule {
     LOCAL.with_borrow_mut(|c| {
         c.hit(id);
         c.rules.push(Vec::new());
     });
-    Rule
+    Rule { machine }
 }
 impl Rule {
     pub fn commit(self, id: usize) {
         LOCAL.with_borrow_mut(|c| {
             c.hit(id);
-            if let Some(prev) = c.runs.last_mut().and_then(|p| p.replace(id)) {
-                c.edge(prev, id);
+            if let Some((top_m, prev_slot)) = c.runs.last_mut() {
+                if *top_m == self.machine {
+                    if let Some(prev) = prev_slot.replace(id) {
+                        c.edge(prev, id);
+                    }
+                }
             }
             for op in core::mem::take(c.rules.last_mut().unwrap()) {
                 c.edge(id, op);
@@ -174,6 +180,12 @@ pub fn path(parent: usize, child: usize) {
 
 pub fn unparsed(id: usize) {
     LOCAL.with_borrow_mut(|c| c.unparse.push(id));
+}
+pub fn unparse_mark() -> usize {
+    LOCAL.with_borrow(|c| c.unparse.len())
+}
+pub fn unparse_truncate(len: usize) {
+    LOCAL.with_borrow_mut(|c| c.unparse.truncate(len));
 }
 pub fn unparse(parse: impl FnOnce() -> bool) -> bool {
     let ok = parse();

@@ -461,7 +461,9 @@ pub(super) fn evaluate_fmt_projections(
         .collect();
     let fmt_tc = ToolchainId::current();
 
+    let mut runs: Vec<(String, BTreeSet<String>, FmtCompletenessSummary)> = Vec::new();
     for proj in manifest.projection.iter().filter(|p| p.kind == "fmt") {
+        let mut proj_rules = BTreeSet::new();
         let summary = if let Some(grammar_name) = proj.grammar.as_deref() {
             let Some(grammar) = base_core.grammars.iter().find(|g| g.name == grammar_name) else {
                 continue;
@@ -474,7 +476,7 @@ pub(super) fn evaluate_fmt_projections(
                 &module_case_ids,
                 &fmt_property_cases,
                 case_entries,
-                &mut fmt_fired_rules,
+                &mut proj_rules,
                 cache,
                 &fmt_tc,
             )
@@ -490,11 +492,40 @@ pub(super) fn evaluate_fmt_projections(
                 &module_case_ids,
                 &fmt_property_cases,
                 case_entries,
-                &mut fmt_fired_rules,
+                &mut proj_rules,
                 cache,
                 &fmt_tc,
             )
         };
+        let mode = summary.mode.clone();
+        runs.push((mode, proj_rules, summary));
+    }
+
+    let distinct_modes: BTreeSet<&str> = runs.iter().map(|(m, _, _)| m.as_str()).collect();
+    let multi = distinct_modes.len() > 1;
+    for (mode, proj_rules, summary) in runs {
+        for rule in &proj_rules {
+            fmt_fired_rules.insert(rule.clone());
+            if multi {
+                if let Some(sh) = rule.strip_prefix("fmt_trivia::") {
+                    fmt_fired_rules.insert(format!("fmt_trivia::{mode}::{sh}"));
+                } else if rule.starts_with("fmt_2d::") {
+                    fmt_fired_rules.insert(format!("{mode}::{rule}"));
+                } else if let Some(lr) = rule.strip_prefix("fmt_lr_conflict::") {
+                    fmt_fired_rules.insert(format!("fmt_lr_conflict::{mode}::{lr}"));
+                } else if let Some(mh) = rule.strip_prefix("fmt_hazard::") {
+                    fmt_fired_rules.insert(format!("fmt_hazard::{mode}::{mh}"));
+                } else if let Some(c) = rule.strip_prefix("fmt::") {
+                    fmt_fired_rules.insert(format!("fmt::{mode}::{c}"));
+                } else if let Some(c) = rule.strip_prefix("fmt_prod::") {
+                    fmt_fired_rules.insert(format!("fmt_prod::{mode}::{c}"));
+                } else if let Some(s) = rule.strip_prefix("fmt_dir::") {
+                    fmt_fired_rules.insert(format!("fmt_dir::{mode}::{s}"));
+                } else if let Some(p) = rule.strip_prefix("fmt_pair::") {
+                    fmt_fired_rules.insert(format!("fmt_pair::{mode}::{p}"));
+                }
+            }
+        }
         if let Some(existing) = fmt_completeness.as_mut() {
             merge_fmt_completeness(existing, summary);
         } else {
@@ -797,7 +828,10 @@ fn qualify_missing_vec(prefix: &str, items: Vec<String>) -> Vec<String> {
     items
         .into_iter()
         .map(|item| {
-            if item.contains("::") && item.starts_with(prefix) {
+            if item
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with("::"))
+            {
                 item
             } else {
                 format!("{prefix}::{item}")
@@ -810,7 +844,10 @@ pub(crate) fn merge_fmt_completeness(
     into: &mut FmtCompletenessSummary,
     other: FmtCompletenessSummary,
 ) {
-    if !into.mode.contains('+') {
+    let already_multi = into.mode.contains('+');
+    let has_other_mode = into.mode.split('+').any(|m| m == other.mode);
+    let distinct_merge = already_multi || !has_other_mode;
+    if distinct_merge && !already_multi {
         let p = into.mode.clone();
         into.missing_constructs =
             qualify_missing_vec(&p, std::mem::take(&mut into.missing_constructs));
@@ -834,53 +871,58 @@ pub(crate) fn merge_fmt_completeness(
             .collect();
     }
     let op = other.mode.clone();
-    if !into.mode.contains(&other.mode) {
+    if !has_other_mode {
         into.mode.push('+');
         into.mode.push_str(&other.mode);
     }
+    let q = |items: Vec<String>| {
+        if distinct_merge {
+            qualify_missing_vec(&op, items)
+        } else {
+            items
+        }
+    };
     into.dirty_transform_cases += other.dirty_transform_cases;
     into.constructs_hit += other.constructs_hit;
     into.constructs_total += other.constructs_total;
-    into.missing_constructs
-        .extend(qualify_missing_vec(&op, other.missing_constructs));
+    into.missing_constructs.extend(q(other.missing_constructs));
     into.slots_hit += other.slots_hit;
     into.slots_total += other.slots_total;
-    into.missing_slots
-        .extend(qualify_missing_vec(&op, other.missing_slots));
+    into.missing_slots.extend(q(other.missing_slots));
     into.pairs_hit += other.pairs_hit;
     into.pairs_total += other.pairs_total;
-    into.missing_pairs
-        .extend(qualify_missing_vec(&op, other.missing_pairs));
+    into.missing_pairs.extend(q(other.missing_pairs));
     into.lint_checks_passed += other.lint_checks_passed;
     into.lint_checks_total += other.lint_checks_total;
     into.missing_lint_checks
-        .extend(qualify_missing_vec(&op, other.missing_lint_checks));
+        .extend(q(other.missing_lint_checks));
     into.mutants_killed += other.mutants_killed;
     into.mutants_total += other.mutants_total;
-    into.survived_mutants
-        .extend(qualify_missing_vec(&op, other.survived_mutants));
+    into.survived_mutants.extend(q(other.survived_mutants));
     into.trivia_shapes_hit += other.trivia_shapes_hit;
     into.trivia_shapes_total += other.trivia_shapes_total;
     into.missing_trivia_shapes
-        .extend(qualify_missing_vec(&op, other.missing_trivia_shapes));
+        .extend(q(other.missing_trivia_shapes));
     into.directive_trivia_hit += other.directive_trivia_hit;
     into.directive_trivia_total += other.directive_trivia_total;
     into.missing_directive_trivia
-        .extend(qualify_missing_vec(&op, other.missing_directive_trivia));
+        .extend(q(other.missing_directive_trivia));
     into.lr_conflicts_hit += other.lr_conflicts_hit;
     into.lr_conflicts_total += other.lr_conflicts_total;
     into.missing_lr_conflicts
-        .extend(qualify_missing_vec(&op, other.missing_lr_conflicts));
-    into.lr_conflict_skeletons.extend(
-        other
-            .lr_conflict_skeletons
-            .into_iter()
-            .map(|(k, v)| (format!("{op}::{k}"), v)),
-    );
+        .extend(q(other.missing_lr_conflicts));
+    into.lr_conflict_skeletons
+        .extend(other.lr_conflict_skeletons.into_iter().map(|(k, v)| {
+            if distinct_merge {
+                (format!("{op}::{k}"), v)
+            } else {
+                (k, v)
+            }
+        }));
     into.merge_hazards_hit += other.merge_hazards_hit;
     into.merge_hazards_total += other.merge_hazards_total;
     into.missing_merge_hazards
-        .extend(qualify_missing_vec(&op, other.missing_merge_hazards));
+        .extend(q(other.missing_merge_hazards));
     into.metamorphic_passed += other.metamorphic_passed;
     into.metamorphic_total += other.metamorphic_total;
     into.metamorphic_failures.extend(other.metamorphic_failures);
@@ -920,34 +962,68 @@ pub(super) fn fmt_obligation_universe_and_hits(
         universe.insert(format!("fmt-pair:{p}"));
     }
 
+    let multi_modes: Vec<&str> = if fc.mode.contains('+') {
+        fc.mode.split('+').collect()
+    } else {
+        Vec::new()
+    };
+    let matches_mode_scope = |key: &str| {
+        if multi_modes.is_empty() {
+            true
+        } else {
+            multi_modes
+                .iter()
+                .any(|m| key.strip_prefix(*m).is_some_and(|r| r.starts_with("::")))
+        }
+    };
+
     for rule in fmt_fired_rules {
         if let Some(sh) = rule.strip_prefix("fmt_trivia::") {
-            let id = format!("fmt-trivia:{sh}");
-            universe.insert(id.clone());
-            hits.insert(id);
+            if matches_mode_scope(sh) {
+                let id = format!("fmt-trivia:{sh}");
+                universe.insert(id.clone());
+                hits.insert(id);
+            }
         } else if rule.starts_with("fmt_2d::") {
-            universe.insert(rule.clone());
-            hits.insert(rule.clone());
+            if multi_modes.is_empty() {
+                universe.insert(rule.clone());
+                hits.insert(rule.clone());
+            }
+        } else if rule.contains("::fmt_2d::") {
+            if matches_mode_scope(rule) {
+                universe.insert(rule.clone());
+                hits.insert(rule.clone());
+            }
         } else if let Some(lr) = rule.strip_prefix("fmt_lr_conflict::") {
-            let id = format!("fmt-lr:{lr}");
-            universe.insert(id.clone());
-            hits.insert(id);
+            if matches_mode_scope(lr) {
+                let id = format!("fmt-lr:{lr}");
+                universe.insert(id.clone());
+                hits.insert(id);
+            }
         } else if let Some(mh) = rule.strip_prefix("fmt_hazard::") {
-            let id = format!("fmt-hazard:{mh}");
-            universe.insert(id.clone());
-            hits.insert(id);
+            if matches_mode_scope(mh) {
+                let id = format!("fmt-hazard:{mh}");
+                universe.insert(id.clone());
+                hits.insert(id);
+            }
         } else if let Some(c) = rule
             .strip_prefix("fmt::")
             .or_else(|| rule.strip_prefix("fmt_prod::"))
         {
-            let id = format!("fmt-construct:{c}");
-            universe.insert(id.clone());
-            hits.insert(id);
+            if matches_mode_scope(c) {
+                let id = format!("fmt-construct:{c}");
+                universe.insert(id.clone());
+                hits.insert(id);
+            }
         } else if let Some(s) = rule.strip_prefix("fmt_dir::") {
-            let id = format!("fmt-slot:{s}");
-            universe.insert(id.clone());
-            hits.insert(id);
-        } else if let Some(p) = rule.strip_prefix("fmt_pair::") {
+            if matches_mode_scope(s) {
+                let id = format!("fmt-slot:{s}");
+                universe.insert(id.clone());
+                hits.insert(id);
+            }
+        } else if let Some(p) = rule.strip_prefix("fmt_pair::")
+            && matches_mode_scope(p)
+        {
             let id = format!("fmt-pair:{p}");
             universe.insert(id.clone());
             hits.insert(id);
@@ -1008,5 +1084,50 @@ mod tests {
                 "grammar:G2::Expr::Lit".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn merge_fmt_completeness_prefix_mode_names_do_not_collide_or_drop_hits() {
+        let mut merged = FmtCompletenessSummary {
+            mode: "grammar:ExprFull".to_owned(),
+            missing_lr_conflicts: vec!["lr_conflict::A".to_owned()],
+            ..FmtCompletenessSummary::default()
+        };
+        merge_fmt_completeness(
+            &mut merged,
+            FmtCompletenessSummary {
+                mode: "grammar:Expr".to_owned(),
+                missing_lr_conflicts: vec!["lr_conflict::B".to_owned()],
+                ..FmtCompletenessSummary::default()
+            },
+        );
+        merge_fmt_completeness(
+            &mut merged,
+            FmtCompletenessSummary {
+                mode: "grammar:G3".to_owned(),
+                missing_lr_conflicts: vec!["lr_conflict::C".to_owned()],
+                ..FmtCompletenessSummary::default()
+            },
+        );
+        assert_eq!(merged.mode, "grammar:ExprFull+grammar:Expr+grammar:G3");
+        assert_eq!(
+            merged.missing_lr_conflicts,
+            vec![
+                "grammar:ExprFull::lr_conflict::A".to_owned(),
+                "grammar:Expr::lr_conflict::B".to_owned(),
+                "grammar:G3::lr_conflict::C".to_owned(),
+            ]
+        );
+        let fired: BTreeSet<String> = [
+            "fmt_lr_conflict::lr_conflict::Hit".to_owned(),
+            "fmt_lr_conflict::grammar:Expr::lr_conflict::Hit".to_owned(),
+            "grammar:Expr::fmt_2d::block::own_line_comment".to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        let (u, h) = fmt_obligation_universe_and_hits(&merged, &fired);
+        assert!(h.contains("fmt-lr:grammar:Expr::lr_conflict::Hit"));
+        assert!(h.contains("grammar:Expr::fmt_2d::block::own_line_comment"));
+        assert!(!u.contains("fmt-lr:lr_conflict::Hit"));
     }
 }

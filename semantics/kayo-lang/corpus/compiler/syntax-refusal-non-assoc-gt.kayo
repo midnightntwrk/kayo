@@ -1,0 +1,3 @@
+fn bad_non_assoc_gt(a: Int, b: Int, c: Int) -> Bool {
+    a > b > c
+}

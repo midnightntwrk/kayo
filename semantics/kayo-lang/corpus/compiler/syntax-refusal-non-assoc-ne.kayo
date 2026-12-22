@@ -1,0 +1,3 @@
+fn bad_non_assoc_ne() -> Bool {
+    true != false != true
+}

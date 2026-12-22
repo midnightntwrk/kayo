@@ -1,0 +1,4 @@
+// Desugar-phase syntax refusal: RHS of `|>` must be a call or identifier, not a literal.
+test bad_pipe_rhs {
+    1 |> 2
+}

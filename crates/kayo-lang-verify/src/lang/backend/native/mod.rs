@@ -1693,13 +1693,18 @@ pub(super) fn emit_mcdc_guard_expr(
     guard_slot: usize,
 ) -> String {
     let atom_count = crate::lang::coverage::count_guard_atoms(expr);
-    if atom_count == 0 || atom_count > crate::lang::coverage::MAX_MCDC_ATOMS {
+    if atom_count == 0 {
         return ectx.emit_expr(expr, Some(&TypeExpr::Bool));
     }
+    let record_atoms = atom_count <= crate::lang::coverage::MAX_MCDC_ATOMS;
     let vec_var = ectx.fresh("mcdc");
     let mut next_atom = 0usize;
-    let body = emit_mcdc_rec(ectx, expr, &vec_var, &mut next_atom);
-    let prefix: u64 = (atom_count as u64) << 56;
+    let body = emit_mcdc_rec(ectx, expr, &vec_var, &mut next_atom, record_atoms, true);
+    let prefix: u64 = if record_atoms {
+        (atom_count as u64) << 56
+    } else {
+        0
+    };
     format!(
         "{{ let mut {vec_var}: u64 = {prefix}u64; let __mcdc_d: bool = ({body}); __cov::guard_mcdc({guard_slot}, {vec_var} | u64::from(__mcdc_d)); __mcdc_d }}"
     )
@@ -1710,6 +1715,8 @@ fn emit_mcdc_rec(
     expr: &crate::lang::core_ir::Expr,
     vec_var: &str,
     next_atom: &mut usize,
+    record_atoms: bool,
+    top_implies_pos: bool,
 ) -> String {
     use crate::lang::ast::{BinOp, UnOp};
     use crate::lang::core_ir::Expr;
@@ -1720,8 +1727,8 @@ fn emit_mcdc_rec(
             rhs,
             ..
         } => {
-            let l = emit_mcdc_rec(ectx, lhs, vec_var, next_atom);
-            let r = emit_mcdc_rec(ectx, rhs, vec_var, next_atom);
+            let l = emit_mcdc_rec(ectx, lhs, vec_var, next_atom, record_atoms, false);
+            let r = emit_mcdc_rec(ectx, rhs, vec_var, next_atom, record_atoms, false);
             format!("(({l}) && ({r}))")
         }
         Expr::Binary {
@@ -1730,26 +1737,52 @@ fn emit_mcdc_rec(
             rhs,
             ..
         } => {
-            let l = emit_mcdc_rec(ectx, lhs, vec_var, next_atom);
-            let r = emit_mcdc_rec(ectx, rhs, vec_var, next_atom);
+            let l = emit_mcdc_rec(ectx, lhs, vec_var, next_atom, record_atoms, false);
+            let r = emit_mcdc_rec(ectx, rhs, vec_var, next_atom, record_atoms, false);
             format!("(({l}) || ({r}))")
+        }
+        Expr::Binary {
+            op: BinOp::Implies,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let l = emit_mcdc_rec(ectx, lhs, vec_var, next_atom, record_atoms, false);
+            let r = emit_mcdc_rec(
+                ectx,
+                rhs,
+                vec_var,
+                next_atom,
+                record_atoms,
+                top_implies_pos,
+            );
+            if top_implies_pos {
+                let vac_bit = crate::lang::coverage::GUARD_VACUOUS_BIT;
+                format!("(if !({l}) {{ {vec_var} |= {vac_bit}u64; true }} else {{ {r} }})")
+            } else {
+                format!("(!({l}) || ({r}))")
+            }
         }
         Expr::Unary {
             op: UnOp::Not,
             expr: inner,
             ..
         } => {
-            let i = emit_mcdc_rec(ectx, inner, vec_var, next_atom);
+            let i = emit_mcdc_rec(ectx, inner, vec_var, next_atom, record_atoms, false);
             format!("!({i})")
         }
         leaf => {
             let idx = *next_atom;
             *next_atom += 1;
-            let shift = 1 + 2 * idx;
             let e = ectx.emit_expr(leaf, Some(&TypeExpr::Bool));
-            format!(
-                "{{ let __a: bool = ({e}); {vec_var} |= (if __a {{ 2u64 }} else {{ 1u64 }}) << {shift}; __a }}"
-            )
+            if record_atoms && idx < crate::lang::coverage::MAX_MCDC_ATOMS {
+                let shift = 1 + 2 * idx;
+                format!(
+                    "{{ let __a: bool = ({e}); {vec_var} |= (if __a {{ 2u64 }} else {{ 1u64 }}) << {shift}; __a }}"
+                )
+            } else {
+                e
+            }
         }
     }
 }

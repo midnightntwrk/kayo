@@ -4,3 +4,5 @@ const   NEG   Int   ( Int   num   - 42 )
 
 fn   add_neg   false   [ ]   [ ( 0   Int ) ]   Int   _   _   ( Int   binary   Add   Int   ( Int   var   0 )   ( Int   const   NEG ) )
 test   fmt_core_dump   ( Int   call   add_neg   ( Int   num   50 ) )
+
+

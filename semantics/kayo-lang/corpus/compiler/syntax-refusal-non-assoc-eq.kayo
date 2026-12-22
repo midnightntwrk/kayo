@@ -1,0 +1,3 @@
+fn bad_non_assoc_eq() -> Bool {
+    true == false == true
+}

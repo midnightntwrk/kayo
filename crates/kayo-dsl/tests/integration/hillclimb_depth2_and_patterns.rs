@@ -2570,16 +2570,22 @@ law valid_chained_implies: forall x: Int . {
     std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
     std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
     let nv_spec = r#"
+fn is_pos(x: Int) -> Bool {
+    x > 0
+}
+fn inc(x: Int) -> Int {
+    x + 1
+}
 fn positive_only(x: Int) -> Int
     requires x > 0
 {
     x + 1
 }
 fn eval_src(s: Str) -> Int {
-    if s == "neg" { positive_only(-1) } else { positive_only(5) }
+    if s == "neg" { positive_only(-1) } else if is_pos(5) { positive_only(5) } else { 0 }
 }
 law pos_law: forall x: Int . {
-    (x > 0) ==> (positive_only(x) > 1)
+    is_pos(x) ==> (inc(x) > 1)
 };
 "#;
     std::fs::write(tmp.join("spec/mini.kayo"), nv_spec).expect("write spec");
@@ -2644,6 +2650,58 @@ expect = "refused:fn-requires-failed"
             .any(|g| g.id.starts_with("law_antecedent::")),
         "--no-prove must not emit false law_antecedent gaps: {:?}",
         rep_no_prove.gaps
+    );
+
+    // Round-8 P1 regression: a valid `[[waiver]]` for `law_antecedent::<L>` must NOT fail as
+    // a typo/stale waiver when Z3 is disabled (`--no-prove`), while a genuine typo STILL fails.
+    let manifest_waived_no_prove = format!(
+        "{manifest_vac}\n[[waiver]]\nscope = \"item\"\nitem = \"law_antecedent::pos_law\"\nreason = \"proved non-vacuous in Z3\"\nlaw = \"pos_law\"\n"
+    );
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_waived_no_prove)
+        .expect("write manifest waived no_prove");
+    let rep_waived_no_prove = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: false,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit waived no_prove");
+    assert!(
+        !rep_waived_no_prove
+            .gate_failures
+            .iter()
+            .any(|f| f.contains("law_antecedent::pos_law")),
+        "valid law_antecedent waiver must not be rejected as stale under --no-prove: {:?}",
+        rep_waived_no_prove.gate_failures
+    );
+
+    let manifest_typo_waiver = format!(
+        "{manifest_vac}\n[[waiver]]\nscope = \"item\"\nitem = \"law_antecedent::typo_law\"\nreason = \"typo\"\nlaw = \"pos_law\"\n"
+    );
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_typo_waiver)
+        .expect("write manifest typo waiver");
+    let rep_typo_waiver = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: false,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit typo waiver");
+    assert!(
+        rep_typo_waiver
+            .gate_failures
+            .iter()
+            .any(|f| f.contains("law_antecedent::typo_law")),
+        "typo law_antecedent waiver must still be rejected under --no-prove: {:?}",
+        rep_typo_waiver.gate_failures
     );
 
     let manifest_ok = format!(
@@ -2719,7 +2777,7 @@ fn eval_case(mode: Str) -> Option<CalcAst> {
     } else if mode == "scan_err" {
         CalcG_parse_str("0x1 @ 0x2")
     } else if mode == "ws_comment" {
-        CalcG_parse_str(" \n // comment\n 0x1")
+        CalcG_parse_str("  // comment\n 0x1")
     } else if mode == "nullable" {
         CalcG_parse(["a", ""])
     } else {
@@ -2779,12 +2837,20 @@ test t_null { eval_case("nullable") }
                 "non-prefix scan failure must mark lr_error::CalcG::CalcG"
             );
         }
+        if t.name == "t_lp" {
+            assert!(
+                !core_cov
+                    .hit_obligation_ids()
+                    .contains("tok_boundary::CalcG::comment_0::ws_comment_overlap"),
+                "comment without overlapping leading whitespace must NOT mark ws_comment_overlap"
+            );
+        }
         if t.name == "t_ws_cmt" {
             assert!(
                 core_cov
                     .hit_obligation_ids()
                     .contains("tok_boundary::CalcG::comment_0::ws_comment_overlap"),
-                "whitespace followed by comment after newline must mark ws_comment_overlap"
+                "overlapping leading whitespace + comment must mark ws_comment_overlap"
             );
         }
         merged.merge(&core_cov);
@@ -2888,8 +2954,8 @@ expect = "ok:int(2)"
     );
     let html = kayo_dsl::lang::audit::html::render_audit_html(&report, false);
     assert!(
-        html.contains("Ammann/Kurtz dominator score"),
-        "expected Ammann/Kurtz dominator score in HTML report"
+        html.contains("Ammann/Kurtz dominators"),
+        "expected Ammann/Kurtz dominators summary in HTML report"
     );
     // Verify coverage-lies appear strictly BEFORE unreached/subsumed mutation gaps in `--next`!
     let mut_gaps: Vec<_> = report
@@ -2908,5 +2974,672 @@ expect = "ok:int(2)"
             "coverage-lies dominators must rank ahead of unreached mutants in --next: {mut_gaps:?}"
         );
     }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Round 9 TDD regressions across desugar, Native rule_windows, Z3 StructLit/Option let, non_vacuous strict/waivers, MC/DC minimization, and multi-mode fmt_2d"
+)]
+fn round9_regressions_pipe_native_z3_waivers_mcdc_minimization_and_multi_fmt2d() {
+    use kayo_dsl::lang::audit::patterns::{
+        WaiverScope, WaiverSpec, WaiverStanding, compute_corpus_minimization,
+        reconcile_waivers_with_fmt_mode,
+    };
+    use kayo_dsl::lang::coverage::{CoverageSchema, ObligationId, RichCaseCoverage};
+    use kayo_dsl::lang::prove::{
+        LawProofStatus, RuleWindowProofStatus, check_rule_window_reachability,
+    };
+    use kayo_dsl::lang::smt_ir::Plan;
+
+    // 1. Lens A P1-1: `a |> (b |> f)` must be refused as a parse error (not rewritten to `f(a, b)`),
+    // while `a |> sub(b |> inc)` remains valid.
+    let bad_pipe = r"
+fn sub(a: Int, b: Int) -> Int { a - b }
+test t { 10 |> (3 |> sub) }
+";
+    assert!(
+        elaborate_spec(bad_pipe).is_err(),
+        "nested pipe on RHS `10 |> (3 |> sub)` must be rejected"
+    );
+    let good_pipe = r"
+fn inc(x: Int) -> Int { x + 1 }
+fn sub(a: Int, b: Int) -> Int { a - b }
+test t { 10 |> sub(3 |> inc) }
+";
+    assert!(
+        elaborate_spec(good_pipe).is_ok(),
+        "pipe inside RHS call arguments `10 |> sub(3 |> inc)` must remain valid"
+    );
+
+    // 2. Lens C P0-1, P0-2, P1-1: StructLit.base in expr_has_try & lower_emit_expr, plus Option<Int> where let in lower_rule_window.
+    let try_base_spec = r"
+struct S { a: U8, b: U8 }
+machine TryBaseM {
+    tapes { x: U8, s: S, opt: Option<S>, }
+    rule earlier {
+        x: v => v,
+        s: _ => new S { ..opt?, a: 1 },
+    } where { requires v == 0; }
+    rule target { x: v => 1, } where { requires v == 0; }
+    rule after { x: v => 2, } where { requires v == 1; }
+}
+";
+    let try_base_core = elaborate_spec(try_base_spec).expect("try_base_core");
+    let (tb_status, tb_detail) =
+        check_rule_window_reachability(&try_base_core, "TryBaseM", "target", "after");
+    assert_ne!(
+        tb_status,
+        RuleWindowProofStatus::Unreachable,
+        "earlier rule with `?` inside StructLit.base can fall through, so target->after is reachable: {tb_detail}"
+    );
+
+    let emit_base_spec = r"
+struct S { a: U8, b: U8 }
+fn mk(v: U8) -> S { new S { a: v, b: 0 } }
+machine BadEmit {
+    tapes { x: U8, }
+    rule step() -> S {
+        x: v => v,
+    } where { new S { ..mk(200 + 100), a: 1 } }
+}
+";
+    let emit_base_core = elaborate_spec(emit_base_spec).expect("emit_base_core");
+    let (plan, _) = Plan::lower(&emit_base_core);
+    assert!(
+        !plan.bounds.is_empty() || !plan.unsupported_bounds.is_empty(),
+        "lower_emit_expr must not drop checked arithmetic inside StructLit.base"
+    );
+
+    let opt_let_win_spec = r"
+machine DivM {
+    tapes { x: U8, y: U8, }
+    rule step1 { x: a => q, y: b => b, } where { let Option::Some(q) = U8::checked_div(a, b); }
+    rule step2 { x: a => a, } where { requires a == 0; }
+}
+";
+    let opt_let_core = elaborate_spec(opt_let_win_spec).expect("opt_let_core");
+    let (div_status, div_detail) =
+        check_rule_window_reachability(&opt_let_core, "DivM", "step1", "step2");
+    assert_eq!(
+        div_status,
+        RuleWindowProofStatus::ReachableHint,
+        "Option<Int> where let in lower_rule_window must not fail with Z3 sort error: {div_detail}"
+    );
+
+    // 4. Lens D P1-3 + P2-2: `effect::` waiver target relevance and invalid-law waiver exclusion.
+    let eff_spec = r"
+effect Bus { fn write(a: U8, v: U8) -> Unit; }
+law trivial: forall x: Int . { x == x };
+";
+    let eff_core = elaborate_spec(eff_spec).expect("eff_core");
+    let eff_prove = prove_core_laws_with_z3(&eff_core).expect("prove eff_core");
+    let z3_rows: Vec<kayo_dsl::lang::audit::ProofLawRow> = eff_prove
+        .laws
+        .iter()
+        .map(|l| kayo_dsl::lang::audit::ProofLawRow {
+            case_id: "spec".to_owned(),
+            law_name: l.name.clone(),
+            status: match l.status {
+                LawProofStatus::Proved => "proved".to_owned(),
+                LawProofStatus::Refuted => "refuted".to_owned(),
+                LawProofStatus::Unknown => "unknown".to_owned(),
+                LawProofStatus::ToolError => "tool-error".to_owned(),
+            },
+            discharge: None,
+            detail: l.detail.clone().unwrap_or_default(),
+        })
+        .collect();
+    let eff_u: BTreeSet<String> = ["effect::Bus::write".to_owned()].into_iter().collect();
+    let empty_hits = BTreeSet::new();
+    let (_, eff_rows, _) = reconcile_waivers_with_fmt_mode(
+        &eff_core,
+        &[WaiverSpec {
+            scope: WaiverScope::Item,
+            item: Some("effect::Bus::write".to_owned()),
+            reason: "unrelated law".to_owned(),
+            law: Some("trivial".to_owned()),
+            ..WaiverSpec::default()
+        }],
+        &eff_u,
+        &empty_hits,
+        &z3_rows,
+        &[],
+        &[],
+        &BTreeMap::new(),
+        None,
+    );
+    assert_ne!(
+        eff_rows[0].standing,
+        WaiverStanding::Proved,
+        "unrelated proved law must not grant WaiverStanding::Proved on effect::Bus::write"
+    );
+    let (bad_law_waived, _, bad_law_fails) = reconcile_waivers_with_fmt_mode(
+        &eff_core,
+        &[WaiverSpec {
+            scope: WaiverScope::Item,
+            item: Some("effect::Bus::write".to_owned()),
+            reason: "typo law".to_owned(),
+            law: Some("nonexistent_law".to_owned()),
+            ..WaiverSpec::default()
+        }],
+        &eff_u,
+        &empty_hits,
+        &z3_rows,
+        &[],
+        &[],
+        &BTreeMap::new(),
+        None,
+    );
+    assert!(!bad_law_fails.is_empty());
+    assert!(
+        bad_law_waived.is_empty(),
+        "waiver with unknown law must not insert into waived_ids"
+    );
+
+    // 5. Lens D P1-1: cross-case Guard MC/DC witnesses must not be falsely flagged zero_marginal.
+    let mcdc_spec = r"
+fn guarded(x: Int, y: Int) -> Int
+    requires x > 0 && y > 0
+{
+    x + y
+}
+test c_tt { guarded(1, 1) }
+test c_ft { guarded(0, 1) }
+test c_tf { guarded(1, 0) }
+";
+    let mcdc_core = elaborate_spec(mcdc_spec).expect("mcdc_core");
+    let mcdc_schema = std::sync::Arc::new(CoverageSchema::from_program(&mcdc_core));
+    let mut per_case: BTreeMap<String, RichCaseCoverage> = BTreeMap::new();
+    for t in &mcdc_core.tests {
+        let (_, rich) = kayo_dsl::lang::core_eval::eval_test_with_shared_schema(
+            &mcdc_core,
+            t,
+            &mcdc_schema,
+            &BTreeMap::new(),
+        );
+        per_case.insert(t.name.clone(), rich);
+    }
+    let mk_case = |id: &str| CaseAuditEntry {
+        id: id.to_owned(),
+        path: format!("{id}.txt"),
+        group_key: "default".to_owned(),
+        group_label: "Default".to_owned(),
+        description: String::new(),
+        outcome_kind: "ok".to_owned(),
+        outcome_summary: "ok".to_owned(),
+        legs: BTreeMap::new(),
+        parity_ok: true,
+        mutants_killed: Vec::new(),
+        mutants_survived: Vec::new(),
+        rule_hits: BTreeMap::new(),
+        review: CaseReviewInfo {
+            blake3: String::new(),
+            short_hash: String::new(),
+            status: CaseReviewStatus::New,
+            approved_commit: None,
+            reviewer: None,
+            reason: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff: None,
+            outcome_drifted: false,
+        },
+        source: String::new(),
+    };
+    let min = compute_corpus_minimization(
+        &[mk_case("c_tt"), mk_case("c_ft"), mk_case("c_tf")],
+        &per_case,
+        &[],
+        &[],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    );
+    assert!(
+        min.zero_marginal_cases.is_empty(),
+        "load-bearing cross-case MC/DC flip witnesses must NOT be marked zero_marginal: {min:?}"
+    );
+    assert_eq!(min.minimal_spanning_cases.len(), 3);
+
+    // 6. Lens D P1-2: multi-projection mode-qualified `fmt_2d` obligation IDs parse & reconcile with `fmt_2d` hub waivers.
+    let qual_id = "grammar:G1::fmt_2d::block::own_line_comment";
+    assert_eq!(
+        ObligationId::parse(qual_id),
+        Some(ObligationId::Fmt2d {
+            directive: "block",
+            rest: "own_line_comment",
+        })
+    );
+    let multi_u: BTreeSet<String> = [qual_id.to_owned()].into_iter().collect();
+    let fmt2d_digest =
+        kayo_dsl::lang::core_hash::hub_interface_digest(&eff_core, "fmt_2d", "block");
+    let (fmt2d_waived, _, fmt2d_fails) = reconcile_waivers_with_fmt_mode(
+        &eff_core,
+        &[WaiverSpec {
+            scope: WaiverScope::Hub,
+            family: Some("fmt_2d".to_owned()),
+            target: Some("block".to_owned()),
+            digest: Some(fmt2d_digest),
+            reason: "multi-mode fmt_2d hub waiver".to_owned(),
+            ..WaiverSpec::default()
+        }],
+        &multi_u,
+        &empty_hits,
+        &[],
+        &[],
+        &[],
+        &BTreeMap::new(),
+        Some("grammar:G1+grammar:G2"),
+    );
+    assert!(
+        fmt2d_fails.is_empty() && fmt2d_waived.contains(qual_id),
+        "multi-mode fmt_2d hub waiver must match qualified fmt_2d obligation: waived={fmt2d_waived:?} fails={fmt2d_fails:?}"
+    );
+
+    // 7. Lens D P0-1 + P0-2: `--no-prove` fails strict `non_vacuous` on unverified unwaived
+    // `law_antecedent::`, auto-lapses hit `law_antecedent::` waivers, and accepts Lean-theorem waivers.
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-round9-no-prove-waivers-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+    let spec_src = r#"
+fn is_pos(x: Int) -> Bool { x > 0 }
+fn inc(x: Int) -> Int { x + 1 }
+machine M {
+    tapes { n: Int, }
+    rule a { n: v => v + 1, } where { requires v == 0; }
+    rule b { n: v => v + 1, } where { requires v == 1; }
+}
+fn eval_src(s: Str) -> Int {
+    if s == "hit" && is_pos(5) { inc(5) } else { inc(0) }
+}
+law pos_law: forall x: Int . { is_pos(x) ==> (inc(x) > 1) };
+"#;
+    std::fs::write(tmp.join("spec/mini.kayo"), spec_src).expect("write spec");
+    std::fs::write(tmp.join("cases/miss.txt"), "miss").expect("write miss");
+    std::fs::write(tmp.join("cases/hit.txt"), "hit").expect("write hit");
+
+    // 7a. Unverified strict `non_vacuous` with unwaived uncovered `law_antecedent::pos_law` MUST fail gate under `--no-prove`.
+    let m_unverified = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[coverage]
+depth = 1
+non_vacuous = "strict"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-miss"
+file = "cases/miss.txt"
+expect = "ok:int(1)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), m_unverified).expect("write m_unverified");
+    let rep_unv = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: false,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit unverified");
+    assert!(
+        !rep_unv.gate_ok
+            && rep_unv
+                .gate_failures
+                .iter()
+                .any(|f| f.contains("could not verify") && f.contains("law_antecedent::pos_law")),
+        "strict non_vacuous must fail closed when Z3 did not run on unwaived/uncovered law_antecedent: {:?}",
+        rep_unv.gate_failures
+    );
+
+    // 7b. Stale `law_antecedent::pos_law` waiver MUST auto-lapse even under `--no-prove` when `is_pos` IS hit.
+    // Also verify a Lean-theorem-backed waiver (`law = "M_step_sound"`) is NOT falsely rejected as unknown under `--no-prove`.
+    let m_lapsed_and_lean = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[coverage]
+depth = 2
+non_vacuous = "strict"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-hit"
+file = "cases/hit.txt"
+expect = "ok:int(6)"
+
+[[waiver]]
+scope = "item"
+item = "law_antecedent::pos_law"
+reason = "stale waiver"
+law = "pos_law"
+
+[[waiver]]
+scope = "item"
+item = "rule_win::M::a->b"
+reason = "lean theorem backed"
+law = "M_step_sound"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), m_lapsed_and_lean).expect("write m_lapsed_and_lean");
+    let rep_ll = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: false,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit lapsed_and_lean");
+    assert!(
+        rep_ll
+            .gate_failures
+            .iter()
+            .any(|f| f.contains("law_antecedent::pos_law") && f.contains("auto-lapsed")),
+        "hit law_antecedent waiver must auto-lapse even under --no-prove: {:?}",
+        rep_ll.gate_failures
+    );
+    assert!(
+        !rep_ll
+            .gate_failures
+            .iter()
+            .any(|f| f.contains("M_step_sound")),
+        "emitted Lean theorem `M_step_sound` must not be falsely rejected as unknown under --no-prove: {:?}",
+        rep_ll.gate_failures
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Round 10 TDD regressions across hygienic List::fold, Z3 non-scalar emit/OptTape, multi-mode fmt prefix collision, WaiverTarget, and LawAntecedentEval"
+)]
+fn round10_regressions_fold_hygiene_z3_emit_opt_tape_multi_fmt_and_waiver_targets() {
+    use kayo_dsl::lang::audit::patterns::{
+        WaiverScope, WaiverSpec, WaiverStanding, reconcile_waivers_with_fmt_mode,
+    };
+    use kayo_dsl::lang::audit::{ProofLawRow, ProofLeanRow};
+    use kayo_dsl::lang::coverage::CoverageSchema;
+    use kayo_dsl::lang::prove::{
+        LawProofStatus, WaiverTarget, check_rule_window_reachability,
+        is_law_proved_for_waiver_kind,
+    };
+
+    // 1. Lens A P0: hygienic `List::fold` desugaring (capture, aliasing, p0 shadowing elem_var, inverted shadowing).
+    let fold_spec = r"
+test t_capture {
+    let __fold_acc = 100;
+    List::fold([10], 1, |_, x| x + __fold_acc) == 110
+}
+test t_alias {
+    List::fold([(10, 20)], (1, 2), |(a, b), __fold_acc| (a + __fold_acc.0, b + __fold_acc.1)) == (11, 22)
+}
+test t_p0_shadows_elem_tmp {
+    List::fold([(10, 20)], ((1, 2), 3), |(__fold_elem, _), (c, d)| ((c, d), 0)) == ((10, 20), 0)
+}
+test t_inverted_shadow {
+    List::fold([10], (1, 2), |(a, b), a| (a + b, 0)) == (12, 0)
+}
+";
+    let fold_core = elaborate_spec(fold_spec).expect("fold_core");
+    let fold_schema = std::sync::Arc::new(CoverageSchema::from_program(&fold_core));
+    for t in &fold_core.tests {
+        let (out, _) = kayo_dsl::lang::core_eval::eval_test_with_shared_schema(
+            &fold_core,
+            t,
+            &fold_schema,
+            &BTreeMap::new(),
+        );
+        assert!(
+            format!("{out:?}").contains("Bool(true)"),
+            "hygienic List::fold test `{}` failed: {out:?}",
+            t.name
+        );
+    }
+
+    // 2. Lens C P0-1: unbounded Int div/rem and `?` in non-scalar emit must NOT allow vacuous Steps law to pass as Proved.
+    let dead_emit_spec = r"
+machine DeadEmit emits List<Int> {
+    tapes { x: Int, }
+    rule boom { x: v => v, } where { emit [1 / 0]; }
+}
+law vacuous_step: forall [s1, s2] in DeadEmit::steps . s2.tapes.x == s1.tapes.x;
+";
+    let dead_emit_core = elaborate_spec(dead_emit_spec).expect("dead_emit_core");
+    let dead_emit_rep = prove_core_laws_with_z3(&dead_emit_core).expect("prove dead_emit");
+    assert_ne!(
+        dead_emit_rep.laws[0].status,
+        LawProofStatus::Proved,
+        "vacuous Steps law with `emit [1 / 0]` must NOT be Proved: {:?}",
+        dead_emit_rep.laws[0]
+    );
+
+    let dead_try_emit_spec = r"
+enum Ev { A }
+machine DeadTryEmit emits Ev {
+    tapes { x: Int, }
+    rule dead { x: v => v, } where {
+        emit (if true { Option::None } else { Option::Some(Ev::A) })?;
+    }
+}
+law vacuous_try: forall [s1, s2] in DeadTryEmit::steps . s2.tapes.x == s1.tapes.x;
+";
+    let dead_try_core = elaborate_spec(dead_try_emit_spec).expect("dead_try_core");
+    let dead_try_rep = prove_core_laws_with_z3(&dead_try_core).expect("prove dead_try");
+    assert_ne!(
+        dead_try_rep.laws[0].status,
+        LawProofStatus::Proved,
+        "vacuous Steps law with `?` inside non-scalar emit must NOT be Proved: {:?}",
+        dead_try_rep.laws[0]
+    );
+
+    // 3. Lens C P1-1: non-scalar `Option<Int>` tape must NOT cause Z3 sort ToolError in overlap or rule-window proofs.
+    let opt_tape_spec = r"
+machine OptTape {
+    tapes { opt: Option<Int>, x: Int, }
+    rule step1 { opt: o => o, x: v => v + 1, } where {
+        let Option::Some(n) = o;
+        requires v > 0;
+    }
+    rule step2 { x: v => v, } where { requires v == 0; }
+}
+";
+    let opt_tape_core = elaborate_spec(opt_tape_spec).expect("opt_tape_core");
+    let opt_tape_rep = prove_core_laws_with_z3(&opt_tape_core).expect("prove opt_tape");
+    assert_eq!(
+        opt_tape_rep.tool_errors, 0,
+        "Option<Int> tape must not trigger Z3 sort ToolError: {opt_tape_rep:?}"
+    );
+    let (_, opt_detail) = check_rule_window_reachability(&opt_tape_core, "OptTape", "step1", "step2");
+    assert!(
+        !opt_detail.contains("incompatible") && !opt_detail.contains("tool error"),
+        "check_rule_window_reachability on Option<Int> tape must not hit Z3 sort error: {opt_detail}"
+    );
+
+    // 4. Lens D P1-1: unrelated proved Z3 law must NOT grant `Proved` on formatter/grammar waivers,
+    // and Lean theorem `Memory_step_sound` must NOT match machine `M`.
+    let w_spec = r#"
+tokens L { #[skip] Ws = "[ ]+", N: Int = "[0-9]+", }
+grammar CalcG: L <-> Int { N(x) <-> x; }
+machine M { tapes { x: Int, } rule r { x: v => v, } }
+law trivial: forall x: Int . { x == x };
+"#;
+    let w_core = elaborate_spec(w_spec).expect("w_core");
+    let z3_triv = vec![ProofLawRow {
+        case_id: "spec".to_owned(),
+        law_name: "trivial".to_owned(),
+        status: "proved".to_owned(),
+        discharge: None,
+        detail: "proved".to_owned(),
+    }];
+    let lean_mem = vec![
+        ProofLeanRow {
+            case_id: "spec".to_owned(),
+            theorem_name: "Memory_step_sound".to_owned(),
+            kind: "step-soundness".to_owned(),
+            status: "proved".to_owned(),
+            zero_sorry: true,
+            domain: Vec::new(),
+        },
+        ProofLeanRow {
+            case_id: "spec".to_owned(),
+            theorem_name: "M_step_sound".to_owned(),
+            kind: "step-soundness".to_owned(),
+            status: "proved".to_owned(),
+            zero_sorry: true,
+            domain: Vec::new(),
+        },
+    ];
+    assert!(
+        !is_law_proved_for_waiver_kind(&w_core, "trivial", WaiverTarget::Fmt, &z3_triv, &[]),
+        "unrelated Z3 law must never grant Proved on WaiverTarget::Fmt"
+    );
+    assert!(
+        !is_law_proved_for_waiver_kind(
+            &w_core,
+            "trivial",
+            WaiverTarget::Grammar {
+                grammar: "CalcG",
+                symbol: Some("Expr"),
+            },
+            &z3_triv,
+            &[],
+        ),
+        "unrelated Z3 law must never grant Proved on WaiverTarget::Grammar"
+    );
+    assert!(
+        !is_law_proved_for_waiver_kind(
+            &w_core,
+            "Memory_step_sound",
+            WaiverTarget::Machine("M"),
+            &[],
+            &lean_mem,
+        ),
+        "Lean theorem `Memory_step_sound` must NOT substring-match machine `M`"
+    );
+    assert!(
+        is_law_proved_for_waiver_kind(
+            &w_core,
+            "M_step_sound",
+            WaiverTarget::Machine("M"),
+            &[],
+            &lean_mem,
+        ),
+        "Lean theorem `M_step_sound` MUST prefix-match machine `M`"
+    );
+    let fmt_u: BTreeSet<String> = [
+        "fmt_2d::block::own_line_comment".to_owned(),
+        "lr_error::CalcG::Expr".to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let (_, w_rows, _) = reconcile_waivers_with_fmt_mode(
+        &w_core,
+        &[
+            WaiverSpec {
+                scope: WaiverScope::Item,
+                item: Some("fmt_2d::block::own_line_comment".to_owned()),
+                reason: "unrelated".to_owned(),
+                law: Some("trivial".to_owned()),
+                ..WaiverSpec::default()
+            },
+            WaiverSpec {
+                scope: WaiverScope::Item,
+                item: Some("lr_error::CalcG::Expr".to_owned()),
+                reason: "unrelated".to_owned(),
+                law: Some("trivial".to_owned()),
+                ..WaiverSpec::default()
+            },
+        ],
+        &fmt_u,
+        &BTreeSet::new(),
+        &z3_triv,
+        &[],
+        &[],
+        &BTreeMap::new(),
+        None,
+    );
+    assert!(
+        w_rows.iter().all(|r| r.standing != WaiverStanding::Proved),
+        "unrelated proved law must not grant Proved on fmt_2d or lr_error waivers: {w_rows:?}"
+    );
+
+    // 6. Lens D P0-1: strict `non_vacuous` must fail closed under `--no-prove` even when the
+    // antecedent's function IS called by a Holds case (because `fn_hits` does not check satisfiability!).
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-round10-vac-strict-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+    let vac_spec = r"
+fn is_pos(x: Int) -> Bool { x > 0 }
+fn eval_src(s: Str) -> Int { if is_pos(5) { 1 } else { 0 } }
+law vac_law: forall x: Int . { (is_pos(x) && !is_pos(x)) ==> false };
+";
+    std::fs::write(tmp.join("spec/mini.kayo"), vac_spec).expect("write spec");
+    std::fs::write(tmp.join("cases/ok.txt"), "ok").expect("write ok");
+    let manifest = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[coverage]
+depth = 1
+non_vacuous = "strict"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-ok"
+file = "cases/ok.txt"
+expect = "ok:int(1)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest).expect("write manifest");
+    let rep_vac = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: false,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit vac");
+    assert!(
+        !rep_vac.gate_ok
+            && rep_vac
+                .gate_failures
+                .iter()
+                .any(|f| f.contains("could not verify") && f.contains("law_antecedent::vac_law")),
+        "strict non_vacuous must fail closed on unverified vacuous law even when is_pos is hit: {:?}",
+        rep_vac.gate_failures
+    );
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -21,6 +21,7 @@ import ast::{
     KGrammarRhs,
     KGrammarSym,
     KHandleArm,
+    KHookBind,
     KHookItem,
     KLawBody,
     KLawDecl,
@@ -30,20 +31,25 @@ import ast::{
     KMachineItem,
     KMappingArm,
     KMatchArm,
+    KOptCallArgs,
     KOptRuleParams,
     KOptTypeParams,
+    KOptWith,
     KParam,
     KPat,
     KPrecLevel,
     KProgram,
     KQualCtor,
+    KRuleBody,
     KRuleDecl,
+    KRuleSecondBrace,
     KStateExpr,
     KStateMatchArm,
     KStatePat,
     KStmt,
     KTapeDecl,
     KTapeDiff,
+    KTapeOrInit,
     KTestDecl,
     KTokenDecl,
     KTopItem,
@@ -2250,7 +2256,6 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 check_exprs_static(es, env, in_world1, in_rule, has_emits, allowed_hooks)
             }
         },
-        KExpr::Pipe(x, KExpr::QualCall(n, op, args)) => check_expr_static(KExpr::QualCall(n, op, List::concat([x], args)), env, in_world1, in_rule, has_emits, allowed_hooks),
         KExpr::QualCall(ns, op, args) => {
             let _ = visible_item("type:" ++ ns, env)?;
             let _ = visible_item("machine:" ++ ns, env)?;
@@ -2383,10 +2388,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             let _ = check_expr_static(b, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_binary_types(e, a, b, env)
         },
-        KExpr::Pipe(a, b) => {
-            let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
-            check_expr_static(b, env, in_world1, in_rule, has_emits, allowed_hooks)
-        },
+        KExpr::Pipe(_, _) => Result::Err("parse-error"),
         KExpr::If(KCondExpr::Wrap(c), t, el) => {
             let _ = check_expr_static(c, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             let _ = check_expected(c, KType::Bool, env)?;
@@ -3132,7 +3134,6 @@ pub partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str,
             _ => Option::None,
         },
         KExpr::QualCall(n, op, args) => infer_call(n, op, args, env, var_tys, cur_tapes),
-        KExpr::Pipe(a, KExpr::QualCall(n, op, args)) => infer_call(n, op, List::concat([a], args), env, var_tys, cur_tapes),
         KExpr::Try(x) => Option::Some(type_arg(infer_simple_expr_type(x, env, var_tys, cur_tapes), 0)),
         KExpr::Not(_) | KExpr::Eq(_, _) | KExpr::Ne(_, _) | KExpr::Le(_, _) | KExpr::Lt(_, _) | KExpr::Ge(_, _) | KExpr::Gt(_, _) | KExpr::And(_, _) | KExpr::Or(_, _) | KExpr::Implies(_, _) | KExpr::Forall(_, _, _) | KExpr::Exists(_, _, _) => Option::Some(KType::Bool),
         KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Concat(a, b) | KExpr::BitAnd(a, b) | KExpr::BitOr(a, b) | KExpr::BitXor(a, b) => {
@@ -3332,7 +3333,6 @@ partial fn consume_expr_moves(e: KExpr, res: Map<Str, (Str, Bool)>, var_tys: Map
             });
             consume_expr_list(handlers, after, var_tys, env)
         },
-        KExpr::Pipe(x, KExpr::QualCall(n, op, args)) => consume_expr_moves(KExpr::QualCall(n, op, List::concat([x], args)), res, var_tys, env),
         KExpr::Call(_, args) => consume_expr_list(args, res, var_tys, env),
         KExpr::MethodCall(recv, _, args) => {
             let r1 = consume_expr_moves(recv, res, var_tys, env)?;
@@ -3360,7 +3360,7 @@ partial fn consume_expr_moves(e: KExpr, res: Map<Str, (Str, Bool)>, var_tys: Map
         },
         KExpr::Block(b) => check_block_resources(b, env, res, var_tys, Map::empty()),
         KExpr::Neg(a) | KExpr::Not(a) | KExpr::Try(a) | KExpr::IsPat(a, _) => consume_expr_moves(a, res, var_tys, env),
-        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) | KExpr::Pipe(a, b) => {
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => {
             let r1 = consume_expr_moves(a, res, var_tys, env)?;
             consume_expr_moves(b, r1, var_tys, env)
         },
@@ -4531,7 +4531,6 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
                 Result::Ok(SubValShape::Plain)
             },
         },
-        KExpr::Pipe(lhs, KExpr::QualCall(ns, op, args_l)) => check_hier_expr(KExpr::QualCall(ns, op, List::concat([lhs], args_l)), env, vars),
         KExpr::Match(KCondExpr::Wrap(scr), arms_l) => {
             let scr_sh = check_hier_expr(scr, env, vars)?;
             let scr_var = match scr {
@@ -4588,7 +4587,7 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
             let _ = check_hier_exprs(xs, env, vars)?;
             Result::Ok(SubValShape::Plain)
         },
-        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) | KExpr::Pipe(a, b) => {
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => {
             let _ = check_hier_expr(a, env, vars)?;
             let _ = check_hier_expr(b, env, vars)?;
             Result::Ok(SubValShape::Plain)
@@ -5245,7 +5244,428 @@ partial fn check_world2(todo: List<(Str, KTopItem)>, env: CheckEnv) -> Result<Un
     }
 }
 
+partial fn desugar_expr_list_pipes(es: List<KExpr>) -> Result<List<KExpr>, Str> {
+    match es {
+        [] => Result::Ok([]),
+        [e, rest @ ..] => {
+            let e2 = desugar_expr_pipes(e)?;
+            let r2 = desugar_expr_list_pipes(rest)?;
+            Result::Ok(List::concat([e2], r2))
+        },
+    }
+}
+
+partial fn desugar_field_inits_pipes(fs: List<KFieldInit>) -> Result<List<KFieldInit>, Str> {
+    match fs {
+        [] => Result::Ok([]),
+        [f, rest @ ..] => {
+            let f2 = match f {
+                KFieldInit::Shorthand(n) => KFieldInit::Shorthand(n),
+                KFieldInit::Init(n, e) => KFieldInit::Init(n, desugar_expr_pipes(e)?),
+                KFieldInit::Spread(e) => KFieldInit::Spread(desugar_expr_pipes(e)?),
+            };
+            let r2 = desugar_field_inits_pipes(rest)?;
+            Result::Ok(List::concat([f2], r2))
+        },
+    }
+}
+
+partial fn desugar_list_elems_pipes(es: List<KListElem>) -> Result<List<KListElem>, Str> {
+    match es {
+        [] => Result::Ok([]),
+        [el, rest @ ..] => {
+            let el2 = match el {
+                KListElem::Expr(e) => KListElem::Expr(desugar_expr_pipes(e)?),
+                KListElem::Spread(e) => KListElem::Spread(desugar_expr_pipes(e)?),
+            };
+            let r2 = desugar_list_elems_pipes(rest)?;
+            Result::Ok(List::concat([el2], r2))
+        },
+    }
+}
+
+partial fn desugar_match_arms_pipes(arms: List<KMatchArm>) -> Result<List<KMatchArm>, Str> {
+    match arms {
+        [] => Result::Ok([]),
+        [KMatchArm::Arm(p, wh, rhs), rest @ ..] => {
+            let wh2 = match wh {
+                Option::Some(b) => Option::Some(desugar_block_pipes(b)?),
+                Option::None => Option::None,
+            };
+            let rhs2 = desugar_expr_pipes(rhs)?;
+            let r2 = desugar_match_arms_pipes(rest)?;
+            Result::Ok(List::concat([KMatchArm::Arm(p, wh2, rhs2)], r2))
+        },
+    }
+}
+
+partial fn desugar_handle_arms_pipes(arms: List<KHandleArm>) -> Result<List<KHandleArm>, Str> {
+    match arms {
+        [] => Result::Ok([]),
+        [KHandleArm::Arm(sp, rhs), rest @ ..] => {
+            let rhs2 = desugar_expr_pipes(rhs)?;
+            let r2 = desugar_handle_arms_pipes(rest)?;
+            Result::Ok(List::concat([KHandleArm::Arm(sp, rhs2)], r2))
+        },
+    }
+}
+
+partial fn desugar_block_pipes(b: KBlock) -> Result<KBlock, Str> {
+    match b {
+        KBlock::Empty => Result::Ok(KBlock::Empty),
+        KBlock::Tail(e) => Result::Ok(KBlock::Tail(desugar_expr_pipes(e)?)),
+        KBlock::ExprSeq(e, rest) => {
+            let e2 = desugar_expr_pipes(e)?;
+            let r2 = desugar_block_pipes(rest)?;
+            Result::Ok(KBlock::ExprSeq(e2, r2))
+        },
+        KBlock::StmtSeq(s, rest) => {
+            let s2 = match s {
+                KStmt::Let(p, ty, val) => KStmt::Let(p, ty, desugar_expr_pipes(val)?),
+                KStmt::Requires(e) => KStmt::Requires(desugar_expr_pipes(e)?),
+                KStmt::Emit(e) => KStmt::Emit(desugar_expr_pipes(e)?),
+                KStmt::Discard(e) => KStmt::Discard(desugar_expr_pipes(e)?),
+                KStmt::Expr(e) => KStmt::Expr(desugar_expr_pipes(e)?),
+            };
+            let r2 = desugar_block_pipes(rest)?;
+            Result::Ok(KBlock::StmtSeq(s2, r2))
+        },
+    }
+}
+
+partial fn desugar_expr_pipes(e: KExpr) -> Result<KExpr, Str> {
+    match e {
+        KExpr::Pipe(lhs, rhs) => {
+            let l2 = desugar_expr_pipes(lhs)?;
+            match rhs {
+                KExpr::Call(f, args) => Result::Ok(KExpr::Call(f, List::concat([l2], desugar_expr_list_pipes(args)?))),
+                KExpr::QualCall(ns, op, args) => Result::Ok(KExpr::QualCall(ns, op, List::concat([l2], desugar_expr_list_pipes(args)?))),
+                KExpr::Var(f) => Result::Ok(KExpr::Call(f, [l2])),
+                KExpr::QualPath(ns, op) => Result::Ok(KExpr::QualCall(ns, op, [l2])),
+                _ => Result::Err("parse-error"),
+            }
+        },
+        KExpr::Block(b) => Result::Ok(KExpr::Block(desugar_block_pipes(b)?)),
+        KExpr::Tuple(a, rest) => Result::Ok(KExpr::Tuple(desugar_expr_pipes(a)?, desugar_expr_list_pipes(rest)?)),
+        KExpr::List(es) => Result::Ok(KExpr::List(desugar_list_elems_pipes(es)?)),
+        KExpr::StructLit(s, fs) => Result::Ok(KExpr::StructLit(s, desugar_field_inits_pipes(fs)?)),
+        KExpr::Call(f, args) => Result::Ok(KExpr::Call(f, desugar_expr_list_pipes(args)?)),
+        KExpr::QualCall(ns, op, args) => Result::Ok(KExpr::QualCall(ns, op, desugar_expr_list_pipes(args)?)),
+        KExpr::QualStruct(ns, v, fs) => Result::Ok(KExpr::QualStruct(ns, v, desugar_field_inits_pipes(fs)?)),
+        KExpr::MachineInit(m, fs) => Result::Ok(KExpr::MachineInit(m, desugar_field_inits_pipes(fs)?)),
+        KExpr::MachineRun(m, fs) => Result::Ok(KExpr::MachineRun(m, desugar_field_inits_pipes(fs)?)),
+        KExpr::Field(a, f) => Result::Ok(KExpr::Field(desugar_expr_pipes(a)?, f)),
+        KExpr::Index(a, i) => Result::Ok(KExpr::Index(desugar_expr_pipes(a)?, i)),
+        KExpr::MethodCall(a, m, args) => Result::Ok(KExpr::MethodCall(desugar_expr_pipes(a)?, m, desugar_expr_list_pipes(args)?)),
+        KExpr::Try(a) => Result::Ok(KExpr::Try(desugar_expr_pipes(a)?)),
+        KExpr::Handle(a, arms) => Result::Ok(KExpr::Handle(desugar_expr_pipes(a)?, desugar_handle_arms_pipes(arms)?)),
+        KExpr::HandleEffect(a, bs) => Result::Ok(KExpr::HandleEffect(desugar_expr_pipes(a)?, bs)),
+        KExpr::IsPat(a, p) => Result::Ok(KExpr::IsPat(desugar_expr_pipes(a)?, p)),
+        KExpr::Neg(a) => Result::Ok(KExpr::Neg(desugar_expr_pipes(a)?)),
+        KExpr::Not(a) => Result::Ok(KExpr::Not(desugar_expr_pipes(a)?)),
+        KExpr::Mul(a, b) => Result::Ok(KExpr::Mul(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Div(a, b) => Result::Ok(KExpr::Div(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Rem(a, b) => Result::Ok(KExpr::Rem(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Add(a, b) => Result::Ok(KExpr::Add(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Sub(a, b) => Result::Ok(KExpr::Sub(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Concat(a, b) => Result::Ok(KExpr::Concat(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Shl(a, b) => Result::Ok(KExpr::Shl(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Shr(a, b) => Result::Ok(KExpr::Shr(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::BitAnd(a, b) => Result::Ok(KExpr::BitAnd(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::BitXor(a, b) => Result::Ok(KExpr::BitXor(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::BitOr(a, b) => Result::Ok(KExpr::BitOr(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Eq(a, b) => Result::Ok(KExpr::Eq(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Ne(a, b) => Result::Ok(KExpr::Ne(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Lt(a, b) => Result::Ok(KExpr::Lt(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Le(a, b) => Result::Ok(KExpr::Le(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Gt(a, b) => Result::Ok(KExpr::Gt(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Ge(a, b) => Result::Ok(KExpr::Ge(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::And(a, b) => Result::Ok(KExpr::And(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Or(a, b) => Result::Ok(KExpr::Or(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::Implies(a, b) => Result::Ok(KExpr::Implies(desugar_expr_pipes(a)?, desugar_expr_pipes(b)?)),
+        KExpr::If(KCondExpr::Wrap(c), t, el) => {
+            let c2 = desugar_expr_pipes(c)?;
+            let t2 = desugar_block_pipes(t)?;
+            let el2 = match el {
+                Option::Some(ee) => Option::Some(desugar_expr_pipes(ee)?),
+                Option::None => Option::None,
+            };
+            Result::Ok(KExpr::If(KCondExpr::Wrap(c2), t2, el2))
+        },
+        KExpr::Match(KCondExpr::Wrap(scr), arms) => Result::Ok(KExpr::Match(KCondExpr::Wrap(desugar_expr_pipes(scr)?), desugar_match_arms_pipes(arms)?)),
+        KExpr::Lambda(ps, body) => Result::Ok(KExpr::Lambda(ps, desugar_expr_pipes(body)?)),
+        KExpr::Forall(x, dom, body) => Result::Ok(KExpr::Forall(x, dom, desugar_expr_pipes(body)?)),
+        KExpr::Exists(x, dom, body) => Result::Ok(KExpr::Exists(x, dom, desugar_expr_pipes(body)?)),
+        KExpr::Let(p, ty, val, body) => Result::Ok(KExpr::Let(p, ty, desugar_expr_pipes(val)?, desugar_expr_pipes(body)?)),
+        other => Result::Ok(other),
+    }
+}
+
+partial fn desugar_attrs_pipes(attrs: List<KAttr>) -> Result<List<KAttr>, Str> {
+    match attrs {
+        [] => Result::Ok([]),
+        [a, rest @ ..] => {
+            let a2 = match a {
+                KAttr::Decreases(e) => KAttr::Decreases(desugar_expr_pipes(e)?),
+                other => other,
+            };
+            let r2 = desugar_attrs_pipes(rest)?;
+            Result::Ok(List::concat([a2], r2))
+        },
+    }
+}
+
+partial fn desugar_tape_diffs_pipes(ds: List<KTapeDiff>) -> Result<List<KTapeDiff>, Str> {
+    match ds {
+        [] => Result::Ok([]),
+        [d, rest @ ..] => {
+            let d2 = match d {
+                KTapeDiff::Read(n, p) => KTapeDiff::Read(n, p),
+                KTapeDiff::Write(n, p, e) => KTapeDiff::Write(n, p, desugar_expr_pipes(e)?),
+            };
+            let r2 = desugar_tape_diffs_pipes(rest)?;
+            Result::Ok(List::concat([d2], r2))
+        },
+    }
+}
+
+partial fn desugar_tape_or_inits_pipes(xs: List<KTapeOrInit>) -> Result<List<KTapeOrInit>, Str> {
+    match xs {
+        [] => Result::Ok([]),
+        [x, rest @ ..] => {
+            let x2 = match x {
+                KTapeOrInit::ReadOrInit(n, e) => KTapeOrInit::ReadOrInit(n, desugar_expr_pipes(e)?),
+                KTapeOrInit::ReadWild(n) => KTapeOrInit::ReadWild(n),
+                KTapeOrInit::WriteExpr(n, a, b) => KTapeOrInit::WriteExpr(n, desugar_expr_pipes(a)?, desugar_expr_pipes(b)?),
+                KTapeOrInit::WriteWild(n, b) => KTapeOrInit::WriteWild(n, desugar_expr_pipes(b)?),
+            };
+            let r2 = desugar_tape_or_inits_pipes(rest)?;
+            Result::Ok(List::concat([x2], r2))
+        },
+    }
+}
+
+partial fn desugar_state_match_arms_pipes(arms: List<KStateMatchArm>) -> Result<List<KStateMatchArm>, Str> {
+    match arms {
+        [] => Result::Ok([]),
+        [KStateMatchArm::Arm(p, se), rest @ ..] => {
+            let se2 = desugar_state_expr_pipes(se)?;
+            let r2 = desugar_state_match_arms_pipes(rest)?;
+            Result::Ok(List::concat([KStateMatchArm::Arm(p, se2)], r2))
+        },
+    }
+}
+
+partial fn desugar_state_expr_pipes(se: KStateExpr) -> Result<KStateExpr, Str> {
+    match se {
+        KStateExpr::Unit(n) => Result::Ok(KStateExpr::Unit(n)),
+        KStateExpr::Tuple(n, args) => Result::Ok(KStateExpr::Tuple(n, desugar_expr_list_pipes(args)?)),
+        KStateExpr::Struct(n, fs) => Result::Ok(KStateExpr::Struct(n, desugar_field_inits_pipes(fs)?)),
+        KStateExpr::If(KCondExpr::Wrap(c), t, e) => Result::Ok(KStateExpr::If(KCondExpr::Wrap(desugar_expr_pipes(c)?), desugar_state_expr_pipes(t)?, desugar_state_expr_pipes(e)?)),
+        KStateExpr::Match(KCondExpr::Wrap(c), arms) => Result::Ok(KStateExpr::Match(KCondExpr::Wrap(desugar_expr_pipes(c)?), desugar_state_match_arms_pipes(arms)?)),
+    }
+}
+
+partial fn desugar_rule_body_pipes(body: KRuleBody) -> Result<KRuleBody, Str> {
+    match body {
+        KRuleBody::Plain(ds) => Result::Ok(KRuleBody::Plain(desugar_tape_diffs_pipes(ds)?)),
+        KRuleBody::TransTuple(sp, st, args, ds) => Result::Ok(KRuleBody::TransTuple(sp, st, desugar_expr_list_pipes(args)?, desugar_tape_diffs_pipes(ds)?)),
+        KRuleBody::TransIf(sp, KCondExpr::Wrap(c), s1, s2, ds) => Result::Ok(KRuleBody::TransIf(sp, KCondExpr::Wrap(desugar_expr_pipes(c)?), desugar_state_expr_pipes(s1)?, desugar_state_expr_pipes(s2)?, desugar_tape_diffs_pipes(ds)?)),
+        KRuleBody::TransMatch(sp, KCondExpr::Wrap(c), arms, ds) => Result::Ok(KRuleBody::TransMatch(sp, KCondExpr::Wrap(desugar_expr_pipes(c)?), desugar_state_match_arms_pipes(arms)?, desugar_tape_diffs_pipes(ds)?)),
+        KRuleBody::TransBrace(sp, st, xs, second) => {
+            let xs2 = desugar_tape_or_inits_pipes(xs)?;
+            let sec2 = match second {
+                KRuleSecondBrace::None => KRuleSecondBrace::None,
+                KRuleSecondBrace::Diffs(ds) => KRuleSecondBrace::Diffs(desugar_tape_diffs_pipes(ds)?),
+            };
+            Result::Ok(KRuleBody::TransBrace(sp, st, xs2, sec2))
+        },
+    }
+}
+
+partial fn desugar_machine_items_pipes(items: List<KMachineItem>) -> Result<List<KMachineItem>, Str> {
+    match items {
+        [] => Result::Ok([]),
+        [item, rest @ ..] => {
+            let item2 = match item {
+                KMachineItem::Rule(KRuleDecl::Rule(n, ps, rt, body, guard)) => {
+                    let body2 = desugar_rule_body_pipes(body)?;
+                    let g2 = match guard {
+                        Option::Some(b) => Option::Some(desugar_block_pipes(b)?),
+                        Option::None => Option::None,
+                    };
+                    KMachineItem::Rule(KRuleDecl::Rule(n, ps, rt, body2, g2))
+                },
+                KMachineItem::Rule(KRuleDecl::OverrideRule(n, ps, rt, body, guard)) => {
+                    let body2 = desugar_rule_body_pipes(body)?;
+                    let g2 = match guard {
+                        Option::Some(b) => Option::Some(desugar_block_pipes(b)?),
+                        Option::None => Option::None,
+                    };
+                    KMachineItem::Rule(KRuleDecl::OverrideRule(n, ps, rt, body2, g2))
+                },
+                other => other,
+            };
+            let r2 = desugar_machine_items_pipes(rest)?;
+            Result::Ok(List::concat([item2], r2))
+        },
+    }
+}
+
+partial fn desugar_law_pipes(decl: KLawDecl) -> Result<KLawDecl, Str> {
+    match decl {
+        KLawDecl::Law(n, KLawBody::Expr(e)) => Result::Ok(KLawDecl::Law(n, KLawBody::Expr(desugar_expr_pipes(e)?))),
+        KLawDecl::Law(n, KLawBody::ForallSlice(ps, m, s, e)) => Result::Ok(KLawDecl::Law(n, KLawBody::ForallSlice(ps, m, s, desugar_expr_pipes(e)?))),
+        KLawDecl::Law(n, KLawBody::ForallVals(ps, e)) => Result::Ok(KLawDecl::Law(n, KLawBody::ForallVals(ps, desugar_expr_pipes(e)?))),
+    }
+}
+
+partial fn desugar_hook_items_pipes(hs: List<KHookItem>) -> Result<List<KHookItem>, Str> {
+    match hs {
+        [] => Result::Ok([]),
+        [h, rest @ ..] => {
+            let h2 = match h {
+                KHookItem::FnSig(attrs, n, ps, rt) => KHookItem::FnSig(desugar_attrs_pipes(attrs)?, n, ps, rt),
+                KHookItem::Law(l) => KHookItem::Law(desugar_law_pipes(l)?),
+            };
+            let r2 = desugar_hook_items_pipes(rest)?;
+            Result::Ok(List::concat([h2], r2))
+        },
+    }
+}
+
+partial fn desugar_opt_call_args_pipes(oa: KOptCallArgs) -> Result<KOptCallArgs, Str> {
+    match oa {
+        KOptCallArgs::None => Result::Ok(KOptCallArgs::None),
+        KOptCallArgs::Some(es) => Result::Ok(KOptCallArgs::Some(desugar_expr_list_pipes(es)?)),
+    }
+}
+
+partial fn desugar_grammar_sym_pipes(sym: KGrammarSym) -> Result<KGrammarSym, Str> {
+    match sym {
+        KGrammarSym::TypedCall(a, b, args) => Result::Ok(KGrammarSym::TypedCall(a, b, desugar_expr_list_pipes(args)?)),
+        KGrammarSym::ByteRead(a, b, c, oa) => Result::Ok(KGrammarSym::ByteRead(a, b, c, desugar_opt_call_args_pipes(oa)?)),
+        other => Result::Ok(other),
+    }
+}
+
+partial fn desugar_grammar_syms_pipes(syms: List<KGrammarSym>) -> Result<List<KGrammarSym>, Str> {
+    match syms {
+        [] => Result::Ok([]),
+        [s, rest @ ..] => {
+            let s2 = desugar_grammar_sym_pipes(s)?;
+            let r2 = desugar_grammar_syms_pipes(rest)?;
+            Result::Ok(List::concat([s2], r2))
+        },
+    }
+}
+
+partial fn desugar_grammar_items_pipes(items: List<KGrammarItemDecl>) -> Result<List<KGrammarItemDecl>, Str> {
+    match items {
+        [] => Result::Ok([]),
+        [item, rest @ ..] => {
+            let item2 = match item {
+                KGrammarItemDecl::RuleLead(s, syms, rhs) => KGrammarItemDecl::RuleLead(desugar_grammar_sym_pipes(s)?, desugar_grammar_syms_pipes(syms)?, rhs),
+                KGrammarItemDecl::IdentRule(n, tail) => KGrammarItemDecl::IdentRule(n, match tail {
+                    KGrammarIdentTail::NonTermBlock(t, sub) => KGrammarIdentTail::NonTermBlock(t, desugar_grammar_items_pipes(sub)?),
+                    KGrammarIdentTail::NonTermBlockSelf(sub) => KGrammarIdentTail::NonTermBlockSelf(desugar_grammar_items_pipes(sub)?),
+                    KGrammarIdentTail::ParamNonTermBlock(ps, t, sub) => KGrammarIdentTail::ParamNonTermBlock(ps, t, desugar_grammar_items_pipes(sub)?),
+                    KGrammarIdentTail::TokCapRule(a, syms, rhs) => KGrammarIdentTail::TokCapRule(a, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TokVariantRule(a, ids, syms, rhs) => KGrammarIdentTail::TokVariantRule(a, ids, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedOneRule(a, syms, rhs) => KGrammarIdentTail::TypedOneRule(a, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedOptRule(a, syms, rhs) => KGrammarIdentTail::TypedOptRule(a, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedMany0Rule(a, syms, rhs) => KGrammarIdentTail::TypedMany0Rule(a, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedMany1Rule(a, syms, rhs) => KGrammarIdentTail::TypedMany1Rule(a, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedSep0Rule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep0Rule(a, b, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedSep1Rule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep1Rule(a, b, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedSep0TrailingRule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep0TrailingRule(a, b, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedSep1TrailingRule(a, b, syms, rhs) => KGrammarIdentTail::TypedSep1TrailingRule(a, b, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::TypedCallRule(a, args, syms, rhs) => KGrammarIdentTail::TypedCallRule(a, desugar_expr_list_pipes(args)?, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::ByteReadRule(a, b, oa, syms, rhs) => KGrammarIdentTail::ByteReadRule(a, b, desugar_opt_call_args_pipes(oa)?, desugar_grammar_syms_pipes(syms)?, rhs),
+                    KGrammarIdentTail::NonTermRule(syms, rhs) => KGrammarIdentTail::NonTermRule(desugar_grammar_syms_pipes(syms)?, rhs),
+                }),
+                other => other,
+            };
+            let r2 = desugar_grammar_items_pipes(rest)?;
+            Result::Ok(List::concat([item2], r2))
+        },
+    }
+}
+
+partial fn desugar_top_item_pipes(item: KTopItem) -> Result<KTopItem, Str> {
+    match item {
+        KTopItem::Pub(inner) => Result::Ok(KTopItem::Pub(desugar_top_item_pipes(inner)?)),
+        KTopItem::Const(n, ty, e) => Result::Ok(KTopItem::Const(n, ty, desugar_expr_pipes(e)?)),
+        KTopItem::Fn(KFnDecl::Fn(attrs, n, tps, ps, rt, req, body)) => {
+            let attrs2 = desugar_attrs_pipes(attrs)?;
+            let req2 = match req {
+                Option::Some(r) => Option::Some(desugar_expr_pipes(r)?),
+                Option::None => Option::None,
+            };
+            Result::Ok(KTopItem::Fn(KFnDecl::Fn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
+        },
+        KTopItem::Fn(KFnDecl::PartialFn(attrs, n, tps, ps, rt, req, body)) => {
+            let attrs2 = desugar_attrs_pipes(attrs)?;
+            let req2 = match req {
+                Option::Some(r) => Option::Some(desugar_expr_pipes(r)?),
+                Option::None => Option::None,
+            };
+            Result::Ok(KTopItem::Fn(KFnDecl::PartialFn(attrs2, n, tps, ps, rt, req2, desugar_block_pipes(body)?)))
+        },
+        KTopItem::Machine(KMachineDecl::Machine(attrs, n, tps, ext, uses, items)) => Result::Ok(KTopItem::Machine(KMachineDecl::Machine(desugar_attrs_pipes(attrs)?, n, tps, ext, uses, desugar_machine_items_pipes(items)?))),
+        KTopItem::Effect(n, hs) => Result::Ok(KTopItem::Effect(n, desugar_hook_items_pipes(hs)?)),
+        KTopItem::Law(l) => Result::Ok(KTopItem::Law(desugar_law_pipes(l)?)),
+        KTopItem::Grammar(n, s, t, items) => Result::Ok(KTopItem::Grammar(n, s, t, desugar_grammar_items_pipes(items)?)),
+        KTopItem::Query(n, ps, rt, b) => Result::Ok(KTopItem::Query(n, ps, rt, desugar_block_pipes(b)?)),
+        other => Result::Ok(other),
+    }
+}
+
+partial fn desugar_top_items_pipes(items: List<KTopItem>) -> Result<List<KTopItem>, Str> {
+    match items {
+        [] => Result::Ok([]),
+        [it, rest @ ..] => {
+            let it2 = desugar_top_item_pipes(it)?;
+            let r2 = desugar_top_items_pipes(rest)?;
+            Result::Ok(List::concat([it2], r2))
+        },
+    }
+}
+
+partial fn desugar_hook_binds_pipes(hbs: List<KHookBind>) -> Result<List<KHookBind>, Str> {
+    match hbs {
+        [] => Result::Ok([]),
+        [KHookBind::Bind(e, f, args, ret), rest @ ..] => {
+            let b2 = KHookBind::Bind(e, f, desugar_expr_list_pipes(args)?, desugar_expr_pipes(ret)?);
+            let r2 = desugar_hook_binds_pipes(rest)?;
+            Result::Ok(List::concat([b2], r2))
+        },
+    }
+}
+
+partial fn desugar_tests_pipes(tests: List<KTestDecl>) -> Result<List<KTestDecl>, Str> {
+    match tests {
+        [] => Result::Ok([]),
+        [KTestDecl::Test(n, opt_with, body), rest @ ..] => {
+            let ow2 = match opt_with {
+                Option::Some(KOptWith::With(hbs)) => Option::Some(KOptWith::With(desugar_hook_binds_pipes(hbs)?)),
+                Option::None => Option::None,
+            };
+            let t2 = KTestDecl::Test(n, ow2, desugar_block_pipes(body)?);
+            let r2 = desugar_tests_pipes(rest)?;
+            Result::Ok(List::concat([t2], r2))
+        },
+    }
+}
+
+fn desugar_program_pipes(prog: KProgram) -> Result<KProgram, Str> {
+    match prog {
+        KProgram::Program(items, tests) => Result::Ok(KProgram::Program(desugar_top_items_pipes(items)?, desugar_tests_pipes(tests)?)),
+    }
+}
+
 fn check_in_scope(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
+    let prog = desugar_program_pipes(prog)?;
     match check_items(prog, initial) {
         Result::Err("unsupported-operation") => {
             let _ = check_items(prog, new CheckEnv { ..initial, recovering: true })?;

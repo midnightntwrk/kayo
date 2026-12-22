@@ -4,7 +4,6 @@
 use super::Parser;
 use super::pat::lhs_pat_span;
 use crate::lang::ast::{BinOp, Expr, HandleArm, Pat, QueryClause, TypeExpr, UnOp};
-use crate::lang::desugar::{pat_as_ident_or_tmp, wrap_pat_let};
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::TokenKind;
 
@@ -177,6 +176,7 @@ impl Parser {
     #[expect(clippy::too_many_lines, reason = "Pratt expression parser loop handling postfix, binary, and pipe operators")]
     fn parse_bp_loop(&mut self, min_bp: u8) -> Result<Expr, LangError> {
         let mut lhs = self.parse_prefix()?;
+        let mut lhs_is_cmp = false;
 
         loop {
             // Postfix `.field`, `.method(args)`, `?`
@@ -222,10 +222,16 @@ impl Parser {
                 continue;
             }
 
-            // `expr is Pat` at comparison precedence (bp 7)
+            // `expr is Pat` at comparison precedence (bp 7; non-associative after a comparison)
             if *self.peek_kind() == TokenKind::KwIs {
                 if 7 < min_bp {
                     break;
+                }
+                if lhs_is_cmp {
+                    return Err(LangError::parse(
+                        self.span(),
+                        "comparison operators are non-associative; use parentheses",
+                    ));
                 }
                 self.bump();
                 self.charge()?;
@@ -269,6 +275,12 @@ impl Parser {
             if l_bp < min_bp {
                 break;
             }
+            if l_bp == 7 && lhs_is_cmp {
+                return Err(LangError::parse(
+                    self.span(),
+                    "comparison operators are non-associative; use parentheses",
+                ));
+            }
             self.bump();
             if is_shr {
                 self.bump();
@@ -282,6 +294,7 @@ impl Parser {
                 rhs: Box::new(rhs),
                 span: sp,
             };
+            lhs_is_cmp = l_bp == 7;
         }
 
         Ok(lhs)
@@ -641,51 +654,22 @@ impl Parser {
 
     pub(super) fn parse_qual_expr(&mut self, name: String, sp: Span) -> Result<Expr, LangError> {
         let (op, osp) = self.expect_field_or_ident()?;
-        if name == "Option" && op == "Some" {
-            let (inner, end) = self.parse_paren_single_expr()?;
-            return Ok(Expr::Some(Box::new(inner), sp.merge(end)));
-        }
-        if name == "Option" && op == "None" {
+        if name == "Option" && op == "None" && *self.peek_kind() != TokenKind::LParen {
             return Ok(Expr::None(sp.merge(osp)));
         }
-        if name == "Result" && op == "Ok" {
-            let (inner, end) = self.parse_paren_single_expr()?;
-            return Ok(Expr::Ok(Box::new(inner), sp.merge(end)));
-        }
-        if name == "Result" && op == "Err" {
-            let (inner, end) = self.parse_paren_single_expr()?;
-            return Ok(Expr::Err(Box::new(inner), sp.merge(end)));
-        }
-        if name == "List" && op == "fold" {
+        if ((name == "Option" && op == "Some")
+            || (name == "Result" && (op == "Ok" || op == "Err")))
+            && *self.peek_kind() == TokenKind::LParen
+        {
             self.expect(&TokenKind::LParen, "`(`")?;
-            let (args, end) = self.parse_call_args()?;
-            if args.len() == 3 {
-                let mut it = args.into_iter();
-                let list = it.next().expect("arg 0");
-                let init = it.next().expect("arg 1");
-                let lam = it.next().expect("arg 2");
-                if let Expr::Lambda { params, body, .. } = lam
-                    && params.len() == 2
-                {
-                    let mut pit = params.into_iter();
-                    let p0 = pit.next().expect("p0");
-                    let p1 = pit.next().expect("p1");
-                    let acc_var = pat_as_ident_or_tmp(&p0, "__fold_acc");
-                    let elem_var = pat_as_ident_or_tmp(&p1, "__fold_elem");
-                    let body = wrap_pat_let(p0, &acc_var, wrap_pat_let(p1, &elem_var, *body));
-                    return Ok(Expr::ListFold {
-                        list: Box::new(list),
-                        init: Box::new(init),
-                        acc_var,
-                        elem_var,
-                        body: Box::new(body),
-                        span: sp.merge(end),
-                    });
-                }
-                return Err(LangError::parse(
-                    sp.merge(end),
-                    "`List::fold` 3rd argument must be a 2-parameter lambda `|acc, elem| body`",
-                ));
+            let (mut args, end) = self.parse_call_args()?;
+            if args.len() == 1 {
+                let inner = args.pop().expect("single arg");
+                return Ok(match (name.as_str(), op.as_str()) {
+                    ("Option", "Some") => Expr::Some(Box::new(inner), sp.merge(end)),
+                    ("Result", "Ok") => Expr::Ok(Box::new(inner), sp.merge(end)),
+                    _ => Expr::Err(Box::new(inner), sp.merge(end)),
+                });
             }
             return Ok(Expr::QualCall {
                 ns: name,
@@ -731,14 +715,6 @@ impl Parser {
             args: None,
             span: sp.merge(osp),
         })
-    }
-
-    pub(super) fn parse_paren_single_expr(&mut self) -> Result<(Expr, Span), LangError> {
-        self.expect(&TokenKind::LParen, "`(`")?;
-        let inner = self.parse_expr()?;
-        self.eat(&TokenKind::Comma);
-        let end = self.expect(&TokenKind::RParen, "`)`")?;
-        Ok((inner, end))
     }
 
     pub(super) fn parse_call_args(&mut self) -> Result<(Vec<Expr>, Span), LangError> {

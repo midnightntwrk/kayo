@@ -1,0 +1,2 @@
+core1
+test t (Int match (U8 num 1) (bits lit foo 8) (Int num 0))

@@ -1,0 +1,2 @@
+core1
+test t (Int match (Int num 1) (123) (Int num 0))

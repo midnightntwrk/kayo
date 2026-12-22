@@ -1,0 +1,50 @@
+// Pins `|>` precedence (tighter than `==`, same precedence/left-assoc as `|` in BOTH directions),
+// `|>` inside `KNoBraceExpr` (`if`, `match`), literal width propagation through `|>`,
+// `Option::Some` & `Option::Some()` pipe desugaring, parenthesized comparisons, `is` followed by `==`,
+// and the `unconstrained <` lexer merge-hazard boundary.
+
+fn inc(x: Int) -> Int {
+    x + 1
+}
+
+fn inc8(x: U8) -> U8 {
+    x + 1
+}
+
+fn bit_or_pipe(x: U8) -> U8 {
+    x | 2 |> inc8
+}
+
+fn pipe_then_bit_or(x: U8) -> U8 {
+    x |> inc8 | 2
+}
+
+test pipe_prec_and_unconstrained_merge {
+    let p1 = 1 |> inc == 2;
+    let p2 = 1 |> inc |> inc == 3;
+    let if_pipe = if 1 |> inc == 2 {
+        true
+    } else {
+        false
+    };
+    let match_pipe = match 1 |> inc {
+        2 => true,
+        _ => false,
+    };
+    let u8_pipe = 200 |> inc8;
+    let bitor_pipe = bit_or_pipe(1);
+    let pipe_bitor = pipe_then_bit_or(1);
+    let some_pipe = match 7 |> Option::Some {
+        Option::Some(v) => v == 7,
+        Option::None => false,
+    };
+    let some_call_pipe = match 7 |> Option::Some() {
+        Option::Some(v) => v == 7,
+        Option::None => false,
+    };
+    let paren_cmp = (true == false) == false;
+    let is_then_eq = 1 is _ == true;
+    let unconstrained = 1;
+    let merge_ok = unconstrained < 2;
+    (p1, (p2, (if_pipe, (match_pipe, (u8_pipe, (bitor_pipe, (pipe_bitor, (some_pipe, (some_call_pipe, (paren_cmp, (is_then_eq, merge_ok)))))))))))
+}

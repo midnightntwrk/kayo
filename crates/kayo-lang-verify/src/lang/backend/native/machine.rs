@@ -16,7 +16,7 @@ pub fn emit_machine_native(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     emit_step_struct(out, m);
     emit_step_and_input_fns(out, m, ctx);
     emit_trace_type(out, m, ctx);
-    emit_typestate_handles(out, m);
+    emit_typestate_handles(out, m, ctx);
 }
 
 fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
@@ -336,7 +336,7 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
     });
     if let Some(slots) = coverage {
         let matched = slots.id(&format!("matched::{mn}::{}", rule.name));
-        let _ = write!(body, "let __cov_rule = __cov::matched({matched}); ");
+        let _ = write!(body, "let __cov_rule = __cov::matched(\"{mn}\", {matched}); ");
     }
     // 3. Evaluate all `where` clauses atomically
     let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &fail_stmt);
@@ -596,9 +596,9 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         "    pub fn first_step(&self) -> Result<&{mn}Step, &'static str> {{ self.steps.first().ok_or(\"missing-field\") }}"
     );
     let run = if ctx.coverage.is_some() {
-        "let __cov_run = __cov::run(); "
+        format!("let __cov_run = __cov::run(\"{mn}\"); ")
     } else {
-        ""
+        String::new()
     };
     let _ = writeln!(
         out,
@@ -674,7 +674,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         };
         let _ = writeln!(
             out,
-            "    pub fn {rn}(mut self{sig_str}) -> Result<Self, &'static str> {{\n        let last = self.steps.last().ok_or(\"empty-trace\")?;\n        match __kayo_input_{mn}_{rn}(&last.tapes, &last.state, {call_args}&self.hooks)? {{\n            Some((tapes, state, event)) => {{ self.steps.push({mn}Step {{ tapes, state, event }}); Ok(self) }}\n            None => Err(\"input-rule-not-enabled\"),\n        }}\n    }}",
+            "    pub fn {rn}(mut self{sig_str}) -> Result<Self, &'static str> {{\n        {run}let last = self.steps.last().ok_or(\"empty-trace\")?;\n        match __kayo_input_{mn}_{rn}(&last.tapes, &last.state, {call_args}&self.hooks)? {{\n            Some((tapes, state, event)) => {{ self.steps.push({mn}Step {{ tapes, state, event }}); Ok(self) }}\n            None => Err(\"input-rule-not-enabled\"),\n        }}\n    }}",
         );
     }
     out.push_str("}\n\n");
@@ -688,7 +688,7 @@ fn typestate_handle_name(mn: &str, state_name: &str) -> String {
     }
 }
 
-fn emit_typestate_handles(out: &mut String, m: &CoreMachine) {
+fn emit_typestate_handles(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let mn = &m.name;
     if m.states.is_empty() {
         return;
@@ -735,9 +735,14 @@ fn emit_typestate_handles(out: &mut String, m: &CoreMachine) {
             out,
             "    pub const fn init(tapes: {mn}Tapes) -> Self {{ Self {{ tapes }} }}"
         );
+        let run = if ctx.coverage.is_some() {
+            format!("let __cov_run = __cov::run(\"{mn}\");\n        ")
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "    pub fn resume(self) -> {mn}Yield {{\n        let mut cur_tapes = self.tapes;\n        let mut cur_state = {mn}State::{};\n        let hooks = __KayoHooks::default();\n        for _ in 0..200_000usize {{\n            match __kayo_step_{mn}(&cur_tapes, &cur_state, &hooks) {{\n                Ok(Some((nt, ns, _))) => {{ cur_tapes = nt; cur_state = ns; }}\n                _ => break,\n            }}\n        }}\n        match cur_state {{",
+            "    pub fn resume(self) -> {mn}Yield {{\n        {run}let mut cur_tapes = self.tapes;\n        let mut cur_state = {mn}State::{};\n        let hooks = __KayoHooks::default();\n        for _ in 0..200_000usize {{\n            match __kayo_step_{mn}(&cur_tapes, &cur_state, &hooks) {{\n                Ok(Some((nt, ns, _))) => {{ cur_tapes = nt; cur_state = ns; }}\n                _ => break,\n            }}\n        }}\n        match cur_state {{",
             first.name
         );
         for s in &m.states {
@@ -778,7 +783,7 @@ fn emit_typestate_handles(out: &mut String, m: &CoreMachine) {
     }
 
     // State-specific input-rule host methods attached strictly to their `From` typestate handle!
-    emit_typestate_input_methods(out, m);
+    emit_typestate_input_methods(out, m, ctx);
 }
 
 fn emit_rule_where_clauses(
@@ -823,7 +828,7 @@ fn emit_rule_where_clauses(
     emitted_expr
 }
 
-fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine) {
+fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let mn = &m.name;
     for r in &m.rules {
         if !r.extra_inputs.is_empty() {
@@ -864,10 +869,15 @@ fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine) {
                 let rp = rust_ident(pname);
                 let from_h = typestate_handle_name(mn, from_s);
                 let to_h = typestate_handle_name(mn, to_s);
+                let run = if ctx.coverage.is_some() {
+                    format!("let __cov_run = __cov::run(\"{mn}\");\n        ")
+                } else {
+                    String::new()
+                };
                 let _ = writeln!(out, "impl {from_h} {{");
                 let _ = writeln!(
                     out,
-                    "    pub fn {rn}(self, {rp}: {}) -> {to_h} {{\n        let hooks = __KayoHooks::default();\n        let st = {from_state_ctor};\n        let tapes = match __kayo_input_{mn}_{rn}(&self.tapes, &st, {rp}, &hooks) {{\n            Ok(Some((nt, _, _))) => nt,\n            _ => self.tapes,\n        }};\n        {to_h} {{ tapes }}\n    }}\n}}\n",
+                    "    pub fn {rn}(self, {rp}: {}) -> {to_h} {{\n        {run}let hooks = __KayoHooks::default();\n        let st = {from_state_ctor};\n        let tapes = match __kayo_input_{mn}_{rn}(&self.tapes, &st, {rp}, &hooks) {{\n            Ok(Some((nt, _, _))) => nt,\n            _ => self.tapes,\n        }};\n        {to_h} {{ tapes }}\n    }}\n}}\n",
                     rust_type(pty)
                 );
             }

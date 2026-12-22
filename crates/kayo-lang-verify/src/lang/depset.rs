@@ -430,12 +430,23 @@ pub struct MutantKillWitness {
     pub baseline_world1_digest: ContentDigest,
     /// Mutant World-1 [`CoreDigestTable::world1_digest`].
     pub mutant_world1_digest: ContentDigest,
+    /// Canonical digest of the mutant's World-2 (`query`/`test`) declarations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutant_world2_digest: Option<ContentDigest>,
     /// Stable identifier of the killing corpus case.
     pub killer_case_id: String,
     /// Additional CoreEval-verified killing corpus case IDs (for deterministic warm-cache
     /// kill-matrix & Ammann/Kurtz dynamic dominator stability).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_killer_case_ids: Vec<String>,
+    /// Content digest of the `Holds` baseline corpus for which `extra_killer_case_ids` and
+    /// `kill_matrix_complete` were verified on `leg` (prevents stale secondary killers after edits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_killers_corpus_digest: Option<ContentDigest>,
+    /// `true` iff every in-cone `Holds` corpus vector was evaluated on `leg` without non-decisive
+    /// outcomes (sound completeness flag for dynamic mutant dominators).
+    #[serde(default)]
+    pub kill_matrix_complete: bool,
     /// Evaluation leg on which both outcomes were observed (e.g. `"core-eval"`).
     pub leg: String,
     /// Canonical baseline outcome for `killer_case_id` on `leg`.
@@ -449,18 +460,22 @@ pub struct MutantKillWitness {
 
 impl MutantKillWitness {
     /// Constructs the content-addressed [`CacheKey`] for a mutant kill witness keyed strictly by
-    /// `(toolchain, baseline_world1, mutant_world1, leg)`.
+    /// `(toolchain, baseline_world1, mutant_world1, mutant_world2, leg, corpus_digest)`.
     #[must_use]
     pub fn cache_key(
         toolchain: ToolchainId,
         baseline_world1: ContentDigest,
         mutant_world1: ContentDigest,
+        mutant_world2: ContentDigest,
         leg: &str,
+        corpus_digest: ContentDigest,
     ) -> CacheKey {
         MutantKillWitnessKey {
             baseline_world1,
             mutant_world1,
+            mutant_world2,
             leg,
+            corpus_digest,
         }
         .to_cache_key(toolchain)
     }
@@ -484,11 +499,19 @@ impl MutantKillWitness {
         let payload =
             serde_json::to_vec(self).map_err(|e| CacheError::Serialization(e.to_string()))?;
         let refs: Vec<ContentDigest> = self.killer_dep_set_digest.into_iter().collect();
+        let corpus_digest = self
+            .extra_killers_corpus_digest
+            .unwrap_or_else(|| ContentDigest::from_bytes([0u8; 32]));
+        let mutant_world2 = self
+            .mutant_world2_digest
+            .unwrap_or_else(|| ContentDigest::from_bytes([0u8; 32]));
         let key = Self::cache_key(
             toolchain.clone(),
             self.baseline_world1_digest,
             self.mutant_world1_digest,
+            mutant_world2,
             &self.leg,
+            corpus_digest,
         );
         let lease = cache.acquire_lease(MUTANT_KILL_REF_NAMESPACE)?;
         let digest = cache.put_blob(
@@ -503,7 +526,7 @@ impl MutantKillWitness {
     }
 
     /// Looks up a previously stored [`MutantKillWitness`] for `(baseline_world1, mutant_world1,
-    /// leg)`.
+    /// mutant_world2, leg, corpus_digest)`.
     ///
     /// # Errors
     /// Returns [`CacheError`] on storage or integrity failure.
@@ -512,9 +535,18 @@ impl MutantKillWitness {
         toolchain: &ToolchainId,
         baseline_world1: ContentDigest,
         mutant_world1: ContentDigest,
+        mutant_world2: ContentDigest,
         leg: &str,
+        corpus_digest: ContentDigest,
     ) -> Result<Option<Self>, CacheError> {
-        let key = Self::cache_key(toolchain.clone(), baseline_world1, mutant_world1, leg);
+        let key = Self::cache_key(
+            toolchain.clone(),
+            baseline_world1,
+            mutant_world1,
+            mutant_world2,
+            leg,
+            corpus_digest,
+        );
         let Some(digest) = read_ref(cache, MUTANT_KILL_REF_NAMESPACE, &key)? else {
             return Ok(None);
         };
@@ -527,9 +559,17 @@ impl MutantKillWitness {
         let Ok(witness) = serde_json::from_slice::<Self>(&blob.payload) else {
             return Ok(None);
         };
+        let payload_corpus = witness
+            .extra_killers_corpus_digest
+            .unwrap_or_else(|| ContentDigest::from_bytes([0u8; 32]));
+        let payload_w2 = witness
+            .mutant_world2_digest
+            .unwrap_or_else(|| ContentDigest::from_bytes([0u8; 32]));
         if witness.baseline_world1_digest == baseline_world1
             && witness.mutant_world1_digest == mutant_world1
+            && payload_w2 == mutant_world2
             && witness.leg == leg
+            && payload_corpus == corpus_digest
             && witness.baseline_outcome != witness.mutant_outcome
         {
             Ok(Some(witness))
@@ -1587,12 +1627,17 @@ test t_left { lhs_fn(5) }
         // Store and re-lookup MutantKillWitness in ArtifactCache.
         let cache = MemoryCache::new();
         let tc = ToolchainId::ephemeral();
+        let corpus_digest = ContentDigest::from_bytes([7u8; 32]);
+        let w2_digest = crate::lang::core_hash::canon_world2_digest(&mutant_left);
         let witness = MutantKillWitness {
             mutant_id: "left-plus-99".to_owned(),
             baseline_world1_digest: table_a.world1_digest,
             mutant_world1_digest: table_mut.world1_digest,
+            mutant_world2_digest: Some(w2_digest),
             killer_case_id: "t_left".to_owned(),
             extra_killer_case_ids: Vec::new(),
+            extra_killers_corpus_digest: Some(corpus_digest),
+            kill_matrix_complete: false,
             leg: "core-eval".to_owned(),
             baseline_outcome: "finished:int(6)".to_owned(),
             mutant_outcome: "finished:int(104)".to_owned(),
@@ -1604,7 +1649,9 @@ test t_left { lhs_fn(5) }
             &tc,
             table_a.world1_digest,
             table_mut.world1_digest,
+            w2_digest,
             "core-eval",
+            corpus_digest,
         )
         .expect("lookup")
         .expect("present");

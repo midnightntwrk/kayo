@@ -66,9 +66,15 @@ def __kayo_canon_Re (x : Re) : String :=
   | .Eps => "ctor(Re::Eps" ++ String.intercalate ", " [] ++ ")"
   | .Byte a0 => "ctor(Re::Byte(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Class a0 a1 => "ctor(Re::Class(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Utf8Mb => "ctor(Re::Utf8Mb" ++ String.intercalate ", " [] ++ ")"
+  | .Utf8Tail a0 a1 a2 => "ctor(Re::Utf8Tail(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .StartAnchor => "ctor(Re::StartAnchor" ++ String.intercalate ", " [] ++ ")"
+  | .EndAnchor => "ctor(Re::EndAnchor" ++ String.intercalate ", " [] ++ ")"
+  | .WordBoundary a0 => "ctor(Re::WordBoundary(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Seq a0 a1 => "ctor(Re::Seq(" ++ String.intercalate ", " [(__kayo_canon_Re a0), (__kayo_canon_Re a1)] ++ "))"
   | .Alt a0 a1 => "ctor(Re::Alt(" ++ String.intercalate ", " [(__kayo_canon_Re a0), (__kayo_canon_Re a1)] ++ "))"
   | .Star a0 => "ctor(Re::Star(" ++ String.intercalate ", " [(__kayo_canon_Re a0)] ++ "))"
+  | .Plus a0 => "ctor(Re::Plus(" ++ String.intercalate ", " [(__kayo_canon_Re a0)] ++ "))"
 termination_by structural x
 end
 instance : KayoCanon Re := ⟨__kayo_canon_Re⟩

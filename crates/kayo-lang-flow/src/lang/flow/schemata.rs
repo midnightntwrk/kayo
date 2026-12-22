@@ -8,12 +8,20 @@ use super::{
 use crate::lang::compare::ordered_workers;
 use crate::lang::compare::{MutantSchemata, supports_native_request};
 
+const KILL_MATRIX_BUDGET: usize = 1024;
+
 pub(crate) struct Campaign {
     runner: Option<MutantSchemata>,
+    compile_attempted: bool,
+    pub(crate) hunted: bool,
+    pub(crate) hunt_succeeded: bool,
     pub(super) curated: Vec<Result<CoreProgram, LangError>>,
     pub(super) auto: Vec<(String, CoreProgram)>,
     pub(super) killers: Vec<Option<(usize, usize)>>,
     pub(super) all_killers: Vec<Vec<(usize, usize)>>,
+    /// `true` iff every in-cone candidate for mutant `i` was evaluated during `hunt()`, making
+    /// `all_killers[i]` the exact complete kill set `K(i)` across the corpus.
+    pub(super) matrix_complete: Vec<bool>,
 }
 
 impl Campaign {
@@ -31,10 +39,14 @@ impl Campaign {
         let count = curated.len() + auto.len();
         let mut campaign = Self {
             runner: None,
+            compile_attempted: false,
+            hunted: false,
+            hunt_succeeded: false,
             curated,
             auto,
             killers: vec![None; count],
             all_killers: vec![Vec::new(); count],
+            matrix_complete: vec![false; count],
         };
         if let Some(core) = base {
             campaign.compile(core, loaded);
@@ -42,7 +54,90 @@ impl Campaign {
         campaign
     }
 
+    pub(crate) fn compile_if_needed(&mut self, core: &CoreProgram, loaded: &LoadedFlowSpec) {
+        if !self.compile_attempted && self.runner.is_none() {
+            self.compile(core, loaded);
+        }
+    }
+
+    fn campaign_digest(&self) -> kayo_cas_core::ContentDigest {
+        let mut h = blake3::Hasher::new();
+        h.update(b"kayo-flow:schemata-campaign:v2\0");
+        h.update(&(self.curated.len() as u64).to_le_bytes());
+        for (idx, core) in self.programs() {
+            h.update(&(idx as u64).to_le_bytes());
+            h.update(core.digest_table().world1_digest.as_bytes());
+            h.update(crate::lang::core_hash::canon_world2_digest(core).as_bytes());
+        }
+        kayo_cas_core::ContentDigest::from_bytes(*h.finalize().as_bytes())
+    }
+
+    fn hunt_receipt_key(
+        &self,
+        toolchain: &crate::lang::cache::ToolchainId,
+        baseline_world1: kayo_cas_core::ContentDigest,
+        corpus_digest: kayo_cas_core::ContentDigest,
+    ) -> crate::lang::cache::CacheKey {
+        crate::lang::cache::SchemataHuntReceiptKey {
+            baseline_world1,
+            corpus_digest,
+            campaign_digest: self.campaign_digest(),
+            matrix_budget: KILL_MATRIX_BUDGET as u64,
+        }
+        .to_cache_key(toolchain.clone())
+    }
+
+    /// Returns `true` when this `(baseline_world1, corpus_digest, campaign)` has not yet been
+    /// hunted with `MutantSchemata` (e.g. first mutation run after a cached `--no-mutations`
+    /// baseline or after an earlier non-schemata run). Once a hunt receipt is persisted in CAS,
+    /// warm runs return `false` even for budget-capped, surviving, or non-native-cone mutants!
+    pub(crate) fn needs_matrix_hunt(
+        &self,
+        cache: &dyn crate::lang::cache::ArtifactCache,
+        toolchain: &crate::lang::cache::ToolchainId,
+        baseline_world1: kayo_cas_core::ContentDigest,
+        corpus_digest: kayo_cas_core::ContentDigest,
+    ) -> bool {
+        if self.killers.is_empty() {
+            return false;
+        }
+        let key = self.hunt_receipt_key(toolchain, baseline_world1, corpus_digest);
+        !matches!(
+            cache.get_ref(crate::lang::cache::SchemataHuntReceiptKey::DOMAIN, &key),
+            Ok(Some(digest)) if matches!(cache.get_blob(&digest), Ok(Some(_)))
+        )
+    }
+
+    /// Persists a lightweight CAS hunt receipt after a successful `hunt()` so subsequent warm runs
+    /// skip `compile_if_needed` + `hunt()` in O(1) without losing any persisted kill witnesses.
+    pub(crate) fn record_hunt_receipt(
+        &self,
+        cache: &dyn crate::lang::cache::ArtifactCache,
+        toolchain: &crate::lang::cache::ToolchainId,
+        baseline_world1: kayo_cas_core::ContentDigest,
+        corpus_digest: kayo_cas_core::ContentDigest,
+    ) {
+        if !self.hunt_succeeded || self.killers.is_empty() {
+            return;
+        }
+        let key = self.hunt_receipt_key(toolchain, baseline_world1, corpus_digest);
+        let ns = crate::lang::cache::SchemataHuntReceiptKey::DOMAIN;
+        let Ok(lease) = cache.acquire_lease(ns) else {
+            return;
+        };
+        if let Ok(digest) = cache.put_blob(
+            kayo_cas_core::ArtifactKind::RunArtifact,
+            crate::lang::cache::SchemataHuntReceiptKey::SCHEMA,
+            &[],
+            b"schemata-hunted-v1",
+        ) {
+            let _ = cache.put_ref(ns, &key, digest);
+        }
+        drop(lease);
+    }
+
     fn compile(&mut self, core: &CoreProgram, loaded: &LoadedFlowSpec) {
+        self.compile_attempted = true;
         if !self.killers.is_empty()
             && loaded.wasm_hooks.is_empty()
             && loaded.vectors.iter().flat_map(|(_, vs)| vs).any(|v| {
@@ -81,11 +176,26 @@ impl Campaign {
         edits: &[KayoFlowMutationInput],
         native: &super::NativeBatch,
     ) {
-        if native.cache_hit {
+        if native.cache_hit || native.coverage.is_empty() {
+            return;
+        }
+        let rows: BTreeMap<_, _> = baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+        let all_holds_covered = loaded
+            .vectors
+            .iter()
+            .filter(|(entry, _)| entry.waive.is_none())
+            .flat_map(|(_, vs)| vs)
+            .all(|v| {
+                !rows.get(v.id.as_str()).is_some_and(|r| r.holds)
+                    || native.coverage.contains_key(&v.id)
+            });
+        if !all_holds_covered {
+            // Defer hunting until `spec_flow` has complete `CoreEval` + `Native` `case_dep_sets`
+            // so inline/non-request tests outside a mutant's cone don't collapse `all_native`.
             return;
         }
         self.compile(base, loaded);
-        if self.runner.is_none() || native.coverage.is_empty() {
+        if self.runner.is_none() {
             return;
         }
         let _timer = crate::lang::Profile::start("mutation.propose");
@@ -97,7 +207,11 @@ impl Campaign {
             .filter_map(|v| {
                 let (_, coverage) = native.coverage.get(&v.id)?;
                 let test = resolve_vector_test(loaded, base, v).ok()?;
-                let deps = super::build_dep_set_from_rich(base, &test, &table, coverage);
+                let mut deps = super::build_dep_set_from_rich(base, &test, &table, coverage);
+                // Widen native-derived dependency sets with static reachability (same invariant as
+                // `collect_with_native`) so missing native counters can never cause `hunt()` to
+                // prune a CoreEval killer and falsely claim `matrix_complete = true`.
+                super::retain_static_dependencies(base, &test, &table, &mut deps);
                 Some((v.id.clone(), deps))
             })
             .collect();
@@ -116,11 +230,10 @@ impl Campaign {
         edits: &[KayoFlowMutationInput],
         deps: Option<&BTreeMap<String, CaseDepSet>>,
     ) {
-        type MutantWork = (usize, usize, std::vec::IntoIter<(usize, usize)>);
-        const KILL_MATRIX_BUDGET: usize = 256;
-        const MAX_EXTRA_PER_MUTANT: usize = 4;
+        type MutantWork = (usize, usize, bool, std::vec::IntoIter<(usize, usize)>);
 
         let Some(runner) = &self.runner else { return };
+        self.hunted = true;
         let _timer = crate::lang::Profile::start("mutation.native");
         let mut tests = BTreeMap::new();
         let rows: BTreeMap<_, _> = baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
@@ -139,6 +252,17 @@ impl Campaign {
             return;
         }
         let programs: Vec<_> = self.programs().collect();
+        let mut all_holds_keys: Vec<(usize, usize)> = Vec::new();
+        for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
+            if entry.waive.is_some() {
+                continue;
+            }
+            for (vi, v) in vs.iter().enumerate() {
+                if rows.get(v.id.as_str()).is_some_and(|r| r.holds) {
+                    all_holds_keys.push((si, vi));
+                }
+            }
+        }
         let timer = crate::lang::Profile::start("mutation.candidates");
         let mut work: Vec<MutantWork> = ordered_workers(programs.len(), 8, |slot| {
             let (index, core) = programs[slot];
@@ -150,8 +274,10 @@ impl Campaign {
                     .map(|(_, vi, si)| (si, vi))
                     .collect()
             } else {
-                tests
-                    .keys()
+                // Check ALL `Holds` non-waived vectors so `all_native` is `true` iff every in-cone
+                // candidate can run natively (while still hunting primary killers on native ones!).
+                all_holds_keys
+                    .iter()
                     .copied()
                     .filter(|&(si, vi)| {
                         let v = &loaded.vectors[si].1[vi];
@@ -162,22 +288,27 @@ impl Campaign {
                     })
                     .collect()
             };
-            candidates
-                .iter()
-                .all(|k| tests.contains_key(k))
-                .then_some((index, id, candidates))
+            let all_native = candidates.iter().all(|k| tests.contains_key(k));
+            let native_candidates: Vec<_> = candidates
+                .into_iter()
+                .filter(|k| tests.contains_key(k))
+                .collect();
+            (!native_candidates.is_empty()).then_some((index, id, all_native, native_candidates))
         })
         .into_iter()
         .flatten()
-        .map(|(idx, id, cs)| (idx, id, cs.into_iter()))
+        .map(|(idx, id, all_native, cs)| (idx, id, all_native, cs.into_iter()))
         .collect();
         let mut remaining_for_matrix: Vec<MutantWork> = Vec::new();
+        let mut had_non_decisive = vec![false; self.killers.len()];
         drop(timer);
         while !work.is_empty() {
             let chunk = 32usize.div_ceil(work.len()).min(16);
             let active: Vec<_> = work
                 .iter_mut()
-                .flat_map(|(index, id, cases)| cases.take(chunk).map(move |key| (*index, *id, key)))
+                .flat_map(|(index, id, _, cases)| {
+                    cases.take(chunk).map(move |key| (*index, *id, key))
+                })
                 .collect();
             if active.is_empty() {
                 break;
@@ -195,6 +326,7 @@ impl Campaign {
                     outcome,
                     CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
                 ) {
+                    had_non_decisive[index] = true;
                     continue;
                 }
                 let v = &loaded.vectors[si].1[vi];
@@ -208,50 +340,68 @@ impl Campaign {
                     0,
                 );
                 let reference = rows[v.id.as_str()];
-                if super::mutation_changed(reference, &row, leg) == Ok(true) {
-                    if self.killers[index].is_none() {
-                        self.killers[index] = Some((si, vi));
+                match super::mutation_changed(reference, &row, leg) {
+                    Ok(true) => {
+                        if self.killers[index].is_none() {
+                            self.killers[index] = Some((si, vi));
+                        }
+                        if !self.all_killers[index].contains(&(si, vi)) {
+                            self.all_killers[index].push((si, vi));
+                        }
                     }
-                    if !self.all_killers[index].contains(&(si, vi)) {
-                        self.all_killers[index].push((si, vi));
+                    Ok(false) => {}
+                    Err(_) => {
+                        had_non_decisive[index] = true;
                     }
                 }
             }
             let mut still_alive = Vec::with_capacity(work.len());
-            for (index, id, cases) in work {
+            for (index, id, all_native, cases) in work {
                 if self.killers[index].is_some() {
                     if cases.len() > 0 {
-                        remaining_for_matrix.push((index, id, cases));
+                        if all_native && !had_non_decisive[index] {
+                            remaining_for_matrix.push((index, id, all_native, cases));
+                        }
+                    } else if all_native && !had_non_decisive[index] {
+                        self.matrix_complete[index] = true;
                     }
                 } else if cases.len() > 0 {
-                    still_alive.push((index, id, cases));
+                    still_alive.push((index, id, all_native, cases));
                 }
             }
             work = still_alive;
         }
 
-        // Fast deterministic round-robin secondary kill-matrix pass over UNCONSUMED in-cone
-        // candidates of killed mutants (never re-tests already-failed candidates, never starves
-        // later mutants; proposals are independently verified on `CoreEval` during grading).
+        // Shortest-cone-first secondary kill-matrix pass over UNCONSUMED in-cone candidates of
+        // killed mutants: prioritizes finishing small-cone mutants to exact `matrix_complete = true`
+        // AFTER `runner.batch` succeeds with zero non-decisive outcomes.
+        remaining_for_matrix.sort_by_key(|(index, _, _, cases)| (cases.len(), *index));
         let mut matrix_pairs: Vec<(usize, usize, (usize, usize))> = Vec::new();
-        for _round in 0..MAX_EXTRA_PER_MUTANT {
-            let mut progressed = false;
-            for (index, id, cases) in &mut remaining_for_matrix {
-                if matrix_pairs.len() >= KILL_MATRIX_BUDGET {
-                    break;
-                }
-                if let Some(key) = cases.next()
-                    && !self.all_killers[*index].contains(&key)
-                {
-                    matrix_pairs.push((*index, *id, key));
-                    progressed = true;
-                }
-            }
-            if !progressed || matrix_pairs.len() >= KILL_MATRIX_BUDGET {
+        let mut exhausted_after_batch: Vec<usize> = Vec::new();
+        for (index, id, all_native, cases) in &mut remaining_for_matrix {
+            if matrix_pairs.len() >= KILL_MATRIX_BUDGET {
                 break;
             }
+            while matrix_pairs.len() < KILL_MATRIX_BUDGET {
+                let Some(key) = cases.next() else {
+                    break;
+                };
+                if !self.all_killers[*index].contains(&key) {
+                    matrix_pairs.push((*index, *id, key));
+                }
+            }
+            if *all_native && cases.len() == 0 {
+                exhausted_after_batch.push(*index);
+            }
         }
-        if !matrix_pairs.is_empty() {
+        if matrix_pairs.is_empty() {
+            for index in exhausted_after_batch {
+                if !had_non_decisive[index] {
+                    self.matrix_complete[index] = true;
+                }
+            }
+            self.hunt_succeeded = true;
+        } else {
             let batch: Vec<_> = matrix_pairs
                 .iter()
                 .map(|(_, id, k)| (*id, &tests[k]))
@@ -262,6 +412,7 @@ impl Campaign {
                         outcome,
                         CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
                     ) {
+                        had_non_decisive[index] = true;
                         continue;
                     }
                     let v = &loaded.vectors[si].1[vi];
@@ -275,12 +426,24 @@ impl Campaign {
                         0,
                     );
                     let reference = rows[v.id.as_str()];
-                    if super::mutation_changed(reference, &row, leg) == Ok(true)
-                        && !self.all_killers[index].contains(&(si, vi))
-                    {
-                        self.all_killers[index].push((si, vi));
+                    match super::mutation_changed(reference, &row, leg) {
+                        Ok(true) => {
+                            if !self.all_killers[index].contains(&(si, vi)) {
+                                self.all_killers[index].push((si, vi));
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(_) => {
+                            had_non_decisive[index] = true;
+                        }
                     }
                 }
+                for index in exhausted_after_batch {
+                    if !had_non_decisive[index] {
+                        self.matrix_complete[index] = true;
+                    }
+                }
+                self.hunt_succeeded = true;
             }
         }
     }

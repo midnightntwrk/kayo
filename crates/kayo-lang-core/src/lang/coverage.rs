@@ -20,6 +20,362 @@ use crate::lang::core_ir::{
     MappingDir, Pat, QualTarget, StatePat, TypeExpr, WhereClause,
 };
 
+/// Typed representation of every canonical World-1, grammar, and formatter obligation ID.
+///
+/// Single source of truth for obligation ID syntax shared by coverage enumeration,
+/// hub-waiver matching, waiver target resolution, and diagnostic BNF enrichment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObligationId<'a> {
+    /// Machine rule (`rule::<M>::<r>`).
+    Rule {
+        /// Machine name.
+        machine: &'a str,
+        /// Rule name.
+        rule: &'a str,
+    },
+    /// Machine rule window (`rule_win::<M>::<r1>-><r2>`).
+    RuleWindow {
+        /// Machine name.
+        machine: &'a str,
+        /// Preceding rule name.
+        from: &'a str,
+        /// Following rule name.
+        to: &'a str,
+    },
+    /// Rule-to-effect edge (`effect_edge::<M>::<r>-><Eff>::<op>`).
+    EffectEdge {
+        /// Machine name.
+        machine: &'a str,
+        /// Rule name.
+        rule: &'a str,
+        /// Effect name.
+        effect: &'a str,
+        /// Operation name.
+        op: &'a str,
+    },
+    /// Machine pool coverage (`pool::<M>::<kind>`).
+    Pool {
+        /// Machine name.
+        machine: &'a str,
+        /// Pool obligation suffix.
+        kind: &'a str,
+    },
+    /// Function execution (`fn::<name>`).
+    Fn {
+        /// Function name.
+        name: &'a str,
+    },
+    /// Function match arm (`fn_arm::<fn>#<rest>`).
+    FnArm {
+        /// Function name.
+        fn_name: &'a str,
+        /// Match arm identifier suffix.
+        rest: &'a str,
+    },
+    /// Function if branch (`fn_if::<fn>#<rest>`).
+    FnIf {
+        /// Function name.
+        fn_name: &'a str,
+        /// Branch identifier suffix.
+        rest: &'a str,
+    },
+    /// Bit-pattern branch (`bits::<fn>#<rest>`).
+    Bits {
+        /// Function name.
+        fn_name: &'a str,
+        /// Bit-pattern suffix.
+        rest: &'a str,
+    },
+    /// Function call edge (`call_edge::<caller>-><callee>`).
+    CallEdge {
+        /// Calling function name.
+        caller: &'a str,
+        /// Called function name.
+        callee: &'a str,
+    },
+    /// Function guard MC/DC atom (`mcdc::fn::<fn>::<rest>`).
+    McdcFn {
+        /// Function name.
+        fn_name: &'a str,
+        /// Guard and atom suffix.
+        rest: &'a str,
+    },
+    /// Machine rule guard MC/DC atom (`mcdc::rule::<M>::<rest>`).
+    McdcRule {
+        /// Machine name.
+        machine: &'a str,
+        /// Rule, guard, and atom suffix.
+        rest: &'a str,
+    },
+    /// Function guard non-vacuity (`non_vacuous::fn::<fn>`).
+    NonVacuousFn {
+        /// Function name.
+        fn_name: &'a str,
+    },
+    /// Machine rule guard non-vacuity (`non_vacuous::rule::<M>::<rest>`).
+    NonVacuousRule {
+        /// Machine name.
+        machine: &'a str,
+        /// Rule and guard suffix.
+        rest: &'a str,
+    },
+    /// Effect operation (`effect::<Eff>::<op>`).
+    Effect {
+        /// Effect name.
+        effect: &'a str,
+        /// Operation name.
+        op: &'a str,
+    },
+    /// Law antecedent witness (`law_antecedent::<law>`).
+    LawAntecedent {
+        /// Law name.
+        law: &'a str,
+    },
+    /// Grammar production parse (`grammar_parse::<G>::<prod>`).
+    GrammarParse {
+        /// Grammar name.
+        grammar: &'a str,
+        /// Production key (`Enum::Variant`).
+        prod: &'a str,
+    },
+    /// Grammar production unparse (`grammar_unparse::<G>::<prod>`).
+    GrammarUnparse {
+        /// Grammar name.
+        grammar: &'a str,
+        /// Production key (`Enum::Variant`).
+        prod: &'a str,
+    },
+    /// Depth-2 syntax path (`syntax_path::<parent>-><child>`).
+    SyntaxPath {
+        /// Parent production key (`G::Enum::Variant` or shorthand `NT`).
+        parent: &'a str,
+        /// Child production key (`G::Enum::Variant` or shorthand `NT`).
+        child: &'a str,
+    },
+    /// Slot-aware depth-2 syntax slot (`syntax_slot::<parent>#<slot>-><child>`).
+    SyntaxSlot {
+        /// Parent production key (`G::Enum::Variant`).
+        parent: &'a str,
+        /// 0-based nonterminal slot index.
+        slot: usize,
+        /// Child production key (`G::Enum::Variant`).
+        child: &'a str,
+    },
+    /// Non-associativity refusal class (`lr_non_assoc::<G>::<op>`).
+    LrNonAssoc {
+        /// Grammar name.
+        grammar: &'a str,
+        /// Operator constructor class (`Enum::Variant`).
+        op: &'a str,
+    },
+    /// LR(1) syntax-error nonterminal class (`lr_error::<G>::<NT>`).
+    LrError {
+        /// Grammar name.
+        grammar: &'a str,
+        /// Owner user nonterminal name.
+        nonterm: &'a str,
+    },
+    /// Non-accepting lexer prefix class (`lex_prefix::<G>::<tok_or_comment>`).
+    LexPrefix {
+        /// Grammar name.
+        grammar: &'a str,
+        /// Token name or `comment_<idx>`.
+        token: &'a str,
+    },
+    /// Lexer DFA boundary obligation (`tok_boundary::<G>::<rest>`).
+    TokBoundary {
+        /// Grammar name.
+        grammar: &'a str,
+        /// Boundary kind and target suffix.
+        rest: &'a str,
+    },
+    /// 2D formatter interaction obligation (`fmt_2d::<directive>::<rest>`).
+    Fmt2d {
+        /// Formatter directive name.
+        directive: &'a str,
+        /// Interaction suffix.
+        rest: &'a str,
+    },
+    /// Formatter LR conflict-edge obligation (`fmt-lr:<key>`).
+    FmtLr {
+        /// Conflict key payload.
+        key: &'a str,
+    },
+}
+
+impl<'a> ObligationId<'a> {
+    /// Parses a canonical obligation ID into its typed representation.
+    #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "flat exhaustive dispatch over all 23 canonical obligation ID prefixes"
+    )]
+    pub fn parse(id: &'a str) -> Option<Self> {
+        if let Some(key) = id.strip_prefix("fmt-lr:") {
+            return (!key.is_empty()).then_some(Self::FmtLr { key });
+        }
+        let (prefix, rest) = id.split_once("::")?;
+        if rest.is_empty() {
+            return None;
+        }
+        match prefix {
+            "rule" => {
+                let (machine, rule) = rest.split_once("::")?;
+                (!machine.is_empty() && !rule.is_empty()).then_some(Self::Rule { machine, rule })
+            }
+            "rule_win" => {
+                let (lhs, to) = rest.split_once("->")?;
+                let (machine, from) = lhs.split_once("::")?;
+                (!machine.is_empty() && !from.is_empty() && !to.is_empty())
+                    .then_some(Self::RuleWindow { machine, from, to })
+            }
+            "effect_edge" => {
+                let (lhs, rhs) = rest.split_once("->")?;
+                let (machine, rule) = lhs.split_once("::")?;
+                let (effect, op) = rhs.split_once("::")?;
+                (!machine.is_empty() && !rule.is_empty() && !effect.is_empty() && !op.is_empty())
+                    .then_some(Self::EffectEdge {
+                        machine,
+                        rule,
+                        effect,
+                        op,
+                    })
+            }
+            "pool" => {
+                let (machine, kind) = rest.split_once("::")?;
+                (!machine.is_empty() && !kind.is_empty()).then_some(Self::Pool { machine, kind })
+            }
+            "fn" => Some(Self::Fn { name: rest }),
+            "fn_arm" => {
+                let (fn_name, tail) = rest.split_once('#')?;
+                (!fn_name.is_empty() && !tail.is_empty())
+                    .then_some(Self::FnArm { fn_name, rest: tail })
+            }
+            "fn_if" => {
+                let (fn_name, tail) = rest.split_once('#')?;
+                (!fn_name.is_empty() && !tail.is_empty())
+                    .then_some(Self::FnIf { fn_name, rest: tail })
+            }
+            "bits" => {
+                let (fn_name, tail) = rest.split_once('#')?;
+                (!fn_name.is_empty() && !tail.is_empty())
+                    .then_some(Self::Bits { fn_name, rest: tail })
+            }
+            "call_edge" => {
+                let (src_fn, dst_fn) = rest.split_once("->")?;
+                (!src_fn.is_empty() && !dst_fn.is_empty()).then_some(Self::CallEdge {
+                    caller: src_fn,
+                    callee: dst_fn,
+                })
+            }
+            "mcdc" => {
+                if let Some(fn_rest) = rest.strip_prefix("fn::") {
+                    let (fn_name, tail) = fn_rest.split_once("::")?;
+                    (!fn_name.is_empty() && !tail.is_empty())
+                        .then_some(Self::McdcFn { fn_name, rest: tail })
+                } else if let Some(rule_rest) = rest.strip_prefix("rule::") {
+                    let (machine, tail) = rule_rest.split_once("::")?;
+                    (!machine.is_empty() && !tail.is_empty())
+                        .then_some(Self::McdcRule { machine, rest: tail })
+                } else {
+                    None
+                }
+            }
+            "non_vacuous" => {
+                if let Some(fn_name) = rest.strip_prefix("fn::") {
+                    (!fn_name.is_empty()).then_some(Self::NonVacuousFn { fn_name })
+                } else if let Some(rule_rest) = rest.strip_prefix("rule::") {
+                    let (machine, tail) = rule_rest.split_once("::")?;
+                    (!machine.is_empty() && !tail.is_empty())
+                        .then_some(Self::NonVacuousRule { machine, rest: tail })
+                } else {
+                    None
+                }
+            }
+            "effect" => {
+                let (effect, op) = rest.split_once("::")?;
+                (!effect.is_empty() && !op.is_empty()).then_some(Self::Effect { effect, op })
+            }
+            "law_antecedent" => Some(Self::LawAntecedent { law: rest }),
+            "grammar_parse" => {
+                let (grammar, prod) = rest.split_once("::")?;
+                (!grammar.is_empty() && !prod.is_empty())
+                    .then_some(Self::GrammarParse { grammar, prod })
+            }
+            "grammar_unparse" => {
+                let (grammar, prod) = rest.split_once("::")?;
+                (!grammar.is_empty() && !prod.is_empty())
+                    .then_some(Self::GrammarUnparse { grammar, prod })
+            }
+            "syntax_path" => {
+                let (parent, child) = rest.split_once("->")?;
+                (!parent.is_empty() && !child.is_empty())
+                    .then_some(Self::SyntaxPath { parent, child })
+            }
+            "syntax_slot" => {
+                let (lhs, child) = rest.split_once("->")?;
+                let (parent, slot_s) = lhs.rsplit_once('#')?;
+                let slot = slot_s.parse::<usize>().ok()?;
+                (!parent.is_empty() && !child.is_empty()).then_some(Self::SyntaxSlot {
+                    parent,
+                    slot,
+                    child,
+                })
+            }
+            "lr_non_assoc" => {
+                let (grammar, op) = rest.split_once("::")?;
+                (!grammar.is_empty() && !op.is_empty()).then_some(Self::LrNonAssoc { grammar, op })
+            }
+            "lr_error" => {
+                let (grammar, nonterm) = rest.split_once("::")?;
+                (!grammar.is_empty() && !nonterm.is_empty())
+                    .then_some(Self::LrError { grammar, nonterm })
+            }
+            "lex_prefix" => {
+                let (grammar, token) = rest.split_once("::")?;
+                (!grammar.is_empty() && !token.is_empty())
+                    .then_some(Self::LexPrefix { grammar, token })
+            }
+            "tok_boundary" => {
+                let (grammar, tail) = rest.split_once("::")?;
+                (!grammar.is_empty() && !tail.is_empty())
+                    .then_some(Self::TokBoundary { grammar, rest: tail })
+            }
+            "fmt_2d" => {
+                let (directive, tail) = rest.split_once("::")?;
+                (!directive.is_empty() && !tail.is_empty())
+                    .then_some(Self::Fmt2d { directive, rest: tail })
+            }
+            _ => {
+                // Multi-projection formatter mode-qualified `fmt_2d` obligation IDs:
+                // `<mode>::fmt_2d::<directive>::<trivia_shape>`.
+                let (mode_prefix, after) = id.split_once("::fmt_2d::")?;
+                if mode_prefix != "kayo-dsl-fmt" && !mode_prefix.starts_with("grammar:") {
+                    return None;
+                }
+                let (directive, tail) = after.split_once("::")?;
+                (!directive.is_empty() && !tail.is_empty())
+                    .then_some(Self::Fmt2d { directive, rest: tail })
+            }
+        }
+    }
+
+    /// Splits a grammar production key (`"G::Enum::Variant"`, `"G::NT"`, or `"NT"`) into
+    /// `(grammar_or_head, ast_enum_or_nt, variant)`.
+    #[must_use]
+    pub fn split_grammar_prod(side: &'a str) -> (&'a str, Option<&'a str>, Option<&'a str>) {
+        if let Some((g, after)) = side.split_once("::") {
+            if let Some((ty, var)) = after.split_once("::") {
+                (g, Some(ty), Some(var))
+            } else {
+                (g, Some(after), None)
+            }
+        } else {
+            (side, None, None)
+        }
+    }
+}
+
 /// Controls whether intra-function `match` arms & `if` branches are advisory, strict, or disabled.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -722,8 +1078,6 @@ impl CoverageSchema {
                             grammar_parse_obligations.push(format!("grammar_parse::{prod}"));
                         }
                         GrammarRhs::BracketVar(_) => {
-                            let prod = grammar_rule_key(&g.name, &nt.name, r);
-                            grammar_parse_obligations.push(format!("grammar_parse::{prod}"));
                             for item in &r.items {
                                 if let Some(child_nt) = grammar_item_nonterm(item, &nt.name)
                                     && child_nt != nt.name
@@ -761,6 +1115,16 @@ impl CoverageSchema {
                 }
             }
             let nt_names: BTreeSet<&str> = g.nonterms.iter().map(|n| n.name.as_str()).collect();
+            let prec_prods: BTreeSet<String> = g
+                .nonterms
+                .iter()
+                .flat_map(|nt| {
+                    nt.rules
+                        .iter()
+                        .filter(|r| !matches!(r.rhs, GrammarRhs::BracketVar(_)) && r.level > 0)
+                        .map(move |r| grammar_rule_key(&g.name, &nt.name, r))
+                })
+                .collect();
             for nt in &g.nonterms {
                 for r in &nt.rules {
                     // Skip `BracketVar` (`::pass`) rules: they are transitively collapsed into
@@ -770,6 +1134,7 @@ impl CoverageSchema {
                     }
                     let parent_prod = grammar_rule_key(&g.name, &nt.name, r);
                     let mut nt_slot = 0usize;
+                    let mut slot_children: Vec<(usize, &BTreeSet<String>)> = Vec::new();
                     for item in &r.items {
                         let lowers_to_nt = match item {
                             GrammarItem::NonTerm(_) => true,
@@ -790,14 +1155,40 @@ impl CoverageSchema {
                             for child_prod in children {
                                 syntax_paths_set
                                     .insert((parent_prod.clone(), child_prod.clone()));
-                                syntax_slots_set.insert((
-                                    parent_prod.clone(),
-                                    nt_slot,
-                                    child_prod.clone(),
-                                ));
                             }
+                            slot_children.push((nt_slot, children));
                         }
                         nt_slot += 1;
+                    }
+                    // Emit `syntax_slot` ONLY for genuinely disambiguating multi-slot pairs where
+                    // ≥ 2 distinct slots of `parent_prod` can produce `child_prod` (single-slot
+                    // and disjoint-slot pairs are already uniquely identified by `syntax_path`).
+                    // For precedence-bearing parents (`r.level > 0`), focus on precedence-
+                    // interaction children (`prec_prods`) to prevent quadratic atomic-leaf blowup.
+                    if slot_children.len() >= 2 {
+                        let mut child_slot_counts: BTreeMap<&str, usize> = BTreeMap::new();
+                        for (_, children) in &slot_children {
+                            for child_prod in *children {
+                                *child_slot_counts.entry(child_prod.as_str()).or_default() += 1;
+                            }
+                        }
+                        for (slot_idx, children) in slot_children {
+                            for child_prod in children {
+                                let ambiguous = child_slot_counts
+                                    .get(child_prod.as_str())
+                                    .copied()
+                                    .unwrap_or(0)
+                                    >= 2;
+                                let prec_ok = r.level == 0 || prec_prods.contains(child_prod);
+                                if ambiguous && prec_ok {
+                                    syntax_slots_set.insert((
+                                        parent_prod.clone(),
+                                        slot_idx,
+                                        child_prod.clone(),
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -806,8 +1197,8 @@ impl CoverageSchema {
                 for key in rt.non_assoc_conflict_keys() {
                     grammar_negatives_set.insert(format!("lr_non_assoc::{}::{key}", g.name));
                 }
-                for nt in &g.nonterms {
-                    grammar_negatives_set.insert(format!("lr_error::{}::{}", g.name, nt.name));
+                for nt_name in rt.reachable_lr_error_nt_classes() {
+                    grammar_negatives_set.insert(format!("lr_error::{}::{nt_name}", g.name));
                 }
                 for tok_name in rt.non_accepting_prefix_tokens() {
                     grammar_negatives_set.insert(format!("lex_prefix::{}::{tok_name}", g.name));
@@ -825,12 +1216,12 @@ impl CoverageSchema {
         let mut guard_index = BTreeMap::new();
         let mut push_guard = |key: String, expr: &Expr| {
             let atoms = extract_guard_atoms(expr);
-            if atoms.is_empty() || atoms.len() > MAX_MCDC_ATOMS {
+            if atoms.is_empty() {
                 return;
             }
             let id = u32::try_from(guards.len()).unwrap_or(u32::MAX);
             let non_vacuous_id = format!("non_vacuous::{key}");
-            let mcdc_ids = if atoms.len() >= 2 {
+            let mcdc_ids = if atoms.len() >= 2 && atoms.len() <= MAX_MCDC_ATOMS {
                 (0..atoms.len())
                     .map(|i| format!("mcdc::{key}::atom_{i}"))
                     .collect()
@@ -1233,13 +1624,24 @@ impl CoverageSchema {
             }
         }
         if cfg.bits_pairs.effective_depth(cfg.depth) >= 2 {
-            let iter = self.static_bits_pairs.iter();
-            let capped = match cfg.bits_pairs.max_obligations {
-                Some(cap) => iter.take(cap),
-                None => iter.take(usize::MAX),
-            };
-            for bp in capped {
+            let mut count = 0usize;
+            for bp in &self.static_bits_pairs {
+                let fn_name = bp
+                    .strip_prefix("bits::")
+                    .and_then(|rest| rest.split('#').next())
+                    .unwrap_or(bp.as_str());
+                if !cfg.bits_pairs.includes_target(fn_name) {
+                    continue;
+                }
+                if cfg
+                    .bits_pairs
+                    .max_obligations
+                    .is_some_and(|cap| count >= cap)
+                {
+                    break;
+                }
                 out.insert(bp.clone());
+                count += 1;
             }
         }
         out
@@ -1458,19 +1860,39 @@ impl RichCoverageCollector {
         self.syntax_paths_hit.insert((parent_prod, child_prod));
     }
 
-    /// Records a slot-aware Tribble grammar nesting `(parent_prod, rhs_slot, child_prod)`.
+    /// Records a slot-aware Tribble grammar nesting `(parent_prod, rhs_slot, child_prod)`
+    /// iff it belongs to `schema.static_syntax_slots` (preserving exact `CoreEval` == Native parity).
     pub fn record_syntax_slot(&mut self, parent_prod: String, rhs_slot: usize, child_prod: String) {
-        self.syntax_slots_hit.insert((parent_prod, rhs_slot, child_prod));
+        let key = (parent_prod, rhs_slot, child_prod);
+        if self.schema.static_syntax_slots.binary_search(&key).is_ok() {
+            self.syntax_slots_hit.insert(key);
+        }
     }
 
-    /// Records a grammar/lexer negative obligation hit (`lr_non_assoc::`, `lr_error::`, `lex_prefix::`).
+    /// Records a grammar/lexer negative obligation hit (`lr_non_assoc::`, `lr_error::`, `lex_prefix::`)
+    /// iff it belongs to `schema.static_grammar_negatives` (preserving exact `CoreEval` == Native parity).
     pub fn record_grammar_negative(&mut self, obligation_id: String) {
-        self.grammar_negatives_hit.insert(obligation_id);
+        if self
+            .schema
+            .static_grammar_negatives
+            .binary_search(&obligation_id)
+            .is_ok()
+        {
+            self.grammar_negatives_hit.insert(obligation_id);
+        }
     }
 
-    /// Records a lexer DFA boundary obligation hit (`tok_boundary::...`).
+    /// Records a lexer DFA boundary obligation hit (`tok_boundary::...`)
+    /// iff it belongs to `schema.static_lexer_boundaries` (preserving exact `CoreEval` == Native parity).
     pub fn record_lexer_boundary(&mut self, obligation_id: String) {
-        self.lexer_boundaries_hit.insert(obligation_id);
+        if self
+            .schema
+            .static_lexer_boundaries
+            .binary_search(&obligation_id)
+            .is_ok()
+        {
+            self.lexer_boundaries_hit.insert(obligation_id);
+        }
     }
 
     /// Materializes a pure, `Send + Sync + Serialize + Deserialize` [`RichCaseCoverage`] snapshot.
@@ -1897,12 +2319,12 @@ impl RichCaseCoverage {
     }
 }
 
-/// Counts atomic boolean conditions in a guard expression (recursing only through `&&`, `||`, `!`).
+/// Counts atomic boolean conditions in a guard expression (recursing through `&&`, `||`, `==>`, `!`).
 #[must_use]
 pub fn count_guard_atoms(e: &Expr) -> usize {
     match e {
         Expr::Binary {
-            op: BinOp::And | BinOp::Or,
+            op: BinOp::And | BinOp::Or | BinOp::Implies,
             lhs,
             rhs,
             ..
@@ -1917,13 +2339,13 @@ pub fn count_guard_atoms(e: &Expr) -> usize {
 }
 
 /// Extracts concise human-readable atomic condition labels for a boolean guard expression
-/// (left-to-right short-circuit order, recursing only through `&&`, `||`, `!`).
+/// (left-to-right short-circuit order, recursing through `&&`, `||`, `==>`, `!`).
 #[must_use]
 pub fn extract_guard_atoms(e: &Expr) -> Vec<String> {
     fn walk(e: &Expr, out: &mut Vec<String>) {
         match e {
             Expr::Binary {
-                op: BinOp::And | BinOp::Or,
+                op: BinOp::And | BinOp::Or | BinOp::Implies,
                 lhs,
                 rhs,
                 ..
@@ -1998,39 +2420,52 @@ const fn bin_op_sym(op: BinOp) -> &'static str {
     }
 }
 
+/// Bit flag in packed guard MC/DC vectors marking a vacuous top-level implication evaluation
+/// (`false ==> ...`), which evaluates to `true` for control flow and MC/DC but does NOT satisfy
+/// `non_vacuous::`.
+pub const GUARD_VACUOUS_BIT: u64 = 1u64 << 33;
+
 /// Packs `(atom_count, atom_bits, decision)` into one lossless `u64` observation vector.
 ///
 /// Layout:
 /// - Bit `0`: overall guard decision (`1` = `true`, `0` = `false`).
 /// - Bits `1 + 2*i ..= 2 + 2*i` (`0 <= i < 16`): tri-state for atom `i` (`0` = short-circuited `X`,
 ///   `1` = `false`, `2` = `true`).
-/// - Bits `56..64`: `atom_count` (`1..=16`).
+/// - Bit `33`: [`GUARD_VACUOUS_BIT`] (`1` iff top-level implication vacuously short-circuited).
+/// - Bits `56..64`: `atom_count` (`0..=16`; `0` for `> 16`-atom guards tracking non-vacuity only).
 #[must_use]
 pub const fn pack_guard_mcdc(atom_count: usize, atom_bits: u64, decision: bool) -> u64 {
     let capped = if atom_count > MAX_MCDC_ATOMS {
-        MAX_MCDC_ATOMS
+        0
     } else {
         atom_count
     };
     ((capped as u64) << 56) | (atom_bits & 0x00FF_FFFF_FFFF_FFFE) | (decision as u64)
 }
 
-/// Returns `true` iff at least one observed guard evaluation returned `true` (non-vacuous).
+/// Returns `true` iff at least one non-vacuous observed guard evaluation returned `true`.
 #[must_use]
 pub fn guard_decision_true_observed(vectors: &BTreeSet<u64>) -> bool {
-    vectors.iter().any(|&v| (v & 1) == 1)
+    vectors
+        .iter()
+        .any(|&v| (v & 1) == 1 && (v & GUARD_VACUOUS_BIT) == 0)
 }
 
 /// Short-circuit masking / unique-cause MC/DC independence check (Hayhurst NASA TM-2001-210876 /
-/// DO-178C / LLVM 18): returns `true` iff `vectors` contains a pair `(v1, v2)` where:
+/// Returns a canonical independence pair `(v1, v2)` witnessing unique-cause/masking MC/DC
+/// coverage of `atom_idx` (DO-178C / LLVM 18), or `None` if no pair exists in `vectors`:
 /// 1. Overall decision flipped (`d1 != d2`),
 /// 2. Atom `atom_idx` evaluated to opposite truth values in `v1` and `v2` (neither short-circuited),
 /// 3. Every other atom `j != atom_idx` either took the same value or was short-circuited (`0`) in
 ///    at least one of the two evaluations.
 #[must_use]
-pub fn mcdc_atom_covered(vectors: &BTreeSet<u64>, atom_count: usize, atom_idx: usize) -> bool {
+pub fn mcdc_atom_witness_vectors(
+    vectors: &BTreeSet<u64>,
+    atom_count: usize,
+    atom_idx: usize,
+) -> Option<(u64, u64)> {
     if atom_idx >= atom_count || atom_count > MAX_MCDC_ATOMS {
-        return false;
+        return None;
     }
     let shift = 1 + 2 * atom_idx;
     for &v1 in vectors {
@@ -2062,11 +2497,18 @@ pub fn mcdc_atom_covered(vectors: &BTreeSet<u64>, atom_count: usize, atom_idx: u
                 }
             }
             if compatible {
-                return true;
+                return Some((v1, v2));
             }
         }
     }
-    false
+    None
+}
+
+/// Checks whether a guard atom at `atom_idx` has achieved Unique-Cause / Masking MC/DC (standard
+/// DO-178C / LLVM 18).
+#[must_use]
+pub fn mcdc_atom_covered(vectors: &BTreeSet<u64>, atom_count: usize, atom_idx: usize) -> bool {
+    mcdc_atom_witness_vectors(vectors, atom_count, atom_idx).is_some()
 }
 
 fn state_pat_name(sp: &StatePat) -> String {
@@ -2273,187 +2715,29 @@ fn grammar_item_nonterm<'a>(item: &'a GrammarItem, enclosing_nt: &'a str) -> Opt
 }
 
 fn collect_expr_callees(expr: &Expr, out: &mut BTreeSet<String>) {
-    match expr {
-        Expr::Call { target, args, .. } => {
-            match target {
-                CalleeTarget::Fn(name) => {
-                    out.insert(name.clone());
-                }
-                CalleeTarget::Mapping { mapping, dir } => {
-                    out.insert(format!("{mapping}{}", dir.suffix()));
-                }
-                _ => {}
+    if let Expr::Call { target, .. } = expr {
+        match target {
+            CalleeTarget::Fn(name) => {
+                out.insert(name.clone());
             }
-            for a in args {
-                collect_expr_callees(a, out);
+            CalleeTarget::Mapping { mapping, dir } => {
+                out.insert(format!("{mapping}{}", dir.suffix()));
             }
+            _ => {}
         }
-        Expr::Let { value, body, .. } => {
-            collect_expr_callees(value, out);
-            collect_expr_callees(body, out);
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            collect_expr_callees(cond, out);
-            collect_expr_callees(then_br, out);
-            collect_expr_callees(else_br, out);
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            collect_expr_callees(scrutinee, out);
-            for (_, b) in arms {
-                collect_expr_callees(b, out);
-            }
-        }
-        Expr::Try(e, _, _)
-        | Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::Unary { expr: e, .. }
-        | Expr::Field { base: e, .. }
-        | Expr::Coerce { value: e, .. }
-        | Expr::IsPat { expr: e, .. } => collect_expr_callees(e, out),
-        Expr::Tuple(a, b, _)
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::ListCons { head: a, tail: b, .. } => {
-            collect_expr_callees(a, out);
-            collect_expr_callees(b, out);
-        }
-        Expr::List(es, _) | Expr::QualCall { args: Some(es), .. } => {
-            for e in es {
-                collect_expr_callees(e, out);
-            }
-        }
-        Expr::MethodCall { base, args, .. } => {
-            collect_expr_callees(base, out);
-            for a in args {
-                collect_expr_callees(a, out);
-            }
-        }
-        Expr::StructLit { base, fields, .. } => {
-            if let Some(b) = base {
-                collect_expr_callees(b, out);
-            }
-            for (_, e) in fields {
-                collect_expr_callees(e, out);
-            }
-        }
-        Expr::CtorStruct { fields, .. } => {
-            for (_, e) in fields {
-                collect_expr_callees(e, out);
-            }
-        }
-        Expr::ListFold {
-            list, init, body, ..
-        } => {
-            collect_expr_callees(list, out);
-            collect_expr_callees(init, out);
-            collect_expr_callees(body, out);
-        }
-        Expr::Assert { cond, rest, .. } => {
-            collect_expr_callees(cond, out);
-            if let Some(r) = rest {
-                collect_expr_callees(r, out);
-            }
-        }
-        Expr::Quantifier { pred, .. } => collect_expr_callees(pred, out),
-        _ => {}
     }
+    crate::lang::core_ir::for_each_child(expr, &mut |child| collect_expr_callees(child, out));
 }
 
 fn collect_expr_hooks(expr: &Expr, out: &mut BTreeSet<(String, String)>) {
-    match expr {
-        Expr::QualCall { target, args, .. } => {
-            if let QualTarget::Hook { effect, op } = target {
-                out.insert((effect.clone(), op.clone()));
-            }
-            if let Some(es) = args {
-                for e in es {
-                    collect_expr_hooks(e, out);
-                }
-            }
-        }
-        Expr::Call { args, .. } | Expr::List(args, _) => {
-            for a in args {
-                collect_expr_hooks(a, out);
-            }
-        }
-        Expr::Let { value, body, .. } => {
-            collect_expr_hooks(value, out);
-            collect_expr_hooks(body, out);
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            collect_expr_hooks(cond, out);
-            collect_expr_hooks(then_br, out);
-            collect_expr_hooks(else_br, out);
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            collect_expr_hooks(scrutinee, out);
-            for (_, b) in arms {
-                collect_expr_hooks(b, out);
-            }
-        }
-        Expr::Try(e, _, _)
-        | Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::Unary { expr: e, .. }
-        | Expr::Field { base: e, .. }
-        | Expr::Coerce { value: e, .. }
-        | Expr::IsPat { expr: e, .. } => collect_expr_hooks(e, out),
-        Expr::Tuple(a, b, _)
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::ListCons { head: a, tail: b, .. } => {
-            collect_expr_hooks(a, out);
-            collect_expr_hooks(b, out);
-        }
-        Expr::MethodCall { base, args, .. } => {
-            collect_expr_hooks(base, out);
-            for a in args {
-                collect_expr_hooks(a, out);
-            }
-        }
-        Expr::StructLit { base, fields, .. } => {
-            if let Some(b) = base {
-                collect_expr_hooks(b, out);
-            }
-            for (_, e) in fields {
-                collect_expr_hooks(e, out);
-            }
-        }
-        Expr::CtorStruct { fields, .. } => {
-            for (_, e) in fields {
-                collect_expr_hooks(e, out);
-            }
-        }
-        Expr::ListFold {
-            list, init, body, ..
-        } => {
-            collect_expr_hooks(list, out);
-            collect_expr_hooks(init, out);
-            collect_expr_hooks(body, out);
-        }
-        Expr::Assert { cond, rest, .. } => {
-            collect_expr_hooks(cond, out);
-            if let Some(r) = rest {
-                collect_expr_hooks(r, out);
-            }
-        }
-        Expr::Quantifier { pred, .. } => collect_expr_hooks(pred, out),
-        _ => {}
+    if let Expr::QualCall {
+        target: QualTarget::Hook { effect, op },
+        ..
+    } = expr
+    {
+        out.insert((effect.clone(), op.clone()));
     }
+    crate::lang::core_ir::for_each_child(expr, &mut |child| collect_expr_hooks(child, out));
 }
 
 /// Checks whether a machine has any rule whose guards/updates touch non-scalar tapes, used by

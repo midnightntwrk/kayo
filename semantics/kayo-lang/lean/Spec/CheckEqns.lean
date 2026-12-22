@@ -21,3 +21,8 @@ public import Spec.CheckEqns16
 public import Spec.CheckEqns17
 public import Spec.CheckEqns18
 public import Spec.CheckEqns19
+public import Spec.CheckEqns20
+public import Spec.CheckEqns21
+public import Spec.CheckEqns22
+public import Spec.CheckEqns23
+public import Spec.CheckEqns24

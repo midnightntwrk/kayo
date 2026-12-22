@@ -1,0 +1,3 @@
+core1
+struct S [] [(x Int)]
+test t (S record S _ (123 (Int num 1)))

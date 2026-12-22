@@ -157,7 +157,7 @@ pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'
                 let mut recorded_prefix = false;
                 if let Some(rest) = src.get(fail_pos..)
                     && let Some(tok_name) =
-                        crate::lang::cst_runtime::grammar_classify_lex_prefix(g, rest)
+                        crate::lang::cst_runtime::grammar_classify_lex_prefix(g, state, rest)
                 {
                     rc.borrow_mut()
                         .record_grammar_negative(format!("lex_prefix::{}::{tok_name}", g.name));
@@ -173,25 +173,13 @@ pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'
             }
             return None;
         };
-        if let Some(rc) = &w.rich_cov {
-            if tok_start > byte_pos
-                && let Some(trivia) = src.get(byte_pos..tok_start)
-            {
-                let mut cov = rc.borrow_mut();
-                for bkey in crate::lang::cst_runtime::grammar_detect_ws_comment_overlaps(g, trivia)
-                {
-                    cov.record_lexer_boundary(bkey);
-                }
-            }
-            if let Some(prev) = &prev_tok
-                && !lookahead_text.is_empty()
-                && let Some(hkey) = crate::lang::cst_runtime::grammar_detect_merge_hazard_boundary(
-                    g,
-                    prev,
-                    &lookahead_text,
-                )
-            {
-                rc.borrow_mut().record_lexer_boundary(hkey);
+        if let Some(rc) = &w.rich_cov
+            && tok_start > byte_pos
+            && let Some(trivia) = src.get(byte_pos..tok_start)
+        {
+            let mut cov = rc.borrow_mut();
+            for bkey in crate::lang::cst_runtime::grammar_detect_ws_comment_overlaps(g, trivia) {
+                cov.record_lexer_boundary(bkey);
             }
         }
 
@@ -206,6 +194,17 @@ pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'
         };
         match act {
             LrAction::Shift(next_state) => {
+                if let Some(rc) = &w.rich_cov
+                    && let Some(prev) = &prev_tok
+                    && !lookahead_text.is_empty()
+                    && let Some(hkey) = crate::lang::cst_runtime::grammar_detect_merge_hazard_boundary(
+                        g,
+                        prev,
+                        &lookahead_text,
+                    )
+                {
+                    rc.borrow_mut().record_lexer_boundary(hkey);
+                }
                 let tok_val = token_val_for_term(g, &table, lookahead_tid, &lookahead_text)?;
                 if !lookahead_text.is_empty() {
                     prev_tok = Some(lookahead_text);
@@ -413,7 +412,7 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
                 } else {
                     if let Some(rc) = &w.rich_cov {
                         if let Some(tok_name) =
-                            crate::lang::cst_runtime::grammar_classify_lex_prefix(g, &cur)
+                            crate::lang::cst_runtime::grammar_classify_lex_prefix(g, state, &cur)
                         {
                             rc.borrow_mut().record_grammar_negative(format!(
                                 "lex_prefix::{}::{tok_name}",

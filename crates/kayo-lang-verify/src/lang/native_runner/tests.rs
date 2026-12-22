@@ -391,6 +391,167 @@ fn coverage_for_machine_rollbacks_effects_and_distinct_runs() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end CoreEval vs Native run_handled isolation for both MTrace::<input_rule> and typestate handle resume()"
+)]
+fn nested_trace_input_rule_preserves_enclosing_run_handled_rule_windows() {
+    let core = elaborate_spec(
+        r"
+        machine M2 {
+            tapes { y: Int, }
+            rule go() { y: v => v + 1, }
+        }
+        machine M1 {
+            states { Init, Wait, terminal Done }
+            tapes { x: Int, }
+            rule r1: Init -> Wait { x: v => v + 1, }
+            rule step(d: Int): Wait -> Done { x: v => v + d, }
+        }
+        test t_nested {
+            let tr = M1::run({ x: 10 }) handle {
+                Wait => step(M2::init({ y: 5 }).go().last.tapes.y),
+            };
+            tr.last.tapes.x == 17
+        }
+    ",
+    )
+    .expect("nested_core");
+    let (_, expected) =
+        crate::lang::core_eval::eval_program_with_rich_coverage(&core, &BTreeMap::new());
+    assert!(
+        expected.rule_windows_hit.contains("rule_win::M1::r1->step"),
+        "expected rule_win::M1::r1->step in CoreEval: {:?}",
+        expected.rule_windows_hit
+    );
+    let (lib, slots) = emit_coverage_lib(&core);
+    let root = scratch();
+    compile(
+        root.path(),
+        &lib,
+        r#"
+        fn main() {
+            let hooks = spec::__KayoHooks::default();
+            let tapes = spec::M1Tapes { x: std::sync::Arc::new(spec::KayoInt::from(10i128)) };
+            let tr = spec::M1Trace::run_handled(tapes, hooks.clone(), |t, st, h| {
+                if matches!(st, spec::M1State::Wait) {
+                    let m2 = spec::M2Trace::init(
+                        spec::M2Tapes { y: std::sync::Arc::new(spec::KayoInt::from(5i128)) },
+                        h.clone(),
+                    )
+                    .go()
+                    .unwrap();
+                    let d = (*m2.steps().last().unwrap().tapes.y).clone();
+                    spec::__kayo_input_M1_step(t, st, d, h)
+                } else {
+                    Ok(None)
+                }
+            })
+            .unwrap();
+            assert_eq!(*tr.steps().last().unwrap().tapes.x, spec::KayoInt::from(17i128));
+            for (i, n) in spec::__cov::take() { println!("H:[{i},{n}]"); }
+            for (g, v) in spec::__cov::take_mcdc() { println!("M:[{g},{v}]"); }
+        }
+    "#,
+    )
+    .expect("compile nested machine");
+    let out = ProcessSpec::new(root.path().join("runner"))
+        .run()
+        .expect("nested runner");
+    assert!(out.success(), "{}", out.stderr_lossy());
+    let mut hits = Vec::new();
+    let mut mcdc = Vec::new();
+    for line in out.stdout_lossy().lines() {
+        if let Some(rest) = line.strip_prefix("H:") {
+            hits.push(serde_json::from_str(rest).expect("hit"));
+        } else if let Some(rest) = line.strip_prefix("M:") {
+            mcdc.push(serde_json::from_str(rest).expect("mcdc"));
+        }
+    }
+    let actual = slots.decode(hits, mcdc).expect("slots");
+    assert_eq!(
+        actual.rule_windows_hit, expected.rule_windows_hit,
+        "Native MTrace::<input_rule> must not corrupt enclosing run_handled rule_windows"
+    );
+    assert_eq!(actual, expected);
+
+    // Round 10 Lens B P0-1: typestate handle `M1Init::init(...).resume()` must record its own
+    // `rule_windows` standalone AND stay isolated when nested inside another machine's run_handled.
+    let ts_core = elaborate_spec(
+        r"
+        machine M2 {
+            states { S0, S1, terminal S2 }
+            tapes { y: Int, }
+            rule a: S0 -> S1 { y: v => v + 1, }
+            rule b: S1 -> S2 { y: v => v + 2, }
+        }
+        machine M1 {
+            states { Init, Wait, terminal Done }
+            tapes { x: Int, }
+            rule r1: Init -> Wait { x: v => v + 1, }
+            rule step(d: Int): Wait -> Done { x: v => v + d, }
+        }
+        test t { true }
+    ",
+    )
+    .expect("ts_core");
+    let (ts_lib, ts_slots) = emit_coverage_lib(&ts_core);
+    let ts_root = scratch();
+    compile(
+        ts_root.path(),
+        &ts_lib,
+        r#"
+        fn main() {
+            let hooks = spec::__KayoHooks::default();
+            let tapes = spec::M1Tapes { x: std::sync::Arc::new(spec::KayoInt::from(10i128)) };
+            let _ = spec::M1Trace::run_handled(tapes, hooks.clone(), |t, st, h| {
+                if matches!(st, spec::M1State::Wait) {
+                    let yld = spec::M2S0::init(spec::M2Tapes {
+                        y: std::sync::Arc::new(spec::KayoInt::from(5i128)),
+                    })
+                    .resume();
+                    let d = match yld {
+                        spec::M2Yield::S2(s2) => (*s2.tapes.y).clone(),
+                        _ => panic!("expected M2Yield::S2"),
+                    };
+                    spec::__kayo_input_M1_step(t, st, d, h)
+                } else {
+                    Ok(None)
+                }
+            })
+            .unwrap();
+            for (i, n) in spec::__cov::take() { println!("H:[{i},{n}]"); }
+            for (g, v) in spec::__cov::take_mcdc() { println!("M:[{g},{v}]"); }
+        }
+    "#,
+    )
+    .expect("compile typestate resume");
+    let ts_out = ProcessSpec::new(ts_root.path().join("runner"))
+        .run()
+        .expect("typestate runner");
+    assert!(ts_out.success(), "{}", ts_out.stderr_lossy());
+    let mut ts_hits = Vec::new();
+    let mut ts_mcdc = Vec::new();
+    for line in ts_out.stdout_lossy().lines() {
+        if let Some(rest) = line.strip_prefix("H:") {
+            ts_hits.push(serde_json::from_str(rest).expect("hit"));
+        } else if let Some(rest) = line.strip_prefix("M:") {
+            ts_mcdc.push(serde_json::from_str(rest).expect("mcdc"));
+        }
+    }
+    let ts_cov = ts_slots
+        .decode(ts_hits, ts_mcdc)
+        .expect("typestate resume nested in run_handled must produce valid same-machine slots");
+    assert!(
+        ts_cov.rule_windows_hit.contains("rule_win::M1::r1->step")
+            && ts_cov.rule_windows_hit.contains("rule_win::M2::a->b")
+            && ts_cov.rule_windows_hit.len() == 2,
+        "expected exact windows {{M1::r1->step, M2::a->b}}, got {:?}",
+        ts_cov.rule_windows_hit
+    );
+}
+
+#[test]
 fn schemata_reuse_only_matching_variants_and_leave_production_clean() {
     use crate::lang::backend::{Backend as _, native::NativeBackend};
 

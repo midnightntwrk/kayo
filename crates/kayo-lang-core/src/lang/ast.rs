@@ -2140,3 +2140,182 @@ fn stamp_program_node_ids(program: &mut Program, start_id: u32, only_missing: bo
         s.expr(&mut t.body);
     }
 }
+
+/// Visits every direct subexpression of a surface AST [`Expr`].
+///
+/// Exhaustive (zero wildcard arm): adding a new `ast::Expr` variant forces a compile error here
+/// instead of silently skipping child expressions in walkers.
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive traversal over every surface ast::Expr variant without a wildcard arm"
+)]
+pub fn for_each_expr_child(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
+    match expr {
+        Expr::Unconstrained(..)
+        | Expr::Unit(_)
+        | Expr::Int(_, _)
+        | Expr::BigInt(_, _)
+        | Expr::Float(_, _)
+        | Expr::Bool(_, _)
+        | Expr::Str(_, _)
+        | Expr::Var(_, _)
+        | Expr::None(_) => {}
+        Expr::QualCall { args, .. } => {
+            if let Some(xs) = args {
+                for x in xs {
+                    f(x);
+                }
+            }
+        }
+        Expr::MachineInit {
+            fields, hook_binds, ..
+        } => {
+            for (_, v) in fields {
+                f(v);
+            }
+            for hb in hook_binds {
+                for a in &hb.args {
+                    f(a);
+                }
+                f(&hb.result);
+            }
+        }
+        Expr::MachineRun {
+            fields,
+            handle_arms,
+            hook_binds,
+            ..
+        } => {
+            for (_, v) in fields {
+                f(v);
+            }
+            for a in handle_arms {
+                f(&a.arg);
+            }
+            for hb in hook_binds {
+                for a in &hb.args {
+                    f(a);
+                }
+                f(&hb.result);
+            }
+        }
+        Expr::Pipe { lhs: a, rhs: b, .. }
+        | Expr::Tuple(a, b, _, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons {
+            head: a, tail: b, ..
+        }
+        | Expr::Let {
+            value: a, body: b, ..
+        } => {
+            f(a);
+            f(b);
+        }
+        Expr::TupleList(es, _) | Expr::List(es, _) | Expr::Call { args: es, .. } => {
+            for e in es {
+                f(e);
+            }
+        }
+        Expr::Forall { pred: x, .. }
+        | Expr::Exists { pred: x, .. }
+        | Expr::Some(x, _)
+        | Expr::Ok(x, _)
+        | Expr::Err(x, _)
+        | Expr::Field { base: x, .. }
+        | Expr::Try(x, _)
+        | Expr::Unary { expr: x, .. }
+        | Expr::IsPat { expr: x, .. }
+        | Expr::Discard(x, _)
+        | Expr::Lambda { body: x, .. } => f(x),
+        Expr::MethodCall { base, args, .. } => {
+            f(base);
+            for a in args {
+                f(a);
+            }
+        }
+        Expr::ListFold {
+            list: a,
+            init: b,
+            body: c,
+            ..
+        }
+        | Expr::If {
+            cond: a,
+            then_br: b,
+            else_br: c,
+            ..
+        } => {
+            f(a);
+            f(b);
+            f(c);
+        }
+        Expr::TemporalMatch {
+            trace,
+            clauses,
+            then_br,
+            else_br,
+            ..
+        } => {
+            f(trace);
+            for c in clauses {
+                match c {
+                    QueryClause::Let(_, v, _) | QueryClause::Requires(v, _) => f(v),
+                    QueryClause::RequiresForall { pred, .. } => f(pred),
+                }
+            }
+            f(then_br);
+            f(else_br);
+        }
+        Expr::CtorStruct { fields, .. } => {
+            for (_, v) in fields {
+                f(v);
+            }
+        }
+        Expr::StructLit { base, fields, .. } => {
+            if let Some(b) = base {
+                f(b);
+            }
+            for (_, v) in fields {
+                f(v);
+            }
+        }
+        Expr::Assert { cond, rest, .. } => {
+            f(cond);
+            if let Some(r) = rest {
+                f(r);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            f(scrutinee);
+            for (_, b) in arms {
+                f(b);
+            }
+        }
+        Expr::HandleEffect {
+            expr: inner,
+            handlers,
+            ..
+        } => {
+            f(inner);
+            for (_, h) in handlers {
+                f(h);
+            }
+        }
+    }
+}
+
+/// Returns `true` when `hit` holds at `expr` or any of its descendant subexpressions.
+pub fn expr_any(expr: &Expr, hit: &dyn Fn(&Expr) -> bool) -> bool {
+    if hit(expr) {
+        return true;
+    }
+    let mut found = false;
+    for_each_expr_child(expr, &mut |child| {
+        if !found && expr_any(child, hit) {
+            found = true;
+        }
+    });
+    found
+}

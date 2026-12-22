@@ -123,6 +123,7 @@ tool_deps! {
     LeanReplayKey<'_> => |_| ToolDeps::LEAN;
     LeanObligationsKey<'_> => |_| ToolDeps::LEAN.union(ToolDeps::KORE_LEAN);
     MutantKillWitnessKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
+    SchemataHuntReceiptKey => |_| ToolDeps::RUSTC;
     CaseOutcomeWitnessKey<'_> => |_| ToolDeps::NONE;
     CaseRichCoverageKey<'_> => |_| ToolDeps::NONE;
     Fmt2dCoverageKey<'_> => |_| ToolDeps::NONE;
@@ -331,7 +332,7 @@ pub struct FuzzSummaryKey<'a> {
 }
 
 impl FuzzSummaryKey<'_> {
-    namespace!("hillclimb-fuzz-summary", 3);
+    namespace!("hillclimb-fuzz-summary", 4);
 
     /// Encode the full fuzz campaign identity, naming the effective legs.
     #[must_use]
@@ -752,21 +753,26 @@ impl LeanObligationsKey<'_> {
     }
 }
 
-/// Killer hint for replay under the current eligibility checks.
+/// Killer hint and verified kill-matrix witness keyed per baseline, mutant (World-1 + World-2),
+/// leg, and corpus.
 #[derive(Clone, Copy)]
 pub struct MutantKillWitnessKey<'a> {
     /// Original World-1 digest.
     pub baseline_world1: ContentDigest,
     /// Mutated World-1 digest.
     pub mutant_world1: ContentDigest,
+    /// Mutated World-2 (`query`/`test`) digest (distinguishes curated World-2 mutations).
+    pub mutant_world2: ContentDigest,
     /// Witness leg identifier.
     pub leg: &'a str,
+    /// Content digest of the `Holds` baseline corpus (isolates corpus edits/reverts in CAS).
+    pub corpus_digest: ContentDigest,
 }
 
 impl MutantKillWitnessKey<'_> {
-    namespace!("mutant-kill-witness", 1);
+    namespace!("mutant-kill-witness", 4);
 
-    /// Encode the ordered baseline and mutant pair.
+    /// Encode the ordered baseline, mutant (World-1 + World-2), leg, and corpus digest.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
         CacheKey::from_parts(
@@ -774,10 +780,48 @@ impl MutantKillWitnessKey<'_> {
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
-                b"kayo-dsl:v1:mutant-kill-key\0",
+                b"kayo-dsl:v3:mutant-kill-key\0",
                 self.baseline_world1.as_bytes(),
                 self.mutant_world1.as_bytes(),
+                self.mutant_world2.as_bytes(),
                 self.leg.as_bytes(),
+                self.corpus_digest.as_bytes(),
+            ],
+        )
+    }
+}
+
+/// Receipt recording that native `MutantSchemata` hunting already ran for this
+/// `(baseline_world1, corpus_digest, campaign_digest, budget)` tuple, avoiding repeated warm-cache
+/// re-hunts when budget-capped, surviving, or non-native-cone mutants cannot reach `complete = true`.
+#[derive(Clone, Copy)]
+pub struct SchemataHuntReceiptKey {
+    /// Original World-1 digest.
+    pub baseline_world1: ContentDigest,
+    /// Content digest of the `Holds` baseline corpus.
+    pub corpus_digest: ContentDigest,
+    /// Ordered content digest of the campaign's mutant World-1 and World-2 digests.
+    pub campaign_digest: ContentDigest,
+    /// Secondary kill-matrix budget used during the hunt.
+    pub matrix_budget: u64,
+}
+
+impl SchemataHuntReceiptKey {
+    namespace!("schemata-hunt-receipt", 1);
+
+    /// Encode the hunt receipt identity.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &[
+                b"kayo-dsl:v1:schemata-hunt-receipt\0",
+                self.baseline_world1.as_bytes(),
+                self.corpus_digest.as_bytes(),
+                self.campaign_digest.as_bytes(),
+                &self.matrix_budget.to_le_bytes(),
             ],
         )
     }

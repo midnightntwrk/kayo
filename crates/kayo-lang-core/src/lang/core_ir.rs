@@ -607,6 +607,44 @@ impl CoreGrammar {
             _ => None,
         }
     }
+
+    /// Exhaustively checks whether two grammars can share a single Native `MutantSchemata`
+    /// dispatch table (Tier-A LALR(1) grammars with identical name, source domain, and AST type).
+    ///
+    /// Destructures every `CoreGrammar` field without `..` so adding a field forces an explicit
+    /// classification here.
+    #[must_use]
+    pub fn schemata_compatible(&self, other: &Self) -> bool {
+        let Self {
+            name: a_name,
+            source_kind: a_src,
+            ast_ty: a_ast,
+            tokens: _,
+            nonterms: _,
+            token_dfas: _,
+            lr_table: _,
+            format: _,
+            runtime_cache: _,
+        } = self;
+        let Self {
+            name: b_name,
+            source_kind: b_src,
+            ast_ty: b_ast,
+            tokens: _,
+            nonterms: _,
+            token_dfas: _,
+            lr_table: _,
+            format: _,
+            runtime_cache: _,
+        } = other;
+        a_name == b_name
+            && a_src == b_src
+            && a_ast == b_ast
+            && !self.is_data_dependent()
+            && !other.is_data_dependent()
+            && self.scanner_machine().is_none()
+            && other.scanner_machine().is_none()
+    }
 }
 
 /// Constant declaration in Core-IR.

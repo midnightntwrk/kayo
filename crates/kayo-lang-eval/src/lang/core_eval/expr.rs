@@ -1257,17 +1257,26 @@ pub(super) fn eval_guard_with_mcdc(
         return eval_expr(expr, world, env);
     };
     let atom_count = kayo_lang_core::lang::coverage::count_guard_atoms(expr);
-    if atom_count == 0 || atom_count > kayo_lang_core::lang::coverage::MAX_MCDC_ATOMS {
+    if atom_count == 0 {
         return eval_expr(expr, world, env);
     }
+    let record_atoms = atom_count <= kayo_lang_core::lang::coverage::MAX_MCDC_ATOMS;
     let mut atom_bits: u64 = 0;
     let mut next_atom: usize = 0;
-    let flow = eval_mcdc_rec(expr, world, env, &mut atom_bits, &mut next_atom);
+    let flow = eval_mcdc_rec(
+        expr,
+        world,
+        env,
+        &mut atom_bits,
+        &mut next_atom,
+        record_atoms,
+        true,
+    );
     if let EvalFlow::Ok(Val::Bool(decision)) = &flow
         && let Some(rc) = &world.rich_cov
     {
         let packed = kayo_lang_core::lang::coverage::pack_guard_mcdc(
-            atom_count,
+            if record_atoms { atom_count } else { 0 },
             atom_bits,
             *decision,
         );
@@ -1282,6 +1291,8 @@ fn eval_mcdc_rec(
     env: &mut Env,
     atom_bits: &mut u64,
     next_atom: &mut usize,
+    record_atoms: bool,
+    top_implies_pos: bool,
 ) -> EvalFlow {
     match expr {
         Expr::Binary {
@@ -1290,7 +1301,8 @@ fn eval_mcdc_rec(
             rhs,
             ..
         } => {
-            let lv = match eval_mcdc_rec(lhs, world, env, atom_bits, next_atom) {
+            let lv = match eval_mcdc_rec(lhs, world, env, atom_bits, next_atom, record_atoms, false)
+            {
                 EvalFlow::Ok(Val::Bool(b)) => b,
                 other => return other,
             };
@@ -1298,7 +1310,7 @@ fn eval_mcdc_rec(
                 *next_atom += kayo_lang_core::lang::coverage::count_guard_atoms(rhs);
                 return EvalFlow::Ok(Val::Bool(false));
             }
-            eval_mcdc_rec(rhs, world, env, atom_bits, next_atom)
+            eval_mcdc_rec(rhs, world, env, atom_bits, next_atom, record_atoms, false)
         }
         Expr::Binary {
             op: BinOp::Or,
@@ -1306,7 +1318,8 @@ fn eval_mcdc_rec(
             rhs,
             ..
         } => {
-            let lv = match eval_mcdc_rec(lhs, world, env, atom_bits, next_atom) {
+            let lv = match eval_mcdc_rec(lhs, world, env, atom_bits, next_atom, record_atoms, false)
+            {
                 EvalFlow::Ok(Val::Bool(b)) => b,
                 other => return other,
             };
@@ -1314,13 +1327,41 @@ fn eval_mcdc_rec(
                 *next_atom += kayo_lang_core::lang::coverage::count_guard_atoms(rhs);
                 return EvalFlow::Ok(Val::Bool(true));
             }
-            eval_mcdc_rec(rhs, world, env, atom_bits, next_atom)
+            eval_mcdc_rec(rhs, world, env, atom_bits, next_atom, record_atoms, false)
+        }
+        Expr::Binary {
+            op: BinOp::Implies,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lv = match eval_mcdc_rec(lhs, world, env, atom_bits, next_atom, record_atoms, false)
+            {
+                EvalFlow::Ok(Val::Bool(b)) => b,
+                other => return other,
+            };
+            if !lv {
+                *next_atom += kayo_lang_core::lang::coverage::count_guard_atoms(rhs);
+                if top_implies_pos {
+                    *atom_bits |= kayo_lang_core::lang::coverage::GUARD_VACUOUS_BIT;
+                }
+                return EvalFlow::Ok(Val::Bool(true));
+            }
+            eval_mcdc_rec(
+                rhs,
+                world,
+                env,
+                atom_bits,
+                next_atom,
+                record_atoms,
+                top_implies_pos,
+            )
         }
         Expr::Unary {
             op: UnOp::Not,
             expr: inner,
             ..
-        } => match eval_mcdc_rec(inner, world, env, atom_bits, next_atom) {
+        } => match eval_mcdc_rec(inner, world, env, atom_bits, next_atom, record_atoms, false) {
             EvalFlow::Ok(Val::Bool(b)) => EvalFlow::Ok(Val::Bool(!b)),
             other => other,
         },
@@ -1328,7 +1369,8 @@ fn eval_mcdc_rec(
             let idx = *next_atom;
             *next_atom += 1;
             let flow = eval_expr(leaf, world, env);
-            if let EvalFlow::Ok(Val::Bool(b)) = &flow
+            if record_atoms
+                && let EvalFlow::Ok(Val::Bool(b)) = &flow
                 && idx < kayo_lang_core::lang::coverage::MAX_MCDC_ATOMS
             {
                 let code: u64 = if *b { 2 } else { 1 };

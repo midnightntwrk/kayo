@@ -363,70 +363,11 @@ fn prune_terminal_pool(
 }
 
 fn expr_uses_submachine_constructs(e: &Expr) -> bool {
-    match e {
-        Expr::HandleEffect { .. } => true,
-        Expr::QualCall { ns, .. } if ns == "Pool" => true,
-        Expr::QualCall { ns, op, .. } if ns == "Map" && op == "map_step" => true,
-        Expr::Tuple(a, b, _, _)
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::ListCons {
-            head: a, tail: b, ..
-        } => expr_uses_submachine_constructs(a) || expr_uses_submachine_constructs(b),
-        Expr::Unary { expr: x, .. }
-        | Expr::Some(x, _)
-        | Expr::Ok(x, _)
-        | Expr::Err(x, _)
-        | Expr::Try(x, _)
-        | Expr::Field { base: x, .. }
-        | Expr::IsPat { expr: x, .. }
-        | Expr::Discard(x, _) => expr_uses_submachine_constructs(x),
-        Expr::Let { value, body, .. } => {
-            expr_uses_submachine_constructs(value) || expr_uses_submachine_constructs(body)
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            expr_uses_submachine_constructs(cond)
-                || expr_uses_submachine_constructs(then_br)
-                || expr_uses_submachine_constructs(else_br)
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            expr_uses_submachine_constructs(scrutinee)
-                || arms.iter().any(|(_, b)| expr_uses_submachine_constructs(b))
-        }
-        Expr::Call { args, .. }
-        | Expr::List(args, _)
-        | Expr::QualCall {
-            args: Some(args), ..
-        } => args.iter().any(expr_uses_submachine_constructs),
-        Expr::MethodCall { base, args, .. } => {
-            expr_uses_submachine_constructs(base)
-                || args.iter().any(expr_uses_submachine_constructs)
-        }
-        Expr::Lambda { body, .. } => expr_uses_submachine_constructs(body),
-        Expr::ListFold {
-            list, init, body, ..
-        } => {
-            expr_uses_submachine_constructs(list)
-                || expr_uses_submachine_constructs(init)
-                || expr_uses_submachine_constructs(body)
-        }
-        Expr::StructLit { base, fields, .. } => {
-            base.as_deref().is_some_and(expr_uses_submachine_constructs)
-                || fields
-                    .iter()
-                    .any(|(_, v)| expr_uses_submachine_constructs(v))
-        }
-        Expr::CtorStruct { fields, .. } => fields
-            .iter()
-            .any(|(_, v)| expr_uses_submachine_constructs(v)),
-        _ => false,
-    }
+    crate::lang::ast::expr_any(e, &|x| {
+        matches!(x, Expr::HandleEffect { .. })
+            || matches!(x, Expr::QualCall { ns, .. } if ns == "Pool")
+            || matches!(x, Expr::QualCall { ns, op, .. } if ns == "Map" && op == "map_step")
+    })
 }
 
 #[expect(

@@ -1892,6 +1892,8 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
         KExpr::Pipe(lhs, rhs) => match rhs {
             KExpr::Call(f, args_l) => eval_expr_eff(KExpr::Call(f, List::concat([lhs], args_l)), w, env, effs),
             KExpr::QualCall(ns, op, args_l) => eval_expr_eff(KExpr::QualCall(ns, op, List::concat([lhs], args_l)), w, env, effs),
+            KExpr::Var(f) => eval_expr_eff(KExpr::Call(f, [lhs]), w, env, effs),
+            KExpr::QualPath(ns, op) => eval_expr_eff(KExpr::QualCall(ns, op, [lhs]), w, env, effs),
             _ => (EvalFlow::Refused("type-mismatch-binop"), effs),
         },
         KExpr::And(a, b) => {

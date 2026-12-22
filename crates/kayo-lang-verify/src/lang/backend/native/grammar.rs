@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 macro_rules! packed_table_runtime {
     ($($src:tt)*) => {
         #[cfg(test)]
+        #[expect(dead_code, reason = "some runtime helpers are exercised in emitted native code")]
         mod packed_rt {
             $($src)*
         }
@@ -48,6 +49,27 @@ packed_table_runtime! {
             }
         }
         end
+    }
+
+    pub(super) fn dfa_non_accepting_walk(
+        rows: &[u32],
+        trans: &[(u8, u8, u32)],
+        accept: &[bool],
+        start: u32,
+        bytes: &[u8],
+    ) -> usize {
+        let mut state = start;
+        let mut walked = 0usize;
+        for &byte in bytes {
+            let Some(next) = dfa_step(rows, trans, state, byte) else { break; };
+            state = next;
+            walked += 1;
+        }
+        if walked > 0 && usize::try_from(state).ok().and_then(|ix| accept.get(ix)) != Some(&true) {
+            walked
+        } else {
+            0
+        }
     }
 }
 
@@ -252,7 +274,7 @@ pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     emit_token_matcher_helpers(out, g, &dfas.starts);
     emit_lex_fn(out, g);
     emit_highlight_fn(out, g);
-    emit_multi_nonterm_lr_parser(out, g, ctx, &table);
+    emit_multi_nonterm_lr_parser(out, g, ctx, &table, &dfas);
     let _ = writeln!(
         out,
         "fn __kayo_fn_{gname}_parse_str(src: String) -> Result<Option<{ast_rust}>, &'static str> {{\n    Ok(__kayo_parse_str_with_span_{gname}(&src)?.map(|(ast, _, _)| ast))\n}}\n"
@@ -467,7 +489,13 @@ fn emit_highlight_fn(out: &mut String, g: &CoreGrammar) {
     clippy::large_stack_frames,
     reason = "self-contained table-driven LALR(1) Rust codegen for multi-nonterminal grammars"
 )]
-fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, table: &LrTable) {
+fn emit_multi_nonterm_lr_parser(
+    out: &mut String,
+    g: &CoreGrammar,
+    ctx: &TypeCtx,
+    table: &LrTable,
+    dfas: &PackedDfas,
+) {
     let gname = &g.name;
     let ast = &g.ast_ty;
     let ast_rust = grammar_ast_rust_type(ast);
@@ -558,8 +586,10 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
             out,
             "fn __kayo_cov_non_assoc_{gname}(state: usize, tid: usize) {{ match (state, tid) {{"
         );
+        let mut seen_non_assoc: BTreeSet<(usize, usize)> = BTreeSet::new();
         for &cell in &table.resolved_conflicts {
             if cell.kind == crate::lang::grammar_lr::ResolvedConflictKind::NonAssocReject
+                && seen_non_assoc.insert((cell.state, cell.lookahead_term))
                 && let Some(key) =
                     crate::lang::cst_runtime::grammar_non_assoc_key_at(g, cell.state, cell.lookahead_term)
                 && let Some(sid) = slots.try_id(&format!("lr_non_assoc::{gname}::{key}"))
@@ -639,65 +669,47 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
         }
         out.push_str("}\n");
 
-        // Non-accepting DFA prefix classifier (exact parity with `grammar_classify_lex_prefix`).
+        // Non-accepting DFA prefix classifier using PackedDfas (exact parity with `grammar_classify_lex_prefix`).
+        let single_byte_valid = crate::lang::cst_runtime::grammar_single_byte_valid(g);
+        let shadowed_bytes: Vec<String> = single_byte_valid
+            .iter()
+            .enumerate()
+            .filter(|&(_, &v)| v)
+            .map(|(b, _)| b.to_string())
+            .collect();
+        let first_shadowed_expr = if shadowed_bytes.is_empty() {
+            "false".to_owned()
+        } else {
+            format!("matches!(bytes[0], {})", shadowed_bytes.join(" | "))
+        };
         let _ = writeln!(
             out,
-            "fn __kayo_cov_lex_prefix_{gname}(rest: &str) -> bool {{\n    let bytes = rest.as_bytes();\n    if bytes.is_empty() {{ return false; }}"
+            "fn __kayo_cov_lex_prefix_{gname}(state: usize, rest: &str) -> bool {{\n    let _ = state;\n    let bytes = rest.as_bytes();\n    if bytes.is_empty() {{ return false; }}\n    let __first_1b = {first_shadowed_expr};\n    let _ = __first_1b;\n    let mut __best_w: usize = 0;\n    let mut __best_sid: Option<usize> = None;"
         );
-        let emit_non_accepting_dfa = |out: &mut String, dfa: &crate::lang::grammar_lr::TokenDfa, sid: usize| {
-            let _ = writeln!(out, "    {{ let mut st: u32 = {}; let mut walked = 0usize; for &b in bytes {{ st = match (st, b) {{", dfa.start);
-            for (st_idx, st) in dfa.states.iter().enumerate() {
-                for &(lo, hi, next) in &st.transitions {
-                    if lo == hi {
-                        let _ = writeln!(out, "        ({st_idx}, {lo}) => {next},");
-                    } else {
-                        let _ = writeln!(out, "        ({st_idx}, {lo}..={hi}) => {next},");
-                    }
-                }
-            }
-            let accepts: Vec<String> = dfa
-                .states
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.accept)
-                .map(|(i, _)| i.to_string())
-                .collect();
-            let is_acc = if accepts.is_empty() {
-                "false".to_owned()
-            } else {
-                format!("matches!(st, {})", accepts.join(" | "))
-            };
-            let _ = writeln!(
-                out,
-                "        _ => break, }}; walked += 1; }} if walked > 0 && !({is_acc}) {{ __cov::mark_parse({sid}); return true; }} }}"
-            );
-        };
         for (tok_idx, comment_idx, _) in crate::lang::cst_runtime::grammar_skip_comment_specs(g) {
-            if let Some(spec) = g.tokens.get(tok_idx)
-                && let Some(sid) =
-                    slots.try_id(&format!("lex_prefix::{gname}::comment_{comment_idx}"))
-                && let Some(dfa) = g
-                    .token_dfas
-                    .get(&spec.name)
-                    .cloned()
-                    .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok())
+            if let Some(sid) =
+                slots.try_id(&format!("lex_prefix::{gname}::comment_{comment_idx}"))
+                && let Some(Some(start)) = dfas.starts.get(tok_idx)
             {
-                emit_non_accepting_dfa(out, &dfa, sid);
+                let _ = writeln!(
+                    out,
+                    "    {{ let __w = {t}::dfa_non_accepting_walk({t}::DFA_ROWS, {t}::DFA_TRANS, {t}::DFA_ACCEPT, {start}, bytes); if __w > 0 && rest.is_char_boundary(__w) && !(__w == 1 && __first_1b) && __w > __best_w {{ __best_w = __w; __best_sid = Some({sid}); }} }}"
+                );
             }
         }
-        for spec in &g.tokens {
+        for (tok_idx, spec) in g.tokens.iter().enumerate() {
             if !spec.is_skip
+                && let Some(&tid) = table.cfg.tok_to_term.get(&spec.name)
                 && let Some(sid) = slots.try_id(&format!("lex_prefix::{gname}::{}", spec.name))
-                && let Some(dfa) = g
-                    .token_dfas
-                    .get(&spec.name)
-                    .cloned()
-                    .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok())
+                && let Some(Some(start)) = dfas.starts.get(tok_idx)
             {
-                emit_non_accepting_dfa(out, &dfa, sid);
+                let _ = writeln!(
+                    out,
+                    "    if __kayo_lr_act_{gname}(state, {tid}) != 0 {{ let __w = {t}::dfa_non_accepting_walk({t}::DFA_ROWS, {t}::DFA_TRANS, {t}::DFA_ACCEPT, {start}, bytes); if __w > 0 && rest.is_char_boundary(__w) && __w > __best_w {{ __best_w = __w; __best_sid = Some({sid}); }} }}"
+                );
             }
         }
-        out.push_str("    false\n}\n");
+        out.push_str("    let _ = __best_w;\n    if let Some(__sid) = __best_sid { __cov::mark_parse(__sid); true } else { false }\n}\n");
     }
 
     // 2. Action lookup over the packed table: (state, tid) -> `lr_action_code`, 0 when absent.
@@ -768,7 +780,7 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
             String::new()
         },
         parse_err_hook = if ctx.coverage.is_some() {
-            format!("if !__kayo_cov_lex_prefix_{gname}(&cur) {{ __kayo_cov_lr_err_{gname}(st); }}")
+            format!("if !__kayo_cov_lex_prefix_{gname}(st, &cur) {{ __kayo_cov_lr_err_{gname}(st); }}")
         } else {
             String::new()
         }
@@ -797,7 +809,7 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
         "fn __kayo_parse_str_with_span_{gname}(src: &str) -> Result<Option<({ast_rust}, usize, usize)>, &'static str> {{"
     );
     let skip_err_0 = if ctx.coverage.is_some() {
-        format!("if let Some(__r) = src.get(__fp..) {{ if !__kayo_cov_lex_prefix_{gname}(__r) {{ __kayo_cov_lr_err_{gname}(0); }} }} ")
+        format!("if let Some(__r) = src.get(__fp..) {{ if !__kayo_cov_lex_prefix_{gname}(0, __r) {{ __kayo_cov_lr_err_{gname}(0); }} }} ")
     } else {
         String::new()
     };
@@ -814,7 +826,7 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
     out.push_str("    loop {\n");
     out.push_str("        let Some(&st) = states.last() else { return Ok(None); };\n");
     let scan_err = if ctx.coverage.is_some() {
-        format!("let __hit = src.get(pos..).is_some_and(|__r| __kayo_cov_lex_prefix_{gname}(__r)); if !__hit {{ __kayo_cov_lr_err_{gname}(st); }} ")
+        format!("let __hit = src.get(pos..).is_some_and(|__r| __kayo_cov_lex_prefix_{gname}(st, __r)); if !__hit {{ __kayo_cov_lr_err_{gname}(st); }} ")
     } else {
         String::new()
     };
@@ -822,12 +834,6 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
         out,
         "        let Some((tid, next_pos, tok_val)) = __kayo_scan_at_{gname}(st, src, pos) else {{ {scan_err}return Ok(None); }};"
     );
-    if ctx.coverage.is_some() {
-        let _ = writeln!(
-            out,
-            "        let __cur_tok = &src[pos..next_pos];\n        if let Some(__p) = prev_tok {{ if !__cur_tok.is_empty() {{ __kayo_cov_merge_hazard_{gname}(__p, __cur_tok); }} }}"
-        );
-    }
     let _ = writeln!(out, "        let act = __kayo_lr_act_{gname}(st, tid);");
     if ctx.coverage.is_some() {
         let _ = writeln!(
@@ -842,12 +848,14 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
         "        if act == i32::MAX {{\n            return Ok(vals.pop().and_then(|__v| {accept_unpack}).map(|ast| (ast, start, last_end.max(start))));\n        }}"
     );
     let prev_update = if ctx.coverage.is_some() {
-        "if !__cur_tok.is_empty() { prev_tok = Some(__cur_tok); } "
+        format!(
+            "let __cur_tok = &src[pos..next_pos]; if let Some(__p) = prev_tok {{ if !__cur_tok.is_empty() {{ __kayo_cov_merge_hazard_{gname}(__p, __cur_tok); }} }} if !__cur_tok.is_empty() {{ prev_tok = Some(__cur_tok); }} "
+        )
     } else {
-        ""
+        String::new()
     };
     let skip_err_next = if ctx.coverage.is_some() {
-        format!("let __next_st = (act - 1) as usize; if let Some(__r) = src.get(__fp..) {{ if !__kayo_cov_lex_prefix_{gname}(__r) {{ __kayo_cov_lr_err_{gname}(__next_st); }} }} ")
+        format!("let __next_st = (act - 1) as usize; if let Some(__r) = src.get(__fp..) {{ if !__kayo_cov_lex_prefix_{gname}(__next_st, __r) {{ __kayo_cov_lr_err_{gname}(__next_st); }} }} ")
     } else {
         String::new()
     };
@@ -1102,32 +1110,36 @@ fn emit_native_van_wyk_scanner(
 
         out.push_str("    let b = src.as_bytes();\n    while pos < b.len() {\n        let mut skip = 0usize;\n");
         if !overlap_slots.is_empty() {
-            out.push_str("        let mut best_overlap: Option<usize> = None;\n");
+            out.push_str("        let mut best_ws = 0usize;\n        let mut best_overlap: Option<usize> = None;\n        let mut best_is_comment = false;\n");
         }
         for idx in &skip_idxs {
             let is_comment = comment_tok_set.contains(idx);
-            let cmp = if is_comment { ">=" } else { ">" };
-            if let Some(&sid) = overlap_slots.get(idx) {
-                let _ = writeln!(
-                    out,
-                    "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) && __m {cmp} skip {{ skip = __m; best_overlap = Some({sid}); }}"
-                );
-            } else if !overlap_slots.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) && __m {cmp} skip {{ skip = __m; best_overlap = None; }}"
-                );
-            } else {
+            if overlap_slots.is_empty() {
                 let _ = writeln!(
                     out,
                     "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ skip = skip.max(__m); }}"
                 );
+            } else {
+                let ov_val = overlap_slots
+                    .get(idx)
+                    .map_or_else(|| "None".to_owned(), |sid| format!("Some({sid})"));
+                if is_comment {
+                    let _ = writeln!(
+                        out,
+                        "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) && ((!best_is_comment && __m >= skip) || (best_is_comment && __m > skip)) {{ skip = __m; best_overlap = {ov_val}; best_is_comment = true; }}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ if __m > best_ws {{ best_ws = __m; }} if __m > skip {{ skip = __m; best_overlap = None; best_is_comment = false; }} }}"
+                    );
+                }
             }
         }
         if overlap_slots.is_empty() {
             out.push_str("        if skip > 0 { pos += skip; continue; }\n");
         } else {
-            out.push_str("        if skip > 0 { if let Some(__sid) = best_overlap { __cov::mark_parse(__sid); } pos += skip; continue; }\n");
+            out.push_str("        let _ = best_is_comment;\n        if skip > 0 { if best_ws > 0 && !b[pos..pos + skip].iter().all(u8::is_ascii_whitespace) { if let Some(__sid) = best_overlap { __cov::mark_parse(__sid); } } pos += skip; continue; }\n");
         }
         if has_block_slash_star {
             out.push_str("        if b[pos..].starts_with(b\"/*\") { return Err(pos); }\n");
@@ -1371,7 +1383,7 @@ fn lr_ast_variant(ty: &str) -> String {
     }
 }
 
-fn grammar_ast_rust_type(ty: &str) -> String {
+pub(super) fn grammar_ast_rust_type(ty: &str) -> String {
     match ty {
         "Str" => "String".to_owned(),
         "Int" => "KayoInt".to_owned(),
@@ -1382,6 +1394,8 @@ fn grammar_ast_rust_type(ty: &str) -> String {
         "U64" => "u64".to_owned(),
         "I64" => "i64".to_owned(),
         "U256" => "KayoU256".to_owned(),
+        "F32" => "KayoF32".to_owned(),
+        "F64" => "KayoF64".to_owned(),
         "Bytes" => "KayoBytes".to_owned(),
         "Unit" => "()".to_owned(),
         other => other.to_owned(),
@@ -1448,6 +1462,9 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
             };
             let _ = writeln!(out, "    if let {pat} = val {{");
             let _ = writeln!(out, "        let __mark = out.len();");
+            if ctx.coverage.is_some() {
+                let _ = writeln!(out, "        let __cov_mark = __cov::unparse_mark();");
+            }
             let _ = writeln!(out, "        let __ok = (|| -> bool {{");
             let mut trial_code = String::new();
             let wrap_cond = if r.level > 0 && delims.is_some() {
@@ -1633,7 +1650,11 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                 let id = slots.id(&format!("grammar_unparse::{gname}::{en}::{vn}"));
                 let _ = writeln!(out, "            __cov::unparsed({id});");
             }
-            out.push_str("            return true;\n        }\n        out.truncate(__mark);\n    }\n");
+            out.push_str("            return true;\n        }\n        out.truncate(__mark);\n");
+            if ctx.coverage.is_some() {
+                out.push_str("        __cov::unparse_truncate(__cov_mark);\n");
+            }
+            out.push_str("    }\n");
             emitted_any = true;
         }
         // Pass-through wrapper rules (both nonterminal wrappers `x:SubNt <-> x;` /
@@ -1704,6 +1725,9 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                     out,
                     "    if !active_pt.contains(&{nt_id_u32}) {{ active_pt.push({nt_id_u32}); let __mark = out.len(); "
                 );
+                if ctx.coverage.is_some() {
+                    out.push_str("let __cov_mark = __cov::unparse_mark(); ");
+                }
                 for it in &r.items[..target_pos] {
                     if let GrammarItem::Lit(lit) = it {
                         let _ = write!(out, "out.push(String::from({lit:?})); ");
@@ -1727,9 +1751,11 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         let _ = write!(out, "out.push(String::from({lit:?})); ");
                     }
                 }
-                out.push_str(
-                    "active_pt.pop(); return true; } out.truncate(__mark); active_pt.pop(); }\n",
-                );
+                out.push_str("active_pt.pop(); return true; } out.truncate(__mark); ");
+                if ctx.coverage.is_some() {
+                    out.push_str("__cov::unparse_truncate(__cov_mark); ");
+                }
+                out.push_str("active_pt.pop(); }\n");
                 emitted_any = true;
             }
         }

@@ -539,6 +539,86 @@ id = "syntax-refusal-bad-header"
 file = "syntax-refusals/syntax-refusal-bad-header.core"
 expect = "refused:parse-error"
 
+[[program]]
+id = "syntax-refusal-unterminated-str"
+file = "syntax-refusals/syntax-refusal-unterminated-str.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-struct"
+file = "syntax-refusals/syntax-refusal-bad-struct.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-field-ty"
+file = "syntax-refusals/syntax-refusal-bad-field-ty.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-const"
+file = "syntax-refusals/syntax-refusal-bad-const.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-fn"
+file = "syntax-refusals/syntax-refusal-bad-fn.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-param"
+file = "syntax-refusals/syntax-refusal-bad-param.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-test"
+file = "syntax-refusals/syntax-refusal-bad-test.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-ty"
+file = "syntax-refusals/syntax-refusal-bad-ty.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-expr"
+file = "syntax-refusals/syntax-refusal-bad-expr.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-pat"
+file = "syntax-refusals/syntax-refusal-bad-pat.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-bitpart"
+file = "syntax-refusals/syntax-refusal-bad-bitpart.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-builtin"
+file = "syntax-refusals/syntax-refusal-bad-builtin.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-field-expr"
+file = "syntax-refusals/syntax-refusal-bad-field-expr.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-field-pat"
+file = "syntax-refusals/syntax-refusal-bad-field-pat.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-variant"
+file = "syntax-refusals/syntax-refusal-bad-variant.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "pattern-slots"
+file = "corpus/pattern-slots.core"
+expect = "ok:int(18)"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
@@ -675,6 +755,47 @@ category = "Values"
 description = "Render canonical nested values with ordered fields, decimal bytes and escaped strings"
 cases = ["values", "ordered-keys", "129-widths-bytes-wide-calls"]
 rules = ["fn::render", "fn::render_fields", "fn::render_list", "fn::render_bytes", "fn::escape", "fn::join"]
+
+[[obligation]]
+id = "grammar-negatives-and-slots"
+category = "Grammar"
+description = "Covers CoreDump lexer prefix refusal (Quoted), LR(1) error classes across CoreDump nonterminals, and symmetric nested CorePat slots (Or, Pair, Cons)"
+cases = [
+    "syntax-refusal-bad-header",
+    "syntax-refusal-missing-var",
+    "syntax-refusal-unclosed-paren",
+    "syntax-refusal-unterminated-str",
+    "syntax-refusal-bad-struct",
+    "syntax-refusal-bad-field-ty",
+    "syntax-refusal-bad-const",
+    "syntax-refusal-bad-fn",
+    "syntax-refusal-bad-param",
+    "syntax-refusal-bad-test",
+    "syntax-refusal-bad-ty",
+    "syntax-refusal-bad-expr",
+    "syntax-refusal-bad-pat",
+    "syntax-refusal-bad-bitpart",
+    "syntax-refusal-bad-builtin",
+    "syntax-refusal-bad-field-expr",
+    "syntax-refusal-bad-field-pat",
+    "syntax-refusal-bad-variant",
+    "pattern-slots",
+]
+
+[coverage]
+depth = 1
+fn_branches = "advisory"
+guard_mcdc = "advisory"
+non_vacuous = "advisory"
+
+[coverage.grammar_slots]
+depth = 2
+
+[coverage.grammar_negatives]
+depth = 2
+
+[coverage.lexer_boundaries]
+depth = 2
 
 [[fmt_pattern]]
 id = "fmt-pat:coredump-tight-negative"

@@ -271,8 +271,8 @@ id = "match-in-call-arg-unchecked"
 misunderstanding = "`match` inside call arguments is not statically checked"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                check_exprs_static(es, env, in_world1, in_rule, has_emits, allowed_hooks)\n            }\n        },\n        KExpr::Pipe"
-  replace = "                Result::Ok(())\n            }\n        },\n        KExpr::Pipe"
+  find = "                check_exprs_static(es, env, in_world1, in_rule, has_emits, allowed_hooks)\n            }\n        },\n        KExpr::QualCall(ns, op, args) =>"
+  replace = "                Result::Ok(())\n            }\n        },\n        KExpr::QualCall(ns, op, args) =>"
 
 [[mutation]]
 id = "match-var-equality-with-scope"
@@ -567,24 +567,24 @@ id = "syntax-prec-add-above-mul"
 misunderstanding = "`+`/`-` binds tighter than `*`/`/`/`%` in `KExpr`"
   [[mutation.edit]]
   file = "syntax.kayo"
-  find = "            left KExpr::Mul,\n            KExpr::Div,\n            KExpr::Rem;\n            left KExpr::Add,\n            KExpr::Sub,\n            KExpr::Concat;\n            left KExpr::Shl,\n            KExpr::Shr;\n            left KExpr::BitAnd;\n            left KExpr::BitXor;\n            left KExpr::BitOr;\n            non_assoc KExpr::IsPat,\n            KExpr::Eq,\n            KExpr::Ne,\n            KExpr::Lt,\n            KExpr::Le,\n            KExpr::Gt,\n            KExpr::Ge;\n            left KExpr::And;\n            left KExpr::Or;\n            right KExpr::Implies;\n            left KExpr::Pipe;"
-  replace = "            left KExpr::Add,\n            KExpr::Sub,\n            KExpr::Concat;\n            left KExpr::Mul,\n            KExpr::Div,\n            KExpr::Rem;\n            left KExpr::Shl,\n            KExpr::Shr;\n            left KExpr::BitAnd;\n            left KExpr::BitXor;\n            left KExpr::BitOr;\n            non_assoc KExpr::IsPat,\n            KExpr::Eq,\n            KExpr::Ne,\n            KExpr::Lt,\n            KExpr::Le,\n            KExpr::Gt,\n            KExpr::Ge;\n            left KExpr::And;\n            left KExpr::Or;\n            right KExpr::Implies;\n            left KExpr::Pipe;"
+  find = "            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;\n            right KExpr::Neg, KExpr::Not;\n            left KExpr::Mul, KExpr::Div, KExpr::Rem;\n            left KExpr::Add, KExpr::Sub, KExpr::Concat;"
+  replace = "            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;\n            right KExpr::Neg, KExpr::Not;\n            left KExpr::Add, KExpr::Sub, KExpr::Concat;\n            left KExpr::Mul, KExpr::Div, KExpr::Rem;"
 
 [[mutation]]
 id = "syntax-assoc-sub-right"
 misunderstanding = "additive operators in `KExpr` associate right-to-left instead of left-to-right"
   [[mutation.edit]]
   file = "syntax.kayo"
-  find = "            left KExpr::Add,\n            KExpr::Sub,\n            KExpr::Concat;\n            left KExpr::Shl,\n            KExpr::Shr;\n            left KExpr::BitAnd;\n            left KExpr::BitXor;\n            left KExpr::BitOr;\n            non_assoc KExpr::IsPat,\n            KExpr::Eq,\n            KExpr::Ne,\n            KExpr::Lt,\n            KExpr::Le,\n            KExpr::Gt,\n            KExpr::Ge;\n            left KExpr::And;\n            left KExpr::Or;\n            right KExpr::Implies;\n            left KExpr::Pipe;"
-  replace = "            right KExpr::Add,\n            KExpr::Sub,\n            KExpr::Concat;\n            left KExpr::Shl,\n            KExpr::Shr;\n            left KExpr::BitAnd;\n            left KExpr::BitXor;\n            left KExpr::BitOr;\n            non_assoc KExpr::IsPat,\n            KExpr::Eq,\n            KExpr::Ne,\n            KExpr::Lt,\n            KExpr::Le,\n            KExpr::Gt,\n            KExpr::Ge;\n            left KExpr::And;\n            left KExpr::Or;\n            right KExpr::Implies;\n            left KExpr::Pipe;"
+  find = "            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;\n            right KExpr::Neg, KExpr::Not;\n            left KExpr::Mul, KExpr::Div, KExpr::Rem;\n            left KExpr::Add, KExpr::Sub, KExpr::Concat;"
+  replace = "            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;\n            right KExpr::Neg, KExpr::Not;\n            left KExpr::Mul, KExpr::Div, KExpr::Rem;\n            right KExpr::Add, KExpr::Sub, KExpr::Concat;"
 
 [[mutation]]
 id = "syntax-pipe-swaps-operands"
 misunderstanding = "pipe operator `a |> b` swaps its receiver and callee operands"
   [[mutation.edit]]
   file = "syntax.kayo"
-  find = 'a "|>" b <-> KExpr::Pipe(a, b);'
-  replace = 'a "|>" b <-> KExpr::Pipe(b, a);'
+  find = "        a \"|>\" b <-> KExpr::Pipe(a, b);\n\n        precedence {\n            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;"
+  replace = "        a \"|>\" b <-> KExpr::Pipe(b, a);\n\n        precedence {\n            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;"
 
 [[mutation]]
 id = "syntax-entry-test-keyword-broken"

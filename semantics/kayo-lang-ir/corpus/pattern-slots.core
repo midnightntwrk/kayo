@@ -1,0 +1,5 @@
+core1
+fn check_or false [] [(0 [Option Int])] Int _ _ (Int match ([Option Int] var 0) (or (at 1 (some (num 7))) (some (num 8))) (Int num 10) (or (none) (some (bind 2))) (Int num 20))
+fn check_pair false [] [(0 [Pair [Result Int Str] [Result Int Str]])] Int _ _ (Int match ([Pair [Result Int Str] [Result Int Str]] var 0) (pair (ok (bind 1)) (err (str "e"))) (Int var 1) (pair (err (wild)) (ok (bind 2))) (Int var 2) (wild) (Int num 0))
+fn check_cons false [] [(0 [List [Pair Bool Bool]])] Int _ _ (Int match ([List [Pair Bool Bool]] var 0) (cons (pair (true) (false)) (cons (pair (false) (true)) (nil))) (Int num 3) (cons (wild) (single (pair (true) (true)))) (Int num 4) (wild) (Int num 0))
+test pattern_slots (Int binary Add Int (Int call check_or ([Option Int] some (Int num 7))) (Int binary Add Int (Int call check_pair ([Pair [Result Int Str] [Result Int Str]] pair ([Result Int Str] ok (Int num 5)) ([Result Int Str] err (Str str "e")))) (Int call check_cons ([List [Pair Bool Bool]] cons ([Pair Bool Bool] pair (Bool true) (Bool false)) ([List [Pair Bool Bool]] cons ([Pair Bool Bool] pair (Bool false) (Bool true)) ([List [Pair Bool Bool]] list))))))

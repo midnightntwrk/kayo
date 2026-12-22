@@ -1544,14 +1544,22 @@ fn fit_obj_tok_int(ty: KType, n: Int) -> Option<KVal> {
 // stack-based parser supporting literals, escapes, character classes, groups `(?:...)`,
 // alternation, concatenation, and bounded quantifiers (`*`, `+`, `?`, `{n,m}`).
 
+// Exact Antimirov partial-derivative regex matcher (`\w`/`\d`/`\s`/`\b`/`\B` use ASCII
+// word/digit/whitespace classes; literals, `.`, and negated classes handle full UTF-8 scalars).
 enum Re {
     Empty,
     Eps,
     Byte(U8),
     Class(Bool, List<(U8, U8)>),
+    Utf8Mb,
+    Utf8Tail(U8, U8, U8),
+    StartAnchor,
+    EndAnchor,
+    WordBoundary(Bool),
     Seq(Re, Re),
     Alt(Re, Re),
     Star(Re),
+    Plus(Re),
 }
 
 fn re_mk_seq(a: Re, b: Re) -> Re {
@@ -1584,16 +1592,59 @@ fn re_mk_star(a: Re) -> Re {
     match a {
         Re::Empty | Re::Eps => Re::Eps,
         Re::Star(_) => a,
+        Re::Plus(inner) => Re::Star(inner),
         _ => Re::Star(a),
     }
 }
 
-fn re_nullable(r: Re) -> Bool {
+fn re_mk_plus(a: Re) -> Re {
+    match a {
+        Re::Empty | Re::Eps | Re::Star(_) | Re::Plus(_) => a,
+        _ => Re::Plus(a),
+    }
+}
+
+fn re_is_word_byte(b: U8) -> Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b == 95 || (b >= 97 && b <= 122)
+}
+
+fn re_is_escapeable_ascii(b: U8) -> Bool {
+    // Exact Rust `regex_syntax::is_escapeable_character` ASCII rule: every ASCII byte except
+    // alphanumerics (`0-9`, `A-Z`, `a-z`) and angle word-boundary escapes (`<`, `>`).
+    b < 128 && !(b >= 48 && b <= 57) && !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) && b != 60 && b != 62
+}
+
+fn re_boundary_ok(pos_wb: Bool, prev_non_ascii: Bool, next_non_ascii: Bool, prev_w: Bool, next_w: Bool) -> Bool {
+    if prev_non_ascii || next_non_ascii {
+        false
+    } else if pos_wb {
+        prev_w != next_w
+    } else {
+        prev_w == next_w
+    }
+}
+
+fn re_nullable_at(r: Re, at_start: Bool, at_end: Bool, prev_non_ascii: Bool, next_non_ascii: Bool, prev_w: Bool, next_w: Bool) -> Bool {
     match r {
-        Re::Empty | Re::Byte(_) | Re::Class(_, _) => false,
+        Re::Empty | Re::Byte(_) | Re::Class(_, _) | Re::Utf8Mb | Re::Utf8Tail(_, _, _) => false,
         Re::Eps | Re::Star(_) => true,
-        Re::Seq(a, b) => re_nullable(a) && re_nullable(b),
-        Re::Alt(a, b) => re_nullable(a) || re_nullable(b),
+        Re::Plus(a) => re_nullable_at(a, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w),
+        Re::StartAnchor => at_start,
+        Re::EndAnchor => at_end,
+        Re::WordBoundary(pos_wb) => re_boundary_ok(pos_wb, prev_non_ascii, next_non_ascii, prev_w, next_w),
+        Re::Seq(a, b) => re_nullable_at(a, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w) && re_nullable_at(b, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w),
+        Re::Alt(a, b) => re_nullable_at(a, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w) || re_nullable_at(b, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w),
+    }
+}
+
+fn re_has_word_boundary(r: Re) -> Bool {
+    match r {
+        Re::WordBoundary(_) => true,
+        Re::Seq(a, b) => re_has_word_boundary(a) || re_has_word_boundary(b),
+        Re::Alt(a, b) => re_has_word_boundary(a) || re_has_word_boundary(b),
+        Re::Star(a) => re_has_word_boundary(a),
+        Re::Plus(a) => re_has_word_boundary(a),
+        _ => false,
     }
 }
 
@@ -1646,9 +1697,9 @@ fn re_seq_list(rs: List<Re>, tail: Re) -> List<Re> {
     }
 }
 
-fn re_deriv(r: Re, b: U8) -> List<Re> {
+fn re_deriv(r: Re, at_start: Bool, prev_non_ascii: Bool, prev_w: Bool, b: U8) -> List<Re> {
     match r {
-        Re::Empty | Re::Eps => [],
+        Re::Empty | Re::Eps | Re::StartAnchor | Re::EndAnchor | Re::WordBoundary(_) => [],
         Re::Byte(c) => if b == c {
             [Re::Eps]
         } else {
@@ -1659,49 +1710,102 @@ fn re_deriv(r: Re, b: U8) -> List<Re> {
         } else {
             []
         },
-        Re::Alt(a, c) => re_union(re_deriv(a, b), re_deriv(c, b)),
+        Re::Utf8Mb => if b >= 194 && b <= 223 {
+            [Re::Utf8Tail(128, 191, 0)]
+        } else if b == 224 {
+            [Re::Utf8Tail(160, 191, 1)]
+        } else if (b >= 225 && b <= 236) || (b >= 238 && b <= 239) {
+            [Re::Utf8Tail(128, 191, 1)]
+        } else if b == 237 {
+            [Re::Utf8Tail(128, 159, 1)]
+        } else if b == 240 {
+            [Re::Utf8Tail(144, 191, 2)]
+        } else if b >= 241 && b <= 243 {
+            [Re::Utf8Tail(128, 191, 2)]
+        } else if b == 244 {
+            [Re::Utf8Tail(128, 143, 2)]
+        } else {
+            []
+        },
+        Re::Utf8Tail(lo, hi, more) => if b >= lo && b <= hi {
+            if more == 0 {
+                [Re::Eps]
+            } else {
+                [Re::Utf8Tail(128, 191, more - 1)]
+            }
+        } else {
+            []
+        },
+        Re::Alt(a, c) => re_union(re_deriv(a, at_start, prev_non_ascii, prev_w, b), re_deriv(c, at_start, prev_non_ascii, prev_w, b)),
         Re::Seq(a, c) => {
-            let d1 = re_seq_list(re_deriv(a, b), c);
-            if re_nullable(a) {
-                re_union(d1, re_deriv(c, b))
+            let d1 = re_seq_list(re_deriv(a, at_start, prev_non_ascii, prev_w, b), c);
+            if re_nullable_at(a, at_start, false, prev_non_ascii, b >= 128, prev_w, re_is_word_byte(b)) {
+                re_union(d1, re_deriv(c, at_start, prev_non_ascii, prev_w, b))
             } else {
                 d1
             }
         },
-        Re::Star(a) => re_seq_list(re_deriv(a, b), Re::Star(a)),
+        Re::Star(a) => re_seq_list(re_deriv(a, at_start, prev_non_ascii, prev_w, b), Re::Star(a)),
+        Re::Plus(a) => re_seq_list(re_deriv(a, at_start, prev_non_ascii, prev_w, b), Re::Star(a)),
     }
 }
 
-fn re_deriv_set(rs: List<Re>, b: U8, acc: List<Re>) -> List<Re> {
+fn re_deriv_set(rs: List<Re>, at_start: Bool, prev_non_ascii: Bool, prev_w: Bool, b: U8, acc: List<Re>) -> List<Re> {
     match rs {
         [] => acc,
-        [h, rest @ ..] => re_deriv_set(rest, b, re_union(acc, re_deriv(h, b))),
+        [h, rest @ ..] => re_deriv_set(rest, at_start, prev_non_ascii, prev_w, b, re_union(acc, re_deriv(h, at_start, prev_non_ascii, prev_w, b))),
     }
 }
 
-fn re_any_nullable(rs: List<Re>) -> Bool {
+fn re_any_nullable_at(rs: List<Re>, at_start: Bool, at_end: Bool, prev_non_ascii: Bool, next_non_ascii: Bool, prev_w: Bool, next_w: Bool) -> Bool {
     match rs {
         [] => false,
-        [h, rest @ ..] => re_nullable(h) || re_any_nullable(rest),
+        [h, rest @ ..] => re_nullable_at(h, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w) || re_any_nullable_at(rest, at_start, at_end, prev_non_ascii, next_non_ascii, prev_w, next_w),
     }
 }
 
-fn re_utf8_cont() -> Re {
-    Re::Class(false, [(128, 191)])
+fn re_node_count(r: Re, limit: U64) -> U64 {
+    match r {
+        Re::Seq(a, b) => if limit <= 1 {
+            limit
+        } else {
+            let c1 = re_node_count(a, limit - 1);
+            if c1 >= limit - 1 {
+                limit
+            } else {
+                1 + c1 + re_node_count(b, limit - 1 - c1)
+            }
+        },
+        Re::Alt(a, b) => if limit <= 1 {
+            limit
+        } else {
+            let c1 = re_node_count(a, limit - 1);
+            if c1 >= limit - 1 {
+                limit
+            } else {
+                1 + c1 + re_node_count(b, limit - 1 - c1)
+            }
+        },
+        Re::Star(a) => if limit <= 1 {
+            limit
+        } else {
+            1 + re_node_count(a, limit - 1)
+        },
+        Re::Plus(a) => if limit <= 1 {
+            limit
+        } else {
+            1 + re_node_count(a, limit - 1)
+        },
+        _ => if limit == 0 {
+            0
+        } else {
+            1
+        },
+    }
 }
 
 fn re_utf8_multibyte() -> Re {
-    let cont = re_utf8_cont();
-    let b2 = re_mk_seq(Re::Class(false, [(194, 223)]), cont);
-    let b3_e0 = re_mk_seq(Re::Byte(224), re_mk_seq(Re::Class(false, [(160, 191)]), cont));
-    let b3_mid = re_mk_seq(Re::Class(false, [(225, 236), (238, 239)]), re_mk_seq(cont, cont));
-    let b3_ed = re_mk_seq(Re::Byte(237), re_mk_seq(Re::Class(false, [(128, 159)]), cont));
-    let b3 = re_mk_alt(b3_e0, re_mk_alt(b3_mid, b3_ed));
-    let b4_f0 = re_mk_seq(Re::Byte(240), re_mk_seq(Re::Class(false, [(144, 191)]), re_mk_seq(cont, cont)));
-    let b4_mid = re_mk_seq(Re::Class(false, [(241, 243)]), re_mk_seq(cont, re_mk_seq(cont, cont)));
-    let b4_f4 = re_mk_seq(Re::Byte(244), re_mk_seq(Re::Class(false, [(128, 143)]), re_mk_seq(cont, cont)));
-    let b4 = re_mk_alt(b4_f0, re_mk_alt(b4_mid, b4_f4));
-    re_mk_alt(b2, re_mk_alt(b3, b4))
+    Re::Utf8Mb
 }
 
 fn re_neg_ascii_class(ranges: List<(U8, U8)>, include_multibyte: Bool) -> Re {
@@ -1753,15 +1857,29 @@ partial fn re_repeat_opt(a: Re, n: U64) -> Re {
     }
 }
 
-fn re_apply_quant(a: Re, min_n: U64, max_n: Option<U64>) -> Re {
-    let base = re_repeat_exact(a, min_n);
-    match max_n {
-        Option::None => re_mk_seq(base, re_mk_star(a)),
+fn re_apply_quant(a: Re, min_n: U64, max_n: Option<U64>) -> Option<Re> {
+    let unit = re_node_count(a, 513);
+    let copies = match max_n {
+        Option::None => min_n + 1,
         Option::Some(m) => if m <= min_n {
-            base
+            min_n
         } else {
-            re_mk_seq(base, re_repeat_opt(a, m - min_n))
+            m
         },
+    };
+    if unit > 512 || (copies > 0 && unit * copies > 512) {
+        Option::None
+    } else {
+        let base = re_repeat_exact(a, min_n);
+        let res = match max_n {
+            Option::None => re_mk_seq(base, re_mk_star(a)),
+            Option::Some(m) => if m <= min_n {
+                base
+            } else {
+                re_mk_seq(base, re_repeat_opt(a, m - min_n))
+            },
+        };
+        Option::Some(res)
     }
 }
 
@@ -1774,6 +1892,14 @@ fn re_hex_nibble(b: U8) -> Option<U8> {
         Option::Some(b - 97 + 10)
     } else {
         Option::None
+    }
+}
+
+fn re_scalar_u8(cp: U8) -> Re {
+    if cp < 128 {
+        Re::Byte(cp)
+    } else {
+        re_mk_seq(Re::Byte(192 + cp / 64), Re::Byte(128 + cp % 64))
     }
 }
 
@@ -1792,8 +1918,8 @@ fn re_parse_escape_byte(pat: Str, idx: U64, len: U64) -> Option<(U8, U64)> {
             Option::Some((12, idx + 1))
         } else if b == 118 {
             Option::Some((11, idx + 1))
-        } else if b == 48 {
-            Option::Some((0, idx + 1))
+        } else if b == 97 {
+            Option::Some((7, idx + 1))
         } else if b == 120 {
             if idx + 2 < len {
                 let hi = re_hex_nibble(Str::byte_at(pat, idx + 1)?)?;
@@ -1802,7 +1928,9 @@ fn re_parse_escape_byte(pat: Str, idx: U64, len: U64) -> Option<(U8, U64)> {
             } else {
                 Option::None
             }
-        } else if b < 128 {
+        } else if re_is_escapeable_ascii(b) {
+            // Exact Rust `regex_syntax::is_escapeable_character` ASCII identity-escape rule:
+            // accepts `\_`, `\ `, `\-`, etc.; rejects `\0`, `\1..\9`, `\u`, `\p`, `\<`, `\>`, `[\b]`.
             Option::Some((b, idx + 1))
         } else {
             Option::None
@@ -1818,33 +1946,39 @@ fn re_escape_atom(pat: Str, idx: U64, len: U64) -> Option<(Re, U64)> {
         if b == 100 {
             Option::Some((Re::Class(false, [(48, 57)]), idx + 1))
         } else if b == 68 {
-            Option::Some((re_neg_ascii_class([(48, 57)], true), idx + 1))
+            Option::Some((re_neg_ascii_class([(48, 57)], false), idx + 1))
         } else if b == 119 {
             Option::Some((Re::Class(false, [(48, 57), (65, 90), (95, 95), (97, 122)]), idx + 1))
         } else if b == 87 {
-            Option::Some((re_neg_ascii_class([(48, 57), (65, 90), (95, 95), (97, 122)], true), idx + 1))
+            Option::Some((re_neg_ascii_class([(48, 57), (65, 90), (95, 95), (97, 122)], false), idx + 1))
         } else if b == 115 {
             Option::Some((Re::Class(false, [(9, 13), (32, 32)]), idx + 1))
         } else if b == 83 {
-            Option::Some((re_neg_ascii_class([(9, 13), (32, 32)], true), idx + 1))
+            Option::Some((re_neg_ascii_class([(9, 13), (32, 32)], false), idx + 1))
+        } else if b == 98 {
+            Option::Some((Re::WordBoundary(true), idx + 1))
+        } else if b == 66 {
+            Option::Some((Re::WordBoundary(false), idx + 1))
         } else {
             let (eb, next) = re_parse_escape_byte(pat, idx, len)?;
-            Option::Some((Re::Byte(eb), next))
+            Option::Some((re_scalar_u8(eb), next))
         }
     }
 }
 
 fn re_class_shorthand(b: U8) -> Option<(List<(U8, U8)>, Bool)> {
+    // Second element flags Unicode-aware shorthands (`\d`/`\D`/`\w`/`\W`/`\s`/`\S`) so negated
+    // classes fail closed on non-ASCII rather than falsely accepting Unicode digits/letters/spaces.
     if b == 100 {
-        Option::Some(([(48, 57)], false))
+        Option::Some(([(48, 57)], true))
     } else if b == 68 {
         Option::Some(([(0, 47), (58, 127)], true))
     } else if b == 119 {
-        Option::Some(([(48, 57), (65, 90), (95, 95), (97, 122)], false))
+        Option::Some(([(48, 57), (65, 90), (95, 95), (97, 122)], true))
     } else if b == 87 {
         Option::Some(([(0, 47), (58, 64), (91, 94), (96, 96), (123, 127)], true))
     } else if b == 115 {
-        Option::Some(([(9, 13), (32, 32)], false))
+        Option::Some(([(9, 13), (32, 32)], true))
     } else if b == 83 {
         Option::Some(([(0, 8), (14, 31), (33, 127)], true))
     } else {
@@ -1854,12 +1988,18 @@ fn re_class_shorthand(b: U8) -> Option<(List<(U8, U8)>, Bool)> {
 
 fn re_class_parse_range_hi(pat: Str, pos: U64, len: U64) -> Option<(U8, U64)> {
     let b = Str::byte_at(pat, pos)?;
+    let is_set_op = pos + 1 < len && match Str::byte_at(pat, pos + 1) {
+        Option::Some(b2) => (b == 45 && b2 == 45) || (b == 38 && b2 == 38) || (b == 126 && b2 == 126),
+        Option::None => false,
+    };
     if b == 92 {
         let next_b = Str::byte_at(pat, pos + 1)?;
         match re_class_shorthand(next_b) {
             Option::Some(_) => Option::None,
             Option::None => re_parse_escape_byte(pat, pos + 1, len),
         }
+    } else if b == 91 || is_set_op {
+        Option::None
     } else if b < 128 {
         Option::Some((b, pos + 1))
     } else {
@@ -1881,8 +2021,23 @@ partial fn re_parse_class_loop(
         Option::None
     } else {
         let b = Str::byte_at(pat, idx)?;
-        if !first && b == 93 {
+        let is_set_op = idx + 1 < len && match Str::byte_at(pat, idx + 1) {
+            Option::Some(b2) => (b == 45 && b2 == 45) || (b == 38 && b2 == 38) || (b == 126 && b2 == 126),
+            Option::None => false,
+        };
+        if (!first || List::len(acc) > 0) && b == 93 {
             Option::Some((acc, has_non_ascii, mb_atoms, idx + 1))
+        } else if first && b == 93 {
+            // Leading `]` immediately after `[` or `[^` is a standalone literal `]` in Rust
+            // `regex-syntax` (never a range low bound for a following `-`).
+            re_parse_class_loop(pat, idx + 1, len, false, neg, List::push(acc, (93, 93)), has_non_ascii, mb_atoms)
+        } else if first && b == 45 {
+            // Leading `-` (including `[--a]`, `[--]`, `[^--a]`) immediately after `[` or `[^` are
+            // literal `-` characters in Rust `regex-syntax`, never the `--` set-difference op.
+            re_parse_class_loop(pat, idx + 1, len, true, neg, List::push(acc, (45, 45)), has_non_ascii, mb_atoms)
+        } else if b == 91 || is_set_op {
+            // Fail closed on Rust `regex-syntax` nested character classes `[` and class set operators `--`, `&&`, `~~`.
+            Option::None
         } else if b == 92 {
             let next_b = Str::byte_at(pat, idx + 1)?;
             match re_class_shorthand(next_b) {
@@ -1895,12 +2050,24 @@ partial fn re_parse_class_loop(
                 },
                 Option::None => {
                     let (lo, after_lo) = re_parse_escape_byte(pat, idx + 1, len)?;
-                    if after_lo + 1 < len && Str::byte_at(pat, after_lo) == Option::Some(45) && Str::byte_at(pat, after_lo + 1) != Option::Some(93) {
-                        let (hi, after_hi) = re_class_parse_range_hi(pat, after_lo + 1, len)?;
-                        if hi < lo {
+                    if lo >= 128 {
+                        if neg {
+                            Option::None
+                        } else if after_lo + 1 < len && Str::byte_at(pat, after_lo) == Option::Some(45) && Str::byte_at(pat, after_lo + 1) != Option::Some(93) {
                             Option::None
                         } else {
-                            re_parse_class_loop(pat, after_hi, len, false, neg, List::push(acc, (lo, hi)), has_non_ascii, mb_atoms)
+                            re_parse_class_loop(pat, after_lo, len, false, neg, acc, has_non_ascii, List::push(mb_atoms, re_scalar_u8(lo)))
+                        }
+                    } else if after_lo + 1 < len && Str::byte_at(pat, after_lo) == Option::Some(45) && Str::byte_at(pat, after_lo + 1) != Option::Some(93) {
+                        if Str::byte_at(pat, after_lo + 1) == Option::Some(45) {
+                            Option::None
+                        } else {
+                            let (hi, after_hi) = re_class_parse_range_hi(pat, after_lo + 1, len)?;
+                            if hi < lo || hi >= 128 {
+                                Option::None
+                            } else {
+                                re_parse_class_loop(pat, after_hi, len, false, neg, List::push(acc, (lo, hi)), has_non_ascii, mb_atoms)
+                            }
                         }
                     } else {
                         re_parse_class_loop(pat, after_lo, len, false, neg, List::push(acc, (lo, lo)), has_non_ascii, mb_atoms)
@@ -1921,11 +2088,15 @@ partial fn re_parse_class_loop(
         } else {
             let after_lo = idx + 1;
             if after_lo + 1 < len && Str::byte_at(pat, after_lo) == Option::Some(45) && Str::byte_at(pat, after_lo + 1) != Option::Some(93) {
-                let (hi, after_hi) = re_class_parse_range_hi(pat, after_lo + 1, len)?;
-                if hi < b {
+                if Str::byte_at(pat, after_lo + 1) == Option::Some(45) {
                     Option::None
                 } else {
-                    re_parse_class_loop(pat, after_hi, len, false, neg, List::push(acc, (b, hi)), has_non_ascii, mb_atoms)
+                    let (hi, after_hi) = re_class_parse_range_hi(pat, after_lo + 1, len)?;
+                    if hi < b || hi >= 128 {
+                        Option::None
+                    } else {
+                        re_parse_class_loop(pat, after_hi, len, false, neg, List::push(acc, (b, hi)), has_non_ascii, mb_atoms)
+                    }
                 }
             } else {
                 re_parse_class_loop(pat, after_lo, len, false, neg, List::push(acc, (b, b)), has_non_ascii, mb_atoms)
@@ -1934,21 +2105,16 @@ partial fn re_parse_class_loop(
     }
 }
 
-fn re_build_class_atom(neg: Bool, ranges: List<(U8, U8)>, has_non_ascii: Bool, mb_atoms: List<Re>) -> Re {
+fn re_build_class_atom(neg: Bool, ranges: List<(U8, U8)>, has_unicode_shorthand: Bool, mb_atoms: List<Re>) -> Re {
     if neg {
-        re_neg_ascii_class(ranges, !has_non_ascii)
+        re_neg_ascii_class(ranges, !has_unicode_shorthand)
     } else {
         let base = if List::len(ranges) == 0 {
             Re::Empty
         } else {
             Re::Class(false, ranges)
         };
-        let with_mb_all = if has_non_ascii {
-            re_mk_alt(base, re_utf8_multibyte())
-        } else {
-            base
-        };
-        re_flush_alts(mb_atoms, with_mb_all)
+        re_flush_alts(mb_atoms, base)
     }
 }
 
@@ -2061,20 +2227,6 @@ fn re_skip_lazy_q(pat: Str, idx: U64, len: U64) -> U64 {
     }
 }
 
-fn re_at_top_branch_start(prefix: Option<Re>, last: Option<Re>, stack: List<(List<Re>, Option<Re>)>) -> Bool {
-    match (prefix, last, stack) {
-        (Option::None, Option::None, []) => true,
-        _ => false,
-    }
-}
-
-fn re_at_top_branch_end(pat: Str, next_idx: U64, len: U64, stack: List<(List<Re>, Option<Re>)>) -> Bool {
-    match stack {
-        [] => next_idx >= len || Str::byte_at(pat, next_idx) == Option::Some(124),
-        _ => false,
-    }
-}
-
 partial fn re_parse_loop(
     pat: Str,
     idx: U64,
@@ -2128,7 +2280,7 @@ partial fn re_parse_loop(
             } else {
                 let a = last?;
                 let next_idx = re_skip_lazy_q(pat, idx + 1, len);
-                re_parse_loop(pat, next_idx, len, alts, prefix, Option::Some(re_mk_seq(a, re_mk_star(a))), true, stack)
+                re_parse_loop(pat, next_idx, len, alts, prefix, Option::Some(re_mk_plus(a)), true, stack)
             }
         } else if b == 63 {
             if quantified {
@@ -2144,14 +2296,11 @@ partial fn re_parse_loop(
                     Option::None
                 } else {
                     let a = last?;
+                    let q = re_apply_quant(a, min_n, max_n)?;
                     let next_idx = re_skip_lazy_q(pat, after_q, len);
-                    re_parse_loop(pat, next_idx, len, alts, prefix, Option::Some(re_apply_quant(a, min_n, max_n)), true, stack)
+                    re_parse_loop(pat, next_idx, len, alts, prefix, Option::Some(q), true, stack)
                 },
-                ReBraceQuant::Invalid => Option::None,
-                ReBraceQuant::NotQuant => {
-                    let (p2, l2) = re_push_atom(prefix, last, Re::Byte(123));
-                    re_parse_loop(pat, idx + 1, len, alts, p2, l2, false, stack)
-                },
+                ReBraceQuant::Invalid | ReBraceQuant::NotQuant => Option::None,
             }
         } else if b == 91 {
             let (neg, c_start) = if idx + 1 < len && Str::byte_at(pat, idx + 1) == Option::Some(94) {
@@ -2165,17 +2314,11 @@ partial fn re_parse_loop(
         } else if b == 92 {
             let esc_b = Str::byte_at(pat, idx + 1)?;
             if esc_b == 65 {
-                if re_at_top_branch_start(prefix, last, stack) {
-                    re_parse_loop(pat, idx + 2, len, alts, prefix, last, quantified, stack)
-                } else {
-                    Option::None
-                }
+                let (p2, l2) = re_push_atom(prefix, last, Re::StartAnchor);
+                re_parse_loop(pat, idx + 2, len, alts, p2, l2, false, stack)
             } else if esc_b == 122 {
-                if re_at_top_branch_end(pat, idx + 2, len, stack) {
-                    re_parse_loop(pat, idx + 2, len, alts, prefix, last, quantified, stack)
-                } else {
-                    Option::None
-                }
+                let (p2, l2) = re_push_atom(prefix, last, Re::EndAnchor);
+                re_parse_loop(pat, idx + 2, len, alts, p2, l2, false, stack)
             } else {
                 let (atom, after_e) = re_escape_atom(pat, idx + 1, len)?;
                 let (p2, l2) = re_push_atom(prefix, last, atom);
@@ -2185,17 +2328,11 @@ partial fn re_parse_loop(
             let (p2, l2) = re_push_atom(prefix, last, re_any_scalar());
             re_parse_loop(pat, idx + 1, len, alts, p2, l2, false, stack)
         } else if b == 94 {
-            if re_at_top_branch_start(prefix, last, stack) {
-                re_parse_loop(pat, idx + 1, len, alts, prefix, last, quantified, stack)
-            } else {
-                Option::None
-            }
+            let (p2, l2) = re_push_atom(prefix, last, Re::StartAnchor);
+            re_parse_loop(pat, idx + 1, len, alts, p2, l2, false, stack)
         } else if b == 36 {
-            if re_at_top_branch_end(pat, idx + 1, len, stack) {
-                re_parse_loop(pat, idx + 1, len, alts, prefix, last, quantified, stack)
-            } else {
-                Option::None
-            }
+            let (p2, l2) = re_push_atom(prefix, last, Re::EndAnchor);
+            re_parse_loop(pat, idx + 1, len, alts, p2, l2, false, stack)
         } else {
             let (atom, after_c) = re_parse_utf8_literal(pat, idx, len, b)?;
             let (p2, l2) = re_push_atom(prefix, last, atom);
@@ -2208,14 +2345,20 @@ fn re_parse(pat: Str) -> Option<Re> {
     re_parse_loop(pat, 0, Str::len(pat), [], Option::None, Option::None, false, [])
 }
 
-partial fn re_step_bytes(rs: List<Re>, s: Str, idx: U64, len: U64) -> Bool {
+partial fn re_step_bytes(rs: List<Re>, has_wb: Bool, prev_non_ascii: Bool, prev_w: Bool, s: Str, idx: U64, len: U64) -> Bool {
     match rs {
         [] => false,
         _ => if idx >= len {
-            re_any_nullable(rs)
+            re_any_nullable_at(rs, idx == 0, true, prev_non_ascii, false, prev_w, false)
         } else {
             match Str::byte_at(s, idx) {
-                Option::Some(b) => re_step_bytes(re_deriv_set(rs, b, []), s, idx + 1, len),
+                Option::Some(b) => if has_wb && b >= 128 {
+                    // Match Rust `compile_token_dfa` (`.unicode_word_boundary(true)` quit bytes):
+                    // any pattern containing `\b`/`\B` quits on non-ASCII bytes anywhere in input.
+                    false
+                } else {
+                    re_step_bytes(re_deriv_set(rs, idx == 0, prev_non_ascii, prev_w, b, []), has_wb, b >= 128, re_is_word_byte(b), s, idx + 1, len)
+                },
                 Option::None => false,
             }
         },
@@ -2224,7 +2367,7 @@ partial fn re_step_bytes(rs: List<Re>, s: Str, idx: U64, len: U64) -> Bool {
 
 pub fn re_matches_exact(pat: Str, tok: Str) -> Bool {
     match re_parse(pat) {
-        Option::Some(r) => re_step_bytes([r], tok, 0, Str::len(tok)),
+        Option::Some(r) => re_step_bytes([r], re_has_word_boundary(r), false, false, tok, 0, Str::len(tok)),
         Option::None => false,
     }
 }

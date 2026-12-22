@@ -698,6 +698,9 @@ impl<'a> Lower<'a> {
             Expr::Var(n, _) => {
                 let v = env.get(&n.id)?;
                 if let Binding::Tape(t) = v {
+                    if matches!(ty, Ty::Option(_)) && !self.abstract_non_scalar {
+                        return None;
+                    }
                     return self.application(format!("tape:{t}"), vec![], SmtSort::Int(W::Int));
                 }
                 v.expr()?
@@ -1853,7 +1856,16 @@ impl<'a> Lower<'a> {
                 }
                 Some(())
             }
-            Expr::CtorStruct { fields, .. } | Expr::StructLit { fields, .. } => {
+            Expr::CtorStruct { fields, .. } => {
+                for (_, e) in fields {
+                    self.lower_emit_expr(e, env)?;
+                }
+                Some(())
+            }
+            Expr::StructLit { base, fields, .. } => {
+                if let Some(b) = base {
+                    self.lower_emit_expr(b, env)?;
+                }
                 for (_, e) in fields {
                     self.lower_emit_expr(e, env)?;
                 }
@@ -1866,8 +1878,8 @@ impl<'a> Lower<'a> {
             Expr::Some(inner, _) | Expr::Ok(inner, _) | Expr::Err(inner, _) => {
                 self.lower_emit_expr(inner, env)
             }
-            Expr::Try(inner, _, _) => self.lower_emit_expr(inner, env),
-            _ if !has_checked_arithmetic(ev) => Some(()),
+            Expr::Try(..) => None,
+            _ if !has_checked_arithmetic(ev) && !expr_has_try(ev) => Some(()),
             _ => None,
         }
     }
@@ -2292,24 +2304,28 @@ impl Query {
 }
 
 fn has_checked_arithmetic(e: &Expr) -> bool {
-    if matches!(
+    let div_or_rem = matches!(
         e,
         Expr::Binary {
-            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+            op: BinOp::Div | BinOp::Rem,
+            ..
+        } | Expr::QualCall {
+            builtin: Some(B::IntTruncDiv(_) | B::IntTruncRem(_)),
+            ..
+        }
+    ) && matches!(e.ty(), Ty::Int(_));
+    let fixed_width_overflow = matches!(
+        e,
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             ..
         } | Expr::Unary { op: UnOp::Neg, .. }
             | Expr::QualCall {
-                builtin: Some(
-                    B::IntTruncDiv(_)
-                        | B::IntTruncRem(_)
-                        | B::IntDivS(_)
-                        | B::IntRemS(_)
-                        | B::IntSext(_)
-                ),
+                builtin: Some(B::IntDivS(_) | B::IntRemS(_) | B::IntSext(_)),
                 ..
             }
-    ) && matches!(e.ty(), Ty::Int(w) if *w != W::Int)
-    {
+    ) && matches!(e.ty(), Ty::Int(w) if *w != W::Int);
+    if div_or_rem || fixed_width_overflow {
         return true;
     }
     let mut found = false;
@@ -2531,45 +2547,16 @@ impl Plan {
 
 /// Returns `true` if `expr` contains a `?` (`Expr::Try`) operator anywhere inside it.
 fn expr_has_try(expr: &Expr) -> bool {
-    match expr {
-        Expr::Try(..) => true,
-        Expr::Let { value, body, .. } => expr_has_try(value) || expr_has_try(body),
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => expr_has_try(cond) || expr_has_try(then_br) || expr_has_try(else_br),
-        Expr::Match {
-            scrutinee, arms, ..
-        } => expr_has_try(scrutinee) || arms.iter().any(|(_, b)| expr_has_try(b)),
-        Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::Unary { expr: e, .. }
-        | Expr::Field { base: e, .. }
-        | Expr::Coerce { value: e, .. }
-        | Expr::IsPat { expr: e, .. } => expr_has_try(e),
-        Expr::Tuple(a, b, _)
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::ListCons { head: a, tail: b, .. } => expr_has_try(a) || expr_has_try(b),
-        Expr::List(es, _)
-        | Expr::Call { args: es, .. }
-        | Expr::QualCall { args: Some(es), .. } => es.iter().any(expr_has_try),
-        Expr::MethodCall { base, args, .. } => {
-            expr_has_try(base) || args.iter().any(expr_has_try)
-        }
-        Expr::CtorStruct { fields, .. } | Expr::StructLit { fields, .. } => {
-            fields.iter().any(|(_, e)| expr_has_try(e))
-        }
-        Expr::ListFold {
-            list, init, body, ..
-        } => expr_has_try(list) || expr_has_try(init) || expr_has_try(body),
-        Expr::Assert { cond, rest, .. } => {
-            expr_has_try(cond) || rest.as_deref().is_some_and(expr_has_try)
-        }
-        _ => false,
+    if matches!(expr, Expr::Try(..)) {
+        return true;
     }
+    let mut found = false;
+    super::core_ir::for_each_child(expr, &mut |child| {
+        if !found && expr_has_try(child) {
+            found = true;
+        }
+    });
+    found
 }
 
 /// Returns `true` if an autonomous rule can silently return `StepFlow::Stuck` after its
@@ -2665,6 +2652,7 @@ pub fn lower_rule_window(
             let saved_guards_len = c.query.guards.len();
             let saved_funcs_len = c.query.functions.len();
             let saved_proj = c.projected_pattern;
+            c.projected_pattern = false;
             let saved_obs = c.observations.take();
             let lowered_earlier = c.guards(m, earlier, &pre).is_some()
                 && !c.projected_pattern
@@ -2701,18 +2689,7 @@ pub fn lower_rule_window(
                 }
             }
             WhereClause::Let(p, e) => {
-                if let Some(val) = c.lower_to_smt_ir(e, &scope_a, 0) {
-                    let mut bindings = Scope::new();
-                    let id = c.fresh();
-                    c.query.inputs.push((id, val.sort()));
-                    let var = E::variable(id, val.sort());
-                    c.query.guards.push(var.clone().equal(val));
-                    if c.pattern(p, &Binding::Scalar(var), &mut bindings).is_some() {
-                        scope_a.extend(bindings);
-                    } else {
-                        dropped_guard = true;
-                    }
-                } else {
+                if !lower_rule_window_let(&mut c, p, e, &mut scope_a) {
                     dropped_guard = true;
                 }
             }
@@ -2843,6 +2820,7 @@ pub fn lower_rule_window(
             let saved_guards_len = c.query.guards.len();
             let saved_funcs_len = c.query.functions.len();
             let saved_proj = c.projected_pattern;
+            c.projected_pattern = false;
             let saved_obs = c.observations.take();
             let lowered_earlier = c.guards(m, earlier, &post).is_some()
                 && !c.projected_pattern
@@ -2878,18 +2856,7 @@ pub fn lower_rule_window(
                 }
             }
             WhereClause::Let(p, e) => {
-                if let Some(val) = c.lower_to_smt_ir(e, &scope_b, 0) {
-                    let mut bindings = Scope::new();
-                    let id = c.fresh();
-                    c.query.inputs.push((id, val.sort()));
-                    let var = E::variable(id, val.sort());
-                    c.query.guards.push(var.clone().equal(val));
-                    if c.pattern(p, &Binding::Scalar(var), &mut bindings).is_some() {
-                        scope_b.extend(bindings);
-                    } else {
-                        dropped_guard = true;
-                    }
-                } else {
+                if !lower_rule_window_let(&mut c, p, e, &mut scope_b) {
                     dropped_guard = true;
                 }
             }
@@ -2900,6 +2867,46 @@ pub fn lower_rule_window(
     let abstracted =
         has_non_scalar_tape || dropped_guard || c.projected_pattern || !c.query.functions.is_empty();
     Some((c.query, abstracted))
+}
+
+/// Lowers a single `WhereClause::Let(p, e)` inside [`lower_rule_window`], handling non-scalar
+/// `Option<Int>` values identically to [`Lower::guards`] and rolling back any emitted guards or
+/// fresh inputs if `c.pattern` cannot bind `p`.
+fn lower_rule_window_let(c: &mut Lower<'_>, p: &Pat, e: &Expr, scope: &mut Scope) -> bool {
+    let Some(val) = c.lower_to_smt_ir(e, scope, 0) else {
+        return false;
+    };
+    let guards_len = c.query.guards.len();
+    let inputs_len = c.query.inputs.len();
+    let mut bindings = Scope::new();
+    let non_scalar = e.ty().repr().is_none_or(|r| scalar(&r).is_err());
+    if non_scalar {
+        if matches!(e.ty(), Ty::Option(_)) {
+            let id = c.fresh();
+            c.query.guards.push(val.clone().bind(id, E::BoolLit(true)));
+        }
+        if c.pattern(p, &Binding::Scalar(val), &mut bindings).is_some() {
+            scope.extend(bindings);
+            true
+        } else {
+            c.query.guards.truncate(guards_len);
+            c.query.inputs.truncate(inputs_len);
+            false
+        }
+    } else {
+        let id = c.fresh();
+        c.query.inputs.push((id, val.sort()));
+        let var = E::variable(id, val.sort());
+        c.query.guards.push(var.clone().equal(val));
+        if c.pattern(p, &Binding::Scalar(var), &mut bindings).is_some() {
+            scope.extend(bindings);
+            true
+        } else {
+            c.query.guards.truncate(guards_len);
+            c.query.inputs.truncate(inputs_len);
+            false
+        }
+    }
 }
 
 #[cfg(test)]

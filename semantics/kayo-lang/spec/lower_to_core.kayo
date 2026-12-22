@@ -1229,6 +1229,8 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
         KExpr::Implies(a, b) => lower_logical("Implies", a, b, ctx),
         KExpr::Pipe(a, KExpr::QualCall(ns, op, args)) => lower_qual_call(ns, op, [a] ++ args, ctx),
         KExpr::Pipe(a, KExpr::Call(name, args)) => lower_call(name, [a] ++ args, ctx),
+        KExpr::Pipe(a, KExpr::Var(name)) => lower_call(name, [a], ctx),
+        KExpr::Pipe(a, KExpr::QualPath(ns, op)) => lower_qual_call(ns, op, [a], ctx),
         KExpr::Pipe(_, _) => Result::Err("unsupported:pipe-target"),
         KExpr::If(KCondExpr::Wrap(cond), then_b, else_opt) => lower_if(e, cond, then_b, else_opt, ctx),
         KExpr::Match(KCondExpr::Wrap(scrut), arms) => lower_match(e, scrut, arms, ctx),

@@ -161,9 +161,16 @@ impl Slots {
                     ("grammar_parse", "grammar_parse") => c
                         .syntax_paths_hit
                         .insert(CoverageSchema::syntax_path_id(a, b)),
-                    ("rule", "rule") => c
-                        .rule_windows_hit
-                        .insert(self.schema.rule_window_id(self.rule(a)?, self.rule(b)?)),
+                    ("rule", "rule") => {
+                        let r1 = self.rule(a)?;
+                        let r2 = self.rule(b)?;
+                        if self.schema.rules[r1 as usize].machine
+                            != self.schema.rules[r2 as usize].machine
+                        {
+                            return None;
+                        }
+                        c.rule_windows_hit.insert(self.schema.rule_window_id(r1, r2))
+                    }
                     ("rule", "effect") => {
                         let (effect, op) = b.split_once("::")?;
                         let id = self

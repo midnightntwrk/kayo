@@ -623,7 +623,11 @@ pub fn eval_fn_with_rich_coverage(
         EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
         EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
     };
-    let cov = collector.borrow().into_summary();
+    let mut cov = collector.borrow().into_summary();
+    for (label, count) in world.grammar_hits.borrow().iter() {
+        *cov.grammar_label_hits.entry(label.clone()).or_default() +=
+            u32::try_from(*count).unwrap_or(u32::MAX);
+    }
     (outcome, cov)
 }
 

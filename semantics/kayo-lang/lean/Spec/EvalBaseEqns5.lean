@@ -10,48 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem re_step_bytes_zero (rs : (List Re)) (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_re_step_bytes_fuel 0 rs s idx len = .timeout := rfl
+theorem re_step_bytes_zero (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
+    __kayo_fn_re_step_bytes_fuel 0 rs has_wb prev_non_ascii prev_w s idx len = .timeout := rfl
 
-theorem re_step_bytes_raw_succ (__k : Nat) (rs : (List Re)) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_re_step_bytes_step (__k + 1) (.call_re_step_bytes rs s idx len) =
-      tagOutcome kayo_re_step_bytesOut.ret_re_step_bytes (KayoProg.run (__kayo_body_re_step_bytes rs s idx len) (runFuel kayo_re_step_bytes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_re_step_bytes rs s idx len) (runFuel kayo_re_step_bytes_step __k) kayo_re_step_bytesOut.ret_re_step_bytes
+theorem re_step_bytes_raw_succ (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
+    runFuel kayo_re_step_bytes_step (__k + 1) (.call_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) =
+      tagOutcome kayo_re_step_bytesOut.ret_re_step_bytes (KayoProg.run (__kayo_body_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) kayo_re_step_bytesOut.ret_re_step_bytes
 
-theorem re_step_bytes_succ (__k : Nat) (rs : (List Re)) (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_re_step_bytes_fuel (__k + 1) rs s idx len = KayoProg.run (__kayo_body_re_step_bytes rs s idx len) (runFuel kayo_re_step_bytes_step __k) := by
+theorem re_step_bytes_succ (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
+    __kayo_fn_re_step_bytes_fuel (__k + 1) rs has_wb prev_non_ascii prev_w s idx len = KayoProg.run (__kayo_body_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) := by
   unfold __kayo_fn_re_step_bytes_fuel
   rw [re_step_bytes_raw_succ]
-  cases KayoProg.run (__kayo_body_re_step_bytes rs s idx len) (runFuel kayo_re_step_bytes_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) <;> rfl
 
-theorem re_step_bytes_dispatch (__k : Nat) (rs : (List Re)) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_re_step_bytes_step __k (.call_re_step_bytes rs s idx len) = tagOutcome kayo_re_step_bytesOut.ret_re_step_bytes (__kayo_fn_re_step_bytes_fuel __k rs s idx len) := by
+theorem re_step_bytes_dispatch (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
+    runFuel kayo_re_step_bytes_step __k (.call_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) = tagOutcome kayo_re_step_bytesOut.ret_re_step_bytes (__kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len) := by
   cases __k with
   | zero => rfl
   | succ k => rw [re_step_bytes_raw_succ, re_step_bytes_succ]
 
-theorem re_step_bytes_return_tag (__k : Nat) (rs : (List Re)) (s : String) (idx : UInt64) (len : UInt64) (__out : kayo_re_step_bytesOut)
-    (__h : runFuel kayo_re_step_bytes_step __k (.call_re_step_bytes rs s idx len) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_re_step_bytes __v ∧ __kayo_fn_re_step_bytes_fuel __k rs s idx len = .ok __v := by
+theorem re_step_bytes_return_tag (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) (__out : kayo_re_step_bytesOut)
+    (__h : runFuel kayo_re_step_bytes_step __k (.call_re_step_bytes rs has_wb prev_non_ascii prev_w s idx len) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_re_step_bytes __v ∧ __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len = .ok __v := by
   rw [re_step_bytes_dispatch] at __h
-  cases __r : __kayo_fn_re_step_bytes_fuel __k rs s idx len <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem re_step_bytes_request_eval {ε : Type} (__k : Nat) (rs : (List Re)) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.eval (__kayo_req_re_step_bytes (ε := ε) rs s idx len) (runFuel kayo_re_step_bytes_step __k) =
-      match __kayo_fn_re_step_bytes_fuel __k rs s idx len with
+theorem re_step_bytes_request_eval {ε : Type} (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
+    KayoProg.eval (__kayo_req_re_step_bytes (ε := ε) rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) =
+      match __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_re_step_bytes KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, re_step_bytes_dispatch]
-  cases __kayo_fn_re_step_bytes_fuel __k rs s idx len <;> rfl
+  cases __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len <;> rfl
 
-theorem re_step_bytes_request_run (__k : Nat) (rs : (List Re)) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.run (__kayo_req_re_step_bytes (ε := Empty) rs s idx len) (runFuel kayo_re_step_bytes_step __k) = __kayo_fn_re_step_bytes_fuel __k rs s idx len := by
+theorem re_step_bytes_request_run (__k : Nat) (rs : (List Re)) (has_wb : Bool) (prev_non_ascii : Bool) (prev_w : Bool) (s : String) (idx : UInt64) (len : UInt64) :
+    KayoProg.run (__kayo_req_re_step_bytes (ε := Empty) rs has_wb prev_non_ascii prev_w s idx len) (runFuel kayo_re_step_bytes_step __k) = __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len := by
   unfold KayoProg.run
   rw [re_step_bytes_request_eval]
-  cases __kayo_fn_re_step_bytes_fuel __k rs s idx len <;> rfl
+  cases __kayo_fn_re_step_bytes_fuel __k rs has_wb prev_non_ascii prev_w s idx len <;> rfl
 
 
 theorem scan_block_comment_end_zero (s : String) (idx : UInt64) (len : UInt64) :

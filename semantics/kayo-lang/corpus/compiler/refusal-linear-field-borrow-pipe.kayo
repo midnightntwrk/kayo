@@ -1,0 +1,23 @@
+// Refusal: borrowing a linear field via `.tok` piped into a callee must still refuse `linear-field-borrow`.
+linear struct Token {
+    amount: U64,
+}
+
+struct Envelope {
+    tag: U64,
+    tok: Token,
+}
+
+fn redeem(t: Token) -> U64 {
+    match t {
+        Token { amount } => amount,
+    }
+}
+
+fn bad_borrow_linear_field_pipe(e: Envelope) -> U64 {
+    e.tok |> redeem
+}
+
+test refuse_linear_field_borrow_pipe {
+    bad_borrow_linear_field_pipe(new Envelope { tag: 1, tok: new Token { amount: 50 } })
+}

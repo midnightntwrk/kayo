@@ -1,0 +1,3 @@
+core1
+fn f false [] [(foo Int)] Int _ _ (Int num 1)
+test t (Int num 1)

@@ -479,10 +479,103 @@ pub fn desugar_pat(pat: &Pat) -> Pat {
     }
 }
 
-pub(crate) fn pat_as_ident_or_tmp(pat: &Pat, prefix: &str) -> String {
+fn collect_pat_idents(pat: &Pat, out: &mut std::collections::BTreeSet<String>) {
     match pat {
-        Pat::Var(name, _) => name.clone(),
-        _ => prefix.to_owned(),
+        Pat::Wild(_)
+        | Pat::Int(..)
+        | Pat::BigInt(..)
+        | Pat::Float(..)
+        | Pat::Bool(..)
+        | Pat::Str(..)
+        | Pat::None(_)
+        | Pat::ListEmpty(_) => {}
+        Pat::Var(name, _) => {
+            out.insert(name.clone());
+        }
+        Pat::At(name, inner, _) => {
+            out.insert(name.clone());
+            collect_pat_idents(inner, out);
+        }
+        Pat::Neg(inner, _)
+        | Pat::Some(inner, _)
+        | Pat::Ok(inner, _)
+        | Pat::Err(inner, _)
+        | Pat::ListSingle(inner, _) => collect_pat_idents(inner, out),
+        Pat::Or(a, b, _)
+        | Pat::Tuple(a, b, _, _)
+        | Pat::ListCons {
+            head: a, tail: b, ..
+        } => {
+            collect_pat_idents(a, out);
+            collect_pat_idents(b, out);
+        }
+        Pat::TupleList(ps, _) | Pat::Ctor { args: ps, .. } => {
+            for p in ps {
+                collect_pat_idents(p, out);
+            }
+        }
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            for fp in fields {
+                match fp {
+                    FieldPat::Named(_, p) => collect_pat_idents(p, out),
+                    FieldPat::Shorthand(name) => {
+                        out.insert(name.clone());
+                    }
+                    FieldPat::Rest => {}
+                }
+            }
+        }
+        Pat::Bits(bfs, _) => {
+            for bf in bfs {
+                if let super::ast::BitField::Var { name, .. } = bf {
+                    out.insert(name.clone());
+                }
+            }
+        }
+    }
+}
+
+fn collect_expr_idents(expr: &Expr, out: &mut std::collections::BTreeSet<String>) {
+    match expr {
+        Expr::Var(name, _) | Expr::Call { callee: name, .. } => {
+            out.insert(name.clone());
+        }
+        Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => collect_pat_idents(pat, out),
+        Expr::Match { arms, .. } => {
+            for (p, _) in arms {
+                collect_pat_idents(p, out);
+            }
+        }
+        Expr::Lambda { params, .. } => {
+            for p in params {
+                collect_pat_idents(p, out);
+            }
+        }
+        Expr::ListFold {
+            acc_var, elem_var, ..
+        } => {
+            out.insert(acc_var.clone());
+            out.insert(elem_var.clone());
+        }
+        Expr::Forall { var, .. } | Expr::Exists { var, .. } => {
+            out.insert(var.clone());
+        }
+        _ => {}
+    }
+    super::ast::for_each_expr_child(expr, &mut |child| collect_expr_idents(child, out));
+}
+
+fn fresh_fold_ident(base: &str, used: &mut std::collections::BTreeSet<String>) -> String {
+    if used.insert(base.to_owned()) {
+        return base.to_owned();
+    }
+    let mut n = 1usize;
+    loop {
+        let cand = format!("{base}_{n}");
+        if used.insert(cand.clone()) {
+            return cand;
+        }
+        n += 1;
     }
 }
 
@@ -500,71 +593,170 @@ pub(crate) fn wrap_pat_let(pat: Pat, var_name: &str, body: Expr) -> Expr {
     }
 }
 
-fn desugar_pipe(lhs: Expr, rhs: Expr, sp: Span) -> Result<Expr, LangError> {
+fn try_lower_list_fold(ns: String, op: String, args: Vec<Expr>, sp: Span) -> Expr {
+    if ns == "List"
+        && op == "fold"
+        && args.len() == 3
+        && matches!(&args[2], Expr::Lambda { params, .. } if params.len() == 2)
+    {
+        let mut it = args.into_iter();
+        let list = it.next().expect("arg 0");
+        let init = it.next().expect("arg 1");
+        let Expr::Lambda { params, body, .. } = it.next().expect("arg 2") else {
+            unreachable!("checked above");
+        };
+        let mut pit = params.into_iter();
+        let p0 = pit.next().expect("p0");
+        let p1 = pit.next().expect("p1");
+        let (acc_var, elem_var, body) = match (&p0, &p1) {
+            (Pat::Var(a, _), Pat::Var(b, _)) if a != b => (a.clone(), b.clone(), *body),
+            _ => {
+                let mut used = std::collections::BTreeSet::new();
+                collect_pat_idents(&p0, &mut used);
+                collect_pat_idents(&p1, &mut used);
+                collect_expr_idents(&body, &mut used);
+                let acc_var = fresh_fold_ident("__fold_acc", &mut used);
+                let elem_var = fresh_fold_ident("__fold_elem", &mut used);
+                let wrapped = wrap_pat_let(p0, &acc_var, wrap_pat_let(p1, &elem_var, *body));
+                (acc_var, elem_var, wrapped)
+            }
+        };
+        return Expr::ListFold {
+            list: Box::new(list),
+            init: Box::new(init),
+            acc_var,
+            elem_var,
+            body: Box::new(body),
+            span: sp,
+        };
+    }
+    Expr::QualCall {
+        ns,
+        op,
+        args: Some(args),
+        span: sp,
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "exhaustive pipe RHS desugaring including Option/Result constructors and List::fold"
+)]
+fn desugar_pipe(lhs: Expr, rhs: &Expr, sp: Span) -> Result<Expr, LangError> {
     match rhs {
-        Expr::Call {
-            callee, mut args, ..
-        } => {
-            args.insert(0, lhs);
+        Expr::Call { callee, args, .. } => {
+            let mut dargs = Vec::with_capacity(args.len() + 1);
+            dargs.push(lhs);
+            for a in args {
+                dargs.push(desugar_expr(a)?);
+            }
             Ok(Expr::Call {
-                callee,
-                args,
+                callee: callee.clone(),
+                args: dargs,
                 span: sp,
             })
         }
         Expr::QualCall {
             ns,
             op,
-            args: Some(mut args),
+            args: Some(args),
             ..
         } => {
-            args.insert(0, lhs);
-            if ns == "List"
-                && op == "fold"
-                && args.len() == 3
-                && matches!(&args[2], Expr::Lambda { params, .. } if params.len() == 2)
-            {
-                let mut it = args.into_iter();
-                let list = it.next().expect("arg 0");
-                let init = it.next().expect("arg 1");
-                let Expr::Lambda { params, body, .. } = it.next().expect("arg 2") else {
-                    unreachable!("checked above");
-                };
-                let mut pit = params.into_iter();
-                let p0 = pit.next().expect("p0");
-                let p1 = pit.next().expect("p1");
-                let acc_var = pat_as_ident_or_tmp(&p0, "__fold_acc");
-                let elem_var = pat_as_ident_or_tmp(&p1, "__fold_elem");
-                let body = wrap_pat_let(p0, &acc_var, wrap_pat_let(p1, &elem_var, *body));
-                return Ok(Expr::ListFold {
-                    list: Box::new(list),
-                    init: Box::new(init),
-                    acc_var,
-                    elem_var,
-                    body: Box::new(body),
-                    span: sp,
-                });
+            let mut dargs = Vec::with_capacity(args.len() + 1);
+            dargs.push(lhs);
+            for a in args {
+                dargs.push(desugar_expr(a)?);
             }
-            Ok(Expr::QualCall {
-                ns,
-                op,
-                args: Some(args),
-                span: sp,
-            })
+            if dargs.len() == 1 {
+                if ns == "Option" && op == "Some" {
+                    let arg = dargs.into_iter().next().expect("arg 0");
+                    return Ok(Expr::Some(Box::new(arg), sp));
+                }
+                if ns == "Result" && op == "Ok" {
+                    let arg = dargs.into_iter().next().expect("arg 0");
+                    return Ok(Expr::Ok(Box::new(arg), sp));
+                }
+                if ns == "Result" && op == "Err" {
+                    let arg = dargs.into_iter().next().expect("arg 0");
+                    return Ok(Expr::Err(Box::new(arg), sp));
+                }
+            }
+            Ok(try_lower_list_fold(ns.clone(), op.clone(), dargs, sp))
         }
+        Expr::Some(a, _) => Ok(Expr::QualCall {
+            ns: "Option".to_owned(),
+            op: "Some".to_owned(),
+            args: Some(vec![lhs, desugar_expr(a)?]),
+            span: sp,
+        }),
+        Expr::None(_) => Ok(Expr::QualCall {
+            ns: "Option".to_owned(),
+            op: "None".to_owned(),
+            args: Some(vec![lhs]),
+            span: sp,
+        }),
+        Expr::Ok(a, _) => Ok(Expr::QualCall {
+            ns: "Result".to_owned(),
+            op: "Ok".to_owned(),
+            args: Some(vec![lhs, desugar_expr(a)?]),
+            span: sp,
+        }),
+        Expr::Err(a, _) => Ok(Expr::QualCall {
+            ns: "Result".to_owned(),
+            op: "Err".to_owned(),
+            args: Some(vec![lhs, desugar_expr(a)?]),
+            span: sp,
+        }),
+        Expr::ListFold {
+            list,
+            init,
+            acc_var,
+            elem_var,
+            body,
+            ..
+        } => Ok(Expr::QualCall {
+            ns: "List".to_owned(),
+            op: "fold".to_owned(),
+            args: Some(vec![
+                lhs,
+                desugar_expr(list)?,
+                desugar_expr(init)?,
+                Expr::Lambda {
+                    params: vec![
+                        Pat::Var(acc_var.clone(), sp),
+                        Pat::Var(elem_var.clone(), sp),
+                    ],
+                    body: Box::new(desugar_expr(body)?),
+                    span: sp,
+                },
+            ]),
+            span: sp,
+        }),
         Expr::Var(callee, _) => Ok(Expr::Call {
-            callee,
+            callee: callee.clone(),
             args: vec![lhs],
             span: sp,
         }),
         Expr::QualCall {
             ns, op, args: None, ..
-        } => Ok(Expr::QualCall {
-            ns,
-            op,
-            args: Some(vec![lhs]),
-            span: sp,
-        }),
+        } => {
+            if ns == "Option" && op == "Some" {
+                return Ok(Expr::Some(Box::new(lhs), sp));
+            }
+            if ns == "Result" && op == "Ok" {
+                return Ok(Expr::Ok(Box::new(lhs), sp));
+            }
+            if ns == "Result" && op == "Err" {
+                return Ok(Expr::Err(Box::new(lhs), sp));
+            }
+            Ok(Expr::QualCall {
+                ns: ns.clone(),
+                op: op.clone(),
+                args: Some(vec![lhs]),
+                span: sp,
+            })
+        }
         other => Err(LangError::parse(
             other.span(),
             "right-hand side of `|>` must be a function call or identifier",
@@ -599,8 +791,7 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
         Expr::Discard(e, s) => Expr::Discard(Box::new(desugar_expr(e)?), *s),
         Expr::Pipe { lhs, rhs, span } => {
             let l = desugar_expr(lhs)?;
-            let r = desugar_expr(rhs)?;
-            desugar_pipe(l, r, *span)?
+            desugar_pipe(l, rhs, *span)?
         }
         Expr::Tuple(a, b, more, s) => Expr::Tuple(
             Box::new(desugar_expr(a)?),
@@ -749,15 +940,22 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             body: Box::new(desugar_expr(body)?),
             span: *span,
         },
-        Expr::QualCall { ns, op, args, span } => Expr::QualCall {
-            ns: ns.clone(),
-            op: op.clone(),
-            args: args
+        Expr::QualCall { ns, op, args, span } => {
+            let ds_args = args
                 .as_ref()
                 .map(|es| es.iter().map(desugar_expr).collect::<Result<Vec<_>, _>>())
-                .transpose()?,
-            span: *span,
-        },
+                .transpose()?;
+            if let Some(ds_args) = ds_args {
+                try_lower_list_fold(ns.clone(), op.clone(), ds_args, *span)
+            } else {
+                Expr::QualCall {
+                    ns: ns.clone(),
+                    op: op.clone(),
+                    args: None,
+                    span: *span,
+                }
+            }
+        }
         Expr::CtorStruct {
             enum_name,
             variant,

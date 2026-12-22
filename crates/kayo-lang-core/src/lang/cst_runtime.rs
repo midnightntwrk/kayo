@@ -272,7 +272,12 @@ impl FastDfa {
                 continue;
             }
             let row = usize::from(st) * 256;
-            for b in PREFERRED_BYTES.iter().copied().chain(0x21u8..=0x7Eu8) {
+            for b in PREFERRED_BYTES
+                .iter()
+                .copied()
+                .chain(0x21u8..=0x7Eu8)
+                .chain(0x80u8..=0xFFu8)
+            {
                 let next = self.trans[row + usize::from(b)];
                 if next != u16::MAX && !seen[usize::from(next)] {
                     seen[usize::from(next)] = true;
@@ -386,6 +391,16 @@ pub(crate) struct CompiledGrammarRuntime {
     pub(crate) resolved_conflict_keys: Vec<(String, ResolvedConflictKind)>,
     /// Lookup from `(lr_state, lookahead_tid)` to index in `resolved_conflict_keys`.
     pub(crate) resolved_conflict_map: BTreeMap<(u32, u16), usize>,
+    /// Precomputed exact LR(0) kernel-item owner nonterminal per LR state for `lr_error::<G>::<NT>`.
+    pub(crate) state_error_nt: Vec<String>,
+    /// Parallel to `comment_skips`: `true` iff the comment DFA can start with ASCII space or tab.
+    pub(crate) comment_overlaps_ws: Vec<bool>,
+    /// `true` iff byte `b` is accepted as a 1-byte literal or lexical token anywhere in the grammar.
+    pub(crate) single_byte_valid_in_grammar: [bool; 256],
+    /// Precomputed unshadowed non-accepting DFA prefix token/comment names.
+    pub(crate) non_accepting_prefix_allowed: BTreeSet<String>,
+    /// Precomputed LALR(1)-formable multi-character merge hazards (excluding `NonAssocError`).
+    pub(crate) formable_merge_hazards_set: BTreeSet<String>,
 }
 
 impl CompiledGrammarRuntime {
@@ -417,6 +432,13 @@ impl CompiledGrammarRuntime {
         let sync_terms = build_sync_terms(&table);
         let (resolved_conflict_keys, resolved_conflict_map) =
             build_resolved_conflict_index(&table, &prod_meta);
+        let state_error_nt = build_state_error_nt(&table);
+        let comment_overlaps_ws = build_comment_overlaps_ws(&ws_skips, &comment_skips);
+        let single_byte_valid_in_grammar = build_single_byte_valid(&table, &tok_dfas);
+        let non_accepting_prefix_allowed =
+            compute_non_accepting_prefix_tokens(&table, &tok_dfas, &comment_skips);
+        let formable_merge_hazards_set =
+            compute_formable_merge_hazards(&table, &tok_dfas, &merge_hazards);
 
         Arc::new(Self {
             table,
@@ -440,6 +462,11 @@ impl CompiledGrammarRuntime {
             sync_terms,
             resolved_conflict_keys,
             resolved_conflict_map,
+            state_error_nt,
+            comment_overlaps_ws,
+            single_byte_valid_in_grammar,
+            non_accepting_prefix_allowed,
+            formable_merge_hazards_set,
         })
     }
 
@@ -518,6 +545,13 @@ impl CompiledGrammarRuntime {
         let prod_meta = Arc::new(prod_meta);
         let (resolved_conflict_keys, resolved_conflict_map) =
             build_resolved_conflict_index(&table, &prod_meta);
+        let state_error_nt = build_state_error_nt(&table);
+        let comment_overlaps_ws = build_comment_overlaps_ws(&ws_skips, &comment_skips);
+        let single_byte_valid_in_grammar = build_single_byte_valid(&table, &tok_dfas);
+        let non_accepting_prefix_allowed =
+            compute_non_accepting_prefix_tokens(&table, &tok_dfas, &comment_skips);
+        let formable_merge_hazards_set =
+            compute_formable_merge_hazards(&table, &tok_dfas, &merge_hazards);
 
         Arc::new(Self {
             table,
@@ -541,6 +575,11 @@ impl CompiledGrammarRuntime {
             sync_terms,
             resolved_conflict_keys,
             resolved_conflict_map,
+            state_error_nt,
+            comment_overlaps_ws,
+            single_byte_valid_in_grammar,
+            non_accepting_prefix_allowed,
+            formable_merge_hazards_set,
         })
     }
 
@@ -1071,67 +1110,66 @@ impl CompiledGrammarRuntime {
         out
     }
 
-    /// Filters `merge_hazards` to multi-character non-alphanumeric punctuation tokens and comment
-    /// openers (excluding alphabetic keywords like `non_assoc` or `precedence` that cannot be
-    /// formed by concatenating adjacent non-word tokens).
+    /// Returns the exact set of user nonterminal classes reachable from `state_error_nt`
+    /// across all LALR(1) states (including full-row states that can still fail on unlexable bytes).
     #[must_use]
-    pub(crate) fn formable_merge_hazards(&self) -> Vec<String> {
-        self.merge_hazards
-            .iter()
-            .filter(|lit| {
-                lit.len() >= 2
-                    && !lit
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-            .cloned()
-            .collect()
+    pub(crate) fn reachable_lr_error_nt_classes(&self) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for nt in &self.state_error_nt {
+            if !nt.is_empty() {
+                out.insert(nt.clone());
+            }
+        }
+        out.into_iter().collect()
     }
 
-    /// Returns all `NonAssocReject` conflict keys from the compiled LALR(1) table (negative
-    /// associativity refusal obligations, complementary to `positive_resolved_conflict_keys`).
+    /// Maps a raw `NonAssocReject` conflict key (`lr_conflict::<Op>::lit:<tok>::non_assoc`)
+    /// to its linear `O(k)` per-operator equivalence class (`<Op>`), avoiding `O(k²)` blowup
+    /// across operators sharing the same `non_assoc` precedence level.
+    fn non_assoc_operator_class(raw_key: &str) -> &str {
+        let stripped = raw_key.strip_prefix("lr_conflict::").unwrap_or(raw_key);
+        stripped
+            .split_once("::lit:")
+            .or_else(|| stripped.split_once("::tok:"))
+            .map_or(stripped, |(op, _)| op)
+    }
+
+    /// Returns deduplicated `O(k)` per-operator `NonAssocReject` classes from live cells in the
+    /// compiled LALR(1) table (negative associativity refusal obligations).
     #[must_use]
     pub(crate) fn non_assoc_conflict_keys(&self) -> Vec<String> {
-        self.resolved_conflict_keys
-            .iter()
-            .filter(|(_, kind)| *kind == ResolvedConflictKind::NonAssocReject)
-            .map(|(k, _)| k.clone())
-            .collect()
+        let mut out = BTreeSet::new();
+        for &idx in self.resolved_conflict_map.values() {
+            if let Some((k, kind)) = self.resolved_conflict_keys.get(idx)
+                && *kind == ResolvedConflictKind::NonAssocReject
+            {
+                out.insert(Self::non_assoc_operator_class(k).to_owned());
+            }
+        }
+        out.into_iter().collect()
     }
 
-    /// Returns token/comment names whose DFA has a reachable live non-accepting prefix state
-    /// (e.g. `"0x"`, `"/*"`, `"\"a"`), deriving deterministic negative lexer obligations.
+    /// Returns precomputed token/comment names whose DFA has a reachable live non-accepting
+    /// prefix state that is NOT shadowed by a 1-byte valid token/literal in every LR state.
     #[must_use]
     pub(crate) fn non_accepting_prefix_tokens(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for tok in &self.tok_dfas {
-            if tok.dfa.find_non_accepting_prefix().is_some()
-                && let Some(CfgTerm::Tok(name)) = self.table.cfg.terms.get(usize::from(tok.tid))
-            {
-                out.push(name.clone());
-            }
-        }
-        for (idx, cs) in self.comment_skips.iter().enumerate() {
-            if cs.dfa.find_non_accepting_prefix().is_some() {
-                out.push(format!("comment_{idx}"));
-            }
-        }
-        out.sort();
-        out.dedup();
-        out
+        self.non_accepting_prefix_allowed.iter().cloned().collect()
     }
 
-    /// Classifies a lex failure at `rest` by checking whether `rest` enters a live non-accepting
-    /// prefix of any declared token or comment DFA (returning the matching token/comment name).
+    /// Classifies a lex failure at `(state, rest)` by checking whether `rest` enters a live
+    /// non-accepting prefix of any declared unshadowed comment or state-active token DFA.
+    /// Comment skips additionally guard against misclassifying a 1-byte valid grammar character
+    /// (e.g. stray `/`) as a multi-char comment opener (e.g. `/*`).
     #[must_use]
-    pub(crate) fn classify_non_accepting_prefix(&self, rest: &str) -> Option<String> {
+    pub(crate) fn classify_non_accepting_prefix(&self, state: usize, rest: &str) -> Option<String> {
         let bytes = rest.as_bytes();
         if bytes.is_empty() {
             return None;
         }
-        let enters_live_non_accepting = |dfa: &FastDfa| -> bool {
+        let first_is_valid_1byte = self.single_byte_valid_in_grammar[usize::from(bytes[0])];
+        let non_accepting_walk = |dfa: &FastDfa, guard_1b: bool| -> usize {
             if dfa.accept.is_empty() {
-                return false;
+                return 0;
             }
             let mut st = dfa.start;
             let mut walked = 0usize;
@@ -1143,21 +1181,42 @@ impl CompiledGrammarRuntime {
                 st = next;
                 walked += 1;
             }
-            walked > 0 && !dfa.accept[usize::from(st)]
-        };
-        for (idx, cs) in self.comment_skips.iter().enumerate() {
-            if enters_live_non_accepting(&cs.dfa) {
-                return Some(format!("comment_{idx}"));
-            }
-        }
-        for tok in &self.tok_dfas {
-            if enters_live_non_accepting(&tok.dfa)
-                && let Some(CfgTerm::Tok(name)) = self.table.cfg.terms.get(usize::from(tok.tid))
+            if walked > 0
+                && rest.is_char_boundary(walked)
+                && !dfa.accept[usize::from(st)]
+                && !(guard_1b && walked == 1 && first_is_valid_1byte)
             {
-                return Some(name.clone());
+                walked
+            } else {
+                0
+            }
+        };
+        let mut best: Option<(usize, String)> = None;
+        for (idx, cs) in self.comment_skips.iter().enumerate() {
+            let cname = format!("comment_{idx}");
+            if self.non_accepting_prefix_allowed.contains(&cname) {
+                let walked = non_accepting_walk(&cs.dfa, true);
+                if walked > 0 && best.as_ref().is_none_or(|(bw, _)| walked > *bw) {
+                    best = Some((walked, cname));
+                }
             }
         }
-        None
+        let active_row = self.table.actions.get(state);
+        for tok in &self.tok_dfas {
+            let tid = usize::from(tok.tid);
+            if !active_row.is_some_and(|row| row.contains_key(&tid)) {
+                continue;
+            }
+            if let Some(CfgTerm::Tok(name)) = self.table.cfg.terms.get(tid)
+                && self.non_accepting_prefix_allowed.contains(name)
+            {
+                let walked = non_accepting_walk(&tok.dfa, false);
+                if walked > 0 && best.as_ref().is_none_or(|(bw, _)| walked > *bw) {
+                    best = Some((walked, name.clone()));
+                }
+            }
+        }
+        best.map(|(_, name)| name)
     }
 
     /// Derives deterministic lexer boundary obligation keys for grammar `gname`:
@@ -1175,19 +1234,14 @@ impl CompiledGrammarRuntime {
                 out.push(format!("tok_boundary::{gname}::{name}::nullable_empty"));
             }
         }
-        for (idx, cs) in self.comment_skips.iter().enumerate() {
-            if !cs.dfa.accept.is_empty() {
-                let row = usize::from(cs.dfa.start) * 256;
-                if cs.dfa.trans[row + usize::from(b' ')] != u16::MAX
-                    || cs.dfa.trans[row + usize::from(b'\t')] != u16::MAX
-                {
-                    out.push(format!(
-                        "tok_boundary::{gname}::comment_{idx}::ws_comment_overlap"
-                    ));
-                }
+        for (idx, &ov) in self.comment_overlaps_ws.iter().enumerate() {
+            if ov {
+                out.push(format!(
+                    "tok_boundary::{gname}::comment_{idx}::ws_comment_overlap"
+                ));
             }
         }
-        for lit in self.formable_merge_hazards() {
+        for lit in &self.formable_merge_hazards_set {
             out.push(format!("tok_boundary::{gname}::merge_hazard::{lit}"));
         }
         out.sort();
@@ -1195,13 +1249,14 @@ impl CompiledGrammarRuntime {
         out
     }
 
-    /// Returns the non-associativity conflict key at `(state, tid)` if present.
+    /// Returns the per-operator non-associativity class at `(state, tid)` if present.
     #[must_use]
     pub(crate) fn non_assoc_key_at(&self, state: usize, tid: usize) -> Option<&str> {
         let (s, t) = (u32::try_from(state).ok()?, u16::try_from(tid).ok()?);
         let &idx = self.resolved_conflict_map.get(&(s, t))?;
         let (key, kind) = self.resolved_conflict_keys.get(idx)?;
-        (*kind == ResolvedConflictKind::NonAssocReject).then_some(key.as_str())
+        (*kind == ResolvedConflictKind::NonAssocReject)
+            .then(|| Self::non_assoc_operator_class(key.as_str()))
     }
 
     #[inline]
@@ -2013,57 +2068,39 @@ pub fn grammar_non_assoc_key_at(g: &CoreGrammar, state: usize, tid: usize) -> Op
     rt.non_assoc_key_at(state, tid).map(str::to_owned)
 }
 
-/// Classifies a lexer failure at `rest` into the token/comment name whose DFA entered a live
-/// non-accepting prefix state (e.g. `"0x"`, `"/*"`, `"\"a"`).
+/// Classifies a lexer failure at `(state, rest)` into the token/comment name whose DFA entered
+/// a live non-accepting prefix state (e.g. `"0x"`, `"/*"`, `"\"a"`).
 #[must_use]
-pub fn grammar_classify_lex_prefix(g: &CoreGrammar, rest: &str) -> Option<String> {
+pub fn grammar_classify_lex_prefix(g: &CoreGrammar, state: usize, rest: &str) -> Option<String> {
     if g.is_data_dependent() || g.scanner_machine().is_some() {
         return None;
     }
     let rt = g.runtime_cache.runtime(g);
-    rt.classify_non_accepting_prefix(rest)
+    rt.classify_non_accepting_prefix(state, rest)
 }
 
-/// Maps an LR(1) state to a canonical nonterminal equivalence class for negative corpus
-/// obligations (`lr_error::<G>::<NT>`), avoiding explosion over raw LR state indices.
+/// Returns the precomputed 256-byte table marking every byte accepted as a 1-byte literal or
+/// lexical token in `g` (shared with Native codegen for exact `lex_prefix` parity).
+#[must_use]
+pub fn grammar_single_byte_valid(g: &CoreGrammar) -> [bool; 256] {
+    if g.is_data_dependent() || g.scanner_machine().is_some() {
+        return [false; 256];
+    }
+    g.runtime_cache.runtime(g).single_byte_valid_in_grammar
+}
+
+/// Maps an LR(1) state to its exact LR(0) kernel-item owner nonterminal equivalence class
+/// for negative corpus obligations (`lr_error::<G>::<NT>`).
 #[must_use]
 pub fn grammar_lr_error_nt_class(g: &CoreGrammar, state: usize) -> Option<String> {
     if g.is_data_dependent() || g.scanner_machine().is_some() {
         return None;
     }
     let rt = g.runtime_cache.runtime(g);
-    let table = crate::lang::grammar_lr::cached_lalr1_table(g);
-    // Prefer the first user nonterminal with an outgoing goto from `state` (the exact NT being
-    // parsed at the error point), falling back to the first user reduction LHS in `state`, then
-    // the grammar's start nonterminal.
-    if let Some(gotos) = table.gotos.get(state) {
-        for &nt_idx in gotos.keys() {
-            if let Some(nt) = table.cfg.nonterms.get(nt_idx)
-                && !nt.name.starts_with("__")
-                && nt.name != "__start"
-            {
-                return Some(nt.name.clone());
-            }
-        }
-    }
-    if let Some(row) = table.actions.get(state) {
-        for &act in row.values() {
-            if let crate::lang::grammar_lr::LrAction::Reduce(prod) = act
-                && let Some(p) = table.cfg.prods.get(prod)
-                && let Some(nt) = table.cfg.nonterms.get(p.lhs)
-                && !nt.name.starts_with("__")
-                && nt.name != "__start"
-            {
-                return Some(nt.name.clone());
-            }
-        }
-    }
-    let _ = rt;
-    g.nonterms.first().map(|nt| nt.name.clone())
+    rt.state_error_nt.get(state).cloned()
 }
 
-/// Detects whether a token stream step hit any formable merge hazard (`tok_boundary::<G>::merge_hazard::<lit>`)
-/// or ws-comment overlap (`tok_boundary::<G>::comment_<idx>::ws_comment_overlap`).
+/// Detects whether a token stream step hit any formable merge hazard (`tok_boundary::<G>::merge_hazard::<lit>`).
 #[must_use]
 pub fn grammar_detect_merge_hazard_boundary(
     g: &CoreGrammar,
@@ -2074,22 +2111,24 @@ pub fn grammar_detect_merge_hazard_boundary(
         return None;
     }
     let rt = g.runtime_cache.runtime(g);
-    let combined = format!("{prev_tok}{cur_tok}");
-    if rt.merge_hazards.contains(&combined)
-        && !combined
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return Some(format!("tok_boundary::{}::merge_hazard::{combined}", g.name));
+    if rt.formable_merge_hazards_set.is_empty() {
+        return None;
+    }
+    let total_len = prev_tok.len() + cur_tok.len();
+    for lit in &rt.formable_merge_hazards_set {
+        if lit.len() == total_len && lit.starts_with(prev_tok) && lit.ends_with(cur_tok) {
+            return Some(format!("tok_boundary::{}::merge_hazard::{lit}", g.name));
+        }
     }
     None
 }
 
 /// Returns exact `(token_idx, comment_idx, overlaps_ws)` tuples for every non-pure-whitespace
-/// `#[skip]` token in `g`, using the exact same `dfa_accepts_only_ws` classification as
-/// `CompiledGrammarRuntime::build` (single source of truth shared with Native codegen).
+/// `#[skip]` token in `g`, reusing `CompiledGrammarRuntime::comment_overlaps_ws` as the single
+/// source of truth shared with Native codegen.
 #[must_use]
 pub fn grammar_skip_comment_specs(g: &CoreGrammar) -> Vec<(usize, usize, bool)> {
+    let rt = g.runtime_cache.runtime(g);
     let mut out = Vec::new();
     let mut comment_idx = 0usize;
     for (tok_idx, spec) in g.tokens.iter().enumerate() {
@@ -2106,9 +2145,11 @@ pub fn grammar_skip_comment_specs(g: &CoreGrammar) -> Vec<(usize, usize, bool)> 
         };
         let fast = FastDfa::from_token_dfa(&dfa);
         if !dfa_accepts_only_ws(&fast) {
-            let overlaps_ws = !fast.accept.is_empty()
-                && (fast.trans[usize::from(fast.start) * 256 + usize::from(b' ')] != u16::MAX
-                    || fast.trans[usize::from(fast.start) * 256 + usize::from(b'\t')] != u16::MAX);
+            let overlaps_ws = rt
+                .comment_overlaps_ws
+                .get(comment_idx)
+                .copied()
+                .unwrap_or(false);
             out.push((tok_idx, comment_idx, overlaps_ws));
             comment_idx += 1;
         }
@@ -2122,43 +2163,8 @@ pub fn grammar_skip_comment_specs(g: &CoreGrammar) -> Vec<(usize, usize, bool)> 
 /// # Errors
 /// Returns the exact failing byte offset `Err(fail_pos)` on an unterminated block comment.
 pub fn grammar_skip_trivia_offset(g: &CoreGrammar, src: &str, start: usize) -> Result<usize, usize> {
-    let bytes = src.as_bytes();
-    let mut pos = start;
-    let skip_specs: Vec<_> = g.tokens.iter().filter(|t| t.is_skip).collect();
-    if skip_specs.is_empty() {
-        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
-        return Ok(pos);
-    }
-    let has_block_slash_star = crate::lang::grammar_lr::grammar_has_slash_star_block_comment(g);
-    while pos < bytes.len() {
-        let rest = &src[pos..];
-        let mut best = 0usize;
-        for spec in &skip_specs {
-            if let Some(n) = g
-                .token_dfas
-                .get(&spec.name)
-                .map_or_else(
-                    || crate::lang::grammar_lr::match_token_prefix(spec, rest),
-                    |dfa| dfa.longest_prefix(rest),
-                )
-                && n > best
-                && rest.is_char_boundary(n)
-            {
-                best = n;
-            }
-        }
-        if best > 0 {
-            pos += best;
-            continue;
-        }
-        if has_block_slash_star && bytes[pos..].starts_with(b"/*") {
-            return Err(pos);
-        }
-        break;
-    }
-    Ok(pos)
+    crate::lang::grammar_lr::try_skip_grammar_trivia_for_grammar(g, src, start)
+        .map_err(|crate::lang::grammar_lr::TriviaError::UnterminatedBlockComment { offset }| offset)
 }
 
 /// Scans an entire skipped trivia span step-by-step and returns all `ws_comment_overlap`
@@ -2169,8 +2175,7 @@ pub fn grammar_detect_ws_comment_overlaps(g: &CoreGrammar, trivia: &str) -> Vec<
         return Vec::new();
     }
     let rt = g.runtime_cache.runtime(g);
-    let comment_specs = grammar_skip_comment_specs(g);
-    if !comment_specs.iter().any(|(_, _, ov)| *ov) {
+    if !rt.comment_overlaps_ws.iter().any(|&ov| ov) {
         return Vec::new();
     }
     let bytes = trivia.as_bytes();
@@ -2182,6 +2187,7 @@ pub fn grammar_detect_ws_comment_overlaps(g: &CoreGrammar, trivia: &str) -> Vec<
         for dfa in &rt.ws_skips {
             if let Some(n) = dfa.longest_prefix(rest)
                 && n > best_ws
+                && trivia.is_char_boundary(pos + n)
             {
                 best_ws = n;
             }
@@ -2190,6 +2196,7 @@ pub fn grammar_detect_ws_comment_overlaps(g: &CoreGrammar, trivia: &str) -> Vec<
         for (cidx, cs) in rt.comment_skips.iter().enumerate() {
             if let Some(n) = cs.dfa.longest_prefix(rest)
                 && n > 0
+                && trivia.is_char_boundary(pos + n)
                 && best_comment.is_none_or(|(_, bn)| n > bn)
             {
                 best_comment = Some((cidx, n));
@@ -2197,9 +2204,9 @@ pub fn grammar_detect_ws_comment_overlaps(g: &CoreGrammar, trivia: &str) -> Vec<
         }
         match best_comment {
             Some((cidx, cn)) if cn >= best_ws && cn > 0 => {
-                if comment_specs
-                    .iter()
-                    .any(|&(_, idx, ov)| idx == cidx && ov)
+                if best_ws > 0
+                    && !rest[..cn].iter().all(u8::is_ascii_whitespace)
+                    && rt.comment_overlaps_ws.get(cidx).copied().unwrap_or(false)
                 {
                     let key = format!("tok_boundary::{}::comment_{cidx}::ws_comment_overlap", g.name);
                     if !out.contains(&key) {
@@ -2539,6 +2546,527 @@ type ResolvedConflictIndex = (
     Vec<(String, ResolvedConflictKind)>,
     BTreeMap<(u32, u16), usize>,
 );
+
+fn build_comment_overlaps_ws(
+    ws_skips: &[FastDfa],
+    comment_skips: &[SkipCommentDfa],
+) -> Vec<bool> {
+    let mut ws_start_bytes = [false; 256];
+    for ws in ws_skips {
+        for (b, flag) in ws.start_bytes.iter().enumerate() {
+            if *flag {
+                ws_start_bytes[b] = true;
+            }
+        }
+    }
+    comment_skips
+        .iter()
+        .map(|cs| {
+            !cs.dfa.accept.is_empty()
+                && cs
+                    .dfa
+                    .start_bytes
+                    .iter()
+                    .enumerate()
+                    .any(|(b, &flag)| flag && ws_start_bytes[b])
+        })
+        .collect()
+}
+
+fn byte_accepted_by_term(table: &LrTable, tok_dfas: &[CompiledTokDfa], tid: usize, b: u8) -> bool {
+    match table.cfg.terms.get(tid) {
+        Some(CfgTerm::Lit(lit)) => lit.as_bytes() == [b],
+        Some(CfgTerm::Tok(_)) => tok_dfas.iter().any(|td| {
+            usize::from(td.tid) == tid && !td.dfa.accept.is_empty() && {
+                let next = td.dfa.trans[usize::from(td.dfa.start) * 256 + usize::from(b)];
+                next != u16::MAX && td.dfa.accept[usize::from(next)]
+            }
+        }),
+        _ => false,
+    }
+}
+
+fn build_single_byte_valid(table: &LrTable, tok_dfas: &[CompiledTokDfa]) -> [bool; 256] {
+    let mut valid = [false; 256];
+    for (b, slot) in valid.iter_mut().enumerate() {
+        let byte = u8::try_from(b).unwrap_or(0);
+        *slot = (0..table.cfg.terms.len())
+            .any(|tid| byte_accepted_by_term(table, tok_dfas, tid, byte));
+    }
+    valid
+}
+
+fn compute_formable_merge_hazards(
+    table: &LrTable,
+    tok_dfas: &[CompiledTokDfa],
+    merge_hazards: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let matching_tids = |piece: &str| -> Vec<usize> {
+        let mut tids = Vec::new();
+        if let Some(&tid) = table.cfg.lit_to_term.get(piece) {
+            tids.push(tid);
+        }
+        let bytes = piece.as_bytes();
+        for tok in tok_dfas {
+            if tok.dfa.accept.is_empty() {
+                continue;
+            }
+            let mut st = tok.dfa.start;
+            let mut ok = true;
+            for &b in bytes {
+                let next = tok.dfa.trans[usize::from(st) * 256 + usize::from(b)];
+                if next == u16::MAX {
+                    ok = false;
+                    break;
+                }
+                st = next;
+            }
+            if ok && tok.dfa.accept[usize::from(st)] {
+                let tid = usize::from(tok.tid);
+                if !tids.contains(&tid) {
+                    tids.push(tid);
+                }
+            }
+        }
+        tids
+    };
+
+    let adjacent_in_lr = |t1: usize, t2: usize| -> bool {
+        for row in &table.actions {
+            if let Some(&LrAction::Shift(s1)) = row.get(&t1)
+                && table
+                    .actions
+                    .get(s1)
+                    .and_then(|next_row| next_row.get(&t2))
+                    .is_some_and(|act| !matches!(act, LrAction::NonAssocError))
+            {
+                return true;
+            }
+        }
+        false
+    };
+
+    merge_hazards
+        .iter()
+        .filter(|lit| {
+            if lit.len() < 2
+                || lit
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return false;
+            }
+            for (split, _) in lit.char_indices().skip(1) {
+                let (left, right) = lit.split_at(split);
+                let left_tids = matching_tids(left);
+                if left_tids.is_empty() {
+                    continue;
+                }
+                let right_tids = matching_tids(right);
+                if right_tids.is_empty() {
+                    continue;
+                }
+                if left_tids
+                    .iter()
+                    .any(|&t1| right_tids.iter().any(|&t2| adjacent_in_lr(t1, t2)))
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .cloned()
+        .collect()
+}
+
+fn compute_non_accepting_prefix_tokens(
+    table: &LrTable,
+    tok_dfas: &[CompiledTokDfa],
+    comment_skips: &[SkipCommentDfa],
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for tok in tok_dfas {
+        if tok.dfa.accept.is_empty() || tok.dfa.find_non_accepting_prefix().is_none() {
+            continue;
+        }
+        let tid = usize::from(tok.tid);
+        let Some(CfgTerm::Tok(name)) = table.cfg.terms.get(tid) else {
+            continue;
+        };
+        let row0 = usize::from(tok.dfa.start) * 256;
+        let lead_bytes: Vec<u8> = (0x21u8..=0xFFu8)
+            .filter(|&b| {
+                b != 0x7F && {
+                    let next = tok.dfa.trans[row0 + usize::from(b)];
+                    next != u16::MAX && !tok.dfa.accept[usize::from(next)]
+                }
+            })
+            .collect();
+        if lead_bytes.is_empty() {
+            continue;
+        }
+        let unshadowed = table.actions.iter().any(|row| {
+            row.contains_key(&tid)
+                && lead_bytes.iter().any(|&b| {
+                    !row.keys().any(|&other| {
+                        other != tid && byte_accepted_by_term(table, tok_dfas, other, b)
+                    })
+                })
+        });
+        if unshadowed {
+            out.insert(name.clone());
+        }
+    }
+    for (idx, cs) in comment_skips.iter().enumerate() {
+        if cs.dfa.find_non_accepting_prefix().is_none() || cs.dfa.accept.is_empty() {
+            continue;
+        }
+        // Admit any multi-byte comment opener (`/*`, `(*`, `{-`, `<!--`, `«...»`, etc.) that has a
+        // reachable 2-byte non-accepting prefix starting on a non-whitespace byte, OR any comment
+        // with ANY non-whitespace 1-byte non-accepting lead byte unshadowed by valid 1-byte grammar
+        // tokens/literals (handles multi-opener comments like `//[^\n]*|--[^\n]*` & non-ASCII).
+        let mut has_len2_non_accepting = false;
+        let mut any_first_unshadowed = false;
+        for b1 in 0u8..=255u8 {
+            if b1.is_ascii_whitespace() {
+                continue;
+            }
+            let s1 = cs.dfa.trans[usize::from(cs.dfa.start) * 256 + usize::from(b1)];
+            if s1 == u16::MAX || cs.dfa.accept[usize::from(s1)] {
+                continue;
+            }
+            if !(0..table.cfg.terms.len()).any(|tid| byte_accepted_by_term(table, tok_dfas, tid, b1))
+            {
+                any_first_unshadowed = true;
+            }
+            if !has_len2_non_accepting
+                && (0u8..=255u8).any(|b2| {
+                    let s2 = cs.dfa.trans[usize::from(s1) * 256 + usize::from(b2)];
+                    s2 != u16::MAX && !cs.dfa.accept[usize::from(s2)]
+                })
+            {
+                has_len2_non_accepting = true;
+            }
+            if any_first_unshadowed || has_len2_non_accepting {
+                break;
+            }
+        }
+        if has_len2_non_accepting || any_first_unshadowed {
+            out.insert(format!("comment_{idx}"));
+        }
+    }
+    out
+}
+
+/// Computes the exact LR(0) kernel-item owner user nonterminal for every LALR(1) state by
+/// tracing each user and EBNF-helper production from every state with a matching `GOTO[s, lhs]`
+/// to its `Reduce(prod)` state. Enclosing user NTs propagate through synthetic `__*` EBNF
+/// helpers (`__sep1_*`, `__many0_*`, etc.), with precedence:
+/// `user_in_progress > helper_in_progress > user_completed > helper_completed > goto/reduce/start`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "propagates user nonterminal owners through EBNF helpers and traces LR(0) kernel paths"
+)]
+fn build_state_error_nt(table: &LrTable) -> Vec<String> {
+    let num_states = table.actions.len();
+    let num_nts = table.cfg.nonterms.len();
+    let is_user_nt = |nt_idx: usize| -> Option<&str> {
+        let nt = table.cfg.nonterms.get(nt_idx)?;
+        (!nt.name.starts_with("__") && !nt.name.starts_with('$')).then_some(nt.name.as_str())
+    };
+    let start_nt = (0..num_nts)
+        .find_map(is_user_nt)
+        .unwrap_or("")
+        .to_owned();
+
+    // Propagate enclosing user nonterminals into synthetic `__*` EBNF helper nonterminals.
+    let mut nt_owner: Vec<Option<usize>> = (0..num_nts)
+        .map(|nt| is_user_nt(nt).map(|_| nt))
+        .collect();
+    loop {
+        let mut changed = false;
+        for prod in &table.cfg.prods {
+            let Some(owner) = nt_owner[prod.lhs] else {
+                continue;
+            };
+            for sym in &prod.rhs {
+                if let CfgSym::NonTerm(child) = *sym
+                    && is_user_nt(child).is_none()
+                    && nt_owner[child].is_none_or(|prev| owner < prev)
+                {
+                    nt_owner[child] = Some(owner);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Map each nonterminal index to the states that have an outgoing GOTO for it.
+    let mut goto_sources: Vec<Vec<usize>> = vec![Vec::new(); num_nts];
+    for (s, gotos) in table.gotos.iter().enumerate() {
+        for &nt_idx in gotos.keys() {
+            if let Some(slot) = goto_sources.get_mut(nt_idx) {
+                slot.push(s);
+            }
+        }
+    }
+
+    let mut user_in_progress: Vec<Option<usize>> = vec![None; num_states];
+    let mut helper_in_progress: Vec<Option<usize>> = vec![None; num_states];
+    let mut user_completed: Vec<Option<usize>> = vec![None; num_states];
+    let mut helper_completed: Vec<Option<usize>> = vec![None; num_states];
+    let mut direct_helper_owner: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut path: Vec<usize> = Vec::new();
+    let mut helper_invocations: Vec<(usize, usize)> = Vec::new();
+
+    // Pass 1: trace all direct user nonterminal productions first so every state `s` knows its
+    // exact enclosing user nonterminal AND direct `(state, helper_nt) -> owner` invocation edges
+    // (including when a user NT begins with a synthetic EBNF helper at RHS position 0!).
+    for (prod_idx, prod) in table.cfg.prods.iter().enumerate() {
+        if is_user_nt(prod.lhs).is_none() || prod.rhs.is_empty() {
+            continue;
+        }
+        let owner = prod.lhs;
+        for &s_start in &goto_sources[prod.lhs] {
+            path.clear();
+            helper_invocations.clear();
+            let mut cur = s_start;
+            let mut ok = true;
+            for sym in &prod.rhs {
+                if let CfgSym::NonTerm(nt_idx) = *sym
+                    && is_user_nt(nt_idx).is_none()
+                {
+                    helper_invocations.push((cur, nt_idx));
+                }
+                let next = match *sym {
+                    CfgSym::Term(tid) => match table.actions.get(cur).and_then(|r| r.get(&tid)) {
+                        Some(&LrAction::Shift(ns)) => Some(ns),
+                        _ => None,
+                    },
+                    CfgSym::NonTerm(nt_idx) => {
+                        table.gotos.get(cur).and_then(|g| g.get(&nt_idx)).copied()
+                    }
+                };
+                if let Some(ns) = next {
+                    cur = ns;
+                    path.push(ns);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let reduces_here = table
+                .actions
+                .get(cur)
+                .is_some_and(|row| row.values().any(|&a| a == LrAction::Reduce(prod_idx)));
+            if !reduces_here {
+                continue;
+            }
+            for &(inv_st, helper_nt) in &helper_invocations {
+                direct_helper_owner
+                    .entry((inv_st, helper_nt))
+                    .and_modify(|prev| {
+                        if owner < *prev {
+                            *prev = owner;
+                        }
+                    })
+                    .or_insert(owner);
+            }
+            let last_idx = path.len().saturating_sub(1);
+            for (i, &st) in path.iter().enumerate() {
+                let slot = if i < last_idx {
+                    &mut user_in_progress[st]
+                } else {
+                    &mut user_completed[st]
+                };
+                if slot.is_none_or(|prev| owner < prev) {
+                    *slot = Some(owner);
+                }
+            }
+        }
+    }
+
+    // Pass 2a: fixpoint trace of synthetic `__*` EBNF helper productions using ONLY the direct
+    // `(s_start, prod.lhs)` invocation map (no fallback during propagation, so inner helpers such
+    // as `__sep1` inside `{Id ","}*` / `{X ","?}*` are never prematurely locked out by an outer
+    // lower-indexed NT before their enclosing `__sep0` propagates the true owner).
+    loop {
+        let mut changed = false;
+        for (prod_idx, prod) in table.cfg.prods.iter().enumerate() {
+            if is_user_nt(prod.lhs).is_some() || prod.rhs.is_empty() {
+                continue;
+            }
+            for &s_start in &goto_sources[prod.lhs] {
+                let Some(owner) = direct_helper_owner.get(&(s_start, prod.lhs)).copied() else {
+                    continue;
+                };
+                path.clear();
+                helper_invocations.clear();
+                let mut cur = s_start;
+                let mut ok = true;
+                for sym in &prod.rhs {
+                    if let CfgSym::NonTerm(nt_idx) = *sym
+                        && is_user_nt(nt_idx).is_none()
+                    {
+                        helper_invocations.push((cur, nt_idx));
+                    }
+                    let next = match *sym {
+                        CfgSym::Term(tid) => {
+                            match table.actions.get(cur).and_then(|r| r.get(&tid)) {
+                                Some(&LrAction::Shift(ns)) => Some(ns),
+                                _ => None,
+                            }
+                        }
+                        CfgSym::NonTerm(nt_idx) => {
+                            table.gotos.get(cur).and_then(|g| g.get(&nt_idx)).copied()
+                        }
+                    };
+                    if let Some(ns) = next {
+                        cur = ns;
+                        path.push(ns);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let reduces_here = table
+                    .actions
+                    .get(cur)
+                    .is_some_and(|row| row.values().any(|&a| a == LrAction::Reduce(prod_idx)));
+                if !reduces_here {
+                    continue;
+                }
+                for &(inv_st, helper_nt) in &helper_invocations {
+                    let prev = direct_helper_owner.get(&(inv_st, helper_nt)).copied();
+                    if prev.is_none_or(|p| owner < p) {
+                        direct_helper_owner.insert((inv_st, helper_nt), owner);
+                        changed = true;
+                    }
+                }
+                let last_idx = path.len().saturating_sub(1);
+                for (i, &st) in path.iter().enumerate() {
+                    let slot = if i < last_idx {
+                        &mut helper_in_progress[st]
+                    } else {
+                        &mut helper_completed[st]
+                    };
+                    if slot.is_none_or(|prev| owner < prev) {
+                        *slot = Some(owner);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Pass 2b: fallback for any helper states that were not reached through a direct invocation
+    // edge (e.g. root-level synthetic helpers at state 0); only fills `None` slots.
+    for (prod_idx, prod) in table.cfg.prods.iter().enumerate() {
+        if is_user_nt(prod.lhs).is_some() || prod.rhs.is_empty() {
+            continue;
+        }
+        let fallback_owner = nt_owner[prod.lhs];
+        for &s_start in &goto_sources[prod.lhs] {
+            if direct_helper_owner.contains_key(&(s_start, prod.lhs)) {
+                continue;
+            }
+            let Some(owner) = user_in_progress[s_start]
+                .or(helper_in_progress[s_start])
+                .or(user_completed[s_start])
+                .or(fallback_owner)
+            else {
+                continue;
+            };
+            path.clear();
+            let mut cur = s_start;
+            let mut ok = true;
+            for sym in &prod.rhs {
+                let next = match *sym {
+                    CfgSym::Term(tid) => match table.actions.get(cur).and_then(|r| r.get(&tid)) {
+                        Some(&LrAction::Shift(ns)) => Some(ns),
+                        _ => None,
+                    },
+                    CfgSym::NonTerm(nt_idx) => {
+                        table.gotos.get(cur).and_then(|g| g.get(&nt_idx)).copied()
+                    }
+                };
+                if let Some(ns) = next {
+                    cur = ns;
+                    path.push(ns);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let reduces_here = table
+                .actions
+                .get(cur)
+                .is_some_and(|row| row.values().any(|&a| a == LrAction::Reduce(prod_idx)));
+            if !reduces_here {
+                continue;
+            }
+            let last_idx = path.len().saturating_sub(1);
+            for (i, &st) in path.iter().enumerate() {
+                let slot = if i < last_idx {
+                    &mut helper_in_progress[st]
+                } else {
+                    &mut helper_completed[st]
+                };
+                if slot.is_none() {
+                    *slot = Some(owner);
+                }
+            }
+        }
+    }
+
+    (0..num_states)
+        .map(|st| {
+            if let Some(nt) = user_in_progress[st].and_then(is_user_nt) {
+                return nt.to_owned();
+            }
+            if let Some(nt) = helper_in_progress[st].and_then(is_user_nt) {
+                return nt.to_owned();
+            }
+            if let Some(nt) = user_completed[st].and_then(is_user_nt) {
+                return nt.to_owned();
+            }
+            if let Some(nt) = helper_completed[st].and_then(is_user_nt) {
+                return nt.to_owned();
+            }
+            if let Some(gotos) = table.gotos.get(st)
+                && let Some(nt) = gotos.keys().copied().find_map(is_user_nt)
+            {
+                return nt.to_owned();
+            }
+            if let Some(row) = table.actions.get(st) {
+                for &act in row.values() {
+                    if let LrAction::Reduce(pidx) = act
+                        && let Some(p) = table.cfg.prods.get(pidx)
+                        && let Some(nt) = nt_owner[p.lhs].and_then(is_user_nt)
+                    {
+                        return nt.to_owned();
+                    }
+                }
+            }
+            start_nt.clone()
+        })
+        .collect()
+}
 
 fn build_resolved_conflict_index(
     table: &LrTable,

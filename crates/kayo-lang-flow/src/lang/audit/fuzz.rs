@@ -378,10 +378,12 @@ fn eval_rust_core_safe(src: &str) -> Result<(String, Option<RefusalPhase>, Optio
     let caught = std::panic::catch_unwind(move || {
         let prog = match parse_program(&owned) {
             Ok(p) => p,
-            Err(LangError::Refusal { code, .. }) => {
-                return Ok((format!("refused:{code}"), Some(RefusalPhase::Static), None));
-            }
-            Err(err) => {
+            Err(ref err) => {
+                if let Some(CanonicalOutcome::Refused { code, phase }) =
+                    crate::lang::flow::canonicalize_static_lang_error(err)
+                {
+                    return Ok((format!("refused:{code}"), Some(phase), None));
+                }
                 return Ok((
                     format!("refused:parse-error:{err}"),
                     Some(RefusalPhase::Static),
@@ -391,10 +393,12 @@ fn eval_rust_core_safe(src: &str) -> Result<(String, Option<RefusalPhase>, Optio
         };
         let core = match check_and_elaborate(&prog) {
             Ok(c) => c,
-            Err(LangError::Refusal { code, .. }) => {
-                return Ok((format!("refused:{code}"), Some(RefusalPhase::Static), None));
-            }
-            Err(err) => {
+            Err(ref err) => {
+                if let Some(CanonicalOutcome::Refused { code, phase }) =
+                    crate::lang::flow::canonicalize_static_lang_error(err)
+                {
+                    return Ok((format!("refused:{code}"), Some(phase), None));
+                }
                 return Ok((
                     format!("refused:check-error:{err}"),
                     Some(RefusalPhase::Static),
@@ -951,7 +955,7 @@ mod tests {
         assert_eq!(key(&empty_hooks, false), key(&empty_hooks, false));
         assert_ne!(key(&empty_hooks, false), key(&other_hooks, false));
         assert_ne!(key(&empty_hooks, false), key(&empty_hooks, true));
-        assert_eq!(FuzzSummaryKey::SCHEMA, 3);
+        assert_eq!(FuzzSummaryKey::SCHEMA, 4);
 
         let vector: &[u8] = b"fn a() -> U8 { 1 }";
         let vector_key = |hooks: &str| {
