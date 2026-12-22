@@ -9,6 +9,8 @@ pub mod backend;
 pub mod cache;
 pub mod compare;
 pub mod depset;
+pub mod exploit_fixtures;
+pub mod funnel_v2;
 pub mod hillclimb;
 mod native_runner;
 pub mod prove;

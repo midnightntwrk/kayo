@@ -576,6 +576,17 @@ pub fn mutate_program(
     }
     let baseline = crate::lang::core_eval::eval_program_all_tests(core);
     let mutants = generate_surface_mutants(prog, per_spec_cap, &BTreeSet::new());
+    record_mutant_kills(id, &baseline, mutants, report);
+}
+
+/// Replays every mutant's tests against `baseline`, recording kills (with the full killing
+/// test set), survivors, and inconclusive replays in `report`.
+fn record_mutant_kills(
+    id: &str,
+    baseline: &[(String, EvalOutcome)],
+    mutants: Vec<(String, CoreProgram)>,
+    report: &mut MutationKillReport,
+) {
     for (label, mutated) in mutants {
         report.total += 1;
         let got = crate::lang::core_eval::eval_program_all_tests(&mutated);
@@ -616,6 +627,111 @@ pub fn mutate_program(
             report.survived.push(tag);
         }
     }
+}
+
+/// Side of a refinement a Core-IR mutant perturbs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MutantOrigin {
+    /// Specification-only declarations (must be 100% killed).
+    Spec,
+    /// The refinement `map` relation function (must be 100% killed).
+    Relation,
+    /// Implementation declarations, including helpers shared with the specification.
+    Impl,
+}
+
+/// Declarations each [`MutantOrigin`] may mutate.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MutationScope {
+    /// Specification-only declarations.
+    pub spec: BTreeSet<DeclKey>,
+    /// `map` relation function.
+    pub relation: BTreeSet<DeclKey>,
+    /// Implementation declarations.
+    pub impl_decls: BTreeSet<DeclKey>,
+}
+
+impl MutationScope {
+    /// Scope of refinement `name`: everything the implementation machine reaches under
+    /// [`SliceProfile::Eval`] is `Impl`, the `map` function (when `map` names a `fn`) is
+    /// `Relation`, and what only the specification machine reaches is `Spec`.
+    #[must_use]
+    pub fn for_refinement(core: &CoreProgram, name: &str) -> Option<Self> {
+        use crate::lang::core_ir::{Expr as CoreExpr, TypeExpr};
+        use crate::lang::slice::SliceProfile;
+        let r = core.refinements.iter().find(|r| r.name == name)?;
+        let machine = |ty: &TypeExpr| match ty {
+            TypeExpr::Named(n, _) => Some((DeclNamespace::Machine, n.clone())),
+            _ => None,
+        };
+        let imp = machine(&r.impl_ty)?;
+        let spec = machine(&r.spec_ty)?;
+        let relation: BTreeSet<DeclKey> = match &r.map_expr {
+            Some(CoreExpr::Const(n, _)) if core.fns.iter().any(|f| &f.name == n) => {
+                BTreeSet::from([(DeclNamespace::Value, n.clone())])
+            }
+            _ => BTreeSet::new(),
+        };
+        let impl_decls: BTreeSet<DeclKey> = core
+            .slice_keys(&[imp], SliceProfile::Eval)
+            .into_iter()
+            .filter(|k| !relation.contains(k))
+            .collect();
+        let spec = core
+            .slice_keys(&[spec], SliceProfile::Eval)
+            .into_iter()
+            .filter(|k| !impl_decls.contains(k) && !relation.contains(k))
+            .collect();
+        Some(Self {
+            spec,
+            relation,
+            impl_decls,
+        })
+    }
+
+    fn keys(&self, origin: MutantOrigin) -> &BTreeSet<DeclKey> {
+        match origin {
+            MutantOrigin::Spec => &self.spec,
+            MutantOrigin::Relation => &self.relation,
+            MutantOrigin::Impl => &self.impl_decls,
+        }
+    }
+}
+
+/// Generates up to `cap_per_origin` Core-IR mutants per [`MutantOrigin`] of `scope` and kills
+/// them against the program's `test` corpus (a mutant is killed when any test outcome changes).
+#[must_use]
+pub fn run_scoped_mutation_kills(
+    core: &CoreProgram,
+    scope: &MutationScope,
+    cap_per_origin: usize,
+) -> std::collections::BTreeMap<MutantOrigin, MutationKillReport> {
+    let all: BTreeSet<DeclKey> = core
+        .consts
+        .iter()
+        .map(|c| (DeclNamespace::Constant, c.name.clone()))
+        .chain(core.fns.iter().map(|f| (DeclNamespace::Value, f.name.clone())))
+        .chain(
+            core.machines
+                .iter()
+                .map(|m| (DeclNamespace::Machine, m.name.clone())),
+        )
+        .collect();
+    let baseline = crate::lang::core_eval::eval_program_all_tests(core);
+    let mut out = std::collections::BTreeMap::new();
+    for origin in [MutantOrigin::Spec, MutantOrigin::Relation, MutantOrigin::Impl] {
+        let keep = scope.keys(origin);
+        let excluded: BTreeSet<DeclKey> = all.difference(keep).cloned().collect();
+        let mutants = if keep.is_empty() || core.tests.is_empty() {
+            Vec::new()
+        } else {
+            generate_core_mutants(core, cap_per_origin, &excluded)
+        };
+        let mut report = MutationKillReport::default();
+        record_mutant_kills(&format!("{origin:?}").to_lowercase(), &baseline, mutants, &mut report);
+        out.insert(origin, report);
+    }
+    out
 }
 
 fn distinguish_mutants(mutants: &mut [(String, CoreProgram)]) {

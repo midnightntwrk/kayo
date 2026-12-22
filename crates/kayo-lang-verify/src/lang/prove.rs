@@ -24,7 +24,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, BufWriter, Write as _};
 use std::process::{ChildStdin, ChildStdout};
@@ -38,7 +38,8 @@ use super::cache::{
 };
 use super::core_eval::{EvalOutcome, Val, eval_program};
 use super::core_hash::CoreDigestTable;
-use super::core_ir::{CoreProgram, CoreTy, DeclNamespace, Expr, IntWidth, LawBody, Pat, TestDecl, TypeExpr, VarId};
+use super::core_ir::{CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, IntWidth, LawBody, Pat, TestDecl, TypeExpr, VarId};
+use super::slice::SliceProfile;
 use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 use super::span::LangError;
 
@@ -311,7 +312,7 @@ pub fn z3_available() -> bool {
 ///
 /// Returns [`LangError`] if `core` is unsealed or `z3` fails to spawn.
 pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangError> {
-    prove_core_laws_impl(core, None, None)
+    prove_core_laws_impl(core, None, None, &BTreeSet::new())
 }
 
 /// Discharge every `law`, overlap, and bounds obligation in `core` using live `z3`, reusing
@@ -334,7 +335,130 @@ pub fn prove_core_laws_with_z3_cached(
     let mut effective_tc = toolchain.clone();
     effective_tc.z3_version =
         kayo_process::tools::resolved_z3().map(kayo_process::tools::ResolvedZ3::cache_label);
-    prove_core_laws_impl(core, Some(cache), Some(&effective_tc))
+    prove_core_laws_impl(core, Some(cache), Some(&effective_tc), &BTreeSet::new())
+}
+
+/// What a [`SliceProfile::Z3`] slice lets into Z3: laws and hooks outside the slice, and
+/// `law_group` members dropped by `using .. except { .. }`, never reach the solver.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Z3SliceAdmission {
+    /// Slice roots (`"<namespace>:<name>"`).
+    pub roots: Vec<String>,
+    /// SMT laws discharged by Z3.
+    pub admitted_laws: Vec<String>,
+    /// `premise`s in the slice: assumed, never discharged.
+    pub assumed_premises: Vec<String>,
+    /// Hooks in the slice.
+    pub admitted_hooks: Vec<String>,
+    /// Kept members of every activated `law_group`.
+    pub law_group_members: BTreeMap<String, Vec<String>>,
+    /// Members dropped by `using .. except { .. }` from activated groups.
+    pub excluded_members: BTreeMap<String, Vec<String>>,
+    /// Laws of the full program that the slice shakes out.
+    pub shaken_laws: Vec<String>,
+    /// Hooks of the full program that the slice shakes out.
+    pub shaken_hooks: Vec<String>,
+}
+
+/// Tree-shakes `core` to the Z3 profile of `roots` and reports what is admitted.
+///
+/// # Errors
+///
+/// Returns [`LangError`] when `roots` is empty or the slice fails to reseal.
+pub fn z3_slice(
+    core: &CoreProgram,
+    roots: &[DeclKey],
+) -> Result<(CoreProgram, Z3SliceAdmission), LangError> {
+    if roots.is_empty() {
+        return Err(LangError::Backend {
+            backend: "z3-prove",
+            detail: "a Z3 slice needs at least one root".into(),
+        });
+    }
+    let sliced = core.try_slice(roots, SliceProfile::Z3)?;
+    let names = |p: &CoreProgram| -> BTreeSet<String> {
+        p.smt.laws.iter().map(|l| l.name.clone()).collect()
+    };
+    let hooks = |p: &CoreProgram| -> BTreeSet<String> {
+        p.hooks.iter().map(|h| h.name.clone()).collect()
+    };
+    let kept_laws = names(&sliced);
+    let kept_hooks = hooks(&sliced);
+    let assumed: BTreeSet<String> = sliced
+        .laws
+        .iter()
+        .filter(|l| l.is_premise)
+        .map(|l| l.name.clone())
+        .collect();
+    let mut law_group_members = BTreeMap::new();
+    let mut excluded_members = BTreeMap::new();
+    for g in &sliced.law_groups {
+        let kept: Vec<String> = g.laws.iter().map(|l| l.name.clone()).collect();
+        let dropped: Vec<String> = core
+            .law_groups
+            .iter()
+            .find(|full| full.name == g.name)
+            .into_iter()
+            .flat_map(|full| &full.laws)
+            .filter(|l| !kept.contains(&l.name))
+            .map(|l| l.name.clone())
+            .collect();
+        if !dropped.is_empty() {
+            excluded_members.insert(g.name.clone(), dropped);
+        }
+        law_group_members.insert(g.name.clone(), kept);
+    }
+    let admission = Z3SliceAdmission {
+        roots: roots.iter().map(|k| format!("{:?}:{}", k.0, k.1)).collect(),
+        admitted_laws: kept_laws
+            .iter()
+            .filter(|l| !assumed.contains(*l))
+            .cloned()
+            .collect(),
+        assumed_premises: assumed.into_iter().collect(),
+        admitted_hooks: kept_hooks.iter().cloned().collect(),
+        law_group_members,
+        excluded_members,
+        shaken_laws: names(core).difference(&kept_laws).cloned().collect(),
+        shaken_hooks: hooks(core).difference(&kept_hooks).cloned().collect(),
+    };
+    Ok((sliced, admission))
+}
+
+/// Discharges only the laws a [`SliceProfile::Z3`] slice of `roots` admits (see [`z3_slice`]);
+/// `premise`s in the slice are assumed and never sent to Z3.
+///
+/// # Errors
+///
+/// Returns [`LangError`] for an empty root set, a reseal failure, or a `z3` spawn failure.
+pub fn prove_slice_with_z3(
+    core: &CoreProgram,
+    roots: &[DeclKey],
+) -> Result<(ProveReport, Z3SliceAdmission), LangError> {
+    let (sliced, admission) = z3_slice(core, roots)?;
+    let assumed = admission.assumed_premises.iter().cloned().collect();
+    let report = prove_core_laws_impl(&sliced, None, None, &assumed)?;
+    Ok((report, admission))
+}
+
+/// Cached [`prove_slice_with_z3`]; cache keys bind the sliced program's digests.
+///
+/// # Errors
+///
+/// Returns [`LangError`] for an empty root set, a reseal failure, or a `z3` spawn failure.
+pub fn prove_slice_with_z3_cached(
+    core: &CoreProgram,
+    roots: &[DeclKey],
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+) -> Result<(ProveReport, Z3SliceAdmission), LangError> {
+    let (sliced, admission) = z3_slice(core, roots)?;
+    let assumed = admission.assumed_premises.iter().cloned().collect();
+    let mut effective_tc = toolchain.clone();
+    effective_tc.z3_version =
+        kayo_process::tools::resolved_z3().map(kayo_process::tools::ResolvedZ3::cache_label);
+    let report = prove_core_laws_impl(&sliced, Some(cache), Some(&effective_tc), &assumed)?;
+    Ok((report, admission))
 }
 
 /// Cache context shared by every obligation of one `prove_core_laws_impl` batch.
@@ -354,6 +478,7 @@ fn prove_core_laws_impl(
     core: &CoreProgram,
     cache: Option<&dyn ArtifactCache>,
     toolchain: Option<&ToolchainId>,
+    assumed: &BTreeSet<String>,
 ) -> Result<ProveReport, LangError> {
     if core.semantic_digest != core.smt.digest || core.compute_world1_digest() != core.smt.digest {
         return Err(LangError::Backend {
@@ -371,16 +496,23 @@ fn prove_core_laws_impl(
         _ => None,
     };
     let mut session = Z3Session::new();
-    prove_with_session(core, ctx.as_ref(), &mut session)
+    prove_with_session(core, ctx.as_ref(), &mut session, assumed)
 }
 
+/// Discharges every SMT law of `core` except the `assumed` premises, which are never sent to Z3.
 fn prove_with_session(
     core: &CoreProgram,
     ctx: Option<&ProveCache<'_>>,
     session: &mut Z3Session,
+    assumed: &BTreeSet<String>,
 ) -> Result<ProveReport, LangError> {
     let mut report = ProveReport {
-        total: core.smt.laws.len(),
+        total: core
+            .smt
+            .laws
+            .iter()
+            .filter(|l| !assumed.contains(&l.name))
+            .count(),
         proved: 0,
         refuted: 0,
         unknown: 0,
@@ -393,7 +525,7 @@ fn prove_with_session(
         unsupported_bounds: core.smt.unsupported_bounds.clone(),
     };
 
-    for law in &core.smt.laws {
+    for law in core.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
         let cache_key = ctx.map(|c| z3_law_cache_key(c, law));
 
         let (entry, hit) = if let (Some(c), Some(key)) = (ctx, cache_key.as_ref())

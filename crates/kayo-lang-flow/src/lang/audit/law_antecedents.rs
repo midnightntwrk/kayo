@@ -41,6 +41,35 @@ impl LawAntecedentEval {
             .cloned()
             .collect()
     }
+
+    /// `Q1` non-vacuity evidence: the Z3 law verdicts, every unverified antecedent obligation
+    /// ([`Self::unverified_for_strict`]), and the committed-rule execution witnesses of `rich`.
+    pub(super) fn to_non_vacuity_evidence(
+        &self,
+        waived: &BTreeSet<String>,
+        z3_laws: &[super::ProofLawRow],
+        rich: &crate::lang::coverage::RichCaseCoverage,
+    ) -> kayo_lang_verify::lang::funnel_v2::NonVacuityEvidence {
+        use crate::lang::ide::{LawProofEntry, LawProofStatus};
+        let z3_laws = z3_laws
+            .iter()
+            .map(|row| LawProofEntry {
+                name: row.law_name.clone(),
+                status: match row.status.as_str() {
+                    "proved" => LawProofStatus::Proved,
+                    "refuted" => LawProofStatus::Refuted,
+                    "tool-error" => LawProofStatus::ToolError,
+                    _ => LawProofStatus::Unknown,
+                },
+                detail: (!row.detail.is_empty()).then(|| row.detail.clone()),
+            })
+            .collect();
+        kayo_lang_verify::lang::funnel_v2::NonVacuityEvidence {
+            z3_laws,
+            unverified_antecedents: self.unverified_for_strict(waived),
+            rule_fired: rich.rule_fired.clone(),
+        }
+    }
 }
 
 /// Evaluates World-2 implication-law non-vacuity (`law_antecedent::<law_name>`) obligations:

@@ -223,6 +223,31 @@ pub fn rank_surviving_mutants(
     }
 }
 
+/// Kill matrix (`mutant -> killing case IDs`) and complete-mutant set recorded in `report`.
+#[must_use]
+pub fn kill_matrix_of(
+    report: &crate::lang::hillclimb::MutationKillReport,
+) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
+    let matrix = report
+        .killed_by_all
+        .iter()
+        .map(|(m, ks)| (m.clone(), ks.iter().cloned().collect()))
+        .collect();
+    (matrix, report.complete_kill_matrix_tags.clone())
+}
+
+/// Surviving mutant IDs in leverage order (`tier`, then `hardness`, then ID).
+#[must_use]
+pub fn leverage_ordered_survivors(ranking: &SurvivorRanking) -> Vec<&str> {
+    let mut ids: Vec<(&SurvivorRankInfo, &str)> = ranking
+        .by_id
+        .iter()
+        .map(|(id, info)| (info, id.as_str()))
+        .collect();
+    ids.sort_by_key(|(info, id)| (info.tier, info.hardness, *id));
+    ids.into_iter().map(|(_, id)| id).collect()
+}
+
 /// Builds the full Ammann/Kurtz dominator summary combining sound dynamic kill-matrix dominators
 /// and surviving-mutant dominators with strictly monotonic orthogonal metrics.
 #[must_use]

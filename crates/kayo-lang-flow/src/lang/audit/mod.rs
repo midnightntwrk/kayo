@@ -10,6 +10,7 @@
 //! Zero language-specific strings live in this module. Project-owned `[[obligation]]`,
 //! `[[group]]`, `[[projection]]`, and `[audit]` settings live directly in `FLOW.toml`.
 
+pub mod adequacy_v2;
 pub mod compiler_cases;
 pub use compiler_cases::CompilerCase;
 mod finalize;
