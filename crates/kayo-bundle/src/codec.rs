@@ -32,13 +32,32 @@ pub fn encode_zstd_postcard<T: Serialize>(
     Ok(compressed)
 }
 
-/// Decompresses a Zstd frame and deserializes `T` with Postcard.
+/// Maximum decompressed size of one bundle payload or cold provenance table.
+///
+/// It equals the CAS store blob cap, so a bundle that the store can hold is always decodable.
+pub const MAX_DECODED_BYTES: usize = 1 << 30;
+
+/// Decompresses a Zstd frame with at most [`MAX_DECODED_BYTES`] of output and deserializes `T`
+/// with Postcard.
 ///
 /// # Errors
-/// Returns [`BundleError::Io`] if Zstd decompression fails or [`BundleError::Codec`] if
-/// Postcard deserialization fails.
+/// Returns [`BundleError::Io`] if Zstd decompression fails, the frame window exceeds
+/// [`kayo_cas_core::fs::ZSTD_WINDOW_LOG_MAX`], or the output exceeds [`MAX_DECODED_BYTES`];
+/// returns [`BundleError::Codec`] if Postcard deserialization fails.
 pub fn decode_zstd_postcard<T: DeserializeOwned>(compressed: &[u8]) -> Result<T, BundleError> {
-    let raw = zstd::decode_all(compressed)?;
+    decode_zstd_postcard_bounded(compressed, MAX_DECODED_BYTES)
+}
+
+/// Decompresses a Zstd frame with at most `max_bytes` of output and deserializes `T` with
+/// Postcard.
+///
+/// # Errors
+/// Same as [`decode_zstd_postcard`], with `max_bytes` as the output cap.
+pub fn decode_zstd_postcard_bounded<T: DeserializeOwned>(
+    compressed: &[u8],
+    max_bytes: usize,
+) -> Result<T, BundleError> {
+    let raw = kayo_cas_core::fs::decode_bounded(compressed, max_bytes)?;
     let value = postcard::from_bytes(&raw)?;
     Ok(value)
 }
@@ -116,4 +135,41 @@ fn create_unique_temp_file(
         io::ErrorKind::AlreadyExists,
         "failed to allocate unique temporary file for atomic bundle write",
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_decode_roundtrips_within_the_cap() {
+        let value: Vec<u32> = (0..1000).collect();
+        let compressed = encode_zstd_postcard(&value, DEFAULT_COMPRESSION_LEVEL).expect("encode");
+        let decoded: Vec<u32> = decode_zstd_postcard(&compressed).expect("decode");
+        assert_eq!(decoded, value);
+    }
+
+    #[test]
+    fn bounded_decode_rejects_a_decompression_bomb() {
+        let bomb = vec![0_u8; 1 << 20];
+        let compressed = encode_zstd_postcard(&bomb, DEFAULT_COMPRESSION_LEVEL).expect("encode");
+        assert!(compressed.len() < 4096, "highly compressible input");
+        let err = decode_zstd_postcard_bounded::<Vec<u8>>(&compressed, 1 << 16)
+            .expect_err("output past the cap must be refused");
+        let BundleError::Io(io_err) = err else {
+            panic!("expected an I/O error, got {err:?}");
+        };
+        assert!(kayo_cas_core::fs::decode_too_large(&io_err).is_some());
+    }
+
+    #[test]
+    fn bounded_decode_rejects_frames_whose_window_exceeds_the_limit() {
+        let window_log = u8::try_from(kayo_cas_core::fs::ZSTD_WINDOW_LOG_MAX + 1).expect("small");
+        let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, (window_log - 10) << 3];
+        frame.extend_from_slice(&[0x09, 0x00, 0x00, 0x00]);
+        assert!(matches!(
+            decode_zstd_postcard::<u8>(&frame),
+            Err(BundleError::Io(_))
+        ));
+    }
 }

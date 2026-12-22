@@ -2,12 +2,17 @@
 //!
 //! # Purity & Determinism Guardrails
 //!
-//! - Every component is compiled once with `wasm_component_model(true)`, `consume_fuel(true)`,
-//!   and `cranelift_nan_canonicalization(true)` (and `pulley32` when targeting `wasm32`).
+//! - Every component is compiled once with [`WasmProfile::COMPONENT`].
 //! - Components MUST declare **zero host imports** (no WASI clocks, RNG, filesystem, or network),
 //!   guaranteeing mathematical purity for differential verification (`CoreEval == Native == Symbolic == Lean`).
+//! - Every exported and imported function signature is checked at load time; a type that
+//!   [`ComponentVal`] cannot represent is refused with [`HookError::Host`].
+//! - Linked providers are matched to imports by interface name and checked structurally against
+//!   the imported function types at link time.
 //! - Each call executes inside a fresh isolated [`wasmtime::Store`] bounded by
-//!   [`GuestPoolConfig::fuel_per_call`] and [`GuestPoolConfig::per_instance_memory_bytes`].
+//!   [`GuestPoolConfig::fuel_per_call`] and [`GuestPoolConfig::per_instance_memory_bytes`]; the
+//!   stores of all calls of one dispatcher, and of linked providers they call, share one
+//!   [`GuestPoolConfig::max_memory_bytes`] budget.
 
 use std::fmt;
 use std::fs;
@@ -17,7 +22,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker, Type, Val};
-use wasmtime::{Config, Engine, Store};
+use wasmtime::{Engine, Store};
 
 use crate::HookError;
 use crate::guest::{
@@ -27,7 +32,8 @@ use crate::guest::{
 };
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
-use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
+use crate::wasm_limits::{ByteBudget, CallAccount, GuestLimits, classify_wasmtime_error};
+use crate::wasm_profile::WasmProfile;
 
 struct ComponentStoreState {
     limits: GuestLimits,
@@ -90,6 +96,7 @@ pub struct WasmComponentDispatcher {
     wasm_bytes: Vec<u8>,
     module_identity: [u8; 32],
     runtime_digest: [u8; 32],
+    memory_pool: Arc<ByteBudget>,
     active_calls: AtomicU32,
     invocations: AtomicU64,
 }
@@ -100,7 +107,153 @@ fn pre_instantiate(
 ) -> Result<InstancePre<ComponentStoreState>, HookError> {
     linker
         .instantiate_pre(component)
-        .map_err(|err| HookError::GuestTrap(format!("failed to pre-instantiate component: {err}")))
+        .map_err(|err| HookError::Host(format!("failed to pre-instantiate component: {err}")))
+}
+
+fn compile_component(wasm_bytes: &[u8]) -> Result<(Engine, Component), HookError> {
+    if WasmBinaryKind::detect(wasm_bytes) != Some(WasmBinaryKind::Component) {
+        return Err(HookError::Host(
+            "wasm bytes do not carry a WebAssembly Component Model header".to_owned(),
+        ));
+    }
+    let engine = WasmProfile::COMPONENT.engine()?;
+    let component = Component::from_binary(&engine, wasm_bytes)
+        .map_err(|err| HookError::Host(format!("invalid wasm component: {err}")))?;
+    Ok((engine, component))
+}
+
+/// Returns the first type inside `ty` that [`ComponentVal`] cannot represent.
+fn unsupported_type(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Bool
+        | Type::S8
+        | Type::U8
+        | Type::S16
+        | Type::U16
+        | Type::S32
+        | Type::U32
+        | Type::S64
+        | Type::U64
+        | Type::Float32
+        | Type::Float64
+        | Type::Char
+        | Type::String
+        | Type::Enum(_) => None,
+        Type::List(list) => unsupported_type(&list.ty()),
+        Type::Record(record) => record.fields().find_map(|field| unsupported_type(&field.ty)),
+        Type::Tuple(tuple) => tuple.types().find_map(|item| unsupported_type(&item)),
+        Type::Variant(variant) => variant
+            .cases()
+            .find_map(|case| case.ty.as_ref().and_then(unsupported_type)),
+        Type::Option(option) => unsupported_type(&option.ty()),
+        Type::Result(result) => result
+            .ok()
+            .as_ref()
+            .and_then(unsupported_type)
+            .or_else(|| result.err().as_ref().and_then(unsupported_type)),
+        other => Some(format!("{other:?}")),
+    }
+}
+
+/// Refuses a function signature that mentions a type [`ComponentVal`] cannot represent
+/// (`flags`, `own`, `borrow`, maps, and async types).
+fn check_supported_signature(
+    label: &str,
+    params: &[Type],
+    results: &[Type],
+) -> Result<(), HookError> {
+    match params.iter().chain(results).find_map(unsupported_type) {
+        Some(ty) => Err(HookError::Host(format!(
+            "component function `{label}` uses unsupported WIT type {ty}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn same_optional_type(a: Option<Type>, b: Option<Type>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => same_type(&a, &b),
+        _ => false,
+    }
+}
+
+/// Structural equality of two WIT value types that may come from different components.
+fn same_type(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Bool, Type::Bool)
+        | (Type::S8, Type::S8)
+        | (Type::U8, Type::U8)
+        | (Type::S16, Type::S16)
+        | (Type::U16, Type::U16)
+        | (Type::S32, Type::S32)
+        | (Type::U32, Type::U32)
+        | (Type::S64, Type::S64)
+        | (Type::U64, Type::U64)
+        | (Type::Float32, Type::Float32)
+        | (Type::Float64, Type::Float64)
+        | (Type::Char, Type::Char)
+        | (Type::String, Type::String) => true,
+        (Type::List(x), Type::List(y)) => same_type(&x.ty(), &y.ty()),
+        (Type::Option(x), Type::Option(y)) => same_type(&x.ty(), &y.ty()),
+        (Type::Result(x), Type::Result(y)) => {
+            same_optional_type(x.ok(), y.ok()) && same_optional_type(x.err(), y.err())
+        }
+        (Type::Enum(x), Type::Enum(y)) => x.names().eq(y.names()),
+        (Type::Tuple(x), Type::Tuple(y)) => same_types(x.types(), y.types()),
+        (Type::Record(x), Type::Record(y)) => {
+            let xs: Vec<_> = x.fields().collect();
+            let ys: Vec<_> = y.fields().collect();
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(&ys)
+                    .all(|(f, g)| f.name == g.name && same_type(&f.ty, &g.ty))
+        }
+        (Type::Variant(x), Type::Variant(y)) => {
+            let xs: Vec<_> = x.cases().collect();
+            let ys: Vec<_> = y.cases().collect();
+            xs.len() == ys.len()
+                && xs.into_iter().zip(ys).all(|(c, d)| {
+                    c.name == d.name && same_optional_type(c.ty, d.ty)
+                })
+        }
+        _ => false,
+    }
+}
+
+fn same_types(a: impl IntoIterator<Item = Type>, b: impl IntoIterator<Item = Type>) -> bool {
+    let a: Vec<Type> = a.into_iter().collect();
+    let b: Vec<Type> = b.into_iter().collect();
+    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| same_type(x, y))
+}
+
+/// Checks that `provider` exports `import_name#fn_name` with exactly the imported signature.
+fn check_provider_signature(
+    provider: &WasmComponentDispatcher,
+    import_name: &str,
+    fn_name: &str,
+    import_ty: &ComponentFunc,
+) -> Result<(), HookError> {
+    let label = format!("{import_name}#{fn_name}");
+    let export = unique_export(
+        provider
+            .exports
+            .iter()
+            .filter(|e| e.interface.as_deref() == Some(import_name) && e.name == fn_name),
+    )
+    .ok_or_else(|| HookError::Host(format!("linked provider does not export `{label}`")))?;
+    let params: Vec<Type> = import_ty.params().map(|(_, ty)| ty).collect();
+    let results: Vec<Type> = import_ty.results().collect();
+    check_supported_signature(&label, &params, &results)?;
+    if !same_types(params, export.params.iter().cloned())
+        || !same_types(results, export.results.iter().cloned())
+    {
+        return Err(HookError::Host(format!(
+            "linked provider signature of `{label}` does not match the import"
+        )));
+    }
+    Ok(())
 }
 
 impl fmt::Debug for WasmComponentDispatcher {
@@ -119,34 +272,21 @@ impl WasmComponentDispatcher {
     ///
     /// # Errors
     ///
-    /// Returns [`HookError::DomainError`] if `config` is invalid, or [`HookError::GuestTrap`] if
-    /// `wasm_bytes` is not a valid WebAssembly Component or declares any host imports.
+    /// Returns [`HookError::DomainError`] if `config` is invalid, or [`HookError::Host`] if
+    /// `wasm_bytes` is not a valid WebAssembly Component, declares any host imports, or exports a
+    /// function whose signature uses a type [`ComponentVal`] cannot represent.
     pub fn from_wasm_bytes(wasm_bytes: &[u8], config: GuestPoolConfig) -> Result<Self, HookError> {
         config.validate()?;
-        if WasmBinaryKind::detect(wasm_bytes) != Some(WasmBinaryKind::Component) {
-            return Err(HookError::GuestTrap(
-                "wasm bytes do not carry a WebAssembly Component Model header".to_owned(),
-            ));
-        }
-
-        let engine = build_pure_component_engine()?;
-        let component = Component::from_binary(&engine, wasm_bytes)
-            .map_err(|err| HookError::GuestTrap(format!("invalid wasm component: {err}")))?;
+        let (engine, component) = compile_component(wasm_bytes)?;
 
         let comp_ty = component.component_type();
         if let Some((import_name, _)) = comp_ty.imports(&engine).next() {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "pure kayo hook component must not declare host imports (found `{import_name}`)"
             )));
         }
 
-        let exports = index_component_exports(&engine, &component);
-        if exports.is_empty() {
-            return Err(HookError::GuestTrap(
-                "wasm component exports no callable WIT functions".to_owned(),
-            ));
-        }
-
+        let exports = index_component_exports(&engine, &component)?;
         let instance_pre = pre_instantiate(&Linker::new(&engine), &component)?;
         let module_identity =
             guest_module_identity(COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, &[wasm_bytes]);
@@ -158,6 +298,7 @@ impl WasmComponentDispatcher {
             wasm_bytes: wasm_bytes.to_vec(),
             module_identity,
             runtime_digest: guest_runtime_digest(module_identity, &config, &[]),
+            memory_pool: Arc::new(ByteBudget::new(config.max_memory_bytes)),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
         })
@@ -169,81 +310,77 @@ impl WasmComponentDispatcher {
     ///
     /// # Errors
     ///
-    /// Returns [`HookError::DomainError`] if `config` is invalid, or [`HookError::GuestTrap`] if
-    /// `wasm_bytes` is invalid, has an unsatisfied import, or exports no callable WIT functions.
+    /// Returns [`HookError::DomainError`] if `config` is invalid, or [`HookError::Host`] if
+    /// `wasm_bytes` is invalid, has an unsatisfied import, imports a function whose provider
+    /// signature differs structurally, uses a type [`ComponentVal`] cannot represent, or exports
+    /// no callable WIT functions.
+    ///
+    /// A linked provider runs in its own store, but its linear memory is charged to the calling
+    /// store's per-call and pool-wide budgets.
     pub fn from_linked_components(
         wasm_bytes: &[u8],
         providers: &[Arc<Self>],
         config: GuestPoolConfig,
     ) -> Result<Self, HookError> {
         config.validate()?;
-        if WasmBinaryKind::detect(wasm_bytes) != Some(WasmBinaryKind::Component) {
-            return Err(HookError::GuestTrap(
-                "wasm bytes do not carry a WebAssembly Component Model header".to_owned(),
-            ));
-        }
-
-        let engine = build_pure_component_engine()?;
-        let component = Component::from_binary(&engine, wasm_bytes)
-            .map_err(|err| HookError::GuestTrap(format!("invalid wasm component: {err}")))?;
+        let (engine, component) = compile_component(wasm_bytes)?;
 
         let mut linker = Linker::<ComponentStoreState>::new(&engine);
         let comp_ty = component.component_type();
         for (import_name, item) in comp_ty.imports(&engine) {
-            match item.ty {
-                ComponentItem::ComponentInstance(inst_ty) => {
-                    let provider = find_provider_for_interface(providers, import_name)?;
-                    let mut inst_linker = linker.instance(import_name).map_err(|err| {
-                        HookError::GuestTrap(format!(
-                            "failed to define linked interface `{import_name}`: {err}"
-                        ))
-                    })?;
-                    for (fn_name, fn_item) in inst_ty.exports(&engine) {
-                        if matches!(fn_item.ty, ComponentItem::ComponentFunc(_)) {
-                            let prov = Arc::clone(provider);
-                            let iface_owned = import_name.to_owned();
-                            let fn_owned = fn_name.to_owned();
-                            inst_linker
-                                .func_new(fn_name, move |mut store, _ty, params, results| {
-                                    let caller_fuel = store
-                                        .get_fuel()
-                                        .map_err(|e| wasmtime::format_err!("{e}"))?;
-                                    let remaining = prov
-                                        .invoke_raw_with_fuel(
-                                            Some(&iface_owned),
-                                            &fn_owned,
-                                            params,
-                                            results,
-                                            caller_fuel,
-                                        )
-                                        .map_err(wasmtime::Error::new)?;
-                                    store
-                                        .set_fuel(remaining)
-                                        .map_err(|e| wasmtime::format_err!("{e}"))?;
-                                    Ok(())
-                                })
-                                .map_err(|err| {
-                                    HookError::GuestTrap(format!(
-                                        "failed to link `{import_name}#{fn_name}`: {err}"
-                                    ))
-                                })?;
-                        }
+            let ComponentItem::ComponentInstance(inst_ty) = item.ty else {
+                return Err(HookError::Host(format!(
+                    "unsupported top-level component import `{import_name}` (expected pure hook interface)"
+                )));
+            };
+            let provider = find_provider_for_interface(providers, import_name)?;
+            let mut inst_linker = linker.instance(import_name).map_err(|err| {
+                HookError::Host(format!(
+                    "failed to define linked interface `{import_name}`: {err}"
+                ))
+            })?;
+            for (fn_name, fn_item) in inst_ty.exports(&engine) {
+                let import_ty = match fn_item.ty {
+                    ComponentItem::ComponentFunc(import_ty) => import_ty,
+                    ComponentItem::Type(_) => continue,
+                    _ => {
+                        return Err(HookError::Host(format!(
+                            "unsupported non-function import `{import_name}#{fn_name}`"
+                        )));
                     }
-                }
-                _ => {
-                    return Err(HookError::GuestTrap(format!(
-                        "unsupported top-level component import `{import_name}` (expected pure hook interface)"
-                    )));
-                }
+                };
+                check_provider_signature(provider, import_name, fn_name, &import_ty)?;
+                let prov = Arc::clone(provider);
+                let iface_owned = import_name.to_owned();
+                let fn_owned = fn_name.to_owned();
+                inst_linker
+                    .func_new(fn_name, move |mut store, _ty, params, results| {
+                        let account = Arc::clone(store.data().limits.account());
+                        let caller_fuel = store
+                            .get_fuel()
+                            .map_err(|e| wasmtime::format_err!("{e}"))?;
+                        let remaining = prov
+                            .invoke_raw_with_fuel(
+                                Some(&iface_owned),
+                                &fn_owned,
+                                params,
+                                results,
+                                caller_fuel,
+                                account,
+                            )
+                            .map_err(wasmtime::Error::new)?;
+                        store
+                            .set_fuel(remaining)
+                            .map_err(|e| wasmtime::format_err!("{e}"))?;
+                        Ok(())
+                    })
+                    .map_err(|err| {
+                        HookError::Host(format!("failed to link `{import_name}#{fn_name}`: {err}"))
+                    })?;
             }
         }
 
-        let exports = index_component_exports(&engine, &component);
-        if exports.is_empty() {
-            return Err(HookError::GuestTrap(
-                "wasm component exports no callable WIT functions".to_owned(),
-            ));
-        }
+        let exports = index_component_exports(&engine, &component)?;
 
         let mut provider_ids: Vec<[u8; 32]> = providers.iter().map(|p| p.module_identity).collect();
         provider_ids.sort_unstable();
@@ -263,6 +400,7 @@ impl WasmComponentDispatcher {
             wasm_bytes: wasm_bytes.to_vec(),
             module_identity,
             runtime_digest: guest_runtime_digest(module_identity, &config, &provider_digests),
+            memory_pool: Arc::new(ByteBudget::new(config.max_memory_bytes)),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
         })
@@ -292,14 +430,14 @@ impl WasmComponentDispatcher {
     ///
     /// # Errors
     ///
-    /// Returns [`HookError::GuestTrap`] if reading or validating the component fails, or
+    /// Returns [`HookError::Host`] if reading or validating the component fails, or
     /// [`HookError::DomainError`] if `config` is invalid.
     pub fn from_wasm_file(
         path: impl AsRef<Path>,
         config: GuestPoolConfig,
     ) -> Result<Self, HookError> {
         let bytes = fs::read(path.as_ref()).map_err(|err| {
-            HookError::GuestTrap(format!(
+            HookError::Host(format!(
                 "failed to read wasm component `{}`: {err}",
                 path.as_ref().display()
             ))
@@ -345,8 +483,9 @@ impl WasmComponentDispatcher {
     ///
     /// Returns [`HookError::UnknownHook`] if no matching export exists,
     /// [`HookError::DomainError`] if an argument does not fit its WIT parameter type,
-    /// [`HookError::GuestResourceExhausted`] if fuel/memory/pool limits are exceeded, or
-    /// [`HookError::GuestTrap`] if the component traps or returns an unsupported WIT value.
+    /// [`HookError::GuestResourceExhausted`] if fuel/memory/pool limits are exceeded,
+    /// [`HookError::GuestTrap`] if the component traps, or [`HookError::Host`] if the host fails
+    /// around the call.
     pub fn invoke_typed(
         &self,
         interface: Option<&str>,
@@ -368,8 +507,13 @@ impl WasmComponentDispatcher {
             .map(|(arg, ty)| component_val_to_wasmtime(arg, ty))
             .collect::<Result<Vec<_>, _>>()?;
         let mut results = vec![Val::Bool(false); target.results.len()];
-        let _remaining_fuel =
-            self.invoke_resolved(target, &params, &mut results, self.config.fuel_per_call)?;
+        let _remaining_fuel = self.invoke_resolved(
+            target,
+            &params,
+            &mut results,
+            self.config.fuel_per_call,
+            self.new_call_account(),
+        )?;
 
         let values = results
             .iter()
@@ -400,7 +544,8 @@ impl WasmComponentDispatcher {
     /// supplied `fuel_budget`, returning the remaining fuel after the call.
     ///
     /// Used by linked-component trampolines so cross-component calls share the caller's single
-    /// fuel budget and avoid lossy `ComponentVal` round-trips.
+    /// fuel budget, charge the caller's memory `account`, and avoid lossy `ComponentVal`
+    /// round-trips.
     fn invoke_raw_with_fuel(
         &self,
         interface: Option<&str>,
@@ -408,6 +553,7 @@ impl WasmComponentDispatcher {
         params: &[Val],
         results: &mut [Val],
         fuel_budget: u64,
+        account: Arc<CallAccount>,
     ) -> Result<u64, HookError> {
         let target = self.resolve_or_unknown(interface, func_name)?;
         let params: Vec<Val> = params
@@ -418,9 +564,23 @@ impl WasmComponentDispatcher {
                 param
             })
             .collect();
-        let remaining = self.invoke_resolved(target, &params, results, fuel_budget)?;
+        let remaining = self.invoke_resolved(target, &params, results, fuel_budget, account)?;
         results.iter_mut().for_each(canonicalize_val_nans);
         Ok(remaining)
+    }
+
+    /// A fresh per-call memory account drawing from this dispatcher's pool budget.
+    fn new_call_account(&self) -> Arc<CallAccount> {
+        CallAccount::new(
+            self.config.per_instance_memory_bytes(),
+            Arc::clone(&self.memory_pool),
+        )
+    }
+
+    /// Bytes of linear memory currently held by live stores charged to this dispatcher's pool.
+    #[cfg(test)]
+    fn pool_memory_in_use(&self) -> usize {
+        self.memory_pool.used()
     }
 
     fn invoke_resolved(
@@ -429,6 +589,7 @@ impl WasmComponentDispatcher {
         params: &[Val],
         results: &mut [Val],
         fuel_budget: u64,
+        account: Arc<CallAccount>,
     ) -> Result<u64, HookError> {
         let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
         let _guard = ActiveCallGuard {
@@ -437,16 +598,13 @@ impl WasmComponentDispatcher {
         let _strategy = self.config.select_strategy(prev_active)?;
         self.invocations.fetch_add(1, Ordering::Relaxed);
 
-        let limits = GuestLimits {
-            memory_bytes: self.config.per_instance_memory_bytes(),
-            ..Default::default()
-        };
+        let limits = GuestLimits::new(account);
         let mut store = Store::try_new(&self.engine, ComponentStoreState { limits })
             .map_err(|e| classify_wasmtime_error(&e))?;
         store.limiter(|state| &mut state.limits);
         store
             .set_fuel(fuel_budget)
-            .map_err(|err| HookError::GuestTrap(format!("failed to set component fuel: {err}")))?;
+            .map_err(|err| HookError::Host(format!("failed to set component fuel: {err}")))?;
 
         let instance = self
             .instance_pre
@@ -454,7 +612,7 @@ impl WasmComponentDispatcher {
             .map_err(|e| classify_wasmtime_error(&e))?;
 
         let func = instance.get_func(&mut store, target.index).ok_or_else(|| {
-            HookError::GuestTrap(format!(
+            HookError::Host(format!(
                 "resolved export `{}` missing from instantiated component",
                 target.name
             ))
@@ -465,7 +623,7 @@ impl WasmComponentDispatcher {
 
         store
             .get_fuel()
-            .map_err(|err| HookError::GuestTrap(format!("failed to read remaining fuel: {err}")))
+            .map_err(|err| HookError::Host(format!("failed to read remaining fuel: {err}")))
     }
 
     /// Resolves `func_name`, inside `interface` when one is given.
@@ -571,7 +729,7 @@ impl WasmHookRuntime {
     ///
     /// # Errors
     ///
-    /// Returns [`HookError::GuestTrap`] or [`HookError::DomainError`] if validation fails.
+    /// Returns [`HookError::Host`] or [`HookError::DomainError`] if validation fails.
     pub fn from_wasm_bytes(bytes: &[u8], config: GuestPoolConfig) -> Result<Self, HookError> {
         match WasmBinaryKind::detect(bytes) {
             Some(WasmBinaryKind::Component) => Ok(Self::Component(Box::new(
@@ -586,12 +744,12 @@ impl WasmHookRuntime {
                 }
                 #[cfg(not(feature = "wasm-hooks"))]
                 {
-                    Err(HookError::GuestTrap(
+                    Err(HookError::Host(
                         "core wasm module supplied but `wasm-hooks` feature is disabled".to_owned(),
                     ))
                 }
             }
-            None => Err(HookError::GuestTrap(
+            None => Err(HookError::Host(
                 "file is neither a valid WebAssembly Component nor Core Module".to_owned(),
             )),
         }
@@ -601,13 +759,13 @@ impl WasmHookRuntime {
     ///
     /// # Errors
     ///
-    /// Returns [`HookError::GuestTrap`] or [`HookError::DomainError`] if reading or validation fails.
+    /// Returns [`HookError::Host`] or [`HookError::DomainError`] if reading or validation fails.
     pub fn from_wasm_file(
         path: impl AsRef<Path>,
         config: GuestPoolConfig,
     ) -> Result<Self, HookError> {
         let bytes = fs::read(path.as_ref()).map_err(|err| {
-            HookError::GuestTrap(format!(
+            HookError::Host(format!(
                 "failed to read wasm hook `{}`: {err}",
                 path.as_ref().display()
             ))
@@ -622,31 +780,25 @@ impl WasmHookRuntime {
     }
 }
 
-fn build_pure_component_engine() -> Result<Engine, HookError> {
-    let mut cfg = Config::new();
-    cfg.wasm_component_model(true);
-    cfg.consume_fuel(true);
-    cfg.wasm_relaxed_simd(false);
-    cfg.cranelift_nan_canonicalization(true);
-    cfg.wasm_gc(false);
-    cfg.wasm_memory64(false);
-    cfg.wasm_exceptions(false);
-    #[cfg(target_arch = "wasm32")]
-    {
-        cfg.target("pulley32").map_err(|err| {
-            HookError::GuestTrap(format!("failed to configure pulley32 target: {err}"))
-        })?;
-        cfg.signals_based_traps(false);
-        cfg.memory_guard_size(0);
-        cfg.memory_reservation(0);
-        cfg.memory_init_cow(false);
+/// Indexes every exported function and refuses the component when any exported signature uses
+/// an unsupported type or when it exports no callable function.
+fn index_component_exports(
+    engine: &Engine,
+    component: &Component,
+) -> Result<Vec<ExportedHookFn>, HookError> {
+    let out = collect_component_exports(engine, component);
+    if out.is_empty() {
+        return Err(HookError::Host(
+            "wasm component exports no callable WIT functions".to_owned(),
+        ));
     }
-    Engine::new(&cfg).map_err(|err| {
-        HookError::GuestTrap(format!("failed to initialize wasmtime component engine: {err}"))
-    })
+    for export in &out {
+        check_supported_signature(&export.label(), &export.params, &export.results)?;
+    }
+    Ok(out)
 }
 
-fn index_component_exports(engine: &Engine, component: &Component) -> Vec<ExportedHookFn> {
+fn collect_component_exports(engine: &Engine, component: &Component) -> Vec<ExportedHookFn> {
     let mut out = Vec::new();
     let comp_ty = component.component_type();
     for (name, item) in comp_ty.exports(engine) {
@@ -688,12 +840,12 @@ fn find_provider_for_interface<'a>(
             .any(|e| e.interface.as_deref() == Some(import_name))
     });
     let Some(first) = matched.next() else {
-        return Err(HookError::GuestTrap(format!(
+        return Err(HookError::Host(format!(
             "unsatisfied component import interface `{import_name}` (requires exact fully-qualified provider export)"
         )));
     };
     if matched.next().is_some() {
-        return Err(HookError::GuestTrap(format!(
+        return Err(HookError::Host(format!(
             "ambiguous providers for component import interface `{import_name}`"
         )));
     }
@@ -906,7 +1058,7 @@ fn component_val_to_wasmtime(v: &ComponentVal, ty: &Type) -> Result<Val, HookErr
 }
 
 fn decode_mismatch(v: &Val, ty: &Type) -> HookError {
-    HookError::GuestTrap(format!("component returned {v:?} for WIT type {ty:?}"))
+    HookError::Host(format!("component returned {v:?} for WIT type {ty:?}"))
 }
 
 fn payload_to_component(
@@ -916,7 +1068,7 @@ fn payload_to_component(
     match (payload, ty) {
         (None, None) => Ok(None),
         (Some(p), Some(ty)) => wasmtime_val_to_component(p, &ty).map(Some),
-        (p, ty) => Err(HookError::GuestTrap(format!(
+        (p, ty) => Err(HookError::Host(format!(
             "component returned payload {p:?} for WIT payload type {ty:?}"
         ))),
     }
@@ -1024,15 +1176,15 @@ fn wasmtime_val_to_component(v: &Val, ty: &Type) -> Result<ComponentVal, HookErr
 ///
 /// # Errors
 ///
-/// Returns [`HookError::GuestTrap`] if `core_wasm` lacks embedded component-type metadata or
+/// Returns [`HookError::Host`] if `core_wasm` lacks embedded component-type metadata or
 /// fails component validation.
 pub fn componentize_core_module(core_wasm: &[u8]) -> Result<Vec<u8>, HookError> {
     wit_component::ComponentEncoder::default()
         .validate(true)
         .module(core_wasm)
-        .map_err(|err| HookError::GuestTrap(format!("failed to load core module for componentization: {err}")))?
+        .map_err(|err| HookError::Host(format!("failed to load core module for componentization: {err}")))?
         .encode()
-        .map_err(|err| HookError::GuestTrap(format!("failed to encode wasm component: {err}")))
+        .map_err(|err| HookError::Host(format!("failed to encode wasm component: {err}")))
 }
 
 /// Core WebAssembly scalar value exchanged with [`run_core_wasm_export`].
@@ -1068,36 +1220,24 @@ pub fn run_core_wasm_export(
 ///
 /// # Errors
 ///
-/// Returns [`HookError::GuestResourceExhausted`] on host limits and [`HookError::GuestTrap`] on guest errors.
+/// Returns [`HookError::GuestResourceExhausted`] on host limits, [`HookError::GuestTrap`] when
+/// the guest traps, and [`HookError::Host`] when the module is invalid, an export is missing, or
+/// an argument does not match the export signature.
 pub fn run_core_wasm_sequence(
     wasm_bytes: &[u8],
     calls: &[(&str, &[CoreWasmVal])],
     fuel: u64,
 ) -> Result<Vec<CoreWasmVal>, HookError> {
-    let mut cfg = Config::new();
-    cfg.consume_fuel(true);
-    cfg.wasm_relaxed_simd(false);
-    cfg.cranelift_nan_canonicalization(true);
-    #[cfg(target_arch = "wasm32")]
-    {
-        cfg.target("pulley32")
-            .map_err(|e| HookError::GuestTrap(format!("pulley32 target: {e}")))?;
-        cfg.signals_based_traps(false);
-        cfg.memory_guard_size(0);
-        cfg.memory_reservation(0);
-        cfg.memory_init_cow(false);
-    }
-    let engine = Engine::new(&cfg)
-        .map_err(|e| HookError::GuestTrap(format!("wasmtime engine init: {e}")))?;
+    let engine = WasmProfile::CORE.engine()?;
     let module = wasmtime::Module::from_binary(&engine, wasm_bytes)
-        .map_err(|e| HookError::GuestTrap(format!("core wasm compile: {e:#}")))?;
+        .map_err(|e| HookError::Host(format!("core wasm compile: {e:#}")))?;
     let limits = GuestLimits::default();
     let mut store = Store::try_new(&engine, ComponentStoreState { limits })
         .map_err(|e| classify_wasmtime_error(&e))?;
     store.limiter(|state| &mut state.limits);
     store
         .set_fuel(fuel)
-        .map_err(|e| HookError::GuestTrap(format!("set fuel: {e}")))?;
+        .map_err(|e| HookError::Host(format!("set fuel: {e}")))?;
     let instance = wasmtime::Instance::new(&mut store, &module, &[])
         .map_err(|e| classify_wasmtime_error(&e))?;
 
@@ -1105,7 +1245,7 @@ pub fn run_core_wasm_sequence(
     for &(export_name, args) in calls {
         let func = instance
             .get_func(&mut store, export_name)
-            .ok_or_else(|| HookError::GuestTrap(format!("missing export `{export_name}`")))?;
+            .ok_or_else(|| HookError::Host(format!("missing export `{export_name}`")))?;
         let ty = func.ty(&store);
         let wt_args: Vec<wasmtime::Val> = args
             .iter()
@@ -1135,7 +1275,7 @@ pub fn run_core_wasm_sequence(
                 wasmtime::Val::F32(bits) => last_out.push(CoreWasmVal::F32(bits)),
                 wasmtime::Val::F64(bits) => last_out.push(CoreWasmVal::F64(bits)),
                 other => {
-                    return Err(HookError::GuestTrap(format!(
+                    return Err(HookError::Host(format!(
                         "unsupported core wasm result value: {other:?}"
                     )));
                 }
@@ -1186,11 +1326,184 @@ mod tests {
             GuestPoolConfig::default(),
         )
         .expect_err("core module must be rejected by component dispatcher");
-        assert!(matches!(err, HookError::GuestTrap(_)));
+        assert!(matches!(err, HookError::Host(_)));
 
         let runtime_err = WasmHookRuntime::from_wasm_bytes(b"bad", GuestPoolConfig::default())
             .expect_err("garbage bytes must fail");
-        assert!(matches!(runtime_err, HookError::GuestTrap(_)));
+        assert!(matches!(runtime_err, HookError::Host(_)));
+    }
+
+    #[test]
+    fn unsupported_export_types_are_refused_at_load_time() {
+        let flags = encode_wat(
+            r#"(component
+                (core module $m (func (export "f") (param i32) (result i32) local.get 0))
+                (core instance $i (instantiate $m))
+                (type $perms' (flags "read" "write"))
+                (export $perms "perms" (type $perms'))
+                (func (export "f") (param "p" $perms) (result u32)
+                    (canon lift (core func $i "f"))))"#,
+        );
+        let err = WasmComponentDispatcher::from_wasm_bytes(&flags, GuestPoolConfig::default())
+            .expect_err("a flags parameter cannot be represented");
+        assert!(
+            matches!(&err, HookError::Host(msg) if msg.contains("unsupported WIT type")),
+            "{err:?}"
+        );
+    }
+
+    const MEMORY_PROVIDER: &str = r#"(component
+        (core module $m
+            (memory 40)
+            (func (export "calc") (param i32) (result i32) (i32.add (local.get 0) (i32.const 1))))
+        (core instance $i (instantiate $m))
+        (func $calc (param "x" u32) (result u32) (canon lift (core func $i "calc")))
+        (instance $math (export "calc" (func $calc)))
+        (export "kayo:test/mem@0.1.0" (instance $math)))"#;
+
+    #[test]
+    fn linked_provider_signature_mismatch_is_refused_at_link_time() {
+        let provider = std::sync::Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes(
+                &encode_wat(MEMORY_PROVIDER),
+                GuestPoolConfig::default(),
+            )
+            .expect("provider compiles"),
+        );
+        let consumer = encode_wat(
+            r#"(component
+                (import "kayo:test/mem@0.1.0" (instance $math
+                    (export "calc" (func (param "x" u64) (result u64)))))
+                (core func $calc (canon lower (func $math "calc")))
+                (core module $m
+                    (import "env" "calc" (func $c (param i64) (result i64)))
+                    (func (export "run") (param i64) (result i64) (call $c (local.get 0))))
+                (core instance $env (export "calc" (func $calc)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (param "x" u64) (result u64)
+                    (canon lift (core func $i "run"))))"#,
+        );
+        let err = WasmComponentDispatcher::from_linked_components(
+            &consumer,
+            &[provider],
+            GuestPoolConfig::default(),
+        )
+        .expect_err("u64 import cannot bind a u32 provider");
+        assert!(
+            matches!(&err, HookError::Host(msg) if msg.contains("does not match")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn memory_ceiling_sums_every_memory_of_a_call() {
+        let two_memories = encode_wat(
+            r#"(component
+                (core module $a (memory 40) (func (export "f") (result i32) i32.const 1))
+                (core module $b (memory 40))
+                (core instance $ia (instantiate $a))
+                (core instance $ib (instantiate $b))
+                (func (export "f") (result u32) (canon lift (core func $ia "f"))))"#,
+        );
+        let dispatcher =
+            WasmComponentDispatcher::from_wasm_bytes(&two_memories, GuestPoolConfig::default())
+                .expect("component compiles");
+        let err = dispatcher
+            .invoke_typed(None, "f", &[])
+            .expect_err("80 pages exceed the 64-page per-call share of a 64 MiB / 16 pool");
+        assert!(matches!(err, HookError::GuestResourceExhausted(_)), "{err:?}");
+        assert_eq!(dispatcher.pool_memory_in_use(), 0, "failed calls release their memory");
+
+        let provider = WasmComponentDispatcher::from_wasm_bytes(
+            &encode_wat(MEMORY_PROVIDER),
+            GuestPoolConfig::default(),
+        )
+        .expect("provider compiles");
+        assert_eq!(
+            provider
+                .invoke_typed(Some("kayo:test/mem@0.1.0"), "calc", &[ComponentVal::U32(1)])
+                .expect("40 pages fit"),
+            ComponentVal::U32(2)
+        );
+        assert_eq!(provider.pool_memory_in_use(), 0, "completed calls release their memory");
+    }
+
+    #[test]
+    fn nested_provider_memory_is_charged_to_the_caller() {
+        let provider = std::sync::Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes(
+                &encode_wat(MEMORY_PROVIDER),
+                GuestPoolConfig::default(),
+            )
+            .expect("provider compiles"),
+        );
+        let consumer = encode_wat(
+            r#"(component
+                (import "kayo:test/mem@0.1.0" (instance $math
+                    (export "calc" (func (param "x" u32) (result u32)))))
+                (core func $calc (canon lower (func $math "calc")))
+                (core module $m
+                    (import "env" "calc" (func $c (param i32) (result i32)))
+                    (memory 40)
+                    (func (export "run") (param i32) (result i32) (call $c (local.get 0))))
+                (core instance $env (export "calc" (func $calc)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (param "x" u32) (result u32)
+                    (canon lift (core func $i "run"))))"#,
+        );
+        let linked = WasmComponentDispatcher::from_linked_components(
+            &consumer,
+            &[std::sync::Arc::clone(&provider)],
+            GuestPoolConfig::default(),
+        )
+        .expect("links");
+        let err = linked
+            .invoke_typed(None, "run", &[ComponentVal::U32(1)])
+            .expect_err("caller and nested provider together need 80 pages");
+        assert!(matches!(err, HookError::GuestResourceExhausted(_)), "{err:?}");
+        assert_eq!(linked.pool_memory_in_use(), 0);
+        assert_eq!(provider.pool_memory_in_use(), 0, "nested stores never draw the provider pool");
+    }
+
+    #[test]
+    fn concurrent_fallback_calls_never_exceed_the_pool_ceiling() {
+        let one_page = encode_wat(
+            r#"(component
+                (core module $m (memory 1) (func (export "f") (result i32) i32.const 7))
+                (core instance $i (instantiate $m))
+                (func (export "f") (result u32) (canon lift (core func $i "f"))))"#,
+        );
+        let config = GuestPoolConfig {
+            max_instances: 1,
+            max_memory_bytes: crate::guest::WASM_PAGE_BYTES,
+            fallback_to_ondemand: true,
+            ..GuestPoolConfig::default()
+        };
+        let dispatcher =
+            WasmComponentDispatcher::from_wasm_bytes(&one_page, config).expect("compiles");
+        let results: Vec<Result<ComponentVal, HookError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..20)
+                            .map(|_| dispatcher.invoke_typed(None, "f", &[]))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("thread"))
+                .collect()
+        });
+        assert!(results.iter().any(Result::is_ok));
+        for result in &results {
+            assert!(
+                matches!(result, Ok(ComponentVal::U32(7)) | Err(HookError::GuestResourceExhausted(_))),
+                "{result:?}"
+            );
+        }
+        assert_eq!(dispatcher.pool_memory_in_use(), 0);
     }
 
     fn encode_wat(src: &str) -> Vec<u8> {

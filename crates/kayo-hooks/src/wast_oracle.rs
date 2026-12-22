@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use wasmtime::component::types::{ComponentExtern, ComponentItem};
 use wasmtime::component::{
-    Component, ComponentExportIndex, Linker as CompLinker, LinkerInstance, Val as CompVal,
+    Component, ComponentExportIndex, Linker as CompLinker, LinkerInstance, Type as CompType,
+    Val as CompVal,
 };
-use wasmtime::{Config, Engine, ExternRef, Linker as CoreLinker, Module, Store, Val as CoreVal};
+use wasmtime::{Engine, ExternRef, Linker as CoreLinker, Module, Store, Val as CoreVal};
 use wast::component::WastVal;
 use wast::core::{AbstractHeapType, HeapType, WastArgCore};
 use wast::parser::{self, ParseBuffer};
@@ -25,6 +26,7 @@ use crate::guest::{
     canonicalize_nan64,
 };
 use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
+use crate::wasm_profile::WasmProfile;
 
 // Core modules linked by a script share a store. Allow two tables per
 // instance across the script, retaining the per-module table cap.
@@ -42,14 +44,11 @@ struct OracleStoreState {
 fn refuel<T>(store: &mut Store<T>) -> Result<(), HookError> {
     store
         .set_fuel(WAST_ACTION_FUEL)
-        .map_err(|e| HookError::GuestTrap(format!("set oracle fuel: {e}")))
+        .map_err(|e| HookError::Host(format!("set oracle fuel: {e}")))
 }
 
 fn new_oracle_store(engine: &Engine, tables: usize) -> Result<Store<OracleStoreState>, HookError> {
-    let limits = GuestLimits {
-        tables,
-        ..Default::default()
-    };
+    let limits = GuestLimits::with_tables(tables);
     let mut store = Store::try_new(engine, OracleStoreState { limits })
         .map_err(|e| classify_wasmtime_error(&e))?;
     store.limiter(|state| &mut state.limits);
@@ -145,42 +144,26 @@ struct CompSlot {
     inst: wasmtime::component::Instance,
 }
 
-fn build_wast_oracle_engine() -> Result<Engine, HookError> {
-    let mut cfg = Config::new();
-    cfg.wasm_tail_call(true)
-        .wasm_component_model(true)
-        .wasm_multi_value(true)
-        .wasm_bulk_memory(true)
-        .wasm_relaxed_simd(false)
-        .cranelift_nan_canonicalization(true)
-        .consume_fuel(true);
-    #[cfg(target_family = "wasm")]
-    {
-        cfg.target("pulley32")
-            .map_err(|e| HookError::GuestTrap(format!("pulley target failed: {e}")))?;
-        cfg.signals_based_traps(false)
-            .memory_guard_size(0)
-            .memory_reservation(0)
-            .memory_init_cow(false);
-    }
-    Engine::new(&cfg).map_err(|e| HookError::GuestTrap(format!("wasmtime oracle engine: {e}")))
-}
-
 /// Runs a Core Wasm or WebAssembly Component Model `.wast` script live on `wasmtime 51`,
 /// returning one [`WastActionOutcome`] per `invoke`, `assert_return`, or `assert_trap` directive.
 ///
+/// The engine uses [`WasmProfile::COMPONENT`], so the oracle accepts exactly the Wasm features
+/// that [`crate::validate_core_module`] accepts.
+///
 /// # Errors
 ///
-/// Returns [`HookError::GuestResourceExhausted`] on host limits or [`HookError::GuestTrap`] for
-/// invalid scripts. Guest traps during assertions are returned as action outcomes.
+/// Returns [`HookError::GuestResourceExhausted`] on host limits, and [`HookError::Host`] for
+/// invalid scripts, unsupported directives, and invocations whose arguments do not match the
+/// callee signature. Only guest traps ([`HookError::GuestTrap`]) become
+/// [`WastActionOutcome::Trap`].
 #[expect(clippy::too_many_lines)]
 pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, HookError> {
     let buf = ParseBuffer::new(source)
-        .map_err(|e| HookError::GuestTrap(format!("wast lex error: {e}")))?;
+        .map_err(|e| HookError::Host(format!("wast lex error: {e}")))?;
     let wast = parser::parse::<Wast<'_>>(&buf)
-        .map_err(|e| HookError::GuestTrap(format!("wast parse error: {e}")))?;
+        .map_err(|e| HookError::Host(format!("wast parse error: {e}")))?;
 
-    let engine = build_wast_oracle_engine()?;
+    let engine = WasmProfile::COMPONENT.engine()?;
     let mut core_store = new_oracle_store(&engine, SCRIPT_TABLES)?;
     let mut core_linker: CoreLinker<OracleStoreState> = CoreLinker::new(&engine);
     let mut registered_core: BTreeMap<String, wasmtime::Instance> = BTreeMap::new();
@@ -202,11 +185,11 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
                 let id = qwat.name().map(|n| n.name().to_owned());
                 let bytes = qwat
                     .encode()
-                    .map_err(|e| HookError::GuestTrap(format!("wast encode error: {e}")))?;
+                    .map_err(|e| HookError::Host(format!("wast encode error: {e}")))?;
 
                 if is_comp {
                     let comp = Component::new(&engine, &bytes)
-                        .map_err(|e| HookError::GuestTrap(format!("component compile: {e}")))?;
+                        .map_err(|e| HookError::Host(format!("component compile: {e}")))?;
                     let mut store = new_oracle_store(&engine, DEFAULT_MAX_TABLES)?;
                     let inst = comp_linker
                         .instantiate(&mut store, &comp)
@@ -223,7 +206,7 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
                     active = Some(ActiveInst::Component(slot_idx));
                 } else {
                     let module = Module::new(&engine, &bytes)
-                        .map_err(|e| HookError::GuestTrap(format!("core module compile: {e}")))?;
+                        .map_err(|e| HookError::Host(format!("core module compile: {e}")))?;
                     check_module_tables(&module)?;
                     // Wasmtime retains anonymous instances until the store is dropped.
                     if active.is_some()
@@ -254,12 +237,12 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
                             for (key, &instance) in &registered_core {
                                 core_linker
                                     .instance(&mut core_store, key, instance)
-                                    .map_err(|e| HookError::GuestTrap(format!("core register: {e}")))?;
+                                    .map_err(|e| HookError::Host(format!("core register: {e}")))?;
                             }
                         } else {
                             core_linker
                                 .instance(&mut core_store, name, inst)
-                                .map_err(|e| HookError::GuestTrap(format!("core register: {e}")))?;
+                                .map_err(|e| HookError::Host(format!("core register: {e}")))?;
                         }
                     }
                     ActiveInst::Component(slot_idx) => {
@@ -299,7 +282,7 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
                 outcomes.push(outcome);
             }
             other => {
-                return Err(HookError::GuestTrap(format!(
+                return Err(HookError::Host(format!(
                     "unsupported WAST directive: {other:?}"
                 )));
             }
@@ -317,9 +300,9 @@ fn resolve_inst<'a>(
     match id {
         Some(name) => named
             .get(name)
-            .ok_or_else(|| HookError::GuestTrap(format!("unknown instance `${name}`"))),
+            .ok_or_else(|| HookError::Host(format!("unknown instance `${name}`"))),
         None => active.ok_or_else(|| {
-            HookError::GuestTrap("no active module or component instance".to_owned())
+            HookError::Host("no active module or component instance".to_owned())
         }),
     }
 }
@@ -333,11 +316,11 @@ fn register_component(
     let comp_ty = slot.component.component_type();
     let mut linker_inst = comp_linker
         .instance(name)
-        .map_err(|e| HookError::GuestTrap(format!("linker instance `{name}`: {e}")))?;
+        .map_err(|e| HookError::Host(format!("linker instance `{name}`: {e}")))?;
     let mut guard = slot
         .store
         .try_lock()
-        .map_err(|_| HookError::GuestTrap("registered component store locked".to_owned()))?;
+        .map_err(|_| HookError::Host("registered component store locked".to_owned()))?;
     register_component_exports(
         engine,
         &mut guard,
@@ -364,12 +347,12 @@ fn register_component_exports<'a>(
                 let export_idx = inst
                     .get_export_index(&mut *store, parent_export, export_name)
                     .ok_or_else(|| {
-                        HookError::GuestTrap(format!("component export func `{export_name}` missing"))
+                        HookError::Host(format!("component export func `{export_name}` missing"))
                     })?;
                 let func = inst
                     .get_func(&mut *store, export_idx)
                     .ok_or_else(|| {
-                        HookError::GuestTrap(format!("component export `{export_name}` not a func"))
+                        HookError::Host(format!("component export `{export_name}` not a func"))
                     })?;
                 let target_store = Arc::clone(store_arc);
                 linker_inst
@@ -380,19 +363,19 @@ fn register_component_exports<'a>(
                         guard.set_fuel(WAST_ACTION_FUEL)?;
                         func.call(&mut *guard, params, results)
                     })
-                    .map_err(|e| HookError::GuestTrap(format!("link func `{export_name}`: {e}")))?;
+                    .map_err(|e| HookError::Host(format!("link func `{export_name}`: {e}")))?;
             }
             ComponentItem::ComponentInstance(sub_ty) => {
                 let export_idx = inst
                     .get_export_index(&mut *store, parent_export, export_name)
                     .ok_or_else(|| {
-                        HookError::GuestTrap(format!(
+                        HookError::Host(format!(
                             "component export instance `{export_name}` missing"
                         ))
                     })?;
                 let mut sub_linker = linker_inst
                     .instance(export_name)
-                    .map_err(|e| HookError::GuestTrap(format!("sub instance `{export_name}`: {e}")))?;
+                    .map_err(|e| HookError::Host(format!("sub instance `{export_name}`: {e}")))?;
                 register_component_exports(
                     engine,
                     store,
@@ -407,35 +390,35 @@ fn register_component_exports<'a>(
                 let export_idx = inst
                     .get_export_index(&mut *store, parent_export, export_name)
                     .ok_or_else(|| {
-                        HookError::GuestTrap(format!("component export module `{export_name}` missing"))
+                        HookError::Host(format!("component export module `{export_name}` missing"))
                     })?;
                 let module = inst
                     .get_module(&mut *store, export_idx)
                     .ok_or_else(|| {
-                        HookError::GuestTrap(format!("component export `{export_name}` not a module"))
+                        HookError::Host(format!("component export `{export_name}` not a module"))
                     })?;
                 linker_inst
                     .module(export_name, &module)
-                    .map_err(|e| HookError::GuestTrap(format!("link module `{export_name}`: {e}")))?;
+                    .map_err(|e| HookError::Host(format!("link module `{export_name}`: {e}")))?;
             }
             ComponentItem::Resource(_) => {
                 let export_idx = inst
                     .get_export_index(&mut *store, parent_export, export_name)
                     .ok_or_else(|| {
-                        HookError::GuestTrap(format!(
+                        HookError::Host(format!(
                             "component export resource `{export_name}` missing"
                         ))
                     })?;
                 let res_ty = inst
                     .get_resource(&mut *store, export_idx)
                     .ok_or_else(|| {
-                        HookError::GuestTrap(format!(
+                        HookError::Host(format!(
                             "component export `{export_name}` not a resource"
                         ))
                     })?;
                 linker_inst
                     .resource(export_name, res_ty, |_, _| Ok(()))
-                    .map_err(|e| HookError::GuestTrap(format!("link resource `{export_name}`: {e}")))?;
+                    .map_err(|e| HookError::Host(format!("link resource `{export_name}`: {e}")))?;
             }
             ComponentItem::Type(_) | ComponentItem::Component(_) | ComponentItem::CoreFunc(_) => {}
         }
@@ -445,12 +428,96 @@ fn register_component_exports<'a>(
 
 mod inline;
 
+/// Maps a failed action to [`WastActionOutcome::Trap`] only when [`classify_wasmtime_error`]
+/// reports a guest trap; host errors and resource limits stay oracle errors.
 fn action_failure(err: &wasmtime::Error) -> Result<WastActionOutcome, HookError> {
     match classify_wasmtime_error(err) {
-        HookError::GuestTrap(_) if err.downcast_ref::<wasmtime::Trap>().is_some() => {
-            Ok(WastActionOutcome::Trap)
-        }
+        HookError::GuestTrap(_) => Ok(WastActionOutcome::Trap),
         other => Err(other),
+    }
+}
+
+/// Checks invocation arguments against the callee's parameter types before the call, so a
+/// mistyped `.wast` argument is a [`HookError::Host`] instead of a Wasmtime error that could be
+/// mistaken for a trap.
+fn check_comp_args(
+    name: &str,
+    params: &[(String, CompType)],
+    args: &[CompVal],
+) -> Result<(), HookError> {
+    if params.len() != args.len() {
+        return Err(HookError::Host(format!(
+            "invoke `{name}`: expected {} argument(s), got {}",
+            params.len(),
+            args.len()
+        )));
+    }
+    for (idx, ((param, ty), arg)) in params.iter().zip(args).enumerate() {
+        if !comp_val_has_type(arg, ty) {
+            return Err(HookError::Host(format!(
+                "invoke `{name}`: argument {idx} (`{param}`) does not have the parameter type \
+                 {ty:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn comp_opt_has_type(val: Option<&CompVal>, ty: Option<CompType>) -> bool {
+    match (val, ty) {
+        (None, None) => true,
+        (Some(v), Some(t)) => comp_val_has_type(v, &t),
+        _ => false,
+    }
+}
+
+fn comp_val_has_type(val: &CompVal, ty: &CompType) -> bool {
+    match (val, ty) {
+        (CompVal::Bool(_), CompType::Bool)
+        | (CompVal::S8(_), CompType::S8)
+        | (CompVal::U8(_), CompType::U8)
+        | (CompVal::S16(_), CompType::S16)
+        | (CompVal::U16(_), CompType::U16)
+        | (CompVal::S32(_), CompType::S32)
+        | (CompVal::U32(_), CompType::U32)
+        | (CompVal::S64(_), CompType::S64)
+        | (CompVal::U64(_), CompType::U64)
+        | (CompVal::Float32(_), CompType::Float32)
+        | (CompVal::Float64(_), CompType::Float64)
+        | (CompVal::Char(_), CompType::Char)
+        | (CompVal::String(_), CompType::String) => true,
+        (CompVal::List(xs), CompType::List(l)) => {
+            let elem = l.ty();
+            xs.iter().all(|x| comp_val_has_type(x, &elem))
+        }
+        (CompVal::Record(fs), CompType::Record(r)) => {
+            let fields: Vec<_> = r.fields().collect();
+            fs.len() == fields.len()
+                && fs
+                    .iter()
+                    .zip(&fields)
+                    .all(|((k, v), f)| k == f.name && comp_val_has_type(v, &f.ty))
+        }
+        (CompVal::Tuple(xs), CompType::Tuple(t)) => {
+            let tys: Vec<_> = t.types().collect();
+            xs.len() == tys.len() && xs.iter().zip(&tys).all(|(x, t)| comp_val_has_type(x, t))
+        }
+        (CompVal::Variant(case, payload), CompType::Variant(v)) => v
+            .cases()
+            .find(|c| c.name == case)
+            .is_some_and(|c| comp_opt_has_type(payload.as_deref(), c.ty)),
+        (CompVal::Enum(case), CompType::Enum(e)) => e.names().any(|n| n == case),
+        (CompVal::Option(inner), CompType::Option(o)) => {
+            inner.as_deref().is_none_or(|v| comp_val_has_type(v, &o.ty()))
+        }
+        (CompVal::Result(res), CompType::Result(r)) => match res {
+            Ok(v) => comp_opt_has_type(v.as_deref(), r.ok()),
+            Err(v) => comp_opt_has_type(v.as_deref(), r.err()),
+        },
+        (CompVal::Flags(fs), CompType::Flags(f)) => {
+            fs.iter().all(|flag| f.names().any(|n| n == flag))
+        }
+        _ => false,
     }
 }
 
@@ -471,17 +538,17 @@ fn run_execute(
             let is_comp = matches!(wat, Wat::Component(_));
             let bytes = wat
                 .encode()
-                .map_err(|e| HookError::GuestTrap(format!("wat encode: {e}")))?;
+                .map_err(|e| HookError::Host(format!("wat encode: {e}")))?;
             if is_comp {
                 let comp = Component::new(engine, &bytes)
-                    .map_err(|e| HookError::GuestTrap(format!("component compile: {e}")))?;
+                    .map_err(|e| HookError::Host(format!("component compile: {e}")))?;
                 let mut store = new_oracle_store(engine, DEFAULT_MAX_TABLES)?;
                 if let Err(err) = comp_linker.instantiate(&mut store, &comp) {
                     return action_failure(&err);
                 }
             } else {
                 let module = Module::new(engine, &bytes)
-                    .map_err(|e| HookError::GuestTrap(format!("module compile: {e}")))?;
+                    .map_err(|e| HookError::Host(format!("module compile: {e}")))?;
                 check_module_tables(&module)?;
                 refuel(core_store)?;
                 if let Err(err) = inline::instantiate(engine, core_linker, core_store, &module) {
@@ -496,14 +563,14 @@ fn run_execute(
                 ActiveInst::Core(inst) => {
                     let g = inst
                         .get_global(&mut *core_store, global)
-                        .ok_or_else(|| HookError::GuestTrap(format!("global `{global}` missing")))?;
+                        .ok_or_else(|| HookError::Host(format!("global `{global}` missing")))?;
                     let val = g.get(&mut *core_store);
                     Ok(WastActionOutcome::Return(vec![core_val_to_oracle(
                         &val,
                         core_store,
                     )?]))
                 }
-                ActiveInst::Component(_) => Err(HookError::GuestTrap(
+                ActiveInst::Component(_) => Err(HookError::Host(
                     "cannot `(get ...)` a global on a component".to_owned(),
                 )),
             }
@@ -524,7 +591,7 @@ fn run_invoke(
             let func = inst
                 .get_func(&mut *core_store, inv.name)
                 .ok_or_else(|| {
-                    HookError::GuestTrap(format!("core export func `{}` not found", inv.name))
+                    HookError::Host(format!("core export func `{}` not found", inv.name))
                 })?;
             let args: Vec<CoreVal> = inv
                 .args
@@ -548,24 +615,23 @@ fn run_invoke(
             let mut store = slot
                 .store
                 .try_lock()
-                .map_err(|_| HookError::GuestTrap("component store locked".to_owned()))?;
+                .map_err(|_| HookError::Host("component store locked".to_owned()))?;
             let func = lookup_comp_func(&slot.inst, &mut store, inv.name)?;
             let args: Vec<CompVal> = inv
                 .args
                 .iter()
                 .map(wast_arg_to_comp)
                 .collect::<Result<_, _>>()?;
-            let n_results = func.ty(&*store).results().len();
-            let mut results = vec![CompVal::Bool(false); n_results];
+            let fn_ty = func.ty(&*store);
+            let params: Vec<(String, CompType)> =
+                fn_ty.params().map(|(n, t)| (n.to_owned(), t)).collect();
+            check_comp_args(inv.name, &params, &args)?;
+            let mut results = vec![CompVal::Bool(false); fn_ty.results().len()];
             refuel(&mut *store)?;
             let call = func.call(&mut *store, &args, &mut results);
             drop(store);
             if let Err(err) = call {
-                // Canonical ABI violations can be untyped Wasmtime errors.
-                return match classify_wasmtime_error(&err) {
-                    HookError::GuestTrap(_) => Ok(WastActionOutcome::Trap),
-                    other => Err(other),
-                };
+                return action_failure(&err);
             }
             let vals = results
                 .iter()
@@ -588,20 +654,20 @@ fn lookup_comp_func(
         let iface_idx = inst
             .get_export_index(&mut *store, None, iface)
             .ok_or_else(|| {
-                HookError::GuestTrap(format!("component export instance `{iface}` not found"))
+                HookError::Host(format!("component export instance `{iface}` not found"))
             })?;
         let func_idx = inst
             .get_export_index(&mut *store, Some(&iface_idx), func_name)
             .ok_or_else(|| {
-                HookError::GuestTrap(format!(
+                HookError::Host(format!(
                     "component export func `{func_name}` in `{iface}` not found"
                 ))
             })?;
         return inst.get_func(&mut *store, func_idx).ok_or_else(|| {
-            HookError::GuestTrap(format!("export `{name}` is not a component function"))
+            HookError::Host(format!("export `{name}` is not a component function"))
         });
     }
-    Err(HookError::GuestTrap(format!(
+    Err(HookError::Host(format!(
         "component export func `{name}` not found"
     )))
 }
@@ -623,17 +689,17 @@ fn wast_arg_to_core(core_store: &mut Store<OracleStoreState>, arg: &WastArg<'_>)
             }) => Ok(CoreVal::ExternRef(None)),
             WastArgCore::RefExtern(n) => {
                 let eref = ExternRef::new(core_store, *n)
-                    .map_err(|e| HookError::GuestTrap(format!("externref alloc: {e}")))?;
+                    .map_err(|e| HookError::Host(format!("externref alloc: {e}")))?;
                 Ok(CoreVal::ExternRef(Some(eref)))
             }
-            other => Err(HookError::GuestTrap(format!(
+            other => Err(HookError::Host(format!(
                 "unsupported core WAST arg: {other:?}"
             ))),
         },
-        WastArg::Component(v) => Err(HookError::GuestTrap(format!(
+        WastArg::Component(v) => Err(HookError::Host(format!(
             "unexpected component arg in core invoke: {v:?}"
         ))),
-        _ => Err(HookError::GuestTrap("unsupported WAST arg".to_owned())),
+        _ => Err(HookError::Host("unsupported WAST arg".to_owned())),
     }
 }
 
@@ -646,10 +712,10 @@ fn wast_arg_to_comp(arg: &WastArg<'_>) -> Result<CompVal, HookError> {
         WastArg::Core(WastArgCore::F64(f)) => {
             Ok(CompVal::Float64(f64::from_bits(canonicalize_nan64(f.bits))))
         }
-        WastArg::Core(c) => Err(HookError::GuestTrap(format!(
+        WastArg::Core(c) => Err(HookError::Host(format!(
             "unexpected core arg in component invoke: {c:?}"
         ))),
-        _ => Err(HookError::GuestTrap("unsupported WAST arg".to_owned())),
+        _ => Err(HookError::Host("unsupported WAST arg".to_owned())),
     }
 }
 
@@ -707,7 +773,7 @@ fn wast_val_to_comp(v: &WastVal<'_>) -> Result<CompVal, HookError> {
         }),
         WastVal::Flags(fs) => CompVal::Flags(fs.iter().map(|s| (*s).to_owned()).collect()),
         WastVal::Map(_) => {
-            return Err(HookError::GuestTrap(
+            return Err(HookError::Host(
                 "component map values are not supported".to_owned(),
             ));
         }
@@ -729,14 +795,14 @@ fn core_val_to_oracle(
         CoreVal::ExternRef(Some(eref)) => {
             let id = eref
                 .data(core_store)
-                .map_err(|e| HookError::GuestTrap(format!("externref data: {e}")))?
+                .map_err(|e| HookError::Host(format!("externref data: {e}")))?
                 .and_then(|d| d.downcast_ref::<u32>())
                 .copied()
                 .unwrap_or(0);
             WastOracleVal::ExternRef(Some(id))
         }
         other => {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "unsupported core return value: {other:?}"
             )));
         }
@@ -793,7 +859,7 @@ fn comp_val_to_oracle(v: &CompVal) -> Result<WastOracleVal, HookError> {
             .map(Box::new))),
         CompVal::Flags(fs) => WastOracleVal::CFlags(fs.clone()),
         other => {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "unsupported component return value: {other:?}"
             )));
         }
@@ -878,7 +944,7 @@ mod tests {
             (assert_trap (module (import "m" "t" (table 1 funcref))) "trap")"#;
         assert!(matches!(
             run_wast_script_oracle(script),
-            Err(HookError::GuestTrap(msg)) if msg.contains("store-bound")
+            Err(HookError::Host(msg)) if msg.contains("store-bound")
         ));
     }
 
@@ -899,6 +965,55 @@ mod tests {
             run_wast_script_oracle(script).expect("adapter"),
             [WastActionOutcome::Trap]
         );
+    }
+
+    const U32_COMPONENT: &str = r#"
+        (component
+            (core module $m (func (export "f") (param i32)))
+            (core instance $i (instantiate $m))
+            (func (export "f") (param "a" u32) (canon lift (core func $i "f"))))"#;
+
+    #[test]
+    fn well_typed_component_invocations_run() {
+        let script = format!(r#"{U32_COMPONENT} (assert_return (invoke "f" (u32.const 1)))"#);
+        assert_eq!(
+            run_wast_script_oracle(&script).expect("typed call"),
+            [WastActionOutcome::Return(vec![])]
+        );
+    }
+
+    #[test]
+    fn mistyped_component_arguments_are_host_errors_not_traps() {
+        for call in [
+            r#"(assert_trap (invoke "f" (s64.const 1)) "type")"#,
+            r#"(assert_trap (invoke "f") "arity")"#,
+            r#"(assert_trap (invoke "f" (u32.const 1) (u32.const 2)) "arity")"#,
+        ] {
+            let result = run_wast_script_oracle(&format!("{U32_COMPONENT} {call}"));
+            assert!(
+                matches!(&result, Err(HookError::Host(msg)) if msg.contains("invoke `f`")),
+                "{call}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_component_argument_types_are_checked_structurally() {
+        let ty = CompType::Bool;
+        assert!(comp_val_has_type(&CompVal::Bool(true), &ty));
+        assert!(!comp_val_has_type(&CompVal::U8(1), &ty));
+        assert!(check_comp_args("g", &[("a".to_owned(), ty.clone())], &[]).is_err());
+        assert!(
+            check_comp_args("g", &[("a".to_owned(), ty)], &[CompVal::Bool(false)]).is_ok()
+        );
+    }
+
+    #[test]
+    fn unparsable_scripts_are_host_errors() {
+        assert!(matches!(
+            run_wast_script_oracle("(module"),
+            Err(HookError::Host(_))
+        ));
     }
 
     #[test]

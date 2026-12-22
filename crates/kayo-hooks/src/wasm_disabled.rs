@@ -31,17 +31,17 @@ impl WasmGuestDispatcher {
     /// Rejects loading when `wasm-hooks` is disabled.
     ///
     /// # Errors
-    /// Always returns [`HookError::GuestTrap`].
+    /// Always returns [`HookError::Host`].
     pub fn from_wasm_bytes(_wasm_bytes: &[u8], _config: GuestPoolConfig) -> Result<Self, HookError> {
-        Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
 
     /// Rejects loading when `wasm-hooks` is disabled.
     ///
     /// # Errors
-    /// Always returns [`HookError::GuestTrap`].
+    /// Always returns [`HookError::Host`].
     pub fn from_wasm_file(_path: &Path, _config: GuestPoolConfig) -> Result<Self, HookError> {
-        Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
 
     /// Returns empty slice for disabled stub.
@@ -100,7 +100,7 @@ impl GuestHookDispatch for WasmGuestDispatcher {
         _entry: EntryIndex,
         _request_payload: &[u8],
     ) -> Result<GuestCallResponse, HookError> {
-        Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
 }
 
@@ -114,32 +114,32 @@ impl WasmComponentDispatcher {
     /// Rejects loading when `wasm-components` is disabled.
     ///
     /// # Errors
-    /// Always returns [`HookError::GuestTrap`].
+    /// Always returns [`HookError::Host`].
     pub fn from_wasm_bytes(_wasm_bytes: &[u8], _config: GuestPoolConfig) -> Result<Self, HookError> {
-        Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
 
     /// Rejects linking when `wasm-components` is disabled.
     ///
     /// # Errors
-    /// Always returns [`HookError::GuestTrap`].
+    /// Always returns [`HookError::Host`].
     pub fn from_linked_components(
         _wasm_bytes: &[u8],
         _providers: &[Arc<Self>],
         _config: GuestPoolConfig,
     ) -> Result<Self, HookError> {
-        Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
 
     /// Rejects loading when `wasm-components` is disabled.
     ///
     /// # Errors
-    /// Always returns [`HookError::GuestTrap`].
+    /// Always returns [`HookError::Host`].
     pub fn from_wasm_file(
         _path: impl AsRef<Path>,
         _config: GuestPoolConfig,
     ) -> Result<Self, HookError> {
-        Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
 
     /// Returns empty bytes on disabled stub.
@@ -181,14 +181,14 @@ impl WasmComponentDispatcher {
     /// Rejects invocation when `wasm-components` is disabled.
     ///
     /// # Errors
-    /// Always returns [`HookError::GuestTrap`].
+    /// Always returns [`HookError::Host`].
     pub fn invoke_typed(
         &self,
         _interface: Option<&str>,
         _func_name: &str,
         _args: &[ComponentVal],
     ) -> Result<ComponentVal, HookError> {
-        Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
 }
 
@@ -257,7 +257,7 @@ impl WasmHookRuntime {
     /// Loads a WebAssembly hook binary from raw bytes.
     ///
     /// # Errors
-    /// Returns [`HookError::GuestTrap`] when the required WebAssembly feature is disabled.
+    /// Returns [`HookError::Host`] when the required WebAssembly feature is disabled.
     pub fn from_wasm_bytes(bytes: &[u8], config: GuestPoolConfig) -> Result<Self, HookError> {
         #[cfg(feature = "wasm-hooks")]
         if crate::guest::WasmBinaryKind::detect(bytes)
@@ -268,13 +268,13 @@ impl WasmHookRuntime {
             ));
         }
         let _ = (bytes, config);
-        Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
 
     /// Loads a WebAssembly hook binary from disk.
     ///
     /// # Errors
-    /// Returns [`HookError::GuestTrap`] when the required WebAssembly feature is disabled.
+    /// Returns [`HookError::Host`] when the required WebAssembly feature is disabled.
     pub fn from_wasm_file(
         path: impl AsRef<Path>,
         config: GuestPoolConfig,
@@ -282,7 +282,7 @@ impl WasmHookRuntime {
         #[cfg(feature = "wasm-hooks")]
         {
             let bytes = std::fs::read(path.as_ref()).map_err(|err| {
-                HookError::GuestTrap(format!(
+                HookError::Host(format!(
                     "failed to read wasm hook `{}`: {err}",
                     path.as_ref().display()
                 ))
@@ -292,7 +292,7 @@ impl WasmHookRuntime {
         #[cfg(not(feature = "wasm-hooks"))]
         {
             let _ = (path, config);
-            Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+            Err(HookError::Host(DISABLED_MSG.to_owned()))
         }
     }
 
@@ -387,40 +387,55 @@ pub enum WastActionOutcome {
 /// Rejects componentization when `wasm-components` is disabled.
 ///
 /// # Errors
-/// Always returns [`HookError::GuestTrap`].
+/// Always returns [`HookError::Host`].
 pub fn componentize_core_module(_core_wasm: &[u8]) -> Result<Vec<u8>, HookError> {
-    Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+    Err(HookError::Host(DISABLED_MSG.to_owned()))
 }
 
 /// Rejects core wasm oracle execution when `wasm-components` is disabled.
 ///
 /// # Errors
-/// Always returns [`HookError::GuestTrap`].
+/// Always returns [`HookError::Host`].
 pub fn run_core_wasm_export(
     _wasm_bytes: &[u8],
     _export_name: &str,
     _args: &[CoreWasmVal],
     _fuel: u64,
 ) -> Result<Vec<CoreWasmVal>, HookError> {
-    Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+    Err(HookError::Host(DISABLED_MSG.to_owned()))
 }
 
 /// Rejects core wasm sequence oracle execution when `wasm-components` is disabled.
 ///
 /// # Errors
-/// Always returns [`HookError::GuestTrap`].
+/// Always returns [`HookError::Host`].
 pub fn run_core_wasm_sequence(
     _wasm_bytes: &[u8],
     _calls: &[(&str, &[CoreWasmVal])],
     _fuel: u64,
 ) -> Result<Vec<CoreWasmVal>, HookError> {
-    Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+    Err(HookError::Host(DISABLED_MSG.to_owned()))
 }
 
 /// Rejects `.wast` script oracle execution when `wasm-components` is disabled.
 ///
 /// # Errors
-/// Always returns [`HookError::GuestTrap`].
+/// Always returns [`HookError::Host`].
 pub fn run_wast_script_oracle(_source: &str) -> Result<Vec<WastActionOutcome>, HookError> {
-    Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
+    Err(HookError::Host(DISABLED_MSG.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_runtime_failures_are_host_errors() {
+        assert!(matches!(run_wast_script_oracle(""), Err(HookError::Host(_))));
+        assert!(matches!(componentize_core_module(&[]), Err(HookError::Host(_))));
+        assert!(matches!(
+            WasmComponentDispatcher::from_wasm_bytes(&[], GuestPoolConfig::default()),
+            Err(HookError::Host(_))
+        ));
+    }
 }
