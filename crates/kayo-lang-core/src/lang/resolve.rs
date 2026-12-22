@@ -11,22 +11,36 @@ use super::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const SPAN_OF: &str = "span_of";
+/// Reserved callable `undef("label")`, the refusal `undef:label` at any type.
+pub(crate) const UNDEF: &str = "undef";
 
-/// Merge a module once, retaining ownership even for private helpers. `import` items stay in the
-/// module's range so [`resolve`] can build each module's selective-import scope.
-pub(super) fn merge(
-    source: Vec<TopItem>,
-    owner: &str,
-    items: &mut Vec<TopItem>,
-    owners: &mut super::ast::DeclModules,
-) -> std::ops::Range<usize> {
-    let start = items.len();
-    for item in source {
-        if let Some(key) = decl_key(&item) {
-            owners.insert(key, owner.to_owned());
-        }
-        items.push(item);
+/// Label of the core form of `undef("label")`.
+#[must_use]
+pub fn undef_label(target: &super::core_ir::QualTarget) -> Option<&str> {
+    match target {
+        super::core_ir::QualTarget::Hook { effect, op } if effect == UNDEF => Some(op),
+        _ => None,
     }
+}
+
+/// Label of the source form of `undef("label")`; labels are identifiers, as in `allow_undef`.
+pub(super) fn undef_literal(args: &[Expr]) -> Option<&str> {
+    let [Expr::Str(label, _)] = args else {
+        return None;
+    };
+    let mut bytes = label.bytes();
+    (bytes
+        .next()
+        .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+        && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric()))
+    .then_some(label)
+}
+
+/// Merge a module once, private helpers included. `import` items stay in the module's range so
+/// [`resolve`] can build each module's selective-import scope.
+pub(super) fn merge(source: Vec<TopItem>, items: &mut Vec<TopItem>) -> std::ops::Range<usize> {
+    let start = items.len();
+    items.extend(source);
     start..items.len()
 }
 
@@ -66,7 +80,7 @@ fn suffixes(ns: Ns) -> &'static [&'static str] {
 }
 
 /// A declaration key followed by the generated callables that inherit its visibility.
-fn with_generated(key: &DeclKey) -> impl Iterator<Item = DeclKey> + '_ {
+pub(super) fn with_generated(key: &DeclKey) -> impl Iterator<Item = DeclKey> + '_ {
     suffixes(key.0)
         .iter()
         .map(move |s| (Ns::Value, format!("{}{s}", key.1)))
@@ -680,6 +694,7 @@ pub(crate) fn resolve<'a>(
         for k in with_generated(&key) {
             table.by_module.insert((module, k.0, k.1.clone()), id);
             if k.1 == SPAN_OF
+                || k.1 == UNDEF
                 || (k.0 == Ns::Constant && decls.generated.contains_key(&k.1))
                 || (matches!(k.0, Ns::Value | Ns::Query | Ns::Law | Ns::Relation)
                     && !callables.insert(k.1.clone()))
@@ -1615,7 +1630,7 @@ impl NameResolver<'_, '_> {
     }
 }
 
-fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
+pub(super) fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
     match pat {
         Pat::Var(n, sp) => {
             out.entry(n.clone()).or_insert(*sp);

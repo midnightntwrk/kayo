@@ -10,92 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem state_match_arms_value_zero (arms : (List KStateMatchArm)) :
-    __kayo_fn_state_match_arms_value_fuel 0 arms = .timeout := rfl
+theorem v2_call_args_names_zero (a : KOptCallArgs) (acc : (KayoSet String)) :
+    __kayo_fn_v2_call_args_names_fuel 0 a acc = .timeout := rfl
 
-theorem state_match_arms_value_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) :
-    runFuel kayo_state_match_arms_value_step (__k + 1) (.call_state_match_arms_value arms) =
-      tagOutcome kayo_state_match_arms_valueOut.ret_state_match_arms_value (KayoProg.run (__kayo_body_state_match_arms_value arms) (runFuel kayo_state_match_arms_value_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_state_match_arms_value arms) (runFuel kayo_state_match_arms_value_step __k) kayo_state_match_arms_valueOut.ret_state_match_arms_value
+theorem v2_call_args_names_raw_succ (__k : Nat) (a : KOptCallArgs) (acc : (KayoSet String)) :
+    runFuel kayo_v2_call_args_names_step (__k + 1) (.call_v2_call_args_names a acc) =
+      tagOutcome kayo_v2_call_args_namesOut.ret_v2_call_args_names (KayoProg.run (__kayo_body_v2_call_args_names a acc) (runFuel kayo_v2_call_args_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_call_args_names a acc) (runFuel kayo_v2_call_args_names_step __k) kayo_v2_call_args_namesOut.ret_v2_call_args_names
 
-theorem state_match_arms_value_succ (__k : Nat) (arms : (List KStateMatchArm)) :
-    __kayo_fn_state_match_arms_value_fuel (__k + 1) arms = KayoProg.run (__kayo_body_state_match_arms_value arms) (runFuel kayo_state_match_arms_value_step __k) := by
-  unfold __kayo_fn_state_match_arms_value_fuel
-  rw [state_match_arms_value_raw_succ]
-  cases KayoProg.run (__kayo_body_state_match_arms_value arms) (runFuel kayo_state_match_arms_value_step __k) <;> rfl
+theorem v2_call_args_names_succ (__k : Nat) (a : KOptCallArgs) (acc : (KayoSet String)) :
+    __kayo_fn_v2_call_args_names_fuel (__k + 1) a acc = KayoProg.run (__kayo_body_v2_call_args_names a acc) (runFuel kayo_v2_call_args_names_step __k) := by
+  unfold __kayo_fn_v2_call_args_names_fuel
+  rw [v2_call_args_names_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_call_args_names a acc) (runFuel kayo_v2_call_args_names_step __k) <;> rfl
 
-theorem state_match_arms_value_dispatch (__k : Nat) (arms : (List KStateMatchArm)) :
-    runFuel kayo_state_match_arms_value_step __k (.call_state_match_arms_value arms) = tagOutcome kayo_state_match_arms_valueOut.ret_state_match_arms_value (__kayo_fn_state_match_arms_value_fuel __k arms) := by
+theorem v2_call_args_names_dispatch (__k : Nat) (a : KOptCallArgs) (acc : (KayoSet String)) :
+    runFuel kayo_v2_call_args_names_step __k (.call_v2_call_args_names a acc) = tagOutcome kayo_v2_call_args_namesOut.ret_v2_call_args_names (__kayo_fn_v2_call_args_names_fuel __k a acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [state_match_arms_value_raw_succ, state_match_arms_value_succ]
+  | succ k => rw [v2_call_args_names_raw_succ, v2_call_args_names_succ]
 
-theorem state_match_arms_value_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (__out : kayo_state_match_arms_valueOut)
-    (__h : runFuel kayo_state_match_arms_value_step __k (.call_state_match_arms_value arms) = .ok __out) :
-    ∃ __v : (List KMatchArm), __out = .ret_state_match_arms_value __v ∧ __kayo_fn_state_match_arms_value_fuel __k arms = .ok __v := by
-  rw [state_match_arms_value_dispatch] at __h
-  cases __r : __kayo_fn_state_match_arms_value_fuel __k arms <;> rw [__r] at __h <;> cases __h
+theorem v2_call_args_names_return_tag (__k : Nat) (a : KOptCallArgs) (acc : (KayoSet String)) (__out : kayo_v2_call_args_namesOut)
+    (__h : runFuel kayo_v2_call_args_names_step __k (.call_v2_call_args_names a acc) = .ok __out) :
+    ∃ __v : (KayoSet String), __out = .ret_v2_call_args_names __v ∧ __kayo_fn_v2_call_args_names_fuel __k a acc = .ok __v := by
+  rw [v2_call_args_names_dispatch] at __h
+  cases __r : __kayo_fn_v2_call_args_names_fuel __k a acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem state_match_arms_value_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) :
-    KayoProg.eval (__kayo_req_state_match_arms_value (ε := ε) arms) (runFuel kayo_state_match_arms_value_step __k) =
-      match __kayo_fn_state_match_arms_value_fuel __k arms with
+theorem v2_call_args_names_request_eval {ε : Type} (__k : Nat) (a : KOptCallArgs) (acc : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_v2_call_args_names (ε := ε) a acc) (runFuel kayo_v2_call_args_names_step __k) =
+      match __kayo_fn_v2_call_args_names_fuel __k a acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_state_match_arms_value KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, state_match_arms_value_dispatch]
-  cases __kayo_fn_state_match_arms_value_fuel __k arms <;> rfl
+  unfold __kayo_req_v2_call_args_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_call_args_names_dispatch]
+  cases __kayo_fn_v2_call_args_names_fuel __k a acc <;> rfl
 
-theorem state_match_arms_value_request_run (__k : Nat) (arms : (List KStateMatchArm)) :
-    KayoProg.run (__kayo_req_state_match_arms_value (ε := Empty) arms) (runFuel kayo_state_match_arms_value_step __k) = __kayo_fn_state_match_arms_value_fuel __k arms := by
+theorem v2_call_args_names_request_run (__k : Nat) (a : KOptCallArgs) (acc : (KayoSet String)) :
+    KayoProg.run (__kayo_req_v2_call_args_names (ε := Empty) a acc) (runFuel kayo_v2_call_args_names_step __k) = __kayo_fn_v2_call_args_names_fuel __k a acc := by
   unfold KayoProg.run
-  rw [state_match_arms_value_request_eval]
-  cases __kayo_fn_state_match_arms_value_fuel __k arms <;> rfl
-
-
-theorem state_value_zero (s : KStateExpr) :
-    __kayo_fn_state_value_fuel 0 s = .timeout := rfl
-
-theorem state_value_raw_succ (__k : Nat) (s : KStateExpr) :
-    runFuel kayo_state_match_arms_value_step (__k + 1) (.call_state_value s) =
-      tagOutcome kayo_state_match_arms_valueOut.ret_state_value (KayoProg.run (__kayo_body_state_value s) (runFuel kayo_state_match_arms_value_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_state_value s) (runFuel kayo_state_match_arms_value_step __k) kayo_state_match_arms_valueOut.ret_state_value
-
-theorem state_value_succ (__k : Nat) (s : KStateExpr) :
-    __kayo_fn_state_value_fuel (__k + 1) s = KayoProg.run (__kayo_body_state_value s) (runFuel kayo_state_match_arms_value_step __k) := by
-  unfold __kayo_fn_state_value_fuel
-  rw [state_value_raw_succ]
-  cases KayoProg.run (__kayo_body_state_value s) (runFuel kayo_state_match_arms_value_step __k) <;> rfl
-
-theorem state_value_dispatch (__k : Nat) (s : KStateExpr) :
-    runFuel kayo_state_match_arms_value_step __k (.call_state_value s) = tagOutcome kayo_state_match_arms_valueOut.ret_state_value (__kayo_fn_state_value_fuel __k s) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [state_value_raw_succ, state_value_succ]
-
-theorem state_value_return_tag (__k : Nat) (s : KStateExpr) (__out : kayo_state_match_arms_valueOut)
-    (__h : runFuel kayo_state_match_arms_value_step __k (.call_state_value s) = .ok __out) :
-    ∃ __v : KExpr, __out = .ret_state_value __v ∧ __kayo_fn_state_value_fuel __k s = .ok __v := by
-  rw [state_value_dispatch] at __h
-  cases __r : __kayo_fn_state_value_fuel __k s <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem state_value_request_eval {ε : Type} (__k : Nat) (s : KStateExpr) :
-    KayoProg.eval (__kayo_req_state_value (ε := ε) s) (runFuel kayo_state_match_arms_value_step __k) =
-      match __kayo_fn_state_value_fuel __k s with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_state_value KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, state_value_dispatch]
-  cases __kayo_fn_state_value_fuel __k s <;> rfl
-
-theorem state_value_request_run (__k : Nat) (s : KStateExpr) :
-    KayoProg.run (__kayo_req_state_value (ε := Empty) s) (runFuel kayo_state_match_arms_value_step __k) = __kayo_fn_state_value_fuel __k s := by
-  unfold KayoProg.run
-  rw [state_value_request_eval]
-  cases __kayo_fn_state_value_fuel __k s <;> rfl
+  rw [v2_call_args_names_request_eval]
+  cases __kayo_fn_v2_call_args_names_fuel __k a acc <;> rfl
 
 
 end KayoSpec

@@ -10,136 +10,136 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem infer_record_zero (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    __kayo_fn_infer_record_fuel 0 n ds fs env ls cur_tapes = .timeout := rfl
+theorem check_grammar_types_and_guards_zero (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_types_and_guards_fuel 0 ds env = .timeout := rfl
 
-theorem infer_record_raw_succ (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    runFuel kayo_infer_record_step (__k + 1) (.call_infer_record n ds fs env ls cur_tapes) =
-      tagOutcome kayo_infer_recordOut.ret_infer_record (KayoProg.run (__kayo_body_infer_record n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_infer_record n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) kayo_infer_recordOut.ret_infer_record
+theorem check_grammar_types_and_guards_raw_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_types_and_guards_step (__k + 1) (.call_check_grammar_types_and_guards ds env) =
+      tagOutcome kayo_check_grammar_types_and_guardsOut.ret_check_grammar_types_and_guards (KayoProg.run (__kayo_body_check_grammar_types_and_guards ds env) (runFuel kayo_check_grammar_types_and_guards_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_grammar_types_and_guards ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) kayo_check_grammar_types_and_guardsOut.ret_check_grammar_types_and_guards
 
-theorem infer_record_succ (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    __kayo_fn_infer_record_fuel (__k + 1) n ds fs env ls cur_tapes = KayoProg.run (__kayo_body_infer_record n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) := by
-  unfold __kayo_fn_infer_record_fuel
-  rw [infer_record_raw_succ]
-  cases KayoProg.run (__kayo_body_infer_record n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) <;> rfl
+theorem check_grammar_types_and_guards_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    __kayo_fn_check_grammar_types_and_guards_fuel (__k + 1) ds env = KayoProg.run (__kayo_body_check_grammar_types_and_guards ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) := by
+  unfold __kayo_fn_check_grammar_types_and_guards_fuel
+  rw [check_grammar_types_and_guards_raw_succ]
+  cases KayoProg.run (__kayo_body_check_grammar_types_and_guards ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) <;> rfl
 
-theorem infer_record_dispatch (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    runFuel kayo_infer_record_step __k (.call_infer_record n ds fs env ls cur_tapes) = tagOutcome kayo_infer_recordOut.ret_infer_record (__kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes) := by
+theorem check_grammar_types_and_guards_dispatch (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    runFuel kayo_check_grammar_types_and_guards_step __k (.call_check_grammar_types_and_guards ds env) = tagOutcome kayo_check_grammar_types_and_guardsOut.ret_check_grammar_types_and_guards (__kayo_fn_check_grammar_types_and_guards_fuel __k ds env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [infer_record_raw_succ, infer_record_succ]
+  | succ k => rw [check_grammar_types_and_guards_raw_succ, check_grammar_types_and_guards_succ]
 
-theorem infer_record_return_tag (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) (__out : kayo_infer_recordOut)
-    (__h : runFuel kayo_infer_record_step __k (.call_infer_record n ds fs env ls cur_tapes) = .ok __out) :
-    ∃ __v : KType, __out = .ret_infer_record __v ∧ __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes = .ok __v := by
-  rw [infer_record_dispatch] at __h
-  cases __r : __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes <;> rw [__r] at __h <;> cases __h
+theorem check_grammar_types_and_guards_return_tag (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) (__out : kayo_check_grammar_types_and_guardsOut)
+    (__h : runFuel kayo_check_grammar_types_and_guards_step __k (.call_check_grammar_types_and_guards ds env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_grammar_types_and_guards __v ∧ __kayo_fn_check_grammar_types_and_guards_fuel __k ds env = .ok __v := by
+  rw [check_grammar_types_and_guards_dispatch] at __h
+  cases __r : __kayo_fn_check_grammar_types_and_guards_fuel __k ds env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem infer_record_request_eval {ε : Type} (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    KayoProg.eval (__kayo_req_infer_record (ε := ε) n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) =
-      match __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes with
+theorem check_grammar_types_and_guards_request_eval {ε : Type} (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_grammar_types_and_guards (ε := ε) ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) =
+      match __kayo_fn_check_grammar_types_and_guards_fuel __k ds env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_infer_record KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, infer_record_dispatch]
-  cases __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes <;> rfl
+  unfold __kayo_req_check_grammar_types_and_guards KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_grammar_types_and_guards_dispatch]
+  cases __kayo_fn_check_grammar_types_and_guards_fuel __k ds env <;> rfl
 
-theorem infer_record_request_run (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    KayoProg.run (__kayo_req_infer_record (ε := Empty) n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) = __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes := by
+theorem check_grammar_types_and_guards_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_grammar_types_and_guards (ε := Empty) ds env) (runFuel kayo_check_grammar_types_and_guards_step __k) = __kayo_fn_check_grammar_types_and_guards_fuel __k ds env := by
   unfold KayoProg.run
-  rw [infer_record_request_eval]
-  cases __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes <;> rfl
+  rw [check_grammar_types_and_guards_request_eval]
+  cases __kayo_fn_check_grammar_types_and_guards_fuel __k ds env <;> rfl
 
 
-theorem infer_call_zero (n : String) (op : String) (args : (List KExpr)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    __kayo_fn_infer_call_fuel 0 n op args env ls cur_tapes = .timeout := rfl
+theorem v2_is_nat_arg_zero (t : KType) (consts : (KayoSet String)) :
+    __kayo_fn_v2_is_nat_arg_fuel 0 t consts = .timeout := rfl
 
-theorem infer_call_raw_succ (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    runFuel kayo_infer_record_step (__k + 1) (.call_infer_call n op args env ls cur_tapes) =
-      tagOutcome kayo_infer_recordOut.ret_infer_call (KayoProg.run (__kayo_body_infer_call n op args env ls cur_tapes) (runFuel kayo_infer_record_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_infer_call n op args env ls cur_tapes) (runFuel kayo_infer_record_step __k) kayo_infer_recordOut.ret_infer_call
+theorem v2_is_nat_arg_raw_succ (__k : Nat) (t : KType) (consts : (KayoSet String)) :
+    runFuel kayo_v2_is_nat_arg_step (__k + 1) (.call_v2_is_nat_arg t consts) =
+      tagOutcome kayo_v2_is_nat_argOut.ret_v2_is_nat_arg (KayoProg.run (__kayo_body_v2_is_nat_arg t consts) (runFuel kayo_v2_is_nat_arg_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_is_nat_arg t consts) (runFuel kayo_v2_is_nat_arg_step __k) kayo_v2_is_nat_argOut.ret_v2_is_nat_arg
 
-theorem infer_call_succ (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    __kayo_fn_infer_call_fuel (__k + 1) n op args env ls cur_tapes = KayoProg.run (__kayo_body_infer_call n op args env ls cur_tapes) (runFuel kayo_infer_record_step __k) := by
-  unfold __kayo_fn_infer_call_fuel
-  rw [infer_call_raw_succ]
-  cases KayoProg.run (__kayo_body_infer_call n op args env ls cur_tapes) (runFuel kayo_infer_record_step __k) <;> rfl
+theorem v2_is_nat_arg_succ (__k : Nat) (t : KType) (consts : (KayoSet String)) :
+    __kayo_fn_v2_is_nat_arg_fuel (__k + 1) t consts = KayoProg.run (__kayo_body_v2_is_nat_arg t consts) (runFuel kayo_v2_is_nat_arg_step __k) := by
+  unfold __kayo_fn_v2_is_nat_arg_fuel
+  rw [v2_is_nat_arg_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_is_nat_arg t consts) (runFuel kayo_v2_is_nat_arg_step __k) <;> rfl
 
-theorem infer_call_dispatch (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    runFuel kayo_infer_record_step __k (.call_infer_call n op args env ls cur_tapes) = tagOutcome kayo_infer_recordOut.ret_infer_call (__kayo_fn_infer_call_fuel __k n op args env ls cur_tapes) := by
+theorem v2_is_nat_arg_dispatch (__k : Nat) (t : KType) (consts : (KayoSet String)) :
+    runFuel kayo_v2_is_nat_arg_step __k (.call_v2_is_nat_arg t consts) = tagOutcome kayo_v2_is_nat_argOut.ret_v2_is_nat_arg (__kayo_fn_v2_is_nat_arg_fuel __k t consts) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [infer_call_raw_succ, infer_call_succ]
+  | succ k => rw [v2_is_nat_arg_raw_succ, v2_is_nat_arg_succ]
 
-theorem infer_call_return_tag (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) (__out : kayo_infer_recordOut)
-    (__h : runFuel kayo_infer_record_step __k (.call_infer_call n op args env ls cur_tapes) = .ok __out) :
-    ∃ __v : (Option KType), __out = .ret_infer_call __v ∧ __kayo_fn_infer_call_fuel __k n op args env ls cur_tapes = .ok __v := by
-  rw [infer_call_dispatch] at __h
-  cases __r : __kayo_fn_infer_call_fuel __k n op args env ls cur_tapes <;> rw [__r] at __h <;> cases __h
+theorem v2_is_nat_arg_return_tag (__k : Nat) (t : KType) (consts : (KayoSet String)) (__out : kayo_v2_is_nat_argOut)
+    (__h : runFuel kayo_v2_is_nat_arg_step __k (.call_v2_is_nat_arg t consts) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_v2_is_nat_arg __v ∧ __kayo_fn_v2_is_nat_arg_fuel __k t consts = .ok __v := by
+  rw [v2_is_nat_arg_dispatch] at __h
+  cases __r : __kayo_fn_v2_is_nat_arg_fuel __k t consts <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem infer_call_request_eval {ε : Type} (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    KayoProg.eval (__kayo_req_infer_call (ε := ε) n op args env ls cur_tapes) (runFuel kayo_infer_record_step __k) =
-      match __kayo_fn_infer_call_fuel __k n op args env ls cur_tapes with
+theorem v2_is_nat_arg_request_eval {ε : Type} (__k : Nat) (t : KType) (consts : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_v2_is_nat_arg (ε := ε) t consts) (runFuel kayo_v2_is_nat_arg_step __k) =
+      match __kayo_fn_v2_is_nat_arg_fuel __k t consts with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_infer_call KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, infer_call_dispatch]
-  cases __kayo_fn_infer_call_fuel __k n op args env ls cur_tapes <;> rfl
+  unfold __kayo_req_v2_is_nat_arg KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_is_nat_arg_dispatch]
+  cases __kayo_fn_v2_is_nat_arg_fuel __k t consts <;> rfl
 
-theorem infer_call_request_run (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    KayoProg.run (__kayo_req_infer_call (ε := Empty) n op args env ls cur_tapes) (runFuel kayo_infer_record_step __k) = __kayo_fn_infer_call_fuel __k n op args env ls cur_tapes := by
+theorem v2_is_nat_arg_request_run (__k : Nat) (t : KType) (consts : (KayoSet String)) :
+    KayoProg.run (__kayo_req_v2_is_nat_arg (ε := Empty) t consts) (runFuel kayo_v2_is_nat_arg_step __k) = __kayo_fn_v2_is_nat_arg_fuel __k t consts := by
   unfold KayoProg.run
-  rw [infer_call_request_eval]
-  cases __kayo_fn_infer_call_fuel __k n op args env ls cur_tapes <;> rfl
+  rw [v2_is_nat_arg_request_eval]
+  cases __kayo_fn_v2_is_nat_arg_fuel __k t consts <;> rfl
 
 
-theorem infer_simple_expr_type_zero (e : KExpr) (env : CheckEnv) (var_tys : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    __kayo_fn_infer_simple_expr_type_fuel 0 e env var_tys cur_tapes = .timeout := rfl
+theorem collect_machine_item_tape_names_zero (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    __kayo_fn_collect_machine_item_tape_names_fuel 0 mitems seen_groups acc = .timeout := rfl
 
-theorem infer_simple_expr_type_raw_succ (__k : Nat) (e : KExpr) (env : CheckEnv) (var_tys : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    runFuel kayo_infer_record_step (__k + 1) (.call_infer_simple_expr_type e env var_tys cur_tapes) =
-      tagOutcome kayo_infer_recordOut.ret_infer_simple_expr_type (KayoProg.run (__kayo_body_infer_simple_expr_type e env var_tys cur_tapes) (runFuel kayo_infer_record_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_infer_simple_expr_type e env var_tys cur_tapes) (runFuel kayo_infer_record_step __k) kayo_infer_recordOut.ret_infer_simple_expr_type
+theorem collect_machine_item_tape_names_raw_succ (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    runFuel kayo_collect_machine_item_tape_names_step (__k + 1) (.call_collect_machine_item_tape_names mitems seen_groups acc) =
+      tagOutcome kayo_collect_machine_item_tape_namesOut.ret_collect_machine_item_tape_names (KayoProg.run (__kayo_body_collect_machine_item_tape_names mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_collect_machine_item_tape_names mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) kayo_collect_machine_item_tape_namesOut.ret_collect_machine_item_tape_names
 
-theorem infer_simple_expr_type_succ (__k : Nat) (e : KExpr) (env : CheckEnv) (var_tys : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    __kayo_fn_infer_simple_expr_type_fuel (__k + 1) e env var_tys cur_tapes = KayoProg.run (__kayo_body_infer_simple_expr_type e env var_tys cur_tapes) (runFuel kayo_infer_record_step __k) := by
-  unfold __kayo_fn_infer_simple_expr_type_fuel
-  rw [infer_simple_expr_type_raw_succ]
-  cases KayoProg.run (__kayo_body_infer_simple_expr_type e env var_tys cur_tapes) (runFuel kayo_infer_record_step __k) <;> rfl
+theorem collect_machine_item_tape_names_succ (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    __kayo_fn_collect_machine_item_tape_names_fuel (__k + 1) mitems seen_groups acc = KayoProg.run (__kayo_body_collect_machine_item_tape_names mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) := by
+  unfold __kayo_fn_collect_machine_item_tape_names_fuel
+  rw [collect_machine_item_tape_names_raw_succ]
+  cases KayoProg.run (__kayo_body_collect_machine_item_tape_names mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) <;> rfl
 
-theorem infer_simple_expr_type_dispatch (__k : Nat) (e : KExpr) (env : CheckEnv) (var_tys : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    runFuel kayo_infer_record_step __k (.call_infer_simple_expr_type e env var_tys cur_tapes) = tagOutcome kayo_infer_recordOut.ret_infer_simple_expr_type (__kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes) := by
+theorem collect_machine_item_tape_names_dispatch (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    runFuel kayo_collect_machine_item_tape_names_step __k (.call_collect_machine_item_tape_names mitems seen_groups acc) = tagOutcome kayo_collect_machine_item_tape_namesOut.ret_collect_machine_item_tape_names (__kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [infer_simple_expr_type_raw_succ, infer_simple_expr_type_succ]
+  | succ k => rw [collect_machine_item_tape_names_raw_succ, collect_machine_item_tape_names_succ]
 
-theorem infer_simple_expr_type_return_tag (__k : Nat) (e : KExpr) (env : CheckEnv) (var_tys : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) (__out : kayo_infer_recordOut)
-    (__h : runFuel kayo_infer_record_step __k (.call_infer_simple_expr_type e env var_tys cur_tapes) = .ok __out) :
-    ∃ __v : (Option KType), __out = .ret_infer_simple_expr_type __v ∧ __kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes = .ok __v := by
-  rw [infer_simple_expr_type_dispatch] at __h
-  cases __r : __kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes <;> rw [__r] at __h <;> cases __h
+theorem collect_machine_item_tape_names_return_tag (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) (__out : kayo_collect_machine_item_tape_namesOut)
+    (__h : runFuel kayo_collect_machine_item_tape_names_step __k (.call_collect_machine_item_tape_names mitems seen_groups acc) = .ok __out) :
+    ∃ __v : (List String), __out = .ret_collect_machine_item_tape_names __v ∧ __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc = .ok __v := by
+  rw [collect_machine_item_tape_names_dispatch] at __h
+  cases __r : __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem infer_simple_expr_type_request_eval {ε : Type} (__k : Nat) (e : KExpr) (env : CheckEnv) (var_tys : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    KayoProg.eval (__kayo_req_infer_simple_expr_type (ε := ε) e env var_tys cur_tapes) (runFuel kayo_infer_record_step __k) =
-      match __kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes with
+theorem collect_machine_item_tape_names_request_eval {ε : Type} (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    KayoProg.eval (__kayo_req_collect_machine_item_tape_names (ε := ε) mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) =
+      match __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_infer_simple_expr_type KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, infer_simple_expr_type_dispatch]
-  cases __kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes <;> rfl
+  unfold __kayo_req_collect_machine_item_tape_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, collect_machine_item_tape_names_dispatch]
+  cases __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc <;> rfl
 
-theorem infer_simple_expr_type_request_run (__k : Nat) (e : KExpr) (env : CheckEnv) (var_tys : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
-    KayoProg.run (__kayo_req_infer_simple_expr_type (ε := Empty) e env var_tys cur_tapes) (runFuel kayo_infer_record_step __k) = __kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes := by
+theorem collect_machine_item_tape_names_request_run (__k : Nat) (mitems : (List KMachineItem)) (seen_groups : (KayoMap String (List KTapeDecl))) (acc : (List String)) :
+    KayoProg.run (__kayo_req_collect_machine_item_tape_names (ε := Empty) mitems seen_groups acc) (runFuel kayo_collect_machine_item_tape_names_step __k) = __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc := by
   unfold KayoProg.run
-  rw [infer_simple_expr_type_request_eval]
-  cases __kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes <;> rfl
+  rw [collect_machine_item_tape_names_request_eval]
+  cases __kayo_fn_collect_machine_item_tape_names_fuel __k mitems seen_groups acc <;> rfl
 
 
 end KayoSpec

@@ -940,13 +940,13 @@ pub struct ObjTokSpec {
     is_skip: Bool,
 }
 
-enum CfgSym {
+pub enum CfgSym {
     Lit(Str),
     Tok(Str),
     Nt(Str),
 }
 
-enum CfgAction {
+pub enum CfgAction {
     Ctor(Str, Str, List<U64>),
     UnitCtor(Str, Str),
     Pass(U64),
@@ -958,7 +958,7 @@ enum CfgAction {
     ListSnocSep,
 }
 
-struct CfgRule {
+pub struct CfgRule {
     lhs: Str,
     rhs: List<CfgSym>,
     action: CfgAction,
@@ -976,14 +976,14 @@ pub struct ObjGrammar {
     lit_list: List<Str>,
 }
 
-enum LrAction {
+pub enum LrAction {
     Shift(U64),
     Reduce(U64),
     Accept,
     Conflict,
 }
 
-struct LrTable {
+pub struct LrTable {
     rules: List<CfgRule>,
     action: Map<(U64, Str), LrAction>,
     goto: Map<(U64, Str), U64>,
@@ -1512,7 +1512,7 @@ partial fn check_all_ident_chars(s: Str, idx: U64, len: U64) -> Bool {
     }
 }
 
-fn is_ident_str(s: Str) -> Bool {
+pub fn is_ident_str(s: Str) -> Bool {
     let n = Str::len(s);
     if n == 0 {
         false
@@ -1555,7 +1555,7 @@ fn fit_obj_tok_int(ty: KType, n: Int) -> Option<KVal> {
 // TODO(cross-project-imports): Replace this inline portable token-regex engine with
 // `import kayo_regex::{re_parse, re_matches_exact, re_is_valid_token_regex};` once
 // cross-project `kayo.toml` imports land (see `semantics/kayo-regex/README.md`).
-enum Re {
+pub enum Re {
     Empty,
     Eps,
     Byte(U8),

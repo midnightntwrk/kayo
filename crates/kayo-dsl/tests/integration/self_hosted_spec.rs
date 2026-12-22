@@ -313,6 +313,30 @@ test t {{ Parse_parse([{tokens}]) is Option::Some(_) }}"#
 }
 
 #[test]
+fn undef_agrees_with_the_self_hosted_evaluator() {
+    use kayo_dsl::lang::{core_eval::eval_program, elaborate_spec};
+
+    let spec = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let project = load_project_with_overrides(&spec, &BTreeMap::new()).expect("load spec");
+    let hosted = check_and_elaborate(&project.program).expect("elaborate spec");
+    let src = r#"fn pick(b: Bool) -> U8 { if b { 7 } else { undef("neg_index") } }
+test t { pick(false) }"#;
+    let refusal = "undef:neg_index".to_owned();
+    assert_eq!(
+        eval_program(&elaborate_spec(src).expect("elaborate")),
+        EvalOutcome::Refused(refusal.clone())
+    );
+    let got = eval_fn_with_coverage(
+        &hosted,
+        "eval_kayo_source",
+        vec![Val::Str(src.to_owned())],
+        &BTreeMap::new(),
+    )
+    .0;
+    assert_eq!(got, EvalOutcome::Finished(Val::Err(Box::new(Val::Str(refusal)))));
+}
+
+#[test]
 fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
     use kayo_dsl::lang::compare::canonicalize_val;
     use kayo_dsl::lang::core_eval::eval_program;

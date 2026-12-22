@@ -53,6 +53,14 @@ fn refusal_code(w: W, op: SmtArithOp, val: &str, rhs: &str) -> String {
     }
 }
 
+/// Refusal code of `undef(label)`: injective in the label and above every primitive code.
+fn undef_code(label: &str) -> String {
+    let digits = label
+        .bytes()
+        .fold("0".to_owned(), |n, b| format!("(+ (* {n} 256) {b})"));
+    format!("(+ 65536 {digits})")
+}
+
 fn mask_smt(width: W, value: &str) -> String {
     match width {
         W::Int => value.to_owned(),
@@ -207,7 +215,8 @@ fn expr_uses_floats(e: &E) -> bool {
         }
         E::Not(a)
         | E::Optional(SmtOption::Some(a) | SmtOption::Payload(a))
-        | E::Coerce(_, _, a) => expr_uses_floats(a),
+        | E::Coerce(_, _, a)
+        | E::Undef(_, a) => expr_uses_floats(a),
         E::Bits(_, _, a, b)
         | E::BoolBin(_, a, b)
         | E::Cmp(_, a, b)
@@ -599,6 +608,16 @@ impl Encoder {
                 let rhs = self.expr(b, &format!("(and {path} (not {c}))"));
                 format!("(ite {c} {lhs} {rhs})")
             }
+            E::Undef(label, value) => {
+                let value = self.expr(value, path);
+                self.checks.push((
+                    W::Int,
+                    format!("{}{label}", crate::lang::val::UNDEF_REFUSAL_PREFIX),
+                    format!("(not {path})"),
+                    undef_code(label),
+                ));
+                value
+            }
             E::Bv(mode, op, w, args) => self.bv(*mode, *op, *w, args, path),
             E::Let(id, _, a, b) => {
                 let lhs = self.expr(a, path);
@@ -727,7 +746,9 @@ impl Query {
         {
             let value = enc.expr(e, "true");
             for (_width, op, check, _) in enc.checks.drain(..) {
-                out.push((op, format!("{}(assert (not {check}))\n", enc.text)));
+                if !op.starts_with(crate::lang::val::UNDEF_REFUSAL_PREFIX) {
+                    out.push((op, format!("{}(assert (not {check}))\n", enc.text)));
+                }
                 let _ = writeln!(enc.text, "(assert {check})");
             }
             if guard {

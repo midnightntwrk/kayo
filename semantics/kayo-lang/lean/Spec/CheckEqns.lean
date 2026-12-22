@@ -44,3 +44,6 @@ public import Spec.CheckEqns38
 public import Spec.CheckEqns39
 public import Spec.CheckEqns40
 public import Spec.CheckEqns41
+public import Spec.CheckEqns42
+public import Spec.CheckEqns43
+public import Spec.CheckEqns44

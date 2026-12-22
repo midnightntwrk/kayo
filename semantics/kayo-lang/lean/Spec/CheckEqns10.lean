@@ -10,136 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem desugar_tape_diffs_pipes_zero (ds : (List KTapeDiff)) :
-    __kayo_fn_desugar_tape_diffs_pipes_fuel 0 ds = .timeout := rfl
+theorem v2_type_apps_zero (t : KType) (acc : (List (String × (List KType)))) :
+    __kayo_fn_v2_type_apps_fuel 0 t acc = .timeout := rfl
 
-theorem desugar_tape_diffs_pipes_raw_succ (__k : Nat) (ds : (List KTapeDiff)) :
-    runFuel kayo_desugar_tape_diffs_pipes_step (__k + 1) (.call_desugar_tape_diffs_pipes ds) =
-      tagOutcome kayo_desugar_tape_diffs_pipesOut.ret_desugar_tape_diffs_pipes (KayoProg.run (__kayo_body_desugar_tape_diffs_pipes ds) (runFuel kayo_desugar_tape_diffs_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_tape_diffs_pipes ds) (runFuel kayo_desugar_tape_diffs_pipes_step __k) kayo_desugar_tape_diffs_pipesOut.ret_desugar_tape_diffs_pipes
+theorem v2_type_apps_raw_succ (__k : Nat) (t : KType) (acc : (List (String × (List KType)))) :
+    runFuel kayo_v2_type_apps_step (__k + 1) (.call_v2_type_apps t acc) =
+      tagOutcome kayo_v2_type_appsOut.ret_v2_type_apps (KayoProg.run (__kayo_body_v2_type_apps t acc) (runFuel kayo_v2_type_apps_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_type_apps t acc) (runFuel kayo_v2_type_apps_step __k) kayo_v2_type_appsOut.ret_v2_type_apps
 
-theorem desugar_tape_diffs_pipes_succ (__k : Nat) (ds : (List KTapeDiff)) :
-    __kayo_fn_desugar_tape_diffs_pipes_fuel (__k + 1) ds = KayoProg.run (__kayo_body_desugar_tape_diffs_pipes ds) (runFuel kayo_desugar_tape_diffs_pipes_step __k) := by
-  unfold __kayo_fn_desugar_tape_diffs_pipes_fuel
-  rw [desugar_tape_diffs_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_tape_diffs_pipes ds) (runFuel kayo_desugar_tape_diffs_pipes_step __k) <;> rfl
+theorem v2_type_apps_succ (__k : Nat) (t : KType) (acc : (List (String × (List KType)))) :
+    __kayo_fn_v2_type_apps_fuel (__k + 1) t acc = KayoProg.run (__kayo_body_v2_type_apps t acc) (runFuel kayo_v2_type_apps_step __k) := by
+  unfold __kayo_fn_v2_type_apps_fuel
+  rw [v2_type_apps_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_type_apps t acc) (runFuel kayo_v2_type_apps_step __k) <;> rfl
 
-theorem desugar_tape_diffs_pipes_dispatch (__k : Nat) (ds : (List KTapeDiff)) :
-    runFuel kayo_desugar_tape_diffs_pipes_step __k (.call_desugar_tape_diffs_pipes ds) = tagOutcome kayo_desugar_tape_diffs_pipesOut.ret_desugar_tape_diffs_pipes (__kayo_fn_desugar_tape_diffs_pipes_fuel __k ds) := by
+theorem v2_type_apps_dispatch (__k : Nat) (t : KType) (acc : (List (String × (List KType)))) :
+    runFuel kayo_v2_type_apps_step __k (.call_v2_type_apps t acc) = tagOutcome kayo_v2_type_appsOut.ret_v2_type_apps (__kayo_fn_v2_type_apps_fuel __k t acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [desugar_tape_diffs_pipes_raw_succ, desugar_tape_diffs_pipes_succ]
+  | succ k => rw [v2_type_apps_raw_succ, v2_type_apps_succ]
 
-theorem desugar_tape_diffs_pipes_return_tag (__k : Nat) (ds : (List KTapeDiff)) (__out : kayo_desugar_tape_diffs_pipesOut)
-    (__h : runFuel kayo_desugar_tape_diffs_pipes_step __k (.call_desugar_tape_diffs_pipes ds) = .ok __out) :
-    ∃ __v : (Except String (List KTapeDiff)), __out = .ret_desugar_tape_diffs_pipes __v ∧ __kayo_fn_desugar_tape_diffs_pipes_fuel __k ds = .ok __v := by
-  rw [desugar_tape_diffs_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_tape_diffs_pipes_fuel __k ds <;> rw [__r] at __h <;> cases __h
+theorem v2_type_apps_return_tag (__k : Nat) (t : KType) (acc : (List (String × (List KType)))) (__out : kayo_v2_type_appsOut)
+    (__h : runFuel kayo_v2_type_apps_step __k (.call_v2_type_apps t acc) = .ok __out) :
+    ∃ __v : (List (String × (List KType))), __out = .ret_v2_type_apps __v ∧ __kayo_fn_v2_type_apps_fuel __k t acc = .ok __v := by
+  rw [v2_type_apps_dispatch] at __h
+  cases __r : __kayo_fn_v2_type_apps_fuel __k t acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem desugar_tape_diffs_pipes_request_eval {ε : Type} (__k : Nat) (ds : (List KTapeDiff)) :
-    KayoProg.eval (__kayo_req_desugar_tape_diffs_pipes (ε := ε) ds) (runFuel kayo_desugar_tape_diffs_pipes_step __k) =
-      match __kayo_fn_desugar_tape_diffs_pipes_fuel __k ds with
+theorem v2_type_apps_request_eval {ε : Type} (__k : Nat) (t : KType) (acc : (List (String × (List KType)))) :
+    KayoProg.eval (__kayo_req_v2_type_apps (ε := ε) t acc) (runFuel kayo_v2_type_apps_step __k) =
+      match __kayo_fn_v2_type_apps_fuel __k t acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_desugar_tape_diffs_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_tape_diffs_pipes_dispatch]
-  cases __kayo_fn_desugar_tape_diffs_pipes_fuel __k ds <;> rfl
+  unfold __kayo_req_v2_type_apps KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_type_apps_dispatch]
+  cases __kayo_fn_v2_type_apps_fuel __k t acc <;> rfl
 
-theorem desugar_tape_diffs_pipes_request_run (__k : Nat) (ds : (List KTapeDiff)) :
-    KayoProg.run (__kayo_req_desugar_tape_diffs_pipes (ε := Empty) ds) (runFuel kayo_desugar_tape_diffs_pipes_step __k) = __kayo_fn_desugar_tape_diffs_pipes_fuel __k ds := by
+theorem v2_type_apps_request_run (__k : Nat) (t : KType) (acc : (List (String × (List KType)))) :
+    KayoProg.run (__kayo_req_v2_type_apps (ε := Empty) t acc) (runFuel kayo_v2_type_apps_step __k) = __kayo_fn_v2_type_apps_fuel __k t acc := by
   unfold KayoProg.run
-  rw [desugar_tape_diffs_pipes_request_eval]
-  cases __kayo_fn_desugar_tape_diffs_pipes_fuel __k ds <;> rfl
-
-
-theorem desugar_state_match_arms_pipes_zero (arms : (List KStateMatchArm)) :
-    __kayo_fn_desugar_state_match_arms_pipes_fuel 0 arms = .timeout := rfl
-
-theorem desugar_state_match_arms_pipes_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) :
-    runFuel kayo_desugar_state_match_arms_pipes_step (__k + 1) (.call_desugar_state_match_arms_pipes arms) =
-      tagOutcome kayo_desugar_state_match_arms_pipesOut.ret_desugar_state_match_arms_pipes (KayoProg.run (__kayo_body_desugar_state_match_arms_pipes arms) (runFuel kayo_desugar_state_match_arms_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_state_match_arms_pipes arms) (runFuel kayo_desugar_state_match_arms_pipes_step __k) kayo_desugar_state_match_arms_pipesOut.ret_desugar_state_match_arms_pipes
-
-theorem desugar_state_match_arms_pipes_succ (__k : Nat) (arms : (List KStateMatchArm)) :
-    __kayo_fn_desugar_state_match_arms_pipes_fuel (__k + 1) arms = KayoProg.run (__kayo_body_desugar_state_match_arms_pipes arms) (runFuel kayo_desugar_state_match_arms_pipes_step __k) := by
-  unfold __kayo_fn_desugar_state_match_arms_pipes_fuel
-  rw [desugar_state_match_arms_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_state_match_arms_pipes arms) (runFuel kayo_desugar_state_match_arms_pipes_step __k) <;> rfl
-
-theorem desugar_state_match_arms_pipes_dispatch (__k : Nat) (arms : (List KStateMatchArm)) :
-    runFuel kayo_desugar_state_match_arms_pipes_step __k (.call_desugar_state_match_arms_pipes arms) = tagOutcome kayo_desugar_state_match_arms_pipesOut.ret_desugar_state_match_arms_pipes (__kayo_fn_desugar_state_match_arms_pipes_fuel __k arms) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [desugar_state_match_arms_pipes_raw_succ, desugar_state_match_arms_pipes_succ]
-
-theorem desugar_state_match_arms_pipes_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (__out : kayo_desugar_state_match_arms_pipesOut)
-    (__h : runFuel kayo_desugar_state_match_arms_pipes_step __k (.call_desugar_state_match_arms_pipes arms) = .ok __out) :
-    ∃ __v : (Except String (List KStateMatchArm)), __out = .ret_desugar_state_match_arms_pipes __v ∧ __kayo_fn_desugar_state_match_arms_pipes_fuel __k arms = .ok __v := by
-  rw [desugar_state_match_arms_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_state_match_arms_pipes_fuel __k arms <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem desugar_state_match_arms_pipes_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) :
-    KayoProg.eval (__kayo_req_desugar_state_match_arms_pipes (ε := ε) arms) (runFuel kayo_desugar_state_match_arms_pipes_step __k) =
-      match __kayo_fn_desugar_state_match_arms_pipes_fuel __k arms with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_desugar_state_match_arms_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_state_match_arms_pipes_dispatch]
-  cases __kayo_fn_desugar_state_match_arms_pipes_fuel __k arms <;> rfl
-
-theorem desugar_state_match_arms_pipes_request_run (__k : Nat) (arms : (List KStateMatchArm)) :
-    KayoProg.run (__kayo_req_desugar_state_match_arms_pipes (ε := Empty) arms) (runFuel kayo_desugar_state_match_arms_pipes_step __k) = __kayo_fn_desugar_state_match_arms_pipes_fuel __k arms := by
-  unfold KayoProg.run
-  rw [desugar_state_match_arms_pipes_request_eval]
-  cases __kayo_fn_desugar_state_match_arms_pipes_fuel __k arms <;> rfl
-
-
-theorem desugar_state_expr_pipes_zero (se : KStateExpr) :
-    __kayo_fn_desugar_state_expr_pipes_fuel 0 se = .timeout := rfl
-
-theorem desugar_state_expr_pipes_raw_succ (__k : Nat) (se : KStateExpr) :
-    runFuel kayo_desugar_state_match_arms_pipes_step (__k + 1) (.call_desugar_state_expr_pipes se) =
-      tagOutcome kayo_desugar_state_match_arms_pipesOut.ret_desugar_state_expr_pipes (KayoProg.run (__kayo_body_desugar_state_expr_pipes se) (runFuel kayo_desugar_state_match_arms_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_state_expr_pipes se) (runFuel kayo_desugar_state_match_arms_pipes_step __k) kayo_desugar_state_match_arms_pipesOut.ret_desugar_state_expr_pipes
-
-theorem desugar_state_expr_pipes_succ (__k : Nat) (se : KStateExpr) :
-    __kayo_fn_desugar_state_expr_pipes_fuel (__k + 1) se = KayoProg.run (__kayo_body_desugar_state_expr_pipes se) (runFuel kayo_desugar_state_match_arms_pipes_step __k) := by
-  unfold __kayo_fn_desugar_state_expr_pipes_fuel
-  rw [desugar_state_expr_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_state_expr_pipes se) (runFuel kayo_desugar_state_match_arms_pipes_step __k) <;> rfl
-
-theorem desugar_state_expr_pipes_dispatch (__k : Nat) (se : KStateExpr) :
-    runFuel kayo_desugar_state_match_arms_pipes_step __k (.call_desugar_state_expr_pipes se) = tagOutcome kayo_desugar_state_match_arms_pipesOut.ret_desugar_state_expr_pipes (__kayo_fn_desugar_state_expr_pipes_fuel __k se) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [desugar_state_expr_pipes_raw_succ, desugar_state_expr_pipes_succ]
-
-theorem desugar_state_expr_pipes_return_tag (__k : Nat) (se : KStateExpr) (__out : kayo_desugar_state_match_arms_pipesOut)
-    (__h : runFuel kayo_desugar_state_match_arms_pipes_step __k (.call_desugar_state_expr_pipes se) = .ok __out) :
-    ∃ __v : (Except String KStateExpr), __out = .ret_desugar_state_expr_pipes __v ∧ __kayo_fn_desugar_state_expr_pipes_fuel __k se = .ok __v := by
-  rw [desugar_state_expr_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_state_expr_pipes_fuel __k se <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem desugar_state_expr_pipes_request_eval {ε : Type} (__k : Nat) (se : KStateExpr) :
-    KayoProg.eval (__kayo_req_desugar_state_expr_pipes (ε := ε) se) (runFuel kayo_desugar_state_match_arms_pipes_step __k) =
-      match __kayo_fn_desugar_state_expr_pipes_fuel __k se with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_desugar_state_expr_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_state_expr_pipes_dispatch]
-  cases __kayo_fn_desugar_state_expr_pipes_fuel __k se <;> rfl
-
-theorem desugar_state_expr_pipes_request_run (__k : Nat) (se : KStateExpr) :
-    KayoProg.run (__kayo_req_desugar_state_expr_pipes (ε := Empty) se) (runFuel kayo_desugar_state_match_arms_pipes_step __k) = __kayo_fn_desugar_state_expr_pipes_fuel __k se := by
-  unfold KayoProg.run
-  rw [desugar_state_expr_pipes_request_eval]
-  cases __kayo_fn_desugar_state_expr_pipes_fuel __k se <;> rfl
+  rw [v2_type_apps_request_eval]
+  cases __kayo_fn_v2_type_apps_fuel __k t acc <;> rfl
 
 
 end KayoSpec

@@ -9,9 +9,10 @@
 
 use super::ast::{ConstNatExpr, DeclNamespace, TypeExpr};
 use super::core_ir::{
-    CoreFieldPat, CoreGenericParam, CoreMachine, CoreProgram, CoreProgramData, CoreTy, CtorOwner,
-    Expr, FnDecl, Pat, QualTarget, VariantKind, WhereClause,
+    CoreFieldPat, CoreGenericParam, CoreLaw, CoreMachine, CoreProgram, CoreProgramData, CoreTy,
+    CtorOwner, Expr, FnDecl, GrammarItem, LawBody, Pat, QualTarget, VariantKind, WhereClause,
 };
+use super::kinds;
 use super::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,7 +66,7 @@ impl InstantiationSpec {
     }
 
     /// Every closed instantiation of a generic machine named by a type in `program` outside the
-    /// generic templates themselves (refinement subjects, relation and fn signatures, tapes).
+    /// generic templates themselves, in declaration order.
     #[must_use]
     pub fn closed_uses(program: &CoreProgramData) -> Vec<Self> {
         let generic: BTreeSet<&str> = program
@@ -74,43 +75,30 @@ impl InstantiationSpec {
             .filter(|m| !m.generic_params.is_empty())
             .map(|m| m.name.as_str())
             .collect();
+        if generic.is_empty() {
+            return Vec::new();
+        }
         let mut out: Vec<Self> = Vec::new();
-        let mut visit = |t: &TypeExpr| {
+        for (t, params) in declared_types_mut(&mut program.clone()) {
             visit_named(t, &mut |n, args| {
                 let spec = Self::machine(n, args.to_vec());
                 if generic.contains(n)
                     && !args.is_empty()
-                    && args.iter().all(is_closed)
+                    && args.iter().all(|a| is_closed(a, params))
                     && !out.contains(&spec)
                 {
                     out.push(spec);
                 }
             });
-        };
-        for r in &program.refinements {
-            if r.generic_params.is_empty() {
-                visit(&r.impl_ty);
-                visit(&r.spec_ty);
-            }
-        }
-        for r in &program.relations {
-            r.params.iter().for_each(|p| visit(&p.ty));
-        }
-        for f in &program.fns {
-            f.params.iter().for_each(|p| visit(&p.ty));
-            visit(&f.ret_ty);
-        }
-        for m in program
-            .machines
-            .iter()
-            .filter(|m| m.generic_params.is_empty())
-        {
-            m.tapes.iter().for_each(|t| visit(&t.ty));
         }
         out
     }
 }
 
+/// Appends an injective identifier spelling of `t`.
+///
+/// Every `_` of a declared name is written `_u`; `_o`, `_c` and `_e` open, separate and close the
+/// arguments of an applied type, so nesting is recoverable and `M<B<C>>` never meets `M<B_C>`.
 fn mangle_ty(t: &TypeExpr, out: &mut String) {
     match t {
         TypeExpr::ConstNat(e) => match e.is_lit() {
@@ -118,10 +106,11 @@ fn mangle_ty(t: &TypeExpr, out: &mut String) {
             None => out.push_str(&e.to_string().replace(' ', "")),
         },
         TypeExpr::Named(n, args) => {
-            out.push_str(n);
-            for a in args {
-                out.push('_');
-                mangle_ty(a, out);
+            let head = n.replace('_', "_u");
+            if args.is_empty() {
+                out.push_str(&head);
+            } else {
+                wrap(&head, args, out);
             }
         }
         TypeExpr::Option(x) => wrap("Option", [&**x], out),
@@ -131,7 +120,19 @@ fn mangle_ty(t: &TypeExpr, out: &mut String) {
         TypeExpr::Trace(x) => wrap("Trace", [&**x], out),
         TypeExpr::Result(a, b) => wrap("Result", [&**a, &**b], out),
         TypeExpr::Map(a, b) => wrap("Map", [&**a, &**b], out),
-        TypeExpr::Tuple(a, b, _) => wrap("Tuple", [&**a, &**b], out),
+        TypeExpr::Tuple(..) => {
+            let mut elems = Vec::new();
+            let mut cur = t;
+            while let TypeExpr::Tuple(a, b, flat) = cur {
+                elems.push(&**a);
+                cur = b;
+                if !flat {
+                    break;
+                }
+            }
+            elems.push(cur);
+            wrap("Tuple", elems, out);
+        }
         TypeExpr::Unit => out.push_str("Unit"),
         TypeExpr::Bool => out.push_str("Bool"),
         TypeExpr::U8 => out.push_str("U8"),
@@ -150,24 +151,27 @@ fn mangle_ty(t: &TypeExpr, out: &mut String) {
 
 fn wrap<'t>(head: &str, args: impl IntoIterator<Item = &'t TypeExpr>, out: &mut String) {
     out.push_str(head);
-    for a in args {
-        out.push('_');
+    for (i, a) in args.into_iter().enumerate() {
+        out.push_str(if i == 0 { "_o" } else { "_c" });
         mangle_ty(a, out);
     }
+    out.push_str("_e");
 }
 
-/// `true` when `t` mentions no const-`Nat` variable.
-fn is_closed(t: &TypeExpr) -> bool {
+/// `true` when `t` mentions no const-`Nat` variable and none of the type parameters `params`.
+fn is_closed(t: &TypeExpr, params: &[String]) -> bool {
     match t {
         TypeExpr::ConstNat(e) => e.is_lit().is_some(),
-        TypeExpr::Named(_, args) => args.iter().all(is_closed),
+        TypeExpr::Named(n, args) => {
+            !params.contains(n) && args.iter().all(|a| is_closed(a, params))
+        }
         TypeExpr::Option(x)
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => is_closed(x),
+        | TypeExpr::Trace(x) => is_closed(x, params),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
-            is_closed(a) && is_closed(b)
+            is_closed(a, params) && is_closed(b, params)
         }
         TypeExpr::Unit
         | TypeExpr::Bool
@@ -233,8 +237,9 @@ impl Subst {
         args: &[TypeExpr],
     ) -> Result<Self, LangError> {
         if params.len() != args.len() {
-            return Err(refuse(
+            return Err(LangError::refusal(
                 "instantiate-arity-mismatch",
+                Span::default(),
                 format!(
                     "`{template}` expects {} generic argument(s), found {}",
                     params.len(),
@@ -247,8 +252,9 @@ impl Subst {
             match (p, a) {
                 (CoreGenericParam::ConstNat { name }, TypeExpr::ConstNat(e)) => {
                     let n = e.is_lit().ok_or_else(|| {
-                        refuse(
+                        LangError::refusal(
                             "instantiate-open-argument",
+                            Span::default(),
                             format!("`{template}` const argument `{name}` = `{e}` is not closed"),
                         )
                     })?;
@@ -256,8 +262,9 @@ impl Subst {
                 }
                 (CoreGenericParam::Type { .. }, a) if !matches!(a, TypeExpr::ConstNat(_)) => {}
                 (p, a) => {
-                    return Err(refuse(
+                    return Err(LangError::refusal(
                         "instantiate-arity-mismatch",
+                        Span::default(),
                         format!(
                             "`{template}` parameter `{}` cannot take argument `{a:?}`",
                             p.name()
@@ -282,10 +289,6 @@ impl Subst {
         let form = forms.get(rendered)?;
         form.eval(&self.nats).map(|n| n.to_string())
     }
-}
-
-fn refuse(code: &'static str, msg: String) -> LangError {
-    LangError::refusal(code, Span::default(), msg)
 }
 
 /// Converts a closed surface type argument into the Core type the checker assigns to it.
@@ -341,6 +344,20 @@ struct Rewriter<'s> {
     types: BTreeMap<String, CoreTy>,
     /// Rendered const-`Nat` form to its instantiated spelling.
     nats: BTreeMap<String, String>,
+    /// `struct` or `enum` name to the parameters that survive index erasure.
+    kept: Kept,
+}
+
+/// Declaration name to one flag per parameter; `false` for an erased index.
+type Kept = BTreeMap<String, Vec<bool>>;
+
+fn retain_kept<T>(kept: &Kept, name: &str, args: &mut Vec<T>) {
+    if let Some(flags) = kept.get(name)
+        && flags.len() == args.len()
+    {
+        let mut flags = flags.iter();
+        args.retain(|_| flags.next().copied().unwrap_or(true));
+    }
 }
 
 impl Rewriter<'_> {
@@ -369,6 +386,7 @@ impl Rewriter<'_> {
                 self.name(n);
             }
             CoreTy::Struct(n, args) | CoreTy::Enum(n, args) => {
+                retain_kept(&self.kept, n, args);
                 self.name(n);
                 for a in args {
                     self.ty(a);
@@ -600,13 +618,21 @@ fn machine_types_mut(m: &mut CoreMachine) -> Vec<&mut TypeExpr> {
 
 /// Rewrites closed references `G<args>` to generic machines into their instance names, queueing
 /// every reference not yet instantiated.
-fn redirect(t: &mut TypeExpr, generic: &BTreeSet<String>, queue: &mut Vec<InstantiationSpec>) {
+fn redirect(
+    t: &mut TypeExpr,
+    params: &[String],
+    generic: &BTreeSet<String>,
+    queue: &mut Vec<InstantiationSpec>,
+) {
     match t {
         TypeExpr::Named(n, args) => {
             for a in args.iter_mut() {
-                redirect(a, generic, queue);
+                redirect(a, params, generic, queue);
             }
-            if generic.contains(n.as_str()) && !args.is_empty() && args.iter().all(is_closed) {
+            if generic.contains(n.as_str())
+                && !args.is_empty()
+                && args.iter().all(|a| is_closed(a, params))
+            {
                 let spec = InstantiationSpec::machine(n.clone(), std::mem::take(args));
                 *n = spec.mangled_name();
                 queue.push(spec);
@@ -616,10 +642,10 @@ fn redirect(t: &mut TypeExpr, generic: &BTreeSet<String>, queue: &mut Vec<Instan
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => redirect(x, generic, queue),
+        | TypeExpr::Trace(x) => redirect(x, params, generic, queue),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
-            redirect(a, generic, queue);
-            redirect(b, generic, queue);
+            redirect(a, params, generic, queue);
+            redirect(b, params, generic, queue);
         }
         TypeExpr::ConstNat(_)
         | TypeExpr::Unit
@@ -664,6 +690,7 @@ fn instantiate_machine(
             .keys()
             .filter_map(|k| subst.nat_param(k, &forms).map(|v| (k.clone(), v)))
             .collect(),
+        kept: Kept::new(),
     };
     rewriter.machine(&mut m);
     m.name = mangled;
@@ -689,8 +716,9 @@ fn instantiate_fn(
         })
         .collect();
     if template.type_params.len() != spec.args.len() {
-        return Err(refuse(
+        return Err(LangError::refusal(
             "instantiate-arity-mismatch",
+            Span::default(),
             format!(
                 "`fn {}` expects {} generic argument(s), found {}",
                 template.name,
@@ -724,6 +752,7 @@ fn instantiate_fn(
             .filter_map(|k| subst.nat_param(k, &forms).map(|v| (k.clone(), v)))
             .chain(subst.nats.iter().map(|(k, v)| (k.clone(), v.to_string())))
             .collect(),
+        kept: Kept::new(),
     };
     for e in f
         .requires
@@ -745,15 +774,17 @@ impl CoreProgram {
     /// Each spec `name<args>` adds the instance [`InstantiationSpec::mangled_name`]; machine
     /// instances transitively instantiate every closed generic machine their own types name.
     /// Closed references `G<args>` anywhere in the program are redirected to their instances and
-    /// every instantiated generic machine template is removed. Generic `fn` templates are kept,
-    /// as Native and Z3 already handle type-parametric functions.
+    /// every instantiated generic machine template is removed. A law over the steps or runs of a
+    /// template is copied per instance, and const-`Nat` indices of structs and enums are erased.
+    /// Generic `fn` templates are kept, as Native and Z3 already handle type-parametric functions.
     ///
     /// # Errors
     ///
     /// Returns a refusal for an unknown or non-generic template (`instantiate-unknown-decl`), an
     /// argument count or kind mismatch (`instantiate-arity-mismatch`), an open const argument
     /// (`instantiate-open-argument`), more than [`MAX_INSTANCES`] machine instances
-    /// (`polymorphic-const-recursion`), or any Core-IR invariant violated by the result.
+    /// (`polymorphic-const-recursion`), an instance name that is already declared
+    /// (`instantiate-name-collision`), or any Core-IR invariant violated by the result.
     pub fn instantiate(&self, insts: &[InstantiationSpec]) -> Result<Self, LangError> {
         let data: &CoreProgramData = self;
         let generic: BTreeSet<String> = data
@@ -774,21 +805,27 @@ impl CoreProgram {
                         .iter()
                         .find(|f| f.name == spec.name && !f.type_params.is_empty())
                         .ok_or_else(|| unknown(spec))?;
-                    fn_instances.push(instantiate_fn(template, spec, data)?);
+                    fn_instances.push((spec, instantiate_fn(template, spec, data)?));
                 }
                 _ => return Err(unknown(spec)),
             }
         }
-        redirect_program(&mut draft, &generic, &mut queue);
-        let mut done: BTreeMap<String, (String, CoreMachine)> = BTreeMap::new();
+        for (t, params) in declared_types_mut(&mut draft) {
+            redirect(t, params, &generic, &mut queue);
+        }
+        let mut done: BTreeMap<String, (InstantiationSpec, CoreMachine)> = BTreeMap::new();
         while let Some(spec) = queue.pop() {
             let mangled = spec.mangled_name();
-            if done.contains_key(&mangled) {
+            if let Some((first, _)) = done.get(&mangled) {
+                if *first != spec {
+                    return Err(collision(&mangled));
+                }
                 continue;
             }
             if done.len() >= MAX_INSTANCES {
-                return Err(refuse(
+                return Err(LangError::refusal(
                     "polymorphic-const-recursion",
+                    Span::default(),
                     format!(
                         "monomorphization exceeded {MAX_INSTANCES} machine instances at `{mangled}`"
                     ),
@@ -800,81 +837,572 @@ impl CoreProgram {
                 .find(|m| m.name == spec.name)
                 .ok_or_else(|| unknown(&spec))?;
             let mut inst = instantiate_machine(template, &spec, data)?;
+            if declares(data, &mangled) {
+                return Err(collision(&mangled));
+            }
             for t in machine_types_mut(&mut inst) {
-                redirect(t, &generic, &mut queue);
+                redirect(t, &[], &generic, &mut queue);
             }
-            done.insert(mangled, (spec.name, inst));
+            done.insert(mangled, (spec, inst));
         }
-        for (mangled, (template, _)) in &done {
-            if let Some(owner) = data.decl_modules.get(DeclNamespace::Machine, template) {
-                draft
-                    .decl_modules
-                    .insert((DeclNamespace::Machine, mangled.clone()), owner.clone());
-            }
-            if data
-                .pub_decls
-                .contains(&(DeclNamespace::Machine, template.clone()))
-            {
-                draft
-                    .pub_decls
-                    .insert((DeclNamespace::Machine, mangled.clone()));
-            }
+        let mut instances: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (mangled, (spec, _)) in &done {
+            instances
+                .entry(spec.name.clone())
+                .or_default()
+                .push(mangled.clone());
+            inherit_ownership(&mut draft, DeclNamespace::Machine, &spec.name, mangled);
         }
-        let templates: BTreeSet<String> = done.values().map(|(t, _)| t.clone()).collect();
-        draft.machines.retain(|m| !templates.contains(&m.name));
+        draft.machines.retain(|m| !instances.contains_key(&m.name));
         draft.machines.extend(done.into_values().map(|(_, m)| m));
-        for f in fn_instances {
-            if draft.fns.iter().all(|g| g.name != f.name) {
-                draft.fns.push(f);
+        specialize_all_laws(&mut draft, &instances);
+        for (spec, f) in fn_instances {
+            if draft.fns.contains(&f) {
+                continue;
             }
+            if declares(&draft, &f.name) {
+                return Err(collision(&f.name));
+            }
+            inherit_ownership(&mut draft, DeclNamespace::Value, &spec.name, &f.name);
+            draft.fns.push(f);
         }
+        let mut open = None;
+        for (t, _) in declared_types_mut(&mut draft) {
+            visit_named(t, &mut |n, args| {
+                if instances.contains_key(n) {
+                    open.get_or_insert_with(|| InstantiationSpec::machine(n, args.to_vec()));
+                }
+            });
+        }
+        if let Some(spec) = open {
+            return Err(LangError::refusal(
+                "instantiate-open-argument",
+                Span::default(),
+                format!(
+                    "a declaration outside the templates names `{}` with open arguments {:?}",
+                    spec.name, spec.args
+                ),
+            ));
+        }
+        erase_indices(&mut draft);
         Self::seal(draft)
     }
 }
 
-/// Redirects every closed generic machine reference outside the generic templates.
-fn redirect_program(
-    draft: &mut CoreProgramData,
-    generic: &BTreeSet<String>,
-    queue: &mut Vec<InstantiationSpec>,
-) {
-    for t in draft
-        .refinements
+fn law_types_mut(laws: &mut [CoreLaw]) -> impl Iterator<Item = &mut TypeExpr> {
+    laws.iter_mut().flat_map(|l| match &mut l.body {
+        LawBody::ForallVal { params, .. } => params.iter_mut().map(|p| &mut p.ty).collect(),
+        LawBody::Expr(_) | LawBody::Steps { .. } | LawBody::Runs { .. } => Vec::new(),
+    })
+}
+
+/// Every surface type written by a declaration that is not itself a generic machine or
+/// refinement template, with the type parameters in scope.
+fn declared_types_mut(draft: &mut CoreProgramData) -> Vec<(&mut TypeExpr, &[String])> {
+    const NONE: &[String] = &[];
+    let mut out: Vec<(&mut TypeExpr, &[String])> = Vec::new();
+    let mut closed: Vec<&mut TypeExpr> = Vec::new();
+    for r in &mut draft.refinements {
+        if r.generic_params.is_empty() {
+            closed.extend([&mut r.impl_ty, &mut r.spec_ty]);
+        }
+    }
+    for r in &mut draft.relations {
+        closed.extend(r.params.iter_mut().map(|p| &mut p.ty));
+    }
+    for f in &mut draft.fns {
+        let scope = f.type_params.as_slice();
+        out.extend(f.params.iter_mut().map(|p| (&mut p.ty, scope)));
+        out.push((&mut f.ret_ty, scope));
+    }
+    for m in &mut draft.machines {
+        if m.generic_params.is_empty() {
+            closed.extend(machine_types_mut(m));
+        }
+    }
+    for s in &mut draft.structs {
+        let scope = s.type_params.as_slice();
+        out.extend(s.fields.iter_mut().map(|f| (&mut f.ty, scope)));
+    }
+    for e in &mut draft.enums {
+        let scope = e.type_params.as_slice();
+        for v in &mut e.variants {
+            match &mut v.kind {
+                VariantKind::Unit => {}
+                VariantKind::Tuple(ts) => out.extend(ts.iter_mut().map(|t| (t, scope))),
+                VariantKind::Struct(fs) => {
+                    out.extend(fs.iter_mut().map(|f| (&mut f.ty, scope)));
+                }
+            }
+        }
+    }
+    closed.extend(draft.consts.iter_mut().map(|c| &mut c.ty));
+    for i in draft.hooks.iter_mut().chain(&mut draft.abis) {
+        // An `abi` with parameters is a template that its implementing machines apply.
+        if !i.generic_params.is_empty() {
+            continue;
+        }
+        for f in &mut i.fns {
+            closed.extend(f.params.iter_mut().map(|p| &mut p.ty));
+            closed.push(&mut f.ret_ty);
+        }
+        for r in &mut i.rules {
+            closed.extend(r.params.iter_mut().map(|p| &mut p.ty));
+            closed.extend(r.ret_ty.iter_mut());
+        }
+        closed.extend(law_types_mut(&mut i.laws));
+    }
+    closed.extend(law_types_mut(&mut draft.laws));
+    for g in &mut draft.law_groups {
+        closed.extend(law_types_mut(&mut g.laws));
+    }
+    for q in &mut draft.queries {
+        closed.extend(q.params.iter_mut().map(|p| &mut p.ty));
+        closed.push(&mut q.ret_ty);
+    }
+    for m in &mut draft.mappings {
+        closed.extend([&mut m.src_ty, &mut m.dst_ty]);
+    }
+    for nt in draft.grammars.iter_mut().flat_map(|g| &mut g.nonterms) {
+        closed.extend(nt.params.iter_mut().map(|p| &mut p.ty));
+    }
+    closed.extend(draft.tape_groups.values_mut().flatten().map(|t| &mut t.ty));
+    out.extend(closed.into_iter().map(|t| (t, NONE)));
+    out
+}
+
+fn law_expr_mut(l: &mut CoreLaw) -> &mut Expr {
+    match &mut l.body {
+        LawBody::Expr(body)
+        | LawBody::ForallVal { body, .. }
+        | LawBody::Steps { body, .. }
+        | LawBody::Runs { body, .. } => body,
+    }
+}
+
+/// Applies `rw` to every expression of `draft` (mirrors [`CoreProgramData::for_each_expr`]).
+fn rewrite_exprs(draft: &mut CoreProgramData, rw: &Rewriter<'_>) {
+    draft.consts.iter_mut().for_each(|c| rw.expr(&mut c.value));
+    for i in draft.hooks.iter_mut().chain(&mut draft.abis) {
+        i.laws.iter_mut().for_each(|l| rw.expr(law_expr_mut(l)));
+    }
+    for f in &mut draft.fns {
+        for e in f.requires.iter_mut().chain(&mut f.decreases) {
+            rw.expr(e);
+        }
+        rw.expr(&mut f.body);
+    }
+    for r in draft
+        .grammars
         .iter_mut()
-        .filter(|r| r.generic_params.is_empty())
-        .flat_map(|r| [&mut r.impl_ty, &mut r.spec_ty])
+        .flat_map(|g| &mut g.nonterms)
+        .flat_map(|nt| &mut nt.rules)
+    {
+        r.guard.iter_mut().for_each(|e| rw.expr(e));
+        for item in &mut r.items {
+            match item {
+                GrammarItem::ByteRead {
+                    len_expr: Some(e), ..
+                } => rw.expr(e),
+                GrammarItem::TypedNonTerm { args, .. } => {
+                    for e in args.iter_mut() {
+                        rw.expr(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    draft.machines.iter_mut().for_each(|m| rw.machine(m));
+    for l in draft
+        .laws
+        .iter_mut()
+        .chain(draft.law_groups.iter_mut().flat_map(|g| &mut g.laws))
+    {
+        rw.expr(law_expr_mut(l));
+    }
+    for r in &mut draft.refinements {
+        r.map_expr.iter_mut().for_each(|e| rw.expr(e));
+    }
+    draft.queries.iter_mut().for_each(|q| rw.expr(&mut q.body));
+    for t in &mut draft.tests {
+        for h in &mut t.hook_binds {
+            h.args.iter_mut().for_each(|e| rw.expr(e));
+            rw.expr(&mut h.result);
+        }
+        rw.expr(&mut t.body);
+    }
+}
+
+/// Specializes every law quantified over the steps or runs of an instantiated template.
+///
+/// A template with one instance keeps the law's name; otherwise each instance receives the copy
+/// `{law}{suffix}`, where `suffix` is what the instance name appends to the template name.
+/// Returns the copies of every renamed law.
+fn specialize_laws(
+    laws: &mut Vec<CoreLaw>,
+    instances: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut copies: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for law in std::mem::take(laws) {
+        let template = match &law.body {
+            LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => machine.clone(),
+            LawBody::Expr(_) | LawBody::ForallVal { .. } => String::new(),
+        };
+        let Some(names) = instances.get(&template) else {
+            laws.push(law);
+            continue;
+        };
+        for name in names {
+            let mut copy = law.clone();
+            if let LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } = &mut copy.body {
+                machine.clone_from(name);
+            }
+            Rewriter {
+                rename: Some((&template, name)),
+                types: BTreeMap::new(),
+                nats: BTreeMap::new(),
+                kept: Kept::new(),
+            }
+            .expr(law_expr_mut(&mut copy));
+            if names.len() > 1 {
+                copy.name.push_str(&name[template.len()..]);
+                copies
+                    .entry(law.name.clone())
+                    .or_default()
+                    .push(copy.name.clone());
+            }
+            laws.push(copy);
+        }
+    }
+    copies
+}
+
+fn specialize_all_laws(draft: &mut CoreProgramData, instances: &BTreeMap<String, Vec<String>>) {
+    let mut copies = specialize_laws(&mut draft.laws, instances);
+    let mut members: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for g in &mut draft.law_groups {
+        members.insert(g.name.clone(), specialize_laws(&mut g.laws, instances));
+    }
+    for i in draft.hooks.iter_mut().chain(&mut draft.abis) {
+        copies.extend(specialize_laws(&mut i.laws, instances));
+    }
+    let usings = draft
+        .laws
+        .iter_mut()
+        .chain(draft.law_groups.iter_mut().flat_map(|g| &mut g.laws))
+        .chain(draft.hooks.iter_mut().flat_map(|h| &mut h.laws))
+        .chain(draft.abis.iter_mut().flat_map(|h| &mut h.laws))
+        .flat_map(|l| &mut l.using_groups)
         .chain(
             draft
-                .relations
+                .refinements
                 .iter_mut()
-                .flat_map(|r| r.params.iter_mut().map(|p| &mut p.ty)),
-        )
-        .chain(draft.fns.iter_mut().flat_map(|f| {
-            f.params
-                .iter_mut()
-                .map(|p| &mut p.ty)
-                .chain([&mut f.ret_ty])
-        }))
-    {
-        redirect(t, generic, queue);
+                .flat_map(|r| &mut r.using_groups),
+        );
+    for u in usings {
+        if let Some(renamed) = members.get(&u.group) {
+            u.except = std::mem::take(&mut u.except)
+                .into_iter()
+                .flat_map(|l| renamed.get(&l).cloned().unwrap_or_else(|| vec![l]))
+                .collect();
+        }
     }
-    for m in draft
-        .machines
-        .iter_mut()
-        .filter(|m| m.generic_params.is_empty())
-    {
-        for t in machine_types_mut(m) {
-            redirect(t, generic, queue);
+    copies.extend(members.into_values().flatten());
+    for (law, names) in copies {
+        for name in names {
+            inherit_ownership(draft, DeclNamespace::Law, &law, &name);
         }
     }
 }
 
+fn inherit_ownership(draft: &mut CoreProgramData, ns: DeclNamespace, from: &str, to: &str) {
+    if let Some(owner) = draft.decl_modules.get(ns, from).cloned() {
+        draft.decl_modules.insert((ns, to.to_owned()), owner);
+    }
+    if draft.pub_decls.contains(&(ns, from.to_owned())) {
+        draft.pub_decls.insert((ns, to.to_owned()));
+    }
+}
+
+/// Erases every `struct` and `enum` parameter that only indexes the declaration by a const `Nat`.
+///
+/// No field stores a value of such a parameter, so `Batch<2>` and `Batch<4>` have the layout of
+/// `Batch`, and the backends need no const generics.
+fn erase_indices(draft: &mut CoreProgramData) {
+    let mut indexed: BTreeSet<(String, usize)> = BTreeSet::new();
+    let mut templates = draft.clone();
+    for m in &mut templates.machines {
+        m.generic_params.clear();
+    }
+    for i in &mut templates.abis {
+        i.generic_params.clear();
+    }
+    for (t, _) in declared_types_mut(&mut templates) {
+        visit_named(t, &mut |n, args| {
+            for (i, a) in args.iter().enumerate() {
+                if matches!(a, TypeExpr::ConstNat(_)) {
+                    indexed.insert((n.to_owned(), i));
+                }
+            }
+        });
+    }
+    if indexed.is_empty() {
+        return;
+    }
+    let machines = draft
+        .machines
+        .iter()
+        .map(|m| (m.name.as_str(), vec![true; m.generic_params.len()]))
+        .collect();
+    let decls: Vec<kinds::DataDecl<'_>> = draft
+        .structs
+        .iter()
+        .map(|s| {
+            let types = s.fields.iter().map(|f| &f.ty).collect();
+            (s.name.as_str(), s.type_params.as_slice(), types)
+        })
+        .chain(draft.enums.iter().map(|e| {
+            let types = e
+                .variants
+                .iter()
+                .flat_map(|v| match &v.kind {
+                    VariantKind::Unit => Vec::new(),
+                    VariantKind::Tuple(ts) => ts.iter().collect(),
+                    VariantKind::Struct(fs) => fs.iter().map(|f| &f.ty).collect(),
+                })
+                .collect();
+            (e.name.as_str(), e.type_params.as_slice(), types)
+        }))
+        .collect();
+    let takes_type = kinds::infer(&decls, machines);
+    let kept: Kept = decls
+        .iter()
+        .filter(|(n, params, _)| (0..params.len()).any(|i| indexed.contains(&((*n).to_owned(), i))))
+        .map(|(n, _, _)| ((*n).to_owned(), takes_type[n].clone()))
+        .collect();
+    // An erased declaration forwards its own parameters, so its uses must be erased as well.
+    let kept = close_erasure(&decls, &takes_type, kept);
+    for s in &mut draft.structs {
+        retain_kept(&kept, &s.name, &mut s.type_params);
+    }
+    for e in &mut draft.enums {
+        retain_kept(&kept, &e.name, &mut e.type_params);
+    }
+    let generics: Vec<Vec<CoreGenericParam>> = draft
+        .machines
+        .iter_mut()
+        .map(|m| std::mem::take(&mut m.generic_params))
+        .collect();
+    let abi_generics: Vec<Vec<CoreGenericParam>> = draft
+        .abis
+        .iter_mut()
+        .map(|i| std::mem::take(&mut i.generic_params))
+        .collect();
+    for (t, _) in declared_types_mut(draft) {
+        erase_type(t, &kept);
+    }
+    for (m, params) in draft.machines.iter_mut().zip(generics) {
+        m.generic_params = params;
+    }
+    for (i, params) in draft.abis.iter_mut().zip(abi_generics) {
+        i.generic_params = params;
+    }
+    let rewriter = Rewriter {
+        rename: None,
+        types: BTreeMap::new(),
+        nats: BTreeMap::new(),
+        kept,
+    };
+    rewrite_exprs(draft, &rewriter);
+}
+
+/// Adds every declaration that receives a parameter of an erased declaration.
+fn close_erasure(
+    decls: &[kinds::DataDecl<'_>],
+    takes_type: &kinds::TypeKinds<'_>,
+    mut kept: Kept,
+) -> Kept {
+    loop {
+        let mut found = Vec::new();
+        for (name, params, types) in decls {
+            let Some(flags) = kept.get(*name) else {
+                continue;
+            };
+            let erased: Vec<&String> = params
+                .iter()
+                .zip(flags)
+                .filter(|(_, keep)| !**keep)
+                .map(|(p, _)| p)
+                .collect();
+            for t in types {
+                visit_named(t, &mut |n, args| {
+                    let forwards = args.iter().any(|a| {
+                        matches!(a, TypeExpr::Named(p, rest) if rest.is_empty() && erased.contains(&p))
+                    });
+                    if forwards && !kept.contains_key(n) && decls.iter().any(|d| d.0 == n) {
+                        found.push(n.to_owned());
+                    }
+                });
+            }
+        }
+        if found.is_empty() {
+            return kept;
+        }
+        for n in found {
+            let flags = takes_type[n.as_str()].clone();
+            kept.insert(n, flags);
+        }
+    }
+}
+
+fn erase_type(t: &mut TypeExpr, kept: &Kept) {
+    match t {
+        TypeExpr::Named(n, args) => {
+            retain_kept(kept, n, args);
+            for a in args.iter_mut() {
+                erase_type(a, kept);
+            }
+        }
+        TypeExpr::Option(x)
+        | TypeExpr::List(x)
+        | TypeExpr::Set(x)
+        | TypeExpr::Pool(x)
+        | TypeExpr::Trace(x) => erase_type(x, kept),
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            erase_type(a, kept);
+            erase_type(b, kept);
+        }
+        _ => {}
+    }
+}
+
+/// `true` when a declaration of `data` that shares a backend namespace with machines or functions
+/// is named `name`.
+fn declares(data: &CoreProgramData, name: &str) -> bool {
+    data.structs.iter().any(|d| d.name == name)
+        || data.enums.iter().any(|d| d.name == name)
+        || data.machines.iter().any(|d| d.name == name)
+        || data.fns.iter().any(|d| d.name == name)
+        || data.hooks.iter().chain(&data.abis).any(|d| d.name == name)
+        || data.grammars.iter().any(|d| d.name == name)
+}
+
+fn collision(name: &str) -> LangError {
+    LangError::refusal(
+        "instantiate-name-collision",
+        Span::default(),
+        format!("instance name `{name}` is already declared"),
+    )
+}
+
 fn unknown(spec: &InstantiationSpec) -> LangError {
-    refuse(
+    LangError::refusal(
         "instantiate-unknown-decl",
+        Span::default(),
         format!(
             "no generic {:?} template `{}` to instantiate",
             spec.ns, spec.name
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::elaborate_spec;
+
+    fn nat(n: u64) -> TypeExpr {
+        TypeExpr::ConstNat(ConstNatExpr::lit(n).expect("literal"))
+    }
+
+    fn named(n: &str, args: Vec<TypeExpr>) -> TypeExpr {
+        TypeExpr::Named(n.to_owned(), args)
+    }
+
+    const LANES: &str = "struct Word<N> { bits: List<Bool> }
+struct Pair<N, T> { l: Word<N>, r: Word<N + 1>, v: T }
+machine M<const N: Nat> { tapes { w: Word<N>, p: Pair<N, U8>, n: U8 } rule step() { n: x => x } }
+law keeps: forall [a, b] in M::steps. a.tapes.n == b.tapes.n;
+law ends: forall [a, .., b] in M::runs. a.tapes.n == b.tapes.n;
+";
+
+    #[test]
+    fn laws_over_a_template_are_specialized_and_indices_are_erased() {
+        let one = elaborate_spec(&format!(
+            "{LANES}struct Holder {{ m: M<2> }}\nfn w(x: Word<2>) -> Word<2> {{ x }}\n\
+             test t {{ w(new Word {{ bits: [true] }}).bits }}\n"
+        ))
+        .expect("elaborates");
+        let uses = InstantiationSpec::closed_uses(&one);
+        assert_eq!(uses, [InstantiationSpec::machine("M", vec![nat(2)])]);
+        let mono = one.instantiate(&uses).expect("monomorphizes");
+        let laws: Vec<&str> = mono.laws.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(laws, ["keeps", "ends"]);
+        for l in &mono.laws {
+            let (LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. }) = &l.body else {
+                panic!("machine law");
+            };
+            assert_eq!(machine, "M__2");
+        }
+        let params = |n: &str| {
+            let decl = mono.structs.iter().find(|s| s.name == n).expect("struct");
+            decl.type_params.clone()
+        };
+        assert!(params("Word").is_empty());
+        assert_eq!(params("Pair"), ["T"]);
+        let m = &mono.machines[0];
+        assert_eq!(m.tapes[1].ty, named("Pair", vec![TypeExpr::U8]));
+
+        let two = elaborate_spec(&format!("{LANES}relation r(a: M<2>, b: M<4>);\n")).expect("two");
+        let mono = two
+            .instantiate(&InstantiationSpec::closed_uses(&two))
+            .expect("two instances");
+        let laws: Vec<&str> = mono.laws.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(laws, ["keeps__2", "keeps__4", "ends__2", "ends__4"]);
+    }
+
+    #[test]
+    fn mangled_names_are_injective() {
+        let tuple = |flat| {
+            TypeExpr::Tuple(
+                Box::new(TypeExpr::U8),
+                Box::new(TypeExpr::Tuple(
+                    Box::new(TypeExpr::U8),
+                    Box::new(TypeExpr::Bool),
+                    false,
+                )),
+                flat,
+            )
+        };
+        let args = [
+            vec![named("B", vec![named("C", vec![])])],
+            vec![named("B_C", vec![])],
+            vec![named("B", vec![]), named("C", vec![])],
+            vec![named("B", vec![named("C", vec![]), nat(1)])],
+            vec![named("B", vec![named("C", vec![nat(1)])])],
+            vec![tuple(true)],
+            vec![tuple(false)],
+        ];
+        let names: BTreeSet<String> = args
+            .iter()
+            .map(|a| InstantiationSpec::machine("M", a.clone()).mangled_name())
+            .collect();
+        assert_eq!(names.len(), args.len(), "{names:?}");
+    }
+
+    #[test]
+    fn colliding_and_open_instances_are_refused() {
+        let machine = "machine M<T> { tapes { v: Option<T>, n: U8 } rule step() { n: x => x } }\n";
+        for (extra, code) in [
+            ("struct M__U8 { x: U8 }", "instantiate-name-collision"),
+            ("struct W<T> { m: M<T> }", "instantiate-open-argument"),
+        ] {
+            let core = elaborate_spec(&format!("{machine}{extra}\n")).expect("elaborates");
+            let err = core
+                .instantiate(&[InstantiationSpec::machine("M", vec![TypeExpr::U8])])
+                .expect_err(extra);
+            assert_eq!(err.refusal_code(), Some(code), "{err}");
+        }
+    }
 }

@@ -5,18 +5,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::expr::{eval_call_fn, eval_expr};
+use super::expr;
 use super::grammar::{get_or_build_lr_table, match_token_spec_contextual, reduce_lr_prod};
 use super::machine::{init_machine_state, try_auto_rules};
 use super::{Env, EvalFlow, StepFlow, Val, World};
 use crate::lang::core_ir::{
     BinOp, ByteReadKind, Expr, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr,
 };
-use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreMachine, CoreNonTerm, IntWidth};
+use crate::lang::core_ir::{
+    CoreGrammar, CoreGrammarRule, CoreMachine, CoreNonTerm, FnDecl, IntWidth,
+};
 use crate::lang::grammar_lr::{
     CfgAction, LrAction, format_rule_label, match_token_prefix, try_skip_grammar_trivia_for_grammar,
 };
 use crate::lang::val::ListVal;
+
+fn eval_expr(e: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
+    w.observe_grammar_fault(expr::eval_expr(e, w, env))
+}
+
+fn eval_call_fn(f: &FnDecl, args: Vec<Val>, env: &Env, w: &World<'_>) -> EvalFlow {
+    w.observe_grammar_fault(expr::eval_call_fn(f, args, env, w))
+}
 
 // =============================================================================
 // Tier B: World-1 Scanner Machine + Static LR(1) Driver
@@ -47,9 +57,18 @@ pub(super) fn run_world1_scanner(mname: &str, src: &str, w: &World<'_>) -> Optio
                 cur_tapes = sr.tapes;
                 cur_st = sr.state;
             }
-            _ => return None,
+            StepFlow::Stuck => return None,
+            StepFlow::Refused(r) => {
+                w.observe_grammar_fault(EvalFlow::Refused(r));
+                return None;
+            }
+            StepFlow::Incomplete(r) => {
+                w.observe_grammar_fault(EvalFlow::Incomplete(r));
+                return None;
+            }
         }
     }
+    w.observe_grammar_fault(EvalFlow::Incomplete(format!("fuel-exhausted:{max_steps}")));
     None
 }
 

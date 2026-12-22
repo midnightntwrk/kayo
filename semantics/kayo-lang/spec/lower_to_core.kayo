@@ -845,6 +845,8 @@ partial fn lower_call(name: Str, args: List<KExpr>, ctx: LowerCtx) -> Result<Str
             },
             _ => Result::Err("invalid-assert-arity"),
         }
+    } else if name == "undef" {
+        Result::Err("non-pure expression")
     } else {
         let ls = lower_args(args, call_arg_types(name, args, ctx.env, ctx.types), ctx)?;
         Result::Ok("(" ++ expr_ty(Map::get(ctx.env.fns_ret, name), ctx) ++ " call " ++ name ++ spaced(ls) ++ ")")

@@ -1,0 +1,3 @@
+struct Secret { key: U64 }
+
+pub fn mint(key: U64) -> Secret { new Secret { key: key } }

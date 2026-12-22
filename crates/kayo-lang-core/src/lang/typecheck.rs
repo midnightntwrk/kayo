@@ -5,12 +5,12 @@
 )]
 //! Bidirectional checking over the resolved surface program.
 use super::ast::{
-    BinOp, BitField, ElseArm, ElseItem, Expr, FieldDecl, FieldPat, HookBind, LawBody, LawDecl,
-    MachineItem, Param,
-    Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat, TopItem, TypeExpr, UnOp, VariantKind,
+    BinOp, BitField, ElseArm, ElseItem, Expr, FieldDecl, FieldPat, GenericParam, HookBind, LawBody, LawDecl,
+    MachineItem, Param, Pat, Program, QueryClause, RelationDecl, RuleDecl, StateExpr, StatePat, TopItem, TypeExpr, UnOp, VariantKind,
     WhereClause,
 };
 use super::core_ir::IntWidth as W;
+use super::kinds::{self, TypeKinds};
 use super::resolve::{self, Declarations};
 use super::typed_ir::{Ty, TypeTable, TypedProgram, expr_id, pat_id};
 use super::{LangError, Span};
@@ -442,6 +442,8 @@ pub(super) fn check_with_grammars<'a>(
         })
         .collect();
     let resources = super::compose::data_linearities(&structs, &decls);
+    let relational_laws = relational_laws(&decls);
+    let kinds = declared_kinds(program);
     let make_checker = || TypeChecker {
         resources: &resources,
         d: &decls,
@@ -455,7 +457,9 @@ pub(super) fn check_with_grammars<'a>(
         effect_scope: None,
         active_type_params: std::collections::BTreeSet::new(),
         current_ret_ty: None,
-        in_rule: false,
+        context: BodyContext::Exec,
+        kinds: &kinds,
+        relational_laws: &relational_laws,
         let_else_top_try: false,
         uncertain: false,
     };
@@ -727,6 +731,17 @@ fn check_integer_literal(n: &kayo_native_rt::KayoInt, width: W, span: Span) -> C
     }
 }
 
+/// What the body being typed may do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyContext {
+    /// Executable code outside a machine rule.
+    Exec,
+    /// A machine rule, which may not call a `query`.
+    Rule,
+    /// A `law` or `premise` body, the only bodies that may call a `relation`.
+    Proof,
+}
+
 struct TypeChecker<'a, 'd> {
     resources: &'d BTreeMap<String, super::ast::Linearity>,
     d: &'d Declarations<'a>,
@@ -740,7 +755,11 @@ struct TypeChecker<'a, 'd> {
     effect_scope: Option<&'a str>,
     active_type_params: std::collections::BTreeSet<String>,
     current_ret_ty: Option<Ty>,
-    in_rule: bool,
+    context: BodyContext,
+    /// Which generic parameters take only types.
+    kinds: &'d TypeKinds<'a>,
+    /// Laws whose body calls a `relation`, directly or through another law.
+    relational_laws: &'d BTreeMap<&'a str, &'a RelationDecl>,
     /// Set while typing the operand of `let p = x? else { … }`: its top-level `?` may unwrap a
     /// `Result`, because the else twin handles the `Err` case explicitly.
     let_else_top_try: bool,
@@ -750,6 +769,93 @@ struct TypeChecker<'a, 'd> {
 fn mismatch(sp: Span, why: impl Into<String>) -> LangError {
     LangError::refusal("type-mismatch", sp, why.into())
 }
+fn relation_in_exec(r: &RelationDecl, callee: &str, sp: Span) -> LangError {
+    let (code, what) = if r.proof_only {
+        ("proof-only-relation-in-exec", "`#[proof_only] relation`")
+    } else {
+        ("relation-in-exec", "`relation`")
+    };
+    let through = if callee == r.name {
+        String::new()
+    } else {
+        format!(" through law `{callee}`")
+    };
+    LangError::refusal(
+        code,
+        sp,
+        format!(
+            "{what} `{}` is called in executable code{through}; relations may only appear in `refinement` `map`, `law` and `premise`",
+            r.name
+        ),
+    )
+}
+
+fn declared_kinds(program: &Program) -> TypeKinds<'_> {
+    let mut machines = TypeKinds::new();
+    let mut data = Vec::new();
+    for item in &program.items {
+        match item {
+            TopItem::Machine(m) => {
+                let takes_type = |p: &GenericParam| !matches!(p, GenericParam::ConstNat { .. });
+                machines.insert(&m.name, m.generic_params.iter().map(takes_type).collect());
+            }
+            TopItem::Struct(s) => data.push((
+                s.name.as_str(),
+                s.type_params.as_slice(),
+                s.fields.iter().map(|f| &f.ty).collect(),
+            )),
+            TopItem::Enum(e) => data.push((
+                e.name.as_str(),
+                e.type_params.as_slice(),
+                kinds::variant_types(&e.variants),
+            )),
+            _ => {}
+        }
+    }
+    kinds::infer(&data, machines)
+}
+
+fn relational_laws<'a>(d: &Declarations<'a>) -> BTreeMap<&'a str, &'a RelationDecl> {
+    fn first_hit<'a>(
+        e: &Expr,
+        d: &Declarations<'a>,
+        known: &BTreeMap<&'a str, &'a RelationDecl>,
+    ) -> Option<&'a RelationDecl> {
+        if let Expr::Call { callee, .. } = e
+            && let Some(r) = d
+                .relations
+                .get(callee.as_str())
+                .or_else(|| known.get(callee.as_str()))
+        {
+            return Some(r);
+        }
+        let mut hit = None;
+        super::ast::for_each_expr_child(e, &mut |c| {
+            if hit.is_none() {
+                hit = first_hit(c, d, known);
+            }
+        });
+        hit
+    }
+    let mut known = BTreeMap::new();
+    if d.relations.is_empty() {
+        return known;
+    }
+    loop {
+        let before = known.len();
+        for (name, law) in &d.laws {
+            if !known.contains_key(name)
+                && let Some(r) = first_hit(law.predicate(), d, &known)
+            {
+                known.insert(*name, r);
+            }
+        }
+        if known.len() == before {
+            return known;
+        }
+    }
+}
+
 fn arity(n: usize, m: usize, sp: Span, code: &'static str) -> Checked<()> {
     if n == m {
         Ok(())
@@ -865,6 +971,50 @@ impl<'a> TypeChecker<'a, '_> {
             .zip(ts.iter().cloned())
             .collect()
     }
+    /// Checks argument `i` of the generic declaration `n` against the kind of its parameter.
+    fn validate_type_arg(&self, n: &str, i: usize, arg: &TypeExpr, sp: Span) -> Checked<()> {
+        let takes_type = match self.kinds.get(n) {
+            Some(params) => match params.get(i) {
+                Some(kind) => *kind,
+                // The caller reports the arity.
+                None => return Ok(()),
+            },
+            None => true,
+        };
+        if let TypeExpr::ConstNat(expr) = arg {
+            if let Some(v) = expr.vars().find(|v| !self.active_type_params.contains(*v)) {
+                return Err(mismatch(sp, format!("unknown const parameter `{v}`")));
+            }
+            if takes_type {
+                return Err(mismatch(
+                    sp,
+                    format!("generic argument {} of `{n}` is a type, found const `Nat` `{expr}`", i + 1),
+                ));
+            }
+            return Ok(());
+        }
+        if !takes_type && self.d.machine_generics.contains_key(n) {
+            return Err(mismatch(
+                sp,
+                format!("generic argument {} of machine `{n}` is a const `Nat`, found a type", i + 1),
+            ));
+        }
+        self.validate_type_expr(arg, sp)
+    }
+
+    fn unapplied_generic(&self, machine: &str, sp: Span) -> Checked<()> {
+        match self.d.machine_generics.get(machine) {
+            Some(generics) if !generics.is_empty() => Err(mismatch(
+                sp,
+                format!(
+                    "generic machine `{machine}` is used without its {} generic argument(s)",
+                    generics.len()
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     #[expect(clippy::too_many_lines, reason = "exhaustive TypeExpr validation")]
     fn validate_type_expr(&self, t: &TypeExpr, sp: Span) -> Checked<()> {
         use TypeExpr as T;
@@ -882,12 +1032,10 @@ impl<'a> TypeChecker<'a, '_> {
             | T::U256
             | T::F32
             | T::F64 => Ok(()),
-            T::ConstNat(expr) => {
-                match expr.vars().find(|v| !self.active_type_params.contains(*v)) {
-                    Some(v) => Err(mismatch(sp, format!("unknown const parameter `{v}`"))),
-                    None => Ok(()),
-                }
-            }
+            T::ConstNat(expr) => Err(mismatch(
+                sp,
+                format!("const `Nat` `{expr}` is used where a type is expected"),
+            )),
             T::List(a) | T::Set(a) | T::Option(a) => self.validate_type_expr(a, sp),
             T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
                 self.validate_type_expr(a, sp)?;
@@ -899,7 +1047,7 @@ impl<'a> TypeChecker<'a, '_> {
                     && (self.d.methods.contains_key(&(m.as_str(), "run"))
                         || self.d.records.contains_key(format!("Pool__{m}").as_str()))
                 {
-                    Ok(())
+                    self.unapplied_generic(m, sp)
                 } else {
                     Err(LangError::refusal(
                         "unknown-pool-machine",
@@ -913,7 +1061,7 @@ impl<'a> TypeChecker<'a, '_> {
                     && args.is_empty()
                     && self.d.methods.contains_key(&(m.as_str(), "run"))
                 {
-                    Ok(())
+                    self.unapplied_generic(m, sp)
                 } else {
                     Err(mismatch(
                         sp,
@@ -957,8 +1105,8 @@ impl<'a> TypeChecker<'a, '_> {
                             ),
                         ));
                     }
-                    for arg in ts {
-                        self.validate_type_expr(arg, sp)?;
+                    for (i, arg) in ts.iter().enumerate() {
+                        self.validate_type_arg(n, i, arg, sp)?;
                     }
                     return Ok(());
                 }
@@ -973,8 +1121,8 @@ impl<'a> TypeChecker<'a, '_> {
                             ),
                         ));
                     }
-                    for arg in ts {
-                        self.validate_type_expr(arg, sp)?;
+                    for (i, arg) in ts.iter().enumerate() {
+                        self.validate_type_arg(n, i, arg, sp)?;
                     }
                     return Ok(());
                 }
@@ -1161,7 +1309,8 @@ impl<'a> TypeChecker<'a, '_> {
                     match t {
                         TypeExpr::Named(n, args) if self.d.machines.contains(n.as_str()) => args
                             .iter()
-                            .try_for_each(|a| self.validate_type_expr(a, r.span)),
+                            .enumerate()
+                            .try_for_each(|(i, a)| self.validate_type_arg(n, i, a, r.span)),
                         _ => self.validate_type_expr(t, r.span),
                     }
                 });
@@ -1212,7 +1361,7 @@ impl<'a> TypeChecker<'a, '_> {
             .filter(|((name, _), _)| *name == m.name)
             .map(|((_, k), t)| ((*k).into(), self.ty(t)))
             .collect();
-        self.in_rule = true;
+        self.context = BodyContext::Rule;
         for mi in &m.items {
             if let MachineItem::Rule(r) = mi {
                 for (_, ty) in r.input.iter().chain(&r.extra_inputs) {
@@ -1224,7 +1373,7 @@ impl<'a> TypeChecker<'a, '_> {
                 self.rule(&m.name, r, &tapes)?;
             }
         }
-        self.in_rule = false;
+        self.context = BodyContext::Exec;
         Ok(())
     }
     fn law_item(&mut self, l: &'a LawDecl) -> Checked<()> {
@@ -1362,8 +1511,24 @@ impl<'a> TypeChecker<'a, '_> {
                 body
             }
         };
-        self.expr(body, &scope, Some(Ty::Bool))?;
-        Ok(())
+        self.context = BodyContext::Proof;
+        let typed = self.expr(body, &scope, Some(Ty::Bool));
+        self.context = BodyContext::Exec;
+        typed.map(|_| ())
+    }
+    /// The `relation` that a call of `callee` evaluates.
+    fn called_relation(&self, callee: &str) -> Option<&'a RelationDecl> {
+        let d = self.d;
+        if d.functions.contains_key(callee)
+            || d.queries.contains_key(callee)
+            || d.generated.contains_key(callee)
+        {
+            return None;
+        }
+        self.relational_laws
+            .get(callee)
+            .or_else(|| d.relations.get(callee))
+            .copied()
     }
     fn rule(&mut self, m: &str, r: &'a RuleDecl, tapes: &Scope) -> Checked<()> {
         let mut scope = tapes.clone();
@@ -2338,8 +2503,14 @@ impl<'a> TypeChecker<'a, '_> {
                 self.validate_type_expr(ty, sp)?;
                 self.ty(ty)
             }
+            Expr::Call { callee, args, .. } if callee == resolve::UNDEF => {
+                if resolve::undef_literal(args).is_none() {
+                    return Err(mismatch(sp, "`undef` takes one identifier string literal"));
+                }
+                self.u.fresh()
+            }
             Expr::Call { callee, args, .. } => {
-                if self.in_rule
+                if self.context == BodyContext::Rule
                     && self.d.queries.contains_key(callee.as_str())
                     && !self.d.functions.contains_key(callee.as_str())
                 {
@@ -2348,6 +2519,11 @@ impl<'a> TypeChecker<'a, '_> {
                         sp,
                         format!("query {callee} in rule"),
                     ));
+                }
+                if self.context != BodyContext::Proof
+                    && let Some(r) = self.called_relation(callee)
+                {
+                    return Err(relation_in_exec(r, callee, sp));
                 }
                 let sig = self
                     .call(callee)
@@ -2447,7 +2623,7 @@ impl<'a> TypeChecker<'a, '_> {
                 let let_else_top = std::mem::take(&mut self.let_else_top_try);
                 let raw_t = self.expr(x, scope, None)?;
                 let t = self.u.resolve(raw_t);
-                if self.in_rule {
+                if self.context == BodyContext::Rule {
                     if let (true, Ty::Result(ok, _)) = (let_else_top, &t) {
                         let ok = (**ok).clone();
                         self.u.resolve(ok)
@@ -2581,6 +2757,7 @@ impl<'a> TypeChecker<'a, '_> {
                 if !self.d.methods.contains_key(&(machine.as_str(), "run")) {
                     return Err(mismatch(sp, format!("unknown machine `{machine}`")));
                 }
+                self.unapplied_generic(machine, sp)?;
                 self.hooks(hook_binds, scope)?;
                 let expected_tapes: BTreeMap<&str, &TypeExpr> = self
                     .d
@@ -2657,7 +2834,7 @@ impl<'a> TypeChecker<'a, '_> {
                         self.expr(&arm.arg, &inner, arg_ty)?;
                     }
                 }
-                if self.in_rule || matches!(expected, Some(Ty::Machine(_))) {
+                if self.context == BodyContext::Rule || matches!(expected, Some(Ty::Machine(_))) {
                     Ty::Machine(machine.clone())
                 } else if matches!(e, Expr::MachineInit { .. }) {
                     self.u.initial(machine)

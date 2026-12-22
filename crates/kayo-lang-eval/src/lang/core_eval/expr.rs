@@ -292,7 +292,7 @@ pub(super) fn eval_machine_init(
     let w2 = with_hooks(w, extra);
     let init_tapes = match eval_init_tapes(fields, m, &w2, env) {
         Ok(t) => t,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(stop) => return stop,
     };
     let init_st = init_machine_state(m);
     EvalFlow::Ok(Val::List(
@@ -327,7 +327,7 @@ pub(super) fn eval_machine_run_last(
     let w2 = with_hooks(w, extra);
     let mut tapes = match eval_init_tapes(fields, m, &w2, env) {
         Ok(t) => t,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(stop) => return stop,
     };
     let mut cur_st = init_machine_state(m);
     let mut last_event = Val::None;
@@ -408,7 +408,7 @@ pub(super) fn eval_machine_run(
     let w2 = with_hooks(w, extra);
     let init_tapes = match eval_init_tapes(fields, m, &w2, env) {
         Ok(t) => t,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(stop) => return stop,
     };
     let init_st = init_machine_state(m);
     let trace = ListVal::from(vec![Val::Step {
@@ -893,7 +893,7 @@ pub(super) fn eval_call_expr(
             let Some(&g) = w.grammars.get(grammar) else {
                 return EvalFlow::Refused("unknown-fn".to_owned());
             };
-            match op {
+            let out = match op {
                 GrammarOp::ParseStr => match vals.as_slice() {
                     [Val::Str(src)] => EvalFlow::Ok(grammar_parse_str(g, src, w)),
                     _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
@@ -1025,7 +1025,8 @@ pub(super) fn eval_call_expr(
                     }
                     _ => EvalFlow::Refused("grammar-highlight-non-list".to_owned()),
                 },
-            }
+            };
+            w.grammar_fault.borrow_mut().take().unwrap_or(out)
         }
         CalleeTarget::Fn(name) => {
             let Some(&f) = w.fns.get(name) else {
@@ -1061,6 +1062,9 @@ pub(super) fn eval_call_expr(
         }
         CalleeTarget::Law(name) => {
             let _ = callee;
+            if w.program.relations.iter().any(|r| r.name == *name) {
+                return EvalFlow::Refused(super::RELATION_IN_EXEC.to_owned());
+            }
             let Some(&l) = w.laws.get(name) else {
                 return EvalFlow::Refused("unknown-fn".to_owned());
             };
@@ -1423,7 +1427,7 @@ pub(super) fn eval_call_fn(
     loop {
         let rem = fn_world.call_fuel.get();
         if rem == 0 {
-            return EvalFlow::Refused("call-fuel-exhausted".to_owned());
+            return EvalFlow::Incomplete("call-fuel-exhausted".to_owned());
         }
         fn_world.call_fuel.set(rem - 1);
         *fn_world
@@ -1560,6 +1564,125 @@ mod tests {
         assert_eq!(
             got,
             vec![EvalOutcome::Refused("let-pattern-mismatch".to_owned())]
+        );
+    }
+
+    fn outcomes(src: &str) -> Vec<EvalOutcome> {
+        let core = crate::lang::elaborate_spec(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        eval_program_all_tests(&core).into_iter().map(|(_, o)| o).collect()
+    }
+
+    fn refused(code: &str) -> EvalOutcome {
+        EvalOutcome::Refused(code.to_owned())
+    }
+
+    fn incomplete(reason: &str) -> EvalOutcome {
+        EvalOutcome::Incomplete {
+            reason: reason.to_owned(),
+        }
+    }
+
+    #[test]
+    fn undef_reaches_the_canonical_undef_outcome() {
+        use crate::lang::val::{CodeInterner, KayoOut, KayoRun};
+        let got = outcomes(
+            r#"fn pick(b: Bool) -> U8 { if b { 7 } else { undef("neg_index") } }
+               test value { pick(true) }
+               test direct { pick(false) }
+               test strict { let _ = undef("unused"); 1 }"#,
+        );
+        assert_eq!(got[1..], ["undef:neg_index", "undef:unused"].map(refused));
+        assert!(matches!(&got[0], EvalOutcome::Finished(_)), "{got:?}");
+        let mut interner = CodeInterner::default();
+        let run = got[1].to_kayo_run(&mut interner);
+        let KayoRun::Done(KayoOut::Undef(label)) = run else {
+            panic!("expected `undef`");
+        };
+        assert_eq!(interner.undef_name(label), Some("neg_index"));
+    }
+
+    #[test]
+    fn exhausted_call_fuel_is_incomplete() {
+        let spin = "partial fn spin(x: U8) -> U8 { spin(x) }";
+        assert_eq!(
+            outcomes(&format!("{spin}\ntest t {{ spin(0) }}")),
+            [incomplete("call-fuel-exhausted")]
+        );
+        assert_eq!(
+            outcomes(&format!(
+                "{spin}
+                 machine M {{ tapes {{ v: U8, }} rule go {{ v: v => v, }} where {{ requires false; }} }}
+                 test init {{ M::init({{ v: spin(0) }}) }}
+                 test run {{ M::run({{ v: spin(0) }}) }}"
+            )),
+            [incomplete("call-fuel-exhausted"), incomplete("call-fuel-exhausted")]
+        );
+    }
+
+    #[test]
+    fn grammar_guards_do_not_turn_stops_into_failed_matches() {
+        let source = |guard: &str| {
+            format!(
+                r#"partial fn spin(x: Int) -> Bool {{ spin(x) }}
+                   enum E {{ Num(Int) }}
+                   tokens Lex {{ Num: Int = "[0-9]+", }}
+                   grammar G: Lex <-> E {{
+                       E {{ n:Num <-> E::Num(n) where {{ requires {guard}; }}; }}
+                   }}
+                   test parse {{ G_parse_str("1") is Option::Some(_) }}
+                   test unparse {{ G_unparse(E::Num(1)) }}"#
+            )
+        };
+        assert_eq!(outcomes(&source("spin(n)")), [incomplete("call-fuel-exhausted"), incomplete("call-fuel-exhausted")]);
+        assert_eq!(outcomes(&source(r#"undef("guard")"#)), [refused("undef:guard"), refused("undef:guard")]);
+        assert_eq!(
+            outcomes(&source("1 / (n - n) == 1")),
+            [EvalOutcome::Finished(crate::lang::val::Val::Bool(false)), refused("unparse-failed")]
+        );
+    }
+
+    #[test]
+    fn relation_calls_are_refused_at_run_time() {
+        use crate::lang::core_ir::{CalleeTarget, Expr};
+        fn retarget(e: &mut Expr) {
+            if let Expr::Call { target, callee, .. } = e
+                && callee == "stand_in"
+            {
+                *target = CalleeTarget::Law("near".to_owned());
+            }
+            crate::lang::core_ir::for_each_child_mut(e, &mut retarget);
+        }
+        let core = crate::lang::elaborate_spec(
+            r#"#[proof_only] relation near(a: Int);
+               fn stand_in(a: Int) -> Bool { true }
+               enum E { Num(Int) }
+               tokens Lex { Num: Int = "[0-9]+", }
+               grammar G: Lex <-> E {
+                   E { n:Num <-> E::Num(n) where { requires stand_in(n); }; }
+               }
+               test direct { stand_in(1) }
+               test guard { G_parse_str("1") is Option::Some(_) }"#,
+        )
+        .expect("valid spec")
+        .try_reseal(|core| {
+            for t in &mut core.tests {
+                retarget(&mut t.body);
+            }
+            for guard in core
+                .grammars
+                .iter_mut()
+                .flat_map(|g| &mut g.nonterms)
+                .flat_map(|n| &mut n.rules)
+                .filter_map(|r| r.guard.as_mut())
+            {
+                retarget(guard);
+            }
+        })
+        .expect("resealed");
+        let got: Vec<_> = eval_program_all_tests(&core).into_iter().map(|(_, o)| o).collect();
+        assert_eq!(
+            got,
+            [refused("proof-only-relation-in-exec"), refused("proof-only-relation-in-exec")]
         );
     }
 }

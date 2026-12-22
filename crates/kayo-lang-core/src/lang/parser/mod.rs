@@ -280,7 +280,7 @@ impl Parser {
             items,
             tests,
             modules: Vec::new(),
-            decl_modules: super::DeclModules::default(),
+            decl_modules: super::ast::DeclModules::default(),
             pub_decls,
         };
         crate::lang::ast::assign_node_ids(&mut prog);

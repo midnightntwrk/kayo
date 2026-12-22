@@ -128,9 +128,32 @@ pub(super) struct World<'a> {
     pub(super) rich_cov: Option<Rc<RefCell<crate::lang::coverage::RichCoverageCollector>>>,
     /// Lazily computed local slot count per function, used to presize call frames.
     pub(super) frame_lens: Rc<RefCell<BTreeMap<String, u32>>>,
+    /// First [`World::observe_grammar_fault`] stop of the running grammar operation.
+    pub(super) grammar_fault: Rc<RefCell<Option<EvalFlow>>>,
 }
 
+/// Refusal of a runtime call to a `relation`, which has a meaning only in proofs.
+pub(super) const RELATION_IN_EXEC: &str = "proof-only-relation-in-exec";
+
 impl World<'_> {
+    /// Records a stop inside a grammar expression that is not a failed match: a resource limit,
+    /// `undef`, or a relation call.
+    /// The enclosing grammar operation returns it instead of its parse result.
+    pub(super) fn observe_grammar_fault(&self, flow: EvalFlow) -> EvalFlow {
+        let fault = match &flow {
+            EvalFlow::Incomplete(r) => EvalFlow::Incomplete(r.clone()),
+            EvalFlow::Refused(r)
+                if r == RELATION_IN_EXEC
+                    || r.starts_with(crate::lang::val::UNDEF_REFUSAL_PREFIX) =>
+            {
+                EvalFlow::Refused(r.clone())
+            }
+            _ => return flow,
+        };
+        self.grammar_fault.borrow_mut().get_or_insert(fault);
+        flow
+    }
+
     /// Number of local slots a call frame of `f` needs.
     pub(super) fn frame_len(&self, f: &FnDecl) -> u32 {
         if let Some(&n) = self.frame_lens.borrow().get(f.name.as_str()) {
@@ -439,6 +462,7 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         call_fuel: Rc::clone(&w.call_fuel),
         rich_cov: w.rich_cov.as_ref().map(Rc::clone),
         frame_lens: Rc::clone(&w.frame_lens),
+        grammar_fault: Rc::clone(&w.grammar_fault),
     }
 }
 
@@ -467,6 +491,7 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, extra: Vec<HookEntry>) -> World<'a> 
         call_fuel: Rc::clone(&w.call_fuel),
         rich_cov: w.rich_cov.as_ref().map(Rc::clone),
         frame_lens: Rc::clone(&w.frame_lens),
+        grammar_fault: Rc::clone(&w.grammar_fault),
     }
 }
 
@@ -528,6 +553,7 @@ fn function_world<'a>(
         call_fuel: Rc::new(Cell::new(DEFAULT_CALL_FUEL)),
         rich_cov: None,
         frame_lens: Rc::new(RefCell::new(BTreeMap::new())),
+        grammar_fault: Rc::new(RefCell::new(None)),
     }
 }
 

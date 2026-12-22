@@ -828,6 +828,23 @@ impl<'a> Lower<'a> {
                 }
             }
             X::Unconstrained(..) => Expr::Unconstrained(result_ty),
+            X::Call { callee, args, .. }
+                if callee == super::resolve::UNDEF
+                    && let Some(label) = super::resolve::undef_literal(args) =>
+            {
+                Expr::QualCall {
+                    ns: callee.clone(),
+                    owner: None,
+                    op: label.to_owned(),
+                    builtin: None,
+                    target: QualTarget::Hook {
+                        effect: callee.clone(),
+                        op: label.to_owned(),
+                    },
+                    args: Some(Vec::new()),
+                    result_ty,
+                }
+            }
             X::Call { callee, args, span } => {
                 if let Some(eff) = self.current_effect
                     && self
@@ -2794,6 +2811,32 @@ fn int_fits_width(val: i128, w: IntWidth) -> bool {
     }
 }
 
+#[inline(never)]
+fn verify_hook_target(
+    target: &QualTarget,
+    resolved: bool,
+    argc: usize,
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    if super::resolve::undef_label(target).is_some() {
+        return if resolved || argc != 0 {
+            Err(invalid("malformed `undef`"))
+        } else {
+            Ok(())
+        };
+    }
+    match target {
+        QualTarget::Hook { effect, op }
+            if ctx.hook_ops.get(&(effect.as_str(), op.as_str())) != Some(&argc) =>
+        {
+            Err(invalid(&format!(
+                "unknown hook `{effect}::{op}` or wrong arity"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 #[expect(clippy::too_many_lines, reason = "exhaustive core expression verifier")]
 fn verify_expr(
     e: &Expr,
@@ -2958,12 +3001,8 @@ fn verify_expr(
                         return Err(invalid("inconsistent builtin QualTarget"));
                     }
                 }
-                QualTarget::Hook { effect, op } => {
-                    if ctx.hook_ops.get(&(effect.as_str(), op.as_str())) != Some(&argc) {
-                        return Err(invalid(&format!(
-                            "unknown hook `{effect}::{op}` or wrong arity"
-                        )));
-                    }
+                QualTarget::Hook { .. } => {
+                    verify_hook_target(target, builtin.is_some() || owner.is_some(), argc, ctx)?;
                 }
                 QualTarget::Ctor {
                     enum_name,

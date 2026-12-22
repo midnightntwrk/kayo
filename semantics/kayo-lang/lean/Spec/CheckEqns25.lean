@@ -10,48 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem desugar_attrs_pipes_zero (attrs : (List KAttr)) :
-    __kayo_fn_desugar_attrs_pipes_fuel 0 attrs = .timeout := rfl
+theorem v2_type_names_zero (t : KType) (acc : (KayoSet String)) :
+    __kayo_fn_v2_type_names_fuel 0 t acc = .timeout := rfl
 
-theorem desugar_attrs_pipes_raw_succ (__k : Nat) (attrs : (List KAttr)) :
-    runFuel kayo_desugar_attrs_pipes_step (__k + 1) (.call_desugar_attrs_pipes attrs) =
-      tagOutcome kayo_desugar_attrs_pipesOut.ret_desugar_attrs_pipes (KayoProg.run (__kayo_body_desugar_attrs_pipes attrs) (runFuel kayo_desugar_attrs_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_attrs_pipes attrs) (runFuel kayo_desugar_attrs_pipes_step __k) kayo_desugar_attrs_pipesOut.ret_desugar_attrs_pipes
+theorem v2_type_names_raw_succ (__k : Nat) (t : KType) (acc : (KayoSet String)) :
+    runFuel kayo_v2_type_names_step (__k + 1) (.call_v2_type_names t acc) =
+      tagOutcome kayo_v2_type_namesOut.ret_v2_type_names (KayoProg.run (__kayo_body_v2_type_names t acc) (runFuel kayo_v2_type_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_type_names t acc) (runFuel kayo_v2_type_names_step __k) kayo_v2_type_namesOut.ret_v2_type_names
 
-theorem desugar_attrs_pipes_succ (__k : Nat) (attrs : (List KAttr)) :
-    __kayo_fn_desugar_attrs_pipes_fuel (__k + 1) attrs = KayoProg.run (__kayo_body_desugar_attrs_pipes attrs) (runFuel kayo_desugar_attrs_pipes_step __k) := by
-  unfold __kayo_fn_desugar_attrs_pipes_fuel
-  rw [desugar_attrs_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_attrs_pipes attrs) (runFuel kayo_desugar_attrs_pipes_step __k) <;> rfl
+theorem v2_type_names_succ (__k : Nat) (t : KType) (acc : (KayoSet String)) :
+    __kayo_fn_v2_type_names_fuel (__k + 1) t acc = KayoProg.run (__kayo_body_v2_type_names t acc) (runFuel kayo_v2_type_names_step __k) := by
+  unfold __kayo_fn_v2_type_names_fuel
+  rw [v2_type_names_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_type_names t acc) (runFuel kayo_v2_type_names_step __k) <;> rfl
 
-theorem desugar_attrs_pipes_dispatch (__k : Nat) (attrs : (List KAttr)) :
-    runFuel kayo_desugar_attrs_pipes_step __k (.call_desugar_attrs_pipes attrs) = tagOutcome kayo_desugar_attrs_pipesOut.ret_desugar_attrs_pipes (__kayo_fn_desugar_attrs_pipes_fuel __k attrs) := by
+theorem v2_type_names_dispatch (__k : Nat) (t : KType) (acc : (KayoSet String)) :
+    runFuel kayo_v2_type_names_step __k (.call_v2_type_names t acc) = tagOutcome kayo_v2_type_namesOut.ret_v2_type_names (__kayo_fn_v2_type_names_fuel __k t acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [desugar_attrs_pipes_raw_succ, desugar_attrs_pipes_succ]
+  | succ k => rw [v2_type_names_raw_succ, v2_type_names_succ]
 
-theorem desugar_attrs_pipes_return_tag (__k : Nat) (attrs : (List KAttr)) (__out : kayo_desugar_attrs_pipesOut)
-    (__h : runFuel kayo_desugar_attrs_pipes_step __k (.call_desugar_attrs_pipes attrs) = .ok __out) :
-    ∃ __v : (Except String (List KAttr)), __out = .ret_desugar_attrs_pipes __v ∧ __kayo_fn_desugar_attrs_pipes_fuel __k attrs = .ok __v := by
-  rw [desugar_attrs_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_attrs_pipes_fuel __k attrs <;> rw [__r] at __h <;> cases __h
+theorem v2_type_names_return_tag (__k : Nat) (t : KType) (acc : (KayoSet String)) (__out : kayo_v2_type_namesOut)
+    (__h : runFuel kayo_v2_type_names_step __k (.call_v2_type_names t acc) = .ok __out) :
+    ∃ __v : (KayoSet String), __out = .ret_v2_type_names __v ∧ __kayo_fn_v2_type_names_fuel __k t acc = .ok __v := by
+  rw [v2_type_names_dispatch] at __h
+  cases __r : __kayo_fn_v2_type_names_fuel __k t acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem desugar_attrs_pipes_request_eval {ε : Type} (__k : Nat) (attrs : (List KAttr)) :
-    KayoProg.eval (__kayo_req_desugar_attrs_pipes (ε := ε) attrs) (runFuel kayo_desugar_attrs_pipes_step __k) =
-      match __kayo_fn_desugar_attrs_pipes_fuel __k attrs with
+theorem v2_type_names_request_eval {ε : Type} (__k : Nat) (t : KType) (acc : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_v2_type_names (ε := ε) t acc) (runFuel kayo_v2_type_names_step __k) =
+      match __kayo_fn_v2_type_names_fuel __k t acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_desugar_attrs_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_attrs_pipes_dispatch]
-  cases __kayo_fn_desugar_attrs_pipes_fuel __k attrs <;> rfl
+  unfold __kayo_req_v2_type_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_type_names_dispatch]
+  cases __kayo_fn_v2_type_names_fuel __k t acc <;> rfl
 
-theorem desugar_attrs_pipes_request_run (__k : Nat) (attrs : (List KAttr)) :
-    KayoProg.run (__kayo_req_desugar_attrs_pipes (ε := Empty) attrs) (runFuel kayo_desugar_attrs_pipes_step __k) = __kayo_fn_desugar_attrs_pipes_fuel __k attrs := by
+theorem v2_type_names_request_run (__k : Nat) (t : KType) (acc : (KayoSet String)) :
+    KayoProg.run (__kayo_req_v2_type_names (ε := Empty) t acc) (runFuel kayo_v2_type_names_step __k) = __kayo_fn_v2_type_names_fuel __k t acc := by
   unfold KayoProg.run
-  rw [desugar_attrs_pipes_request_eval]
-  cases __kayo_fn_desugar_attrs_pipes_fuel __k attrs <;> rfl
+  rw [v2_type_names_request_eval]
+  cases __kayo_fn_v2_type_names_fuel __k t acc <;> rfl
 
 
 end KayoSpec

@@ -28,11 +28,13 @@ mod grammar_obligations;
 pub mod hash;
 pub mod ide;
 pub mod instantiate;
+mod kinds;
 pub mod lockfile;
 #[doc(hidden)]
 pub mod lower;
 pub mod manifest;
 pub mod parser;
+mod qualify;
 pub mod resolve;
 pub mod slice;
 #[doc(hidden)]
@@ -53,7 +55,7 @@ pub mod usefulness;
 pub mod val;
 pub mod variant_cover;
 
-use ast::{DeclKey, DeclModules, ModuleInfo, Program, TopItem};
+use ast::{ModuleInfo, PackageId, Program, TopItem};
 use check::check_and_elaborate;
 use core_ir::CoreProgram;
 pub use diagnostics::{
@@ -96,26 +98,60 @@ fn load_and_elaborate_with_options(
 ) -> Result<(Program, CoreProgram), LangError> {
     let (program, loaded_sources) = load_program_and_sources(entry, overrides)?;
     let core = check::check_and_elaborate_with_options(&program, build_smt_plan)
-        .map_err(|err| attach_matching_source(err, &loaded_sources))?;
+        .map_err(|err| attach_matching_source(err, &loaded_sources))
+        .map_err(|err| {
+            err.map_message(|text| {
+                program
+                    .decl_modules
+                    .respell(text, |source, canonical| {
+                        diagnostic_name(&program, source, canonical)
+                    })
+                    .into_owned()
+            })
+        })?;
     Ok((program, core))
 }
 
-fn attach_matching_source(err: LangError, loaded_sources: &[(String, String)]) -> LangError {
+/// `module::name` display form of an owner-qualified declaration.
+fn diagnostic_name(program: &Program, source: &str, canonical: &str) -> String {
+    program
+        .modules
+        .iter()
+        .find(|m| m.exports.iter().any(|(_, n)| n == canonical) || {
+            program
+                .items
+                .get(m.items.clone())
+                .into_iter()
+                .flatten()
+                .filter_map(resolve::decl_key)
+                .any(|(_, n)| n == canonical)
+        })
+        .map_or_else(|| source.to_owned(), |m| format!("{}::{source}", m.id))
+}
+
+/// Source text of one loaded module.
+struct LoadedSource {
+    module: String,
+    path: String,
+    text: String,
+}
+
+fn attach_matching_source(err: LangError, loaded_sources: &[LoadedSource]) -> LangError {
     if loaded_sources.is_empty() {
         return err;
     }
     if loaded_sources.len() == 1 {
-        let (path, text) = &loaded_sources[0];
-        return err.with_source(path.clone(), text.clone());
+        let only = &loaded_sources[0];
+        return err.with_source(only.path.clone(), only.text.clone());
     }
     if let Some(span) = err.span() {
         let mut matches = loaded_sources
             .iter()
-            .filter(|(_, text)| diagnostics::span_matches_source(text, span));
-        if let Some((path, text)) = matches.next()
+            .filter(|s| diagnostics::span_matches_source(&s.text, span));
+        if let Some(found) = matches.next()
             && matches.next().is_none()
         {
-            return err.with_source(path.clone(), text.clone());
+            return err.with_source(found.path.clone(), found.text.clone());
         }
     }
     err
@@ -145,24 +181,13 @@ pub fn load_program_with_overrides(
     Ok(program)
 }
 
-fn load_program_and_sources(
-    entry: &Path,
+/// Parses the root module's direct imports in parallel, keyed by canonical path.
+fn preparse_imports(
+    root: &Program,
+    base_dir: &Path,
+    root_canon: &Path,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
-) -> Result<(Program, Vec<(String, String)>), LangError> {
-    let mut visited = BTreeSet::new();
-    let mut visiting = BTreeSet::new();
-    let mut merged_items = Vec::new();
-    let mut modules = Vec::new();
-    let mut decl_modules = DeclModules::default();
-    let mut pub_decls = BTreeSet::new();
-    let mut loaded_sources: Vec<(String, String)> = Vec::new();
-    let base_dir = entry.parent().unwrap_or_else(|| Path::new("."));
-    let src = read_kayo_with_overrides(entry, overrides)?;
-    let entry_display = entry.display().to_string();
-    let root = parse_program(&src).map_err(|e| e.with_source(entry_display.clone(), src.clone()))?;
-    loaded_sources.push((entry_display.clone(), src.clone()));
-    let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
-    visiting.insert(root_canon.clone());
+) -> std::collections::HashMap<std::path::PathBuf, (String, Result<Program, LangError>)> {
     let mut preparsed: std::collections::HashMap<
         std::path::PathBuf,
         (String, Result<Program, LangError>),
@@ -175,7 +200,7 @@ fn load_program_and_sources(
             if let TopItem::Import { package: None, module, .. } = item {
                 let mod_path = base_dir.join(format!("{module}.kayo"));
                 let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
-                if canon != root_canon
+                if canon != *root_canon
                     && seen_pre.insert(canon.clone())
                     && (mod_path.is_file()
                         || overrides.contains_key(&mod_path)
@@ -201,7 +226,31 @@ fn load_program_and_sources(
             }
         }
     }
+    preparsed
+}
+
+fn load_program_and_sources(
+    entry: &Path,
+    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+) -> Result<(Program, Vec<LoadedSource>), LangError> {
+    let mut visited = BTreeSet::new();
+    let mut visiting = BTreeSet::new();
+    let mut merged_items = Vec::new();
+    let mut modules = Vec::new();
+    let mut loaded_sources: Vec<LoadedSource> = Vec::new();
+    let base_dir = entry.parent().unwrap_or_else(|| Path::new("."));
+    let src = read_kayo_with_overrides(entry, overrides)?;
+    let entry_display = entry.display().to_string();
+    let root = parse_program(&src).map_err(|e| e.with_source(entry_display.clone(), src.clone()))?;
     let root_id = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_owned();
+    loaded_sources.push(LoadedSource {
+        module: root_id.clone(),
+        path: entry_display.clone(),
+        text: src.clone(),
+    });
+    let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
+    visiting.insert(root_canon.clone());
+    let mut preparsed = preparse_imports(&root, base_dir, &root_canon, overrides);
     let mut packages = PackageLoader::new(entry);
     let root_imports = collect_imports(
         &root,
@@ -213,8 +262,6 @@ fn load_program_and_sources(
         &mut visited,
         &mut merged_items,
         &mut modules,
-        &mut decl_modules,
-        &mut pub_decls,
         &mut loaded_sources,
         overrides,
         &mut preparsed,
@@ -227,8 +274,7 @@ fn load_program_and_sources(
         .and_then(|s| s.to_str())
         .unwrap_or("main.kayo")
         .to_owned();
-    pub_decls.extend(root.pub_decls.iter().cloned());
-    let items = resolve::merge(root.items, &root_id, &mut merged_items, &mut decl_modules);
+    let items = resolve::merge(root.items, &mut merged_items);
     modules.push(ModuleInfo {
         id: root_id,
         rel_path: root_rel,
@@ -236,10 +282,23 @@ fn load_program_and_sources(
         items,
         exports: root.pub_decls,
     });
+    let mut tests = root.tests;
+    let mut decl_modules = qualify::qualify(&mut merged_items, &mut tests, &mut modules)
+        .map_err(|e| match loaded_sources.iter().find(|s| s.module == e.module) {
+            Some(s) => e.error.with_source(s.path.clone(), s.text.clone()),
+            None => e.error,
+        })?;
+    for (loader_id, id) in packages.identities(&modules) {
+        decl_modules.set_package(loader_id, id);
+    }
+    let pub_decls = modules
+        .iter()
+        .flat_map(|m| m.exports.iter().cloned())
+        .collect();
     Ok((
         Program {
             items: merged_items,
-            tests: root.tests,
+            tests,
             modules,
             decl_modules,
             pub_decls,
@@ -285,9 +344,7 @@ fn collect_imports(
     visited: &mut BTreeSet<std::path::PathBuf>,
     out_items: &mut Vec<TopItem>,
     out_modules: &mut Vec<ModuleInfo>,
-    decl_modules: &mut DeclModules,
-    pub_decls: &mut BTreeSet<DeclKey>,
-    loaded_sources: &mut Vec<(String, String)>,
+    loaded_sources: &mut Vec<LoadedSource>,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
     preparsed: &mut std::collections::HashMap<
         std::path::PathBuf,
@@ -341,7 +398,11 @@ fn collect_imports(
                         .map_err(|e| e.with_source(mod_display.clone(), src.clone()))?;
                     (src, sub)
                 };
-                loaded_sources.push((mod_display.clone(), src.clone()));
+                loaded_sources.push(LoadedSource {
+                    module: target_id.clone(),
+                    path: mod_display.clone(),
+                    text: src.clone(),
+                });
                 let sub_dir = mod_path.parent().unwrap_or(base_dir);
                 let sub_imports = collect_imports(
                     &sub,
@@ -353,8 +414,6 @@ fn collect_imports(
                     visited,
                     out_items,
                     out_modules,
-                    decl_modules,
-                    pub_decls,
                     loaded_sources,
                     overrides,
                     preparsed,
@@ -362,8 +421,7 @@ fn collect_imports(
                 )?;
                 visiting.remove(&canon);
                 visited.insert(canon);
-                pub_decls.extend(sub.pub_decls.iter().cloned());
-                let items = resolve::merge(sub.items, &target_id, out_items, decl_modules);
+                let items = resolve::merge(sub.items, out_items);
                 out_modules.push(ModuleInfo {
                     rel_path: format!("{}.kayo", target_id.replace("::", "/")),
                     id: target_id.clone(),
@@ -419,6 +477,42 @@ impl PackageLoader {
             context: self.entry.display().to_string(),
             detail: "package workspace unavailable".to_owned(),
         })
+    }
+
+    /// Published identity of the compiled package (`""`) and of every dependency owning a loaded
+    /// module. An entry file outside any package's module directory has no identity.
+    fn identities(&self, modules: &[ModuleInfo]) -> Vec<(String, PackageId)> {
+        let id = |m: &manifest::KayoManifest| PackageId {
+            name: m.name.clone(),
+            version: m.version.clone(),
+        };
+        let entry = std::fs::canonicalize(&self.entry).unwrap_or_else(|_| self.entry.clone());
+        let root = entry
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.join("kayo.toml").is_file())
+            .and_then(|dir| manifest::KayoManifest::load(dir).ok())
+            .filter(|m| {
+                !m.name.is_empty()
+                    && std::fs::canonicalize(m.module_dir()).ok().as_deref() == entry.parent()
+            });
+        let mut out: Vec<(String, PackageId)> = root
+            .iter()
+            .map(|m| (core_hash::QualKey::ROOT_PKG.to_owned(), id(m)))
+            .collect();
+        if let Some(ws) = &self.workspace {
+            let used: BTreeSet<&str> = modules
+                .iter()
+                .map(|m| core_hash::QualKey::split_module_id(&m.id).0)
+                .collect();
+            out.extend(
+                ws.packages
+                    .iter()
+                    .filter(|(name, _)| used.contains(name.as_str()))
+                    .map(|(name, pkg)| (name.clone(), id(&pkg.manifest))),
+            );
+        }
+        out
     }
 
     /// Module directory of dependency `pkg` as imported from loader module `importer`.

@@ -2350,9 +2350,8 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
 mod v2 {
     use crate::lang::ast::DeclNamespace as Ns;
     use crate::lang::ast::{
-        ElseItem, Expr, GenericParam, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem,
-        Program, RefinementDecl, RuleDecl, StateExpr, TopItem, TypeExpr, UseLawGroupDecl,
-        UsingLawGroup, WhereClause,
+        Expr, GenericParam, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
+        RefinementDecl, TapeDecl, TopItem, TypeExpr, UseLawGroupDecl, UsingLawGroup,
     };
     use crate::lang::resolve::{Declarations, ResolvedTarget, qualified_module_id, substitute};
     use crate::lang::span::{LangError, Span};
@@ -2361,6 +2360,8 @@ mod v2 {
     fn refuse(code: &'static str, span: Span, msg: impl Into<String>) -> LangError {
         LangError::refusal(code, span, msg.into())
     }
+
+    use crate::lang::kinds::variant_types;
 
     /// Module identifier owning top-level item `idx`.
     fn item_module(program: &Program, idx: usize) -> &str {
@@ -2373,6 +2374,7 @@ mod v2 {
 
     /// Runs every v2 static check over a desugared, resolved and typechecked program.
     pub(super) fn check(program: &Program, decls: &Declarations<'_>) -> Result<(), LangError> {
+        check_public_interfaces(program)?;
         let has_v2 = program.items.iter().any(|item| match item {
             TopItem::Abi(_)
             | TopItem::LawGroup(_)
@@ -2392,7 +2394,6 @@ mod v2 {
             return Ok(());
         }
         check_transparent_fns(program)?;
-        check_relation_placement(program, decls)?;
         let machines: BTreeMap<&str, &MachineDecl> = program
             .items
             .iter()
@@ -2406,7 +2407,7 @@ mod v2 {
                 check_abi_conformance(m, abi, decls)?;
             }
         }
-        check_const_recursion(&machines)?;
+        check_const_recursion(program, &machines)?;
         let scopes = LawGroupScopes::build(program)?;
         for (idx, item) in program.items.iter().enumerate() {
             let module = item_module(program, idx);
@@ -2487,145 +2488,6 @@ mod v2 {
             }
         }
         Ok(())
-    }
-
-    fn rule_exprs(r: &RuleDecl) -> Vec<&Expr> {
-        let mut out: Vec<&Expr> = Vec::new();
-        let mut states: Vec<&StateExpr> = Vec::new();
-        for wc in &r.where_clauses {
-            match wc {
-                WhereClause::Let(_, e, _)
-                | WhereClause::Requires(e, _)
-                | WhereClause::Emit(e, _) => {
-                    out.push(e);
-                }
-                WhereClause::RequiresElse(e, arm, _) | WhereClause::LetElse(_, e, arm, _) => {
-                    out.push(e);
-                    for item in &arm.items {
-                        match item {
-                            ElseItem::Let(_, x, _)
-                            | ElseItem::Emit(x, _)
-                            | ElseItem::Update(_, x, _) => out.push(x),
-                            ElseItem::Goto(st, _) => states.push(st),
-                        }
-                    }
-                }
-            }
-        }
-        out.extend(r.diffs.iter().filter_map(|d| d.after.as_ref()));
-        out.extend(&r.ret_expr);
-        if let Some(st) = &r.state_trans {
-            states.push(&st.to);
-        }
-        for st in states {
-            collect_state_exprs(st, &mut out);
-        }
-        out
-    }
-
-    fn collect_state_exprs<'e>(st: &'e StateExpr, out: &mut Vec<&'e Expr>) {
-        match st {
-            StateExpr::Unit(_) => {}
-            StateExpr::Tuple(_, es) => out.extend(es),
-            StateExpr::Struct(_, fs) => out.extend(fs.iter().map(|(_, e)| e)),
-            StateExpr::If {
-                cond,
-                then_st,
-                else_st,
-            } => {
-                out.push(cond);
-                collect_state_exprs(then_st, out);
-                collect_state_exprs(else_st, out);
-            }
-            StateExpr::Match { scrutinee, arms } => {
-                out.push(scrutinee);
-                for (_, s) in arms {
-                    collect_state_exprs(s, out);
-                }
-            }
-        }
-    }
-
-    /// `relation`s are abstract predicates: they may be named by `refinement` `map` and called in
-    /// `law` / `premise` bodies, never in executable `fn`, `const`, `query`, `rule`, `mapping`,
-    /// `grammar` or `test` bodies.
-    fn check_relation_placement(
-        program: &Program,
-        decls: &Declarations<'_>,
-    ) -> Result<(), LangError> {
-        if decls.relations.is_empty() {
-            return Ok(());
-        }
-        let find = |e: &Expr| -> Option<(String, Span)> {
-            let mut hit = None;
-            visit_calls(e, &mut |callee, span| {
-                if hit.is_none() && decls.relations.contains_key(callee) {
-                    hit = Some((callee.to_owned(), span));
-                }
-            });
-            hit
-        };
-        let mut exec: Vec<(&str, &Expr)> = Vec::new();
-        for item in &program.items {
-            match item {
-                TopItem::Fn(f) => {
-                    exec.extend(
-                        f.requires
-                            .iter()
-                            .chain(&f.decreases)
-                            .chain([&f.body])
-                            .map(|e| (f.name.as_str(), e)),
-                    );
-                }
-                TopItem::Const { name, value, .. } => exec.push((name.as_str(), value)),
-                TopItem::Query(q) => exec.push((q.name.as_str(), &q.body)),
-                TopItem::Machine(m) => {
-                    for mi in &m.items {
-                        if let MachineItem::Rule(r) = mi {
-                            exec.extend(rule_exprs(r).into_iter().map(|e| (r.name.as_str(), e)));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        for t in &program.tests {
-            exec.extend(
-                t.hook_binds
-                    .iter()
-                    .flat_map(|hb| hb.args.iter().chain([&hb.result]))
-                    .chain([&t.body])
-                    .map(|e| (t.name.as_str(), e)),
-            );
-        }
-        for (owner, e) in exec {
-            if let Some((name, span)) = find(e) {
-                let proof_only = decls
-                    .relations
-                    .get(name.as_str())
-                    .is_some_and(|r| r.proof_only);
-                let (code, what) = if proof_only {
-                    ("proof-only-relation-in-exec", "`#[proof_only] relation`")
-                } else {
-                    ("relation-in-exec", "`relation`")
-                };
-                return Err(refuse(
-                    code,
-                    span,
-                    format!(
-                        "{what} `{name}` is called in executable code `{owner}`; relations may only appear in `refinement` `map`, `law` and `premise`"
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn visit_calls(e: &Expr, f: &mut dyn FnMut(&str, Span)) {
-        if let Expr::Call { callee, span, .. } = e {
-            f(callee, *span);
-        }
-        crate::lang::ast::for_each_expr_child(e, &mut |c| visit_calls(c, f));
     }
 
     /// Parameter names and arguments of `abi` `name<args>` as seen from `span`.
@@ -2790,114 +2652,240 @@ mod v2 {
         Ok(())
     }
 
-    /// Machine instantiation edges `M -> N<args>` from the types a machine declares.
-    fn instantiation_edges<'m>(m: &'m MachineDecl, out: &mut Vec<(&'m str, Vec<TypeExpr>)>) {
-        fn walk<'m>(t: &'m TypeExpr, out: &mut Vec<(&'m str, Vec<TypeExpr>)>) {
+    /// Every type written in the header, tapes, states and rule signatures of `m`.
+    fn machine_types(m: &MachineDecl) -> Vec<&TypeExpr> {
+        let mut out: Vec<&TypeExpr> = m.abi.iter().chain(&m.emits).collect();
+        for item in &m.items {
+            match item {
+                MachineItem::Tapes(ts, _) => out.extend(ts.iter().filter_map(|t| match t {
+                    TapeDecl::Field { ty, .. } => Some(ty),
+                    TapeDecl::Spread { .. } => None,
+                })),
+                MachineItem::States(vs, _) => out.extend(variant_types(vs)),
+                MachineItem::Rule(r) => {
+                    out.extend(r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t));
+                    out.extend(&r.ret_ty);
+                }
+            }
+        }
+        out
+    }
+
+    fn visit_named<'t>(t: &'t TypeExpr, f: &mut dyn FnMut(&'t str, &'t [TypeExpr])) {
+        match t {
+            TypeExpr::Named(n, args) => {
+                f(n, args);
+                for a in args {
+                    visit_named(a, f);
+                }
+            }
+            TypeExpr::Option(x)
+            | TypeExpr::List(x)
+            | TypeExpr::Set(x)
+            | TypeExpr::Pool(x)
+            | TypeExpr::Trace(x) => visit_named(x, f),
+            TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+                visit_named(a, f);
+                visit_named(b, f);
+            }
+            _ => {}
+        }
+    }
+
+    /// Refuses a `pub` signature that names a declaration its importers cannot see.
+    fn check_public_interfaces(program: &Program) -> Result<(), LangError> {
+        let private: BTreeSet<&str> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopItem::Struct(d) => Some((Ns::Type, &d.name)),
+                TopItem::Enum(d) => Some((Ns::Type, &d.name)),
+                TopItem::Machine(d) => Some((Ns::Machine, &d.name)),
+                TopItem::Abi(d) => Some((Ns::Abi, &d.name)),
+                _ => None,
+            })
+            .filter(|(ns, name)| !program.pub_decls.contains(&(*ns, (*name).clone())))
+            .map(|(_, name)| name.as_str())
+            .collect();
+        if private.is_empty() {
+            return Ok(());
+        }
+        for item in &program.items {
+            let mut generics: BTreeSet<&str> = BTreeSet::new();
+            let (ns, name, span, types): (Ns, &String, Span, Vec<&TypeExpr>) = match item {
+                TopItem::Struct(d) => {
+                    generics.extend(d.type_params.iter().map(String::as_str));
+                    let types = d.fields.iter().map(|f| &f.ty).collect();
+                    (Ns::Type, &d.name, d.span, types)
+                }
+                TopItem::Enum(d) => {
+                    generics.extend(d.type_params.iter().map(String::as_str));
+                    (Ns::Type, &d.name, d.span, variant_types(&d.variants))
+                }
+                TopItem::Fn(d) => {
+                    generics.extend(d.type_params.iter().map(String::as_str));
+                    let types = d.params.iter().map(|p| &p.ty).chain([&d.ret_ty]).collect();
+                    (Ns::Value, &d.name, d.span, types)
+                }
+                TopItem::Query(d) => {
+                    let types = d.params.iter().map(|p| &p.ty).chain([&d.ret_ty]).collect();
+                    (Ns::Query, &d.name, d.span, types)
+                }
+                TopItem::Const { name, ty, span, .. } => (Ns::Constant, name, *span, vec![ty]),
+                TopItem::Relation(d) => {
+                    let types = d.params.iter().map(|p| &p.ty).collect();
+                    (Ns::Relation, &d.name, d.span, types)
+                }
+                TopItem::Machine(d) => {
+                    generics.extend(d.generic_params.iter().map(GenericParam::name));
+                    (Ns::Machine, &d.name, d.span, machine_types(d))
+                }
+                TopItem::Abi(d) | TopItem::Effect(d) => {
+                    generics.extend(d.generic_params.iter().map(GenericParam::name));
+                    let ns = if matches!(item, TopItem::Abi(_)) {
+                        Ns::Abi
+                    } else {
+                        Ns::Effect
+                    };
+                    let fns = d
+                        .fns
+                        .iter()
+                        .flat_map(|f| f.params.iter().map(|p| &p.ty).chain([&f.ret_ty]));
+                    let rules = d
+                        .rules
+                        .iter()
+                        .flat_map(|r| r.params.iter().map(|p| &p.ty).chain(&r.ret_ty));
+                    (ns, &d.name, d.span, fns.chain(rules).collect())
+                }
+                _ => continue,
+            };
+            if !program.pub_decls.contains(&(ns, name.clone())) {
+                continue;
+            }
+            let mut leaked = None;
+            for t in types {
+                visit_named(t, &mut |n, _| {
+                    if private.contains(n) && !generics.contains(n) {
+                        leaked.get_or_insert(n);
+                    }
+                });
+            }
+            if let Some(leaked) = leaked {
+                return Err(refuse(
+                    "private-in-public",
+                    span,
+                    format!("the interface of `pub` declaration `{name}` names private `{leaked}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses polymorphic recursion: on a cycle of the instantiation graph that passes through a
+    /// machine, every generic argument must be closed or a lone parameter of the declaration that
+    /// passes it.
+    /// The arguments reachable from any root are then drawn from a finite set, so
+    /// monomorphization terminates.
+    fn check_const_recursion(
+        program: &Program,
+        machines: &BTreeMap<&str, &MachineDecl>,
+    ) -> Result<(), LangError> {
+        type Edge<'p> = (&'p str, &'p [TypeExpr]);
+        struct Node<'p> {
+            params: Vec<&'p str>,
+            span: Span,
+            edges: Vec<Edge<'p>>,
+        }
+        fn closed_or_lone(t: &TypeExpr, params: &[&str], root: bool) -> bool {
             match t {
-                TypeExpr::Named(n, args) => {
-                    if !args.is_empty() {
-                        out.push((n.as_str(), args.clone()));
-                    }
-                    for a in args {
-                        walk(a, out);
-                    }
+                TypeExpr::ConstNat(e) => {
+                    let lone_param = e.constant() == 0
+                        && e.terms().len() == 1
+                        && e.terms().values().all(|&c| c == 1);
+                    e.is_lit().is_some() || (root && lone_param)
+                }
+                TypeExpr::Named(n, args) if args.is_empty() => {
+                    root || !params.contains(&n.as_str())
+                }
+                TypeExpr::Named(_, args) => {
+                    args.iter().all(|a| closed_or_lone(a, params, false))
                 }
                 TypeExpr::Option(x)
                 | TypeExpr::List(x)
                 | TypeExpr::Set(x)
                 | TypeExpr::Pool(x)
-                | TypeExpr::Trace(x) => walk(x, out),
+                | TypeExpr::Trace(x) => closed_or_lone(x, params, false),
                 TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
-                    walk(a, out);
-                    walk(b, out);
+                    closed_or_lone(a, params, false) && closed_or_lone(b, params, false)
                 }
-                _ => {}
+                _ => true,
             }
         }
-        for item in &m.items {
-            match item {
-                MachineItem::Tapes(ts, _) => {
-                    for t in ts {
-                        if let crate::lang::ast::TapeDecl::Field { ty, .. } = t {
-                            walk(ty, out);
-                        }
-                    }
-                }
-                MachineItem::States(vs, _) => {
-                    for v in vs {
-                        match &v.kind {
-                            crate::lang::ast::VariantKind::Unit => {}
-                            crate::lang::ast::VariantKind::Tuple(ts) => {
-                                for t in ts {
-                                    walk(t, out);
-                                }
-                            }
-                            crate::lang::ast::VariantKind::Struct(fs) => {
-                                for f in fs {
-                                    walk(&f.ty, out);
-                                }
-                            }
-                        }
-                    }
-                }
-                MachineItem::Rule(r) => {
-                    for (_, t) in r.input.iter().chain(&r.extra_inputs) {
-                        walk(t, out);
-                    }
-                    if let Some(t) = &r.ret_ty {
-                        walk(t, out);
-                    }
-                }
+        if machines.values().all(|m| m.generic_params.is_empty()) {
+            return Ok(());
+        }
+        let mut nodes: BTreeMap<&str, Node<'_>> = BTreeMap::new();
+        for item in &program.items {
+            let (name, params, span, types) = match item {
+                TopItem::Machine(m) => (
+                    m.name.as_str(),
+                    m.generic_params.iter().map(GenericParam::name).collect(),
+                    m.span,
+                    machine_types(m),
+                ),
+                TopItem::Struct(d) => (
+                    d.name.as_str(),
+                    d.type_params.iter().map(String::as_str).collect(),
+                    d.span,
+                    d.fields.iter().map(|f| &f.ty).collect(),
+                ),
+                TopItem::Enum(d) => (
+                    d.name.as_str(),
+                    d.type_params.iter().map(String::as_str).collect(),
+                    d.span,
+                    variant_types(&d.variants),
+                ),
+                _ => continue,
+            };
+            let mut edges = Vec::new();
+            for t in types {
+                visit_named(t, &mut |n, args| edges.push((n, args)));
             }
+            nodes.insert(name, Node { params, span, edges });
         }
-    }
-
-    /// Refuses polymorphic recursion in const-`Nat` arguments: inside a strongly connected
-    /// component of the machine instantiation graph every const argument must be a closed literal
-    /// or a lone parameter, so the set of instances reachable from any root is finite and
-    /// monomorphization terminates.
-    fn check_const_recursion(machines: &BTreeMap<&str, &MachineDecl>) -> Result<(), LangError> {
-        let mut edges: BTreeMap<&str, Vec<(&str, Vec<TypeExpr>)>> = BTreeMap::new();
-        for (&name, m) in machines {
-            let mut out = Vec::new();
-            instantiation_edges(m, &mut out);
-            out.retain(|(target, _)| machines.contains_key(target));
-            edges.insert(name, out);
-        }
-        let reaches = |from: &str, to: &str| -> bool {
+        let reachable = |from: &str| -> BTreeSet<&str> {
             let mut seen = BTreeSet::new();
-            let mut stack = vec![from];
+            let mut stack: Vec<&str> = vec![from];
             while let Some(cur) = stack.pop() {
-                if cur == to {
-                    return true;
-                }
-                if seen.insert(cur) {
-                    stack.extend(edges.get(cur).into_iter().flatten().map(|(t, _)| *t));
+                for (to, _) in nodes.get(cur).into_iter().flat_map(|n| &n.edges) {
+                    if nodes.contains_key(to) && seen.insert(*to) {
+                        stack.push(to);
+                    }
                 }
             }
-            false
+            seen
         };
-        for (&from, out) in &edges {
-            for (to, args) in out {
-                if !reaches(to, from) {
+        let reach: BTreeMap<&str, BTreeSet<&str>> =
+            nodes.keys().map(|n| (*n, reachable(n))).collect();
+        let cyclic = |a: &str, b: &str| reach[a].contains(b) && reach[b].contains(a);
+        for (&from, node) in &nodes {
+            if !machines.keys().any(|m| cyclic(from, m)) {
+                continue;
+            }
+            for (to, args) in &node.edges {
+                if !nodes.contains_key(to)
+                    || !cyclic(from, to)
+                    || args.iter().all(|a| closed_or_lone(a, &node.params, true))
+                {
                     continue;
                 }
-                for a in args {
-                    if let TypeExpr::ConstNat(e) = a {
-                        let lone_param = e.constant() == 0
-                            && e.terms().len() == 1
-                            && e.terms().values().all(|&c| c == 1);
-                        if e.is_lit().is_none() && !lone_param {
-                            return Err(refuse(
-                                "polymorphic-const-recursion",
-                                machines.get(from).map_or_else(Span::default, |m| m.span),
-                                format!(
-                                    "machine `{from}` recursively instantiates `{to}<{e}>`; const-`Nat` arguments on an instantiation cycle must be a literal or a lone parameter so monomorphization terminates"
-                                ),
-                            ));
-                        }
-                    }
-                }
+                return Err(refuse(
+                    "polymorphic-const-recursion",
+                    node.span,
+                    format!(
+                        "`{from}` recursively instantiates `{to}` with an argument built from its own parameters; on an instantiation cycle every generic argument must be closed or a lone parameter so monomorphization terminates"
+                    ),
+                ));
             }
         }
         Ok(())
@@ -3186,8 +3174,12 @@ mod v2 {
                         ),
                     ));
                 }
-                if target != module && !program.pub_decls.contains(&(Ns::LawGroup, u.name.clone()))
-                {
+                let exported = program
+                    .modules
+                    .iter()
+                    .find(|m| m.id == target)
+                    .is_some_and(|m| m.exports.contains(&(Ns::LawGroup, u.name.clone())));
+                if target != module && !exported {
                     return Err(refuse(
                         "private-import",
                         u.span,
@@ -3713,7 +3705,9 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             .iter()
             .find(|t| t.name == "batch")
             .expect("batch");
-        assert_eq!(batch.ty, TypeExpr::Named("Batch".into(), vec![nat(2)]));
+        assert_eq!(batch.ty, TypeExpr::Named("Batch".into(), vec![]));
+        let decl = mono.structs.iter().find(|s| s.name == "Batch").expect("Batch");
+        assert!(decl.type_params.is_empty(), "the const index is erased");
         assert_eq!(inst.rules.len(), zk.rules.len());
         assert_eq!(
             mono.refinements[0].impl_ty,
@@ -3946,7 +3940,7 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             (
                 "pub struct Digest",
                 "struct Digest",
-                "transparent-private-ref",
+                "private-in-public",
             ),
             (
                 "observes = { io_commit };",

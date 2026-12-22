@@ -39,6 +39,33 @@ fn assert_refused(label: &str, src: &str, expected_code: &str) {
     );
 }
 
+fn monomorphization_refusals() -> Vec<String> {
+    use kayo_dsl::lang::ast::{ConstNatExpr, TypeExpr};
+    use kayo_dsl::lang::instantiate::InstantiationSpec;
+
+    let nat = |n| TypeExpr::ConstNat(ConstNatExpr::lit(n).expect("literal"));
+    let open = TypeExpr::ConstNat(ConstNatExpr::var("K".to_owned()));
+    let generic = "machine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\n";
+    let bodies = [
+        (String::new(), InstantiationSpec::machine("Absent", vec![nat(1)])),
+        (String::new(), InstantiationSpec::machine("M", vec![])),
+        (String::new(), InstantiationSpec::machine("M", vec![open])),
+        ("struct M__1 { x: U8 }\n".to_owned(), InstantiationSpec::machine("M", vec![nat(1)])),
+    ];
+    bodies
+        .into_iter()
+        .map(|(extra, spec)| {
+            let program = parse_program(&format!("{generic}{extra}")).expect("parse");
+            let core = check_and_elaborate(&program).expect("elaborate");
+            core.instantiate(&[spec])
+                .expect_err("the request is refused")
+                .refusal_code()
+                .expect("refusal code")
+                .to_owned()
+        })
+        .collect()
+}
+
 /// Drive static refusal coverage directly from the authoritative `diagnostics.rs` registry.
 fn collect_compiler_refusal_codes() -> BTreeSet<String> {
     diagnostics::static_refusal_codes()
@@ -92,9 +119,16 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
     // 4. Dedicated compiler-refusals directory
     for (code, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
     {
+        assert!(
+            required.contains(&code),
+            "compiler-refusals/{code}.kayo is not named after a static code of DIAGNOSTIC_CATALOG; \
+             move it to corpus/compiler with an explicit `expect`"
+        );
         assert_refused(&code, &src, &code);
         covered.insert(code);
     }
+    // 5. Refusals of the monomorphization API, which no source file can trigger
+    covered.extend(monomorphization_refusals());
 
     let missing: Vec<&String> = required.difference(&covered).collect();
     assert!(

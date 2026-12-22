@@ -870,7 +870,8 @@ fn recover_healthy_top_items(src: &str, cst: &GrammarCstResult) -> Program {
         if [
             "pub ", "fn ", "partial ", "struct ", "linear ", "affine ", "enum ", "const ",
             "tapes ", "effect ", "law ", "mapping ", "tokens ", "grammar ", "machine ", "query ",
-            "test ", "import ",
+            "test ", "import ", "abi ", "refinement ", "law_group ", "relation ", "premise ",
+            "transparent ", "use ", "#[",
         ]
         .iter()
         .any(|kw| trimmed.starts_with(kw))
@@ -937,7 +938,19 @@ fn decl_kind_label_for_node(cst: &GrammarCstResult, node: NodeId) -> Option<&'st
         Some("KTopItem::Fn" | "KPubDecl::Fn" | "KFnDecl::Fn" | "KFnDecl::PartialFn") => Some("fn"),
         Some("KTopItem::TapesGroup" | "KPubDecl::TapesGroup") => Some("tapes"),
         Some("KTopItem::Effect" | "KPubDecl::Effect") => Some("effect"),
-        Some("KTopItem::Law" | "KPubDecl::Law" | "KLawDecl::Law") => Some("law"),
+        Some("KTopItem::Law" | "KPubDecl::Law") => cst
+            .arena
+            .node_children(node)
+            .iter()
+            .filter_map(|el| el.as_node())
+            .find_map(|child| decl_kind_label_for_node(cst, child))
+            .or(Some("law")),
+        Some("KLawDecl::Law" | "KLawDecl::LawUsing") => Some("law"),
+        Some("KLawDecl::Premise") => Some("premise"),
+        Some("KTopItem::Abi") => Some("abi"),
+        Some("KTopItem::Refinement") => Some("refinement"),
+        Some("KTopItem::LawGroup") => Some("law_group"),
+        Some("KTopItem::Relation") => Some("relation"),
         Some("KTopItem::Mapping" | "KPubDecl::Mapping") => Some("mapping"),
         Some("KTopItem::TokensGroup" | "KPubDecl::TokensGroup") => Some("tokens"),
         Some("KTopItem::Grammar" | "KPubDecl::Grammar") => Some("grammar"),
@@ -1011,10 +1024,16 @@ fn extract_symbols_from_error_tokens(
         let trimmed = line.trim_start();
         let lead_ws = line.len() - trimmed.len();
         let after_pub = trimmed.strip_prefix("pub ").map_or(trimmed, str::trim_start);
-        let after_partial = after_pub.strip_prefix("partial ").map_or(after_pub, str::trim_start);
+        let after_transparent = after_pub
+            .strip_prefix("transparent ")
+            .map_or(after_pub, str::trim_start);
+        let after_partial = after_transparent
+            .strip_prefix("partial ")
+            .map_or(after_transparent, str::trim_start);
         for kw in [
             "fn", "struct", "enum", "const", "tapes", "effect", "law", "mapping", "tokens",
-            "grammar", "machine", "query", "test",
+            "grammar", "machine", "query", "test", "abi", "refinement", "law_group", "relation",
+            "premise",
         ] {
             if let Some(rest) = after_partial.strip_prefix(kw)
                 && rest.starts_with(char::is_whitespace)
@@ -1294,6 +1313,38 @@ mod tests {
         let snap2 = engine.update_document(uri, v2.to_owned());
         assert!(snap2.cutoff.early_cutoff_hit, "body edit must hit early cutoff: {:?}", snap2.cutoff);
         assert!(snap2.cutoff.semantic_changed.iter().any(|d| d.ends_with("::helper")));
+    }
+
+    #[test]
+    fn outline_labels_interface_and_refinement_items() {
+        let src = "pub abi Bus { fn step(x: Int) -> Int; }\n\
+                   refinement Ref: Impl => Spec { observes = { cycle }; }\n\
+                   law_group ring @ \"1.0.0\" { law add: forall x: Int. x == x; }\n\
+                   #[proof_only] relation near(a: Int, b: Int);\n\
+                   premise assumed: forall x: Int. x == x;\n\
+                   law plain: forall x: Int. x == x;\n\
+                   pub transparent fn id(x: Int) -> Int { x }\n";
+        let expected = [
+            ("Bus", "abi"),
+            ("Ref", "refinement"),
+            ("ring", "law_group"),
+            ("near", "relation"),
+            ("assumed", "premise"),
+            ("plain", "law"),
+            ("id", "fn"),
+        ];
+        for text in [src.to_owned(), format!("{src}fn broken( {{\n")] {
+            let mut engine = WorkspaceEngine::new();
+            let snapshot = engine.update_document("file:///v2.kayo", text);
+            let got: Vec<_> = snapshot
+                .symbols
+                .iter()
+                .map(|s| (s.name.as_str(), s.kind.as_str()))
+                .collect();
+            for item in expected {
+                assert!(got.contains(&item), "{item:?} missing in {got:?}");
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // Complete self-hosted static checker for `kayo-lang`.
-// Enforces all 34 static refusal guarantees: tape disjointness & readonly protection,
-// World-1/World-2 isolation, hook capabilities, refinement override/remove discipline,
+// Enforces the static refusal guarantees: tape disjointness & readonly protection,
+// World-1/World-2 isolation, hook capabilities, v2 `abi`/`refinement`/`law_group` rules,
 // exhaustiveness of `match` and `mapping`, `bits!` width sums, machine typestates &
 // terminal sts, `compose` encapsulation, cross-step typestate widening, and
 // transitive linear/affine resource checking.
@@ -64,7 +64,7 @@ import ast::{
     KUsingGroup,
     KVariantDecl
 };
-import eval_base::{re_is_valid_token_regex};
+import eval_base::{is_ident_str, re_is_valid_token_regex};
 import helpers::{
     KWidth,
     bit_binder_width,
@@ -83,7 +83,7 @@ import helpers::{
     type_list_vec
 };
 
-struct CheckedRule {
+pub struct CheckedRule {
     has_params: Bool,
     from_state: Option<Str>,
     to_states: List<Str>,
@@ -92,7 +92,7 @@ struct CheckedRule {
     param_tys: List<KType>,
 }
 
-struct CheckedMachine {
+pub struct CheckedMachine {
     tps: Map<Str, (Bool, KType)>,
     sts: List<Str>,
     terminals: Set<Str>,
@@ -108,6 +108,12 @@ pub struct CheckEnv {
     private_items: Map<Str, Bool>,
     type_params: Map<Str, List<Str>>,
     active_type_params: Set<Str>,
+    // Const `Nat` parameters in scope.
+    nat_params: Set<Str>,
+    // `decl.param` of every generic parameter that takes only types, and of every machine
+    // parameter that takes only a const `Nat`.
+    type_kinds: Set<Str>,
+    nat_kinds: Set<Str>,
     resource_floor: Option<Str>,
     struct_kinds: Map<Str, Str>,
     struct_fields: Map<Str, List<KFieldDecl>>,
@@ -145,6 +151,9 @@ fn empty_check_env() -> CheckEnv {
         private_items: Map::empty(),
         type_params: Map::empty(),
         active_type_params: Set::empty(),
+        nat_params: Set::empty(),
+        type_kinds: Set::empty(),
+        nat_kinds: Set::empty(),
         resource_floor: Option::None,
         struct_kinds: Map::empty(),
         struct_fields: Map::empty(),
@@ -278,6 +287,10 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
             };
             let params = match item {
                 KTopItem::Struct(n, KOptTypeParams::Some(ids), _) | KTopItem::LinearStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::AffineStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::Enum(n, KOptTypeParams::Some(ids), _) => Map::insert(env2.type_params, n, id_list_vec(ids)),
+                KTopItem::Machine(md) => match v2_machine_sig(md).0 {
+                    [] => env2.type_params,
+                    ps => Map::insert(env2.type_params, v2_machine_name(md), List::map(ps, |p| v2_param_name(p))),
+                },
                 _ => env2.type_params,
             };
             let locals = match item {
@@ -1599,12 +1612,95 @@ fn with_type_params(tps: KOptTypeParams, env: CheckEnv) -> CheckEnv {
     }
 }
 
+partial fn kind_mark(t: KType, decl: Str, params: List<Str>, arity: Map<Str, List<Str>>, kinds: Set<Str>) -> Set<Str> {
+    match t {
+        KType::Named(p) => if list_contains_str(params, p) {
+            Set::insert(kinds, decl ++ "." ++ p)
+        } else {
+            kinds
+        },
+        KType::Generic(n, args) => kind_mark_args(type_list_vec(args), Map::get(arity, n), n, decl, params, arity, kinds),
+        KType::Tuple(a, args) => List::fold(type_list_vec(args), kind_mark(a, decl, params, arity, kinds), |k, x| kind_mark(x, decl, params, arity, k)),
+        _ => kinds,
+    }
+}
+
+partial fn kind_mark_args(args: List<KType>, declared: Option<List<Str>>, n: Str, decl: Str, params: List<Str>, arity: Map<Str, List<Str>>, kinds: Set<Str>) -> Set<Str> {
+    match args {
+        [] => kinds,
+        [a, rest @ ..] => {
+            let (takes_type, tail) = match declared {
+                Option::Some([q, qs @ ..]) => (Set::contains(kinds, n ++ "." ++ q), Option::Some(qs)),
+                _ => (true, declared),
+            };
+            let index = match a {
+                KType::Named(p) => !takes_type && list_contains_str(params, p),
+                _ => false,
+            };
+            kind_mark_args(rest, tail, n, decl, params, arity, if index {
+                kinds
+            } else {
+                kind_mark(a, decl, params, arity, kinds)
+            })
+        },
+    }
+}
+
+partial fn infer_kinds(decls: List<(Str, List<Str>, List<KType>)>, arity: Map<Str, List<Str>>, kinds: Set<Str>) -> Set<Str> {
+    let next = List::fold(decls, kinds, |k, d| List::fold(d.2, k, |k2, t| kind_mark(t, d.0, d.1, arity, k2)));
+    if next == kinds {
+        kinds
+    } else {
+        infer_kinds(decls, arity, next)
+    }
+}
+
+// Kinds of the generic parameters declared by `items`.
+fn with_kinds(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
+    let (types, nats) = List::fold(items, (env.type_kinds, env.nat_kinds), |acc, it| match it {
+        KTopItem::Machine(md) => List::fold(v2_machine_sig(md).0, acc, |a, p| match p {
+            KGenericParam::ConstNat(x) => (a.0, Set::insert(a.1, v2_machine_name(md) ++ "." ++ x)),
+            _ => (Set::insert(a.0, v2_machine_name(md) ++ "." ++ v2_param_name(p)), a.1),
+        }),
+        _ => acc,
+    });
+    let decls = List::filter_map(items, |it| match it {
+        KTopItem::Struct(n, KOptTypeParams::Some(ids), _) | KTopItem::LinearStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::AffineStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::Enum(n, KOptTypeParams::Some(ids), _) => Option::Some((n, id_list_vec(ids), v2_interface(it).1)),
+        _ => Option::None,
+    });
+    new CheckEnv { ..env, type_kinds: infer_kinds(decls, env.type_params, types), nat_kinds: nats }
+}
+
+// Arguments of the generic declaration `n`, each checked against the kind of its parameter.
+partial fn visible_args(n: Str, params: List<Str>, args: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
+    match (params, args) {
+        ([p, ps @ ..], [a, rest @ ..]) => {
+            let key = n ++ "." ++ p;
+            let _ = (if v2_is_nat_form(a, env.nat_params) {
+                if !Set::contains(env.type_kinds, key) && v2_is_nat_arg(a, env.nat_params) {
+                    Result::Ok(())
+                } else {
+                    Result::Err("type-mismatch")
+                }
+            } else if Set::contains(env.nat_kinds, key) {
+                Result::Err("type-mismatch")
+            } else {
+                visible_types([a], env)
+            })?;
+            visible_args(n, ps, rest, env)
+        },
+        _ => Result::Ok(()),
+    }
+}
+
 partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
     match ts {
         [] => Result::Ok(()),
         [t, rest @ ..] => {
             let _ = (match t {
-                KType::Named(n) => if Set::contains(env.active_type_params, n) || n == "Span" {
+                KType::Named(n) => if Set::contains(env.nat_params, n) {
+                    Result::Err("type-mismatch")
+                } else if Set::contains(env.active_type_params, n) || n == "Span" {
                     Result::Ok(())
                 } else if Map::contains(env.struct_fields, n) || Map::contains(env.enums, n) {
                     let _ = visible_item("type:" ++ n, env)?;
@@ -1616,14 +1712,21 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
                 } else if Set::contains(env.hooks, n) {
                     visible_item("hook:" ++ n, env)
                 } else if Set::contains(env.declared_machines, n) {
-                    visible_item("machine:" ++ n, env)
+                    let _ = visible_item("machine:" ++ n, env)?;
+                    if Map::contains(env.type_params, n) {
+                        Result::Err("type-mismatch")
+                    } else {
+                        Result::Ok(())
+                    }
                 } else {
                     Result::Err("type-mismatch")
                 },
                 KType::Generic("Pool", args) => match type_list_vec(args) {
                     [KType::Named(m)] => {
                         let _ = visible_item("machine:" ++ m, env)?;
-                        if Set::contains(env.declared_machines, m) {
+                        if Set::contains(env.declared_machines, m) && Map::contains(env.type_params, m) {
+                            Result::Err("type-mismatch")
+                        } else if Set::contains(env.declared_machines, m) {
                             Result::Ok(())
                         } else {
                             Result::Err("unknown-pool-machine")
@@ -1634,7 +1737,9 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
                 KType::Generic("Trace", args) => match type_list_vec(args) {
                     [KType::Named(m)] => {
                         let _ = visible_item("machine:" ++ m, env)?;
-                        if Set::contains(env.declared_machines, m) {
+                        if Set::contains(env.declared_machines, m) && Map::contains(env.type_params, m) {
+                            Result::Err("type-mismatch")
+                        } else if Set::contains(env.declared_machines, m) {
                             Result::Ok(())
                         } else {
                             Result::Err("type-mismatch")
@@ -1662,13 +1767,21 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
                         if arity != List::len(Map::get_or(env.type_params, n, [])) {
                             Result::Err("type-mismatch")
                         } else {
-                            visible_types(arg_list, env)
+                            visible_args(n, Map::get_or(env.type_params, n, []), arg_list, env)
+                        }
+                    } else if Set::contains(env.declared_machines, n) {
+                        let _ = visible_item("machine:" ++ n, env)?;
+                        if arity == 0 || arity != List::len(Map::get_or(env.type_params, n, [])) {
+                            Result::Err("type-mismatch")
+                        } else {
+                            visible_args(n, Map::get_or(env.type_params, n, []), arg_list, env)
                         }
                     } else {
                         Result::Err("type-mismatch")
                     }
                 },
                 KType::Tuple(a, args) => visible_types(List::concat([a], type_list_vec(args)), env),
+                KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => Result::Err("type-mismatch"),
                 _ => Result::Ok(()),
             })?;
             visible_types(rest, env)
@@ -2283,7 +2396,7 @@ fn check_receiver(a: KExpr, method: Str, args: List<KExpr>, env: CheckEnv) -> Re
 }
 
 fn check_machine_init_fields(mname: Str, fs: List<KFieldInit>, env: CheckEnv) -> Result<Unit, Str> {
-    if !Set::contains(env.declared_machines, mname) {
+    if !Set::contains(env.declared_machines, mname) || Map::contains(env.type_params, mname) {
         Result::Err("type-mismatch")
     } else {
         match Map::get(env.machines, mname) {
@@ -2346,6 +2459,15 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                     check_arguments(es, [KType::Bool], env)
                 } else if f == "span_of" {
                     check_arguments(es, [KType::Any], env)
+                } else if f == "undef" {
+                    match es {
+                        [KExpr::StrLit(label)] => if is_ident_str(Str::unescape_lit(label)) {
+                            Result::Ok(())
+                        } else {
+                            Result::Err("type-mismatch")
+                        },
+                        _ => Result::Err("type-mismatch"),
+                    }
                 } else {
                     match Map::get(env.fn_args, f) {
                         Option::Some(types) => check_arguments(es, types, env),
@@ -3231,6 +3353,7 @@ pub partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str,
         },
         KExpr::QualPath(s, _) => Option::Some(constructed_type(s, Map::empty(), env)),
         KExpr::Call("assert", _) => Option::Some(KType::Unit),
+        KExpr::Call("undef", _) => Option::Some(KType::Any),
         KExpr::Call(f, args) => match (Map::get(env.fns_ret, f), Map::get(env.generic_fns, f)) {
             (Option::Some(ret), Option::Some((names, formals))) => {
                 let actuals = List::map(args, |a| component_type(infer_simple_expr_type(a, env, var_tys, cur_tapes)));
@@ -4253,7 +4376,13 @@ fn check_machine_rules(
     }
 }
 
-fn check_machine_decl(md: KMachineDecl, env: CheckEnv) -> Result<CheckEnv, Str> {
+fn with_machine_generics(md: KMachineDecl, env: CheckEnv) -> CheckEnv {
+    let (ps, _) = v2_machine_sig(md);
+    new CheckEnv { ..env, active_type_params: List::fold(ps, env.active_type_params, |s, p| Set::insert(s, v2_param_name(p))), nat_params: v2_const_params(ps) }
+}
+
+fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<CheckEnv, Str> {
+    let env = with_machine_generics(md, outer);
     match md {
         KMachineDecl::Machine(_, mname, opt_hooks, opt_emits, items) | KMachineDecl::Typed(_, mname, _, opt_hooks, opt_emits, items) => {
             let _ = (match opt_emits {
@@ -4283,7 +4412,7 @@ fn check_machine_decl(md: KMachineDecl, env: CheckEnv) -> Result<CheckEnv, Str> 
             let (rules, rule_decls) = check_machine_rules(mname, items, tape_scope(tps, env), tps, sts, terms, has_emits, allowed_hooks, Map::empty(), [])?;
             let _ = check_hier_machine(tps, sts, rule_decls, env)?;
             let cm = new CheckedMachine { tps: tps, sts: sts, terminals: terms, rules: rules, rule_decls: rule_decls, has_emits: has_emits, hooks: allowed_hooks };
-            Result::Ok(new CheckEnv { ..env, machines: Map::insert(env.machines, mname, cm) })
+            Result::Ok(new CheckEnv { ..outer, machines: Map::insert(env.machines, mname, cm) })
         },
     }
 }
@@ -5583,7 +5712,7 @@ fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
     let keys = List::fold(items, [], |acc, item| List::concat(acc, private_keys(item)));
     let callables = List::concat(prefixed_names(keys, "fn:", "query:", "law:"), prefixed_names(keys, "relation:", "relation:", "relation:"));
     let type_like = List::concat(prefixed_names(keys, "type:", "machine:", "hook:"), prefixed_names(keys, "abi:", "abi:", "abi:"));
-    if has_dup_str(callables, Set::insert(Set::empty(), "span_of")) || has_dup_str(type_like, Set::empty()) || list_contains_str(List::filter_map(items, |it| top_item_name(it)), "span_of") {
+    if has_dup_str(callables, Set::insert(Set::insert(Set::empty(), "span_of"), "undef")) || has_dup_str(type_like, Set::empty()) || List::fold(List::filter_map(items, |it| top_item_name(it)), false, |acc, n| acc || n == "span_of" || n == "undef") {
         Result::Err("duplicate-declaration")
     } else {
         Result::Ok(())
@@ -5619,7 +5748,7 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
             let shared = List::fold(mods, empty_check_env(), |acc, m| match m {
                 (other_name, other) => {
                     let other_items = strip_pub(program_items(other));
-                    let acc1 = collect_decls(other_items, acc);
+                    let acc1 = with_kinds(other_items, collect_decls(other_items, acc));
                     if other_name == name {
                         acc1
                     } else {
@@ -5814,12 +5943,57 @@ partial fn v2_fn_names(attrs: List<KAttr>, req: Option<KExpr>, body: KBlock, bou
     v2_block_names(body, bound, a1)
 }
 
-// Names referenced by executable code: `fn`, `const`, `query` and machine `rule` bodies.
+partial fn v2_call_args_names(a: KOptCallArgs, acc: Set<Str>) -> Set<Str> {
+    match a {
+        KOptCallArgs::None => acc,
+        KOptCallArgs::Some(es) => v2_exprs_names(es, Set::empty(), acc),
+    }
+}
+
+fn v2_stmts_block(stmts: List<KStmt>) -> KBlock {
+    match stmts {
+        [] => KBlock::Empty,
+        [st, rest @ ..] => KBlock::StmtSeq(st, v2_stmts_block(rest)),
+    }
+}
+
+partial fn v2_grammar_rhs_names(rhs: KGrammarRhs, acc: Set<Str>) -> Set<Str> {
+    match rhs {
+        KGrammarRhs::Guarded(inner, stmts) => v2_block_names(v2_stmts_block(stmts), Set::empty(), v2_grammar_rhs_names(inner, acc)),
+        _ => acc,
+    }
+}
+
+partial fn v2_grammar_syms_names(syms: List<KGrammarSym>, rhs: KGrammarRhs, acc: Set<Str>) -> Set<Str> {
+    List::fold(syms, v2_grammar_rhs_names(rhs, acc), |s, sym| match sym {
+        KGrammarSym::TypedCall(_, _, args) => v2_exprs_names(args, Set::empty(), s),
+        KGrammarSym::ByteRead(_, _, _, args) => v2_call_args_names(args, s),
+        _ => s,
+    })
+}
+
+partial fn v2_grammar_names(ds: List<KGrammarItemDecl>, acc: Set<Str>) -> Set<Str> {
+    List::fold(ds, acc, |s, d| match d {
+        KGrammarItemDecl::RuleEmpty(rhs) => v2_grammar_rhs_names(rhs, s),
+        KGrammarItemDecl::RuleLead(sym, syms, rhs) => v2_grammar_syms_names(List::concat([sym], syms), rhs, s),
+        KGrammarItemDecl::IdentRule(_, tail) => match tail {
+            KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) | KGrammarIdentTail::ParamNonTermBlock(_, _, sub) => v2_grammar_names(sub, s),
+            KGrammarIdentTail::TypedCallRule(_, args, syms, rhs) => v2_grammar_syms_names(syms, rhs, v2_exprs_names(args, Set::empty(), s)),
+            KGrammarIdentTail::ByteReadRule(_, _, args, syms, rhs) => v2_grammar_syms_names(syms, rhs, v2_call_args_names(args, s)),
+            KGrammarIdentTail::TokVariantRule(_, _, syms, rhs) | KGrammarIdentTail::TypedSep0Rule(_, _, syms, rhs) | KGrammarIdentTail::TypedSep1Rule(_, _, syms, rhs) | KGrammarIdentTail::TypedSep0TrailingRule(_, _, syms, rhs) | KGrammarIdentTail::TypedSep1TrailingRule(_, _, syms, rhs) => v2_grammar_syms_names(syms, rhs, s),
+            KGrammarIdentTail::TokCapRule(_, syms, rhs) | KGrammarIdentTail::TypedOneRule(_, syms, rhs) | KGrammarIdentTail::TypedOptRule(_, syms, rhs) | KGrammarIdentTail::TypedMany0Rule(_, syms, rhs) | KGrammarIdentTail::TypedMany1Rule(_, syms, rhs) | KGrammarIdentTail::NonTermRule(syms, rhs) => v2_grammar_syms_names(syms, rhs, s),
+        },
+        _ => s,
+    })
+}
+
+// Names referenced by executable code: `fn`, `const`, `query`, `grammar` and machine `rule` bodies.
 partial fn v2_exec_names(item: KTopItem) -> Set<Str> {
     match item {
         KTopItem::Fn(KFnDecl::Fn(attrs, _, _, _, _, req, body) | KFnDecl::TransparentFn(attrs, _, _, _, _, req, body) | KFnDecl::PartialFn(attrs, _, _, _, _, req, body) | KFnDecl::TransparentPartialFn(attrs, _, _, _, _, req, body)) => v2_fn_names(attrs, req, body, Set::empty(), Set::empty()),
         KTopItem::Const(_, _, v) => v2_expr_names(v, Set::empty(), Set::empty()),
         KTopItem::Query(_, _, _, body) => v2_block_names(body, Set::empty(), Set::empty()),
+        KTopItem::Grammar(_, _, _, ds) => v2_grammar_names(ds, Set::empty()),
         KTopItem::Machine(KMachineDecl::Machine(_, _, _, _, mitems) | KMachineDecl::Typed(_, _, _, _, _, mitems)) => List::fold(mitems, Set::empty(), |s, mi| match mi {
             KMachineItem::Rule(r) => v2_rule_names(r, s),
             _ => s,
@@ -5857,6 +6031,49 @@ fn v2_relation_hit(names: Set<Str>, rels: List<(Str, Bool)>) -> Result<Unit, Str
             Result::Err("relation-in-exec")
         }
     })
+}
+
+partial fn v2_law_names(l: KLawDecl) -> Set<Str> {
+    let (KLawDecl::Law(_, b) | KLawDecl::LawUsing(_, b, _) | KLawDecl::Premise(_, b, _)) = l;
+    match b {
+        KLawBody::Expr(e) => v2_expr_names(e, Set::empty(), Set::empty()),
+        KLawBody::ForallSlice(_, _, _, e) => v2_expr_names(e, Set::empty(), Set::empty()),
+        KLawBody::ForallVals(ps, e) => v2_expr_names(e, bind_params_names_set(ps, Set::empty()), Set::empty()),
+    }
+}
+
+fn v2_all_laws(items: List<KTopItem>) -> List<KLawDecl> {
+    List::fold(items, [], |acc, it| match it {
+        KTopItem::Law(l) => List::push(acc, l),
+        KTopItem::LawGroup(_, _, ls) => List::concat(acc, ls),
+        KTopItem::Abi(_, _, its) => List::concat(acc, List::filter_map(its, |ai| match ai {
+            KAbiItem::Law(l) => Option::Some(l),
+            _ => Option::None,
+        })),
+        KTopItem::Effect(_, hs) => List::concat(acc, List::filter_map(hs, |h| match h {
+            KHookItem::Law(l) => Option::Some(l),
+            _ => Option::None,
+        })),
+        _ => acc,
+    })
+}
+
+// `rels` extended with every law that evaluates one of them, directly or through another law.
+partial fn v2_relational(laws: List<(Str, Set<Str>)>, rels: List<(Str, Bool)>) -> List<(Str, Bool)> {
+    let next = List::fold(laws, rels, |acc, l| if List::fold(acc, false, |found, r| found || r.0 == l.0) {
+        acc
+    } else {
+        List::fold(rels, (false, acc), |st, r| if !st.0 && Set::contains(l.1, r.0) {
+            (true, List::push(st.1, (l.0, r.1)))
+        } else {
+            st
+        }).1
+    });
+    if List::len(next) == List::len(rels) {
+        rels
+    } else {
+        v2_relational(laws, next)
+    }
 }
 
 // A `relation` may only appear in `refinement` `map`, `law` and `premise` bodies.
@@ -6412,16 +6629,202 @@ fn v2_check_laws(laws: List<KLawDecl>, scope: Map<Str, (Str, List<Str>)>) -> Res
     })
 }
 
+fn v2_param_types(ps: List<KParam>, acc: List<KType>) -> List<KType> {
+    List::concat(acc, all_params(ps))
+}
+
+fn v2_opt_type(t: Option<KType>, acc: List<KType>) -> List<KType> {
+    match t {
+        Option::Some(x) => List::push(acc, x),
+        Option::None => acc,
+    }
+}
+
+fn v2_field_types(fs: List<KFieldDecl>) -> List<KType> {
+    List::map(fs, |f| match f {
+        KFieldDecl::Field(_, t) => t,
+    })
+}
+
+fn v2_variant_types(vs: List<KVariantDecl>, acc: List<KType>) -> List<KType> {
+    List::fold(vs, acc, |s, v| match v {
+        KVariantDecl::Tuple(_, ts) | KVariantDecl::TermTuple(_, ts) => List::concat(s, type_list_vec(ts)),
+        KVariantDecl::Struct(_, fs) | KVariantDecl::TermStruct(_, fs) => List::concat(s, v2_field_types(fs)),
+        KVariantDecl::Unit(_) | KVariantDecl::TermUnit(_) => s,
+    })
+}
+
+// Every type written in the header, tapes, states and rule signatures of a machine.
+fn v2_machine_types(md: KMachineDecl) -> List<KType> {
+    let (event, mitems) = v2_machine_parts(md);
+    let a0 = v2_opt_type(v2_machine_sig(md).1, match event {
+        Option::Some(e) => [KType::Named(e)],
+        Option::None => [],
+    });
+    List::fold(mitems, a0, |acc, mi| match mi {
+        KMachineItem::Tapes(ts) => List::concat(acc, List::filter_map(ts, |t| match t {
+            KTapeDecl::Rw(_, ty) | KTapeDecl::Ro(_, ty) => Option::Some(ty),
+            KTapeDecl::Spread(_) => Option::None,
+        })),
+        KMachineItem::States(vs) => v2_variant_types(vs, acc),
+        KMachineItem::Rule(KRuleDecl::Rule(_, ops, oret, _, _)) => v2_opt_type(oret, v2_param_types(rule_params_vec(ops), acc)),
+    })
+}
+
+fn v2_type_param_names(tps: KOptTypeParams) -> List<Str> {
+    match tps {
+        KOptTypeParams::Some(ids) => id_list_vec(ids),
+        KOptTypeParams::None => [],
+    }
+}
+
+// `(generic parameters, types)` of the interface a declaration shows to its importers.
+fn v2_interface(item: KTopItem) -> (List<Str>, List<KType>) {
+    match item {
+        KTopItem::Struct(_, tps, fs) | KTopItem::LinearStruct(_, tps, fs) | KTopItem::AffineStruct(_, tps, fs) => (v2_type_param_names(tps), v2_field_types(fs)),
+        KTopItem::Enum(_, tps, vs) => (v2_type_param_names(tps), v2_variant_types(vs, [])),
+        KTopItem::Fn(KFnDecl::Fn(_, _, tps, ps, rt, _, _) | KFnDecl::TransparentFn(_, _, tps, ps, rt, _, _) | KFnDecl::PartialFn(_, _, tps, ps, rt, _, _) | KFnDecl::TransparentPartialFn(_, _, tps, ps, rt, _, _)) => (v2_type_param_names(tps), v2_param_types(ps, [rt])),
+        KTopItem::Query(_, ps, rt, _) => ([], v2_param_types(ps, [rt])),
+        KTopItem::Const(_, t, _) => ([], [t]),
+        KTopItem::Relation(_, _, ps) => ([], v2_param_types(ps, [])),
+        KTopItem::Machine(md) => (List::map(v2_machine_sig(md).0, |p| v2_param_name(p)), v2_machine_types(md)),
+        KTopItem::Abi(_, g, its) => (List::map(v2_generic_params(g), |p| v2_param_name(p)), List::fold(its, [], |acc, it| match it {
+            KAbiItem::FnSig(_, ps, rt) => List::push(v2_param_types(ps, acc), rt),
+            KAbiItem::RuleSig(_, ps, ort) => v2_opt_type(ort, v2_param_types(ps, acc)),
+            KAbiItem::Law(_) => acc,
+        })),
+        KTopItem::Effect(_, hs) => ([], List::fold(hs, [], |acc, h| match h {
+            KHookItem::FnSig(_, _, ps, rt) => List::push(v2_param_types(ps, acc), rt),
+            KHookItem::Law(_) => acc,
+        })),
+        _ => ([], []),
+    }
+}
+
+// A `pub` signature only names `pub` types, machines and `abi`s.
+fn v2_check_public(pub_items: List<KTopItem>) -> Result<Unit, Str> {
+    let private = List::filter_map(pub_items, |it| match it {
+        KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) | KTopItem::Abi(n, _, _) => Option::Some(n),
+        KTopItem::Machine(md) => Option::Some(v2_machine_name(md)),
+        _ => Option::None,
+    });
+    List::fold(pub_items, Result::Ok(()), |prev, it| {
+        let _ = prev?;
+        match it {
+            KTopItem::Pub(inner) => {
+                let (generics, types) = v2_interface(inner);
+                let named = List::fold(types, Set::empty(), |s, t| v2_type_names(t, s));
+                if List::fold(private, false, |bad, n| bad || (Set::contains(named, n) && !list_contains_str(generics, n))) {
+                    Result::Err("private-in-public")
+                } else {
+                    Result::Ok(())
+                }
+            },
+            _ => Result::Ok(()),
+        }
+    })
+}
+
+partial fn v2_type_apps(t: KType, acc: List<(Str, List<KType>)>) -> List<(Str, List<KType>)> {
+    match t {
+        KType::Named(n) => List::push(acc, (n, [])),
+        KType::Generic(n, ts) => List::fold(type_list_vec(ts), List::push(acc, (n, type_list_vec(ts))), |s, x| v2_type_apps(x, s)),
+        KType::Tuple(a, ts) => List::fold(type_list_vec(ts), v2_type_apps(a, acc), |s, x| v2_type_apps(x, s)),
+        _ => acc,
+    }
+}
+
+// Instantiation graph: declaration -> `(is_machine, generic parameters, applied types)`.
+fn v2_inst_graph(items: List<KTopItem>) -> Map<Str, (Bool, List<Str>, List<(Str, List<KType>)>)> {
+    List::fold(items, Map::empty(), |g, it| {
+        let node = match it {
+            KTopItem::Machine(md) => Option::Some((v2_machine_name(md), true)),
+            KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) => Option::Some((n, false)),
+            _ => Option::None,
+        };
+        match node {
+            Option::None => g,
+            Option::Some((n, is_machine)) => {
+                let (generics, types) = v2_interface(it);
+                Map::insert(g, n, (is_machine, generics, List::fold(types, [], |acc, t| v2_type_apps(t, acc))))
+            },
+        }
+    })
+}
+
+partial fn v2_reach(todo: List<Str>, g: Map<Str, (Bool, List<Str>, List<(Str, List<KType>)>)>, seen: Set<Str>) -> Set<Str> {
+    match todo {
+        [] => seen,
+        [n, rest @ ..] => {
+            let next = List::filter_map(Map::get_or(g, n, (false, [], [])).2, |e| if Map::contains(g, e.0) && !Set::contains(seen, e.0) {
+                Option::Some(e.0)
+            } else {
+                Option::None
+            });
+            v2_reach(List::concat(rest, next), g, List::fold(next, seen, |s, x| Set::insert(s, x)))
+        },
+    }
+}
+
+fn v2_mentions(t: KType, params: List<Str>) -> Bool {
+    let names = v2_type_names(t, Set::empty());
+    List::fold(params, false, |found, p| found || Set::contains(names, p))
+}
+
+// On an instantiation cycle through a machine every argument is closed or a lone parameter.
+fn v2_check_recursion(items: List<KTopItem>) -> Result<Unit, Str> {
+    let generic = List::fold(items, false, |found, it| found || (match it {
+        KTopItem::Machine(md) => List::len(v2_machine_sig(md).0) != 0,
+        _ => false,
+    }));
+    if !generic {
+        Result::Ok(())
+    } else {
+        let g = v2_inst_graph(items);
+        let names = List::filter_map(items, |it| match it {
+            KTopItem::Machine(md) => Option::Some(v2_machine_name(md)),
+            KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) => Option::Some(n),
+            _ => Option::None,
+        });
+        let reach = List::fold(names, Map::empty(), |m, n| Map::insert(m, n, v2_reach([n], g, Set::empty())));
+        let cyclic = List::fold(names, Map::empty(), |m, a| Map::insert(m, a, List::fold(names, Set::empty(), |s, b| if Set::contains(Map::get_or(reach, a, Set::empty()), b) && Set::contains(Map::get_or(reach, b, Set::empty()), a) {
+            Set::insert(s, b)
+        } else {
+            s
+        })));
+        List::fold(names, Result::Ok(()), |prev, a| {
+            let _ = prev?;
+            let (_, params, edges) = Map::get_or(g, a, (false, [], []));
+            let peers = Map::get_or(cyclic, a, Set::empty());
+            let through_machine = List::fold(names, false, |found, b| found || Set::contains(peers, b) && Map::get_or(g, b, (false, [], [])).0);
+            let grows = List::fold(edges, false, |bad, e| bad || (Set::contains(peers, e.0) && List::fold(e.1, false, |b2, arg| b2 || (match arg {
+                KType::Named(_) => false,
+                _ => v2_mentions(arg, params),
+            }))));
+            if through_machine && grows {
+                Result::Err("polymorphic-const-recursion")
+            } else {
+                Result::Ok(())
+            }
+        })
+    }
+}
+
 // v2 checks of module `name`; `all` holds the declarations of every module and `mods` the modules.
 fn check_v2_module(name: Str, prog: KProgram, all: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     let KProgram::Program(pub_items, tests) = prog;
+    let _ = v2_check_public(pub_items)?;
     if !v2_present(all) {
         Result::Ok(())
     } else {
         let items = strip_pub(pub_items);
         let d = v2_decls(all);
         let _ = v2_check_transparent(pub_items)?;
-        let _ = v2_check_relations(items, tests, d.rel_flags)?;
+        let _ = v2_check_relations(items, tests, if List::len(d.rel_flags) == 0 {
+            []
+        } else {
+            v2_relational(List::map(v2_all_laws(all), |l| (v2_law_name(l), v2_law_names(l))), d.rel_flags)
+        })?;
         let _ = List::fold(items, Result::Ok(()), |prev, it| {
             let _ = prev?;
             match it {
@@ -6429,6 +6832,7 @@ fn check_v2_module(name: Str, prog: KProgram, all: List<KTopItem>, mods: List<(S
                 _ => Result::Ok(()),
             }
         })?;
+        let _ = v2_check_recursion(all)?;
         let scope = v2_law_group_scope(name, pub_items, mods)?;
         List::fold(items, Result::Ok(()), |prev, it| {
             let _ = prev?;
@@ -7797,7 +8201,7 @@ fn check_items(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
     match prog {
         KProgram::Program(pub_items, tests) => {
             let items = strip_pub(pub_items);
-            let env0 = collect_decls(items, initial);
+            let env0 = with_kinds(items, collect_decls(items, initial));
             let mtapes = build_all_machine_tapes(items, initial);
             let _ = resolve_top_items_names(items, env0, mtapes)?;
             let _ = resolve_tests_names(tests, env0)?;

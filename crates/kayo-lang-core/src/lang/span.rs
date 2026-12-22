@@ -221,6 +221,26 @@ impl LangError {
         }
     }
 
+    /// Rewrites every human-readable text of a parse or refusal error.
+    #[must_use]
+    pub(crate) fn map_message(mut self, f: impl Fn(&str) -> String) -> Self {
+        if let Self::Parse { message, .. } | Self::Refusal { message, .. } = &mut self {
+            *message = f(message);
+        }
+        if let Some(ctx) = self.context_mut() {
+            for text in ctx
+                .labels
+                .iter_mut()
+                .map(|l| &mut l.message)
+                .chain(&mut ctx.notes)
+                .chain(&mut ctx.help)
+            {
+                *text = f(text);
+            }
+        }
+        self
+    }
+
     /// Attach a source path and source text if none has been attached yet.
     #[must_use]
     pub fn with_source(mut self, path: impl Into<String>, text: impl Into<String>) -> Self {

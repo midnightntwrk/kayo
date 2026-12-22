@@ -20,11 +20,11 @@
       "name": "meta.attribute.kayolang"
     },
     {
-      "match": "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|refines|emits|rule|run|override|remove|where|requires|let|emit|discard|effect|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|new|is|test|assert|handle|with)\\b|bits!",
+      "match": "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|transparent|tapes|states|terminal|readonly|machine|emits|rule|run|where|requires|let|emit|discard|effect|abi|refinement|law_group|premise|relation|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|new|is|test|assert|handle|with)\\b|bits!",
       "name": "keyword.control.kayolang"
     },
     {
-      "match": "\\b(Bool|Bytes|Int|Str|Unit|_|affine|const|decreases|discard|effect|else|emit|emits|enum|exists|false|fn|forall|grammar|handle|if|import|in|init|is|law|left|let|linear|machine|mapping|match|new|non_assoc|override|partial|precedence|pub|query|readonly|refines|remove|requires|right|rule|run|states|struct|tapes|terminal|test|token|tokens|true|where|with)\\b",
+      "match": "\\b(Bool|Bytes|F32|F64|I64|Int|Nat|Str|U16|U256|U32|U64|U8|Unit|_|abi|affine|allow_undef|const|decreases|discard|effect|else|emit|emits|enum|except|exists|false|fn|forall|format|grammar|handle|if|import|in|init|is|law|law_group|left|let|linear|machine|map|mapping|match|new|non_assoc|observes|partial|precedence|premise|pub|query|readonly|refinement|relation|requires|right|rule|run|states|struct|tapes|terminal|test|token|tokens|transparent|true|use|using|where|with)\\b",
       "name": "keyword.control.kayolang"
     },
     {
@@ -32,7 +32,7 @@
       "name": "constant.language.kayolang"
     },
     {
-      "match": "\\b(?:Unit|Bool|U8|U16|U32|U64|I64|U256|Int|Str|Bytes|Option|Result|List|Map|Set|Pool|Trace)\\b",
+      "match": "\\b(?:Unit|Bool|U8|U16|U32|U64|I64|U256|F32|F64|Int|Str|Bytes|Option|Result|List|Map|Set|Pool|Trace)\\b",
       "name": "entity.name.type.kayolang"
     },
     {
@@ -44,15 +44,23 @@
       "name": "constant.numeric.hex.kayolang"
     },
     {
+      "match": "\\b(?:[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?(?:f32|f64)?)\\b",
+      "name": "constant.numeric.kayolang"
+    },
+    {
       "match": "\\b(?:[0-9][0-9_]*)\\b",
       "name": "constant.numeric.kayolang"
     },
     {
-      "match": "==>|<->|=>|->|\\|>|::|\\.\\.|\\+\\+|&&|\\|\\||<<|>>|<=|>=|==|!=|[@?!+\\-*/%&|^<>=]",
+      "match": "\\b(?:[0-9][0-9_]*)\\b",
+      "name": "constant.numeric.kayolang"
+    },
+    {
+      "match": "==>|<->|=>|->|\\|>|::|\\.\\.|\\+\\+|&&|\\|\\||<<|<=|>=|==|!=|[@?!+\\-*/%&|^<>=]",
       "name": "keyword.operator.kayolang"
     },
     {
-      "match": "bits!|U256|<->|==>|I64|U16|U32|U64|!=|&&|\\+\\+|->|\\.\\.|::|<<|<=|==|=>|>=|>>|U8|\\|>|\\|\\||!|#|%|&|\\*|\\+|-|\\.|/|:|<|=|>|\\?|@|\\^|\\|",
+      "match": "unconstrained<|bits!|<->|==>|!=|&&|\\+\\+|->|\\.\\.|::|<<|<=|==|=>|>=|>>|\\|>|\\|\\||!|#|%|&|\\*|\\+|-|\\.|/|:|<|=|>|\\?|@|\\^|\\|",
       "name": "keyword.operator.kayolang"
     },
     {

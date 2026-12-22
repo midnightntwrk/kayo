@@ -1541,3 +1541,179 @@ source = "enum Wrap<T> { Pair(T, Bool) } test t { let b: Wrap<U8> = Wrap::Pair(2
 [[case]]
 expect = "type-mismatch"
 source = "enum Wrap<T> { Record { value: T } } test t { let c: Wrap<U8> = Wrap::Record { value: 256 }; c }"
+
+[[case]]
+expect = "ok"
+source = "#[proof_only] relation r(a: U8, b: U8);\nrelation plain(a: U8);\nlaw uses: forall x: U8. r(x, x) ==> plain(x);"
+
+[[case]]
+expect = "proof-only-relation-in-exec"
+source = "#[proof_only] relation r(a: U8, b: U8);\nrelation plain(a: U8);\nlaw l: forall x: U8. r(x, x);\ntest t { l(1) }"
+
+[[case]]
+expect = "relation-in-exec"
+source = "#[proof_only] relation r(a: U8, b: U8);\nrelation plain(a: U8);\nlaw l: forall x: U8. plain(x);\nlaw m: forall x: U8. l(x);\ntest t { m(1) }"
+
+[[case]]
+expect = "proof-only-relation-in-exec"
+source = "#[proof_only] relation r(a: U8, b: U8);\nrelation plain(a: U8);\nquery q(x: U8) -> Bool { r(x, x) }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<const N: Nat> { tapes { w: Word<N>, v: Word<N + 1> } rule step() { w: x => x } }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<T> { tapes { w: Box<T>, y: Option<M<T>> } rule step() { w: x => x } }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<T> { tapes { w: Box<T>, y: Option<M<List<U8>>> } rule step() { w: x => x } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<const N: Nat> { tapes { w: Box<N> } rule step() { w: x => x } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<const N: Nat> { tapes { w: N } rule step() { w: x => x } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<const N: Nat> { tapes { w: List<N> } rule step() { w: x => x } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<const N: Nat> { tapes { w: Word<N> } rule step() { w: x => x } }\nmachine P { tapes { m: Option<M<U8>> } rule step() { m: x => x } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\nmachine P { tapes { m: Option<M> } rule step() { m: x => x } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\ntest t { M::run({ w: 1 }).last.tapes.w }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<const N: Nat> { tapes { w: Word<N>, y: Option<M<N + 1>> } rule step() { w: x => x } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Box<T> { w: T }\nmachine M<T> { tapes { w: Box<T>, y: Option<M<List<T>>> } rule step() { w: x => x } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "struct Via<T> { m: Option<M<T>> }\nmachine M<T> { tapes { y: Option<Via<(T, T)>> } rule step() { y: x => x } }"
+
+[[case]]
+expect = "ok"
+source = "struct Nest<T> { next: Option<Nest<List<T>>> }\nmachine M<T> { tapes { y: Option<T> } rule step() { y: x => x } }"
+
+[[case]]
+expect = "private-in-public"
+source = "struct S { a: U8 }\npub fn mk(x: U8) -> S { new S { a: x } }"
+
+[[case]]
+expect = "private-in-public"
+source = "struct S { a: U8 }\npub struct P { s: Option<S> }"
+
+[[case]]
+expect = "private-in-public"
+source = "struct S { a: U8 }\npub enum E { A(U8), B { s: S } }"
+
+[[case]]
+expect = "private-in-public"
+source = "struct S { a: U8 }\npub abi I { fn f(s: S) -> U8; }"
+
+[[case]]
+expect = "private-in-public"
+source = "struct S { a: U8 }\npub abi I { rule go() -> S; }"
+
+[[case]]
+expect = "private-in-public"
+source = "struct S { a: U8 }\npub relation r(s: S);"
+
+[[case]]
+expect = "private-in-public"
+source = "struct S { a: U8 }\npub machine M { tapes { s: U8 } rule go(x: S) { s: v => v } }"
+
+[[case]]
+expect = "private-in-public"
+source = "struct S { a: U8 }\npub machine M { tapes { s: S } rule go() { s: v => v } }"
+
+[[case]]
+expect = "private-in-public"
+source = "abi I { rule go(); }\npub machine M : I { tapes { s: U8 } rule go() { s: v => v } }"
+
+[[case]]
+expect = "ok"
+source = "struct S { a: U8 }\nfn mk(x: U8) -> S { new S { a: x } }\npub fn f(x: U8) -> U8 { mk(x).a }"
+
+[[case]]
+expect = "ok"
+source = "struct T { a: U8 }\npub fn f<T>(x: T) -> T { x }"
+
+[[case]]
+expect = "ok"
+source = "#[proof_only] relation r(a: Int, b: Int);\nrelation plain(a: Int);\nenum E {\n    Num(Int),\n}\ntokens Lex {\n    Num: Int = \"[0-9]+\",\n}\ngrammar G: Lex <-> E {\n    E {\n        n:Num <-> E::Num(n) where {\n            requires n > 0;\n        };\n    }\n}"
+
+[[case]]
+expect = "proof-only-relation-in-exec"
+source = "#[proof_only] relation r(a: Int, b: Int);\nrelation plain(a: Int);\nenum E {\n    Num(Int),\n}\ntokens Lex {\n    Num: Int = \"[0-9]+\",\n}\ngrammar G: Lex <-> E {\n    E {\n        n:Num <-> E::Num(n) where {\n            requires r(n, n);\n        };\n    }\n}"
+
+[[case]]
+expect = "relation-in-exec"
+source = "#[proof_only] relation r(a: Int, b: Int);\nrelation plain(a: Int);\nenum E {\n    Num(Int),\n}\ntokens Lex {\n    Num: Int = \"[0-9]+\",\n}\ngrammar G: Lex <-> E {\n    E {\n        n:Num <-> E::Num(n) where {\n            requires plain(n);\n        };\n    }\n}"
+
+[[case]]
+expect = "ok"
+source = "relation plain(a: Int);\nfn len(b: Bool) -> Int { if b { 1 } else { 2 } }\nenum Pkt {\n    Raw(Bytes),\n}\ngrammar G: Bytes <-> Pkt {\n    Pkt {\n        bs:Bytes::take(len(true)) <-> Pkt::Raw(bs);\n    }\n}"
+
+[[case]]
+expect = "relation-in-exec"
+source = "relation plain(a: Int);\nfn len(b: Bool) -> Int { if b { 1 } else { 2 } }\nenum Pkt {\n    Raw(Bytes),\n}\ngrammar G: Bytes <-> Pkt {\n    Pkt {\n        bs:Bytes::take(len(plain(1))) <-> Pkt::Raw(bs);\n    }\n}"
+
+[[case]]
+expect = "ok"
+source = "relation plain(a: Int);\nenum E {\n    Wrap(E),\n    Num(Int),\n}\ntokens Lex {\n    Num: Int = \"[0-9]+\",\n}\ngrammar G: Lex <-> E {\n    E {\n        x:R(true) <-> E::Wrap(x);\n    }\n    R(p: Bool) -> E {\n        Num(n) <-> E::Num(n);\n    }\n}"
+
+[[case]]
+expect = "relation-in-exec"
+source = "relation plain(a: Int);\nenum E {\n    Wrap(E),\n    Num(Int),\n}\ntokens Lex {\n    Num: Int = \"[0-9]+\",\n}\ngrammar G: Lex <-> E {\n    E {\n        x:R(plain(1)) <-> E::Wrap(x);\n    }\n    R(p: Bool) -> E {\n        Num(n) <-> E::Num(n);\n    }\n}"
+
+[[case]]
+expect = "ok"
+source = "fn f(b: Bool) -> U8 { if b { 7 } else { undef(\"neg_index\") } }"
+
+[[case]]
+expect = "ok"
+source = "test t { let _ = undef(\"a\"); 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> Int { undef(\"a b\") }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> Int { undef(\"\") }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(s: Str) -> Int { undef(s) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> Int { undef() }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn undef(x: Str) -> Int { 1 }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "effect undef { fn a() -> Int; }"
+
+[[case]]
+expect = "ok"
+source = "struct Lanes<N> {\n    width: U64,\n}\n\nmachine Batch<const N: Nat> {\n    tapes {\n        lanes: Lanes<N>,\n        wide: Lanes<2 * N + 1>,\n        peer: Option<Peer<N>>,\n    }\n\n    rule step(more: Lanes<N>) {\n        lanes: _ => more,\n    }\n}\n\nmachine Peer<const M: Nat> {\n    tapes {\n        back: Option<Batch<M>>,\n        base: Option<Batch<4>>,\n        seen: U64,\n    }\n\n    rule keep() {\n        seen: n => n,\n    }\n}\n\nfn width(lanes: Lanes<4>) -> U64 {\n    lanes.width\n}\n\ntest const_nat_tape_type {\n    width(new Lanes { width: 32 })\n}\n"

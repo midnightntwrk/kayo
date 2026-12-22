@@ -377,7 +377,12 @@ fn eval_const_expr(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
                 QualTarget::Ctor {
                     enum_name, variant, ..
                 } => EvalFlow::Ok(Val::Ctor(enum_name.clone(), variant.clone(), vals)),
-                QualTarget::Hook { .. } => EvalFlow::Refused("hook-in-const".into()),
+                QualTarget::Hook { .. } => EvalFlow::Refused(
+                    super::resolve::undef_label(target).map_or_else(
+                        || "hook-in-const".into(),
+                        |label| format!("{}{label}", super::val::UNDEF_REFUSAL_PREFIX),
+                    ),
+                ),
             }
         }
         Expr::Call { callee, args, .. } => {

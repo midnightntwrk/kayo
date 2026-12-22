@@ -59,19 +59,100 @@ pub enum DeclNamespace {
 /// Namespace and local declaration name.
 pub type DeclKey = (DeclNamespace, String);
 
+/// Published identity of a package: `[package] name` and `version` of its `kayo.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct PackageId {
+    /// `[package] name`.
+    pub name: String,
+    /// `[package] version`.
+    pub version: String,
+}
+
 /// Owning module for each declaration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct DeclModules(BTreeMap<DeclNamespace, BTreeMap<String, String>>);
+#[serde(transparent)]
+pub struct DeclModules(Box<DeclTables>);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct DeclTables {
+    owners: BTreeMap<DeclNamespace, BTreeMap<String, String>>,
+    /// Owner-qualified canonical name -> source spelling, for renamed declarations only.
+    #[serde(skip)]
+    spellings: BTreeMap<String, String>,
+    /// Identity of each package, by loader package id (`""` is the package being compiled).
+    #[serde(skip)]
+    packages: BTreeMap<String, PackageId>,
+}
 
 impl DeclModules {
     #[doc(hidden)]
     #[must_use]
     pub fn get(&self, ns: DeclNamespace, name: &str) -> Option<&String> {
-        self.0.get(&ns)?.get(name)
+        self.0.owners.get(&ns)?.get(name)
     }
 
     pub(crate) fn insert(&mut self, (ns, name): DeclKey, owner: String) {
-        self.0.entry(ns).or_default().entry(name).or_insert(owner);
+        self.0.owners
+            .entry(ns)
+            .or_default()
+            .entry(name)
+            .or_insert(owner);
+    }
+
+    /// Whether the program was loaded from modules, so that every declaration has an owner.
+    pub(crate) fn is_tracked(&self) -> bool {
+        !self.0.owners.is_empty()
+    }
+
+    pub(crate) fn record_spelling(&mut self, canonical: String, source: String) {
+        self.0.spellings.insert(canonical, source);
+    }
+
+    /// `(canonical, source)` spelling of every declaration with an owner-qualified name.
+    pub(crate) fn renamed(&self) -> &BTreeMap<String, String> {
+        &self.0.spellings
+    }
+
+    /// `text` with every owner-qualified name (also inside a derived name such as
+    /// `Step_m3lib__Inst`) replaced by `show(source_spelling, canonical)`.
+    pub(crate) fn respell<'t>(
+        &self,
+        text: &'t str,
+        show: impl Fn(&str, &str) -> String,
+    ) -> std::borrow::Cow<'t, str> {
+        let mut hits: Vec<(&String, &String)> = self.0
+            .spellings
+            .iter()
+            .filter(|(canonical, _)| text.contains(canonical.as_str()))
+            .collect();
+        if hits.is_empty() {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        hits.sort_by_key(|(canonical, _)| std::cmp::Reverse(canonical.len()));
+        let mut out = text.to_owned();
+        for (canonical, source) in hits {
+            if out.contains(canonical.as_str()) {
+                out = out.replace(canonical, &show(source, canonical));
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// Name of a declaration as written in its source module.
+    #[must_use]
+    pub fn source_name<'t>(&self, canonical: &'t str) -> std::borrow::Cow<'t, str> {
+        self.respell(canonical, |source, _| source.to_owned())
+    }
+
+    pub(crate) fn set_package(&mut self, loader_id: String, id: PackageId) {
+        self.0.packages.insert(loader_id, id);
+    }
+
+    /// Identity of the package a loader package id names (`""` is the package being compiled).
+    #[must_use]
+    pub fn package(&self, loader_id: &str) -> Option<&PackageId> {
+        self.0.packages.get(loader_id)
     }
 }
 
@@ -823,6 +904,19 @@ pub enum LawBody {
         /// Predicate body.
         body: Expr,
     },
+}
+
+impl LawBody {
+    /// Predicate under the quantifiers.
+    #[must_use]
+    pub const fn predicate(&self) -> &Expr {
+        match self {
+            Self::Expr(body)
+            | Self::ForallVal { body, .. }
+            | Self::Steps { body, .. }
+            | Self::Runs { body, .. } => body,
+        }
+    }
 }
 
 /// Bit-field element inside `bits![...]`.

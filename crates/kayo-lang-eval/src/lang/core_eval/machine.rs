@@ -25,13 +25,15 @@ pub(super) fn eval_init_tapes(
     m: &CoreMachine,
     w: &World<'_>,
     env: &mut Env,
-) -> Result<BTreeMap<String, Val>, String> {
+) -> Result<BTreeMap<String, Val>, EvalFlow> {
     let mut out = BTreeMap::new();
     for (k, e) in fields {
         let v = match eval_expr(e, w, env) {
             EvalFlow::Ok(val) => val,
-            EvalFlow::Refused(r) => return Err(r),
-            _ => return Err("init-tape-eval-error".to_owned()),
+            stop @ (EvalFlow::Refused(_) | EvalFlow::Incomplete(_)) => return Err(stop),
+            EvalFlow::PropNone | EvalFlow::PropErr(_) => {
+                return Err(EvalFlow::Refused("init-tape-eval-error".to_owned()));
+            }
         };
         let coerced = if let Some(t) = m.tapes.iter().find(|t| t.name == *k) {
             coerce_type(&t.ty, v)

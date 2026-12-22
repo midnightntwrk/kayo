@@ -30,6 +30,15 @@ const CANON_SURFACE_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-surface\0";
 const CANON_ITEM_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-top-item\0";
 const CANON_EXPR_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-expr\0";
 
+/// Replacement a [`CanonSink`] applies to encoded strings.
+#[derive(Debug, Clone)]
+pub(crate) struct Respelling {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    /// Match the whole string only; otherwise also inside derived names.
+    pub(crate) exact: bool,
+}
+
 /// Streaming, domain-separated `BLAKE3` sink for canonical AST encoding.
 ///
 /// [`Span`] intentionally does not implement [`CanonEncode`], ensuring source byte/line/column
@@ -39,6 +48,7 @@ pub struct CanonSink {
     hasher: blake3::Hasher,
     buf: [u8; 2048],
     pos: usize,
+    respelled: Vec<Respelling>,
 }
 
 impl CanonSink {
@@ -55,6 +65,7 @@ impl CanonSink {
             hasher: blake3::Hasher::new(),
             buf: [0u8; 2048],
             pos: 0,
+            respelled: Vec::new(),
         };
         sink.write_raw(domain);
         sink.write_raw(&version.to_le_bytes());
@@ -79,6 +90,12 @@ impl CanonSink {
             self.buf[..len].copy_from_slice(bytes);
             self.pos = len;
         }
+    }
+
+    /// Applies `respelled` to every later string, so encodings do not depend on names assigned
+    /// by the loader. Entries must be ordered longest first.
+    pub(crate) fn respell(&mut self, respelled: Vec<Respelling>) {
+        self.respelled = respelled;
     }
 
     /// Writes raw length-prefixed bytes.
@@ -121,7 +138,23 @@ impl CanonSink {
 
     /// Writes a length-prefixed UTF-8 string.
     pub fn write_str(&mut self, text: &str) {
-        self.write_bytes(text.as_bytes());
+        if self.respelled.is_empty() {
+            self.write_bytes(text.as_bytes());
+            return;
+        }
+        let mut out = std::borrow::Cow::Borrowed(text);
+        for r in &self.respelled {
+            if r.exact {
+                if text == r.from {
+                    out = std::borrow::Cow::Borrowed(r.to.as_str());
+                    break;
+                }
+            } else if out.contains(r.from.as_str()) {
+                out = std::borrow::Cow::Owned(out.replace(&r.from, &r.to));
+            }
+        }
+        let out = out.into_owned();
+        self.write_bytes(out.as_bytes());
     }
 
     /// Writes a tagged optional length-prefixed UTF-8 string.
@@ -129,7 +162,7 @@ impl CanonSink {
         match text {
             Some(s) => {
                 self.write_tag(1);
-                self.write_bytes(s.as_bytes());
+                self.write_str(s);
             }
             None => self.write_tag(0),
         }

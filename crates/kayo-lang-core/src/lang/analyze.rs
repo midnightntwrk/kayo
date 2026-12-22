@@ -294,6 +294,11 @@ fn scan_direct_effects(
                 refuse("int-overflow");
             }
         }
+        Expr::QualCall { target, .. }
+            if let Some(label) = super::resolve::undef_label(target) =>
+        {
+            refuse(&format!("{}{label}", super::val::UNDEF_REFUSAL_PREFIX));
+        }
         Expr::QualCall { ns, builtin, .. } => {
             ef.uses_hooks |= hook_names.contains(ns.as_str());
             if matches!(builtin, Some(B::IntTruncDiv(_) | B::IntTruncRem(_))) {
@@ -953,25 +958,47 @@ pub(crate) fn compute_module_digests_with_table(
     table: &crate::lang::core_hash::CoreDigestTable,
 ) {
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
+    let tracked = core.decl_modules.is_tracked();
     for m in &mut core.modules {
         let owns = |ns: Ns, name: &str| {
             core.decl_modules
                 .get(ns, name)
-                .map_or(m.id == "main", |owner| owner == &m.id)
+                .map_or(!tracked && m.id == "main", |owner| owner == &m.id)
         };
-        let import_digests: Vec<(&str, &str)> = m
-            .imports
+        let identity = |id: &str| {
+            let (pkg, module) = crate::lang::core_hash::QualKey::split_module_id(id);
+            core.decl_modules.package(pkg).map_or_else(
+                || id.to_owned(),
+                |p| format!("{}@{}::{module}", p.name, p.version),
+            )
+        };
+        let imports: Vec<String> = m.imports.iter().map(|imp| identity(imp)).collect();
+        let import_digests: Vec<(&str, &str)> = imports
             .iter()
-            .map(|imp| (imp.as_str(), digests.get(imp).map_or("", String::as_str)))
+            .zip(&m.imports)
+            .map(|(shown, imp)| {
+                (
+                    shown.as_str(),
+                    digests.get(imp).map_or("", String::as_str),
+                )
+            })
             .collect();
-        let owned_defs: Vec<(crate::lang::core_ir::DeclKey, kayo_cas_core::ContentDigest)> = table
+        let mut owned_defs: Vec<(crate::lang::core_ir::DeclKey, kayo_cas_core::ContentDigest)> = table
             .defs
             .iter()
             .filter(|((ns, name), _)| owns(*ns, name))
-            .map(|(key, def)| (key.clone(), def.transitive))
+            .map(|((ns, name), def)| {
+                let source = core.decl_modules.source_name(name).into_owned();
+                ((*ns, source), def.transitive)
+            })
             .collect();
-        let hex = crate::lang::core_hash::canon_module_digest(&m.id, &import_digests, &owned_defs)
-            .to_string();
+        owned_defs.sort();
+        let hex = crate::lang::core_hash::canon_module_digest(
+            &identity(&m.id),
+            &import_digests,
+            &owned_defs,
+        )
+        .to_string();
         digests.insert(m.id.clone(), hex.clone());
         m.digest = hex;
     }

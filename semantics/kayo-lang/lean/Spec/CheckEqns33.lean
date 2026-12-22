@@ -10,136 +10,136 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem v2_subst_list_zero (ts : KTypeList) (m : (KayoMap String KType)) :
-    __kayo_fn_v2_subst_list_fuel 0 ts m = .timeout := rfl
+theorem match_useful_zero (rows : (List ((List MPat) × Bool))) (q : (List MPat)) (env : CheckEnv) :
+    __kayo_fn_match_useful_fuel 0 rows q env = .timeout := rfl
 
-theorem v2_subst_list_raw_succ (__k : Nat) (ts : KTypeList) (m : (KayoMap String KType)) :
-    runFuel kayo_v2_subst_list_step (__k + 1) (.call_v2_subst_list ts m) =
-      tagOutcome kayo_v2_subst_listOut.ret_v2_subst_list (KayoProg.run (__kayo_body_v2_subst_list ts m) (runFuel kayo_v2_subst_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_v2_subst_list ts m) (runFuel kayo_v2_subst_list_step __k) kayo_v2_subst_listOut.ret_v2_subst_list
+theorem match_useful_raw_succ (__k : Nat) (rows : (List ((List MPat) × Bool))) (q : (List MPat)) (env : CheckEnv) :
+    runFuel kayo_match_useful_step (__k + 1) (.call_match_useful rows q env) =
+      tagOutcome kayo_match_usefulOut.ret_match_useful (KayoProg.run (__kayo_body_match_useful rows q env) (runFuel kayo_match_useful_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_match_useful rows q env) (runFuel kayo_match_useful_step __k) kayo_match_usefulOut.ret_match_useful
 
-theorem v2_subst_list_succ (__k : Nat) (ts : KTypeList) (m : (KayoMap String KType)) :
-    __kayo_fn_v2_subst_list_fuel (__k + 1) ts m = KayoProg.run (__kayo_body_v2_subst_list ts m) (runFuel kayo_v2_subst_list_step __k) := by
-  unfold __kayo_fn_v2_subst_list_fuel
-  rw [v2_subst_list_raw_succ]
-  cases KayoProg.run (__kayo_body_v2_subst_list ts m) (runFuel kayo_v2_subst_list_step __k) <;> rfl
+theorem match_useful_succ (__k : Nat) (rows : (List ((List MPat) × Bool))) (q : (List MPat)) (env : CheckEnv) :
+    __kayo_fn_match_useful_fuel (__k + 1) rows q env = KayoProg.run (__kayo_body_match_useful rows q env) (runFuel kayo_match_useful_step __k) := by
+  unfold __kayo_fn_match_useful_fuel
+  rw [match_useful_raw_succ]
+  cases KayoProg.run (__kayo_body_match_useful rows q env) (runFuel kayo_match_useful_step __k) <;> rfl
 
-theorem v2_subst_list_dispatch (__k : Nat) (ts : KTypeList) (m : (KayoMap String KType)) :
-    runFuel kayo_v2_subst_list_step __k (.call_v2_subst_list ts m) = tagOutcome kayo_v2_subst_listOut.ret_v2_subst_list (__kayo_fn_v2_subst_list_fuel __k ts m) := by
+theorem match_useful_dispatch (__k : Nat) (rows : (List ((List MPat) × Bool))) (q : (List MPat)) (env : CheckEnv) :
+    runFuel kayo_match_useful_step __k (.call_match_useful rows q env) = tagOutcome kayo_match_usefulOut.ret_match_useful (__kayo_fn_match_useful_fuel __k rows q env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [v2_subst_list_raw_succ, v2_subst_list_succ]
+  | succ k => rw [match_useful_raw_succ, match_useful_succ]
 
-theorem v2_subst_list_return_tag (__k : Nat) (ts : KTypeList) (m : (KayoMap String KType)) (__out : kayo_v2_subst_listOut)
-    (__h : runFuel kayo_v2_subst_list_step __k (.call_v2_subst_list ts m) = .ok __out) :
-    ∃ __v : KTypeList, __out = .ret_v2_subst_list __v ∧ __kayo_fn_v2_subst_list_fuel __k ts m = .ok __v := by
-  rw [v2_subst_list_dispatch] at __h
-  cases __r : __kayo_fn_v2_subst_list_fuel __k ts m <;> rw [__r] at __h <;> cases __h
+theorem match_useful_return_tag (__k : Nat) (rows : (List ((List MPat) × Bool))) (q : (List MPat)) (env : CheckEnv) (__out : kayo_match_usefulOut)
+    (__h : runFuel kayo_match_useful_step __k (.call_match_useful rows q env) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_match_useful __v ∧ __kayo_fn_match_useful_fuel __k rows q env = .ok __v := by
+  rw [match_useful_dispatch] at __h
+  cases __r : __kayo_fn_match_useful_fuel __k rows q env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem v2_subst_list_request_eval {ε : Type} (__k : Nat) (ts : KTypeList) (m : (KayoMap String KType)) :
-    KayoProg.eval (__kayo_req_v2_subst_list (ε := ε) ts m) (runFuel kayo_v2_subst_list_step __k) =
-      match __kayo_fn_v2_subst_list_fuel __k ts m with
+theorem match_useful_request_eval {ε : Type} (__k : Nat) (rows : (List ((List MPat) × Bool))) (q : (List MPat)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_match_useful (ε := ε) rows q env) (runFuel kayo_match_useful_step __k) =
+      match __kayo_fn_match_useful_fuel __k rows q env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_v2_subst_list KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, v2_subst_list_dispatch]
-  cases __kayo_fn_v2_subst_list_fuel __k ts m <;> rfl
+  unfold __kayo_req_match_useful KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, match_useful_dispatch]
+  cases __kayo_fn_match_useful_fuel __k rows q env <;> rfl
 
-theorem v2_subst_list_request_run (__k : Nat) (ts : KTypeList) (m : (KayoMap String KType)) :
-    KayoProg.run (__kayo_req_v2_subst_list (ε := Empty) ts m) (runFuel kayo_v2_subst_list_step __k) = __kayo_fn_v2_subst_list_fuel __k ts m := by
+theorem match_useful_request_run (__k : Nat) (rows : (List ((List MPat) × Bool))) (q : (List MPat)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_match_useful (ε := Empty) rows q env) (runFuel kayo_match_useful_step __k) = __kayo_fn_match_useful_fuel __k rows q env := by
   unfold KayoProg.run
-  rw [v2_subst_list_request_eval]
-  cases __kayo_fn_v2_subst_list_fuel __k ts m <;> rfl
+  rw [match_useful_request_eval]
+  cases __kayo_fn_match_useful_fuel __k rows q env <;> rfl
 
 
-theorem v2_subst_zero (t : KType) (m : (KayoMap String KType)) :
-    __kayo_fn_v2_subst_fuel 0 t m = .timeout := rfl
+theorem any_head_useful_zero (hs : (List String)) (rows : (List ((List MPat) × Bool))) (qs : (List MPat)) (env : CheckEnv) :
+    __kayo_fn_any_head_useful_fuel 0 hs rows qs env = .timeout := rfl
 
-theorem v2_subst_raw_succ (__k : Nat) (t : KType) (m : (KayoMap String KType)) :
-    runFuel kayo_v2_subst_list_step (__k + 1) (.call_v2_subst t m) =
-      tagOutcome kayo_v2_subst_listOut.ret_v2_subst (KayoProg.run (__kayo_body_v2_subst t m) (runFuel kayo_v2_subst_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_v2_subst t m) (runFuel kayo_v2_subst_list_step __k) kayo_v2_subst_listOut.ret_v2_subst
+theorem any_head_useful_raw_succ (__k : Nat) (hs : (List String)) (rows : (List ((List MPat) × Bool))) (qs : (List MPat)) (env : CheckEnv) :
+    runFuel kayo_match_useful_step (__k + 1) (.call_any_head_useful hs rows qs env) =
+      tagOutcome kayo_match_usefulOut.ret_any_head_useful (KayoProg.run (__kayo_body_any_head_useful hs rows qs env) (runFuel kayo_match_useful_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_any_head_useful hs rows qs env) (runFuel kayo_match_useful_step __k) kayo_match_usefulOut.ret_any_head_useful
 
-theorem v2_subst_succ (__k : Nat) (t : KType) (m : (KayoMap String KType)) :
-    __kayo_fn_v2_subst_fuel (__k + 1) t m = KayoProg.run (__kayo_body_v2_subst t m) (runFuel kayo_v2_subst_list_step __k) := by
-  unfold __kayo_fn_v2_subst_fuel
-  rw [v2_subst_raw_succ]
-  cases KayoProg.run (__kayo_body_v2_subst t m) (runFuel kayo_v2_subst_list_step __k) <;> rfl
+theorem any_head_useful_succ (__k : Nat) (hs : (List String)) (rows : (List ((List MPat) × Bool))) (qs : (List MPat)) (env : CheckEnv) :
+    __kayo_fn_any_head_useful_fuel (__k + 1) hs rows qs env = KayoProg.run (__kayo_body_any_head_useful hs rows qs env) (runFuel kayo_match_useful_step __k) := by
+  unfold __kayo_fn_any_head_useful_fuel
+  rw [any_head_useful_raw_succ]
+  cases KayoProg.run (__kayo_body_any_head_useful hs rows qs env) (runFuel kayo_match_useful_step __k) <;> rfl
 
-theorem v2_subst_dispatch (__k : Nat) (t : KType) (m : (KayoMap String KType)) :
-    runFuel kayo_v2_subst_list_step __k (.call_v2_subst t m) = tagOutcome kayo_v2_subst_listOut.ret_v2_subst (__kayo_fn_v2_subst_fuel __k t m) := by
+theorem any_head_useful_dispatch (__k : Nat) (hs : (List String)) (rows : (List ((List MPat) × Bool))) (qs : (List MPat)) (env : CheckEnv) :
+    runFuel kayo_match_useful_step __k (.call_any_head_useful hs rows qs env) = tagOutcome kayo_match_usefulOut.ret_any_head_useful (__kayo_fn_any_head_useful_fuel __k hs rows qs env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [v2_subst_raw_succ, v2_subst_succ]
+  | succ k => rw [any_head_useful_raw_succ, any_head_useful_succ]
 
-theorem v2_subst_return_tag (__k : Nat) (t : KType) (m : (KayoMap String KType)) (__out : kayo_v2_subst_listOut)
-    (__h : runFuel kayo_v2_subst_list_step __k (.call_v2_subst t m) = .ok __out) :
-    ∃ __v : KType, __out = .ret_v2_subst __v ∧ __kayo_fn_v2_subst_fuel __k t m = .ok __v := by
-  rw [v2_subst_dispatch] at __h
-  cases __r : __kayo_fn_v2_subst_fuel __k t m <;> rw [__r] at __h <;> cases __h
+theorem any_head_useful_return_tag (__k : Nat) (hs : (List String)) (rows : (List ((List MPat) × Bool))) (qs : (List MPat)) (env : CheckEnv) (__out : kayo_match_usefulOut)
+    (__h : runFuel kayo_match_useful_step __k (.call_any_head_useful hs rows qs env) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_any_head_useful __v ∧ __kayo_fn_any_head_useful_fuel __k hs rows qs env = .ok __v := by
+  rw [any_head_useful_dispatch] at __h
+  cases __r : __kayo_fn_any_head_useful_fuel __k hs rows qs env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem v2_subst_request_eval {ε : Type} (__k : Nat) (t : KType) (m : (KayoMap String KType)) :
-    KayoProg.eval (__kayo_req_v2_subst (ε := ε) t m) (runFuel kayo_v2_subst_list_step __k) =
-      match __kayo_fn_v2_subst_fuel __k t m with
+theorem any_head_useful_request_eval {ε : Type} (__k : Nat) (hs : (List String)) (rows : (List ((List MPat) × Bool))) (qs : (List MPat)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_any_head_useful (ε := ε) hs rows qs env) (runFuel kayo_match_useful_step __k) =
+      match __kayo_fn_any_head_useful_fuel __k hs rows qs env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_v2_subst KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, v2_subst_dispatch]
-  cases __kayo_fn_v2_subst_fuel __k t m <;> rfl
+  unfold __kayo_req_any_head_useful KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, any_head_useful_dispatch]
+  cases __kayo_fn_any_head_useful_fuel __k hs rows qs env <;> rfl
 
-theorem v2_subst_request_run (__k : Nat) (t : KType) (m : (KayoMap String KType)) :
-    KayoProg.run (__kayo_req_v2_subst (ε := Empty) t m) (runFuel kayo_v2_subst_list_step __k) = __kayo_fn_v2_subst_fuel __k t m := by
+theorem any_head_useful_request_run (__k : Nat) (hs : (List String)) (rows : (List ((List MPat) × Bool))) (qs : (List MPat)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_any_head_useful (ε := Empty) hs rows qs env) (runFuel kayo_match_useful_step __k) = __kayo_fn_any_head_useful_fuel __k hs rows qs env := by
   unfold KayoProg.run
-  rw [v2_subst_request_eval]
-  cases __kayo_fn_v2_subst_fuel __k t m <;> rfl
+  rw [any_head_useful_request_eval]
+  cases __kayo_fn_any_head_useful_fuel __k hs rows qs env <;> rfl
 
 
-theorem visible_types_zero (ts : (List KType)) (env : CheckEnv) :
-    __kayo_fn_visible_types_fuel 0 ts env = .timeout := rfl
+theorem conflicting_type_zero (t : KType) :
+    __kayo_fn_conflicting_type_fuel 0 t = .timeout := rfl
 
-theorem visible_types_raw_succ (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
-    runFuel kayo_visible_types_step (__k + 1) (.call_visible_types ts env) =
-      tagOutcome kayo_visible_typesOut.ret_visible_types (KayoProg.run (__kayo_body_visible_types ts env) (runFuel kayo_visible_types_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_visible_types ts env) (runFuel kayo_visible_types_step __k) kayo_visible_typesOut.ret_visible_types
+theorem conflicting_type_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_conflicting_type_step (__k + 1) (.call_conflicting_type t) =
+      tagOutcome kayo_conflicting_typeOut.ret_conflicting_type (KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) kayo_conflicting_typeOut.ret_conflicting_type
 
-theorem visible_types_succ (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
-    __kayo_fn_visible_types_fuel (__k + 1) ts env = KayoProg.run (__kayo_body_visible_types ts env) (runFuel kayo_visible_types_step __k) := by
-  unfold __kayo_fn_visible_types_fuel
-  rw [visible_types_raw_succ]
-  cases KayoProg.run (__kayo_body_visible_types ts env) (runFuel kayo_visible_types_step __k) <;> rfl
+theorem conflicting_type_succ (__k : Nat) (t : KType) :
+    __kayo_fn_conflicting_type_fuel (__k + 1) t = KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) := by
+  unfold __kayo_fn_conflicting_type_fuel
+  rw [conflicting_type_raw_succ]
+  cases KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) <;> rfl
 
-theorem visible_types_dispatch (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
-    runFuel kayo_visible_types_step __k (.call_visible_types ts env) = tagOutcome kayo_visible_typesOut.ret_visible_types (__kayo_fn_visible_types_fuel __k ts env) := by
+theorem conflicting_type_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_conflicting_type_step __k (.call_conflicting_type t) = tagOutcome kayo_conflicting_typeOut.ret_conflicting_type (__kayo_fn_conflicting_type_fuel __k t) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [visible_types_raw_succ, visible_types_succ]
+  | succ k => rw [conflicting_type_raw_succ, conflicting_type_succ]
 
-theorem visible_types_return_tag (__k : Nat) (ts : (List KType)) (env : CheckEnv) (__out : kayo_visible_typesOut)
-    (__h : runFuel kayo_visible_types_step __k (.call_visible_types ts env) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_visible_types __v ∧ __kayo_fn_visible_types_fuel __k ts env = .ok __v := by
-  rw [visible_types_dispatch] at __h
-  cases __r : __kayo_fn_visible_types_fuel __k ts env <;> rw [__r] at __h <;> cases __h
+theorem conflicting_type_return_tag (__k : Nat) (t : KType) (__out : kayo_conflicting_typeOut)
+    (__h : runFuel kayo_conflicting_type_step __k (.call_conflicting_type t) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_conflicting_type __v ∧ __kayo_fn_conflicting_type_fuel __k t = .ok __v := by
+  rw [conflicting_type_dispatch] at __h
+  cases __r : __kayo_fn_conflicting_type_fuel __k t <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem visible_types_request_eval {ε : Type} (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_visible_types (ε := ε) ts env) (runFuel kayo_visible_types_step __k) =
-      match __kayo_fn_visible_types_fuel __k ts env with
+theorem conflicting_type_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_conflicting_type (ε := ε) t) (runFuel kayo_conflicting_type_step __k) =
+      match __kayo_fn_conflicting_type_fuel __k t with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_visible_types KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, visible_types_dispatch]
-  cases __kayo_fn_visible_types_fuel __k ts env <;> rfl
+  unfold __kayo_req_conflicting_type KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, conflicting_type_dispatch]
+  cases __kayo_fn_conflicting_type_fuel __k t <;> rfl
 
-theorem visible_types_request_run (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_visible_types (ε := Empty) ts env) (runFuel kayo_visible_types_step __k) = __kayo_fn_visible_types_fuel __k ts env := by
+theorem conflicting_type_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_conflicting_type (ε := Empty) t) (runFuel kayo_conflicting_type_step __k) = __kayo_fn_conflicting_type_fuel __k t := by
   unfold KayoProg.run
-  rw [visible_types_request_eval]
-  cases __kayo_fn_visible_types_fuel __k ts env <;> rfl
+  rw [conflicting_type_request_eval]
+  cases __kayo_fn_conflicting_type_fuel __k t <;> rfl
 
 
 end KayoSpec

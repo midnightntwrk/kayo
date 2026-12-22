@@ -998,6 +998,7 @@ impl CoreProgram {
         data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
         let (verify_res, (table, (fn_effects, fn_recursion))) = kayo_par::join(
             || -> Result<(), super::LangError> {
+                super::core_hash::verify_owned(&data)?;
                 super::lower::verify_core(&data)?;
                 super::analyze::world2_order(&data)?;
                 Ok(())

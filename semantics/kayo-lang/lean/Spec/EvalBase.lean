@@ -382,7 +382,7 @@ def __kayo_fn_check_all_ident_chars_fuel (fuel : Nat) (s : String) (idx : UInt64
 abbrev __kayo_worker_check_all_ident_chars := @__kayo_fn_check_all_ident_chars_fuel
 def __kayo_fn_check_all_ident_chars (s : String) (idx : UInt64) (len : UInt64) : Outcome Bool := __kayo_fn_check_all_ident_chars_fuel defaultFuel s idx len
 end
-def __kayo_fn_is_ident_str (s : String) : Outcome Bool :=
+@[expose] def __kayo_fn_is_ident_str (s : String) : Outcome Bool :=
   ((let n := (UInt64.ofNat (s).utf8ByteSize); (if (n == (0 : UInt64)) then (pure false) else (let __k_scrut_1 := (kayoStrByteAt s (0 : UInt64)); (match __k_scrut_1 with | (Option.some b) => (if (__kayo_fn_is_ascii_alpha_b b) then (KayoBody.lift (__kayo_fn_check_all_ident_chars s (1 : UInt64) n)) else pure false) | Option.none => (pure false))))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_width_from_type (ty : KType) : KWidth :=
   (match ty with | (KType.U8 ) => (KWidth.U8 ) | (KType.U16 ) => (KWidth.U16 ) | (KType.U32 ) => (KWidth.U32 ) | (KType.U64 ) => (KWidth.U64 ) | (KType.I64 ) => (KWidth.I64 ) | (KType.U256 ) => (KWidth.U256 ) | _ => (KWidth.Int ))

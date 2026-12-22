@@ -5,7 +5,7 @@
 //   refinement-bounded generic parameters, and `using G@"ver" except { L }`;
 // - a `law_group` carrying a `premise`, a `#[proof_only] relation`, a plain `relation`, and an
 //   opt-in `pub transparent fn` disclosure projection.
-enum Op { Legacy, Inc }
+pub enum Op { Legacy, Inc }
 
 // Shared interface: no secrecy or taint attributes, only signatures and laws.
 pub abi CounterAbi<T> {

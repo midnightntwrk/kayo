@@ -98,6 +98,8 @@ impl SliceProfile {
 struct Selection {
     keys: BTreeSet<DeclKey>,
     dropped_members: BTreeMap<String, BTreeSet<String>>,
+    /// Hooks kept for their signatures only: no proof edge activates their laws.
+    lawless_hooks: BTreeSet<String>,
 }
 
 impl CoreProgram {
@@ -162,6 +164,20 @@ fn select(
     } else {
         BTreeMap::new()
     };
+    let lawless_hooks = if profile == SliceProfile::Z3 {
+        let activates = EdgeSet::LAW_USE.union(EdgeSet::PROOF);
+        program
+            .hooks
+            .iter()
+            .map(|h| (DeclNamespace::Effect, h.name.clone()))
+            .filter(|key| {
+                !root_set.contains(key) && reached.get(key).is_none_or(|e| !e.intersects(activates))
+            })
+            .map(|(_, name)| name)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let keys = if profile == SliceProfile::TrustLedger {
         reached
             .iter()
@@ -200,6 +216,7 @@ fn select(
     Selection {
         keys,
         dropped_members,
+        lawless_hooks,
     }
 }
 
@@ -278,6 +295,17 @@ fn close(
             return kept;
         }
         kept = next;
+    }
+}
+
+fn drop_unselected_laws(d: &mut CoreProgramData, selection: &Selection) {
+    for hook in &mut d.hooks {
+        if selection.lawless_hooks.contains(&hook.name) {
+            hook.laws.clear();
+        }
+    }
+    for group in &mut d.law_groups {
+        trim_group(group, selection.dropped_members.get(&group.name));
     }
 }
 
@@ -380,9 +408,7 @@ fn materialize(
             &kept,
             &order,
         );
-        for group in &mut d.law_groups {
-            trim_group(group, selection.dropped_members.get(&group.name));
-        }
+        drop_unselected_laws(d, selection);
         d.tests.clear();
         d.queries.clear();
         d.pub_decls.retain(|k| kept.contains(k));
@@ -439,6 +465,31 @@ mod tests {
                 .map(|p| core.try_slice(&roots, *p).expect("slice reseals"))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn z3_slice_keeps_hook_laws_only_through_proof_edges() {
+        let core = elaborate_spec(
+            "effect H { fn get(x: U8) -> U8; law bounded: forall x: U8. get(x) <= 9; }\n\
+             fn f(x: U8) -> U8 { H::get(x) }\n\
+             law l: forall x: U8. f(x) == f(x);\n",
+        )
+        .expect("elaborates");
+        let hook_laws = |root: DeclKey, profile| {
+            let sliced = core.try_slice(&[root], profile).expect("slice");
+            sliced
+                .hooks
+                .iter()
+                .map(|h| h.laws.len())
+                .collect::<Vec<_>>()
+        };
+        let law = || key(DeclNamespace::Law, "l");
+        assert_eq!(hook_laws(law(), SliceProfile::Z3), [0]);
+        assert_eq!(hook_laws(law(), SliceProfile::Lean), [1]);
+        assert_eq!(
+            hook_laws(key(DeclNamespace::Effect, "H"), SliceProfile::Z3),
+            [1]
+        );
     }
 
     #[test]

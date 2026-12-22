@@ -1329,6 +1329,11 @@ partial fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalF
             [KVal::Bool(false)] => EvalFlow::Refused("assertion-failed"),
             _ => EvalFlow::Refused("assert-non-bool"),
         }
+    } else if callee == "undef" {
+        match args {
+            [KVal::Str(label)] => EvalFlow::Refused("undef:" ++ label),
+            _ => EvalFlow::Refused("unknown-fn"),
+        }
     } else {
         match Str::strip_suffix(callee, "_decode") {
             Option::Some(mname) => match Map::get(w.mappings, mname) {

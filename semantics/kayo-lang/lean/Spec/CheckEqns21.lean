@@ -10,92 +10,180 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem check_world2_zero (todo : (List (String × KTopItem))) (env : CheckEnv) :
-    __kayo_fn_check_world2_fuel 0 todo env = .timeout := rfl
+theorem wilds_zero (n : UInt64) :
+    __kayo_fn_wilds_fuel 0 n = .timeout := rfl
 
-theorem check_world2_raw_succ (__k : Nat) (todo : (List (String × KTopItem))) (env : CheckEnv) :
-    runFuel kayo_check_world2_step (__k + 1) (.call_check_world2 todo env) =
-      tagOutcome kayo_check_world2Out.ret_check_world2 (KayoProg.run (__kayo_body_check_world2 todo env) (runFuel kayo_check_world2_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_world2 todo env) (runFuel kayo_check_world2_step __k) kayo_check_world2Out.ret_check_world2
+theorem wilds_raw_succ (__k : Nat) (n : UInt64) :
+    runFuel kayo_wilds_step (__k + 1) (.call_wilds n) =
+      tagOutcome kayo_wildsOut.ret_wilds (KayoProg.run (__kayo_body_wilds n) (runFuel kayo_wilds_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_wilds n) (runFuel kayo_wilds_step __k) kayo_wildsOut.ret_wilds
 
-theorem check_world2_succ (__k : Nat) (todo : (List (String × KTopItem))) (env : CheckEnv) :
-    __kayo_fn_check_world2_fuel (__k + 1) todo env = KayoProg.run (__kayo_body_check_world2 todo env) (runFuel kayo_check_world2_step __k) := by
-  unfold __kayo_fn_check_world2_fuel
-  rw [check_world2_raw_succ]
-  cases KayoProg.run (__kayo_body_check_world2 todo env) (runFuel kayo_check_world2_step __k) <;> rfl
+theorem wilds_succ (__k : Nat) (n : UInt64) :
+    __kayo_fn_wilds_fuel (__k + 1) n = KayoProg.run (__kayo_body_wilds n) (runFuel kayo_wilds_step __k) := by
+  unfold __kayo_fn_wilds_fuel
+  rw [wilds_raw_succ]
+  cases KayoProg.run (__kayo_body_wilds n) (runFuel kayo_wilds_step __k) <;> rfl
 
-theorem check_world2_dispatch (__k : Nat) (todo : (List (String × KTopItem))) (env : CheckEnv) :
-    runFuel kayo_check_world2_step __k (.call_check_world2 todo env) = tagOutcome kayo_check_world2Out.ret_check_world2 (__kayo_fn_check_world2_fuel __k todo env) := by
+theorem wilds_dispatch (__k : Nat) (n : UInt64) :
+    runFuel kayo_wilds_step __k (.call_wilds n) = tagOutcome kayo_wildsOut.ret_wilds (__kayo_fn_wilds_fuel __k n) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [check_world2_raw_succ, check_world2_succ]
+  | succ k => rw [wilds_raw_succ, wilds_succ]
 
-theorem check_world2_return_tag (__k : Nat) (todo : (List (String × KTopItem))) (env : CheckEnv) (__out : kayo_check_world2Out)
-    (__h : runFuel kayo_check_world2_step __k (.call_check_world2 todo env) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_check_world2 __v ∧ __kayo_fn_check_world2_fuel __k todo env = .ok __v := by
-  rw [check_world2_dispatch] at __h
-  cases __r : __kayo_fn_check_world2_fuel __k todo env <;> rw [__r] at __h <;> cases __h
+theorem wilds_return_tag (__k : Nat) (n : UInt64) (__out : kayo_wildsOut)
+    (__h : runFuel kayo_wilds_step __k (.call_wilds n) = .ok __out) :
+    ∃ __v : (List MPat), __out = .ret_wilds __v ∧ __kayo_fn_wilds_fuel __k n = .ok __v := by
+  rw [wilds_dispatch] at __h
+  cases __r : __kayo_fn_wilds_fuel __k n <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_world2_request_eval {ε : Type} (__k : Nat) (todo : (List (String × KTopItem))) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_check_world2 (ε := ε) todo env) (runFuel kayo_check_world2_step __k) =
-      match __kayo_fn_check_world2_fuel __k todo env with
+theorem wilds_request_eval {ε : Type} (__k : Nat) (n : UInt64) :
+    KayoProg.eval (__kayo_req_wilds (ε := ε) n) (runFuel kayo_wilds_step __k) =
+      match __kayo_fn_wilds_fuel __k n with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_check_world2 KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_world2_dispatch]
-  cases __kayo_fn_check_world2_fuel __k todo env <;> rfl
+  unfold __kayo_req_wilds KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, wilds_dispatch]
+  cases __kayo_fn_wilds_fuel __k n <;> rfl
 
-theorem check_world2_request_run (__k : Nat) (todo : (List (String × KTopItem))) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_check_world2 (ε := Empty) todo env) (runFuel kayo_check_world2_step __k) = __kayo_fn_check_world2_fuel __k todo env := by
+theorem wilds_request_run (__k : Nat) (n : UInt64) :
+    KayoProg.run (__kayo_req_wilds (ε := Empty) n) (runFuel kayo_wilds_step __k) = __kayo_fn_wilds_fuel __k n := by
   unfold KayoProg.run
-  rw [check_world2_request_eval]
-  cases __kayo_fn_check_world2_fuel __k todo env <;> rfl
+  rw [wilds_request_eval]
+  cases __kayo_fn_wilds_fuel __k n <;> rfl
 
 
-theorem unwrap_trivial_block_zero (e : KExpr) :
-    __kayo_fn_unwrap_trivial_block_fuel 0 e = .timeout := rfl
+theorem check_patterns_zero (ps : (List KPat)) (env : CheckEnv) :
+    __kayo_fn_check_patterns_fuel 0 ps env = .timeout := rfl
 
-theorem unwrap_trivial_block_raw_succ (__k : Nat) (e : KExpr) :
-    runFuel kayo_unwrap_trivial_block_step (__k + 1) (.call_unwrap_trivial_block e) =
-      tagOutcome kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block (KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block
+theorem check_patterns_raw_succ (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
+    runFuel kayo_check_patterns_step (__k + 1) (.call_check_patterns ps env) =
+      tagOutcome kayo_check_patternsOut.ret_check_patterns (KayoProg.run (__kayo_body_check_patterns ps env) (runFuel kayo_check_patterns_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_patterns ps env) (runFuel kayo_check_patterns_step __k) kayo_check_patternsOut.ret_check_patterns
 
-theorem unwrap_trivial_block_succ (__k : Nat) (e : KExpr) :
-    __kayo_fn_unwrap_trivial_block_fuel (__k + 1) e = KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) := by
-  unfold __kayo_fn_unwrap_trivial_block_fuel
-  rw [unwrap_trivial_block_raw_succ]
-  cases KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) <;> rfl
+theorem check_patterns_succ (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
+    __kayo_fn_check_patterns_fuel (__k + 1) ps env = KayoProg.run (__kayo_body_check_patterns ps env) (runFuel kayo_check_patterns_step __k) := by
+  unfold __kayo_fn_check_patterns_fuel
+  rw [check_patterns_raw_succ]
+  cases KayoProg.run (__kayo_body_check_patterns ps env) (runFuel kayo_check_patterns_step __k) <;> rfl
 
-theorem unwrap_trivial_block_dispatch (__k : Nat) (e : KExpr) :
-    runFuel kayo_unwrap_trivial_block_step __k (.call_unwrap_trivial_block e) = tagOutcome kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block (__kayo_fn_unwrap_trivial_block_fuel __k e) := by
+theorem check_patterns_dispatch (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
+    runFuel kayo_check_patterns_step __k (.call_check_patterns ps env) = tagOutcome kayo_check_patternsOut.ret_check_patterns (__kayo_fn_check_patterns_fuel __k ps env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [unwrap_trivial_block_raw_succ, unwrap_trivial_block_succ]
+  | succ k => rw [check_patterns_raw_succ, check_patterns_succ]
 
-theorem unwrap_trivial_block_return_tag (__k : Nat) (e : KExpr) (__out : kayo_unwrap_trivial_blockOut)
-    (__h : runFuel kayo_unwrap_trivial_block_step __k (.call_unwrap_trivial_block e) = .ok __out) :
-    ∃ __v : KExpr, __out = .ret_unwrap_trivial_block __v ∧ __kayo_fn_unwrap_trivial_block_fuel __k e = .ok __v := by
-  rw [unwrap_trivial_block_dispatch] at __h
-  cases __r : __kayo_fn_unwrap_trivial_block_fuel __k e <;> rw [__r] at __h <;> cases __h
+theorem check_patterns_return_tag (__k : Nat) (ps : (List KPat)) (env : CheckEnv) (__out : kayo_check_patternsOut)
+    (__h : runFuel kayo_check_patterns_step __k (.call_check_patterns ps env) = .ok __out) :
+    ∃ __v : (Except String (List String)), __out = .ret_check_patterns __v ∧ __kayo_fn_check_patterns_fuel __k ps env = .ok __v := by
+  rw [check_patterns_dispatch] at __h
+  cases __r : __kayo_fn_check_patterns_fuel __k ps env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem unwrap_trivial_block_request_eval {ε : Type} (__k : Nat) (e : KExpr) :
-    KayoProg.eval (__kayo_req_unwrap_trivial_block (ε := ε) e) (runFuel kayo_unwrap_trivial_block_step __k) =
-      match __kayo_fn_unwrap_trivial_block_fuel __k e with
+theorem check_patterns_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_patterns (ε := ε) ps env) (runFuel kayo_check_patterns_step __k) =
+      match __kayo_fn_check_patterns_fuel __k ps env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_unwrap_trivial_block KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, unwrap_trivial_block_dispatch]
-  cases __kayo_fn_unwrap_trivial_block_fuel __k e <;> rfl
+  unfold __kayo_req_check_patterns KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_patterns_dispatch]
+  cases __kayo_fn_check_patterns_fuel __k ps env <;> rfl
 
-theorem unwrap_trivial_block_request_run (__k : Nat) (e : KExpr) :
-    KayoProg.run (__kayo_req_unwrap_trivial_block (ε := Empty) e) (runFuel kayo_unwrap_trivial_block_step __k) = __kayo_fn_unwrap_trivial_block_fuel __k e := by
+theorem check_patterns_request_run (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_patterns (ε := Empty) ps env) (runFuel kayo_check_patterns_step __k) = __kayo_fn_check_patterns_fuel __k ps env := by
   unfold KayoProg.run
-  rw [unwrap_trivial_block_request_eval]
-  cases __kayo_fn_unwrap_trivial_block_fuel __k e <;> rfl
+  rw [check_patterns_request_eval]
+  cases __kayo_fn_check_patterns_fuel __k ps env <;> rfl
+
+
+theorem check_field_patterns_zero (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_check_field_patterns_fuel 0 fs seen env = .timeout := rfl
+
+theorem check_field_patterns_raw_succ (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_check_patterns_step (__k + 1) (.call_check_field_patterns fs seen env) =
+      tagOutcome kayo_check_patternsOut.ret_check_field_patterns (KayoProg.run (__kayo_body_check_field_patterns fs seen env) (runFuel kayo_check_patterns_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_field_patterns fs seen env) (runFuel kayo_check_patterns_step __k) kayo_check_patternsOut.ret_check_field_patterns
+
+theorem check_field_patterns_succ (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_check_field_patterns_fuel (__k + 1) fs seen env = KayoProg.run (__kayo_body_check_field_patterns fs seen env) (runFuel kayo_check_patterns_step __k) := by
+  unfold __kayo_fn_check_field_patterns_fuel
+  rw [check_field_patterns_raw_succ]
+  cases KayoProg.run (__kayo_body_check_field_patterns fs seen env) (runFuel kayo_check_patterns_step __k) <;> rfl
+
+theorem check_field_patterns_dispatch (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_check_patterns_step __k (.call_check_field_patterns fs seen env) = tagOutcome kayo_check_patternsOut.ret_check_field_patterns (__kayo_fn_check_field_patterns_fuel __k fs seen env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [check_field_patterns_raw_succ, check_field_patterns_succ]
+
+theorem check_field_patterns_return_tag (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) (__out : kayo_check_patternsOut)
+    (__h : runFuel kayo_check_patterns_step __k (.call_check_field_patterns fs seen env) = .ok __out) :
+    ∃ __v : (Except String (List String)), __out = .ret_check_field_patterns __v ∧ __kayo_fn_check_field_patterns_fuel __k fs seen env = .ok __v := by
+  rw [check_field_patterns_dispatch] at __h
+  cases __r : __kayo_fn_check_field_patterns_fuel __k fs seen env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem check_field_patterns_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_field_patterns (ε := ε) fs seen env) (runFuel kayo_check_patterns_step __k) =
+      match __kayo_fn_check_field_patterns_fuel __k fs seen env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_check_field_patterns KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_field_patterns_dispatch]
+  cases __kayo_fn_check_field_patterns_fuel __k fs seen env <;> rfl
+
+theorem check_field_patterns_request_run (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_field_patterns (ε := Empty) fs seen env) (runFuel kayo_check_patterns_step __k) = __kayo_fn_check_field_patterns_fuel __k fs seen env := by
+  unfold KayoProg.run
+  rw [check_field_patterns_request_eval]
+  cases __kayo_fn_check_field_patterns_fuel __k fs seen env <;> rfl
+
+
+theorem check_pattern_zero (p : KPat) (env : CheckEnv) :
+    __kayo_fn_check_pattern_fuel 0 p env = .timeout := rfl
+
+theorem check_pattern_raw_succ (__k : Nat) (p : KPat) (env : CheckEnv) :
+    runFuel kayo_check_patterns_step (__k + 1) (.call_check_pattern p env) =
+      tagOutcome kayo_check_patternsOut.ret_check_pattern (KayoProg.run (__kayo_body_check_pattern p env) (runFuel kayo_check_patterns_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_pattern p env) (runFuel kayo_check_patterns_step __k) kayo_check_patternsOut.ret_check_pattern
+
+theorem check_pattern_succ (__k : Nat) (p : KPat) (env : CheckEnv) :
+    __kayo_fn_check_pattern_fuel (__k + 1) p env = KayoProg.run (__kayo_body_check_pattern p env) (runFuel kayo_check_patterns_step __k) := by
+  unfold __kayo_fn_check_pattern_fuel
+  rw [check_pattern_raw_succ]
+  cases KayoProg.run (__kayo_body_check_pattern p env) (runFuel kayo_check_patterns_step __k) <;> rfl
+
+theorem check_pattern_dispatch (__k : Nat) (p : KPat) (env : CheckEnv) :
+    runFuel kayo_check_patterns_step __k (.call_check_pattern p env) = tagOutcome kayo_check_patternsOut.ret_check_pattern (__kayo_fn_check_pattern_fuel __k p env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [check_pattern_raw_succ, check_pattern_succ]
+
+theorem check_pattern_return_tag (__k : Nat) (p : KPat) (env : CheckEnv) (__out : kayo_check_patternsOut)
+    (__h : runFuel kayo_check_patterns_step __k (.call_check_pattern p env) = .ok __out) :
+    ∃ __v : (Except String (List String)), __out = .ret_check_pattern __v ∧ __kayo_fn_check_pattern_fuel __k p env = .ok __v := by
+  rw [check_pattern_dispatch] at __h
+  cases __r : __kayo_fn_check_pattern_fuel __k p env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem check_pattern_request_eval {ε : Type} (__k : Nat) (p : KPat) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_pattern (ε := ε) p env) (runFuel kayo_check_patterns_step __k) =
+      match __kayo_fn_check_pattern_fuel __k p env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_check_pattern KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_pattern_dispatch]
+  cases __kayo_fn_check_pattern_fuel __k p env <;> rfl
+
+theorem check_pattern_request_run (__k : Nat) (p : KPat) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_pattern (ε := Empty) p env) (runFuel kayo_check_patterns_step __k) = __kayo_fn_check_pattern_fuel __k p env := by
+  unfold KayoProg.run
+  rw [check_pattern_request_eval]
+  cases __kayo_fn_check_pattern_fuel __k p env <;> rfl
 
 
 end KayoSpec

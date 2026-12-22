@@ -187,6 +187,8 @@ enum SmtExpr {
     Ite(Box<SmtExpr>, Box<SmtExpr>, Box<SmtExpr>),
     Let(SmtVarId, SmtSort, Box<SmtExpr>, Box<SmtExpr>),
     Bv(Mode, SmtBvOp, W, Vec<SmtExpr>),
+    /// `undef(label)`: a check that always fails, and an arbitrary value of the result sort.
+    Undef(String, Box<SmtExpr>),
 }
 
 /// Arithmetic mode and operator of a width-qualified arithmetic builtin.
@@ -263,7 +265,9 @@ impl E {
                 | SmtFloatBinOp::IeeeGt
                 | SmtFloatBinOp::IeeeGe => SmtSort::Bool,
             },
-            Self::Optional(SmtOption::Some(e) | SmtOption::Payload(e)) => e.sort(),
+            Self::Optional(SmtOption::Some(e) | SmtOption::Payload(e)) | Self::Undef(_, e) => {
+                e.sort()
+            }
             Self::Outcome(_) => SmtSort::Int(W::Int),
             Self::Exists(..)
             | Self::BoolLit(_)
@@ -930,6 +934,20 @@ impl<'a> Lower<'a> {
                     return self.application(format!("fn:{callee}"), inputs, width);
                 }
                 return self.observe(format!("fn:{callee}"), args, &f.ret_ty, env, depth);
+            }
+            Expr::QualCall { target, .. }
+                if let Some(label) = super::resolve::undef_label(target) =>
+            {
+                let value = match ty {
+                    Ty::Int(w) => E::IntLit("0".into(), *w),
+                    Ty::Bool => E::BoolLit(false),
+                    Ty::Float(w) => E::FloatLit(*w, 0),
+                    Ty::Option(inner) if let Ty::Int(w) = **inner => {
+                        E::Optional(SmtOption::None(w))
+                    }
+                    _ => return None,
+                };
+                E::Undef(label.to_owned(), value.into())
             }
             Expr::QualCall {
                 ns,
@@ -2351,7 +2369,7 @@ impl Query {
 /// [`SmtExpr`] (catches ops introduced by inlining `Call`/`Const`/`Let`).
 fn smt_expr_has_checked_op(e: &E) -> bool {
     match e {
-        E::Arith(Mode::Checked, ..) | E::Bv(Mode::Checked, ..) => true,
+        E::Arith(Mode::Checked, ..) | E::Bv(Mode::Checked, ..) | E::Undef(..) => true,
         E::Var(..) | E::IntLit(..) | E::FloatLit(..) | E::BoolLit(_) => false,
         E::Outcome(es)
         | E::Apply(_, _, es)
@@ -3015,6 +3033,30 @@ mod tests {
             Pat::Bind(x.clone()).into(),
             Pat::At(x, Pat::Wild.into()).into(),
         )));
+    }
+
+    #[test]
+    fn undef_is_a_path_conditioned_refusal() {
+        let core = elaborate(
+            r#"fn pick(b: Bool) -> U8 { if b { 7 } else { undef("neg_index") } }
+               fn sum(b: Bool, x: U8) -> U8 { if b { undef("no_sum") } else { x + 1 } }
+               law total: forall b: Bool. b ==> pick(b) == 7;"#,
+        );
+        let plan = &core.smt;
+        let law = plan.laws.iter().find(|l| l.name == "total").expect("law");
+        let script = law.cases.as_ref().expect("lowered")[0].1.script();
+        let refusal = "neg_index"
+            .bytes()
+            .fold("0".to_owned(), |n, b| format!("(+ (* {n} 256) {b})"));
+        assert!(script.contains("(not (and"), "{script}");
+        assert!(!script.contains(&refusal), "{script}");
+        let bounds: Vec<String> = plan
+            .bounds
+            .iter()
+            .flat_map(|(_, q)| q.bounds())
+            .map(|(op, _)| op)
+            .collect();
+        assert_eq!(bounds, ["U8::Add"]);
     }
 
     #[test]

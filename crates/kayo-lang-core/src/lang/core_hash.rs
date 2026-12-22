@@ -25,7 +25,7 @@ use crate::lang::core_ir::{
     QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl, TryKind, TypeExpr,
     VarId, VariantDecl, VariantKind, WhereClause,
 };
-use crate::lang::hash::{CanonEncode as _, CanonSink};
+use crate::lang::hash::{CanonEncode as _, CanonSink, Respelling};
 
 /// Schema version of canonical Core-IR framing.
 pub const CANON_CORE_VERSION: u32 = 2;
@@ -57,6 +57,8 @@ pub struct DefDigest {
 ///
 /// `pkg` is the dependency package name for declarations loaded through `import pkg::mod::{..}`,
 /// and [`QualKey::ROOT_PKG`] (the empty string) for declarations of the package being compiled.
+/// It is provenance relative to one compilation and is never a digest input: digests encode the
+/// published [`crate::lang::ast::PackageId`] of the owning package.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct QualKey {
     /// Owning package (empty for the root package).
@@ -65,7 +67,7 @@ pub struct QualKey {
     pub module: String,
     /// Declaration namespace.
     pub ns: DeclNamespace,
-    /// Declaration name.
+    /// Declaration name as written in its module.
     pub name: String,
 }
 
@@ -332,7 +334,7 @@ impl CoreDigestTable {
 /// Panics if a digest worker panics.
 #[must_use]
 pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
-    let known = known_decl_keys(program);
+    let known = DigestNames::new(program);
     let mut local_digests: BTreeMap<DeclKey, (ContentDigest, ContentDigest)> = BTreeMap::new();
     let mut typed_deps: BTreeMap<DeclKey, TypedDeps> = BTreeMap::new();
     let mut put = |(key, (iface, sem, deps)): (DeclKey, LocalDeclEntry)| {
@@ -397,7 +399,82 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
         put(REFINEMENT_HASHERS.entry(&r.name, r, &known));
     }
 
-    finish_digest_table(program, &local_digests, typed_deps)
+    finish_digest_table(&known, &local_digests, typed_deps)
+}
+
+/// Declaration names of one program and their encoding in digests.
+///
+/// The loader may qualify a declaration name with its owner to keep it unique in the merged
+/// program, which depends on the other loaded modules. Digests encode source spellings and package
+/// identities instead, so a declaration digests identically whether its package is compiled as
+/// the root or as a dependency.
+struct DigestNames<'p> {
+    program: &'p CoreProgramData,
+    keys: BTreeSet<DeclKey>,
+}
+
+impl<'p> DigestNames<'p> {
+    fn new(program: &'p CoreProgramData) -> Self {
+        Self {
+            program,
+            keys: known_decl_keys(program),
+        }
+    }
+
+    /// `name@version::module::spelling` when the owning package is known, otherwise the source
+    /// spelling (module-qualified when several modules declare it).
+    fn label(&self, key: &DeclKey) -> String {
+        let modules = &self.program.decl_modules;
+        let source = modules.source_name(&key.1);
+        let Some(owner) = owner_of(self.program, key) else {
+            return key.1.clone();
+        };
+        let (pkg, module) = QualKey::split_module_id(owner);
+        match modules.package(pkg) {
+            Some(id) => format!("{}@{}::{module}::{source}", id.name, id.version),
+            None if source == key.1 => key.1.clone(),
+            None => format!("{owner}::{source}"),
+        }
+    }
+
+    /// Replacements that turn canonical names back into source spellings while encoding `key`.
+    /// Two referenced declarations sharing a source spelling are encoded by their labels.
+    fn respellings(&self, key: &DeclKey, deps: &TypedDeps) -> Vec<Respelling> {
+        let modules = &self.program.decl_modules;
+        if modules.renamed().is_empty() {
+            return Vec::new();
+        }
+        let mut spelled: BTreeMap<String, BTreeMap<&str, &DeclKey>> = BTreeMap::new();
+        for k in deps.keys().chain([key]) {
+            spelled
+                .entry(modules.source_name(&k.1).into_owned())
+                .or_default()
+                .entry(&k.1)
+                .or_insert(k);
+        }
+        let mut out: Vec<Respelling> = spelled
+            .values()
+            .filter(|names| names.len() > 1)
+            .flatten()
+            .map(|(name, k)| Respelling {
+                from: (*name).to_owned(),
+                to: self.label(k),
+                exact: true,
+            })
+            .collect();
+        let mut renamed: Vec<Respelling> = modules
+            .renamed()
+            .iter()
+            .map(|(canonical, source)| Respelling {
+                from: canonical.clone(),
+                to: source.clone(),
+                exact: false,
+            })
+            .collect();
+        renamed.sort_by_key(|r| std::cmp::Reverse(r.from.len()));
+        out.extend(renamed);
+        out
+    }
 }
 
 type LocalDeclEntry = (ContentDigest, ContentDigest, TypedDeps);
@@ -411,14 +488,21 @@ struct DeclHashers<T> {
 }
 
 impl<T> DeclHashers<T> {
-    fn entry(&self, name: &str, decl: &T, known: &BTreeSet<DeclKey>) -> (DeclKey, LocalDeclEntry) {
+    fn entry(&self, name: &str, decl: &T, known: &DigestNames<'_>) -> (DeclKey, LocalDeclEntry) {
         let key = (self.ns, name.to_owned());
-        let mut sink = DepSink::new(known, self.edge);
+        let mut sink = DepSink::new(&known.keys, self.edge);
         (self.deps)(decl, &mut sink);
         let mut deps = sink.out;
         deps.remove(&key);
-        let iface = hash_interface(|sink| (self.interface)(sink, decl));
-        let sem = hash_semantic(|sink| (self.semantic)(sink, decl));
+        let respelled = known.respellings(&key, &deps);
+        let iface = hash_interface(|sink| {
+            sink.respell(respelled.clone());
+            (self.interface)(sink, decl);
+        });
+        let sem = hash_semantic(|sink| {
+            sink.respell(respelled);
+            (self.semantic)(sink, decl);
+        });
         (key, (iface, sem, deps))
     }
 }
@@ -756,7 +840,7 @@ pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeS
 fn local_decl_entry(
     program: &CoreProgramData,
     key: &DeclKey,
-    known: &BTreeSet<DeclKey>,
+    known: &DigestNames<'_>,
 ) -> Option<LocalDeclEntry> {
     fn find<'a, T>(decls: &'a [T], name: &str, name_of: fn(&T) -> &str) -> Option<&'a T> {
         decls.iter().find(|d| name_of(d) == name)
@@ -824,8 +908,8 @@ pub fn compute_digest_table_delta(
     old: &CoreDigestTable,
     changed: &BTreeSet<DeclKey>,
 ) -> Option<CoreDigestTable> {
-    let known = known_decl_keys(program);
-    if known.len() != world1_decl_count(program) || !known.iter().eq(old.defs.keys()) {
+    let known = DigestNames::new(program);
+    if known.keys.len() != world1_decl_count(program) || !known.keys.iter().eq(old.defs.keys()) {
         return None;
     }
     let mut local_digests: BTreeMap<DeclKey, (ContentDigest, ContentDigest)> = old
@@ -845,7 +929,7 @@ pub fn compute_digest_table_delta(
         local_digests.insert(key.clone(), (iface, sem));
         typed_deps.insert(key.clone(), deps);
     }
-    let table = finish_digest_table(program, &local_digests, typed_deps);
+    let table = finish_digest_table(&known, &local_digests, typed_deps);
     debug_assert!(
         {
             let dependents = old.reverse_closure(changed);
@@ -863,7 +947,7 @@ pub fn compute_digest_table_delta(
 }
 
 fn finish_digest_table(
-    program: &CoreProgramData,
+    names: &DigestNames<'_>,
     local_digests: &BTreeMap<DeclKey, (ContentDigest, ContentDigest)>,
     typed_deps: BTreeMap<DeclKey, TypedDeps>,
 ) -> CoreDigestTable {
@@ -871,18 +955,26 @@ fn finish_digest_table(
         .iter()
         .map(|(key, deps)| (key.clone(), deps.keys().cloned().collect()))
         .collect();
-    let keys: Vec<DeclKey> = local_digests.keys().cloned().collect();
+    let program = names.program;
+    let mut keys: Vec<EncodedKey> = local_digests
+        .keys()
+        .map(|key| EncodedKey {
+            encoded: (key.0, names.label(key)),
+            key: key.clone(),
+        })
+        .collect();
+    keys.sort();
     let key_to_idx: BTreeMap<&DeclKey, usize> = keys
         .iter()
         .enumerate()
-        .map(|(idx, key)| (key, idx))
+        .map(|(idx, key)| (&key.key, idx))
         .collect();
 
     let n = keys.len();
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut rev_adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (u, key) in keys.iter().enumerate() {
-        if let Some(deps) = direct_deps.get(key) {
+        if let Some(deps) = direct_deps.get(&key.key) {
             for dep in deps {
                 if let Some(&v) = key_to_idx.get(dep) {
                     adj[u].push(v);
@@ -905,7 +997,7 @@ fn finish_digest_table(
         let mut members = sccs[scc_idx].clone();
         members.sort_unstable();
 
-        let mut child_sccs: BTreeMap<&DeclKey, ContentDigest> = BTreeMap::new();
+        let mut child_sccs: BTreeMap<&EncodedKey, ContentDigest> = BTreeMap::new();
         for &u in &members {
             for &v in &adj[u] {
                 let target_scc = scc_of[v];
@@ -920,10 +1012,10 @@ fn finish_digest_table(
 
     let mut defs: BTreeMap<DeclKey, DefDigest> = BTreeMap::new();
     for (idx, key) in keys.iter().enumerate() {
-        let (interface, semantic) = local_digests[key];
+        let (interface, semantic) = local_digests[&key.key];
         let transitive = hash_transitive_member(key, &scc_digest[scc_of[idx]]);
         defs.insert(
-            key.clone(),
+            key.key.clone(),
             DefDigest {
                 interface,
                 semantic,
@@ -932,11 +1024,11 @@ fn finish_digest_table(
         );
     }
 
-    let world1_digest = hash_world1_program(&defs);
+    let world1_digest = hash_world1_program(&keys, &defs);
 
     let qual_keys = defs
         .keys()
-        .map(|key| (key.clone(), qual_key_of(program, key)))
+        .filter_map(|key| Some((key.clone(), qual_key_of(program, key)?)))
         .collect();
 
     CoreDigestTable {
@@ -954,66 +1046,107 @@ fn finish_digest_table(
     }
 }
 
-/// Provenance of `key` from the loader's module ownership; synthesized `mapping` / `grammar`
-/// callables inherit the module of their generating declaration.
-fn qual_key_of(program: &CoreProgramData, key: &DeclKey) -> QualKey {
-    let owner = program.decl_modules.get(key.0, &key.1).or_else(|| {
-        if key.0 != DeclNamespace::Value {
-            return None;
-        }
-        program
-            .fns
-            .iter()
-            .find(|f| f.name == key.1)
-            .and_then(|f| match &f.origin {
-                crate::lang::core_ir::FnOrigin::Mapping { mapping, .. } => {
-                    program.decl_modules.get(DeclNamespace::Mapping, mapping)
-                }
-                crate::lang::core_ir::FnOrigin::Source
-                | crate::lang::core_ir::FnOrigin::Synthesized => None,
-            })
-    });
-    QualKey::from_module_id(owner.map_or("main", String::as_str), key)
+/// Declaration key with its load-independent digest encoding, ordered by that encoding.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct EncodedKey {
+    encoded: DeclKey,
+    key: DeclKey,
+}
+
+/// Owning module of `key`; synthesized `mapping` callables inherit the module of their mapping.
+///
+/// A program elaborated from a single source string is the module `main`. In a loaded program an
+/// unowned declaration has no owner at all, which [`verify_owned`] refuses at seal.
+fn owner_of<'p>(program: &'p CoreProgramData, key: &DeclKey) -> Option<&'p str> {
+    if !program.decl_modules.is_tracked() {
+        return Some("main");
+    }
+    program
+        .decl_modules
+        .get(key.0, &key.1)
+        .or_else(|| {
+            if key.0 != DeclNamespace::Value {
+                return None;
+            }
+            program
+                .fns
+                .iter()
+                .find(|f| f.name == key.1)
+                .and_then(|f| match &f.origin {
+                    crate::lang::core_ir::FnOrigin::Mapping { mapping, .. } => {
+                        program.decl_modules.get(DeclNamespace::Mapping, mapping)
+                    }
+                    crate::lang::core_ir::FnOrigin::Source
+                    | crate::lang::core_ir::FnOrigin::Synthesized => None,
+                })
+        })
+        .map(String::as_str)
+}
+
+/// Refuses a loaded program with a declaration no module owns: its provenance, and with it its
+/// import pins, would be unknown.
+///
+/// # Errors
+/// Returns an `invalid-core` refusal naming the first unowned declaration.
+pub(crate) fn verify_owned(program: &CoreProgramData) -> Result<(), crate::lang::LangError> {
+    match known_decl_keys(program)
+        .iter()
+        .find(|key| owner_of(program, key).is_none())
+    {
+        None => Ok(()),
+        Some((ns, name)) => Err(crate::lang::LangError::refusal(
+            "invalid-core",
+            crate::lang::Span::default(),
+            format!("{ns:?} declaration `{name}` is owned by no loaded module"),
+        )),
+    }
+}
+
+/// Provenance of `key`, under its source spelling; `None` when no loaded module owns it.
+fn qual_key_of(program: &CoreProgramData, key: &DeclKey) -> Option<QualKey> {
+    let owner = owner_of(program, key)?;
+    let source = program.decl_modules.source_name(&key.1).into_owned();
+    Some(QualKey::from_module_id(owner, &(key.0, source)))
 }
 
 #[inline(never)]
 fn hash_scc_closure(
     members: &[usize],
-    keys: &[DeclKey],
+    keys: &[EncodedKey],
     local_digests: &BTreeMap<DeclKey, (ContentDigest, ContentDigest)>,
-    child_sccs: &BTreeMap<&DeclKey, ContentDigest>,
+    child_sccs: &BTreeMap<&EncodedKey, ContentDigest>,
 ) -> ContentDigest {
     let mut sink = CanonSink::with_version(DOMAIN_SCC_CLOSURE, CANON_CORE_VERSION);
     sink.write_usize(members.len());
     for &u in members {
         let key = &keys[u];
-        key.canon_encode(&mut sink);
-        let (_, sem) = local_digests[key];
+        key.encoded.canon_encode(&mut sink);
+        let (_, sem) = local_digests[&key.key];
         sink.write_digest(&sem);
     }
     sink.write_usize(child_sccs.len());
     for (child_key, child_hash) in child_sccs {
-        child_key.canon_encode(&mut sink);
+        child_key.encoded.canon_encode(&mut sink);
         sink.write_digest(child_hash);
     }
     sink.finish()
 }
 
 #[inline(never)]
-fn hash_transitive_member(key: &DeclKey, scc_hash: &ContentDigest) -> ContentDigest {
+fn hash_transitive_member(key: &EncodedKey, scc_hash: &ContentDigest) -> ContentDigest {
     let mut member_sink = CanonSink::with_version(DOMAIN_TRANSITIVE_MEMBER, CANON_CORE_VERSION);
-    key.canon_encode(&mut member_sink);
+    key.encoded.canon_encode(&mut member_sink);
     member_sink.write_digest(scc_hash);
     member_sink.finish()
 }
 
 #[inline(never)]
-fn hash_world1_program(defs: &BTreeMap<DeclKey, DefDigest>) -> ContentDigest {
+fn hash_world1_program(keys: &[EncodedKey], defs: &BTreeMap<DeclKey, DefDigest>) -> ContentDigest {
     let mut world1_sink = CanonSink::with_version(DOMAIN_WORLD1_PROGRAM, CANON_CORE_VERSION);
-    world1_sink.write_usize(defs.len());
-    for (key, digest) in defs {
-        key.canon_encode(&mut world1_sink);
-        world1_sink.write_digest(&digest.transitive);
+    world1_sink.write_usize(keys.len());
+    for key in keys {
+        key.encoded.canon_encode(&mut world1_sink);
+        world1_sink.write_digest(&defs[&key.key].transitive);
     }
     world1_sink.finish()
 }
@@ -4153,6 +4286,7 @@ fn collect_expr_deps(expr: &Expr, deps: &mut DepSink<'_>) {
             collect_expr_deps(init, deps);
             collect_expr_deps(body, deps);
         }
+        Expr::QualCall { target, .. } if super::resolve::undef_label(target).is_some() => {}
         Expr::QualCall {
             ns,
             owner,

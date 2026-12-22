@@ -186,4 +186,48 @@ theorem state_expr_targets_request_run (__k : Nat) (se : KStateExpr) :
   cases __kayo_fn_state_expr_targets_fuel __k se <;> rfl
 
 
+theorem v2_reach_zero (todo : (List String)) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (KayoSet String)) :
+    __kayo_fn_v2_reach_fuel 0 todo g seen = .timeout := rfl
+
+theorem v2_reach_raw_succ (__k : Nat) (todo : (List String)) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (KayoSet String)) :
+    runFuel kayo_v2_reach_step (__k + 1) (.call_v2_reach todo g seen) =
+      tagOutcome kayo_v2_reachOut.ret_v2_reach (KayoProg.run (__kayo_body_v2_reach todo g seen) (runFuel kayo_v2_reach_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_reach todo g seen) (runFuel kayo_v2_reach_step __k) kayo_v2_reachOut.ret_v2_reach
+
+theorem v2_reach_succ (__k : Nat) (todo : (List String)) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (KayoSet String)) :
+    __kayo_fn_v2_reach_fuel (__k + 1) todo g seen = KayoProg.run (__kayo_body_v2_reach todo g seen) (runFuel kayo_v2_reach_step __k) := by
+  unfold __kayo_fn_v2_reach_fuel
+  rw [v2_reach_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_reach todo g seen) (runFuel kayo_v2_reach_step __k) <;> rfl
+
+theorem v2_reach_dispatch (__k : Nat) (todo : (List String)) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (KayoSet String)) :
+    runFuel kayo_v2_reach_step __k (.call_v2_reach todo g seen) = tagOutcome kayo_v2_reachOut.ret_v2_reach (__kayo_fn_v2_reach_fuel __k todo g seen) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [v2_reach_raw_succ, v2_reach_succ]
+
+theorem v2_reach_return_tag (__k : Nat) (todo : (List String)) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (KayoSet String)) (__out : kayo_v2_reachOut)
+    (__h : runFuel kayo_v2_reach_step __k (.call_v2_reach todo g seen) = .ok __out) :
+    ∃ __v : (KayoSet String), __out = .ret_v2_reach __v ∧ __kayo_fn_v2_reach_fuel __k todo g seen = .ok __v := by
+  rw [v2_reach_dispatch] at __h
+  cases __r : __kayo_fn_v2_reach_fuel __k todo g seen <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem v2_reach_request_eval {ε : Type} (__k : Nat) (todo : (List String)) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_v2_reach (ε := ε) todo g seen) (runFuel kayo_v2_reach_step __k) =
+      match __kayo_fn_v2_reach_fuel __k todo g seen with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_v2_reach KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_reach_dispatch]
+  cases __kayo_fn_v2_reach_fuel __k todo g seen <;> rfl
+
+theorem v2_reach_request_run (__k : Nat) (todo : (List String)) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (KayoSet String)) :
+    KayoProg.run (__kayo_req_v2_reach (ε := Empty) todo g seen) (runFuel kayo_v2_reach_step __k) = __kayo_fn_v2_reach_fuel __k todo g seen := by
+  unfold KayoProg.run
+  rw [v2_reach_request_eval]
+  cases __kayo_fn_v2_reach_fuel __k todo g seen <;> rfl
+
+
 end KayoSpec
