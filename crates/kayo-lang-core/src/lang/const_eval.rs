@@ -594,10 +594,10 @@ mod tests {
         )
     }
 
-    fn retarget_calls(
+    fn try_retarget_calls(
         core: &CoreProgram,
         edit: &mut dyn FnMut(&mut String, &mut CalleeTarget),
-    ) -> CoreProgram {
+    ) -> Result<CoreProgram, LangError> {
         fn walk(e: &mut Expr, edit: &mut dyn FnMut(&mut String, &mut CalleeTarget)) {
             if let Expr::Call { callee, target, .. } = e {
                 edit(callee, target);
@@ -609,7 +609,6 @@ mod tests {
                 walk(&mut c.value, edit);
             }
         })
-        .expect("retarget reseal")
     }
 
     #[test]
@@ -632,14 +631,14 @@ mod tests {
             "fn dbl(x: Int) -> Int { x + x }\nconst D: Int = dbl(21);\ntest ok { D == 42 }\n",
         )
         .expect("valid spec");
-        let core = retarget_calls(&core, &mut |callee, _| *callee = "not_a_fn".to_owned());
+        let core = try_retarget_calls(&core, &mut |callee, _| *callee = "not_a_fn".to_owned())
+            .expect("callee text is ignored during seal/const-eval");
         eval_consts_for_elaboration(&core).expect("the callee text is not used for dispatch");
 
-        let core = retarget_calls(&core, &mut |_, target| {
+        let err = try_retarget_calls(&core, &mut |_, target| {
             *target = CalleeTarget::Query("dbl".to_owned());
-        });
-        let err = eval_consts_for_elaboration(&core)
-            .expect_err("a query target is refused even when a fn shares its name");
+        })
+        .expect_err("a query target is refused even when a fn shares its name");
         assert_eq!(err.refusal_code(), Some("const-eval-refused"));
         assert!(err.to_string().contains("unsupported-const-callee"), "{err}");
     }

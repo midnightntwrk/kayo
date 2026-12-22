@@ -1946,7 +1946,14 @@ mod tests {
             );
         }
         assert!(matches!(
-            dispatcher.invoke_raw_with_fuel(Some("missing"), "f", &[], &mut [], 1_000),
+            dispatcher.invoke_raw_with_fuel(
+                Some("missing"),
+                "f",
+                &[],
+                &mut [],
+                1_000,
+                dispatcher.new_call_account(),
+            ),
             Err(HookError::UnknownHook(_))
         ));
     }

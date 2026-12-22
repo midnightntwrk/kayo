@@ -5475,7 +5475,16 @@ mod tests {
         let y = Term::element_variable(2, s_int);
         let sym_set = Term::builtin_set(s_set, [x.clone(), y]);
         match eval_named_hook(&mut table, "SET.in", s_bool, &[x, sym_set]) {
-            HookEval::Result(t) => assert_eq!(t, Term::bool_literal(s_bool, true)),
+            HookEval::ResultWithGuard(t, guard) => {
+                assert_eq!(t, Term::bool_literal(s_bool, true));
+                assert!(
+                    !matches!(
+                        guard.kind(),
+                        crate::native::predicate::PredicateKind::True
+                    ),
+                    "SET.in(X, {{X, Y}}) must retain the X != Y definedness guard under t30"
+                );
+            }
             other => panic!("SET.in(X, {{X, Y}}) parity changed: {other:?}"),
         }
     }

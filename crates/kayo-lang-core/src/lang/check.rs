@@ -205,9 +205,11 @@ pub(crate) fn check_and_elaborate_with_options(
     program: &Program,
     build_smt_plan: bool,
 ) -> Result<CoreProgram, LangError> {
-    // TODO(P5a-merge): call ast::check_ast_depth
+    let max_ast_depth = kayo_budget::HostBudgetLimits::default().ast_depth;
+    super::ast::check_ast_depth(program, max_ast_depth)?;
     let desugared = super::desugar::desugar_program(program)?;
     let program = &desugared;
+    super::ast::check_ast_depth(program, max_ast_depth)?;
     super::boundary::check_program(program)?;
     let pre = collect_prepass(program);
     let (typed, unresolved) = super::typecheck::check_recovering(program)?;
