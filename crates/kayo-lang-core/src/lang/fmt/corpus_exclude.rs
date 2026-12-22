@@ -10,23 +10,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-#[cfg(not(target_arch = "wasm32"))]
-use kayo_cas_core::FileStat;
-
 /// Callback type for resolving source-driver corpus files from a `hillclimb.toml` / `FLOW.toml`.
 pub type CorpusFilesResolver = fn(&Path) -> Option<Vec<PathBuf>>;
-
-/// Return payload `(excluded_files, excluded_dirs)` for lazy external manifest cache lookups.
-#[cfg(not(target_arch = "wasm32"))]
-pub type CachedExclusionLists = (Vec<PathBuf>, Vec<PathBuf>);
-
-/// Callback type for lazy stat-validated manifest exclusion lookups.
-#[cfg(not(target_arch = "wasm32"))]
-pub type ManifestExclusionLookup<'a> = &'a dyn Fn(&Path) -> Option<CachedExclusionLists>;
-
-/// Freshly parsed manifest exclusion snapshot `(manifest_path, fstat, files, dirs)`.
-#[cfg(not(target_arch = "wasm32"))]
-pub type LoadedManifestExclusion = (PathBuf, FileStat, Vec<PathBuf>, Vec<PathBuf>);
 
 static CORPUS_FILES_RESOLVER: OnceLock<CorpusFilesResolver> = OnceLock::new();
 
@@ -35,8 +20,12 @@ pub fn register_corpus_files_resolver(resolver: CorpusFilesResolver) {
     let _ = CORPUS_FILES_RESOLVER.set(resolver);
 }
 
-/// Cached manifest exclusion checker eliminating repeated `hillclimb.toml` reads and per-file
+/// Per-run manifest exclusion checker eliminating repeated `hillclimb.toml` reads and per-file
 /// `canonicalize` / ancestor `stat` syscalls when formatting directories in `kayo fmt`.
+///
+/// Manifests are always read fresh once per run; exclusion snapshots are never persisted, so a
+/// manifest edit (or a member file resolved through a changed symlink) can never be masked by a
+/// stale cache.
 #[derive(Debug, Default)]
 pub struct SourceCorpusExclusionCache {
     /// Ancestor manifest path -> cached excluded canonical files & dirs.
@@ -46,10 +35,6 @@ pub struct SourceCorpusExclusionCache {
     /// in the same directory do zero `canonicalize` or `hillclimb.toml` `stat` syscalls.
     #[cfg(not(target_arch = "wasm32"))]
     dir_lookup: BTreeMap<PathBuf, (PathBuf, Vec<PathBuf>)>,
-    /// Manifests freshly opened and parsed during this session, paired with their post-open
-    /// `fstat` [`FileStat`] (for zero-TOCTOU lazy persistence in CLI clean-index stores).
-    #[cfg(not(target_arch = "wasm32"))]
-    newly_loaded: Vec<(PathBuf, FileStat, Vec<PathBuf>, Vec<PathBuf>)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -68,8 +53,6 @@ impl SourceCorpusExclusionCache {
             manifests: BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             dir_lookup: BTreeMap::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            newly_loaded: Vec::new(),
         }
     }
 
@@ -96,8 +79,8 @@ impl SourceCorpusExclusionCache {
             None
         };
         match resolved_symlink {
-            Some(canon) => self.is_excluded_resolved(&canon, Some(canon.clone()), &|_| None),
-            None => self.is_excluded_resolved(path, None, &|_| None),
+            Some(canon) => self.is_excluded_resolved(&canon, Some(canon.clone())),
+            None => self.is_excluded_resolved(path, None),
         }
     }
 
@@ -112,30 +95,7 @@ impl SourceCorpusExclusionCache {
     /// per-file `symlink_metadata` / `canonicalize` syscalls during directory walks).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn is_excluded_canonical(&mut self, canonical_path: &Path) -> bool {
-        self.is_excluded_resolved(canonical_path, Some(canonical_path.to_path_buf()), &|_| None)
-    }
-
-    /// Canonical fast path backed by a lazy external cache lookup (invoked only for ancestor
-    /// manifests actually encountered on this run, avoiding `stat()` syscalls on unrelated repos).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn is_excluded_canonical_with_cache(
-        &mut self,
-        canonical_path: &Path,
-        lookup_cached: ManifestExclusionLookup<'_>,
-    ) -> bool {
-        self.is_excluded_resolved(
-            canonical_path,
-            Some(canonical_path.to_path_buf()),
-            lookup_cached,
-        )
-    }
-
-    /// Drains all manifests freshly opened and parsed during this session, each paired with the
-    /// post-open `fstat` [`FileStat`] captured before reading its bytes.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[must_use]
-    pub fn take_newly_loaded(&mut self) -> Vec<LoadedManifestExclusion> {
-        std::mem::take(&mut self.newly_loaded)
+        self.is_excluded_resolved(canonical_path, Some(canonical_path.to_path_buf()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -143,7 +103,6 @@ impl SourceCorpusExclusionCache {
         &mut self,
         effective_path: &Path,
         resolved_canonical: Option<PathBuf>,
-        lookup_cached: ManifestExclusionLookup<'_>,
     ) -> bool {
         let Some(raw_parent) = effective_path.parent() else {
             return false;
@@ -188,31 +147,8 @@ impl SourceCorpusExclusionCache {
         let abs_path = resolved_canonical.unwrap_or_else(|| canon_parent.join(file_name));
         for manifest_path in manifest_paths {
             if !self.manifests.contains_key(&manifest_path) {
-                let loaded = if let Some((c_files, c_dirs)) = lookup_cached(&manifest_path) {
-                    if c_files.is_empty() && c_dirs.is_empty() {
-                        None
-                    } else {
-                        Some(ManifestExclusions {
-                            files: c_files.into_iter().collect(),
-                            dirs: c_dirs,
-                        })
-                    }
-                } else {
-                    let mdir = manifest_path
-                        .parent()
-                        .unwrap_or_else(|| Path::new("."))
-                        .to_path_buf();
-                    let (fstat, ex) = load_manifest_exclusions_with_stat(&manifest_path, &mdir);
-                    if let Some(st) = fstat {
-                        let (files_vec, dirs_vec) = match &ex {
-                            Some(e) => (e.files.iter().cloned().collect(), e.dirs.clone()),
-                            None => (Vec::new(), Vec::new()),
-                        };
-                        self.newly_loaded
-                            .push((manifest_path.clone(), st, files_vec, dirs_vec));
-                    }
-                    ex
-                };
+                let mdir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+                let loaded = load_manifest_exclusions(&manifest_path, mdir);
                 self.manifests.insert(manifest_path.clone(), loaded);
             }
             if self
@@ -281,16 +217,12 @@ enum MinimalCompilerCase {
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_manifest_member(manifest_dir: &Path, rel: &str) -> PathBuf {
     let joined = manifest_dir.join(rel);
-    // Canonicalize on cold manifest load so symlinked relative corpus files or parent dirs always
-    // match `file.canonical` (persisted in the CLI clean index, so warm runs do zero syscalls).
+    // Canonicalize so symlinked relative corpus files or parent dirs match `file.canonical`.
     std::fs::canonicalize(&joined).unwrap_or(joined)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_manifest_exclusions_with_stat(
-    manifest_path: &Path,
-    manifest_dir: &Path,
-) -> (Option<FileStat>, Option<ManifestExclusions>) {
+fn load_manifest_exclusions(manifest_path: &Path, manifest_dir: &Path) -> Option<ManifestExclusions> {
     let mut files = BTreeSet::new();
     let mut dirs = Vec::new();
     if let Some(resolver) = CORPUS_FILES_RESOLVER.get()
@@ -302,21 +234,14 @@ fn load_manifest_exclusions_with_stat(
             }
             files.insert(f);
         }
-        let ex = if files.is_empty() {
-            None
-        } else {
-            Some(ManifestExclusions { files, dirs })
-        };
-        return (FileStat::from_path(manifest_path), ex);
+        return (!files.is_empty()).then_some(ManifestExclusions { files, dirs });
     }
-    // Single open + post-open `fstat` BEFORE reading bytes (zero read-then-late-stat TOCTOU).
-    let Ok(mut f) = std::fs::File::open(manifest_path) else {
-        return (None, None);
-    };
-    let fstat = f.metadata().ok().and_then(|m| FileStat::from_metadata(&m));
     let mut raw = String::new();
-    if f.read_to_string(&mut raw).is_err() {
-        return (None, None);
+    if std::fs::File::open(manifest_path)
+        .and_then(|mut f| f.read_to_string(&mut raw))
+        .is_err()
+    {
+        return None;
     }
     if let Ok(parsed) = toml::from_str::<MinimalExclusionManifest>(&raw) {
         if parsed.spec.driver.as_deref() == Some("source") {
@@ -370,12 +295,7 @@ fn load_manifest_exclusions_with_stat(
             files.insert(resolve_manifest_member(manifest_dir, rel));
         }
     }
-    let ex = if files.is_empty() && dirs.is_empty() {
-        None
-    } else {
-        Some(ManifestExclusions { files, dirs })
-    };
-    (fstat, ex)
+    (!files.is_empty() || !dirs.is_empty()).then_some(ManifestExclusions { files, dirs })
 }
 
 /// Returns `true` when `path` belongs to a `driver = "source"` corpus declared by an ancestor

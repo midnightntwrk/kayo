@@ -10,9 +10,13 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use kayo_dsl::lang::ast::TopItem;
 use kayo_dsl::lang::core_ir::CoreProgram;
+use kayo_dsl::lang::load_and_elaborate_with_overrides;
+use kayo_dsl::lang::manifest::KayoManifest;
+use kayo_dsl::lang::parser::parse_program;
 use kayo_dsl::lang::transform::measure_blast_radius;
-use kayo_dsl::lang::{elaborate_spec, load_and_elaborate_with_overrides};
+use kayo_process::{GitRevSourceProvider, SourceProvider};
 use serde::Serialize;
 
 use crate::CliError;
@@ -51,11 +55,7 @@ struct SemanticDiffReport {
 pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let after_core = load_core_path(&args.after)?;
     let (before_label, before_core) = if args.git {
-        let rel_path = resolve_git_relative_path(&args.after)?;
-        let rev_spec = format!("{}:{rel_path}", args.before);
-        let src = read_git_file(&args.after, &rev_spec)?;
-        let core = load_before_git_core(&args.after, &src, &rev_spec)?;
-        (rev_spec, core)
+        load_core_at_rev(&args.after, &args.before)?
     } else {
         let before_path = PathBuf::from(&args.before);
         let core = load_core_path(&before_path)?;
@@ -66,13 +66,17 @@ pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliErro
     let after_table = after_core.digest_table();
     let blast = measure_blast_radius(&before_table, &after_table);
     let fmt_key = |k: &kayo_dsl::lang::core_ir::DeclKey| format!("{:?}::{}", k.0, k.1);
-    let before_keys: BTreeSet<_> = before_table.defs.keys().collect();
-    let added: Vec<String> = after_table
+    let added_keys: BTreeSet<_> = after_table
         .defs
         .keys()
-        .filter(|k| !before_keys.contains(k))
-        .map(fmt_key)
+        .filter(|k| !before_table.defs.contains_key(*k))
         .collect();
+    let changed = |keys: &BTreeSet<kayo_dsl::lang::core_ir::DeclKey>| -> Vec<String> {
+        keys.iter()
+            .filter(|k| !added_keys.contains(k))
+            .map(fmt_key)
+            .collect()
+    };
 
     let report = SemanticDiffReport {
         before_label,
@@ -80,10 +84,10 @@ pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliErro
         world1_changed: before_table.world1_digest != after_table.world1_digest,
         before_world1_digest: before_table.world1_digest.to_string(),
         after_world1_digest: after_table.world1_digest.to_string(),
-        interface_changed: blast.interface_changed.iter().map(fmt_key).collect(),
-        semantic_changed: blast.semantic_changed.iter().map(fmt_key).collect(),
-        transitive_changed: blast.transitive_changed.iter().map(fmt_key).collect(),
-        added,
+        interface_changed: changed(&blast.interface_changed),
+        semantic_changed: changed(&blast.semantic_changed),
+        transitive_changed: changed(&blast.transitive_changed),
+        added: added_keys.iter().copied().map(fmt_key).collect(),
         removed: blast.removed.iter().map(fmt_key).collect(),
         unchanged_count: blast.unchanged.len(),
     };
@@ -131,76 +135,191 @@ pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliErro
     Ok((true, out))
 }
 
+fn invalid(context: impl std::fmt::Display, err: impl std::fmt::Display) -> CliError {
+    CliError::InvalidArgument(format!("{context}: {err}"))
+}
+
+/// Resolves a `.kayo` file, `kayo.toml`, or project directory to its entry `.kayo` file.
+fn resolve_entry(path: &Path) -> Result<PathBuf, CliError> {
+    if (path.is_dir() && path.join("kayo.toml").is_file())
+        || path.file_name().is_some_and(|n| n == "kayo.toml")
+    {
+        return KayoManifest::load(path)
+            .map(|m| m.entry_path())
+            .map_err(|e| invalid(path.display(), e));
+    }
+    if path.is_dir() {
+        return Ok(path.join("main.kayo"));
+    }
+    Ok(path.to_path_buf())
+}
+
 fn load_core_path(path: &Path) -> Result<CoreProgram, CliError> {
-    let (_, core) = load_and_elaborate_with_overrides(path, &BTreeMap::new())
-        .map_err(|e| CliError::InvalidArgument(format!("{}: {e}", path.display())))?;
+    let entry = resolve_entry(path)?;
+    let (_, core) = load_and_elaborate_with_overrides(&entry, &BTreeMap::new())
+        .map_err(|e| invalid(path.display(), e))?;
     Ok(core)
 }
 
-fn load_before_git_core(
-    after_path: &Path,
-    src: &str,
-    rev_spec: &str,
-) -> Result<CoreProgram, CliError> {
-    let mut overrides = BTreeMap::new();
-    let key = after_path
+/// Elaborates the `after` entry as it existed at `rev`, reading the entry and its whole import
+/// closure from that revision's tree; a module missing at `rev` is an error, never a silent
+/// fallback to the working tree.
+fn load_core_at_rev(after: &Path, rev: &str) -> Result<(String, CoreProgram), CliError> {
+    let entry = resolve_entry(after)?
         .canonicalize()
-        .unwrap_or_else(|_| after_path.to_path_buf());
-    overrides.insert(key, src.to_owned());
-    if let Ok((_, core)) = load_and_elaborate_with_overrides(after_path, &overrides) {
-        return Ok(core);
-    }
-    elaborate_spec(src).map_err(|e| CliError::InvalidArgument(format!("{rev_spec}: {e}")))
+        .map_err(|e| invalid(after.display(), e))?;
+    let top = git_toplevel(entry.parent().unwrap_or_else(|| Path::new(".")))?;
+    let entry_rel = entry
+        .strip_prefix(&top)
+        .map_err(|_| invalid(entry.display(), format!("not inside git work tree `{}`", top.display())))?
+        .to_path_buf();
+    let mut provider = GitRevSourceProvider::new(&top, rev).map_err(|e| invalid("kayo diff --git", e))?;
+    let overrides = collect_import_closure(&mut provider, &top, &entry_rel)?;
+    let label = format!("{rev}:{}", entry_rel.to_string_lossy().replace('\\', "/"));
+    let (_, core) = load_and_elaborate_with_overrides(&entry, &overrides).map_err(|e| invalid(&label, e))?;
+    Ok((label, core))
 }
 
-fn resolve_git_relative_path(path: &Path) -> Result<String, CliError> {
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let dir = abs.parent().unwrap_or_else(|| Path::new("."));
+/// Reads `entry_rel` and every module it transitively imports from `provider`, keyed by the
+/// absolute path the loader probes (`<dir of importer>/<module>.kayo` under `top`).
+fn collect_import_closure(
+    provider: &mut impl SourceProvider,
+    top: &Path,
+    entry_rel: &Path,
+) -> Result<BTreeMap<PathBuf, String>, CliError> {
+    let mut overrides = BTreeMap::new();
+    let mut queue = vec![entry_rel.to_path_buf()];
+    while let Some(rel) = queue.pop() {
+        let abs = top.join(&rel);
+        if overrides.contains_key(&abs) {
+            continue;
+        }
+        let bytes = provider
+            .read_required(&rel)
+            .map_err(|e| invalid("kayo diff --git", e))?;
+        let src = String::from_utf8(bytes).map_err(|_| invalid(rel.display(), format!("not UTF-8 in {}", provider.describe())))?;
+        if let Ok(program) = parse_program(&src) {
+            let dir = rel.parent().unwrap_or_else(|| Path::new(""));
+            for item in &program.items {
+                if let TopItem::Import { module, .. } = item {
+                    queue.push(dir.join(format!("{module}.kayo")));
+                }
+            }
+        }
+        overrides.insert(abs, src);
+    }
+    Ok(overrides)
+}
+
+fn git_toplevel(dir: &Path) -> Result<PathBuf, CliError> {
     let out = kayo_process::run(
         &kayo_process::ProcessSpec::new("git")
             .arg("-C")
             .arg(dir)
             .args(["rev-parse", "--show-toplevel"]),
     )
-    .map_err(|e| CliError::InvalidArgument(format!("git rev-parse: {e}")))?;
+    .map_err(|e| invalid("git rev-parse", e))?;
     if !out.success() {
-        return Ok(path.to_string_lossy().replace('\\', "/"));
+        return Err(invalid(
+            format!("kayo diff --git: `{}`", dir.display()),
+            format!("not inside a git work tree: {}", out.stderr_lossy().trim()),
+        ));
     }
-    let root = PathBuf::from(out.stdout_lossy().trim());
-    let root_canon = root.canonicalize().unwrap_or(root);
-    let rel = abs.strip_prefix(&root_canon).unwrap_or(path);
-    Ok(rel.to_string_lossy().replace('\\', "/"))
-}
-
-fn read_git_file(after_path: &Path, rev_spec: &str) -> Result<String, CliError> {
-    let dir = after_path
-        .canonicalize()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let out = kayo_process::run(
-        &kayo_process::ProcessSpec::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .arg("show")
-            .arg(rev_spec),
-    )
-    .map_err(|e| CliError::InvalidArgument(format!("git show {rev_spec}: {e}")))?;
-    if !out.success() {
-        return Err(CliError::InvalidArgument(format!(
-            "git show {rev_spec} failed: {}",
-            out.stderr_lossy().trim()
-        )));
-    }
-    String::from_utf8(out.stdout)
-        .map_err(|e| CliError::InvalidArgument(format!("git show {rev_spec}: non-UTF-8: {e}")))
+    let root = PathBuf::from(out.stdout_lossy().trim_end_matches(['\n', '\r']));
+    root.canonicalize().map_err(|e| invalid(root.display(), e))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DiffArgs, run};
+    use super::{DiffArgs, collect_import_closure, run};
+    use kayo_process::{FsSourceProvider, ProcessSpec};
     use std::fs;
+    use std::path::{Path, PathBuf};
     use tempfile::tempdir;
+
+    fn git(dir: &Path, args: &[&str]) -> bool {
+        kayo_process::run(
+            &ProcessSpec::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=kayo", "-c", "user.email=kayo@example.invalid"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args),
+        )
+        .is_ok_and(|out| out.success())
+    }
+
+    #[test]
+    fn import_closure_is_read_from_the_provider_and_missing_modules_fail_closed() {
+        let dir = tempdir().expect("tempdir");
+        let top = dir.path();
+        fs::create_dir(top.join("src")).expect("mkdir");
+        fs::write(top.join("src/main.kayo"), "import mid::{g};\nfn f(n: Int) -> Int { g(n) }\n").expect("main");
+        fs::write(top.join("src/mid.kayo"), "import leaf::{h};\npub fn g(n: Int) -> Int { h(n) }\n").expect("mid");
+        fs::write(top.join("src/leaf.kayo"), "pub fn h(n: Int) -> Int { n }\n").expect("leaf");
+        let mut provider = FsSourceProvider::new(top);
+        let overrides = collect_import_closure(&mut provider, top, Path::new("src/main.kayo")).expect("closure");
+        let keys: Vec<PathBuf> = overrides.keys().cloned().collect();
+        assert_eq!(
+            keys,
+            vec![top.join("src/leaf.kayo"), top.join("src/main.kayo"), top.join("src/mid.kayo")]
+        );
+
+        fs::remove_file(top.join("src/leaf.kayo")).expect("rm leaf");
+        let err = collect_import_closure(&mut provider, top, Path::new("src/main.kayo"))
+            .expect_err("missing module must not fall back");
+        assert!(err.to_string().contains("leaf.kayo"), "{err}");
+    }
+
+    #[test]
+    fn git_diff_loads_imported_modules_from_the_revision() {
+        let dir = tempdir().expect("tempdir");
+        let top = dir.path();
+        if !git(top, &["init", "-q"]) {
+            return;
+        }
+        let main = top.join("main.kayo");
+        fs::write(&main, "import helper::{visible};\nfn entry(n: Int) -> Int { visible(n) }\n").expect("main");
+        fs::write(top.join("helper.kayo"), "pub fn visible(n: Int) -> Int { n + 1 }\n").expect("helper");
+        assert!(git(top, &["add", "-A"]) && git(top, &["commit", "-q", "-m", "base"]));
+
+        let args = DiffArgs {
+            before: "HEAD".to_owned(),
+            after: main.clone(),
+            git: true,
+        };
+        let (_, same) = run(&args, false).expect("diff HEAD unchanged");
+        assert!(same.contains("UNCHANGED"), "{same}");
+
+        fs::write(
+            top.join("helper.kayo"),
+            "pub fn visible(n: Int) -> Int { n + 2 }\npub fn fresh(n: Int) -> Int { n }\n",
+        )
+        .expect("helper edit");
+        let (_, json) = run(&args, true).expect("diff HEAD changed");
+        let report: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let list = |key: &str| -> Vec<String> {
+            report[key]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(report["world1_changed"], true, "{json}");
+        assert!(list("semantic_changed").iter().any(|k| k.ends_with("::visible")), "{json}");
+        assert!(list("added").iter().any(|k| k.ends_with("::fresh")), "{json}");
+        for key in ["interface_changed", "semantic_changed", "transitive_changed"] {
+            assert!(!list(key).iter().any(|k| k.ends_with("::fresh")), "added key leaked into {key}: {json}");
+        }
+
+        fs::write(
+            top.join("main.kayo"),
+            "import helper::{visible};\nimport extra::{more};\nfn entry(n: Int) -> Int { visible(more(n)) }\n",
+        )
+        .expect("main edit");
+        fs::write(top.join("extra.kayo"), "pub fn more(n: Int) -> Int { n }\n").expect("extra");
+        let (_, still_ok) = run(&args, false).expect("rev closure ignores working-tree-only modules");
+        assert!(still_ok.contains("CHANGED"), "{still_ok}");
+    }
 
     #[test]
     fn semantic_diff_reports_zero_change_on_formatting_and_exact_cone_on_body_edit() {
