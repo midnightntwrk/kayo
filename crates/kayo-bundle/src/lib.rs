@@ -14,8 +14,8 @@ pub use bundle::{
     BundleWriteOptions, CompiledBundle, HotBundlePayload, decode_payload, encode_payload,
 };
 pub use codec::{
-    DEFAULT_COMPRESSION_LEVEL, decode_zstd_postcard, encode_zstd_postcard, verify_checksum,
-    write_atomic,
+    DEFAULT_COMPRESSION_LEVEL, MAX_DECODED_BYTES, decode_zstd_postcard,
+    decode_zstd_postcard_bounded, encode_zstd_postcard, verify_checksum, write_atomic,
 };
 pub use manifest::{
     BUNDLE_SCHEMA_VERSION, BuildFingerprint, BundleManifest, MANIFEST_FILE_NAME,
