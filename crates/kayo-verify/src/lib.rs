@@ -2,11 +2,22 @@
 //! Unified 7-concept verification core (`Determination`, `Subject`, `FlowProjection`, `Relation`,
 //! `WaiverKind`, `KillClass`, `Obligation`), fail-closed verdict lattice, and typed `kayo.toml`
 //! `[readings]` / `[tickets]` manifest tables shared by `kayo-check` and `kayo-lang-flow`.
+//!
+//! The [`evidence`] module adds typed per-obligation [`Evidence`], the unified
+//! [`evidence::KillClass`], and the [`ObligationLedger`] whose [`ObligationLedger::seal`] turns
+//! every unrecorded declared obligation into a tool error.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+pub mod evidence;
+
+pub use evidence::{
+    Evidence, Judged, KillClass as MutantKillClass, LedgerError, NotRunCause, ObligationId,
+    ObligationLedger, Requirement, SealedEntry, SealedLedger, ToolErrorKind,
+};
 
 /// Determination produced by checking a subject against an expectation (`terminology.toml`).
 ///
@@ -296,7 +307,10 @@ pub enum WaiverKind {
     Mutation,
 }
 
-/// First-principles mutation kill classification.
+/// First-principles K-side mutation kill classification.
+///
+/// The unified taxonomy shared with the lang side is [`evidence::KillClass`] (re-exported as
+/// [`MutantKillClass`]); this type converts into it with [`From`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KillClass {

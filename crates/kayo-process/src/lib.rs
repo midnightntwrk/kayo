@@ -21,7 +21,12 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
+pub mod source;
 pub mod tools;
+
+pub use source::{
+    FsSourceProvider, GitIndexSourceProvider, GitRevSourceProvider, SourceError, SourceProvider,
+};
 
 /// Default wall-clock deadline applied by [`run`] when a caller does not specify an explicit
 /// timeout. [`StreamingChild`] enforces only an explicit [`ProcessSpec::timeout`].
@@ -1105,56 +1110,121 @@ impl Drop for StreamingChild {
     }
 }
 
-/// Locate a repository-relative resource without baking `CARGO_MANIFEST_DIR` into production
-/// binaries.
-///
-/// Search order:
-/// 1. Explicit `override_env` environment variable (when set and pointing to an existing path).
-/// 2. `KAYO_REPO_ROOT` / `KAYO_HOME` joined with `rel_path`.
-/// 3. Walking ancestors of `std::env::current_dir()` joined with `rel_path`.
-/// 4. Walking ancestors of `std::env::current_exe()` joined with `rel_path`.
-#[must_use]
-pub fn find_repo_resource(override_env: Option<&str>, rel_path: &str) -> Option<PathBuf> {
-    if let Some(var) = override_env
-        && let Ok(raw) = std::env::var(var)
-    {
-        let p = PathBuf::from(raw);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    for root_var in ["KAYO_REPO_ROOT", "KAYO_HOME"] {
-        if let Ok(root) = std::env::var(root_var) {
-            let cand = PathBuf::from(root).join(rel_path);
-            if cand.exists() {
-                return Some(cand);
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir()
-        && let Some(found) = walk_ancestors_for(&cwd, rel_path)
-    {
-        return Some(found);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-        && let Some(found) = walk_ancestors_for(dir, rel_path)
-    {
-        return Some(found);
-    }
-    None
+/// How a located repository resource will be used, which decides the trusted search roots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceUse {
+    /// The resource is only read as data (grammars, corpora, specifications).
+    ReadOnlyData,
+    /// The resource is executed or compiled (crates with `build.rs`, binaries, Lean projects).
+    ///
+    /// Ancestors of the current working directory are never searched, because any directory a
+    /// user `cd`s into could plant a resource that would then run with the user's privileges.
+    ExecuteOrCompile,
 }
 
-fn walk_ancestors_for(start: &Path, rel_path: &str) -> Option<PathBuf> {
+/// Locate a repository resource for `use_kind` without baking `CARGO_MANIFEST_DIR` into
+/// production binaries.
+///
+/// Search order (first existing path wins):
+/// 1. The explicit `override_env` environment variable.
+/// 2. `KAYO_REPO_ROOT` / `KAYO_HOME` joined with `rel_path`.
+/// 3. [`ResourceUse::ReadOnlyData`] only: ancestors of `std::env::current_dir()` joined with
+///    `rel_path` or `kayo/<rel_path>`.
+/// 4. Ancestors of `std::env::current_exe()` joined with `rel_path` (and, for
+///    [`ResourceUse::ReadOnlyData`] only, `kayo/<rel_path>`).
+/// 5. Debug builds only: ancestors of this crate's compile-time manifest directory.
+#[must_use]
+pub fn find_repo_resource_for(
+    override_env: Option<&str>,
+    rel_path: &str,
+    use_kind: ResourceUse,
+) -> Option<PathBuf> {
+    let non_empty = |value: Option<OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
+    #[cfg(debug_assertions)]
+    let manifest_dir = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    #[cfg(not(debug_assertions))]
+    let manifest_dir = None;
+    let roots = ResourceSearchRoots {
+        override_path: override_env.and_then(|var| non_empty(std::env::var_os(var))),
+        env_roots: ["KAYO_REPO_ROOT", "KAYO_HOME"]
+            .into_iter()
+            .filter_map(|var| non_empty(std::env::var_os(var)))
+            .collect(),
+        cwd: std::env::current_dir().ok(),
+        exe_dir: std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+        manifest_dir,
+    };
+    roots.find(rel_path, use_kind)
+}
+
+/// Candidate roots for [`find_repo_resource_for`], captured from the process environment.
+struct ResourceSearchRoots {
+    override_path: Option<PathBuf>,
+    env_roots: Vec<PathBuf>,
+    cwd: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    manifest_dir: Option<PathBuf>,
+}
+
+impl ResourceSearchRoots {
+    fn find(&self, rel_path: &str, use_kind: ResourceUse) -> Option<PathBuf> {
+        if let Some(p) = &self.override_path
+            && p.exists()
+        {
+            return Some(p.clone());
+        }
+        if let Some(found) = self
+            .env_roots
+            .iter()
+            .map(|root| root.join(rel_path))
+            .find(|cand| cand.exists())
+        {
+            return Some(found);
+        }
+        let read_only = use_kind == ResourceUse::ReadOnlyData;
+        if read_only
+            && let Some(cwd) = &self.cwd
+            && let Some(found) = walk_ancestors_for(cwd, rel_path, true)
+        {
+            return Some(found);
+        }
+        if let Some(dir) = &self.exe_dir
+            && let Some(found) = walk_ancestors_for(dir, rel_path, read_only)
+        {
+            return Some(found);
+        }
+        self.manifest_dir
+            .as_deref()
+            .and_then(|dir| walk_ancestors_for(dir, rel_path, false))
+    }
+}
+
+/// Locate a repository resource that is only read as data.
+///
+/// Equivalent to [`find_repo_resource_for`] with [`ResourceUse::ReadOnlyData`]; callers that
+/// execute or compile the resource must use [`find_repo_resource_for`] with
+/// [`ResourceUse::ExecuteOrCompile`].
+#[doc(hidden)]
+#[must_use]
+pub fn find_repo_resource(override_env: Option<&str>, rel_path: &str) -> Option<PathBuf> {
+    find_repo_resource_for(override_env, rel_path, ResourceUse::ReadOnlyData)
+}
+
+/// Searches `start` and its ancestors for `rel_path`, and for `kayo/<rel_path>` when `nested`
+/// (running from the parent workspace directory that contains `kayo/`).
+fn walk_ancestors_for(start: &Path, rel_path: &str, nested: bool) -> Option<PathBuf> {
     for ancestor in start.ancestors() {
         let direct = ancestor.join(rel_path);
         if direct.exists() {
             return Some(direct);
         }
-        // Also support running from the parent workspace directory (`matching-logic/` containing `kayo/`).
-        let nested = ancestor.join("kayo").join(rel_path);
-        if nested.exists() {
-            return Some(nested);
+        if nested {
+            let nested = ancestor.join("kayo").join(rel_path);
+            if nested.exists() {
+                return Some(nested);
+            }
         }
     }
     None
@@ -1196,6 +1266,72 @@ mod tests {
         reader.read_line(&mut line).expect("read pid line");
         let pid = line.trim().parse().expect("pid line parses");
         (pid, reader)
+    }
+
+    fn mkdirs(path: &Path) -> PathBuf {
+        std::fs::create_dir_all(path).expect("create dirs");
+        path.to_path_buf()
+    }
+
+    #[test]
+    fn execute_or_compile_never_searches_cwd_ancestors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rel = "crates/kayo-native-rt";
+        let planted = mkdirs(&dir.path().join("work").join(rel));
+        let cwd = mkdirs(&dir.path().join("work").join("sub"));
+        let install = dir.path().join("install");
+        let roots = ResourceSearchRoots {
+            override_path: None,
+            env_roots: Vec::new(),
+            cwd: Some(cwd),
+            exe_dir: Some(mkdirs(&install.join("bin"))),
+            manifest_dir: None,
+        };
+        assert_eq!(roots.find(rel, ResourceUse::ReadOnlyData), Some(planted));
+        assert_eq!(roots.find(rel, ResourceUse::ExecuteOrCompile), None);
+
+        let nested = mkdirs(&install.join("kayo").join(rel));
+        assert_eq!(roots.find(rel, ResourceUse::ExecuteOrCompile), None);
+        let shipped = mkdirs(&install.join(rel));
+        assert_eq!(roots.find(rel, ResourceUse::ExecuteOrCompile), Some(shipped));
+        assert_ne!(Some(nested), roots.find(rel, ResourceUse::ExecuteOrCompile));
+    }
+
+    #[test]
+    fn explicit_roots_take_precedence_for_every_use() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rel = "semantics/x";
+        let env_root = dir.path().join("env");
+        let from_env = mkdirs(&env_root.join(rel));
+        let from_manifest = mkdirs(&dir.path().join("manifest").join(rel));
+        let override_path = mkdirs(&dir.path().join("override"));
+        let mut roots = ResourceSearchRoots {
+            override_path: Some(override_path.clone()),
+            env_roots: vec![dir.path().join("missing-root"), env_root],
+            cwd: None,
+            exe_dir: None,
+            manifest_dir: Some(dir.path().join("manifest").join("crates").join("kayo-process")),
+        };
+        for use_kind in [ResourceUse::ReadOnlyData, ResourceUse::ExecuteOrCompile] {
+            assert_eq!(roots.find(rel, use_kind), Some(override_path.clone()));
+        }
+        roots.override_path = Some(dir.path().join("override-missing"));
+        assert_eq!(roots.find(rel, ResourceUse::ExecuteOrCompile), Some(from_env));
+        roots.env_roots.clear();
+        assert_eq!(
+            roots.find(rel, ResourceUse::ExecuteOrCompile),
+            Some(from_manifest)
+        );
+        roots.manifest_dir = None;
+        assert_eq!(roots.find(rel, ResourceUse::ExecuteOrCompile), None);
+    }
+
+    #[test]
+    fn legacy_lookup_is_read_only_data() {
+        assert_eq!(
+            find_repo_resource(None, "Cargo.toml"),
+            find_repo_resource_for(None, "Cargo.toml", ResourceUse::ReadOnlyData)
+        );
     }
 
     #[test]
