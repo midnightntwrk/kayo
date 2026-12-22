@@ -1,0 +1,7 @@
+[]
+module M
+  sort a-b'c{} []
+  sort a'-'{} []
+  sort a--{} []
+  symbol x'{X'}(X') : X' []
+endmodule []

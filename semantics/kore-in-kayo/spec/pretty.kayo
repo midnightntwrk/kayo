@@ -1,0 +1,310 @@
+import ast::{KoreApp, KoreElemVar, KoreEnd, KoreMode, KorePattern, KoreReading, KoreSetVar, KoreSort};
+import helpers::{join, sort_uniq};
+
+const HEX_DIGITS: Str = "0123456789abcdef";
+
+const PRINTABLE: Str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+#[decreases(width)]
+fn hex_pad(width: U64, n: Int) -> Str {
+    if width == 0 {
+        ""
+    } else {
+        hex_pad(width - 1, n / 16) ++ Str::slice(HEX_DIGITS, Int::to_u64(n % 16), Int::to_u64(n % 16 + 1))
+    }
+}
+
+pub fn escape_code(n: Int) -> Str {
+    if n == 34 {
+        "\\\""
+    } else if n == 92 {
+        "\\\\"
+    } else if n == 10 {
+        "\\n"
+    } else if n == 9 {
+        "\\t"
+    } else if n == 13 {
+        "\\r"
+    } else if n == 12 {
+        "\\f"
+    } else if n >= 32 && n <= 126 {
+        Str::slice(PRINTABLE, Int::to_u64(n - 32), Int::to_u64(n - 31))
+    } else if n < 256 {
+        "\\x" ++ hex_pad(2, n)
+    } else if n < 65536 {
+        "\\u" ++ hex_pad(4, n)
+    } else {
+        "\\U" ++ hex_pad(8, n)
+    }
+}
+
+fn byte(s: Str, i: U64) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => 0,
+    }
+}
+
+pub fn hex_value(b: Int) -> Int {
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 97 && b <= 102 {
+        b - 87
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else {
+        0
+    }
+}
+
+#[decreases(count)]
+fn hex_at(s: Str, i: U64, count: U64, acc: Int) -> Int {
+    if count == 0 {
+        acc
+    } else {
+        hex_at(s, i + 1, count - 1, acc * 16 + hex_value(byte(s, i)))
+    }
+}
+
+pub fn utf8_width(lead: Int) -> U64 {
+    if lead >= 240 {
+        4
+    } else if lead >= 224 {
+        3
+    } else if lead >= 192 {
+        2
+    } else {
+        1
+    }
+}
+
+#[decreases(count)]
+fn utf8_tail(s: Str, i: U64, count: U64, acc: Int) -> Int {
+    if count == 0 {
+        acc
+    } else {
+        utf8_tail(s, i + 1, count - 1, acc * 64 + byte(s, i) % 64)
+    }
+}
+
+fn utf8_code(s: Str, i: U64, width: U64) -> Int {
+    let lead = byte(s, i);
+    let head = if width == 2 {
+        lead % 32
+    } else if width == 3 {
+        lead % 16
+    } else if width == 4 {
+        lead % 8
+    } else {
+        lead
+    };
+    utf8_tail(s, i + 1, width - 1, head)
+}
+
+pub fn escape_width(kind: Int) -> U64 {
+    if kind == 120 {
+        4
+    } else if kind == 117 {
+        6
+    } else if kind == 85 {
+        10
+    } else {
+        2
+    }
+}
+
+fn escape_value(s: Str, i: U64, kind: Int) -> Int {
+    if kind == 120 {
+        hex_at(s, i + 2, 2, 0)
+    } else if kind == 117 {
+        hex_at(s, i + 2, 4, 0)
+    } else if kind == 85 {
+        hex_at(s, i + 2, 8, 0)
+    } else if kind == 116 {
+        9
+    } else if kind == 110 {
+        10
+    } else if kind == 102 {
+        12
+    } else if kind == 114 {
+        13
+    } else {
+        kind
+    }
+}
+
+#[decreases(stop - i)]
+fn canonical_body(s: Str, i: U64, stop: U64, acc: Str) -> Str {
+    if i >= stop {
+        acc
+    } else {
+        let b = byte(s, i);
+        if b == 92 {
+            let kind = byte(s, i + 1);
+            canonical_body(s, i + escape_width(kind), stop, acc ++ escape_code(escape_value(s, i, kind)))
+        } else if b >= 128 {
+            let w = utf8_width(b);
+            canonical_body(s, i + w, stop, acc ++ escape_code(utf8_code(s, i, w)))
+        } else if plain_byte(b) {
+            let j = plain_run(s, i + 1, stop);
+            canonical_body(s, j, stop, acc ++ Str::slice(s, i, j))
+        } else {
+            canonical_body(s, i + 1, stop, acc ++ escape_code(b))
+        }
+    }
+}
+
+fn plain_byte(b: Int) -> Bool {
+    b >= 32 && b <= 126 && b != 34 && b != 92
+}
+
+#[decreases(stop - i)]
+fn plain_run(s: Str, i: U64, stop: U64) -> U64 {
+    if i >= stop || !plain_byte(byte(s, i)) {
+        i
+    } else {
+        plain_run(s, i + 1, stop)
+    }
+}
+
+#[decreases(stop - i)]
+fn body_codes(s: Str, i: U64, stop: U64, acc: List<Int>) -> List<Int> {
+    if i >= stop {
+        acc
+    } else {
+        let b = byte(s, i);
+        if b == 92 {
+            let kind = byte(s, i + 1);
+            body_codes(s, i + escape_width(kind), stop, List::push(acc, escape_value(s, i, kind)))
+        } else if b >= 128 {
+            let w = utf8_width(b);
+            body_codes(s, i + w, stop, List::push(acc, utf8_code(s, i, w)))
+        } else {
+            body_codes(s, i + 1, stop, List::push(acc, b))
+        }
+    }
+}
+
+pub fn lit_codes(raw: Str) -> List<Int> {
+    let n = Str::len(raw);
+    if n < 2 {
+        []
+    } else {
+        body_codes(raw, 1, n - 1, [])
+    }
+}
+
+pub fn codes_lit(codes: List<Int>) -> Str {
+    "\"" ++ List::fold(codes, "", |acc, c| acc ++ escape_code(c)) ++ "\""
+}
+
+pub fn print_lit(raw: Str) -> Str {
+    let n = Str::len(raw);
+    if n < 2 {
+        raw
+    } else {
+        "\"" ++ canonical_body(raw, 1, n - 1, "") ++ "\""
+    }
+}
+
+pub partial fn print_sort(s: KoreSort) -> Str {
+    match s {
+        KoreSort::Var(n) => n,
+        KoreSort::App(n, ss) => n ++ "{" ++ join(List::map(ss, |x| print_sort(x)), ",") ++ "}",
+    }
+}
+
+fn print_sorts(ss: List<KoreSort>) -> Str {
+    "{" ++ join(List::map(ss, |x| print_sort(x)), ",") ++ "}"
+}
+
+fn print_elem_var(x: KoreElemVar) -> Str {
+    match x {
+        KoreElemVar::ElemVar(n, s) => n ++ ":" ++ print_sort(s),
+    }
+}
+
+fn print_set_var(x: KoreSetVar) -> Str {
+    match x {
+        KoreSetVar::SetVar(n, s) => n ++ ":" ++ print_sort(s),
+    }
+}
+
+fn applied(head: Str, ss: List<KoreSort>, args: List<Str>) -> Str {
+    head ++ print_sorts(ss) ++ "(" ++ join(args, ",") ++ ")"
+}
+
+pub partial fn print_app(a: KoreApp) -> Str {
+    match a {
+        KoreApp::App(f, ss, ps) => applied(f, ss, List::map(ps, |p| print_pat(p))),
+    }
+}
+
+pub partial fn print_pat(p: KorePattern) -> Str {
+    match p {
+        KorePattern::ElemVar(x) => print_elem_var(x),
+        KorePattern::SetVar(x) => print_set_var(x),
+        KorePattern::App(a) => print_app(a),
+        KorePattern::StrLit(s) => print_lit(s),
+        KorePattern::Top(s) => applied("\\top", [s], []),
+        KorePattern::Bottom(s) => applied("\\bottom", [s], []),
+        KorePattern::Not(s, x) => applied("\\not", [s], [print_pat(x)]),
+        KorePattern::And(s, xs) => applied("\\and", [s], List::map(xs, |x| print_pat(x))),
+        KorePattern::Or(s, xs) => applied("\\or", [s], List::map(xs, |x| print_pat(x))),
+        KorePattern::Implies(s, x, y) => applied("\\implies", [s], [print_pat(x), print_pat(y)]),
+        KorePattern::Iff(s, x, y) => applied("\\iff", [s], [print_pat(x), print_pat(y)]),
+        KorePattern::Exists(s, v, x) => applied("\\exists", [s], [print_elem_var(v), print_pat(x)]),
+        KorePattern::Forall(s, v, x) => applied("\\forall", [s], [print_elem_var(v), print_pat(x)]),
+        KorePattern::Mu(v, x) => applied("\\mu", [], [print_set_var(v), print_pat(x)]),
+        KorePattern::Nu(v, x) => applied("\\nu", [], [print_set_var(v), print_pat(x)]),
+        KorePattern::Ceil(a, r, x) => applied("\\ceil", [a, r], [print_pat(x)]),
+        KorePattern::Floor(a, r, x) => applied("\\floor", [a, r], [print_pat(x)]),
+        KorePattern::Equals(a, r, x, y) => applied("\\equals", [a, r], [print_pat(x), print_pat(y)]),
+        KorePattern::In(a, r, x, y) => applied("\\in", [a, r], [print_pat(x), print_pat(y)]),
+        KorePattern::Next(s, x) => applied("\\next", [s], [print_pat(x)]),
+        KorePattern::Rewrites(s, x, y) => applied("\\rewrites", [s], [print_pat(x), print_pat(y)]),
+        KorePattern::Dv(s, v) => applied("\\dv", [s], [print_lit(v)]),
+        KorePattern::LeftAssoc(a) => "\\left-assoc{}(" ++ print_app(a) ++ ")",
+        KorePattern::RightAssoc(a) => "\\right-assoc{}(" ++ print_app(a) ++ ")",
+    }
+}
+
+pub fn print_mode(m: KoreMode) -> Str {
+    match m {
+        KoreMode::Default => "#default",
+        KoreMode::Explicit => "#explicit",
+    }
+}
+
+pub fn print_reading(r: KoreReading) -> Str {
+    match r {
+        KoreReading::Reading(k, v) => print_lit(k) ++ "=" ++ print_lit(v),
+    }
+}
+
+pub fn print_readings(rs: List<KoreReading>) -> Str {
+    "(" ++ join(List::map(rs, |r| print_reading(r)), ",") ++ ")"
+}
+
+pub fn bracket_list(xs: List<Str>) -> Str {
+    "[" ++ join(sort_uniq(xs), ", ") ++ "]"
+}
+
+pub fn print_end(e: KoreEnd) -> Str {
+    match e {
+        KoreEnd::Finals(ps) => "finals:" ++ bracket_list(List::map(ps, |p| print_pat(p))),
+        KoreEnd::NoModel(ids) => "nomodel:" ++ bracket_list(ids),
+        KoreEnd::Open(ids) => "open:" ++ bracket_list(ids),
+        KoreEnd::Undetermined(entry) => "undetermined:" ++ entry,
+        KoreEnd::Unwritable(s, entry) => "unwritable:" ++ print_sort(s) ++ ":" ++ entry,
+        KoreEnd::Refused(code) => "refused:" ++ code,
+        KoreEnd::Unsupported(ticket) => "unsupported:" ++ ticket,
+    }
+}
+
+pub fn end_result(e: KoreEnd) -> Result<Str, Str> {
+    match e {
+        KoreEnd::Refused(code) => Result::Err(code),
+        _ => Result::Ok(print_end(e)),
+    }
+}

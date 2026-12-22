@@ -1,0 +1,558 @@
+pub const HOST_INT_BITS: Int = 65536;
+
+pub const CHUNK: Int = 4294967296;
+
+pub const OP_AND: Int = 0;
+
+pub const OP_OR: Int = 1;
+
+pub const OP_XOR: Int = 2;
+
+pub enum IntAnswer {
+    Value(Int),
+    NoValue,
+    Past,
+}
+
+pub fn int_abs(a: Int) -> Int {
+    if a < 0 {
+        0 - a
+    } else {
+        a
+    }
+}
+
+pub fn int_min(a: Int, b: Int) -> Int {
+    if a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn int_max(a: Int, b: Int) -> Int {
+    if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn int_not(a: Int) -> Int {
+    0 - a - 1
+}
+
+pub fn int_ediv(a: Int, b: Int) -> Int {
+    if b == 0 {
+        0
+    } else {
+        a / b
+    }
+}
+
+pub fn int_emod(a: Int, b: Int) -> Int {
+    if b == 0 {
+        a
+    } else {
+        a % b
+    }
+}
+
+pub fn int_tdiv(a: Int, b: Int) -> Int {
+    if b == 0 {
+        0
+    } else {
+        Int::trunc_div(a, b)
+    }
+}
+
+pub fn int_tmod(a: Int, b: Int) -> Int {
+    if b == 0 {
+        a
+    } else {
+        Int::trunc_rem(a, b)
+    }
+}
+
+fn sign_op(op: Int, a: Int, b: Int) -> Int {
+    let x = a < 0;
+    let y = b < 0;
+    let set = if op == OP_AND {
+        x && y
+    } else if op == OP_OR {
+        x || y
+    } else {
+        x != y
+    };
+    if set {
+        0 - 1
+    } else {
+        0
+    }
+}
+
+fn chunk_op(op: Int, a: U64, b: U64) -> U64 {
+    if op == OP_AND {
+        a & b
+    } else if op == OP_OR {
+        a | b
+    } else {
+        a ^ b
+    }
+}
+
+fn is_sign(a: Int) -> Bool {
+    a == 0 || a == 0 - 1
+}
+
+pub partial fn int_bitwise(op: Int, a: Int, b: Int) -> Int {
+    if is_sign(a) && is_sign(b) {
+        sign_op(op, a, b)
+    } else {
+        let low = U64::to_int(chunk_op(op, Int::to_u64(a % CHUNK), Int::to_u64(b % CHUNK)));
+        int_bitwise(op, a / CHUNK, b / CHUNK) * CHUNK + low
+    }
+}
+
+partial fn small_bits(a: Int, acc: Int) -> Int {
+    if a == 0 {
+        acc
+    } else {
+        small_bits(a / 2, acc + 1)
+    }
+}
+
+partial fn magnitude_bits(a: Int, acc: Int) -> Int {
+    if a < CHUNK {
+        acc + small_bits(a, 0)
+    } else {
+        magnitude_bits(a / CHUNK, acc + 32)
+    }
+}
+
+pub fn int_bits(a: Int) -> Int {
+    magnitude_bits(int_abs(a), 0)
+}
+
+pub partial fn int_pow(a: Int, b: Int) -> Int {
+    if b <= 0 {
+        1
+    } else {
+        let half = int_pow(a, b / 2);
+        if b % 2 == 0 {
+            half * half
+        } else {
+            half * half * a
+        }
+    }
+}
+
+pub fn pow2(n: Int) -> Int {
+    int_pow(2, n)
+}
+
+pub fn int_shr(a: Int, n: Int) -> Int {
+    if n > int_bits(a) {
+        if a < 0 {
+            0 - 1
+        } else {
+            0
+        }
+    } else {
+        a / pow2(n)
+    }
+}
+
+pub fn int_shl(a: Int, n: Int) -> Int {
+    a * pow2(n)
+}
+
+pub fn int_log2(a: Int) -> Int {
+    int_bits(a) - 1
+}
+
+pub fn int_bit_range(i: Int, idx: Int, len: Int) -> Int {
+    let s = int_shr(i, idx);
+    if s >= 0 && int_bits(s) <= len {
+        s
+    } else {
+        s % pow2(len)
+    }
+}
+
+pub fn int_sign_extend(i: Int, idx: Int, len: Int) -> Int {
+    let s = int_shr(i, idx);
+    if int_bits(s) < len {
+        s
+    } else {
+        let v = s % pow2(len);
+        if v >= pow2(len - 1) {
+            v - pow2(len)
+        } else {
+            v
+        }
+    }
+}
+
+pub partial fn int_modpow(a: Int, b: Int, m: Int) -> Int {
+    if b <= 0 {
+        1 % m
+    } else {
+        let half = int_modpow(a, b / 2, m);
+        let sq = half * half % m;
+        if b % 2 == 0 {
+            sq
+        } else {
+            sq * (a % m) % m
+        }
+    }
+}
+
+pub fn pow_bits(a: Int, b: Int) -> Int {
+    let m = int_abs(a);
+    if m > 0 && int_bitwise(OP_AND, m, m - 1) == 0 {
+        (int_bits(m) - 1) * b + 1
+    } else if b == 0 {
+        1
+    } else {
+        int_bits(m) * b
+    }
+}
+
+pub fn answer_pow(a: Int, b: Int) -> IntAnswer {
+    if b < 0 {
+        if int_abs(a) == 1 {
+            IntAnswer::Value(int_pow(a, 0 - b))
+        } else {
+            IntAnswer::NoValue
+        }
+    } else if int_abs(a) > 1 && pow_bits(a, b) > HOST_INT_BITS {
+        IntAnswer::Past
+    } else {
+        IntAnswer::Value(int_pow(a, b))
+    }
+}
+
+pub fn answer_powmod(a: Int, b: Int, c: Int) -> IntAnswer {
+    if c == 0 {
+        IntAnswer::NoValue
+    } else if b < 0 {
+        if int_abs(a) == 1 {
+            IntAnswer::Value(int_tmod(int_pow(a, 0 - b), c))
+        } else {
+            IntAnswer::NoValue
+        }
+    } else {
+        let r = int_modpow(int_abs(a), b, int_abs(c));
+        if a < 0 && b % 2 == 1 {
+            IntAnswer::Value(0 - r)
+        } else {
+            IntAnswer::Value(r)
+        }
+    }
+}
+
+pub fn answer_shl(a: Int, n: Int) -> IntAnswer {
+    if n < 0 {
+        IntAnswer::NoValue
+    } else if a == 0 {
+        IntAnswer::Value(0)
+    } else if n + int_bits(a) > HOST_INT_BITS {
+        IntAnswer::Past
+    } else {
+        IntAnswer::Value(int_shl(a, n))
+    }
+}
+
+pub fn answer_bit_range(i: Int, idx: Int, len: Int) -> IntAnswer {
+    if idx < 0 || len < 0 {
+        IntAnswer::NoValue
+    } else if i < 0 && len > HOST_INT_BITS {
+        IntAnswer::Past
+    } else {
+        IntAnswer::Value(int_bit_range(i, idx, len))
+    }
+}
+
+pub fn answer_sign_extend(i: Int, idx: Int, len: Int) -> IntAnswer {
+    if idx < 0 || len <= 0 {
+        IntAnswer::NoValue
+    } else {
+        IntAnswer::Value(int_sign_extend(i, idx, len))
+    }
+}
+
+pub fn int_unary(key: Str, a: Int) -> Option<IntAnswer> {
+    if key == "INT.not" {
+        Option::Some(IntAnswer::Value(int_not(a)))
+    } else if key == "INT.abs" {
+        Option::Some(IntAnswer::Value(int_abs(a)))
+    } else if key == "INT.log2" {
+        if a <= 0 {
+            Option::Some(IntAnswer::NoValue)
+        } else {
+            Option::Some(IntAnswer::Value(int_log2(a)))
+        }
+    } else {
+        Option::None
+    }
+}
+
+fn division(key: Str, a: Int, b: Int) -> Option<IntAnswer> {
+    if b == 0 {
+        Option::Some(IntAnswer::NoValue)
+    } else if key == "INT.tdiv" {
+        Option::Some(IntAnswer::Value(int_tdiv(a, b)))
+    } else if key == "INT.tmod" {
+        Option::Some(IntAnswer::Value(int_tmod(a, b)))
+    } else if key == "INT.ediv" {
+        Option::Some(IntAnswer::Value(int_ediv(a, b)))
+    } else {
+        Option::Some(IntAnswer::Value(int_emod(a, b)))
+    }
+}
+
+pub fn int_binary(key: Str, a: Int, b: Int) -> Option<IntAnswer> {
+    if key == "INT.add" {
+        Option::Some(IntAnswer::Value(a + b))
+    } else if key == "INT.sub" {
+        Option::Some(IntAnswer::Value(a - b))
+    } else if key == "INT.mul" {
+        Option::Some(IntAnswer::Value(a * b))
+    } else if key == "INT.min" {
+        Option::Some(IntAnswer::Value(int_min(a, b)))
+    } else if key == "INT.max" {
+        Option::Some(IntAnswer::Value(int_max(a, b)))
+    } else if key == "INT.and" {
+        Option::Some(IntAnswer::Value(int_bitwise(OP_AND, a, b)))
+    } else if key == "INT.or" {
+        Option::Some(IntAnswer::Value(int_bitwise(OP_OR, a, b)))
+    } else if key == "INT.xor" {
+        Option::Some(IntAnswer::Value(int_bitwise(OP_XOR, a, b)))
+    } else if key == "INT.tdiv" || key == "INT.tmod" || key == "INT.ediv" || key == "INT.emod" {
+        division(key, a, b)
+    } else if key == "INT.shr" {
+        if b < 0 {
+            Option::Some(IntAnswer::NoValue)
+        } else {
+            Option::Some(IntAnswer::Value(int_shr(a, b)))
+        }
+    } else if key == "INT.shl" {
+        Option::Some(answer_shl(a, b))
+    } else if key == "INT.pow" {
+        Option::Some(answer_pow(a, b))
+    } else {
+        Option::None
+    }
+}
+
+pub fn int_ternary(key: Str, a: Int, b: Int, c: Int) -> Option<IntAnswer> {
+    if key == "INT.powmod" {
+        Option::Some(answer_powmod(a, b, c))
+    } else if key == "INT.bitRange" {
+        Option::Some(answer_bit_range(a, b, c))
+    } else if key == "INT.signExtendBitRange" {
+        Option::Some(answer_sign_extend(a, b, c))
+    } else {
+        Option::None
+    }
+}
+
+pub fn int_compare(key: Str, a: Int, b: Int) -> Option<Bool> {
+    if key == "INT.eq" {
+        Option::Some(a == b)
+    } else if key == "INT.ne" {
+        Option::Some(a != b)
+    } else if key == "INT.lt" {
+        Option::Some(a < b)
+    } else if key == "INT.le" {
+        Option::Some(a <= b)
+    } else if key == "INT.gt" {
+        Option::Some(a > b)
+    } else if key == "INT.ge" {
+        Option::Some(a >= b)
+    } else {
+        Option::None
+    }
+}
+
+pub fn bool_unary(key: Str, a: Bool) -> Option<Bool> {
+    if key == "BOOL.not" {
+        Option::Some(!a)
+    } else {
+        Option::None
+    }
+}
+
+pub fn bool_binary(key: Str, a: Bool, b: Bool) -> Option<Bool> {
+    if key == "BOOL.and" || key == "BOOL.andThen" {
+        Option::Some(a && b)
+    } else if key == "BOOL.or" || key == "BOOL.orElse" {
+        Option::Some(a || b)
+    } else if key == "BOOL.xor" || key == "BOOL.ne" {
+        Option::Some(a != b)
+    } else if key == "BOOL.eq" {
+        Option::Some(a == b)
+    } else if key == "BOOL.implies" {
+        Option::Some(!a || b)
+    } else {
+        Option::None
+    }
+}
+
+#[decreases(Str::len(s) - i)]
+fn digits_value(s: Str, i: U64, acc: Int) -> Option<Int> {
+    match Str::byte_at(s, i) {
+        Option::None => Option::Some(acc),
+        Option::Some(b) => if b >= 48 && b <= 57 {
+            digits_value(s, i + 1, acc * 10 + U8::to_int(b) - 48)
+        } else {
+            Option::None
+        },
+    }
+}
+
+fn unsigned_literal(s: Str) -> Option<Int> {
+    if Str::len(s) == 0 {
+        Option::None
+    } else {
+        digits_value(s, 0, 0)
+    }
+}
+
+pub fn int_literal(text: Str) -> Option<Int> {
+    match Str::strip_prefix(text, "-") {
+        Option::Some(r) => match unsigned_literal(r) {
+            Option::Some(n) => Option::Some(0 - n),
+            Option::None => Option::None,
+        },
+        Option::None => match Str::strip_prefix(text, "+") {
+            Option::Some(r) => unsigned_literal(r),
+            Option::None => unsigned_literal(text),
+        },
+    }
+}
+
+pub fn bool_literal(text: Str) -> Option<Bool> {
+    if text == "true" {
+        Option::Some(true)
+    } else if text == "false" {
+        Option::Some(false)
+    } else {
+        Option::None
+    }
+}
+
+pub fn bool_text(b: Bool) -> Str {
+    if b {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+pub enum HVal {
+    I(Int),
+    B(Bool),
+    S(List<Int>),
+    Y(List<Int>),
+    E(Str),
+}
+
+pub enum Answer {
+    Val(HVal),
+    NoValue,
+    Past,
+    Ticket(Str),
+    Choice(Str, List<(Str, Answer)>),
+}
+
+pub fn pick(param: Str, reading: Str, a: Answer) -> Answer {
+    Answer::Choice(param, [(reading, a)])
+}
+
+pub fn ival(n: Int) -> Answer {
+    Answer::Val(HVal::I(n))
+}
+
+pub fn pow_negative(param: Str, a: Int, b: Int, m: Int) -> Answer {
+    let unit = if int_abs(a) == 1 {
+        let v = int_pow(a, 0 - b);
+        ival(if m == 0 {
+            v
+        } else {
+            int_tmod(v, m)
+        })
+    } else {
+        Answer::Ticket("reading:" ++ param)
+    };
+    let policy = if int_abs(a) == 1 {
+        unit
+    } else {
+        Answer::NoValue
+    };
+    Answer::Choice(param, [("stated-value-else-none", policy), ("integer-power", unit), ("no-value", Answer::NoValue)])
+}
+
+pub fn power_answer(a: Int, b: Int) -> Answer {
+    if b < 0 {
+        pow_negative("int-pow-negative", a, b, 0)
+    } else {
+        from_int_answer(answer_pow(a, b))
+    }
+}
+
+pub fn powmod_answer(a: Int, b: Int, c: Int) -> Answer {
+    if c == 0 {
+        Answer::NoValue
+    } else if b < 0 {
+        pow_negative("int-powmod-negative", a, b, c)
+    } else {
+        from_int_answer(answer_powmod(a, b, c))
+    }
+}
+
+pub fn from_int_answer(a: IntAnswer) -> Answer {
+    match a {
+        IntAnswer::Value(n) => Answer::Val(HVal::I(n)),
+        IntAnswer::NoValue => Answer::NoValue,
+        IntAnswer::Past => Answer::Past,
+    }
+}
+
+pub fn int_family(key: Str, args: List<HVal>) -> Option<Answer> {
+    match args {
+        [HVal::I(a)] => match int_unary(key, a) {
+            Option::Some(r) => Option::Some(from_int_answer(r)),
+            Option::None => Option::None,
+        },
+        [HVal::I(a), HVal::I(b)] => if key == "INT.pow" {
+            Option::Some(power_answer(a, b))
+        } else {
+            match int_compare(key, a, b) {
+            Option::Some(r) => Option::Some(Answer::Val(HVal::B(r))),
+            Option::None => match int_binary(key, a, b) {
+                Option::Some(r) => Option::Some(from_int_answer(r)),
+                Option::None => Option::None,
+            },
+            }
+        },
+        [HVal::I(a), HVal::I(b), HVal::I(c)] => if key == "INT.powmod" {
+            Option::Some(powmod_answer(a, b, c))
+        } else {
+            match int_ternary(key, a, b, c) {
+            Option::Some(r) => Option::Some(from_int_answer(r)),
+            Option::None => Option::None,
+            }
+        },
+        [HVal::B(a)] => match bool_unary(key, a) {
+            Option::Some(r) => Option::Some(Answer::Val(HVal::B(r))),
+            Option::None => Option::None,
+        },
+        [HVal::B(a), HVal::B(b)] => match bool_binary(key, a, b) {
+            Option::Some(r) => Option::Some(Answer::Val(HVal::B(r))),
+            Option::None => Option::None,
+        },
+        _ => Option::None,
+    }
+}

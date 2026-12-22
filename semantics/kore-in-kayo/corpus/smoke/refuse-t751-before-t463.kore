@@ -1,0 +1,11 @@
+#run M #default () {
+  "s"
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol d{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  axiom{} "a" []
+endmodule []

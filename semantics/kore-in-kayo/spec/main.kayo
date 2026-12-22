@@ -1,0 +1,493 @@
+import ast::{KoreDoc, KoreEnd, KoreMode, KoreModule, KorePattern, KoreReading, KoreSentence};
+import syntax::{Kore};
+import pretty::{end_result, print_end, print_lit, utf8_width, escape_width, hex_value};
+import faults::{FAULT_CONTROL, FAULT_NONE, FAULT_NON_ASCII, T492, T807, worst};
+import validate::{Admitted, P1Outcome, admit_request, check_doc};
+import normalize::{norm_pat};
+import theory::{Built, alias_closed, build_theory};
+import rulings::{after_search, before_search, priority_off_form};
+import mint_width::{respell};
+import eval::{settled_rules, evaluate};
+import priority::{default_priority, least_candidate, parse_nat, parse_signed};
+import domain::{float_literal};
+import readings::{SOURCE_ABSENT, SOURCE_GIVEN, accepts_readings, allows, resolve_readings, reading_of, reading_source};
+import helpers::{str_lt, sort_uniq};
+import values::{int_cmp, then};
+import builtins_int::{int_abs, int_min, int_max, int_not, int_ediv, int_emod, int_tdiv, int_tmod};
+import builtins_float::{fdiv, respelled, to_nat};
+import builtins_mint::{mint_signed_of};
+import builtins_json::{blank, digit, hex_digit};
+import builtins_rangemap::{span_apart, cut_low, cut_high};
+
+pub fn parse_kore_ok(src: Str) -> Bool {
+    match Kore_parse_str(src) {
+        Option::Some(_) => true,
+        Option::None => false,
+    }
+}
+
+pub fn parse_kore_result(src: Str) -> Result<Str, Str> {
+    if parse_kore_ok(src) {
+        Result::Ok("parsed")
+    } else {
+        Result::Err("parse-error")
+    }
+}
+
+pub fn check_kore_source(src: Str) -> Result<Str, Str> {
+    match Kore_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(doc) => match check_doc(doc) {
+            P1Outcome::Accept(_) => Result::Ok("ok"),
+            P1Outcome::Refuse(code) => Result::Err(code),
+            P1Outcome::Unsupported(ticket) => Result::Ok(ticket),
+        },
+    }
+}
+
+fn p1_result(o: P1Outcome) -> Result<Str, Str> {
+    match o {
+        P1Outcome::Accept(summary) => Result::Ok(summary),
+        P1Outcome::Refuse(code) => Result::Err(code),
+        P1Outcome::Unsupported(ticket) => Result::Ok(ticket),
+    }
+}
+
+pub fn run_request(nmods: List<KoreModule>, root: Str, mode: KoreMode, rs: List<KoreReading>, start: KorePattern) -> KoreEnd {
+    match resolve_readings(mode, rs) {
+        Result::Err(ticket) => KoreEnd::Unsupported(ticket),
+        Result::Ok(resolved) => match build_theory(nmods, root, mode, rs, resolved, start) {
+            Built::Stop(e) => e,
+            Built::Ready(built, ss) => match alias_closed(nmods, root, start) {
+                Option::None => KoreEnd::Unsupported("alias-rec"),
+                Option::Some(s0) => {
+                    let th = settled_rules(built);
+                    let s1 = respell(th.words, th.readings, s0);
+                    match before_search(th, ss, s1) {
+                        Option::Some(e) => e,
+                        Option::None => match th.stop {
+                            Option::Some(e) => after_search(th, s1, e),
+                            Option::None => after_search(th, s1, evaluate(th, s1)),
+                        },
+                    }
+                },
+            },
+        },
+    }
+}
+
+pub fn eval_kore_source(src: Str) -> Result<Str, Str> {
+    match Kore_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(doc) => match doc {
+            KoreDoc::Def(_, _) => p1_result(check_doc(doc)),
+            KoreDoc::Request(root, mode, raw, start, attrs, mods) => match admit_request(root, mode, raw, start, attrs, mods) {
+                Result::Err(stop) => p1_result(stop),
+                Result::Ok(Admitted::Admitted(nmods, nstart, rs)) => end_result(if priority_off_form(mods, root) {
+                    KoreEnd::Unsupported("priority-off-form")
+                } else {
+                    run_request(nmods, root, mode, rs, nstart)
+                }),
+            },
+        },
+    }
+}
+
+pub fn canon_end_source(src: Str) -> Str {
+    match Kore_parse_str(src) {
+        Option::None => "parse-error",
+        Option::Some(KoreDoc::Def(_, mods)) => print_end(KoreEnd::Finals(List::fold(mods, [], |acc, m| match m {
+            KoreModule::Module(_, ss, _) => List::fold(ss, acc, |a, s| match s {
+                KoreSentence::Axiom(_, p, _) => List::push(a, norm_pat(p)),
+                _ => a,
+            }),
+        }))),
+        Option::Some(_) => "not-a-definition",
+    }
+}
+
+law fault_worst_is_an_upper_bound: forall a: Int, b: Int. worst(a, b) >= a && worst(a, b) >= b && (worst(a, b) == a || worst(a, b) == b);
+
+law fault_worst_commutes: forall a: Int, b: Int. worst(a, b) == worst(b, a);
+
+law non_ascii_outranks_control: forall a: Int, b: Int. a >= FAULT_NONE && a <= FAULT_NON_ASCII && b >= FAULT_NONE && b <= FAULT_NON_ASCII && (a == FAULT_NON_ASCII || b == FAULT_NON_ASCII) ==> worst(a, b) == FAULT_NON_ASCII;
+
+law control_without_non_ascii_is_control: forall a: Int, b: Int. a >= FAULT_NONE && a <= FAULT_CONTROL && b >= FAULT_NONE && b <= FAULT_CONTROL && (a == FAULT_CONTROL || b == FAULT_CONTROL) ==> worst(a, b) == FAULT_CONTROL;
+
+law hex_value_is_a_digit: forall b: Int. hex_value(b) >= 0 && hex_value(b) <= 15;
+
+law utf8_width_advances: forall b: Int. utf8_width(b) >= 1 && utf8_width(b) <= 4;
+
+law escape_width_advances: forall k: Int. escape_width(k) >= 2 && escape_width(k) <= 10;
+
+law priority_default_is_fifty_or_owise: forall ow: Bool. (ow ==> default_priority(ow) == 200) && (!ow ==> default_priority(ow) == 50);
+
+law least_candidate_is_a_lower_bound: forall n: Int. least_candidate(n) <= 200 && least_candidate(n) <= n && (least_candidate(n) == n || least_candidate(n) == 200);
+
+law int_cmp_is_antisymmetric: forall a: Int, b: Int. int_cmp(a, b) == 0 - int_cmp(b, a);
+
+law int_cmp_is_zero_exactly_at_equal: forall a: Int, b: Int. (int_cmp(a, b) == 0) == (a == b);
+
+law int_cmp_is_negative_exactly_below: forall a: Int, b: Int. (int_cmp(a, b) < 0) == (a < b);
+
+law then_defers_only_on_a_tie: forall c: Int, n: Int. (c == 0 ==> then(c, n) == n) && (c != 0 ==> then(c, n) == c);
+
+law int_not_is_an_involution_that_flips_sign: forall a: Int. int_not(int_not(a)) == a && (int_not(a) < 0) == (a >= 0);
+
+law int_min_and_max_partition_their_operands: forall a: Int, b: Int. int_min(a, b) <= int_max(a, b) && int_min(a, b) + int_max(a, b) == a + b && (int_min(a, b) == a || int_min(a, b) == b);
+
+law int_abs_is_a_nonnegative_magnitude: forall a: Int. int_abs(a) >= 0 && (int_abs(a) == a || int_abs(a) == 0 - a);
+
+law euclidean_division_has_a_nonnegative_remainder: forall a: Int, b: Int. b != 0 ==> int_ediv(a, b) * b + int_emod(a, b) == a && int_emod(a, b) >= 0 && int_emod(a, b) < int_abs(b);
+
+law truncated_division_remainder_follows_the_dividend: forall a: Int, b: Int. b != 0 ==> int_tdiv(a, b) * b + int_tmod(a, b) == a && int_abs(int_tmod(a, b)) < int_abs(b) && (int_tmod(a, b) == 0 || (int_tmod(a, b) > 0) == (a > 0));
+
+law fdiv_is_the_floor_quotient: forall a: Int, b: Int. b > 0 ==> fdiv(a, b) * b <= a && a - fdiv(a, b) * b < b;
+
+law to_nat_clamps_at_zero: forall a: Int. to_nat(a) >= 0 && to_nat(a) >= a && (to_nat(a) == 0 || to_nat(a) == a);
+
+law mint_signed_reading_is_negative_exactly_above_half: forall x: Int, h: Int. h > 0 && x >= 0 && x < 2 * h ==> (mint_signed_of(x, h) < 0) == (x >= h) && (mint_signed_of(x, h) == x || mint_signed_of(x, h) == x - 2 * h);
+
+law json_digit_is_a_hex_digit_and_no_blank: forall c: Int. digit(c) ==> hex_digit(c) && !blank(c);
+
+law rangemap_cut_never_widens: forall lo: Int, hi: Int, i: Int, j: Int. cut_low(hi, i) <= hi && cut_low(hi, i) <= i && cut_high(lo, j) >= lo && cut_high(lo, j) >= j;
+
+law rangemap_nested_span_meets: forall a: Int, b: Int, c: Int, d: Int. a <= c && d <= b && c < d ==> !span_apart(a, b, c, d);
+
+law division_reconstructs_at_every_divisor: forall a: Int, b: Int. int_ediv(a, b) * b + int_emod(a, b) == a && int_tdiv(a, b) * b + int_tmod(a, b) == a;
+
+law division_by_zero_is_total: forall a: Int. int_ediv(a, 0) == 0 && int_tdiv(a, 0) == 0 && int_emod(a, 0) == a && int_tmod(a, 0) == a;
+
+law truncated_division_negates_with_the_dividend: forall a: Int, b: Int. int_tdiv(0 - a, b) == 0 - int_tdiv(a, b) && int_tmod(0 - a, b) == 0 - int_tmod(a, b);
+
+law euclidean_remainder_ignores_the_divisor_sign: forall a: Int, b: Int. int_emod(a, 0 - b) == int_emod(a, b);
+
+law divisions_agree_on_nonnegative_dividends: forall a: Int, b: Int. a >= 0 && b != 0 ==> int_ediv(a, b) == int_tdiv(a, b) && int_emod(a, b) == int_tmod(a, b);
+
+law int_not_reverses_order: forall a: Int, b: Int. (int_not(a) < int_not(b)) == (b < a);
+
+law int_min_is_dual_to_max: forall a: Int, b: Int. int_not(int_min(a, b)) == int_max(int_not(a), int_not(b)) && int_min(a, b) == int_min(b, a) && int_max(a, b) == int_max(b, a);
+
+law priority_candidate_is_monotone: forall m: Int, n: Int. m <= n ==> least_candidate(m) <= least_candidate(n) && least_candidate(least_candidate(n)) == least_candidate(n);
+
+law reading_source_is_exact: forall m: Bool, g: Bool, h: Bool. (reading_source(m, g, h) == SOURCE_ABSENT) == (!g && !(m && h)) && (reading_source(m, g, h) == SOURCE_GIVEN) == g;
+
+law fault_worst_is_the_least_upper_bound: forall a: Int, b: Int, c: Int. a <= c && b <= c ==> worst(a, b) <= c;
+
+law lexicographic_order_is_exact: forall a: Int, b: Int, c: Int, d: Int. (then(int_cmp(a, c), int_cmp(b, d)) < 0) == (a < c || (a == c && b < d));
+
+law utf8_width_thresholds: forall b: Int. (utf8_width(b) >= 2) == (b >= 192) && (utf8_width(b) >= 3) == (b >= 224) && (utf8_width(b) == 4) == (b >= 240);
+
+law escape_width_is_exact: forall k: Int. (escape_width(k) == 2) == !(k == 120 || k == 117 || k == 85) && escape_width(120) == 4 && escape_width(117) == 6 && escape_width(85) == 10;
+
+fn is_ok(r: Result<Str, Str>, want: Str) -> Bool {
+    match r {
+        Result::Ok(s) => s == want,
+        Result::Err(_) => false,
+    }
+}
+
+fn is_err(r: Result<Str, Str>, want: Str) -> Bool {
+    match r {
+        Result::Ok(_) => false,
+        Result::Err(s) => s == want,
+    }
+}
+
+const BASE: Str = "[] module M sort S{} [] symbol c{}() : S{} [] symbol f{}(S{}) : S{} [] symbol p{}(S{}, S{}) : S{} [] ";
+
+fn def_with(body: Str) -> Str {
+    BASE ++ body ++ " endmodule []\n"
+}
+
+fn run_with(head: Str, body: Str) -> Str {
+    "#run M " ++ head ++ "\n" ++ def_with(body)
+}
+
+const VALUES: Str = "symbol a{}() : S{} [constructor{}(), functional{}()] symbol b{}() : S{} [constructor{}(), functional{}()] symbol d{}() : S{} [constructor{}(), functional{}()] ";
+
+const FUNCTION: Str = "symbol h{}(S{}) : S{} [function{}(), functional{}(), total{}()] ";
+
+const HOOKED: Str = "hooked-sort I{} [hook{}(\"INT.Int\")] hooked-sort B{} [hook{}(\"BOOL.Bool\")] hooked-sort T{} [hook{}(\"STRING.String\")] ";
+
+const LISTS: Str = "hooked-sort N{} [hook{}(\"INT.Int\")] sort SortKItem{} [] hooked-sort L{} [element{}(el{}()), concat{}(cat{}()), unit{}(nil{}()), hook{}(\"LIST.List\")] hooked-symbol el{}(SortKItem{}) : L{} [function{}(), functional{}(), total{}(), hook{}(\"LIST.element\")] hooked-symbol cat{}(L{}, L{}) : L{} [function{}(), functional{}(), total{}(), hook{}(\"LIST.concat\")] hooked-symbol nil{}() : L{} [function{}(), functional{}(), total{}(), hook{}(\"LIST.unit\")] hooked-symbol size{}(L{}) : N{} [function{}(), functional{}(), total{}(), hook{}(\"LIST.size\")] symbol k{}() : SortKItem{} [constructor{}(), functional{}()] symbol g{}(SortKItem{}) : SortKItem{} [function{}()] ";
+
+fn run_in(body: Str, mode: Str, start: Str) -> Str {
+    "#run M " ++ mode ++ " () { " ++ start ++ " }\n[] module M sort S{} [] " ++ body ++ " endmodule []\n"
+}
+
+test pure_definition_is_valid {
+    assert(is_ok(eval_kore_source(def_with("")), "valid-def"));
+    assert(is_ok(check_kore_source(def_with("")), "ok"));
+    true
+}
+
+test all_sentence_kinds_are_valid {
+    assert(is_ok(eval_kore_source("[]\nmodule A\n  sort S{} []\nendmodule []\nmodule M\n  import A []\n  sort L{X} []\n  hooked-sort I{} [hook{}(\"INT.Int\")]\n  symbol f{}(S{}) : S{} []\n  symbol p{}(S{}, S{}) : S{} []\n  hooked-symbol g{}(I{}, I{}) : I{} [hook{}(\"INT.add\")]\n  alias a{}(S{}) : S{} where a{}(X:S{}) := f{}(X:S{}) []\n  axiom{R} \\equals{S{}, R}(f{}(X:S{}), X:S{}) [priority{}(\"50\")]\n  claim{} \\rewrites{S{}}(X:S{}, X:S{}) []\nendmodule [x{}()]\n"), "valid-def"));
+    true
+}
+
+test requests_end_at_their_normalized_start {
+    assert(is_ok(eval_kore_source(run_with("#default () { c{}() }", "")), "finals:[c{}()]"));
+    assert(is_ok(eval_kore_source(run_with("#explicit (\"dv-outside-domain\" = \"not-valid\") { f{}(c{}()) }", "")), "finals:[f{}(c{}())]"));
+    true
+}
+
+test requests_end_at_their_normalized_assoc_start {
+    assert(is_ok(eval_kore_source(run_with("#default () { \\left-assoc{}(p{}(c{}(), c{}(), X:S{})) }", "")), "unsupported:symbolic"));
+    assert(is_ok(eval_kore_source(run_with("#default () { \\right-assoc{}(p{}(c{}(), c{}(), c{}())) }", "")), "finals:[p{}(c{}(),p{}(c{}(),c{}()))]"));
+    assert(is_ok(eval_kore_source(run_with("#default () { \\right-assoc{}(p{}(c{}())) }", "")), "finals:[c{}()]"));
+    true
+}
+
+test requests_end_at_their_normalized_connective_start {
+    assert(is_ok(eval_kore_source(run_with("#default () { \\and{S{}}(c{}(), \\or{S{}}(c{}()), \\and{S{}}()) }", "")), "finals:[c{}()]"));
+    assert(is_ok(eval_kore_source(run_with("#default () { \\dv{S{}}(\"\\x41\\u00e9\") }", "")), "finals:[\\dv{S{}}(\"A\\xe9\")]"));
+    true
+}
+
+test readings_admissibility {
+    assert(is_ok(eval_kore_source(run_with("#explicit (\"kk:t1-x\" = \"on\") { c{}() }", "")), "unsupported:readings-inadmissible"));
+    assert(is_ok(eval_kore_source(run_with("#default (\"dv-outside-domain\" = \"no-sentence\", \"dv-outside-domain\" = \"no-sentence\") { c{}() }", "")), "unsupported:readings-inadmissible"));
+    assert(is_ok(check_kore_source(run_with("#default (\"dv-outside-domain\" = \"maybe\") { c{}() }", "")), "unsupported:readings-inadmissible"));
+    assert(is_ok(eval_kore_source(run_with("#explicit (\"priority-not-a-numeral\" = \"nonnegative-numeral-else-unstated\") { c{}() }", "")), "finals:[c{}()]"));
+    assert(!allows("dv-outside-domain", "nonnegative-numeral-else-unstated"));
+    assert(allows("rule-owise-beside-priority", "least-candidate"));
+    assert(!accepts_readings([KoreReading::Reading("start-counter", "initializer-value"), KoreReading::Reading("start-counter", "counter-unstated")]));
+    true
+}
+
+test readings_resolution {
+    let explicit = resolve_readings(KoreMode::Explicit, [KoreReading::Reading("dv-outside-domain", "not-valid")]);
+    let defaults = resolve_readings(KoreMode::Default, [KoreReading::Reading("dv-outside-domain", "not-valid")]);
+    match (explicit, defaults) {
+        (Result::Ok(e), Result::Ok(d)) => {
+            assert(reading_of(e, "dv-outside-domain") == Option::Some("not-valid"));
+            assert(reading_of(e, "rule-blocks-with-undefined-result") == Option::None);
+            assert(reading_of(d, "dv-outside-domain") == Option::Some("not-valid"));
+            assert(reading_of(d, "rule-blocks-with-undefined-result") == Option::Some("applied-blocks"));
+            assert(reading_of(d, "priority-not-a-numeral") == Option::Some("nonnegative-numeral-else-unstated"));
+            assert(List::len(Map::entries(d)) == 166);
+            true
+        },
+        _ => false,
+    }
+}
+
+test definition_refusals_in_normative_order {
+    assert(is_err(check_kore_source(def_with("sort S{} []")), "kk:t414-duplicate-declaration"));
+    assert(is_err(check_kore_source(def_with("sort T{X, X} []")), "kk:t414-duplicate-declaration"));
+    assert(is_err(check_kore_source(def_with("axiom{} \\equals{S{}, R}(c{}(), c{}()) []")), "kk:t418-variable-binding"));
+    assert(is_err(check_kore_source(def_with("axiom{} \\exists{S{}}(X:S{}, \\equals{S{}, S{}}(X:T{}, c{}())) []")), "kk:t418-variable-binding"));
+    assert(is_err(check_kore_source("[] module M sort S{} [] import A [] endmodule [] module A endmodule []"), "kk:t415-import-order"));
+    assert(is_err(check_kore_source("[] module A endmodule [] module M sort S{} [] import A [] endmodule []"), "kk:t415-import-order"));
+    assert(is_err(check_kore_source(def_with("symbol g{}(T{}) : S{} []")), "kk:t416-undeclared-in-scope"));
+    assert(is_err(check_kore_source(def_with("symbol g{}(S{S{}}) : S{} []")), "kk:t416-undeclared-in-scope"));
+    assert(is_err(check_kore_source(def_with("axiom{} \\equals{S{}, S{}}(g{}(), c{}()) []")), "kk:t417-undeclared-use"));
+    assert(is_err(check_kore_source(def_with("axiom{} \\equals{S{}, S{}}(f{}(c{}(), c{}()), c{}()) []")), "kk:t412-ill-sorted-application"));
+    assert(is_err(check_kore_source(def_with("axiom{} \\equals{S{}, S{}}(\"a\", c{}()) []")), "kk:t412-ill-sorted-application"));
+    assert(is_err(check_kore_source(def_with("alias a{}() : S{} where a{}() := \"s\" []")), "kk:t751-string-literal-pattern"));
+    assert(is_err(check_kore_source(def_with("alias a{}(S{}) : S{} where a{}(X:S{}) := f{}(Y:S{}) []")), "kk:t419-alias-sentence"));
+    assert(is_err(check_kore_source(def_with("alias a{}(S{}) : S{} where a{}(c{}()) := c{}() []")), "kk:t419-alias-sentence"));
+    assert(is_err(check_kore_source(def_with("alias a{}(S{}, S{}) : S{} where a{}(X:S{}, X:S{}) := X:S{} []")), "kk:t419-alias-sentence"));
+    assert(is_ok(check_kore_source(def_with("alias a{}(S{}, S{}) : S{} where a{}(X:S{}, Y:S{}) := p{}(X:S{}, Y:S{}) []")), "ok"));
+    true
+}
+
+test assoc_chain_checks {
+    assert(is_err(check_kore_source(def_with("axiom{} \\equals{S{}, S{}}(\\left-assoc{}(p{}()), c{}()) []")), "kk:t691-assoc-chain"));
+    assert(is_ok(check_kore_source(def_with("axiom{} \\equals{S{}, S{}}(\\left-assoc{}(f{}(c{}(), c{}())), c{}()) []")), "unsupported:assoc"));
+    assert(is_err(check_kore_source(def_with("axiom{} \\equals{S{}, S{}}(\\left-assoc{}(f{S{}}(c{}())), c{}()) [] alias k{}() : S{} where k{}() := \"x\" []")), "kk:t412-ill-sorted-application"));
+    assert(is_ok(check_kore_source(def_with("axiom{} \\equals{S{}, S{}}(c{}(), c{}()) [x{}(\\left-assoc{}(p{}()))]")), "ok"));
+    assert(is_err(check_kore_source(def_with("alias a{}(S{}) : S{} where a{}(\\left-assoc{}(p{}())) := X:S{} []")), "kk:t691-assoc-chain"));
+    assert(is_err(check_kore_source(def_with("alias a{}(S{}) : S{} where a{}(\\left-assoc{}(p{}(X:S{}))) := X:S{} []")), "kk:t419-alias-sentence"));
+    assert(is_err(check_kore_source(run_with("#default () { \\left-assoc{}(p{}()) }", "")), "kk:t463-start-not-valid-pattern"));
+    assert(is_ok(check_kore_source(run_with("#default () { \\left-assoc{}(f{}(c{}())) }", "")), "unsupported:assoc"));
+    true
+}
+
+test request_refusals_in_normative_order {
+    assert(is_err(check_kore_source("#run N #default () { c{}() }\n" ++ def_with("")), "kk:t462-requested-module-absent"));
+    assert(is_err(check_kore_source(run_with("#default () { c{}() }", "axiom{} \\dv{S{}}(\"a\") [] axiom{} \"a\" []")), "kk:t751-string-literal-pattern"));
+    assert(is_ok(check_kore_source(run_with("#default () { c{}() }", "axiom{} \"a\" [simplification{}(\"\")]")), "ok"));
+    assert(is_err(check_kore_source(run_with("#default () { f{}(X:R) }", "")), "kk:t463-start-not-valid-pattern"));
+    assert(is_err(check_kore_source(run_with("#default () { \"s\" }", "")), "kk:t463-start-not-valid-pattern"));
+    assert(is_err(check_kore_source(run_with("#default () { b{}() }", "alias b{}() : S{} where b{}() := b{}() []")), "kk:t481-recursive-alias"));
+    assert(is_ok(check_kore_source(run_with("#explicit () { b{}() }", "alias b{}() : S{} where b{}() := b{}() []")), "ok"));
+    assert(is_ok(check_kore_source(run_with("#default () { c{}() }", "alias b{}() : S{} where b{}() := b{}() []")), "ok"));
+    assert(is_err(check_kore_source(run_with("#default (\"dv-outside-domain\" = \"not-valid\") { \\dv{S{}}(\"1\") }", "")), "kk:t815-dv-outside-domain"));
+    assert(is_ok(check_kore_source(run_with("#default () { \\dv{S{}}(\"1\") }", "")), "ok"));
+    assert(is_ok(check_kore_source(run_with("#default (\"dv-outside-domain\" = \"not-valid\") { \\dv{D{}}(\"1\") }", "sort D{} [hasDomainValues{}()]")), "ok"));
+    assert(is_err(check_kore_source(run_with("#default (\"dv-outside-domain\" = \"not-valid\") { c{}() }", "hooked-sort F{} [hook{}(\"FLOAT.Float\")] axiom{} \\dv{F{}}(\"1.0.0\") []")), "kk:t815-dv-outside-domain"));
+    assert(is_ok(check_kore_source(run_with("#default (\"dv-outside-domain\" = \"not-valid\") { c{}() }", "hooked-sort F{} [hook{}(\"FLOAT.Float\")] axiom{} \\dv{F{}}(\"1.0e3\") []")), "ok"));
+    true
+}
+
+test priority_pair_differs {
+    let rules = "symbol a{}() : S{} [] symbol b{}() : S{} [] axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"x\")] axiom{} \\rewrites{S{}}(a{}(), c{}()) [] axiom{R} \\exists{R}(V:S{}, \\equals{S{}, R}(V:S{}, a{}())) [] axiom{R} \\exists{R}(V:S{}, \\equals{S{}, R}(V:S{}, b{}())) [] axiom{R} \\exists{R}(V:S{}, \\equals{S{}, R}(V:S{}, c{}())) [] axiom{} \\not{S{}}(\\and{S{}}(a{}(), b{}())) [] axiom{} \\not{S{}}(\\and{S{}}(a{}(), c{}())) [] axiom{} \\not{S{}}(\\and{S{}}(c{}(), b{}())) []";
+    assert(is_err(check_kore_source(run_with("#default () { a{}() }", rules)), "kk:t409-priority-not-numeral"));
+    assert(is_ok(check_kore_source(run_with("#explicit () { a{}() }", rules)), "ok"));
+    assert(is_ok(check_kore_source(run_with("#default () { b{}() }", rules)), "ok"));
+    assert(parse_nat("0042") == Option::Some(42));
+    assert(parse_nat("") == Option::None);
+    assert(parse_signed("+7") == Option::Some(7));
+    assert(parse_signed("-7") == Option::Some(0 - 7));
+    assert(parse_signed("+-7") == Option::None);
+    true
+}
+
+test str_lt_is_strict_byte_order {
+    assert(!str_lt("a", "a"));
+    assert(!str_lt("", ""));
+    assert(str_lt("a", "ab"));
+    assert(str_lt("", "a"));
+    assert(!str_lt("ab", "a"));
+    assert(str_lt("ab", "b"));
+    assert(!str_lt("b", "ab"));
+    assert(sort_uniq(["b", "a", "ab", "a"]) == ["a", "ab", "b"]);
+    true
+}
+
+test float_literal_forms {
+    assert(float_literal("1.5"));
+    assert(float_literal("-0.0f"));
+    assert(float_literal("1e10"));
+    assert(float_literal("Infinityf"));
+    assert(float_literal("NaN"));
+    assert(float_literal("0.5p53x11"));
+    assert(!float_literal("0x1p3"));
+    assert(!float_literal("1_000.0"));
+    assert(!float_literal("."));
+    assert(!float_literal("1e"));
+    true
+}
+
+test literal_escapes_canonicalize {
+    assert(print_lit("\"a\\x41\\u00e9\\U0001F600\\t\"") == "\"aA\\xe9\\U0001f600\\t\"");
+    assert(print_lit("\"é\"") == "\"\\xe9\"");
+    assert(print_lit("\"€\"") == "\"\\u20ac\"");
+    true
+}
+
+test escaped_literals_are_not_faults {
+    assert(is_ok(check_kore_source("[] module M sort S{} [label{}(\"a\\tb\\u00e9\\U0001F600\\x7f\")] endmodule []"), "ok"));
+    true
+}
+
+test raw_non_ascii_literal_refused {
+    assert(is_err(check_kore_source("[] module M sort S{} [] symbol c{}() : S{} [label{}(\"é\")] endmodule []"), T492));
+    assert(is_err(eval_kore_source("[] module M sort S{} [] symbol c{}() : S{} [label{}(\"é\")] endmodule []"), T492));
+    true
+}
+
+test raw_control_literal_refused {
+    assert(is_err(check_kore_source("[] module M sort S{} [] symbol c{}() : S{} [label{}(\"a\tb\")] endmodule []"), T807));
+    assert(is_err(eval_kore_source("[] module M sort S{} [] symbol c{}() : S{} [label{}(\"a\tb\")] endmodule []"), T807));
+    true
+}
+
+test non_ascii_outranks_earlier_control {
+    assert(is_err(check_kore_source("[] module M sort S{} [label{}(\"a\tb\")] axiom{} \\dv{S{}}(\"é\") [] endmodule []"), T492));
+    true
+}
+
+test parse_errors {
+    assert(is_err(eval_kore_source("[] module M endmodule"), "parse-error"));
+    assert(is_err(check_kore_source(""), "parse-error"));
+    assert(is_err(eval_kore_source("[] module M sort S{} [label{}(\"\\q\")] endmodule []"), "parse-error"));
+    assert(is_err(eval_kore_source("#run M #fast () { c{}() } [] module M sort S{} [] symbol c{}() : S{} [] endmodule []\n"), "parse-error"));
+    assert(is_err(eval_kore_source("#run M #default () { c{}() } []"), "parse-error"));
+    assert(!parse_kore_ok("[] module M axiom{} \\and{S{}}(,) [] endmodule []"));
+    assert(parse_kore_ok("/* c */ [] // x\n module M endmodule []"));
+    true
+}
+
+test division_helpers_are_total {
+    assert(int_ediv(7, 0) == 0 && int_emod(7, 0) == 7);
+    assert(int_tdiv(0 - 7, 0) == 0 && int_tmod(0 - 7, 0) == 0 - 7);
+    assert(fdiv(7, 0) == 0);
+    assert(int_ediv(0 - 7, 2) == 0 - 4 && int_emod(0 - 7, 2) == 1);
+    assert(int_tdiv(0 - 7, 2) == 0 - 3 && int_tmod(0 - 7, 2) == 0 - 1);
+    assert(fdiv(7, 0 - 2) == 0 - 4);
+    true
+}
+
+test rewrite_steps_reach_the_finals {
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "a{}()")), "finals:[b{}()]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [] axiom{} \\rewrites{S{}}(b{}(), d{}()) [] ", "#default", "a{}()")), "finals:[d{}()]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), d{}()) [] axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "a{}()")), "finals:[b{}(), d{}()]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "d{}()")), "finals:[d{}()]"));
+    true
+}
+
+test least_priority_rule_is_selected {
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), d{}()) [priority{}(\"60\")] axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\")] ", "#default", "a{}()")), "finals:[b{}()]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\")] axiom{} \\rewrites{S{}}(a{}(), d{}()) [priority{}(\"60\")] ", "#default", "a{}()")), "finals:[b{}()]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), d{}()) [owise{}()] axiom{} \\rewrites{S{}}(a{}(), b{}()) [] ", "#default", "a{}()")), "finals:[b{}()]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), b{}()) [priority{}(\"40\"), priority{}(\"60\")] axiom{} \\rewrites{S{}}(a{}(), d{}()) [] ", "#explicit", "a{}()")), "open:[kk:t410-two-priority-attributes]"));
+    true
+}
+
+test equations_apply_to_function_symbols {
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ FUNCTION ++ "axiom{R} \\equals{S{}, R}(h{}(a{}()), b{}()) [] ", "#default", "h{}(a{}())")), "finals:[b{}()]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ FUNCTION ++ "axiom{R} \\equals{S{}, R}(h{}(a{}()), b{}()) [] axiom{R} \\equals{S{}, R}(h{}(b{}()), d{}()) [] ", "#default", "h{}(h{}(a{}()))")), "finals:[d{}()]"));
+    true
+}
+
+test hooks_compute_values {
+    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"INT.add\")]", "#default", "o{}(\\dv{I{}}(\"2\"), \\dv{I{}}(\"-5\"))")), "finals:[\\dv{I{}}(\"-3\")]"));
+    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"INT.tmod\")]", "#default", "o{}(\\dv{I{}}(\"-7\"), \\dv{I{}}(\"2\"))")), "finals:[\\dv{I{}}(\"-1\")]"));
+    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), hook{}(\"INT.tdiv\")]", "#default", "o{}(\\dv{I{}}(\"-7\"), \\dv{I{}}(\"0\"))")), "finals:[]"));
+    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(B{}, B{}) : B{} [function{}(), functional{}(), total{}(), hook{}(\"BOOL.and\")]", "#default", "o{}(\\dv{B{}}(\"true\"), \\dv{B{}}(\"false\"))")), "finals:[\\dv{B{}}(\"false\")]"));
+    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(T{}, T{}) : T{} [function{}(), functional{}(), total{}(), hook{}(\"STRING.concat\")]", "#default", "o{}(\\dv{T{}}(\"ab\"), \\dv{T{}}(\"c\"))")), "finals:[\\dv{T{}}(\"abc\")]"));
+    assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(T{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"STRING.length\")]", "#default", "o{}(\\dv{T{}}(\"abc\"))")), "finals:[\\dv{I{}}(\"3\")]"));
+    true
+}
+
+test dropped_residual_is_not_a_value {
+    assert(is_ok(eval_kore_source(run_in(LISTS, "#default", "size{}(cat{}(el{}(k{}()), el{}(k{}())))")), "finals:[\\dv{N{}}(\"2\")]"));
+    assert(is_ok(eval_kore_source(run_in(LISTS, "#default", "size{}(el{}(g{}(k{}())))")), "unsupported:residual-dropped"));
+    true
+}
+
+test void_axiom_leaves_no_model {
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{R} \\bottom{R}() []", "#default", "a{}()")), "nomodel:[kk:t840-axiom-denotes-empty-set]"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\not{S{}}(\\and{S{}}(a{}(), b{}())) []", "#default", "a{}()")), "finals:[a{}()]"));
+    true
+}
+
+test priority_off_form_precedes_evaluation {
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), \\implies{S{}}(\\top{S{}}(), b{}())) [priority{}(\"50\")]", "#default", "a{}()")), "unsupported:priority-off-form"));
+    assert(is_ok(eval_kore_source(run_in(VALUES ++ "axiom{} \\rewrites{S{}}(a{}(), \\implies{S{}}(\\top{S{}}(), b{}())) []", "#default", "a{}()")), "unsupported:connective"));
+    true
+}
+
+test entrypoints_report_parse_and_canonical_forms {
+    assert(is_ok(parse_kore_result("[] module M endmodule []"), "parsed"));
+    assert(is_err(parse_kore_result("[] module M endmodule"), "parse-error"));
+    assert(canon_end_source("[] module M sort S{} [] axiom{} \\right-assoc{}(p{}(c{}(), c{}(), c{}())) [] claim{} c{}() [] axiom{} \\dv{S{}}(\"\\x41\") [] endmodule []") == "finals:[\\dv{S{}}(\"A\"), p{}(c{}(),p{}(c{}(),c{}()))]");
+    assert(canon_end_source("[] module M axiom{} \\dv{S{}}(\"A\") [] axiom{} p{}(c{}(),p{}(c{}(),c{}())) [] endmodule []") == "finals:[\\dv{S{}}(\"A\"), p{}(c{}(),p{}(c{}(),c{}()))]");
+    assert(canon_end_source(run_with("#default () { c{}() }", "")) == "not-a-definition");
+    assert(canon_end_source("") == "parse-error");
+    true
+}
+
+test float_spelling_needs_no_reading_off_the_computed_formats {
+    assert(respelled(Map::empty(), "\"0.00P53X18\"") == Option::Some("\"0.0p53x18\""));
+    assert(respelled(Map::empty(), "\"20e-1P3X1\"") == Option::Some("\"2.0p3x1\""));
+    assert(respelled(Map::empty(), "\"2.5p2x18\"") == Option::Some("\"2.0p2x18\""));
+    assert(respelled(Map::empty(), "\"1p1x2\"") == Option::Some("\"1.0p1x2\""));
+    assert(respelled(Map::empty(), "\"4.00p1x2\"") == Option::Some("\"4.0p1x2\""));
+    assert(respelled(Map::empty(), "\"3e0P1X2\"") == Option::None);
+    assert(respelled(Map::empty(), "\"15e-1P1X8\"") == Option::None);
+    assert(respelled(Map::empty(), "\"1.0P53X21\"") == Option::None);
+    assert(respelled(Map::empty(), "\"1e3\"") == Option::None);
+    true
+}
+
+test far_float_overflow_is_spelled_scientifically {
+    assert(respelled(Map::empty(), "\"10.0e1000000000p53x11\"") == Option::Some("\"1.0e+1000000001p53x11\""));
+    assert(respelled(Map::empty(), "\"-12.50e1000000000p53x11\"") == Option::Some("\"-1.25e+1000000001p53x11\""));
+    assert(respelled(Map::empty(), "\"1.0e40p24x8\"") == Option::Some("\"10000000000000000000000000000000000000000.0p24x8\""));
+    true
+}

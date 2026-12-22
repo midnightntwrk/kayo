@@ -1,0 +1,4 @@
+#run M #default () { @Z:U{} }
+[]
+module M
+endmodule []

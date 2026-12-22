@@ -1,0 +1,4 @@
+#run M #default () { \bottom{U{}}() }
+[]
+module M
+endmodule []

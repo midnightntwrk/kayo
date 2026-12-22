@@ -1,0 +1,8 @@
+#run M #explicit ("dv-outside-domain" = "maybe") {
+c{}()
+}
+[]
+module M
+  sort S{} []
+  symbol c{}() : S{} [constructor{}()]
+endmodule []

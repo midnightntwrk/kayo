@@ -1,0 +1,225 @@
+import ast::{KoreApp, KorePattern};
+import signature::{has_attr, lit_body};
+
+pub const DEFAULT_PRIORITY: Int = 50;
+
+pub const OWISE_PRIORITY: Int = 200;
+
+#[decreases(Str::len(s) - i)]
+fn nat_from(s: Str, i: U64, acc: Int) -> Option<Int> {
+    match Str::byte_at(s, i) {
+        Option::None => Option::Some(acc),
+        Option::Some(b) => if b >= 48 && b <= 57 {
+            nat_from(s, i + 1, acc * 10 + U8::to_int(b) - 48)
+        } else {
+            Option::None
+        },
+    }
+}
+
+pub fn parse_nat(s: Str) -> Option<Int> {
+    if Str::len(s) == 0 {
+        Option::None
+    } else {
+        nat_from(s, 0, 0)
+    }
+}
+
+pub fn parse_int(s: Str) -> Option<Int> {
+    match Str::strip_prefix(s, "-") {
+        Option::Some(t) => match parse_nat(t) {
+            Option::Some(n) => Option::Some(0 - n),
+            Option::None => Option::None,
+        },
+        Option::None => parse_nat(s),
+    }
+}
+
+pub fn parse_signed(s: Str) -> Option<Int> {
+    match Str::strip_prefix(s, "+") {
+        Option::Some(t) => parse_nat(t),
+        Option::None => parse_int(s),
+    }
+}
+
+pub fn default_priority(owise: Bool) -> Int {
+    if owise {
+        OWISE_PRIORITY
+    } else {
+        DEFAULT_PRIORITY
+    }
+}
+
+pub fn least_candidate(n: Int) -> Int {
+    if n <= OWISE_PRIORITY {
+        n
+    } else {
+        OWISE_PRIORITY
+    }
+}
+
+pub fn marks(attrs: List<KoreApp>) -> List<KoreApp> {
+    List::filter(attrs, |a| match a {
+        KoreApp::App(n, _, _) => n == "priority",
+    })
+}
+
+fn mark_text(a: KoreApp) -> Option<Str> {
+    match a {
+        KoreApp::App(n, [], [KorePattern::StrLit(t)]) => if n == "priority" {
+            Option::Some(lit_body(t))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn mark_digits(a: KoreApp) -> Option<Int> {
+    match mark_text(a) {
+        Option::Some(t) => parse_nat(t),
+        Option::None => Option::None,
+    }
+}
+
+pub fn mark_signed(a: KoreApp) -> Option<Int> {
+    match mark_text(a) {
+        Option::Some(t) => parse_signed(t),
+        Option::None => Option::None,
+    }
+}
+
+fn all_marks(ps: List<KoreApp>, signed: Bool) -> Option<List<Int>> {
+    List::fold(ps, Option::Some([]), |acc, p| match acc {
+        Option::None => Option::None,
+        Option::Some(ns) => {
+            let mark = if signed {
+                mark_signed(p)
+            } else {
+                mark_digits(p)
+            };
+            match mark {
+                Option::None => Option::None,
+                Option::Some(n) => Option::Some(List::push(ns, n)),
+            }
+        },
+    })
+}
+
+fn has_int(ns: List<Int>, n: Int) -> Bool {
+    List::fold(ns, false, |acc, m| acc || m == n)
+}
+
+pub fn erase_dups(ns: List<Int>) -> List<Int> {
+    List::fold(ns, [], |acc, n| if has_int(acc, n) {
+        acc
+    } else {
+        List::push(acc, n)
+    })
+}
+
+fn any_negative(ns: List<Int>) -> Bool {
+    List::fold(ns, false, |acc, n| acc || n < 0)
+}
+
+fn min_of(x: Int, ns: List<Int>) -> Int {
+    List::fold(ns, x, |acc, n| if n < acc {
+        n
+    } else {
+        acc
+    })
+}
+
+fn max_of(x: Int, ns: List<Int>) -> Int {
+    List::fold(ns, x, |acc, n| if n > acc {
+        n
+    } else {
+        acc
+    })
+}
+
+pub fn choose(multiple: Option<Str>, owise_reading: Option<Str>, owise: Bool, ns: List<Int>) -> Option<Int> {
+    match ns {
+        [] => Option::Some(default_priority(owise)),
+        [n] => if owise && n != OWISE_PRIORITY {
+            match owise_reading {
+                Option::Some(v) => if v == "least-candidate" {
+                    Option::Some(least_candidate(n))
+                } else if v == "priority-attribute" {
+                    Option::Some(n)
+                } else if v == "priority-owise" {
+                    Option::Some(OWISE_PRIORITY)
+                } else {
+                    Option::None
+                },
+                Option::None => Option::None,
+            }
+        } else {
+            Option::Some(n)
+        },
+        [n, rest @ ..] => if any_negative(ns) {
+            Option::None
+        } else {
+            let candidates = if owise {
+                List::concat([OWISE_PRIORITY], ns)
+            } else {
+                ns
+            };
+            match multiple {
+                Option::Some(v) => if v == "priority-smaller" {
+                    Option::Some(min_of(n, candidates))
+                } else if v == "priority-larger" {
+                    Option::Some(max_of(n, candidates))
+                } else {
+                    Option::None
+                },
+                Option::None => Option::None,
+            }
+        },
+    }
+}
+
+pub fn resolve_priority(numeral: Option<Str>, multiple: Option<Str>, owise_reading: Option<Str>, attrs: List<KoreApp>) -> Option<Int> {
+    let ps = marks(attrs);
+    let ow = has_attr(attrs, "owise");
+    match all_marks(ps, false) {
+        Option::Some(ns) => choose(multiple, owise_reading, ow, erase_dups(ns)),
+        Option::None => match numeral {
+            Option::None => Option::None,
+            Option::Some(v) => if v == "unread-is-50" {
+                let ns = if ow {
+                    List::filter_map(ps, |p| mark_digits(p))
+                } else {
+                    List::map(ps, |p| match mark_digits(p) {
+                        Option::Some(n) => n,
+                        Option::None => DEFAULT_PRIORITY,
+                    })
+                };
+                choose(multiple, owise_reading, ow, erase_dups(ns))
+            } else if v == "nonnegative-numeral-else-unstated" {
+                match all_marks(ps, true) {
+                    Option::Some(ns) => if any_negative(ns) {
+                        Option::None
+                    } else {
+                        choose(multiple, owise_reading, ow, erase_dups(ns))
+                    },
+                    Option::None => Option::None,
+                }
+            } else if v == "as-integer" {
+                match all_marks(ps, true) {
+                    Option::Some(ns) => choose(multiple, owise_reading, ow, erase_dups(ns)),
+                    Option::None => Option::None,
+                }
+            } else {
+                Option::None
+            },
+        },
+    }
+}
+
+pub fn unstated(attrs: List<KoreApp>) -> Bool {
+    List::fold(marks(attrs), false, |acc, p| acc || match mark_signed(p) {
+        Option::Some(n) => n < 0,
+        Option::None => true,
+    })
+}

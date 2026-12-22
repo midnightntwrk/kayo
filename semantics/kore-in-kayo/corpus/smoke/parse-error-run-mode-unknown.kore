@@ -1,0 +1,4 @@
+#run M #fast () { c{}() }
+[]
+module M
+endmodule []

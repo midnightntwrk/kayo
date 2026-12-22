@@ -1,0 +1,15 @@
+[topAttr{}("1")]
+module A
+  sort S{} []
+endmodule []
+module M
+  import A []
+  sort L{X} []
+  hooked-sort I{} [hook{}("INT.Int")]
+  symbol f{}(S{}) : S{} [functional{}()]
+  symbol p{}(S{}, S{}) : S{} []
+  hooked-symbol g{}(I{}, I{}) : I{} [hook{}("INT.add")]
+  alias a{}(S{}) : S{} where a{}(X:S{}) := f{}(X:S{}) []
+  axiom{R} \equals{S{}, R}(f{}(X:S{}), X:S{}) [priority{}("50")]
+  claim{} \rewrites{S{}}(X:S{}, X:S{}) []
+endmodule [modAttr{}()]

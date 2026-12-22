@@ -1,0 +1,3 @@
+[note{}("\x00\xff\u0000\ud7ff\ue000\U0010ffff\U0000d7ff\U0000e000\t\n\f\r\"\\")]
+module M
+endmodule []

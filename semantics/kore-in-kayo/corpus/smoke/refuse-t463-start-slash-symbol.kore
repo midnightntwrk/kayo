@@ -1,0 +1,4 @@
+#run M #default () { \undeclared{}() }
+[]
+module M
+endmodule []

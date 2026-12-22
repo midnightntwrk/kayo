@@ -1,0 +1,4 @@
+[]
+module M
+symbol c{}(S{} S{}) : S{} []
+endmodule []

@@ -1,0 +1,321 @@
+import builtins_int::{Answer, HVal, ival, pick, pow2};
+import builtins_text::{prefix_of, size, slice_codes, suffix_from};
+
+pub const BYTES_CAP: Int = 65536;
+
+const BYTES_INT: Str = "INT.Int";
+
+const BYTES_STR: Str = "STRING.String";
+
+const BYTES_SORT: Str = "BYTES.Bytes";
+
+pub const ENDIANNESS: Str = "BYTES.Endianness";
+
+pub const SIGNEDNESS: Str = "BYTES.Signedness";
+
+pub fn bytes_signature(key: Str) -> Option<(List<Str>, Str)> {
+    if key == "BYTES.empty" {
+        Option::Some(([], BYTES_SORT))
+    } else if key == "BYTES.length" {
+        Option::Some(([BYTES_SORT], BYTES_INT))
+    } else if key == "BYTES.concat" {
+        Option::Some(([BYTES_SORT, BYTES_SORT], BYTES_SORT))
+    } else if key == "BYTES.reverse" {
+        Option::Some(([BYTES_SORT], BYTES_SORT))
+    } else if key == "BYTES.substr" || key == "BYTES.update" || key == "BYTES.padLeft" || key == "BYTES.padRight" {
+        Option::Some(([BYTES_SORT, BYTES_INT, BYTES_INT], BYTES_SORT))
+    } else if key == "BYTES.get" {
+        Option::Some(([BYTES_SORT, BYTES_INT], BYTES_INT))
+    } else if key == "BYTES.replaceAt" {
+        Option::Some(([BYTES_SORT, BYTES_INT, BYTES_SORT], BYTES_SORT))
+    } else if key == "BYTES.memset" {
+        Option::Some(([BYTES_SORT, BYTES_INT, BYTES_INT, BYTES_INT], BYTES_SORT))
+    } else if key == "BYTES.bytes2string" {
+        Option::Some(([BYTES_SORT], BYTES_STR))
+    } else if key == "BYTES.string2bytes" {
+        Option::Some(([BYTES_STR], BYTES_SORT))
+    } else if key == "BYTES.int2bytes" {
+        Option::Some(([BYTES_INT, BYTES_INT, ENDIANNESS], BYTES_SORT))
+    } else if key == "BYTES.bytes2int" {
+        Option::Some(([BYTES_SORT, ENDIANNESS, SIGNEDNESS], BYTES_INT))
+    } else {
+        Option::None
+    }
+}
+
+fn bval(b: List<Int>) -> Answer {
+    Answer::Val(HVal::Y(b))
+}
+
+fn in_byte(v: Int) -> Bool {
+    v >= 0 && v <= 255
+}
+
+fn ms_byte(v: Int) -> Bool {
+    v >= 0 - 128 && v <= 127
+}
+
+partial fn repeat_code(v: Int, n: Int, acc: List<Int>) -> List<Int> {
+    if n <= 0 {
+        acc
+    } else {
+        repeat_code(v, n - 1, List::push(acc, v))
+    }
+}
+
+fn substr_bytes(s: List<Int>, b: Int, e: Int) -> Answer {
+    if b < 0 || e < b || size(s) < e {
+        Answer::NoValue
+    } else {
+        bval(slice_codes(s, b, e))
+    }
+}
+
+fn get_byte(s: List<Int>, i: Int) -> Answer {
+    if i < 0 || i >= size(s) {
+        Answer::NoValue
+    } else {
+        ival(List::get_or(s, Int::to_u64(i), 0))
+    }
+}
+
+fn update_byte(s: List<Int>, i: Int, v: Int) -> Answer {
+    if i < 0 || i >= size(s) || !in_byte(v) {
+        Answer::NoValue
+    } else {
+        bval(List::set(s, Int::to_u64(i), v))
+    }
+}
+
+fn replace_at(d: List<Int>, i: Int, s: List<Int>) -> Answer {
+    let l = size(d);
+    let n = size(s);
+    if i >= 0 && i + n < l {
+        bval(List::concat(List::concat(prefix_of(d, i), s), suffix_from(d, i + n)))
+    } else if i >= 0 && i + n == l {
+        pick("replaceat-end-bound", "description", bval(List::concat(prefix_of(d, i), s)))
+    } else if i >= 0 && n > 0 {
+        Answer::NoValue
+    } else if n == 0 {
+        pick("replaceat-empty-off-range", "description", bval(d))
+    } else if i + n >= 0 && i + n < l {
+        pick("bytes-negative-start", "no-value", Answer::NoValue)
+    } else {
+        Answer::NoValue
+    }
+}
+
+fn memset(d: List<Int>, i: Int, c: Int, v: Int) -> Answer {
+    let l = size(d);
+    if c < 0 {
+        pick("memset-negative-count", "no-value", Answer::NoValue)
+    } else if c > 0 && i >= 0 && i + c <= l && ms_byte(v) {
+        let b = if v < 0 {
+            v + 256
+        } else {
+            v
+        };
+        bval(List::concat(List::concat(prefix_of(d, i), repeat_code(b, c, [])), suffix_from(d, i + c)))
+    } else if c > 0 && i >= 0 && i + c <= l {
+        pick("memset-value-range", "letter", Answer::NoValue)
+    } else if c > 0 && i < 0 && i + c >= 0 && i + c < l {
+        pick("bytes-negative-start", "no-value", Answer::NoValue)
+    } else if c > 0 {
+        pick("memset-bounds", "no-value", Answer::NoValue)
+    } else if i >= 0 && i < l && ms_byte(v) {
+        bval(d)
+    } else if i >= 0 && i < l {
+        pick("memset-empty-value-range", "letter", Answer::NoValue)
+    } else if ms_byte(v) {
+        pick("memset-empty-off-range", "description", bval(d))
+    } else {
+        Answer::Ticket("memset-empty-off")
+    }
+}
+
+fn pad(on_left: Bool, b: List<Int>, n: Int, v: Int) -> Answer {
+    if n < 0 || !in_byte(v) {
+        Answer::NoValue
+    } else if n <= size(b) {
+        pick("bytes-pad-added-length", "fewest", bval(b))
+    } else if n > BYTES_CAP {
+        Answer::Past
+    } else {
+        let fill = repeat_code(v, n - size(b), []);
+        pick("bytes-pad-added-length", "fewest", bval(if on_left {
+            List::concat(fill, b)
+        } else {
+            List::concat(b, fill)
+        }))
+    }
+}
+
+partial fn le_bytes(i: Int, n: Int, acc: List<Int>) -> List<Int> {
+    if n <= 0 {
+        acc
+    } else {
+        le_bytes(i / 256, n - 1, List::push(acc, i % 256))
+    }
+}
+
+pub fn int_to_bytes(n: Int, i: Int, big: Bool) -> List<Int> {
+    let le = le_bytes(i % pow2(n * 8), n, []);
+    if big {
+        List::reverse(le)
+    } else {
+        le
+    }
+}
+
+pub fn bytes_to_int(b: List<Int>, big: Bool, signed: Bool) -> Int {
+    let be = if big {
+        b
+    } else {
+        List::reverse(b)
+    };
+    let u = List::fold(be, 0, |acc, x| acc * 256 + x);
+    let top = pow2(size(b) * 8);
+    if signed && u * 2 >= top {
+        u - top
+    } else {
+        u
+    }
+}
+
+fn int2bytes_one(n: Int, i: Int, big: Bool) -> Answer {
+    if n < 0 {
+        Answer::Ticket("silent")
+    } else if n > BYTES_CAP {
+        Answer::Past
+    } else {
+        bval(int_to_bytes(n, i, big))
+    }
+}
+
+fn int2bytes(n: Int, i: Int, e: Str) -> Answer {
+    if e == "littleEndianBytes" || e == "bigEndianBytes" {
+        int2bytes_one(n, i, e == "bigEndianBytes")
+    } else if e == "" {
+        let a = int2bytes_one(n, i, false);
+        if a == int2bytes_one(n, i, true) {
+            a
+        } else {
+            Answer::Ticket("unnamed")
+        }
+    } else {
+        Answer::Ticket("bytes-enum")
+    }
+}
+
+fn bytes2int_one(b: List<Int>, e: Str, g: Str) -> Answer {
+    if size(b) == 0 {
+        pick("bytes-to-int-empty", "zero", ival(0))
+    } else {
+        ival(bytes_to_int(b, e == "bigEndianBytes", g == "signedBytes"))
+    }
+}
+
+partial fn bytes2int(b: List<Int>, e: Str, g: Str) -> Answer {
+    let endian = e == "littleEndianBytes" || e == "bigEndianBytes";
+    let sign = g == "signedBytes" || g == "unsignedBytes";
+    if !(endian || e == "") || !(sign || g == "") {
+        Answer::Ticket("bytes-enum")
+    } else if e == "" {
+        let a = bytes2int(b, "littleEndianBytes", g);
+        if a == bytes2int(b, "bigEndianBytes", g) {
+            a
+        } else {
+            Answer::Ticket("unnamed")
+        }
+    } else if g == "" {
+        let a = bytes2int_one(b, e, "signedBytes");
+        if a == bytes2int_one(b, e, "unsignedBytes") {
+            a
+        } else {
+            Answer::Ticket("unnamed")
+        }
+    } else {
+        bytes2int_one(b, e, g)
+    }
+}
+
+fn by_constants(es: List<Str>, a: Answer) -> Answer {
+    let inner = if List::fold(es, false, |acc, e| acc || e == "") {
+        pick("bytes-conversion-added-enum-constructor", "described", a)
+    } else {
+        a
+    };
+    pick("hook-constant-recognition", "by-id", inner)
+}
+
+pub fn bytes_family(key: Str, args: List<HVal>) -> Option<Answer> {
+    match args {
+        [] => if key == "BYTES.empty" {
+            Option::Some(bval([]))
+        } else {
+            Option::None
+        },
+        [HVal::Y(a)] => if key == "BYTES.length" {
+            Option::Some(ival(size(a)))
+        } else if key == "BYTES.reverse" {
+            Option::Some(bval(List::reverse(a)))
+        } else if key == "BYTES.bytes2string" {
+            Option::Some(Answer::Val(HVal::S(a)))
+        } else {
+            Option::None
+        },
+        [HVal::S(a)] => if key == "BYTES.string2bytes" {
+            if List::fold(a, true, |acc, c| acc && in_byte(c)) {
+                Option::Some(bval(a))
+            } else {
+                Option::Some(Answer::Ticket("silent"))
+            }
+        } else {
+            Option::None
+        },
+        [HVal::Y(a), HVal::Y(b)] => if key == "BYTES.concat" {
+            Option::Some(bval(List::concat(a, b)))
+        } else {
+            Option::None
+        },
+        [HVal::Y(s), HVal::I(i)] => if key == "BYTES.get" {
+            Option::Some(get_byte(s, i))
+        } else {
+            Option::None
+        },
+        [HVal::Y(s), HVal::I(b), HVal::I(e)] => if key == "BYTES.substr" {
+            Option::Some(substr_bytes(s, b, e))
+        } else if key == "BYTES.update" {
+            Option::Some(update_byte(s, b, e))
+        } else if key == "BYTES.padLeft" {
+            Option::Some(pad(true, s, b, e))
+        } else if key == "BYTES.padRight" {
+            Option::Some(pad(false, s, b, e))
+        } else {
+            Option::None
+        },
+        [HVal::Y(d), HVal::I(i), HVal::Y(s)] => if key == "BYTES.replaceAt" {
+            Option::Some(replace_at(d, i, s))
+        } else {
+            Option::None
+        },
+        [HVal::Y(d), HVal::I(i), HVal::I(c), HVal::I(v)] => if key == "BYTES.memset" {
+            Option::Some(memset(d, i, c, v))
+        } else {
+            Option::None
+        },
+        [HVal::I(n), HVal::I(i), HVal::E(e)] => if key == "BYTES.int2bytes" {
+            Option::Some(by_constants([e], int2bytes(n, i, e)))
+        } else {
+            Option::None
+        },
+        [HVal::Y(b), HVal::E(e), HVal::E(g)] => if key == "BYTES.bytes2int" {
+            Option::Some(by_constants([e, g], bytes2int(b, e, g)))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+law signed_and_unsigned_bytes_meet_at_seven_bits: forall v: Int. (in_byte(v) && ms_byte(v)) == (v >= 0 && v <= 127) && ms_byte(v) == in_byte(v + 128);

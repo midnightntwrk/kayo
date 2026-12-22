@@ -1,0 +1,1200 @@
+import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
+import theory::{Coll, Theory, has_vars, reading, var_key};
+import signature::{SymInfo, has, has_attr, lit_body, simplification_attr};
+import domain::{hook_name};
+import builtins_int::{HVal, bool_literal, int_literal};
+import builtins_scalar::{encode};
+import builtins_coll::{facts_read};
+
+pub enum RangeOut {
+    Val(KorePattern),
+    NoVal,
+    Stuck,
+}
+
+pub enum Seg {
+    Seg(Int, Int, KorePattern),
+}
+
+pub enum Dec {
+    Gone,
+    Segs(List<Seg>),
+}
+
+enum Bound {
+    Num(Int),
+    Alien,
+    Odd,
+}
+
+enum Cut {
+    Pair(Int, Int),
+    Foreign,
+}
+
+enum Roles {
+    Roles(KoreSort, Str, Str, Str),
+}
+
+struct Basis {
+    th: Theory,
+    source: KoreSort,
+    sorts: Map<Str, List<KoreApp>>,
+    injections: List<Str>,
+    casts: List<(KoreSort, KoreSort)>,
+    heads: List<Str>,
+}
+
+pub fn span_apart(a: Int, b: Int, c: Int, d: Int) -> Bool {
+    b <= c || d <= a
+}
+
+pub fn cut_low(hi: Int, i: Int) -> Int {
+    if hi < i {
+        hi
+    } else {
+        i
+    }
+}
+
+pub fn cut_high(lo: Int, j: Int) -> Int {
+    if lo < j {
+        j
+    } else {
+        lo
+    }
+}
+
+law apart_is_symmetric: forall a: Int, b: Int, c: Int, d: Int. span_apart(a, b, c, d) == span_apart(c, d, a, b);
+
+law proper_span_meets_itself: forall a: Int, b: Int. a < b ==> !span_apart(a, b, a, b);
+
+law carved_parts_avoid_the_cut: forall lo: Int, hi: Int, i: Int, j: Int. i < j && lo < cut_low(hi, i) && cut_high(lo, j) < hi ==> span_apart(lo, cut_low(hi, i), i, j) && span_apart(cut_high(lo, j), hi, i, j);
+
+law apart_spans_share_no_key: forall a: Int, b: Int, c: Int, d: Int, k: Int. span_apart(a, b, c, d) && a <= k && k < b ==> !(c <= k && k < d);
+
+law meeting_spans_share_a_key: forall a: Int, b: Int, c: Int, d: Int. a < b && c < d && !span_apart(a, b, c, d) ==> cut_high(a, c) >= a && cut_high(a, c) < b && cut_high(a, c) >= c && cut_high(a, c) < d;
+
+law cut_keeps_exactly_the_outside_keys: forall lo: Int, hi: Int, i: Int, j: Int, k: Int. i < j ==> ((lo <= k && k < cut_low(hi, i)) || (cut_high(lo, j) <= k && k < hi)) == (lo <= k && k < hi && !(i <= k && k < j));
+
+law cut_parts_are_apart: forall lo: Int, hi: Int, i: Int, j: Int. i < j ==> span_apart(lo, cut_low(hi, i), cut_high(lo, j), hi);
+
+fn item() -> KoreSort {
+    KoreSort::App("SortKItem", [])
+}
+
+fn range_sort() -> KoreSort {
+    KoreSort::App("SortRange", [])
+}
+
+fn rm_quoted(t: Str) -> Str {
+    "\"" ++ t ++ "\""
+}
+
+fn sort_table(ds: List<KoreSentence>) -> Map<Str, List<KoreApp>> {
+    List::fold(ds, Map::empty(), |acc, d| match d {
+        KoreSentence::SortDecl(n, [], attrs) => if Map::contains(acc, n) {
+            acc
+        } else {
+            Map::insert(acc, n, attrs)
+        },
+        KoreSentence::HookedSortDecl(n, [], attrs) => if Map::contains(acc, n) {
+            acc
+        } else {
+            Map::insert(acc, n, attrs)
+        },
+        _ => acc,
+    })
+}
+
+fn key_source(ds: List<KoreSentence>) -> KoreSort {
+    let found = List::fold(ds, Option::None, |acc, d| match acc {
+        Option::Some(_) => acc,
+        Option::None => match d {
+            KoreSentence::SortDecl(n, [], attrs) => if hook_name(attrs) == Option::Some("INT.Int") {
+                Option::Some(n)
+            } else {
+                Option::None
+            },
+            KoreSentence::HookedSortDecl(n, [], attrs) => if hook_name(attrs) == Option::Some("INT.Int") {
+                Option::Some(n)
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        },
+    });
+    match found {
+        Option::Some(n) => KoreSort::App(n, []),
+        Option::None => KoreSort::App("SortInt", []),
+    }
+}
+
+fn injection_names(ds: List<KoreSentence>) -> List<Str> {
+    List::filter_map(ds, |d| match d {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if has_attr(attrs, "sortInjection") {
+            Option::Some(n)
+        } else {
+            Option::None
+        },
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if has_attr(attrs, "sortInjection") {
+            Option::Some(n)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+partial fn rm_ground(s: KoreSort) -> Bool {
+    match s {
+        KoreSort::Var(_) => false,
+        KoreSort::App(_, xs) => List::fold(xs, true, |acc, x| acc && rm_ground(x)),
+    }
+}
+
+fn rm_cast_of(d: KoreSentence) -> Option<(KoreSort, KoreSort)> {
+    match d {
+        KoreSentence::Axiom([r], KorePattern::Exists(KoreSort::Var(t), KoreElemVar::ElemVar(x, b), KorePattern::Equals(s, KoreSort::Var(u), KorePattern::ElemVar(KoreElemVar::ElemVar(v, vb)), KorePattern::App(KoreApp::App(h, [a, b2], [KorePattern::ElemVar(KoreElemVar::ElemVar(y, ya))])))), attrs) => if !simplification_attr(attrs) && r == t && r == u && x == v && b == vb && x != y && s == b && ya == a && h == "inj" && b2 == b && rm_ground(a) && rm_ground(b) {
+            Option::Some((a, b))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn kywd_marks(attrs: List<KoreApp>) -> List<Str> {
+    List::filter_map(attrs, |a| match a {
+        KoreApp::App(n, [], [KorePattern::StrLit(t)]) => if n == "symbol'Kywd'" {
+            Option::Some(lit_body(t))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+fn recognized(th: Theory, n: Str, attrs: List<KoreApp>) -> Bool {
+    let by_name = n == "LblRangeMap'Coln'Range";
+    let by_mark = kywd_marks(attrs) == ["RangeMap:Range"];
+    let how = reading(th, "hook-constant-recognition");
+    (by_name && by_mark) || (how == Option::Some("by-id") && by_name) || (how == Option::Some("by-kywd") && by_mark)
+}
+
+fn range_head(th: Theory, n: Str, ps: List<Str>, xs: List<KoreSort>, r: KoreSort, attrs: List<KoreApp>) -> Option<Str> {
+    if ps == [] && xs == [item(), item()] && r == range_sort() && recognized(th, n, attrs) {
+        Option::Some(n)
+    } else {
+        Option::None
+    }
+}
+
+fn head_table(th: Theory, ds: List<KoreSentence>) -> List<Str> {
+    List::filter_map(ds, |d| match d {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, ps), xs, r, attrs) => range_head(th, n, ps, xs, r, attrs),
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, ps), xs, r, attrs) => range_head(th, n, ps, xs, r, attrs),
+        _ => Option::None,
+    })
+}
+
+fn basis(th: Theory) -> Basis {
+    let ds = th.range_decls;
+    new Basis {
+        th: th,
+        source: key_source(ds),
+        sorts: sort_table(ds),
+        injections: injection_names(ds),
+        casts: List::filter_map(ds, |d| rm_cast_of(d)),
+        heads: head_table(th, ds),
+    }
+}
+
+fn domain_of(b: Basis, s: KoreSort) -> Option<Str> {
+    match s {
+        KoreSort::App(n, []) => match Map::get(b.sorts, n) {
+            Option::Some(attrs) => hook_name(attrs),
+            Option::None => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+fn rm_sort_ok(b: Basis, s: KoreSort) -> Bool {
+    match s {
+        KoreSort::App(n, []) => Map::contains(b.sorts, n),
+        _ => false,
+    }
+}
+
+fn unique_injection(b: Basis) -> Bool {
+    b.injections == ["inj"]
+}
+
+fn flat(b: Basis) -> Bool {
+    List::fold(b.th.subsorts, true, |acc, (_, hi)| acc && hi == item())
+}
+
+fn inj_ok(b: Basis) -> Bool {
+    match Map::get(b.th.syms, "inj") {
+        Option::Some(SymInfo::Sym([p, q], [KoreSort::Var(x)], KoreSort::Var(y))) => p == x && q == y && p != q,
+        _ => false,
+    }
+}
+
+fn subsorted(b: Basis, s: KoreSort) -> Bool {
+    has_cast(b, s) && rm_ground(s) && List::fold(b.th.subsorts, false, |acc, (lo, hi)| acc || (lo == s && hi == item()))
+}
+
+fn has_cast(b: Basis, s: KoreSort) -> Bool {
+    List::fold(b.casts, false, |acc, (lo, hi)| acc || (lo == s && hi == item()))
+}
+
+fn origin(b: Basis, s: KoreSort, d: Str) -> Bool {
+    domain_of(b, s) == Option::Some(d) && rm_sort_ok(b, s) && rm_sort_ok(b, item()) && inj_ok(b) && subsorted(b, s)
+}
+
+fn scalar(b: Basis, d: Str, p: KorePattern) -> Option<(KoreSort, Str)> {
+    match p {
+        KorePattern::App(KoreApp::App(h, [s, k], [KorePattern::Dv(t, raw)])) => if h == "inj" && k == item() && t == s && origin(b, s, d) {
+            let text = lit_body(raw);
+            if d == "INT.Int" {
+                match int_literal(text) {
+                    Option::Some(_) => Option::Some((s, text)),
+                    Option::None => Option::None,
+                }
+            } else if d == "BOOL.Bool" {
+                match bool_literal(text) {
+                    Option::Some(_) => Option::Some((s, text)),
+                    Option::None => Option::None,
+                }
+            } else {
+                Option::Some((s, text))
+            }
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn int_of(b: Basis, p: KorePattern) -> Option<Int> {
+    match scalar(b, "INT.Int", p) {
+        Option::Some((s, text)) => if s == b.source {
+            int_literal(text)
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    }
+}
+
+fn outsider(b: Basis, d: Str, p: KorePattern) -> Bool {
+    match scalar(b, d, p) {
+        Option::Some((s, _)) => unique_injection(b) && flat(b) && s != item() && domain_of(b, item()) != Option::Some("INT.Int"),
+        Option::None => false,
+    }
+}
+
+fn alien(b: Basis, p: KorePattern) -> Bool {
+    outsider(b, "BOOL.Bool", p) || outsider(b, "STRING.String", p)
+}
+
+fn rm_bound(b: Basis, p: KorePattern) -> Bound {
+    match int_of(b, p) {
+        Option::Some(i) => Bound::Num(i),
+        Option::None => if alien(b, p) {
+            Bound::Alien
+        } else {
+            Bound::Odd
+        },
+    }
+}
+
+fn accept(b: Basis, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(_, s)) => s == item() && rm_sort_ok(b, item()),
+        _ => scalar(b, "INT.Int", p) != Option::None || scalar(b, "BOOL.Bool", p) != Option::None || scalar(b, "STRING.String", p) != Option::None,
+    }
+}
+
+fn compare_in(b: Basis, d: Str, p: KorePattern, q: KorePattern) -> Option<Option<Bool>> {
+    match (scalar(b, d, p), scalar(b, d, q)) {
+        (Option::Some((s, v)), Option::Some((t, w))) => {
+            let same = if d == "INT.Int" {
+                int_literal(v) == int_literal(w)
+            } else {
+                v == w
+            };
+            if s == t && (same || unique_injection(b)) {
+                Option::Some(Option::Some(same))
+            } else {
+                Option::Some(Option::None)
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+fn rm_compare(b: Basis, p: KorePattern, q: KorePattern) -> Option<Bool> {
+    if p == q {
+        Option::Some(true)
+    } else {
+        match compare_in(b, "INT.Int", p, q) {
+            Option::Some(r) => r,
+            Option::None => match compare_in(b, "BOOL.Bool", p, q) {
+                Option::Some(r) => r,
+                Option::None => match compare_in(b, "STRING.String", p, q) {
+                    Option::Some(r) => r,
+                    Option::None => Option::None,
+                },
+            },
+        }
+    }
+}
+
+fn range_of(b: Basis, p: KorePattern) -> Option<Cut> {
+    match p {
+        KorePattern::App(KoreApp::App(h, [], [x, y])) => if has(b.heads, h) {
+            match (rm_bound(b, x), rm_bound(b, y)) {
+                (Bound::Odd, _) => Option::None,
+                (_, Bound::Odd) => Option::None,
+                (Bound::Num(i), Bound::Num(j)) => Option::Some(Cut::Pair(i, j)),
+                _ => Option::Some(Cut::Foreign),
+            }
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn named(b: Basis, h: Str, xs: List<KoreSort>, r: KoreSort, key: Str) -> Bool {
+    Map::get(b.th.syms, h) == Option::Some(SymInfo::Sym([], xs, r)) && Map::get(b.th.hooks, h) == Option::Some(key)
+}
+
+fn reference(attrs: List<KoreApp>, name: Str) -> Option<Str> {
+    match List::filter_map(attrs, |a| match a {
+        KoreApp::App(n, [], [KorePattern::App(KoreApp::App(h, [], []))]) => if n == name {
+            Option::Some(h)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }) {
+        [h] => Option::Some(h),
+        _ => Option::None,
+    }
+}
+
+fn roles(b: Basis, s: KoreSort) -> Option<Roles> {
+    match s {
+        KoreSort::App(n, []) => if domain_of(b, s) == Option::Some("RANGEMAP.RangeMap") {
+            let attrs = Map::get_or(b.sorts, n, []);
+            match (reference(attrs, "unit"), reference(attrs, "element"), reference(attrs, "concat")) {
+                (Option::Some(u), Option::Some(e), Option::Some(c)) => if e != c && named(b, u, [], s, "RANGEMAP.unit") && named(b, e, [range_sort(), item()], s, "RANGEMAP.elementRng") && named(b, c, [s, s], s, "RANGEMAP.concat") {
+                    Option::Some(Roles::Roles(s, u, e, c))
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            }
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn other_roles(b: Basis, fam: Str, s: KoreSort) -> Option<Coll> {
+    match s {
+        KoreSort::App(n, []) => match Map::get(b.th.colls, n) {
+            Option::Some(Coll::Coll(f, u, e, c)) => if f == fam && domain_of(b, s) == Option::Some(fam ++ "." ++ (if fam == "SET" {
+                "Set"
+            } else {
+                "List"
+            })) && e != c && named(b, u, [], s, fam ++ ".unit") && named(b, e, [item()], s, fam ++ ".element") && named(b, c, [s, s], s, fam ++ ".concat") {
+                Option::Some(Coll::Coll(f, u, e, c))
+            } else {
+                Option::None
+            },
+            Option::None => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+fn rm_below(i: Int, x: Seg) -> Option<Seg> {
+    match x {
+        Seg::Seg(lo, hi, v) => if lo < cut_low(hi, i) {
+            Option::Some(Seg::Seg(lo, cut_low(hi, i), v))
+        } else {
+            Option::None
+        },
+    }
+}
+
+fn rm_above(j: Int, x: Seg) -> Option<Seg> {
+    match x {
+        Seg::Seg(lo, hi, v) => if cut_high(lo, j) < hi {
+            Option::Some(Seg::Seg(cut_high(lo, j), hi, v))
+        } else {
+            Option::None
+        },
+    }
+}
+
+fn carve(i: Int, j: Int, xs: List<Seg>) -> List<Seg> {
+    List::concat(List::filter_map(xs, |x| rm_below(i, x)), List::filter_map(xs, |x| rm_above(j, x)))
+}
+
+fn search(xs: List<Seg>, i: Int) -> Option<Seg> {
+    List::fold(xs, Option::None, |acc, x| match acc {
+        Option::Some(_) => acc,
+        Option::None => match x {
+            Seg::Seg(lo, hi, _) => if lo <= i && i < hi {
+                Option::Some(x)
+            } else {
+                Option::None
+            },
+        },
+    })
+}
+
+fn seg_apart(x: Seg, y: Seg) -> Bool {
+    match (x, y) {
+        (Seg::Seg(a, b, _), Seg::Seg(c, d, _)) => span_apart(a, b, c, d),
+    }
+}
+
+fn separated(xs: List<Seg>, ys: List<Seg>) -> Bool {
+    List::fold(xs, true, |acc, x| acc && List::fold(ys, true, |all, y| all && seg_apart(x, y)))
+}
+
+fn segment(b: Basis, i: Int, j: Int, v: KorePattern) -> Option<Dec> {
+    let how = reading(b.th, "rangemap-empty-range-element");
+    if i < j {
+        Option::Some(Dec::Segs([Seg::Seg(i, j, v)]))
+    } else if how == Option::Some("empty-range-unit") {
+        Option::Some(Dec::Segs([]))
+    } else if how == Option::Some("empty-range-no-value") {
+        Option::Some(Dec::Gone)
+    } else {
+        Option::None
+    }
+}
+
+fn element(b: Basis, bounds: KorePattern, v: KorePattern) -> Option<Dec> {
+    if !accept(b, v) {
+        Option::None
+    } else {
+        match range_of(b, bounds) {
+            Option::Some(Cut::Pair(i, j)) => segment(b, i, j, v),
+            Option::Some(Cut::Foreign) => Option::Some(Dec::Gone),
+            Option::None => Option::None,
+        }
+    }
+}
+
+fn merge(b: Basis, a: Dec, c: Dec) -> Option<Dec> {
+    match (a, c) {
+        (Dec::Segs(xs), Dec::Segs(ys)) => if separated(xs, ys) {
+            Option::Some(Dec::Segs(List::concat(xs, ys)))
+        } else if reading(b.th, "rangemap-off-domain") == Option::Some("no-value") {
+            Option::Some(Dec::Gone)
+        } else {
+            Option::None
+        },
+        _ => Option::Some(Dec::Gone),
+    }
+}
+
+fn erase(xs: Dec, cut: Cut) -> Dec {
+    match (xs, cut) {
+        (Dec::Segs(ms), Cut::Pair(i, j)) => if i < j {
+            Dec::Segs(carve(i, j, ms))
+        } else {
+            Dec::Segs(ms)
+        },
+        _ => Dec::Gone,
+    }
+}
+
+fn insert(b: Basis, xs: Dec, cut: Cut, v: KorePattern) -> Option<Dec> {
+    let how = reading(b.th, "rangemap-update-improper-range");
+    match (xs, cut) {
+        (Dec::Segs(ms), Cut::Pair(i, j)) => if i < j {
+            Option::Some(Dec::Segs(List::push(carve(i, j, ms), Seg::Seg(i, j, v))))
+        } else if how == Option::Some("update-no-value") {
+            Option::Some(Dec::Gone)
+        } else if how == Option::Some("update-unchanged") {
+            Option::Some(Dec::Segs(ms))
+        } else {
+            Option::None
+        },
+        _ => Option::Some(Dec::Gone),
+    }
+}
+
+fn boxing(b: Basis) -> Bool {
+    subsorted(b, range_sort()) && rm_sort_ok(b, item())
+}
+
+fn sole(b: Basis, r: Roles, h: Str, p: KorePattern) -> Option<KorePattern> {
+    match (r, p) {
+        (Roles::Roles(s, _, _, _), KorePattern::App(KoreApp::App(sel, [], [KorePattern::App(KoreApp::App(bx, bs, [bounds]))]))) => match Map::get(b.th.syms, sel) {
+            Option::Some(SymInfo::Sym([], _, out)) => match other_roles(b, "SET", out) {
+                Option::Some(Coll::Coll(_, _, e, _)) => if e == sel && bx == "inj" && bs == [range_sort(), item()] && named(b, h, [s, out], s, "RANGEMAP.removeAll") && boxing(b) {
+                    Option::Some(bounds)
+                } else {
+                    Option::None
+                },
+                Option::None => Option::None,
+            },
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+fn combine_maps(b: Basis, r: Roles, h: Str, a: Dec, c: Dec) -> Option<Dec> {
+    match (r, a, c) {
+        (Roles::Roles(s, _, _, _), Dec::Segs(xs), Dec::Segs([Seg::Seg(lo, hi, w)])) => if named(b, h, [s, s], s, "RANGEMAP.updateAll") {
+            Option::Some(Dec::Segs(List::push(carve(lo, hi, xs), Seg::Seg(lo, hi, w))))
+        } else if named(b, h, [s, s], s, "RANGEMAP.difference") {
+            match xs {
+                [Seg::Seg(xl, xh, v)] => match rm_compare(b, v, w) {
+                    Option::Some(same) => Option::Some(Dec::Segs(if same {
+                        carve(lo, hi, xs)
+                    } else {
+                        xs
+                    })),
+                    Option::None => Option::None,
+                },
+                _ => Option::None,
+            }
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+partial fn unpack(b: Basis, r: Roles, p: KorePattern) -> Option<Dec> {
+    match (r, p) {
+        (Roles::Roles(s, u, e, c), KorePattern::App(KoreApp::App(h, [], args))) => match args {
+            [] => if h == u {
+                Option::Some(Dec::Segs([]))
+            } else {
+                Option::None
+            },
+            [x, y] => if h == c {
+                match (unpack(b, r, x), unpack(b, r, y)) {
+                    (Option::Some(xs), Option::Some(ys)) => merge(b, xs, ys),
+                    _ => Option::None,
+                }
+            } else if h == e {
+                element(b, x, y)
+            } else if named(b, h, [s, range_sort()], s, "RANGEMAP.removeRng") {
+                match (unpack(b, r, x), range_of(b, y)) {
+                    (Option::Some(xs), Option::Some(cut)) => Option::Some(erase(xs, cut)),
+                    _ => Option::None,
+                }
+            } else {
+                match sole(b, r, h, y) {
+                    Option::Some(bounds) => match (unpack(b, r, x), range_of(b, bounds)) {
+                        (Option::Some(Dec::Segs(ms)), Option::Some(Cut::Pair(i, j))) => Option::Some(erase(Dec::Segs(ms), Cut::Pair(i, j))),
+                        _ => Option::None,
+                    },
+                    Option::None => match (unpack(b, r, x), unpack(b, r, y)) {
+                        (Option::Some(xs), Option::Some(ys)) => combine_maps(b, r, h, xs, ys),
+                        _ => Option::None,
+                    },
+                }
+            },
+            [x, y, v] => if named(b, h, [s, range_sort(), item()], s, "RANGEMAP.updateRng") {
+                match (unpack(b, r, x), range_of(b, y)) {
+                    (Option::Some(xs), Option::Some(cut)) => if accept(b, v) {
+                        insert(b, xs, cut, v)
+                    } else {
+                        Option::None
+                    },
+                    _ => Option::None,
+                }
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+fn numeral(b: Basis, i: Int) -> KorePattern {
+    KorePattern::App(KoreApp::App("inj", [b.source, item()], [KorePattern::Dv(b.source, rm_quoted(Int::to_str(i)))]))
+}
+
+fn pairing(b: Basis) -> Option<Str> {
+    match b.heads {
+        [h, ..] => Option::Some(h),
+        [] => Option::None,
+    }
+}
+
+partial fn climb(b: Basis, xs: List<Seg>, v: KorePattern, n: Int, hi: Int) -> Option<Int> {
+    if n <= 0 {
+        Option::None
+    } else {
+        match search(xs, hi) {
+            Option::None => Option::Some(hi),
+            Option::Some(Seg::Seg(_, yh, w)) => match rm_compare(b, v, w) {
+                Option::Some(true) => climb(b, xs, v, n - 1, yh),
+                Option::Some(false) => Option::Some(hi),
+                Option::None => Option::None,
+            },
+        }
+    }
+}
+
+partial fn descend(b: Basis, xs: List<Seg>, v: KorePattern, n: Int, lo: Int) -> Option<Int> {
+    if n <= 0 {
+        Option::None
+    } else {
+        match search(xs, lo - 1) {
+            Option::None => Option::Some(lo),
+            Option::Some(Seg::Seg(yl, _, w)) => match rm_compare(b, v, w) {
+                Option::Some(true) => descend(b, xs, v, n - 1, yl),
+                Option::Some(false) => Option::Some(lo),
+                Option::None => Option::None,
+            },
+        }
+    }
+}
+
+fn rm_written(f: Str, args: List<KorePattern>) -> KorePattern {
+    KorePattern::App(KoreApp::App(f, [], args))
+}
+
+fn decoded(b: Basis, s: KoreSort, p: KorePattern) -> Option<List<Seg>> {
+    match roles(b, s) {
+        Option::Some(r) => match unpack(b, r, p) {
+            Option::Some(Dec::Segs(xs)) => Option::Some(xs),
+            _ => Option::None,
+        },
+        Option::None => Option::None,
+    }
+}
+
+fn normalize(b: Basis, f: Str, res: KoreSort, args: List<KorePattern>) -> RangeOut {
+    match roles(b, res) {
+        Option::Some(r) => match unpack(b, r, rm_written(f, args)) {
+            Option::Some(Dec::Segs(_)) => RangeOut::Val(rm_written(f, args)),
+            Option::Some(Dec::Gone) => RangeOut::NoVal,
+            Option::None => RangeOut::Stuck,
+        },
+        Option::None => RangeOut::Stuck,
+    }
+}
+
+fn concat_hook(b: Basis, f: Str, res: KoreSort, args: List<KorePattern>) -> RangeOut {
+    match (roles(b, res), args) {
+        (Option::Some(Roles::Roles(_, u, _, c)), [KorePattern::App(KoreApp::App(g, [], [])), q]) => if f == c && g == u && decoded(b, res, q) != Option::None {
+            RangeOut::Val(q)
+        } else {
+            normalize(b, f, res, args)
+        },
+        _ => normalize(b, f, res, args),
+    }
+}
+
+fn removal(b: Basis, f: Str, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([s, t], [p, q]) => match roles(b, s) {
+            Option::Some(r) => if t == range_sort() && res == s {
+                match (unpack(b, r, p), range_of(b, q)) {
+                    (Option::Some(Dec::Segs(_)), Option::Some(Cut::Pair(i, j))) => if i < j {
+                        RangeOut::Val(rm_written(f, args))
+                    } else {
+                        RangeOut::Val(p)
+                    },
+                    (Option::Some(_), Option::Some(_)) => RangeOut::NoVal,
+                    _ => RangeOut::Stuck,
+                }
+            } else {
+                RangeOut::Stuck
+            },
+            Option::None => RangeOut::Stuck,
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn clearing(b: Basis, f: Str, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([s, _], [p, q]) => match roles(b, s) {
+            Option::Some(r) => if res == s {
+                match sole(b, r, f, q) {
+                    Option::Some(bounds) => match (unpack(b, r, p), range_of(b, bounds)) {
+                        (Option::Some(Dec::Segs(_)), Option::Some(Cut::Pair(i, j))) => if i < j {
+                            RangeOut::Val(rm_written(f, args))
+                        } else {
+                            RangeOut::Val(p)
+                        },
+                        _ => RangeOut::Stuck,
+                    },
+                    Option::None => RangeOut::Stuck,
+                }
+            } else {
+                RangeOut::Stuck
+            },
+            Option::None => RangeOut::Stuck,
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn rm_payload(x: Seg) -> KorePattern {
+    match x {
+        Seg::Seg(_, _, v) => v,
+    }
+}
+
+fn rm_member(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([t, s], [q, p]) => if t == item() && domain_of(b, res) == Option::Some("BOOL.Bool") {
+            match (decoded(b, s, p), rm_bound(b, q)) {
+                (Option::Some(_), Bound::Odd) => RangeOut::Stuck,
+                (Option::Some(xs), Bound::Num(i)) => RangeOut::Val(encode(res, HVal::B(search(xs, i) != Option::None))),
+                (Option::Some(_), Bound::Alien) => RangeOut::Val(encode(res, HVal::B(false))),
+                _ => RangeOut::Stuck,
+            }
+        } else {
+            RangeOut::Stuck
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn lookup(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([s, t], [p, q]) => if t == item() && res == item() {
+            match (decoded(b, s, p), rm_bound(b, q)) {
+                (Option::Some(xs), Bound::Num(i)) => match search(xs, i) {
+                    Option::Some(x) => RangeOut::Val(rm_payload(x)),
+                    Option::None => if reading(b.th, "rangemap-off-domain") == Option::Some("no-value") {
+                        RangeOut::NoVal
+                    } else {
+                        RangeOut::Stuck
+                    },
+                },
+                (Option::Some(_), Bound::Alien) => RangeOut::NoVal,
+                _ => RangeOut::Stuck,
+            }
+        } else {
+            RangeOut::Stuck
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn or_default(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([s, t, out], [p, q, d]) => if t == item() && out == item() && res == item() && accept(b, d) {
+            match (decoded(b, s, p), rm_bound(b, q)) {
+                (Option::Some(xs), Bound::Num(i)) => match search(xs, i) {
+                    Option::Some(x) => RangeOut::Val(rm_payload(x)),
+                    Option::None => RangeOut::Val(d),
+                },
+                (Option::Some(_), Bound::Alien) => RangeOut::Val(d),
+                _ => RangeOut::Stuck,
+            }
+        } else {
+            RangeOut::Stuck
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn find_range(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([s, t], [p, q]) => if t == item() && res == range_sort() {
+            match (decoded(b, s, p), rm_bound(b, q)) {
+                (Option::Some(xs), Bound::Num(i)) => match search(xs, i) {
+                    Option::None => if reading(b.th, "rangemap-off-domain") == Option::Some("no-value") {
+                        RangeOut::NoVal
+                    } else {
+                        RangeOut::Stuck
+                    },
+                    Option::Some(Seg::Seg(lo, hi, v)) => {
+                        let n = U64::to_int(List::len(xs)) + 1;
+                        let merged = reading(b.th, "rangemap-contiguous-split-writing") == Option::Some("merged");
+                        match (pairing(b), descend(b, xs, v, n, lo), climb(b, xs, v, n, hi)) {
+                            (Option::Some(h), Option::Some(l), Option::Some(m)) => if merged || (l == lo && m == hi) {
+                                RangeOut::Val(rm_written(h, [numeral(b, l), numeral(b, m)]))
+                            } else {
+                                RangeOut::Stuck
+                            },
+                            _ => RangeOut::Stuck,
+                        }
+                    },
+                },
+                _ => RangeOut::Stuck,
+            }
+        } else {
+            RangeOut::Stuck
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn rm_pick(b: Basis, f: Str, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([s], [p]) => match roles(b, s) {
+            Option::Some(r) => if res == item() {
+                match unpack(b, r, p) {
+                    Option::Some(Dec::Segs([])) => if reading(b.th, "rangemap-choice-empty") == Option::Some("empty-no-value") {
+                        RangeOut::NoVal
+                    } else {
+                        RangeOut::Stuck
+                    },
+                    Option::Some(Dec::Segs([Seg::Seg(lo, hi, _)])) => if hi == lo + 1 && reading(b.th, "rangemap-choice-key-or-range") == Option::Some("choice-key") && origin(b, b.source, "INT.Int") {
+                        RangeOut::Val(numeral(b, lo))
+                    } else {
+                        RangeOut::Stuck
+                    },
+                    Option::Some(Dec::Segs([_, _])) => RangeOut::Val(rm_written(f, [p])),
+                    _ => RangeOut::Stuck,
+                }
+            } else {
+                RangeOut::Stuck
+            },
+            Option::None => RangeOut::Stuck,
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn rm_boxed(b: Basis, h: Str, lo: Int, hi: Int) -> KorePattern {
+    KorePattern::App(KoreApp::App("inj", [range_sort(), item()], [rm_written(h, [numeral(b, lo), numeral(b, hi)])]))
+}
+
+fn raw_span(b: Basis, xs: List<Seg>) -> Option<(Int, Int)> {
+    match xs {
+        [] => Option::None,
+        [Seg::Seg(lo, hi, _)] => Option::Some((lo, hi)),
+        [Seg::Seg(lo, hi, v), ..] => if reading(b.th, "rangemap-adjacent-keys-and-size") == Option::Some("merged") {
+            let n = U64::to_int(List::len(xs)) + 1;
+            match (descend(b, xs, v, n, lo), climb(b, xs, v, n, hi)) {
+                (Option::Some(l), Option::Some(m)) => if List::fold(xs, true, |acc, e| acc && match e {
+                    Seg::Seg(el, eh, _) => l <= el && eh <= m,
+                }) {
+                    Option::Some((l, m))
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            }
+        } else {
+            Option::None
+        },
+    }
+}
+
+fn span(b: Basis, xs: List<Seg>) -> Option<(Int, Int)> {
+    match raw_span(b, xs) {
+        Option::Some((lo, hi)) => if lo < hi {
+            Option::Some((lo, hi))
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    }
+}
+
+fn keys(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>, fam: Str) -> RangeOut {
+    match (sorts, args, other_roles(b, fam, res)) {
+        ([s], [p], Option::Some(Coll::Coll(_, u, e, _))) => match decoded(b, s, p) {
+            Option::Some([]) => RangeOut::Val(rm_written(u, [])),
+            Option::Some(xs) => if boxing(b) && origin(b, b.source, "INT.Int") {
+                let run = if fam == "SET" {
+                    span(b, xs)
+                } else {
+                    match xs {
+                        [Seg::Seg(lo, hi, _)] => Option::Some((lo, hi)),
+                        _ => Option::None,
+                    }
+                };
+                match (pairing(b), run) {
+                    (Option::Some(h), Option::Some((lo, hi))) => RangeOut::Val(rm_written(e, [rm_boxed(b, h, lo, hi)])),
+                    _ => RangeOut::Stuck,
+                }
+            } else {
+                RangeOut::Stuck
+            },
+            Option::None => RangeOut::Stuck,
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn values(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args, other_roles(b, "LIST", res)) {
+        ([s], [p], Option::Some(Coll::Coll(_, u, e, c))) => match decoded(b, s, p) {
+            Option::Some([]) => RangeOut::Val(rm_written(u, [])),
+            Option::Some([x]) => RangeOut::Val(rm_written(e, [rm_payload(x)])),
+            Option::Some([Seg::Seg(xl, xh, v), Seg::Seg(yl, yh, w)]) => if rm_compare(b, v, w) == Option::Some(true) && xh != yl && yh != xl {
+                RangeOut::Val(rm_written(c, [rm_written(e, [v]), rm_written(e, [w])]))
+            } else {
+                RangeOut::Stuck
+            },
+            _ => RangeOut::Stuck,
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn count(b: Basis, xs: List<Seg>) -> Option<Int> {
+    let how = reading(b.th, "rangemap-adjacent-keys-and-size");
+    match xs {
+        [] => Option::Some(0),
+        [_] => Option::Some(1),
+        [Seg::Seg(xl, xh, v), Seg::Seg(yl, yh, w)] => if xh != yl && yh != xl {
+            Option::Some(2)
+        } else if how == Option::Some("as-written") {
+            Option::Some(2)
+        } else {
+            match rm_compare(b, v, w) {
+                Option::Some(false) => Option::Some(2),
+                Option::Some(true) => if how == Option::Some("merged") {
+                    Option::Some(1)
+                } else {
+                    Option::None
+                },
+                Option::None => Option::None,
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+fn rm_size(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([s], [p]) => if domain_of(b, res) == Option::Some("INT.Int") {
+            match decoded(b, s, p) {
+                Option::Some(xs) => match count(b, xs) {
+                    Option::Some(n) => RangeOut::Val(encode(res, HVal::I(n))),
+                    Option::None => RangeOut::Stuck,
+                },
+                Option::None => RangeOut::Stuck,
+            }
+        } else {
+            RangeOut::Stuck
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn inclusion(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+    match (sorts, args) {
+        ([s, t], [p, q]) => if s == t && domain_of(b, res) == Option::Some("BOOL.Bool") {
+            match (decoded(b, s, p), decoded(b, s, q)) {
+                (Option::Some([Seg::Seg(xl, xh, v)]), Option::Some([Seg::Seg(yl, yh, w)])) => match rm_compare(b, v, w) {
+                    Option::Some(same) => RangeOut::Val(encode(res, HVal::B(yl <= xl && xh <= yh && same))),
+                    Option::None => RangeOut::Stuck,
+                },
+                _ => RangeOut::Stuck,
+            }
+        } else {
+            RangeOut::Stuck
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn one_injection(b: Basis) -> Bool {
+    U64::to_int(List::len(b.injections)) == 1
+}
+
+pub partial fn range_hook(th: Theory, key: Str, f: Str, args: List<KorePattern>) -> RangeOut {
+    let b = basis(th);
+    match range_out(b, th, key, f, args) {
+        RangeOut::Stuck => match Map::get(th.syms, f) {
+            Option::Some(SymInfo::Sym([], sorts, res)) => if !th.explicit && one_injection(b) && !Map::contains(th.eqns, f) && List::fold(List::push(sorts, res), false, |acc, s| acc || roles(b, s) != Option::None) {
+                RangeOut::Val(rm_written(f, args))
+            } else {
+                RangeOut::Stuck
+            },
+            _ => RangeOut::Stuck,
+        },
+        out => out,
+    }
+}
+
+partial fn range_out(b: Basis, th: Theory, key: Str, f: Str, args: List<KorePattern>) -> RangeOut {
+    match Map::get(th.syms, f) {
+        Option::Some(SymInfo::Sym([], sorts, res)) => if !one_injection(b) {
+            RangeOut::Stuck
+        } else if key == "RANGEMAP.in_keys" {
+            rm_member(b, res, sorts, args)
+        } else if key == "RANGEMAP.lookup" {
+            lookup(b, res, sorts, args)
+        } else if key == "RANGEMAP.lookupOrDefault" {
+            or_default(b, res, sorts, args)
+        } else if key == "RANGEMAP.find_range" {
+            find_range(b, res, sorts, args)
+        } else if key == "RANGEMAP.choice" {
+            rm_pick(b, f, res, sorts, args)
+        } else if key == "RANGEMAP.removeRng" {
+            removal(b, f, res, sorts, args)
+        } else if key == "RANGEMAP.concat" {
+            concat_hook(b, f, res, args)
+        } else if key == "RANGEMAP.size" {
+            rm_size(b, res, sorts, args)
+        } else if key == "RANGEMAP.inclusion" {
+            inclusion(b, res, sorts, args)
+        } else if key == "RANGEMAP.keys" {
+            keys(b, res, sorts, args, "SET")
+        } else if key == "RANGEMAP.keys_list" {
+            keys(b, res, sorts, args, "LIST")
+        } else if key == "RANGEMAP.values" {
+            values(b, res, sorts, args)
+        } else if key == "RANGEMAP.removeAll" {
+            clearing(b, f, res, sorts, args)
+        } else {
+            normalize(b, f, res, args)
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+pub fn range_kept(th: Theory, p: KorePattern) -> Bool {
+    th.range_on && match p {
+        KorePattern::App(KoreApp::App(f, [], args)) => range_app(th, p) && range_hook(th, Map::get_or(th.hooks, f, ""), f, args) == RangeOut::Val(p),
+        _ => false,
+    }
+}
+
+fn range_app(th: Theory, t: KorePattern) -> Bool {
+    match t {
+        KorePattern::App(KoreApp::App(g, _, _)) => Str::starts_with(Map::get_or(th.hooks, g, ""), "RANGEMAP."),
+        _ => false,
+    }
+}
+
+partial fn has_range(th: Theory, t: KorePattern) -> Bool {
+    match t {
+        KorePattern::App(KoreApp::App(_, _, qs)) => range_app(th, t) || List::fold(qs, false, |acc, q| acc || has_range(th, q)),
+        _ => false,
+    }
+}
+
+partial fn touch_walk(th: Theory, p: KorePattern, t: KorePattern, acc: Option<List<(Str, KorePattern)>>) -> Option<List<(Str, KorePattern)>> {
+    match acc {
+        Option::None => Option::None,
+        Option::Some(xs) => match p {
+            KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => Option::Some(List::push(xs, (var_key(n, s), t))),
+            KorePattern::And(_, ps) => List::fold(ps, acc, |a, q| touch_walk(th, q, t, a)),
+            KorePattern::App(KoreApp::App(f, _, ps)) => if p == t {
+                acc
+            } else if range_app(th, t) && !has_vars(p) && apart_keys(th, t, p) {
+                acc
+            } else if range_app(th, t) || (Map::contains(th.coll_syms, f) && has_range(th, t)) {
+                Option::None
+            } else {
+                match t {
+                    KorePattern::App(KoreApp::App(g, _, qs)) => if f == g && List::len(ps) == List::len(qs) {
+                        let (out, _) = List::fold(ps, (acc, qs), |(a, rest), q| match rest {
+                            [r, more @ ..] => (touch_walk(th, q, r, a), more),
+                            [] => (a, []),
+                        });
+                        out
+                    } else {
+                        acc
+                    },
+                    _ => acc,
+                }
+            },
+            _ => acc,
+        },
+    }
+}
+
+fn clash(b: Basis, xs: List<Seg>, ys: List<Seg>, k: Int) -> Bool {
+    match (search(xs, k), search(ys, k)) {
+        (Option::Some(x), Option::Some(y)) => rm_compare(b, rm_payload(x), rm_payload(y)) == Option::Some(false),
+        (Option::Some(_), Option::None) => true,
+        (Option::None, Option::Some(_)) => true,
+        _ => false,
+    }
+}
+
+fn cuts(xs: List<Seg>) -> List<Int> {
+    List::fold(xs, [], |acc, x| match x {
+        Seg::Seg(lo, hi, _) => List::concat(acc, [lo - 1, lo, hi - 1, hi]),
+    })
+}
+
+fn maps_differ(th: Theory, a: KorePattern, c: KorePattern) -> Bool {
+    let b = basis(th);
+    match (Map::get(th.syms, match a {
+        KorePattern::App(KoreApp::App(f, _, _)) => f,
+        _ => "",
+    }), Map::get(th.syms, match c {
+        KorePattern::App(KoreApp::App(g, _, _)) => g,
+        _ => "",
+    })) {
+        (Option::Some(SymInfo::Sym([], _, s)), Option::Some(SymInfo::Sym([], _, t))) => if s == t && one_injection(b) && reading(th, "rangemap-element-injective") != Option::None {
+            match (decoded(b, s, a), decoded(b, s, c)) {
+                (Option::Some(xs), Option::Some(ys)) => List::fold(List::concat(cuts(xs), cuts(ys)), false, |acc, k| acc || clash(b, xs, ys, k)),
+                _ => false,
+            }
+        } else {
+            false
+        },
+        _ => false,
+    }
+}
+
+pub fn range_touch(th: Theory, lhs: KorePattern, state: KorePattern) -> Bool {
+    if !th.range_on || th.range_decls == [] {
+        false
+    } else {
+        match touch_walk(th, lhs, state, Option::Some([])) {
+            Option::None => true,
+            Option::Some(binds) => List::fold(binds, false, |acc, (k, x)| acc || List::fold(binds, false, |found, (k2, y)| found || (k == k2 && x != y && (has_range(th, x) || has_range(th, y)) && !maps_differ(th, x, y) && !apart_keys(th, x, y)))),
+        }
+    }
+}
+
+pub fn range_step_open(th: Theory, p: KorePattern) -> Bool {
+    th.range_on && th.range_decls != [] && !facts_read(th) && has_range(th, p)
+}
+
+fn support(b: Basis, p: KorePattern) -> Option<List<Seg>> {
+    match int_of(b, p) {
+        Option::Some(i) => Option::Some([Seg::Seg(i, i + 1, p)]),
+        Option::None => match p {
+            KorePattern::App(KoreApp::App(h, [], [KorePattern::App(KoreApp::App(g, gs, qs))])) => match Map::get(b.th.syms, g) {
+                Option::Some(SymInfo::Sym([], _, s)) => if named(b, h, [s], item(), "RANGEMAP.choice") && reading(b.th, "rangemap-choice-key-or-range") == Option::Some("choice-key") && origin(b, b.source, "INT.Int") {
+                    match decoded(b, s, KorePattern::App(KoreApp::App(g, gs, qs))) {
+                        Option::Some([]) => Option::None,
+                        Option::Some(xs) => Option::Some(xs),
+                        Option::None => Option::None,
+                    }
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            },
+            _ => Option::None,
+        },
+    }
+}
+
+fn apart_keys(th: Theory, p: KorePattern, q: KorePattern) -> Bool {
+    let b = basis(th);
+    unique_injection(b) && one_injection(b) && match (support(b, p), support(b, q)) {
+        (Option::Some(xs), Option::Some(ys)) => separated(xs, ys),
+        _ => false,
+    }
+}

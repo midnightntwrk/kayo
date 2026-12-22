@@ -1,0 +1,5 @@
+[]
+module M
+  sort S{} [label{}("a	b")]
+  axiom{} \dv{S{}}("é") []
+endmodule []

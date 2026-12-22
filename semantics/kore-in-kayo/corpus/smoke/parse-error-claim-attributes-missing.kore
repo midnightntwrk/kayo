@@ -1,0 +1,4 @@
+[]
+module M
+claim{S} \top{S}()
+endmodule []

@@ -1,0 +1,538 @@
+import ast::{KoreApp, KoreEnd, KorePattern, KoreSort};
+import signature::{SymInfo, lit_body, result_in};
+import theory::{Theory, reading};
+import pretty::{lit_codes};
+import builtins_int::{bool_literal, int_literal};
+import builtins_scalar::{sort_domain};
+import hook_views::{JKEY_SORT, JSONS_SORT, JSON_SORT, ground, named_sort};
+
+pub enum JwOut {
+    Val(KorePattern),
+    Itself(Bool),
+    NoVal,
+    Unknown,
+    Halt(KoreEnd),
+}
+
+pub enum Scan {
+    Rest(Int),
+    Reject,
+    Exhausted,
+}
+
+pub const NONE_CP: Int = 0 - 1;
+
+fn cp(cs: List<Int>, i: Int) -> Int {
+    if i < 0 {
+        NONE_CP
+    } else {
+        List::get_or(cs, Int::to_u64(i), NONE_CP)
+    }
+}
+
+pub fn blank(c: Int) -> Bool {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+pub fn digit(c: Int) -> Bool {
+    c >= 48 && c <= 57
+}
+
+pub fn hex_digit(c: Int) -> Bool {
+    digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+pub fn simple_escape(c: Int) -> Bool {
+    c == 34 || c == 92 || c == 47 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116
+}
+
+partial fn skip(cs: List<Int>, i: Int) -> Int {
+    if blank(cp(cs, i)) {
+        skip(cs, i + 1)
+    } else {
+        i
+    }
+}
+
+partial fn digits(cs: List<Int>, i: Int) -> Int {
+    if digit(cp(cs, i)) {
+        digits(cs, i + 1)
+    } else {
+        i
+    }
+}
+
+fn some_digits(cs: List<Int>, i: Int) -> Option<Int> {
+    if digit(cp(cs, i)) {
+        Option::Some(digits(cs, i + 1))
+    } else {
+        Option::None
+    }
+}
+
+fn exponent(cs: List<Int>, i: Int) -> Option<Int> {
+    let c = cp(cs, i);
+    if c == 101 || c == 69 {
+        let s = cp(cs, i + 1);
+        if s == NONE_CP {
+            Option::None
+        } else if s == 43 || s == 45 {
+            some_digits(cs, i + 2)
+        } else {
+            some_digits(cs, i + 1)
+        }
+    } else {
+        Option::Some(i)
+    }
+}
+
+fn fraction(cs: List<Int>, i: Int) -> Option<Int> {
+    if cp(cs, i) == 46 {
+        match some_digits(cs, i + 1) {
+            Option::Some(j) => exponent(cs, j),
+            Option::None => Option::None,
+        }
+    } else {
+        exponent(cs, i)
+    }
+}
+
+fn magnitude(cs: List<Int>, i: Int) -> Option<Int> {
+    let c = cp(cs, i);
+    if c == 48 {
+        fraction(cs, i + 1)
+    } else if digit(c) {
+        fraction(cs, digits(cs, i + 1))
+    } else {
+        Option::None
+    }
+}
+
+fn json_number(cs: List<Int>, i: Int) -> Option<Int> {
+    if cp(cs, i) == 45 {
+        magnitude(cs, i + 1)
+    } else {
+        magnitude(cs, i)
+    }
+}
+
+pub partial fn json_quoted(cs: List<Int>, i: Int, place: Int) -> Option<Int> {
+    let c = cp(cs, i);
+    if c == NONE_CP {
+        Option::None
+    } else if place == 0 {
+        if c == 34 {
+            Option::Some(i + 1)
+        } else if c == 92 {
+            json_quoted(cs, i + 1, 1)
+        } else if c < 32 {
+            Option::None
+        } else {
+            json_quoted(cs, i + 1, 0)
+        }
+    } else if place == 1 {
+        if c == 117 {
+            json_quoted(cs, i + 1, 5)
+        } else if simple_escape(c) {
+            json_quoted(cs, i + 1, 0)
+        } else {
+            Option::None
+        }
+    } else if hex_digit(c) {
+        if place == 2 {
+            json_quoted(cs, i + 1, 0)
+        } else {
+            json_quoted(cs, i + 1, place - 1)
+        }
+    } else {
+        Option::None
+    }
+}
+
+partial fn word_at(cs: List<Int>, i: Int, name: List<Int>) -> Option<Int> {
+    match name {
+        [] => Option::Some(i),
+        [c, rest @ ..] => if cp(cs, i) == c {
+            word_at(cs, i + 1, rest)
+        } else {
+            Option::None
+        },
+    }
+}
+
+fn scan_of(o: Option<Int>) -> Scan {
+    match o {
+        Option::Some(i) => Scan::Rest(i),
+        Option::None => Scan::Reject,
+    }
+}
+
+pub partial fn value(fuel: Int, cs: List<Int>, i: Int) -> Scan {
+    if fuel <= 0 {
+        Scan::Exhausted
+    } else {
+        let c = cp(cs, i);
+        if c == NONE_CP {
+            Scan::Reject
+        } else if c == 123 {
+            let j = skip(cs, i + 1);
+            let d = cp(cs, j);
+            if d == NONE_CP {
+                Scan::Reject
+            } else if d == 125 {
+                Scan::Rest(j + 1)
+            } else {
+                members(fuel - 1, cs, j)
+            }
+        } else if c == 91 {
+            let j = skip(cs, i + 1);
+            let d = cp(cs, j);
+            if d == NONE_CP {
+                Scan::Reject
+            } else if d == 93 {
+                Scan::Rest(j + 1)
+            } else {
+                items(fuel - 1, cs, j)
+            }
+        } else if c == 34 {
+            scan_of(json_quoted(cs, i + 1, 0))
+        } else if c == 45 || digit(c) {
+            scan_of(json_number(cs, i))
+        } else if c == 116 {
+            scan_of(word_at(cs, i, [116, 114, 117, 101]))
+        } else if c == 102 {
+            scan_of(word_at(cs, i, [102, 97, 108, 115, 101]))
+        } else if c == 110 {
+            scan_of(word_at(cs, i, [110, 117, 108, 108]))
+        } else {
+            Scan::Reject
+        }
+    }
+}
+
+pub partial fn items(fuel: Int, cs: List<Int>, i: Int) -> Scan {
+    if fuel <= 0 {
+        Scan::Exhausted
+    } else {
+        match value(fuel - 1, cs, i) {
+            Scan::Rest(after) => {
+                let j = skip(cs, after);
+                let d = cp(cs, j);
+                if d == 44 {
+                    items(fuel - 1, cs, skip(cs, j + 1))
+                } else if d == 93 {
+                    Scan::Rest(j + 1)
+                } else {
+                    Scan::Reject
+                }
+            },
+            other => other,
+        }
+    }
+}
+
+pub partial fn members(fuel: Int, cs: List<Int>, i: Int) -> Scan {
+    if fuel <= 0 {
+        Scan::Exhausted
+    } else if cp(cs, i) != 34 {
+        Scan::Reject
+    } else {
+        match json_quoted(cs, i + 1, 0) {
+            Option::None => Scan::Reject,
+            Option::Some(q) => {
+                let j = skip(cs, q);
+                if cp(cs, j) != 58 {
+                    Scan::Reject
+                } else {
+                    match value(fuel - 1, cs, skip(cs, j + 1)) {
+                        Scan::Rest(after) => {
+                            let k = skip(cs, after);
+                            let d = cp(cs, k);
+                            if d == 44 {
+                                members(fuel - 1, cs, skip(cs, k + 1))
+                            } else if d == 125 {
+                                Scan::Rest(k + 1)
+                            } else {
+                                Scan::Reject
+                            }
+                        },
+                        other => other,
+                    }
+                }
+            },
+        }
+    }
+}
+
+pub fn valid_json(cs: List<Int>) -> Option<Bool> {
+    let n = U64::to_int(List::len(cs));
+    match value(2 * n + 2, cs, skip(cs, 0)) {
+        Scan::Rest(after) => Option::Some(skip(cs, after) == n),
+        Scan::Reject => Option::Some(false),
+        Scan::Exhausted => Option::None,
+    }
+}
+
+pub fn class_join(a: Int, b: Int) -> Int {
+    if a <= b {
+        b
+    } else {
+        a
+    }
+}
+
+pub const WRITTEN: Int = 0;
+
+pub const FOREIGN: Int = 1;
+
+pub const LOOSE: Int = 2;
+
+pub const UNRULED: Int = 3;
+
+fn json_holds(th: Theory, key: Str, val: Str) -> Bool {
+    reading(th, key) == Option::Some(val)
+}
+
+fn by_id(th: Theory) -> Bool {
+    json_holds(th, "hook-constant-recognition", "by-id")
+}
+
+fn kind(th: Theory, g: Str, gs: List<KoreSort>) -> Option<Str> {
+    if List::len(gs) == 0 {
+        Map::get(if by_id(th) {
+            th.jw.byid
+        } else {
+            th.jw.bykw
+        }, g)
+    } else {
+        Option::None
+    }
+}
+
+pub fn unhooked(th: Theory, a: KoreSort) -> Bool {
+    match a {
+        KoreSort::App(n, []) => Set::contains(th.jw.plain_sorts, n),
+        _ => false,
+    }
+}
+
+fn sorts_have(xs: List<KoreSort>, s: KoreSort) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == s)
+}
+
+pub fn above(es: List<(KoreSort, KoreSort)>, a: KoreSort) -> List<KoreSort> {
+    let first = List::fold(es, [], |acc, (x, y)| if x == a && !sorts_have(acc, y) {
+        List::push(acc, y)
+    } else {
+        acc
+    });
+    List::fold(es, first, |seen, _| List::fold(es, seen, |acc, (x, y)| if sorts_have(acc, x) && !sorts_have(acc, y) {
+        List::push(acc, y)
+    } else {
+        acc
+    }))
+}
+
+pub fn below(es: List<(KoreSort, KoreSort)>, a: KoreSort, b: KoreSort) -> Bool {
+    sorts_have(above(es, a), b)
+}
+
+pub fn json_domain_is(th: Theory, a: KoreSort, d: Str) -> Bool {
+    sort_domain(th.sort_hooks, a) == Option::Some(d)
+}
+
+fn text_domain(th: Theory, a: KoreSort) -> Bool {
+    json_domain_is(th, a, "STRING.String")
+}
+
+fn scalar_domain(th: Theory, a: KoreSort) -> Bool {
+    json_domain_is(th, a, "STRING.String") || json_domain_is(th, a, "INT.Int") || json_domain_is(th, a, "FLOAT.Float") || json_domain_is(th, a, "BOOL.Bool")
+}
+
+fn constructs(th: Theory, name: Str, a: KoreSort) -> Bool {
+    Map::get(th.jw.ctor_at, name) == Option::Some(a)
+}
+
+fn own_sort(th: Theory, a: KoreSort) -> Bool {
+    !below(th.subsorts, named_sort(JSON_SORT), a) && List::fold(Map::entries(th.jw.ctor_at), false, |acc, (_, r)| acc || r == a)
+}
+
+fn loose_subsort(th: Theory) -> Bool {
+    let es = th.subsorts;
+    List::fold(es, false, |acc, (a, b)| acc || !(ground(a) && ground(b)) || below(es, a, named_sort(JSONS_SORT)) || (below(es, a, named_sort(JKEY_SORT)) && !text_domain(th, a)) || (b == named_sort(JSON_SORT) && !scalar_domain(th, a) && !own_sort(th, a)))
+}
+
+fn inherits(th: Theory) -> Bool {
+    List::fold(th.subsorts, false, |acc, (a, _)| acc || (below(th.subsorts, a, named_sort(JSON_SORT)) && !scalar_domain(th, a)))
+}
+
+fn library(th: Theory, f: Str, hs: List<KoreSort>) -> Bool {
+    List::len(hs) == 0 && unhooked(th, named_sort(JSON_SORT)) && !Set::contains(th.jw.loose_fn, f) && !(if by_id(th) {
+        th.jw.ext_byid
+    } else {
+        th.jw.ext_kw
+    })
+}
+
+fn unextended(th: Theory, f: Str, hs: List<KoreSort>) -> Bool {
+    library(th, f, hs) && !loose_subsort(th) && (json_holds(th, "json-subsort-extension", "own-sort-productions") || !inherits(th))
+}
+
+fn cast(th: Theory, g: Str, gs: List<KoreSort>) -> Bool {
+    match gs {
+        [a, b] => g == "inj" && th.jw.injects && below(th.subsorts, a, b),
+        _ => false,
+    }
+}
+
+fn literal_class(th: Theory, a: KoreSort, raw: Str) -> Int {
+    let text = lit_body(raw);
+    if text_domain(th, a) || (json_domain_is(th, a, "INT.Int") && int_literal(text) != Option::None) || (json_domain_is(th, a, "BOOL.Bool") && bool_literal(text) != Option::None) {
+        WRITTEN
+    } else {
+        UNRULED
+    }
+}
+
+fn key_class(th: Theory, p: KorePattern) -> Int {
+    match p {
+        KorePattern::App(KoreApp::App(g, [a, b], [KorePattern::Dv(d, _)])) => if cast(th, g, [a, b]) && b == named_sort(JKEY_SORT) && d == a && text_domain(th, a) {
+            WRITTEN
+        } else {
+            UNRULED
+        },
+        _ => UNRULED,
+    }
+}
+
+pub partial fn value_class(th: Theory, p: KorePattern) -> Int {
+    match p {
+        KorePattern::App(KoreApp::App(g, gs, ps)) => match (gs, ps) {
+            ([], []) => if kind(th, g, gs) == Option::Some("null") {
+                WRITTEN
+            } else {
+                UNRULED
+            },
+            ([], [m]) => match kind(th, g, gs) {
+                Option::Some(k) => if k == "object" {
+                    items_class(th, true, m)
+                } else if k == "array" {
+                    items_class(th, false, m)
+                } else {
+                    UNRULED
+                },
+                Option::None => UNRULED,
+            },
+            ([a, b], [KorePattern::Dv(d, raw)]) => if cast(th, g, gs) && b == named_sort(JSON_SORT) && d == a {
+                literal_class(th, a, raw)
+            } else {
+                UNRULED
+            },
+            ([a, b], [KorePattern::App(KoreApp::App(h, [], _))]) => if cast(th, g, gs) && b == named_sort(JSON_SORT) && unhooked(th, a) && constructs(th, h, a) && !below(th.subsorts, named_sort(JSON_SORT), a) {
+                FOREIGN
+            } else {
+                UNRULED
+            },
+            _ => UNRULED,
+        },
+        _ => UNRULED,
+    }
+}
+
+pub partial fn items_class(th: Theory, object: Bool, p: KorePattern) -> Int {
+    match p {
+        KorePattern::App(KoreApp::App(g, gs, ps)) => match (kind(th, g, gs), ps) {
+            (Option::Some(k), []) => if k == "nil" {
+                WRITTEN
+            } else {
+                UNRULED
+            },
+            (Option::Some(k), [x, xs]) => if k == "cons" {
+                class_join(if object {
+                    member_class(th, x)
+                } else {
+                    value_class(th, x)
+                }, items_class(th, object, xs))
+            } else {
+                UNRULED
+            },
+            _ => UNRULED,
+        },
+        _ => UNRULED,
+    }
+}
+
+pub partial fn member_class(th: Theory, p: KorePattern) -> Int {
+    match p {
+        KorePattern::App(KoreApp::App(g, gs, [k, v])) => if kind(th, g, gs) == Option::Some("entry") {
+            class_join(key_class(th, k), value_class(th, v))
+        } else {
+            class_join(LOOSE, value_class(th, p))
+        },
+        _ => class_join(LOOSE, value_class(th, p)),
+    }
+}
+
+pub fn top_class(th: Theory, p: KorePattern) -> Int {
+    match p {
+        KorePattern::App(KoreApp::App(g, gs, [k, v])) => if kind(th, g, gs) == Option::Some("entry") {
+            class_join(FOREIGN, class_join(key_class(th, k), value_class(th, v)))
+        } else {
+            value_class(th, p)
+        },
+        _ => value_class(th, p),
+    }
+}
+
+fn ruled(th: Theory, p: KorePattern) -> Bool {
+    let c = top_class(th, p);
+    let foreign = json_holds(th, "json2string-non-json-term", "converted");
+    if c == WRITTEN {
+        true
+    } else if c == FOREIGN {
+        foreign
+    } else if c == LOOSE {
+        foreign && json_holds(th, "json2string-object-non-entry", "converted")
+    } else {
+        false
+    }
+}
+
+pub partial fn single(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(s, raw) => text_domain(th, s) || (json_domain_is(th, s, "INT.Int") && int_literal(lit_body(raw)) != Option::None) || (json_domain_is(th, s, "BOOL.Bool") && bool_literal(lit_body(raw)) != Option::None),
+        KorePattern::App(KoreApp::App(f, _, ps)) => Set::contains(th.total, f) && List::fold(ps, true, |acc, x| acc && single(th, x)),
+        _ => false,
+    }
+}
+
+pub fn json_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: List<KorePattern>) -> JwOut {
+    match Map::get(th.syms, f) {
+        Option::Some(SymInfo::Sym(_, [s], r)) => match args {
+            [KorePattern::Dv(u, raw)] => if key == "JSON.string2json" && r == named_sort(JSON_SORT) && u == s && text_domain(th, s) && library(th, f, hs) {
+                match valid_json(lit_codes(raw)) {
+                    Option::Some(true) => JwOut::Itself(true),
+                    Option::Some(false) => JwOut::NoVal,
+                    Option::None => JwOut::Unknown,
+                }
+            } else {
+                JwOut::Unknown
+            },
+            [p] => if key == "JSON.json2string" && s == named_sort(JSON_SORT) && text_domain(th, r) && unextended(th, f, hs) && ruled(th, p) && result_in(th.syms, p) == Option::Some(named_sort(JSON_SORT)) && single(th, p) {
+                JwOut::Itself(true)
+            } else {
+                JwOut::Unknown
+            },
+            _ => JwOut::Unknown,
+        },
+        _ => JwOut::Unknown,
+    }
+}
+
+law json_class_join_is_the_worse_class: forall a: Int, b: Int. class_join(a, b) >= a && class_join(a, b) >= b && (class_join(a, b) == a || class_join(a, b) == b) && class_join(a, b) == class_join(b, a);
+
+law json_blank_starts_no_token: forall c: Int. !(blank(c) && (hex_digit(c) || simple_escape(c) || c == 45 || c == 34));
+
+law json_class_join_is_a_semilattice: forall a: Int, b: Int, c: Int. class_join(a, class_join(b, c)) == class_join(class_join(a, b), c) && (class_join(a, b) == b) == (a <= b);
+
+law json_simple_escape_excludes_unicode_and_digits: forall c: Int. simple_escape(c) ==> c != 117 && !blank(c) && !digit(c) && hex_digit(c) == (c == 98 || c == 102);

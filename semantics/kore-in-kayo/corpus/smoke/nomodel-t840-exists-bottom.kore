@@ -1,0 +1,11 @@
+#run M #default () {
+  a{}()
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol d{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  axiom{} \exists{S{}}(X:S{}, \bottom{S{}}()) []
+endmodule []

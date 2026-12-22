@@ -1,0 +1,417 @@
+import ast::{KoreApp, KorePattern, KoreSort};
+import signature::{Sig, SortInfo, has, lit_body};
+
+pub fn library_hooks() -> List<Str> {
+    [
+        "BOOL.Bool",
+        "BOOL.and",
+        "BOOL.andThen",
+        "BOOL.eq",
+        "BOOL.implies",
+        "BOOL.ne",
+        "BOOL.not",
+        "BOOL.or",
+        "BOOL.orElse",
+        "BOOL.xor",
+        "BUFFER.StringBuffer",
+        "BUFFER.concat",
+        "BUFFER.empty",
+        "BUFFER.toString",
+        "BYTES.Bytes",
+        "BYTES.bytes2hex",
+        "BYTES.bytes2int",
+        "BYTES.bytes2string",
+        "BYTES.concat",
+        "BYTES.decodeBytes",
+        "BYTES.empty",
+        "BYTES.encodeBytes",
+        "BYTES.get",
+        "BYTES.getMInt",
+        "BYTES.int2bytes",
+        "BYTES.length",
+        "BYTES.lengthMInt",
+        "BYTES.memset",
+        "BYTES.padLeft",
+        "BYTES.padLeftMInt",
+        "BYTES.padRight",
+        "BYTES.padRightMInt",
+        "BYTES.replaceAt",
+        "BYTES.replaceAtMInt",
+        "BYTES.reverse",
+        "BYTES.string2bytes",
+        "BYTES.substr",
+        "BYTES.substrMInt",
+        "BYTES.update",
+        "BYTES.updateMInt",
+        "FLOAT.Float",
+        "FLOAT.abs",
+        "FLOAT.acos",
+        "FLOAT.add",
+        "FLOAT.asin",
+        "FLOAT.atan",
+        "FLOAT.atan2",
+        "FLOAT.ceil",
+        "FLOAT.cos",
+        "FLOAT.div",
+        "FLOAT.eq",
+        "FLOAT.exp",
+        "FLOAT.exponent",
+        "FLOAT.exponentBits",
+        "FLOAT.float2int",
+        "FLOAT.floor",
+        "FLOAT.ge",
+        "FLOAT.gt",
+        "FLOAT.int2float",
+        "FLOAT.isNaN",
+        "FLOAT.le",
+        "FLOAT.log",
+        "FLOAT.lt",
+        "FLOAT.max",
+        "FLOAT.maxValue",
+        "FLOAT.min",
+        "FLOAT.minValue",
+        "FLOAT.mul",
+        "FLOAT.neg",
+        "FLOAT.pow",
+        "FLOAT.precision",
+        "FLOAT.rat2float",
+        "FLOAT.rem",
+        "FLOAT.root",
+        "FLOAT.round",
+        "FLOAT.sign",
+        "FLOAT.sin",
+        "FLOAT.sub",
+        "FLOAT.tan",
+        "FLOAT.trunc",
+        "INT.Int",
+        "INT.abs",
+        "INT.add",
+        "INT.and",
+        "INT.bitRange",
+        "INT.ediv",
+        "INT.emod",
+        "INT.eq",
+        "INT.ge",
+        "INT.gt",
+        "INT.le",
+        "INT.log2",
+        "INT.lt",
+        "INT.max",
+        "INT.min",
+        "INT.mul",
+        "INT.ne",
+        "INT.not",
+        "INT.or",
+        "INT.pow",
+        "INT.powmod",
+        "INT.shl",
+        "INT.shr",
+        "INT.signExtendBitRange",
+        "INT.sub",
+        "INT.tdiv",
+        "INT.tmod",
+        "INT.xor",
+        "JSON.json2string",
+        "JSON.string2json",
+        "KEQUAL.eq",
+        "KEQUAL.ite",
+        "KEQUAL.ne",
+        "LIST.List",
+        "LIST.concat",
+        "LIST.element",
+        "LIST.fill",
+        "LIST.get",
+        "LIST.getMInt",
+        "LIST.in",
+        "LIST.make",
+        "LIST.push",
+        "LIST.range",
+        "LIST.size",
+        "LIST.sizeMInt",
+        "LIST.unit",
+        "LIST.update",
+        "LIST.updateAll",
+        "LIST.updateMInt",
+        "MAP.Map",
+        "MAP.choice",
+        "MAP.concat",
+        "MAP.difference",
+        "MAP.element",
+        "MAP.in_keys",
+        "MAP.inclusion",
+        "MAP.keys",
+        "MAP.keys_list",
+        "MAP.lookup",
+        "MAP.lookupOrDefault",
+        "MAP.remove",
+        "MAP.removeAll",
+        "MAP.size",
+        "MAP.unit",
+        "MAP.update",
+        "MAP.updateAll",
+        "MAP.values",
+        "MINT.MInt",
+        "MINT.MInt2bytes",
+        "MINT.add",
+        "MINT.and",
+        "MINT.ashr",
+        "MINT.bitwidth",
+        "MINT.eq",
+        "MINT.integer",
+        "MINT.lshr",
+        "MINT.mul",
+        "MINT.ne",
+        "MINT.neg",
+        "MINT.not",
+        "MINT.or",
+        "MINT.pow",
+        "MINT.round",
+        "MINT.sdiv",
+        "MINT.sge",
+        "MINT.sgt",
+        "MINT.shl",
+        "MINT.sle",
+        "MINT.slt",
+        "MINT.smax",
+        "MINT.smin",
+        "MINT.srem",
+        "MINT.sub",
+        "MINT.svalue",
+        "MINT.udiv",
+        "MINT.uge",
+        "MINT.ugt",
+        "MINT.ule",
+        "MINT.ult",
+        "MINT.umax",
+        "MINT.umin",
+        "MINT.urem",
+        "MINT.uvalue",
+        "MINT.xor",
+        "RANGEMAP.RangeMap",
+        "RANGEMAP.difference",
+        "RANGEMAP.inclusion",
+        "RANGEMAP.size",
+        "RANGEMAP.updateAll",
+        "RANGEMAP.choice",
+        "RANGEMAP.concat",
+        "RANGEMAP.elementRng",
+        "RANGEMAP.find_range",
+        "RANGEMAP.in_keys",
+        "RANGEMAP.keys",
+        "RANGEMAP.keys_list",
+        "RANGEMAP.lookup",
+        "RANGEMAP.lookupOrDefault",
+        "RANGEMAP.removeAll",
+        "RANGEMAP.removeRng",
+        "RANGEMAP.unit",
+        "RANGEMAP.updateRng",
+        "RANGEMAP.values",
+        "SET.Set",
+        "SET.choice",
+        "SET.concat",
+        "SET.difference",
+        "SET.element",
+        "SET.in",
+        "SET.inclusion",
+        "SET.intersection",
+        "SET.list2set",
+        "SET.set2list",
+        "SET.size",
+        "SET.union",
+        "SET.unit",
+        "STRING.String",
+        "STRING.base2string",
+        "STRING.chr",
+        "STRING.concat",
+        "STRING.countAllOccurrences",
+        "STRING.eq",
+        "STRING.find",
+        "STRING.findChar",
+        "STRING.floatFormat",
+        "STRING.ge",
+        "STRING.gt",
+        "STRING.int2string",
+        "STRING.le",
+        "STRING.length",
+        "STRING.lt",
+        "STRING.ne",
+        "STRING.ord",
+        "STRING.replace",
+        "STRING.replaceAll",
+        "STRING.replaceFirst",
+        "STRING.rfind",
+        "STRING.rfindChar",
+        "STRING.string2base",
+        "STRING.string2float",
+        "STRING.string2int",
+        "STRING.string2token",
+        "STRING.substr",
+        "STRING.token2string",
+    ]
+}
+
+pub fn hook_strings(attrs: List<KoreApp>) -> List<Str> {
+    List::filter_map(attrs, |a| match a {
+        KoreApp::App(n, [], [KorePattern::StrLit(t)]) => if n == "hook" {
+            Option::Some(lit_body(t))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+pub fn erase_dup_strs(xs: List<Str>) -> List<Str> {
+    List::fold(xs, [], |acc, x| if has(acc, x) {
+        acc
+    } else {
+        List::push(acc, x)
+    })
+}
+
+pub fn hook_name(attrs: List<KoreApp>) -> Option<Str> {
+    match erase_dup_strs(hook_strings(attrs)) {
+        [key] => Option::Some(key),
+        keys => {
+            let lib = library_hooks();
+            match List::filter(keys, |k| has(lib, k)) {
+                [key] => Option::Some(key),
+                _ => Option::None,
+            }
+        },
+    }
+}
+
+pub fn has_domain_values(attrs: List<KoreApp>) -> Bool {
+    List::fold(attrs, false, |acc, a| acc || match a {
+        KoreApp::App(n, [], []) => n == "hasDomainValues",
+        _ => false,
+    })
+}
+
+pub fn domain_marked(hooked: Bool, attrs: List<KoreApp>) -> Bool {
+    hooked || List::len(hook_strings(attrs)) > 0 || has_domain_values(attrs)
+}
+
+#[decreases(Str::len(s) - i)]
+fn split_from(s: Str, sep: U8, i: U64, start: U64, acc: List<Str>) -> List<Str> {
+    match Str::byte_at(s, i) {
+        Option::None => List::push(acc, Str::slice(s, start, i)),
+        Option::Some(b) => if b == sep {
+            split_from(s, sep, i + 1, i + 1, List::push(acc, Str::slice(s, start, i)))
+        } else {
+            split_from(s, sep, i + 1, start, acc)
+        },
+    }
+}
+
+pub fn split_on(s: Str, sep: U8) -> List<Str> {
+    split_from(s, sep, 0, 0, [])
+}
+
+#[decreases(Str::len(s) - i)]
+fn lower_from(s: Str, i: U64, acc: Str, from: U8, to: Str) -> Str {
+    match Str::byte_at(s, i) {
+        Option::None => acc,
+        Option::Some(b) => if b == from {
+            lower_from(s, i + 1, acc ++ to, from, to)
+        } else {
+            lower_from(s, i + 1, acc ++ Str::slice(s, i, i + 1), from, to)
+        },
+    }
+}
+
+pub fn replace_byte(s: Str, from: U8, to: Str) -> Str {
+    lower_from(s, 0, "", from, to)
+}
+
+#[decreases(Str::len(s) - i)]
+fn digits_from(s: Str, i: U64) -> Bool {
+    match Str::byte_at(s, i) {
+        Option::None => true,
+        Option::Some(b) => b >= 48 && b <= 57 && digits_from(s, i + 1),
+    }
+}
+
+pub fn unsigned_text(t: Str) -> Bool {
+    Str::len(t) > 0 && digits_from(t, 0)
+}
+
+pub fn signed_text(t: Str) -> Bool {
+    match Str::strip_prefix(t, "-") {
+        Option::Some(r) => unsigned_text(r),
+        Option::None => match Str::strip_prefix(t, "+") {
+            Option::Some(r) => unsigned_text(r),
+            Option::None => unsigned_text(t),
+        },
+    }
+}
+
+pub fn float_body(t: Str) -> Option<Str> {
+    let lowered = replace_byte(replace_byte(t, 80, "p"), 88, "x");
+    match split_on(lowered, 112) {
+        [s] => if Str::ends_with(s, "f") || Str::ends_with(s, "F") || Str::ends_with(s, "d") || Str::ends_with(s, "D") {
+            Option::Some(Str::slice(s, 0, Str::len(s) - 1))
+        } else {
+            Option::Some(s)
+        },
+        [s, format] => match split_on(format, 120) {
+            [p, e] => if unsigned_text(p) && unsigned_text(e) {
+                Option::Some(s)
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn float_mantissa(t: Str) -> Option<Str> {
+    match split_on(replace_byte(t, 69, "e"), 101) {
+        [s] => Option::Some(s),
+        [s, e] => if signed_text(e) {
+            Option::Some(s)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn float_decimal(t: Str) -> Bool {
+    let unsigned_part = if Str::starts_with(t, "-") || Str::starts_with(t, "+") {
+        Str::slice(t, 1, Str::len(t))
+    } else {
+        t
+    };
+    match float_mantissa(unsigned_part) {
+        Option::None => false,
+        Option::Some(m) => match split_on(m, 46) {
+            [s] => unsigned_text(s),
+            [a, b] => unsigned_text(a ++ b),
+            _ => false,
+        },
+    }
+}
+
+pub fn float_literal(t: Str) -> Bool {
+    match float_body(t) {
+        Option::None => false,
+        Option::Some(body) => body == "NaN" || body == "Infinity" || body == "+Infinity" || body == "-Infinity" || float_decimal(body),
+    }
+}
+
+pub fn outside_domain(sig: Sig, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(KoreSort::App(n, _), t) => match Map::get(sig.sorts, n) {
+            Option::None => false,
+            Option::Some(SortInfo::Sort(params, hooked, attrs)) => if hook_name(attrs) == Option::Some("FLOAT.Float") {
+                List::len(params) == 0 && !float_literal(lit_body(t))
+            } else {
+                !domain_marked(hooked, attrs)
+            },
+        },
+        _ => false,
+    }
+}

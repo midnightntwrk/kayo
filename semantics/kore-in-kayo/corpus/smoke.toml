@@ -1,0 +1,1598 @@
+# Smoke corpus rendered by `tools/bootstrap_corpus.py smoke`.
+# A `case` entry names an id of corpus/index.json; `form = "definition"` copies its definition bytes alone.
+# Files listed in `authored` are written by hand and kept.
+out_dir = "smoke"
+authored = [
+  "hook-mint-srem-negative-dividend.kore",
+  "hook-mint-shl-count-at-width.kore",
+  "hook-mint-round-wider-top-bit.kore",
+  "hook-float-lt-equal-operands.kore",
+  "hook-string-chr-last-surrogate.kore",
+  "refuse-t751-before-t463.kore",
+  "finals-import-chain-of-three.kore",
+  "refuse-def-t415-later-module.kore",
+  "run-default-vacuous-implication.kore",
+  "nomodel-t840-exists-bottom.kore",
+  "nomodel-t840-and-negation.kore",
+  "finals-bool-even-apart-cycle.kore",
+  "nomodel-total-list-make-negative.kore",
+  "finals-hook-equation-later-priority-unused.kore",
+  "hook-float-float2int-nearest.kore",
+  "refuse-def-t691-alias-left-side.kore",
+  "def-all-sentences.kore",
+  "run-explicit-all-patterns.kore",
+  "refuse-t492-outranks-t807.kore",
+  "parse-error-bad-escape.kore",
+  "parse-error-request-without-modules.kore",
+  "fmt-comments-and-layout.kore",
+  "run-default-nonlinear-equal.kore",
+  "run-default-nonlinear-apart.kore",
+  "run-default-requires-holds.kore",
+  "run-default-requires-fails.kore",
+  "run-default-fn-priority.kore",
+  "run-default-fn-under-ctor.kore",
+  "refuse-run-default-t815.kore",
+  "run-explicit-t815-domain-sort.kore",
+  "readings-duplicate-parameter.kore",
+  "readings-unknown-value.kore",
+  "def-layout-shapes.kore",
+  "def-empty-module.kore",
+  "finals-set-order-prefix-names.kore",
+  "finals-set-order-prefix-names-reversed.kore",
+  "finals-set-order-prefix-pair.kore",
+  "finals-set-order-prefix-after-peer.kore",
+  "finals-prio-pair-branching-reordered.kore",
+  "run-default-right-assoc-expanded.kore",
+  "fmt-canonical-comments-and-layout.kore",
+  "fmt-canonical-all-sentences.kore",
+  "fmt-canonical-rule-countdown.kore",
+  "fmt-canonical-set-order.kore",
+  "run-default-fmt-on-before-brace.kore",
+  "run-default-owise-below-default.kore",
+  "def-t691-in-attribute.kore",
+  "parse-error-lex-string-unterminated.kore",
+  "parse-error-lex-set-variable-bare-at.kore",
+  "parse-error-lex-slash-bare.kore",
+  "parse-error-lex-lone-slash.kore",
+  "parse-error-lex-block-comment-unterminated.kore",
+  "parse-error-lex-block-comment-nested.kore",
+  "parse-error-lex-identifier-underscore.kore",
+  "parse-error-doc-empty.kore",
+  "parse-error-doc-attributes-unclosed.kore",
+  "parse-error-sort-parameter-applied.kore",
+  "parse-error-symbol-arguments-missing.kore",
+  "parse-error-symbol-arguments-missing-comma.kore",
+  "parse-error-claim-attributes-missing.kore",
+  "parse-error-pattern-variable-sort-missing.kore",
+  "parse-error-pattern-application-set-head.kore",
+  "parse-error-run-readings-missing.kore",
+  "parse-error-run-reading-equals-missing.kore",
+  "parse-error-lex-escape-x-short.kore",
+  "parse-error-lex-escape-u-surrogate.kore",
+  "parse-error-lex-escape-U-above-max.kore",
+  "parse-error-lex-set-variable-digit.kore",
+  "parse-error-lex-identifier-digit-first.kore",
+  "parse-error-lex-identifier-non-ascii.kore",
+  "parse-error-doc-attributes-trailing-comma.kore",
+  "parse-error-doc-trailing-attributes.kore",
+  "parse-error-doc-zero-modules.kore",
+  "parse-error-module-name-missing.kore",
+  "parse-error-module-name-slash.kore",
+  "parse-error-module-end-missing.kore",
+  "parse-error-import-name-missing.kore",
+  "parse-error-sort-braces-missing.kore",
+  "parse-error-sort-name-slash.kore",
+  "parse-error-sort-name-at.kore",
+  "parse-error-symbol-arguments-trailing-comma.kore",
+  "parse-error-hooked-space.kore",
+  "parse-error-alias-where-missing.kore",
+  "parse-error-alias-split-define.kore",
+  "parse-error-axiom-braces-missing.kore",
+  "parse-error-pattern-application-braces-missing.kore",
+  "parse-error-pattern-connective-empty-sorts.kore",
+  "parse-error-pattern-not-two.kore",
+  "parse-error-pattern-equals-one-sort.kore",
+  "parse-error-pattern-exists-set-binder.kore",
+  "parse-error-pattern-mu-element-binder.kore",
+  "parse-error-pattern-dv-pattern.kore",
+  "parse-error-pattern-assoc-variable.kore",
+  "parse-error-pattern-parenthesized.kore",
+  "parse-error-run-mode-unknown.kore",
+  "parse-error-run-start-empty.kore",
+  "parse-error-run-start-two.kore",
+  "parse-error-run-definition-missing.kore",
+  "parse-error-run-readings-trailing-comma.kore",
+  "lex-hooked-prefix-module.kore",
+  "lex-hooked-prefix-symbol.kore",
+  "lex-comment-separates-tokens.kore",
+  "lex-line-comment-at-end.kore",
+  "lex-line-comment-in-block.kore",
+  "lex-comment-markers-in-string.kore",
+  "lex-connective-prefix-symbols.kore",
+  "lex-keyword-prefix-names.kore",
+  "lex-quoted-hyphenated-names.kore",
+  "lex-adjacent-tokens.kore",
+  "lex-variable-prime-colon.kore",
+  "lex-escape-edges.kore",
+  "lex-empty-string.kore",
+  "lex-whitespace-kinds.kore",
+  "def-sentence-heads.kore",
+  "def-alias-bodies.kore",
+  "def-claim-bodies.kore",
+  "fmt-comments-definition.kore",
+  "fmt-comments-request.kore",
+  "def-axiom-bodies.kore",
+  "def-attribute-lattice.kore",
+  "refuse-t463-start-bottom.kore",
+  "refuse-t463-start-top.kore",
+  "refuse-t463-start-not.kore",
+  "refuse-t463-start-or.kore",
+  "refuse-t463-start-implies.kore",
+  "refuse-t463-start-iff.kore",
+  "refuse-t463-start-exists.kore",
+  "refuse-t463-start-forall.kore",
+  "refuse-t463-start-mu.kore",
+  "refuse-t463-start-ceil.kore",
+  "refuse-t463-start-floor.kore",
+  "refuse-t463-start-equals.kore",
+  "refuse-t463-start-in.kore",
+  "refuse-t463-start-next.kore",
+  "refuse-t463-start-rewrites.kore",
+  "refuse-t463-start-set-variable.kore",
+  "refuse-t463-start-element-variable.kore",
+  "refuse-t463-start-string.kore",
+  "refuse-t463-start-slash-symbol.kore",
+  "refuse-t463-start-left-assoc.kore",
+  "refuse-t463-start-right-assoc.kore",
+  "finals-s1-apart-same-argument.kore",
+  "finals-s2-injectivity-tautology.kore",
+  "finals-s3-one-value-diagonal.kore",
+  "fmt-canonical-comments-definition.kore",
+  "fmt-canonical-comments-request.kore",
+]
+
+[[smoke]]
+name = "malformed-n20-arity"
+case = "malformed/n20-arity/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n20-arity-count"
+case = "malformed/n20-arity-count/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n20-arity-sorts"
+case = "malformed/n20-arity-sorts/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n21-connective-operand-explicit"
+case = "malformed/n21-connective-operand/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "malformed-n22-ill-unimported"
+case = "malformed/n22-ill-unimported/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n23-dup-module"
+case = "malformed/n23-dup-module/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n23-dup-sort"
+case = "malformed/n23-dup-sort/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n23-dup-symbol-explicit"
+case = "malformed/n23-dup-symbol/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "malformed-n23-dup-unimported"
+case = "malformed/n23-dup-unimported/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n23-name-shared"
+case = "malformed/n23-name-shared/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n24-import-after-sentence"
+case = "malformed/n24-import-after-sentence/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n24-import-undefined-explicit"
+case = "malformed/n24-import-undefined/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "malformed-n25-hooked-out-of-scope"
+case = "malformed/n25-hooked-out-of-scope/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n25-sort-arity"
+case = "malformed/n25-sort-arity/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n25-sort-undeclared"
+case = "malformed/n25-sort-undeclared/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n26-sortvar-repeated-explicit"
+case = "malformed/n26-sortvar-repeated/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "malformed-n27-param-repeated"
+case = "malformed/n27-param-repeated/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n28-sortvar-unlisted"
+case = "malformed/n28-sortvar-unlisted/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n29-binder-sort"
+case = "malformed/n29-binder-sort/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n30-sort-arity-explicit"
+case = "malformed/n30-sort-arity/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "malformed-n31-sort-undeclared"
+case = "malformed/n31-sort-undeclared/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n31-symbol-out-of-scope"
+case = "malformed/n31-symbol-out-of-scope/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n32-alias-free-variable"
+case = "malformed/n32-alias-free-variable/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n32-alias-lhs-repeated-explicit"
+case = "malformed/n32-alias-lhs-repeated/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "malformed-n32-alias-lhs-sorts"
+case = "malformed/n32-alias-lhs-sorts/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n32-alias-result-sort"
+case = "malformed/n32-alias-result-sort/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n33-raw-non-ascii-literal"
+case = "malformed/n33-raw-non-ascii-literal/kore-k.toml"
+
+[[smoke]]
+name = "malformed-n34-raw-control-literal-explicit"
+case = "malformed/n34-raw-control-literal/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "refuse-t409-default"
+case = "controls/c8830-normread2-priority/kore-k.toml"
+
+[[smoke]]
+name = "refuse-t462"
+case = "controls/c82-mainmod-t462-module-absent/kore-k.toml"
+
+[[smoke]]
+name = "refuse-t463"
+case = "controls/c8842-normread2-invalid-start/kore-k.toml"
+
+[[smoke]]
+name = "refuse-t463-texts-explicit"
+case = "texts/t463-start-not-valid-pattern/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "refuse-t481"
+case = "controls/c92-alias-recursive/kore-k.toml"
+
+[[smoke]]
+name = "refuse-t691"
+case = "controls/c1914-kdt691-assoc-no-operand/kore-k.toml"
+
+[[smoke]]
+name = "refuse-t751"
+case = "controls/c1044-gram-string-literal-alone/kore-k.toml"
+
+[[smoke]]
+name = "refuse-t807-explicit"
+case = "controls/c12605-raw-tab-literal-alone/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "refuse-t412-texts"
+case = "texts/t412-ill-sorted-application/kore-k.toml"
+
+[[smoke]]
+name = "refuse-t419"
+case = "controls/c4450-alias-fixpoint-other-sort/kore-k.toml"
+
+[[smoke]]
+name = "open-t03-explicit"
+case = "controls/c703-rhs-bottom-blocks/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "finals-t03-default-blocks"
+case = "controls/c703-rhs-bottom-blocks/kore-k.toml"
+
+[[smoke]]
+name = "open-t409-explicit"
+case = "controls/c8830-normread2-priority/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-t424-texts-explicit"
+case = "texts/t424-rewrite-owise-beside-another-priority/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "finals-t424-texts-default"
+case = "texts/t424-rewrite-owise-beside-another-priority/kore-k.toml"
+
+[[smoke]]
+name = "open-t425-texts-explicit"
+case = "texts/t425-eq-owise-beside-another-priority/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "finals-t425-texts-default"
+case = "texts/t425-eq-owise-beside-another-priority/kore-k.toml"
+
+[[smoke]]
+name = "finals-t426-owise-numbered-sibling"
+case = "texts/t426-eq-owise-beside-numbered-sibling/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-t840-texts"
+case = "texts/t840-axiom-denotes-empty-set/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-t840-explicit"
+case = "controls/c4024-smalli3-bottom-axiom-no-model/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "finals-t420-priority-numerals"
+case = "texts/t420-priority-numerals/kore-k.toml"
+
+[[smoke]]
+name = "finals-t421-next-control"
+case = "texts/t421-next-control/kore-k.toml"
+
+[[smoke]]
+name = "finals-priority-empty"
+case = "controls/c36-h0b-priority-empty/kore-k.toml"
+
+[[smoke]]
+name = "finals-prio-pair-branching"
+case = "controls/c133-kd400-prio-pair/kore-k.toml"
+
+[[smoke]]
+name = "finals-priority-escape-orders-rules"
+case = "controls/c4451-priority-escape-orders-rules/kore-k.toml"
+
+[[smoke]]
+name = "finals-rule-countdown"
+case = "controls/c9452-finite-rule-countdown/kore-k.toml"
+
+[[smoke]]
+name = "finals-equation-countdown"
+case = "controls/c9453-finite-equation-countdown/kore-k.toml"
+
+[[smoke]]
+name = "finals-duplicate-rules-twice"
+case = "controls/c9451-duplicate-rules-twice/kore-k.toml"
+
+[[smoke]]
+name = "finals-inj-closure-pair"
+case = "controls/c700-inj-closure-pair/kore-k.toml"
+
+[[smoke]]
+name = "finals-inj-ctor-overload"
+case = "controls/c446-inj-ctor-overload/kore-k.toml"
+
+[[smoke]]
+name = "finals-param-inj-step"
+case = "controls/c440-param-inj-step/kore-k.toml"
+
+[[smoke]]
+name = "finals-alias-applied"
+case = "controls/c91-alias-applied/kore-k.toml"
+
+[[smoke]]
+name = "finals-setvar-rule"
+case = "controls/c187-setvar-rule/kore-k.toml"
+
+[[smoke]]
+name = "finals-t13-residual"
+case = "controls/c182-t13-residual-in-successor/kore-k.toml"
+
+[[smoke]]
+name = "finals-recursion-depth-eight"
+case = "controls/c12842-recursion-under-function-depth-eight/kore-k.toml"
+
+[[smoke]]
+name = "finals-owise-unvalued"
+case = "controls/c4050-audit2-t214-owise-unvalued/kore-k.toml"
+
+[[smoke]]
+name = "finals-and-three-operands"
+case = "controls/c7687-endkind4-and-three-operands/kore-k.toml"
+
+[[smoke]]
+name = "finals-or-three-operands"
+case = "controls/c7937-endkind5-or-three-operands/kore-k.toml"
+
+[[smoke]]
+name = "finals-thin-literal-two-paths"
+case = "controls/c9410-thin-literal-two-paths/kore-k.toml"
+
+[[smoke]]
+name = "finals-diagonal-alias"
+case = "controls/c12967-kore-lean-diagonal-alias-top-arg/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-default-texts-t410"
+case = "texts/t410-two-priority-attributes/kore-k.toml"
+
+[[smoke]]
+name = "run-explicit-texts-t410"
+case = "texts/t410-two-priority-attributes/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-default-alias"
+case = "controls/c12608-alias-doubling-four/kore-k.toml"
+
+[[smoke]]
+name = "run-default-next-escaped"
+case = "controls/c7747-naming-r4name05-next-literal-escaped/kore-k.toml"
+
+[[smoke]]
+name = "run-default-right-assoc"
+case = "controls/c3500-assocstr-right-chain-mixed-sorts/kore-k.toml"
+
+[[smoke]]
+name = "run-explicit-left-assoc"
+case = "controls/c1918-kdt691k2-assoc-one-operand-undeclared-sort/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-explicit-readings-one-parameter"
+case = "controls/c79-dd-t03-inadmissible/kore-k.t03-applied-rule-blocks.applied-blocks+t03-applied-rule-blocks.undefined-rhs-does-not-block.toml[explicit]"
+
+[[smoke]]
+name = "def-forall"
+case = "controls/c9130-normread3-fixed/kore-k.toml"
+form = "definition"
+
+[[smoke]]
+name = "def-explicit-mu"
+case = "controls/c4021-smalli3-mu-identity-premise/kore-k.toml"
+form = "definition"
+
+[[smoke]]
+name = "def-floor-iff"
+case = "controls/c4040-kdside3-t745-floor-iff-strict/kore-k.toml"
+form = "definition"
+
+[[smoke]]
+name = "def-claim-only"
+case = "controls/c7606-endkind-ref-t481-claim-only/kore-k.toml"
+form = "definition"
+
+[[smoke]]
+name = "refuse-def-t492"
+case = "malformed/n33-raw-non-ascii-literal/kore-k.toml"
+form = "definition"
+
+[[smoke]]
+name = "refuse-def-t807"
+case = "malformed/n34-raw-control-literal/kore-k.toml"
+form = "definition"
+
+[[smoke]]
+name = "m4d-eq-bottom-sibling-arg"
+case = "controls/c7795-eqprio3-sibling-arg-and-flat/kore-k.toml"
+
+[[smoke]]
+name = "m4d-owise-pair-taken"
+case = "controls/c9541-equation-concrete-owise-pair-taken/kore-k.toml"
+
+[[smoke]]
+name = "m4d-keq-t764-rest-pair"
+case = "controls/c1250-kdt764val-t764-rest-pair/kore-k.toml"
+
+[[smoke]]
+name = "m4d-keq-t764-explicit-open"
+case = "controls/c1250-kdt764val-t764-rest-pair/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "m4d-inj-source-below-choice"
+case = "controls/c781-nd-choice-inj-source-below/kore-k.toml"
+
+[[smoke]]
+name = "m4d-undefined-premise"
+case = "controls/c18-undefined-premise/kore-k.toml"
+
+[[smoke]]
+name = "m4d-mint-signed-neg"
+case = "controls/c348-mintslice-signed-neg/kore-k.toml"
+
+[[smoke]]
+name = "m4d-mint-t441-rem-zero"
+case = "controls/c342-mintslice-t441-rem-zero/kore-k.toml"
+
+[[smoke]]
+name = "m4d-mint-t427-literal-stands"
+case = "controls/c4203-audit9-t427-literal-stands/kore-k.toml"
+
+[[smoke]]
+name = "m4d-mint-t427-residue"
+case = "controls/c341-mintslice-t427-residue/kore-k.toml"
+
+[[smoke]]
+name = "m4d-mint-width-two-suffix"
+case = "controls/c11900-t454-plain-bitwidth-two-suffix/kore-k.toml"
+
+[[smoke]]
+name = "m4d-mint-min-max"
+case = "controls/c2150-minthost-t560-min-max/kore-k.toml"
+
+[[smoke]]
+name = "m4d-ffi-free-unwritable"
+case = "controls/c3660-ffifree-t778-free-unwritable/kore-k.toml"
+
+[[smoke]]
+name = "m4d-ffi-free-unit"
+case = "controls/c998-kdworld-t778-free-unit/kore-k.toml"
+
+[[smoke]]
+name = "m4d-io-log-trace-unit"
+case = "controls/c1302-io-t740-log-trace-unit/kore-k.toml"
+
+[[smoke]]
+name = "m4d-json-trailing-comma"
+case = "controls/c4104-kdjson1-t838-trailing-comma-invalid/kore-k.toml"
+
+[[smoke]]
+name = "m4d-subst-capture"
+case = "controls/c1491-kdsubst-t476-capture/kore-k.toml"
+
+[[smoke]]
+name = "m4d-float-slice-arith-exact"
+case = "controls/c510-floatslice-arith-exact/kore-k.toml"
+
+[[smoke]]
+name = "m4d-float-rat2float-tie"
+case = "controls/c1310-float-rat2float-tie/kore-k.toml"
+
+[[smoke]]
+name = "m4d-float-t146-rem-tie"
+case = "controls/c4642-floatsup5-t146-rem-tie/kore-k.toml"
+
+[[smoke]]
+name = "m4d-float-pow-negative-base-half"
+case = "controls/c12930-pow-negative-base-half/kore-k.toml"
+
+[[smoke]]
+name = "m4d-float-round-exp-one"
+case = "controls/c4266-floatround-exp-one/kore-k.toml"
+
+[[smoke]]
+name = "m4d-float-range-match-number"
+case = "controls/c833-kdfloat8-range-match-number/kore-k.toml"
+
+[[smoke]]
+name = "m4d-rangemap-t355-lookup-off-domain"
+case = "controls/c1404-rangebuf-t355-lookup-off-domain/kore-k.toml"
+
+[[smoke]]
+name = "m4d-rangemap-t355-concat-overlap"
+case = "controls/c1405-rangebuf-t355-concat-overlap/kore-k.toml"
+
+[[smoke]]
+name = "m4d-rangemap-t717-remove-improper"
+case = "controls/c1409-rangebuf-t717-remove-improper/kore-k.toml"
+
+[[smoke]]
+name = "m4d-rangemap-t359-remove"
+case = "controls/c1407-rangebuf-t359-remove/kore-k.toml"
+
+[[smoke]]
+name = "m4d-rangemap-t469-merged-find-range"
+case = "controls/c1402-rangebuf-t469-merged-find-range/kore-k.toml"
+
+[[smoke]]
+name = "m4d-list-make-past-host-size"
+case = "controls/c11403-list-make-size-past-host-size/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c9819-written-values-two-ctors-a"
+case = "controls/c9819-written-values-two-ctors-a/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c9820-written-values-two-ctors-b"
+case = "controls/c9820-written-values-two-ctors-b/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5111-port2-log2-hook-functional-alone"
+case = "controls/c5111-port2-log2-hook-functional-alone/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c7320-readord-poly-top"
+case = "controls/c7320-readord-poly-top/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c7321-readord-poly-top-top"
+case = "controls/c7321-readord-poly-top-top/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5374-wtonto2-ctor-omitted-unvalued-apart-nomodel"
+case = "controls/c5374-wtonto2-ctor-omitted-unvalued-apart-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5322-probec2-wtonto-ctor-omitted-apart-nomodel"
+case = "controls/c5322-probec2-wtonto-ctor-omitted-apart-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c4465-singlesb2-t210-owise-empty-tie"
+case = "controls/c4465-singlesb2-t210-owise-empty-tie/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5316-t842w-bound-and-its-negation-nomodel"
+case = "controls/c5316-t842w-bound-and-its-negation-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-t840-axiom-denotes-empty-set-explicit"
+case = "texts/t840-axiom-denotes-empty-set/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "nomodel-c4024-smalli3-bottom-axiom-no-model"
+case = "controls/c4024-smalli3-bottom-axiom-no-model/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c2198-finfollow-no-base-plain-sort"
+case = "controls/c2198-finfollow-no-base-plain-sort/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c3954-hooksup2-t31-div-zero-unapplied"
+case = "controls/c3954-hooksup2-t31-div-zero-unapplied/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c6318-survkill-t836-set-concat-total-shared-t465"
+case = "controls/c6318-survkill-t836-set-concat-total-shared-t465/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c4330-hookeq4-t34-list-ground-permuted"
+case = "controls/c4330-hookeq4-t34-list-ground-permuted/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c2251-finfollow-apart-cycle-bool"
+case = "controls/c2251-finfollow-apart-cycle-bool/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c1619-hookeqc-t34-list-unit-false-kept"
+case = "controls/c1619-hookeqc-t34-list-unit-false-kept/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c4110-chrrec-t174-chr-written-one-value"
+case = "controls/c4110-chrrec-t174-chr-written-one-value/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c4140-readand-t493-equated-top-first"
+case = "controls/c4140-readand-t493-equated-top-first/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c996-kdworld-t771-remove-unnamed"
+case = "controls/c996-kdworld-t771-remove-unnamed/kore-k.toml"
+
+[[smoke]]
+name = "undetermined-c7319-readord-setvar-mirror"
+case = "controls/c7319-readord-setvar-mirror/kore-k.toml"
+
+[[smoke]]
+name = "undetermined-c7318-readord-setvar-label"
+case = "controls/c7318-readord-setvar-label/kore-k.toml"
+
+[[smoke]]
+name = "undetermined-c402-setvar-rhs-both-sides"
+case = "controls/c402-setvar-rhs-both-sides/kore-k.toml"
+
+[[smoke]]
+name = "undetermined-c7684-endkind3-split-stated-equality-reversed"
+case = "controls/c7684-endkind3-split-stated-equality-reversed/kore-k.toml"
+
+[[smoke]]
+name = "unwritable-c12915-kept-free-macro-root"
+case = "controls/c12915-kept-free-macro-root/kore-k.toml"
+
+[[smoke]]
+name = "unwritable-c12829-hook-form-param-fn-writer-twin"
+case = "controls/c12829-hook-form-param-fn-writer-twin/kore-k.toml"
+
+[[smoke]]
+name = "unsupported-c12882-owise-on-implies-top-left"
+case = "controls/c12882-owise-on-implies-top-left/kore-k.toml"
+
+[[smoke]]
+name = "unsupported-c79-dd-t03-inadmissible-readings"
+case = "controls/c79-dd-t03-inadmissible/kore-k.t03-applied-rule-blocks.applied-blocks+t03-applied-rule-blocks.undefined-rhs-does-not-block.toml"
+
+[[smoke]]
+name = "unsupported-c12474-float-exp-beyond-transcendental-box"
+case = "controls/c12474-float-exp-beyond-transcendental-box/kore-k.toml"
+
+[[smoke]]
+name = "unsupported-c11900-t454-plain-bitwidth-two-suffix-explicit"
+case = "controls/c11900-t454-plain-bitwidth-two-suffix/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c9316-r13det-divide-fixed-explicit"
+case = "controls/c9316-r13det-divide-fixed/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c1203-kdparam-t207-free-other-sig-explicit"
+case = "controls/c1203-kdparam-t207-free-other-sig/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c185-t409-rule-orders-differ-explicit"
+case = "controls/c185-t409-rule-orders-differ/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c421-nd-t206-choice-empty-explicit"
+case = "controls/c421-nd-t206-choice-empty/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c1470-kdgaps-t733-count-overlap-explicit"
+case = "controls/c1470-kdgaps-t733-count-overlap/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c38-t424-ends-differ-explicit"
+case = "controls/c38-t424-ends-differ/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c52-h2-int-pow-negative-explicit"
+case = "controls/c52-h2-int-pow-negative/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c263-strslice-t172-rfind-past-explicit"
+case = "controls/c263-strslice-t172-rfind-past/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c2523-floatzero-t143-round-zero-explicit"
+case = "controls/c2523-floatzero-t143-round-zero/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c3972-smalli2-t495-i2b-order-agree-explicit"
+case = "controls/c3972-smalli2-t495-i2b-order-agree/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c4093-floatfmtk-p53x12-past-ten-400-explicit"
+case = "controls/c4093-floatfmtk-p53x12-past-ten-400/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c9-t425-two-priorities-explicit"
+case = "controls/c9-t425-two-priorities/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c122-kdefaults-t425-above-200-explicit"
+case = "controls/c122-kdefaults-t425-above-200/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c1020-listoff-t356-make-explicit"
+case = "controls/c1020-listoff-t356-make/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c1610-t799-fill-negative-length-explicit"
+case = "controls/c1610-t799-fill-negative-length/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c1263-kdt764fix-t764-evaluated-update-explicit"
+case = "controls/c1263-kdt764fix-t764-evaluated-update/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "finals-t423-unstated-fact-conditional-end"
+case = "texts/t423-unstated-fact-conditional-end/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c320-floatslice-values"
+case = "controls/c320-floatslice-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c1002-float-pow-rem-rat2float"
+case = "controls/c1002-float-pow-rem-rat2float/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c12470-float-exp-near-midpoint"
+case = "controls/c12470-float-exp-near-midpoint/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4266-floatround-exp-one"
+case = "controls/c4266-floatround-exp-one/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c322-floatslice-literal-tie"
+case = "controls/c322-floatslice-literal-tie/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c1025-minthost-t498-compare-bitwise"
+case = "controls/c1025-minthost-t498-compare-bitwise/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c1100-minthost-t499-wrap-shift-not"
+case = "controls/c1100-minthost-t499-wrap-shift-not/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c1101-minthost-t561-pow"
+case = "controls/c1101-minthost-t561-pow/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c1103-minthost-t560-umax"
+case = "controls/c1103-minthost-t560-umax/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c802-minthooks-substrmint-host"
+case = "controls/c802-minthooks-substrmint-host/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c9723-getmint-byte-top-bit-unsigned"
+case = "controls/c9723-getmint-byte-top-bit-unsigned/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c1400-rangebuf-rangemap-in-keys-or-default"
+case = "controls/c1400-rangebuf-rangemap-in-keys-or-default/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c1401-rangebuf-rangemap-lookup-find-range"
+case = "controls/c1401-rangebuf-rangemap-lookup-find-range/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c1413-range5-rangemap-keys-lists"
+case = "controls/c1413-range5-rangemap-keys-lists/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c12502-list-make-held-get"
+case = "controls/c12502-list-make-held-get/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c1241-kdlist-t356-fill-from-back"
+case = "controls/c1241-kdlist-t356-fill-from-back/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c580-collslice-list-range-push"
+case = "controls/c580-collslice-list-range-push/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c800-minthooks-getmint-host"
+case = "controls/c800-minthooks-getmint-host/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c242-collslice-list-values"
+case = "controls/c242-collslice-list-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-set-c292-kkcollq-set-difference-intersection-inclusion-list2set"
+case = "controls/c292-kkcollq-set-difference-intersection-inclusion-list2set/kore-k.toml"
+
+[[smoke]]
+name = "hook-set-c4863-kundech-set-in-size"
+case = "controls/c4863-kundech-set-in-size/kore-k.toml"
+
+[[smoke]]
+name = "hook-set-c4864-kundech-set-inclusion-intersection-list2set"
+case = "controls/c4864-kundech-set-inclusion-intersection-list2set/kore-k.toml"
+
+[[smoke]]
+name = "hook-map-c4862-kundech-map-lookup-update-remove-inkeys-size"
+case = "controls/c4862-kundech-map-lookup-update-remove-inkeys-size/kore-k.toml"
+
+[[smoke]]
+name = "hook-map-c60-c1-map-lookup-present"
+case = "controls/c60-c1-map-lookup-present/kore-k.toml"
+
+[[smoke]]
+name = "hook-map-c64-c1-map-lookup-disjoint"
+case = "controls/c64-c1-map-lookup-disjoint/kore-k.toml"
+
+[[smoke]]
+name = "hook-json-c1320-sort-json-conversions"
+case = "controls/c1320-sort-json-conversions/kore-k.toml"
+
+[[smoke]]
+name = "hook-json-c1321-json-string-conversions"
+case = "controls/c1321-json-string-conversions/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c2085-g11-bytes-dv-read"
+case = "controls/c2085-g11-bytes-dv-read/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c2153-minthost-t473-mint2bytes"
+case = "controls/c2153-minthost-t473-mint2bytes/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c200-strslice-string-values"
+case = "controls/c200-strslice-string-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c262-strslice-replace-values"
+case = "controls/c262-strslice-replace-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c773-strslice-t466-base2string-radix"
+case = "controls/c773-strslice-t466-base2string-radix/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c4054-audit5-string2int-leading-zero"
+case = "controls/c4054-audit5-string2int-leading-zero/kore-k.toml"
+
+[[smoke]]
+name = "hook-int-c81-h2-int-powmod"
+case = "controls/c81-h2-int-powmod/kore-k.toml"
+
+[[smoke]]
+name = "hook-int-c50-h2-int-bitrange-pow"
+case = "controls/c50-h2-int-bitrange-pow/kore-k.toml"
+
+[[smoke]]
+name = "hook-int-c49-h2-int-log2-zero"
+case = "controls/c49-h2-int-log2-zero/kore-k.toml"
+
+[[smoke]]
+name = "hook-int-c4680-hookreadb-t201-bitrange-ground-true"
+case = "controls/c4680-hookreadb-t201-bitrange-ground-true/kore-k.toml"
+
+[[smoke]]
+name = "hook-subst-c1490-kdsubst-t476-substone"
+case = "controls/c1490-kdsubst-t476-substone/kore-k.toml"
+
+[[smoke]]
+name = "hook-subst-c1491-kdsubst-t476-capture"
+case = "controls/c1491-kdsubst-t476-capture/kore-k.toml"
+
+[[smoke]]
+name = "hook-io-c1302-io-t740-log-trace-unit"
+case = "controls/c1302-io-t740-log-trace-unit/kore-k.toml"
+
+[[smoke]]
+name = "hook-io-c1301-world-t788-ffi-call-ffitype"
+case = "controls/c1301-world-t788-ffi-call-ffitype/kore-k.toml"
+
+[[smoke]]
+name = "hook-io-c995-kdworld-t468-time-rest"
+case = "controls/c995-kdworld-t468-time-rest/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9316-r13det-divide-fixed"
+case = "controls/c9316-r13det-divide-fixed/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1203-kdparam-t207-free-other-sig"
+case = "controls/c1203-kdparam-t207-free-other-sig/kore-k.toml"
+
+[[smoke]]
+name = "refuse-c185-t409-rule-orders-differ"
+case = "controls/c185-t409-rule-orders-differ/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c421-nd-t206-choice-empty"
+case = "controls/c421-nd-t206-choice-empty/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c38-t424-ends-differ"
+case = "controls/c38-t424-ends-differ/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c52-h2-int-pow-negative"
+case = "controls/c52-h2-int-pow-negative/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9-t425-two-priorities"
+case = "controls/c9-t425-two-priorities/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c122-kdefaults-t425-above-200"
+case = "controls/c122-kdefaults-t425-above-200/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1020-listoff-t356-make"
+case = "controls/c1020-listoff-t356-make/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1263-kdt764fix-t764-evaluated-update"
+case = "controls/c1263-kdt764fix-t764-evaluated-update/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c1245-kdlist-t356-make-updateall-fill-values"
+case = "controls/c1245-kdlist-t356-make-updateall-fill-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c304-bytesslice-t179-memset-bounds"
+case = "controls/c304-bytesslice-t179-memset-bounds/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c545-bytes3-t461-latin1"
+case = "controls/c545-bytes3-t461-latin1/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c801-minthooks-updatemint-host"
+case = "controls/c801-minthooks-updatemint-host/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c803-minthooks-replaceatmint-host"
+case = "controls/c803-minthooks-replaceatmint-host/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c4866-kundech-bytes-concat-length-reverse-substr-update"
+case = "controls/c4866-kundech-bytes-concat-length-reverse-substr-update/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c5342-kdc1345-t836c-t397-decided-replaceat-unnamed-unread"
+case = "controls/c5342-kdc1345-t836c-t397-decided-replaceat-unnamed-unread/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c7824-hooks5-pad-enough"
+case = "controls/c7824-hooks5-pad-enough/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c202-strslice-t174-ord-no-value"
+case = "controls/c202-strslice-t174-ord-no-value/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c203-strslice-t175-replace-no-value"
+case = "controls/c203-strslice-t175-replace-no-value/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c205-strslice-t171-substr-empty"
+case = "controls/c205-strslice-t171-substr-empty/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c206-strslice-t172-find-past"
+case = "controls/c206-strslice-t172-find-past/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c268-strslice-findchar-neg"
+case = "controls/c268-strslice-findchar-neg/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c271-strslice-rfindchar-neg"
+case = "controls/c271-strslice-rfindchar-neg/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c277-strslice-t466-int2string-zeros"
+case = "controls/c277-strslice-t466-int2string-zeros/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c2162-hookpins-t33-string-compare"
+case = "controls/c2162-hookpins-t33-string-compare/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c7788-hostsize2-float-scale"
+case = "controls/c7788-hostsize2-float-scale/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c762-kdfloat6-t144-infinity-ends"
+case = "controls/c762-kdfloat6-t144-infinity-ends/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c810-kdfloat7-t143-infinity-rest"
+case = "controls/c810-kdfloat7-t143-infinity-rest/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4268-floatround-cos-one"
+case = "controls/c4268-floatround-cos-one/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4753-floatsup7-tan-one"
+case = "controls/c4753-floatsup7-tan-one/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4754-floatsup7-asin-one"
+case = "controls/c4754-floatsup7-asin-one/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4755-floatsup7-acos-minus-one"
+case = "controls/c4755-floatsup7-acos-minus-one/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c8046-ctlland-t90-nan-literal-sign-rest-taken"
+case = "controls/c8046-ctlland-t90-nan-literal-sign-rest-taken/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c12473-float-atan-near-midpoint"
+case = "controls/c12473-float-atan-near-midpoint/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c1408-rangebuf-t717-update-improper"
+case = "controls/c1408-rangebuf-t717-update-improper/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c340-mintslice-values"
+case = "controls/c340-mintslice-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c343-mintslice-t441-div-zero"
+case = "controls/c343-mintslice-t441-div-zero/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c1581-mintwidth-instance-two-params"
+case = "controls/c1581-mintwidth-instance-two-params/kore-k.toml"
+
+[[smoke]]
+name = "hook-io-c1120-world-t787-io-rest"
+case = "controls/c1120-world-t787-io-rest/kore-k.toml"
+
+[[smoke]]
+name = "hook-io-c1300-world-t787-io-hookless-results"
+case = "controls/c1300-world-t787-io-hookless-results/kore-k.toml"
+
+[[smoke]]
+name = "hook-io-c4000-hook-t524-log-string-rest"
+case = "controls/c4000-hook-t524-log-string-rest/kore-k.toml"
+
+[[smoke]]
+name = "hook-io-c4582-njcount-io-no-error-form"
+case = "controls/c4582-njcount-io-no-error-form/kore-k.toml"
+
+[[smoke]]
+name = "hook-keq-c4686-keqread-t193-kne-ground-true"
+case = "controls/c4686-keqread-t193-kne-ground-true/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1904-kdlistpat-t38-list-head-beside-frame"
+case = "controls/c1904-kdlistpat-t38-list-head-beside-frame/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1905-kdlistpat-t38-list-tail-beside-frame"
+case = "controls/c1905-kdlistpat-t38-list-tail-beside-frame/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1906-kdlistpat-t38-list-empty-frame"
+case = "controls/c1906-kdlistpat-t38-list-empty-frame/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1907-kdlistpat-t38-list-no-frame-same-length"
+case = "controls/c1907-kdlistpat-t38-list-no-frame-same-length/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1909-kdlistpat-t38-list-two-frames"
+case = "controls/c1909-kdlistpat-t38-list-two-frames/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1912-kdlistpat-t38-list-frame-two-items"
+case = "controls/c1912-kdlistpat-t38-list-frame-two-items/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c6908-eqprio2-two-splits-equality-withdrawn"
+case = "controls/c6908-eqprio2-two-splits-equality-withdrawn/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c11733-premise-collection-frame-below-one-way"
+case = "controls/c11733-premise-collection-frame-below-one-way/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c8839-normread2-ensures"
+case = "controls/c8839-normread2-ensures/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9480-rewrite-result-ensures-first"
+case = "controls/c9480-rewrite-result-ensures-first/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9481-rewrite-result-ensures-last"
+case = "controls/c9481-rewrite-result-ensures-last/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9482-rewrite-result-false-ensures-first"
+case = "controls/c9482-rewrite-result-false-ensures-first/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9483-rewrite-result-false-ensures-last"
+case = "controls/c9483-rewrite-result-false-ensures-last/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c12469-float-root-fifth-of-two-to-twenty"
+case = "controls/c12469-float-root-fifth-of-two-to-twenty/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c680-sortvar-rule-instance"
+case = "controls/c680-sortvar-rule-instance/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c681-sortvar-rule-no-instance"
+case = "controls/c681-sortvar-rule-no-instance/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5416-parprobe-nojunk-sort-arg-instance-nomodel"
+case = "controls/c5416-parprobe-nojunk-sort-arg-instance-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "hook-map-c7894-collwrite5-map-values"
+case = "controls/c7894-collwrite5-map-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c2061-string-floatformat-t472-own-precision"
+case = "controls/c2061-string-floatformat-t472-own-precision/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c1001-float-integral-max-min-root"
+case = "controls/c1001-float-integral-max-min-root/kore-k.toml"
+
+[[smoke]]
+name = "run-explicit-c9856-held-class-terminating-first"
+case = "controls/c9856-held-class-terminating-first/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "hook-float-c1003-float-atan2-order"
+case = "controls/c1003-float-atan2-order/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9424-thin-nan-guard"
+case = "controls/c9424-thin-nan-guard/kore-k.toml"
+
+[[smoke]]
+name = "hook-keq-c8761-host-ite-other-image"
+case = "controls/c8761-host-ite-other-image/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c12507-range-element-apart-from-unit"
+case = "controls/c12507-range-element-apart-from-unit/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c4591-njalone-apart-forall-nomodel"
+case = "controls/c4591-njalone-apart-forall-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5317-t842w-odd-cycle-apart-nomodel"
+case = "controls/c5317-t842w-odd-cycle-apart-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9547-simplification-false-claim-beside-definition"
+case = "controls/c9547-simplification-false-claim-beside-definition/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c5850-boundalias2-t207-held-open-cell-set-idem"
+case = "controls/c5850-boundalias2-t207-held-open-cell-set-idem/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c775-strslice-t466-string2base-off-digits"
+case = "controls/c775-strslice-t466-string2base-off-digits/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4265-floatround-log-two"
+case = "controls/c4265-floatround-log-two/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c1793-kdt806-t806-element-non-int-upper"
+case = "controls/c1793-kdt806-t806-element-non-int-upper/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c326-floatslice-host-values"
+case = "controls/c326-floatslice-host-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c1242-kdlist-t456-get-off-list"
+case = "controls/c1242-kdlist-t456-get-off-list/kore-k.toml"
+
+[[smoke]]
+name = "hook-map-c4860-kundech-map-inclusion-updateall"
+case = "controls/c4860-kundech-map-inclusion-updateall/kore-k.toml"
+
+[[smoke]]
+name = "hook-keq-c1283-iteinst-kequal-equations-at-instance-explicit"
+case = "controls/c1283-iteinst-kequal-equations-at-instance/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "hook-float-c9768-hostsize3-float-overflow-thin-format"
+case = "controls/c9768-hostsize3-float-overflow-thin-format/kore-k.toml"
+
+[[smoke]]
+name = "undetermined-c9306-r13det-width"
+case = "controls/c9306-r13det-width/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9858-held-value-over-premise-stop-a"
+case = "controls/c9858-held-value-over-premise-stop-a/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c8804-normread-coll-04-a"
+case = "controls/c8804-normread-coll-04-a/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c264-strslice-t176-replaceall-empty"
+case = "controls/c264-strslice-t176-replaceall-empty/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4270-floatround-atan2-one-one"
+case = "controls/c4270-floatround-atan2-one-one/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1266-kreadctor3-t12-ctor-equation-value"
+case = "controls/c1266-kreadctor3-t12-ctor-equation-value/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c3934-floatnan3-rem-nan-operand"
+case = "controls/c3934-floatnan3-rem-nan-operand/kore-k.toml"
+
+[[smoke]]
+name = "undetermined-c10151-t31-div-zero-absent-sentence-held-applied"
+case = "controls/c10151-t31-div-zero-absent-sentence-held-applied/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c5665-n1b-infinite-dividend-two-formats"
+case = "controls/c5665-n1b-infinite-dividend-two-formats/kore-k.toml"
+
+[[smoke]]
+name = "hook-int-c47-h2-int-div-negative"
+case = "controls/c47-h2-int-div-negative/kore-k.toml"
+
+[[smoke]]
+name = "unwritable-c7000-survmiss-t356-make-in-range-after-step"
+case = "controls/c7000-survmiss-t356-make-in-range-after-step/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c1700-r51a-t717-remove-all-improper"
+case = "controls/c1700-r51a-t717-remove-all-improper/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c770-strslice-t466-base2string-values"
+case = "controls/c770-strslice-t466-base2string-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c307-bytesslice-memset-host"
+case = "controls/c307-bytesslice-memset-host/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c6302-survkill-t493-fn-anywhere-unmarked-equation"
+case = "controls/c6302-survkill-t493-fn-anywhere-unmarked-equation/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c2130-choicekeys-t716-unbound-key-apart"
+case = "controls/c2130-choicekeys-t716-unbound-key-apart/kore-k.toml"
+
+[[smoke]]
+name = "hook-int-c851-cases1-t715-int-min-max-abs"
+case = "controls/c851-cases1-t715-int-min-max-abs/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5401-t396nj2-nojunk-fn-diseq-functional-nomodel"
+case = "controls/c5401-t396nj2-nojunk-fn-diseq-functional-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "hook-map-c7893-collwrite5-map-keys-list"
+case = "controls/c7893-collwrite5-map-keys-list/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c5872-strictsweep3-t143-zero-result-sign-held"
+case = "controls/c5872-strictsweep3-t143-zero-result-sign-held/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c7904-collwrite5-list-get-kept"
+case = "controls/c7904-collwrite5-list-get-kept/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c1588-mintwidth-t800-name-only-parts"
+case = "controls/c1588-mintwidth-t800-name-only-parts/kore-k.toml"
+
+[[smoke]]
+name = "hook-map-c7906-collwrite5-map-difference"
+case = "controls/c7906-collwrite5-map-difference/kore-k.toml"
+
+[[smoke]]
+name = "hook-keq-c1290-kdeqoff-hook-eq-false-unapplied"
+case = "controls/c1290-kdeqoff-hook-eq-false-unapplied/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5440-kdhooktotal-t802-chr-surrogate-point-one-value"
+case = "controls/c5440-kdhooktotal-t802-chr-surrogate-point-one-value/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c93-alias-capture-unread"
+case = "controls/c93-alias-capture-unread/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c7504-collwrite-t356-fill-held-copies"
+case = "controls/c7504-collwrite-t356-fill-held-copies/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c275-strslice-t245-rfindchar-length"
+case = "controls/c275-strslice-t245-rfindchar-length/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c7792-eqprio3-arg-and-below-symbol-nested"
+case = "controls/c7792-eqprio3-arg-and-below-symbol-nested/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4267-floatround-sin-one"
+case = "controls/c4267-floatround-sin-one/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c12306-step-function-variable-unstated-meet"
+case = "controls/c12306-step-function-variable-unstated-meet/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c5644-n2gap-lengthmint-parametric"
+case = "controls/c5644-n2gap-lengthmint-parametric/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c4080-param7-t823-census-no-claim"
+case = "controls/c4080-param7-t823-census-no-claim/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c3939-floatnan4-pow-nan-unit-pair"
+case = "controls/c3939-floatnan4-pow-nan-unit-pair/kore-k.toml"
+
+[[smoke]]
+name = "hook-set-c5720-feed1-t503-union-rule-rhs"
+case = "controls/c5720-feed1-t503-union-rule-rhs/kore-k.toml"
+
+[[smoke]]
+name = "hook-mint-c3597-param3-t456-size-mint-plain"
+case = "controls/c3597-param3-t456-size-mint-plain/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1983-kdcollset-t38-set-two-frames"
+case = "controls/c1983-kdcollset-t38-set-two-frames/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c1243-kdlist-t456-update-off-list"
+case = "controls/c1243-kdlist-t456-update-off-list/kore-k.toml"
+
+[[smoke]]
+name = "hook-int-c43-h1-t452-negative"
+case = "controls/c43-h1-t452-negative/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9477-rule-wrapped-fact-last"
+case = "controls/c9477-rule-wrapped-fact-last/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9476-rule-wrapped-fact-first"
+case = "controls/c9476-rule-wrapped-fact-first/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9469-ranked-equation-conclusion-wrapped-fact-last"
+case = "controls/c9469-ranked-equation-conclusion-wrapped-fact-last/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9468-ranked-equation-conclusion-wrapped-fact-first"
+case = "controls/c9468-ranked-equation-conclusion-wrapped-fact-first/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9848-representative-cover-pattern-pair-commuted"
+case = "controls/c9848-representative-cover-pattern-pair-commuted/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9846-representative-cover-pattern-pair"
+case = "controls/c9846-representative-cover-pattern-pair/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c11705-premise-in-element-second-exists"
+case = "controls/c11705-premise-in-element-second-exists/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c11704-premise-in-element-first-exists"
+case = "controls/c11704-premise-in-element-first-exists/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c11741-premise-derived-from-replaced-b"
+case = "controls/c11741-premise-derived-from-replaced-b/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c11740-premise-derived-from-replaced-a"
+case = "controls/c11740-premise-derived-from-replaced-a/kore-k.toml"
+
+[[smoke]]
+name = "hook-keq-c7749-naming-r4name06-ite-literal-escaped"
+case = "controls/c7749-naming-r4name06-ite-literal-escaped/kore-k.toml"
+
+[[smoke]]
+name = "hook-keq-c7748-naming-r4name06-ite-literal-plain"
+case = "controls/c7748-naming-r4name06-ite-literal-plain/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c12408-attr-form-anywhere-payload"
+case = "controls/c12408-attr-form-anywhere-payload/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c12406-attr-form-rule-marks-twin"
+case = "controls/c12406-attr-form-rule-marks-twin/kore-k.toml"
+
+[[smoke]]
+name = "undetermined-c11469-width-injective-payload"
+case = "controls/c11469-width-injective-payload/kore-k.toml"
+
+[[smoke]]
+name = "undetermined-c11470-width-injective-payload-twin"
+case = "controls/c11470-width-injective-payload-twin/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c12701-onevalue-written-twice-in-or"
+case = "controls/c12701-onevalue-written-twice-in-or/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c12700-onevalue-written-once"
+case = "controls/c12700-onevalue-written-once/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c12888-axiom-or-bottom-bottom-nomodel"
+case = "controls/c12888-axiom-or-bottom-bottom-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "refuse-c3507-alias-literal-body"
+case = "controls/c3507-alias-literal-body/kore-k.toml"
+
+[[smoke]]
+name = "hook-json-c4177-kdjsonk-t838-escapes"
+case = "controls/c4177-kdjsonk-t838-escapes/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c1336-float-round-t142-tie"
+case = "controls/c1336-float-round-t142-tie/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c2523-floatzero-t143-round-zero"
+case = "controls/c2523-floatzero-t143-round-zero/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c1333-float-minvalue-t525-p1x1"
+case = "controls/c1333-float-minvalue-t525-p1x1/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c4550-floatsup4-t809-rem-zero-result-negative"
+case = "controls/c4550-floatsup4-t809-rem-zero-result-negative/kore-k.toml"
+
+[[smoke]]
+name = "hook-float-c1786-kdfollowd-t143-neg-nan-compare"
+case = "controls/c1786-kdfollowd-t143-neg-nan-compare/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c1406-rangebuf-t565-update"
+case = "controls/c1406-rangebuf-t565-update/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "hook-rangemap-c1412-range4-rangemap-two-maps"
+case = "controls/c1412-range4-rangemap-two-maps/kore-k.toml"
+
+[[smoke]]
+name = "hook-json-c4174-kdjsonk-t838-leading-zero"
+case = "controls/c4174-kdjsonk-t838-leading-zero/kore-k.toml"
+
+[[smoke]]
+name = "hook-json-c4173-kdjsonk-t838-one-value"
+case = "controls/c4173-kdjsonk-t838-one-value/kore-k.toml"
+
+[[smoke]]
+name = "hook-json-c1781-jsonk-t790-kywd-renamed"
+case = "controls/c1781-jsonk-t790-kywd-renamed/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c873-cases2-t721-bytes2int-nonempty"
+case = "controls/c873-cases2-t721-bytes2int-nonempty/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c805-minthooks-padrightmint-host"
+case = "controls/c805-minthooks-padrightmint-host/kore-k.toml"
+
+[[smoke]]
+name = "hook-list-c970-cases4-t791-list-get-in-range"
+case = "controls/c970-cases4-t791-list-get-in-range/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-explicit-c9483-rewrite-result-false-ensures-last"
+case = "controls/c9483-rewrite-result-false-ensures-last/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-explicit-c1900-kdcoll-t38-elem-beside-frame"
+case = "controls/c1900-kdcoll-t38-elem-beside-frame/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-default-c1731-kdv4-t409-plus-numeral"
+case = "controls/c1731-kdv4-t409-plus-numeral/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9553-rule-as-over-injection"
+case = "controls/c9553-rule-as-over-injection/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c712-req-judged-after-empty"
+case = "controls/c712-req-judged-after-empty/kore-k.t03-applied-rule-blocks.undefined-rhs-does-not-block.toml"
+
+[[smoke]]
+name = "open-c172-nomodel-t409-pair-explicit"
+case = "controls/c172-nomodel-t409-pair/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "hook-json-c4175-kdjsonk-t838-fraction-exponent"
+case = "controls/c4175-kdjsonk-t838-fraction-exponent/kore-k.toml"

@@ -1,0 +1,4 @@
+[]
+module M
+axiom{S} "\x4" []
+endmodule []

@@ -1,0 +1,229 @@
+import ast::{KoreApp, KoreModule, KorePattern, KoreSentence};
+
+pub const T492: Str = "kk:t492-raw-non-ascii-literal";
+
+pub const T807: Str = "kk:t807-string-literal-control-character";
+
+pub const FAULT_NONE: Int = 0;
+
+pub const FAULT_CONTROL: Int = 1;
+
+pub const FAULT_NON_ASCII: Int = 2;
+
+pub fn worst(a: Int, b: Int) -> Int {
+    if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+#[decreases(Str::len(s) - i)]
+fn raw_fault_from(s: Str, i: U64, acc: Int) -> Int {
+    let n = Str::len(s);
+    if i >= n || acc == FAULT_NON_ASCII {
+        acc
+    } else {
+        let f0 = match Str::byte_at(s, i) {
+            Option::Some(b) => if b >= 128 {
+                FAULT_NON_ASCII
+            } else if b < 32 || b == 127 {
+                FAULT_CONTROL
+            } else {
+                FAULT_NONE
+            },
+            Option::None => FAULT_NONE,
+        };
+        let f1 = match Str::byte_at(s, i + 1) {
+            Option::Some(b) => if b >= 128 {
+                FAULT_NON_ASCII
+            } else if b < 32 || b == 127 {
+                FAULT_CONTROL
+            } else {
+                FAULT_NONE
+            },
+            Option::None => FAULT_NONE,
+        };
+        let f2 = match Str::byte_at(s, i + 2) {
+            Option::Some(b) => if b >= 128 {
+                FAULT_NON_ASCII
+            } else if b < 32 || b == 127 {
+                FAULT_CONTROL
+            } else {
+                FAULT_NONE
+            },
+            Option::None => FAULT_NONE,
+        };
+        let f3 = match Str::byte_at(s, i + 3) {
+            Option::Some(b) => if b >= 128 {
+                FAULT_NON_ASCII
+            } else if b < 32 || b == 127 {
+                FAULT_CONTROL
+            } else {
+                FAULT_NONE
+            },
+            Option::None => FAULT_NONE,
+        };
+        let f4 = match Str::byte_at(s, i + 4) {
+            Option::Some(b) => if b >= 128 {
+                FAULT_NON_ASCII
+            } else if b < 32 || b == 127 {
+                FAULT_CONTROL
+            } else {
+                FAULT_NONE
+            },
+            Option::None => FAULT_NONE,
+        };
+        let f5 = match Str::byte_at(s, i + 5) {
+            Option::Some(b) => if b >= 128 {
+                FAULT_NON_ASCII
+            } else if b < 32 || b == 127 {
+                FAULT_CONTROL
+            } else {
+                FAULT_NONE
+            },
+            Option::None => FAULT_NONE,
+        };
+        let f6 = match Str::byte_at(s, i + 6) {
+            Option::Some(b) => if b >= 128 {
+                FAULT_NON_ASCII
+            } else if b < 32 || b == 127 {
+                FAULT_CONTROL
+            } else {
+                FAULT_NONE
+            },
+            Option::None => FAULT_NONE,
+        };
+        let f7 = match Str::byte_at(s, i + 7) {
+            Option::Some(b) => if b >= 128 {
+                FAULT_NON_ASCII
+            } else if b < 32 || b == 127 {
+                FAULT_CONTROL
+            } else {
+                FAULT_NONE
+            },
+            Option::None => FAULT_NONE,
+        };
+        let g0 = if f0 >= f1 {
+            f0
+        } else {
+            f1
+        };
+        let g1 = if f2 >= f3 {
+            f2
+        } else {
+            f3
+        };
+        let g2 = if f4 >= f5 {
+            f4
+        } else {
+            f5
+        };
+        let g3 = if f6 >= f7 {
+            f6
+        } else {
+            f7
+        };
+        let h0 = if g0 >= g1 {
+            g0
+        } else {
+            g1
+        };
+        let h1 = if g2 >= g3 {
+            g2
+        } else {
+            g3
+        };
+        let chunk = if h0 >= h1 {
+            h0
+        } else {
+            h1
+        };
+        let next = if n - i <= 8 {
+            n
+        } else {
+            i + 8
+        };
+        raw_fault_from(s, next, worst(acc, chunk))
+    }
+}
+
+pub fn raw_fault(raw: Str) -> Int {
+    raw_fault_from(raw, 0, FAULT_NONE)
+}
+
+partial fn pats_fault(ps: List<KorePattern>) -> Int {
+    List::fold(ps, FAULT_NONE, |acc, p| worst(acc, pat_fault(p)))
+}
+
+pub partial fn app_fault(a: KoreApp) -> Int {
+    match a {
+        KoreApp::App(_, _, ps) => pats_fault(ps),
+    }
+}
+
+pub fn attrs_fault(attrs: List<KoreApp>) -> Int {
+    List::fold(attrs, FAULT_NONE, |acc, a| worst(acc, app_fault(a)))
+}
+
+pub partial fn pat_fault(p: KorePattern) -> Int {
+    match p {
+        KorePattern::ElemVar(_) => FAULT_NONE,
+        KorePattern::SetVar(_) => FAULT_NONE,
+        KorePattern::App(a) => app_fault(a),
+        KorePattern::StrLit(s) => raw_fault(s),
+        KorePattern::Top(_) => FAULT_NONE,
+        KorePattern::Bottom(_) => FAULT_NONE,
+        KorePattern::Not(_, x) => pat_fault(x),
+        KorePattern::And(_, xs) => pats_fault(xs),
+        KorePattern::Or(_, xs) => pats_fault(xs),
+        KorePattern::Implies(_, x, y) => worst(pat_fault(x), pat_fault(y)),
+        KorePattern::Iff(_, x, y) => worst(pat_fault(x), pat_fault(y)),
+        KorePattern::Exists(_, _, x) => pat_fault(x),
+        KorePattern::Forall(_, _, x) => pat_fault(x),
+        KorePattern::Mu(_, x) => pat_fault(x),
+        KorePattern::Nu(_, x) => pat_fault(x),
+        KorePattern::Ceil(_, _, x) => pat_fault(x),
+        KorePattern::Floor(_, _, x) => pat_fault(x),
+        KorePattern::Equals(_, _, x, y) => worst(pat_fault(x), pat_fault(y)),
+        KorePattern::In(_, _, x, y) => worst(pat_fault(x), pat_fault(y)),
+        KorePattern::Next(_, x) => pat_fault(x),
+        KorePattern::Rewrites(_, x, y) => worst(pat_fault(x), pat_fault(y)),
+        KorePattern::Dv(_, v) => raw_fault(v),
+        KorePattern::LeftAssoc(a) => app_fault(a),
+        KorePattern::RightAssoc(a) => app_fault(a),
+    }
+}
+
+pub fn sentence_fault(s: KoreSentence) -> Int {
+    match s {
+        KoreSentence::Import(_, attrs) => attrs_fault(attrs),
+        KoreSentence::SortDecl(_, _, attrs) => attrs_fault(attrs),
+        KoreSentence::HookedSortDecl(_, _, attrs) => attrs_fault(attrs),
+        KoreSentence::SymbolDecl(_, _, _, attrs) => attrs_fault(attrs),
+        KoreSentence::HookedSymbolDecl(_, _, _, attrs) => attrs_fault(attrs),
+        KoreSentence::AliasDecl(_, _, _, l, p, attrs) => worst(worst(app_fault(l), pat_fault(p)), attrs_fault(attrs)),
+        KoreSentence::Axiom(_, p, attrs) => worst(pat_fault(p), attrs_fault(attrs)),
+        KoreSentence::Claim(_, p, attrs) => worst(pat_fault(p), attrs_fault(attrs)),
+    }
+}
+
+pub fn module_fault(m: KoreModule) -> Int {
+    match m {
+        KoreModule::Module(_, ss, attrs) => List::fold(ss, attrs_fault(attrs), |acc, s| worst(acc, sentence_fault(s))),
+    }
+}
+
+pub fn definition_fault(attrs: List<KoreApp>, mods: List<KoreModule>) -> Int {
+    List::fold(mods, attrs_fault(attrs), |acc, m| worst(acc, module_fault(m)))
+}
+
+pub fn fault_code(fault: Int) -> Option<Str> {
+    if fault == FAULT_NON_ASCII {
+        Option::Some(T492)
+    } else if fault == FAULT_CONTROL {
+        Option::Some(T807)
+    } else {
+        Option::None
+    }
+}

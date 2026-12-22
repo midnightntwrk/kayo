@@ -1,0 +1,4 @@
+[]
+module M
+axiom{S} \mu{}(X:S, X:S) []
+endmodule []

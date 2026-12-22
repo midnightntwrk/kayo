@@ -1,0 +1,9 @@
+[]
+module M
+  sort sorts{} []
+  sort module-x{} []
+  sort endmodule'{} []
+  sort hooked{} []
+  sort hooked-sorts{} []
+  sort axioms{} []
+endmodule []

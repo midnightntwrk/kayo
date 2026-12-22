@@ -1,0 +1,22 @@
+#run S2-INJECTIVITY-TAUTOLOGY #default () {
+Lblgo{}()
+}
+[]
+module S2-INJECTIVITY-TAUTOLOGY
+  sort SortS{} []
+  sort SortK{} []
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbldone{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbla{}() : SortK{} []
+  symbol Lblb{}() : SortK{} []
+  symbol Lblf{}(SortK{}) : SortK{} [function{}()]
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, Lbldone{}())) []
+  axiom{R} \exists{R}(V:SortK{}, \equals{SortK{}, R}(V:SortK{}, Lbla{}())) []
+  axiom{R} \exists{R}(V:SortK{}, \equals{SortK{}, R}(V:SortK{}, Lblb{}())) []
+  axiom{} \not{SortK{}}(\and{SortK{}}(Lbla{}(), Lblb{}())) []
+  axiom{R} \exists{R}(V:SortK{}, \equals{SortK{}, R}(V:SortK{}, Lblf{}(X:SortK{}))) []
+  axiom{} \implies{SortK{}}(\and{SortK{}}(Lblf{}(X:SortK{}), Lblf{}(Y:SortK{})), Lblf{}(X:SortK{})) []
+  axiom{R} \equals{SortK{}, R}(Lblf{}(Lbla{}()), Lblf{}(Lblb{}())) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lbldone{}()) []
+endmodule []

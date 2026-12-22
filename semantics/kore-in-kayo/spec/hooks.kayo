@@ -1,0 +1,171 @@
+import ast::{KoreApp, KoreEnd, KorePattern, KoreSort};
+import signature::{SymInfo, lit_body, subst_sort};
+import theory::{Theory};
+import values::{held, holds_array, same_value, surely_valued};
+import builtins_scalar::{HookResult, call_hook, encode, signature_passes};
+import builtins_int::{HVal, bool_literal};
+import builtins_coll::{CollOut, coll_hook, is_coll_key};
+import builtins_mint::{is_word_key, word_hook};
+import builtins_json::{JwOut};
+import builtins_world::{jw_hook};
+import hook_views::{jw_key};
+import builtins_float::{FloatOut, float_hook, is_float_key};
+import builtins_rangemap::{RangeOut, range_hook};
+
+pub const T764: Str = "kk:t764-array-sort";
+
+pub enum HookOut {
+    Value(KorePattern),
+    Raw,
+    Undefined,
+    Unknown,
+    Stop(KoreEnd),
+}
+
+fn from_scalar(r: HookResult) -> HookOut {
+    match r {
+        HookResult::Value(p) => HookOut::Value(p),
+        HookResult::Undefined => HookOut::Undefined,
+        HookResult::Held => HookOut::Stop(KoreEnd::Unsupported("held-dv")),
+        HookResult::Unimplemented => HookOut::Unknown,
+        HookResult::Unsupported(t) => if t == "add-arg" || t == "hook-arg" {
+            HookOut::Unknown
+        } else {
+            HookOut::Stop(KoreEnd::Unsupported(t))
+        },
+    }
+}
+
+fn bool_arg(th: Theory, p: KorePattern) -> Option<Bool> {
+    match p {
+        KorePattern::Dv(KoreSort::App(n, []), raw) => if Map::get(th.sort_hooks, n) == Option::Some("BOOL.Bool") {
+            bool_literal(lit_body(raw))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn kequal(th: Theory, key: Str, f: Str, args: List<KorePattern>) -> HookOut {
+    match Map::get(th.syms, f) {
+        Option::None => HookOut::Unknown,
+        Option::Some(info) => if !signature_passes(th.sort_hooks, info, key) {
+            HookOut::Stop(KoreEnd::Unsupported("hook"))
+        } else {
+            match (info, args) {
+                (SymInfo::Sym(_, _, r), [a, b]) => match same_value(th, a, b) {
+                    Option::Some(same) => HookOut::Value(encode(r, HVal::B(same == (key == "KEQUAL.eq")))),
+                    Option::None => if holds_array(th, a) && holds_array(th, b) {
+                        match Map::get(th.readings, "array-value-identity") {
+                            Option::None => HookOut::Stop(KoreEnd::Open([T764])),
+                            Option::Some(r) => if r == "rest" {
+                                HookOut::Raw
+                            } else {
+                                HookOut::Unknown
+                            },
+                        }
+                    } else {
+                        HookOut::Unknown
+                    },
+                },
+                _ => HookOut::Unknown,
+            }
+        },
+    }
+}
+
+fn ite(th: Theory, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
+    match (Map::get(th.syms, f), args) {
+        (Option::Some(SymInfo::Sym(ps, [c, x, y], r)), [k, a, b]) => {
+            let ok = Map::get(th.sort_hooks, match c {
+                KoreSort::App(n, []) => n,
+                _ => "",
+            }) == Option::Some("BOOL.Bool") && subst_sort(ps, ss, x) == subst_sort(ps, ss, r) && subst_sort(ps, ss, y) == subst_sort(ps, ss, r);
+            let library = match ps {
+                [p] => x == KoreSort::Var(p) && y == x && r == x,
+                _ => false,
+            };
+            if !ok {
+                HookOut::Stop(KoreEnd::Unsupported("hook"))
+            } else if !library && Map::get(th.readings, "hook-at-declared-sort") != Option::Some("hook-carries") {
+                HookOut::Stop(KoreEnd::Unsupported("reading:hook-at-declared-sort"))
+            } else {
+                match bool_arg(th, k) {
+                    Option::Some(t) => if t {
+                        HookOut::Value(a)
+                    } else {
+                        HookOut::Value(b)
+                    },
+                    Option::None => HookOut::Unknown,
+                }
+            }
+        },
+        _ => HookOut::Unknown,
+    }
+}
+
+fn answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
+    if List::fold(args, false, |acc, a| acc || held(th, a)) {
+        HookOut::Stop(KoreEnd::Unsupported("held-dv"))
+    } else if key == "KEQUAL.eq" || key == "KEQUAL.ne" || key == "KEQUAL.ite" {
+        if !List::fold(args, true, |acc, a| acc && surely_valued(th, a)) {
+            HookOut::Unknown
+        } else if key == "KEQUAL.ite" {
+            ite(th, f, ss, args)
+        } else {
+            kequal(th, key, f, args)
+        }
+    } else if is_word_key(key) || is_coll_key(key) {
+        let out = if is_word_key(key) {
+            word_hook(th, key, f, ss, args)
+        } else {
+            coll_hook(th, key, f, args)
+        };
+        match out {
+            CollOut::Val(v) => HookOut::Value(v),
+            CollOut::NoVal => HookOut::Undefined,
+            CollOut::Stuck => HookOut::Unknown,
+            CollOut::Halt(e) => HookOut::Stop(e),
+        }
+    } else if jw_key(key) {
+        match jw_hook(th, key, f, ss, args) {
+            JwOut::Val(v) => HookOut::Value(v),
+            JwOut::Itself(_) => HookOut::Value(KorePattern::App(KoreApp::App(f, ss, args))),
+            JwOut::NoVal => HookOut::Undefined,
+            JwOut::Unknown => HookOut::Unknown,
+            JwOut::Halt(e) => HookOut::Stop(e),
+        }
+    } else if is_float_key(key) {
+        match float_hook(th, key, f, ss, args) {
+            FloatOut::Val(v) => HookOut::Value(v),
+            FloatOut::NoVal => HookOut::Undefined,
+            FloatOut::Unknown => HookOut::Unknown,
+            FloatOut::Halt(e) => HookOut::Stop(e),
+        }
+    } else if Str::starts_with(key, "RANGEMAP.") {
+        match range_hook(th, key, f, args) {
+            RangeOut::Val(v) => HookOut::Value(v),
+            RangeOut::NoVal => HookOut::Undefined,
+            RangeOut::Stuck => HookOut::Unknown,
+        }
+    } else {
+        from_scalar(call_hook(th.syms, th.funcs, th.hooks, th.sort_hooks, th.readings, key, f, ss, args))
+    }
+}
+
+pub fn dispatch(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
+    {
+        match answer(th, key, f, ss, args) {
+            HookOut::Unknown => HookOut::Unknown,
+            HookOut::Stop(e) => HookOut::Stop(e),
+            HookOut::Raw => HookOut::Raw,
+            HookOut::Undefined => if Set::contains(th.claimed, f) {
+                HookOut::Stop(KoreEnd::Unsupported("hook-claimed-value"))
+            } else {
+                HookOut::Undefined
+            },
+            HookOut::Value(v) => HookOut::Value(v),
+        }
+    }
+}

@@ -1,0 +1,9 @@
+#run M #explicit () {
+\and{S{}}(X:S{}, @Y:S{}, f{}(X:S{}), "s\x41\u00e9\n", \top{S{}}(), \bottom{S{}}(), \not{S{}}(X:S{}), \or{S{}}(), \implies{S{}}(X:S{}, X:S{}), \iff{S{}}(X:S{}, X:S{}), \exists{S{}}(X:S{}, X:S{}), \forall{S{}}(X:S{}, X:S{}), \mu{}(@Y:S{}, @Y:S{}), \nu{}(@Y:S{}, @Y:S{}), \ceil{S{}, R}(X:S{}), \floor{S{}, R}(X:S{}), \equals{S{}, R}(X:S{}, X:S{}), \in{S{}, R}(X:S{}, X:S{}), \next{S{}}(X:S{}), \rewrites{S{}}(X:S{}, X:S{}), \dv{S{}}("1"), \left-assoc{}(p{}(X:S{}, X:S{}, X:S{})), \right-assoc{}(\p{}(X:S{})))
+}
+[]
+module M
+  sort S{} []
+  symbol f{}(S{}) : S{} []
+  symbol p{}(S{}, S{}) : S{} []
+endmodule []

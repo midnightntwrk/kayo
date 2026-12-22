@@ -1,0 +1,8 @@
+[]
+module M
+  symbol \andy{}() : S{} []
+  symbol \top-x{}() : S{} []
+  symbol \left-assoc'{}() : S{} []
+  symbol \d{}() : S{} []
+  sort S{} []
+endmodule []

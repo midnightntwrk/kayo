@@ -1,0 +1,8 @@
+#run M #default ("dv-outside-domain" = "no-sentence", "dv-outside-domain" = "no-sentence") {
+c{}()
+}
+[]
+module M
+  sort S{} []
+  symbol c{}() : S{} [constructor{}()]
+endmodule []

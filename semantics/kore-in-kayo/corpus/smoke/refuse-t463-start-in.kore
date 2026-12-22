@@ -1,0 +1,4 @@
+#run M #default () { \in{U{}, U{}}(X:U{}, X:U{}) }
+[]
+module M
+endmodule []
