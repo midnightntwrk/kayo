@@ -13,7 +13,12 @@
 //!   (no user-defined `opaque`, `partial`, `unsafe`, or `KoreLean` imports in user proof packages).
 
 mod inputs;
+mod refine;
 pub use inputs::package_digest;
+pub use refine::{
+    PremiseStatus, RefineVerdict, build_v2_modules, lint_v2_package, raw_refine_comparator,
+    six_tuple_from_export, verify_refine_challenge,
+};
 
 use super::TOOLCHAIN;
 use crate::lang::cache::{

@@ -8,13 +8,17 @@ pub mod audit;
 pub mod certify;
 pub mod meta;
 pub mod obligations;
+pub mod stmt_digest;
 pub mod trace_val;
+pub mod v2;
 pub use certify::certify;
+pub use stmt_digest::{ExportDigests, ExportIndex, compute_export_digests};
 pub use meta::{MetaConfig, MetaKind, MetaModule, MetaVerdict, emit_meta, emit_meta_module};
 pub use trace_val::{
     TraceValidationReport, assert_false_law_unprovable_in_lean, emit_trace_validation_module,
     validate_core_eval_trace_in_lean,
 };
+mod cdc;
 mod data;
 mod direct;
 mod expr;

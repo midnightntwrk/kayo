@@ -130,6 +130,7 @@ tool_deps! {
     Z3QueryOutcomeKey<'_> => |_| ToolDeps::Z3;
     Z3LawVerdictKey<'_> => |_| ToolDeps::Z3;
     Z3RuleWindowKey<'_> => |_| ToolDeps::Z3;
+    LeanRefineVerdictKey<'_> => |_| ToolDeps::LEAN;
 }
 
 impl ToolDependent for OutcomeBatchKey<'_> {
@@ -1083,6 +1084,220 @@ impl Z3RuleWindowKey<'_> {
                 &self.encoding_version.to_le_bytes(),
                 &self.resource_limit.to_le_bytes(),
             ],
+        )
+    }
+}
+
+/// Frozen 6-tuple of a refinement or law verdict:
+/// `(stmt_digest, subject_bound(Impl), subject_bound(Spec), ToolchainId, comparator_cfg,
+/// dep_manifest)`.
+///
+/// A proof-only submission is accepted only when the trusted harness recomputes an identical
+/// tuple. [`FrozenSixTuple::judge_key`] omits `dep_manifest_digest`, so a `kayo.lock` or Lake
+/// manifest change that leaves every pin unchanged reuses the verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct FrozenSixTuple {
+    /// Statement digest of the frozen challenge cone.
+    pub stmt_digest: ContentDigest,
+    /// Subject-bound digest of the implementation side.
+    pub subject_bound_impl: ContentDigest,
+    /// Subject-bound digest of the specification side.
+    pub subject_bound_spec: ContentDigest,
+    /// Toolchain identity digest.
+    pub toolchain_id: ContentDigest,
+    /// Comparator configuration digest.
+    pub comparator_cfg_digest: ContentDigest,
+    /// Dependency manifest digest.
+    pub dep_manifest_digest: ContentDigest,
+}
+
+const SIX_TUPLE_CONTEXT: &str = "kayo/v2/FrozenSixTuple/1";
+const TOOLCHAIN_ID_CONTEXT: &str = "kayo/v2/LeanToolchainId/1";
+const COMPARATOR_CFG_CONTEXT: &str = "kayo/v2/ComparatorCfg/1";
+const DEP_MANIFEST_CONTEXT: &str = "kayo/v2/DepManifest/1";
+
+fn derive(context: &str, parts: &[&[u8]]) -> ContentDigest {
+    let mut hasher = blake3::Hasher::new_derive_key(context);
+    hasher.update(&(parts.len() as u64).to_le_bytes());
+    for part in parts {
+        update_len_prefixed(&mut hasher, part);
+    }
+    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+}
+
+impl FrozenSixTuple {
+    /// Field names in tuple order.
+    pub const FIELDS: [&'static str; 6] = [
+        "stmt_digest",
+        "subject_bound_impl",
+        "subject_bound_spec",
+        "toolchain_id",
+        "comparator_cfg_digest",
+        "dep_manifest_digest",
+    ];
+
+    /// Digests in tuple order.
+    #[must_use]
+    pub const fn digests(&self) -> [ContentDigest; 6] {
+        [
+            self.stmt_digest,
+            self.subject_bound_impl,
+            self.subject_bound_spec,
+            self.toolchain_id,
+            self.comparator_cfg_digest,
+            self.dep_manifest_digest,
+        ]
+    }
+
+    /// Names of the fields that differ from `other`, in tuple order.
+    #[must_use]
+    pub fn drift(&self, other: &Self) -> Vec<&'static str> {
+        Self::FIELDS
+            .iter()
+            .zip(self.digests().iter().zip(other.digests()))
+            .filter(|(_, (a, b))| *a != b)
+            .map(|(name, _)| *name)
+            .collect()
+    }
+
+    /// Digest of the whole tuple.
+    #[must_use]
+    pub fn digest(&self) -> ContentDigest {
+        let digests = self.digests();
+        let parts: Vec<&[u8]> = digests.iter().map(|d| d.as_bytes().as_slice()).collect();
+        derive(SIX_TUPLE_CONTEXT, &parts)
+    }
+
+    /// Toolchain identity: the `lean-toolchain` pin and every replaying tool digest, by name.
+    #[must_use]
+    pub fn toolchain_digest(
+        lean_toolchain: &str,
+        tools: &BTreeMap<String, String>,
+    ) -> ContentDigest {
+        let mut parts: Vec<&[u8]> = vec![lean_toolchain.trim().as_bytes()];
+        for (name, digest) in tools {
+            parts.extend([name.as_bytes(), digest.as_bytes()]);
+        }
+        derive(TOOLCHAIN_ID_CONTEXT, &parts)
+    }
+
+    /// Comparator configuration identity: challenge and solution modules, sorted theorem names,
+    /// sorted permitted axioms and the `--paranoid` and sandbox policy.
+    #[must_use]
+    pub fn comparator_digest(
+        challenge_module: &str,
+        solution_module: &str,
+        theorem_names: &[String],
+        permitted_axioms: &[&str],
+        paranoid: bool,
+        sandboxed: bool,
+    ) -> ContentDigest {
+        let mut theorems: Vec<&str> = theorem_names.iter().map(String::as_str).collect();
+        theorems.sort_unstable();
+        theorems.dedup();
+        let mut axioms = permitted_axioms.to_vec();
+        axioms.sort_unstable();
+        axioms.dedup();
+        let policy = [u8::from(paranoid), u8::from(sandboxed)];
+        let theorem_count = (theorems.len() as u64).to_le_bytes();
+        let mut parts: Vec<&[u8]> = vec![
+            challenge_module.as_bytes(),
+            solution_module.as_bytes(),
+            &policy,
+            &theorem_count,
+        ];
+        parts.extend(theorems.iter().map(|t| t.as_bytes()));
+        parts.extend(axioms.iter().map(|a| a.as_bytes()));
+        derive(COMPARATOR_CFG_CONTEXT, &parts)
+    }
+
+    /// Dependency manifest identity (for example the bytes of `lake-manifest.json` or
+    /// `kayo.lock`).
+    #[must_use]
+    pub fn dep_manifest_digest(manifest: &[u8]) -> ContentDigest {
+        derive(DEP_MANIFEST_CONTEXT, &[manifest])
+    }
+
+    /// Certificate recording this tuple.
+    #[must_use]
+    pub fn to_edge_cert(
+        &self,
+        obligation: kayo_cas_core::v2::ObligationKey,
+        import_pins: Vec<kayo_cas_core::v2::ImportPin>,
+        kernels_passed: Vec<String>,
+        premises: Vec<String>,
+    ) -> kayo_cas_core::v2::EdgeCert {
+        kayo_cas_core::v2::EdgeCert {
+            stmt_digest: self.stmt_digest,
+            subject_bound_impl: self.subject_bound_impl,
+            subject_bound_spec: self.subject_bound_spec,
+            toolchain_id: self.toolchain_id,
+            comparator_cfg_digest: self.comparator_cfg_digest,
+            dep_manifest_digest: self.dep_manifest_digest,
+            obligation,
+            import_pins,
+            kernels_passed,
+            premises,
+        }
+        .canonicalized()
+    }
+
+    /// Tuple recorded by `cert`.
+    #[must_use]
+    pub const fn from_edge_cert(cert: &kayo_cas_core::v2::EdgeCert) -> Self {
+        Self {
+            stmt_digest: cert.stmt_digest,
+            subject_bound_impl: cert.subject_bound_impl,
+            subject_bound_spec: cert.subject_bound_spec,
+            toolchain_id: cert.toolchain_id,
+            comparator_cfg_digest: cert.comparator_cfg_digest,
+            dep_manifest_digest: cert.dep_manifest_digest,
+        }
+    }
+
+    /// Judge memoization key. It never includes `dep_manifest_digest`.
+    #[must_use]
+    pub fn judge_key(
+        &self,
+        obligation: kayo_cas_core::v2::ObligationKey,
+        import_pins: Vec<kayo_cas_core::v2::ImportPin>,
+    ) -> kayo_cas_core::v2::JudgeKey {
+        self.to_edge_cert(obligation, import_pins, Vec::new(), Vec::new())
+            .judge_key()
+    }
+}
+
+/// Cached `lake comparator` verdict of a refinement challenge, keyed by its
+/// [`kayo_cas_core::v2::JudgeKey`] and the Subject-bound digests it was checked against.
+#[derive(Clone, Copy)]
+pub struct LeanRefineVerdictKey<'a> {
+    /// Judge key digest (statement, obligation, pins, toolchain, comparator configuration).
+    pub judge_key: ContentDigest,
+    /// Subject-bound digests of the implementation and specification sides.
+    pub subject_bound: [ContentDigest; 2],
+    /// Discharged sidecar premises, sorted.
+    pub discharged: &'a [String],
+}
+
+impl LeanRefineVerdictKey<'_> {
+    namespace!("lean-refine-verdict", 1);
+
+    /// Encode the judge key, both Subject-bound digests and the discharged premises.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let count = (self.discharged.len() as u64).to_le_bytes();
+        let mut parts: Vec<&[u8]> = vec![
+            self.judge_key.as_bytes(),
+            self.subject_bound[0].as_bytes(),
+            self.subject_bound[1].as_bytes(),
+            &count,
+        ];
+        parts.extend(self.discharged.iter().map(String::as_bytes));
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &parts,
         )
     }
 }

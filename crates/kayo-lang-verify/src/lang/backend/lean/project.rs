@@ -1,6 +1,7 @@
 //! Layout and incremental writes for the modular Lean package. Shared
 //! types and their instances precede the original source import graph.
 
+use super::cdc::{CdcBounds, CdcUnit, cdc_shard_units, unit_digest};
 use super::{
     BackendOutput, CoreProgram, EmittedFile, LangError, LeanBackend, TypeCtx, emit_lean_test_main,
     emit_world, expr::lean_str_lit, prelude,
@@ -88,6 +89,13 @@ const SHARD_THEOREMS: usize = 40;
 /// Largest number of body lines in an unsharded equation module and in one of its shards.
 const SHARD_LINES: usize = 400;
 
+/// Content-defined bounds of independent equation shards (`COH2 H9`).
+const CDC_BOUNDS: CdcBounds = CdcBounds {
+    max_theorems: SHARD_THEOREMS,
+    max_lines: SHARD_LINES,
+    boundary_bits: 2,
+};
+
 /// Equations emitted together for one owner.
 struct EquationUnit {
     body: String,
@@ -109,7 +117,10 @@ fn equation_size(body: &str) -> (usize, usize) {
 /// Partition `units` into shards.
 ///
 /// A unit is never split, so the equations of one mutually recursive group share a shard.
-/// Independent units precede dependent units, and a dependent shard imports every earlier shard.
+/// Independent units are placed by content-defined chunking over their digests
+/// ([`cdc_shard_units`]), so adding or removing one independent unit changes at most two of
+/// their shards.
+/// Dependent units follow in source order, and a dependent shard imports every earlier shard.
 /// The result has one shard when the owner is within both limits or nothing can be separated.
 fn shard_equations(units: &[EquationUnit]) -> Vec<EquationShard> {
     let whole = units.iter().map(|unit| unit.body.as_str()).collect::<String>();
@@ -125,28 +136,53 @@ fn shard_equations(units: &[EquationUnit]) -> Vec<EquationShard> {
     if theorems <= SHARD_THEOREMS && lines <= SHARD_LINES {
         return single(whole);
     }
-    let mut shards = Vec::<EquationShard>::new();
-    for dependent in [false, true] {
-        for unit in units.iter().filter(|unit| unit.dependent == dependent) {
+    let independent: Vec<&EquationUnit> = units.iter().filter(|unit| !unit.dependent).collect();
+    let cdc_units: Vec<CdcUnit> = independent
+        .iter()
+        .map(|unit| {
             let (theorems, lines) = equation_size(&unit.body);
-            let fits = shards.last().is_some_and(|shard| {
-                shard.dependent == dependent
-                    && shard.theorems + theorems <= SHARD_THEOREMS
-                    && shard.lines + lines <= SHARD_LINES
+            CdcUnit {
+                digest: unit_digest(&unit.body),
+                theorems,
+                lines,
+            }
+        })
+        .collect();
+    let mut shards: Vec<EquationShard> = cdc_shard_units(&cdc_units, &CDC_BOUNDS)
+        .into_iter()
+        .map(|members| {
+            let body: String = members
+                .iter()
+                .map(|&i| independent[i].body.as_str())
+                .collect();
+            let (theorems, lines) = equation_size(&body);
+            EquationShard {
+                body,
+                dependent: false,
+                theorems,
+                lines,
+            }
+        })
+        .collect();
+    for unit in units.iter().filter(|unit| unit.dependent) {
+        let (theorems, lines) = equation_size(&unit.body);
+        let fits = shards.last().is_some_and(|shard| {
+            shard.dependent
+                && shard.theorems + theorems <= SHARD_THEOREMS
+                && shard.lines + lines <= SHARD_LINES
+        });
+        if !fits {
+            shards.push(EquationShard {
+                body: String::new(),
+                dependent: true,
+                theorems: 0,
+                lines: 0,
             });
-            if !fits {
-                shards.push(EquationShard {
-                    body: String::new(),
-                    dependent,
-                    theorems: 0,
-                    lines: 0,
-                });
-            }
-            if let Some(shard) = shards.last_mut() {
-                shard.body.push_str(&unit.body);
-                shard.theorems += theorems;
-                shard.lines += lines;
-            }
+        }
+        if let Some(shard) = shards.last_mut() {
+            shard.body.push_str(&unit.body);
+            shard.theorems += theorems;
+            shard.lines += lines;
         }
     }
     if shards.len() < 2 {
@@ -643,14 +679,24 @@ mod tests {
     }
 
     fn unit(theorems: usize, dependent: bool) -> EquationUnit {
+        named_unit(0, theorems, dependent)
+    }
+
+    fn named_unit(id: usize, theorems: usize, dependent: bool) -> EquationUnit {
         EquationUnit {
-            body: "\ntheorem t : True := trivial\n".repeat(theorems),
+            body: (0..theorems)
+                .map(|k| format!("\ntheorem t{id}_{k} : True := trivial\n"))
+                .collect(),
             dependent,
         }
     }
 
     fn joined(units: &[EquationUnit]) -> String {
         units.iter().map(|unit| unit.body.as_str()).collect()
+    }
+
+    fn shape(shards: &[EquationShard]) -> Vec<(usize, bool)> {
+        shards.iter().map(|s| (s.theorems, s.dependent)).collect()
     }
 
     #[test]
@@ -660,35 +706,44 @@ mod tests {
         assert_eq!(whole.len(), 1);
         assert_eq!(whole[0].body, joined(&small));
 
-        let mut large = (0..9).map(|_| unit(10, false)).collect::<Vec<_>>();
-        large.push(unit(5, true));
+        let mut large = (0..9).map(|id| named_unit(id, 10, false)).collect::<Vec<_>>();
+        large.push(named_unit(99, 5, true));
         let shards = shard_equations(&large);
+        assert!(shards.len() >= 3, "{:?}", shape(&shards));
+        assert_eq!(shape(&shards).last(), Some(&(5, true)));
+        assert!(shards[..shards.len() - 1].iter().all(|s| !s.dependent));
+        for unit in &large {
+            assert_eq!(
+                shards.iter().filter(|s| s.body.contains(&unit.body)).count(),
+                1
+            );
+        }
         assert_eq!(
-            shards.iter().map(|s| (s.theorems, s.dependent)).collect::<Vec<_>>(),
-            [(40, false), (40, false), (10, false), (5, true)]
-        );
-        assert_eq!(
-            shards.iter().map(|s| s.body.as_str()).collect::<String>(),
-            joined(&large)
+            shards.iter().map(|s| s.body.len()).sum::<usize>(),
+            joined(&large).len()
         );
         for shard in &shards {
             assert_eq!(equation_size(&shard.body), (shard.theorems, shard.lines));
             assert!(shard.theorems <= SHARD_THEOREMS && shard.lines <= SHARD_LINES);
         }
+        let mut permuted = large.clone_units();
+        permuted.swap(0, 7);
+        assert_eq!(
+            shard_equations(&permuted)
+                .iter()
+                .map(|s| s.body.as_str())
+                .collect::<Vec<_>>(),
+            shards.iter().map(|s| s.body.as_str()).collect::<Vec<_>>(),
+            "independent shards depend on content, not on source order"
+        );
 
         let group = [unit(100, false)];
         assert_eq!(shard_equations(&group).len(), 1);
         let grouped = shard_equations(&[unit(100, false), unit(3, true)]);
-        assert_eq!(
-            grouped.iter().map(|s| (s.theorems, s.dependent)).collect::<Vec<_>>(),
-            [(100, false), (3, true)]
-        );
+        assert_eq!(shape(&grouped), [(100, false), (3, true)]);
 
         let reordered = shard_equations(&[unit(3, true), unit(50, false)]);
-        assert_eq!(
-            reordered.iter().map(|s| (s.theorems, s.dependent)).collect::<Vec<_>>(),
-            [(50, false), (3, true)]
-        );
+        assert_eq!(shape(&reordered), [(50, false), (3, true)]);
 
         let long = EquationUnit {
             body: format!("\ntheorem t : True := by\n{}", "  skip\n".repeat(SHARD_LINES)),
@@ -696,7 +751,26 @@ mod tests {
         };
         let by_lines = shard_equations(&[long, unit(1, false)]);
         assert_eq!(by_lines.len(), 2);
-        assert!(by_lines[0].lines > SHARD_LINES && by_lines[0].theorems == 1);
+        assert!(
+            by_lines
+                .iter()
+                .any(|s| s.lines > SHARD_LINES && s.theorems == 1)
+        );
+    }
+
+    trait CloneUnits {
+        fn clone_units(&self) -> Vec<EquationUnit>;
+    }
+
+    impl CloneUnits for Vec<EquationUnit> {
+        fn clone_units(&self) -> Vec<EquationUnit> {
+            self.iter()
+                .map(|u| EquationUnit {
+                    body: u.body.clone(),
+                    dependent: u.dependent,
+                })
+                .collect()
+        }
     }
 
     fn equation_shards<'a>(files: &BTreeMap<&str, &'a str>, owner: &str) -> Vec<&'a str> {

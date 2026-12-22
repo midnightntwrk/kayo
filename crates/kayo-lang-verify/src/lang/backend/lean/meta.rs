@@ -24,6 +24,9 @@ pub enum MetaKind {
     Confluence,
     /// Public state and event trace equality up to disclosure.
     NonInterference,
+    /// `KayoPrelude.Refines impl spec` for a standalone `refinement` (named by the `machine`
+    /// argument): the generated `KayoRefineChallenge` followed by its tactic-mode proof scaffold.
+    Refinement,
 }
 
 /// Conclusion stated by the theorems of a generated module.
@@ -1627,6 +1630,22 @@ theorem secure_events (h : __KayoHooks) :
     Ok(verdict)
 }
 
+/// Package root of the `kayo2lean v2` modules a refinement meta module refers to.
+pub const REFINEMENT_PACKAGE: &str = "Pkg";
+
+/// `KayoRefineChallenge` of refinement `name`: the frozen `Pkg.Challenge` module, then the
+/// `Pkg.Proofs` scaffold that states the same goal in tactic mode.
+fn refinement_module(core: &CoreProgram, name: &str) -> Result<MetaModule, LangError> {
+    let (challenge, scaffold) =
+        super::v2::refinement_challenge(core, REFINEMENT_PACKAGE, name)?;
+    Ok(MetaModule {
+        source: format!(
+            "-- kayo:file {REFINEMENT_PACKAGE}/Challenge.lean\n{challenge}\n-- kayo:file {REFINEMENT_PACKAGE}/Proofs.lean\n{scaffold}"
+        ),
+        verdict: MetaVerdict::Proof,
+    })
+}
+
 /// Generate the Lean source of [`emit_meta_module`] without its verdict.
 ///
 /// # Errors
@@ -1660,6 +1679,9 @@ pub fn emit_meta_module(
     kind: MetaKind,
     cfg: &MetaConfig,
 ) -> Result<MetaModule, LangError> {
+    if kind == MetaKind::Refinement {
+        return refinement_module(core, machine);
+    }
     let m = core
         .machines
         .iter()
@@ -1682,6 +1704,7 @@ pub fn emit_meta_module(
         MetaKind::InvariantProgress => invariant(&mut out, m, &rs, cfg, core)?,
         MetaKind::Confluence => confluence(&mut out, machine, &rs, search().as_mut()),
         MetaKind::NonInterference => privacy(&mut out, m, &rs, cfg, search().as_mut())?,
+        MetaKind::Refinement => return refinement_module(core, machine),
     };
     let _ = writeln!(out, "end {machine}Meta{kind:?}");
     Ok(MetaModule {

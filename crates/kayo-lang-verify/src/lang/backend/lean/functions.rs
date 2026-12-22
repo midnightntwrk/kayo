@@ -20,7 +20,7 @@ pub(super) struct TypeCtx {
     // Share the sealed expression types and lowered representations with Native.
     base: Types,
     coerced: BTreeSet<String>,
-    groups: Vec<Vec<String>>,
+    pub groups: Vec<Vec<String>>,
     pub fuel: BTreeMap<String, String>,
     pub timeout: BTreeSet<String>,
     pub world_fuel: BTreeSet<String>,
@@ -757,7 +757,13 @@ pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &
     }
 }
 
-fn emit_function(out: &mut String, core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) {
+pub(super) fn emit_function(
+    out: &mut String,
+    core: &CoreProgram,
+    t: &TypeCtx,
+    f: &FnDecl,
+    entry_fuel: bool,
+) {
     let name = &f.name;
     let (ps, _) = signature(f, t);
     let wrap = if t.timeout.contains(name) {

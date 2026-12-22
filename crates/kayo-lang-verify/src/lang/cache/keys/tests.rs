@@ -1006,3 +1006,120 @@ fn raw_cache_keys_are_confined_to_the_typed_module() {
     check(&verify.join("src"), &keys);
     check(&verify.join("../kayo-lang-flow/src"), &keys);
 }
+
+#[test]
+fn frozen_six_tuple_converts_to_edge_cert_and_judge_key_without_dep_manifest() {
+    use kayo_cas_core::v2::{EdgeSet, ImportPin, ObligationKey};
+    let six = FrozenSixTuple {
+        stmt_digest: digest(1),
+        subject_bound_impl: digest(2),
+        subject_bound_spec: digest(3),
+        toolchain_id: digest(4),
+        comparator_cfg_digest: digest(5),
+        dep_manifest_digest: digest(6),
+    };
+    let pin = ImportPin {
+        pkg_id: "pkg".to_owned(),
+        decl_path: "pkg::step".to_owned(),
+        def_interface: digest(7),
+        def_semantic: Some(digest(8)),
+        edges: EdgeSet::IFACE | EdgeSet::SEM,
+    };
+    let cert = six.to_edge_cert(
+        ObligationKey::Generic,
+        vec![pin.clone(), pin.clone()],
+        vec!["nanoda".to_owned(), "Lean default".to_owned()],
+        vec!["p".to_owned()],
+    );
+    cert.validate().expect("valid cert");
+    assert_eq!(cert.import_pins.len(), 1);
+    assert_eq!(cert.kernels_passed, ["Lean default", "nanoda"]);
+    assert_eq!(FrozenSixTuple::from_edge_cert(&cert), six);
+    assert_eq!(cert.dep_manifest_digest, digest(6));
+
+    let key = six.judge_key(ObligationKey::Generic, vec![pin.clone()]);
+    assert_eq!(key, cert.judge_key());
+    let bumped_lock = FrozenSixTuple {
+        dep_manifest_digest: digest(60),
+        ..six
+    };
+    assert_eq!(
+        bumped_lock
+            .judge_key(ObligationKey::Generic, vec![pin.clone()])
+            .digest(),
+        key.digest(),
+        "kayo.lock / dep manifest never enters the JudgeKey"
+    );
+    assert_ne!(bumped_lock.digest(), six.digest());
+    assert_eq!(six.drift(&bumped_lock), ["dep_manifest_digest"]);
+    for (i, field) in FrozenSixTuple::FIELDS.iter().enumerate().take(5) {
+        let mut digests = six.digests();
+        digests[i] = digest(90);
+        let changed = FrozenSixTuple {
+            stmt_digest: digests[0],
+            subject_bound_impl: digests[1],
+            subject_bound_spec: digests[2],
+            toolchain_id: digests[3],
+            comparator_cfg_digest: digests[4],
+            dep_manifest_digest: digests[5],
+        };
+        assert_eq!(six.drift(&changed), [*field]);
+        let judged = changed
+            .judge_key(ObligationKey::Generic, vec![pin.clone()])
+            .digest();
+        let binds = matches!(
+            *field,
+            "stmt_digest" | "toolchain_id" | "comparator_cfg_digest"
+        );
+        assert_eq!(judged != key.digest(), binds, "{field}");
+    }
+    assert!(six.drift(&six).is_empty());
+}
+
+#[test]
+fn frozen_six_tuple_component_digests_are_canonical() {
+    let names = ["b".to_owned(), "a".to_owned(), "a".to_owned()];
+    let sorted = ["a".to_owned(), "b".to_owned()];
+    let cfg = |names: &[String], paranoid| {
+        FrozenSixTuple::comparator_digest(
+            "Pkg.Challenge",
+            "Pkg.Proofs",
+            names,
+            &["propext", "Quot.sound"],
+            paranoid,
+            true,
+        )
+    };
+    assert_eq!(cfg(&names, true), cfg(&sorted, true));
+    assert_ne!(cfg(&sorted, true), cfg(&sorted, false));
+    assert_ne!(cfg(&sorted, true), cfg(&sorted[..1], true));
+    let tools = BTreeMap::from([("nanoda".to_owned(), "aa".to_owned())]);
+    let bumped = BTreeMap::from([("nanoda".to_owned(), "bb".to_owned())]);
+    assert_eq!(
+        FrozenSixTuple::toolchain_digest("leanprover/lean4:v4.37.0\n", &tools),
+        FrozenSixTuple::toolchain_digest("leanprover/lean4:v4.37.0", &tools)
+    );
+    assert_ne!(
+        FrozenSixTuple::toolchain_digest("leanprover/lean4:v4.37.0", &tools),
+        FrozenSixTuple::toolchain_digest("leanprover/lean4:v4.37.0", &bumped)
+    );
+    assert_ne!(
+        FrozenSixTuple::dep_manifest_digest(b"a"),
+        FrozenSixTuple::dep_manifest_digest(b"b")
+    );
+}
+
+#[test]
+fn lean_refine_verdict_binds_judge_key_subjects_and_discharges() {
+    let one = ["p".to_owned()];
+    let none: [String; 0] = [];
+    let input = sensitive!(LeanRefineVerdictKey {
+        judge_key: digest(1) => digest(2),
+        subject_bound: [digest(3), digest(4)] => [digest(4), digest(3)],
+        discharged: &one => &none,
+    });
+    assert_eq!(
+        input.to_cache_key(ToolchainId::ephemeral()).domain,
+        "lean-refine-verdict"
+    );
+}
