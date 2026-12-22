@@ -720,6 +720,7 @@ pub fn lower_modules_parallel_with_profile(
     } else {
         visible.clone()
     };
+    let rule_grammar_kernel = collect_rule_grammar_kernel_modules(&all_modules, profile.backend);
     drop(all_modules);
 
     let mut bubbles = collect_rule_bubbles(&visible);
@@ -735,8 +736,12 @@ pub fn lower_modules_parallel_with_profile(
         )?
     };
     drop(syntax_modules);
-    let module_grammars =
-        assign_module_grammar_views(&visible, &mut bubbles, &decl_build.grammar)?;
+    let module_grammars = assign_module_grammar_views(
+        &visible,
+        &rule_grammar_kernel,
+        &mut bubbles,
+        &decl_build.grammar,
+    )?;
 
     let base_sentence_index = u32::try_from(decl_build.decl_sentences.len())
         .map_err(|_| FrontendError::Lowering("declaration count exceeds u32::MAX".to_owned()))?;
@@ -1378,6 +1383,40 @@ fn collect_rule_bubbles(visible: &[IndexedModule]) -> Vec<BubbleWorkItem> {
 
 const ALWAYS_VISIBLE_GRAMMAR_MODULES: [&str; 2] = [RULE_GRAMMAR_MODULE, PARAM_SYNTAX_MODULE];
 
+/// Base modules Reference K imports into every rule-parsing grammar (`RuleGrammarGenerator`).
+const RULE_GRAMMAR_KERNEL_ROOTS: [&str; 3] = ["K", "RULE-CELLS", "DEFAULT-LAYOUT"];
+
+/// Returns the public import closure of [`RULE_GRAMMAR_KERNEL_ROOTS`] over every loaded module.
+///
+/// The kernel roots are imported by the rule grammar itself, so their private imports stay hidden.
+fn collect_rule_grammar_kernel_modules(
+    all_modules: &[IndexedModule],
+    backend: KBackend,
+) -> Vec<String> {
+    let by_name: FxHashMap<&str, &OuterModule> = all_modules
+        .iter()
+        .map(|m| (m.module.name.as_str(), &m.module))
+        .collect();
+    let mut kernel: BTreeSet<&str> = BTreeSet::new();
+    let mut queue: VecDeque<&str> = RULE_GRAMMAR_KERNEL_ROOTS.into_iter().collect();
+    while let Some(name) = queue.pop_front() {
+        let Some(&module) = by_name.get(name) else {
+            continue;
+        };
+        if is_excluded_semantic_module(module, backend) || !kernel.insert(module.name.as_str()) {
+            continue;
+        }
+        queue.extend(
+            module
+                .imports
+                .iter()
+                .filter(|imp| imp.public)
+                .map(|imp| imp.module.as_str()),
+        );
+    }
+    kernel.into_iter().map(str::to_owned).collect()
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ModuleGrammarViews {
     restricted: Vec<Arc<Grammar>>,
@@ -1424,6 +1463,7 @@ fn module_rule_grammar_closure<'a>(
 
 fn assign_module_grammar_views(
     visible: &[IndexedModule],
+    rule_grammar_kernel: &[String],
     bubbles: &mut [BubbleWorkItem],
     flat_grammar: &Grammar,
 ) -> Result<ModuleGrammarViews, FrontendError> {
@@ -1452,6 +1492,7 @@ fn assign_module_grammar_views(
         } else {
             let mut visible_names: FxHashSet<&str> = closure.iter().copied().collect();
             visible_names.extend(ALWAYS_VISIBLE_GRAMMAR_MODULES);
+            visible_names.extend(rule_grammar_kernel.iter().map(String::as_str));
             let slot = if flat_grammar.all_productions_visible_in(&visible_names) {
                 0
             } else {
@@ -4523,8 +4564,7 @@ fn emit_constructor_axioms(sentences: &mut Vec<Sentence>) {
                 attributes,
             } if sort_vars.is_empty()
                 && attributes.find_by_symbol("hook").is_none()
-                && attributes.find_by_symbol("token").is_none()
-                && attributes.find_by_symbol("hasDomainValues").is_none() =>
+                && attributes.find_by_symbol("token").is_none() =>
             {
                 plain_sorts.push(Sort::concrete(name.clone()));
             }
@@ -8225,8 +8265,13 @@ fn split_top_level_arrow(body: &str) -> Option<(String, String)> {
                     idx += 1;
                 }
             }
-            b'<' if idx + 1 < bytes.len() && bytes[idx + 1].is_ascii_alphabetic() => {
-                if let Some(rel) = bytes[idx..].iter().position(|&c| c == b'>') {
+            b'<' if (idx == 0 || bytes[idx - 1] != b'<')
+                && idx + 1 < bytes.len()
+                && bytes[idx + 1].is_ascii_alphabetic() =>
+            {
+                if let Some(rel) = bytes[idx..].iter().position(|&c| c == b'>')
+                    && !(rel >= 1 && bytes[idx + rel - 1] == b'=')
+                {
                     xml_depth += 1;
                     idx += rel + 1;
                 } else {
@@ -10842,8 +10887,13 @@ fn split_rewrite_body(body: &str) -> Result<(String, String), FrontendError> {
                     idx += 1;
                 }
             }
-            b'<' if idx + 1 < bytes.len() && bytes[idx + 1].is_ascii_alphabetic() => {
-                if let Some(rel) = bytes[idx..].iter().position(|&c| c == b'>') {
+            b'<' if (idx == 0 || bytes[idx - 1] != b'<')
+                && idx + 1 < bytes.len()
+                && bytes[idx + 1].is_ascii_alphabetic() =>
+            {
+                if let Some(rel) = bytes[idx..].iter().position(|&c| c == b'>')
+                    && !(rel >= 1 && bytes[idx + rel - 1] == b'=')
+                {
                     xml_depth += 1;
                     idx += rel + 1;
                 } else {
@@ -13305,9 +13355,7 @@ endmodule
     #[test]
     fn backend_profile_filters_concrete_and_symbolic_modules() {
         let source = r#"
-requires "domains.md"
 module BK-BASE
-  imports DOMAINS
   syntax Exp ::= "zero" [symbol(zero)] | "one" [symbol(one)]
                | g(Exp) [function, symbol(g)]
   rule [g-base]: g(zero) => one
@@ -13399,7 +13447,11 @@ endmodule
         assert!(
             kore.contains(r"\exists{SortPeano{}}(X0:SortPeano{}, Lblsucc{}(X0:SortPeano{}))")
                 && kore.contains(r"\bottom{SortPeano{}}()"),
-            "missing no-junk axiom"
+            "missing no-junk axiom; Peano sentences:\n{}",
+            kore.lines()
+                .filter(|l| l.contains("SortPeano"))
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         assert!(
             kore.contains(r"\equals{SortPeano{}, R}(Val:SortPeano{}, Lblsucc{}(K0:SortPeano{}))"),

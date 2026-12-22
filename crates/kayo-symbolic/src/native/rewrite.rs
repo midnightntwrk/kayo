@@ -756,7 +756,9 @@ impl RewriteEngine {
             self.select_fresh_mode(&initial, &[], first_fresh_var_id),
         );
 
-        let mut current = match self.simplify_state_shared(&initial, &mut polls, &mut collector) {
+        let simplified_initial =
+            self.simplify_state_shared(&initial, policy, &mut polls, &mut collector);
+        let mut current = match simplified_initial {
             Ok(simplified) => simplified,
             Err(SimplifyHalt::Stop(reason)) => {
                 return Ok(build_outcome(
@@ -816,7 +818,9 @@ impl RewriteEngine {
                         break;
                     };
                     steps += 1;
-                    match self.simplify_state_shared(&next_raw, &mut polls, &mut collector) {
+                    let simplified_next =
+                        self.simplify_state_shared(&next_raw, policy, &mut polls, &mut collector);
+                    match simplified_next {
                         Ok(simplified) => {
                             current = simplified;
                             collector.record_state(&current);
@@ -894,7 +898,12 @@ impl RewriteEngine {
             visited: FxHashSet::default(),
         };
 
-        let start = match self.simplify_state_shared(&initial, &mut bfs.polls, &mut bfs.collector) {
+        let start = match self.simplify_state_shared(
+            &initial,
+            bfs.policy,
+            &mut bfs.polls,
+            &mut bfs.collector,
+        ) {
             Ok(simplified) => simplified,
             Err(SimplifyHalt::Stop(reason)) => {
                 return Ok(build_outcome(
@@ -1031,6 +1040,7 @@ impl RewriteEngine {
                     bfs.steps += 1;
                     let simplified = self.simplify_state_shared(
                         &raw_next,
+                        bfs.policy,
                         &mut bfs.polls,
                         &mut bfs.collector,
                     )?;
@@ -1046,6 +1056,7 @@ impl RewriteEngine {
     fn simplify_state_shared(
         &self,
         state: &PatternState,
+        policy: ReadingPolicy,
         polls: &mut PollTracker,
         collector: &mut CoverageCollector,
     ) -> Result<PatternState, SimplifyHalt> {
@@ -1053,7 +1064,7 @@ impl RewriteEngine {
         let mut knowledge = LazyKnowledge::new(state.predicate.clone());
         let mut ctx = SimplifyContext {
             knowledge: &mut knowledge,
-            policy: ReadingPolicy::strict(),
+            policy: simplification_policy(policy),
             polls,
             coverage: collector,
             side_depth: 0,
@@ -1137,7 +1148,7 @@ impl RewriteEngine {
                 let mut knowledge = LazyKnowledge::new(remaining_predicate.clone());
                 let mut ctx = SimplifyContext {
                     knowledge: &mut knowledge,
-                    policy: ReadingPolicy::strict(),
+                    policy: simplification_policy(policy),
                     polls,
                     coverage: collector,
                     side_depth: 0,
@@ -1241,7 +1252,7 @@ impl RewriteEngine {
                     let mut knowledge = LazyKnowledge::new(remaining_predicate.clone());
                     let mut ctx = SimplifyContext {
                         knowledge: &mut knowledge,
-                        policy: ReadingPolicy::strict(),
+                        policy: simplification_policy(policy),
                         polls,
                         coverage: collector,
                         side_depth: 0,
@@ -1339,7 +1350,7 @@ impl RewriteEngine {
                 let mut knowledge = LazyKnowledge::new(Predicate::truth());
                 let mut ctx = SimplifyContext {
                     knowledge: &mut knowledge,
-                    policy: ReadingPolicy::strict(),
+                    policy: simplification_policy(policy),
                     polls,
                     coverage: collector,
                     side_depth: 0,
@@ -2265,6 +2276,14 @@ fn negate_guard_quantifying_unbound(
         }
     }
     Predicate::not(inner)
+}
+
+const fn simplification_policy(policy: ReadingPolicy) -> ReadingPolicy {
+    if policy.fail_on_open_reading {
+        ReadingPolicy::strict_abort_open()
+    } else {
+        ReadingPolicy::strict()
+    }
 }
 
 #[expect(

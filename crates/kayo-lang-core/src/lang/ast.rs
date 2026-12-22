@@ -2320,9 +2320,10 @@ pub fn expr_any(expr: &Expr, hit: &dyn Fn(&Expr) -> bool) -> bool {
     found
 }
 
-/// Canonical refusal code for a program whose surface AST nests deeper than the host
-/// `kayo_budget::HostBudgetLimits::ast_depth` budget.
-pub const AST_DEPTH_REFUSAL: &str = "budget:ast-depth";
+/// Canonical static refusal code (catalogued in `diagnostics::DIAGNOSTIC_CATALOG`) for a program
+/// whose surface AST nests deeper than the host `kayo_budget::HostBudgetLimits::ast_depth` budget.
+/// [`check_ast_depth`] spells it as a literal so the catalog completeness scanners see it.
+pub const AST_DEPTH_REFUSAL: &str = "ast-depth-limit";
 
 /// Refuses a [`Program`] whose surface AST nests deeper than `max_depth`
 /// (normally `kayo_budget::HostBudgetLimits::default().ast_depth`).
@@ -2369,7 +2370,7 @@ impl<'a> DepthWalk<'a> {
         while let Some((node, depth, span)) = self.stack.pop() {
             if depth > max_depth {
                 return Err(LangError::refusal(
-                    AST_DEPTH_REFUSAL,
+                    "ast-depth-limit",
                     span,
                     format!("AST nesting depth exceeds the host budget ({max_depth})"),
                 ));

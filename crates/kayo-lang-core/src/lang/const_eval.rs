@@ -28,6 +28,18 @@ struct ConstWorld<'a> {
     budget: Budget,
 }
 
+impl<'a> ConstWorld<'a> {
+    fn new(program: &'a CoreProgram) -> Self {
+        Self {
+            program,
+            consts: BTreeMap::new(),
+            fns: program.fns.iter().map(|f| (f.name.as_str(), f)).collect(),
+            depth: 0,
+            budget: Budget::static_only(HostBudgetLimits::default()),
+        }
+    }
+}
+
 /// Evaluate all top-level `const` initializers in dependency order at elaboration time.
 ///
 /// Each initializer runs under a fresh `HostBudgetLimits::default().const_steps` budget,
@@ -40,13 +52,7 @@ pub fn eval_consts_for_elaboration(program: &CoreProgram) -> Result<(), LangErro
     if program.consts.is_empty() {
         return Ok(());
     }
-    let mut world = ConstWorld {
-        program,
-        consts: BTreeMap::new(),
-        fns: program.fns.iter().map(|f| (f.name.as_str(), f)).collect(),
-        depth: 0,
-        budget: Budget::static_only(HostBudgetLimits::default()),
-    };
+    let mut world = ConstWorld::new(program);
     for c in &program.consts {
         world.budget = Budget::static_only(HostBudgetLimits::default());
         match eval_const_expr(&c.value, &mut world, &Env::new()) {
@@ -594,21 +600,32 @@ mod tests {
         )
     }
 
+    fn retarget_calls(e: &mut Expr, edit: &mut dyn FnMut(&mut String, &mut CalleeTarget)) {
+        if let Expr::Call { callee, target, .. } = e {
+            edit(callee, target);
+        }
+        crate::lang::core_ir::for_each_child_mut(e, &mut |c| retarget_calls(c, &mut *edit));
+    }
+
     fn try_retarget_calls(
         core: &CoreProgram,
         edit: &mut dyn FnMut(&mut String, &mut CalleeTarget),
     ) -> Result<CoreProgram, LangError> {
-        fn walk(e: &mut Expr, edit: &mut dyn FnMut(&mut String, &mut CalleeTarget)) {
-            if let Expr::Call { callee, target, .. } = e {
-                edit(callee, target);
-            }
-            crate::lang::core_ir::for_each_child_mut(e, &mut |c| walk(c, &mut *edit));
-        }
         core.reseal_delta(|d| {
             for c in &mut d.consts {
-                walk(&mut c.value, edit);
+                retarget_calls(&mut c.value, edit);
             }
         })
+    }
+
+    /// Evaluate an edited copy of the first initializer of a sealed `core` without resealing.
+    fn eval_first_const(
+        core: &CoreProgram,
+        edit: &mut dyn FnMut(&mut String, &mut CalleeTarget),
+    ) -> EvalFlow {
+        let mut value = core.consts[0].value.clone();
+        retarget_calls(&mut value, edit);
+        eval_const_expr(&value, &mut ConstWorld::new(core), &Env::new())
     }
 
     #[test]
@@ -631,15 +648,27 @@ mod tests {
             "fn dbl(x: Int) -> Int { x + x }\nconst D: Int = dbl(21);\ntest ok { D == 42 }\n",
         )
         .expect("valid spec");
-        let core = try_retarget_calls(&core, &mut |callee, _| *callee = "not_a_fn".to_owned())
-            .expect("callee text is ignored during seal/const-eval");
-        eval_consts_for_elaboration(&core).expect("the callee text is not used for dispatch");
+        let err = try_retarget_calls(&core, &mut |callee, _| *callee = "not_a_fn".to_owned())
+            .expect_err("sealing refuses a call whose spelling disagrees with its target");
+        assert_eq!(err.refusal_code(), Some("invalid-core"), "{err}");
+        assert!(err.to_string().contains("resolves to a different target"), "{err}");
 
-        let err = try_retarget_calls(&core, &mut |_, target| {
+        let EvalFlow::Ok(expected) = eval_first_const(&core, &mut |_, _| {}) else {
+            panic!("dbl(21) evaluates");
+        };
+        let EvalFlow::Ok(respelled) =
+            eval_first_const(&core, &mut |callee, _| *callee = "not_a_fn".to_owned())
+        else {
+            panic!("the callee spelling is not used for dispatch");
+        };
+        assert_eq!(respelled, expected);
+
+        let query = eval_first_const(&core, &mut |_, target| {
             *target = CalleeTarget::Query("dbl".to_owned());
-        })
-        .expect_err("a query target is refused even when a fn shares its name");
-        assert_eq!(err.refusal_code(), Some("const-eval-refused"));
-        assert!(err.to_string().contains("unsupported-const-callee"), "{err}");
+        });
+        assert!(
+            matches!(&query, EvalFlow::Refused(code) if code == "unsupported-const-callee"),
+            "a query target is refused even when a fn shares its name"
+        );
     }
 }

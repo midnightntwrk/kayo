@@ -3448,6 +3448,7 @@ fn try_compile_axiom(
                 prio_warning,
             ))
         }
+        Pattern::Top { .. } => Ok(CompiledAxiom::Structural),
         _ => Ok(CompiledAxiom::Unsupported(
             "top-level axiom pattern is not a rewrite, conditional equation, or equality"
                 .to_owned(),

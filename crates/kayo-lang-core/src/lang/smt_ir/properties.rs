@@ -375,9 +375,10 @@ mod tests {
     #[test]
     fn every_emit_is_an_observation() {
         let g = goal(
-            "machine Leak emits U8 {
+            "struct Ev { a: U8, b: U8 }
+             machine Leak emits Ev {
                  tapes { s: U8, p: U8, }
-                 rule go() { p: x => x, } where { emit s; emit 0; }
+                 rule go() { p: x => x, } where { emit new Ev { a: s, b: 0 }; }
              }",
             &["s"],
         );

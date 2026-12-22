@@ -231,8 +231,16 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::PatternsAndTypes,
         summary: "A `?` appears where no enclosing boundary can receive its early exit",
-        explanation: "`?` propagates a failure to the nearest function, query or rule boundary. Closures, contracts (`requires`, `decreases`), constants, laws, tests and handle arms have no such target, so a `?` inside them has nowhere to go.",
-        how_to_fix: "Match on the `Option`/`Result` explicitly, or move the expression into a function, query or rule body.",
+        explanation: "`?` propagates a failure to the nearest function, query or rule boundary. Contracts (`requires`, `decreases`), constants, laws, tests and handle arms have no such target, so a `?` inside them has nowhere to go. A lambda or fold callback is not a boundary: a `?` in its body also completes the enclosing function, query or rule, and the callback must itself return the matching `Option` or `Result`.",
+        how_to_fix: "Match on the `Option`/`Result` explicitly, make the callback return the matching `Option`/`Result`, or move the expression into a function, query or rule body.",
+    },
+    DiagnosticDoc {
+        code: "ast-depth-limit",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "The source nests expressions, patterns or types deeper than the host AST-depth budget",
+        explanation: "Every checker and backend walks the surface AST, so elaboration refuses a program whose nesting exceeds `HostBudgetLimits::ast_depth` before any recursive pass can exhaust the host stack. Sequential statements in a block do not add depth.",
+        how_to_fix: "Flatten the nesting, for example by binding intermediate results with `let` or by splitting the expression into helper functions.",
     },
     DiagnosticDoc {
         code: "mutual-recursion-measure",

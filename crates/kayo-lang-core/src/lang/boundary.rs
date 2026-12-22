@@ -4,6 +4,10 @@
 //! Every expression position belongs to exactly one [`Boundary`]. A `?` that fails completes the
 //! innermost boundary abruptly according to [`absorb`]; boundaries without a [`PropTarget`] refuse
 //! `?` statically with `try-without-target`.
+//!
+//! Lambda and fold callback bodies are not boundaries: core inlines them into a `ListFold` step, so
+//! a failing `?` there completes the enclosing boundary. The typechecker additionally requires the
+//! callback's own result to be the matching `Option` or `Result`.
 
 use super::ast::{
     ElseItem, Expr, LawBody, LawDecl, MachineItem, Program, RuleDecl, StateExpr, TopItem,
@@ -31,8 +35,6 @@ pub enum Boundary {
     Query,
     /// Machine rule `where` clauses, diffs, return expression and target state.
     Rule,
-    /// Lambda or fold callback body.
-    Closure,
     /// `test` block body.
     Test,
     /// `law` body.
@@ -62,8 +64,7 @@ impl Boundary {
             Self::Fn => Some(PropTarget::FnReturn),
             Self::Query => Some(PropTarget::QueryReturn),
             Self::Rule => Some(PropTarget::RuleStep),
-            Self::Closure
-            | Self::Test
+            Self::Test
             | Self::Law
             | Self::Contract
             | Self::Const
@@ -78,7 +79,6 @@ impl Boundary {
             Self::Fn => "function body",
             Self::Query => "query body",
             Self::Rule => "machine rule",
-            Self::Closure => "closure",
             Self::Test => "test",
             Self::Law => "law",
             Self::Contract => "contract",
@@ -229,14 +229,6 @@ pub fn check_expr(e: &Expr, b: Boundary) -> Result<(), LangError> {
             }
             check_expr(x, b)
         }
-        Expr::Lambda { body, .. } => check_expr(body, Boundary::Closure),
-        Expr::ListFold {
-            list, init, body, ..
-        } => {
-            check_expr(list, b)?;
-            check_expr(init, b)?;
-            check_expr(body, Boundary::Closure)
-        }
         Expr::MachineRun {
             fields,
             handle_arms,
@@ -284,7 +276,6 @@ mod tests {
         assert_eq!(absorb(Boundary::Query), Abrupt::Propagate(PropTarget::QueryReturn));
         assert_eq!(absorb(Boundary::Rule), Abrupt::Propagate(PropTarget::RuleStep));
         for b in [
-            Boundary::Closure,
             Boundary::Test,
             Boundary::Law,
             Boundary::Contract,
@@ -297,7 +288,24 @@ mod tests {
 
     #[test]
     fn try_in_closure_refused() {
-        let src = "fn f(xs: List<Option<Int>>) -> List<Int> { List::map(xs, |x| x? + 1) }";
+        for src in [
+            "fn f(xs: List<Option<Int>>) -> Option<List<Int>> { Option::Some(List::map(xs, |x| x? + 1)) }",
+            "fn f(xs: List<Option<Int>>) -> Option<List<Option<Int>>> { Option::Some(List::filter(xs, |x| x? > 0)) }",
+            "fn f(xs: List<Int>, o: Option<Int>) -> Option<Result<Int, Str>> { Option::Some(List::fold(xs, Result::Ok(0), |acc, x| Result::Ok(o? + x))) }",
+        ] {
+            assert_eq!(refused_code(src).as_deref(), Some("try-without-target"), "{src}");
+        }
+    }
+
+    #[test]
+    fn try_in_closure_returning_matching_carrier_accepted() {
+        let src = "fn f(xs: List<Int>) -> Result<Int, Str> { List::fold(xs, Result::Ok(0), |acc, x| { let a = acc?; Result::Ok(a + x) }) }";
+        assert_eq!(elaborate_spec(src).err(), None);
+    }
+
+    #[test]
+    fn try_in_closure_inside_test_refused() {
+        let src = "test t { List::fold([1], Option::Some(0), |acc, x| Option::Some(acc? + x)) == Option::Some(1) }";
         assert_eq!(refused_code(src).as_deref(), Some("try-without-target"));
     }
 

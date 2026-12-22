@@ -524,6 +524,7 @@ pub(crate) fn check_and_elaborate_with_options(
         && !grammars_have_exprs;
 
     let draft = if can_reuse_first_typecheck {
+        super::typecheck::check_sealed_grammars(&typed, &grammars)?;
         super::lower::lower_to_core(
             &typed,
             &signatures,
@@ -2875,7 +2876,7 @@ mod elaboration_tests {
     fn effect_handler_must_be_stateless() {
         let stateful = "effect Mem { fn read(addr: U16) -> U8; }
             machine Ram { tapes { cells: List<U8> } states { On, terminal Off }
-                rule read(addr: U16) -> U8 { cells: r, } where { List::get_or(r, U16::to_u64(addr), 0) } }\n";
+                rule read(addr: U16) -> U8 : On -> On { cells: r, } where { List::get_or(r, U16::to_u64(addr), 0) } }\n";
         assert_eq!(
             code(&format!("{stateful}{}", board("let v = Mem::read(0);"))),
             Some("stateful-effect-handler")

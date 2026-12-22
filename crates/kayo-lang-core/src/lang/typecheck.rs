@@ -432,6 +432,22 @@ pub(super) fn check_recovering(
     check_with_grammars(program, &[], &std::collections::BTreeSet::new())
 }
 
+/// Type the sealed productions of `grammars` against the declarations of an already checked
+/// program, for elaboration paths that reuse the first typecheck instead of retyping a stage.
+///
+/// # Errors
+/// Returns the first production whose captures do not fit its constructor or nonterminal type.
+pub(super) fn check_sealed_grammars<'g>(
+    typed: &'g TypedProgram<'_>,
+    grammars: &'g [super::stage::StageGrammar],
+) -> Checked<()> {
+    let mut cx = TypeChecker::new(&typed.resources, &typed.decls);
+    for g in grammars {
+        cx.sealed_grammar(g)?;
+    }
+    Ok(())
+}
+
 // The sealed productions have their own node identities after precedence sorting.
 // Record types against those exact nodes before lowering.
 #[expect(clippy::too_many_lines, reason = "top-level bidirectional typecheck driver")]
@@ -457,23 +473,7 @@ pub(super) fn check_with_grammars<'a>(
         })
         .collect();
     let resources = super::compose::data_linearities(&structs, &decls);
-    let make_checker = || TypeChecker {
-        resources: &resources,
-        d: &decls,
-        u: Unifier::new(&decls.refinement),
-        table: TypeTable::default(),
-        numeric_exprs: vec![],
-        numeric_patterns: vec![],
-        concat_exprs: vec![],
-        matches: vec![],
-        unresolved: None,
-        effect_scope: None,
-        active_type_params: std::collections::BTreeSet::new(),
-        current_ret_ty: None,
-        in_rule: false,
-        let_else_top_try: false,
-        uncertain: false,
-    };
+    let make_checker = || TypeChecker::new(&resources, &decls);
 
     #[cfg(not(target_arch = "wasm32"))]
     let (table, unresolved, matches) = if program.items.len() >= 64 {
@@ -742,7 +742,37 @@ struct TypeChecker<'a, 'd> {
     /// Set while typing the operand of `let p = x? else { … }`: its top-level `?` may unwrap a
     /// `Result`, because the else twin handles the `Err` case explicitly.
     let_else_top_try: bool,
+    /// `?` sites (span, operand type) inside the innermost lambda or fold callback body. Each is
+    /// checked against the callback's own result once the body is typed, then against the
+    /// enclosing propagation target, because core inlines the callback into a fold step.
+    closure_tries: Option<Vec<(Span, Ty)>>,
     uncertain: bool,
+}
+
+impl<'a, 'd> TypeChecker<'a, 'd> {
+    fn new(
+        resources: &'d BTreeMap<String, super::ast::Linearity>,
+        d: &'d Declarations<'a>,
+    ) -> Self {
+        Self {
+            resources,
+            d,
+            u: Unifier::new(&d.refinement),
+            table: TypeTable::default(),
+            numeric_exprs: vec![],
+            numeric_patterns: vec![],
+            concat_exprs: vec![],
+            matches: vec![],
+            unresolved: None,
+            effect_scope: None,
+            active_type_params: std::collections::BTreeSet::new(),
+            current_ret_ty: None,
+            in_rule: false,
+            let_else_top_try: false,
+            closure_tries: None,
+            uncertain: false,
+        }
+    }
 }
 
 fn mismatch(sp: Span, why: impl Into<String>) -> LangError {
@@ -2178,6 +2208,88 @@ impl<'a> TypeChecker<'a, '_> {
     fn sibling(&mut self, e: &'a Expr, scope: &Scope, prior: Option<Ty>) -> Checked<Ty> {
         self.expr(e, scope, prior)
     }
+    /// Check a `?` operand of type `t` against the enclosing `fn`, `query` or rule target and
+    /// return the unwrapped success type.
+    fn try_target(&mut self, t: Ty, let_else_top: bool, sp: Span) -> Checked<Ty> {
+        let t = self.u.resolve(t);
+        if self.in_rule {
+            if let (true, Ty::Result(ok, _)) = (let_else_top, &t) {
+                let ok = (**ok).clone();
+                return Ok(self.u.resolve(ok));
+            }
+            if matches!(t, Ty::Result(..)) {
+                return Err(LangError::refusal(
+                    "result-try-in-rule",
+                    sp,
+                    "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
+                ));
+            }
+            let ok = self.u.fresh();
+            self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
+            return Ok(self.u.resolve(ok));
+        }
+        let Some(ret_ty) = self.current_ret_ty.clone() else {
+            return match t {
+                Ty::Result(t, _) | Ty::Option(t) => Ok(*t),
+                Ty::Var(_) => Ok(self.u.fresh()),
+                _ => Err(mismatch(sp, "expected Option or Result")),
+            };
+        };
+        let ret_ty = self.u.resolve(ret_ty);
+        match (t, ret_ty) {
+            (Ty::Option(ok), Ty::Option(_)) => Ok(*ok),
+            (Ty::Result(ok, err), Ty::Result(_, ret_err)) => {
+                self.u.unify(*err, *ret_err, sp, "type-mismatch")?;
+                Ok(*ok)
+            }
+            (t @ Ty::Var(_), Ty::Option(_)) => {
+                let ok = self.u.fresh();
+                self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
+                Ok(self.u.resolve(ok))
+            }
+            (t @ Ty::Var(_), Ty::Result(_, ret_err)) => {
+                let ok = self.u.fresh();
+                self.u.unify(t, res(ok.clone(), *ret_err), sp, "type-mismatch")?;
+                Ok(self.u.resolve(ok))
+            }
+            (Ty::Option(_) | Ty::Result(..), _) => Err(mismatch(
+                sp,
+                "`?` requires enclosing function to return matching Option or Result",
+            )),
+            _ => Err(mismatch(sp, "expected Option or Result")),
+        }
+    }
+    /// Check the `?` sites of a lambda or fold callback body whose result type is `ret`: the
+    /// callback must itself return the matching `Option` or `Result`, and the enclosing target
+    /// must accept the residual.
+    fn closure_try_targets(&mut self, tries: Vec<(Span, Ty)>, ret: &Ty) -> Checked<()> {
+        for (sp, t) in tries {
+            let t = self.u.resolve(t);
+            match (t.clone(), self.u.resolve(ret.clone())) {
+                (Ty::Option(_), Ty::Option(_)) => {}
+                (Ty::Result(_, err), Ty::Result(_, ret_err)) => {
+                    self.u.unify(*err, *ret_err, sp, "type-mismatch")?;
+                }
+                (Ty::Option(_), r @ Ty::Var(_)) => {
+                    let ok = self.u.fresh();
+                    self.u.unify(r, opt(ok), sp, "type-mismatch")?;
+                }
+                (Ty::Result(_, err), r @ Ty::Var(_)) => {
+                    let ok = self.u.fresh();
+                    self.u.unify(r, res(ok, *err), sp, "type-mismatch")?;
+                }
+                _ => {
+                    return Err(LangError::refusal(
+                        "try-without-target",
+                        sp,
+                        "`?` inside a closure requires the closure to return the matching Option or Result",
+                    ));
+                }
+            }
+            self.try_target(t, false, sp)?;
+        }
+        Ok(())
+    }
     fn expr(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
         let expected = expected.map(|t| self.u.resolve(t));
         let mut t = self.synth(e, scope, expected.clone())?;
@@ -2333,8 +2445,12 @@ impl<'a> TypeChecker<'a, '_> {
                 self.table.callbacks.insert(expr_id(e), callback.clone());
                 // A polymorphic numeric seed can acquire a concrete width from
                 // the callback, even if arithmetic first defaulted it to Int.
-                let step = self.expr(body, &inner, Some(*result.clone()))?;
-                self.u.unify(*ret, step, sp, "type-mismatch")?
+                let outer = self.closure_tries.replace(Vec::new());
+                let step = self.expr(body, &inner, Some(*result.clone()));
+                let tries = std::mem::replace(&mut self.closure_tries, outer);
+                let step = self.u.unify(*ret, step?, sp, "type-mismatch")?;
+                self.closure_try_targets(tries.unwrap_or_default(), &step)?;
+                step
             }
             Expr::Lambda { params, body, .. } => {
                 let (ts, r) = if let Some(Ty::Fn(ts, r)) = expected {
@@ -2347,7 +2463,12 @@ impl<'a> TypeChecker<'a, '_> {
                 for (p, t) in params.iter().zip(&ts) {
                     self.bind(p, t.clone(), &mut inner)?;
                 }
-                fun(ts, self.expr(body, &inner, r)?)
+                let outer = self.closure_tries.replace(Vec::new());
+                let out = self.expr(body, &inner, r);
+                let tries = std::mem::replace(&mut self.closure_tries, outer);
+                let out = out?;
+                self.closure_try_targets(tries.unwrap_or_default(), &out)?;
+                fun(ts, out)
             }
             Expr::QualCall { ns, op, args, .. } => {
                 let es = args.as_deref().unwrap_or_default();
@@ -2477,55 +2598,18 @@ impl<'a> TypeChecker<'a, '_> {
                 let let_else_top = std::mem::take(&mut self.let_else_top_try);
                 let raw_t = self.expr(x, scope, None)?;
                 let t = self.u.resolve(raw_t);
-                if self.in_rule {
-                    if let (true, Ty::Result(ok, _)) = (let_else_top, &t) {
-                        let ok = (**ok).clone();
-                        self.u.resolve(ok)
-                    } else {
-                        if matches!(t, Ty::Result(..)) {
-                            return Err(LangError::refusal(
-                                "result-try-in-rule",
-                                sp,
-                                "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
-                            ));
-                        }
-                        let ok = self.u.fresh();
-                        self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
-                        self.u.resolve(ok)
-                    }
-                } else if let Some(ret_ty) = self.current_ret_ty.clone() {
-                    let ret_ty = self.u.resolve(ret_ty);
-                    match (t, ret_ty) {
-                        (Ty::Option(ok), Ty::Option(_)) => *ok,
-                        (Ty::Result(ok, err), Ty::Result(_, ret_err)) => {
-                            self.u.unify(*err, *ret_err, sp, "type-mismatch")?;
-                            *ok
-                        }
-                        (t @ Ty::Var(_), Ty::Option(_)) => {
-                            let ok = self.u.fresh();
-                            self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
-                            self.u.resolve(ok)
-                        }
-                        (t @ Ty::Var(_), Ty::Result(_, ret_err)) => {
-                            let ok = self.u.fresh();
-                            self.u.unify(t, res(ok.clone(), *ret_err), sp, "type-mismatch")?;
-                            self.u.resolve(ok)
-                        }
-                        (Ty::Option(_) | Ty::Result(..), _) => {
-                            return Err(mismatch(
-                                sp,
-                                "`?` requires enclosing function to return matching Option or Result",
-                            ));
-                        }
-                        _ => return Err(mismatch(sp, "expected Option or Result")),
-                    }
-                } else {
-                    match t {
-                        Ty::Result(t, _) | Ty::Option(t) => *t,
-                        Ty::Var(_) => self.u.fresh(),
-                        _ => return Err(mismatch(sp, "expected Option or Result")),
-                    }
+                if self.closure_tries.is_none() {
+                    return self.try_target(t, let_else_top, sp);
                 }
+                let ok = match &t {
+                    Ty::Option(ok) | Ty::Result(ok, _) => (**ok).clone(),
+                    _ => self.try_target(t.clone(), let_else_top, sp)?,
+                };
+                let t = self.u.resolve(t);
+                if let Some(tries) = &mut self.closure_tries {
+                    tries.push((sp, t));
+                }
+                ok
             }
             Expr::Assert { cond, rest, .. } => {
                 self.expr(cond, scope, Some(Ty::Bool))?;
@@ -2972,18 +3056,21 @@ mod refinement_tests {
 
     #[test]
     fn removed_rule_is_not_callable_on_the_refinement() {
-        let sub = "machine D refines B { remove rule extra; }\n";
+        let callable = "machine B { tapes { done: Bool }
+            rule finish() { done: false => true, }
+            rule extra() { done: true => false, } }
+            machine D refines B { remove rule extra; }\n";
         assert_eq!(
             refused(&format!(
-                "{BASE}{sub}test t {{ let d = D::init({{ done: false }}).finish(); d.last.tapes.done }}"
+                "{callable}test t {{ let d = D::init({{ done: false }}).finish(); d.last.tapes.done }}"
             )),
             None
         );
-        assert!(
+        assert_eq!(
             refused(&format!(
-                "{BASE}{sub}test t {{ let d = D::init({{ done: true }}).extra(); d.last.tapes.done }}"
-            ))
-            .is_some()
+                "{callable}test t {{ let d = D::init({{ done: true }}).extra(); d.last.tapes.done }}"
+            )),
+            Some("type-mismatch")
         );
     }
 
