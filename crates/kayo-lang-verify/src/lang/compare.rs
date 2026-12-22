@@ -3748,7 +3748,9 @@ fn core_batch_fuel_is_independent_of_chunk_boundaries() {
     assert_eq!(one, run(4));
     assert_eq!(
         one[1],
-        EvalOutcome::Incomplete("call-fuel-exhausted".into())
+        EvalOutcome::Incomplete {
+            reason: "call-fuel-exhausted".into(),
+        }
     );
     assert_eq!(
         crate::lang::core_eval::eval_program_all_tests(&core)[1].1,

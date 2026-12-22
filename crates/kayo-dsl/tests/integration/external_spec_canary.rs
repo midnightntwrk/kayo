@@ -64,8 +64,10 @@ test diverge {
     let spin_out = eval_program(&spin_core);
     assert_eq!(
         spin_out,
-        EvalOutcome::Incomplete("call-fuel-exhausted".to_owned()),
-        "infinite tail recursion must deterministically report `Incomplete(\"call-fuel-exhausted\")`"
+        EvalOutcome::Incomplete {
+            reason: "call-fuel-exhausted".to_owned(),
+        },
+        "infinite tail recursion must deterministically report `Incomplete(call-fuel-exhausted)`"
     );
 }
 
