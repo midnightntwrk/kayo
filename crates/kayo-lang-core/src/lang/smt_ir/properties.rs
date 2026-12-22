@@ -23,6 +23,7 @@ impl<'a> Lower<'a> {
     fn property(core: &'a CoreProgram) -> Self {
         let mut ctx = Self::new(core);
         ctx.shared = Some(BTreeMap::new());
+        ctx.allow_bitwise = true;
         ctx
     }
 

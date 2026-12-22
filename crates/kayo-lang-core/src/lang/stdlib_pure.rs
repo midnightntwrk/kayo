@@ -14,8 +14,22 @@ use std::sync::Arc;
 /// evaluator (`CoreEval` and the `NativeLayer` prelude, on 64-bit and `wasm32` hosts alike).
 pub const MAX_BYTES_ALLOC: usize = 16 * 1024 * 1024;
 
-/// Incomplete reason for a `Bytes` allocation above [`MAX_BYTES_ALLOC`].
+/// Largest element count a single `List` concatenation may produce:
+/// the default host byte budget's worth of [`Val`] slots.
+pub const MAX_LIST_ALLOC: usize =
+    kayo_budget::HostBudgetLimits::DEFAULT_MAX_BYTES / std::mem::size_of::<Val>();
+
+/// Incomplete reason for a `Bytes` or `Str` allocation above [`MAX_BYTES_ALLOC`],
+/// or a `List` concatenation above [`MAX_LIST_ALLOC`].
 pub const BYTES_ALLOC_LIMIT_REASON: &str = "bytes-alloc-limit";
+
+/// Checks the length of `a ++ b` against `cap` before anything is allocated,
+/// so repeated doubling fails closed instead of exhausting host memory.
+fn concat_over_cap(a: usize, b: usize, cap: usize) -> Option<EvalFlow> {
+    a.checked_add(b)
+        .is_none_or(|len| len > cap)
+        .then(|| EvalFlow::Incomplete(BYTES_ALLOC_LIMIT_REASON.to_owned()))
+}
 
 fn bytes_zeros(n: &Val) -> Option<EvalFlow> {
     let non_negative = match n {
@@ -112,6 +126,9 @@ pub fn eval_builtin_owned(op: B, mut args: Vec<Val>, program: &CoreProgram) -> E
             EvalFlow::Ok(Val::List(out))
         }
         (B::ListConcat, [Val::List(a), Val::List(b)]) => {
+            if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_LIST_ALLOC) {
+                return over;
+            }
             let mut out = std::mem::take(a);
             out.extend(b.iter().cloned());
             EvalFlow::Ok(Val::List(out))
@@ -197,6 +214,9 @@ pub fn eval_collection_qual(op: B, args: &[Val], program: &CoreProgram) -> Optio
             EvalFlow::Ok(Val::List(v2))
         }
         (B::ListConcat, [Val::List(a), Val::List(b)]) => {
+            if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_LIST_ALLOC) {
+                return Some(over);
+            }
             let mut out = Vec::with_capacity(a.len() + b.len());
             out.extend(a.iter().cloned());
             out.extend(b.iter().cloned());
@@ -211,6 +231,9 @@ pub(super) fn eval_str_and_num_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
     let flow = match (op, args) {
         (B::StrLen, [Val::Str(s)]) => EvalFlow::Ok(Val::Int(IntWidth::U64, s.len() as i128)),
         (B::StrConcat, [Val::Str(a), Val::Str(b)]) => {
+            if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_BYTES_ALLOC) {
+                return Some(over);
+            }
             let mut out = String::with_capacity(a.len() + b.len());
             out.push_str(a);
             out.push_str(b);
@@ -391,6 +414,9 @@ pub fn eval_bytes_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
             EvalFlow::Ok(Val::Bytes(Arc::new(bs[start..end].to_vec())))
         }
         (B::BytesConcat, [Val::Bytes(a), Val::Bytes(b)]) => {
+            if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_BYTES_ALLOC) {
+                return Some(over);
+            }
             let mut out = Vec::with_capacity(a.len() + b.len());
             out.extend_from_slice(a);
             out.extend_from_slice(b);
@@ -968,14 +994,23 @@ pub fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
             EvalFlow::Ok(Val::Int(w1, mask_width(w1, a.wrapping_shr(sh))))
         }
         (BinOp::Concat, Val::List(mut a), Val::List(b)) => {
+            if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_LIST_ALLOC) {
+                return over;
+            }
             a.extend(b);
             EvalFlow::Ok(Val::List(a))
         }
         (BinOp::Concat, Val::Bytes(mut a), Val::Bytes(b)) => {
+            if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_BYTES_ALLOC) {
+                return over;
+            }
             Arc::make_mut(&mut a).extend_from_slice(&b);
             EvalFlow::Ok(Val::Bytes(a))
         }
         (BinOp::Concat, Val::Str(mut a), Val::Str(b)) => {
+            if let Some(over) = concat_over_cap(a.len(), b.len(), MAX_BYTES_ALLOC) {
+                return over;
+            }
             a.push_str(&b);
             EvalFlow::Ok(Val::Str(a))
         }
@@ -1095,10 +1130,56 @@ pub fn val_eq(a: &Val, b: &Val) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, eval_bytes_qual};
-    use crate::lang::core_ir::{BuiltinOp as B, IntWidth};
+    use super::{
+        BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, MAX_LIST_ALLOC, apply_binop, concat_over_cap,
+        eval_bytes_qual, eval_str_and_num_qual,
+    };
+    use crate::lang::core_ir::{BinOp, BuiltinOp as B, IntWidth};
     use crate::lang::val::{EvalFlow, Val};
     use kayo_native_rt::KayoInt;
+    use std::sync::Arc;
+
+    fn is_alloc_limit(flow: Option<EvalFlow>) -> bool {
+        matches!(flow, Some(EvalFlow::Incomplete(ref r)) if r == BYTES_ALLOC_LIMIT_REASON)
+    }
+
+    #[test]
+    fn concat_cap_is_checked_before_allocating() {
+        assert!(concat_over_cap(MAX_LIST_ALLOC - 1, 1, MAX_LIST_ALLOC).is_none());
+        assert!(is_alloc_limit(concat_over_cap(MAX_LIST_ALLOC, 1, MAX_LIST_ALLOC)));
+        assert!(is_alloc_limit(concat_over_cap(usize::MAX, 1, usize::MAX)));
+    }
+
+    #[test]
+    fn str_and_bytes_concat_over_the_cap_fail_closed() {
+        let half = MAX_BYTES_ALLOC / 2 + 1;
+        let s = "x".repeat(half);
+        let bs = Val::Bytes(Arc::new(vec![0; half]));
+        assert!(is_alloc_limit(Some(apply_binop(
+            BinOp::Concat,
+            Val::Str(s.clone()),
+            Val::Str(s.clone()),
+        ))));
+        assert!(is_alloc_limit(eval_str_and_num_qual(
+            B::StrConcat,
+            &[Val::Str(s.clone()), Val::Str(s)],
+        )));
+        assert!(is_alloc_limit(Some(apply_binop(BinOp::Concat, bs.clone(), bs.clone()))));
+        assert!(is_alloc_limit(eval_bytes_qual(B::BytesConcat, &[bs.clone(), bs])));
+    }
+
+    #[test]
+    fn concat_within_the_cap_is_unchanged() {
+        assert!(matches!(
+            apply_binop(BinOp::Concat, Val::Str("ab".into()), Val::Str("cd".into())),
+            EvalFlow::Ok(Val::Str(ref s)) if s == "abcd"
+        ));
+        let ab = Val::Bytes(Arc::new(vec![1, 2]));
+        assert!(matches!(
+            eval_bytes_qual(B::BytesConcat, &[ab.clone(), ab]),
+            Some(EvalFlow::Ok(Val::Bytes(ref b))) if b.as_slice() == [1, 2, 1, 2]
+        ));
+    }
 
     fn zeros(n: Val) -> Option<EvalFlow> {
         eval_bytes_qual(B::BytesZeros, &[n])
