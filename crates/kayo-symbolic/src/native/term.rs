@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, ControlFlow};
 use std::sync::Arc;
 
-use kayo_hooks::{FloatLiteral, MIntValue, SmallInt};
+use kayo_hooks::{FloatLiteral, MAX_EXACT_PRECISION, MIntValue, SmallInt};
 use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 
@@ -423,12 +423,19 @@ impl Term {
     /// Constructs the `FLOAT.Float` domain value of `lit` in its `KDFLOATCANON` spelling:
     /// canonical exact decimal for every computed finite/special literal, rational decimal spelling
     /// for out-of-range literals, and preserved spelling for uncomputed formats / unruled `p=1` ties.
+    ///
+    /// Precisions above [`MAX_EXACT_PRECISION`] are uncomputed formats: their spelling is
+    /// preserved so that a literal's precision suffix cannot drive exact rounding into unbounded
+    /// big-integer work (exponent widths are already bounded by the `fSpellBox` check).
     #[must_use]
     pub(crate) fn canonical_float_domain_value(
         sort_id: SortId,
         lit: &FloatLiteral,
         raw: &str,
     ) -> Self {
+        if lit.format.precision() > MAX_EXACT_PRECISION {
+            return Self::valid_domain_value(sort_id, raw);
+        }
         Self::valid_domain_value(sort_id, lit.format_exact_decimal_preserving(raw))
     }
 
@@ -736,6 +743,28 @@ impl Term {
             push_direct_children_rev(node, &mut stack);
         }
         ControlFlow::Continue(())
+    }
+
+    /// Returns `true` when `needle` occurs in `self` as a pointer-equal or structurally equal
+    /// subterm.
+    ///
+    /// When `needle` is not ceil-free, ceil-free subtrees are skipped: a provably defined
+    /// subtree cannot contain a possibly-undefined subterm.
+    pub(crate) fn contains_subterm(&self, needle: &Self) -> bool {
+        let skip_ceil_free = !needle.is_ceil_free();
+        let mut visited = FxHashSet::default();
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if (skip_ceil_free && node.is_ceil_free()) || !visited.insert(node.node_addr().0) {
+                continue;
+            }
+            if node.ptr_eq(needle) || (node.cached_hash() == needle.cached_hash() && node == needle)
+            {
+                return true;
+            }
+            push_direct_children_rev(node, &mut stack);
+        }
+        false
     }
 
     /// Visits the head [`Symbol`] of every unique application node in preorder (`O(|V| + |E|)` on DAGs).
@@ -1554,5 +1583,27 @@ mod drop_tests {
 
         let again = copied.clone().into_evaluated();
         assert!(again.ptr_eq(&copied), "already-evaluated terms are returned unchanged");
+    }
+
+    #[test]
+    fn contains_subterm_finds_shared_and_structurally_equal_occurrences() {
+        let fx = fx();
+        let leaf = Term::application(fx.c0.clone(), Vec::new());
+        let partial = Term::application(fx.f.clone(), vec![Term::variable(0, fx.s, false)]);
+        let haystack = Term::application(
+            fx.p2.clone(),
+            vec![chain(&fx, 40, leaf.clone()), chain(&fx, 3, partial.clone())],
+        );
+
+        assert!(haystack.contains_subterm(&haystack));
+        assert!(haystack.contains_subterm(&partial));
+        let rebuilt = Term::application(fx.f.clone(), vec![Term::variable(0, fx.s, false)]);
+        assert!(!rebuilt.ptr_eq(&partial));
+        assert!(haystack.contains_subterm(&rebuilt), "structural equality suffices");
+        assert!(haystack.contains_subterm(&chain(&fx, 40, leaf.clone())));
+
+        let other = Term::application(fx.f.clone(), vec![Term::variable(1, fx.s, false)]);
+        assert!(!haystack.contains_subterm(&other));
+        assert!(!chain(&fx, 40, leaf).contains_subterm(&partial));
     }
 }

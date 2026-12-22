@@ -22,15 +22,16 @@ use kayo_hooks::{
 };
 
 use crate::native::definedness::{
-    Apartness, FloatValueClass, check_terms_apart_with_table, contains_held_invalid_domain_value,
-    infer_float_class,
+    Apartness, DefinednessResult, FloatValueClass, check_term_definedness_with_table,
+    check_terms_apart_with_table, contains_held_invalid_domain_value, infer_float_class,
 };
 use crate::native::hooks_extra::{
     eval_buffer_hook, eval_id_hook, eval_json_hook, eval_kreflection_hook, eval_rangemap_hook,
     eval_rat_hook, eval_string_float_format,
 };
 use crate::native::collections::{PersistentMap, PersistentSet};
-use crate::native::predicate::Predicate;
+use crate::native::matcher::conjoin_predicates;
+use crate::native::predicate::{Predicate, PredicateKind};
 use crate::native::simplify::PollTracker;
 use crate::native::symbol::{SortId, Symbol, SymbolTable};
 use crate::native::term::{Term, TermFlags, TermKind, cmp_term};
@@ -445,6 +446,44 @@ fn check_bytes_target_len(
     charge_hook_memory(usize_to_u64(target), polls, name)
 }
 
+/// Exact byte length of `haystack` after replacing its first `limit` occurrences of `needle`
+/// (all of them when `limit` is `None`), computed without allocating; `None` on overflow.
+///
+/// Follows the `STRING.replace*` hooks: an empty `needle` occurs before every code point and
+/// once at the end, and non-empty occurrences are counted left to right without overlap.
+fn replaced_string_len(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+    limit: Option<usize>,
+) -> Option<usize> {
+    let available = if needle.is_empty() {
+        haystack.chars().count().checked_add(1)?
+    } else {
+        haystack.matches(needle).count()
+    };
+    let hits = limit.map_or(available, |limit| limit.min(available));
+    haystack
+        .len()
+        .checked_sub(hits.checked_mul(needle.len())?)?
+        .checked_add(hits.checked_mul(replacement.len())?)
+}
+
+/// Refuses string results longer than [`MAX_BYTES_RESULT_LEN`] and charges the rest against the
+/// memory budget before the result is built.
+fn reserve_string_output(
+    len: Option<usize>,
+    polls: Option<&mut PollTracker>,
+    context: &str,
+) -> Result<(), HookEval> {
+    let Some(len) = len.filter(|&len| len <= MAX_BYTES_RESULT_LEN) else {
+        return Err(HookEval::HostRefused(format!(
+            "{context}: result length exceeds host limit {MAX_BYTES_RESULT_LEN}"
+        )));
+    };
+    charge_hook_memory(usize_to_u64(len), polls, context)
+}
+
 fn is_partial_fn_term(term: &Term) -> bool {
     matches!(term.kind(), TermKind::Application { symbol, .. } if symbol.is_function())
 }
@@ -486,7 +525,123 @@ pub(crate) fn eval_pure_hook(
 /// Evaluates a pure builtin hook identified by `hook_id` on `args`, enforcing `polls`'s memory
 /// budget on heap allocations and returning [`HookEval::HostRefused`] when concrete arguments
 /// exceed host capacity.
+///
+/// Every hooked symbol is strict (`t30-hooks-strict`): the result carries `\ceil` of every
+/// possibly-undefined argument that it does not already contain.
 pub(crate) fn eval_pure_hook_with_budget(
+    hook_id: HookId,
+    symbol: &Symbol,
+    args: &[Term],
+    table: &SymbolTable,
+    polls: Option<&mut PollTracker>,
+) -> HookEval {
+    enforce_strict_arguments(
+        dispatch_pure_hook(hook_id, symbol, args, table, polls),
+        symbol.result_sort(),
+        args,
+        table,
+    )
+}
+
+/// Strengthens a hook result with the definedness side-condition of every argument it drops.
+///
+/// A hook application denotes a value only when all of its arguments do (`t30-hooks-strict`).
+/// When the reduced term no longer mentions a possibly-undefined argument (a short-circuited
+/// Boolean operand, a discarded `KEQUAL.ite` branch, or an argument of a decided `KEQUAL.eq`),
+/// its residual definedness condition is conjoined to the result guard, unless the result's own
+/// definedness or the existing guard already requires it. An argument that is provably `\bottom`
+/// collapses the application to `\bottom`.
+pub(crate) fn enforce_strict_arguments(
+    eval: HookEval,
+    result_sort: SortId,
+    args: &[Term],
+    table: &SymbolTable,
+) -> HookEval {
+    if args.iter().all(Term::is_ceil_free) {
+        return eval;
+    }
+    let (result, guard) = match eval {
+        HookEval::Result(term) => (term, Predicate::truth()),
+        HookEval::ResultWithGuard(term, guard) => (term, guard),
+        other => return other,
+    };
+    match strict_arguments_guard(&result, guard, args, table) {
+        Some(guard) => hook_result_with_optional_guard(result, guard),
+        None => HookEval::Bottom(result_sort),
+    }
+}
+
+/// Returns `guard` strengthened with the residual definedness condition of every argument that
+/// `result` drops, or `None` when a dropped argument is provably `\bottom`.
+pub(crate) fn strict_arguments_guard(
+    result: &Term,
+    guard: Predicate,
+    args: &[Term],
+    table: &SymbolTable,
+) -> Option<Predicate> {
+    if args.iter().all(Term::is_ceil_free) || matches!(result.kind(), TermKind::Bottom { .. }) {
+        return Some(guard);
+    }
+    let mut implied: Vec<Predicate> = Vec::new();
+    flatten_conjuncts(&guard, &mut implied);
+    let mut required: Vec<Predicate> = Vec::new();
+    let mut examined: SmallVec<[&Term; 4]> = SmallVec::new();
+    for arg in args {
+        if arg.is_ceil_free()
+            || examined.iter().any(|seen| seen.ptr_eq(arg) || *seen == arg)
+        {
+            continue;
+        }
+        examined.push(arg);
+        if result.contains_subterm(arg) || implied.iter().any(|p| is_ceil_of(p, arg)) {
+            continue;
+        }
+        match check_term_definedness_with_table(arg, table, ReadingPolicy::strict()) {
+            DefinednessResult::Defined => {}
+            DefinednessResult::Bottom => return None,
+            DefinednessResult::Unknown(residual) => flatten_conjuncts(&residual, &mut required),
+        }
+    }
+    if required.is_empty() {
+        return Some(guard);
+    }
+    if !result.is_ceil_free()
+        && let DefinednessResult::Unknown(result_residual) =
+            check_term_definedness_with_table(result, table, ReadingPolicy::strict())
+    {
+        flatten_conjuncts(&result_residual, &mut implied);
+    }
+    let mut conjuncts = vec![guard];
+    for condition in required {
+        let already_required = implied.contains(&condition)
+            || conjuncts.contains(&condition)
+            || matches!(
+                condition.kind(),
+                PredicateKind::Ceil(sub) if result.contains_subterm(sub)
+            );
+        if !already_required {
+            conjuncts.push(condition);
+        }
+    }
+    Some(conjoin_predicates(conjuncts))
+}
+
+fn flatten_conjuncts(predicate: &Predicate, out: &mut Vec<Predicate>) {
+    let mut stack = vec![predicate];
+    while let Some(current) = stack.pop() {
+        match current.kind() {
+            PredicateKind::And(items) => stack.extend(items.iter().rev()),
+            PredicateKind::True => {}
+            _ => out.push(current.clone()),
+        }
+    }
+}
+
+fn is_ceil_of(predicate: &Predicate, term: &Term) -> bool {
+    matches!(predicate.kind(), PredicateKind::Ceil(sub) if sub.ptr_eq(term) || sub == term)
+}
+
+fn dispatch_pure_hook(
     hook_id: HookId,
     symbol: &Symbol,
     args: &[Term],
@@ -517,7 +672,7 @@ pub(crate) fn eval_pure_hook_with_budget(
         HookDomain::Float => eval_float_hook(desc.canonical_name, symbol, result_sort, args),
         HookDomain::Id => eval_id_hook(desc.canonical_name, result_sort, args),
         HookDomain::Json => eval_json_hook(desc.canonical_name, result_sort, args, table),
-        HookDomain::Rat => eval_rat_hook(desc.canonical_name, result_sort, args),
+        HookDomain::Rat => eval_rat_hook(desc.canonical_name, result_sort, args, table),
         HookDomain::Crypto => eval_crypto_hook(desc.canonical_name, result_sort, args),
         _ => HookEval::Symbolic,
     }
@@ -1157,13 +1312,14 @@ fn eval_string_ternary(
             TermKind::String(needle),
             TermKind::String(replacement),
         ) => {
-            let out = string_replace_all(haystack, needle, replacement);
-            if let Err(halt) =
-                charge_hook_memory(usize_to_u64(out.len()), polls, "STRING.replaceAll")
-            {
+            let len = replaced_string_len(haystack, needle, replacement, None);
+            if let Err(halt) = reserve_string_output(len, polls, "STRING.replaceAll") {
                 return halt;
             }
-            HookEval::Result(Term::string_literal(result_sort, out))
+            HookEval::Result(Term::string_literal(
+                result_sort,
+                string_replace_all(haystack, needle, replacement),
+            ))
         }
         (
             "STRING.replaceFirst",
@@ -1171,13 +1327,14 @@ fn eval_string_ternary(
             TermKind::String(needle),
             TermKind::String(replacement),
         ) => {
-            let out = string_replace_first(haystack, needle, replacement);
-            if let Err(halt) =
-                charge_hook_memory(usize_to_u64(out.len()), polls, "STRING.replaceFirst")
-            {
+            let len = replaced_string_len(haystack, needle, replacement, Some(1));
+            if let Err(halt) = reserve_string_output(len, polls, "STRING.replaceFirst") {
                 return halt;
             }
-            HookEval::Result(Term::string_literal(result_sort, out))
+            HookEval::Result(Term::string_literal(
+                result_sort,
+                string_replace_first(haystack, needle, replacement),
+            ))
         }
         _ => HookEval::Symbolic,
     }
@@ -1199,17 +1356,19 @@ fn eval_string_quaternary(
             TermKind::String(needle),
             TermKind::String(replacement),
             TermKind::Int(count),
-        ) => match string_replace(haystack, needle, replacement, count) {
-            Ok(out) => {
-                if let Err(halt) =
-                    charge_hook_memory(usize_to_u64(out.len()), polls, "STRING.replace")
-                {
-                    return halt;
-                }
-                HookEval::Result(Term::string_literal(result_sort, out))
+        ) => {
+            if count.is_negative() {
+                return HookEval::Result(Term::bottom(result_sort));
             }
-            Err(_) => HookEval::Result(Term::bottom(result_sort)),
-        },
+            let len = replaced_string_len(haystack, needle, replacement, count.to_usize());
+            if let Err(halt) = reserve_string_output(len, polls, "STRING.replace") {
+                return halt;
+            }
+            match string_replace(haystack, needle, replacement, count) {
+                Ok(out) => HookEval::Result(Term::string_literal(result_sort, out)),
+                Err(_) => HookEval::Result(Term::bottom(result_sort)),
+            }
+        }
         _ => HookEval::Symbolic,
     }
 }
@@ -5458,5 +5617,183 @@ mod tests {
         }
         assert_eq!(s_fwd.cached_hash(), s_rev.cached_hash());
         assert_eq!(s_fwd, s_rev);
+    }
+
+    #[test]
+    fn strict_hooks_keep_definedness_of_dropped_arguments() {
+        use crate::native::predicate::Predicate;
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(31));
+        let s_int = table.intern_sort("SortInt").id();
+        let s_bool = table.intern_sort("SortBool").id();
+        let partial_bool =
+            table.intern_symbol("LblpartialBool", &[s_int], s_bool, SymbolFlags::FUNCTION, None);
+        let undefined = Term::application(partial_bool, [Term::element_variable(0, s_int)]);
+        assert!(!undefined.is_ceil_free());
+        let t = Term::bool_literal(s_bool, true);
+        let f = Term::bool_literal(s_bool, false);
+
+        match eval_named_hook(&mut table, "BOOL.and", s_bool, &[t.clone(), f.clone()]) {
+            HookEval::Result(r) => assert_eq!(r, f),
+            other => panic!("ceil-free arguments must keep the bare result, got {other:?}"),
+        }
+
+        for (hook, args, expected) in [
+            ("BOOL.andThen", [f.clone(), undefined.clone()], f.clone()),
+            ("BOOL.orElse", [t.clone(), undefined.clone()], t.clone()),
+            ("BOOL.implies", [f.clone(), undefined.clone()], t.clone()),
+        ] {
+            match eval_named_hook(&mut table, hook, s_bool, &args) {
+                HookEval::ResultWithGuard(r, guard) => {
+                    assert_eq!(r, expected, "{hook} result");
+                    assert_eq!(
+                        guard,
+                        Predicate::ceil(undefined.clone()),
+                        "{hook} must carry exactly one `\\ceil` of the dropped argument"
+                    );
+                }
+                other => panic!("{hook} dropped a possibly-undefined argument: {other:?}"),
+            }
+        }
+
+        match eval_named_hook(
+            &mut table,
+            "KEQUAL.ite",
+            s_bool,
+            &[t.clone(), f.clone(), undefined.clone()],
+        ) {
+            HookEval::ResultWithGuard(r, guard) => {
+                assert_eq!(r, f);
+                assert_eq!(
+                    guard,
+                    Predicate::ceil(undefined.clone()),
+                    "the post-pass must not duplicate the `KEQUAL.ite` untaken-branch guard"
+                );
+            }
+            other => panic!("KEQUAL.ite dropped the untaken branch's definedness: {other:?}"),
+        }
+
+        match eval_named_hook(&mut table, "BOOL.and", s_bool, &[f.clone(), undefined.clone()]) {
+            HookEval::ResultWithGuard(r, guard) => {
+                assert_eq!(r, f);
+                assert_eq!(guard, Predicate::ceil(undefined.clone()));
+            }
+            other => panic!("BOOL.and is strict in both arguments: {other:?}"),
+        }
+
+        let kept = eval_named_hook(&mut table, "BOOL.and", s_bool, &[t, undefined.clone()]);
+        assert!(
+            matches!(&kept, HookEval::Result(r) if *r == undefined),
+            "a result that contains the argument needs no extra guard: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn string_replace_hooks_check_result_length_before_allocating() {
+        use kayo_hooks::{string_replace, string_replace_all, string_replace_first, SmallInt};
+
+        use super::{eval_pure_hook_with_budget, replaced_string_len};
+        use crate::native::simplify::PollTracker;
+        use crate::request::ExecutionBudget;
+
+        for (hay, needle, rep) in [
+            ("abcabc", "b", "XYZ"),
+            ("aaaa", "aa", ""),
+            ("héllo", "", "-"),
+            ("", "", "ab"),
+            ("ééé", "é", "e"),
+            ("abc", "zz", "Q"),
+        ] {
+            assert_eq!(
+                replaced_string_len(hay, needle, rep, None),
+                Some(string_replace_all(hay, needle, rep).len()),
+                "replaceAll({hay:?}, {needle:?}, {rep:?})"
+            );
+            assert_eq!(
+                replaced_string_len(hay, needle, rep, Some(1)),
+                Some(string_replace_first(hay, needle, rep).len()),
+                "replaceFirst({hay:?}, {needle:?}, {rep:?})"
+            );
+            for count in [1_usize, 2, 5] {
+                let expected = string_replace(hay, needle, rep, &SmallInt::from(count))
+                    .expect("non-negative count")
+                    .len();
+                assert_eq!(
+                    replaced_string_len(hay, needle, rep, Some(count)),
+                    Some(expected),
+                    "replace({hay:?}, {needle:?}, {rep:?}, {count})"
+                );
+            }
+        }
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(32));
+        let s_str = table.intern_sort("SortString").id();
+        let hook_id = lookup_hook("STRING.replaceAll").expect("STRING.replaceAll").id;
+        let symbol = table.intern_symbol(
+            "LblreplaceAll",
+            &[s_str, s_str, s_str],
+            s_str,
+            SymbolFlags::FUNCTION | SymbolFlags::TOTAL,
+            Some(hook_id),
+        );
+        let s = |text: String| Term::string_literal(s_str, text);
+
+        let hostile = [s("a".repeat(100_000)), s("a".to_owned()), s("x".repeat(1_000))];
+        let refused = eval_pure_hook_with_budget(hook_id, &symbol, &hostile, &table, None);
+        assert!(
+            matches!(refused, HookEval::HostRefused(_)),
+            "a 100 MB replaceAll result must be refused up front: {refused:?}"
+        );
+
+        let mut tracker = PollTracker::new(ExecutionBudget {
+            max_memory_bytes: Some(1_024),
+            ..ExecutionBudget::unbounded()
+        });
+        let growing = [s("a".repeat(1_000)), s("a".to_owned()), s("b".repeat(100))];
+        let limited =
+            eval_pure_hook_with_budget(hook_id, &symbol, &growing, &table, Some(&mut tracker));
+        assert!(
+            matches!(limited, HookEval::MemoryLimit(_)),
+            "a result above the memory budget must stop before allocation: {limited:?}"
+        );
+        assert_eq!(tracker.allocated_bytes(), 0);
+    }
+
+    #[test]
+    fn json_scanner_is_linear_and_keeps_rfc8259_string_rules() {
+        use crate::native::hooks_extra::is_valid_rfc8259_json;
+
+        assert!(is_valid_rfc8259_json(r#"["é", "\u00e9", "\ud83d\ude00", "\ud83d", "\/"]"#));
+        assert!(is_valid_rfc8259_json(r#"{"k\n": "😀"}"#));
+        assert!(!is_valid_rfc8259_json(r#""\x""#));
+        assert!(!is_valid_rfc8259_json(r#""\u12""#));
+        assert!(!is_valid_rfc8259_json("\"unterminated"));
+        assert!(!is_valid_rfc8259_json("\"tab\there\""));
+
+        let long = format!("\"{}\"", "é".repeat(2_000_000));
+        assert!(is_valid_rfc8259_json(&long));
+    }
+
+    #[test]
+    fn float_canonicalization_preserves_spelling_beyond_the_precision_box() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(33));
+        let sort_float = table.intern_sort("SortFloat").id();
+        table.register_sort_hook(
+            sort_float,
+            lookup_hook("FLOAT.Float").expect("FLOAT.Float").id,
+        );
+        let raw = "1.50p20000x11";
+        let wide = Term::canonical_domain_value(sort_float, raw, &table);
+        match wide.kind() {
+            TermKind::DomainValue { value, .. } => assert_eq!(value.as_ref(), raw),
+            other => panic!("expected a float DV, got {other:?}"),
+        }
+        assert!(!wide.may_contain_held_invalid_dv());
+
+        let boxed = Term::canonical_domain_value(sort_float, "1.50p53x11", &table);
+        match boxed.kind() {
+            TermKind::DomainValue { value, .. } => assert_eq!(value.as_ref(), "1.5p53x11"),
+            other => panic!("expected a float DV, got {other:?}"),
+        }
     }
 }

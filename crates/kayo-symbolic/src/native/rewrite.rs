@@ -15,8 +15,8 @@ use crate::native::externalize::{
     ExternalizeError, state_to_kore_pattern, state_to_kore_pattern_with_vars,
 };
 use crate::native::index::{
-    CompiledRule, EXHAUSTED_PRIORITY, RuleId, RuleIndex, WILDCARD_HEAD_SYMBOL_INDEX,
-    extract_head_symbol,
+    CompiledRule, EXHAUSTED_PRIORITY, RuleId, RuleIndex, RulePriority,
+    WILDCARD_HEAD_SYMBOL_INDEX, extract_head_symbol,
 };
 use crate::native::matcher::{
     MatchOutcome, Substitution, apply_substitution, apply_substitution_predicate,
@@ -62,6 +62,11 @@ pub struct NativeTheory {
     pub definition_digest: ContentDigest,
     /// Axioms that could not be compiled into executable rules or recognized structural axioms.
     pub unsupported_axioms: Arc<[UnsupportedAxiom]>,
+    /// Function and anywhere heads with at least one dropped equation, keyed by symbol name and
+    /// mapped to the highest priority (smallest value) among the dropped equations.
+    pub(crate) incomplete_heads: Arc<FxHashMap<Arc<str>, RulePriority>>,
+    /// Set when a dropped axiom may contribute rewrite steps, so no run can claim completion.
+    pub(crate) rewrites_incomplete: bool,
 }
 
 impl NativeTheory {
@@ -103,7 +108,23 @@ impl NativeTheory {
             rewrite_index,
             definition_digest,
             unsupported_axioms: unsupported_axioms.into(),
+            incomplete_heads: Arc::default(),
+            rewrites_incomplete: false,
         }
+    }
+
+    /// Marks the theory as missing dropped axioms: equation dispatch on a head in
+    /// `incomplete_heads` past its recorded priority, and every rewrite run that would otherwise
+    /// finish, stop with [`StopReason::Incomplete`].
+    #[must_use]
+    pub(crate) fn with_incompleteness(
+        mut self,
+        incomplete_heads: FxHashMap<Arc<str>, RulePriority>,
+        rewrites_incomplete: bool,
+    ) -> Self {
+        self.incomplete_heads = Arc::new(incomplete_heads);
+        self.rewrites_incomplete = rewrites_incomplete;
+        self
     }
 
     /// Returns any axioms that were not supported during theory internalization.
@@ -112,10 +133,24 @@ impl NativeTheory {
         &self.unsupported_axioms
     }
 
+    /// Returns `true` when a dropped axiom may contribute rewrite steps.
+    #[must_use]
+    pub const fn rewrites_incomplete(&self) -> bool {
+        self.rewrites_incomplete
+    }
+
+    /// Returns the highest priority among dropped function or anywhere equations for the head
+    /// symbol named `name`, if any.
+    #[must_use]
+    pub fn incomplete_head_priority(&self, name: &str) -> Option<RulePriority> {
+        self.incomplete_heads.get(name).copied()
+    }
+
     /// Returns a [`Simplifier`] borrowing this theory's symbols, rules, and equation index.
     #[must_use]
     pub fn simplifier(&self) -> Simplifier<'_> {
         Simplifier::new(&self.symbol_table, &self.rules, &self.equation_index)
+            .with_incomplete_heads(&self.incomplete_heads)
     }
 
     /// Resolves a compiled rule by [`RuleId`].
@@ -204,6 +239,8 @@ impl NativeTheory {
             rewrite_index,
             definition_digest: new_digest,
             unsupported_axioms: Arc::clone(&self.unsupported_axioms),
+            incomplete_heads: Arc::clone(&self.incomplete_heads),
+            rewrites_incomplete: self.rewrites_incomplete,
         });
         (overlaid, summary)
     }
@@ -1457,7 +1494,11 @@ impl RewriteEngine {
         let matches =
             match_term_all_tracked(&rule.lhs, &state.term, &self.theory.symbol_table, ctx.polls)?;
         let mut results = Vec::with_capacity(matches.len());
+        // Each match outcome is a separate branch: definedness guards raised while checking one
+        // branch hold only on that branch and are carried into its successor.
+        let checkpoint = ctx.knowledge.checkpoint();
         for outcome in matches {
+            ctx.knowledge.restore(&checkpoint);
             match outcome {
                 MatchOutcome::NoMatch => {}
                 MatchOutcome::Matched {
@@ -1470,18 +1511,19 @@ impl RewriteEngine {
                         KnowledgeVerdict::Entailed => {
                             ctx.coverage.record_hit(rule.id);
                             ctx.coverage.record_rewrite_fire(rule.id);
-                            let next_state = self.instantiate_successor(
+                            results.push(self.entailed_outcome(
                                 rule,
                                 state,
                                 remaining_predicate,
                                 &substitution,
-                                &Predicate::truth(),
-                            );
-                            results.push(RuleStepOutcome::Unconditional(next_state));
+                                ctx.knowledge.conjoined_since(&checkpoint),
+                                fresh_rule_vars,
+                            ));
                         }
                         KnowledgeVerdict::Refuted => {}
                         KnowledgeVerdict::Unknown => {
                             if policy.fail_on_open_reading {
+                                ctx.knowledge.restore(&checkpoint);
                                 return Ok(vec![RuleStepOutcome::OpenReading]);
                             }
                             let req = apply_substitution_predicate(
@@ -1493,6 +1535,10 @@ impl RewriteEngine {
                                 &conjoin_predicates(vec![side_condition, req]),
                                 ctx,
                             )?;
+                            let guard = conjoin_predicates(vec![
+                                guard,
+                                ctx.knowledge.conjoined_since(&checkpoint),
+                            ]);
                             if guard.is_false() {
                                 continue;
                             }
@@ -1526,17 +1572,18 @@ impl RewriteEngine {
                         KnowledgeVerdict::Entailed => {
                             ctx.coverage.record_hit(rule.id);
                             ctx.coverage.record_rewrite_fire(rule.id);
-                            let next_state = self.instantiate_successor(
+                            results.push(self.entailed_outcome(
                                 rule,
                                 state,
                                 remaining_predicate,
                                 &substitution,
-                                &Predicate::truth(),
-                            );
-                            results.push(RuleStepOutcome::Unconditional(next_state));
+                                ctx.knowledge.conjoined_since(&checkpoint),
+                                fresh_rule_vars,
+                            ));
                         }
                         KnowledgeVerdict::Unknown => {
                             if policy.fail_on_open_reading {
+                                ctx.knowledge.restore(&checkpoint);
                                 return Ok(vec![RuleStepOutcome::OpenReading]);
                             }
                             let req = apply_substitution_predicate(
@@ -1548,13 +1595,16 @@ impl RewriteEngine {
                                 &conjoin_predicates(vec![guard, req]),
                                 ctx,
                             )?;
+                            let raised = ctx.knowledge.conjoined_since(&checkpoint);
+                            let raised_is_true = raised.is_true();
+                            let combined_guard = conjoin_predicates(vec![combined_guard, raised]);
                             if combined_guard.is_false() {
                                 continue;
                             }
                             ctx.coverage.record_hit(rule.id);
                             ctx.coverage.record_rewrite_fire(rule.id);
                             let (branch_guard, lower_priority_guard, remainder_guard) =
-                                if rule.requires.is_true() && plan.rhs_closed {
+                                if rule.requires.is_true() && plan.rhs_closed && raised_is_true {
                                     let lhs_vars = plan.renamed_lhs_elem_vars(&scratch.rename);
                                     let meet = Predicate::meet(
                                         lhs_vars.clone(),
@@ -1588,7 +1638,34 @@ impl RewriteEngine {
                 }
             }
         }
+        ctx.knowledge.restore(&checkpoint);
         Ok(results)
+    }
+
+    /// Builds the outcome of a rule whose guards are entailed.
+    ///
+    /// Definedness guards `raised` while deciding the guards (`t30-hooks-strict`) restrict the
+    /// successor; the rule then fires only under them and leaves `\not raised` as remainder.
+    fn entailed_outcome(
+        &self,
+        rule: &CompiledRule,
+        state: &PatternState,
+        remaining_predicate: &Predicate,
+        substitution: &Substitution,
+        raised: Predicate,
+        fresh_rule_vars: &[(u32, SortId)],
+    ) -> RuleStepOutcome {
+        let next_state =
+            self.instantiate_successor(rule, state, remaining_predicate, substitution, &raised);
+        if raised.is_true() {
+            return RuleStepOutcome::Unconditional(next_state);
+        }
+        let remainder_guard = negate_guard_quantifying_unbound(&raised, fresh_rule_vars);
+        RuleStepOutcome::SymbolicBranch {
+            next_state,
+            lower_priority_guard: remainder_guard.clone(),
+            remainder_guard,
+        }
     }
 
     fn try_cross_head_rewrite_rule(
@@ -2213,6 +2290,18 @@ fn build_outcome(
         retained_states,
         poll_profile,
     });
+    let (stop_reason, stop_detail) =
+        if stop_reason == StopReason::Finished && theory.rewrites_incomplete {
+            (
+                StopReason::Incomplete,
+                Some(
+                    "the definition has unsupported axioms that may contribute rewrite steps"
+                        .to_owned(),
+                ),
+            )
+        } else {
+            (stop_reason, stop_detail)
+        };
     NativeRunOutcome {
         states,
         matched_targets,

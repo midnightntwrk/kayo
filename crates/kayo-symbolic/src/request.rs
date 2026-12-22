@@ -378,7 +378,9 @@ pub enum StopReason {
     HostRefused,
     /// Execution exceeded `ExecutionBudget::max_memory_bytes` or a host allocation failed.
     MemoryLimit,
-    /// An internal counter space (fresh-variable ids, arena generation) was exhausted; no verdict.
+    /// No verdict: an internal counter space (fresh-variable ids, arena generation) was exhausted,
+    /// or the loaded definition dropped unsupported axioms that may affect this run (equation
+    /// dispatch reached a dropped equation's head, or a dropped rewrite may contribute steps).
     Incomplete,
 }
 
