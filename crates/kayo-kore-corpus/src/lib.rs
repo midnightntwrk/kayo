@@ -55,12 +55,13 @@ pub use end_shape::{
 pub use flow_derivation::{
     DerivedEndRuling, EndTomlDerivationContext, KoreFlowDerivationProvider,
     build_ruling_from_end_toml, derive_cases_from_end_toml, load_kore_flow,
-    load_kore_flow_with_cas,
+    load_kore_flow_with_cache, load_kore_flow_with_cas,
 };
 pub use ruling_index::{
     CatalogueEntry, CatalogueFault, CatalogueFaultCause, CatalogueValidationReport, ChangedRuling,
     CitationCheckInputs, CitationCheckReport, CitationCheckStats, CitationIndex, CitationSite,
-    CitationSiteKind, CitationViolation, CitationViolationKind, EntryKind, ResolvedCitation,
+    CitationSiteKind, CitationViolation, CitationViolationKind, DependentRuling, EntryKind,
+    ResolvedCitation,
     ResolvedCitationKind, RulingCatalogue, RulingChangeKind, RulingDigest, RulingDigestSnapshot,
     RulingIndexError, RulingIndexOptions, RulingSnapshotEntry, RulingStatus, SpecCompileTarget,
     StaleEvidenceReport, StaleStamp, StampVerificationReport, blake3_hex, canonical_json_from_toml,
