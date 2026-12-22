@@ -1684,10 +1684,10 @@ impl<'a> MatchState<'a> {
                 if pat_frames.len() <= 1 && pat_elems.len() == 1 && !subj_elems.is_empty() {
                     let pe = pat_elems[0];
                     let rest_pat = pat_frames.first().copied();
-                    // Try matching `pe` against each concrete subject element (AC!).
-                    // When `subj_frames` is non-empty and branching is allowed, also add a
-                    // symbolic-guard branch for the case where `pe` matches inside `subj_frames`.
-                    if self.allow_branching && !subj_frames.is_empty() {
+                    // The frame fork is required in candidate mode too: without it an
+                    // all-`NoMatch` candidate set lets an `[owise]` sibling fire although `pe`
+                    // may still match an element of the symbolic frame.
+                    if !subj_frames.is_empty() {
                         let mut sym_fork = self.fork_without_queue();
                         sym_fork.defer_eq(subj.clone(), pat);
                         self.pending_branches.push(sym_fork);
@@ -1754,7 +1754,7 @@ impl<'a> MatchState<'a> {
                 if pat_frames.len() <= 1 && pat_entries.len() == 1 && !subj_entries.is_empty() {
                     let (pk, pv) = pat_entries[0];
                     let rest_pat = pat_frames.first().copied();
-                    if self.allow_branching && !subj_frames.is_empty() {
+                    if !subj_frames.is_empty() {
                         let mut sym_fork = self.fork_without_queue();
                         sym_fork.defer_eq(subj.clone(), pat);
                         self.pending_branches.push(sym_fork);

@@ -3,12 +3,13 @@
 //! [`crate::native::simplify::Simplifier`], [`BucketTaggedNormalFormCache`], and streaming
 //! [`AstKoreSink`] externalization.
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kayo_hooks::lookup_hook;
 use kayo_kore::{
     Attributes, ContentDigest, Definition, Identifier, Module, Pattern, Sentence, Sort as KoreSort,
-    Variable, digest_definition,
+    Variable, VariableKind, digest_definition,
 };
 use kayo_telemetry::{MonotonicClock, TelemetryEvent, TelemetrySink};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1359,17 +1360,17 @@ fn internalize_kore_definition_with_aliases(
     preinstantiate_polymorphic_nat_symbols(&ordered_modules, &mut table);
     preinstantiate_concrete_symbol_apps(&ordered_modules, &mut table);
     register_explicit_apartness_axioms(&ordered_modules, &mut table);
-    let (compiled_rules, unsupported_axioms) =
-        compile_module_axioms(&ordered_modules, &aliases, &mut table)?;
+    let compiled = compile_module_axioms(&ordered_modules, &aliases, &mut table)?;
 
     let definition_digest = digest_definition(def);
     Ok((
         NativeTheory::with_unsupported_axioms(
             Arc::new(table),
-            compiled_rules,
+            compiled.rules,
             definition_digest,
-            unsupported_axioms,
-        ),
+            compiled.unsupported_axioms,
+        )
+        .with_incompleteness(compiled.incomplete_heads, compiled.rewrites_incomplete),
         aliases,
     ))
 }
@@ -1898,7 +1899,7 @@ fn compile_module_axioms(
     modules: &[&Module],
     aliases: &AliasTable,
     table: &mut SymbolTable,
-) -> Result<(Vec<CompiledRule>, Vec<UnsupportedAxiom>), SymbolicError> {
+) -> Result<CompiledModuleAxioms, SymbolicError> {
     let mut compiled_rules = Vec::new();
     let mut next_rule_id = 0_u32;
 
@@ -2023,6 +2024,8 @@ fn compile_module_axioms(
     }
 
     let mut unsupported_axioms: Vec<UnsupportedAxiom> = Vec::new();
+    let mut incomplete_heads: FxHashMap<Arc<str>, RulePriority> = FxHashMap::default();
+    let mut rewrites_incomplete = false;
     let mut axiom_index = 0_usize;
     for module in modules {
         for sentence in &module.sentences {
@@ -2042,6 +2045,9 @@ fn compile_module_axioms(
             if let Some(structural_attr) = find_structural_axiom_attr(attributes) {
                 if structural_axiom_body_valid(structural_attr, pattern) {
                     continue;
+                }
+                if matches!(strip_forall(pattern), Pattern::Rewrites { .. }) {
+                    rewrites_incomplete = true;
                 }
                 unsupported_axioms.push(UnsupportedAxiom {
                     axiom_index: current_axiom_idx,
@@ -2066,6 +2072,18 @@ fn compile_module_axioms(
             )? {
                 CompiledAxiom::Structural => {}
                 CompiledAxiom::Unsupported(reason) => {
+                    match dropped_axiom_taint(&expanded, attributes) {
+                        DroppedAxiomTaint::None => {}
+                        DroppedAxiomTaint::Heads(heads, priority) => {
+                            for head in heads {
+                                incomplete_heads
+                                    .entry(head)
+                                    .and_modify(|prev| *prev = (*prev).min(priority))
+                                    .or_insert(priority);
+                            }
+                        }
+                        DroppedAxiomTaint::Rewrites => rewrites_incomplete = true,
+                    }
                     unsupported_axioms.push(UnsupportedAxiom {
                         axiom_index: current_axiom_idx,
                         reason,
@@ -2163,7 +2181,67 @@ fn compile_module_axioms(
             next_rule_id = next_rule_id.saturating_add(1);
         }
     }
-    Ok((compiled_rules, unsupported_axioms))
+    Ok(CompiledModuleAxioms {
+        rules: compiled_rules,
+        unsupported_axioms,
+        incomplete_heads,
+        rewrites_incomplete,
+    })
+}
+
+struct CompiledModuleAxioms {
+    rules: Vec<CompiledRule>,
+    unsupported_axioms: Vec<UnsupportedAxiom>,
+    incomplete_heads: FxHashMap<Arc<str>, RulePriority>,
+    rewrites_incomplete: bool,
+}
+
+/// Execution coverage lost by dropping an unsupported axiom.
+enum DroppedAxiomTaint {
+    /// Simplification, `\ceil`, and SMT-lemma equations are optional: dropping one loses
+    /// completeness of simplification only.
+    None,
+    /// Function or anywhere equation on the named heads, at the given priority.
+    Heads(Vec<Arc<str>>, RulePriority),
+    /// Rewrite rule or unclassifiable axiom.
+    Rewrites,
+}
+
+fn strip_forall(mut pattern: &Pattern) -> &Pattern {
+    while let Pattern::Forall { body, .. } = pattern {
+        pattern = body.as_ref();
+    }
+    pattern
+}
+
+fn dropped_axiom_taint(pattern: &Pattern, attributes: &Attributes) -> DroppedAxiomTaint {
+    let lhs_sides: [Option<&Pattern>; 2] = match strip_forall(pattern) {
+        Pattern::Implies { right, .. } => match extract_equation_body(right) {
+            Some((lhs, _, _)) => [Some(lhs), None],
+            None => return DroppedAxiomTaint::Rewrites,
+        },
+        Pattern::Equals { left, right, .. } => [Some(left.as_ref()), Some(right.as_ref())],
+        _ => return DroppedAxiomTaint::Rewrites,
+    };
+    let mut heads: Vec<Arc<str>> = Vec::new();
+    for side in lhs_sides.into_iter().flatten() {
+        if matches!(
+            classify_equation_theory(attributes, side),
+            TheoryKind::Simplification | TheoryKind::Ceil | TheoryKind::Predicate
+        ) {
+            return DroppedAxiomTaint::None;
+        }
+        let term = split_term_and_predicates(side).map_or(side, |(term, _)| term);
+        if let Pattern::Application { symbol, .. } = term {
+            heads.push(Arc::from(symbol.as_str()));
+        }
+    }
+    if heads.is_empty() {
+        return DroppedAxiomTaint::Rewrites;
+    }
+    let priority = effective_rule_priority(attributes)
+        .map_or(RulePriority::new(0), |(priority, _, _)| priority);
+    DroppedAxiomTaint::Heads(heads, priority)
 }
 
 fn is_builtin_injection_collapse_axiom(pattern: &Pattern) -> bool {
@@ -3173,15 +3251,13 @@ fn try_compile_axiom(
 
     match pattern {
         Pattern::Rewrites { left, right, .. } => {
-            let Some((raw_lhs_pat, req_pats)) = split_term_and_predicates(left) else {
+            let Some((norm_lhs, req_pats)) = normalize_rewrite_lhs(left) else {
                 return Ok(CompiledAxiom::Unsupported(
                     "rewrite rule LHS has no extractable term".to_owned(),
                 ));
             };
-            let mut lifted_preds: Vec<Pattern> = Vec::new();
-            let mut top_counter = 0usize;
-            let norm_lhs = normalize_lhs_pattern(raw_lhs_pat, &mut lifted_preds, &mut top_counter);
-            let unwrapped_right = unwrap_exists(right);
+            let renamed_right = rename_captured_rhs_binders(left, right);
+            let unwrapped_right = unwrap_exists(&renamed_right);
             let Some((rhs_pat, ens_pats)) = split_term_and_predicates(unwrapped_right) else {
                 return Ok(CompiledAxiom::Unsupported(
                     "rewrite rule RHS has no extractable term".to_owned(),
@@ -3189,10 +3265,7 @@ fn try_compile_axiom(
             };
             let lhs = internalize_term_mut(&norm_lhs, table, vars)?;
             let rhs = internalize_term_mut(rhs_pat, table, vars)?;
-            let mut all_reqs: Vec<&Pattern> = req_pats;
-            for p in &lifted_preds {
-                all_reqs.push(p);
-            }
+            let all_reqs: Vec<&Pattern> = req_pats.iter().collect();
             let requires = internalize_predicate_conjunction_mut(&all_reqs, table, vars)?;
             let ensures = internalize_predicate_conjunction_mut(&ens_pats, table, vars)?;
             Ok(CompiledAxiom::Rule(
@@ -3600,6 +3673,108 @@ fn unwrap_exists(mut pattern: &Pattern) -> &Pattern {
         pattern = body;
     }
     pattern
+}
+
+/// Splits a rewrite LHS into its term and its `requires` conjuncts.
+///
+/// Several term conjuncts (the KORE shape `\and(X:S, t)` of a K `#as` alias) are intersected by
+/// [`normalize_lhs_pattern`] instead of being rejected.
+fn normalize_rewrite_lhs(left: &Pattern) -> Option<(Pattern, Vec<Pattern>)> {
+    let mut preds: Vec<Pattern> = Vec::new();
+    let mut top_counter = 0usize;
+    if let Some((term, req_pats)) = split_term_and_predicates(left) {
+        preds.extend(req_pats.into_iter().cloned());
+        let norm = normalize_lhs_pattern(term, &mut preds, &mut top_counter);
+        return Some((norm, preds));
+    }
+    let mut conjuncts: Vec<&Pattern> = Vec::new();
+    flatten_and_conjuncts(left, &mut conjuncts);
+    let term_conjuncts = conjuncts
+        .iter()
+        .filter(|item| !matches!(item, Pattern::Top { .. }) && !is_predicate_pattern(item))
+        .count();
+    if term_conjuncts < 2 {
+        return None;
+    }
+    let norm = normalize_lhs_pattern(left, &mut preds, &mut top_counter);
+    Some((norm, preds))
+}
+
+/// Alpha-renames every leading `\exists` binder of a rewrite RHS whose name is also a variable
+/// of the LHS or `requires`.
+///
+/// The binders are stripped before internalization, and variables are identified by
+/// `(name, sort)`, so an unrenamed binder would be captured by the same-named LHS variable.
+fn rename_captured_rhs_binders<'a>(left: &Pattern, right: &'a Pattern) -> Cow<'a, Pattern> {
+    let mut reserved: FxHashSet<&str> = FxHashSet::default();
+    collect_elem_var_names(left, &mut reserved);
+    let mut node = right;
+    let mut captured = false;
+    while let Pattern::Exists { variable, body, .. } = node {
+        captured |= variable.kind == VariableKind::Element
+            && reserved.contains(variable.name.as_str());
+        node = body;
+    }
+    if !captured {
+        return Cow::Borrowed(right);
+    }
+    let mut right_names: FxHashSet<&str> = FxHashSet::default();
+    collect_elem_var_names(right, &mut right_names);
+    let mut taken: FxHashSet<String> = reserved
+        .iter()
+        .chain(right_names.iter())
+        .map(|name| (*name).to_owned())
+        .collect();
+    Cow::Owned(rename_exists_chain(right, &reserved, &mut taken))
+}
+
+fn rename_exists_chain(
+    pattern: &Pattern,
+    reserved: &FxHashSet<&str>,
+    taken: &mut FxHashSet<String>,
+) -> Pattern {
+    let Pattern::Exists {
+        sort,
+        variable,
+        body,
+    } = pattern
+    else {
+        return pattern.clone();
+    };
+    let inner = rename_exists_chain(body, reserved, taken);
+    if variable.kind != VariableKind::Element || !reserved.contains(variable.name.as_str()) {
+        return Pattern::Exists {
+            sort: sort.clone(),
+            variable: variable.clone(),
+            body: Box::new(inner),
+        };
+    }
+    let base = variable.name.as_str();
+    let fresh_name = (0_u32..)
+        .map(|n| format!("{base}'KayoRhs{n}"))
+        .find(|candidate| !taken.contains(candidate))
+        .unwrap_or_else(|| format!("{base}'KayoRhs"));
+    taken.insert(fresh_name.clone());
+    let fresh = Identifier::new(fresh_name.as_str());
+    let mut var_map: FxHashMap<(&str, bool), Pattern> = FxHashMap::default();
+    var_map.insert(
+        (base, false),
+        Pattern::ElementVariable {
+            name: fresh.clone(),
+            sort: variable.sort.clone(),
+        },
+    );
+    let renamed_body =
+        subst_kore_pattern(&inner, &FxHashMap::default(), &var_map, &FxHashSet::default());
+    Pattern::Exists {
+        sort: sort.clone(),
+        variable: Box::new(Variable {
+            kind: variable.kind,
+            name: fresh,
+            sort: variable.sort.clone(),
+        }),
+        body: Box::new(renamed_body),
+    }
 }
 
 fn extract_equation_body(pattern: &Pattern) -> Option<(&Pattern, &Pattern, Vec<&Pattern>)> {
