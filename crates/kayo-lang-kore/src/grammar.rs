@@ -19,7 +19,7 @@ use kayo_lang_core::lang::grammar_lr::{
     CfgAction, CfgTerm, LrAction, cached_lalr1_table, grammar_has_slash_star_block_comment,
     symbolic_literals,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Grammar-independent lexer and token-class runtime (part of the prelude).
@@ -848,98 +848,76 @@ impl Lowerer<'_> {
         list
     }
 
+    /// `grammar.parse_split`: a whole token that does not classify splits at the longest proper
+    /// char-boundary prefix that is a literal terminal active in the current LR state.
     fn lr_split_tokens(
         &mut self,
-        g: &CoreGrammar,
         table: &kayo_lang_core::lang::grammar_lr::LrTable,
+        ge: &str,
         look: &str,
         lr: &str,
     ) {
-        // Once classification of a whole compound token fails, retry its
-        // longest accepted punctuation prefix, keeping the suffix as lookahead.
-        let literals = symbolic_literals(g);
-        let suffixes = literals
-            .iter()
-            .flat_map(|s| s.char_indices().map(|(i, _)| &s[i..]))
-            .collect::<BTreeSet<_>>();
-        for token in suffixes {
-            let prefixes: Vec<_> = token
-                .char_indices()
-                .rev()
-                .filter(|(i, _)| *i > 0)
-                .filter_map(|(i, _)| {
-                    let (head, tail) = token.split_at(i);
-                    Some((table.cfg.lit_to_term.get(head)?, head, tail))
-                })
+        let split = format!("GSplit'{ge}");
+        let split_go = format!("GSplitG'{ge}");
+        let split_k = format!("GSplitK'{ge}");
+        let lit_in = format!("LitIn'{ge}");
+        let tail = [KSort::Str, KSort::Int, KSort::Int, KSort::Val, KSort::Val, KSort::Val];
+        let with = |head: &[KSort]| [head, &tail[..]].concat();
+        self.sym(&split, &with(&[KSort::Int]));
+        self.sym(&split_go, &with(&[KSort::Bool, KSort::Int]));
+        self.sym(&split_k, &with(&[KSort::Bool, KSort::Int]));
+        self.sym_ret(&lit_in, &[KSort::Int, KSort::Str], KSort::Bool);
+        self.eq(&format!(
+            "{look}(VNone(), LCons(VInt(w, s), st), vs, LCons(VStr(t), ts)) => {split}(s, t, IntSub(StrLen(t), 1), w, st, vs, ts) @20"
+        ));
+        self.eq(&format!(
+            "{split}(s, t, i, w, st, vs, ts) => {split_go}(IntGt(i, 0), s, t, i, w, st, vs, ts) @20"
+        ));
+        self.eq(&format!(
+            "{split_go}(false, s, t, i, w, st, vs, ts) => VNone() @20"
+        ));
+        self.eq(&format!(
+            "{split_go}(true, s, t, i, w, st, vs, ts) => {split_k}({lit_in}(s, SafeSub(t, 0, i)), s, t, i, w, st, vs, ts) @20"
+        ));
+        self.eq(&format!(
+            "{split_k}(true, s, t, i, w, st, vs, ts) => {lr}(LCons(VInt(w, s), st), vs, LCons(VStr(SafeSub(t, 0, i)), LCons(VStr(SafeSub(t, i, StrLen(t))), ts))) @20"
+        ));
+        self.eq(&format!(
+            "{split_k}(false, s, t, i, w, st, vs, ts) => {split}(s, t, IntSub(i, 1), w, st, vs, ts) @20"
+        ));
+
+        let mut sets: BTreeMap<Vec<&str>, String> = BTreeMap::new();
+        for (state, acts) in table.actions.iter().enumerate() {
+            let active: Vec<&str> = table
+                .cfg
+                .lit_to_term
+                .iter()
+                .filter(|(_, tid)| acts.contains_key(*tid))
+                .map(|(lit, _)| lit.as_str())
                 .collect();
-            if prefixes.is_empty() {
+            if active.is_empty() {
                 continue;
             }
-            for (state, acts) in table.actions.iter().enumerate() {
-                if let Some((_, head, tail)) =
-                    prefixes.iter().find(|(tid, ..)| acts.contains_key(*tid))
-                {
-                    let state_s = state.to_string();
-                    let lhs = Term::App(
-                        look.to_owned(),
-                        vec![
-                            Term::App("VNone".to_owned(), vec![]),
-                            Term::App(
-                                "LCons".to_owned(),
-                                vec![
-                                    Term::App(
-                                        "VInt".to_owned(),
-                                        vec![Term::Var("w".to_owned()), Term::Int(state_s.clone())],
-                                    ),
-                                    Term::Var("st".to_owned()),
-                                ],
-                            ),
-                            Term::Var("vs".to_owned()),
-                            Term::App(
-                                "LCons".to_owned(),
-                                vec![
-                                    Term::App("VStr".to_owned(), vec![Term::RawStr(token.to_owned())]),
-                                    Term::Var("ts".to_owned()),
-                                ],
-                            ),
-                        ],
+            let next_id = sets.len();
+            let set = sets
+                .entry(active.clone())
+                .or_insert_with(|| format!("{lit_in}'{next_id}"))
+                .clone();
+            if !self.u.has(&set) {
+                self.sym_ret(&set, &[KSort::Str], KSort::Bool);
+                for lit in &active {
+                    self.eq_t(
+                        Term::App(set.clone(), vec![Term::RawStr((*lit).to_owned())]),
+                        Term::Bool(true),
+                        None,
+                        EqnAttr::Priority(20),
                     );
-                    let rhs = Term::App(
-                        lr.to_owned(),
-                        vec![
-                            Term::App(
-                                "LCons".to_owned(),
-                                vec![
-                                    Term::App(
-                                        "VInt".to_owned(),
-                                        vec![Term::Var("w".to_owned()), Term::Int(state_s)],
-                                    ),
-                                    Term::Var("st".to_owned()),
-                                ],
-                            ),
-                            Term::Var("vs".to_owned()),
-                            Term::App(
-                                "LCons".to_owned(),
-                                vec![
-                                    Term::App("VStr".to_owned(), vec![Term::RawStr((*head).to_owned())]),
-                                    Term::App(
-                                        "LCons".to_owned(),
-                                        vec![
-                                            Term::App(
-                                                "VStr".to_owned(),
-                                                vec![Term::RawStr((*tail).to_owned())],
-                                            ),
-                                            Term::Var("ts".to_owned()),
-                                        ],
-                                    ),
-                                ],
-                            ),
-                        ],
-                    );
-                    self.eq_t(lhs, rhs, None, EqnAttr::Priority(20));
                 }
+                self.eq(&format!("{set}(x) => false @owise"));
             }
+            self.eq(&format!("{lit_in}({state}, x) => {set}(x) @20"));
         }
+        self.eq(&format!("{lit_in}(s, x) => false @owise"));
     }
 
     /// Ground KORE evaluation searches equations linearly within a symbol.
@@ -1152,7 +1130,7 @@ impl Lowerer<'_> {
         self.eq(&format!(
             "{look}(VTuple(VInt(w, tid), v), LCons(VInt(w2, s), st), vs, ts) => {act}(s, tid, v, LCons(VInt(w2, s), st), vs, ts) @20"
         ));
-        self.lr_split_tokens(g, &table, &look, &lr);
+        self.lr_split_tokens(&table, &ge, &look, &lr);
         self.eq(&format!("{look}(x, st, vs, ts) => VNone() @owise"));
 
         self.lr_classes(g, &table, &ge, &disp, &classes);
