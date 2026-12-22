@@ -588,6 +588,309 @@ pub enum EvalOutcome {
     },
 }
 
+#[path = "val_prims.rs"]
+pub mod prims;
+
+/// Flat execution outcome `Out α`, tag-for-tag identical to `KayoPrelude.Out` in `KayoM.lean`.
+///
+/// Tags are `ok = 0`, `fail = 1`, `stuck = 2`, `undef = 3`;
+/// `fail` carries an interned failure code and `undef` an interned UB label (see [`CodeInterner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum KayoOut<T> {
+    /// `ok v`
+    Ok(T) = 0,
+    /// `fail code`
+    Fail(u16) = 1,
+    /// `stuck`: no rule applies (`choose ∅ = {stuck}`).
+    Stuck = 2,
+    /// `undef label`
+    Undef(u16) = 3,
+}
+
+impl<T> KayoOut<T> {
+    /// Tag of `ok`.
+    pub const TAG_OK: u8 = 0;
+    /// Tag of `fail`.
+    pub const TAG_FAIL: u8 = 1;
+    /// Tag of `stuck`.
+    pub const TAG_STUCK: u8 = 2;
+    /// Tag of `undef`.
+    pub const TAG_UNDEF: u8 = 3;
+
+    /// The constructor tag, as `KayoPrelude.Out.tag`.
+    #[must_use]
+    pub const fn tag(&self) -> u8 {
+        match self {
+            Self::Ok(_) => Self::TAG_OK,
+            Self::Fail(_) => Self::TAG_FAIL,
+            Self::Stuck => Self::TAG_STUCK,
+            Self::Undef(_) => Self::TAG_UNDEF,
+        }
+    }
+
+    /// Whether this is `ok`.
+    #[must_use]
+    pub const fn is_ok(&self) -> bool {
+        matches!(self, Self::Ok(_))
+    }
+
+    /// The `ok` payload, if any.
+    #[must_use]
+    pub fn ok(self) -> Option<T> {
+        match self {
+            Self::Ok(v) => Some(v),
+            Self::Fail(_) | Self::Stuck | Self::Undef(_) => None,
+        }
+    }
+
+    /// `Out.map`.
+    #[must_use]
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> KayoOut<U> {
+        match self {
+            Self::Ok(v) => KayoOut::Ok(f(v)),
+            Self::Fail(c) => KayoOut::Fail(c),
+            Self::Stuck => KayoOut::Stuck,
+            Self::Undef(l) => KayoOut::Undef(l),
+        }
+    }
+
+    /// `Out.bind`.
+    #[must_use]
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> KayoOut<U>) -> KayoOut<U> {
+        match self {
+            Self::Ok(v) => f(v),
+            Self::Fail(c) => KayoOut::Fail(c),
+            Self::Stuck => KayoOut::Stuck,
+            Self::Undef(l) => KayoOut::Undef(l),
+        }
+    }
+
+    /// Strict left-to-right sequencing: `rhs` is evaluated only when `self` is `ok`,
+    /// so the leftmost `fail`/`stuck`/`undef` wins.
+    #[must_use]
+    pub fn then_ltr<U>(self, rhs: impl FnOnce() -> KayoOut<U>) -> KayoOut<(T, U)> {
+        self.and_then(|a| rhs().map(|b| (a, b)))
+    }
+
+    /// Nondeterministic choice over `alternatives`; the empty choice is exactly `{stuck}`.
+    #[must_use]
+    pub fn choose(alternatives: impl IntoIterator<Item = T>) -> BTreeSet<Self>
+    where
+        T: Ord,
+    {
+        let mut outs: BTreeSet<Self> = alternatives.into_iter().map(Self::Ok).collect();
+        if outs.is_empty() {
+            outs.insert(Self::Stuck);
+        }
+        outs
+    }
+}
+
+/// Why a run stopped without a semantic result (`KayoPrelude.ExhaustReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum ExhaustReason {
+    /// Step fuel or call depth ran out.
+    Fuel = 0,
+    /// Wall-clock budget ran out.
+    Timeout = 1,
+    /// Memory or table capacity ran out.
+    Oom = 2,
+}
+
+impl ExhaustReason {
+    /// Classifies an [`EvalOutcome::Incomplete`] reason string.
+    #[must_use]
+    pub fn classify(reason: &str) -> Self {
+        if reason.contains("timeout") {
+            Self::Timeout
+        } else if reason.contains("alloc") || reason.contains("oom") || reason.contains("memory") {
+            Self::Oom
+        } else {
+            Self::Fuel
+        }
+    }
+
+    /// Canonical `Incomplete` reason string for this class.
+    #[must_use]
+    pub const fn canonical_reason(self) -> &'static str {
+        match self {
+            Self::Fuel => "fuel-exhausted",
+            Self::Timeout => "timeout",
+            Self::Oom => "oom",
+        }
+    }
+}
+
+/// `Run α = done (Out α) | exhausted r`.
+///
+/// Only `done` outcomes are semantic; `exhausted` is never compared across legs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KayoRun<T> {
+    /// Finished with a comparable outcome.
+    Done(KayoOut<T>),
+    /// Stopped on a resource bound.
+    Exhausted(ExhaustReason),
+}
+
+impl<T: PartialEq> KayoRun<T> {
+    /// Semantic agreement of two runs: `None` when either run is `exhausted`.
+    #[must_use]
+    pub fn semantic_eq(&self, other: &Self) -> Option<bool> {
+        match (self, other) {
+            (Self::Done(a), Self::Done(b)) => Some(a == b),
+            _ => None,
+        }
+    }
+}
+
+impl KayoRun<Val> {
+    /// Inverse of [`EvalOutcome::to_kayo_run`] under the same `interner`.
+    ///
+    /// `exhausted r` maps to the canonical reason of `r`;
+    /// `None` when a code or label was not interned by `interner`.
+    #[must_use]
+    pub fn to_eval_outcome(&self, interner: &CodeInterner) -> Option<EvalOutcome> {
+        Some(match self {
+            Self::Done(KayoOut::Ok(v)) => EvalOutcome::Finished(v.clone()),
+            Self::Done(KayoOut::Fail(c)) => {
+                EvalOutcome::Refused(interner.fail_name(*c)?.to_owned())
+            }
+            Self::Done(KayoOut::Stuck) => EvalOutcome::Refused(STUCK_REFUSAL.to_owned()),
+            Self::Done(KayoOut::Undef(l)) => EvalOutcome::Refused(format!(
+                "{UNDEF_REFUSAL_PREFIX}{}",
+                interner.undef_name(*l)?
+            )),
+            Self::Exhausted(r) => EvalOutcome::Incomplete {
+                reason: r.canonical_reason().to_owned(),
+            },
+        })
+    }
+}
+
+/// Refusal reason that denotes `stuck`.
+pub const STUCK_REFUSAL: &str = "stuck";
+/// Refusal prefix that denotes `undef(label)`.
+pub const UNDEF_REFUSAL_PREFIX: &str = "undef:";
+/// Refusal prefix that spells `fail(code)` explicitly; a bare refusal reason is the same code.
+pub const FAIL_REFUSAL_PREFIX: &str = "fail:";
+
+/// Deterministic interning of failure codes and UB labels to `u16`.
+///
+/// Codes below [`prims::codes::FIRST_DYNAMIC`] are the fixed well-known table
+/// ([`prims::codes::WELL_KNOWN`] and [`prims::codes::UNDEF_WELL_KNOWN`]);
+/// every other name receives the next free code in first-interned order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeInterner {
+    fail: CodeTable,
+    undef: CodeTable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CodeTable {
+    by_name: BTreeMap<String, u16>,
+    by_code: BTreeMap<u16, String>,
+    next: Option<u16>,
+}
+
+impl CodeTable {
+    fn seeded(well_known: &[(u16, &str)]) -> Self {
+        let mut t = Self {
+            by_name: BTreeMap::new(),
+            by_code: BTreeMap::new(),
+            next: Some(prims::codes::FIRST_DYNAMIC),
+        };
+        for (code, name) in well_known {
+            t.by_name.insert((*name).to_owned(), *code);
+            t.by_code.insert(*code, (*name).to_owned());
+        }
+        t
+    }
+
+    fn intern(&mut self, name: &str) -> Option<u16> {
+        if let Some(c) = self.by_name.get(name) {
+            return Some(*c);
+        }
+        let c = self.next?;
+        self.next = c.checked_add(1);
+        self.by_name.insert(name.to_owned(), c);
+        self.by_code.insert(c, name.to_owned());
+        Some(c)
+    }
+}
+
+impl Default for CodeInterner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CodeInterner {
+    /// An interner holding only the well-known codes and labels.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            fail: CodeTable::seeded(&prims::codes::WELL_KNOWN),
+            undef: CodeTable::seeded(&prims::codes::UNDEF_WELL_KNOWN),
+        }
+    }
+
+    /// The code of failure `name`, interning it if new; `None` once the `u16` space is exhausted.
+    pub fn intern_fail(&mut self, name: &str) -> Option<u16> {
+        self.fail.intern(name)
+    }
+
+    /// The code of UB label `name`, interning it if new; `None` once the `u16` space is exhausted.
+    pub fn intern_undef(&mut self, name: &str) -> Option<u16> {
+        self.undef.intern(name)
+    }
+
+    /// The failure name of `code`.
+    #[must_use]
+    pub fn fail_name(&self, code: u16) -> Option<&str> {
+        self.fail.by_code.get(&code).map(String::as_str)
+    }
+
+    /// The UB label of `code`.
+    #[must_use]
+    pub fn undef_name(&self, code: u16) -> Option<&str> {
+        self.undef.by_code.get(&code).map(String::as_str)
+    }
+}
+
+impl EvalOutcome {
+    /// Lossless bridge into the flat `Run (Out Val)`.
+    ///
+    /// `Refused("stuck")` is `stuck`, `Refused("undef:<l>")` is `undef l`,
+    /// `Refused("fail:<c>")` and any other `Refused(c)` are `fail c`,
+    /// and `Incomplete` is `exhausted` (classified by [`ExhaustReason::classify`]).
+    /// When the interner's `u16` space is exhausted the run is `exhausted oom`.
+    #[must_use]
+    pub fn to_kayo_run(&self, interner: &mut CodeInterner) -> KayoRun<Val> {
+        let out = match self {
+            Self::Finished(v) => KayoOut::Ok(v.clone()),
+            Self::Refused(r) if r == STUCK_REFUSAL => KayoOut::Stuck,
+            Self::Refused(r) => {
+                let code = if let Some(label) = r.strip_prefix(UNDEF_REFUSAL_PREFIX) {
+                    interner.intern_undef(label).map(KayoOut::Undef)
+                } else {
+                    let name = r.strip_prefix(FAIL_REFUSAL_PREFIX).unwrap_or(r);
+                    interner.intern_fail(name).map(KayoOut::Fail)
+                };
+                match code {
+                    Some(out) => out,
+                    None => return KayoRun::Exhausted(ExhaustReason::Oom),
+                }
+            }
+            Self::Incomplete { reason } => {
+                return KayoRun::Exhausted(ExhaustReason::classify(reason));
+            }
+        };
+        KayoRun::Done(out)
+    }
+}
+
 /// Internal evaluation control-flow outcome shared by `const_eval` and `core_eval`.
 #[doc(hidden)]
 pub enum EvalFlow {

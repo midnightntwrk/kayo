@@ -1101,7 +1101,10 @@ pub(super) fn eval_binary(op: BinOp, lhs: &Expr, rhs: &Expr, w: &World<'_>, env:
                 EvalFlow::Ok(v) => v,
                 other => return other,
             };
-            apply_binop(op, v1, v2)
+            match crate::lang::val::prims::eval_binop(op, &v1, &v2) {
+                Some(out) => crate::lang::val::prims::into_flow(out),
+                None => apply_binop(op, v1, v2),
+            }
         }
     }
 }

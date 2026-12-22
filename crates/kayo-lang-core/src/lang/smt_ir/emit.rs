@@ -38,15 +38,16 @@ fn arithmetic(op: SmtArithOp, a: &str, b: &str) -> String {
 }
 
 fn refusal_code(w: W, op: SmtArithOp, val: &str, rhs: &str) -> String {
+    use crate::lang::val::prims::codes::{DIV_ZERO, OVERFLOW, UNDERFLOW};
     let min = if w == W::I64 {
         fmt_smt_int(i64::MIN.into())
     } else {
         "0".into()
     };
-    let direction = format!("(ite (< {val} {min}) 3 4)");
+    let direction = format!("(ite (< {val} {min}) {UNDERFLOW} {OVERFLOW})");
     match op {
         SmtArithOp::Div | SmtArithOp::Rem | SmtArithOp::TruncDiv | SmtArithOp::TruncRem => {
-            format!("(ite (= {rhs} 0) 2 {direction})")
+            format!("(ite (= {rhs} 0) {DIV_ZERO} {direction})")
         }
         _ => direction,
     }
@@ -154,9 +155,9 @@ fn bv_popcnt(n: u32, x: &str, tag: usize) -> String {
 }
 
 #[derive(Default)]
-struct Encoder {
+pub(super) struct Encoder {
     text: String,
-    checks: Vec<(W, String, String, String)>,
+    pub(super) checks: Vec<(W, String, String, String)>,
     bv_names: usize,
 }
 
@@ -264,7 +265,7 @@ fn smt_input_bounds(s: SmtSort, x: &str) -> String {
 }
 
 impl Encoder {
-    fn new(q: &Query) -> Self {
+    pub(super) fn new(q: &Query) -> Self {
         let mut enc = Self {
             text: format!(
                 "(set-logic ALL)\n(set-option :smt.random_seed 0)\n(set-option :rlimit {Z3_DEFAULT_RLIMIT})\n(declare-datatype Opt ((none) (some (payload Int))))\n"
@@ -454,7 +455,7 @@ impl Encoder {
     }
 
     #[expect(clippy::too_many_lines, reason = "exhaustive SMT-LIB2 expression emitter")]
-    fn expr(&mut self, e: &E, path: &str) -> String {
+    pub(super) fn expr(&mut self, e: &E, path: &str) -> String {
         match e {
             E::Apply(id, _, args) => {
                 if args.is_empty() {

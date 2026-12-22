@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 
 mod emit;
 #[doc(hidden)]
+pub mod prims;
+#[doc(hidden)]
 pub mod properties;
 use super::core_ir::BuiltinOp as B;
 use FloatWidth as FW;
@@ -185,6 +187,20 @@ enum SmtExpr {
     Ite(Box<SmtExpr>, Box<SmtExpr>, Box<SmtExpr>),
     Let(SmtVarId, SmtSort, Box<SmtExpr>, Box<SmtExpr>),
     Bv(Mode, SmtBvOp, W, Vec<SmtExpr>),
+}
+
+/// Arithmetic mode and operator of a width-qualified arithmetic builtin.
+const fn arith_builtin(op: B) -> Option<(Mode, SmtArithOp)> {
+    Some(match op {
+        B::IntCheckedDiv(_) => (Mode::Optional, SmtArithOp::Div),
+        B::IntCheckedRem(_) => (Mode::Optional, SmtArithOp::Rem),
+        B::IntTruncDiv(_) => (Mode::Checked, SmtArithOp::TruncDiv),
+        B::IntTruncRem(_) => (Mode::Checked, SmtArithOp::TruncRem),
+        B::IntWrappingAdd(_) => (Mode::Wrapping, SmtArithOp::Add),
+        B::IntWrappingSub(_) => (Mode::Wrapping, SmtArithOp::Sub),
+        B::IntWrappingMul(_) => (Mode::Wrapping, SmtArithOp::Mul),
+        _ => return None,
+    })
 }
 
 fn scalar(ty: &TypeExpr) -> Result<SmtSort, ()> {
@@ -631,16 +647,7 @@ impl<'a> Lower<'a> {
         }
         let [a, b] = args else { return None };
         let w = op.width()?;
-        let (mode, op) = match op {
-            B::IntCheckedDiv(_) => (Mode::Optional, SmtArithOp::Div),
-            B::IntCheckedRem(_) => (Mode::Optional, SmtArithOp::Rem),
-            B::IntTruncDiv(_) => (Mode::Checked, SmtArithOp::TruncDiv),
-            B::IntTruncRem(_) => (Mode::Checked, SmtArithOp::TruncRem),
-            B::IntWrappingAdd(_) => (Mode::Wrapping, SmtArithOp::Add),
-            B::IntWrappingSub(_) => (Mode::Wrapping, SmtArithOp::Sub),
-            B::IntWrappingMul(_) => (Mode::Wrapping, SmtArithOp::Mul),
-            _ => return None,
-        };
+        let (mode, op) = arith_builtin(op)?;
         let mut a = self.lower_to_smt_ir(a, env, depth)?;
         let mut b = self.lower_to_smt_ir(b, env, depth)?;
         if w == W::U256 {

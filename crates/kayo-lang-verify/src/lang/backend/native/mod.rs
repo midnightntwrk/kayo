@@ -593,7 +593,25 @@ fn emit_prelude(out: &mut String, digest: &str, scoped: bool) {
         crate::lang::stdlib_pure::BYTES_ALLOC_LIMIT_REASON,
     );
     out.push_str(PRELUDE_CANON_AND_MEASURE);
+    emit_fail_codes(out);
     out.push_str(PRELUDE_INT_AND_HELPERS);
+}
+
+/// Emits the well-known failure-code table of [`crate::lang::val::prims::codes`] into the prelude.
+fn emit_fail_codes(out: &mut String) {
+    use crate::lang::val::prims::codes;
+    out.push_str("pub const KAYO_FAIL_CODES: &[(u16, &str)] = &[");
+    for (code, name) in codes::WELL_KNOWN {
+        let _ = write!(out, "({code}, {name:?}), ");
+    }
+    out.push_str("];\n");
+    for (ident, code) in [
+        ("DIV_ZERO", codes::DIV_ZERO),
+        ("UNDERFLOW", codes::UNDERFLOW),
+        ("OVERFLOW", codes::OVERFLOW),
+    ] {
+        let _ = writeln!(out, "pub const KAYO_FAIL_{ident}: u16 = {code};");
+    }
 }
 
 const PRELUDE_CANON_AND_MEASURE: &str = r#"pub trait KayoCanon: Ord {
@@ -926,17 +944,51 @@ pub trait KayoArithmetic: Sized + Ord {
     fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str>;
     fn k_neg(self) -> Result<Self, &'static str>;
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum KayoOut<T> { Ok(T) = 0, Fail(u16) = 1, Stuck = 2, Undef(u16) = 3 }
+const _: () = assert!(core::mem::size_of::<KayoOut<u8>>() == 4);
+impl<T> KayoOut<T> {
+    pub const fn tag(&self) -> u8 { match self { Self::Ok(_) => 0, Self::Fail(_) => 1, Self::Stuck => 2, Self::Undef(_) => 3 } }
+    pub fn into_result(self) -> Result<T, &'static str> {
+        match self { Self::Ok(v) => Ok(v), Self::Fail(c) => Err(__kayo_fail_name(c)), Self::Stuck => Err("stuck"), Self::Undef(_) => Err("undef") }
+    }
+}
+fn __kayo_fail_name(code: u16) -> &'static str {
+    let mut i = 0;
+    while i < KAYO_FAIL_CODES.len() { if KAYO_FAIL_CODES[i].0 == code { return KAYO_FAIL_CODES[i].1; } i += 1; }
+    "fail"
+}
+fn __kayo_out<T>(v: Option<T>, code: u16) -> KayoOut<T> { match v { Some(v) => KayoOut::Ok(v), None => KayoOut::Fail(code) } }
+pub trait KayoGuarded: Sized {
+    fn g_add(self, rhs: Self) -> KayoOut<Self>;
+    fn g_sub(self, rhs: Self) -> KayoOut<Self>;
+    fn g_mul(self, rhs: Self) -> KayoOut<Self>;
+    fn g_div(self, rhs: Self) -> KayoOut<Self>;
+    fn g_rem(self, rhs: Self) -> KayoOut<Self>;
+    fn g_trunc_div(self, rhs: Self) -> KayoOut<Self>;
+    fn g_trunc_rem(self, rhs: Self) -> KayoOut<Self>;
+}
+impl KayoGuarded for KayoInt {
+    fn g_add(self, rhs: Self) -> KayoOut<Self> { KayoOut::Ok(self + rhs) }
+    fn g_sub(self, rhs: Self) -> KayoOut<Self> { KayoOut::Ok(self - rhs) }
+    fn g_mul(self, rhs: Self) -> KayoOut<Self> { KayoOut::Ok(self * rhs) }
+    fn g_div(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_div_euclid(rhs), KAYO_FAIL_DIV_ZERO) }
+    fn g_rem(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_rem_euclid(rhs), KAYO_FAIL_DIV_ZERO) }
+    fn g_trunc_div(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.trunc_div(rhs), KAYO_FAIL_DIV_ZERO) }
+    fn g_trunc_rem(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.trunc_rem(rhs), KAYO_FAIL_DIV_ZERO) }
+}
 impl KayoArithmetic for KayoInt {
-    fn k_add(self,rhs:Self)->Result<Self,&'static str>{Ok(self+rhs)}
-    fn k_sub(self,rhs:Self)->Result<Self,&'static str>{Ok(self-rhs)}
-    fn k_mul(self,rhs:Self)->Result<Self,&'static str>{Ok(self*rhs)}
+    fn k_add(self,rhs:Self)->Result<Self,&'static str>{self.g_add(rhs).into_result()}
+    fn k_sub(self,rhs:Self)->Result<Self,&'static str>{self.g_sub(rhs).into_result()}
+    fn k_mul(self,rhs:Self)->Result<Self,&'static str>{self.g_mul(rhs).into_result()}
     fn k_neg(self)->Result<Self,&'static str>{Ok(-self)}
-    fn k_div(self,rhs:Self)->Result<Self,&'static str>{self.checked_div_euclid(rhs).ok_or("div-by-zero")}
-    fn k_rem(self,rhs:Self)->Result<Self,&'static str>{self.checked_rem_euclid(rhs).ok_or("div-by-zero")}
+    fn k_div(self,rhs:Self)->Result<Self,&'static str>{self.g_div(rhs).into_result()}
+    fn k_rem(self,rhs:Self)->Result<Self,&'static str>{self.g_rem(rhs).into_result()}
     fn k_checked_div(self,rhs:Self)->Option<Self>{self.checked_div_euclid(rhs)}
     fn k_checked_rem(self,rhs:Self)->Option<Self>{self.checked_rem_euclid(rhs)}
-    fn k_trunc_div(self,rhs:Self)->Result<Self,&'static str>{self.trunc_div(rhs).ok_or("div-by-zero")}
-    fn k_trunc_rem(self,rhs:Self)->Result<Self,&'static str>{self.trunc_rem(rhs).ok_or("div-by-zero")}
+    fn k_trunc_div(self,rhs:Self)->Result<Self,&'static str>{self.g_trunc_div(rhs).into_result()}
+    fn k_trunc_rem(self,rhs:Self)->Result<Self,&'static str>{self.g_trunc_rem(rhs).into_result()}
 }
 pub trait KayoShift {
     fn k_shl(self, sh:u32)->Self;
@@ -966,16 +1018,25 @@ impl KayoArithmetic for KayoF64 {
     fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_rem(rhs)) }
     fn k_neg(self) -> Result<Self, &'static str> { Ok(self.ieee_neg()) }
 }
+impl KayoGuarded for KayoU256 {
+    fn g_add(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_add(rhs), KAYO_FAIL_OVERFLOW) }
+    fn g_sub(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_sub(rhs), KAYO_FAIL_UNDERFLOW) }
+    fn g_mul(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_mul(rhs), KAYO_FAIL_OVERFLOW) }
+    fn g_div(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_div(rhs), KAYO_FAIL_DIV_ZERO) }
+    fn g_rem(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_rem(rhs), KAYO_FAIL_DIV_ZERO) }
+    fn g_trunc_div(self, rhs: Self) -> KayoOut<Self> { self.g_div(rhs) }
+    fn g_trunc_rem(self, rhs: Self) -> KayoOut<Self> { self.g_rem(rhs) }
+}
 impl KayoArithmetic for KayoU256 {
-    fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or("int-overflow") }
-    fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or("int-underflow") }
-    fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or("int-overflow") }
-    fn k_div(self, rhs: Self) -> Result<Self, &'static str> { self.checked_div(rhs).ok_or("div-by-zero") }
-    fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { self.checked_rem(rhs).ok_or("div-by-zero") }
+    fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.g_add(rhs).into_result() }
+    fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.g_sub(rhs).into_result() }
+    fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.g_mul(rhs).into_result() }
+    fn k_div(self, rhs: Self) -> Result<Self, &'static str> { self.g_div(rhs).into_result() }
+    fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { self.g_rem(rhs).into_result() }
     fn k_checked_div(self, rhs: Self) -> Option<Self> { self.checked_div(rhs) }
     fn k_checked_rem(self, rhs: Self) -> Option<Self> { self.checked_rem(rhs) }
-    fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.k_div(rhs) }
-    fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.k_rem(rhs) }
+    fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.g_trunc_div(rhs).into_result() }
+    fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.g_trunc_rem(rhs).into_result() }
     fn k_neg(self) -> Result<Self, &'static str> { Err("neg-non-int") }
 }
 impl KayoShift for KayoU256 {
@@ -984,16 +1045,25 @@ impl KayoShift for KayoU256 {
 }
 macro_rules! __kayo_impl_unsigned {
     ($t:ty) => {
+        impl KayoGuarded for $t {
+            fn g_add(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_add(rhs), KAYO_FAIL_OVERFLOW) }
+            fn g_sub(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_sub(rhs), KAYO_FAIL_UNDERFLOW) }
+            fn g_mul(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_mul(rhs), KAYO_FAIL_OVERFLOW) }
+            fn g_div(self, rhs: Self) -> KayoOut<Self> { if rhs == 0 { KayoOut::Fail(KAYO_FAIL_DIV_ZERO) } else { KayoOut::Ok(self / rhs) } }
+            fn g_rem(self, rhs: Self) -> KayoOut<Self> { if rhs == 0 { KayoOut::Fail(KAYO_FAIL_DIV_ZERO) } else { KayoOut::Ok(self % rhs) } }
+            fn g_trunc_div(self, rhs: Self) -> KayoOut<Self> { self.g_div(rhs) }
+            fn g_trunc_rem(self, rhs: Self) -> KayoOut<Self> { self.g_rem(rhs) }
+        }
         impl KayoArithmetic for $t {
-            fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or("int-overflow") }
-            fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or("int-underflow") }
-            fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or("int-overflow") }
-            fn k_div(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self / rhs) } }
-            fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self % rhs) } }
+            fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.g_add(rhs).into_result() }
+            fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.g_sub(rhs).into_result() }
+            fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.g_mul(rhs).into_result() }
+            fn k_div(self, rhs: Self) -> Result<Self, &'static str> { self.g_div(rhs).into_result() }
+            fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { self.g_rem(rhs).into_result() }
             fn k_checked_div(self, rhs: Self) -> Option<Self> { self.checked_div(rhs) }
             fn k_checked_rem(self, rhs: Self) -> Option<Self> { self.checked_rem(rhs) }
-            fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.k_div(rhs) }
-            fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.k_rem(rhs) }
+            fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.g_trunc_div(rhs).into_result() }
+            fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.g_trunc_rem(rhs).into_result() }
             fn k_neg(self) -> Result<Self, &'static str> { if self == 0 { Ok(0) } else { Err("int-underflow") } }
         }
         impl KayoShift for $t {
@@ -1004,16 +1074,25 @@ macro_rules! __kayo_impl_unsigned {
 }
 macro_rules! __kayo_impl_signed {
     ($t:ty) => {
+        impl KayoGuarded for $t {
+            fn g_add(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_add(rhs), if rhs < 0 { KAYO_FAIL_UNDERFLOW } else { KAYO_FAIL_OVERFLOW }) }
+            fn g_sub(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_sub(rhs), if rhs > 0 { KAYO_FAIL_UNDERFLOW } else { KAYO_FAIL_OVERFLOW }) }
+            fn g_mul(self, rhs: Self) -> KayoOut<Self> { __kayo_out(self.checked_mul(rhs), if (self < 0) != (rhs < 0) { KAYO_FAIL_UNDERFLOW } else { KAYO_FAIL_OVERFLOW }) }
+            fn g_div(self, rhs: Self) -> KayoOut<Self> { if rhs == 0 { KayoOut::Fail(KAYO_FAIL_DIV_ZERO) } else { __kayo_out(self.checked_div_euclid(rhs), KAYO_FAIL_OVERFLOW) } }
+            fn g_rem(self, rhs: Self) -> KayoOut<Self> { if rhs == 0 { KayoOut::Fail(KAYO_FAIL_DIV_ZERO) } else { KayoOut::Ok(self.wrapping_rem_euclid(rhs)) } }
+            fn g_trunc_div(self, rhs: Self) -> KayoOut<Self> { if rhs == 0 { KayoOut::Fail(KAYO_FAIL_DIV_ZERO) } else { __kayo_out(self.checked_div(rhs), KAYO_FAIL_OVERFLOW) } }
+            fn g_trunc_rem(self, rhs: Self) -> KayoOut<Self> { if rhs == 0 { KayoOut::Fail(KAYO_FAIL_DIV_ZERO) } else { KayoOut::Ok(self.wrapping_rem(rhs)) } }
+        }
         impl KayoArithmetic for $t {
-            fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or(if rhs < 0 { "int-underflow" } else { "int-overflow" }) }
-            fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or(if rhs > 0 { "int-underflow" } else { "int-overflow" }) }
-            fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or(if (self < 0) != (rhs < 0) { "int-underflow" } else { "int-overflow" }) }
-            fn k_div(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { self.checked_div_euclid(rhs).ok_or("int-overflow") } }
-            fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self.wrapping_rem_euclid(rhs)) } }
+            fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.g_add(rhs).into_result() }
+            fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.g_sub(rhs).into_result() }
+            fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.g_mul(rhs).into_result() }
+            fn k_div(self, rhs: Self) -> Result<Self, &'static str> { self.g_div(rhs).into_result() }
+            fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { self.g_rem(rhs).into_result() }
             fn k_checked_div(self, rhs: Self) -> Option<Self> { self.checked_div_euclid(rhs) }
             fn k_checked_rem(self, rhs: Self) -> Option<Self> { if rhs == 0 { None } else { Some(self.wrapping_rem_euclid(rhs)) } }
-            fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { self.checked_div(rhs).ok_or("int-overflow") } }
-            fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self.wrapping_rem(rhs)) } }
+            fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.g_trunc_div(rhs).into_result() }
+            fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.g_trunc_rem(rhs).into_result() }
             fn k_neg(self) -> Result<Self, &'static str> { self.checked_neg().ok_or("int-overflow") }
         }
         impl KayoShift for $t {

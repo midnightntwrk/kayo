@@ -12,7 +12,10 @@ pub(crate) use crate::lang::val::mask_width;
 
 pub(super) fn eval_qual_call(target: &QualTarget, args: Vec<Val>, w: &World<'_>) -> EvalFlow {
     match target {
-        QualTarget::Builtin(op) => crate::lang::stdlib_pure::eval_builtin_owned(*op, args, w.program),
+        QualTarget::Builtin(op) => crate::lang::val::prims::eval_builtin(*op, &args).map_or_else(
+            || crate::lang::stdlib_pure::eval_builtin_owned(*op, args, w.program),
+            crate::lang::val::prims::into_flow,
+        ),
         QualTarget::Hook { effect: ns, op } => {
             if let Some(rc) = &w.rich_cov {
                 rc.borrow_mut().record_effect_op(ns, op);

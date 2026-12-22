@@ -684,6 +684,9 @@ pub fn check_constants(program: &CoreProgram) -> Result<(), String> {
 }
 
 #[cfg(test)]
+mod prims_tests;
+
+#[cfg(test)]
 #[test]
 fn incomplete_hook_arguments_and_results_preserve_depth_limit() {
     std::thread::Builder::new()
