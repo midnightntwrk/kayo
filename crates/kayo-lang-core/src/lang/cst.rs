@@ -1830,15 +1830,23 @@ fn find_cpct_repair(
             };
             match rt.action(state, tid) {
                 PackedAction::Accept => return true,
-                PackedAction::Reduce(pidx)
-                    if matches!(rt.table.cfg.prods[pidx as usize].action, CfgAction::Accept) =>
-                {
-                    return cur.state_below(rt.table.cfg.prods[pidx as usize].rhs.len()).is_some();
-                }
-                PackedAction::Shift(_) | PackedAction::Reduce(_) => {
-                    if !apply_insert(rt, &mut cur, tid, CPCT_INSERT_REDUCE_BUDGET) {
+                PackedAction::Reduce(pidx) => {
+                    let prod_idx = pidx as usize;
+                    let prod = &rt.table.cfg.prods[prod_idx];
+                    let pop_n = prod.rhs.len();
+                    let Some(below) = cur.state_below(pop_n) else {
                         return false;
+                    };
+                    if matches!(prod.action, CfgAction::Accept) {
+                        return true;
                     }
+                    let Some(ns) = rt.goto(below, prod.lhs) else {
+                        return false;
+                    };
+                    cur.reduce(prod_idx, pop_n, ns);
+                }
+                PackedAction::Shift(ns) => {
+                    cur.shift(ns as usize);
                     pos = next_pos;
                     shifts += 1;
                 }

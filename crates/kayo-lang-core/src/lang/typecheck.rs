@@ -1226,11 +1226,19 @@ impl<'a> TypeChecker<'a, '_> {
         use super::ast::{GrammarItem, GrammarRepeat};
         for sym in items {
             match sym {
-                GrammarItem::ByteRead { var, len_expr, .. } => {
+                GrammarItem::ByteRead { var, kind, len_expr } => {
+                    use super::ast::ByteReadKind as K;
                     if let Some(x) = len_expr {
-                        self.expr(x, &scope, Some(Ty::Int(W::Int)))?;
+                        let len = self.u.literal();
+                        self.expr(x, &scope, Some(len))?;
                     }
-                    scope.insert(var.clone(), self.u.fresh());
+                    let t = match kind {
+                        K::U8 => Ty::Int(W::U8),
+                        K::U16Be | K::U16Le => Ty::Int(W::U16),
+                        K::U32Be | K::U32Le => Ty::Int(W::U32),
+                        K::Take => Ty::Bytes,
+                    };
+                    scope.insert(var.clone(), t);
                 }
                 GrammarItem::TypedNonTerm {
                     var,

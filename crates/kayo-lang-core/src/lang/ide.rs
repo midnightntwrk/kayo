@@ -1942,7 +1942,7 @@ mod tests {
         let src = "\
 enum Atom { Num(Int) }
 grammar Mini : Str <-> Atom {
-    token NUM = /[0-9]+/ : Int;
+    token NUM: Int = \"[0-9]+\";
     NUM(n) <-> Atom::Num(n);
 }
 mapping code : U8 <-> Atom {
