@@ -533,3 +533,5 @@ law json_blank_starts_no_token: forall c: Int. !(blank(c) && (hex_digit(c) || si
 law json_class_join_is_a_semilattice: forall a: Int, b: Int, c: Int. class_join(a, class_join(b, c)) == class_join(class_join(a, b), c) && (class_join(a, b) == b) == (a <= b);
 
 law json_simple_escape_excludes_unicode_and_digits: forall c: Int. simple_escape(c) ==> c != 117 && !blank(c) && !digit(c) && hex_digit(c) == (c == 98 || c == 102);
+
+law json_class_join_is_monotone: forall a: Int, b: Int, c: Int. a <= b ==> class_join(a, c) <= class_join(b, c) && (class_join(a, c) == WRITTEN && a >= WRITTEN && c >= WRITTEN ==> a == WRITTEN && c == WRITTEN);

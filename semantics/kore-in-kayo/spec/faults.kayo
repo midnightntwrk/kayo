@@ -220,3 +220,5 @@ pub fn fault_code(fault: Int) -> Option<Str> {
         Option::None
     }
 }
+
+law fault_worst_is_associative: forall a: Int, b: Int, c: Int. int_max(a, int_max(b, c)) == int_max(int_max(a, b), c) && (int_max(a, b) == FAULT_NONE && a >= FAULT_NONE && b >= FAULT_NONE ==> a == FAULT_NONE && b == FAULT_NONE);

@@ -158,6 +158,8 @@ fn plain_byte(b: Int) -> Bool {
     b >= 32 && b <= 126 && b != 34 && b != 92
 }
 
+law plain_byte_is_one_unescaped_ascii_octet: forall b: Int. plain_byte(b) ==> utf8_width(b) == 1 && b != 34 && b != 92 && !(b < 32 || b >= 127);
+
 #[decreases(stop - i)]
 fn plain_run(s: Str, i: U64, stop: U64) -> U64 {
     if i >= stop || !plain_byte(byte(s, i)) {

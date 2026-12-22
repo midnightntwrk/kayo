@@ -39,6 +39,8 @@ pub fn least_candidate(n: Int) -> Int {
     }
 }
 
+law default_priority_is_a_candidate_of_itself: forall ow: Bool, n: Int. least_candidate(default_priority(ow)) == default_priority(ow) && least_candidate(n) <= default_priority(true) && (n < default_priority(ow) ==> least_candidate(n) == n);
+
 pub fn marks(attrs: List<KoreApp>) -> List<KoreApp> {
     List::filter(attrs, |a| match a {
         KoreApp::App(n, _, _) => n == "priority",

@@ -1,0 +1,8 @@
+#run M #explicit () {
+  o{}(\dv{N{}}("1"), \dv{N{}}("0"))
+}
+[]
+module M
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-symbol o{}(N{}, N{}) : N{} [function{}(), functional{}(), hook{}("INT.tdiv")]
+endmodule []

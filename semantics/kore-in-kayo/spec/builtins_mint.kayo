@@ -574,3 +574,5 @@ law signed_reading_is_injective_and_invertible: forall x: Int, y: Int, h: Int. h
 law signed_order_flips_across_the_half: forall x: Int, y: Int, h: Int. h > 0 && x >= 0 && x < h && y >= h && y < 2 * h ==> mint_signed_of(y, h) < mint_signed_of(x, h);
 
 law shift_amount_is_exact_up_to_the_width: forall w: Int, y: Int. (int_min(w, y) == y) == (y <= w) && int_min(w, int_min(w, y)) == int_min(w, y);
+
+law signed_order_is_kept_on_each_side_of_the_half: forall x: Int, y: Int, h: Int. (x >= h) == (y >= h) ==> (mint_signed_of(x, h) < mint_signed_of(y, h)) == (x < y);

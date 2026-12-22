@@ -65,6 +65,10 @@ law cut_keeps_exactly_the_outside_keys: forall lo: Int, hi: Int, i: Int, j: Int,
 
 law cut_parts_are_apart: forall lo: Int, hi: Int, i: Int, j: Int. i < j ==> span_apart(lo, int_min(hi, i), int_max(lo, j), hi);
 
+law narrower_span_stays_apart: forall a: Int, b: Int, c: Int, d: Int, x: Int, y: Int. span_apart(a, b, c, d) && a <= x && y <= b ==> span_apart(x, y, c, d);
+
+law touching_spans_are_apart_and_their_union_is_not: forall a: Int, b: Int, c: Int. a < b && b < c ==> span_apart(a, b, b, c) && !span_apart(a, c, a, b) && !span_apart(a, c, b, c);
+
 fn range_sort() -> KoreSort {
     KoreSort::App("SortRange", [])
 }

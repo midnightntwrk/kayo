@@ -1,0 +1,11 @@
+#run M #explicit () {
+  c{}(ite{N{}}(\dv{B{}}("true"), \dv{N{}}("1"), \dv{N{}}("2")), ite{N{}}(\dv{B{}}("false"), \dv{N{}}("1"), \dv{N{}}("2")))
+}
+[]
+module M
+  sort S{} []
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-sort B{} [hook{}("BOOL.Bool")]
+  symbol c{}(N{}, N{}) : S{} [constructor{}(), functional{}()]
+  hooked-symbol ite{T}(B{}, T, T) : T [function{}(), functional{}(), total{}(), hook{}("KEQUAL.ite")]
+endmodule []

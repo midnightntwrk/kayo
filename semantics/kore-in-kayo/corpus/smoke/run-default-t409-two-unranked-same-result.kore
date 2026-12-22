@@ -1,0 +1,11 @@
+#run M #default () {
+  a{}()
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}()]
+  axiom{} \rewrites{S{}}(a{}(), b{}()) [priority{}("x")]
+  axiom{} \rewrites{S{}}(a{}(), b{}()) [priority{}("y")]
+endmodule []

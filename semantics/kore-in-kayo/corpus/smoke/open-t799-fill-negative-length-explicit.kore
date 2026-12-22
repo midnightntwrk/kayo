@@ -1,0 +1,14 @@
+#run M #explicit () {
+  fl{}(nil{}(), \dv{N{}}("0"), \dv{N{}}("-1"), k{}())
+}
+[]
+module M
+  sort SortKItem{} []
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-sort L{} [concat{}(cat{}()), element{}(el{}()), hook{}("LIST.List"), unit{}(nil{}())]
+  symbol k{}() : SortKItem{} [constructor{}(), functional{}()]
+  hooked-symbol cat{}(L{}, L{}) : L{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  hooked-symbol el{}(SortKItem{}) : L{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol nil{}() : L{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol fl{}(L{}, N{}, N{}, SortKItem{}) : L{} [function{}(), hook{}("LIST.fill")]
+endmodule []

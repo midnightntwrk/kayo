@@ -573,3 +573,9 @@ pub fn text_family(key: Str, args: List<HVal>) -> Option<Answer> {
         _ => Option::None,
     }
 }
+
+law base_digit_round_trips: forall d: Int. d >= 0 && radix_in(d + 1) || d == 0 ==> digit_of(digit_code(d)) == d;
+
+law digit_value_ignores_letter_case: forall c: Int. c >= 65 && c <= 90 ==> digit_of(c) == digit_of(c + 32) && digit_of(c) >= 10 && radix_in(digit_of(c) + 1);
+
+law digit_value_is_below_the_greatest_radix: forall c: Int. digit_of(c) >= 0 - 1 && digit_of(c) < 36 && (digit_of(c) == 0 - 1) == !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122);

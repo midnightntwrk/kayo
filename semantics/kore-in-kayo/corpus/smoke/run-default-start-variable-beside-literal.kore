@@ -1,0 +1,11 @@
+#run M #default () {
+  box{}(Y:S{}, \dv{N{}}("1"))
+}
+[]
+module M
+  sort S{} []
+  hooked-sort N{} [hook{}("INT.Int")]
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol box{}(S{}, N{}) : S{} [constructor{}(), functional{}()]
+  axiom{} \rewrites{S{}}(a{}(), a{}()) []
+endmodule []

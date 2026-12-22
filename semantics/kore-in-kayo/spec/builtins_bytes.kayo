@@ -55,6 +55,14 @@ fn ms_byte(v: Int) -> Bool {
     v >= 0 - 128 && v <= 127
 }
 
+fn unsigned_byte(v: Int) -> Int {
+    if v < 0 {
+        v + 256
+    } else {
+        v
+    }
+}
+
 partial fn repeat_code(v: Int, n: Int, acc: List<Int>) -> List<Int> {
     if n <= 0 {
         acc
@@ -110,11 +118,7 @@ fn memset(d: List<Int>, i: Int, c: Int, v: Int) -> Answer {
     if c < 0 {
         pick("memset-negative-count", "no-value", Answer::NoValue)
     } else if c > 0 && i >= 0 && i + c <= l && ms_byte(v) {
-        let b = if v < 0 {
-            v + 256
-        } else {
-            v
-        };
+        let b = unsigned_byte(v);
         bval(List::concat(List::concat(prefix_of(d, i), repeat_code(b, c, [])), suffix_from(d, i + c)))
     } else if c > 0 && i >= 0 && i + c <= l {
         pick("memset-value-range", "letter", Answer::NoValue)
@@ -319,3 +323,5 @@ pub fn bytes_family(key: Str, args: List<HVal>) -> Option<Answer> {
 }
 
 law signed_and_unsigned_bytes_meet_at_seven_bits: forall v: Int. (in_byte(v) && ms_byte(v)) == (v >= 0 && v <= 127) && ms_byte(v) == in_byte(v + 128);
+
+law unsigned_byte_keeps_the_residue: forall v: Int. ms_byte(v) ==> in_byte(unsigned_byte(v)) && unsigned_byte(v) == v % 256 && (unsigned_byte(v) >= 128) == (v < 0);

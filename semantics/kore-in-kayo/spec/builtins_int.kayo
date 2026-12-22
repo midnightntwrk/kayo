@@ -556,3 +556,11 @@ pub fn int_family(key: Str, args: List<HVal>) -> Option<Answer> {
         _ => Option::None,
     }
 }
+
+law sign_operation_obeys_de_morgan: forall a: Int, b: Int. is_sign(a) && is_sign(b) ==> int_not(sign_op(OP_AND, a, b)) == sign_op(OP_OR, int_not(a), int_not(b)) && sign_op(OP_XOR, a, b) == sign_op(OP_AND, sign_op(OP_OR, a, b), int_not(sign_op(OP_AND, a, b)));
+
+law sign_operation_yields_a_sign: forall op: Int, a: Int, b: Int. is_sign(sign_op(op, a, b)) && sign_op(op, a, b) == sign_op(op, b, a);
+
+law magnitude_obeys_the_triangle_inequality: forall a: Int, b: Int. int_abs(a + b) <= int_abs(a) + int_abs(b) && int_abs(a - b) >= int_abs(a) - int_abs(b) && int_abs(a) == int_abs(0 - a);
+
+law euclidean_remainder_is_its_own_remainder: forall a: Int, b: Int. int_emod(int_emod(a, b), b) == int_emod(a, b) && int_ediv(int_emod(a, b), b) == 0;
