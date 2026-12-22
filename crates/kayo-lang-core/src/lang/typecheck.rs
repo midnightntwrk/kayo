@@ -19,6 +19,13 @@ use std::collections::BTreeMap;
 type Checked<T> = Result<T, LangError>;
 type Scope = BTreeMap<String, Ty>;
 
+/// Symbol types of one sealed grammar: token decoder types and nonterminal AST types.
+struct GrammarTyping<'g> {
+    tokens: BTreeMap<&'g str, &'g TypeExpr>,
+    nonterms: BTreeMap<&'g str, &'g str>,
+    current: &'g str,
+}
+
 fn list(a: Ty) -> Ty {
     Ty::List(Box::new(a))
 }
@@ -58,7 +65,7 @@ fn width(ns: &str) -> Option<W> {
     clippy::large_stack_frames,
     reason = "declarative primitive signatures"
 )]
-fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
+pub(crate) fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
     use Ty::{Bool, Bytes, Int, Str};
     let a = || Ty::Var(0);
     let b = || Ty::Var(1);
@@ -482,21 +489,7 @@ pub(super) fn check_with_grammars<'a>(
             },
             || {
                 let mut cx = make_checker();
-                let mut res = Ok(());
-                for nt in grammars.iter().flat_map(|g| &g.nonterms) {
-                    let scope = cx.params(&nt.params);
-                    for rule in &nt.rules {
-                        if let Err(e) =
-                            cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())
-                        {
-                            res = Err(e);
-                            break;
-                        }
-                    }
-                    if res.is_err() {
-                        break;
-                    }
-                }
+                let mut res = grammars.iter().try_for_each(|g| cx.sealed_grammar(g));
                 if res.is_ok() {
                     for test in &program.tests {
                         if let Err(e) = cx.hooks(&test.hook_binds, &Scope::new())
@@ -530,11 +523,8 @@ pub(super) fn check_with_grammars<'a>(
         for item in &program.items {
             cx.item(item)?;
         }
-        for nt in grammars.iter().flat_map(|g| &g.nonterms) {
-            let scope = cx.params(&nt.params);
-            for rule in &nt.rules {
-                cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())?;
-            }
+        for g in grammars {
+            cx.sealed_grammar(g)?;
         }
         for test in &program.tests {
             cx.hooks(&test.hook_binds, &Scope::new())?;
@@ -548,11 +538,8 @@ pub(super) fn check_with_grammars<'a>(
         for item in &program.items {
             cx.item(item)?;
         }
-        for nt in grammars.iter().flat_map(|g| &g.nonterms) {
-            let scope = cx.params(&nt.params);
-            for rule in &nt.rules {
-                cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())?;
-            }
+        for g in grammars {
+            cx.sealed_grammar(g)?;
         }
         for test in &program.tests {
             cx.hooks(&test.hook_binds, &Scope::new())?;
@@ -782,7 +769,28 @@ fn tuple(a: Ty, b: Ty, flat: bool) -> Ty {
 
 impl<'a> TypeChecker<'a, '_> {
     fn ty(&self, t: &TypeExpr) -> Ty {
+        let env: Scope = self
+            .active_type_params
+            .iter()
+            .map(|p| (p.clone(), Ty::Param(p.clone())))
+            .collect();
+        self.subst(t, &env)
+    }
+    fn sig_ty(&self, t: &TypeExpr) -> Ty {
         self.subst(t, &Scope::new())
+    }
+    fn enter_type_params(&mut self, params: &[String], sp: Span) -> Checked<()> {
+        self.active_type_params.clear();
+        for p in params {
+            if !self.active_type_params.insert(p.clone()) {
+                return Err(LangError::refusal(
+                    "duplicate-type-param",
+                    sp,
+                    format!("duplicate type parameter `{p}`"),
+                ));
+            }
+        }
+        Ok(())
     }
     fn subst(&self, t: &TypeExpr, vars: &Scope) -> Ty {
         use TypeExpr as T;
@@ -977,14 +985,14 @@ impl<'a> TypeChecker<'a, '_> {
         let empty = Scope::new();
         match item {
             TopItem::Struct(s) => {
-                self.active_type_params = s.type_params.iter().cloned().collect();
+                self.enter_type_params(&s.type_params, s.span)?;
                 for f in &s.fields {
                     self.validate_type_expr(&f.ty, f.span)?;
                 }
                 self.active_type_params.clear();
             }
             TopItem::Enum(e) => {
-                self.active_type_params = e.type_params.iter().cloned().collect();
+                self.enter_type_params(&e.type_params, e.span)?;
                 for v in &e.variants {
                     match &v.kind {
                         VariantKind::Unit => {}
@@ -1019,7 +1027,7 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             TopItem::Fn(f) => {
-                self.active_type_params = f.type_params.iter().cloned().collect();
+                self.enter_type_params(&f.type_params, f.span)?;
                 for p in &f.params {
                     self.validate_type_expr(&p.ty, p.span)?;
                 }
@@ -1169,7 +1177,7 @@ impl<'a> TypeChecker<'a, '_> {
                     self.grammar(items, &scope)?;
                 }
                 GrammarItemDecl::Rule { items, guard, .. } => {
-                    self.grammar_rule(items, guard.as_deref(), scope)?;
+                    self.grammar_rule(items, guard.as_deref(), scope, None)?;
                 }
                 GrammarItemDecl::InlineToken(_)
                 | GrammarItemDecl::Precedence { .. }
@@ -1183,8 +1191,9 @@ impl<'a> TypeChecker<'a, '_> {
         items: &'a [super::ast::GrammarItem],
         guard: Option<&'a Expr>,
         mut scope: Scope,
-    ) -> Checked<()> {
-        use super::ast::GrammarItem;
+        typing: Option<&GrammarTyping<'_>>,
+    ) -> Checked<Scope> {
+        use super::ast::{GrammarItem, GrammarRepeat};
         for sym in items {
             match sym {
                 GrammarItem::ByteRead { var, len_expr, .. } => {
@@ -1193,18 +1202,62 @@ impl<'a> TypeChecker<'a, '_> {
                     }
                     scope.insert(var.clone(), self.u.fresh());
                 }
-                GrammarItem::TypedNonTerm { var, args, .. } => {
+                GrammarItem::TypedNonTerm {
+                    var,
+                    nonterm,
+                    args,
+                    repeat,
+                } => {
                     for x in args {
                         self.expr(x, &scope, None)?;
                     }
-                    scope.insert(var.clone(), self.u.fresh());
+                    let elem = match typing {
+                        Some(t) => self.grammar_symbol_ty(t, nonterm),
+                        None => self.u.fresh(),
+                    };
+                    let t = match repeat {
+                        GrammarRepeat::One => elem,
+                        GrammarRepeat::Opt => opt(elem),
+                        GrammarRepeat::Many0
+                        | GrammarRepeat::Many1
+                        | GrammarRepeat::Sep0(_)
+                        | GrammarRepeat::Sep1(_)
+                        | GrammarRepeat::Sep0Trailing(_)
+                        | GrammarRepeat::Sep1Trailing(_) => list(elem),
+                    };
+                    scope.insert(var.clone(), t);
                 }
-                GrammarItem::NonTerm(n) | GrammarItem::TokCap { var: n, .. } => {
-                    scope.insert(n.clone(), self.u.fresh());
+                GrammarItem::NonTerm(n) => {
+                    let t = match typing {
+                        Some(t) => self.grammar_ast_ty(t.current),
+                        None => self.u.fresh(),
+                    };
+                    scope.insert(n.clone(), t);
                 }
-                GrammarItem::TokVariant { vars, .. } => {
-                    for n in vars {
-                        scope.insert(n.clone(), self.u.fresh());
+                GrammarItem::TokCap { tok_name, var } => {
+                    let t = match typing.and_then(|t| t.tokens.get(tok_name.as_str())) {
+                        Some(ty) => self.sig_ty(ty),
+                        None => self.u.fresh(),
+                    };
+                    scope.insert(var.clone(), t);
+                }
+                GrammarItem::TokVariant {
+                    enum_name,
+                    variant,
+                    vars,
+                } => {
+                    let payload = match self.d.variant(enum_name, variant) {
+                        Some(VariantKind::Tuple(ts))
+                            if typing.is_some()
+                                && ts.len() == vars.len()
+                                && self.d.params.get(enum_name.as_str()).is_none_or(|ps| ps.is_empty()) =>
+                        {
+                            ts.iter().map(|t| self.sig_ty(t)).collect()
+                        }
+                        _ => vars.iter().map(|_| self.u.fresh()).collect::<Vec<_>>(),
+                    };
+                    for (n, t) in vars.iter().zip(payload) {
+                        scope.insert(n.clone(), t);
                     }
                 }
                 GrammarItem::Lit(_) => {}
@@ -1212,6 +1265,75 @@ impl<'a> TypeChecker<'a, '_> {
         }
         if let Some(x) = guard {
             self.expr(x, &scope, Some(Ty::Bool))?;
+        }
+        Ok(scope)
+    }
+    fn grammar_ast_ty(&mut self, name: &str) -> Ty {
+        if self.d.params.contains_key(name) {
+            self.owner(name).0
+        } else {
+            self.u.fresh()
+        }
+    }
+    fn grammar_symbol_ty(&mut self, typing: &GrammarTyping<'_>, symbol: &str) -> Ty {
+        if let Some(ast_ty) = typing.nonterms.get(symbol) {
+            self.grammar_ast_ty(ast_ty)
+        } else if let Some(ty) = typing.tokens.get(symbol) {
+            self.sig_ty(ty)
+        } else {
+            self.u.fresh()
+        }
+    }
+    /// Type every sealed production of `g` against its token decoder types, nonterminal AST types
+    /// and the constructor it builds.
+    fn sealed_grammar(&mut self, g: &'a super::stage::StageGrammar) -> Checked<()> {
+        use super::ast::GrammarRhs;
+        let mut typing = GrammarTyping {
+            tokens: g
+                .tokens
+                .iter()
+                .map(|t| (t.name.as_str(), &t.ty))
+                .collect(),
+            nonterms: g
+                .nonterms
+                .iter()
+                .map(|nt| (nt.name.as_str(), nt.ast_ty.as_str()))
+                .collect(),
+            current: "",
+        };
+        for nt in &g.nonterms {
+            typing.current = &nt.ast_ty;
+            let params = self.params(&nt.params);
+            for rule in &nt.rules {
+                let sp = rule.guard.as_ref().map(Expr::span).unwrap_or_default();
+                let scope =
+                    self.grammar_rule(&rule.items, rule.guard.as_ref(), params.clone(), Some(&typing))?;
+                match &rule.rhs {
+                    GrammarRhs::Ctor {
+                        enum_name,
+                        variant,
+                        args,
+                    } => {
+                        if let Some(VariantKind::Tuple(ts)) = self.d.variant(enum_name, variant) {
+                            arity(ts.len(), args.len(), sp, "ctor-arity-mismatch")?;
+                            let (_, vars) = self.owner(enum_name);
+                            for (a, t) in args.iter().zip(ts) {
+                                if let Some(have) = scope.get(a).cloned() {
+                                    let want = self.subst(t, &vars);
+                                    self.u.unify(have, want, sp, "type-mismatch")?;
+                                }
+                            }
+                        }
+                    }
+                    GrammarRhs::BracketVar(v) => {
+                        if let Some(have) = scope.get(v).cloned() {
+                            let want = self.grammar_ast_ty(typing.current);
+                            self.u.unify(have, want, sp, "type-mismatch")?;
+                        }
+                    }
+                    GrammarRhs::UnitCtor { .. } => {}
+                }
+            }
         }
         Ok(())
     }
@@ -1952,12 +2074,12 @@ impl<'a> TypeChecker<'a, '_> {
         }
         if let Some(q) = self.d.queries.get(n) {
             return Some(fun(
-                q.params.iter().map(|p| self.ty(&p.ty)).collect(),
-                self.ty(&q.ret_ty),
+                q.params.iter().map(|p| self.sig_ty(&p.ty)).collect(),
+                self.sig_ty(&q.ret_ty),
             ));
         }
         if let Some((input, output)) = self.d.generated.get(n) {
-            return Some(fun(vec![self.ty(input)], self.ty(output)));
+            return Some(fun(vec![self.sig_ty(input)], self.sig_ty(output)));
         }
         if n == resolve::SPAN_OF {
             return Some(fun(vec![self.u.fresh()], Ty::Struct("Span".into(), vec![])));
@@ -2291,10 +2413,17 @@ impl<'a> TypeChecker<'a, '_> {
             }
             Expr::Field { base, field, .. } => {
                 let t = self.expr(base, scope, None)?;
+                let b = self.u.default_trace(t);
+                if self.in_rule
+                    && let Ty::Machine(m) = &b
                 {
-                    let b = self.u.default_trace(t);
-                    self.field(b, field, sp)?
+                    return Err(LangError::refusal(
+                        "private-submachine-tape",
+                        sp,
+                        format!("cannot access private tape `.{field}` of sub-machine `{m}`"),
+                    ));
                 }
+                self.field(b, field, sp)?
             }
             Expr::Let {
                 pat,
@@ -2524,8 +2653,21 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 if let Expr::MachineRun { handle_arms, .. } = e {
                     for arm in handle_arms {
-                        let mut inner = scope.clone();
+                        let state = super::check::state_pat_name(&arm.state_pat);
+                        if self.d.variant(machine, state).is_none() {
+                            return Err(LangError::refusal(
+                                "unknown-machine-state",
+                                arm.span,
+                                format!("handle arm matches undeclared state `{state}` of `{machine}`"),
+                            ));
+                        }
+                        let mut inner = Scope::new();
                         self.state_pat(machine, &arm.state_pat, &mut inner, sp)?;
+                        let inner = {
+                            let mut s = scope.clone();
+                            s.extend(inner);
+                            s
+                        };
                         let Some(rule) = self.d.rules.get(&(machine.as_str(), arm.rule_name.as_str()))
                         else {
                             return Err(LangError::refusal(
@@ -2826,6 +2968,44 @@ mod refinement_tests {
             ),
             Some("bits-width-mismatch")
         );
+    }
+
+    #[test]
+    fn removed_rule_is_not_callable_on_the_refinement() {
+        let sub = "machine D refines B { remove rule extra; }\n";
+        assert_eq!(
+            refused(&format!(
+                "{BASE}{sub}test t {{ let d = D::init({{ done: false }}).finish(); d.last.tapes.done }}"
+            )),
+            None
+        );
+        assert!(
+            refused(&format!(
+                "{BASE}{sub}test t {{ let d = D::init({{ done: true }}).extra(); d.last.tapes.done }}"
+            ))
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn type_params_shadow_declared_types() {
+        assert_eq!(
+            refused("struct Foo { a: Int } fn forge<Foo>(x: Foo) -> Int { x.a }"),
+            Some("unknown-struct-field")
+        );
+        assert_eq!(refused("struct Foo { a: Int } fn get(x: Foo) -> Int { x.a }"), None);
+    }
+
+    #[test]
+    fn duplicate_type_params_are_refused() {
+        for src in [
+            "fn f<T, T>(x: T) -> T { x }",
+            "struct P<A, A> { x: A }",
+            "enum Q<A, A> { V(A) }",
+        ] {
+            assert_eq!(refused(src), Some("duplicate-type-param"), "{src}");
+        }
+        assert_eq!(refused("fn f<T, U>(x: T, y: U) -> T { x }"), None);
     }
 
     #[test]

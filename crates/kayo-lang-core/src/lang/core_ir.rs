@@ -1154,6 +1154,28 @@ impl CoreProgram {
 }
 
 impl CoreMachine {
+    /// Name of the machine that owns this machine's state enum: the farthest `refines` ancestor
+    /// in `machines` whose `states` block this machine inherits unchanged, or the machine itself.
+    /// A stateless machine owns its (empty) state enum.
+    #[must_use]
+    pub fn state_enum<'a>(&'a self, machines: &'a [Self]) -> &'a str {
+        let mut owner = self;
+        for _ in 0..machines.len() {
+            let Some(base) = owner
+                .refines
+                .as_deref()
+                .and_then(|b| machines.iter().find(|m| m.name == b))
+            else {
+                break;
+            };
+            if self.states.is_empty() || base.states != self.states {
+                break;
+            }
+            owner = base;
+        }
+        &owner.name
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn state_tuple(&self, state: &str) -> &[TypeExpr] {

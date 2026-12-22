@@ -120,6 +120,128 @@ pub(crate) fn data_linearities(
     map
 }
 
+/// Refuse a `Pool<M>` whose members carry a resource: a pool prunes terminal members and copies
+/// members into `Pool::entries`, so a member must be copyable.
+///
+/// # Errors
+///
+/// Returns `pool-member-not-copyable` for the first such pool type in a declaration.
+pub(crate) fn check_pool_members(
+    program: &crate::lang::ast::Program,
+    struct_lin: &BTreeMap<String, Linearity>,
+) -> Result<(), LangError> {
+    use crate::lang::ast::{MachineItem, TapeDecl, TopItem};
+    let check = |ty: &TypeExpr, span: Span| refuse_resource_pool(ty, struct_lin, span);
+    let check_tapes = |decls: &[TapeDecl]| {
+        decls.iter().try_for_each(|d| match d {
+            TapeDecl::Field { ty, span, .. } => check(ty, *span),
+            TapeDecl::Spread { .. } => Ok(()),
+        })
+    };
+    for item in &program.items {
+        match item {
+            TopItem::Const { ty, span, .. } => check(ty, *span)?,
+            TopItem::Struct(s) => s.fields.iter().try_for_each(|f| check(&f.ty, s.span))?,
+            TopItem::Enum(e) => {
+                for v in &e.variants {
+                    match &v.kind {
+                        VariantKind::Unit => {}
+                        VariantKind::Tuple(ts) => ts.iter().try_for_each(|t| check(t, e.span))?,
+                        VariantKind::Struct(fs) => {
+                            fs.iter().try_for_each(|f| check(&f.ty, e.span))?;
+                        }
+                    }
+                }
+            }
+            TopItem::Fn(f) => {
+                f.params.iter().try_for_each(|p| check(&p.ty, p.span))?;
+                check(&f.ret_ty, f.span)?;
+            }
+            TopItem::TapesGroup { decls, .. } => check_tapes(decls)?,
+            TopItem::Machine(m) => {
+                for it in &m.items {
+                    match it {
+                        MachineItem::Tapes(decls, _) => check_tapes(decls)?,
+                        MachineItem::States(vs, sp) => {
+                            for v in vs {
+                                match &v.kind {
+                                    VariantKind::Unit => {}
+                                    VariantKind::Tuple(ts) => {
+                                        ts.iter().try_for_each(|t| check(t, *sp))?;
+                                    }
+                                    VariantKind::Struct(fs) => {
+                                        fs.iter().try_for_each(|f| check(&f.ty, *sp))?;
+                                    }
+                                }
+                            }
+                        }
+                        MachineItem::Rule(r) => {
+                            r.input
+                                .iter()
+                                .chain(&r.extra_inputs)
+                                .try_for_each(|(_, t)| check(t, r.span))?;
+                        }
+                        MachineItem::RemoveRule(..) => {}
+                    }
+                }
+            }
+            TopItem::Import { .. }
+            | TopItem::Effect(_)
+            | TopItem::Law(_)
+            | TopItem::Mapping(_)
+            | TopItem::TokensGroup { .. }
+            | TopItem::Grammar(_)
+            | TopItem::Query(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn refuse_resource_pool(
+    ty: &TypeExpr,
+    struct_lin: &BTreeMap<String, Linearity>,
+    span: Span,
+) -> Result<(), LangError> {
+    match ty {
+        TypeExpr::Pool(member) => {
+            let lin = type_linearity(member, struct_lin);
+            if lin != Linearity::Copyable {
+                return Err(LangError::refusal(
+                    "pool-member-not-copyable",
+                    span,
+                    format!(
+                        "`Pool<{member:?}>` would prune or copy {lin:?} members; pool members must be copyable"
+                    ),
+                ));
+            }
+            refuse_resource_pool(member, struct_lin, span)
+        }
+        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Trace(t) => {
+            refuse_resource_pool(t, struct_lin, span)
+        }
+        TypeExpr::Map(a, b) | TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
+            refuse_resource_pool(a, struct_lin, span)?;
+            refuse_resource_pool(b, struct_lin, span)
+        }
+        TypeExpr::Named(_, args) => args
+            .iter()
+            .try_for_each(|a| refuse_resource_pool(a, struct_lin, span)),
+        TypeExpr::Bool
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::U256
+        | TypeExpr::F32
+        | TypeExpr::F64
+        | TypeExpr::I64
+        | TypeExpr::Int
+        | TypeExpr::Unit
+        | TypeExpr::Str
+        | TypeExpr::Bytes => Ok(()),
+    }
+}
+
 // =================================================================================================
 // 1. Static Linearity Checker (for `fn`, `rule`, `test`, and `compose`)
 // =================================================================================================
@@ -135,6 +257,12 @@ pub(super) struct LinEntry {
 pub(super) struct LinEnv {
     pub(super) vars: BTreeMap<String, LinEntry>,
     pub(super) var_types: BTreeMap<String, TypeExpr>,
+    /// Rule-head binders of tapes and the source state: a rule that does not fire leaves them on
+    /// the machine, so an escaping `?` does not drop them.
+    pub(super) rollback: BTreeSet<String>,
+    /// Resources already produced by earlier operands of the n-ary nodes being evaluated; an
+    /// escaping `?` in a later operand would drop them.
+    pub(super) inflight: Vec<(Linearity, Span)>,
 }
 
 /// Generic callees already being checked, keyed by callee name and the linearity rank of each type
@@ -166,7 +294,6 @@ pub(super) struct LinCtx<'a> {
     pub(super) decls: &'a Declarations<'a>,
     pub(super) visiting_generics: &'a GenericVisits,
     pub(super) generics: &'a GenericChecks<'a>,
-    pub(super) in_rule: bool,
 }
 
 const fn lin_rank(lin: Linearity) -> u8 {
@@ -524,7 +651,6 @@ fn check_body_linearity_with_visiting<'a>(
         decls,
         visiting_generics,
         generics,
-        in_rule: false,
     };
     for guard in guards {
         check_expr_lin(guard, &mut env, lctx)?;
@@ -552,6 +678,7 @@ fn bind_rule_head(
             decls,
         )?;
     }
+    let inputs: BTreeSet<String> = env.vars.keys().cloned().collect();
     if let Some(st) = &rule.state_trans {
         let p = super::synth::state_pat_to_pat(&machine.name, &st.from, st.span);
         env.check_binding(&p, st.span)?;
@@ -577,6 +704,12 @@ fn bind_rule_head(
             });
         }
     }
+    env.rollback = env
+        .vars
+        .keys()
+        .filter(|k| !inputs.contains(*k))
+        .cloned()
+        .collect();
     Ok(env)
 }
 
@@ -719,12 +852,28 @@ pub(crate) fn check_machine_linearity(
         decls,
         visiting_generics: &visiting,
         generics: &generics,
-        in_rule: true,
     };
     for item in &source.items {
         let crate::lang::ast::MachineItem::Rule(rule) = item else {
             continue;
         };
+        if super::rule_may_skip(rule)
+            && let Some((name, ty)) = rule
+                .input
+                .iter()
+                .chain(&rule.extra_inputs)
+                .find(|(_, ty)| type_linearity(ty, struct_lin) != Linearity::Copyable)
+        {
+            return Err(LangError::refusal(
+                "guarded-rule-owned-input",
+                rule.span,
+                format!(
+                    "rule `{}` may not fire, which would drop its {:?} input `{name}`",
+                    rule.name,
+                    type_linearity(ty, struct_lin)
+                ),
+            ));
+        }
         let main_updates = |t: &str| rule.diffs.iter().any(|d| d.tape == t && d.after.is_some());
         let mut env = bind_rule_head(machine, rule, &main_updates, struct_lin, decls)?;
         for (k, clause) in rule.where_clauses.iter().enumerate() {
@@ -818,6 +967,7 @@ fn check_predicate(
     };
     let param = Pat::Var(var.to_owned(), span);
     let mut inner = env.clone();
+    inner.inflight.clear();
     for entry in inner.vars.values_mut() {
         entry.consumed = true;
     }
@@ -849,12 +999,29 @@ fn check_callback(
     env: &LinEnv,
     ctx: LinCtx<'_>,
 ) -> Result<(), LangError> {
+    check_frozen_callback(params, types, 0, body, env, ctx)
+}
+
+/// A callback whose first `borrows` parameters borrow values that stay owned elsewhere (kept
+/// container elements, map keys, a running machine's state payload): the body may read them but
+/// never consume them. The remaining parameters are owned and must be consumed.
+fn check_frozen_callback(
+    params: &[Pat],
+    types: &[TypeExpr],
+    borrows: usize,
+    body: &Expr,
+    env: &LinEnv,
+    ctx: LinCtx<'_>,
+) -> Result<(), LangError> {
     let mut inner = env.clone();
+    inner.inflight.clear();
     for entry in inner.vars.values_mut() {
         entry.consumed = true;
     }
+    let mut borrowed = BTreeSet::new();
     for (i, p) in params.iter().enumerate() {
         inner.check_binding(p, body.span())?;
+        let before: BTreeSet<String> = inner.vars.keys().cloned().collect();
         inner.bind_pat_typed(
             p,
             types.get(i),
@@ -862,9 +1029,36 @@ fn check_callback(
             ctx.struct_lin,
             ctx.decls,
         )?;
+        if i < borrows {
+            borrowed.extend(inner.vars.keys().filter(|k| !before.contains(*k)).cloned());
+        }
     }
     check_expr_lin(body, &mut inner, ctx)?;
-    inner.ensure_all_consumed_since(&env.vars.keys().cloned().collect(), body.span())
+    if let Some(name) = borrowed
+        .iter()
+        .find(|n| inner.vars.get(n.as_str()).is_some_and(|e| e.consumed))
+    {
+        return Err(LangError::refusal(
+            "linear-already-consumed",
+            body.span(),
+            format!("`{name}` is only borrowed here and cannot be consumed"),
+        ));
+    }
+    let mut outer: BTreeSet<String> = env.vars.keys().cloned().collect();
+    outer.extend(borrowed);
+    inner.ensure_all_consumed_since(&outer, body.span())
+}
+
+/// A `handle` arm reads the payload of the running machine's current state, which the machine
+/// keeps: its binders are borrowed.
+fn check_handle_arm(
+    machine: &str,
+    arm: &crate::lang::ast::HandleArm,
+    env: &LinEnv,
+    ctx: LinCtx<'_>,
+) -> Result<(), LangError> {
+    let pat = super::synth::state_pat_to_pat(machine, &arm.state_pat, arm.span);
+    check_frozen_callback(std::slice::from_ref(&pat), &[], 1, &arm.arg, env, ctx)
 }
 
 /// An effect mock answers every matching call, so its arguments and result can neither capture
@@ -877,6 +1071,7 @@ fn check_hook_binds_lin(
     for hook in hook_binds {
         for e in hook.args.iter().chain(std::iter::once(&hook.result)) {
             let mut inner = env.clone();
+            inner.inflight.clear();
             for entry in inner.vars.values_mut() {
                 entry.consumed = true;
             }
@@ -917,16 +1112,30 @@ pub(crate) fn check_test_linearity(
         decls,
         visiting_generics: &visiting,
         generics: &generics,
-        in_rule: false,
     };
     check_hook_binds_lin(hook_binds, &LinEnv::default(), lctx)?;
     check_fn_linearity(&[], body, struct_lin, decls)
 }
 
 fn check_args(args: &[Expr], env: &mut LinEnv, ctx: LinCtx<'_>) -> Result<(), LangError> {
-    for arg in args {
-        check_expr_lin(arg, env, ctx)?;
+    check_operands(args, env, ctx)
+}
+
+/// Check the operands of an n-ary node left to right; each resource an operand yields stays in
+/// flight (see [`LinEnv::inflight`]) until the node itself completes.
+fn check_operands<'e>(
+    operands: impl IntoIterator<Item = &'e Expr>,
+    env: &mut LinEnv,
+    ctx: LinCtx<'_>,
+) -> Result<(), LangError> {
+    let base = env.inflight.len();
+    for operand in operands {
+        let (lin, _) = check_expr_lin(operand, env, ctx)?;
+        if lin != Linearity::Copyable {
+            env.inflight.push((lin, operand.span()));
+        }
     }
+    env.inflight.truncate(base);
     Ok(())
 }
 
@@ -944,13 +1153,10 @@ pub(super) fn check_expr_lin(
     let decls = lctx.decls;
     match expr {
         Expr::Pipe { lhs, rhs, .. } => {
-            check_expr_lin(lhs, env, lctx)?;
-            check_expr_lin(rhs, env, lctx)?;
+            check_operands([lhs.as_ref(), rhs.as_ref()], env, lctx)?;
         }
         Expr::TupleList(es, _) => {
-            for e in es {
-                check_expr_lin(e, env, lctx)?;
-            }
+            check_operands(es, env, lctx)?;
         }
         Expr::Var(name, sp) => {
             env.consume_var(name, *sp)?;
@@ -1026,7 +1232,12 @@ pub(super) fn check_expr_lin(
             span,
         } => {
             let (left, _) = check_expr_lin(lhs, env, lctx)?;
+            let base = env.inflight.len();
+            if left != Linearity::Copyable {
+                env.inflight.push((left, lhs.span()));
+            }
             let (right, _) = check_expr_lin(rhs, env, lctx)?;
+            env.inflight.truncate(base);
             refuse_drop(
                 max_linearity(left, right),
                 *span,
@@ -1038,17 +1249,21 @@ pub(super) fn check_expr_lin(
             head: a, tail: b, ..
         }
         | Expr::Binary { lhs: a, rhs: b, .. } => {
-            check_expr_lin(a, env, lctx)?;
-            check_expr_lin(b, env, lctx)?;
+            check_operands([a.as_ref(), b.as_ref()], env, lctx)?;
         }
         Expr::IsPat { expr: x, .. } => {
             check_borrow_arg(x, "`is`", env, lctx)?;
         }
         Expr::Try(x, sp) => {
             check_expr_lin(x, env, lctx)?;
-            if !lctx.in_rule {
-                env.ensure_all_consumed_since(&BTreeSet::new(), *sp)?;
+            if let Some(&(lin, at)) = env.inflight.iter().max_by_key(|(lin, _)| lin_rank(*lin)) {
+                refuse_drop(
+                    lin,
+                    at.merge(*sp),
+                    format_args!("a `?` escaping while an earlier operand is still in flight"),
+                )?;
             }
+            env.ensure_all_consumed_since(&env.rollback.clone(), *sp)?;
         }
         Expr::Some(x, _) | Expr::Ok(x, _) | Expr::Err(x, _) | Expr::Unary { expr: x, .. } => {
             check_expr_lin(x, env, lctx)?;
@@ -1060,28 +1275,31 @@ pub(super) fn check_expr_lin(
             fields, hook_binds, ..
         } => {
             check_hook_binds_lin(hook_binds, env, lctx)?;
-            if let Expr::MachineRun { handle_arms, .. } = expr {
-                for arm in handle_arms {
-                    check_callback(&[], &[], &arm.arg, env, lctx)?;
-                }
-            }
-            for (_, v) in fields {
-                check_expr_lin(v, env, lctx)?;
-            }
-        }
-        Expr::StructLit { fields, .. } | Expr::CtorStruct { fields, .. } => {
-            if let Expr::StructLit {
-                base: Some(b),
-                span,
+            if let Expr::MachineRun {
+                machine,
+                handle_arms,
                 ..
             } = expr
             {
-                check_expr_lin(b, env, lctx)?;
-                check_overridden_fields(expr, fields, *span, lctx)?;
+                for arm in handle_arms {
+                    check_handle_arm(machine, arm, env, lctx)?;
+                }
             }
-            for (_, v) in fields {
-                check_expr_lin(v, env, lctx)?;
-            }
+            check_operands(fields.iter().map(|(_, v)| v), env, lctx)?;
+        }
+        Expr::StructLit { fields, .. } | Expr::CtorStruct { fields, .. } => {
+            let base = match expr {
+                Expr::StructLit {
+                    base: Some(b),
+                    span,
+                    ..
+                } => {
+                    check_overridden_fields(expr, fields, *span, lctx)?;
+                    Some(b.as_ref())
+                }
+                _ => None,
+            };
+            check_operands(base.into_iter().chain(fields.iter().map(|(_, v)| v)), env, lctx)?;
         }
         Expr::QualCall {
             ns,
@@ -1132,8 +1350,7 @@ pub(super) fn check_expr_lin(
             check_args(args, env, lctx)?;
         }
         Expr::MethodCall { base, args, .. } => {
-            check_expr_lin(base, env, lctx)?;
-            check_args(args, env, lctx)?;
+            check_operands(std::iter::once(base.as_ref()).chain(args), env, lctx)?;
         }
         Expr::HandleEffect {
             expr: inner,
@@ -1437,8 +1654,160 @@ fn check_reduce_by_key(
     Ok(())
 }
 
-/// Enforce borrow vs consume vs non-dropping signatures on qualified builtins (`List::*`, `Map::*`,
-/// `Set::*`, `Pool::*`, `Option::*`, `Result::*`).
+/// Part of a container a lossy builtin may drop or overwrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// List, set or pool element.
+    Elem,
+    /// Map key.
+    Key,
+    /// Map value.
+    Value,
+}
+
+/// How a qualified call treats ownership of its arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ownership {
+    /// Reads every argument and keeps none.
+    Borrow,
+    /// Moves every argument into its result.
+    Consume,
+    /// Moves its arguments but may drop or overwrite the listed parts of the first argument
+    /// (`overwrites`: only when that argument is not a fresh `empty()`). Its callback, if any,
+    /// borrows its first `borrows` parameters.
+    Lossy {
+        parts: &'static [Part],
+        overwrites: bool,
+        borrows: usize,
+    },
+    /// Moves its arguments; its callback borrows its first `borrows` parameters.
+    Callback { borrows: usize },
+    /// An operation without an ownership contract: no argument may carry a resource.
+    Opaque,
+}
+
+const ELEM: &[Part] = &[Part::Elem];
+const ENTRY: &[Part] = &[Part::Key, Part::Value];
+
+const fn lossy(parts: &'static [Part], borrows: usize) -> Ownership {
+    Ownership::Lossy {
+        parts,
+        overwrites: false,
+        borrows,
+    }
+}
+
+const fn overwriting(parts: &'static [Part]) -> Ownership {
+    Ownership::Lossy {
+        parts,
+        overwrites: true,
+        borrows: 0,
+    }
+}
+
+/// Ownership contract of every operation of the builtin container namespaces; any other
+/// qualified call is a constructor, an effect operation or a scalar builtin.
+fn builtin_ownership(ns: &str, op: &str, arity: usize, decls: &Declarations<'_>) -> Ownership {
+    use Ownership::{Borrow, Callback, Consume, Opaque};
+    match (ns, op) {
+        ("List" | "Pool", "len") | ("Map" | "Set", "contains") => Borrow,
+        ("List", "concat" | "push" | "reverse")
+        | ("Option", "Some" | "None")
+        | ("Result", "Ok" | "Err")
+        | ("Map", "empty" | "entries")
+        | ("Set", "empty")
+        | ("Pool", "empty" | "entries" | "spawn") => Consume,
+        ("List", "first" | "head" | "last" | "get" | "get_or" | "take" | "drop") => lossy(ELEM, 0),
+        ("List", "filter" | "all" | "any" | "find") => lossy(ELEM, 1),
+        ("List", "set") | ("Set", "insert") => overwriting(ELEM),
+        ("Map", "insert") => overwriting(ENTRY),
+        ("Map", "get" | "get_or" | "remove") => lossy(ENTRY, 0),
+        ("Map", "retain") => lossy(ENTRY, 2),
+        ("List", "map" | "filter_map" | "flat_map" | "fold")
+        | ("Option" | "Result", "map" | "and_then")
+        | ("Map", "reduce_by_key")
+        | ("Pool", "map_step") => Callback { borrows: 0 },
+        ("Map", "map_step") => Callback { borrows: 1 },
+        ("List", "sort_by") => Callback { borrows: 2 },
+        ("List" | "Option" | "Result" | "Map" | "Set" | "Pool", _) => Opaque,
+        (ns, op) => {
+            let ctor = decls
+                .variants
+                .get(ns)
+                .is_some_and(|vs| vs.iter().any(|v| v.name == op));
+            if ctor
+                || decls.effects.contains_key(ns)
+                || crate::lang::typecheck::signature(ns, op, arity).is_some()
+            {
+                Consume
+            } else {
+                Opaque
+            }
+        }
+    }
+}
+
+/// Linearity of the parts of a container type a lossy builtin may drop.
+fn parts_linearity(
+    parts: &[Part],
+    container: &TypeExpr,
+    struct_lin: &BTreeMap<String, Linearity>,
+) -> Linearity {
+    parts.iter().fold(Linearity::Copyable, |acc, part| {
+        let ty = match (part, container) {
+            (Part::Elem, TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Pool(t))
+            | (Part::Key, TypeExpr::Map(t, _))
+            | (Part::Value, TypeExpr::Map(_, t)) => t.as_ref(),
+            _ => return acc,
+        };
+        max_linearity(acc, type_linearity(ty, struct_lin))
+    })
+}
+
+/// Check the arguments of a builtin whose callback borrows its first `borrows` parameters.
+fn check_builtin_args(
+    args: &[Expr],
+    borrows: usize,
+    what: &str,
+    env: &mut LinEnv,
+    lctx: LinCtx<'_>,
+) -> Result<(), LangError> {
+    use crate::lang::typed_ir::Ty;
+    let base = env.inflight.len();
+    for arg in args {
+        let callback = match lctx.decls.types.expr(arg) {
+            Some(Ty::Fn(ps, _)) => Some(ps.iter().map(Ty::surface).collect::<Vec<_>>()),
+            _ => None,
+        };
+        match (arg, callback) {
+            (Expr::Lambda { params, body, .. }, Some(types)) => {
+                check_frozen_callback(params, &types, borrows, body, env, lctx)?;
+            }
+            (_, Some(types))
+                if types
+                    .iter()
+                    .take(borrows)
+                    .any(|t| type_linearity(t, lctx.struct_lin) != Linearity::Copyable) =>
+            {
+                return Err(LangError::refusal(
+                    "linear-already-consumed",
+                    arg.span(),
+                    format!("{what} lends its callback values it keeps; pass a closure that only reads them"),
+                ));
+            }
+            _ => {
+                let (lin, _) = check_expr_lin(arg, env, lctx)?;
+                if lin != Linearity::Copyable {
+                    env.inflight.push((lin, arg.span()));
+                }
+            }
+        }
+    }
+    env.inflight.truncate(base);
+    Ok(())
+}
+
+/// Enforce the ownership contract ([`builtin_ownership`]) of a qualified call.
 fn check_builtin_linearity(
     ns: &str,
     op: &str,
@@ -1447,111 +1816,57 @@ fn check_builtin_linearity(
     env: &mut LinEnv,
     lctx: LinCtx<'_>,
 ) -> Result<(), LangError> {
-    let struct_lin = lctx.struct_lin;
-    let decls = lctx.decls;
-
-    // 1. Read-only inspection builtins borrow their container/subject without consuming it.
-    let is_borrow_first = matches!(
-        (ns, op),
-        (
-            "List" | "Map" | "Set" | "Pool" | "Bytes",
-            "len" | "is_empty"
-        ) | ("Map", "contains" | "has" | "contains_key")
-            | ("Set", "contains")
-            | ("Option", "is_some" | "is_none")
-            | ("Result", "is_ok" | "is_err")
-    );
-    if is_borrow_first && !args.is_empty() {
-        let what = format!("`{ns}::{op}`");
-        for arg in args {
-            check_borrow_arg(arg, &what, env, lctx)?;
+    let what = format!("`{ns}::{op}`");
+    match builtin_ownership(ns, op, args.len(), lctx.decls) {
+        Ownership::Borrow => {
+            for arg in args {
+                check_borrow_arg(arg, &what, env, lctx)?;
+            }
+            Ok(())
         }
-        return Ok(());
-    }
-
-    // 2. Lossy / overwriting container operations cannot silently drop `linear` elements.
-    if let Some(first) = args.first()
-        && let Some(container_ty) = decls.types.surface(first)
-    {
-        let is_empty_ctor = matches!(
-            first,
-            Expr::QualCall { ns: fns, op: fop, args: Some(empty_args), .. }
-                if fns == ns && fop == "empty" && empty_args.is_empty()
-        );
-        let drops_entry = match (ns, op, &container_ty) {
-            ("Map", "insert", TypeExpr::Map(k, _))
-                if !is_empty_ctor && type_linearity(k, struct_lin) == Linearity::Linear =>
+        Ownership::Consume => check_builtin_args(args, 0, &what, env, lctx),
+        Ownership::Callback { borrows } => check_builtin_args(args, borrows, &what, env, lctx),
+        Ownership::Lossy {
+            parts,
+            overwrites,
+            borrows,
+        } => {
+            if let Some(first) = args.first()
+                && let Some(container) = lctx.decls.types.surface(first)
             {
-                true
+                let fresh = matches!(
+                    first,
+                    Expr::QualCall { ns: fns, op: fop, args: Some(empty_args), .. }
+                        if fns == ns && fop == "empty" && empty_args.is_empty()
+                );
+                if !(overwrites && fresh)
+                    && parts_linearity(parts, &container, lctx.struct_lin) == Linearity::Linear
+                {
+                    return Err(LangError::refusal(
+                        "linear-cannot-discard",
+                        span,
+                        format!(
+                            "{what} may overwrite or drop `linear` values inside `{container:?}`"
+                        ),
+                    ));
+                }
             }
-            ("Map", "retain", TypeExpr::Map(k, _))
-                if type_linearity(k, struct_lin) == Linearity::Linear =>
-            {
-                true
-            }
-            ("Map", "retain", TypeExpr::Map(_, v))
-                if type_linearity(v, struct_lin) == Linearity::Linear =>
-            {
-                true
-            }
-            _ => false,
-        };
-        if drops_entry {
-            check_args(args, env, lctx)?;
-            return Err(LangError::refusal(
-                "linear-cannot-discard",
-                span,
-                format!("`{ns}::{op}` may drop `linear` keys or entries inside `{container_ty:?}`"),
-            ));
+            check_builtin_args(args, borrows, &what, env, lctx)
         }
-        let drops_linear = match (ns, op, &container_ty) {
-            ("Map", "insert", TypeExpr::Map(_, v))
-                if !is_empty_ctor && type_linearity(v, struct_lin) == Linearity::Linear =>
-            {
-                true
+        Ownership::Opaque => {
+            for arg in args {
+                let (lin, _) = check_expr_lin(arg, env, lctx)?;
+                if lin != Linearity::Copyable {
+                    return Err(LangError::refusal(
+                        "linear-cannot-discard",
+                        arg.span(),
+                        format!("{what} has no ownership contract and cannot take a {lin:?} value"),
+                    ));
+                }
             }
-            (
-                "Map",
-                "get" | "get_or" | "remove" | "keys",
-                TypeExpr::Map(_, v),
-            ) if type_linearity(v, struct_lin) == Linearity::Linear => true,
-            (
-                "Map",
-                "get" | "get_or" | "remove" | "values",
-                TypeExpr::Map(k, _),
-            ) if type_linearity(k, struct_lin) == Linearity::Linear => true,
-            (
-                "List",
-                "set" | "get" | "get_or" | "head" | "tail" | "first" | "last" | "take" | "drop"
-                | "slice" | "filter",
-                TypeExpr::List(elem),
-            ) if type_linearity(elem, struct_lin) == Linearity::Linear => true,
-            ("Set", "insert", TypeExpr::Set(elem))
-                if !is_empty_ctor && type_linearity(elem, struct_lin) == Linearity::Linear =>
-            {
-                true
-            }
-            ("Set", "remove", TypeExpr::Set(elem))
-                if type_linearity(elem, struct_lin) == Linearity::Linear =>
-            {
-                true
-            }
-            _ => false,
-        };
-        if drops_linear {
-            check_args(args, env, lctx)?;
-            return Err(LangError::refusal(
-                "linear-cannot-discard",
-                span,
-                format!(
-                    "`{ns}::{op}` may overwrite or drop `linear` elements inside `{container_ty:?}`"
-                ),
-            ));
+            Ok(())
         }
     }
-
-    // 3. Default: consuming signature over all arguments.
-    check_args(args, env, lctx)
 }
 
 /// Check call-site type-parameter instantiations of generic functions so linear/affine arguments
@@ -1852,5 +2167,109 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn try_cannot_escape_past_an_inflight_operand() {
+        assert_eq!(
+            with_ticket(
+                "fn give(t: Ticket, o: Option<Int>) -> Option<(Ticket, Int)> { Option::Some((t, o?)) }"
+            ),
+            Some("linear-cannot-discard")
+        );
+        assert_eq!(
+            with_ticket(
+                "fn give(t: Ticket, o: Option<Int>) -> Option<(Ticket, Int)> { let n = o?; Option::Some((t, n)) }"
+            ),
+            Some("linear-unconsumed")
+        );
+    }
+
+    #[test]
+    fn kept_elements_are_lent_to_callbacks() {
+        let pass = "affine struct Pass { id: Int }
+            fn burn(p: Pass) -> Bool { let Pass { id } = p; id > 0 }\n";
+        assert_eq!(
+            code(&format!(
+                "{pass}fn keep(xs: List<Pass>) -> List<Pass> {{ List::filter(xs, |p| burn(p)) }}"
+            )),
+            Some("linear-already-consumed")
+        );
+        assert_eq!(
+            code(&format!(
+                "{pass}fn keep(xs: List<Pass>) -> List<Pass> {{ List::filter(xs, |p| p.id > 0) }}"
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn builtin_ownership_table_fails_closed() {
+        use super::{Ownership, builtin_ownership};
+        let decls = crate::lang::resolve::Declarations::default();
+        for (ns, op) in [("List", "tail"), ("Map", "keys"), ("Set", "remove"), ("Nope", "op")] {
+            assert_eq!(builtin_ownership(ns, op, 1, &decls), Ownership::Opaque, "{ns}::{op}");
+        }
+        assert_eq!(builtin_ownership("Pool", "spawn", 2, &decls), Ownership::Consume);
+        assert_eq!(builtin_ownership("U8", "wrapping_add", 2, &decls), Ownership::Consume);
+        assert_eq!(builtin_ownership("Map", "contains", 2, &decls), Ownership::Borrow);
+        assert_eq!(
+            builtin_ownership("Map", "map_step", 2, &decls),
+            Ownership::Callback { borrows: 1 }
+        );
+        assert_eq!(
+            builtin_ownership("List", "sort_by", 2, &decls),
+            Ownership::Callback { borrows: 2 }
+        );
+        assert!(matches!(
+            builtin_ownership("List", "filter", 2, &decls),
+            Ownership::Lossy { borrows: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn pool_members_must_be_copyable() {
+        let holder = "machine Holder { tapes { slot: Option<Ticket>, done: Bool }
+            rule finish { done: false => true, } }\n";
+        assert_eq!(
+            with_ticket(&format!(
+                "{holder}machine Farm {{ tapes {{ members: Pool<Holder>, n: Int }}
+                    rule tick {{ n: k => k + 1, }} }}"
+            )),
+            Some("pool-member-not-copyable")
+        );
+    }
+
+    #[test]
+    fn guarded_rule_cannot_take_an_owned_input() {
+        let vault = |guard: &str| {
+            format!(
+                "machine Vault {{ tapes {{ total: Int }}
+                    rule deposit(t: Ticket) {{ total: n => if spend(t) {{ n + 1 }} else {{ n }}, }} {guard} }}"
+            )
+        };
+        assert_eq!(
+            with_ticket(&vault("where { requires t.id > 0; }")),
+            Some("guarded-rule-owned-input")
+        );
+        assert_ne!(with_ticket(&vault("")), Some("guarded-rule-owned-input"));
+    }
+
+    #[test]
+    fn handle_arm_state_payload_is_borrowed() {
+        let waiter = "fn id_of(t: Ticket) -> Int { let Ticket { id } = t; id }
+            machine W {
+                tapes { a: Int }
+                states { Run, Wait { tk: Ticket }, terminal Done }
+                rule ask: Run -> Wait { tk: new Ticket { id: 1 } } { a: av => av, }
+                rule feed(x: Int): Wait { tk } -> Done { a: av => av + x + id_of(tk), }
+            }\n";
+        let run = |arm: &str| {
+            with_ticket(&format!(
+                "{waiter}test t {{ let r = W::run({{ a: 1 }}) handle {{ Wait {{ tk }} => {arm}, }}; r.last.tapes.a }}"
+            ))
+        };
+        assert_eq!(run("feed(id_of(tk))"), Some("linear-already-consumed"));
+        assert_eq!(run("feed(tk.id)"), None);
     }
 }

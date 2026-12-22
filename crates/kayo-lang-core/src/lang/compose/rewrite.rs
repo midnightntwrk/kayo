@@ -435,15 +435,16 @@ fn build_submachine_inst_lit(
     if let Some(m) = machines.machines.get(machine)
         && let Some(first_st) = m.states.first()
     {
+        let st_enum = super::state_enum_name(machine, machines.machines);
         let st_expr = match &first_st.kind {
             VariantKind::Unit => Expr::QualCall {
-                ns: format!("{machine}__State"),
+                ns: st_enum,
                 op: first_st.name.clone(),
                 args: None,
                 span,
             },
             VariantKind::Tuple(_) | VariantKind::Struct(_) => Expr::QualCall {
-                ns: format!("{machine}__State"),
+                ns: st_enum,
                 op: first_st.name.clone(),
                 args: Some(Vec::new()),
                 span,

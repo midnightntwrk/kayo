@@ -744,15 +744,15 @@ impl<'a> Lower<'a> {
                 handle_arms: handle_arms
                     .iter()
                     .map(|a| {
+                        // The arm's state pattern is its own pattern group: its binders always
+                        // shadow outer bindings and never compare against them.
+                        let mut bound = Scope::new();
+                        let state_pat = self.state_pat(&a.state_pat, &mut bound);
+                        let state_bound: BTreeSet<u32> = bound.values().map(|v| v.id).collect();
                         let mut local = s.clone();
-                        let state_pat = self.state_pat(&a.state_pat, &mut local);
+                        local.extend(bound);
                         let arg = self.expr(&a.arg, &local);
                         let outer: BTreeSet<u32> = s.values().map(|v| v.id).collect();
-                        let state_bound: BTreeSet<u32> = local
-                            .iter()
-                            .filter(|(n, v)| s.get(*n) != Some(*v))
-                            .map(|(_, v)| v.id)
-                            .collect();
                         let mut refs = BTreeMap::new();
                         expr_var_refs(&arg, &mut refs);
                         let captures = refs
@@ -2676,7 +2676,17 @@ fn verify_expr(
             verify_expr(lhs, params, scope, ctx)?;
             return verify_expr(rhs, params, scope, ctx);
         }
-        Expr::Call { target, args, .. } => {
+        Expr::Call {
+            target,
+            callee,
+            args,
+            ..
+        } => {
+            if !target.is_spelled(callee) {
+                return Err(invalid(&format!(
+                    "call spelled `{callee}` resolves to a different target {target:?}"
+                )));
+            }
             match target {
                 CalleeTarget::Fn(n) => {
                     if ctx.fn_arities.get(n.as_str()) != Some(&args.len()) {
@@ -2726,6 +2736,8 @@ fn verify_expr(
             return Ok(());
         }
         Expr::QualCall {
+            ns,
+            op,
             builtin,
             owner,
             target,
@@ -2734,6 +2746,11 @@ fn verify_expr(
         } => {
             if builtin.is_some() && owner.is_some() {
                 return Err(invalid("constructor marked as primitive"));
+            }
+            if !target.is_spelled(ns, op, *owner, *builtin) {
+                return Err(invalid(&format!(
+                    "qualified call spelled `{ns}::{op}` resolves to a different target {target:?}"
+                )));
             }
             let argc = args.as_deref().map_or(0, <[Expr]>::len);
             match target {
@@ -2873,8 +2890,10 @@ fn verify_expr(
                 verify_expr(v, params, scope, ctx)?;
             }
             for arm in handle_arms {
+                let mut group = BTreeSet::new();
+                verify_state_pat(&arm.state_pat, &mut group)?;
                 let mut inner = scope.clone();
-                verify_state_pat(&arm.state_pat, &mut inner)?;
+                inner.extend(group);
                 verify_expr(&arm.arg, params, &inner, ctx)?;
             }
             for hb in hook_binds {
