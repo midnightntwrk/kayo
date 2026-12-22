@@ -18,6 +18,6 @@ abbrev allowUndef : UInt16 → Prop := (· = divZeroCode)
 theorem refines_absorbed : Refines srcSpec (srcSpec.absorbUB allowUndef) :=
   (Refines.refl total).absorbUB allowUndef
 
-def boot (prog : Prog) : Obs := runCfg onDivZero (prog.length + 1) ⟨prog, []⟩
+def boot (prog : Prog) : Obs := runCfg onDivZero (prog.length + 1) ⟨prog, [], prog⟩
 
 end SrcSpec

@@ -86,7 +86,8 @@ noncomputable def sim (code : Prog) : SimUp (emu H code) (machine H zeroDiv code
       | call h => exact h.elim
       | abort h => exact h.elim
       | ret h =>
-        simp only [emu, cycle2] at h
+        obtain ⟨rfl, h⟩ := h
+        simp only [cycle2] at h
         split at h
         · rename_i e1 es1 h1
           split at h
@@ -94,18 +95,19 @@ noncomputable def sim (code : Prog) : SimUp (emu H code) (machine H zeroDiv code
           · rename_i h2
             cases h
             exact ⟨e1.abs, .intro (S := machine H zeroDiv code) (sm := e1.abs) (es1 := [])
-              (.single (S := machine H zeroDiv code) (abs_next h1)) (.ret ⟨rfl, abs_done h2⟩)
+              (.single (S := machine H zeroDiv code) (abs_next h1))
+              (.ret ⟨(cycle1_env h1).symm, rfl, abs_done h2⟩)
               (List.append_nil _).symm⟩
         · rename_i h1
           cases h
-          exact ⟨s1.abs, .ofTerm (.ret (S := machine H zeroDiv code) ⟨rfl, abs_done h1⟩)⟩)
+          exact ⟨s1.abs, .ofTerm (.ret (S := machine H zeroDiv code) ⟨rfl, rfl, abs_done h1⟩)⟩)
 
 public theorem emu_total (H : Hash) (code : Prog) : (emu H code).Total where
   init_total q _ := ⟨⟨code, none, [], q⟩, rfl⟩
   progress s _ := by
     cases h : cycle2 H s with
     | next s' es => exact .inl ⟨es, s', h⟩
-    | done o es => exact .inr ⟨es, .ret s.env o, s, .ret h⟩
+    | done o es => exact .inr ⟨es, .ret s.env o, s, .ret ⟨rfl, h⟩⟩
   receptive _ _ q := q.elim
 
 public theorem total (H : Hash) : (batched H).Total := emu_total H (opt macProg)
@@ -135,7 +137,7 @@ public theorem event_before_trap (H : Hash) :
   refine ⟨⟨boot trapReq, ?_, rfl, ?_⟩, ?_⟩
   · exact ⟨opt (macProg.drop 4), some (commitDigest H 5), [0], trapReq⟩
   · refine .intro (S := batched H) (sm := ⟨opt (macProg.drop 4), some (commitDigest H 5), [0], trapReq⟩)
-      (es0 := [.cycle]) (es1 := [.out (commitDigest H 5)]) ?_ (.ret rfl) rfl
+      (es0 := [.cycle]) (es1 := [.out (commitDigest H 5)]) ?_ (.ret ⟨rfl, rfl⟩) rfl
     exact .cons (S := batched H) (s2 := ⟨opt (macProg.drop 2), some 0, [], trapReq⟩)
       (es1 := [.cycle]) (es2 := []) rfl
       (.single (S := batched H) rfl) rfl

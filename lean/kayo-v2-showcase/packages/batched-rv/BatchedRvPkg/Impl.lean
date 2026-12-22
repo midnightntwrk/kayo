@@ -71,10 +71,34 @@ def emu (H : Hash) (code : Prog) : Sem Iface.empty abi Ev where
   St := Emu
   init q s := s = ⟨code, none, [], q⟩
   step s es s' := cycle2 H s = .next s' es
-  ret _ s es o := cycle2 H s = .done o es
+  ret q s es o := q = s.env ∧ cycle2 H s = .done o es
   abort _ _ _ := False
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
+
+theorem cycle1_env {H : Hash} {e e' : Emu} {es : List Ev} (h : cycle1 H e = .next e' es) :
+    e'.env = e.env := by
+  obtain ⟨code, reg, mem, q⟩ := e
+  cases code with
+  | nil => cases h
+  | cons i rest =>
+    simp only [cycle1] at h
+    split at h
+    · cases h
+      rfl
+    · cases h
+
+theorem cycle2_env {H : Hash} {e e' : Emu} {es : List Ev} (h : cycle2 H e = .next e' es) :
+    e'.env = e.env := by
+  simp only [cycle2] at h
+  split at h
+  · rename_i e1 es1 h1
+    split at h
+    · rename_i e2 es2 h2
+      cases h
+      exact (cycle1_env h2).trans (cycle1_env h1)
+    · cases h
+  · cases h
 
 def boot (q : Req) : Emu := ⟨opt macProg, none, [], q⟩
 

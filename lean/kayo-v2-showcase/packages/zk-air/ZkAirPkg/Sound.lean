@@ -36,19 +36,20 @@ theorem cycle2_next_length {e e' : Emu} {es : List Ev} (h : cycle2 H e = .next e
   · cases h
 
 theorem air_sound (code : Prog) (q : Req) : ∀ (rows : List Emu) (r : Emu) (t : Obs),
-    airEval H (r :: rows) = some t → ∃ e', (emu H code).EndsWith r t.events (.ret q t.out) e' := by
+    r.env = q → airEval H (r :: rows) = some t →
+    ∃ e', (emu H code).EndsWith r t.events (.ret q t.out) e' := by
   intro rows
   induction rows with
   | nil =>
-    intro r t h
+    intro r t hq h
     simp only [airEval] at h
     split at h
     · rename_i o es hc
       cases h
-      exact ⟨r, .ofTerm (.ret (S := emu H code) hc)⟩
+      exact ⟨r, .ofTerm (.ret (S := emu H code) ⟨hq.symm, hc⟩)⟩
     · cases h
   | cons r' rest ih =>
-    intro r t h
+    intro r t hq h
     simp only [airEval] at h
     split at h
     · rename_i r'' es hc
@@ -62,7 +63,7 @@ theorem air_sound (code : Prog) (q : Req) : ∀ (rows : List Emu) (r : Emu) (t :
         | some t' =>
           rw [ht] at h
           cases h
-          obtain ⟨e', he⟩ := ih r'' t' ht
+          obtain ⟨e', he⟩ := ih r'' t' ((cycle2_env hc).trans hq) ht
           exact ⟨e', .prepend (.single (S := emu H code) hc) he⟩
       · cases h
     · cases h
@@ -130,11 +131,11 @@ variable (H) in
 noncomputable def sim (hfri : FriFoldingPremise) (hro : HashROPremise H) (α : Fin p)
     (hα : α.val ≠ 0) : SimUp (zkAir H α) (batched H) :=
   SimUp.ofClosed
-    (R := fun c e => ∃ rows, airEval H (e :: rows) = some c)
+    (R := fun c e => e.env = c.req ∧ ∃ rows, airEval H (e :: rows) = some c.claim)
     (init_sim := by
       intro q s1 h
       obtain ⟨π, hv, rfl⟩ := h
-      exact ⟨boot q, rfl, π.rows,
+      exact ⟨boot q, rfl, rfl, π.rows,
         verify_sound hfri hro (by rw [Nat.mod_eq_of_lt α.isLt]; exact hα) hv⟩)
     (step_sim := fun _ _ _ _ _ hs => hs.elim)
     (ends_sim := by
@@ -144,16 +145,18 @@ noncomputable def sim (hfri : FriFoldingPremise) (hro : HashROPremise H) (α : F
       | abort h => exact h.elim
       | ret h =>
         rename_i q o
-        obtain ⟨rows, hr⟩ := hR
-        obtain ⟨e', he⟩ := air_sound (opt macProg) q rows s2 s1 hr
-        cases h
-        exact ⟨e', he⟩)
+        obtain ⟨req, claim⟩ := s1
+        obtain ⟨henv, rows, hr⟩ := hR
+        have hq : q = req := h.1
+        have hc : claim = ⟨es, o⟩ := h.2
+        subst hc
+        exact air_sound (opt macProg) q rows s2 _ (henv.trans hq.symm) hr)
 
 public theorem total (H : Hash) (α : Fin p) : (zkAir H α).Total where
   init_total q _ := by
     obtain ⟨rows, t, ht⟩ := air_complete (H := H) _ (boot q) (Nat.le_refl _)
-    exact ⟨t, ⟨rows, t⟩, by simp [verify, ht, foldCheck, absDiff], rfl⟩
-  progress s _ := .inr ⟨s.events, .ret ⟨⟨0, 0⟩, 0⟩ s.out, s, .ret rfl⟩
+    exact ⟨⟨q, t⟩, ⟨rows, t⟩, by simp [verify, ht, foldCheck, absDiff], rfl⟩
+  progress s _ := .inr ⟨s.claim.events, .ret s.req s.claim.out, s, .ret ⟨rfl, rfl⟩⟩
   receptive _ _ q := q.elim
 
 theorem count_zero_le (n : Nat) :

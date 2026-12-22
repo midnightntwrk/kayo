@@ -111,6 +111,13 @@ theorem Det.endsWith_unique {S : Sem E F Ev} (hd : S.Det)
       obtain ⟨a, _, c, d, e⟩ := hd.steps_term_unique hs1 ht1 hs2 ht2
       exact ⟨by rw [he1, he2, a, c], d, e⟩
 
+theorem Det.onDomain {S : Sem E F Ev} (hd : S.Det) (D : F.Q → Prop) : (S.onDomain D).Det where
+  init_det q s1 s2 h1 h2 := hd.init_det q s1 s2 h1.2 h2.2
+  step_det := hd.step_det
+  term_det _ _ _ _ _ _ _ h1 h2 := hd.term_det _ _ _ _ _ _ _ h1.ofDomain h2.ofDomain
+  step_term _ _ _ _ _ _ h1 h2 := hd.step_term _ _ _ _ _ _ h1 h2.ofDomain
+  after_det := hd.after_det
+
 end Sem
 
 structure SimDown {E F : Iface} {Ev : Type} (impl spec : Sem E F Ev) where
@@ -358,7 +365,17 @@ end Layer
 structure Sem.LayerCompat {E M F : Iface} {Ev : Type} (hi : Sem M F Ev) (lo : Sem E M Ev) :
     Prop where
   accepts : ∀ h es q hc, hi.Reach h → hi.call h es q hc → lo.accepts q
-  answers : ∀ q l q' es (o : Out (M.R q')), lo.ReachFrom q l → lo.ret q' l es o → q' = q
+  answers : ∀ q l q' es (o : Out (M.R q')), lo.ReachFrom q l → lo.ret q' l es o →
+    ∃ es' o', lo.ret q l es' o'
+
+theorem Sem.LayerCompat.ofPinned {E M F : Iface} {Ev : Type} {hi : Sem M F Ev} {lo : Sem E M Ev}
+    (accepts : ∀ h es q hc, hi.Reach h → hi.call h es q hc → lo.accepts q)
+    (pinned : ∀ q l q' es (o : Out (M.R q')), lo.ReachFrom q l → lo.ret q' l es o → q' = q) :
+    Sem.LayerCompat hi lo where
+  accepts := accepts
+  answers q l q' es o hl hret := by
+    cases pinned q l q' es o hl hret
+    exact ⟨es, o, hret⟩
 
 section LayerSim
 
@@ -535,9 +552,9 @@ theorem layer_total (hH : hi.Total) (hL : lo.Total) (hc : LayerCompat hi lo) :
       · exact .inl ⟨es, .run _ _ l', Layer.Step.down hstep⟩
       · cases hterm with
         | ret hret =>
-          cases hc.answers _ _ _ _ _ hl hret
-          obtain ⟨h', hafter⟩ := hH.receptive _ _ _ _ hr hcall _
-          exact .inl ⟨es, .top h', Layer.Step.leave hret hafter⟩
+          obtain ⟨es', o', hret'⟩ := hc.answers _ _ _ _ _ hl hret
+          obtain ⟨h', hafter⟩ := hH.receptive _ _ _ _ hr hcall o'
+          exact .inl ⟨es', .top h', Layer.Step.leave hret' hafter⟩
         | abort hab => exact .inr ⟨es, .abort _, _, .abort (Layer.Abort.down hab)⟩
         | call hcall' => exact .inr ⟨es, .call _, _, .call (Layer.Call.mk hcall')⟩
   receptive s es e sc hreach hcall r := by

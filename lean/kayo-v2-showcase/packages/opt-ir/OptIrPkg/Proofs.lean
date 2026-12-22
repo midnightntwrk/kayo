@@ -14,35 +14,35 @@ abbrev Absorbed : Sem Iface.empty abi Ev := (machine H undefDiv code0).absorbUB 
 def Rel (s1 : Cfg) (s2 : Option Cfg) : Prop :=
   s2 = none ∨ ∃ code, s1.code = opt code ∧ s2 = some ⟨code, s1.stk, s1.env⟩
 
-def Covers (s2 : Option Cfg) : Res → Prop
+def Covers (q : Req) (s2 : Option Cfg) : Res → Prop
   | .next s1' es => ∃ s2', (Absorbed H code0).Plus s2 es s2' ∧ Rel s1' s2'
-  | .done o => ∀ q, ∃ s2', (Absorbed H code0).EndsWith s2 [] (.ret q o) s2'
+  | .done o => ∃ s2', (Absorbed H code0).EndsWith s2 [] (.ret q o) s2'
 
 variable {H code0}
 
-theorem covers_none (r : Res) : Covers H code0 none r := by
+theorem covers_none (q : Req) (r : Res) : Covers H code0 q none r := by
   cases r with
   | next s1' es =>
     exact ⟨none, .single (S := Absorbed H code0) (s1 := none) (s2 := none) True.intro, .inl rfl⟩
   | done o =>
-    exact fun q => ⟨none, .ofTerm (.ret (S := Absorbed H code0) (s := none) True.intro)⟩
+    exact ⟨none, .ofTerm (.ret (S := Absorbed H code0) (s := none) True.intro)⟩
 
-theorem Covers.step {s2 s2m : Option Cfg} {r : Res} (hs : (Absorbed H code0).step s2 [] s2m)
-    (h : Covers H code0 s2m r) : Covers H code0 s2 r := by
+theorem Covers.step {q : Req} {s2 s2m : Option Cfg} {r : Res}
+    (hs : (Absorbed H code0).step s2 [] s2m) (h : Covers H code0 q s2m r) :
+    Covers H code0 q s2 r := by
   cases r with
   | next s1' es =>
     obtain ⟨s2', hp, hR⟩ := h
     exact ⟨s2', .cons (S := Absorbed H code0) hs hp rfl, hR⟩
   | done o =>
-    intro q
-    obtain ⟨s2', he⟩ := h q
+    obtain ⟨s2', he⟩ := h
     exact ⟨s2', .prepend (.single (S := Absorbed H code0) hs) he⟩
 
 theorem step_some {c c' : Cfg} {es : List Ev} (h : exec H undefDiv c = .next c' es) :
     (Absorbed H code0).step (some c) es (some c') := h
 
 theorem step_undef {c : Cfg} (h : exec H undefDiv c = .done (.undef divZeroCode)) :
-    (Absorbed H code0).step (some c) [] none := ⟨c.env, divZeroCode, rfl, rfl, h⟩
+    (Absorbed H code0).step (some c) [] none := ⟨c.env, divZeroCode, rfl, rfl, rfl, h⟩
 
 theorem instr_cases (q : Req) (i : Instr) (stk : List Nat) :
     stepInstr H undefDiv q i stk = .done (.undef divZeroCode) ∨
@@ -55,20 +55,20 @@ theorem instr_cases (q : Req) (i : Instr) (stk : List Nat) :
        · exact .inr rfl)
 
 theorem covers_head (i : Instr) (rest : Prog) (stk : List Nat) (q : Req) :
-    Covers H code0 (some ⟨i :: rest, stk, q⟩) (exec H zeroDiv ⟨i :: opt rest, stk, q⟩) := by
+    Covers H code0 q (some ⟨i :: rest, stk, q⟩) (exec H zeroDiv ⟨i :: opt rest, stk, q⟩) := by
   rcases instr_cases (H := H) q i stk with h | h
-  · exact Covers.step (step_undef (by simp [exec, h])) (covers_none _)
+  · exact Covers.step (step_undef (by simp [exec, h])) (covers_none _ _)
   · simp only [exec, h]
     cases hs : stepInstr H undefDiv q i stk with
     | next stk' es =>
       exact ⟨some ⟨rest, stk', q⟩,
         .single (S := Absorbed H code0) (step_some (by simp [exec, hs])), .inr ⟨rest, rfl, rfl⟩⟩
     | done o =>
-      exact fun q' => ⟨_, .ofTerm (.ret (S := Absorbed H code0) (s := some ⟨i :: rest, stk, q⟩)
-        ⟨rfl, by simp [exec, hs]⟩)⟩
+      exact ⟨_, .ofTerm (.ret (S := Absorbed H code0) (s := some ⟨i :: rest, stk, q⟩)
+        ⟨rfl, rfl, by simp [exec, hs]⟩)⟩
 
 theorem covers (code : Prog) (q : Req) :
-    ∀ stk, Covers H code0 (some ⟨code, stk, q⟩) (exec H zeroDiv ⟨opt code, stk, q⟩) := by
+    ∀ stk, Covers H code0 q (some ⟨code, stk, q⟩) (exec H zeroDiv ⟨opt code, stk, q⟩) := by
   fun_induction opt code with
   | case1 a b rest ih =>
     intro stk
@@ -81,7 +81,7 @@ theorem covers (code : Prog) (q : Req) :
     refine Covers.step (s2m := some ⟨.push b :: .div :: rest, a :: stk, q⟩) (step_some rfl) ?_
     refine Covers.step (s2m := some ⟨.div :: rest, b :: a :: stk, q⟩) (step_some rfl) ?_
     by_cases hb : b = 0
-    · exact Covers.step (step_undef (by simp [exec, stepInstr, undefDiv, hb])) (covers_none _)
+    · exact Covers.step (step_undef (by simp [exec, stepInstr, undefDiv, hb])) (covers_none _ _)
     · exact ⟨some ⟨rest, (a / b) :: stk, q⟩,
         .single (S := Absorbed H code0) (step_some (by simp [exec, stepInstr, hb])),
         .inr ⟨rest, rfl, rfl⟩⟩
@@ -92,7 +92,7 @@ theorem covers (code : Prog) (q : Req) :
   | case4 i rest _ _ _ ih => exact fun stk => covers_head i rest stk q
   | case5 =>
     intro stk
-    exact fun q' => ⟨_, .ofTerm (.ret (S := Absorbed H code0) (s := some ⟨[], stk, q⟩) ⟨rfl, rfl⟩)⟩
+    exact ⟨_, .ofTerm (.ret (S := Absorbed H code0) (s := some ⟨[], stk, q⟩) ⟨rfl, rfl, rfl⟩)⟩
 
 variable (H) in
 noncomputable def sim (code : Prog) :
@@ -120,16 +120,15 @@ noncomputable def sim (code : Prog) :
       | call h => exact h.elim
       | abort h => exact h.elim
       | ret h =>
-        obtain ⟨rfl, hd⟩ := h
         rename_i q o
+        obtain ⟨rfl, rfl, hd⟩ := h
         rcases hR with rfl | ⟨c, hc, rfl⟩
         · exact ⟨none, .ofTerm (.ret (S := Absorbed H code) (s := none) True.intro)⟩
         · obtain ⟨c1, stk, q1⟩ := s1
           subst hc
           have h := covers (H := H) (code0 := code) c q1 stk
           rw [show exec H zeroDiv ⟨opt c, stk, q1⟩ = .done o from hd] at h
-          obtain ⟨s2', he⟩ := h q
-          exact ⟨s2', he⟩)
+          exact h)
 
 public theorem refines_machine (H : Hash) (code : Prog) :
     Refines (machine H zeroDiv (opt code)) ((machine H undefDiv code).absorbUB (· = divZeroCode)) :=

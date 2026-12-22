@@ -17,10 +17,16 @@ public theorem stage0_run (H : Hash) (q : Req) :
 public theorem stage0_adequate (H : Hash) (q : Req) :
     ∃ s s', (stage0 H).init q s ∧
       (stage0 H).EndsWith s (publicTrace (q.pubIo, commitDigest H q.key)) (.ret q (macSpec q)) s' := by
-  obtain ⟨s', h⟩ := run_endsWith (H := H) (dz := undefDiv) (code := macProg) q ⟨macProg, [], q⟩
+  obtain ⟨s', h⟩ := run_endsWith (H := H) (dz := undefDiv) (code := macProg) ⟨macProg, [], q⟩
   rw [show (Cfg.run H undefDiv ⟨macProg, [], q⟩) = run H undefDiv macProg [] q from rfl,
     stage0_run] at h
   exact ⟨_, s', rfl, h⟩
+
+public theorem stage0_det (H : Hash) : (stage0 H).Det := machine_det H undefDiv macProg
+
+public theorem stage0_layerCompat (H : Hash) {F : Iface} (hi : Sem abi F Ev) :
+    Sem.LayerCompat hi (stage0 H) :=
+  machine_layerCompat hi
 
 theorem init_events (H : Hash) (q : Req) :
     (Cfg.run H undefDiv ⟨macProg, [], q⟩).events = publicTrace (disclosed H ⟨macProg, [], q⟩) := by
@@ -81,7 +87,7 @@ public def stage0_ubFree (H : Hash) : UBFreeOn UBFree allowUndef (stage0 H) wher
   call _ _ q := q.elim
   noUB q s es l hI _ hr := by
     have := hI l
-    rw [run_done hr.2] at this
+    rw [run_done hr.2.2] at this
     exact this rfl
 
 end CryptoSpec

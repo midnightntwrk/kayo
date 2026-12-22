@@ -79,7 +79,7 @@ def machine (H : Hash) (onDivZero : List Nat → IRes) (code : Prog) : Sem Iface
   St := Cfg
   init q s := s = ⟨code, [], q⟩
   step s es s' := exec H onDivZero s = .next s' es
-  ret _ s es o := es = [] ∧ exec H onDivZero s = .done o
+  ret q s es o := q = s.env ∧ es = [] ∧ exec H onDivZero s = .done o
   abort _ _ _ := False
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
@@ -90,8 +90,37 @@ theorem machine_total (H : Hash) (onDivZero : List Nat → IRes) (code : Prog) :
   progress s _ := by
     cases h : exec H onDivZero s with
     | next s' es => exact .inl ⟨es, s', h⟩
-    | done o => exact .inr ⟨[], .ret s.env o, s, .ret ⟨rfl, h⟩⟩
+    | done o => exact .inr ⟨[], .ret s.env o, s, .ret ⟨rfl, rfl, h⟩⟩
   receptive _ _ q := q.elim
+
+theorem machine_det (H : Hash) (onDivZero : List Nat → IRes) (code : Prog) :
+    (machine H onDivZero code).Det where
+  init_det _ _ _ h1 h2 := h1.trans h2.symm
+  step_det s es1 s1 es2 s2 h1 h2 := by
+    have e1 : exec H onDivZero s = .next s1 es1 := h1
+    have e2 : exec H onDivZero s = .next s2 es2 := h2
+    cases e1.symm.trans e2
+    exact ⟨rfl, rfl⟩
+  term_det s es1 k1 s1 es2 k2 s2 h1 h2 := by
+    cases h1 with
+    | abort h => exact h.elim
+    | call h => exact h.elim
+    | ret h1 =>
+      cases h2 with
+      | abort h => exact h.elim
+      | call h => exact h.elim
+      | ret h2 =>
+        obtain ⟨rfl, rfl, d1⟩ := h1
+        obtain ⟨rfl, rfl, d2⟩ := h2
+        cases d1.symm.trans d2
+        exact ⟨rfl, rfl, rfl⟩
+  step_term s es s' et k s'' h1 h2 := by
+    have e1 : exec H onDivZero s = .next s' es := h1
+    cases h2 with
+    | abort h => exact h.elim
+    | call h => exact h.elim
+    | ret h => cases e1.symm.trans h.2.2
+  after_det q := q.elim
 
 def run (H : Hash) (onDivZero : List Nat → IRes) : Prog → List Nat → Req → Obs
   | [], stk, _ => ⟨[], finish stk⟩
@@ -135,6 +164,31 @@ theorem run_done {c : Cfg} {o : Out UInt16} (h : exec H dz c = .done o) :
       cases h
       simp [Cfg.run, CryptoSpec.run, hi]
 
+theorem exec_env {c c' : Cfg} {es : List Ev} (h : exec H dz c = .next c' es) : c'.env = c.env := by
+  obtain ⟨code, stk, q⟩ := c
+  cases code with
+  | nil => cases h
+  | cons i rest =>
+    simp only [exec] at h
+    split at h
+    · cases h
+      rfl
+    · cases h
+
+theorem reachFrom_env {q : Req} {s : (machine H dz code).St}
+    (h : (machine H dz code).ReachFrom q s) : Cfg.env s = q := by
+  induction h with
+  | init _ hi =>
+    have hi : _ = Cfg.mk code [] q := hi
+    rw [hi]
+  | step _ hs ih => exact (exec_env hs).trans ih
+  | afterCall _ hc _ _ => exact hc.elim
+
+theorem machine_layerCompat {F : Iface} (hi : Sem abi F Ev) :
+    Sem.LayerCompat hi (machine H dz code) :=
+  .ofPinned (fun _ _ _ _ _ _ => True.intro)
+    (fun _ _ _ _ _ hl hret => hret.1.trans (reachFrom_env hl))
+
 theorem steps_run {s s' : (machine H dz code).St} {es : List Ev}
     (h : (machine H dz code).Steps s es s') :
     Cfg.run H dz s = ⟨es ++ (Cfg.run H dz s').events, (Cfg.run H dz s').out⟩ := by
@@ -150,7 +204,7 @@ theorem endsWith_events {s s' : (machine H dz code).St} {es : List Ev} {k : End 
   | intro hs ht he =>
     cases ht with
     | ret hr =>
-      obtain ⟨rfl, hd⟩ := hr
+      obtain ⟨_, rfl, hd⟩ := hr
       subst he
       rw [steps_run hs, run_done hd]
     | abort ha => exact ha.elim
@@ -172,20 +226,20 @@ theorem endsWith_run {s s' : (machine H dz code).St} {es : List Ev} {q : Req} {o
   | intro hs ht he =>
     cases ht with
     | ret hr =>
-      obtain ⟨rfl, hd⟩ := hr
+      obtain ⟨_, rfl, hd⟩ := hr
       subst he
       rw [steps_run hs, run_done hd]
 
-theorem run_endsWith (q : Req) (c : Cfg) :
-    ∃ c', (machine H dz code).EndsWith c (c.run H dz).events (.ret q (c.run H dz).out) c' := by
+theorem run_endsWith (c : Cfg) :
+    ∃ c', (machine H dz code).EndsWith c (c.run H dz).events (.ret c.env (c.run H dz).out) c' := by
   obtain ⟨prog, stk, env⟩ := c
   induction prog generalizing stk with
-  | nil => exact ⟨_, .ofTerm (.ret (S := machine H dz code) ⟨rfl, rfl⟩)⟩
+  | nil => exact ⟨_, .ofTerm (.ret (S := machine H dz code) ⟨rfl, rfl, rfl⟩)⟩
   | cons i rest ih =>
     cases hx : exec H dz ⟨i :: rest, stk, env⟩ with
     | done o =>
       rw [run_done hx]
-      exact ⟨_, .ofTerm (.ret (S := machine H dz code) ⟨rfl, hx⟩)⟩
+      exact ⟨_, .ofTerm (.ret (S := machine H dz code) ⟨rfl, rfl, hx⟩)⟩
     | next c' es =>
       rw [run_next hx]
       have hc : ∃ stk', c' = ⟨rest, stk', env⟩ := by

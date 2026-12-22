@@ -13,6 +13,11 @@ public theorem CryptoSpec.stage0_adequate (H : Hash) (q : Req) :
       (stage0 H).EndsWith s (publicTrace (q.pubIo, commitDigest H q.key)) (.ret q (macSpec q)) s' :=
   sorry
 
+public theorem CryptoSpec.stage0_det (H : Hash) : (stage0 H).Det := sorry
+
+public theorem CryptoSpec.stage0_layerCompat (H : Hash) {F : Iface} (hi : Sem abi F Ev) :
+    Sem.LayerCompat hi (stage0 H) := sorry
+
 public theorem CryptoSpec.hashRO_satisfiable : ∃ H : Hash, HashROPremise H := sorry
 
 public theorem CryptoSpec.stage0_ct (H : Hash) :
@@ -65,6 +70,19 @@ public theorem Showcase.cycle_ct_transfers_stages_0_to_2 (H : Hash) :
 
 public theorem Showcase.functional_e2e_0_to_2 (H : Hash) :
     Refines (batched H) ((stage0 H).absorbUB (· = divZeroCode)) := sorry
+
+public theorem Showcase.batched_adequate_on_ubFree (H : Hash) (q : Req) (hq : UBFree q) :
+    ∃ s s', (batched H).init q s ∧
+      (batched H).EndsWith s (publicTrace (q.pubIo, commitDigest H q.key))
+        (.ret q (macSpec q)) s' := sorry
+
+public theorem Showcase.layer_over_stage0 (H : Hash) {F : Iface} (hi : Sem abi F Ev)
+    (ht : hi.Total) :
+    Refines (hi.layer (stage0 H)) (hi.layer ((stage0 H).absorbUB (· = divZeroCode))) := sorry
+
+public theorem Showcase.layer_optIR_over_stage0 (H : Hash) {F : Iface} (hi : Sem abi F Ev)
+    (ht : hi.Total) :
+    Refines (hi.layer (optIR H)) (hi.layer ((stage0 H).absorbUB (· = divZeroCode))) := sorry
 
 public theorem Showcase.zkvm_e2e_discharged (H : Hash) (h_ro : HashROPremise H) :
     ProbRef ε (zkAir H) (fun _ => (stage0 H).absorbUB (· = divZeroCode)) := sorry

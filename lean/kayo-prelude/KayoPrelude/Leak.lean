@@ -98,6 +98,36 @@ theorem filterMap (g : L → Option L') {a b : List (RunObs E L)} (h : ObsCompat
     simp only [List.filterMap_cons, RunObs.filterEv]
     exact .diverge _ _ hne
 
+theorem of_prefix {a a' b b' : List (RunObs E L)} (h : ObsCompat a' b')
+    (ha : a <+: a') (hb : b <+: b') : ObsCompat a b := by
+  induction h generalizing a b with
+  | nil_left _ =>
+    cases List.prefix_nil.mp ha
+    exact .nil_left b
+  | nil_right _ =>
+    cases List.prefix_nil.mp hb
+    exact .nil_right a
+  | cons x _ ih =>
+    cases a with
+    | nil => exact .nil_left b
+    | cons y a =>
+      cases b with
+      | nil => exact .nil_right _
+      | cons z b =>
+        obtain ⟨rfl, ha'⟩ := List.cons_prefix_cons.mp ha
+        obtain ⟨rfl, hb'⟩ := List.cons_prefix_cons.mp hb
+        exact .cons _ (ih ha' hb')
+  | diverge _ _ hne =>
+    cases a with
+    | nil => exact .nil_left b
+    | cons y a =>
+      cases b with
+      | nil => exact .nil_right _
+      | cons z b =>
+        obtain ⟨rfl, _⟩ := List.cons_prefix_cons.mp ha
+        obtain ⟨rfl, _⟩ := List.cons_prefix_cons.mp hb
+        exact .diverge _ _ hne
+
 theorem evs_of_prefix {a b : List L} (h : a <+: b) (c : List (RunObs E L)) :
     ObsCompat (RunObs.evs a) (RunObs.evs b ++ c) := by
   obtain ⟨t, rfl⟩ := h

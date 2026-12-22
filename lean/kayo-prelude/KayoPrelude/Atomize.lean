@@ -1,6 +1,7 @@
 module
 
 public import KayoPrelude.RefineLayer
+public import KayoPrelude.Leak
 
 @[expose] public section
 namespace KayoPrelude
@@ -418,5 +419,104 @@ theorem atomize_behav (h : Refines impl spec.atomize) {q : F.Q} {s1 s1' : impl.S
   exact Sem.atomize_behav hi2 he2
 
 end Refines
+
+theorem Sem.Run.prepend {E F : Iface} {Ev : Type} {S : Sem E F Ev} {s sm : S.St} {es : List Ev}
+    {o : List (RunObs E Ev)} (hs : S.Steps s es sm) (h : S.Run sm o) :
+    S.Run s (RunObs.evs es ++ o) := by
+  have e : ∀ es2, RunObs.evs (E := E) (es ++ es2) = RunObs.evs es ++ RunObs.evs es2 :=
+    fun _ => List.map_append
+  cases h with
+  | steps h2 =>
+    rw [← e]
+    exact .steps (hs.trans h2)
+  | ends he =>
+    rw [← List.append_assoc, ← e]
+    exact .ends (.prepend hs he)
+  | resume he ha hr =>
+    rw [← List.append_assoc, ← e]
+    exact .resume (.prepend hs he) ha hr
+
+namespace Atom
+
+variable {E F : Iface} {Ev : Type} {S : Sem E F Ev}
+
+theorem steps_emit {st st' : S.atomize.St} {es : List Ev} (h : S.atomize.Steps st es st') :
+    (∀ s, st.2 ≠ .st s) → es <+: st.1 := by
+  induction h with
+  | refl _ => exact fun _ => List.nil_prefix
+  | cons hs _ he ih =>
+    intro hk
+    subst he
+    cases hs with
+    | emit => exact List.cons_prefix_cons.mpr ⟨rfl, ih hk⟩
+    | load _ => exact (hk _ rfl).elim
+    | ret _ => exact (hk _ rfl).elim
+    | abort _ => exact (hk _ rfl).elim
+    | call _ => exact (hk _ rfl).elim
+
+theorem steps_run {st st' : S.atomize.St} {es : List Ev} (h : S.atomize.Steps st es st') :
+    ∀ s, st.2 = .st s → ∃ o, S.Run s o ∧ RunObs.evs (E := E) es <+: RunObs.evs st.1 ++ o := by
+  induction h with
+  | refl _ => exact fun s _ => ⟨_, .steps (.refl s), List.nil_prefix⟩
+  | cons hs hrest he ih =>
+    intro s hst
+    subst he
+    cases hs with
+    | emit =>
+      obtain ⟨o, hr, hp⟩ := ih s hst
+      exact ⟨o, hr, List.cons_prefix_cons.mpr ⟨rfl, hp⟩⟩
+    | load h =>
+      cases hst
+      obtain ⟨o, hr, hp⟩ := ih _ rfl
+      exact ⟨_, hr.prepend (.single h), hp⟩
+    | ret h =>
+      cases hst
+      exact ⟨_, .ends (.ofTerm (.ret h)),
+        ((steps_emit hrest (fun _ hk => by cases hk)).map _).trans (List.prefix_append _ _)⟩
+    | abort h =>
+      cases hst
+      exact ⟨_, .ends (.ofTerm (.abort h)),
+        ((steps_emit hrest (fun _ hk => by cases hk)).map _).trans (List.prefix_append _ _)⟩
+    | call h =>
+      cases hst
+      exact ⟨_, .ends (.ofTerm (.call h)),
+        ((steps_emit hrest (fun _ hk => by cases hk)).map _).trans (List.prefix_append _ _)⟩
+
+theorem run_prefix {st : S.atomize.St} {o : List (RunObs E Ev)} (h : S.atomize.Run st o) :
+    ∀ s, st = ([], .st s) → ∃ o', S.Run s o' ∧ o <+: o' := by
+  induction h with
+  | steps hs =>
+    intro s hst
+    subst hst
+    exact steps_run hs s rfl
+  | ends he =>
+    intro s hst
+    subst hst
+    obtain ⟨s', he', _⟩ := Sem.atomize_endsWith he
+    exact ⟨_, .ends he', List.prefix_refl _⟩
+  | resume he ha _ ih =>
+    intro s hst
+    subst hst
+    obtain ⟨s', he', hc⟩ := Sem.atomize_endsWith he
+    obtain rfl := hc _ rfl
+    cases ha with
+    | mk ha' =>
+      obtain ⟨o', hr, hp⟩ := ih _ rfl
+      exact ⟨_, .resume he' ha' hr, (List.prefix_append_right_inj _).mpr
+        (List.cons_prefix_cons.mpr ⟨rfl, List.cons_prefix_cons.mpr ⟨rfl, hp⟩⟩)⟩
+
+end Atom
+
+theorem NonInterferent.atomize {E F : Iface} {Ev Pub L : Type} {S : Sem E F Ev} {d : S.St → Pub}
+    {leak : Ev → Option L} (h : NonInterferent S d leak) (d' : S.atomize.St → Pub)
+    (hd' : ∀ s, d' ([], .st s) = d s) : NonInterferent S.atomize d' leak where
+  runs q1 q2 st1 st2 o1 o2 hi1 hi2 hd hr1 hr2 := by
+    obtain ⟨s1, hs1, rfl⟩ := hi1
+    obtain ⟨s2, hs2, rfl⟩ := hi2
+    obtain ⟨o1', hr1', hp1⟩ := Atom.run_prefix hr1 s1 rfl
+    obtain ⟨o2', hr2', hp2⟩ := Atom.run_prefix hr2 s2 rfl
+    rw [hd', hd'] at hd
+    exact (h.runs q1 q2 s1 s2 o1' o2' hs1 hs2 hd hr1' hr2').of_prefix (hp1.filterMap _)
+      (hp2.filterMap _)
 
 end KayoPrelude

@@ -112,7 +112,7 @@ theorem client_total : client.Total where
 
 theorem client_svc_compat : Sem.LayerCompat client svcImpl where
   accepts _ _ _ _ _ _ := True.intro
-  answers _ _ _ _ _ _ _ := rfl
+  answers _ _ _ es o _ h := ⟨es, o, h⟩
 
 theorem layered_refines : Refines (client.layer svcImpl) (client.layer svcSpec) :=
   Refines.layer (Refines.refl client_total) svc_refines client_svc_compat

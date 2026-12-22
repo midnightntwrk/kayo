@@ -11,6 +11,7 @@ structure Emu where
   code : Prog
   reg : Option Nat
   mem : List Nat
+  env : Prog
   deriving DecidableEq, Repr
 
 inductive RRes where
@@ -43,10 +44,10 @@ def top : Option Nat → List Nat → Out Nat
   | none, [] => .stuck
 
 def cycle1 : Emu → Cycle
-  | ⟨[], reg, mem⟩ => .done (top reg mem) []
-  | ⟨i :: rest, reg, mem⟩ =>
+  | ⟨[], reg, mem, _⟩ => .done (top reg mem) []
+  | ⟨i :: rest, reg, mem, q⟩ =>
     match regInstr i reg mem with
-    | .next reg' mem' es => .next ⟨rest, reg', mem'⟩ es
+    | .next reg' mem' es => .next ⟨rest, reg', mem', q⟩ es
     | .done o => .done o []
 
 def cycle2 (e : Emu) : Cycle :=
@@ -59,9 +60,9 @@ def cycle2 (e : Emu) : Cycle :=
 
 def emu : Sem Iface.empty abi Ev where
   St := Emu
-  init q s := s = ⟨OptIR.opt q, none, []⟩
+  init q s := s = ⟨OptIR.opt q, none, [], q⟩
   step s es s' := cycle2 s = .next s' es
-  ret _ s es o := cycle2 s = .done o es
+  ret q s es o := q = s.env ∧ cycle2 s = .done o es
   abort _ _ _ := False
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
@@ -73,6 +74,6 @@ def run : Nat → Emu → Obs
     | .next e' es => let o := run n e'; ⟨es ++ o.events, o.result⟩
     | .done o es => ⟨es, .done o⟩
 
-def boot (prog : Prog) : Obs := run (prog.length + 1) ⟨OptIR.opt prog, none, []⟩
+def boot (prog : Prog) : Obs := run (prog.length + 1) ⟨OptIR.opt prog, none, [], prog⟩
 
 end BatchedEmu

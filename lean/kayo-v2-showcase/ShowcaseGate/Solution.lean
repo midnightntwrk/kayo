@@ -23,6 +23,27 @@ public theorem Showcase.functional_e2e_0_to_2 (H : Hash) :
     Refines (batched H) ((stage0 H).absorbUB (· = divZeroCode)) :=
   (BatchedRvPkg.refines_optIR H).trans (OptIrPkg.refines_stage0 H)
 
+public theorem Showcase.batched_adequate_on_ubFree (H : Hash) (q : Req) (hq : UBFree q) :
+    ∃ s s', (batched H).init q s ∧
+      (batched H).EndsWith s (publicTrace (q.pubIo, commitDigest H q.key))
+        (.ret q (macSpec q)) s' := by
+  obtain ⟨sim⟩ := ((stage0_ubFree H).refines (Showcase.functional_e2e_0_to_2 H)).toSimDown
+    ((stage0_det H).onDomain UBFree)
+  obtain ⟨s, s', hi, he⟩ := stage0_adequate H q
+  obtain ⟨t, t', hti, hte⟩ := sim.behav (q := q) ⟨True.intro, hq⟩ ⟨hq, hi⟩ he.toDomain
+  exact ⟨t, t', hti.2, hte.ofDomain⟩
+
+public theorem Showcase.layer_over_stage0 (H : Hash) {F : Iface} (hi : Sem abi F Ev)
+    (ht : hi.Total) :
+    Refines (hi.layer (stage0 H)) (hi.layer ((stage0 H).absorbUB (· = divZeroCode))) :=
+  Refines.layer (Refines.refl ht) ((Refines.refl (stage0_total H)).absorbUB _)
+    (stage0_layerCompat H hi)
+
+public theorem Showcase.layer_optIR_over_stage0 (H : Hash) {F : Iface} (hi : Sem abi F Ev)
+    (ht : hi.Total) :
+    Refines (hi.layer (optIR H)) (hi.layer ((stage0 H).absorbUB (· = divZeroCode))) :=
+  Refines.layer (Refines.refl ht) (OptIrPkg.refines_stage0 H) (machine_layerCompat hi)
+
 public theorem Showcase.zkvm_e2e_discharged (H : Hash) (h_ro : HashROPremise H) :
     ProbRef ε (zkAir H) (fun _ => (stage0 H).absorbUB (· = divZeroCode)) :=
   FriSidecar.thm_e2e_discharged H h_ro

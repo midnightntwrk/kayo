@@ -53,11 +53,16 @@ def verify (H : Hash) (α : Nat) (q : Req) (π : Proof) : Bool :=
       foldCheck α (absDiff (cycleCount π.claim.events) (cycleCount t.events))
         (absDiff (valOf π.claim.out) (valOf t.out))
 
+structure AirSt where
+  req : Req
+  claim : Obs
+  deriving Repr
+
 def zkAir (H : Hash) (α : Fin p) : Sem Iface.empty abi Ev where
-  St := Obs
-  init q s := ∃ π : Proof, verify H α.val q π = true ∧ s = π.claim
+  St := AirSt
+  init q s := ∃ π : Proof, verify H α.val q π = true ∧ s = ⟨q, π.claim⟩
   step _ _ _ := False
-  ret _ s es o := s = ⟨es, o⟩
+  ret q s es o := q = s.req ∧ s.claim = ⟨es, o⟩
   abort _ _ _ := False
   call _ _ _ _ := False
   afterCall _ _ _ _ := False

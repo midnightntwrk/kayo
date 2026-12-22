@@ -3,6 +3,8 @@
   "solution_module": "ShowcaseGate.Solution",
   "theorem_names": [
     "CryptoSpec.stage0_adequate",
+    "CryptoSpec.stage0_det",
+    "CryptoSpec.stage0_layerCompat",
     "CryptoSpec.hashRO_satisfiable",
     "CryptoSpec.stage0_ct",
     "CryptoSpec.stage0_cycle_ct",
@@ -19,6 +21,9 @@
     "Showcase.ct_transfers_stages_0_to_2",
     "Showcase.cycle_ct_transfers_stages_0_to_2",
     "Showcase.functional_e2e_0_to_2",
+    "Showcase.batched_adequate_on_ubFree",
+    "Showcase.layer_over_stage0",
+    "Showcase.layer_optIR_over_stage0",
     "Showcase.zkvm_e2e_discharged"
   ],
   "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"]

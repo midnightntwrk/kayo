@@ -47,6 +47,7 @@ def finish : List Nat → Out Nat
 structure Cfg where
   code : Prog
   stk : List Nat
+  env : Prog
   deriving DecidableEq, Repr
 
 inductive Res where
@@ -55,28 +56,28 @@ inductive Res where
   deriving DecidableEq, Repr
 
 def exec (onDivZero : List Nat → IRes) : Cfg → Res
-  | ⟨[], stk⟩ => .done (finish stk)
-  | ⟨i :: rest, stk⟩ =>
+  | ⟨[], stk, _⟩ => .done (finish stk)
+  | ⟨i :: rest, stk, q⟩ =>
     match stepInstr onDivZero i stk with
-    | .next stk' es => .next ⟨rest, stk'⟩ es
+    | .next stk' es => .next ⟨rest, stk', q⟩ es
     | .done o => .done o
 
 def machine (onDivZero : List Nat → IRes) (compile : Prog → Prog) : Sem Iface.empty abi Ev where
   St := Cfg
-  init q s := s = ⟨compile q, []⟩
+  init q s := s = ⟨compile q, [], q⟩
   step s es s' := exec onDivZero s = .next s' es
-  ret _ s es o := es = [] ∧ exec onDivZero s = .done o
+  ret q s es o := q = s.env ∧ es = [] ∧ exec onDivZero s = .done o
   abort _ _ _ := False
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
 
 theorem machine_total (onDivZero : List Nat → IRes) (compile : Prog → Prog) :
     (machine onDivZero compile).Total where
-  init_total q _ := ⟨⟨compile q, []⟩, rfl⟩
+  init_total q _ := ⟨⟨compile q, [], q⟩, rfl⟩
   progress s _ := by
     cases h : exec onDivZero s with
     | next s' es => exact .inl ⟨es, s', h⟩
-    | done o => exact .inr ⟨[], .ret [] o, s, .ret ⟨rfl, h⟩⟩
+    | done o => exact .inr ⟨[], .ret s.env o, s, .ret ⟨rfl, rfl, h⟩⟩
   receptive _ _ q := q.elim
 
 structure Obs where

@@ -72,6 +72,18 @@ The verifier does not model a polynomial commitment scheme, proximity testing, o
 The outcome kind (`ret`, `abort`, `call q`) is public.
 The returned value and the abort code are not public.
 `CryptoSpec.hashRO_satisfiable` proves `∃ H, HashROPremise H`, so the hypothesis `h_ro` is satisfiable.
+`NonInterferent` is progress-insensitive: it compares the leak views of run prefixes and does not include the termination channel.
+A machine that returns or silently diverges depending on a secret is accepted.
+`NonInterferent.atomize` transfers the property to `Sem.atomize`.
+
+Every stage machine pins `ret q` to the request of its `init`.
+`CryptoSpec.stage0_det` and `CryptoSpec.stage0_layerCompat` therefore hold, and `Showcase.batched_adequate_on_ubFree` derives the Stage 2 result on `UBFree` requests from `Refines.toSimDown` and `CryptoSpec.stage0_adequate`.
+
+`Sem.layer hi lo` starts a fresh `lo` run for every call of `hi`, so a stateful lower layer must thread its state through the query and the answer of `hi`.
+`(hi.absorbUB P).layer (lo.absorbUB P)` and `(hi.layer lo).absorbUB P` are incomparable: `absorbUB` does not commute with `Sem.layer`.
+
+`ProbRef ε impl spec` is stronger than per-input soundness, because it bounds one bad set for all requests.
+Per-input soundness is stated as `∀ a, ProbRef ε (impl a) (spec a)` with the committed adversary choice `a` as the outer parameter, or per request `q` with `Sem.onDomain (· = q)`.
 
 ## Gate
 
