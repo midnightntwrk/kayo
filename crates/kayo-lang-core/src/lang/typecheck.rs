@@ -1978,7 +1978,13 @@ impl<'a> TypeChecker<'a, '_> {
             Ty::Trace(m) if matches!(n, "first" | "last") => Ty::Step(m),
             Ty::List(x) if matches!(n, "first" | "last") => *x,
             Ty::Step(m) if n == "tapes" => Ty::Tapes(m),
-            Ty::Step(m) if n == "state" => Ty::Enum(m, vec![]),
+            Ty::Step(m) if n == "state" => {
+                if self.d.variants.get(m.as_str()).is_none_or(|vs| vs.is_empty()) {
+                    Ty::Unit
+                } else {
+                    Ty::Enum(m, vec![])
+                }
+            }
             Ty::Step(m) if n == "event" => {
                 opt(self.declared(self.d.events.get(m.as_str()).copied()))
             }
@@ -2805,7 +2811,11 @@ impl<'a> TypeChecker<'a, '_> {
             } => {
                 let t = self.expr(base, scope, None)?;
                 let base = self.u.default_trace(t);
-                let params = if let Ty::Machine(m) | Ty::Trace(m) = &base {
+                let trace_builtin_resume =
+                    matches!(&base, Ty::Trace(_)) && method == "resume" && args.is_empty();
+                let params = if trace_builtin_resume {
+                    None
+                } else if let Ty::Machine(m) | Ty::Trace(m) = &base {
                     self.d
                         .rules
                         .get(&(m.as_str(), method))

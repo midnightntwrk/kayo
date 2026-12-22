@@ -52,11 +52,16 @@ fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
 
     let mut codes = BTreeSet::new();
     for path in files {
-        if path.ends_with("diagnostics.rs") {
+        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if fname == "diagnostics.rs" || fname == "tests.rs" || fname.ends_with("_tests.rs") {
             continue;
         }
-        let text = std::fs::read_to_string(&path)
+        let full_text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        let text = full_text
+            .split("\n#[cfg(test)]")
+            .next()
+            .unwrap_or(full_text.as_str());
         let bytes = text.as_bytes();
         let needle = b"LangError::refusal(";
         let mut i = 0;

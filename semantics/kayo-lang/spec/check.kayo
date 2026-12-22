@@ -109,6 +109,7 @@ pub struct CheckEnv {
     tapes_groups: Map<Str, List<KTapeDecl>>,
     tokens_groups: Set<Str>,
     tokens_group_names: Map<Str, List<Str>>,
+    tokens_group_types: Map<Str, Map<Str, KType>>,
     hooks: Set<Str>,
     effect_ops: Map<Str, List<(Str, U64)>>,
     queries: Set<Str>,
@@ -143,6 +144,7 @@ fn empty_check_env() -> CheckEnv {
         tapes_groups: Map::empty(),
         tokens_groups: Set::empty(),
         tokens_group_names: Map::empty(),
+        tokens_group_types: Map::empty(),
         hooks: Set::empty(),
         effect_ops: Map::empty(),
         queries: Set::empty(),
@@ -196,7 +198,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                     new CheckEnv { ..env, enums: Map::insert(env.enums, n, vnames), variants: Map::insert(env.variants, n, vs) }
                 },
                 KTopItem::TapesGroup(n, ts) => new CheckEnv { ..env, tapes_groups: Map::insert(env.tapes_groups, n, ts) },
-                KTopItem::TokensGroup(n, ts) => new CheckEnv { ..env, tokens_groups: Set::insert(env.tokens_groups, n), tokens_group_names: Map::insert(env.tokens_group_names, n, collect_token_decl_names(ts, env.tokens_group_names)) },
+                KTopItem::TokensGroup(n, ts) => new CheckEnv { ..env, tokens_groups: Set::insert(env.tokens_groups, n), tokens_group_names: Map::insert(env.tokens_group_names, n, collect_token_decl_names(ts, env.tokens_group_names)), tokens_group_types: Map::insert(env.tokens_group_types, n, collect_token_decl_types(ts, env.tokens_group_types)) },
                 KTopItem::Effect(n, hs) => new CheckEnv { ..env, hooks: Set::insert(env.hooks, n), effect_ops: Map::insert(env.effect_ops, n, collect_effect_ops(hs)) },
                 KTopItem::Mapping(n, src, dst, _) => new CheckEnv { ..env, fns_ret: Map::insert(Map::insert(env.fns_ret, n ++ "_decode", container_type("Option", dst)), n ++ "_encode", src) },
                 KTopItem::Grammar(n, _, ty, _) => {
@@ -391,6 +393,174 @@ fn collect_token_decl_names(ts: List<KTokenDecl>, groups: Map<Str, List<Str>>) -
         [] => [],
         [KTokenDecl::Spread(g), rest @ ..] => List::concat(Map::get_or(groups, g, []), collect_token_decl_names(rest, groups)),
         [KTokenDecl::Token(_, n, _, _), rest @ ..] => List::concat([n], collect_token_decl_names(rest, groups)),
+    }
+}
+
+fn merge_type_maps(base: Map<Str, KType>, over: Map<Str, KType>) -> Map<Str, KType> {
+    List::fold(Map::entries(over), base, |acc, e| match e {
+        (k, v) => Map::insert(acc, k, v),
+    })
+}
+
+fn collect_token_decl_types(ts: List<KTokenDecl>, groups: Map<Str, Map<Str, KType>>) -> Map<Str, KType> {
+    match ts {
+        [] => Map::empty(),
+        [KTokenDecl::Spread(g), rest @ ..] => merge_type_maps(Map::get_or(groups, g, Map::empty()), collect_token_decl_types(rest, groups)),
+        [KTokenDecl::Token(_, n, opt_ty, _), rest @ ..] => {
+            let ty = match opt_ty {
+                Option::Some(t) => t,
+                Option::None => KType::Str,
+            };
+            Map::insert(collect_token_decl_types(rest, groups), n, ty)
+        },
+    }
+}
+
+fn collect_grammar_token_types(g_src: Str, ds: List<KGrammarItemDecl>, env: CheckEnv) -> Map<Str, KType> {
+    let base = Map::get_or(env.tokens_group_types, g_src, Map::empty());
+    List::fold(ds, base, |acc, d| match d {
+        KGrammarItemDecl::InlineToken(_, n, opt_ty, _) => Map::insert(acc, n, match opt_ty {
+            Option::Some(t) => t,
+            Option::None => KType::Str,
+        }),
+        _ => acc,
+    })
+}
+
+fn collect_grammar_nt_types(ds: List<KGrammarItemDecl>, acc: Map<Str, KType>) -> Map<Str, KType> {
+    match ds {
+        [] => acc,
+        [d, rest @ ..] => {
+            let acc2 = match d {
+                KGrammarItemDecl::IdentRule(nt_name, KGrammarIdentTail::NonTermBlock(ast_ty, _) | KGrammarIdentTail::ParamNonTermBlock(_, ast_ty, _)) => Map::insert(acc, nt_name, KType::Named(ast_ty)),
+                KGrammarItemDecl::IdentRule(nt_name, KGrammarIdentTail::NonTermBlockSelf(_)) => Map::insert(acc, nt_name, KType::Named(nt_name)),
+                _ => acc,
+            };
+            collect_grammar_nt_types(rest, acc2)
+        },
+    }
+}
+
+fn bind_grammar_sym_type(s: KGrammarSym, tok_tys: Map<Str, KType>, nt_tys: Map<Str, KType>, caps: Map<Str, KType>) -> Map<Str, KType> {
+    match s {
+        KGrammarSym::TokCap(tok, var) => match Map::get(tok_tys, tok) {
+            Option::Some(t) => Map::insert(caps, var, t),
+            Option::None => caps,
+        },
+        KGrammarSym::TypedOne(var, nt) | KGrammarSym::TypedCall(var, nt, _) => match Map::get(nt_tys, nt) {
+            Option::Some(t) => Map::insert(caps, var, t),
+            Option::None => caps,
+        },
+        KGrammarSym::TypedOpt(var, nt) => match Map::get(nt_tys, nt) {
+            Option::Some(t) => Map::insert(caps, var, container_type("Option", t)),
+            Option::None => caps,
+        },
+        KGrammarSym::TypedMany0(var, nt) | KGrammarSym::TypedMany1(var, nt) | KGrammarSym::TypedSep0(var, nt, _) | KGrammarSym::TypedSep1(var, nt, _) | KGrammarSym::TypedSep0Trailing(var, nt, _) | KGrammarSym::TypedSep1Trailing(var, nt, _) => match Map::get(nt_tys, nt) {
+            Option::Some(t) => Map::insert(caps, var, container_type("List", t)),
+            Option::None => caps,
+        },
+        _ => caps,
+    }
+}
+
+fn bind_grammar_syms_types(syms: List<KGrammarSym>, tok_tys: Map<Str, KType>, nt_tys: Map<Str, KType>, caps: Map<Str, KType>) -> Map<Str, KType> {
+    List::fold(syms, caps, |acc, s| bind_grammar_sym_type(s, tok_tys, nt_tys, acc))
+}
+
+fn lookup_variant_tuple_types(en: Str, vn: Str, env: CheckEnv) -> Option<List<KType>> {
+    match Map::get(env.variants, en) {
+        Option::Some(vs) => find_variant_tuple_types(vs, vn),
+        Option::None => Option::None,
+    }
+}
+
+partial fn find_variant_tuple_types(vs: List<KVariantDecl>, vn: Str) -> Option<List<KType>> {
+    match vs {
+        [] => Option::None,
+        [KVariantDecl::Tuple(n, ts), rest @ ..] | [KVariantDecl::TermTuple(n, ts), rest @ ..] => if n == vn {
+            Option::Some(type_list_vec(ts))
+        } else {
+            find_variant_tuple_types(rest, vn)
+        },
+        [_, rest @ ..] => find_variant_tuple_types(rest, vn),
+    }
+}
+
+fn check_grammar_rhs_types(rhs: KGrammarRhs, caps: Map<Str, KType>, env: CheckEnv) -> Result<Unit, Str> {
+    match rhs {
+        KGrammarRhs::Ctor(en, vn, ids) => match lookup_variant_tuple_types(en, vn, env) {
+            Option::Some(exp_tys) => check_grammar_arg_types(id_list_vec(ids), exp_tys, caps, env),
+            Option::None => Result::Ok(()),
+        },
+        _ => Result::Ok(()),
+    }
+}
+
+partial fn check_grammar_arg_types(args: List<Str>, exp_tys: List<KType>, caps: Map<Str, KType>, env: CheckEnv) -> Result<Unit, Str> {
+    match (args, exp_tys) {
+        ([], []) => Result::Ok(()),
+        ([a, ar @ ..], [et, er @ ..]) => {
+            let _ = (match Map::get(caps, a) {
+                Option::Some(at) => if types_compatible(et, at, env) {
+                    Result::Ok(())
+                } else {
+                    Result::Err("type-mismatch")
+                },
+                Option::None => Result::Ok(()),
+            })?;
+            check_grammar_arg_types(ar, er, caps, env)
+        },
+        _ => Result::Ok(()),
+    }
+}
+
+partial fn check_grammar_prod_types(ds: List<KGrammarItemDecl>, tok_tys: Map<Str, KType>, nt_tys: Map<Str, KType>, env: CheckEnv) -> Result<Unit, Str> {
+    match ds {
+        [] => Result::Ok(()),
+        [d, rest @ ..] => {
+            let _ = (match d {
+                KGrammarItemDecl::RuleEmpty(rhs) => check_grammar_rhs_types(rhs, Map::empty(), env),
+                KGrammarItemDecl::RuleLead(first, syms, rhs) => {
+                    let c0 = bind_grammar_sym_type(first, tok_tys, nt_tys, Map::empty());
+                    let c1 = bind_grammar_syms_types(syms, tok_tys, nt_tys, c0);
+                    check_grammar_rhs_types(rhs, c1, env)
+                },
+                KGrammarItemDecl::IdentRule(head, tail) => match tail {
+                    KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) | KGrammarIdentTail::ParamNonTermBlock(_, _, sub) => check_grammar_prod_types(sub, tok_tys, nt_tys, env),
+                    KGrammarIdentTail::TokCapRule(var, syms, rhs) => {
+                        let c0 = bind_grammar_sym_type(KGrammarSym::TokCap(head, var), tok_tys, nt_tys, Map::empty());
+                        let c1 = bind_grammar_syms_types(syms, tok_tys, nt_tys, c0);
+                        check_grammar_rhs_types(rhs, c1, env)
+                    },
+                    KGrammarIdentTail::TypedOneRule(nt, syms, rhs) => {
+                        let c0 = bind_grammar_sym_type(KGrammarSym::TypedOne(head, nt), tok_tys, nt_tys, Map::empty());
+                        let c1 = bind_grammar_syms_types(syms, tok_tys, nt_tys, c0);
+                        check_grammar_rhs_types(rhs, c1, env)
+                    },
+                    KGrammarIdentTail::TypedOptRule(nt, syms, rhs) => {
+                        let c0 = bind_grammar_sym_type(KGrammarSym::TypedOpt(head, nt), tok_tys, nt_tys, Map::empty());
+                        let c1 = bind_grammar_syms_types(syms, tok_tys, nt_tys, c0);
+                        check_grammar_rhs_types(rhs, c1, env)
+                    },
+                    KGrammarIdentTail::TypedMany0Rule(nt, syms, rhs) | KGrammarIdentTail::TypedMany1Rule(nt, syms, rhs) | KGrammarIdentTail::TypedSep0Rule(nt, _, syms, rhs) | KGrammarIdentTail::TypedSep1Rule(nt, _, syms, rhs) | KGrammarIdentTail::TypedSep0TrailingRule(nt, _, syms, rhs) | KGrammarIdentTail::TypedSep1TrailingRule(nt, _, syms, rhs) => {
+                        let c0 = bind_grammar_sym_type(KGrammarSym::TypedMany0(head, nt), tok_tys, nt_tys, Map::empty());
+                        let c1 = bind_grammar_syms_types(syms, tok_tys, nt_tys, c0);
+                        check_grammar_rhs_types(rhs, c1, env)
+                    },
+                    KGrammarIdentTail::TypedCallRule(nt, _, syms, rhs) => {
+                        let c0 = bind_grammar_sym_type(KGrammarSym::TypedOne(head, nt), tok_tys, nt_tys, Map::empty());
+                        let c1 = bind_grammar_syms_types(syms, tok_tys, nt_tys, c0);
+                        check_grammar_rhs_types(rhs, c1, env)
+                    },
+                    KGrammarIdentTail::TokVariantRule(_, _, syms, rhs) | KGrammarIdentTail::ByteReadRule(_, _, _, syms, rhs) | KGrammarIdentTail::NonTermRule(syms, rhs) => {
+                        let c1 = bind_grammar_syms_types(syms, tok_tys, nt_tys, Map::empty());
+                        check_grammar_rhs_types(rhs, c1, env)
+                    },
+                },
+                _ => Result::Ok(()),
+            })?;
+            check_grammar_prod_types(rest, tok_tys, nt_tys, env)
+        },
     }
 }
 
@@ -2158,6 +2328,8 @@ fn check_receiver(a: KExpr, method: Str, args: List<KExpr>, env: CheckEnv) -> Re
     };
     if !Set::contains(env.declared_machines, name) {
         Result::Err("type-mismatch")
+    } else if trace && method == "resume" && List::len(args) == 0 {
+        Result::Ok(())
     } else {
         match method_params(name, method, env) {
             Option::Some((has_params, types)) => if trace && !has_params {
@@ -4138,9 +4310,9 @@ fn block_emit_count(b: Option<KBlock>) -> Int {
     }
 }
 
-fn override_mismatch(base: Option<CheckedRule>, cr: CheckedRule) -> Bool {
+fn override_mismatch(base: Option<CheckedRule>, cr: CheckedRule, same_state_owner: Bool) -> Bool {
     match base {
-        Option::Some(b) => b.param_tys != cr.param_tys || b.ret_ty != cr.ret_ty || b.from_state != cr.from_state || b.to_states != cr.to_states,
+        Option::Some(b) => b.param_tys != cr.param_tys || b.ret_ty != cr.ret_ty || (same_state_owner && (b.from_state != cr.from_state || b.to_states != cr.to_states)),
         Option::None => false,
     }
 }
@@ -4156,6 +4328,7 @@ fn check_machine_rules(
     allowed_hooks: Set<Str>,
     rules: Map<Str, CheckedRule>,
     rule_decls: List<KRuleDecl>,
+    same_state_owner: Bool,
 ) -> Result<(Map<Str, CheckedRule>, List<KRuleDecl>), Str> {
     match items {
         [] => Result::Ok((rules, rule_decls)),
@@ -4163,7 +4336,7 @@ fn check_machine_rules(
             KMachineItem::RemoveRule(rname) => if !Map::contains(rules, rname) {
                 Result::Err("invalid-remove")
             } else {
-                check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, Map::remove(rules, rname), remove_rule_decl(rule_decls, rname))
+                check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, Map::remove(rules, rname), remove_rule_decl(rule_decls, rname), same_state_owner)
             },
             KMachineItem::Rule(rd) => {
                 let (is_ov, rname, opt_ps, ret_ty, rbody, opt_wh) = match rd {
@@ -4245,7 +4418,7 @@ fn check_machine_rules(
                     };
                     let _ = (if block_emit_count(opt_wh) > 1 {
                         Result::Err("multiple-emits-per-rule")
-                    } else if is_ov && override_mismatch(Map::get(rules, rname), cr) {
+                    } else if is_ov && override_mismatch(Map::get(rules, rname), cr, same_state_owner) {
                         Result::Err("override-signature-mismatch")
                     } else {
                         Result::Ok(())
@@ -4256,10 +4429,10 @@ fn check_machine_rules(
                     } else {
                         List::push(rule_decls, rd)
                     };
-                    check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, rules2, decls2)
+                    check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, rules2, decls2, same_state_owner)
                 }
             },
-            _ => check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, rules, rule_decls),
+            _ => check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, rules, rule_decls, same_state_owner),
         },
     }
 }
@@ -4326,7 +4499,12 @@ fn check_machine_decl(md: KMachineDecl, env: CheckEnv) -> Result<CheckEnv, Str> 
             } else {
                 Result::Ok(())
             })?;
-            let (rules, rule_decls) = check_machine_rules(mname, items, tape_scope(tps, env), tps, sts, terms, has_emits, allowed_hooks, base_rules, base_decls)?;
+            let declares_states = List::fold(items, false, |acc, mi| match mi {
+                KMachineItem::States(_) => true,
+                _ => acc,
+            });
+            let same_state_owner = !declares_states;
+            let (rules, rule_decls) = check_machine_rules(mname, items, tape_scope(tps, env), tps, sts, terms, has_emits, allowed_hooks, base_rules, base_decls, same_state_owner)?;
             let _ = check_hier_machine(tps, sts, rule_decls, env)?;
             let cm = new CheckedMachine { tps: tps, sts: sts, terminals: terms, rules: rules, rule_decls: rule_decls, has_emits: has_emits, hooks: allowed_hooks };
             Result::Ok(new CheckEnv { ..env, machines: Map::insert(env.machines, mname, cm) })
@@ -4740,6 +4918,10 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
             let _ = check_hier_expr(body, env, vars)?;
             Result::Ok(SubValShape::Plain)
         },
+        KExpr::Forall(v, _, body) | KExpr::Exists(v, _, body) => {
+            let _ = check_hier_expr(body, env, Map::insert(vars, v, SubValShape::Plain))?;
+            Result::Ok(SubValShape::Plain)
+        },
         KExpr::Call(_, args_l) | KExpr::QualCall(_, _, args_l) => {
             let _ = check_hier_exprs(args_l, env, vars)?;
             Result::Ok(SubValShape::Plain)
@@ -5036,7 +5218,7 @@ fn check_law_decl(ld: KLawDecl, env: CheckEnv) -> Result<Unit, Str> {
             let _ = visible_item("machine:" ++ mname, env)?;
             if !Set::contains(env.declared_machines, mname) {
                 Result::Err("unknown-law-machine")
-            } else if dom != "steps" && dom != "runs" {
+            } else if dom != "steps" && dom != "runs" && dom != "traces" {
                 Result::Err("invalid-law-domain")
             } else {
                 let scope = pattern_scope(KPat::List(es), Option::Some(container_type("Trace", KType::Named(mname))), env)?;
@@ -5138,6 +5320,9 @@ fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str
                     } else {
                         Result::Ok(())
                     })?;
+                    let tok_tys = collect_grammar_token_types(g_src, ds, env);
+                    let nt_tys = collect_grammar_nt_types(ds, Map::empty());
+                    let _ = check_grammar_prod_types(ds, tok_tys, nt_tys, env)?;
                     env
                 },
                 KTopItem::Mapping(_, a, b, arms) => {

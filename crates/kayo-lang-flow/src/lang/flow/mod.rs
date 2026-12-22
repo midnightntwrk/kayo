@@ -1362,7 +1362,9 @@ pub(crate) fn mutation_judgment(
     let Some(after) = mutant.legs.get(name) else {
         return unjudged(VerdictKind::ToolError);
     };
-    if budget_reason(after).is_some() && budget_reason(before).is_none() {
+    if mutant_budget_reason(mutant, leg).is_some()
+        && mutant_budget_reason(baseline, leg).is_none()
+    {
         return unjudged(VerdictKind::Inconclusive);
     }
     if before == after {
@@ -1445,9 +1447,12 @@ fn mutant_budget_reason(mutant: &KayoFlowCaseReport, leg: CompareLeg) -> Option<
     {
         return Some(reason.to_owned());
     }
+    // Legacy host `Refused` outcomes carrying a budget marker (before `CanonicalOutcome::Incomplete`
+    // separated host budget stops from object-level `Finished` `incomplete:` projections).
     mutant
         .legs
         .get(name)
+        .filter(|value| value.starts_with("refused:"))
         .and_then(|value| budget_reason(value))
         .map(str::to_owned)
 }
@@ -2192,6 +2197,25 @@ pub fn grade_vector_leg_outcomes(
                     LegVerdict::Agree
                 }
             }
+            CanonicalOutcome::Incomplete { .. }
+                if reference
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("incomplete:")) =>
+            {
+                let base = reference.as_deref().unwrap_or("");
+                if leg != CompareLeg::Tooling && base != projected {
+                    LegVerdict::Disagree {
+                        expected: CanonicalOutcome::Finished {
+                            value: base.to_owned(),
+                        },
+                        actual: CanonicalOutcome::Finished {
+                            value: projected.clone(),
+                        },
+                    }
+                } else {
+                    LegVerdict::Agree
+                }
+            }
             _ => judge_leg(leg, raw, raw),
         };
         if matches!(
@@ -2254,7 +2278,13 @@ fn project_source_outcome(out: &CanonicalOutcome) -> String {
             } else if let Some(code) =
                 unwrap_ctor_str(value, "Refused").or_else(|| unwrap_result_str(value, "err"))
             {
-                format!("refused:{code}")
+                if let Some(reason) = code.strip_prefix("incomplete:") {
+                    format!("incomplete:{reason}")
+                } else {
+                    format!("refused:{code}")
+                }
+            } else if let Some(reason) = unwrap_ctor_str(value, "Incomplete") {
+                format!("incomplete:{reason}")
             } else if let Some(s) = unwrap_plain_str(value) {
                 s
             } else {

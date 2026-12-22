@@ -988,6 +988,7 @@ dependencies = [
 name = "kayo-lang-eval"
 version = "0.1.0"
 dependencies = [
+ "kayo-budget",
  "kayo-hooks",
  "kayo-lang-core",
  "kayo-native-rt",

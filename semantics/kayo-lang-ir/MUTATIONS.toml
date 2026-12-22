@@ -253,6 +253,10 @@ misunderstanding = "Core dump signed integer production ignores leading `-`"
 file = "spec/core_syntax.kayo"
 find = '"-" Nat(n) <-> Signed::Negative(n);'
 replace = '"-" Nat(n) <-> Signed::Positive(n);'
+[[mutation.edit]]
+file = "spec/core_syntax.kayo"
+find = "        tight Signed::Negative;\n"
+replace = ""
 
 [[mutation]]
 id = "core-syntax-binary-swaps-operands"

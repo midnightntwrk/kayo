@@ -105,6 +105,7 @@ enum EvalFlow {
     Ok(KVal),
     PropNone,
     PropErr(KVal),
+    SelfTail(List<KVal>),
     Refused(Str),
     Incomplete(Str),
 }
@@ -128,6 +129,7 @@ struct SealedRule {
 
 struct SealedMachine {
     name: Str,
+    state_owner: Str,
     tps: Map<Str, KType>,
     ro_tps: Set<Str>,
     sts: List<KVariantDecl>,
@@ -368,15 +370,24 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
                 KTopItem::Query(n, pl, ret, body) => new EvalWorld { ..w, queries: Map::insert(w.queries, n, (pl, ret, body)) },
                 KTopItem::Law(KLawDecl::Law(n, body)) => new EvalWorld { ..w, laws: Map::insert(w.laws, n, body) },
                 KTopItem::Machine(KMachineDecl::Machine(_, mname, _, opt_ref, _, mitems)) => {
-                    let (bt, bro, bs, btm, br) = match opt_ref {
+                    let (bt, bro, bs, btm, br, b_owner) = match opt_ref {
                         Option::Some(bn) => match Map::get(w.machines, bn) {
-                            Option::Some(bm) => (bm.tps, bm.ro_tps, bm.sts, bm.terminals, bm.rls),
-                            Option::None => (Map::empty(), Set::empty(), [], Set::empty(), []),
+                            Option::Some(bm) => (bm.tps, bm.ro_tps, bm.sts, bm.terminals, bm.rls, bm.state_owner),
+                            Option::None => (Map::empty(), Set::empty(), [], Set::empty(), [], mname),
                         },
-                        Option::None => (Map::empty(), Set::empty(), [], Set::empty(), []),
+                        Option::None => (Map::empty(), Set::empty(), [], Set::empty(), [], mname),
+                    };
+                    let declares_states = List::fold(mitems, false, |acc, mi| match mi {
+                        KMachineItem::States(_) => true,
+                        _ => acc,
+                    });
+                    let owner = if declares_states || List::len(bs) == 0 {
+                        mname
+                    } else {
+                        b_owner
                     };
                     let (tps, ro_tps, sts, terms, rls) = seal_machine_items(mitems, w.tapes_groups, bt, bro, bs, btm, br);
-                    let sm = new SealedMachine { name: mname, tps: tps, ro_tps: ro_tps, sts: sts, terminals: terms, rls: rls };
+                    let sm = new SealedMachine { name: mname, state_owner: owner, tps: tps, ro_tps: ro_tps, sts: sts, terminals: terms, rls: rls };
                     let m_variants = collect_eval_variant_names(sts, Set::empty());
                     new EvalWorld { ..w, machines: Map::insert(w.machines, mname, sm), enums: Map::insert(w.enums, mname, m_variants), ord: decl_order_add_enum(w.ord, mname, decl_variant_shapes(sts)) }
                 },
@@ -1309,19 +1320,26 @@ fn find_hook_bind(binds: List<HookEntry>, ns: Str, op: Str, args: List<KVal>) ->
     }
 }
 
+partial fn eval_fn_trampoline(sf: SealedFn, args: List<KVal>, caller_m: Option<(Str, Int)>, entry: EvalWorld) -> EvalFlow {
+    let fenv = bind_fn_params(sf.params, args, Map::empty());
+    match check_fn_requires(sf, entry, fenv) {
+        Option::Some(stop) => stop,
+        Option::None => match enter_fn_measure(sf, caller_m, entry, fenv) {
+            Result::Err(stop) => stop,
+            Result::Ok(w2) => match run_fn_body(sf, w2, fenv) {
+                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, entry),
+                other => other,
+            },
+        },
+    }
+}
+
 partial fn eval_fn_call(sf: SealedFn, args: List<KVal>, w: EvalWorld, tail: Bool) -> EvalFlow {
     if !tail && w.depth >= w.limits.call_depth {
         EvalFlow::Incomplete(call_depth_reason(w.limits))
     } else {
-        let fenv = bind_fn_params(sf.params, args, Map::empty());
         let entry = new EvalWorld { ..w, depth: frame_depth(w, tail), caller_measure: Option::None };
-        match check_fn_requires(sf, entry, fenv) {
-            Option::Some(stop) => stop,
-            Option::None => match enter_fn_measure(sf, w.caller_measure, entry, fenv) {
-                Result::Err(stop) => stop,
-                Result::Ok(w2) => run_fn_body(sf, w2, fenv),
-            },
-        }
+        eval_fn_trampoline(sf, args, w.caller_measure, entry)
     }
 }
 
@@ -1384,6 +1402,7 @@ partial fn run_fn_body(sf: SealedFn, w: EvalWorld, fenv: Map<Str, KVal>) -> Eval
         EvalFlow::Ok(v) => EvalFlow::Ok(coerce_val_type(sf.ret_ty, v)),
         EvalFlow::PropNone => EvalFlow::Ok(KVal::NoneVal),
         EvalFlow::PropErr(e) => EvalFlow::Ok(KVal::ErrVal(e)),
+        EvalFlow::SelfTail(next_args) => EvalFlow::SelfTail(next_args),
         EvalFlow::Refused(c) => EvalFlow::Refused(c),
         EvalFlow::Incomplete(c) => EvalFlow::Incomplete(c),
     }
@@ -1424,9 +1443,10 @@ partial fn mark_self_tail_expr(f: Str, e: KExpr) -> KExpr {
 }
 
 partial fn eval_self_tail_call(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
-    match Map::get(w.fns, callee) {
-        Option::Some(sf) => eval_fn_call(sf, args, w, true),
-        Option::None => eval_call_named(callee, args, w),
+    if Map::contains(w.fns, callee) {
+        EvalFlow::SelfTail(args)
+    } else {
+        eval_call_named(callee, args, w)
     }
 }
 
@@ -1445,6 +1465,8 @@ partial fn eval_call_user_decl(callee: Str, args: List<KVal>, w: EvalWorld) -> E
                 let qenv = bind_fn_params(ps, args, Map::empty());
                 match eval_block(qbody, new EvalWorld { ..w, caller_measure: Option::None }, qenv) {
                     EvalFlow::Ok(v) => EvalFlow::Ok(coerce_val_type(ret_ty, v)),
+                    EvalFlow::PropNone => EvalFlow::Ok(KVal::NoneVal),
+                    EvalFlow::PropErr(e) => EvalFlow::Ok(KVal::ErrVal(e)),
                     other => other,
                 }
             },
@@ -2130,7 +2152,7 @@ partial fn eval_block(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow 
 
 fn machine_init_state(m: SealedMachine) -> KVal {
     match m.sts {
-        [first_st, ..] => KVal::Ctor(m.name, eval_variant_name(first_st), []),
+        [first_st, ..] => KVal::Ctor(m.state_owner, eval_variant_name(first_st), []),
         [] => stateless_machine_state(),
     }
 }
@@ -2163,7 +2185,7 @@ fn match_state_pat(sp: KStatePat, mname: Str, cur_st: KVal, env: Map<Str, KVal>)
         KStatePat::Tuple(sn, ps_l) => match cur_st {
             KVal::Ctor(em, vn, args) => if em == mname && vn == sn {
                 let bound = match_pat_list(pat_list_vec(ps_l), args, Map::empty())?;
-                Option::Some(merge_str_maps(bound, env))
+                Option::Some(merge_str_maps(env, bound))
             } else {
                 Option::None
             },
@@ -2173,7 +2195,7 @@ fn match_state_pat(sp: KStatePat, mname: Str, cur_st: KVal, env: Map<Str, KVal>)
             KVal::CtorStruct(em, vn, fs) => if em == mname && vn == sn {
                 let (fp_vec, _) = field_pat_list_unpack(fps);
                 let bound = match_field_pats(fp_vec, fs, Map::empty())?;
-                Option::Some(merge_str_maps(bound, env))
+                Option::Some(merge_str_maps(env, bound))
             } else {
                 Option::None
             },
@@ -2212,17 +2234,17 @@ partial fn eval_state_match_arms(arms: List<KStateMatchArm>, sv: KVal, sm: Seale
 
 partial fn eval_state_expr(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match se {
-        KStateExpr::Unit(sn) => EvalFlow::Ok(KVal::Ctor(sm.name, sn, [])),
+        KStateExpr::Unit(sn) => EvalFlow::Ok(KVal::Ctor(sm.state_owner, sn, [])),
         KStateExpr::Tuple(sn, args_l) => match eval_expr_list(args_l, w, env) {
             Result::Ok(args) => match state_variant(sn, sm.sts) {
-                Option::Some(KVariantDecl::Tuple(_, ts)) | Option::Some(KVariantDecl::TermTuple(_, ts)) => EvalFlow::Ok(KVal::Ctor(sm.name, sn, coerce_payload(args, type_list_vec(ts)))),
+                Option::Some(KVariantDecl::Tuple(_, ts)) | Option::Some(KVariantDecl::TermTuple(_, ts)) => EvalFlow::Ok(KVal::Ctor(sm.state_owner, sn, coerce_payload(args, type_list_vec(ts)))),
                 _ => EvalFlow::Refused("invalid-state-payload"),
             },
             Result::Err(fl) => fl,
         },
         KStateExpr::Struct(sn, fs) => match eval_field_inits(fs, w, env, Map::empty()) {
             Result::Ok(fm) => match state_variant(sn, sm.sts) {
-                Option::Some(KVariantDecl::Struct(_, ds)) | Option::Some(KVariantDecl::TermStruct(_, ds)) => EvalFlow::Ok(KVal::CtorStruct(sm.name, sn, coerce_field_map(fm, field_decls_to_map(ds, Map::empty())))),
+                Option::Some(KVariantDecl::Struct(_, ds)) | Option::Some(KVariantDecl::TermStruct(_, ds)) => EvalFlow::Ok(KVal::CtorStruct(sm.state_owner, sn, coerce_field_map(fm, field_decls_to_map(ds, Map::empty())))),
                 _ => EvalFlow::Refused("invalid-state-payload"),
             },
             Result::Err(fl) => fl,
@@ -2332,7 +2354,7 @@ partial fn try_run_handle_arms(sm: SealedMachine, arms: List<KHandleArm>, cur_st
     match cur_step {
         KVal::Step(_, _, cur_st, _) => match arms {
             [] => RuleFireResult::NotEnabled,
-            [KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.name, cur_st, env) {
+            [KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.state_owner, cur_st, env) {
                 Option::Some(henv) => match rhs {
                     KExpr::Call(rname, args_l) => match eval_expr_list(args_l, w, henv) {
                         Result::Ok(args) => match find_sealed_rule(sm.rls, rname) {
@@ -2777,6 +2799,7 @@ partial fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emi
                 EvalFlow::Ok(v) => WhereOutcome::Matched(env, emitted, v),
                 EvalFlow::PropNone => WhereOutcome::Rollback,
                 EvalFlow::PropErr(_) => WhereOutcome::Refused("result-try-in-rule"),
+                EvalFlow::SelfTail(_) => WhereOutcome::Refused("self-tail-outside-fn"),
                 EvalFlow::Refused(c) => WhereOutcome::Refused(c),
                 EvalFlow::Incomplete(c) => WhereOutcome::Incomplete(c),
             };
@@ -2788,6 +2811,7 @@ partial fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emi
                 EvalFlow::Ok(_) => eval_rule_where_eff(rest, rw, env, emitted, effs1),
                 EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
                 EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                EvalFlow::SelfTail(_) => (WhereOutcome::Refused("self-tail-outside-fn"), effs1),
                 EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
                 EvalFlow::Incomplete(c) => (WhereOutcome::Incomplete(c), effs1),
             }
@@ -2800,6 +2824,7 @@ partial fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emi
                     EvalFlow::Ok(KVal::Bool(false)) | EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
                     EvalFlow::Ok(_) => (WhereOutcome::Refused("requires-non-bool"), effs1),
                     EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                    EvalFlow::SelfTail(_) => (WhereOutcome::Refused("self-tail-outside-fn"), effs1),
                     EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
                     EvalFlow::Incomplete(c) => (WhereOutcome::Incomplete(c), effs1),
                 }
@@ -2819,6 +2844,7 @@ partial fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emi
                     },
                     EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
                     EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                    EvalFlow::SelfTail(_) => (WhereOutcome::Refused("self-tail-outside-fn"), effs1),
                     EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
                     EvalFlow::Incomplete(c) => (WhereOutcome::Incomplete(c), effs1),
                 }
@@ -2829,6 +2855,7 @@ partial fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emi
                     EvalFlow::Ok(ev) => eval_rule_where_eff(rest, rw, env, KVal::SomeVal(ev), effs1),
                     EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
                     EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                    EvalFlow::SelfTail(_) => (WhereOutcome::Refused("self-tail-outside-fn"), effs1),
                     EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
                     EvalFlow::Incomplete(c) => (WhereOutcome::Incomplete(c), effs1),
                 }
@@ -2839,6 +2866,7 @@ partial fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emi
                     EvalFlow::Ok(_) => eval_rule_where_eff(rest, rw, env, emitted, effs1),
                     EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
                     EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                    EvalFlow::SelfTail(_) => (WhereOutcome::Refused("self-tail-outside-fn"), effs1),
                     EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
                     EvalFlow::Incomplete(c) => (WhereOutcome::Incomplete(c), effs1),
                 }
@@ -2880,7 +2908,7 @@ partial fn try_fire_rule_eff(sm: SealedMachine, r: SealedRule, args: List<KVal>,
             let env0 = bind_fn_params(r.params, args, ro_env);
             let env1_opt = match r.trans {
                 Option::None => Option::Some(env0),
-                Option::Some((from_p, _)) => match_state_pat(from_p, sm.name, cur_st, env0),
+                Option::Some((from_p, _)) => match_state_pat(from_p, sm.state_owner, cur_st, env0),
             };
             match env1_opt {
                 Option::None => (RuleFireResult::NotEnabled, effs),
@@ -2913,6 +2941,7 @@ partial fn try_fire_rule_eff(sm: SealedMachine, r: SealedRule, args: List<KVal>,
                                             Result::Err(EvalFlow::Incomplete(c)) => (RuleFireResult::Incomplete(c), effs2),
                                             Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs2),
                                             Result::Err(EvalFlow::PropErr(_)) => (RuleFireResult::Refused("result-try-in-rule"), effs2),
+                                            Result::Err(EvalFlow::SelfTail(_)) => (RuleFireResult::Refused("self-tail-outside-fn"), effs2),
                                             Result::Err(EvalFlow::Ok(_)) => (RuleFireResult::NotEnabled, effs2),
                                             Result::Ok(new_tps) => {
                                                 let ret_v = match r.ret_ty {
@@ -3067,6 +3096,7 @@ pub fn eval_program_ast_ord(prog: KProgram) -> Result<(KVal, DeclOrder), Str> {
                         EvalFlow::Ok(v) => Result::Ok((v, w2.ord)),
                         EvalFlow::PropNone => Result::Ok((KVal::NoneVal, w2.ord)),
                         EvalFlow::PropErr(e) => Result::Ok((KVal::ErrVal(e), w2.ord)),
+                        EvalFlow::SelfTail(_) => Result::Err("self-tail-outside-fn"),
                         EvalFlow::Refused(c) => Result::Err(c),
                         EvalFlow::Incomplete(r) => Result::Err(incomplete_code(r)),
                     }

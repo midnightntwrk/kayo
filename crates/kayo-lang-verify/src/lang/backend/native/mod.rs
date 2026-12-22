@@ -1679,14 +1679,20 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
         used: false,
     });
 
-    let mut extra_body = String::new();
+    let mut outer_cov = String::new();
+    let mut tail_cov = String::new();
     if let Some(slots) = &ctx.coverage
         && slots.schema.fn_index.contains_key(&f.name)
     {
         let id = slots.id(&format!("fn::{}", f.name));
-        let _ = writeln!(extra_body, "    let __cov_call = __cov::enter({id});");
+        let _ = writeln!(outer_cov, "    let __cov_call = __cov::enter({id});");
+        let _ = writeln!(
+            tail_cov,
+            "    if __cov_tail {{ __cov::tail_self({id}); }}\n    __cov_tail = true;"
+        );
     }
 
+    let mut extra_body = String::new();
     extra_body.push_str("    __kayo_hooks.__charge_call()?;\n");
     if let Some(req) = &f.requires {
         let r_expr = if let Some(slots) = &ctx.coverage
@@ -1712,10 +1718,22 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
 
     ectx.in_tail = true;
     let body = ectx.emit_expr(&f.body, Some(&f.ret_ty));
+    let tail_used = ectx.tail_self.as_ref().is_some_and(|t| t.used);
     let ret = rust_type(&f.ret_ty);
-    format!(
-        "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n    #[allow(unreachable_code)]\n    let __kayo_ret: {ret} = {TAIL_LABEL}: loop {{\n{extra_body}    break {TAIL_LABEL} {body};\n    }};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
-    )
+    if tail_used {
+        let tail_flag = if tail_cov.is_empty() {
+            ""
+        } else {
+            "    let mut __cov_tail = false;\n"
+        };
+        format!(
+            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{tail_flag}    #[allow(unreachable_code)]\n    let __kayo_ret: {ret} = {TAIL_LABEL}: loop {{\n{tail_cov}{extra_body}    break {TAIL_LABEL} {body};\n    }};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
+        )
+    } else {
+        format!(
+            "    let __kayo_depth = __kayo_hooks.__enter_call()?;\n{outer_cov}{extra_body}    let __kayo_ret: {ret} = {body};\n    drop(__kayo_depth);\n    Ok(__kayo_ret)"
+        )
+    }
 }
 
 pub(super) fn emit_mcdc_guard_expr(
@@ -2186,7 +2204,7 @@ mod tests {
         );
         assert_eq!(out.matches("continue '__kayo_tail;").count(), 1, "{out}");
         assert!(out.contains("__kayo_prev_dec = Some("), "{out}");
-        assert!(out.matches("'__kayo_tail: loop {").count() >= 2, "{out}");
+        assert_eq!(out.matches("'__kayo_tail: loop {").count(), 1, "{out}");
         assert!(out.matches("__kayo_hooks.__enter_call()?").count() >= 2, "{out}");
         assert!(out.contains("\"__kayo_incomplete:call-depth-limit:512\""), "{out}");
         assert!(out.contains("\"__kayo_incomplete:call-fuel-exhausted\""), "{out}");

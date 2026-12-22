@@ -623,8 +623,8 @@ id = "handle-arm-drops-outer-env"
 misunderstanding = "`handle` arms cannot see outer bindings"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.name, cur_st, env) {"
-  replace = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.name, cur_st, Map::empty()) {"
+  find = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.state_owner, cur_st, env) {"
+  replace = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.state_owner, cur_st, Map::empty()) {"
 
 [[mutation]]
 id = "handle-arity-unchecked"
@@ -751,8 +751,8 @@ id = "sh-decreases-before-requires"
 misunderstanding = "the measure is checked before the precondition"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "        match check_fn_requires(sf, entry, fenv) {\n            Option::Some(stop) => stop,\n            Option::None => match enter_fn_measure(sf, w.caller_measure, entry, fenv) {\n                Result::Err(stop) => stop,\n                Result::Ok(w2) => run_fn_body(sf, w2, fenv),\n            },\n        }"
-  replace = "        match enter_fn_measure(sf, w.caller_measure, entry, fenv) {\n            Result::Err(stop) => stop,\n            Result::Ok(w2) => match check_fn_requires(sf, entry, fenv) {\n                Option::Some(stop) => stop,\n                Option::None => run_fn_body(sf, w2, fenv),\n            },\n        }"
+  find = "    match check_fn_requires(sf, entry, fenv) {\n        Option::Some(stop) => stop,\n        Option::None => match enter_fn_measure(sf, caller_m, entry, fenv) {\n            Result::Err(stop) => stop,\n            Result::Ok(w2) => match run_fn_body(sf, w2, fenv) {\n                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, entry),\n                other => other,\n            },\n        },\n    }"
+  replace = "    match enter_fn_measure(sf, caller_m, entry, fenv) {\n        Result::Err(stop) => stop,\n        Result::Ok(w2) => match check_fn_requires(sf, entry, fenv) {\n            Option::Some(stop) => stop,\n            Option::None => match run_fn_body(sf, w2, fenv) {\n                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, entry),\n                other => other,\n            },\n        },\n    }"
 
 [[mutation]]
 id = "sh-requires-refusal-rewritten"
@@ -847,7 +847,7 @@ id = "sh-check-override-signature-unchecked"
 misunderstanding = "an `override rule` may change the base rule's parameters or transition"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "        Option::Some(b) => b.param_tys != cr.param_tys || b.ret_ty != cr.ret_ty || b.from_state != cr.from_state || b.to_states != cr.to_states,"
+  find = "        Option::Some(b) => b.param_tys != cr.param_tys || b.ret_ty != cr.ret_ty || (same_state_owner && (b.from_state != cr.from_state || b.to_states != cr.to_states)),"
   replace = "        Option::Some(b) => false,"
 
 [[mutation]]

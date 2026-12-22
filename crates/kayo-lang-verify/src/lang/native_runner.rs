@@ -305,6 +305,7 @@ fn compile_with_runtime_root(
         let path = dir.join(name);
         fs::write(&path, src).map_err(|e| e.to_string())?;
         let out = ProcessSpec::new(&rustc.path)
+            .timeout(std::time::Duration::from_secs(300))
             .args(resolve_flags(LINK_FLAGS, runtime_dir))
             .args(PROFILE)
             .args(resolve_flags(flags, dir))

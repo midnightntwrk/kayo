@@ -462,7 +462,7 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(128 * 1024 * 1024)
             .spawn(|| {
-                for (spec, count, supported) in [("kayo-lang-ir", 31, 30), ("kayo-lang", 89, 89)] {
+                for (spec, count, supported) in [("kayo-lang-ir", 33, 33), ("kayo-lang", 111, 111)] {
                     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("../../semantics")
                         .join(spec);
