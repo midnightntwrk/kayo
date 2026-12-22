@@ -178,13 +178,15 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         Some(csv) => Some(parse_legs_csv(csv)?),
         None => None,
     };
-    let store = if p.no_cache || kayo_check::current_exe_digest().is_none() {
-        None
-    } else {
-        crate::cache_adapter::default_user_cas_dir()
-            .map(kayo_cas_core::store::CasStore::open)
-            .transpose()?
-    };
+    let cache_mode = hillclimb_cache_mode(
+        p.no_cache,
+        kayo_check::current_exe_digest().is_some(),
+        crate::cache_adapter::default_user_cas_dir(),
+    );
+    let store = cache_mode
+        .dir()
+        .map(kayo_cas_core::store::CasStore::open)
+        .transpose()?;
     let objects = ObjectOptions {
         legs: object_legs,
         jobs: p.jobs,
@@ -229,6 +231,19 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
     Ok((ok, rendered))
 }
 
+/// Explicit cache decision for `kayo hillclimb`: `--no-cache`, an unidentifiable executable, or
+/// no user cache directory all yield [`kayo_check::CacheMode::Disabled`].
+fn hillclimb_cache_mode(
+    no_cache: bool,
+    exe_identified: bool,
+    user_dir: Option<PathBuf>,
+) -> kayo_check::CacheMode {
+    match user_dir {
+        Some(dir) if !no_cache && exe_identified => kayo_check::CacheMode::Dir(dir),
+        _ => kayo_check::CacheMode::Disabled,
+    }
+}
+
 /// Execute `kayo review`.
 ///
 /// # Errors
@@ -257,7 +272,7 @@ pub fn run_review(
             let mut waived = 0usize;
             let mut stale = 0usize;
             let mut pending_ids = Vec::new();
-            let outcomes = collect_observed_outcomes(target);
+            let outcomes = collect_observed_outcomes(target)?;
             for (id, abs, src) in &cases {
                 let info = reconcile_case_with_outcome(
                     id,
@@ -354,7 +369,7 @@ pub fn run_review(
                     ledger_path.display()
                 )
             } else if *format_only {
-                let outcomes = collect_observed_outcomes(target);
+                let outcomes = collect_observed_outcomes(target)?;
                 let n = approve_format_only_entries(
                     &mut ledger,
                     &cases,
@@ -370,7 +385,7 @@ pub fn run_review(
                     ledger_path.display()
                 )
             } else if *all {
-                let outcomes = collect_observed_outcomes(target);
+                let outcomes = collect_observed_outcomes(target)?;
                 let n = approve_entries_with_outcomes(
                     &mut ledger,
                     &cases,
@@ -389,7 +404,7 @@ pub fn run_review(
                 ));
             } else {
                 validate_requested_ids(ids, &cases, true).map_err(CliError::InvalidArgument)?;
-                let outcomes = collect_observed_outcomes(target);
+                let outcomes = collect_observed_outcomes(target)?;
                 let n = approve_entries_with_outcomes(
                     &mut ledger,
                     &cases,
@@ -447,18 +462,20 @@ struct ReviewApiPayload {
     reason: Option<String>,
 }
 
-fn collect_observed_outcomes(target: &Path) -> BTreeMap<String, String> {
+/// Observed outcomes bound into `REVIEW.toml`; a flow manifest that cannot be classified or run
+/// is an error rather than an empty outcome set, which would silently unbind every outcome.
+fn collect_observed_outcomes(target: &Path) -> Result<BTreeMap<String, String>, CliError> {
     let mut outcomes = BTreeMap::new();
-    if matches!(is_kayo_flow_manifest(target), Ok(true))
-        && let Ok((_, _, flow_report)) = run_kayo_flow(target, None, None)
-    {
+    if is_kayo_flow_manifest(target).map_err(|e| CliError::Lang(Box::new(e)))? {
+        let (_, _, flow_report) =
+            run_kayo_flow(target, None, None).map_err(|e| CliError::Lang(Box::new(e)))?;
         for fc in &flow_report.cases {
             if let Some(out) = review_observed_outcome(fc.oracle.as_deref(), &fc.legs) {
                 outcomes.insert(fc.id.clone(), out.to_owned());
             }
         }
     }
-    outcomes
+    Ok(outcomes)
 }
 
 /// Validate user-supplied case IDs; when `must_exist`, every ID must name a manifest case.
@@ -608,7 +625,7 @@ fn serve_audit_http(
 
     let cases = load_manifest_cases(&resolved)?;
     let repo_root = find_git_root(&resolved);
-    let outcomes = collect_observed_outcomes(&resolved);
+    let outcomes = collect_observed_outcomes(&resolved)?;
     let ctx = ServeContext {
         ledger_path: &ledger_path,
         cases: &cases,
@@ -700,8 +717,8 @@ impl ServeContext<'_> {
             head_rev.as_deref(),
             reviewer.as_deref(),
         ) {
-            Ok(msg) => {
-                if let Ok(fresh_ledger) = load_review_ledger(self.ledger_path) {
+            Ok(msg) => match load_review_ledger(self.ledger_path) {
+                Ok(fresh_ledger) => {
                     refresh_report_reviews(
                         report,
                         self.cases,
@@ -709,10 +726,15 @@ impl ServeContext<'_> {
                         &fresh_ledger,
                         self.repo_root,
                     );
+                    let resp = serde_json::json!({ "ok": true, "message": msg }).to_string();
+                    ("200 OK", "application/json", resp)
                 }
-                let resp = serde_json::json!({ "ok": true, "message": msg }).to_string();
-                ("200 OK", "application/json", resp)
-            }
+                Err(e) => (
+                    "500 Internal Server Error",
+                    "text/plain",
+                    format!("{msg}, but reloading the ledger failed: {e}"),
+                ),
+            },
             Err(e) => ("400 Bad Request", "text/plain", e),
         }
     }
@@ -834,11 +856,36 @@ fn write_http(stream: &mut impl Write, status: &str, content_type: &str, body: &
 #[cfg(test)]
 mod tests {
     use super::{
-        SERVE_MAX_BODY_BYTES, allowed_hosts, generate_csrf_token, matched_host, parse_legs_csv,
-        read_http_request, validate_requested_ids, validate_review_post_csrf,
+        SERVE_MAX_BODY_BYTES, allowed_hosts, collect_observed_outcomes, generate_csrf_token,
+        hillclimb_cache_mode, matched_host, parse_legs_csv, read_http_request,
+        validate_requested_ids, validate_review_post_csrf,
     };
     use kayo_dsl::lang::compare::CompareLeg;
     use std::path::PathBuf;
+
+    #[test]
+    fn hillclimb_no_cache_is_an_explicit_disabled_mode() {
+        let dir = PathBuf::from("/cache/kayo");
+        assert_eq!(
+            hillclimb_cache_mode(false, true, Some(dir.clone())),
+            kayo_check::CacheMode::Dir(dir.clone())
+        );
+        for (no_cache, exe, user_dir) in [
+            (true, true, Some(dir.clone())),
+            (false, false, Some(dir)),
+            (false, true, None),
+        ] {
+            assert!(hillclimb_cache_mode(no_cache, exe, user_dir).is_disabled());
+        }
+    }
+
+    #[test]
+    fn observed_outcomes_fail_closed_on_broken_flow_manifests() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = dir.path().join("FLOW.toml");
+        std::fs::write(&manifest, "this is = = not toml").expect("write");
+        assert!(collect_observed_outcomes(&manifest).is_err());
+    }
 
     struct Dribble {
         data: Vec<u8>,

@@ -5,7 +5,9 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::grammar_analysis::{GrammarClassRequirement, analyze_grammar};
+use super::grammar_analysis::{
+    GrammarClassRequirement, ScannerDisjointness, analyze_grammar, upgrade_scanner_row,
+};
 use super::{ProofAuditSummary, ProofBoundsRow, ProofLawRow, ProofLeanRow, ProofOverlapRow};
 use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::{LeanBackend, obligations};
@@ -33,7 +35,7 @@ pub(super) fn collect_core_proofs(
         grammar_overrides,
         summary,
     );
-    if summary.z3_available {
+    let z3_run = if summary.z3_available {
         let timer = crate::lang::Profile::start("proof.z3");
         let prove_res = if let Some(c) = cache {
             let tc = crate::lang::cache::detect_external_tools();
@@ -42,70 +44,89 @@ pub(super) fn collect_core_proofs(
             prove_core_laws_with_z3(core)
         };
         drop(timer);
-        let rep = match prove_res {
-            Ok(rep) => rep,
+        match prove_res {
+            Ok(rep) => {
+                let overlap_start = summary.overlaps.len();
+                summary.checked_specs.insert(id.into());
+                fold_prove_report(id, &rep, summary);
+                let expected_unknown: Vec<&str> = rep
+                    .laws
+                    .iter()
+                    .take(core.laws.len())
+                    .filter(|law| law.status == LawProofStatus::Unknown)
+                    .map(|law| law.name.as_str())
+                    .collect();
+                if !expected_unknown.is_empty() {
+                    let timer = crate::lang::Profile::start("proof.obligations");
+                    let checks = obligations::run_cached(core, &rep, cache);
+                    drop(timer);
+                    record_obligation_checks(id, &expected_unknown, checks, summary);
+                }
+                Z3Run::Ran { overlap_start }
+            }
             Err(err) => {
+                let detail = format!("Z3 invocation failed: {err}");
                 summary.laws_total += 1;
-                summary.laws_unknown += 1;
+                summary.laws_tool_error += 1;
                 summary.laws.push(ProofLawRow {
                     case_id: id.to_owned(),
                     law_name: "<z3-prover>".to_owned(),
                     status: "tool-error".to_owned(),
                     discharge: None,
-                    detail: format!("Z3 invocation failed: {err}"),
+                    detail: detail.clone(),
                 });
-                return;
+                Z3Run::ToolError(detail)
             }
-        };
-        summary.checked_specs.insert(id.into());
-        fold_prove_report(id, &rep, summary);
-        let expected_unknown: Vec<&str> = rep
-            .laws
-            .iter()
-            .take(core.laws.len())
-            .filter(|law| law.status == LawProofStatus::Unknown)
-            .map(|law| law.name.as_str())
-            .collect();
-        if !expected_unknown.is_empty() {
-            let timer = crate::lang::Profile::start("proof.obligations");
-            let checks = obligations::run_cached(core, &rep, cache);
-            drop(timer);
-            record_obligation_checks(id, &expected_unknown, checks, summary);
         }
-    }
+    } else {
+        Z3Run::Unavailable
+    };
 
-    // Tier B joint proof: verify every scanner-backed grammar's World-1 scanner machine has
-    // Z3-proved disjoint rules (if any pair overlaps or is inconclusive, flag the grammar!).
-    if summary.z3_available {
-        for g_row in &mut summary.grammars[grammar_start..] {
-            let Some(scanner_name) = g_row.scanner_machine.clone() else {
-                continue;
-            };
-            let mut bad_pairs = Vec::new();
-            for ov in &summary.overlaps {
-                if ov.case_id == id && ov.machine == scanner_name && ov.status != "disjoint" {
-                    bad_pairs.push(format!(
-                        "Tier B scanner `{scanner_name}` rule pair `{}` is {} ({})",
-                        ov.pair, ov.status, ov.detail
-                    ));
-                }
-            }
-            if bad_pairs.is_empty() {
-                g_row.scanner_disjoint_proved = Some(true);
-            } else {
-                g_row.scanner_disjoint_proved = Some(false);
-                g_row.conflicts.extend(bad_pairs);
-                g_row.proved_unambiguous = false;
-                if matches!(
-                    g_row.required_class,
-                    GrammarClassRequirement::Ll1
-                        | GrammarClassRequirement::Lr1
-                        | GrammarClassRequirement::Unambiguous
-                ) {
-                    g_row.meets_requirement = false;
-                }
-            }
-        }
+    // Tier B joint proof: a scanner-backed grammar is upgraded only when Z3 ran and reported
+    // every enumerated rule pair of its scanner machine as disjoint.
+    resolve_scanner_rows(core, &z3_run, grammar_start, summary);
+}
+
+/// Outcome of the Z3 run for one specification.
+enum Z3Run {
+    Unavailable,
+    ToolError(String),
+    /// Z3 ran; its overlap rows start at this index of `ProofAuditSummary::overlaps`.
+    Ran { overlap_start: usize },
+}
+
+fn resolve_scanner_rows(
+    core: &crate::lang::core_ir::CoreProgram,
+    z3_run: &Z3Run,
+    grammar_start: usize,
+    summary: &mut ProofAuditSummary,
+) {
+    let ProofAuditSummary {
+        grammars, overlaps, ..
+    } = summary;
+    for g_row in grammars.iter_mut().skip(grammar_start) {
+        let Some(scanner_name) = g_row.scanner_machine.clone() else {
+            continue;
+        };
+        let evidence = match z3_run {
+            Z3Run::Unavailable => ScannerDisjointness::Z3Unavailable,
+            Z3Run::ToolError(detail) => ScannerDisjointness::Z3ToolError(detail.clone()),
+            Z3Run::Ran { overlap_start } => ScannerDisjointness::Checked {
+                expected_pairs: core
+                    .smt
+                    .pairs
+                    .iter()
+                    .filter(|pair| pair.machine == scanner_name)
+                    .count(),
+                rows: overlaps
+                    .iter()
+                    .skip(*overlap_start)
+                    .filter(|ov| ov.machine == scanner_name)
+                    .map(|ov| (ov.pair.clone(), ov.status.clone(), ov.detail.clone()))
+                    .collect(),
+            },
+        };
+        upgrade_scanner_row(g_row, &evidence);
     }
 }
 

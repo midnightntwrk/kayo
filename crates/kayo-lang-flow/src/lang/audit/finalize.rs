@@ -514,7 +514,17 @@ pub(super) fn finalize_audit_report(
         for row in cur
             .entries
             .iter()
-            .filter(|r| matches!(r.status.as_str(), "incomplete" | "error" | "not_run"))
+            .filter(|r| {
+                matches!(
+                    r.status.as_str(),
+                    "incomplete"
+                        | "error"
+                        | "not_run"
+                        | "budget_exceeded"
+                        | "non_viable"
+                        | "static_refused_unpinned"
+                )
+            })
         {
             gaps.push(GapItem {
                 severity: GapSeverity::Mutation,
