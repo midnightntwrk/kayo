@@ -1,0 +1,12 @@
+// 302: A type parameter shadows a struct of the same name inside its function.
+struct Foo {
+    v: U8,
+}
+
+fn forge<Foo>(x: Foo) -> Foo {
+    x
+}
+
+test generic_param_shadows_struct {
+    (forge(7), forge(true))
+}

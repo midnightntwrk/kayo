@@ -1,0 +1,21 @@
+pub struct Limits {
+    machine_steps: Int,
+    call_depth: Int,
+    call_fuel: Int,
+}
+
+pub fn normative_limits() -> Limits {
+    new Limits { machine_steps: 200000, call_depth: 512, call_fuel: 100000 }
+}
+
+pub fn machine_fuel_reason(l: Limits) -> Str {
+    "fuel-exhausted:" ++ Int::to_str(l.machine_steps)
+}
+
+pub fn call_depth_reason(l: Limits) -> Str {
+    "call-depth-limit:" ++ Int::to_str(l.call_depth)
+}
+
+pub fn incomplete_code(reason: Str) -> Str {
+    "incomplete:" ++ reason
+}

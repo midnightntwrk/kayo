@@ -1,0 +1,8 @@
+machine B {
+    tapes { done: Bool }
+    rule finish { done: false => true, }
+}
+
+machine D refines B {
+    override rule finish(x: Int) { done: false => true, }
+}

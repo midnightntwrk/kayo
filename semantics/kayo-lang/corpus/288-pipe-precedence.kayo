@@ -1,0 +1,8 @@
+// 288: `|>` binds at the `|` tier, tighter than `==`.
+fn neg(x: Int, k: Int) -> Int {
+    k - x
+}
+
+test pipe_precedence {
+    3 == 3 |> neg(0)
+}

@@ -1,0 +1,21 @@
+// A `?` on the short-circuited side of `||` does not make `a` disjoint from `b`:
+// with `f = true, o = None` both rules are enabled.
+machine Hoist {
+    tapes {
+        f: Bool,
+        o: Option<U8>,
+    }
+
+    rule a {
+        f: b => b,
+        o: p => p,
+    } where {
+        requires b || p? > 0;
+    }
+
+    rule b {
+        o: q => q,
+    } where {
+        requires q == Option::None;
+    }
+}

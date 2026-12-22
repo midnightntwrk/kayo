@@ -1,0 +1,19 @@
+// 254: `M::init({ .. })` evaluates tape initializers in source order, not declaration order.
+machine M {
+    tapes {
+        a: U8,
+        b: U8,
+    }
+}
+
+fn zero() -> U8 {
+    0
+}
+
+fn top() -> U8 {
+    255
+}
+
+test init_tapes_source_order {
+    M::init({ b: top() + 1, a: 10 / zero() }).last.tapes.a
+}

@@ -1,0 +1,8 @@
+// 272: A refusal raised while evaluating `requires` propagates unchanged.
+fn g(a: U8, b: U8) -> U8 requires 10 / b > 0 {
+    a
+}
+
+test requires_refusal_propagates {
+    g(1, 0)
+}

@@ -1,0 +1,9 @@
+// 268: A `U256` `#[decreases]` measure is a natural number like any other unsigned width.
+#[decreases(n)]
+fn cnt(n: U256) -> U256 {
+    if n == 0 { 0 } else { 1 + cnt(n - 1) }
+}
+
+test u256_decreases {
+    cnt(5)
+}

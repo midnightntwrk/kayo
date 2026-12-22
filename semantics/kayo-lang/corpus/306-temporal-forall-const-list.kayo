@@ -1,0 +1,28 @@
+// 306: A temporal `requires forall x in CONST` clause resolves the module constant.
+const OK: List<U8> = [1, 2];
+
+machine M {
+    tapes {
+        n: U8,
+    }
+
+    rule tick {
+        n: v => v + 1,
+    } where {
+        requires v < 3;
+    }
+}
+
+query q(t: Trace<M>) -> Bool {
+    match (t) {
+        [.., a, mid @ .., b, ..] where {
+            requires a.tapes.n < b.tapes.n;
+            requires forall x in OK. x > 0;
+        } => true,
+        _ => false,
+    }
+}
+
+test temporal_forall_const_list {
+    q(M::run({ n: 0 }))
+}

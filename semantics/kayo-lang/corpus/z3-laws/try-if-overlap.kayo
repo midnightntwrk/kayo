@@ -1,0 +1,21 @@
+// A `?` in one `if` branch does not make `a` disjoint from `b`:
+// with `f = true, o = None` both rules are enabled.
+machine HoistIf {
+    tapes {
+        f: Bool,
+        o: Option<U8>,
+    }
+
+    rule a {
+        f: b => b,
+        o: p => p,
+    } where {
+        requires if b { true } else { p? > 0 };
+    }
+
+    rule b {
+        o: q => q,
+    } where {
+        requires q == Option::None;
+    }
+}

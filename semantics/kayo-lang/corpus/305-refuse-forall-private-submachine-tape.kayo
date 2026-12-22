@@ -1,0 +1,28 @@
+// 305 (Refusal): sub-machine encapsulation also holds inside `forall` predicates.
+machine Sub {
+    tapes {
+        secret: U8,
+    }
+
+    rule noop() {
+        secret: s => s,
+    }
+}
+
+machine P {
+    tapes {
+        s: Sub,
+        ks: List<U8>,
+    }
+
+    rule peek {
+        s: sv,
+        ks: k => k,
+    } where {
+        requires (forall x in k. sv.secret > x);
+    }
+}
+
+test refuse_forall_private_submachine_tape {
+    0
+}

@@ -1541,3 +1541,63 @@ source = "enum Wrap<T> { Pair(T, Bool) } test t { let b: Wrap<U8> = Wrap::Pair(2
 [[case]]
 expect = "type-mismatch"
 source = "enum Wrap<T> { Record { value: T } } test t { let c: Wrap<U8> = Wrap::Record { value: 256 }; c }"
+
+[[case]]
+expect = "try-without-target"
+source = "fn f(x: Option<Int>) -> Option<Int> requires x? > 0 { x }"
+
+[[case]]
+expect = "try-without-target"
+source = "const K: Int = Option::Some(1)?;"
+
+[[case]]
+expect = "try-without-target"
+source = "law l: Option::Some(1)? == 1;"
+
+[[case]]
+expect = "try-without-target"
+source = "fn get(x: Option<Int>) -> Option<Int> { x } test t { get(Option::Some(1))? }"
+
+[[case]]
+expect = "try-without-target"
+source = "test t { List::fold([1], Option::Some(0), |acc, x| Option::Some(acc? + x)) == Option::Some(1) }"
+
+[[case]]
+expect = "ok"
+source = "fn f(x: Option<Int>) -> Option<Int> { Option::Some(x? + 1) }"
+
+[[case]]
+expect = "duplicate-type-param"
+source = "fn pick<T, T>(x: T) -> T { x }"
+
+[[case]]
+expect = "duplicate-type-param"
+source = "struct Pair<A, A> { x: A }"
+
+[[case]]
+expect = "ok"
+source = "fn forge<Foo>(x: Foo) -> Foo { x }"
+
+[[case]]
+expect = "mutual-recursion-measure"
+source = "#[decreases(n)] fn even(n: U64) -> Bool { if n == 0 { true } else { odd(n - 1) } }\n            #[decreases(n)] fn odd(n: U64) -> Bool { if n == 0 { false } else { even(n - 1) } }"
+
+[[case]]
+expect = "ok"
+source = "partial fn even(n: U64) -> Bool { if n == 0 { true } else { odd(n - 1) } }\n            partial fn odd(n: U64) -> Bool { if n == 0 { false } else { even(n - 1) } }"
+
+[[case]]
+expect = "override-signature-mismatch"
+source = "machine B { tapes { done: Bool } rule finish { done: false => true, } }\n            machine D refines B { override rule finish(x: Int) { done: false => true, } }"
+
+[[case]]
+expect = "ok"
+source = "machine B { tapes { done: Bool } rule finish { done: false => true, } }\n            machine D refines B { override rule finish { done: false => true, } }"
+
+[[case]]
+expect = "multiple-emits-per-rule"
+source = "enum Ev { Tick }\n            machine M emits Ev { tapes { done: Bool } rule finish { done: false => true, } where { emit Ev::Tick; emit Ev::Tick; } }"
+
+[[case]]
+expect = "ok"
+source = "enum Ev { Tick }\n            machine M emits Ev { tapes { done: Bool } rule finish { done: false => true, } where { emit Ev::Tick; } }"

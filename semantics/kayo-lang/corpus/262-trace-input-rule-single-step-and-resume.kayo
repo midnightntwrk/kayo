@@ -1,0 +1,23 @@
+// 262: `trace.rule(args)` fires exactly one step; the built-in `trace.resume()` then runs the auto rules.
+machine Tk {
+    tapes {
+        n: U8,
+        pushed: U8,
+    }
+
+    rule push(k: U8) {
+        pushed: p => p + k,
+    }
+
+    rule bump {
+        n: v => v + 1,
+    } where {
+        requires v < 3;
+    }
+}
+
+test trace_input_rule_single_step_and_resume {
+    let t1 = Tk::init({ n: 0, pushed: 0 }).push(5);
+    let t2 = t1.resume();
+    (t1.last.tapes.n, (t2.last.tapes.n, t2.last.tapes.pushed))
+}

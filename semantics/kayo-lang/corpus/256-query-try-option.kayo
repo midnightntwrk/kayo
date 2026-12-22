@@ -1,0 +1,8 @@
+// 256: `?` inside a `query` body propagates `None` as the query's own result.
+query q(o: Option<U8>) -> Option<U8> {
+    Option::Some(o?)
+}
+
+test query_try_option {
+    (q(Option::None), q(Option::Some(4)))
+}

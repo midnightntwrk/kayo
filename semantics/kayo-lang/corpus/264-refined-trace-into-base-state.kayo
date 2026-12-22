@@ -1,0 +1,44 @@
+// 264: Viewing a refined trace as `Trace<Base>` keeps every step's own state.
+machine Base {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Idle,
+        Busy,
+    }
+
+    rule go: Idle -> Busy {
+        n: x => x + 1,
+    }
+}
+
+machine Sub refines Base {
+    override rule go: Idle -> Busy {
+        n: x => x + 2,
+    }
+}
+
+query busy(s: Trace<Base>) -> Bool {
+    match (s.last.state) {
+        Base::Busy => true,
+        _ => false,
+    }
+}
+
+query idle(s: Trace<Base>) -> Bool {
+    match (s.last.state) {
+        Base::Idle => true,
+        _ => false,
+    }
+}
+
+query count(s: Trace<Base>) -> U8 {
+    s.last.tapes.n
+}
+
+test refined_trace_into_base_state {
+    let s = Sub::run({ n: 0 });
+    ((busy(s), idle(s)), count(s))
+}
