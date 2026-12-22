@@ -1,0 +1,111 @@
+import ast::{KoreApp, KoreElemVar, KoreEnd, KorePattern, KoreSort};
+import theory::{direct_children, replace_vars, var_key};
+
+pub const START_MARK: Str = "!";
+
+pub const FRESH_MARK: Str = "?";
+
+partial fn open_vars(p: KorePattern, bound: List<Str>, acc: List<KoreElemVar>) -> List<KoreElemVar> {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => {
+            let v = KoreElemVar::ElemVar(n, s);
+            if List::fold(bound, false, |b, k| b || k == var_key(n, s)) || List::fold(acc, false, |b, w| b || w == v) {
+                acc
+            } else {
+                List::push(acc, v)
+            }
+        },
+        KorePattern::Exists(_, KoreElemVar::ElemVar(n, s), x) => open_vars(x, List::push(bound, var_key(n, s)), acc),
+        KorePattern::Forall(_, KoreElemVar::ElemVar(n, s), x) => open_vars(x, List::push(bound, var_key(n, s)), acc),
+        _ => List::fold(direct_children(p), acc, |a, x| open_vars(x, bound, a)),
+    }
+}
+
+pub fn loose_elems(p: KorePattern) -> List<KoreElemVar> {
+    open_vars(p, [], [])
+}
+
+fn elem_named(v: KoreElemVar) -> Str {
+    match v {
+        KoreElemVar::ElemVar(n, _) => n,
+    }
+}
+
+pub fn marked_name(n: Str) -> Bool {
+    Str::starts_with(n, START_MARK) || Str::starts_with(n, FRESH_MARK)
+}
+
+pub fn fresh_elems(p: KorePattern) -> List<KoreElemVar> {
+    List::filter(loose_elems(p), |v| Str::starts_with(elem_named(v), FRESH_MARK))
+}
+
+pub fn has_fresh(p: KorePattern) -> Bool {
+    fresh_elems(p) != []
+}
+
+pub partial fn has_marked(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, _)) => marked_name(n),
+        _ => List::fold(direct_children(p), false, |acc, x| acc || has_marked(x)),
+    }
+}
+
+pub partial fn only_marked(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::SetVar(_) => false,
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, _)) => marked_name(n),
+        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, true, |acc, x| acc && only_marked(x)),
+        KorePattern::Dv(_, _) => true,
+        _ => !has_marked(p) && loose_elems(p) == [],
+    }
+}
+
+pub fn mark_start(p: KorePattern) -> KorePattern {
+    replace_vars(List::fold(loose_elems(p), Map::empty(), |m, v| match v {
+        KoreElemVar::ElemVar(n, s) => Map::insert(m, var_key(n, s), KorePattern::ElemVar(KoreElemVar::ElemVar(START_MARK ++ n, s))),
+    }), p)
+}
+
+pub fn unmark_end(start: KorePattern, e: KoreEnd) -> KoreEnd {
+    let back = List::fold(loose_elems(start), Map::empty(), |m, v| match v {
+        KoreElemVar::ElemVar(n, s) => Map::insert(m, var_key(START_MARK ++ n, s), KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))),
+    });
+    match e {
+        KoreEnd::Finals(ps) => if back == Map::empty() {
+            e
+        } else {
+            KoreEnd::Finals(List::map(ps, |p| replace_vars(back, p)))
+        },
+        _ => e,
+    }
+}
+
+partial fn unused_mark(p: KorePattern, k: Int) -> Int {
+    if List::fold(loose_elems(p), false, |acc, v| acc || elem_named(v) == FRESH_MARK ++ Int::to_str(k)) {
+        unused_mark(p, k + 1)
+    } else {
+        k
+    }
+}
+
+pub fn with_fresh(p: KorePattern, tied: List<KorePattern>) -> KorePattern {
+    let held = List::fold(tied, [], |acc, c| open_vars(c, [], acc));
+    List::fold(loose_elems(p), p, |acc, v| match v {
+        KoreElemVar::ElemVar(n, s) => if marked_name(n) || List::fold(held, false, |b, w| b || w == v) {
+            acc
+        } else {
+            replace_vars(Map::insert(Map::empty(), var_key(n, s), KorePattern::ElemVar(KoreElemVar::ElemVar(FRESH_MARK ++ Int::to_str(unused_mark(acc, 0)), s))), acc)
+        },
+    })
+}
+
+partial fn bound_over(s: KoreSort, vs: List<KoreElemVar>, p: KorePattern) -> KorePattern {
+    match vs {
+        [] => p,
+        [v, rest @ ..] => KorePattern::Exists(s, v, bound_over(s, rest, p)),
+    }
+}
+
+pub fn closed_final(s: KoreSort, p: KorePattern) -> KorePattern {
+    bound_over(s, fresh_elems(p), p)
+}

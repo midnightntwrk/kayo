@@ -2,9 +2,11 @@ import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KoreModule, KoreMode, Kore
 import helpers::{insert_sorted_uniq};
 import normalize::{norm_pat};
 import endform::{end_form};
+import families::{with_families};
 import priority::{mark_digits, marks};
 import signature::{app_name, children, has, has_attr, lit_body, scope_sentences, sig_of_module};
 import validate::{domain_ok, priority_differs};
+import symbolic::{mark_start, unmark_end};
 import theory::{Built, T03, T13, T411, alias_closed, build_theory, has_vars, never_one};
 import refute_ground::{BRIEF};
 import rulings::{after_search, before_search, told};
@@ -53,13 +55,16 @@ fn end_under(nmods: List<KoreModule>, root: Str, mode: KoreMode, rs: List<KoreRe
         Built::Ready(built, ss) => match alias_closed(nmods, root, start) {
             Option::None => KoreEnd::Unsupported("alias-rec"),
             Option::Some(s0) => {
-                let th = settled_rules(built);
+                let th = settled_rules(with_families(built, ss));
                 let s1 = respell(th.words, th.readings, s0);
                 match before_search(th, ss, s1) {
                     Option::Some(e) => e,
                     Option::None => told(ss, end_form(match th.stop {
                         Option::Some(e) => after_search(th, s1, e),
-                        Option::None => after_search(th, s1, evaluate(th, s1)),
+                        Option::None => {
+                            let s2 = mark_start(s1);
+                            unmark_end(s1, after_search(th, s2, evaluate(th, s2)))
+                        },
                     })),
                 }
             },

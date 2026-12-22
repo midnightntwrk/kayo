@@ -1,0 +1,178 @@
+import ast::{KoreApp, KorePattern, KoreSort};
+import signature::{SymInfo, distinct_vars, has, simplification_attr};
+
+pub enum Link {
+    Family(Str, Str),
+    Function(Str, Str),
+    Unlinked,
+}
+
+pub struct Inverse {
+    lower: KoreSort,
+    upper: KoreSort,
+    factor: Int,
+    generated: Bool,
+}
+
+pub struct Overloads {
+    on: Bool,
+    named: Set<Str>,
+    members: Set<Str>,
+    links: Set<Str>,
+    parents: Map<Str, List<Str>>,
+    closed: Set<Str>,
+    open: Set<Str>,
+    clean: Set<Str>,
+    lawful: Set<Str>,
+    commuting: Set<Str>,
+    fn_heads: Set<Str>,
+    inverse: Map<Str, Inverse>,
+    marked: Set<Str>,
+}
+
+pub fn no_overloads() -> Overloads {
+    new Overloads { on: false, named: Set::empty(), members: Set::empty(), links: Set::empty(), parents: Map::empty(), closed: Set::empty(), open: Set::empty(), clean: Set::empty(), lawful: Set::empty(), commuting: Set::empty(), fn_heads: Set::empty(), inverse: Map::empty(), marked: Set::empty() }
+}
+
+pub fn link_key(wide: Str, narrow: Str) -> Str {
+    wide ++ ">" ++ narrow
+}
+
+pub fn attr_pairs(attrs: List<KoreApp>) -> List<(Str, Str)> {
+    List::filter_map(attrs, |a| match a {
+        KoreApp::App(n, [], [KorePattern::App(KoreApp::App(q, [], [])), KorePattern::App(KoreApp::App(p, [], []))]) => if n == "symbol-overload" {
+            Option::Some((q, p))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+pub fn attr_names(attrs: List<KoreApp>, acc: Set<Str>) -> Set<Str> {
+    List::fold(attrs, acc, |out, a| match a {
+        KoreApp::App(n, _, xs) => if n == "symbol-overload" {
+            List::fold(xs, out, |o, x| match x {
+                KorePattern::App(KoreApp::App(f, _, _)) => Set::insert(o, f),
+                _ => o,
+            })
+        } else {
+            out
+        },
+    })
+}
+
+fn pair_in(ps: List<(Str, Str)>, q: Str, p: Str) -> Bool {
+    List::fold(ps, false, |acc, (a, b)| acc || (a == q && b == p))
+}
+
+pub fn plain_sig(syms: Map<Str, SymInfo>, f: Str) -> Option<(List<KoreSort>, KoreSort)> {
+    match Map::get(syms, f) {
+        Option::Some(SymInfo::Sym([], args, r)) => Option::Some((args, r)),
+        _ => Option::None,
+    }
+}
+
+partial fn lifted_args(xs: List<KorePattern>, ks: List<KorePattern>, ps: List<KoreSort>, qs: List<KoreSort>) -> Bool {
+    match (xs, ks, ps, qs) {
+        ([], [], [], []) => true,
+        ([x, xr @ ..], [k, kr @ ..], [p, pr @ ..], [q, qr @ ..]) => (if p == q {
+            x == k
+        } else {
+            x == KorePattern::App(KoreApp::App("inj", [p, q], [k]))
+        }) && lifted_args(xr, kr, pr, qr),
+        _ => false,
+    }
+}
+
+fn axiom_shape(syms: Map<Str, SymInfo>, q: Str, xs: List<KorePattern>, p: Str, ks: List<KorePattern>) -> Bool {
+    q != p && distinct_vars(ks) && match (plain_sig(syms, q), plain_sig(syms, p)) {
+        (Option::Some((qs, _)), Option::Some((ps, _))) => qs != ps && lifted_args(xs, ks, ps, qs),
+        _ => false,
+    }
+}
+
+pub fn plain_result(syms: Map<Str, SymInfo>, f: Str) -> Option<KoreSort> {
+    match plain_sig(syms, f) {
+        Option::Some((_, r)) => Option::Some(r),
+        Option::None => Option::None,
+    }
+}
+
+pub fn overload_link(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>, body: KorePattern, attrs: List<KoreApp>) -> Link {
+    let pairs = attr_pairs(attrs);
+    if pairs == [] || simplification_attr(attrs) {
+        Link::Unlinked
+    } else {
+        match body {
+            KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(q, [], xs)), KorePattern::App(KoreApp::App(p, fs, ks))) => if Set::contains(funcs, q) || Map::contains(hooks, q) {
+                Link::Unlinked
+            } else if fs == [] && pair_in(pairs, q, p) {
+                if plain_result(syms, q) != plain_result(syms, p) || !axiom_shape(syms, q, xs, p, ks) {
+                    Link::Unlinked
+                } else if Set::contains(funcs, p) {
+                    Link::Function(q, p)
+                } else if Map::contains(hooks, p) {
+                    Link::Unlinked
+                } else {
+                    Link::Family(q, p)
+                }
+            } else {
+                match (p, fs, ks) {
+                    ("inj", [lo, hi], [KorePattern::App(KoreApp::App(g, [], vs))]) => if lo != hi && pair_in(pairs, q, g) && Set::contains(funcs, g) && plain_result(syms, g) == Option::Some(lo) && plain_result(syms, q) == Option::Some(hi) && axiom_shape(syms, q, xs, g, vs) {
+                        Link::Function(q, g)
+                    } else {
+                        Link::Unlinked
+                    },
+                    _ => Link::Unlinked,
+                }
+            },
+            _ => Link::Unlinked,
+        }
+    }
+}
+
+pub fn args_of(syms: Map<Str, SymInfo>, f: Str) -> List<KoreSort> {
+    match plain_sig(syms, f) {
+        Option::Some((args, _)) => args,
+        Option::None => [],
+    }
+}
+
+pub fn cast_up(p: KoreSort, q: KoreSort, t: KorePattern) -> KorePattern {
+    match t {
+        KorePattern::App(KoreApp::App("inj", [a, b], [x])) => if b == p {
+            KorePattern::App(KoreApp::App("inj", [a, q], [x]))
+        } else {
+            KorePattern::App(KoreApp::App("inj", [p, q], [t]))
+        },
+        _ => KorePattern::App(KoreApp::App("inj", [p, q], [t])),
+    }
+}
+
+pub partial fn raised(ps: List<KoreSort>, qs: List<KoreSort>, ts: List<KorePattern>) -> List<KorePattern> {
+    match (ps, qs, ts) {
+        ([p, pr @ ..], [q, qr @ ..], [t, tr @ ..]) => List::concat([if p == q { t } else { cast_up(p, q, t) }], raised(pr, qr, tr)),
+        _ => ts,
+    }
+}
+
+pub fn sorts_of(syms: Map<Str, SymInfo>, f: Str) -> List<KoreSort> {
+    args_of(syms, f)
+}
+
+pub fn touches(o: Overloads, f: Str) -> Bool {
+    o.on && (Set::contains(o.members, f) || Set::contains(o.fn_heads, f))
+}
+
+pub fn linked(o: Overloads, wide: Str, narrow: Str) -> Bool {
+    Set::contains(o.links, link_key(wide, narrow))
+}
+
+pub fn common_parent(o: Overloads, f: Str, g: Str) -> Option<Str> {
+    let above = Map::get_or(o.parents, g, []);
+    match List::filter(Map::get_or(o.parents, f, []), |q| has(above, q) && !linked(o, f, q)) {
+        [q] => Option::Some(q),
+        _ => Option::None,
+    }
+}

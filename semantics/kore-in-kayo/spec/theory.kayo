@@ -7,6 +7,7 @@ import validate::{T409, checked, references};
 import domain::{erase_dup_strs, hook_name, hook_strings};
 import mint_width::{Words, literal_ticket, respell_sentences, word_table};
 import hook_views::{JwView, build_view};
+import overload::{Link, Overloads, no_overloads, overload_link};
 
 pub const T03: Str = "kk:t03-applied-rule-blocks";
 
@@ -98,6 +99,7 @@ pub struct Theory {
     ctor_equated: Bool,
     plain_terms: Set<Str>,
     cast: Option<Str>,
+    ovl: Overloads,
     stop: Option<KoreEnd>,
 }
 
@@ -1891,7 +1893,9 @@ fn instance_count(params: List<Str>, sorts: List<KoreSort>) -> Int {
 
 fn sort_instances(sig: Sig, params: List<Str>, body: KorePattern) -> Option<List<KorePattern>> {
     let sorts = ground_sorts(sig);
-    if instance_count(params, sorts) > MAX_SORT_INSTANCES || param_casts(params, body) || !param_used(params, body) {
+    if !param_used(params, body) {
+        Option::Some([body])
+    } else if instance_count(params, sorts) > MAX_SORT_INSTANCES || (param_casts(params, body) && List::len(sorts) != List::len(Map::entries(sig.sorts))) {
         Option::None
     } else {
         let renamed = rename_param_vars(params, body);
@@ -1918,6 +1922,7 @@ pub struct Reader {
     funcs: Set<Str>,
     ctors: Set<Str>,
     hooks: Map<Str, Str>,
+    injections: List<Str>,
     resolved: Map<Str, Str>,
     start: KorePattern,
     live: List<KorePattern>,
@@ -2322,13 +2327,46 @@ fn read_piece(rd: Reader, direct: Bool, body: KorePattern, attrs: List<KoreApp>)
     }
 }
 
+fn read_overload(rd: Reader, body: KorePattern, attrs: List<KoreApp>) -> Option<Shape> {
+    match (overload_link(rd.sig.symbols, rd.funcs, rd.hooks, body, attrs), body) {
+        (Link::Family(_, _), _) => Option::Some(Shape::Known("overload")),
+        (Link::Function(q, _), KorePattern::Equals(_, _, l, r)) => if rd.injections == ["inj"] && Map::get(rd.resolved, "constructor-overloading-function") != Option::Some("distinct") {
+            Option::Some(Shape::EqnShape(q, Eqn::Eqn(priority_of(rd.resolved, "equation-owise-beside-priority", T425, attrs), l, [], r, [])))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+fn cast_names(ss: List<KoreSentence>) -> List<Str> {
+    List::filter_map(ss, |s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if has_attr(attrs, "sortInjection") {
+            Option::Some(n)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+fn beside_overloads(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>, ss: List<KoreSentence>) -> List<KoreSentence> {
+    List::filter(ss, |s| match s {
+        KoreSentence::Axiom(_, body, attrs) => overload_link(syms, funcs, hooks, body, attrs) == Link::Unlinked,
+        _ => true,
+    })
+}
+
 fn read_closed_piece(rd: Reader, direct: Bool, body: KorePattern, attrs: List<KoreApp>) -> Shape {
     if !direct && held_back(rd, body, attrs) {
         Shape::Known(HELD_BACK)
     } else {
-        let shape = match read_ctor_equality(rd.funcs, rd.ctors, rd.resolved, body, attrs) {
+        let shape = match read_overload(rd, body, attrs) {
             Option::Some(sh) => sh,
-            Option::None => classify(rd.funcs, rd.resolved, body, attrs),
+            Option::None => match read_ctor_equality(rd.funcs, rd.ctors, rd.resolved, body, attrs) {
+                Option::Some(sh) => sh,
+                Option::None => classify(rd.funcs, rd.resolved, body, attrs),
+            },
         };
         match shape {
             Shape::Unread(t) => if t == UNREAD_AXIOM && elsewhere(rd, body) {
@@ -2560,6 +2598,7 @@ pub fn build_theory(nmods: List<KoreModule>, root: Str, mode: KoreMode, rs: List
                 funcs: funcs,
                 ctors: constructor_names(ss),
                 hooks: hook_table(ss),
+                injections: cast_names(ss),
                 resolved: resolved,
                 start: start,
                 live: List::fold(ends, [start], |acc, (l, r)| List::push(List::push(acc, l), r)),
@@ -2897,11 +2936,12 @@ fn assemble(syms: Map<Str, SymInfo>, funcs: Set<Str>, ss: List<KoreSentence>, fl
                 let sort_hooks = sort_hook_table(ss);
                 let view = build_view(ss);
                 let ranges = range_decl_table(ss);
-                let written = equated_names(funcs, flat);
+                let plain = beside_overloads(syms, funcs, hooks, flat);
+                let written = equated_names(funcs, plain);
                 let equated = List::fold(law_ctors(ss), written, |acc, n| Set::insert(acc, n));
                 let stop2 = match stop {
                     Option::Some(_) => stop,
-                    Option::None => if written != Set::empty() && equated_conflict(syms, funcs, constructor_names(ss), written, flat, sort_hooks) {
+                    Option::None => if written != Set::empty() && equated_conflict(syms, funcs, constructor_names(ss), written, plain, sort_hooks) {
                         Option::Some(KoreEnd::Unsupported("equated-constructor"))
                     } else {
                         Option::None
@@ -2963,13 +3003,14 @@ fn assemble(syms: Map<Str, SymInfo>, funcs: Set<Str>, ss: List<KoreSentence>, fl
                 equated: equated,
                 equated_on: equated != Set::empty(),
                 equated_ctors: equated_ctor_table(funcs, eqns, ss),
-                ctor_equated: ctor_equated_in(flat),
+                ctor_equated: ctor_equated_in(plain),
                 plain_terms: if equated != Set::empty() {
                     plain_term_table(ss)
                 } else {
                     Set::empty()
                 },
                 cast: cast_symbol(ss),
+                ovl: no_overloads(),
                 stop: stop2,
             }, ss)
     }

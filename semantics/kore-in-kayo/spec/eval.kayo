@@ -1,11 +1,13 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KorePattern, KoreSentence, KoreSetVar, KoreSort};
-import signature::{SymInfo, result_in, simplification_attr};
-import theory::{Eqn, Prio, Rule, T03, T13, Theory, ctors_rigid, pat_nodes, free_in, is_predicate, direct_children, bind_sort, head_key, flatten_and, has_vars, eqn_prio, prio_value, reading, rule_prio, subst_sort_pat, var_key, unit_value};
-import matching::{Env, Matches, empty_env, match_call, match_in, one_way_head, subst_env, without_loose};
+import signature::{SymInfo, annotated, lit_body, result_in, simplification_attr};
+import theory::{Eqn, Prio, Rule, T03, T13, Theory, ctors_rigid, pat_nodes, free_in, is_predicate, direct_children, bind_sort, head_key, flatten_and, has_vars, eqn_prio, prio_value, reading, replace_vars, rule_prio, subst_sort_pat, var_key, unit_value};
+import matching::{Env, Matches, empty_env, match_call, match_in, one_way_head, subst_env, without_loose, unsure_ticket};
 import pretty::{print_pat};
+import builtins_int::{int_literal};
 import helpers::{insert_sorted_uniq};
 import validate::{T409};
 import values::{canon, held, inj_link, is_coll_ctor, is_value, linked_cast, one_value, same_value};
+import symbolic::{closed_final, has_fresh, has_marked, only_marked, with_fresh};
 import hooks::{HELD, UNNAMED, AS_WRITTEN, HookOut, dispatch};
 import builtins_world::{drops_residual, meets_standing, settled_value, standing};
 import builtins_float::{float_unnamed, respell_floats};
@@ -275,6 +277,88 @@ fn unit_step(th: Theory, f: Str, ps: List<KorePattern>) -> Option<KorePattern> {
     }
 }
 
+fn keeps_held(th: Theory, key: Str, g: Str, args: List<KorePattern>) -> Bool {
+    opaque_op(key) && Set::contains(th.funcs, g) && !Map::contains(th.eqns, g) && !Map::contains(th.readings, UNNAMED) && List::fold(args, false, |acc, a| acc || held(th, a)) && List::fold(args, true, |acc, a| acc && !absorbing(a) && List::len(List::filter(args, |b| b == a)) == 1)
+}
+
+fn opaque_op(key: Str) -> Bool {
+    List::fold(["INT.add", "INT.sub", "INT.max", "INT.min", "INT.bitRange", "LIST.get", "LIST.size", "LIST.make"], false, |acc, k| acc || k == key)
+}
+
+fn absorbing(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(_, raw) => match int_literal(lit_body(raw)) {
+            Option::Some(n) => n < 2 && n > 0 - 2,
+            Option::None => false,
+        },
+        _ => false,
+    }
+}
+
+pub partial fn held_calls(th: Theory, p: KorePattern, acc: List<KorePattern>) -> List<KorePattern> {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, ps)) => match hook_of(th, f) {
+            Option::Some(key) => if !is_coll_ctor(key) && held(th, p) {
+                noted(p, acc)
+            } else {
+                List::fold(ps, acc, |a, x| held_calls(th, x, a))
+            },
+            Option::None => List::fold(ps, acc, |a, x| held_calls(th, x, a)),
+        },
+        _ => acc,
+    }
+}
+
+partial fn held_veiled(th: Theory, p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::App(KoreApp::App(f, ss, ps)) => match (hook_of(th, f), result_in(th.syms, p)) {
+            (Option::Some(key), Option::Some(s)) => if !is_coll_ctor(key) && held(th, p) {
+                KorePattern::ElemVar(KoreElemVar::ElemVar("!held " ++ print_pat(p), s))
+            } else {
+                KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| held_veiled(th, x))))
+            },
+            _ => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| held_veiled(th, x)))),
+        },
+        _ => p,
+    }
+}
+
+fn held_unread(th: Theory, lhs: KorePattern, state: KorePattern) -> Bool {
+    !Map::contains(th.readings, UNNAMED) && held(th, state) && held_calls(th, state, []) != [] && match match_in(th, empty_env(), lhs, held_veiled(th, state)) {
+        Matches::Envs(es) => List::fold(es, false, |acc, e| acc || e.doubt || e.loose != []),
+        _ => true,
+    }
+}
+
+partial fn held_literals(th: Theory, p: KorePattern, acc: List<KorePattern>) -> List<KorePattern> {
+    match p {
+        KorePattern::Dv(_, _) => if held(th, p) { noted(p, acc) } else { acc },
+        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, acc, |a, x| held_literals(th, x, a)),
+        _ => acc,
+    }
+}
+
+fn named_literal(th: Theory, q: KorePattern) -> Bool {
+    List::fold(Map::entries(th.eqns), false, |acc, (_, es)| acc || List::fold(es, false, |b, e| b || match e {
+        Eqn::Eqn(_, KorePattern::App(KoreApp::App(g, _, [])), conds, r, posts) => flatten_all(conds) == [] && flatten_all(posts) == [] && Set::contains(th.total, g) && r == q,
+        _ => false,
+    }))
+}
+
+fn flatten_all(ps: List<KorePattern>) -> List<KorePattern> {
+    List::fold(ps, [], |acc, p| List::concat(acc, flatten_and(p)))
+}
+
+fn held_lost(th: Theory, state: KorePattern, x: KorePattern) -> Bool {
+    let before = held_calls(th, state, []);
+    let after = held_calls(th, x, []);
+    List::fold(before, false, |acc, c| acc || !has_pat(after, c)) || List::fold(after, false, |acc, c| acc || (!has_pat(before, c) && !List::fold(held_literals(th, c, []), true, |ok, q| ok && named_literal(th, q))))
+}
+
+fn has_pat(ps: List<KorePattern>, p: KorePattern) -> Bool {
+    List::fold(ps, false, |acc, x| acc || x == p)
+}
+
 partial fn eval_app(th: Theory, fuel: Int, t: KorePattern, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> (Ev, Int) {
     match norm_list(th, fuel - 1, args) {
                 (Evs::Halt(e), fl) => (Ev::Stop(e), fl),
@@ -295,7 +379,11 @@ partial fn eval_app(th: Theory, fuel: Int, t: KorePattern, f: Str, ss: List<Kore
                                     Option::Some(s) => written_agrees(th, fl, g, app, KorePattern::Bottom(s)),
                                     Option::None => (Ev::Stop(unsupported("off-sort")), fl),
                                 },
-                                HookOut::Stop(e) => (Ev::Stop(e), fl),
+                                HookOut::Stop(e) => if e == unsupported("held-dv") && keeps_held(th, key, g, gargs) {
+                                    (Ev::Val(app), fl)
+                                } else {
+                                    (Ev::Stop(e), fl)
+                                },
                                 HookOut::Raw => (Ev::Val(if Map::contains(th.readings, AS_WRITTEN) { t } else { app }), fl),
                                 HookOut::Unknown => if Set::contains(th.funcs, g) {
                                     apply_function(th, fl, g, app)
@@ -577,9 +665,11 @@ partial fn try_eqn(th: Theory, fuel: Int, app: KorePattern, e: Eqn) -> (Fire, In
     match e {
         Eqn::Eqn(p, lhs, conds, rhs, posts) => if th.jw_on && meets_standing(th, lhs, app) {
             (Fire::Halt(unsupported("standing-match")), fuel)
+        } else if held_unread(th, lhs, app) {
+            (Fire::Halt(unsupported("held-dv")), fuel)
         } else {
             match match_call(th, empty_env(), lhs, app) {
-            Matches::Unsure => (Fire::Halt(unsupported("coll-match")), fuel),
+            Matches::Unsure => (Fire::Halt(unsupported(unsure_ticket(th))), fuel),
             Matches::Maybe => (Fire::Halt(undecided_match(th, app)), fuel),
             Matches::Envs([]) => if Set::contains(th.funcs, app_head(app)) && equated_gap(th, lhs, app) {
                 (Fire::Halt(unsupported("equated-constructor")), fuel)
@@ -808,7 +898,7 @@ pub partial fn holds(th: Theory, fuel: Int, env: Env, c: KorePattern) -> (Truth,
                 },
             },
         },
-        KorePattern::Nu(KoreSetVar::SetVar(n, s), x) => if x == KorePattern::SetVar(KoreSetVar::SetVar(n, s)) {
+        KorePattern::Nu(KoreSetVar::SetVar(n, s), x) => if flatten_and(x) == [KorePattern::SetVar(KoreSetVar::SetVar(n, s))] {
             (Truth::Holds, fuel)
         } else {
             (Truth::Undecided(unsupported("condition")), fuel)
@@ -818,23 +908,35 @@ pub partial fn holds(th: Theory, fuel: Int, env: Env, c: KorePattern) -> (Truth,
         } else {
             (Truth::Undecided(unsupported("condition")), fuel)
         },
-        KorePattern::Floor(_, _, x) => if is_predicate(x) {
+        KorePattern::Floor(a, r, x) => if is_predicate(x) {
             holds(th, fuel, env, x)
         } else {
-            (Truth::Undecided(unsupported("condition")), fuel)
+            match x {
+                KorePattern::Iff(_, y, z) => holds(th, fuel, env, KorePattern::Equals(a, r, twice_negated(y), twice_negated(z))),
+                _ => (Truth::Undecided(unsupported("condition")), fuel),
+            }
         },
         KorePattern::Forall(_, KoreElemVar::ElemVar(n, s), x) => if !free_in(var_key(n, s), x) {
             holds(th, fuel, env, x)
         } else if x == KorePattern::Ceil(s, x_sort(x), KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))) {
             (Truth::Holds, fuel)
         } else {
-            (Truth::Undecided(unsupported("condition")), fuel)
+            match holds(th, fuel, env, KorePattern::Exists(x_sort(x), KoreElemVar::ElemVar(n, s), premise_nnf(th, x, false))) {
+                (t, fl) => (negate(t), fl),
+            }
         },
         KorePattern::Exists(_, KoreElemVar::ElemVar(n, s), body) => {
             let (keys, inner) = binders(body, [var_key(n, s)]);
             solve(th, fuel, new Env { ..env, terms: List::fold(keys, env.terms, |m, k| Map::remove(m, k)) }, keys, flatten_and(inner))
         },
         _ => (Truth::Undecided(unsupported("condition")), fuel),
+    }
+}
+
+partial fn twice_negated(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::Not(_, KorePattern::Not(_, x)) => twice_negated(x),
+        _ => p,
     }
 }
 
@@ -956,6 +1058,220 @@ fn several_or_none(th: Theory, pat: KorePattern, v: KorePattern) -> Bool {
     }
 }
 
+partial fn apart_name(env: Env, keys: List<Str>, n: Str, s: KoreSort) -> Str {
+    if Map::contains(env.terms, var_key(n, s)) || List::fold(keys, false, |acc, k| acc || k == var_key(n, s)) {
+        apart_name(env, keys, n ++ "'", s)
+    } else {
+        n
+    }
+}
+
+partial fn premise_nnf(th: Theory, p: KorePattern, wanted: Bool) -> KorePattern {
+    match p {
+        KorePattern::Not(_, x) => if is_predicate(x) {
+            premise_nnf(th, x, !wanted)
+        } else {
+            premise_leaf(p, wanted)
+        },
+        KorePattern::And(s, xs) => {
+            let ys = List::map(xs, |x| premise_nnf(th, x, wanted));
+            if wanted { KorePattern::And(s, ys) } else { KorePattern::Or(s, ys) }
+        },
+        KorePattern::Or(s, xs) => {
+            let ys = List::map(xs, |x| premise_nnf(th, x, wanted));
+            if wanted { KorePattern::Or(s, ys) } else { KorePattern::And(s, ys) }
+        },
+        KorePattern::Implies(s, x, y) => premise_nnf(th, KorePattern::Or(s, [KorePattern::Not(s, x), y]), wanted),
+        KorePattern::Forall(s, v, x) => premise_nnf(th, KorePattern::Exists(s, v, KorePattern::Not(s, x)), !wanted),
+        KorePattern::Exists(s, v, x) => match one_point(th, v, List::fold(flatten_and(premise_nnf(th, x, true)), [], |acc, y| List::concat(acc, flatten_and(y)))) {
+            Option::Some(ys) => premise_nnf(th, KorePattern::And(s, ys), wanted),
+            Option::None => premise_leaf(KorePattern::Exists(s, v, x), wanted),
+        },
+        KorePattern::Equals(a, r, x, KorePattern::Bottom(_)) => premise_nnf(th, KorePattern::Ceil(a, r, x), !wanted),
+        KorePattern::Equals(a, r, KorePattern::Bottom(_), x) => premise_nnf(th, KorePattern::Ceil(a, r, x), !wanted),
+        KorePattern::Ceil(_, r, KorePattern::ElemVar(_)) => if wanted { KorePattern::Top(r) } else { KorePattern::Bottom(r) },
+        KorePattern::Ceil(a, r, KorePattern::And(s, xs)) => {
+            let parts = flatten_and(KorePattern::And(s, xs));
+            let told = List::filter(parts, |x| is_predicate(x));
+            match List::filter(parts, |x| !is_predicate(x)) {
+                [] => premise_nnf(th, KorePattern::And(r, told), wanted),
+                [x] => if told == [] {
+                    premise_leaf(p, wanted)
+                } else {
+                    premise_nnf(th, KorePattern::And(r, List::push(told, KorePattern::Ceil(a, r, x))), wanted)
+                },
+                _ => premise_leaf(p, wanted),
+            }
+        },
+        KorePattern::Top(s) => if wanted { p } else { KorePattern::Bottom(s) },
+        KorePattern::Bottom(s) => if wanted { p } else { KorePattern::Top(s) },
+        _ => premise_leaf(p, wanted),
+    }
+}
+
+fn premise_leaf(p: KorePattern, wanted: Bool) -> KorePattern {
+    if wanted {
+        p
+    } else {
+        KorePattern::Not(match annotated(p) {
+            Option::Some(s) => s,
+            Option::None => KoreSort::Var("R"),
+        }, p)
+    }
+}
+
+fn point_stands(th: Theory, k: Str, t: KorePattern) -> Bool {
+    !free_in(k, t) && match t {
+        KorePattern::ElemVar(_) => true,
+        _ => one_value(th, t),
+    }
+}
+
+fn one_point(th: Theory, v: KoreElemVar, cs: List<KorePattern>) -> Option<List<KorePattern>> {
+    match v {
+        KoreElemVar::ElemVar(n, s) => {
+            let me = KorePattern::ElemVar(v);
+            let k = var_key(n, s);
+            let point = List::fold(cs, Option::None, |acc, c| match acc {
+                Option::Some(_) => acc,
+                Option::None => match c {
+                    KorePattern::In(_, _, x, y) => point_of(me, x, y, point_stands(th, k, x), point_stands(th, k, y), c),
+                    KorePattern::Equals(_, _, x, y) => point_of(me, x, y, point_stands(th, k, x), point_stands(th, k, y), c),
+                    _ => Option::None,
+                },
+            });
+            match point {
+                Option::None => if List::fold(cs, false, |acc, c| acc || free_in(k, c)) { Option::None } else { Option::Some(cs) },
+                Option::Some((t, c)) => Option::Some(List::map(List::filter(cs, |x| x != c), |x| replace_vars(Map::insert(Map::empty(), k, t), x))),
+            }
+        },
+    }
+}
+
+fn point_of(me: KorePattern, x: KorePattern, y: KorePattern, x_stands: Bool, y_stands: Bool, c: KorePattern) -> Option<(KorePattern, KorePattern)> {
+    if x == me && y_stands {
+        Option::Some((y, c))
+    } else if y == me && x_stands {
+        Option::Some((x, c))
+    } else {
+        Option::None
+    }
+}
+
+partial fn premise_flat(env: Env, keys: List<Str>, cs: List<KorePattern>, done: List<KorePattern>) -> (List<Str>, List<KorePattern>) {
+    match cs {
+        [] => (keys, done),
+        [KorePattern::Exists(_, KoreElemVar::ElemVar(n, s), body), rest @ ..] => {
+            let m = apart_name(env, keys, n, s);
+            let inner = if m == n { body } else { replace_vars(Map::insert(Map::empty(), var_key(n, s), KorePattern::ElemVar(KoreElemVar::ElemVar(m, s))), body) };
+            premise_flat(env, List::push(keys, var_key(m, s)), List::concat(flatten_and(inner), rest), done)
+        },
+        [KorePattern::And(s, xs), rest @ ..] => premise_flat(env, keys, List::concat(flatten_and(KorePattern::And(s, xs)), rest), done),
+        [KorePattern::Top(_), rest @ ..] => premise_flat(env, keys, rest, done),
+        [c, rest @ ..] => premise_flat(env, keys, rest, List::push(done, c)),
+    }
+}
+
+partial fn solve_split(th: Theory, fuel: Int, env: Env, keys: List<Str>, cs: List<KorePattern>) -> (Truth, Int) {
+    let (more, flat) = premise_flat(env, keys, List::map(cs, |c| premise_nnf(th, c, true)), []);
+    if flat != cs {
+        solve(th, fuel, env, more, flat)
+    } else {
+        match List::fold(cs, Option::None, |acc, c| match (acc, c) {
+            (Option::None, KorePattern::Or(_, xs)) => Option::Some((c, xs)),
+            _ => acc,
+        }) {
+            Option::Some((c, xs)) => {
+                let others = List::filter(cs, |x| x != c);
+                List::fold(xs, (Truth::Fails, fuel), |(acc, fl), x| match acc {
+                    Truth::Holds => (acc, fl),
+                    _ => match solve(th, fl, env, keys, List::concat(flatten_and(x), others)) {
+                        (Truth::Fails, rest) => (acc, rest),
+                        (Truth::Holds, rest) => (Truth::Holds, rest),
+                        (Truth::Undecided(e), rest) => (match acc {
+                            Truth::Undecided(_) => acc,
+                            _ => Truth::Undecided(e),
+                        }, rest),
+                    },
+                })
+            },
+            Option::None => solve_witness(th, fuel, env, keys, cs),
+        }
+    }
+}
+
+partial fn solve_witness(th: Theory, fuel: Int, env: Env, keys: List<Str>, cs: List<KorePattern>) -> (Truth, Int) {
+    match List::fold(cs, Option::None, |acc, c| match acc {
+        Option::Some(_) => acc,
+        Option::None => first_open(env, keys, c),
+    }) {
+        Option::None => (Truth::Undecided(unsupported("condition")), fuel),
+        Option::Some(KoreElemVar::ElemVar(n, s)) => {
+            let every = sort_hooked(th, s, "BOOL.Bool");
+            let start = if every { Truth::Fails } else { Truth::Undecided(unsupported("condition")) };
+            List::fold(witnesses(th, s, 2), (start, fuel), |(acc, fl), v| match acc {
+                Truth::Holds => (acc, fl),
+                _ => match solve(th, fl, new Env { ..env, terms: Map::insert(env.terms, var_key(n, s), v) }, keys, cs) {
+                    (Truth::Holds, rest) => (Truth::Holds, rest),
+                    (Truth::Fails, rest) => (acc, rest),
+                    (Truth::Undecided(e), rest) => (Truth::Undecided(e), rest),
+                },
+            })
+        },
+    }
+}
+
+partial fn first_open(env: Env, keys: List<Str>, p: KorePattern) -> Option<KoreElemVar> {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => if !Map::contains(env.terms, var_key(n, s)) && List::fold(keys, false, |acc, k| acc || k == var_key(n, s)) {
+            Option::Some(KoreElemVar::ElemVar(n, s))
+        } else {
+            Option::None
+        },
+        KorePattern::Exists(_, _, _) => Option::None,
+        KorePattern::Forall(_, _, _) => Option::None,
+        _ => List::fold(direct_children(p), Option::None, |acc, x| match acc {
+            Option::Some(_) => acc,
+            Option::None => first_open(env, keys, x),
+        }),
+    }
+}
+
+fn sort_hooked(th: Theory, s: KoreSort, h: Str) -> Bool {
+    match s {
+        KoreSort::App(n, []) => Map::get(th.sort_hooks, n) == Option::Some(h),
+        _ => false,
+    }
+}
+
+const WITNESS_BOUND: Int = 6;
+
+partial fn witnesses(th: Theory, s: KoreSort, depth: Int) -> List<KorePattern> {
+    if sort_hooked(th, s, "BOOL.Bool") {
+        [KorePattern::Dv(s, "\"true\""), KorePattern::Dv(s, "\"false\"")]
+    } else if sort_hooked(th, s, "INT.Int") {
+        List::map([0, 1, 2, 3, 4, 5, 6, 7], |k| KorePattern::Dv(s, "\"" ++ Int::to_str(k) ++ "\""))
+    } else if depth == 0 {
+        []
+    } else {
+        List::take(List::fold(Map::entries(th.syms), [], |acc, (f, info)| match info {
+            SymInfo::Sym([], args, r) => if r != s || Set::contains(th.funcs, f) || Map::contains(th.hooks, f) {
+                acc
+            } else {
+                match args {
+                    [] => {
+                        let v = KorePattern::App(KoreApp::App(f, [], []));
+                        if one_value(th, v) { List::concat([v], acc) } else { acc }
+                    },
+                    [a] => List::concat(acc, List::filter(List::map(witnesses(th, a, depth - 1), |x| KorePattern::App(KoreApp::App(f, [], [x]))), |v| one_value(th, v))),
+                    _ => acc,
+                }
+            },
+            _ => acc,
+        }), Int::to_u64(WITNESS_BOUND))
+    }
+}
+
 partial fn solve(th: Theory, fuel: Int, env: Env, keys: List<Str>, cs: List<KorePattern>) -> (Truth, Int) {
     match first_closed(env, cs) {
         Option::Some(c) => match holds(th, fuel, env, c) {
@@ -969,7 +1285,7 @@ partial fn solve(th: Theory, fuel: Int, env: Env, keys: List<Str>, cs: List<Kore
         Option::None => match cs {
             [] => (Truth::Holds, fuel),
             _ => match first_binder(th, env, keys, cs) {
-                Option::None => (Truth::Undecided(unsupported("condition")), fuel),
+                Option::None => solve_split(th, fuel, env, keys, cs),
                 Option::Some(c) => match binder_of(env, keys, c) {
                     Option::None => (Truth::Undecided(unsupported("condition")), fuel),
                     Option::Some((known, pat)) => match norm(th, fuel, instantiate(env, known)) {
@@ -1175,11 +1491,13 @@ partial fn try_rule(th: Theory, fuel: Int, state: KorePattern, r: Rule) -> (Fire
             (Fire::Skip, fuel)
         } else if th.jw_on && meets_standing(th, lhs, state) {
             (Fire::Halt(unsupported("standing-match")), fuel)
+        } else if held_unread(th, lhs, state) {
+            (Fire::Halt(unsupported("held-dv")), fuel)
         } else if th.range_on && range_touch(th, lhs, state) {
             (Fire::Halt(unsupported("range-match")), fuel)
         } else {
             match match_in(th, empty_env(), lhs, state) {
-            Matches::Unsure => (Fire::Halt(unsupported("coll-match")), fuel),
+            Matches::Unsure => (Fire::Halt(unsupported(unsure_ticket(th))), fuel),
             Matches::Maybe => (Fire::Halt(undecided_match(th, state)), fuel),
             Matches::Envs([]) => if equated_gap(th, lhs, state) {
                 (Fire::Halt(unsupported("equated-constructor")), fuel)
@@ -1249,11 +1567,14 @@ fn one_valued_call(th: Theory, p: KorePattern) -> Bool {
 }
 
 partial fn rule_at(th: Theory, fuel: Int, env: Env, p: Prio, conds: List<KorePattern>, rhs: KorePattern, posts: List<KorePattern>, written: Bool) -> (Fire, Int) {
+    if List::fold(List::concat(conds, posts), false, |acc, c| acc || has_marked(instantiate(env, c))) {
+        (Fire::Halt(unsupported("symbolic")), fuel)
+    } else {
     match holds_all(th, fuel, env, conds) {
         (Truth::Fails, fl) => (Fire::Skip, fl),
         (Truth::Undecided(x), fl) => (Fire::Halt(x), fl),
         (Truth::Holds, fl) => match holds_all(th, fl, env, posts) {
-            (verdict, rest) => match norm_or_hold(th, rest, instantiate(env, rhs)) {
+            (verdict, rest) => match norm_or_hold(th, rest, with_fresh(instantiate(env, rhs), List::map(List::concat(conds, posts), |c| instantiate(env, c)))) {
                 (Ev::Stop(x), more) => (Fire::Halt(x), more),
                 (Ev::Val(v), more) => if is_bottom(v) {
                     (Fire::Hit(p, Option::None), more)
@@ -1270,6 +1591,7 @@ partial fn rule_at(th: Theory, fuel: Int, env: Env, p: Prio, conds: List<KorePat
                 },
             },
         },
+    }
     }
 }
 
@@ -1373,6 +1695,14 @@ pub partial fn step(th: Theory, fuel: Int, state: KorePattern) -> (StepOut, Int)
         List::map(hits, |(p, _, dead)| (p, Option::None, dead))
     } else {
         hits
+    };
+    let halted = if halted == Option::None && !Map::contains(th.readings, UNNAMED) && List::fold(hits, false, |acc, (_, s, _)| acc || match s {
+        Option::Some(x) => (held(th, state) || held(th, x)) && held_lost(th, state, x),
+        Option::None => false,
+    }) {
+        Option::Some(unsupported("held-dv"))
+    } else {
+        halted
     };
     match halted {
         Option::Some(e) => (StepOut::Halt(e), fl),
@@ -1515,6 +1845,9 @@ fn reached_end(th: Theory, rs: List<Reached>) -> KoreEnd {
         KoreEnd::Finals(ts) => if List::fold(rs, true, |acc, r| acc && r.needs == []) {
             KoreEnd::Finals(ts)
         } else {
+            if List::fold(rs, false, |acc, r| acc || has_fresh(r.term) || List::fold(r.needs, false, |b, c| b || has_marked(c))) {
+                unsupported("symbolic")
+            } else {
             KoreEnd::Finals(distinct_pats(List::filter_map(rs, |r| {
                 let t = canon(th, respell_floats(th, r.term));
                 if r.needs != [] && List::fold(rs, false, |acc, q| acc || (q.term == r.term && q.needs == [])) {
@@ -1526,6 +1859,7 @@ fn reached_end(th: Theory, rs: List<Reached>) -> KoreEnd {
                     }
                 }
             })))
+            }
         },
         other => other,
     }
@@ -1543,10 +1877,23 @@ fn needed_of(th: Theory, r: Reached) -> List<KorePattern> {
     List::concat(definedness(th, r.term, made), stated)
 }
 
+fn closed_finals(th: Theory, finals: List<KorePattern>) -> KoreEnd {
+    List::fold(finals, KoreEnd::Finals([]), |acc, f| match (acc, result_in(th.syms, f)) {
+        (KoreEnd::Finals(ps), Option::Some(s)) => if stuck_function(th, f) {
+            unsupported("symbolic")
+        } else {
+            KoreEnd::Finals(List::push(ps, closed_final(s, f)))
+        },
+        _ => unsupported("symbolic"),
+    })
+}
+
 pub fn finals_end(th: Theory, raw_finals: List<KorePattern>) -> KoreEnd {
     let finals = distinct_pats(List::map(raw_finals, |f| canon(th, respell_floats(th, f))));
-    if List::fold(finals, false, |acc, f| acc || has_vars(f)) {
+    if List::fold(finals, false, |acc, f| acc || (has_vars(f) && (!only_marked(f) || varied_call(th, f)))) {
         unsupported("symbolic")
+    } else if List::fold(finals, false, |acc, f| acc || has_fresh(f)) {
+        closed_finals(th, finals)
     } else if List::fold(finals, false, |acc, f| acc || stuck_function(th, f)) {
         match reading(th, "function-application-without-equation") {
             Option::Some(v) => if v == "rest" {
@@ -1836,10 +2183,21 @@ fn turns_in_place(th: Theory, start: KorePattern) -> Bool {
     }
 }
 
+partial fn varied_call(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, ps)) => ((Set::contains(th.funcs, f) || Map::contains(th.hooks, f)) && has_marked(p)) || List::fold(ps, false, |acc, x| acc || varied_call(th, x)),
+        _ => false,
+    }
+}
+
+pub fn open_start(th: Theory, start: KorePattern) -> Bool {
+    only_marked(start) && !varied_call(th, start) && !th.jw_on && !th.range_on
+}
+
 fn evaluate_once(th: Theory, start: KorePattern) -> KoreEnd {
     if turns_in_place(th, start) {
         KoreEnd::Finals([])
-    } else if has_vars(start) {
+    } else if has_vars(start) && !open_start(th, start) {
         unsupported("symbolic")
     } else if !facts_hold(th, MAX_FUEL, th.facts) {
         unsupported("hook-equated")
