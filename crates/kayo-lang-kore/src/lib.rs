@@ -23,6 +23,8 @@ pub mod grammar;
 pub mod kdsl;
 pub mod lower;
 pub mod machine;
+#[cfg(test)]
+mod parity_tests;
 pub mod prelude;
 
 pub use lower::KoreProfile;
