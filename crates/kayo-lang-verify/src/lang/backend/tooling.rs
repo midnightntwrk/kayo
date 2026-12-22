@@ -2417,12 +2417,12 @@ mod ts_lowering_tests {
     }
 
     fn grammar(tokens: Vec<CoreTokenSpec>, nonterms: Vec<(&str, Vec<CoreGrammarRule>)>) -> CoreGrammar {
-        CoreGrammar {
-            name: "Lowered".to_owned(),
-            source_kind: GrammarSourceKind::Str,
-            ast_ty: "Ast".to_owned(),
+        CoreGrammar::with_fresh_cache(
+            "Lowered".to_owned(),
+            GrammarSourceKind::Str,
+            "Ast".to_owned(),
             tokens,
-            nonterms: nonterms
+            nonterms
                 .into_iter()
                 .map(|(name, rules)| CoreNonTerm {
                     name: name.to_owned(),
@@ -2431,11 +2431,10 @@ mod ts_lowering_tests {
                     rules,
                 })
                 .collect(),
-            token_dfas: BTreeMap::new(),
-            lr_table: None,
-            format: None,
-            runtime_cache: Default::default(),
-        }
+            BTreeMap::new(),
+            None,
+            None,
+        )
     }
 
     #[test]
