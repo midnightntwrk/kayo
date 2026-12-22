@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use kayo_bundle::{
     ColdProvenanceTable, CompiledBundle, NodeOrigin, SentenceProvenance, StageTimer, TelemetrySink,
@@ -35,7 +36,7 @@ use crate::outer::{
 };
 use crate::sort_dag::{SortDag, SortId};
 use crate::span::NoSpan;
-use crate::{CompileOptions, FrontendError};
+use crate::{CompileOptions, CompileProfile, FrontendError, KBackend};
 
 const RULE_GRAMMAR_MODULE: &str = "$KAYO-RULE-GRAMMAR";
 const RULE_ROOT_SORT: &str = "$KRuleRoot";
@@ -57,6 +58,7 @@ const CONTAINER_LABEL_PREFIX: &str = "$kcontainer:";
 const CELLBAG_ITEM_PREFIX: &str = "$kcellbag_item:";
 const CELLBAG_DOTS_PREFIX: &str = "$kcellbag_dots:";
 const CELLBAG_SEQ_PREFIX: &str = "$kcellbag_seq:";
+const KREWRITE_LABEL_PREFIX: &str = "$krewrite:";
 
 /// An in-memory `.k` source buffer paired with its logical or filesystem path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +97,71 @@ pub enum RuleKind {
     Claim,
 }
 
+/// Single source of truth for how a lowered sentence participates in `[owise]` semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RuleRole {
+    /// Ordinary `\rewrites` transition.
+    Rewrite,
+    /// Executable function equation; `owise` marks the fallback equation.
+    Equation {
+        /// `true` when the equation carries `[owise]`.
+        owise: bool,
+    },
+    /// `[anywhere]` equation competing with ordinary equations of the same head.
+    Anywhere,
+    /// `[simplification]` lemma, never an `[owise]` competitor.
+    Simplification,
+    /// `[non-executable]` equation, never an `[owise]` competitor.
+    NonExecutable,
+    /// Configuration template or `[initializer]` rule.
+    Initializer,
+    /// Verification claim.
+    Claim,
+    /// Macro expansion rule.
+    Macro,
+    /// Evaluation context.
+    Context,
+}
+
+impl RuleRole {
+    /// Derives the role from a [`RuleKind`] and the rule's attribute flags.
+    #[must_use]
+    pub const fn classify(kind: RuleKind, flags: RuleGlobalFlags) -> Self {
+        match kind {
+            RuleKind::Rewrite => Self::Rewrite,
+            RuleKind::Macro => Self::Macro,
+            RuleKind::Initializer => Self::Initializer,
+            RuleKind::Context => Self::Context,
+            RuleKind::Claim => Self::Claim,
+            RuleKind::FunctionEquation => {
+                if flags.is_simplification() {
+                    Self::Simplification
+                } else if flags.is_non_executable() {
+                    Self::NonExecutable
+                } else if flags.is_anywhere() {
+                    Self::Anywhere
+                } else {
+                    Self::Equation {
+                        owise: flags.is_owise(),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns `true` when this equation must be negated in sibling `[owise]` premises.
+    #[must_use]
+    pub const fn is_owise_competitor(self) -> bool {
+        matches!(self, Self::Equation { owise: false } | Self::Anywhere)
+    }
+
+    /// Returns `true` for the `[owise]` fallback equation itself.
+    #[must_use]
+    pub const fn is_owise_fallback(self) -> bool {
+        matches!(self, Self::Equation { owise: true })
+    }
+}
+
 /// Compact bitmask tracking rule attributes with global compilation or soundness impact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RuleGlobalFlags(u32);
@@ -128,6 +195,14 @@ impl RuleGlobalFlags {
     pub const OWISE: u32 = 1 << 12;
     /// Explicit partiality or withdrawn property marker (`[partial]`, `[non-total]`, etc.).
     pub const WITHDRAWN_PROPERTY_MARKER: u32 = 1 << 13;
+    /// Non-executable equation attribute (`[non-executable]`).
+    pub const NON_EXECUTABLE: u32 = 1 << 14;
+
+    /// Returns `true` if `[non-executable]` is set.
+    #[must_use]
+    pub const fn is_non_executable(self) -> bool {
+        self.contains(Self::NON_EXECUTABLE)
+    }
 
     /// Returns an empty flag set.
     #[must_use]
@@ -165,6 +240,7 @@ impl RuleGlobalFlags {
                 "withConfig" | "#withConfig" => flags.set(Self::WITH_CONFIG),
                 "initializer" => flags.set(Self::INITIALIZER),
                 "owise" => flags.set(Self::OWISE),
+                "non-executable" => flags.set(Self::NON_EXECUTABLE),
                 "partial" | "non-total" | "non-functional" | "non-injective" => {
                     flags.set(Self::WITHDRAWN_PROPERTY_MARKER);
                 }
@@ -325,6 +401,7 @@ pub struct LoweredDefinition {
     pub(crate) competitors_by_head: FxHashMap<String, Vec<usize>>,
     pub(crate) sentence_to_rule: FxHashMap<u32, usize>,
     pub(crate) main_module_index: usize,
+    pub(crate) module_grammars: ModuleGrammarViews,
 }
 
 #[derive(Clone, Debug)]
@@ -413,6 +490,7 @@ pub(crate) struct LoweringContext {
     pub(crate) user_sorts: FxHashSet<String>,
     pub(crate) referenced_backticks: FxHashSet<String>,
     pub(crate) source_locations: Vec<SourceLocationTable>,
+    pub(crate) profile: CompileProfile,
 }
 
 #[derive(Clone, Debug)]
@@ -464,6 +542,8 @@ pub(crate) struct RuleLoweringRecord {
     pub(crate) label: Option<String>,
     pub(crate) bubble_kind: BubbleKind,
     pub(crate) kind: RuleKind,
+    pub(crate) role: RuleRole,
+    pub(crate) grammar_slot: u32,
     pub(crate) is_otherwise: bool,
     pub(crate) head_symbol: Option<String>,
     pub(crate) global_attributes: RuleGlobalFlags,
@@ -476,6 +556,8 @@ pub(crate) struct RuleLoweringRecord {
 
 struct BubbleWorkItem {
     file_index: u32,
+    module_slot: usize,
+    grammar_slot: u32,
     bubble: RuleBubble,
 }
 
@@ -584,7 +666,21 @@ pub fn lower_modules_parallel(
     options: &CompileOptions,
     telemetry: &dyn TelemetrySink,
 ) -> Result<LoweredDefinition, FrontendError> {
-    let parsed_sources = parse_and_resolve_sources(sources, options, telemetry)?;
+    lower_modules_parallel_with_profile(sources, options, CompileProfile::default(), telemetry)
+}
+
+/// Runs [`lower_modules_parallel`] under an explicit Reference-K compliance [`CompileProfile`].
+///
+/// # Errors
+/// Returns [`FrontendError::Parse`], [`FrontendError::Lowering`], [`FrontendError::Io`], or
+/// [`FrontendError::Bundle`] if any stage fails.
+pub fn lower_modules_parallel_with_profile(
+    sources: &[SourceFile],
+    options: &CompileOptions,
+    profile: CompileProfile,
+    telemetry: &dyn TelemetrySink,
+) -> Result<LoweredDefinition, FrontendError> {
+    let parsed_sources = parse_and_resolve_sources(sources, options, profile, telemetry)?;
 
     let mut cold_provenance = ColdProvenanceTable::new();
     let mut source_digests = Vec::with_capacity(parsed_sources.len());
@@ -614,10 +710,10 @@ pub fn lower_modules_parallel(
         }
     }
 
-    let visible = collect_visible_outer_modules(&all_modules, &options.main_module)?;
+    let visible = collect_visible_outer_modules(&all_modules, &options.main_module, profile)?;
     let syntax_modules = if let Some(syn_name) = &options.syntax_module {
         if all_modules.iter().any(|m| m.module.name == *syn_name) {
-            collect_visible_outer_modules(&all_modules, syn_name)?
+            collect_visible_outer_modules(&all_modules, syn_name, profile)?
         } else {
             visible.clone()
         }
@@ -626,13 +722,21 @@ pub fn lower_modules_parallel(
     };
     drop(all_modules);
 
-    let bubbles = collect_rule_bubbles(&visible);
+    let mut bubbles = collect_rule_bubbles(&visible);
     let decl_build = {
         let _timer = StageTimer::start(telemetry, "frontend.build_grammar")
             .with_count(u64::try_from(visible.len()).unwrap_or(u64::MAX));
-        build_declarations_and_grammar(&visible, &syntax_modules, &bubbles, source_locations)?
+        build_declarations_and_grammar(
+            &visible,
+            &syntax_modules,
+            &bubbles,
+            source_locations,
+            profile,
+        )?
     };
     drop(syntax_modules);
+    let module_grammars =
+        assign_module_grammar_views(&visible, &mut bubbles, &decl_build.grammar)?;
 
     let base_sentence_index = u32::try_from(decl_build.decl_sentences.len())
         .map_err(|_| FrontendError::Lowering("declaration count exceeds u32::MAX".to_owned()))?;
@@ -644,6 +748,7 @@ pub fn lower_modules_parallel(
             &bubbles,
             base_sentence_index,
             &decl_build.grammar,
+            &module_grammars,
             &decl_build.lexer,
             &decl_build.context,
         )?
@@ -660,6 +765,7 @@ pub fn lower_modules_parallel(
         cold_provenance,
         source_digests,
         visible,
+        module_grammars,
     )
 }
 
@@ -674,6 +780,7 @@ fn finalize_lowered_definition(
     mut cold_provenance: ColdProvenanceTable,
     source_digests: Vec<(String, ContentDigest)>,
     visible: Vec<IndexedModule>,
+    module_grammars: ModuleGrammarViews,
 ) -> Result<LoweredDefinition, FrontendError> {
     let mut extra_decls = Vec::new();
     let mut extra_axioms = Vec::new();
@@ -781,6 +888,7 @@ fn finalize_lowered_definition(
         competitors_by_head,
         sentence_to_rule,
         main_module_index,
+        module_grammars,
     })
 }
 
@@ -794,6 +902,7 @@ fn validate_emitted_definition(definition: &Definition) -> Result<(), FrontendEr
 fn parse_and_resolve_sources(
     sources: &[SourceFile],
     options: &CompileOptions,
+    profile: CompileProfile,
     telemetry: &dyn TelemetrySink,
 ) -> Result<Vec<ParsedSourceFile>, FrontendError> {
     let _timer = StageTimer::start(telemetry, "frontend.parse_outer")
@@ -863,6 +972,7 @@ fn parse_and_resolve_sources(
         &mut known_names,
         &mut loaded_builtins,
         options,
+        profile,
     )?;
 
     let mut parsed_files = Vec::with_capacity(expanded.len());
@@ -883,6 +993,10 @@ fn parse_and_resolve_sources(
     Ok(parsed_files)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads the shared requires-closure state alongside compile options and profile"
+)]
 fn resolve_missing_builtin_modules(
     cursor: &mut usize,
     expanded: &mut Vec<SourceFile>,
@@ -891,12 +1005,14 @@ fn resolve_missing_builtin_modules(
     known_names: &mut FxHashSet<String>,
     loaded_builtins: &mut FxHashSet<&'static str>,
     options: &CompileOptions,
+    profile: CompileProfile,
 ) -> Result<(), FrontendError> {
     loop {
         let missing = collect_missing_imported_modules(
             outers,
             &options.main_module,
             options.syntax_module.as_deref(),
+            profile,
         );
         if missing.is_empty() {
             break;
@@ -1041,6 +1157,7 @@ fn collect_missing_imported_modules(
     outers: &[OuterFile],
     main_module: &str,
     syntax_module: Option<&str>,
+    profile: CompileProfile,
 ) -> Vec<String> {
     let mut by_name: FxHashMap<&str, &OuterModule> = FxHashMap::default();
     for outer in outers {
@@ -1053,7 +1170,7 @@ fn collect_missing_imported_modules(
     let mut queue: VecDeque<&str> = VecDeque::new();
     let mut missing: Vec<String> = Vec::new();
     let mut missing_seen: FxHashSet<&str> = FxHashSet::default();
-    let mut has_configuration = false;
+    let mut has_configuration = profile.default_configuration;
 
     queue.push_back(main_module);
     if let Some(syn) = syntax_module {
@@ -1066,7 +1183,7 @@ fn collect_missing_imported_modules(
                 continue;
             }
             if let Some(&module) = by_name.get(name) {
-                if is_excluded_semantic_module(module) {
+                if is_excluded_semantic_module(module, profile.backend) {
                     continue;
                 }
                 has_configuration |= module_has_configuration(module);
@@ -1102,12 +1219,12 @@ fn is_implicit_auto_module(name: &str) -> bool {
     name == "AUTO-INCLUDED-MODULE-SYNTAX"
 }
 
-fn is_excluded_semantic_module(module: &OuterModule) -> bool {
-    let has_symbolic_or_haskell = module
-        .attributes
-        .iter()
-        .any(|attr| matches!(attr.key.as_str(), "symbolic" | "haskell"));
-    if !has_symbolic_or_haskell {
+fn is_excluded_semantic_module(module: &OuterModule, backend: KBackend) -> bool {
+    let excluded_by_backend = module.attributes.iter().any(|attr| match backend {
+        KBackend::Concrete => matches!(attr.key.as_str(), "symbolic" | "haskell"),
+        KBackend::Haskell => attr.key == "concrete",
+    });
+    if !excluded_by_backend {
         return false;
     }
     // Retain purely declarative hooked-syntax modules such as `BYTES-STRING-ENCODE`.
@@ -1174,6 +1291,7 @@ fn normalize_path(path: &Path) -> PathBuf {
 fn collect_visible_outer_modules(
     all_modules: &[IndexedModule],
     main_module: &str,
+    profile: CompileProfile,
 ) -> Result<Vec<IndexedModule>, FrontendError> {
     let mut by_name: FxHashMap<&str, &IndexedModule> = FxHashMap::default();
     for indexed in all_modules {
@@ -1188,7 +1306,7 @@ fn collect_visible_outer_modules(
     let mut visited: FxHashSet<&str> = FxHashSet::default();
     let mut queue: VecDeque<&IndexedModule> = VecDeque::new();
     let mut ordered: Vec<IndexedModule> = Vec::new();
-    let mut has_configuration = false;
+    let mut has_configuration = profile.default_configuration;
 
     visited.insert(root.module.name.as_str());
     queue.push_back(root);
@@ -1214,7 +1332,7 @@ fn collect_visible_outer_modules(
                         imp.module, current.module.name
                     )));
                 };
-                if is_excluded_semantic_module(&target.module) {
+                if is_excluded_semantic_module(&target.module, profile.backend) {
                     continue;
                 }
                 visited.insert(target.module.name.as_str());
@@ -1228,7 +1346,7 @@ fn collect_visible_outer_modules(
                         .to_owned(),
                 ));
             };
-            if is_excluded_semantic_module(&map_module.module) {
+            if is_excluded_semantic_module(&map_module.module, profile.backend) {
                 break;
             }
             visited.insert(map_module.module.name.as_str());
@@ -1243,17 +1361,114 @@ fn collect_visible_outer_modules(
 
 fn collect_rule_bubbles(visible: &[IndexedModule]) -> Vec<BubbleWorkItem> {
     let mut bubbles = Vec::new();
-    for indexed in visible {
+    for (module_slot, indexed) in visible.iter().enumerate() {
         for sentence in &indexed.module.sentences {
             if let OuterSentence::Bubble(bubble) = sentence {
                 bubbles.push(BubbleWorkItem {
                     file_index: indexed.file_index,
+                    module_slot,
+                    grammar_slot: 0,
                     bubble: bubble.clone(),
                 });
             }
         }
     }
     bubbles
+}
+
+const ALWAYS_VISIBLE_GRAMMAR_MODULES: [&str; 2] = [RULE_GRAMMAR_MODULE, PARAM_SYNTAX_MODULE];
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModuleGrammarViews {
+    restricted: Vec<Arc<Grammar>>,
+}
+
+impl ModuleGrammarViews {
+    pub(crate) fn resolve<'g>(&'g self, flat: &'g Grammar, slot: u32) -> &'g Grammar {
+        if slot == 0 {
+            return flat;
+        }
+        self.restricted
+            .get(slot as usize - 1)
+            .map_or(flat, |view| &**view)
+    }
+}
+
+fn module_rule_grammar_closure<'a>(
+    by_name: &FxHashMap<&'a str, &'a OuterModule>,
+    root: &'a OuterModule,
+) -> BTreeSet<&'a str> {
+    let mut closure: BTreeSet<&'a str> = BTreeSet::new();
+    let mut queue: VecDeque<(&'a OuterModule, bool)> = VecDeque::new();
+    closure.insert(root.name.as_str());
+    queue.push_back((root, true));
+    while let Some((module, is_root)) = queue.pop_front() {
+        let implicit_map = module_has_configuration(module).then_some("MAP");
+        let imported = module
+            .imports
+            .iter()
+            .filter(|imp| is_root || imp.public)
+            .map(|imp| imp.module.as_str())
+            .chain(implicit_map);
+        for name in imported {
+            let Some(&target) = by_name.get(name) else {
+                continue;
+            };
+            if closure.insert(target.name.as_str()) {
+                queue.push_back((target, false));
+            }
+        }
+    }
+    closure
+}
+
+fn assign_module_grammar_views(
+    visible: &[IndexedModule],
+    bubbles: &mut [BubbleWorkItem],
+    flat_grammar: &Grammar,
+) -> Result<ModuleGrammarViews, FrontendError> {
+    let by_name: FxHashMap<&str, &OuterModule> = visible
+        .iter()
+        .map(|m| (m.module.name.as_str(), &m.module))
+        .collect();
+    let mut views = ModuleGrammarViews::default();
+    let mut slot_by_digest: FxHashMap<ContentDigest, u32> = FxHashMap::default();
+    let mut slot_by_module: FxHashMap<usize, u32> = FxHashMap::default();
+    for item in bubbles.iter_mut() {
+        if let Some(&slot) = slot_by_module.get(&item.module_slot) {
+            item.grammar_slot = slot;
+            continue;
+        }
+        let root = &visible[item.module_slot].module;
+        let closure = module_rule_grammar_closure(&by_name, root);
+        let mut digest_input = String::new();
+        for name in &closure {
+            digest_input.push_str(name);
+            digest_input.push('\n');
+        }
+        let digest = digest_bytes(digest_input.as_bytes());
+        let slot = if let Some(&slot) = slot_by_digest.get(&digest) {
+            slot
+        } else {
+            let mut visible_names: FxHashSet<&str> = closure.iter().copied().collect();
+            visible_names.extend(ALWAYS_VISIBLE_GRAMMAR_MODULES);
+            let slot = if flat_grammar.all_productions_visible_in(&visible_names) {
+                0
+            } else {
+                views
+                    .restricted
+                    .push(Arc::new(flat_grammar.restricted_to_modules(&visible_names)));
+                u32::try_from(views.restricted.len()).map_err(|_| {
+                    FrontendError::Lowering("module grammar count exceeds u32::MAX".to_owned())
+                })?
+            };
+            slot_by_digest.insert(digest, slot);
+            slot
+        };
+        slot_by_module.insert(item.module_slot, slot);
+        item.grammar_slot = slot;
+    }
+    Ok(views)
 }
 
 #[derive(Clone, Debug)]
@@ -1588,6 +1803,7 @@ fn prepare_augmented_modules(
     visible: &[IndexedModule],
     syntax_modules: &[IndexedModule],
     bubbles: &[BubbleWorkItem],
+    profile: CompileProfile,
 ) -> Result<Box<PreparedAugmentedGrammar>, FrontendError> {
     let sort_synonyms = collect_sort_synonyms(visible);
     let mut sort_meta = collect_sort_metadata(visible, &sort_synonyms);
@@ -1607,6 +1823,7 @@ fn prepare_augmented_modules(
         &user_outer_modules,
         &sort_meta,
         has_ite,
+        profile.default_configuration,
     )?;
     let config_cells: Vec<String> = config_tree
         .as_ref()
@@ -1664,8 +1881,9 @@ fn build_declarations_and_grammar(
     syntax_modules: &[IndexedModule],
     bubbles: &[BubbleWorkItem],
     source_locations: Vec<SourceLocationTable>,
+    profile: CompileProfile,
 ) -> Result<Box<DeclarationBuild>, FrontendError> {
-    let prepared = prepare_augmented_modules(visible, syntax_modules, bubbles)?;
+    let prepared = prepare_augmented_modules(visible, syntax_modules, bubbles, profile)?;
     let PreparedAugmentedGrammar {
         augmented_modules,
         param_expansion,
@@ -1712,12 +1930,17 @@ fn build_declarations_and_grammar(
         user_sorts: user_sort_set,
         referenced_backticks,
         source_locations,
+        profile,
     };
 
     if let Some(tree) = &context.config_tree {
-        emit_leaf_config_initializers(&mut decl_sentences, &tree.root, &grammar, &lexer, &context);
+        emit_leaf_config_initializers(&mut decl_sentences, &tree.root, &grammar, &lexer, &context)?;
+        assert_unique_cell_initializers(&decl_sentences, tree)?;
     }
     emit_sort_predicate_and_projection_axioms(&mut decl_sentences, &grammar, &user_sort_names);
+    if profile.constructor_axioms {
+        emit_constructor_axioms(&mut decl_sentences);
+    }
 
     Ok(Box::new(DeclarationBuild {
         grammar,
@@ -2439,6 +2662,11 @@ const fn is_xml_tag_char(b: u8) -> bool {
 }
 
 fn parse_xml_cell_elements(src: &str) -> Option<Vec<(String, String)>> {
+    parse_xml_cell_elements_with_attrs(src)
+        .map(|cells| cells.into_iter().map(|(name, _, body)| (name, body)).collect())
+}
+
+fn parse_xml_cell_elements_with_attrs(src: &str) -> Option<Vec<(String, String, String)>> {
     let bytes = src.as_bytes();
     let mut idx = 0_usize;
     let mut cells = Vec::new();
@@ -2482,7 +2710,8 @@ fn parse_xml_cell_elements(src: &str) -> Option<Vec<(String, String)>> {
         }
         let body_start = open_close + 1;
         let (cs, ce) = find_matching_xml_close(src, body_start, &tag_name)?;
-        cells.push((tag_name, src[body_start..cs].trim().to_owned()));
+        let attrs = src[tag_end..open_close].to_owned();
+        cells.push((tag_name, attrs, src[body_start..cs].trim().to_owned()));
         idx = ce;
     }
     (!cells.is_empty()).then_some(cells)
@@ -2750,33 +2979,43 @@ fn build_config_cell(
     name: String,
     body: String,
     inferrer: &mut LeafInitSortInferrer<'_>,
-) -> ConfigCell {
+) -> Result<ConfigCell, FrontendError> {
     let sort_name = cell_sort_name(&name);
     if let Some(child_pairs) = parse_xml_cell_elements(&body) {
         let children: Vec<ConfigCell> = child_pairs
             .into_iter()
             .map(|(cname, cbody)| build_config_cell(cname, cbody, inferrer))
-            .collect();
+            .collect::<Result<_, _>>()?;
         let has_config_var = children.iter().any(|c| c.has_config_var);
-        ConfigCell {
+        return Ok(ConfigCell {
             name,
             sort_name,
             kind: ConfigCellKind::Container { children },
             has_config_var,
-        }
-    } else {
-        let content_sort_name = inferrer.infer(&name, &body);
-        let has_config_var = contains_config_var(&body);
-        ConfigCell {
-            name,
-            sort_name,
-            kind: ConfigCellKind::Leaf {
-                init_expr: body,
-                content_sort_name,
-            },
-            has_config_var,
-        }
+        });
     }
+    let bytes = body.trim_start().as_bytes();
+    if bytes.first() == Some(&b'<') && bytes.get(1).is_some_and(u8::is_ascii_alphabetic) {
+        return Err(FrontendError::Lowering(format!(
+            "malformed configuration cell `<{name}>`: nested XML cells are not well-formed"
+        )));
+    }
+    if body.trim().is_empty() {
+        return Err(FrontendError::Lowering(format!(
+            "configuration cell `<{name}>` has an empty initializer"
+        )));
+    }
+    let content_sort_name = inferrer.infer(&name, &body);
+    let has_config_var = contains_config_var(&body);
+    Ok(ConfigCell {
+        name,
+        sort_name,
+        kind: ConfigCellKind::Leaf {
+            init_expr: body,
+            content_sort_name,
+        },
+        has_config_var,
+    })
 }
 
 fn register_config_cell_meta(
@@ -2815,24 +3054,35 @@ fn parse_configuration_tree(
     user_outer_modules: &[OuterModule],
     sort_meta: &BTreeMap<String, SortDeclMeta>,
     has_ite: bool,
+    default_configuration: bool,
 ) -> Result<Option<ConfigTree>, FrontendError> {
-    let Some(config_bubble) = bubbles
+    let mut config_bubbles = bubbles
         .iter()
-        .find(|b| b.bubble.kind == BubbleKind::Configuration)
-    else {
-        return Ok(None);
+        .filter(|b| b.bubble.kind == BubbleKind::Configuration);
+    let stripped = match (config_bubbles.next(), config_bubbles.next()) {
+        (Some(_), Some(_)) => {
+            return Err(FrontendError::Lowering(
+                "multiple `configuration` declarations are not supported (kayo-k-frontend fails closed)"
+                    .to_owned(),
+            ));
+        }
+        (Some(config_bubble), None) => strip_k_comments(&config_bubble.bubble.body),
+        (None, _) if default_configuration => DEFAULT_CONFIGURATION_BODY.to_owned(),
+        (None, _) => return Ok(None),
     };
-    let stripped = strip_k_comments(&config_bubble.bubble.body);
     reject_unsupported_configuration_xml_attrs(stripped.trim())?;
     let Some(top_cells) = parse_xml_cell_elements(stripped.trim()) else {
-        return Ok(None);
+        return Err(FrontendError::Lowering(format!(
+            "malformed `configuration` declaration: expected well-formed XML cells, found `{}`",
+            stripped.trim()
+        )));
     };
     let mut inferrer =
         LeafInitSortInferrer::new(base_grammar, user_outer_modules, sort_meta, has_ite);
     let mut user_children: Vec<ConfigCell> = top_cells
         .into_iter()
         .map(|(name, body)| build_config_cell(name, body, &mut inferrer))
-        .collect();
+        .collect::<Result<_, _>>()?;
     if base_grammar.sort_dag.get("Int").is_some() {
         user_children.push(ConfigCell {
             name: "generatedCounter".to_owned(),
@@ -2863,63 +3113,79 @@ fn parse_configuration_tree(
     }))
 }
 
-fn reject_unsupported_configuration_xml_attrs(src: &str) -> Result<(), FrontendError> {
-    let bytes = src.as_bytes();
-    let mut i = 0_usize;
-    let mut in_str = false;
-    while i < bytes.len() {
-        if in_str {
-            if bytes[i] == b'\\' {
-                i = (i + 2).min(bytes.len());
-                continue;
-            }
-            if bytes[i] == b'"' {
-                in_str = false;
-            }
-            i += 1;
-            continue;
+const DEFAULT_CONFIGURATION_BODY: &str = "<k> $PGM:K </k>";
+const SUPPORTED_CONFIGURATION_XML_ATTRS: [&str; 2] = ["color", "colors"];
+
+fn parse_configuration_xml_attr_keys<'s>(
+    tag_name: &str,
+    attrs: &'s str,
+) -> Result<Vec<&'s str>, FrontendError> {
+    let malformed = || {
+        FrontendError::Lowering(format!(
+            "malformed attribute list `{}` on configuration cell `<{tag_name}>`",
+            attrs.trim()
+        ))
+    };
+    let bytes = attrs.as_bytes();
+    let mut keys = Vec::new();
+    let mut idx = 0_usize;
+    loop {
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
         }
-        if bytes[i] == b'"' {
-            in_str = true;
-            i += 1;
-            continue;
+        if idx >= bytes.len() {
+            return Ok(keys);
         }
-        if bytes[i] == b'<' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
-            let tag_start = i + 1;
-            let mut tag_end = tag_start;
-            while tag_end < bytes.len() && is_xml_tag_char(bytes[tag_end]) {
-                tag_end += 1;
-            }
-            let tag_name = &src[tag_start..tag_end];
-            let mut close = tag_end;
-            let mut attr_in_str = false;
-            while close < bytes.len() {
-                let b = bytes[close];
-                if attr_in_str {
-                    if b == b'\\' {
-                        close = (close + 2).min(bytes.len());
-                        continue;
-                    }
-                    if b == b'"' {
-                        attr_in_str = false;
-                    }
-                } else if b == b'"' {
-                    attr_in_str = true;
-                } else if b == b'>' {
+        let key_start = idx;
+        while idx < bytes.len() && is_xml_tag_char(bytes[idx]) {
+            idx += 1;
+        }
+        if idx == key_start {
+            return Err(malformed());
+        }
+        let key = &attrs[key_start..idx];
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if bytes.get(idx) != Some(&b'=') {
+            return Err(malformed());
+        }
+        idx += 1;
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if bytes.get(idx) != Some(&b'"') {
+            return Err(malformed());
+        }
+        idx += 1;
+        loop {
+            match bytes.get(idx) {
+                None => return Err(malformed()),
+                Some(b'\\') => idx += 2,
+                Some(b'"') => {
+                    idx += 1;
                     break;
                 }
-                close += 1;
+                Some(_) => idx += 1,
             }
-            let attrs = &src[tag_end..close.min(bytes.len())];
-            if attrs.contains("multiplicity") {
+        }
+        keys.push(key);
+    }
+}
+
+fn reject_unsupported_configuration_xml_attrs(src: &str) -> Result<(), FrontendError> {
+    let Some(cells) = parse_xml_cell_elements_with_attrs(src) else {
+        return Ok(());
+    };
+    for (tag_name, attrs, body) in cells {
+        for key in parse_configuration_xml_attr_keys(&tag_name, &attrs)? {
+            if !SUPPORTED_CONFIGURATION_XML_ATTRS.contains(&key) {
                 return Err(FrontendError::Lowering(format!(
-                    "unsupported K configuration cell attribute `multiplicity` on `<{tag_name}>` (kayo-k-frontend fails closed)"
+                    "unsupported K configuration cell attribute `{key}` on `<{tag_name}>` (kayo-k-frontend fails closed)"
                 )));
             }
-            i = close.saturating_add(1);
-            continue;
         }
-        i += 1;
+        reject_unsupported_configuration_xml_attrs(&body)?;
     }
     Ok(())
 }
@@ -2990,6 +3256,7 @@ fn build_rule_syntax_module(
         push_ite_syntax(&mut sentences, user_sort_names);
     }
     push_variable_syntax(&mut sentences, user_sort_names);
+    push_krewrite_syntax(&mut sentences, user_sort_names);
     push_cell_syntax(&mut sentences, config_cells, config_tree);
     push_rule_root_syntax(&mut sentences, user_sort_dag, user_sort_names);
 
@@ -3715,6 +3982,53 @@ fn push_ite_syntax(sentences: &mut Vec<OuterSentence>, user_sort_names: &[String
     }
 }
 
+fn variable_token_precedence() -> OuterAttribute {
+    OuterAttribute {
+        key: "prec".to_owned(),
+        value: Some("1".to_owned()),
+    }
+}
+
+fn push_krewrite_syntax(sentences: &mut Vec<OuterSentence>, user_sort_names: &[String]) {
+    for sort_name in user_sort_names {
+        if sort_name.contains('{') {
+            continue;
+        }
+        let operand = || SyntaxItem::NonTerminal {
+            name: None,
+            sort: SortRef::simple(sort_name.clone()),
+        };
+        sentences.push(OuterSentence::Syntax(SyntaxDecl {
+            name: None,
+            params: Vec::new(),
+            sort: SortRef::simple(sort_name.clone()),
+            body: SyntaxBody::Productions(vec![PriorityBlock {
+                associativity: Associativity::Unspecified,
+                productions: vec![SyntaxProduction {
+                    items: vec![
+                        operand(),
+                        SyntaxItem::Terminal("=>".to_owned()),
+                        operand(),
+                    ],
+                    attributes: vec![
+                        OuterAttribute {
+                            key: "klabel".to_owned(),
+                            value: Some(format!("{KREWRITE_LABEL_PREFIX}{sort_name}")),
+                        },
+                        OuterAttribute {
+                            key: "non-assoc".to_owned(),
+                            value: None,
+                        },
+                    ],
+                    span: Span::default(),
+                }],
+                span: Span::default(),
+            }]),
+            span: Span::default(),
+        }));
+    }
+}
+
 fn push_variable_syntax(sentences: &mut Vec<OuterSentence>, user_sort_names: &[String]) {
     sentences.push(OuterSentence::Syntax(SyntaxDecl {
         name: None,
@@ -3736,6 +4050,7 @@ fn push_variable_syntax(sentences: &mut Vec<OuterSentence>, user_sort_names: &[S
                         key: "klabel".to_owned(),
                         value: Some("$kvar_name".to_owned()),
                     },
+                    variable_token_precedence(),
                 ],
                 span: Span::default(),
             }],
@@ -3759,6 +4074,7 @@ fn push_variable_syntax(sentences: &mut Vec<OuterSentence>, user_sort_names: &[S
                     key: "klabel".to_owned(),
                     value: Some(format!("{TYPED_VAR_LABEL_PREFIX}{sort_name}")),
                 },
+                variable_token_precedence(),
             ],
             span: Span::default(),
         };
@@ -4119,6 +4435,232 @@ fn emit_subsort_axioms(
                 attributes: Attributes(vec![subsort_attr]),
             });
         }
+    }
+}
+
+struct AxiomSymbol {
+    symbol: Identifier,
+    sort_vars: Box<[Identifier]>,
+    arg_sorts: Box<[Sort]>,
+    result_sort: Sort,
+}
+
+impl AxiomSymbol {
+    fn apply(&self, prefix: &str) -> Pattern {
+        Pattern::Application {
+            symbol: self.symbol.clone(),
+            sort_args: self.sort_vars.iter().cloned().map(Sort::Variable).collect(),
+            args: self
+                .arg_sorts
+                .iter()
+                .enumerate()
+                .map(|(index, sort)| Pattern::ElementVariable {
+                    name: Identifier::new(format!("{prefix}{index}")),
+                    sort: sort.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn bind_arguments(&self, prefix: &str, sort: &Sort, body: Pattern) -> Pattern {
+        self.arg_sorts
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(body, |body, (index, arg_sort)| Pattern::Exists {
+                sort: sort.clone(),
+                variable: Box::new(Variable::element(
+                    format!("{prefix}{index}"),
+                    arg_sort.clone(),
+                )),
+                body: Box::new(body),
+            })
+    }
+}
+
+fn emit_constructor_axioms(sentences: &mut Vec<Sentence>) {
+    let mut functional: Vec<AxiomSymbol> = Vec::new();
+    let mut constructors: Vec<AxiomSymbol> = Vec::new();
+    let mut plain_sorts: Vec<Sort> = Vec::new();
+    let mut subsorts_by_super: FxHashMap<Sort, Vec<Sort>> = FxHashMap::default();
+    for sentence in sentences.iter() {
+        match sentence {
+            Sentence::SymbolDecl {
+                symbol,
+                sort_vars,
+                arg_sorts,
+                result_sort,
+                attributes,
+            }
+            | Sentence::HookedSymbolDecl {
+                symbol,
+                sort_vars,
+                arg_sorts,
+                result_sort,
+                attributes,
+            } => {
+                let entry = || AxiomSymbol {
+                    symbol: symbol.clone(),
+                    sort_vars: sort_vars.clone(),
+                    arg_sorts: arg_sorts.clone(),
+                    result_sort: result_sort.clone(),
+                };
+                if attributes.find_by_symbol("functional").is_some()
+                    || attributes.find_by_symbol("total").is_some()
+                {
+                    functional.push(entry());
+                }
+                if matches!(sentence, Sentence::SymbolDecl { .. })
+                    && sort_vars.is_empty()
+                    && attributes.find_by_symbol("constructor").is_some()
+                {
+                    constructors.push(entry());
+                }
+            }
+            Sentence::SortDecl {
+                name,
+                sort_vars,
+                attributes,
+            } if sort_vars.is_empty()
+                && attributes.find_by_symbol("hook").is_none()
+                && attributes.find_by_symbol("token").is_none()
+                && attributes.find_by_symbol("hasDomainValues").is_none() =>
+            {
+                plain_sorts.push(Sort::concrete(name.clone()));
+            }
+            Sentence::Axiom { attributes, .. } => {
+                if let Some(Pattern::Application { sort_args, .. }) =
+                    attributes.find_by_symbol("subsort")
+                    && let [sub, sup] = &**sort_args
+                {
+                    subsorts_by_super
+                        .entry(sup.clone())
+                        .or_default()
+                        .push(sub.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let constructor_attrs = || Attributes(vec![attr_unit("constructor")]);
+    for entry in &functional {
+        let result_var = if entry.sort_vars.iter().any(|var| var.as_str() == "R") {
+            "R0"
+        } else {
+            "R"
+        };
+        let r_sort = Sort::variable(result_var);
+        let mut sort_vars = vec![Identifier::new(result_var)];
+        sort_vars.extend(entry.sort_vars.iter().cloned());
+        sentences.push(Sentence::Axiom {
+            sort_vars: sort_vars.into_boxed_slice(),
+            pattern: Box::new(Pattern::Exists {
+                sort: r_sort.clone(),
+                variable: Box::new(Variable::element("Val", entry.result_sort.clone())),
+                body: Box::new(Pattern::Equals {
+                    operand_sort: Box::new(entry.result_sort.clone()),
+                    result_sort: r_sort,
+                    left: Box::new(Pattern::ElementVariable {
+                        name: Identifier::new("Val"),
+                        sort: entry.result_sort.clone(),
+                    }),
+                    right: Box::new(entry.apply("K")),
+                }),
+            }),
+            attributes: Attributes(vec![attr_unit("functional")]),
+        });
+    }
+
+    for entry in constructors.iter().filter(|entry| !entry.arg_sorts.is_empty()) {
+        let sort = entry.result_sort.clone();
+        let merged_args: Box<[Pattern]> = entry
+            .arg_sorts
+            .iter()
+            .enumerate()
+            .map(|(index, arg_sort)| Pattern::And {
+                sort: arg_sort.clone(),
+                args: Box::new([
+                    Pattern::ElementVariable {
+                        name: Identifier::new(format!("X{index}")),
+                        sort: arg_sort.clone(),
+                    },
+                    Pattern::ElementVariable {
+                        name: Identifier::new(format!("Y{index}")),
+                        sort: arg_sort.clone(),
+                    },
+                ]),
+            })
+            .collect();
+        sentences.push(Sentence::Axiom {
+            sort_vars: Box::new([]),
+            pattern: Box::new(Pattern::Implies {
+                sort: sort.clone(),
+                left: Box::new(Pattern::And {
+                    sort,
+                    args: Box::new([entry.apply("X"), entry.apply("Y")]),
+                }),
+                right: Box::new(Pattern::Application {
+                    symbol: entry.symbol.clone(),
+                    sort_args: Box::new([]),
+                    args: merged_args,
+                }),
+            }),
+            attributes: constructor_attrs(),
+        });
+    }
+
+    for (index, left) in constructors.iter().enumerate() {
+        for right in constructors[index + 1..]
+            .iter()
+            .filter(|right| right.result_sort == left.result_sort)
+        {
+            sentences.push(Sentence::Axiom {
+                sort_vars: Box::new([]),
+                pattern: Box::new(Pattern::Not {
+                    sort: left.result_sort.clone(),
+                    arg: Box::new(Pattern::And {
+                        sort: left.result_sort.clone(),
+                        args: Box::new([left.apply("X"), right.apply("Y")]),
+                    }),
+                }),
+                attributes: constructor_attrs(),
+            });
+        }
+    }
+
+    for sort in &plain_sorts {
+        let mut disjuncts: Vec<Pattern> = constructors
+            .iter()
+            .filter(|entry| entry.result_sort == *sort)
+            .map(|entry| entry.bind_arguments("X", sort, entry.apply("X")))
+            .collect();
+        for sub in subsorts_by_super.get(sort).into_iter().flatten() {
+            disjuncts.push(Pattern::Exists {
+                sort: sort.clone(),
+                variable: Box::new(Variable::element("Val", sub.clone())),
+                body: Box::new(Pattern::Application {
+                    symbol: Identifier::new("inj"),
+                    sort_args: Box::new([sub.clone(), sort.clone()]),
+                    args: Box::new([Pattern::ElementVariable {
+                        name: Identifier::new("Val"),
+                        sort: sub.clone(),
+                    }]),
+                }),
+            });
+        }
+        if disjuncts.is_empty() {
+            continue;
+        }
+        disjuncts.push(Pattern::Bottom { sort: sort.clone() });
+        sentences.push(Sentence::Axiom {
+            sort_vars: Box::new([]),
+            pattern: Box::new(Pattern::Or {
+                sort: sort.clone(),
+                args: disjuncts.into_boxed_slice(),
+            }),
+            attributes: constructor_attrs(),
+        });
     }
 }
 
@@ -4889,10 +5431,57 @@ fn emit_leaf_config_initializers(
     grammar: &Grammar,
     lexer: &Lexer,
     context: &LoweringContext,
-) {
+) -> Result<(), FrontendError> {
     let mut cache = lexer.create_cache();
     let mut token_buf = Vec::new();
-    emit_leaf_config_initializers_rec(sentences, root, grammar, lexer, context, &mut cache, &mut token_buf);
+    emit_leaf_config_initializers_rec(sentences, root, grammar, lexer, context, &mut cache, &mut token_buf)
+}
+
+fn initializer_axiom_head(sentence: &Sentence) -> Option<&str> {
+    let Sentence::Axiom {
+        pattern,
+        attributes,
+        ..
+    } = sentence
+    else {
+        return None;
+    };
+    attributes.find_by_symbol("initializer")?;
+    let Pattern::Implies { right, .. } = pattern.as_ref() else {
+        return None;
+    };
+    let Pattern::Equals { left, .. } = right.as_ref() else {
+        return None;
+    };
+    let Pattern::Application { symbol, .. } = left.as_ref() else {
+        return None;
+    };
+    Some(symbol.as_str())
+}
+
+fn assert_unique_cell_initializers(
+    sentences: &[Sentence],
+    tree: &ConfigTree,
+) -> Result<(), FrontendError> {
+    let mut counts: FxHashMap<&str, usize> = FxHashMap::default();
+    for head in sentences.iter().filter_map(initializer_axiom_head) {
+        *counts.entry(head).or_default() += 1;
+    }
+    for cell_name in &tree.ordered_cells {
+        let Some(meta) = tree.cells_by_name.get(cell_name) else {
+            return Err(FrontendError::Lowering(format!(
+                "configuration cell `<{cell_name}>` is missing from the configuration tree"
+            )));
+        };
+        let init_name = format!("Lblinit{}", meta.sort_name);
+        let found = counts.get(init_name.as_str()).copied().unwrap_or(0);
+        if found != 1 {
+            return Err(FrontendError::Lowering(format!(
+                "configuration cell `<{cell_name}>` must have exactly one `{init_name}` initializer axiom, found {found}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn emit_leaf_config_initializers_rec(
@@ -4903,26 +5492,28 @@ fn emit_leaf_config_initializers_rec(
     context: &LoweringContext,
     cache: &mut LexerCache,
     token_buf: &mut Vec<LexToken>,
-) {
+) -> Result<(), FrontendError> {
     match &cell.kind {
         ConfigCellKind::Container { children } => {
             for child in children {
                 emit_leaf_config_initializers_rec(
                     sentences, child, grammar, lexer, context, cache, token_buf,
-                );
+                )?;
             }
         }
         ConfigCellKind::Leaf {
             init_expr,
             content_sort_name,
         } => {
-            let content_sort_id = grammar
-                .sort_dag
-                .get(content_sort_name)
-                .unwrap_or(context.rule_root_sort);
+            let content_sort_id = grammar.sort_dag.get(content_sort_name).ok_or_else(|| {
+                FrontendError::Lowering(format!(
+                    "configuration cell `<{}>` has unknown content sort `{content_sort_name}`",
+                    cell.name
+                ))
+            })?;
             let (rewritten_expr, config_var_map) = rewrite_config_vars_for_parse(init_expr);
             let mut wildcard_counter = 0_u32;
-            let Ok(term) = parse_and_lower_term(
+            let term = parse_and_lower_term(
                 &rewritten_expr,
                 content_sort_id,
                 grammar,
@@ -4932,9 +5523,14 @@ fn emit_leaf_config_initializers_rec(
                 token_buf,
                 &mut wildcard_counter,
                 None,
-            ) else {
-                return;
-            };
+            )
+            .map_err(|err| {
+                FrontendError::Lowering(format!(
+                    "failed to lower initializer `{}` of configuration cell `<{}>`: {err}",
+                    init_expr.trim(),
+                    cell.name
+                ))
+            })?;
             let aligned = wrap_sort_injection(term.pattern, term.sort_id, content_sort_id, grammar);
             let substituted = substitute_config_var_placeholders(&aligned, &config_var_map, grammar);
             let cell_kore_name = encode_symbol_name(&format!("<{}>", cell.name));
@@ -4953,6 +5549,7 @@ fn emit_leaf_config_initializers_rec(
             ));
         }
     }
+    Ok(())
 }
 
 fn rewrite_config_vars_for_parse(expr: &str) -> (String, FxHashMap<String, (String, String)>) {
@@ -5491,10 +6088,30 @@ fn build_symbol_sentence_with_vars(
 fn lower_bubbles_in_parallel(
     bubbles: &[BubbleWorkItem],
     base_sentence_index: u32,
-    grammar: &Grammar,
+    flat_grammar: &Grammar,
+    views: &ModuleGrammarViews,
     lexer: &Lexer,
     context: &LoweringContext,
 ) -> Result<Vec<RuleLoweringRecord>, FrontendError> {
+    let lower_item = |sentence_index: u32,
+                      item: &BubbleWorkItem,
+                      cache: &mut LexerCache,
+                      token_buf: &mut Vec<LexToken>|
+     -> Result<RuleLoweringRecord, FrontendError> {
+        let grammar = views.resolve(flat_grammar, item.grammar_slot);
+        let mut record = lower_single_bubble(
+            sentence_index,
+            item.file_index,
+            &item.bubble,
+            grammar,
+            lexer,
+            context,
+            cache,
+            token_buf,
+        )?;
+        record.grammar_slot = item.grammar_slot;
+        Ok(record)
+    };
     if bubbles.is_empty() {
         return Ok(Vec::new());
     }
@@ -5513,16 +6130,7 @@ fn lower_bubbles_in_parallel(
                         .ok_or_else(|| {
                             FrontendError::Lowering("sentence index overflow".to_owned())
                         })?;
-                    lower_single_bubble(
-                        sentence_index,
-                        item.file_index,
-                        &item.bubble,
-                        grammar,
-                        lexer,
-                        context,
-                        cache,
-                        token_buf,
-                    )
+                    lower_item(sentence_index, item, cache, token_buf)
                 },
             )
             .collect()
@@ -5542,16 +6150,7 @@ fn lower_bubbles_in_parallel(
                     .ok_or_else(|| {
                         FrontendError::Lowering("sentence index overflow".to_owned())
                     })?;
-                lower_single_bubble(
-                    sentence_index,
-                    item.file_index,
-                    &item.bubble,
-                    grammar,
-                    lexer,
-                    context,
-                    &mut cache,
-                    &mut token_buf,
-                )
+                lower_item(sentence_index, item, &mut cache, &mut token_buf)
             })
             .collect()
     };
@@ -5652,10 +6251,23 @@ pub(crate) fn lower_single_bubble(
 
     let (raw_lhs, raw_rhs) = match split_result {
         Some(pair) => pair,
-        None => split_rewrite_body(&clean_body)?,
+        None => match split_rewrite_body(&clean_body) {
+            Ok(pair) => pair,
+            Err(err) => split_nested_rewrites(
+                clean_body.trim(),
+                context.rule_root_sort,
+                grammar,
+                lexer,
+                cache,
+                token_buf,
+            )
+            .ok()
+            .flatten()
+            .ok_or(err)?,
+        },
     };
-    lower_standard_rewrite_bubble(
-        meta,
+    let record = lower_standard_rewrite_bubble(
+        meta.clone(),
         &raw_lhs,
         &raw_rhs,
         bubble.requires.as_deref(),
@@ -5665,7 +6277,48 @@ pub(crate) fn lower_single_bubble(
         context,
         cache,
         token_buf,
+    )?;
+    let Some(config_tree) = implicit_k_cell_target(&record, &raw_lhs, &raw_rhs, context) else {
+        return Ok(record);
+    };
+    let k_body = format!("{} => {} ...", raw_lhs.trim(), raw_rhs.trim());
+    lower_cell_rewrite_bubble(
+        meta,
+        &[("k".to_owned(), k_body)],
+        bubble.requires.as_deref(),
+        bubble.ensures.as_deref(),
+        config_tree,
+        grammar,
+        lexer,
+        context,
+        cache,
+        token_buf,
     )
+}
+
+fn implicit_k_cell_target<'c>(
+    record: &RuleLoweringRecord,
+    raw_lhs: &str,
+    raw_rhs: &str,
+    context: &'c LoweringContext,
+) -> Option<&'c ConfigTree> {
+    if !context.profile.default_configuration
+        || !matches!(record.kind, RuleKind::Rewrite | RuleKind::Claim)
+        || record.global_attributes.is_initializer()
+    {
+        return None;
+    }
+    let config_tree = context.config_tree.as_ref()?;
+    if !config_tree.cells_by_name.contains_key("k") {
+        return None;
+    }
+    let mentions_cell = |text: &str| {
+        config_tree
+            .ordered_cells
+            .iter()
+            .any(|cell| text.contains(&format!("</{cell}>")))
+    };
+    (!mentions_cell(raw_lhs) && !mentions_cell(raw_rhs)).then_some(config_tree)
 }
 
 #[expect(
@@ -5725,7 +6378,7 @@ fn lower_standard_rewrite_bubble(
         &mut hash_fun_state,
     )?;
 
-    let (common_sort_id, lhs_pat, rhs_pat) = align_rewrite_sorts(
+    let (common_sort_id, mut lhs_pat, mut rhs_pat) = align_rewrite_sorts(
         lhs_term,
         rhs_term,
         grammar,
@@ -5736,7 +6389,7 @@ fn lower_standard_rewrite_bubble(
     )?;
     let common_sort = encode_kore_sort(grammar.sort_dag.name(common_sort_id));
 
-    let req_pat = lower_optional_condition(
+    let mut req_pat = lower_optional_condition(
         requires,
         &enriched_var_sorts,
         &var_sorts,
@@ -5748,7 +6401,7 @@ fn lower_standard_rewrite_bubble(
         &mut wildcard_counter,
         &mut hash_fun_state,
     )?;
-    let ens_pat = lower_optional_condition(
+    let mut ens_pat = lower_optional_condition(
         ensures,
         &enriched_var_sorts,
         &var_sorts,
@@ -5759,6 +6412,15 @@ fn lower_standard_rewrite_bubble(
         token_buf,
         &mut wildcard_counter,
         &mut hash_fun_state,
+    )?;
+    unify_record_parts(
+        &mut lhs_pat,
+        &mut rhs_pat,
+        &mut req_pat,
+        &mut ens_pat,
+        grammar,
+        &meta,
+        context,
     )?;
 
     Ok(classify_and_build_record(
@@ -5772,6 +6434,234 @@ fn lower_standard_rewrite_bubble(
         hash_fun_state.extra_decls,
         hash_fun_state.extra_axioms,
     ))
+}
+
+struct UnifiedVariable {
+    sort: Sort,
+    sort_id: SortId,
+    occurrences: Vec<(Sort, SortId)>,
+}
+
+fn kore_sort_to_sort_id(grammar: &Grammar, sort: &Sort) -> Option<SortId> {
+    grammar.sort_dag.iter_ids().find(|&id| {
+        let name = grammar.sort_dag.name(id);
+        !is_internal_sort_name(name) && encode_kore_sort(name) == *sort
+    })
+}
+
+fn sort_le_for_unification(dag: &SortDag, sub: SortId, sup: SortId) -> bool {
+    if dag.is_subsort(sub, sup) {
+        return true;
+    }
+    dag.name(sup) == "K" && dag.get("KItem").is_some_and(|kitem| dag.is_subsort(sub, kitem))
+}
+
+fn greatest_common_subsorts(dag: &SortDag, sorts: &[SortId]) -> Vec<SortId> {
+    let candidates: Vec<SortId> = dag
+        .iter_ids()
+        .filter(|&cand| {
+            !is_internal_sort_name(dag.name(cand))
+                && sorts.iter().all(|&s| sort_le_for_unification(dag, cand, s))
+        })
+        .collect();
+    candidates
+        .iter()
+        .copied()
+        .filter(|&cand| {
+            !candidates
+                .iter()
+                .any(|&other| other != cand && sort_le_for_unification(dag, cand, other))
+        })
+        .collect()
+}
+
+fn collect_free_variable_sorts(pattern: &Pattern, out: &mut BTreeMap<String, Vec<Sort>>) {
+    match pattern {
+        Pattern::ElementVariable { name, sort } => {
+            let sorts = out.entry(name.as_str().to_owned()).or_default();
+            if !sorts.contains(sort) {
+                sorts.push(sort.clone());
+            }
+        }
+        Pattern::Exists { .. } | Pattern::Forall { .. } | Pattern::Mu { .. } | Pattern::Nu { .. } => {}
+        _ => {
+            let mut children = Vec::new();
+            pattern.direct_children(&mut children);
+            for child in children {
+                collect_free_variable_sorts(child, out);
+            }
+        }
+    }
+}
+
+fn collapse_singleton_append(pattern: &Pattern) -> Option<Pattern> {
+    let Pattern::Application { symbol, args, .. } = pattern else {
+        return None;
+    };
+    if symbol.as_str() != "append" || args.len() != 2 {
+        return None;
+    }
+    let Pattern::Application {
+        symbol: inner_symbol,
+        args: inner_args,
+        ..
+    } = &args[0]
+    else {
+        return None;
+    };
+    let is_dotk = |p: &Pattern| {
+        matches!(p, Pattern::Application { symbol, args, .. } if symbol.as_str() == "dotk" && args.is_empty())
+    };
+    if inner_symbol.as_str() != "kseq" || inner_args.len() != 2 || !is_dotk(&inner_args[1]) {
+        return None;
+    }
+    Some(Pattern::Application {
+        symbol: Identifier::new("kseq"),
+        sort_args: Box::new([]),
+        args: Box::new([inner_args[0].clone(), args[1].clone()]),
+    })
+}
+
+fn replace_unified_variables(
+    pattern: &mut Pattern,
+    unified: &BTreeMap<String, UnifiedVariable>,
+    grammar: &Grammar,
+) {
+    let replacement = match &*pattern {
+        Pattern::ElementVariable { name, sort } => {
+            let Some(var) = unified.get(name.as_str()) else {
+                return;
+            };
+            if *sort == var.sort {
+                return;
+            }
+            let Some(&(_, target)) = var.occurrences.iter().find(|(s, _)| s == sort) else {
+                return;
+            };
+            let unified_var = Pattern::ElementVariable {
+                name: name.clone(),
+                sort: var.sort.clone(),
+            };
+            Some(wrap_sort_injection(unified_var, var.sort_id, target, grammar))
+        }
+        Pattern::Exists { .. } | Pattern::Forall { .. } | Pattern::Mu { .. } | Pattern::Nu { .. } => {
+            return;
+        }
+        _ => None,
+    };
+    if let Some(new_pattern) = replacement {
+        *pattern = new_pattern;
+        return;
+    }
+    let mut children = Vec::new();
+    pattern.direct_children_mut(&mut children);
+    for child in children {
+        replace_unified_variables(child, unified, grammar);
+    }
+    if let Some(collapsed) = collapse_singleton_append(pattern) {
+        *pattern = collapsed;
+    }
+}
+
+fn display_kore_variable(name: &str) -> &str {
+    name.strip_prefix("Var").filter(|rest| !rest.is_empty()).unwrap_or(name)
+}
+
+fn unify_rule_variable_sorts(
+    patterns: &mut [&mut Pattern],
+    grammar: &Grammar,
+    rule_name: &str,
+) -> Result<(), FrontendError> {
+    let mut occurrences: BTreeMap<String, Vec<Sort>> = BTreeMap::new();
+    for pattern in patterns.iter() {
+        collect_free_variable_sorts(pattern, &mut occurrences);
+    }
+    let mut unified: BTreeMap<String, UnifiedVariable> = BTreeMap::new();
+    for (name, sorts) in occurrences {
+        if sorts.len() < 2 {
+            continue;
+        }
+        let Some(resolved) = sorts
+            .iter()
+            .map(|sort| kore_sort_to_sort_id(grammar, sort).map(|id| (sort.clone(), id)))
+            .collect::<Option<Vec<(Sort, SortId)>>>()
+        else {
+            continue;
+        };
+        let ids: Vec<SortId> = resolved.iter().map(|&(_, id)| id).collect();
+        let sort_list = ids
+            .iter()
+            .map(|&id| format!("`{}`", grammar.sort_dag.name(id)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let glbs = greatest_common_subsorts(&grammar.sort_dag, &ids);
+        let display = display_kore_variable(&name);
+        let glb = match glbs.as_slice() {
+            [single] => *single,
+            [] => {
+                return Err(FrontendError::Lowering(format!(
+                    "variable `{display}` in {rule_name} is used at sorts {sort_list} which have no common subsort"
+                )));
+            }
+            many => {
+                let names = many
+                    .iter()
+                    .map(|&id| format!("`{}`", grammar.sort_dag.name(id)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(FrontendError::Lowering(format!(
+                    "variable `{display}` in {rule_name} is used at sorts {sort_list} whose greatest common subsort is ambiguous ({names}); add an explicit sort annotation"
+                )));
+            }
+        };
+        unified.insert(
+            name,
+            UnifiedVariable {
+                sort: encode_kore_sort(grammar.sort_dag.name(glb)),
+                sort_id: glb,
+                occurrences: resolved,
+            },
+        );
+    }
+    if unified.is_empty() {
+        return Ok(());
+    }
+    for pattern in patterns.iter_mut() {
+        replace_unified_variables(pattern, &unified, grammar);
+    }
+    Ok(())
+}
+
+fn describe_rule(meta: &RuleRecordMeta, context: &LoweringContext) -> String {
+    let kind_word = match meta.bubble_kind {
+        BubbleKind::Claim => "claim",
+        _ => "rule",
+    };
+    let named = match &meta.label {
+        Some(label) => format!("{kind_word} [{label}]"),
+        None => kind_word.to_owned(),
+    };
+    let loc = context
+        .source_locations
+        .get(meta.file_index as usize)
+        .map(|tbl| format!(" ({})", tbl.format_location(meta.span.start)))
+        .unwrap_or_default();
+    format!("{named}{loc}")
+}
+
+fn unify_record_parts(
+    lhs: &mut Pattern,
+    rhs: &mut Pattern,
+    requires: &mut Option<Pattern>,
+    ensures: &mut Option<Pattern>,
+    grammar: &Grammar,
+    meta: &RuleRecordMeta,
+    context: &LoweringContext,
+) -> Result<(), FrontendError> {
+    let mut parts: Vec<&mut Pattern> = vec![lhs, rhs];
+    parts.extend(requires.as_mut());
+    parts.extend(ensures.as_mut());
+    unify_rule_variable_sorts(&mut parts, grammar, &describe_rule(meta, context))
 }
 
 struct HashFunLoweringState {
@@ -6743,13 +7633,20 @@ struct PreparedCellSpec {
     unchanged: bool,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cell spec preparation parses nested rewrites with the shared lexer buffers"
+)]
 fn prepare_cell_specs(
     top_cells: &[(String, String)],
     requires: Option<&str>,
     ensures: Option<&str>,
     config_tree: &ConfigTree,
     grammar: &Grammar,
+    lexer: &Lexer,
     context: &LoweringContext,
+    cache: &mut LexerCache,
+    token_buf: &mut Vec<LexToken>,
 ) -> Result<(Vec<PreparedCellSpec>, Vec<String>), FrontendError> {
     let mut flat_cells: Vec<(String, String)> = Vec::new();
     flatten_rule_cells(top_cells, config_tree, &mut flat_cells)?;
@@ -6785,15 +7682,22 @@ fn prepare_cell_specs(
                 (l, r, false)
             } else {
                 let named = name_bare_wildcards(core, &mut wild_counter);
+                let nested = if contains_rewrite_arrow(&named) {
+                    split_nested_rewrites(&named, content_sort_id, grammar, lexer, cache, token_buf)?
+                } else {
+                    None
+                };
+                let unchanged = nested.is_none();
+                let (c_lhs, c_rhs) = nested.unwrap_or_else(|| (named.clone(), named));
                 let (l, r) = apply_cell_ellipses(
-                    &named,
-                    &named,
+                    &c_lhs,
+                    &c_rhs,
                     content_sort_name,
                     lead_dots,
                     trail_dots,
                     &mut dot_counter,
                 );
-                (l, r, true)
+                (l, r, unchanged)
             };
         all_slices.push(lhs_expr.clone());
         if !unchanged {
@@ -6937,8 +7841,17 @@ fn lower_cell_rewrite_bubble(
     cache: &mut LexerCache,
     token_buf: &mut Vec<LexToken>,
 ) -> Result<RuleLoweringRecord, FrontendError> {
-    let (prepared, all_slices) =
-        prepare_cell_specs(top_cells, requires, ensures, config_tree, grammar, context)?;
+    let (prepared, all_slices) = prepare_cell_specs(
+        top_cells,
+        requires,
+        ensures,
+        config_tree,
+        grammar,
+        lexer,
+        context,
+        cache,
+        token_buf,
+    )?;
     let slice_refs: Vec<&str> = all_slices.iter().map(String::as_str).collect();
     let var_sorts = discover_declared_variable_sorts(&slice_refs, context)?;
 
@@ -6984,7 +7897,7 @@ fn lower_cell_rewrite_bubble(
     }
 
     let mut shared_gen_counter = 0_u32;
-    let (lhs_top, rhs_top) = concretize_config_pair(
+    let (mut lhs_top, mut rhs_top) = concretize_config_pair(
         &config_tree.root,
         &lhs_cell_pats,
         &rhs_cell_pats,
@@ -6992,7 +7905,7 @@ fn lower_cell_rewrite_bubble(
     );
     let top_sort = Sort::concrete(encode_sort_name(&config_tree.root.sort_name));
 
-    let req_pat = lower_optional_condition(
+    let mut req_pat = lower_optional_condition(
         requires,
         &enriched_var_sorts,
         &var_sorts,
@@ -7004,7 +7917,7 @@ fn lower_cell_rewrite_bubble(
         &mut wildcard_counter,
         &mut hash_fun_state,
     )?;
-    let ens_pat = lower_optional_condition(
+    let mut ens_pat = lower_optional_condition(
         ensures,
         &enriched_var_sorts,
         &var_sorts,
@@ -7015,6 +7928,15 @@ fn lower_cell_rewrite_bubble(
         token_buf,
         &mut wildcard_counter,
         &mut hash_fun_state,
+    )?;
+    unify_record_parts(
+        &mut lhs_top,
+        &mut rhs_top,
+        &mut req_pat,
+        &mut ens_pat,
+        grammar,
+        &meta,
+        context,
     )?;
 
     Ok(classify_and_build_record(
@@ -7333,6 +8255,7 @@ fn split_top_level_arrow(body: &str) -> Option<(String, String)> {
     None
 }
 
+#[derive(Clone)]
 struct RuleRecordMeta {
     sentence_index: u32,
     file_index: u32,
@@ -7362,6 +8285,8 @@ fn build_opaque_bubble_record(
         label,
         bubble_kind: bubble.kind,
         kind,
+        role: RuleRole::classify(kind, global_attributes),
+        grammar_slot: 0,
         is_otherwise: global_attributes.is_owise(),
         head_symbol: None,
         global_attributes,
@@ -7514,6 +8439,8 @@ fn classify_and_build_record(
         label: meta.label,
         bubble_kind: meta.bubble_kind,
         kind,
+        role: RuleRole::classify(kind, meta.global_attributes),
+        grammar_slot: 0,
         is_otherwise: meta.is_otherwise,
         head_symbol,
         global_attributes: meta.global_attributes,
@@ -7584,14 +8511,29 @@ pub(crate) fn build_competitors_by_head(
 ) -> FxHashMap<String, Vec<usize>> {
     let mut map: FxHashMap<String, Vec<usize>> = FxHashMap::default();
     for (idx, record) in records.iter().enumerate() {
-        if record.kind == RuleKind::FunctionEquation
-            && !record.is_otherwise
-            && let Some(head) = &record.head_symbol
-        {
-            map.entry(head.clone()).or_default().push(idx);
+        if let Some(head) = record.owise_competitor_head() {
+            map.entry(head.to_owned()).or_default().push(idx);
         }
     }
     map
+}
+
+impl RuleLoweringRecord {
+    pub(crate) fn owise_competitor_head(&self) -> Option<&str> {
+        if self.role.is_owise_competitor() {
+            self.head_symbol.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn owise_fallback_head(&self) -> Option<&str> {
+        if self.kind == RuleKind::FunctionEquation && self.is_otherwise {
+            self.head_symbol.as_deref()
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) fn build_owise_siblings_by_head(
@@ -8364,6 +9306,13 @@ fn lower_tree_node(
     };
 
     let prod_def = &grammar.productions[prod.index()];
+
+    if is_krewrite_production(grammar, *prod) {
+        return Err(FrontendError::Lowering(format!(
+            "nested `=>` rewrite of sort `{}` is not allowed in this position",
+            grammar.sort_dag.name(*sort)
+        )));
+    }
 
     if prod_def.label.as_deref() == Some(RULE_ROOT_LABEL) && children.len() == 1 {
         let inner_id = strip_subsort_injections(grammar, tree, children[0]);
@@ -9250,6 +10199,39 @@ struct FallbackCandidate {
     outer_subsort_hops: u16,
     bracket_hops: u16,
     inner_sort: SortId,
+    readings: u32,
+}
+
+type FallbackClassKey = (Option<ProductionId>, i8, u16, u16, u16, u16, u16, SortId);
+
+impl FallbackCandidate {
+    const fn class_key(&self) -> FallbackClassKey {
+        (
+            self.effective_prod,
+            self.pref_rank,
+            self.untyped_var_hops,
+            self.list_single_hops,
+            self.total_subsort_hops,
+            self.outer_subsort_hops,
+            self.bracket_hops,
+            self.inner_sort,
+        )
+    }
+}
+
+fn merge_fallback_classes(candidates: Vec<FallbackCandidate>) -> Vec<FallbackCandidate> {
+    let mut merged: Vec<FallbackCandidate> = Vec::with_capacity(candidates.len());
+    let mut slot_by_key: FxHashMap<FallbackClassKey, usize> = FxHashMap::default();
+    for cand in candidates {
+        if let Some(&slot) = slot_by_key.get(&cand.class_key()) {
+            let kept = &mut merged[slot];
+            kept.readings = kept.readings.saturating_add(cand.readings);
+        } else {
+            slot_by_key.insert(cand.class_key(), merged.len());
+            merged.push(cand);
+        }
+    }
+    merged
 }
 
 struct FallbackDisambiguator<'a> {
@@ -9315,7 +10297,7 @@ fn disambiguate_forest_exact_sort(
             "parse rejected by priority or associativity constraints for sort `{}`",
             grammar.sort_dag.name(start_sort),
         ))),
-        [only] => Ok(ParseTree {
+        [only] if only.readings <= 1 => Ok(ParseTree {
             nodes: disamb.tree_nodes,
             root: only.tree_id,
         }),
@@ -9331,7 +10313,8 @@ fn disambiguate_forest_exact_sort(
             Err(FrontendError::Parse(format!(
                 "ambiguous parse for sort `{}`: {} readings survive for `{source}`:\n  [0] {}\n  [1] {}",
                 grammar.sort_dag.name(start_sort),
-                many.len(),
+                many.iter()
+                    .fold(0_u32, |acc, cand| acc.saturating_add(cand.readings)),
                 summaries.first().map_or("", String::as_str),
                 summaries.get(1).map_or("", String::as_str),
             )))
@@ -9406,6 +10389,7 @@ impl FallbackDisambiguator<'_> {
                         outer_subsort_hops: 0,
                         bracket_hops: 0,
                         inner_sort: SortId(0),
+                        readings: 1,
                     }],
                     u32::MAX,
                 )
@@ -9430,7 +10414,7 @@ impl FallbackDisambiguator<'_> {
         depth: u32,
     ) -> (Vec<FallbackCandidate>, u32) {
         let mut candidates: Vec<FallbackCandidate> = Vec::new();
-        let mut seen: Vec<(ProductionId, SmallVec<[TreeNodeId; 4]>)> = Vec::new();
+        let mut seen: FxHashSet<(ProductionId, SmallVec<[TreeNodeId; 4]>)> = FxHashSet::default();
         let mut min_cycle = u32::MAX;
 
         for deriv in derivations {
@@ -9502,23 +10486,25 @@ impl FallbackDisambiguator<'_> {
             candidates.retain(|c| c.total_subsort_hops == min_subsort);
         }
         if candidates.len() > 1 {
-            let mut seen_plain_token = false;
+            let mut seen_token_sorts: SmallVec<[SortId; 4]> = SmallVec::new();
             candidates.retain(|c| {
-                let is_plain_token = c.effective_prod.is_some_and(|p| {
+                let token_sort = c.effective_prod.and_then(|p| {
                     let def = &self.grammar.productions[p.index()];
-                    def.flags.is_token()
+                    let is_plain_token = def.flags.is_token()
                         && !def
                             .label
                             .as_deref()
-                            .is_some_and(|lbl| lbl.starts_with("$kvar"))
+                            .is_some_and(|lbl| lbl.starts_with("$kvar"));
+                    is_plain_token.then_some(def.lhs)
                 });
-                if is_plain_token {
-                    if seen_plain_token {
-                        return false;
+                match token_sort {
+                    Some(sort) if seen_token_sorts.contains(&sort) => false,
+                    Some(sort) => {
+                        seen_token_sorts.push(sort);
+                        true
                     }
-                    seen_plain_token = true;
+                    None => true,
                 }
-                true
             });
         }
         if candidates.len() > 1 {
@@ -9538,7 +10524,7 @@ impl FallbackDisambiguator<'_> {
             }
             candidates = deduped;
         }
-        candidates
+        merge_fallback_classes(candidates)
     }
 
     #[expect(
@@ -9550,14 +10536,16 @@ impl FallbackDisambiguator<'_> {
         sort: SortId,
         prod: ProductionId,
         combo: &[FallbackCandidate],
-        seen: &mut Vec<(ProductionId, SmallVec<[TreeNodeId; 4]>)>,
+        seen: &mut FxHashSet<(ProductionId, SmallVec<[TreeNodeId; 4]>)>,
         candidates: &mut Vec<FallbackCandidate>,
     ) {
         let child_ids: SmallVec<[TreeNodeId; 4]> = combo.iter().map(|c| c.tree_id).collect();
-        if seen.iter().any(|(p, c)| *p == prod && *c == child_ids) {
+        if !seen.insert((prod, child_ids.clone())) {
             return;
         }
-        seen.push((prod, child_ids.clone()));
+        let readings = combo
+            .iter()
+            .fold(1_u32, |acc, child| acc.saturating_mul(child.readings));
 
         let prod_def = &self.grammar.productions[prod.index()];
         let is_subsort = prod_def.flags.is_subsort_injection() && combo.len() == 1;
@@ -9683,6 +10671,7 @@ impl FallbackDisambiguator<'_> {
             outer_subsort_hops,
             bracket_hops,
             inner_sort,
+            readings,
         });
     }
 
@@ -9722,6 +10711,9 @@ impl FallbackDisambiguator<'_> {
                         Some(GrammarItem::NonTerminal(_))
                     )
                 {
+                    return false;
+                }
+                if is_krewrite_production(self.grammar, child_prod) {
                     return false;
                 }
                 if self.grammar.is_priority_forbidden(parent, child_prod) {
@@ -10195,6 +11187,125 @@ pub(crate) fn contains_identifier_outside_strings(text: &str, needle: &str) -> b
     false
 }
 
+fn is_krewrite_production(grammar: &Grammar, prod: ProductionId) -> bool {
+    grammar.productions[prod.index()]
+        .label
+        .as_deref()
+        .is_some_and(|label| label.starts_with(KREWRITE_LABEL_PREFIX))
+}
+
+fn node_byte_span(
+    tree: &ParseTree<NoSpan>,
+    node: TreeNodeId,
+    tokens: &[LexToken],
+) -> Option<(usize, usize)> {
+    let mut lo: Option<u32> = None;
+    let mut hi: Option<u32> = None;
+    let mut stack = vec![node];
+    while let Some(id) = stack.pop() {
+        match &tree.node(id).kind {
+            TreeNodeKind::Token { token_index, .. } => {
+                lo = Some(lo.map_or(*token_index, |v| v.min(*token_index)));
+                hi = Some(hi.map_or(*token_index, |v| v.max(*token_index)));
+            }
+            TreeNodeKind::Apply { children, .. } => stack.extend(children.iter().copied()),
+        }
+    }
+    let first = tokens.get(lo? as usize)?;
+    let last = tokens.get(hi? as usize)?;
+    Some((first.span.start as usize, last.span.end as usize))
+}
+
+type KRewriteSplice = (usize, usize, (usize, usize), (usize, usize));
+
+fn collect_krewrite_splices(
+    grammar: &Grammar,
+    tree: &ParseTree<NoSpan>,
+    tokens: &[LexToken],
+) -> Result<Vec<KRewriteSplice>, FrontendError> {
+    let mut splices = Vec::new();
+    let mut stack = vec![tree.root];
+    while let Some(id) = stack.pop() {
+        let TreeNodeKind::Apply { prod, children, .. } = &tree.node(id).kind else {
+            continue;
+        };
+        if !is_krewrite_production(grammar, *prod) {
+            stack.extend(children.iter().copied());
+            continue;
+        }
+        let (Some(&lhs_node), Some(&rhs_node)) = (children.first(), children.last()) else {
+            return Err(FrontendError::Lowering("malformed `=>` rewrite node".to_owned()));
+        };
+        let spans = (
+            node_byte_span(tree, id, tokens),
+            node_byte_span(tree, lhs_node, tokens),
+            node_byte_span(tree, rhs_node, tokens),
+        );
+        let (Some((start, end)), Some(lhs), Some(rhs)) = spans else {
+            return Err(FrontendError::Lowering(
+                "empty operand in nested `=>` rewrite".to_owned(),
+            ));
+        };
+        splices.push((start, end, lhs, rhs));
+    }
+    splices.sort_unstable_by_key(|splice| splice.0);
+    Ok(splices)
+}
+
+fn split_nested_rewrites(
+    text: &str,
+    start_sort: SortId,
+    grammar: &Grammar,
+    lexer: &Lexer,
+    cache: &mut LexerCache,
+    token_buf: &mut Vec<LexToken>,
+) -> Result<Option<(String, String)>, FrontendError> {
+    lexer.tokenize_into(text, cache, token_buf)?;
+    let tree = parse_tokens_with_fallback(grammar, token_buf, text, start_sort)?;
+    let splices = collect_krewrite_splices(grammar, &tree, token_buf)?;
+    if splices.is_empty() {
+        return Ok(None);
+    }
+    let mut lhs = String::with_capacity(text.len());
+    let mut rhs = String::with_capacity(text.len());
+    let mut cursor = 0_usize;
+    for (start, end, (lhs_start, lhs_end), (rhs_start, rhs_end)) in splices {
+        lhs.push_str(&text[cursor..start]);
+        rhs.push_str(&text[cursor..start]);
+        lhs.push_str(&text[lhs_start..lhs_end]);
+        rhs.push_str(&text[rhs_start..rhs_end]);
+        cursor = end;
+    }
+    lhs.push_str(&text[cursor..]);
+    rhs.push_str(&text[cursor..]);
+    Ok(Some((lhs, rhs)))
+}
+
+fn contains_rewrite_arrow(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut in_string = false;
+    let mut idx = 0_usize;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if in_string {
+            if b == b'\\' {
+                idx += 2;
+                continue;
+            }
+            in_string = b != b'"';
+        } else if b == b'"' {
+            in_string = true;
+        } else if b == b'='
+            && bytes.get(idx + 1) == Some(&b'>')
+            && (idx == 0 || !matches!(bytes[idx - 1], b'=' | b'<' | b'!'))
+        {
+            return true;
+        }
+        idx += 1;
+    }
+    false
+}
+
 fn is_internal_sort_name(name: &str) -> bool {
     name == "#Layout" || name.starts_with('$')
 }
@@ -10219,6 +11330,7 @@ fn is_synthetic_production_label(label: Option<&str>) -> bool {
         || lbl.starts_with(CELLBAG_ITEM_PREFIX)
         || lbl.starts_with(CELLBAG_DOTS_PREFIX)
         || lbl.starts_with(CELLBAG_SEQ_PREFIX)
+        || lbl.starts_with(KREWRITE_LABEL_PREFIX)
         || lbl == "#EmptyK"
         || lbl == "#KSequence"
 }
@@ -10852,10 +11964,33 @@ mod tests {
     use kayo_kore::{parse_definition, validate_definition};
 
     use super::{
-        RuleKind, SourceFile, encode_kore_ident, encode_sort_name, encode_symbol_name,
-        lower_modules_parallel,
+        LoweredDefinition, RuleGlobalFlags, RuleKind, RuleRole, SourceFile, encode_kore_ident,
+        encode_sort_name, encode_symbol_name, lower_modules_parallel,
+        lower_modules_parallel_with_profile,
     };
-    use crate::CompileOptions;
+    use crate::{CompileOptions, CompileProfile, FrontendError, KBackend};
+
+    fn lower_single(
+        file: &str,
+        module: &str,
+        text: &str,
+        profile: CompileProfile,
+    ) -> Result<LoweredDefinition, FrontendError> {
+        lower_modules_parallel_with_profile(
+            &[SourceFile::new(file, text)],
+            &fail_closed_options(file, module),
+            profile,
+            &NullTelemetrySink,
+        )
+    }
+
+    fn labelled_sentence_text(lowered: &LoweredDefinition, label: &str) -> Option<String> {
+        lowered
+            .lowered_sentences
+            .iter()
+            .find(|s| s.provenance.label.as_deref() == Some(label))
+            .map(|s| s.sentence.to_kore_string())
+    }
 
     #[test]
     fn kore_identifier_encoding_handles_operators_and_keywords() {
@@ -11921,4 +13056,408 @@ endmodule
         );
     }
 
+    #[test]
+    fn rule_role_excludes_simplification_and_non_executable_from_owise_competitors() {
+        let with = |bit: u32| {
+            let mut flags = RuleGlobalFlags::empty();
+            flags.set(bit);
+            RuleRole::classify(RuleKind::FunctionEquation, flags)
+        };
+        assert_eq!(with(RuleGlobalFlags::SIMPLIFICATION), RuleRole::Simplification);
+        assert_eq!(with(RuleGlobalFlags::NON_EXECUTABLE), RuleRole::NonExecutable);
+        assert_eq!(with(RuleGlobalFlags::ANYWHERE), RuleRole::Anywhere);
+        assert_eq!(with(RuleGlobalFlags::OWISE), RuleRole::Equation { owise: true });
+        assert!(!RuleRole::Simplification.is_owise_competitor());
+        assert!(!RuleRole::NonExecutable.is_owise_competitor());
+        assert!(RuleRole::Anywhere.is_owise_competitor());
+        assert!(RuleRole::Equation { owise: false }.is_owise_competitor());
+        assert!(!RuleRole::Equation { owise: true }.is_owise_competitor());
+        assert!(RuleRole::Equation { owise: true }.is_owise_fallback());
+        assert_eq!(
+            RuleRole::classify(RuleKind::Rewrite, RuleGlobalFlags::empty()),
+            RuleRole::Rewrite
+        );
+
+        let lowered = lower_single(
+            "owise-roles.k",
+            "OWISE-ROLES",
+            r#"
+requires "domains.md"
+
+module OWISE-ROLES
+  imports DOMAINS
+  syntax Int ::= f(Int) [function, symbol(f)]
+  rule [f-zero]: f(0) => 1
+  rule [f-simp]: f(7) => 7 [simplification]
+  rule [f-hidden]: f(8) => 8 [non-executable]
+  rule [f-owise]: f(_) => 2 [owise]
+endmodule
+"#,
+            CompileProfile::default(),
+        )
+        .expect("owise with simplification siblings lowers");
+        let competitors = lowered
+            .competitors_by_head
+            .get("Lblf")
+            .expect("Lblf has owise competitors");
+        assert_eq!(competitors.len(), 1, "only `f-zero` competes with `f-owise`");
+        assert_eq!(
+            lowered.rule_records[competitors[0]].role,
+            RuleRole::Equation { owise: false }
+        );
+        let owise = labelled_sentence_text(&lowered, "f-owise").expect("owise sentence");
+        assert!(owise.contains(r#"\dv{SortInt{}}("0")"#), "{owise}");
+        assert!(!owise.contains(r#"\dv{SortInt{}}("7")"#), "simplification negated: {owise}");
+        assert!(!owise.contains(r#"\dv{SortInt{}}("8")"#), "non-executable negated: {owise}");
+    }
+
+    #[test]
+    fn rule_variables_unify_to_greatest_common_subsort_with_injections() {
+        let lowered = lower_single(
+            "glb.k",
+            "GLB",
+            r#"
+requires "domains.md"
+
+module GLB
+  imports DOMAINS
+  syntax Num ::= Int
+  syntax Exp ::= Num | Bool
+  syntax Exp ::= g(Exp, Num) [function, symbol(g)]
+  rule [glb]: g(X, X) => X
+endmodule
+"#,
+            CompileProfile::default(),
+        )
+        .expect("variable used at Exp and Num unifies to Num");
+        let text = labelled_sentence_text(&lowered, "glb").expect("glb sentence");
+        assert!(text.contains("inj{SortNum{}, SortExp{}}(VarX:SortNum{})"), "{text}");
+        assert!(!text.contains("VarX:SortExp{}"), "{text}");
+
+        let err = lower_single(
+            "no-glb.k",
+            "NO-GLB",
+            r#"
+requires "domains.md"
+
+module NO-GLB
+  imports DOMAINS
+  syntax A ::= "aVal" [symbol(aVal)]
+  syntax B ::= "bVal" [symbol(bVal)]
+  syntax Bool ::= h(A, B) [function, symbol(h)]
+  rule [no-glb]: h(X, X) => true
+endmodule
+"#,
+            CompileProfile::default(),
+        )
+        .err()
+        .expect("variable used at unrelated sorts must fail")
+        .to_string();
+        assert!(
+            err.contains("no-glb") && err.contains("`X`") && err.contains("no common subsort"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn configuration_cells_fail_closed_on_malformed_xml_and_unsupported_attributes() {
+        let config = |body: &str| {
+            format!(
+                "requires \"domains.md\"\nmodule CFG\n  imports DOMAINS\n  configuration {body}\nendmodule\n"
+            )
+        };
+        let malformed = lower_single(
+            "cfg.k",
+            "CFG",
+            &config("<top> <k> $PGM:K </k> </tpo>"),
+            CompileProfile::default(),
+        )
+        .err()
+        .expect("malformed configuration XML must fail")
+        .to_string();
+        assert!(malformed.contains("configuration"), "{malformed}");
+
+        let unsupported = lower_single(
+            "cfg.k",
+            "CFG",
+            &config("<top> <k exit=\"\"> $PGM:K </k> </top>"),
+            CompileProfile::default(),
+        )
+        .err()
+        .expect("unsupported cell attribute must fail")
+        .to_string();
+        assert!(
+            unsupported.contains("unsupported K configuration cell attribute `exit`"),
+            "{unsupported}"
+        );
+
+        let lowered = lower_single(
+            "cfg.k",
+            "CFG",
+            &config("<top color=\"red\"> <k color=\"green\"> $PGM:K </k> <n> 0 </n> </top>"),
+            CompileProfile::default(),
+        )
+        .expect("color attributes are accepted");
+        let def = &lowered.bundle.payload.definition;
+        validate_definition(def).expect("valid KORE");
+        for head in ["LblinitTopCell", "LblinitKCell", "LblinitNCell"] {
+            let count = def
+                .modules
+                .iter()
+                .flat_map(|m| m.sentences.iter())
+                .filter_map(super::initializer_axiom_head)
+                .filter(|&found| found == head)
+                .count();
+            assert_eq!(count, 1, "{head} must have exactly one initializer axiom");
+        }
+    }
+
+    #[test]
+    fn default_configuration_profile_wraps_cell_less_rewrites_in_k_cell() {
+        let source = r"
+module T411-REWRITE-FREE-SET-VARIABLE
+  imports INT
+  syntax S ::= a(Int) | b(Int) | c(Int)
+  rule [a-to-c]: a(X) => c(X)
+endmodule
+";
+        let profile = CompileProfile {
+            default_configuration: true,
+            ..CompileProfile::default()
+        };
+        let lowered = lower_single("t411.k", "T411-REWRITE-FREE-SET-VARIABLE", source, profile)
+            .expect("default configuration is synthesized");
+        let def = &lowered.bundle.payload.definition;
+        validate_definition(def).expect("valid KORE");
+        let kore = def.to_kore_string();
+        assert!(kore.contains("LblinitGeneratedTopCell"), "missing top initializer");
+        assert!(kore.contains("LblinitKCell"), "missing <k> initializer");
+        let rule = labelled_sentence_text(&lowered, "a-to-c").expect("rewrite sentence");
+        assert!(rule.contains(r"\rewrites{SortGeneratedTopCell{}}"), "{rule}");
+        assert!(rule.contains("Lbl'-LT-'k'-GT-'{}(kseq{}("), "{rule}");
+        assert!(
+            rule.contains("Lbla'LParUndsRParUnds'T411-REWRITE-FREE-SET-VARIABLE'Unds'S'Unds'Int{}(VarX:SortInt{})"),
+            "{rule}"
+        );
+
+        let legacy = lower_single(
+            "t411.k",
+            "T411-REWRITE-FREE-SET-VARIABLE",
+            source,
+            CompileProfile::default(),
+        )
+        .expect("legacy profile lowers");
+        assert!(
+            !legacy
+                .bundle
+                .payload
+                .definition
+                .to_kore_string()
+                .contains("LblinitKCell"),
+            "default profile must not synthesize a configuration"
+        );
+    }
+
+    #[test]
+    fn private_imports_are_invisible_to_importing_modules_rule_parser() {
+        let modules = |main_rule: &str| {
+            format!(
+                r#"
+requires "domains.md"
+module VIS-BASE
+  imports DOMAINS
+  syntax Exp ::= "open" [symbol(open)]
+               | f(Exp) [function, symbol(f)]
+endmodule
+module VIS-SECRET
+  imports VIS-BASE
+  syntax Exp ::= "secret" [symbol(secret)]
+endmodule
+module VIS-WRAPPER
+  imports VIS-BASE
+  imports private VIS-SECRET
+  rule [wrapper-sees]: f(secret) => open
+endmodule
+module VIS-MAIN
+  imports VIS-WRAPPER
+  {main_rule}
+endmodule
+"#
+            )
+        };
+        lower_single(
+            "vis.k",
+            "VIS-MAIN",
+            &modules("rule [main-open]: f(open) => open"),
+            CompileProfile::default(),
+        )
+        .expect("module importing `VIS-SECRET` privately can use its syntax");
+        lower_single(
+            "vis.k",
+            "VIS-MAIN",
+            &modules("rule [main-hidden]: f(secret) => open"),
+            CompileProfile::default(),
+        )
+        .err()
+        .expect("syntax behind a private import must not parse in importing modules");
+    }
+
+    #[test]
+    fn backend_profile_filters_concrete_and_symbolic_modules() {
+        let source = r#"
+requires "domains.md"
+module BK-BASE
+  imports DOMAINS
+  syntax Exp ::= "zero" [symbol(zero)] | "one" [symbol(one)]
+               | g(Exp) [function, symbol(g)]
+  rule [g-base]: g(zero) => one
+endmodule
+module BK-SYM [symbolic]
+  imports BK-BASE
+  rule [g-sym]: g(one) => one
+endmodule
+module BK-CONC [concrete]
+  imports BK-BASE
+  rule [g-conc]: g(one) => zero
+endmodule
+module BK-MAIN
+  imports BK-BASE
+  imports BK-SYM
+  imports BK-CONC
+endmodule
+"#;
+        let labels = |backend: KBackend| {
+            let profile = CompileProfile {
+                backend,
+                ..CompileProfile::default()
+            };
+            let lowered = lower_single("bk.k", "BK-MAIN", source, profile).expect("lowers");
+            let mut labels: Vec<String> = lowered
+                .lowered_sentences
+                .iter()
+                .filter_map(|s| s.provenance.label.clone())
+                .collect();
+            labels.sort();
+            labels
+        };
+        assert_eq!(labels(KBackend::Concrete), ["g-base", "g-conc"]);
+        assert_eq!(labels(KBackend::Haskell), ["g-base", "g-sym"]);
+    }
+
+    #[test]
+    fn nested_rewrite_inside_k_cell_is_split_into_lhs_and_rhs() {
+        let lowered = lower_single(
+            "nested.k",
+            "NESTED",
+            r#"
+requires "domains.md"
+
+module NESTED
+  imports DOMAINS
+  syntax Exp ::= Int | foo(Exp) [symbol(foo)]
+  configuration <k> $PGM:Exp </k>
+  rule [nested]: <k> foo(X => 1) ... </k>
+endmodule
+"#,
+            CompileProfile::default(),
+        )
+        .expect("nested rewrite under a constructor lowers");
+        validate_definition(&lowered.bundle.payload.definition).expect("valid KORE");
+        let rule = labelled_sentence_text(&lowered, "nested").expect("nested sentence");
+        assert!(rule.contains(r"\rewrites"), "{rule}");
+        assert!(rule.contains("Lblfoo{}(VarX:SortExp{})"), "{rule}");
+        assert!(rule.contains(r#"\dv{SortInt{}}("1")"#), "{rule}");
+    }
+
+    #[test]
+    fn constructor_axioms_are_emitted_only_when_requested() {
+        let source = r#"
+requires "domains.md"
+
+module CTORS
+  imports DOMAINS
+  syntax Peano ::= "zero" [symbol(zero)] | succ(Peano) [symbol(succ)]
+endmodule
+"#;
+        let profile = CompileProfile {
+            constructor_axioms: true,
+            ..CompileProfile::default()
+        };
+        let with_axioms = lower_single("ctors.k", "CTORS", source, profile).expect("lowers");
+        let def = &with_axioms.bundle.payload.definition;
+        validate_definition(def).expect("constructor axioms are well-sorted");
+        let kore = def.to_kore_string();
+        assert!(
+            kore.contains(r"\implies{SortPeano{}}(\and{SortPeano{}}(Lblsucc{}(X0:SortPeano{}), Lblsucc{}(Y0:SortPeano{})), Lblsucc{}(\and{SortPeano{}}(X0:SortPeano{}, Y0:SortPeano{})))"),
+            "missing no-confusion-same-constructor axiom"
+        );
+        assert!(
+            kore.contains(r"\not{SortPeano{}}(\and{SortPeano{}}(Lblzero{}(), Lblsucc{}(Y0:SortPeano{})))")
+                || kore.contains(r"\not{SortPeano{}}(\and{SortPeano{}}(Lblsucc{}(X0:SortPeano{}), Lblzero{}()))"),
+            "missing no-confusion-different-constructor axiom"
+        );
+        assert!(
+            kore.contains(r"\exists{SortPeano{}}(X0:SortPeano{}, Lblsucc{}(X0:SortPeano{}))")
+                && kore.contains(r"\bottom{SortPeano{}}()"),
+            "missing no-junk axiom"
+        );
+        assert!(
+            kore.contains(r"\equals{SortPeano{}, R}(Val:SortPeano{}, Lblsucc{}(K0:SortPeano{}))"),
+            "missing functional axiom"
+        );
+
+        let legacy = lower_single("ctors.k", "CTORS", source, CompileProfile::default())
+            .expect("lowers");
+        assert!(
+            !legacy
+                .bundle
+                .payload
+                .definition
+                .to_kore_string()
+                .contains(r"\implies{SortPeano{}}(\and{SortPeano{}}(Lblsucc{}"),
+            "default profile must not emit constructor axioms"
+        );
+    }
+
+    #[test]
+    fn variable_tokens_carry_lexical_precedence_one() {
+        let lowered = lower_single(
+            "vars.k",
+            "VARS",
+            r#"
+requires "domains.md"
+
+module VARS
+  imports DOMAINS
+  syntax Int ::= id(Int) [function, symbol(id)]
+  rule [id]: id(N) => N
+endmodule
+"#,
+            CompileProfile::default(),
+        )
+        .expect("lowers");
+        let grammar = &lowered.grammar;
+        let kvar = grammar
+            .productions
+            .iter()
+            .find(|p| p.label.as_deref() == Some("$kvar_name"))
+            .expect("$KVarName token production");
+        let token_ids: Vec<_> = kvar
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                crate::grammar::GrammarItem::Terminal(id) => Some(*id),
+                crate::grammar::GrammarItem::NonTerminal(_) => None,
+            })
+            .collect();
+        assert!(!token_ids.is_empty());
+        for id in token_ids {
+            let token = grammar
+                .tokens
+                .iter()
+                .find(|t| t.id == id)
+                .expect("token definition");
+            assert_eq!(token.precedence, 1);
+        }
+    }
 }
