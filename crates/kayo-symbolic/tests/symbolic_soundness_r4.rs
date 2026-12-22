@@ -154,8 +154,8 @@ endmodule []
     let (finals, stop) = run(&engine, "Lbla{}(Lblc{}())");
     assert_eq!(stop, StopReason::Finished);
     assert_eq!(finals.len(), 1);
-    let Pattern::Application { symbol, args, .. } = parse_pattern(&finals[0]).expect("parses")
-    else {
+    let parsed = parse_pattern(&finals[0]).expect("parses");
+    let Pattern::Application { symbol, args, .. } = &parsed else {
         panic!("expected an application, got {}", finals[0]);
     };
     assert_eq!(symbol.as_str(), "Lblb");

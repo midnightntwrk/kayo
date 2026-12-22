@@ -906,6 +906,7 @@ dependencies = [
  "num-traits",
  "serde",
  "thiserror",
+ "wasmparser",
  "wasmtime",
  "wast",
  "wit-component",
@@ -950,6 +951,7 @@ name = "kayo-kore-corpus"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "kayo-cas-core",
  "kayo-check",
  "kayo-k-frontend",
  "kayo-kore",
@@ -970,6 +972,7 @@ version = "0.1.0"
 dependencies = [
  "annotate-snippets",
  "blake3",
+ "kayo-budget",
  "kayo-cas-core",
  "kayo-native-rt",
  "kayo-par",

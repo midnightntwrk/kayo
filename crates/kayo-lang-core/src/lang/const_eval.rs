@@ -595,18 +595,21 @@ mod tests {
     }
 
     fn retarget_calls(
-        core: &mut CoreProgram,
+        core: &CoreProgram,
         edit: &mut dyn FnMut(&mut String, &mut CalleeTarget),
-    ) {
+    ) -> CoreProgram {
         fn walk(e: &mut Expr, edit: &mut dyn FnMut(&mut String, &mut CalleeTarget)) {
             if let Expr::Call { callee, target, .. } = e {
                 edit(callee, target);
             }
             crate::lang::core_ir::for_each_child_mut(e, &mut |c| walk(c, &mut *edit));
         }
-        for c in &mut core.consts {
-            walk(&mut c.value, edit);
-        }
+        core.reseal_delta(|d| {
+            for c in &mut d.consts {
+                walk(&mut c.value, edit);
+            }
+        })
+        .expect("retarget reseal")
     }
 
     #[test]
@@ -625,14 +628,14 @@ mod tests {
 
     #[test]
     fn const_calls_dispatch_on_the_resolved_target() {
-        let mut core = elaborate_spec(
+        let core = elaborate_spec(
             "fn dbl(x: Int) -> Int { x + x }\nconst D: Int = dbl(21);\ntest ok { D == 42 }\n",
         )
         .expect("valid spec");
-        retarget_calls(&mut core, &mut |callee, _| *callee = "not_a_fn".to_owned());
+        let core = retarget_calls(&core, &mut |callee, _| *callee = "not_a_fn".to_owned());
         eval_consts_for_elaboration(&core).expect("the callee text is not used for dispatch");
 
-        retarget_calls(&mut core, &mut |_, target| {
+        let core = retarget_calls(&core, &mut |_, target| {
             *target = CalleeTarget::Query("dbl".to_owned());
         });
         let err = eval_consts_for_elaboration(&core)

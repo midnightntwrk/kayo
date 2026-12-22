@@ -5690,7 +5690,10 @@ mod tests {
 
     #[test]
     fn string_replace_hooks_check_result_length_before_allocating() {
-        use kayo_hooks::{string_replace, string_replace_all, string_replace_first, SmallInt};
+        use kayo_hooks::SmallInt;
+        use kayo_hooks::bytes_string::{
+            string_replace, string_replace_all, string_replace_first,
+        };
 
         use super::{eval_pure_hook_with_budget, replaced_string_len};
         use crate::native::simplify::PollTracker;
