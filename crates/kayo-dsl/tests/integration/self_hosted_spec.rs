@@ -1314,13 +1314,16 @@ fn module_refusals(modules: &[(&str, &str)]) -> (Option<String>, Option<String>)
     )
 }
 
+/// `(module, source)` pairs and the refusal code that checking them yields, if any.
+type ModuleCase<'a> = (&'a [(&'a str, &'a str)], Option<&'a str>);
+
 #[test]
 fn self_hosted_spec_isolates_module_namespaces_like_rust() {
     let pa =
         "pub struct Step { n: U8 }\npub fn pa_run(s: Step) -> U8 { s.n }\npub enum Node { A }\n";
     let pb = "pub struct Step { m: U64, k: U8 }\nenum Node { B(U8) }\n\
               pub fn pb_make() -> U8 { let s = new Step { m: 1, k: 2 }; s.k }\n";
-    let cases: [(&[(&str, &str)], Option<&str>); 6] = [
+    let cases: [ModuleCase<'_>; 6] = [
         (
             &[
                 (
@@ -1396,7 +1399,7 @@ fn self_hosted_spec_resolves_pub_import_reexports_like_rust() {
     let other = "pub fn foo() -> U8 { 9 }\npub fn other_val() -> U8 { foo() }\n";
     let facade = "pub import sub::{foo, S};\npub fn twice() -> U8 { foo() + foo() }\n";
     let use_s = "fn f() -> U8 { let s = new S { n: 1 }; s.n + foo() + twice() }\n";
-    let cases: [(&[(&str, &str)], Option<&str>); 7] = [
+    let cases: [ModuleCase<'_>; 7] = [
         (
             &[
                 ("sub", sub),

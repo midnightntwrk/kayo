@@ -8,19 +8,39 @@
 entry = "spec/kayo.toml"
 driver = "source"
 eval = "eval_kayo_source"
-legs = ["core-eval", "native"]
 
-[oracle]
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
+kind = "native"
+
+[[subject]]
 kind = "kayo-dsl"
-legs = ["core-eval", "native", "lean"]
+role = "oracle"
+
+[[subject]]
+kind = "core-eval"
+role = "object"
 prove = true
 jobs = 8
-kore_lean_timeout_secs = 120
+
+[[subject]]
+kind = "native"
+role = "object"
+
+[[subject]]
+kind = "lean"
+role = "object"
+
+[[subject]]
+kind = "kore-lean"
+role = "object"
+domain = { tags = ["kore-lean"] }
+time_ms = 120000
 
 [budget]
 time_ms = 15000
-max_depth = 10000
-work_factor = 4
 
 [[end]]
 class = "finished"
@@ -36,7 +56,7 @@ name = "result"
 kind = "end"
 eval = "eval_kayo_source"
 oracle = "kayo-dsl-eval"
-applies_to = "single"
+domain = { shape = "single" }
 compare = ["result"]
 
 [[projection]]
@@ -44,7 +64,7 @@ name = "static-check"
 kind = "check"
 eval = "check_kayo_source"
 oracle = "kayo-dsl-check"
-applies_to = "single"
+domain = { shape = "single" }
 compare = ["result"]
 
 [[projection]]
@@ -52,237 +72,237 @@ name = "modules-check"
 kind = "check"
 eval = "check_kayo_modules"
 oracle = "kayo-dsl-modules"
-applies_to = "modules"
+domain = { shape = "modules" }
 compare = ["result"]
 
 [[projection]]
 name = "fmt"
 kind = "fmt"
 oracle = "kayo-dsl-fmt"
-applies_to = "single"
+domain = { shape = "single" }
 compare = ["result"]
 
 # --- Part I: Core Data, Functions, Patterns, Termination & Codecs ---
 
-[[program]]
+[[case]]
 id = "01-wrapping-arith"
 file = "corpus/01-wrapping-arith.kayo"
 expected_bounds = ["fn checked_in_bounds:U8::Add", "fn checked_in_bounds:U8::Sub"]
 expect = "ok:tuple(int(13), tuple(tuple(int(4), tuple(int(254), int(144))), tuple(tuple(some(int(7)), none), int(0))))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "02-checked-euclid-div-rem"
 file = "corpus/02-checked-euclid-div-rem.kayo"
 expected_bounds = []
 expect = "ok:tuple(tuple(tuple(none, none), tuple(int(8), int(2))), tuple(tuple(tuple(int(-3), int(2)), tuple(tuple(int(-2), int(1)), tuple(int(3), int(2)))), tuple(tuple(tuple(int(-2), int(-1)), tuple(tuple(int(-2), int(1)), tuple(int(2), int(-1)))), tuple(tuple(none, some(int(0))), tuple(some(int(-3)), some(int(2)))))))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "03-adt-and-struct-update"
 file = "corpus/03-adt-and-struct-update.kayo"
 expect = "ok:tuple(int(35), int(36))"
 
-[[program]]
+[[case]]
 id = "04-patterns-nonlinear-or-at"
 file = "corpus/04-patterns-nonlinear-or-at.kayo"
 expect = "ok:tuple(tuple(bool(true), bool(false)), tuple(int(1), int(17)))"
 
-[[program]]
+[[case]]
 id = "05-try-option-result-fn"
 file = "corpus/05-try-option-result-fn.kayo"
 expect = "ok:tuple(tuple(ok(int(5)), err(str(\"underflow\"))), tuple(some(int(10)), none))"
 
-[[program]]
+[[case]]
 id = "06-decreases-recursion"
 file = "corpus/06-decreases-recursion.kayo"
 expect = "ok:tuple(int(1024), tuple(int(12), int(8)))"
 
-[[program]]
+[[case]]
 id = "07-collections-map-set-list"
 file = "corpus/07-collections-map-set-list.kayo"
 expect = "ok:tuple(some(int(99)), tuple(bool(true), int(140)))"
 
-[[program]]
+[[case]]
 id = "08-mapping-exact-roundtrip"
 file = "corpus/08-mapping-exact-roundtrip.kayo"
 expect = "ok:tuple(tuple(some(ctor(Op::Add)), none), tuple(int(2), some(ctor(Op::Add))))"
 
-[[program]]
+[[case]]
 id = "09-mapping-bits-codec"
 file = "corpus/09-mapping-bits-codec.kayo"
 expect = "ok:tuple(tuple(some(ctor_struct(Instr::Ld{dst: int(1), src: int(3)})), none), tuple(int(75), some(ctor(Instr::Halt))))"
 
-[[program]]
+[[case]]
 id = "10-grammar-parse-and-highlight"
 file = "corpus/10-grammar-parse-and-highlight.kayo"
 expect = "ok:tuple(tuple(some(ctor(Arith::Add(ctor(Arith::Lit(int(1))), ctor(Arith::Mul(ctor(Arith::Lit(int(2))), ctor(Arith::Var(str(\"x\")))))))), some(ctor(Arith::Mul(ctor(Arith::Neg(ctor(Arith::Lit(int(2))))), ctor(Arith::Lit(int(3))))))), tuple(tuple(some(ctor(Arith::Sub(ctor(Arith::Sub(ctor(Arith::Lit(int(10))), ctor(Arith::Lit(int(3))))), ctor(Arith::Lit(int(2)))))), some(ctor(Arith::Mul(ctor(Arith::Add(ctor(Arith::Lit(int(1))), ctor(Arith::Lit(int(2))))), ctor(Arith::Lit(int(3))))))), tuple(some(ctor(Arith::Add(ctor(Arith::Lit(int(26))), ctor(Arith::Lit(int(4)))))), list([tuple(str(\"0x1a\"), str(\"hex\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"(\"), str(\"punctuation\")), tuple(str(\"4\"), str(\"number\")), tuple(str(\")\"), str(\"punctuation\"))]))))"
 
 # --- Part II: Tapes, Machines, Refinement, Hooks, Laws & Queries ---
 
-[[program]]
+[[case]]
 id = "11-tapes-atomic-swap"
 file = "corpus/11-tapes-atomic-swap.kayo"
 expected_bounds = ["Swapper::swap_once:U64::Add"]
 expect = "ok:struct(Tapes{a: int(102), b: int(10), bonus: int(2), done: bool(true)})"
 
-[[program]]
+[[case]]
 id = "12-tapes-spread-disjoint"
 file = "corpus/12-tapes-spread-disjoint.kayo"
 expected_bounds = ["Counter::step_inc:U64::Add", "Counter::step_inc:U64::Add"]
 expect = "ok:struct(Tapes{acc: int(10), gas: int(0), pc: int(5), step_size: int(1)})"
 
-[[program]]
+[[case]]
 id = "13-atomic-where-rollback"
 file = "corpus/13-atomic-where-rollback.kayo"
 expected_overlaps = { "Guarded::bad_branch:good_branch" = "disjoint" }
 expect = "ok:struct(Counts{committed: int(1), leaked: int(0)})"
 
-[[program]]
+[[case]]
 id = "14-input-driven-rules"
 file = "corpus/14-input-driven-rules.kayo"
 expect = "ok:struct(Tapes{acc: int(22)})"
 
-[[program]]
+[[case]]
 id = "15-abi-refinement-v2"
 file = "corpus/15-abi-refinement-v2.kayo"
 expect = "ok:tuple(struct(Tapes{acc: int(20), ops: list([ctor(Op::Legacy)])}), int(2))"
 
-[[program]]
+[[case]]
 id = "16-extern-hook-and-law"
 file = "corpus/16-extern-hook-and-law.kayo"
 expected_laws = { "doubled_hash_even" = "unknown", "Crypto::deterministic" = "unknown" }
 expect = "ok:unit"
 
-[[program]]
+[[case]]
 id = "17-law-steps-invariant-term"
 file = "corpus/17-law-steps-invariant-term.kayo"
 expected_laws = { "conservation_and_progress" = "refuted" }
 expected_bounds = ["TokenBank::transfer_one:U64::Add"]
 expect = "ok:struct(Tapes{alice: int(0), bob: int(10), gas: int(4)})"
 
-[[program]]
+[[case]]
 id = "18-law-runs-reachability"
 file = "corpus/18-law-runs-reachability.kayo"
 expected_laws = { "drain_bounded" = "unknown" }
 expected_bounds = ["Drain::tick:U64::Add"]
 expect = "ok:unit"
 
-[[program]]
+[[case]]
 id = "19-query-fold-and-last"
 file = "corpus/19-query-fold-and-last.kayo"
 expected_laws = { "low_gas" = "unknown" }
 expect = "ok:tuple(int(14), int(86))"
 
-[[program]]
+[[case]]
 id = "20-query-temporal-hit"
 file = "corpus/20-query-temporal-hit.kayo"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "21-query-temporal-blocked"
 file = "corpus/21-query-temporal-blocked.kayo"
 expect = "ok:bool(false)"
 
-[[program]]
+[[case]]
 id = "38-machine-states-typestate"
 file = "corpus/38-machine-states-typestate.kayo"
 expect = "ok:tuple(bool(true), tuple(tuple(int(41), int(99)), list([ctor(Op::IncA)])))"
 
 # --- Part III: Static & Runtime Refusals ---
 
-[[program]]
+[[case]]
 id = "22-refuse-readonly-mutation"
 file = "corpus/22-refuse-readonly-mutation.kayo"
 expect = "refused:readonly-tape-mutation"
 
-[[program]]
+[[case]]
 id = "23-refuse-result-try-in-rule"
 file = "corpus/23-refuse-result-try-in-rule.kayo"
 expect = "refused:result-try-in-rule"
 
-[[program]]
+[[case]]
 id = "24-refuse-duplicate-tape"
 file = "corpus/24-refuse-duplicate-tape.kayo"
 expect = "refused:duplicate-tape"
 
-[[program]]
+[[case]]
 id = "25-refuse-emit-without-event"
 file = "corpus/25-refuse-emit-without-event.kayo"
 expect = "refused:emit-without-event-tape"
 
-[[program]]
+[[case]]
 id = "26-refuse-query-in-where"
 file = "corpus/26-refuse-query-in-where.kayo"
 expect = "refused:query-in-where"
 
-[[program]]
+[[case]]
 id = "27-refuse-abi-missing-member"
 file = "corpus/27-refuse-abi-missing-member.kayo"
 expect = "refused:abi-missing-member"
 
-[[program]]
+[[case]]
 id = "28-refuse-undeclared-hook"
 file = "corpus/28-refuse-undeclared-hook.kayo"
 expect = "refused:undeclared-hook"
 
-[[program]]
+[[case]]
 id = "29-refuse-decreases-violation"
 file = "corpus/29-refuse-decreases-violation.kayo"
 expect = "refused:decreases-not-decreasing"
 
-[[program]]
+[[case]]
 id = "30-refuse-law-violated"
 file = "corpus/30-refuse-law-violated.kayo"
 expected_laws = { "supply_conserved" = "refuted" }
 expected_bounds = ["BuggyBank::inflate_transfer:U64::Add"]
 expect = "refused:assertion-failed"
 
-[[program]]
+[[case]]
 id = "31-refuse-machine-run-in-world1"
 file = "corpus/31-refuse-machine-run-in-world1.kayo"
 expect = "refused:machine-run-in-world1"
 
-[[program]]
+[[case]]
 id = "32-refuse-unknown-tokens-group"
 file = "corpus/32-refuse-unknown-tokens-group.kayo"
 expect = "refused:unknown-tokens-group"
 
-[[program]]
+[[case]]
 id = "36-refuse-unknown-precedence-ctor"
 file = "corpus/36-refuse-unknown-precedence-ctor.kayo"
 expect = "refused:unknown-precedence-ctor"
 
-[[program]]
+[[case]]
 id = "37-refuse-int-underflow"
 file = "corpus/37-refuse-int-underflow.kayo"
 expected_bounds = ["UnsafeGas::bad_spend:U64::Sub"]
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "39-refuse-missing-state-transition"
 file = "corpus/39-refuse-missing-state-transition.kayo"
 expect = "refused:missing-state-transition"
 
-[[program]]
+[[case]]
 id = "40-refuse-wrong-state-input"
 file = "corpus/40-refuse-wrong-state-input.kayo"
 expect = "refused:input-rule-not-enabled"
 
 # --- Part IV: End-to-End Mini Flagships ---
 
-[[program]]
+[[case]]
 id = "33-flagship-mini-sm83"
 file = "corpus/33-flagship-mini-sm83.kayo"
 expect = "ok:tuple(bool(true), tuple(int(16), int(5)))"
 
-[[program]]
+[[case]]
 id = "34-flagship-mini-evm"
 file = "corpus/34-flagship-mini-evm.kayo"
 expected_laws = { "evm_gas_strictly_decreases" = "unknown" }
 expect = "ok:tuple(int(39), list([int(9001)]))"
 
-[[program]]
+[[case]]
 id = "35-flagship-mini-battle"
 file = "corpus/35-flagship-mini-battle.kayo"
 expected_bounds = []
@@ -290,40 +310,40 @@ expect = "ok:tuple(int(14), int(0))"
 
 # --- Part V: Production Types, Collections, Multi-Machine & Extended Refusals ---
 
-[[program]]
+[[case]]
 id = "41-u256-arith-and-bytes"
 file = "corpus/41-u256-arith-and-bytes.kayo"
 expect = "ok:tuple(int(5), tuple(int(32), bytes([0, 0, 187])))"
 
-[[program]]
+[[case]]
 id = "42-i64-and-width-casts"
 file = "corpus/42-i64-and-width-casts.kayo"
 expected_bounds = ["fn signed_step:I64::Add", "fn signed_step:I64::Sub"]
 expect = "ok:tuple(int(15), tuple(int(1307), int(1307)))"
 
-[[program]]
+[[case]]
 id = "43-collections-extended-and-patterns"
 file = "corpus/43-collections-extended-and-patterns.kayo"
 expect = "ok:tuple(struct(Pair{x: int(60), y: int(42)}), tuple(list([int(7), int(61)]), int(77)))"
 
-[[program]]
+[[case]]
 id = "44-multi-arg-extern-hook"
 file = "corpus/44-multi-arg-extern-hook.kayo"
 expect = "ok:int(10)"
 
-[[program]]
+[[case]]
 id = "45-fn-requires-and-checked-widths"
 file = "corpus/45-fn-requires-and-checked-widths.kayo"
 expected_bounds = []
 expect = "ok:tuple(int(110), tuple(int(45), int(50)))"
 
-[[program]]
+[[case]]
 id = "46-multi-machine-coroutine-composition"
 file = "corpus/46-multi-machine-coroutine-composition.kayo"
 expected_bounds = ["Consumer::close:U64::Add", "Consumer::ingest:U64::Add", "Producer::emit_one:U64::Add", "Producer::finish:U64::Add"]
 expect = "ok:tuple(bool(true), tuple(bool(true), int(35)))"
 
-[[program]]
+[[case]]
 id = "47-z3-disjoint-guards-and-law"
 file = "corpus/47-z3-disjoint-guards-and-law.kayo"
 expected_laws = { "sum_conserved" = "refuted" }
@@ -331,82 +351,82 @@ expected_overlaps = { "DisjointStepper::transfer_left:transfer_right" = "disjoin
 expected_bounds = []
 expect = "ok:tuple(int(4), tuple(int(4), int(8)))"
 
-[[program]]
+[[case]]
 id = "48-refuse-non-exhaustive-match"
 file = "corpus/48-refuse-non-exhaustive-match.kayo"
 expect = "refused:non-exhaustive-match"
 
-[[program]]
+[[case]]
 id = "49-refuse-non-exhaustive-mapping"
 file = "corpus/49-refuse-non-exhaustive-mapping.kayo"
 expect = "refused:non-exhaustive-mapping"
 
-[[program]]
+[[case]]
 id = "50-refuse-bits-width-mismatch"
 file = "corpus/50-refuse-bits-width-mismatch.kayo"
 expect = "refused:bits-width-mismatch"
 
-[[program]]
+[[case]]
 id = "51-refuse-shadowed-rule"
 file = "corpus/51-refuse-shadowed-rule.kayo"
 expect = "refused:shadowed-rule"
 
-[[program]]
+[[case]]
 id = "52-refuse-abi-signature-mismatch"
 file = "corpus/52-refuse-abi-signature-mismatch.kayo"
 expect = "refused:abi-signature-mismatch"
 
-[[program]]
+[[case]]
 id = "53-refuse-unknown-abi"
 file = "corpus/53-refuse-unknown-abi.kayo"
 expect = "refused:unknown-abi"
 
-[[program]]
+[[case]]
 id = "54-refuse-unknown-tapes-group"
 file = "corpus/54-refuse-unknown-tapes-group.kayo"
 expect = "refused:unknown-tapes-group"
 
-[[program]]
+[[case]]
 id = "55-refuse-unknown-tape"
 file = "corpus/55-refuse-unknown-tape.kayo"
 expect = "refused:unknown-tape"
 
-[[program]]
+[[case]]
 id = "56-refuse-unknown-machine-state"
 file = "corpus/56-refuse-unknown-machine-state.kayo"
 expect = "refused:unknown-machine-state"
 
-[[program]]
+[[case]]
 id = "57-refuse-duplicate-states-block"
 file = "corpus/57-refuse-duplicate-states-block.kayo"
 expect = "refused:duplicate-states-block"
 
-[[program]]
+[[case]]
 id = "58-refuse-state-transition-on-stateless"
 file = "corpus/58-refuse-state-transition-on-stateless.kayo"
 expect = "refused:state-transition-on-stateless-machine"
 
-[[program]]
+[[case]]
 id = "59-refuse-unknown-law-machine"
 file = "corpus/59-refuse-unknown-law-machine.kayo"
 expect = "refused:unknown-law-machine"
 
-[[program]]
+[[case]]
 id = "60-refuse-invalid-law-domain"
 file = "corpus/60-refuse-invalid-law-domain.kayo"
 expect = "refused:invalid-law-domain"
 
-[[program]]
+[[case]]
 id = "61-refuse-u64-overflow"
 file = "corpus/61-refuse-u64-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "62-refuse-i64-overflow"
 file = "corpus/62-refuse-i64-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "63-refuse-fn-requires-failed"
 file = "corpus/63-refuse-fn-requires-failed.kayo"
 expected_bounds = []
@@ -414,1505 +434,1505 @@ expect = "refused:fn-requires-failed"
 
 # --- Part IV: Stateful `compose`, Dynamic ECS (`Pool<M>` + `terminal`), Linearity (`linear`/`affine`), & Futhark SOACs (`|>`) ---
 
-[[program]]
+[[case]]
 id = "64-pipe-and-soacs"
 file = "corpus/64-pipe-and-soacs.kayo"
 expect = "ok:tuple(list([int(4), int(8), int(12), int(24)]), list([tuple(int(2), int(9)), tuple(int(10), int(10))]))"
 
-[[program]]
+[[case]]
 id = "65-compose-foldiboy-refines"
 file = "corpus/65-compose-foldiboy-refines.kayo"
 expected_bounds = ["Timer::tick:U64::Add"]
 expect = "ok:tuple(tuple(bool(true), bool(true)), tuple(tuple(int(47), int(33)), tuple(int(32), int(32))))"
 
-[[program]]
+[[case]]
 id = "66-compose-ecs-battle-pool"
 file = "corpus/66-compose-ecs-battle-pool.kayo"
 expected_bounds = ["Player::regen:U64::Add"]
 expect = "ok:tuple(int(5), tuple(int(3), tuple(int(1), tuple(int(50), int(0)))))"
 
-[[program]]
+[[case]]
 id = "67-compose-sigma-protocol-run"
 file = "corpus/67-compose-sigma-protocol-run.kayo"
 expected_bounds = ["Prover::commit:U64::Mul", "Prover::prove:U64::Add", "Prover::prove:U64::Mul"]
 expect = "ok:list([int(21), int(41), int(41)])"
 
-[[program]]
+[[case]]
 id = "68-compose-nested-character-and-linear-exchange"
 file = "corpus/68-compose-nested-character-and-linear-exchange.kayo"
 expect = "ok:tuple(tuple(int(60), int(1)), tuple(int(3), tuple(int(1), int(0))))"
 
-[[program]]
+[[case]]
 id = "69-compose-law-and-z3"
 file = "corpus/69-compose-law-and-z3.kayo"
 expected_laws = { "add_dmg_commutative" = "proved", "meter_ticks_monotone" = "unknown" }
 expected_bounds = ["Accum::add:U64::Add"]
 expect = "ok:tuple(int(2), int(12))"
 
-[[program]]
+[[case]]
 id = "70-refuse-private-submachine-tape"
 file = "corpus/70-refuse-private-submachine-tape.kayo"
 expect = "refused:private-submachine-tape"
 
-[[program]]
+[[case]]
 id = "71-refuse-wrong-submachine-state"
 file = "corpus/71-refuse-wrong-submachine-state.kayo"
 expect = "refused:wrong-submachine-state"
 
-[[program]]
+[[case]]
 id = "72-refuse-transition-from-terminal"
 file = "corpus/72-refuse-transition-from-terminal.kayo"
 expect = "refused:transition-from-terminal-state"
 
-[[program]]
+[[case]]
 id = "73-refuse-linear-unconsumed"
 file = "corpus/73-refuse-linear-unconsumed.kayo"
 expect = "refused:linear-unconsumed"
 
-[[program]]
+[[case]]
 id = "74-refuse-linear-cannot-discard"
 file = "corpus/74-refuse-linear-cannot-discard.kayo"
 expect = "refused:linear-cannot-discard"
 
-[[program]]
+[[case]]
 id = "75-refuse-linear-already-consumed"
 file = "corpus/75-refuse-linear-already-consumed.kayo"
 expect = "refused:linear-already-consumed"
 
-[[program]]
+[[case]]
 id = "76-refuse-affine-unconsumed"
 file = "corpus/76-refuse-affine-unconsumed.kayo"
 expect = "refused:affine-unconsumed"
 
-[[program]]
+[[case]]
 id = "77-compose-emits-and-nested-while"
 file = "corpus/77-compose-emits-and-nested-while.kayo"
 expected_overlaps = { "GridWalker::visit_cell:next_row" = "disjoint" }
 expected_bounds = ["Counter::add:U64::Add", "GridWalker::visit_cell:U64::Add"]
 expect = "ok:tuple(int(14), tuple(int(2), int(6)))"
 
-[[program]]
+[[case]]
 id = "78-transitive-linearity-and-move"
 file = "corpus/78-transitive-linearity-and-move.kayo"
 expect = "ok:tuple(tuple(int(14), int(50)), tuple(int(15), int(10)))"
 
-[[program]]
+[[case]]
 id = "79-compose-map-step-and-guarded-typestate"
 file = "corpus/79-compose-map-step-and-guarded-typestate.kayo"
 expected_bounds = ["Worker::activate:U64::Add", "Worker::run_job:U64::Add"]
 expect = "ok:int(22)"
 
-[[program]]
+[[case]]
 id = "80-refuse-linear-branch-asymmetric"
 file = "corpus/80-refuse-linear-branch-asymmetric.kayo"
 expect = "refused:linear-unconsumed"
 
-[[program]]
+[[case]]
 id = "81-refuse-affine-branch-asymmetric"
 file = "corpus/81-refuse-affine-branch-asymmetric.kayo"
 expect = "refused:affine-unconsumed"
 
-[[program]]
+[[case]]
 id = "82-refuse-linear-wildcard-drop"
 file = "corpus/82-refuse-linear-wildcard-drop.kayo"
 expect = "refused:linear-unconsumed"
 
-[[program]]
+[[case]]
 id = "83-refuse-transitive-linear-drop"
 file = "corpus/83-refuse-transitive-linear-drop.kayo"
 expect = "refused:linear-unconsumed"
 
-[[program]]
+[[case]]
 id = "84-refuse-linear-field-borrow"
 file = "corpus/84-refuse-linear-field-borrow.kayo"
 expect = "refused:linear-field-borrow"
 
-[[program]]
+[[case]]
 id = "85-refuse-cross-step-typestate"
 file = "corpus/85-refuse-cross-step-typestate.kayo"
 expect = "refused:wrong-submachine-state"
 
-[[program]]
+[[case]]
 id = "86-refuse-guarded-typestate-union"
 file = "corpus/86-refuse-guarded-typestate-union.kayo"
 expect = "refused:wrong-submachine-state"
 
-[[program]]
+[[case]]
 id = "87-refuse-unknown-submachine-rule"
 file = "corpus/87-refuse-unknown-submachine-rule.kayo"
 expect = "refused:unknown-submachine-rule"
 
-[[program]]
+[[case]]
 id = "88-refuse-unknown-pool-machine"
 file = "corpus/88-refuse-unknown-pool-machine.kayo"
 expect = "refused:unknown-pool-machine"
 
-[[program]]
+[[case]]
 id = "89-refuse-compose-emit-without-header"
 file = "corpus/89-refuse-compose-emit-without-header.kayo"
 expect = "refused:emit-without-event-tape"
 
-[[program]]
+[[case]]
 id = "90-refuse-refinement-invalid-observes"
 file = "corpus/90-refuse-refinement-invalid-observes.kayo"
 expect = "refused:refinement-invalid-observes"
 
-[[program]]
+[[case]]
 id = "91-refuse-refinement-invalid-map"
 file = "corpus/91-refuse-refinement-invalid-map.kayo"
 expect = "refused:refinement-invalid-map"
 
-[[program]]
+[[case]]
 id = "92-refuse-compose-shadowed-step"
 file = "corpus/92-refuse-compose-shadowed-step.kayo"
 expect = "refused:shadowed-rule"
 
-[[program]]
+[[case]]
 id = "93-refuse-refinement-invalid-subject"
 file = "corpus/93-refuse-refinement-invalid-subject.kayo"
 expect = "refused:refinement-invalid-subject"
 
-[[program]]
+[[case]]
 id = "94-refuse-duplicate-nonterminal"
 file = "corpus/94-refuse-duplicate-nonterminal.kayo"
 expect = "refused:duplicate-nonterminal"
 
-[[program]]
+[[case]]
 id = "95-refuse-unknown-nonterminal"
 file = "corpus/95-refuse-unknown-nonterminal.kayo"
 expect = "refused:unknown-nonterminal"
 
-[[program]]
+[[case]]
 id = "96-refuse-grammar-start-type-mismatch"
 file = "corpus/96-refuse-grammar-start-type-mismatch.kayo"
 expect = "refused:grammar-start-type-mismatch"
 
-[[program]]
+[[case]]
 id = "97-refuse-mixed-grammar-style"
 file = "corpus/97-refuse-mixed-grammar-style.kayo"
 expect = "refused:mixed-grammar-style"
 
-[[program]]
+[[case]]
 id = "98-struct-eq-and-collection-returns"
 file = "corpus/98-struct-eq-and-collection-returns.kayo"
 expect = "ok:tuple(map({str(\"alpha\") => int(1), str(\"zeta\") => int(2)}), tuple(set({str(\"alpha\"), str(\"beta\")}), struct(Pool__Worker{items: map({int(0) => struct(Worker__Inst{__state: ctor(Worker__State::Active), hp: int(3)})}), next_id: int(1)})))"
 
-[[program]]
+[[case]]
 id = "99-mapping-multi-arg-and-grammar-ident"
 file = "corpus/99-mapping-multi-arg-and-grammar-ident.kayo"
 expect = "ok:tuple(some(ctor(Ir::Bin(int(10), str(\"hi\")))), tuple(some(ctor_struct(Ir::Meta{k: int(42), name: str(\"meta\")})), tuple(some(ctor(IdentExpr::Add(ctor(IdentExpr::Var(str(\"x1_ok\"))), ctor(IdentExpr::Var(str(\"y2_z\")))))), list([tuple(str(\"x1_ok\"), str(\"ident\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"y2_z\"), str(\"ident\"))]))))"
 
-[[program]]
+[[case]]
 id = "100-str-and-u256-stdlib"
 file = "corpus/100-str-and-u256-stdlib.kayo"
 expect = "ok:tuple(tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello\")), tuple(none, tuple(str(\"llo_k\"), tuple(some(int(104)), tuple(none, str(\"a\\nb\\tc\\\"\\\\\")))))))), tuple(list([str(\"255\"), str(\"1024\"), str(\"70000\"), str(\"9000000000\"), str(\"-42\"), str(\"-12345\")]), tuple(some(int(255)), tuple(some(int(4096)), tuple(none, tuple(none, tuple(none, tuple(str(\"255\"), tuple(str(\"00000000000000000000000000000000000000000000000000000000000000ff\"), str(\"0000000000000000000000000000000000000000000000000000000000000000\"))))))))))"
 
-[[program]]
+[[case]]
 id = "101-multi-nonterminal-grammar"
 file = "corpus/101-multi-nonterminal-grammar.kayo"
 expect = "ok:list([tuple(str(\"let\"), str(\"keyword\")), tuple(str(\"x1\"), str(\"ident\")), tuple(str(\"=\"), str(\"operator\")), tuple(str(\"f\"), str(\"ident\")), tuple(str(\"(\"), str(\"punctuation\")), tuple(str(\"1\"), str(\"number\")), tuple(str(\",\"), str(\"punctuation\")), tuple(str(\"2\"), str(\"number\")), tuple(str(\")\"), str(\"punctuation\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"3\"), str(\"number\")), tuple(str(\";\"), str(\"punctuation\"))])"
 
 # --- Part VI: Match Exhaustiveness (Maranget usefulness) ---
 
-[[program]]
+[[case]]
 id = "102-refuse-match-in-call-arg"
 file = "corpus/102-refuse-match-in-call-arg.kayo"
 expect = "refused:non-exhaustive-match"
 
-[[program]]
+[[case]]
 id = "103-refuse-nested-ctor-literal-match"
 file = "corpus/103-refuse-nested-ctor-literal-match.kayo"
 expect = "refused:non-exhaustive-match"
 
-[[program]]
+[[case]]
 id = "104-refuse-tuple-option-bool-match"
 file = "corpus/104-refuse-tuple-option-bool-match.kayo"
 expect = "refused:non-exhaustive-match"
 
-[[program]]
+[[case]]
 id = "105-refuse-nonlinear-only-match"
 file = "corpus/105-refuse-nonlinear-only-match.kayo"
 expect = "refused:non-exhaustive-match"
 
-[[program]]
+[[case]]
 id = "106-match-exhaustive-structural"
 file = "corpus/106-match-exhaustive-structural.kayo"
 expect = "ok:tuple(tuple(int(0), int(9)), tuple(tuple(int(2), int(5)), tuple(tuple(int(5), int(8)), bool(false))))"
 
-[[program]]
+[[case]]
 id = "107-match-var-shadow-binds"
 file = "corpus/107-match-var-shadow-binds.kayo"
 expect = "ok:int(2)"
 
 # --- Part VII: U256 and Int width arithmetic parity ---
 
-[[program]]
+[[case]]
 id = "108-u256-checked-saturating-div"
 file = "corpus/108-u256-checked-saturating-div.kayo"
 expect = "ok:tuple(tuple(none, tuple(none, tuple(some(int(12)), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(none, tuple(none, tuple(int(14), int(2)))))))))), tuple(int(1), tuple(int(1), tuple(int(18446744073709551615), none))))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "109-refuse-u256-add-overflow"
 file = "corpus/109-refuse-u256-add-overflow.kayo"
 expected_bounds = ["fn bump:U256::Add"]
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "110-u256-narrow-eq-shift"
 file = "corpus/110-u256-narrow-eq-shift.kayo"
 expect = "ok:tuple(int(44), tuple(bool(false), int(0)))"
 
-[[program]]
+[[case]]
 id = "111-refuse-i64-div-overflow"
 file = "corpus/111-refuse-i64-div-overflow.kayo"
 expected_bounds = ["fn q:I64::Div"]
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "112-refuse-u64-mul-overflow"
 file = "corpus/112-refuse-u64-mul-overflow.kayo"
 expected_bounds = ["fn sq:U64::Mul"]
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "113-nary-tuples-and-pub"
 file = "corpus/113-nary-tuples-and-pub.kayo"
 expect = "ok:tuple(tuple(int(7), tuple(bool(false), str(\"line\"))), tuple(tuple(str(\"line\"), tuple(int(7), bool(false))), tuple(int(1), int(9))))"
 
-[[program]]
+[[case]]
 id = "114-nary-tuple-indexing"
 file = "corpus/114-nary-tuple-indexing.kayo"
 expect = "ok:tuple(int(11), tuple(bool(false), tuple(str(\"ok\"), int(9))))"
 
-[[program]]
+[[case]]
 id = "115-refuse-tuple-index-oob"
 file = "corpus/115-refuse-tuple-index-oob.kayo"
 expect = "refused:tuple-index-out-of-bounds"
 
-[[program]]
+[[case]]
 id = "116-refuse-unknown-effect"
 file = "corpus/116-refuse-unknown-effect.kayo"
 expect = "refused:unknown-effect"
 
-[[program]]
+[[case]]
 id = "117-refuse-effect-handler-mismatch"
 file = "corpus/117-refuse-effect-handler-mismatch.kayo"
 expect = "refused:effect-handler-mismatch"
 
-[[program]]
+[[case]]
 id = "118-syntax-grammar-states-and-effects"
 file = "corpus/118-syntax-grammar-states-and-effects.kayo"
 expected_overlaps = { "Job::peek:dispatch" = "disjoint" }
 expect = "ok:tuple(int(5), tuple(int(165), tuple(int(2), tuple(int(18), tuple(int(12), int(5))))))"
 
-[[program]]
+[[case]]
 id = "119-syntax-expr-and-patterns-coverage"
 file = "corpus/119-syntax-expr-and-patterns-coverage.kayo"
 expect = "ok:tuple(int(1), tuple(int(3), tuple(int(3), tuple(int(3), tuple(int(5), tuple(bool(true), tuple(bool(true), tuple(bool(true), tuple(int(1), tuple(int(26), int(2)))))))))))"
 
-[[program]]
+[[case]]
 id = "120-refuse-div-by-zero"
 file = "corpus/120-refuse-div-by-zero.kayo"
 expected_bounds = ["fn div_u8:U8::Div"]
 expect = "refused:div-by-zero"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "121-refuse-rem-by-zero"
 file = "corpus/121-refuse-rem-by-zero.kayo"
 expected_bounds = ["fn rem_u8:U8::Rem"]
 expect = "refused:div-by-zero"
 
-[[program]]
+[[case]]
 id = "122-refuse-u256-div-by-zero"
 file = "corpus/122-refuse-u256-div-by-zero.kayo"
 expect = "refused:div-by-zero"
 
 
-[[program]]
+[[case]]
 id = "123-refuse-map-key-width"
 file = "corpus/123-refuse-map-key-width.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "124-refuse-set-width"
 file = "corpus/124-refuse-set-width.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "125-refuse-mixed-add"
 file = "corpus/125-refuse-mixed-add.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "126-refuse-int-bitwise"
 file = "corpus/126-refuse-int-bitwise.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "127-refuse-literal-width"
 file = "corpus/127-refuse-literal-width.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "128-exact-integers"
 file = "corpus/128-exact-integers.kayo"
 expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639936), tuple(int(7), int(115792089237316195423570985008687907853269984665640564039457584007913129639929)))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "129-widths-bytes-wide-calls"
 file = "corpus/129-widths-bytes-wide-calls.kayo"
 expect = "ok:tuple(tuple(int(247), tuple(list([int(7), int(61)]), bytes([0, 0, 187]))), tuple(tuple(int(1), int(0)), tuple(int(0), tuple(int(18446744073709551615), tuple(tuple(none, int(9223372036854775807)), tuple(int(13), tuple(int(170141183460469231731687303715884105728), int(170141183460469231731687303715884105728))))))))"
 
-[[program]]
+[[case]]
 id = "130-patterns-resources-guard-shadow"
 file = "corpus/130-patterns-resources-guard-shadow.kayo"
 expect = "ok:tuple(int(2), tuple(int(1), tuple(int(2), tuple(int(3), int(0)))))"
 
-[[program]]
+[[case]]
 id = "131-trace-receivers-and-folds"
 file = "corpus/131-trace-receivers-and-folds.kayo"
 expected_bounds = ["Events::send:U64::Add"]
 expect = "ok:list([tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1))])"
 
-[[program]]
+[[case]]
 id = "132-lexical-let-and-conversions"
 file = "corpus/132-lexical-let-and-conversions.kayo"
 expect = "ok:tuple(int(5), tuple(int(1), tuple(int(1), tuple(bool(true), tuple(tuple(int(3), int(7)), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), int(1))))))))))))))))))))))))))))"
 
-[[program]]
+[[case]]
 id = "133-refuse-wide-fn-overflow"
 file = "corpus/133-refuse-wide-fn-overflow.kayo"
 expected_bounds = ["fn inc:U8::Add"]
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "134-refuse-wide-query-overflow"
 file = "corpus/134-refuse-wide-query-overflow.kayo"
 expected_bounds = ["fn inc:U8::Add"]
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "135-refuse-wide-machine-call-overflow"
 file = "corpus/135-refuse-wide-machine-call-overflow.kayo"
 expected_bounds = ["fn inc:U8::Add"]
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "136-refuse-handle-wrong-state"
 file = "corpus/136-refuse-handle-wrong-state.kayo"
 expect = "refused:input-rule-not-enabled"
 
-[[program]]
+[[case]]
 id = "137-refuse-let-pattern-mismatch"
 file = "corpus/137-refuse-let-pattern-mismatch.kayo"
 expect = "refused:let-pattern-mismatch"
 
-[[program]]
+[[case]]
 id = "138-refuse-let-pattern-mismatch"
 file = "corpus/138-refuse-let-pattern-mismatch.kayo"
 expect = "refused:let-pattern-mismatch"
 
-[[program]]
+[[case]]
 id = "139-refuse-state-payload-overflow"
 file = "corpus/139-refuse-state-payload-overflow.kayo"
 expected_bounds = ["M::set:U8::Add"]
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "140-refuse-duplicate-enum-variant"
 file = "corpus/140-refuse-duplicate-enum-variant.kayo"
 expect = "refused:duplicate-enum-variant"
 
-[[program]]
+[[case]]
 id = "141-refuse-duplicate-tape-diff"
 file = "corpus/141-refuse-duplicate-tape-diff.kayo"
 expect = "refused:duplicate-tape-diff"
 
-[[program]]
+[[case]]
 id = "142-refuse-linear-at-alias"
 file = "corpus/142-refuse-linear-at-alias.kayo"
 expect = "refused:linear-at-alias"
 
-[[program]]
+[[case]]
 id = "143-refuse-shadowed-tape"
 file = "corpus/143-refuse-shadowed-tape.kayo"
 expect = "refused:shadowed-tape"
 
-[[program]]
+[[case]]
 id = "144-refuse-type-mismatch"
 file = "corpus/144-refuse-type-mismatch.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "145-refuse-duplicate-pattern-field"
 file = "corpus/145-refuse-duplicate-pattern-field.kayo"
 expect = "refused:duplicate-pattern-field"
 
-[[program]]
+[[case]]
 id = "146-refuse-or-pat-binder-mismatch"
 file = "corpus/146-refuse-or-pat-binder-mismatch.kayo"
 expect = "refused:or-pat-binder-mismatch"
 
-[[program]]
+[[case]]
 id = "147-refuse-ctor-arity-mismatch"
 file = "corpus/147-refuse-ctor-arity-mismatch.kayo"
 expect = "refused:ctor-arity-mismatch"
 
-[[program]]
+[[case]]
 id = "148-refuse-invalid-ctor-pattern"
 file = "corpus/148-refuse-invalid-ctor-pattern.kayo"
 expect = "refused:invalid-ctor-pattern"
 
-[[program]]
+[[case]]
 id = "149-refuse-unknown-struct-field"
 file = "corpus/149-refuse-unknown-struct-field.kayo"
 expect = "refused:unknown-struct-field"
 
-[[program]]
+[[case]]
 id = "150-refuse-unknown-struct-pattern"
 file = "corpus/150-refuse-unknown-struct-pattern.kayo"
 expect = "refused:unknown-struct-pattern"
 
-[[program]]
+[[case]]
 id = "151-refuse-tuple-arity-mismatch"
 file = "corpus/151-refuse-tuple-arity-mismatch.kayo"
 expect = "refused:tuple-arity-mismatch"
 
-[[program]]
+[[case]]
 id = "152-refuse-generic-bitwise"
 file = "corpus/152-refuse-generic-bitwise.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "153-refuse-local-literal"
 file = "corpus/153-refuse-local-literal.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "154-refuse-branch-literal"
 file = "corpus/154-refuse-branch-literal.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "155-refuse-law-literal"
 file = "corpus/155-refuse-law-literal.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "156-numeric-keys"
 file = "corpus/156-numeric-keys.kayo"
 expect = "ok:tuple(some(int(3)), tuple(map({int(2) => int(4)}), tuple(bool(true), set({int(2)}))))"
 
-[[program]]
+[[case]]
 id = "157-ordered-options-bytes-utf8"
 file = "corpus/157-ordered-options-bytes-utf8.kayo"
 expect = "ok:tuple(list([tuple(some(int(2)), int(3)), tuple(none, int(7))]), tuple(bytes([1, 255]), str(\"é\\n語🌊\")))"
 
-[[program]]
+[[case]]
 id = "choice"
 file = "corpus/choice.kayo"
 expect = "refused:unconstrained"
 
-[[program]]
+[[case]]
 id = "choice-condition"
 file = "corpus/choice-condition.kayo"
 expect = "refused:unconstrained"
 
-[[program]]
+[[case]]
 id = "158-refuse-negative-measure"
 file = "corpus/158-refuse-negative-measure.kayo"
 expect = "refused:decreases-negative"
 
-[[program]]
+[[case]]
 id = "159-ordered-prefix-keys"
 file = "corpus/159-ordered-prefix-keys.kayo"
 expect = "ok:tuple(set({bytes([1]), bytes([1, 2]), bytes([2])}), set({list([int(1)]), list([int(1), int(2)]), list([int(2)])}))"
 
-[[program]]
+[[case]]
 id = "160-composite-keys"
 file = "corpus/160-composite-keys.kayo"
 expect = "ok:tuple(set({list([int(2)])}), tuple(set({tuple(int(2), bool(true))}), tuple(set({some(int(2))}), tuple(some(int(3)), some(int(3))))))"
 
-[[program]]
+[[case]]
 id = "161-refuse-let-overflow"
 file = "corpus/161-refuse-let-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "162-refuse-let-underflow"
 file = "corpus/162-refuse-let-underflow.kayo"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "163-refuse-branch-overflow"
 file = "corpus/163-refuse-branch-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "164-refuse-law-underflow"
 file = "corpus/164-refuse-law-underflow.kayo"
 expected_laws = { "bound" = "refuted" }
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "165-nested-keys"
 file = "corpus/165-nested-keys.kayo"
 expect = "ok:tuple(some(int(3)), some(int(3)))"
 
-[[program]]
+[[case]]
 id = "166-let-scope"
 file = "corpus/166-let-scope.kayo"
 expect = "ok:int(3)"
 
-[[program]]
+[[case]]
 id = "167-generic-ctor-and-struct-literals"
 file = "corpus/167-generic-ctor-and-struct-literals.kayo"
 expect = "ok:tuple(int(3), tuple(bool(true), tuple(bool(true), tuple(int(255), tuple(int(256), bool(true))))))"
 
-[[program]]
+[[case]]
 id = "168-refuse-negative-measure-expression"
 file = "corpus/168-refuse-negative-measure-expression.kayo"
 expect = "refused:decreases-negative"
 
-[[program]]
+[[case]]
 id = "169-linear-tape-swap"
 file = "corpus/169-linear-tape-swap.kayo"
 expect = "ok:tuple(int(2), int(1))"
 
-[[program]]
+[[case]]
 id = "170-i64-checked-saturating-limits"
 file = "corpus/170-i64-checked-saturating-limits.kayo"
 expect = "ok:tuple(tuple(none, int(-9223372036854775808)), tuple(none, int(9223372036854775807)))"
 
-[[program]]
+[[case]]
 id = "171-refuse-unknown-width"
 file = "corpus/171-refuse-unknown-width.kayo"
 expect = "refused:unknown-width-op"
 
-[[program]]
+[[case]]
 id = "172-exact-add-one"
 file = "corpus/172-exact-add-one.kayo"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "173-exact-negate-min"
 file = "corpus/173-exact-negate-min.kayo"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "174-linear-enum-swap"
 file = "corpus/174-linear-enum-swap.kayo"
 expect = "ok:tuple(int(2), int(1))"
 
-[[program]]
+[[case]]
 id = "175-affine-enum-swap"
 file = "corpus/175-affine-enum-swap.kayo"
 expect = "ok:tuple(int(2), int(1))"
 
-[[program]]
+[[case]]
 id = "176-refuse-i64-sub-overflow"
 file = "corpus/176-refuse-i64-sub-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "177-exact-sub-negative"
 file = "corpus/177-exact-sub-negative.kayo"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "178-exact-add-negative"
 file = "corpus/178-exact-add-negative.kayo"
 expect = "ok:int(-170141183460469231731687303715884105729)"
 
-[[program]]
+[[case]]
 id = "179-exact-multiply-negative"
 file = "corpus/179-exact-multiply-negative.kayo"
 expect = "ok:int(-340282366920938463463374607431768211454)"
 
-[[program]]
+[[case]]
 id = "180-refuse-u8-sub-underflow"
 file = "corpus/180-refuse-u8-sub-underflow.kayo"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "181-refuse-i64-mul-underflow"
 file = "corpus/181-refuse-i64-mul-underflow.kayo"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "182-refuse-u16-add-overflow"
 file = "corpus/182-refuse-u16-add-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "183-refuse-u32-sub-underflow"
 file = "corpus/183-refuse-u32-sub-underflow.kayo"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "184-refuse-u64-mul-overflow"
 file = "corpus/184-refuse-u64-mul-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "185-refuse-i64-min-div"
 file = "corpus/185-refuse-i64-min-div.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "186-exact-negate-sub"
 file = "corpus/186-exact-negate-sub.kayo"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "187-exact-negate-literal"
 file = "corpus/187-exact-negate-literal.kayo"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "188-product-max-negative"
 file = "corpus/188-product-max-negative.kayo"
 expect = "ok:int(-340282366920938463463374607431768211454)"
 
-[[program]]
+[[case]]
 id = "189-product-mixed-i64"
 file = "corpus/189-product-mixed-i64.kayo"
 expect = "ok:int(-340282366920938463463374607431768211454)"
 
-[[program]]
+[[case]]
 id = "190-product-min-boundary"
 file = "corpus/190-product-min-boundary.kayo"
 expect = "ok:int(-170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "191-product-min-identity"
 file = "corpus/191-product-min-identity.kayo"
 expect = "ok:int(-170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "192-product-min-negate"
 file = "corpus/192-product-min-negate.kayo"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "193-product-min-double"
 file = "corpus/193-product-min-double.kayo"
 expect = "ok:int(-340282366920938463463374607431768211456)"
 
-[[program]]
+[[case]]
 id = "194-product-min-zero"
 file = "corpus/194-product-min-zero.kayo"
 expect = "ok:int(0)"
 
-[[program]]
+[[case]]
 id = "195-product-max-double"
 file = "corpus/195-product-max-double.kayo"
 expect = "ok:int(340282366920938463463374607431768211454)"
 
-[[program]]
+[[case]]
 id = "196-product-negative-double"
 file = "corpus/196-product-negative-double.kayo"
 expect = "ok:int(-170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "197-linear-fold-swap"
 file = "corpus/197-linear-fold-swap.kayo"
 expect = "ok:tuple(int(2), int(1))"
 
-[[program]]
+[[case]]
 id = "198-affine-fold-swap"
 file = "corpus/198-affine-fold-swap.kayo"
 expect = "ok:tuple(int(2), int(1))"
 
-[[program]]
+[[case]]
 id = "199-rule-fn-call"
 file = "corpus/199-rule-fn-call.kayo"
 expect = "ok:int(3)"
 
-[[program]]
+[[case]]
 id = "200-state-payload-read"
 file = "corpus/200-state-payload-read.kayo"
 expect = "ok:int(255)"
 
-[[program]]
+[[case]]
 id = "201-exact-law-bound"
 file = "corpus/201-exact-law-bound.kayo"
 expected_laws = { bad = "refuted" }
 expect = "ok:bool(false)"
 
-[[program]]
+[[case]]
 id = "202-exact-rule-input"
 file = "corpus/202-exact-rule-input.kayo"
 expect = "ok:bool(false)"
 
-[[program]]
+[[case]]
 id = "203-u256-from-negative"
 file = "corpus/203-u256-from-negative.kayo"
 expect = "ok:int(115792089237316195423570985008687907853269984665640564039457584007913129639935)"
 
-[[program]]
+[[case]]
 id = "204-hygienic-rule-input"
 file = "corpus/204-hygienic-rule-input.kayo"
 expect = "ok:int(7)"
 
-[[program]]
+[[case]]
 id = "205-wide-positive"
 file = "corpus/205-wide-positive.kayo"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "206-wide-negative"
 file = "corpus/206-wide-negative.kayo"
 expect = "ok:int(-170141183460469231731687303715884105729)"
 
-[[program]]
+[[case]]
 id = "207-widened-byte-bound"
 file = "corpus/207-widened-byte-bound.kayo"
 expected_laws = { bound = "proved" }
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "208-widened-signed-bound"
 file = "corpus/208-widened-signed-bound.kayo"
 expected_laws = { bound = "proved" }
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "209-numeric-map-u256"
 file = "corpus/209-numeric-map-u256.kayo"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "210-numeric-map-u8"
 file = "corpus/210-numeric-map-u8.kayo"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "211-numeric-nested-map"
 file = "corpus/211-numeric-nested-map.kayo"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "212-mixed-comparisons"
 file = "corpus/212-mixed-comparisons.kayo"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "213-fixed-shifts"
 file = "corpus/213-fixed-shifts.kayo"
 expect = "ok:tuple(int(0), tuple(int(0), int(-2)))"
 
-[[program]]
+[[case]]
 id = "214-exact-division"
 file = "corpus/214-exact-division.kayo"
 expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(-2), tuple(int(-1), int(-1))))"
 
-[[program]]
+[[case]]
 id = "215-contextual-shift"
 file = "corpus/215-contextual-shift.kayo"
 expect = "ok:int(0)"
 
-[[program]]
+[[case]]
 id = "216-refuse-contextual-sum"
 file = "corpus/216-refuse-contextual-sum.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "217-refuse-map-entry-overflow"
 file = "corpus/217-refuse-map-entry-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "218-refuse-map-get-or-overflow"
 file = "corpus/218-refuse-map-get-or-overflow.kayo"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "219-tail-assert-unit"
 file = "corpus/219-tail-assert-unit.kayo"
 expect = "ok:unit"
 
-[[program]]
+[[case]]
 id = "220-grammar-lr1-parse"
 file = "corpus/220-grammar-lr1-parse.kayo"
 expect = "ok:tuple(some(ctor(Prog::One(ctor(Stmt::Let(str(\"x\"), none, ctor(E::Add(ctor(E::Call(str(\"f\"), list([ctor(E::Lit(int(1))), ctor(E::Lit(int(2)))]))), ctor(E::Mul(ctor(E::Lit(int(3))), ctor(E::Lit(int(4)))))))))))), tuple(some(ctor(Prog::One(ctor(Stmt::Let(str(\"y\"), none, ctor(E::Pow(ctor(E::Lit(int(2))), ctor(E::Pow(ctor(E::Lit(int(3))), ctor(E::Lit(int(4)))))))))))), none))"
 
-[[program]]
+[[case]]
 id = "221-grammar-highlight-sep-and-keywords"
 file = "corpus/221-grammar-highlight-sep-and-keywords.kayo"
 expect = "ok:list([tuple(str(\"u8\"), str(\"keyword\")), tuple(str(\"f32\"), str(\"keyword\")), tuple(str(\"i64\"), str(\"keyword\")), tuple(str(\"fn1\"), str(\"ident\")), tuple(str(\"(\"), str(\"punctuation\")), tuple(str(\"1\"), str(\"number\")), tuple(str(\",\"), str(\"punctuation\")), tuple(str(\"2\"), str(\"number\")), tuple(str(\")\"), str(\"punctuation\"))])"
 
-[[program]]
+[[case]]
 id = "222-grammar-u256-and-stratified-parse"
 file = "corpus/222-grammar-u256-and-stratified-parse.kayo"
 expect = "ok:tuple(some(ctor(WideExpr::Mul(ctor(WideExpr::Add(ctor(WideExpr::Lit(int(1))), ctor(WideExpr::Lit(int(2))))), ctor(WideExpr::Lit(int(3)))))), list([tuple(str(\"1\"), str(\"number\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"2\"), str(\"number\"))]))"
 
-[[program]]
+[[case]]
 id = "223-grammar-bool-token-and-factored-parens"
 file = "corpus/223-grammar-bool-token-and-factored-parens.kayo"
 expect = "ok:tuple(some(ctor(BoolArith::Bit(bool(true)))), some(ctor(BoolArith::Div(ctor(BoolArith::Add(ctor(BoolArith::Lit(int(1))), ctor(BoolArith::Lit(int(2))))), ctor(BoolArith::Lit(int(3)))))))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "224-grammar-signed-hex-and-edge-ints"
 file = "corpus/224-grammar-signed-hex-and-edge-ints.kayo"
 expect = "ok:tuple(tuple(some(ctor(EdgeInt::N(int(-16)))), some(ctor(EdgeInt::N(int(42))))), tuple(tuple(none, none), tuple(tuple(none, none), tuple(none, none))))"
 
-[[program]]
+[[case]]
 id = "225-grammar-van-wyk-and-slash-ops"
 file = "corpus/225-grammar-van-wyk-and-slash-ops.kayo"
 expect = "ok:tuple(list([str(\"10\"), str(\"//\"), str(\"3\")]), some(ctor(DivExpr::FloorDiv(ctor(DivExpr::Lit(int(10))), ctor(DivExpr::Lit(int(3)))))))"
 
-[[program]]
+[[case]]
 id = "226-grammar-hex-str-and-nullable-dfa"
 file = "corpus/226-grammar-hex-str-and-nullable-dfa.kayo"
 expect = "ok:tuple(tuple(tuple(some(ctor(HexNullAst::StrHex(str(\"0x1234567890abcdef1234567890abcdef\")))), some(ctor(HexNullAst::UpperStrHex(str(\"0XDEADBEEF\"))))), tuple(none, some(ctor(HexNullAst::Fixed4(int(255)))))), tuple(some(ctor(HexNullAst::UpperHex(int(171)))), tuple(some(ctor(HexNullAst::As(str(\"aaa\")))), none)))"
 
-[[program]]
+[[case]]
 id = "227-callee-targets-mapping-purity-and-requires"
 file = "corpus/227-callee-targets-mapping-purity-and-requires.kayo"
 expect = "ok:tuple(tuple(some(ctor(Tag::A)), tuple(some(ctor(Tag::B)), none)), int(42))"
 
-[[program]]
+[[case]]
 id = "228-multi-nt-precedence-and-shared-trailing-sep"
 file = "corpus/228-multi-nt-precedence-and-shared-trailing-sep.kayo"
 expect = "ok:tuple(some(ctor(MExpr::Add(ctor(MExpr::Lit(int(1))), ctor(MExpr::Mul(ctor(MExpr::Lit(int(2))), ctor(MExpr::Lit(int(3)))))))), tuple(some(ctor(MExpr::Call(str(\"f\"), list([ctor(MArg::Val(int(1))), ctor(MArg::Val(int(2)))])))), tuple(none, some(ctor(MExpr::Arr(list([ctor(MArg::Val(int(3))), ctor(MArg::Val(int(4)))])))))))"
 
-[[program]]
+[[case]]
 id = "229-grammar-lex-comments-strings-and-suffix-fn-hygiene"
 file = "corpus/229-grammar-lex-comments-strings-and-suffix-fn-hygiene.kayo"
 expect = "ok:tuple(tuple(int(15), tuple(int(14), int(10))), tuple(list([str(\"1\"), str(\"+\"), str(\"2\")]), tuple(list([str(\"1\"), str(\"+\"), str(\"2\")]), list([str(\"\\\"hi\\\"\"), str(\"@\"), str(\"3\")]))))"
 
-[[program]]
+[[case]]
 id = "225-rule-write-order-div-first"
 file = "corpus/225-rule-write-order-div-first.kayo"
 expect = "refused:div-by-zero"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "226-rule-write-order-sub-first"
 file = "corpus/226-rule-write-order-sub-first.kayo"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "227-state-target-before-writes"
 file = "corpus/227-state-target-before-writes.kayo"
 expect = "refused:div-by-zero"
 
-[[program]]
+[[case]]
 id = "228-propnone-falls-through"
 file = "corpus/228-propnone-falls-through.kayo"
 expect = "ok:int(1)"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "229-handle-outer-capture"
 file = "corpus/229-handle-outer-capture.kayo"
 expect = "ok:int(8)"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "230-refuse-handle-arity"
 file = "corpus/230-refuse-handle-arity.kayo"
 expect = "refused:ctor-arity-mismatch"
 
-[[program]]
+[[case]]
 id = "231-bits-wide-widths"
 file = "corpus/231-bits-wide-widths.kayo"
 expect = "ok:tuple(some(int(291)), tuple(int(5), tuple(int(9), tuple(int(7), int(5)))))"
 
-[[program]]
+[[case]]
 id = "232-refuse-bits-width-mismatch-u16"
 file = "corpus/232-refuse-bits-width-mismatch-u16.kayo"
 expect = "refused:bits-width-mismatch"
 
-[[program]]
+[[case]]
 id = "233-refuse-bits-width-mismatch-i64"
 file = "corpus/233-refuse-bits-width-mismatch-i64.kayo"
 expect = "refused:bits-width-mismatch"
 
-[[program]]
+[[case]]
 id = "234-refuse-bits-on-int"
 file = "corpus/234-refuse-bits-on-int.kayo"
 expect = "refused:bits-width-mismatch"
 
-[[program]]
+[[case]]
 id = "235-refuse-match-bits-width"
 file = "corpus/235-refuse-match-bits-width.kayo"
 expect = "refused:bits-width-mismatch"
 
-[[program]]
+[[case]]
 id = "236-refuse-transparent-partial-fn"
 file = "corpus/236-refuse-transparent-partial-fn.kayo"
 expect = "refused:transparent-partial-fn"
 
-[[program]]
+[[case]]
 id = "237-refuse-transparent-private-ref"
 file = "corpus/237-refuse-transparent-private-ref.kayo"
 expect = "refused:transparent-private-ref"
 
-[[program]]
+[[case]]
 id = "238-refuse-proof-only-relation-in-exec"
 file = "corpus/238-refuse-proof-only-relation-in-exec.kayo"
 expect = "refused:proof-only-relation-in-exec"
 
-[[program]]
+[[case]]
 id = "239-refuse-list-as-trace"
 file = "corpus/239-refuse-list-as-trace.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "240-refuse-enum-machine-same-name"
 file = "corpus/240-refuse-enum-machine-same-name.kayo"
 expect = "refused:duplicate-declaration"
 
-[[program]]
+[[case]]
 id = "242-refuse-decreases-str"
 file = "corpus/242-refuse-decreases-str.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "243-grammar-scanner-signed-hex"
 file = "corpus/243-grammar-scanner-signed-hex.kayo"
 expect = "ok:some(ctor(EdgeInt::N(int(-16))))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "244-refuse-zero-arg-lambda"
 file = "corpus/244-refuse-zero-arg-lambda.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "245-refuse-trace-of-other-machine"
 file = "corpus/245-refuse-trace-of-other-machine.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "250-native-fold-acc-shadows-list"
 file = "corpus/250-native-fold-acc-shadows-list.kayo"
 expect = "ok:list([int(2), int(3), int(4)])"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "251-fold-list-before-init"
 file = "corpus/251-fold-list-before-init.kayo"
 expect = "refused:div-by-zero"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "252-cons-head-before-tail"
 file = "corpus/252-cons-head-before-tail.kayo"
 expect = "refused:div-by-zero"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "253-struct-update-base-first"
 file = "corpus/253-struct-update-base-first.kayo"
 expect = "refused:div-by-zero"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "254-init-tapes-source-order"
 file = "corpus/254-init-tapes-source-order.kayo"
 expect = "refused:int-overflow"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "256-query-try-option"
 file = "corpus/256-query-try-option.kayo"
 expect = "ok:tuple(none, some(int(4)))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "257-refuse-try-in-test"
 file = "corpus/257-refuse-try-in-test.kayo"
 expect = "refused:try-without-target"
 
-[[program]]
+[[case]]
 id = "258-refuse-try-in-requires"
 file = "corpus/258-refuse-try-in-requires.kayo"
 expect = "refused:try-without-target"
 
-[[program]]
+[[case]]
 id = "259-refuse-try-in-law"
 file = "corpus/259-refuse-try-in-law.kayo"
 expect = "refused:try-without-target"
 
-[[program]]
+[[case]]
 id = "260-try-in-closure-matching-carrier"
 file = "corpus/260-try-in-closure-matching-carrier.kayo"
 expect = "ok:tuple(ok(int(3)), err(str(\"bad\")))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "261-refuse-try-in-closure-inside-test"
 file = "corpus/261-refuse-try-in-closure-inside-test.kayo"
 expect = "refused:try-without-target"
 
-[[program]]
+[[case]]
 id = "262-trace-input-rule-single-step-and-resume"
 file = "corpus/262-trace-input-rule-single-step-and-resume.kayo"
 expect = "ok:tuple(int(0), tuple(int(3), int(5)))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "263-user-resume-with-arg-coexists"
 file = "corpus/263-user-resume-with-arg-coexists.kayo"
 expect = "ok:tuple(int(7), int(2))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "264-refined-trace-into-base-state"
 file = "corpus/264-refined-trace-into-base-state.kayo"
 expect = "ok:tuple(tuple(bool(true), bool(false)), int(2))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "265-mixed-enum-map-key-order"
 file = "corpus/265-mixed-enum-map-key-order.kayo"
 expect = "ok:list([ctor_struct(K::Zed{x: int(0)}), ctor(K::Mid), ctor(K::Alp(int(1)))])"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "266-struct-bool-str-key-order"
 file = "corpus/266-struct-bool-str-key-order.kayo"
 expect = "ok:tuple(list([struct(P{a: int(2), z: int(1)}), struct(P{a: int(1), z: int(2)})]), tuple(list([bool(false), bool(true)]), list([str(\"a\"), str(\"b\")])))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "267-stateless-machine-state-unit"
 file = "corpus/267-stateless-machine-state-unit.kayo"
 expect = "ok:unit"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "268-u256-decreases"
 file = "corpus/268-u256-decreases.kayo"
 expect = "ok:int(5)"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "269-refuse-u256-decreases-not-decreasing"
 file = "corpus/269-refuse-u256-decreases-not-decreasing.kayo"
 expect = "refused:decreases-not-decreasing"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "271-contract-requires-before-decreases"
 file = "corpus/271-contract-requires-before-decreases.kayo"
 expect = "refused:fn-requires-failed"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "272-requires-refusal-propagates"
 file = "corpus/272-requires-refusal-propagates.kayo"
 expect = "refused:div-by-zero"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "273-machine-501-steps"
 file = "corpus/273-machine-501-steps.kayo"
 expect = "ok:int(501)"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "274-handle-arm-binding-shadows-outer"
 file = "corpus/274-handle-arm-binding-shadows-outer.kayo"
 expect = "ok:tuple(int(4), int(100))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "276-call-depth-limit"
 file = "corpus/276-call-depth-limit.kayo"
 expect = "incomplete:call-depth-limit:512"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "277-self-tail-call-depth-exempt"
 file = "corpus/277-self-tail-call-depth-exempt.kayo"
 expect = "ok:int(600)"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "279-law-runs-wild-mid"
 file = "corpus/279-law-runs-wild-mid.kayo"
 expected_laws = { never_moves = "unknown" }
 expect = "refused:assertion-failed"
 
-[[program]]
+[[case]]
 id = "280-law-steps-third-window"
 file = "corpus/280-law-steps-third-window.kayo"
 expected_laws = { conserved = "unknown" }
 expect = "refused:assertion-failed"
 
-[[program]]
+[[case]]
 id = "281-law-traces-domain"
 file = "corpus/281-law-traces-domain.kayo"
 expected_laws = { never_moves = "unknown" }
 expect = "refused:assertion-failed"
 
-[[program]]
+[[case]]
 id = "288-pipe-precedence"
 file = "corpus/288-pipe-precedence.kayo"
 expect = "ok:bool(false)"
 
-[[program]]
+[[case]]
 id = "297-linear-len-borrows"
 file = "corpus/297-linear-len-borrows.kayo"
 expect = "ok:tuple(int(1), int(1))"
 
-[[program]]
+[[case]]
 id = "298-refuse-linear-map-key-insert"
 file = "corpus/298-refuse-linear-map-key-insert.kayo"
 expect = "refused:linear-cannot-discard"
 
-[[program]]
+[[case]]
 id = "299-at-and-bits-repeat-equality"
 file = "corpus/299-at-and-bits-repeat-equality.kayo"
 expect = "ok:tuple(tuple(bool(false), bool(true)), tuple(bool(false), bool(true)))"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "300-refuse-list-filter-use-after-discard"
 file = "corpus/300-refuse-list-filter-use-after-discard.kayo"
 expect = "refused:linear-already-consumed"
 
-[[program]]
+[[case]]
 id = "301-refuse-untyped-grammar-production"
 file = "corpus/301-refuse-untyped-grammar-production.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "302-generic-param-shadows-struct"
 file = "corpus/302-generic-param-shadows-struct.kayo"
 expect = "ok:tuple(int(7), bool(true))"
 
-[[program]]
+[[case]]
 id = "303-refuse-refines-inherited-typestate"
 file = "corpus/303-refuse-refines-inherited-typestate.kayo"
 expect = "refused:wrong-submachine-state"
 
-[[program]]
+[[case]]
 id = "304-refines-inherited-is-guard"
 file = "corpus/304-refines-inherited-is-guard.kayo"
 expect = "ok:int(2)"
 
-[[program]]
+[[case]]
 id = "305-refuse-forall-private-submachine-tape"
 file = "corpus/305-refuse-forall-private-submachine-tape.kayo"
 expect = "refused:private-submachine-tape"
 
-[[program]]
+[[case]]
 id = "306-temporal-forall-const-list"
 file = "corpus/306-temporal-forall-const-list.kayo"
 expect = "ok:bool(true)"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 
-[[program]]
+[[case]]
 id = "307-refuse-duplicate-type-param"
 file = "corpus/307-refuse-duplicate-type-param.kayo"
 expect = "refused:duplicate-type-param"
 
-[[program]]
+[[case]]
 id = "308-refuse-mutual-recursion-measure"
 file = "corpus/308-refuse-mutual-recursion-measure.kayo"
 expect = "refused:mutual-recursion-measure"
 
-[[program]]
+[[case]]
 id = "310-refuse-multiple-emits-per-rule"
 file = "corpus/310-refuse-multiple-emits-per-rule.kayo"
 expect = "refused:multiple-emits-per-rule"
 
-[[program]]
+[[case]]
 id = "311-refuse-guarded-rule-owned-input"
 file = "corpus/311-refuse-guarded-rule-owned-input.kayo"
 expect = "refused:guarded-rule-owned-input"
 
-[[program]]
+[[case]]
 id = "312-refuse-pool-member-not-copyable"
 file = "corpus/312-refuse-pool-member-not-copyable.kayo"
 expect = "refused:pool-member-not-copyable"
 
-[[program]]
+[[case]]
 id = "313-abi-const-nat-arg-arithmetic"
 file = "corpus/313-abi-const-nat-arg-arithmetic.kayo"
 expect = "ok:int(7)"
 
-[[program]]
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-mapping-decode"
 files = ["corpus/projects/mapping-decode/lib.kayo", "corpus/projects/mapping-decode/mapping-decode.kayo"]
 entry = "mapping-decode.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-grammar-parse"
 files = ["corpus/projects/mapping-decode/lib.kayo", "corpus/projects/mapping-decode/grammar-parse.kayo"]
 entry = "grammar-parse.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-private-query"
 files = ["corpus/projects/private-query/lib.kayo", "corpus/projects/private-query/private-query.kayo"]
 entry = "private-query.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-query"
 files = ["corpus/projects/public-query/lib.kayo", "corpus/projects/public-query/public-query.kayo"]
 entry = "public-query.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-private-law"
 files = ["corpus/projects/private-query/lib.kayo", "corpus/projects/private-query/private-law.kayo"]
 entry = "private-law.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-law"
 files = ["corpus/projects/public-query/lib.kayo", "corpus/projects/public-query/public-law.kayo"]
 entry = "public-law.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-shadow-query"
 files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/shadow-query.kayo"]
 entry = "shadow-query.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-shadow-fn"
 files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/shadow-fn.kayo"]
 entry = "shadow-fn.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-shadow-init"
 files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/shadow-init.kayo"]
 entry = "shadow-init.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-shadow-law"
 files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/shadow-law.kayo"]
 entry = "shadow-law.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-group-type"
 files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/group-type.kayo"]
 entry = "group-type.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-token-type"
 files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/token-type.kayo"]
 entry = "token-type.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-tape-type"
 files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/tape-type.kayo"]
 entry = "tape-type.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-const-query"
 files = ["corpus/projects/const-query/lib.kayo", "corpus/projects/const-query/const-query.kayo"]
 entry = "const-query.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-query-const"
 files = ["corpus/projects/query-const/lib.kayo", "corpus/projects/query-const/query-const.kayo"]
 entry = "query-const.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-const-fn"
 files = ["corpus/projects/const-fn/lib.kayo", "corpus/projects/const-fn/const-fn.kayo"]
 entry = "const-fn.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-fn-const"
 files = ["corpus/projects/fn-const/lib.kayo", "corpus/projects/fn-const/fn-const.kayo"]
 entry = "fn-const.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-const-machine"
 files = ["corpus/projects/const-machine/lib.kayo", "corpus/projects/const-machine/const-machine.kayo"]
 entry = "const-machine.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-machine-const"
 files = ["corpus/projects/machine-const/lib.kayo", "corpus/projects/machine-const/machine-const.kayo"]
 entry = "machine-const.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-private-trace-fn"
 files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-trace-fn.kayo"]
 entry = "private-trace-fn.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-trace-fn"
 files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-trace-fn.kayo"]
 entry = "public-trace-fn.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-private-trace-query"
 files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-trace-query.kayo"]
 entry = "private-trace-query.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-trace-query"
 files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-trace-query.kayo"]
 entry = "public-trace-query.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-private-trace-tapes"
 files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-trace-tapes.kayo"]
 entry = "private-trace-tapes.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-trace-tapes"
 files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-trace-tapes.kayo"]
 entry = "public-trace-tapes.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-private-option-trace"
 files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-option-trace.kayo"]
 entry = "private-option-trace.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-option-trace"
 files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-option-trace.kayo"]
 entry = "public-option-trace.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-private-pool"
 files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-pool.kayo"]
 entry = "private-pool.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-pool"
 files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-pool.kayo"]
 entry = "public-pool.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-private-tapes"
 files = ["corpus/projects/private-tapes/lib.kayo", "corpus/projects/private-tapes/private-tapes.kayo"]
 entry = "private-tapes.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-tapes"
 files = ["corpus/projects/public-tapes/lib.kayo", "corpus/projects/public-tapes/public-tapes.kayo"]
 entry = "public-tapes.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-public-refines"
 files = ["corpus/projects/public-refines/lib.kayo", "corpus/projects/public-refines/public-refines.kayo"]
 entry = "public-refines.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-ambient-law-group"
 files = ["corpus/projects/ambient-law-group/lib.kayo", "corpus/projects/ambient-law-group/ambient-law-group.kayo"]
 entry = "ambient-law-group.kayo"
 expect = "refused:unknown-law-group"
 
-[[program]]
+[[case]]
 id = "visibility-private-tokens"
 files = ["corpus/projects/private-tokens/lib.kayo", "corpus/projects/private-tokens/private-tokens.kayo"]
 entry = "private-tokens.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-tokens"
 files = ["corpus/projects/public-tokens/lib.kayo", "corpus/projects/public-tokens/public-tokens.kayo"]
 entry = "public-tokens.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-private-effect"
 files = ["corpus/projects/private-effect/lib.kayo", "corpus/projects/private-effect/private-effect.kayo"]
 entry = "private-effect.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-public-effect"
 files = ["corpus/projects/public-effect/lib.kayo", "corpus/projects/public-effect/public-effect.kayo"]
 entry = "public-effect.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-const-call"
 files = ["corpus/projects/const-call/lib.kayo", "corpus/projects/const-call/const-call.kayo"]
 entry = "const-call.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-const-read"
 files = ["corpus/projects/const-call/lib.kayo", "corpus/projects/const-call/const-read.kayo"]
 entry = "const-read.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "visibility-duplicate-callable"
 files = ["corpus/projects/duplicate-callable/lib.kayo", "corpus/projects/duplicate-callable/duplicate-callable.kayo"]
 entry = "duplicate-callable.kayo"
 expect = "refused:duplicate-declaration"
 
-[[program]]
+[[case]]
 id = "visibility-empty-import"
 files = ["corpus/projects/empty-import/lib.kayo", "corpus/projects/empty-import/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "visibility-import-private-unused"
 files = ["corpus/projects/import-private-unused/lib.kayo", "corpus/projects/import-private-unused/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "z3-arithmetic"
 file = "corpus/z3-laws/arithmetic.kayo"
 expected_laws = { "abs_nonneg" = "proved", "abs_in_range" = "proved", "max_ge_lhs" = "proved", "u8_wrap_comm" = "proved", "false_claim" = "refuted" }
 expect = "ok:tuple(int(2), tuple(int(4), bool(false)))"
 
-[[program]]
+[[case]]
 id = "z3-guards"
 file = "corpus/z3-laws/guards.kayo"
 expected_overlaps = { "DisjointGuards::low:mid" = "disjoint", "DisjointGuards::low:high" = "disjoint", "DisjointGuards::mid:high" = "disjoint", "OverlappingGuards::a:b" = "overlapping" }
 expected_bounds = ["fn unsafe_add:U8::Add"]
 expect = "ok:tuple(int(1), int(2))"
 
-[[program]]
+[[case]]
 id = "z3-steps"
 file = "corpus/z3-laws/steps.kayo"
 expected_laws = { "conservation_and_progress" = "refuted", "wide_conservation_and_progress" = "proved", "sum_conserved" = "refuted", "wide_sum_conserved" = "proved" }
@@ -1920,675 +1940,675 @@ expected_overlaps = { "DisjointStepper::transfer_left:transfer_right" = "disjoin
 expected_bounds = ["TokenBank::transfer_one:U64::Add"]
 expect = "ok:tuple(int(3), int(7))"
 
-[[program]]
+[[case]]
 id = "z3-uf"
 file = "corpus/z3-laws/uf.kayo"
 expected_overlaps = { "UfDisjointScanner::bol_indent:bol_dedent" = "disjoint", "UfDisjointScanner::bol_indent:bol_blank" = "disjoint", "UfDisjointScanner::bol_indent:eof_done" = "disjoint", "UfDisjointScanner::bol_dedent:bol_blank" = "disjoint", "UfDisjointScanner::bol_dedent:eof_done" = "disjoint", "UfDisjointScanner::bol_blank:eof_done" = "disjoint", "UfDisjointScanner::colon:word" = "disjoint", "UfDisjointScanner::colon:eof_done" = "disjoint", "UfDisjointScanner::word:eof_done" = "disjoint", "UfNonDisjoint::r1:r2" = "unknown", "ExactOverlap::a:b" = "overlapping" }
 expect = "ok:int(0)"
 
-[[program]]
+[[case]]
 id = "private-1"
 files = ["corpus/projects/private-1/lib.kayo", "corpus/projects/private-1/main.kayo"]
 entry = "main.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "private-2"
 files = ["corpus/projects/private-2/lib.kayo", "corpus/projects/private-2/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "private-3"
 files = ["corpus/projects/private-3/lib.kayo", "corpus/projects/private-3/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "private-4"
 files = ["corpus/projects/private-4/lib.kayo", "corpus/projects/private-4/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "private-5"
 files = ["corpus/projects/private-5/lib.kayo", "corpus/projects/private-5/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "private-6"
 files = ["corpus/projects/private-6/lib.kayo", "corpus/projects/private-6/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "private-7"
 files = ["corpus/projects/private-7/lib.kayo", "corpus/projects/private-7/main.kayo"]
 entry = "main.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "private-8"
 files = ["corpus/projects/private-8/lib.kayo", "corpus/projects/private-8/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "private-9"
 files = ["corpus/projects/private-9/lib.kayo", "corpus/projects/private-9/main.kayo"]
 entry = "main.kayo"
 expect = "refused:private-import"
 
-[[program]]
+[[case]]
 id = "packet-codecs"
 files = ["corpus/projects/packet-codecs/lib.kayo", "corpus/projects/packet-codecs/main.kayo"]
 entry = "main.kayo"
 expect = "ok:ok"
 
-[[program]]
+[[case]]
 id = "diamond-import"
 project = "corpus/projects/diamond-import"
 expect = "ok:ok"
 
 # --- Part VIII: CST Formatter Dual Corpus (Messy -> Canonical Convergence & Fixed Points) ---
 
-[[program]]
+[[case]]
 id = "fmt-hex-and-pipes-in"
 file = "corpus/fmt/hex-and-pipes.in.kayo"
 expect = "ok:tuple(int(16), tuple(int(9), some(ctor(Nib::Val(int(5))))))"
 
-[[program]]
+[[case]]
 id = "fmt-hex-and-pipes-out"
 file = "corpus/fmt/hex-and-pipes.out.kayo"
 expect = "ok:tuple(int(16), tuple(int(9), some(ctor(Nib::Val(int(5))))))"
 
-[[program]]
+[[case]]
 id = "fmt-trailing-comma-structs-in"
 file = "corpus/fmt/trailing-comma-and-structs.in.kayo"
 expect = "ok:tuple(int(3), tuple(int(60), int(11)))"
 
-[[program]]
+[[case]]
 id = "fmt-trailing-comma-structs-out"
 file = "corpus/fmt/trailing-comma-and-structs.out.kayo"
 expect = "ok:tuple(int(3), tuple(int(60), int(11)))"
 
-[[program]]
+[[case]]
 id = "fmt-comments-attachments-in"
 file = "corpus/fmt/comments-and-attachments.in.kayo"
 expect = "ok:int(26)"
 
-[[program]]
+[[case]]
 id = "fmt-comments-attachments-out"
 file = "corpus/fmt/comments-and-attachments.out.kayo"
 expect = "ok:int(26)"
 
-[[program]]
+[[case]]
 id = "fmt-machines-grammars-laws-in"
 file = "corpus/fmt/machines-grammars-laws.in.kayo"
 expect = "ok:tuple(int(3), tuple(int(4), bool(true)))"
 
-[[program]]
+[[case]]
 id = "fmt-machines-grammars-laws-out"
 file = "corpus/fmt/machines-grammars-laws.out.kayo"
 expect = "ok:tuple(int(3), tuple(int(4), bool(true)))"
 
-[[program]]
+[[case]]
 id = "fmt-grammar-format-and-fmt-off-in"
 file = "corpus/fmt/grammar-format-and-fmt-off.in.kayo"
 expect = "ok:int(9)"
 
-[[program]]
+[[case]]
 id = "fmt-grammar-format-and-fmt-off-out"
 file = "corpus/fmt/grammar-format-and-fmt-off.out.kayo"
 expect = "ok:int(9)"
 
-[[program]]
+[[case]]
 id = "fmt-lint-smashed-and-exemptions-in"
 file = "corpus/fmt/lint-smashed-and-exemptions.in.kayo"
 expect = "ok:tuple(int(1000000000), bool(true))"
 
-[[program]]
+[[case]]
 id = "fmt-lint-smashed-and-exemptions-out"
 file = "corpus/fmt/lint-smashed-and-exemptions.out.kayo"
 expect = "ok:tuple(int(1000000000), bool(true))"
 
-[[program]]
+[[case]]
 id = "fmt-2d-trivia-and-boundaries-in"
 file = "corpus/fmt/2d-trivia-and-boundaries.in.kayo"
 expect = "ok:some(int(15))"
 
-[[program]]
+[[case]]
 id = "fmt-2d-trivia-and-boundaries-out"
 file = "corpus/fmt/2d-trivia-and-boundaries.out.kayo"
 expect = "ok:some(int(15))"
 
-[[program]]
+[[case]]
 id = "fmt-2d-invariants-and-mutants-in"
 file = "corpus/fmt/2d-invariants-and-mutants.in.kayo"
 expect = "ok:int(27)"
 
-[[program]]
+[[case]]
 id = "fmt-2d-invariants-and-mutants-out"
 file = "corpus/fmt/2d-invariants-and-mutants.out.kayo"
 expect = "ok:int(27)"
 
-[[program]]
+[[case]]
 id = "fmt-precedence-and-tier-bc-in"
 file = "corpus/fmt/precedence-and-tier-bc.in.kayo"
 expect = "ok:tuple(some(int(35)), tuple(bool(true), bool(true)))"
 expected_laws = { prec_law = "proved", prec_quant_law = "unknown" }
 
-[[program]]
+[[case]]
 id = "fmt-precedence-and-tier-bc-out"
 file = "corpus/fmt/precedence-and-tier-bc.out.kayo"
 expect = "ok:tuple(some(int(35)), tuple(bool(true), bool(true)))"
 expected_laws = { prec_law = "proved", prec_quant_law = "unknown" }
 
-[[program]]
+[[case]]
 id = "fmt-trailing-comma-and-3tok-merge-in"
 file = "corpus/fmt/trailing-comma-and-3tok-merge.in.kayo"
 expect = "ok:tuple(int(33), tuple(int(7), bool(true)))"
 
-[[program]]
+[[case]]
 id = "fmt-trailing-comma-and-3tok-merge-out"
 file = "corpus/fmt/trailing-comma-and-3tok-merge.out.kayo"
 expect = "ok:tuple(int(33), tuple(int(7), bool(true)))"
 
-[[program]]
+[[case]]
 id = "fmt-machine-init-and-multiline-delims-in"
 file = "corpus/fmt/machine-init-and-multiline-delims.in.kayo"
 expect = "ok:int(39)"
 
-[[program]]
+[[case]]
 id = "fmt-machine-init-and-multiline-delims-out"
 file = "corpus/fmt/machine-init-and-multiline-delims.out.kayo"
 expect = "ok:int(39)"
 
-[[program]]
+[[case]]
 id = "fmt-off-edge-topologies-in"
 file = "corpus/fmt/fmt-off-edge-topologies.in.kayo"
 expect = "ok:int(32)"
 
-[[program]]
+[[case]]
 id = "fmt-off-edge-topologies-out"
 file = "corpus/fmt/fmt-off-edge-topologies.out.kayo"
 expect = "ok:int(32)"
 
-[[program]]
+[[case]]
 id = "fmt-merge-hazards-and-lint-boundaries-in"
 file = "corpus/fmt/merge-hazards-and-lint-boundaries.in.kayo"
 expect = "ok:int(52)"
 
-[[program]]
+[[case]]
 id = "fmt-merge-hazards-and-lint-boundaries-out"
 file = "corpus/fmt/merge-hazards-and-lint-boundaries.out.kayo"
 expect = "ok:int(52)"
 
-[[program]]
+[[case]]
 id = "140-stuck-and-trailing-sep"
 file = "corpus/140-stuck-and-trailing-sep.kayo"
 expect = "ok:int(3)"
 
-[[program]]
+[[case]]
 id = "fmt-trailing-block-fmt-off-and-scopes-in"
 file = "corpus/fmt/trailing-block-fmt-off-and-scopes.in.kayo"
 expect = "ok:int(20)"
 
-[[program]]
+[[case]]
 id = "fmt-trailing-block-fmt-off-and-scopes-out"
 file = "corpus/fmt/trailing-block-fmt-off-and-scopes.out.kayo"
 expect = "ok:int(20)"
 
-[[program]]
+[[case]]
 id = "fmt-off-doc-and-block-close-in"
 file = "corpus/fmt/fmt-off-doc-and-block-close.in.kayo"
 expect = "ok:list([int(2), int(4), int(6)])"
 
-[[program]]
+[[case]]
 id = "fmt-off-doc-and-block-close-out"
 file = "corpus/fmt/fmt-off-doc-and-block-close.out.kayo"
 expect = "ok:list([int(2), int(4), int(6)])"
 
-[[program]]
+[[case]]
 id = "230-pipe-prec-and-unconstrained-merge"
 file = "corpus/230-pipe-prec-and-unconstrained-merge.kayo"
 expect = "ok:tuple(bool(true), tuple(bool(true), tuple(bool(true), tuple(bool(true), tuple(int(201), tuple(int(4), tuple(int(2), tuple(bool(true), tuple(bool(true), tuple(bool(true), tuple(bool(true), bool(true))))))))))))"
 
 # --- Negative Syntax, Lexer-Prefix & Non-Associativity Corpus (`grammar_negatives`) ---
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-hex-prefix"
 file = "corpus/compiler/syntax-refusal-bad-hex-prefix.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-double-comma"
 file = "corpus/compiler/syntax-refusal-double-comma.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-format-lit-trailing-comma"
 file = "corpus/compiler/syntax-refusal-format-lit-trailing-comma.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-format-target-trailing-comma"
 file = "corpus/compiler/syntax-refusal-format-target-trailing-comma.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-illegal-token"
 file = "corpus/compiler/syntax-refusal-illegal-token.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-linear-enum"
 file = "corpus/compiler/syntax-refusal-linear-enum.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-missing-rhs"
 file = "corpus/compiler/syntax-refusal-missing-rhs.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-precedence-trailing-comma"
 file = "corpus/compiler/syntax-refusal-precedence-trailing-comma.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-pub-import"
 file = "corpus/compiler/syntax-refusal-pub-import.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-trailing-dot-float"
 file = "corpus/compiler/syntax-refusal-trailing-dot-float.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-unclosed-brace"
 file = "corpus/compiler/syntax-refusal-unclosed-brace.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-unclosed-bracket"
 file = "corpus/compiler/syntax-refusal-unclosed-bracket.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-unclosed-paren"
 file = "corpus/compiler/syntax-refusal-unclosed-paren.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-unterminated-block-comment"
 file = "corpus/compiler/syntax-refusal-unterminated-block-comment.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-unterminated-string"
 file = "corpus/compiler/syntax-refusal-unterminated-string.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-non-assoc-eq"
 file = "corpus/compiler/syntax-refusal-non-assoc-eq.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-non-assoc-ne"
 file = "corpus/compiler/syntax-refusal-non-assoc-ne.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-non-assoc-lt"
 file = "corpus/compiler/syntax-refusal-non-assoc-lt.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-non-assoc-le"
 file = "corpus/compiler/syntax-refusal-non-assoc-le.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-non-assoc-gt"
 file = "corpus/compiler/syntax-refusal-non-assoc-gt.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-non-assoc-ge"
 file = "corpus/compiler/syntax-refusal-non-assoc-ge.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-non-assoc-eq-is"
 file = "corpus/compiler/syntax-refusal-non-assoc-eq-is.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-pipe-rhs"
 file = "corpus/compiler/syntax-refusal-bad-pipe-rhs.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "refusal-linear-field-borrow-pipe"
 file = "corpus/compiler/refusal-linear-field-borrow-pipe.kayo"
 expect = "refused:linear-field-borrow"
 
-[[program]]
+[[case]]
 id = "refusal-result-try-pipe-in-rule"
 file = "corpus/compiler/refusal-result-try-pipe-in-rule.kayo"
 expect = "refused:result-try-in-rule"
 
-[[program]]
+[[case]]
 id = "refusal-struct-variant-call"
 file = "corpus/compiler/refusal-struct-variant-call.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-struct-variant-bare-path"
 file = "corpus/compiler/refusal-struct-variant-bare-path.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-struct-variant-pipe"
 file = "corpus/compiler/refusal-struct-variant-pipe.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-list-fold-arity"
 file = "corpus/compiler/refusal-list-fold-arity.kayo"
 expect = "refused:ctor-arity-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-list-fold-non-lambda"
 file = "corpus/compiler/refusal-list-fold-non-lambda.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-list-fold-unresolved-cb"
 file = "corpus/compiler/refusal-list-fold-unresolved-cb.kayo"
 expect = "refused:unresolved-name"
 
-[[program]]
+[[case]]
 id = "refusal-option-some-arity"
 file = "corpus/compiler/refusal-option-some-arity.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-option-some-unresolved"
 file = "corpus/compiler/refusal-option-some-unresolved.kayo"
 expect = "refused:unresolved-name"
 
-[[program]]
+[[case]]
 id = "refusal-variant-unresolved-before-arity"
 file = "corpus/compiler/refusal-variant-unresolved-before-arity.kayo"
 expect = "refused:unresolved-name"
 
-[[program]]
+[[case]]
 id = "refusal-variant-unknown-path"
 file = "corpus/compiler/refusal-variant-unknown-path.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-variant-tuple-arg-type"
 file = "corpus/compiler/refusal-variant-tuple-arg-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-qual-struct-on-tuple-variant"
 file = "corpus/compiler/refusal-qual-struct-on-tuple-variant.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-qual-struct-missing-field"
 file = "corpus/compiler/refusal-qual-struct-missing-field.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-qual-struct-unknown-field"
 file = "corpus/compiler/refusal-qual-struct-unknown-field.kayo"
 expect = "refused:unknown-struct-field"
 
-[[program]]
+[[case]]
 id = "refusal-qual-struct-unresolved-field"
 file = "corpus/compiler/refusal-qual-struct-unresolved-field.kayo"
 expect = "refused:unresolved-name"
 
-[[program]]
+[[case]]
 id = "refusal-generic-enum-struct-missing-field"
 file = "corpus/compiler/refusal-generic-enum-struct-missing-field.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-generic-enum-struct-unknown-field"
 file = "corpus/compiler/refusal-generic-enum-struct-unknown-field.kayo"
 expect = "refused:unknown-struct-field"
 
-[[program]]
+[[case]]
 id = "refusal-generic-enum-struct-dup-field"
 file = "corpus/compiler/refusal-generic-enum-struct-dup-field.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-effect-bare-path-arity"
 file = "corpus/compiler/refusal-effect-bare-path-arity.kayo"
 expect = "refused:ctor-arity-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-effect-call-arity"
 file = "corpus/compiler/refusal-effect-call-arity.kayo"
 expect = "refused:ctor-arity-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-multi-error-unresolved-priority"
 file = "corpus/compiler/refusal-multi-error-unresolved-priority.kayo"
 expect = "refused:unresolved-name"
 
-[[program]]
+[[case]]
 id = "refusal-token-regex-non-portable-prop"
 file = "corpus/compiler/refusal-token-regex-non-portable-prop.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "refusal-token-regex-repeat-overflow"
 file = "corpus/compiler/refusal-token-regex-repeat-overflow.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "refusal-token-regex-after-type-error"
 file = "corpus/compiler/refusal-token-regex-after-type-error.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-inline-token-regex-after-unknown-nt"
 file = "corpus/compiler/refusal-inline-token-regex-after-unknown-nt.kayo"
 expect = "refused:unknown-nonterminal"
 
-[[program]]
+[[case]]
 id = "refusal-unknown-token-type"
 file = "corpus/compiler/refusal-unknown-token-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-inline-unknown-token-type"
 file = "corpus/compiler/refusal-inline-unknown-token-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-unknown-law-group"
 file = "corpus/compiler/refusal-unknown-law-group.kayo"
 expect = "refused:unknown-law-group"
 
-[[program]]
+[[case]]
 id = "refusal-law-group-version-mismatch"
 file = "corpus/compiler/refusal-law-group-version-mismatch.kayo"
 expect = "refused:law-group-version-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-generic-enum-concrete-arg-type"
 file = "corpus/compiler/refusal-generic-enum-concrete-arg-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-effect-op-arg-type"
 file = "corpus/compiler/refusal-effect-op-arg-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-guard-unresolved"
 file = "corpus/compiler/refusal-grammar-guard-unresolved.kayo"
 expect = "refused:unresolved-name"
 
-[[program]]
+[[case]]
 id = "refusal-duplicate-variant-after-type-error"
 file = "corpus/compiler/refusal-duplicate-variant-after-type-error.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-tapes-group-forward-order"
 file = "corpus/compiler/refusal-tapes-group-forward-order.kayo"
 expect = "refused:unknown-tape"
 
-[[program]]
+[[case]]
 id = "guard-bare-nonterm-binder"
 file = "corpus/compiler/guard-bare-nonterm-binder.kayo"
 expect = "ok:int(0)"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-guard-binder-conflict"
 file = "corpus/compiler/refusal-grammar-guard-binder-conflict.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-typed-call-arg-type"
 file = "corpus/compiler/refusal-grammar-typed-call-arg-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-byte-read-len-type"
 file = "corpus/compiler/refusal-grammar-byte-read-len-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-guard-tail-expr"
 file = "corpus/compiler/refusal-grammar-guard-tail-expr.kayo"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "refusal-abi-arity-mismatch"
 file = "corpus/compiler/refusal-abi-arity-mismatch.kayo"
 expect = "refused:abi-arity-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-refinement-invalid-allow-undef"
 file = "corpus/compiler/refusal-refinement-invalid-allow-undef.kayo"
 expect = "refused:refinement-invalid-allow-undef"
 
-[[program]]
+[[case]]
 id = "refusal-tapes-group-cycle"
 file = "corpus/compiler/refusal-tapes-group-cycle.kayo"
 expect = "refused:unknown-tapes-group"
 
-[[program]]
+[[case]]
 id = "refusal-unknown-fn-param-type"
 file = "corpus/compiler/refusal-unknown-fn-param-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-generic-arity-mismatch"
 file = "corpus/compiler/refusal-generic-arity-mismatch.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-effect-op-return-mismatch"
 file = "corpus/compiler/refusal-effect-op-return-mismatch.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-generic-enum-ctor-mismatch"
 file = "corpus/compiler/refusal-generic-enum-ctor-mismatch.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "tokens-dfa-large-valid"
 file = "corpus/compiler/tokens-dfa-large-valid.kayo"
 expect = "ok:int(0)"
 
-[[program]]
+[[case]]
 id = "guard-eval-and-backtracking"
 file = "corpus/compiler/guard-eval-and-backtracking.kayo"
 expect = "ok:tuple(none, tuple(some(ctor(E::Num(int(9)))), tuple(some(ctor(E::Num(int(3)))), some(ctor(E::Big(int(9)))))))"
 
-[[program]]
+[[case]]
 id = "refusal-guard-use-before-let"
 file = "corpus/compiler/refusal-guard-use-before-let.kayo"
 expect = "refused:unresolved-name"
 
-[[program]]
+[[case]]
 id = "refusal-duplicate-tape-after-type-error"
 file = "corpus/compiler/refusal-duplicate-tape-after-type-error.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-tok-binder-type"
 file = "corpus/compiler/refusal-grammar-tok-binder-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-nt-binder-type"
 file = "corpus/compiler/refusal-grammar-nt-binder-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-typed-call-param-type"
 file = "corpus/compiler/refusal-grammar-typed-call-param-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-typed-call-arity"
 file = "corpus/compiler/refusal-grammar-typed-call-arity.kayo"
 expect = "refused:ctor-arity-mismatch"
 
-[[program]]
+[[case]]
 id = "grammar-grouped-brace-quantifier"
 file = "corpus/compiler/grammar-grouped-brace-quantifier.kayo"
 expect = "ok:tuple(some(ctor(T::Pair(str(\"abab\")))), none)"
 
-[[program]]
+[[case]]
 id = "guard-params-left-rec-and-depth"
 file = "corpus/compiler/guard-params-left-rec-and-depth.kayo"
 expect = "ok:tuple(some(ctor(E::W(ctor(E::W(ctor(E::W(ctor(E::Num(int(7)))))))))), tuple(some(ctor(E::Add(int(1), int(2)))), tuple(some(ctor(E::Sub(ctor(E::Num(int(1))), ctor(E::Num(int(2)))))), bool(true))))"
 
-[[program]]
+[[case]]
 id = "grammar-byte-read-u256-len"
 file = "corpus/compiler/grammar-byte-read-u256-len.kayo"
 expect = "ok:int(0)"
 
-[[program]]
+[[case]]
 id = "refusal-grammar-typed-nt-binder-type"
 file = "corpus/compiler/refusal-grammar-typed-nt-binder-type.kayo"
 expect = "refused:type-mismatch"
 
-[[program]]
+[[case]]
 id = "guard-ebnf-order-and-skip-parity"
 file = "corpus/compiler/guard-ebnf-order-and-skip-parity.kayo"
 expect = "ok:tuple(some(ctor(E::L(list([ctor(E::Two)])))), tuple(some(ctor(E::L(list([ctor(E::Two)])))), tuple(some(ctor(E::Sub(ctor(E::Num(int(1))), int(2)))), tuple(bool(true), none))))"
 
-[[program]]
+[[case]]
 id = "guard-tokens-word-boundary-and-scale"
 file = "corpus/compiler/guard-tokens-word-boundary-and-scale.kayo"
 expect = "ok:tuple(none, tuple(some(ctor(GuardVal::Num(int(9)))), tuple(none, tuple(some(ctor(GuardVal::Items(list([ctor(GuardVal::X), ctor(GuardVal::X)])))), tuple(none, tuple(some(ctor(GuardVal::Cmp(str(\"x\"), str(\"y\")))), tuple(list([str(\"ab\"), str(\"1\")]), tuple(some(ctor(GuardVal::Num(int(1)))), tuple(bool(true), tuple(bool(true), tuple(some(ctor(GuardVal::BigTok(str(\"aaaaaaaaaaaaaa\")))), tuple(some(ctor(GuardVal::BigTok(str(\"abbbbbbbbbbbb\")))), tuple(some(ctor(GuardVal::BigPair(str(\"abbbbbbbbbbbb\"), str(\"abbbbbbbbbbbb\")))), tuple(some(ctor(GuardVal::Pair(int(1), int(2)))), tuple(some(ctor(GuardVal::Num(int(1)))), tuple(none, none))))))))))))))))"
 
-[[program]]
+[[case]]
 id = "grammar-lex-skip-token-parity"
 file = "corpus/compiler/grammar-lex-skip-token-parity.kayo"
-object_legs = ["kore-lean"]
+tags = ["kore-lean"]
 expect = "ok:tuple(list([str(\"1\"), str(\"#\"), str(\"2\"), str(\"3\")]), tuple(none, some(ctor(LexVal::Nums(list([int(1)]))))))"
 
-[[program]]
+[[case]]
 id = "refusal-unsupported-token-type"
 file = "corpus/compiler/refusal-unsupported-token-type.kayo"
 expect = "refused:type-mismatch"

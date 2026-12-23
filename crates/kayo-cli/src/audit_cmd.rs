@@ -134,8 +134,8 @@ fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
     if is_kayo_flow_manifest(target)? {
         let (manifest, loaded) =
             prepare_kayo_flow(target, None).map_err(|e| CliError::Lang(Box::new(e)))?;
-        let mut out = Vec::with_capacity(manifest.program.len());
-        for p in manifest.program.iter().filter(|p| p.scope.review) {
+        let mut out = Vec::with_capacity(manifest.cases.len());
+        for p in manifest.cases.iter().filter(|p| p.scope.review) {
             let (abs, src) = loaded
                 .entry_review_source(&manifest, p)
                 .map_err(|e| CliError::Lang(Box::new(e)))?;

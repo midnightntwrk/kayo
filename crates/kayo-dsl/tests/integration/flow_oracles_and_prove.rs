@@ -52,17 +52,20 @@ test case_zero {
 [spec]
 entry = "arith.kayo"
 driver = "kayo-tests"
-legs = ["core-eval"]
 
-[oracle]
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
 kind = "command"
+role = "oracle"
 cmd = ["sh", "-c", "read line; case \"$line\" in *case_five*) printf '{\"outcome\":\"finished:int(11)\"}\\n' ;; *) printf '{\"outcome\":\"finished:int(1)\"}\\n' ;; esac"]
 
-[[program]]
+[[case]]
 id = "case_five"
 file = "case_five"
 
-[[program]]
+[[case]]
 id = "case_zero"
 file = "case_zero"
 "#,

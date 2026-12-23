@@ -2054,7 +2054,7 @@ grammar LineDsl : LineLex <-> LineMod {
         std::fs::create_dir_all(&outside_dir).expect("mkdir outside");
         std::fs::write(
             tmp.join("spec/hillclimb.toml"),
-            "[spec]\ndriver = \"source\"\n[[program]]\nname = \"c1\"\nfile = \"corpus/nested/case.kayo\"\n",
+            "[spec]\ndriver = \"source\"\n[[case]]\nid = \"c1\"\nfile = \"corpus/nested/case.kayo\"\n",
         )
         .expect("write hillclimb.toml");
         // Empty nested FLOW.toml must NOT shadow ancestor hillclimb.toml!
@@ -2075,6 +2075,28 @@ grammar LineDsl : LineLex <-> LineMod {
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
+}
+
+#[test]
+fn corpus_globs_exclude_exactly_the_files_they_own() {
+    let tmp = std::env::temp_dir().join(format!("kayo-fmt-excl-glob-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("c")).expect("mkdir");
+    for name in ["owned.kayo", "draft.kayo"] {
+        std::fs::write(tmp.join("c").join(name), "test t { 1 }\n").expect("write");
+    }
+    let excluded = |corpus: &str| {
+        let manifest = format!("[spec]\ndriver = \"source\"\n[[corpus]]\nname = \"c\"\n{corpus}\n");
+        std::fs::write(tmp.join("hillclimb.toml"), manifest).expect("write manifest");
+        let mut cache = super::SourceCorpusExclusionCache::new();
+        ["owned.kayo", "draft.kayo"].map(|name| cache.is_excluded(&tmp.join("c").join(name)))
+    };
+    let glob = "glob = \"c/*.kayo\"";
+    assert_eq!(excluded(glob), [true, true]);
+    assert_eq!(excluded(&format!("{glob}\nexclude = [\"c/draft.kayo\"]")), [true, false]);
+    // A corpus that cannot be expanded still protects its whole directory.
+    assert_eq!(excluded(&format!("{glob}\nexclude = [\"../x\"]")), [true, true]);
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

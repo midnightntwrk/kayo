@@ -11,26 +11,31 @@ const FLOW: &str = r#"
 [spec]
 entry = "spec.kayo"
 driver = "source"
-[oracle]
+[[subject]]
+kind = "core-eval"
+[[subject]]
 kind = "expected"
-legs = ["core-eval"]
+role = "oracle"
+[[subject]]
+kind = "core-eval"
+role = "object"
 jobs = 2
 prove = true
 [[projection]]
 name = "result"
 eval = "eval_source"
-applies_to = "single"
+domain = { shape = "single" }
 [[projection]]
 name = "static-check"
 eval = "check_source"
-applies_to = "single"
+domain = { shape = "single" }
 oracle = "kayo-dsl-check"
-[[program]]
+[[case]]
 id = "a"
 file = "a.kayo"
 expect = "ok:constant"
 expected_laws = { negative = "refuted" }
-[[program]]
+[[case]]
 id = "b"
 file = "b.kayo"
 expect = "ok:constant"
@@ -110,14 +115,14 @@ fn module_review_tracks_every_member_and_ignores_order() {
 [spec]
 entry = "spec.kayo"
 driver = "source"
-[[program]]
+[[case]]
 id = "bundle"
 files = ["a.kayo", "main.kayo"]
 "#,
     )
     .expect("manifest");
     let mut flow = KayoFlowManifest::load(&manifest).expect("flow");
-    let entry = &mut flow.program[0];
+    let entry = &mut flow.cases[0];
     let before = entry.review_source(base).expect("bundle");
     assert_eq!(before.0, base.join("main.kayo"));
     assert_eq!(source_corpus_files(base).expect("paths").len(), 2);

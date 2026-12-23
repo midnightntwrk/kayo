@@ -97,7 +97,7 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
     }
     // 2. Multi-file project entries in hillclimb.toml (e.g. private-import, duplicate-declaration)
     let flow_meta = kayo_dsl::lang::flow::KayoFlowManifest::load(&manifest).expect("load flow meta");
-    for proj in &flow_meta.program {
+    for proj in &flow_meta.cases {
         if proj.files.len() > 1 {
             let entry = lang.join(proj.files.last().expect("entry"));
             if let Err(err) = kayo_dsl::lang::elaborate_project_or_path(&entry)

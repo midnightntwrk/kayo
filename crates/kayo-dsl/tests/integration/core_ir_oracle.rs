@@ -77,10 +77,10 @@ fn pinned_dumps_are_live() {
     let root = Path::new(SEMANTICS).join("kayo-lang-ir");
     let manifest = KayoFlowManifest::load(&root.join("hillclimb.toml")).expect("manifest");
     assert_eq!(
-        manifest.spec.legs,
-        CompareLeg::CANONICAL.map(CompareLeg::as_str)
+        manifest.spec_legs(),
+        CompareLeg::CANONICAL
     );
-    for case in manifest.program {
+    for case in manifest.cases {
         assert!(case.expect.is_some(), "unpinned {}", case.id);
         if case.file.starts_with("syntax-refusals/") {
             continue;
@@ -166,8 +166,8 @@ fn native_matches_core_and_oracle_on_all_source_projections_and_dumps() {
         let path = Path::new(SEMANTICS).join(spec).join("hillclimb.toml");
         let (manifest, _, report) =
             kayo_dsl::lang::flow::run_kayo_flow(&path, Some(&legs), None).expect("flow");
-        let modules = manifest.program.iter().filter(|p| p.modules()).count();
-        let singles = manifest.program.len() - modules;
+        let modules = manifest.cases.iter().filter(|p| p.modules()).count();
+        let singles = manifest.cases.len() - modules;
         let checks = if spec == "kayo-lang" { singles } else { 0 };
         assert_eq!(report.total, singles + checks + modules);
         assert_eq!(report.waived, 0);

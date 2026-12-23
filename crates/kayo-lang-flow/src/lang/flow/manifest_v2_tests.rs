@@ -49,7 +49,7 @@ fn assert_rejects(dir: &TempDir, manifest: &str, needle: &str) {
 }
 
 fn ids(manifest: &KayoFlowManifest) -> Vec<&str> {
-    manifest.program.iter().map(|p| p.id.as_str()).collect()
+    manifest.cases.iter().map(|p| p.id.as_str()).collect()
 }
 
 #[test]
@@ -86,11 +86,11 @@ budget = { call_fuel = 7 }
     )
     .expect("load");
     assert_eq!(ids(&manifest), ["solo", "B", "a", "b", "a/1", "z/2"]);
-    let a = &manifest.program[2];
+    let a = &manifest.cases[2];
     assert_eq!(a.corpus.as_deref(), Some("flat"));
     assert_eq!(a.tags, ["flat"]);
     assert_eq!(manifest.limits_for(a).call_fuel, 7);
-    assert_eq!(manifest.limits_for(&manifest.program[0]), NormativeLimits::DEFAULT);
+    assert_eq!(manifest.limits_for(&manifest.cases[0]), NormativeLimits::DEFAULT);
 
     let owned: BTreeSet<_> = source_corpus_files(dir.path())
         .expect("files")
@@ -142,7 +142,7 @@ expectations = "c/expectations.toml"
 budget = { call_fuel = 5, call_depth = 3 }
 "#;
     let manifest = load(&dir, corpus).expect("load");
-    let [a, b, d] = manifest.program.as_slice() else {
+    let [a, b, d] = manifest.cases.as_slice() else {
         panic!("the index file is not a case: {:?}", ids(&manifest));
     };
     assert_eq!(a.expect.as_deref(), Some("ok:1"));
@@ -178,7 +178,7 @@ fn corpus_sidecars_supply_trimmed_expectations() {
     let corpus = "[[corpus]]\nname = \"c\"\nglob = \"c/*\"\nexpect_ext = \".expect\"\n";
     let manifest = load(&dir, corpus).expect("load");
     let pins: Vec<_> = manifest
-        .program
+        .cases
         .iter()
         .map(|p| (p.id.as_str(), p.expect.as_deref()))
         .collect();
@@ -212,7 +212,7 @@ fn corpus_paths_are_confined_to_the_manifest_directory() {
     }
     let corpus = "[[corpus]]\nname = \"c\"\nglob = \"c/*.txt\"\n";
     assert!(load(&format!("{corpus}expectations = \"../secret.txt\"\n")).is_err());
-    assert_eq!(load(corpus).expect("load").program.len(), 1);
+    assert_eq!(load(corpus).expect("load").cases.len(), 1);
 
     #[cfg(unix)]
     {
@@ -260,9 +260,6 @@ fn case_ownership_is_disjoint() {
         "[[case]]\nid = \"a\"\nfile = \"c/a.txt\"\ncorpus = \"ghost\"\n",
         "unknown corpus `ghost`",
     );
-    // The v1 spelling of an explicit case is an alias.
-    let both = "[[program]]\nid = \"x\"\nfile = \"c/a.txt\"\n[[case]]\nid = \"y\"\nfile = \"d/a.txt\"\n";
-    assert_eq!(ids(&load(&dir, both).expect("load")), ["x", "y"]);
 }
 
 #[test]
@@ -384,24 +381,14 @@ fn domain_predicates_select_cases() {
 }
 
 #[test]
-fn subjects_replace_v1_sections_and_are_validated() {
+fn subjects_default_to_core_eval_and_are_validated() {
     let dir = tree(&[("c/a.txt", "a"), ("c/b.txt", "b")]);
     let c = "[[corpus]]\nname = \"c\"\nglob = \"c/*\"\n";
-    let v1 = load(
-        &dir,
-        "legs = [\"core-eval\", \"native\"]\n[oracle]\nkind = \"none\"\nlegs = [\"lean\"]\n[[program]]\nid = \"a\"\nfile = \"c/a.txt\"\n",
-    )
-    .expect("v1");
-    let roles: Vec<_> = v1.subject.iter().map(|s| (s.role, s.label())).collect();
-    assert_eq!(
-        roles,
-        [
-            (SubjectRole::Spec, "core-eval"),
-            (SubjectRole::Spec, "native"),
-            (SubjectRole::Object, "lean")
-        ]
-    );
-    assert!(!v1.declares_subjects);
+    let default = load(&dir, c).expect("default");
+    let roles: Vec<_> = default.subject.iter().map(|s| (s.role, s.label())).collect();
+    assert_eq!(roles, [(SubjectRole::Spec, "core-eval")]);
+    assert_eq!(default.oracle_label(), "none");
+    assert!(default.object_legs().is_empty() && !default.proves_objects());
 
     let v2 = load(
         &dir,
@@ -410,10 +397,10 @@ fn subjects_replace_v1_sections_and_are_validated() {
         ),
     )
     .expect("v2");
-    assert_eq!(v2.spec.legs, ["native", "core-eval"]);
-    assert_eq!(v2.oracle.legs, ["native"]);
-    assert_eq!((v2.oracle.prove, v2.oracle.jobs), (true, Some(2)));
-    let [a, b] = v2.program.as_slice() else { panic!("two cases") };
+    assert_eq!(v2.spec_legs(), [CompareLeg::Native, CompareLeg::CoreEval]);
+    assert_eq!(v2.object_legs(), [CompareLeg::Native]);
+    assert_eq!((v2.proves_objects(), v2.worker_jobs()), (true, Some(2)));
+    let [a, b] = v2.cases.as_slice() else { panic!("two cases") };
     assert!(v2.leg_in_domain(a, None, CompareLeg::CoreEval));
     assert!(!v2.leg_in_domain(b, None, CompareLeg::CoreEval));
     assert!(v2.leg_in_domain(b, None, CompareLeg::Native));
@@ -423,8 +410,6 @@ fn subjects_replace_v1_sections_and_are_validated() {
 
     let native = "[[subject]]\nkind = \"native\"\n";
     let cases = [
-        (format!("legs = [\"native\"]\n{c}{native}"), "replaces `[spec] legs`"),
-        (format!("{c}{native}[oracle]\nkind = \"none\"\n"), "replaces `[spec] legs`"),
         (format!("{c}{native}{native}"), "duplicate [[subject]] name `native`"),
         (format!("{c}[[subject]]\nkind = \"ghost\"\n"), "[[subject]] `ghost`"),
         (format!("{c}{native}prove = true\n"), "`prove` requires role `object`"),
@@ -443,13 +428,70 @@ fn subjects_replace_v1_sections_and_are_validated() {
             format!("{c}{native}[[projection]]\nname = \"p\"\nsubjects = [\"ghost\"]\n"),
             "unknown spec or oracle subject `ghost`",
         ),
-        (
-            format!("{c}{native}[[projection]]\nname = \"p\"\ndomain = \"c\"\napplies_to = \"single\"\n"),
-            "either `domain` or `applies_to`",
-        ),
     ];
     for (manifest, needle) in cases {
         assert_rejects(&dir, &manifest, needle);
+    }
+}
+
+#[test]
+fn manifest_v1_keys_are_rejected_with_their_replacement() {
+    let dir = tree(&[("c/a.txt", "a")]);
+    let case = "[[case]]\nid = \"a\"\nfile = \"c/a.txt\"\n";
+    let table = [
+        ("[[program]]\nid = \"a\"\n".to_owned(), "`program` was removed", "`[[case]]`"),
+        ("[oracle]\nkind = \"none\"\n".to_owned(), "`oracle` was removed", "role = \"oracle\""),
+        ("legs = [\"native\"]\n".to_owned(), "`legs` in `spec` was removed", "`[[subject]]`"),
+        (
+            "[[projection]]\nname = \"p\"\napplies_to = \"single\"\n".to_owned(),
+            "`applies_to` in `projection` was removed",
+            "`domain = { shape = \"single\" }`",
+        ),
+        (
+            format!("{case}object_legs = [\"native\"]\n"),
+            "`object_legs` in `case` was removed",
+            "role = \"object\"",
+        ),
+        (
+            "[budget]\nmax_depth = 7\n".to_owned(),
+            "`max_depth` in `budget` was removed",
+            "`call_depth`",
+        ),
+        (
+            "[budget]\nwork_factor = 4\n".to_owned(),
+            "`work_factor` in `budget` was removed",
+            "`call_fuel`",
+        ),
+    ];
+    for (manifest, removed, replacement) in table {
+        let err = load_err(&dir, &manifest);
+        assert!(err.contains(removed) && err.contains(replacement), "{manifest}: {err}");
+    }
+}
+
+#[test]
+fn a_kayo_dsl_oracle_is_recognized_under_both_spellings() {
+    let dir = tree(&[("c/a.txt", "a")]);
+    let compares = |oracle: &str| {
+        let manifest = format!(
+            "[[case]]\nid = \"a\"\nfile = \"c/a.txt\"\n[[subject]]\nkind = \"core-eval\"\n[[subject]]\nkind = \"{oracle}\"\nrole = \"oracle\"\n"
+        );
+        load(&dir, &manifest).expect("load").compares_with_kayo_dsl()
+    };
+    assert!(compares("kayo-dsl") && compares("kayo-dsl-eval"));
+    assert!(!compares("expected") && !compares("kayo-dsl-check"));
+}
+
+#[test]
+fn a_module_projection_is_never_the_primary_single_file_evaluator() {
+    let dir = tree(&[("c/a.txt", "a")]);
+    let base = "[[case]]\nid = \"a\"\nfile = \"c/a.txt\"\n[domain.graphs]\nshape = \"modules\"\n";
+    for domain in ["\"graphs\"", "{ shape = \"modules\" }"] {
+        let manifest = format!(
+            "{base}[[projection]]\nname = \"m\"\neval = \"check_modules\"\ndomain = {domain}\n[[projection]]\nname = \"s\"\neval = \"eval_single\"\n"
+        );
+        let manifest = load(&dir, &manifest).expect("load");
+        assert_eq!(manifest.primary_source_eval(), "eval_single", "{domain}");
     }
 }
 

@@ -87,7 +87,7 @@ env LD_PRELOAD="/usr/lib/libstdc++.so.6 /usr/lib/libjemalloc.so.2" \
 ```
 `libstdc++` must stand in `LD_PRELOAD`.
 Without it `lean` does not start, and the gate counts its 30 self-tests as not run.
-`jobs = 6` in the `[oracle]` table of `hillclimb.toml` bounds the mutations that are elaborated at the same time.
+`jobs = 6` on the `core-eval` `[[subject]]` of `hillclimb.toml` bounds the mutations that are elaborated at the same time.
 With `jobs = 16` the gate exceeds the same limit.
 
 ### Full corpus audit

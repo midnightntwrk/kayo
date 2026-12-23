@@ -612,7 +612,8 @@ A domain is `"all"`, a corpus name, a `[domain.<name>]` name, or an inline predi
 A case matches a predicate when it satisfies every key: `corpus`, `corpora`, `glob`, `globs`, `exclude_glob`, `regex`, `tags`, `any_tags`, `exclude_tags`, `shape`, `cases`, `any` and `all`.
 Domains only select cases, so they reject `budget`, `expect` and every other case field.
 
-A `[[subject]]` replaces `[spec] legs` and `[oracle]`.
+A `[[subject]]` is one participant in the comparison.
+A manifest without any evaluates every case on `core-eval`.
 Its `role` is `spec` (the default), `oracle` or `object`.
 A subject reports `n/a` for a case outside its domain, which does not fail the gate.
 Every case must be in the domain of at least one `spec` subject.

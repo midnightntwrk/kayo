@@ -35,7 +35,7 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus_inner() {
     let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow).expect("manifest");
     assert_eq!(
         cases.len(),
-        manifest.program.iter().filter(|p| !p.modules()).count()
+        manifest.cases.iter().filter(|p| !p.modules()).count()
     );
     let runtime = cases
         .iter()
@@ -248,4 +248,49 @@ fn k_in_kayo_exact_output() {
             )),
         )
     );
+}
+
+#[test]
+fn manifest_loader_expands_v2_owners_and_never_returns_nothing() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    };
+    for path in ["solo.kayo", "c/b.kayo", "c/a.kayo", "c/draft.kayo", "m/main.kayo"] {
+        write(path, path);
+    }
+    let load = |manifest: &str| {
+        write("hillclimb.toml", manifest);
+        load_kayo_cases(&dir.path().join("hillclimb.toml"))
+    };
+    let cases = load(
+        r#"
+[[corpus]]
+name = "c"
+glob = "c/*.kayo"
+exclude = ["c/draft.kayo"]
+
+[[case]]
+id = "solo"
+file = 'solo.kayo' # any TOML string form
+
+[[case]]
+id = "graph"
+files = ["m/main.kayo"]
+"#,
+    )
+    .expect("cases");
+    let loaded: Vec<_> = cases.iter().map(|(id, _, src)| (id.as_str(), src.as_str())).collect();
+    assert_eq!(loaded, [("solo", "solo.kayo"), ("a", "c/a.kayo"), ("b", "c/b.kayo")]);
+
+    for (manifest, needle) in [
+        ("[[program]]\nid = \"solo\"\nfile = \"solo.kayo\"\n", "`program` was removed"),
+        ("[spec]\nentry = \"spec.kayo\"\n", "no single-file `[[case]]`"),
+        ("[[corpus]]\nname = \"c\"\nglob = \"c/*.txt\"\n", "discovers no file"),
+    ] {
+        let err = load(manifest).expect_err(needle).to_string();
+        assert!(err.contains(needle), "{err}");
+    }
 }

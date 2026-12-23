@@ -291,14 +291,14 @@ def cmd_audit_manifest(args) -> int:
         f"entry = {toml_str(Path(os.path.relpath(SPEC_ENTRY, out)).as_posix())}",
         'driver = "source"',
         'eval = "parse_kore_result"',
-        f"legs = [{', '.join(toml_str(l) for l in args.legs)}]",
         "",
-        "[oracle]",
+        *(line for leg in args.legs for line in ("[[subject]]", f"kind = {toml_str(leg)}", "")),
+        "[[subject]]",
         'kind = "expected"',
+        'role = "oracle"',
         "",
         "[budget]",
         "time_ms = 60000",
-        "max_depth = 100000",
         "",
         "[[projection]]",
         'name = "result"',
@@ -308,7 +308,7 @@ def cmd_audit_manifest(args) -> int:
         "",
     ]
     for pid, path in programs:
-        lines += ["[[program]]", f"id = {toml_str(pid)}", f"file = {toml_str(str(path.relative_to(out)))}",
+        lines += ["[[case]]", f"id = {toml_str(pid)}", f"file = {toml_str(str(path.relative_to(out)))}",
                   'expect = "ok:parsed"', ""]
     write_if_changed(out / "hillclimb.toml", "\n".join(lines).encode())
     print(f"wrote {out / 'hillclimb.toml'} with {len(programs)} programs")

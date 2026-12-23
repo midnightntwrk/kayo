@@ -562,9 +562,7 @@ fn coverage_cache_tracks_wasm_hook_binary_and_limits() {
         [spec]
         entry = "main.kayo"
         driver = "kayo-tests"
-        [oracle]
-        kind = "none"
-        [[program]]
+        [[case]]
         id = "t"
         file = "t"
     "#,

@@ -6,24 +6,23 @@
 //! It expands every `[[corpus]]` into explicit entries, then records each entry's membership in
 //! every declared domain as a [`CaseScope`], so later stages never re-evaluate a predicate.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
+use globset::GlobSet;
 use regex_automata::Input;
 use regex_automata::hybrid::dfa::{self, DFA};
 use serde::Deserialize;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 
 use super::{
-    Domain, GapPin, KayoFlowEntryBudget, KayoFlowManifest, KayoFlowOracleSection,
-    KayoFlowProgramEntry, SourceProjection,
+    Domain, GapPin, KayoFlowCaseEntry, KayoFlowEntryBudget, KayoFlowManifest, SourceProjection,
 };
 use crate::lang::audit::review::{ensure_confined, resolve_confined_path, validate_case_id};
 use crate::lang::compare::CompareLeg;
+use crate::lang::corpus::{CorpusSource, compile_globs, slash_path};
 
 /// Largest `call_depth` a manifest may request; deeper recursion can overflow the evaluator stack.
 pub const MAX_CALL_DEPTH: usize = 8192;
@@ -38,6 +37,7 @@ const ORACLE_KINDS: &[&str] = &[
     "none",
     "expected",
     "command",
+    "kayo-dsl",
     "kayo-dsl-eval",
     "kayo-dsl-check",
     "kayo-dsl-modules",
@@ -352,8 +352,8 @@ pub struct ExpandedCase<'a> {
     pub paths: Vec<String>,
 }
 
-impl<'a> From<&'a KayoFlowProgramEntry> for ExpandedCase<'a> {
-    fn from(entry: &'a KayoFlowProgramEntry) -> Self {
+impl<'a> From<&'a KayoFlowCaseEntry> for ExpandedCase<'a> {
+    fn from(entry: &'a KayoFlowCaseEntry) -> Self {
         let modules = entry.modules();
         Self {
             id: &entry.id,
@@ -368,14 +368,6 @@ impl<'a> From<&'a KayoFlowProgramEntry> for ExpandedCase<'a> {
                 .collect(),
         }
     }
-}
-
-fn slash_path(path: &Path) -> String {
-    path.components()
-        .filter(|c| !matches!(c, Component::CurDir))
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 #[derive(Debug, Clone)]
@@ -469,31 +461,6 @@ fn compile_regex(pattern: &str) -> Result<DFA, String> {
             let cause = std::error::Error::source(&e).map_or_else(String::new, |s| format!(": {s}"));
             format!("invalid domain regex `{pattern}`: {e}{cause}")
         })
-}
-
-fn compile_glob(pattern: &str) -> Result<Glob, String> {
-    let relative = pattern.strip_prefix("./").unwrap_or(pattern);
-    let confined = !relative.is_empty()
-        && Path::new(relative)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)));
-    if !confined {
-        return Err(format!(
-            "glob `{pattern}` must be a manifest-relative path without `..`"
-        ));
-    }
-    GlobBuilder::new(relative)
-        .literal_separator(true)
-        .build()
-        .map_err(|e| format!("invalid glob `{pattern}`: {e}"))
-}
-
-fn compile_globs<'a>(patterns: impl IntoIterator<Item = &'a String>) -> Result<GlobSet, String> {
-    let mut set = GlobSetBuilder::new();
-    for pattern in patterns {
-        set.add(compile_glob(pattern)?);
-    }
-    set.build().map_err(|e| e.to_string())
 }
 
 /// Resolves [`DomainExpr`]s against the declared corpora and `[domain.<name>]` tables.
@@ -651,129 +618,27 @@ fn collect_references<'a>(predicate: &'a DomainPredicate, out: &mut Vec<&'a str>
     }
 }
 
-struct CorpusGlob {
-    matcher: GlobMatcher,
-    /// Literal directory prefix; case IDs are relative to it.
-    root: String,
-}
-
-impl CorpusGlob {
-    fn new(pattern: &str) -> Result<Self, String> {
-        let glob = compile_glob(pattern)?;
-        let mut parts: Vec<&str> = glob.glob().split('/').collect();
-        parts.pop();
-        let literal = parts
-            .iter()
-            .take_while(|part| !part.contains(['*', '?', '[', ']', '{', '}', '\\']))
-            .copied()
-            .collect::<Vec<_>>()
-            .join("/");
-        Ok(Self {
-            matcher: glob.compile_matcher(),
-            root: literal,
-        })
-    }
-
-    fn case_id(&self, path: &str) -> String {
-        let local = path
-            .strip_prefix(&self.root)
-            .map_or(path, |rest| rest.trim_start_matches('/'));
-        slash_path(&Path::new(local).with_extension(""))
-    }
-}
-
-/// Lists the files below `root` as manifest-relative paths.
-///
-/// Case discovery must not depend on link structure, so a symlinked directory is an error unless
-/// it is excluded.
-fn walk_files(
-    base: &Path,
-    root: &str,
-    exclude: &GlobSet,
-    out: &mut BTreeSet<String>,
-) -> Result<(), String> {
-    let dir = base.join(root);
-    let io = |e: std::io::Error| format!("listing {}: {e}", dir.display());
-    for item in std::fs::read_dir(&dir).map_err(io)? {
-        let item = item.map_err(io)?;
-        let name = item.file_name();
-        let name = name
-            .to_str()
-            .ok_or_else(|| format!("non-UTF-8 file name {} in {}", name.display(), dir.display()))?;
-        let rel = if root.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{root}/{name}")
-        };
-        if exclude.is_match(&rel) {
-            continue;
-        }
-        let kind = item.file_type().map_err(io)?;
-        if kind.is_dir() {
-            walk_files(base, &rel, exclude, out)?;
-        } else if kind.is_symlink() && base.join(&rel).is_dir() {
-            return Err(format!(
-                "corpus path `{rel}` is a symlinked directory; list it in `exclude`"
-            ));
-        } else {
-            out.insert(rel);
-        }
-    }
-    Ok(())
-}
-
 impl CorpusSpec {
-    fn sidecar(&self, path: &str) -> Option<PathBuf> {
-        let ext = self.expect_ext.as_deref()?.trim_start_matches('.');
-        Some(Path::new(path).with_extension(ext))
+    fn source(&self) -> CorpusSource {
+        CorpusSource {
+            glob: self.glob.clone(),
+            globs: self.globs.clone(),
+            exclude: self.exclude.clone(),
+            expectations: self.expectations.clone(),
+            expect_ext: self.expect_ext.clone(),
+        }
     }
 
     /// `(path, case ID)` of every owned file.
     fn discover(&self, base: &Path) -> Result<BTreeMap<String, String>, String> {
-        let globs = self
-            .glob
-            .iter()
-            .chain(&self.globs)
-            .map(|pattern| CorpusGlob::new(pattern))
-            .collect::<Result<Vec<_>, _>>()?;
-        if globs.is_empty() {
-            return Err("requires a `glob` or `globs`".to_owned());
+        let source = self.source();
+        for root in source.roots()?.iter().filter(|root| !root.is_empty()) {
+            resolve_confined_path(base, Path::new(root)).map_err(|e| e.to_string())?;
         }
-        if self
-            .expect_ext
-            .as_deref()
-            .is_some_and(|ext| ext.trim_start_matches('.').is_empty() || ext.contains('/'))
-        {
-            return Err("`expect_ext` must be a file extension".to_owned());
-        }
-        let exclude = compile_globs(&self.exclude)?;
-        let index = self.expectations.as_deref().map(slash_path);
-        let mut listed = BTreeSet::new();
-        let roots: BTreeSet<&String> = globs.iter().map(|g| &g.root).collect();
-        for root in roots {
-            if !root.is_empty() {
-                resolve_confined_path(base, Path::new(root)).map_err(|e| e.to_string())?;
-            }
-            walk_files(base, root, &exclude, &mut listed)?;
-        }
-        let mut found = BTreeMap::new();
-        for path in listed {
-            let Some(glob) = globs.iter().find(|g| g.matcher.is_match(&path)) else {
-                continue;
-            };
-            let is_sidecar = self
-                .sidecar(&path)
-                .is_some_and(|sidecar| sidecar == Path::new(&path));
-            if is_sidecar || index.as_deref() == Some(&path) {
-                continue;
-            }
-            resolve_confined_path(base, Path::new(&path)).map_err(|e| e.to_string())?;
-            let id = glob.case_id(&path);
-            validate_case_id(&id).map_err(|e| e.to_string())?;
-            found.insert(path, id);
-        }
-        if found.is_empty() {
-            return Err("discovers no file".to_owned());
+        let found = source.discover(base)?;
+        for (path, id) in &found {
+            resolve_confined_path(base, Path::new(path)).map_err(|e| e.to_string())?;
+            validate_case_id(id).map_err(|e| e.to_string())?;
         }
         Ok(found)
     }
@@ -793,26 +658,9 @@ impl CorpusSpec {
         Ok(index)
     }
 
-    fn read_sidecar(&self, base: &Path, path: &str) -> Result<Option<String>, String> {
-        let Some(rel) = self.sidecar(path) else {
-            return Ok(None);
-        };
-        let sidecar = base.join(&rel);
-        if !sidecar.exists() {
-            return Ok(None);
-        }
-        ensure_confined(base, &sidecar).map_err(|e| e.to_string())?;
-        let raw = std::fs::read_to_string(&sidecar)
-            .map_err(|e| format!("{}: {e}", sidecar.display()))?;
-        let expect = raw.trim();
-        if expect.is_empty() {
-            return Err(format!("sidecar `{}` is empty", rel.display()));
-        }
-        Ok(Some(expect.to_owned()))
-    }
-
-    fn expand(&self, base: &Path) -> Result<Vec<KayoFlowProgramEntry>, String> {
+    fn expand(&self, base: &Path) -> Result<Vec<KayoFlowCaseEntry>, String> {
         let mut index = self.load_index(base)?;
+        let source = self.source();
         let mut out = Vec::new();
         for (path, id) in self.discover(base)? {
             let row = match (index.remove(&id), index.remove(&path)) {
@@ -823,7 +671,7 @@ impl CorpusSpec {
                 }
                 (by_id, by_path) => by_id.or(by_path).unwrap_or_default(),
             };
-            let expect = match (row.expect, self.read_sidecar(base, &path)?) {
+            let expect = match (row.expect, read_sidecar(&source, base, &path)?) {
                 (Some(_), Some(_)) => {
                     return Err(format!(
                         "case `{id}` has both an `expectations` outcome and a sidecar"
@@ -840,7 +688,7 @@ impl CorpusSpec {
             }
             let mut tags = self.tags.clone();
             tags.extend(row.tags);
-            out.push(KayoFlowProgramEntry {
+            out.push(KayoFlowCaseEntry {
                 id,
                 file: PathBuf::from(path),
                 corpus: Some(self.name.clone()),
@@ -849,7 +697,7 @@ impl CorpusSpec {
                 gap: row.gap,
                 waive: row.waive,
                 budget: merge_budgets(row.budget, self.budget),
-                ..KayoFlowProgramEntry::default()
+                ..KayoFlowCaseEntry::default()
             });
         }
         if !index.is_empty() {
@@ -861,6 +709,28 @@ impl CorpusSpec {
         }
         Ok(out)
     }
+}
+
+fn read_sidecar(
+    source: &CorpusSource,
+    base: &Path,
+    path: &str,
+) -> Result<Option<String>, String> {
+    let Some(rel) = source.sidecar(path) else {
+        return Ok(None);
+    };
+    let sidecar = base.join(&rel);
+    if !sidecar.exists() {
+        return Ok(None);
+    }
+    ensure_confined(base, &sidecar).map_err(|e| e.to_string())?;
+    let raw = std::fs::read_to_string(&sidecar)
+        .map_err(|e| format!("{}: {e}", sidecar.display()))?;
+    let expect = raw.trim();
+    if expect.is_empty() {
+        return Err(format!("sidecar `{}` is empty", rel.display()));
+    }
+    Ok(Some(expect.to_owned()))
 }
 
 fn merge_budgets(
@@ -892,7 +762,6 @@ impl KayoFlowManifest {
     /// Without `base` no file is read, and a manifest that declares a `[[corpus]]` keeps only its
     /// explicit cases.
     pub(super) fn resolve_v2(&mut self, base: Option<&Path>) -> Result<(), String> {
-        self.program.append(&mut self.case);
         self.check_budgets()?;
         let mut corpora = BTreeSet::new();
         for corpus in &self.corpus {
@@ -903,7 +772,7 @@ impl KayoFlowManifest {
         if !corpora.is_empty() && self.spec.driver == "kayo-tests" {
             return Err("driver `kayo-tests` names `test` blocks, not files; [[corpus]] needs a file driver".to_owned());
         }
-        for entry in &self.program {
+        for entry in &self.cases {
             if let Some(name) = entry.corpus.as_ref().filter(|name| !corpora.contains(*name)) {
                 return Err(format!("[[case]] `{}` names unknown corpus `{name}`", entry.id));
             }
@@ -912,7 +781,7 @@ impl KayoFlowManifest {
             self.expand_corpora(base)?;
         }
         let mut case_ids = BTreeSet::new();
-        for entry in &self.program {
+        for entry in &self.cases {
             if !case_ids.insert(entry.id.clone()) {
                 return Err(format!("duplicate case ID `{}` (duplicate vector)", entry.id));
             }
@@ -929,7 +798,7 @@ impl KayoFlowManifest {
     fn check_budgets(&self) -> Result<(), String> {
         check_call_depth(self.budget.as_ref().and_then(|b| b.call_depth))
             .map_err(|e| format!("[budget]: {e}"))?;
-        for entry in &self.program {
+        for entry in &self.cases {
             check_call_depth(entry.budget.and_then(|b| b.call_depth))
                 .map_err(|e| format!("[[case]] `{}`: {e}", entry.id))?;
         }
@@ -942,7 +811,7 @@ impl KayoFlowManifest {
 
     fn expand_corpora(&mut self, base: &Path) -> Result<(), String> {
         let mut owners: BTreeMap<PathBuf, String> = BTreeMap::new();
-        for entry in &self.program {
+        for entry in &self.cases {
             let (_, paths) = entry.paths(base).map_err(|e| e.to_string())?;
             for path in paths {
                 owners.insert(canonical(&path)?, format!("[[case]] `{}`", entry.id));
@@ -965,28 +834,17 @@ impl KayoFlowManifest {
             discovered.extend(entries);
         }
         discovered.sort_by(|a, b| a.file.as_os_str().cmp(b.file.as_os_str()));
-        self.program.extend(discovered);
+        self.cases.extend(discovered);
         Ok(())
     }
 
-    /// Normalizes v1 leg lists into [`SubjectSpec`]s, or v2 subjects into the v1 sections that the
-    /// execution engine reads.
+    /// Validates the declared subjects; a manifest without any evaluates every case on `core-eval`.
     fn resolve_subjects(&mut self) -> Result<(), String> {
-        self.declares_subjects = !self.subject.is_empty();
-        if !self.declares_subjects {
-            let subject = |role, kind: &String| SubjectSpec {
-                kind: kind.clone(),
-                role,
+        if self.subject.is_empty() {
+            self.subject.push(SubjectSpec {
+                kind: CompareLeg::CoreEval.as_str().to_owned(),
                 ..SubjectSpec::default()
-            };
-            self.subject = self
-                .spec
-                .legs
-                .iter()
-                .map(|leg| subject(SubjectRole::Spec, leg))
-                .chain(self.oracle.legs.iter().map(|leg| subject(SubjectRole::Object, leg)))
-                .collect();
-            return Ok(());
+            });
         }
         let mut names = BTreeSet::new();
         for s in &self.subject {
@@ -996,54 +854,104 @@ impl KayoFlowManifest {
                 return Err(format!("duplicate [[subject]] name `{}`", s.label()));
             }
         }
-        if let Some(entry) = self.program.iter().find(|e| !e.object_legs.is_empty()) {
-            return Err(format!(
-                "[[case]] `{}`: `object_legs` cannot be combined with [[subject]]",
-                entry.id
-            ));
-        }
-        let kinds = |role: SubjectRole| {
-            let mut kinds: Vec<String> = Vec::new();
-            for s in self.subject.iter().filter(|s| s.role == role) {
-                if !kinds.contains(&s.kind) {
-                    kinds.push(s.kind.clone());
-                }
-            }
-            kinds
-        };
-        let legs = kinds(SubjectRole::Spec);
-        if legs.is_empty() {
+        if self.spec_legs().is_empty() {
             return Err("[[subject]] entries declare no `role = \"spec\"` subject".to_owned());
         }
-        let oracles = kinds(SubjectRole::Oracle);
-        let kore_lean_ms = self
-            .subject
-            .iter()
-            .filter(|s| s.role == SubjectRole::Object && s.leg() == Some(CompareLeg::KoreLean))
-            .filter_map(|s| s.time_ms)
-            .max();
-        self.oracle = KayoFlowOracleSection {
-            kind: if oracles.is_empty() {
-                "none".to_owned()
-            } else {
-                oracles.join("+")
-            },
-            legs: kinds(SubjectRole::Object),
-            prove: self.subject.iter().any(|s| s.prove),
-            jobs: self.subject.iter().filter_map(|s| s.jobs).max(),
-            kore_lean_timeout_secs: kore_lean_ms.map(|ms| ms.div_ceil(1000)),
-            ..KayoFlowOracleSection::default()
-        };
-        self.spec.legs = legs;
         Ok(())
+    }
+
+    fn legs_of(&self, role: SubjectRole) -> Vec<CompareLeg> {
+        let mut legs = Vec::new();
+        for leg in self.with_role(role).filter_map(SubjectSpec::leg) {
+            if !legs.contains(&leg) {
+                legs.push(leg);
+            }
+        }
+        legs
+    }
+
+    fn with_role(&self, role: SubjectRole) -> impl Iterator<Item = &SubjectSpec> {
+        self.subject.iter().filter(move |s| s.role == role)
+    }
+
+    /// Backends of the `spec` subjects, in manifest order.
+    #[must_use]
+    pub fn spec_legs(&self) -> Vec<CompareLeg> {
+        self.legs_of(SubjectRole::Spec)
+    }
+
+    /// Backends of the `object` subjects, in manifest order.
+    #[must_use]
+    pub fn object_legs(&self) -> Vec<CompareLeg> {
+        self.legs_of(SubjectRole::Object)
+    }
+
+    /// The oracle kinds joined with `+`, or `"none"`.
+    #[must_use]
+    pub fn oracle_label(&self) -> String {
+        let mut kinds: Vec<&str> = Vec::new();
+        for s in self.with_role(SubjectRole::Oracle) {
+            if !kinds.contains(&s.kind.as_str()) {
+                kinds.push(&s.kind);
+            }
+        }
+        if kinds.is_empty() {
+            NO_ORACLE.to_owned()
+        } else {
+            kinds.join("+")
+        }
+    }
+
+    /// Whether the in-process `kayo-dsl` evaluator is a reference for the specification.
+    #[must_use]
+    pub fn compares_with_kayo_dsl(&self) -> bool {
+        self.with_role(SubjectRole::Oracle)
+            .any(|s| matches!(s.kind.as_str(), "kayo-dsl" | "kayo-dsl-eval"))
+    }
+
+    /// Whether an object subject requests the Z3 obligations of its cases.
+    #[must_use]
+    pub fn proves_objects(&self) -> bool {
+        self.subject.iter().any(|s| s.prove)
+    }
+
+    /// The largest declared worker limit.
+    #[must_use]
+    pub fn worker_jobs(&self) -> Option<usize> {
+        self.subject.iter().filter_map(|s| s.jobs).max()
+    }
+
+    fn timeout_secs(&self, role: SubjectRole, leg: CompareLeg) -> Option<u64> {
+        self.with_role(role)
+            .filter(|s| s.leg() == Some(leg))
+            .filter_map(|s| s.time_ms)
+            .max()
+            .map(|ms| ms.div_ceil(1000))
+    }
+
+    /// Host deadline in seconds of one `kore-lean` object batch or specification self-test batch.
+    #[must_use]
+    pub fn object_kore_lean_timeout_secs(&self) -> Option<u64> {
+        self.timeout_secs(SubjectRole::Object, CompareLeg::KoreLean)
+    }
+
+    /// Host deadline in seconds that a spec subject sets for `leg`.
+    pub(super) fn spec_timeout_secs(&self, leg: CompareLeg) -> Option<u64> {
+        self.timeout_secs(SubjectRole::Spec, leg)
+    }
+
+    /// Whether `expr` selects module graphs only, whatever cases the manifest has.
+    pub(super) fn selects_modules_only(&self, expr: &DomainExpr) -> bool {
+        let predicate = match expr {
+            DomainExpr::Named(name) => self.domain.get(name),
+            DomainExpr::Predicate(predicate) => Some(&**predicate),
+        };
+        predicate.is_some_and(|p| p.shape == Some(Domain::Modules))
     }
 
     fn check_projections(&self) -> Result<(), String> {
         for p in &self.projection {
             let ctx = format!("[[projection]] `{}`", p.name);
-            if p.domain.is_some() && p.applies_to != Domain::All {
-                return Err(format!("{ctx}: use either `domain` or `applies_to`"));
-            }
             if p.subjects.is_empty() {
                 continue;
             }
@@ -1053,11 +961,10 @@ impl KayoFlowManifest {
                 ));
             }
             for name in &p.subjects {
-                let bound = self.declares_subjects
-                    && self
-                        .subject
-                        .iter()
-                        .any(|s| s.role != SubjectRole::Object && s.label() == name);
+                let bound = self
+                    .subject
+                    .iter()
+                    .any(|s| s.role != SubjectRole::Object && s.label() == name);
                 if !bound {
                     return Err(format!("{ctx} binds unknown spec or oracle subject `{name}`"));
                 }
@@ -1067,7 +974,7 @@ impl KayoFlowManifest {
     }
 
     fn resolve_scopes(&mut self, resolver: &DomainResolver) -> Result<(), String> {
-        let cases: Vec<ExpandedCase<'_>> = self.program.iter().map(ExpandedCase::from).collect();
+        let cases: Vec<ExpandedCase<'_>> = self.cases.iter().map(ExpandedCase::from).collect();
         let select = |what: &str, expr: &DomainExpr, required: bool| {
             let hits = resolver
                 .select(expr, &cases)
@@ -1092,14 +999,7 @@ impl KayoFlowManifest {
                     &*ALL
                 };
                 let expr = p.domain.as_ref().unwrap_or(default);
-                let hits = select(&format!("[[projection]] `{}`", p.name), expr, false)?;
-                Ok(hits
-                    .into_iter()
-                    .zip(&cases)
-                    .map(|(hit, case)| {
-                        hit && (p.applies_to == Domain::All || p.applies_to == case.shape)
-                    })
-                    .collect())
+                select(&format!("[[projection]] `{}`", p.name), expr, false)
             })
             .collect::<Result<Vec<Vec<bool>>, String>>()?;
         select("[fmt]", &self.fmt.domain, false)?;
@@ -1117,16 +1017,16 @@ impl KayoFlowManifest {
                 review: review[i],
             })
             .collect();
-        for (entry, scope) in self.program.iter_mut().zip(scopes) {
+        for (entry, scope) in self.cases.iter_mut().zip(scopes) {
             entry.scope = scope;
         }
-        for entry in &self.program {
+        for entry in &self.cases {
             let evaluated = self
                 .subject
                 .iter()
                 .enumerate()
                 .any(|(i, s)| s.role == SubjectRole::Spec && entry.scope.subject(i));
-            if self.declares_subjects && !evaluated {
+            if !evaluated {
                 return Err(format!(
                     "case `{}` is outside the domain of every spec [[subject]]",
                     entry.id
@@ -1148,7 +1048,7 @@ impl KayoFlowManifest {
     #[must_use]
     pub fn leg_in_domain(
         &self,
-        entry: &KayoFlowProgramEntry,
+        entry: &KayoFlowCaseEntry,
         projection: Option<&SourceProjection>,
         leg: CompareLeg,
     ) -> bool {
@@ -1189,7 +1089,7 @@ impl KayoFlowManifest {
         plan: &[CompareLeg],
     ) -> Result<Vec<CompareLeg>, crate::lang::LangError> {
         if let Some(p) = projection.filter(|p| !p.legs.is_empty()) {
-            return super::resolve_legs(&p.legs, None);
+            return super::resolve_legs(&p.legs);
         }
         let bound = self.bound_spec_subjects(projection);
         Ok(plan
@@ -1206,18 +1106,15 @@ impl KayoFlowManifest {
             .collect())
     }
 
-    /// The reference oracle of `entry` under `projection`.
+    /// The reference oracle of `entry` under `projection`, or `None` when no oracle covers it.
     ///
     /// # Errors
     /// Fails when the domains of two unbound oracle subjects contain `entry`.
     pub(super) fn oracle_for(
         &self,
-        entry: &KayoFlowProgramEntry,
+        entry: &KayoFlowCaseEntry,
         projection: Option<&SourceProjection>,
-    ) -> Result<Cow<'_, KayoFlowOracleSection>, String> {
-        if !self.declares_subjects {
-            return Ok(Cow::Borrowed(&self.oracle));
-        }
+    ) -> Result<Option<&SubjectSpec>, String> {
         let oracles = |bound: &dyn Fn(&SubjectSpec) -> bool| -> Vec<&SubjectSpec> {
             self.subject
                 .iter()
@@ -1242,30 +1139,22 @@ impl KayoFlowManifest {
         } else {
             oracles(&|s| !self.projection.iter().any(|p| named(&p.subjects, s)))
         };
-        let subject = match candidates.as_slice() {
-            [] => None,
-            [one] => Some(*one),
-            [a, b, ..] => {
-                return Err(format!(
-                    "case `{}` is in the domain of two oracle subjects, `{}` and `{}`",
-                    entry.id,
-                    a.label(),
-                    b.label()
-                ));
-            }
-        };
-        Ok(Cow::Owned(KayoFlowOracleSection {
-            kind: subject.map_or_else(|| "none".to_owned(), |s| s.kind.clone()),
-            cmd: subject.map(|s| s.cmd.clone()).unwrap_or_default(),
-            query_ms: subject.and_then(|s| s.time_ms),
-            ..self.oracle.clone()
-        }))
+        match candidates.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            [a, b, ..] => Err(format!(
+                "case `{}` is in the domain of two oracle subjects, `{}` and `{}`",
+                entry.id,
+                a.label(),
+                b.label()
+            )),
+        }
     }
 
     /// Whether the object subject behind `leg` runs on `entry`; an undeclared leg runs on every case.
     pub(crate) fn object_leg_in_domain(
         &self,
-        entry: &KayoFlowProgramEntry,
+        entry: &KayoFlowCaseEntry,
         leg: CompareLeg,
     ) -> bool {
         let mut hits = self
@@ -1279,30 +1168,18 @@ impl KayoFlowManifest {
     }
 
     /// Whether Z3 obligations of the corpus program `entry` are checked.
-    pub(crate) fn proves_object(&self, entry: &KayoFlowProgramEntry) -> bool {
-        let requested = if self.declares_subjects {
-            entry.pins_proofs()
-                || self
-                    .subject
-                    .iter()
-                    .enumerate()
-                    .any(|(i, s)| s.prove && entry.scope.subject(i))
-        } else {
-            self.oracle.prove || self.program.iter().any(KayoFlowProgramEntry::pins_proofs)
-        };
+    pub(crate) fn proves_object(&self, entry: &KayoFlowCaseEntry) -> bool {
+        let requested = entry.pins_proofs()
+            || self
+                .subject
+                .iter()
+                .enumerate()
+                .any(|(i, s)| s.prove && entry.scope.subject(i));
         requested && entry.scope.proofs
     }
-
-    /// Host deadline in seconds that a spec subject sets for `leg`.
-    pub(super) fn spec_timeout_secs(&self, leg: CompareLeg) -> Option<u64> {
-        self.subject
-            .iter()
-            .filter(|s| s.role == SubjectRole::Spec && s.leg() == Some(leg))
-            .filter_map(|s| s.time_ms)
-            .max()
-            .map(|ms| ms.div_ceil(1000))
-    }
 }
+
+const NO_ORACLE: &str = "none";
 
 static ALL: std::sync::LazyLock<DomainExpr> = std::sync::LazyLock::new(DomainExpr::default);
 

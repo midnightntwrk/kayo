@@ -215,7 +215,7 @@ mod tests {
         write(
             root,
             "hillclimb.toml",
-            "[spec]\nentry = \"app/kayo.toml\"\ndriver = \"source\"\neval = \"eval_src\"\nlegs = [\"core-eval\"]\n\n[oracle]\nkind = \"none\"\n\n[[program]]\nid = \"a\"\nfile = \"a.txt\"\nexpect = \"ok:int(30)\"\n",
+            "[spec]\nentry = \"app/kayo.toml\"\ndriver = \"source\"\neval = \"eval_src\"\n\n[[case]]\nid = \"a\"\nfile = \"a.txt\"\nexpect = \"ok:int(30)\"\n",
         );
     }
 
