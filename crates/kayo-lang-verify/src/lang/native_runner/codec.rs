@@ -483,7 +483,7 @@ fn literal_tuple(
     }
     args.iter()
         .zip(types)
-        .map(|(e, t)| literal(core, e, &member(t, params, ty_args)))
+        .map(|(e, t)| literal(core, e, &member(t, params, ty_args)?))
         .collect()
 }
 
@@ -559,10 +559,10 @@ fn variant_kind<'a>(
     Some((params, &decl.kind))
 }
 
-fn member(ty: &TypeExpr, params: &[String], args: &[TypeExpr]) -> TypeExpr {
+fn member(ty: &TypeExpr, params: &[String], args: &[TypeExpr]) -> Option<TypeExpr> {
     let mut ty = ty.clone();
-    substitute(&mut ty, params, args);
-    ty
+    substitute(&mut ty, params, args).ok()?;
+    Some(ty)
 }
 
 fn literal_fields(
@@ -576,7 +576,7 @@ fn literal_fields(
         .iter()
         .map(|(name, e)| {
             let decl = decls.iter().find(|f| &f.name == name)?;
-            let value = literal(core, e, &member(&decl.ty, params, args))?;
+            let value = literal(core, e, &member(&decl.ty, params, args)?)?;
             Some((name.clone(), value))
         })
         .collect::<Option<BTreeMap<_, _>>>()?;
