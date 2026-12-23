@@ -1,7 +1,7 @@
 //! Native workers propose the first killer. `CoreEval` independently verifies it before
 //! recording a kill or witness, and scans the cone if no proposed kill checks out.
 use super::{
-    BTreeMap, CanonicalOutcome, CaseDepSet, CompareLeg, CoreProgram, KayoFlowMutationInput,
+    BTreeMap, CanonicalOutcome, CaseDepSet, CasePins, CompareLeg, CoreProgram, KayoFlowMutationInput,
     KayoFlowReport, LangError, LoadedFlowSpec, check_and_elaborate, curated_candidates,
     grade_vector_leg_outcomes, load_spec_and_hooks, resolve_vector_test,
 };
@@ -183,7 +183,7 @@ impl Campaign {
         let all_holds_covered = loaded
             .vectors
             .iter()
-            .filter(|(entry, _)| entry.waive.is_none())
+            .filter(|(entry, _)| !entry.has_deficit_pin())
             .flat_map(|(_, vs)| vs)
             .all(|v| {
                 !rows.get(v.id.as_str()).is_some_and(|r| r.holds)
@@ -239,7 +239,7 @@ impl Campaign {
         let rows: BTreeMap<_, _> = baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
             for (vi, v) in vs.iter().enumerate() {
-                if entry.waive.is_none()
+                if !entry.has_deficit_pin()
                     && rows.get(v.id.as_str()).is_some_and(|r| r.holds)
                     && let Ok(test) = resolve_vector_test(loaded, base, v)
                     && supports_native_request(base, &test)
@@ -254,7 +254,7 @@ impl Campaign {
         let programs: Vec<_> = self.programs().collect();
         let mut all_holds_keys: Vec<(usize, usize)> = Vec::new();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
-            if entry.waive.is_some() {
+            if entry.has_deficit_pin() {
                 continue;
             }
             for (vi, v) in vs.iter().enumerate() {
@@ -334,7 +334,7 @@ impl Campaign {
                 let row = grade_vector_leg_outcomes(
                     v,
                     v.pinned_expect.as_deref(),
-                    false,
+                    CasePins::default(),
                     &[leg],
                     &BTreeMap::from([(leg, vec![outcome])]),
                     0,
@@ -420,7 +420,7 @@ impl Campaign {
                     let row = grade_vector_leg_outcomes(
                         v,
                         v.pinned_expect.as_deref(),
-                        false,
+                        CasePins::default(),
                         &[leg],
                         &BTreeMap::from([(leg, vec![outcome])]),
                         0,

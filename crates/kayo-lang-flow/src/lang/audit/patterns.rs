@@ -294,7 +294,7 @@ pub fn reconcile_waivers_with_fmt_mode(
                                     "Hub waiver `{id}` replacement case `{cid}` not found in corpus"
                                 ));
                             }
-                            Some(c) if !c.parity_ok || c.outcome_kind == "waived" => {
+                            Some(c) if !c.is_credit_eligible() => {
                                 hub_valid = false;
                                 failures.push(format!(
                                     "Hub waiver `{id}` replacement case `{cid}` does not have determination Holds"
@@ -1102,7 +1102,7 @@ pub fn evaluate_query_obligation(
                 missing.push(format!("case:{cid} (not found)"));
                 continue;
             };
-            if !case.parity_ok || case.outcome_kind == "waived" {
+            if !case.is_credit_eligible() {
                 missing.push(format!("case:{cid} (not Holds)"));
                 continue;
             }
@@ -1129,7 +1129,7 @@ pub fn evaluate_query_obligation(
     // Corpus existential mode over deterministic sorted Holds cases.
     let mut sorted_cases: Vec<&CaseAuditEntry> = cases
         .iter()
-        .filter(|c| c.parity_ok && c.outcome_kind != "waived" && !c.source.trim().is_empty())
+        .filter(|c| c.is_credit_eligible() && !c.source.trim().is_empty())
         .collect();
     sorted_cases.sort_by(|a, b| a.id.cmp(&b.id));
     for case in sorted_cases {
@@ -1412,7 +1412,7 @@ pub fn compute_corpus_minimization(
     // 1. Collect eligible holding corpus cases (exclude spec-self-tests and waived/failing cases).
     let eligible_ids: BTreeSet<&str> = cases
         .iter()
-        .filter(|c| c.parity_ok && c.outcome_kind != "waived" && c.group_key != "spec-self-tests")
+        .filter(|c| c.is_credit_eligible() && c.group_key != "spec-self-tests")
         .map(|c| c.id.as_str())
         .collect();
     if eligible_ids.is_empty() {
@@ -1649,7 +1649,7 @@ pub fn compute_corpus_minimization(
     // 2d. Declared `[[property]]` pairs (e.g. fmt fixed-point / convergence / equivalence).
     // Multi-case properties are conjunctive (deleting any participant breaks the property), so
     // each participant gets a distinct per-case tag.
-    for prop in properties {
+    for prop in properties.iter().filter(|p| p.waive.is_none()) {
         for cid in &prop.cases {
             if let Some(set) = case_obls.get_mut(cid.as_str()) {
                 let tag = if prop.cases.len() <= 1 {
@@ -1890,7 +1890,13 @@ mod witness_tests {
             description: String::new(),
             outcome_kind: "finished".to_owned(),
             outcome_summary: "1".to_owned(),
-            legs: BTreeMap::new(),
+            legs: BTreeMap::from([(
+                "core-eval".to_owned(),
+                super::super::LegCell::from_verdict(
+                    &crate::lang::compare::LegVerdict::Agree,
+                    Some("1".to_owned()),
+                ),
+            )]),
             parity_ok: true,
             mutants_killed: Vec::new(),
             mutants_survived: Vec::new(),

@@ -557,6 +557,43 @@ The solver reports unsupported expressions as inconclusive and fails the require
 Mapping checks use the synthesized encoder and decoder on finite domains, with structural handling of identity mappings and literal or bitfield wire patterns.
 When the checker cannot establish a complete domain it reports the obligation as unproved.
 
+#### Declared gaps and stale pins
+
+A `[[program]]` entry whose `expect` is not implemented yet declares the outcome it currently produces with `gap`.
+An `[[end]]` rule with `incomplete = true` and a `prefix` classifies the projected outcomes that mark unimplemented behavior.
+
+```toml
+[[end]]
+class = "incomplete"
+prefix = "ok:unsupported:"
+incomplete = true
+
+[[program]]
+id = "choice"
+file = "corpus/choice.txt"
+expect = "ok:done(1)"
+gap = "ok:unsupported:t409-choice"
+```
+
+`gap = true` accepts any outcome of an `incomplete` rule.
+A string accepts only that outcome, which must also match an `incomplete` rule when the manifest declares one.
+Every leg in the domain must agree on the outcome.
+
+| Determination | Condition | `--gate` |
+| --- | --- | --- |
+| `Holds` | The outcome matches `expect` and the entry has no pin. An expected `ok:unsupported:*` outcome holds. | passes |
+| `Gap` | Every leg produces the declared gap. | passes unless `[hillclimb] fail_on_gaps = true` |
+| `Waived` | The entry has `waive` and differs from `expect`. | passes |
+| `XPass` | The outcome matches `expect` although the entry has `gap` or `waive`. The pin must be removed. | fails |
+| `Failed` | Any other outcome, including a different ticket or a leg disagreement. | fails |
+
+Each `Gap` appears in `--next`.
+Only `Holds` cases earn coverage, obligation, refusal, mutation and property credit.
+A pin covers every vector of its entry and becomes stale when no vector of the entry needs it.
+
+A `[[property]]` fails when a member case is not `Holds`.
+`waive = "<reason>"` on the property accepts that failure, and the waiver is an `XPass` once the property holds.
+
 Law waivers in `REVIEW.toml` use the specification label and law name shown in the report.
 Each waiver requires a nonempty reason.
 

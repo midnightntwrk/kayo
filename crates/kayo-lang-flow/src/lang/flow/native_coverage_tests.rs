@@ -613,7 +613,7 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
         grade_vector_leg_outcomes(
             &vector,
             None,
-            false,
+            super::CasePins::default(),
             &[leg],
             &BTreeMap::from([(leg, vec![out])]),
             0,
@@ -683,7 +683,7 @@ fn budget_exhaustion_is_never_a_kill() {
         grade_vector_leg_outcomes(
             &vector,
             None,
-            false,
+            super::CasePins::default(),
             &[leg],
             &BTreeMap::from([(leg, vec![out])]),
             0,
@@ -807,7 +807,7 @@ fn leg_judgments_never_count_tool_errors_or_skips_as_kills() {
         grade_vector_leg_outcomes(
             &vector,
             None,
-            false,
+            super::CasePins::default(),
             &[leg],
             &BTreeMap::from([(leg, vec![out])]),
             0,

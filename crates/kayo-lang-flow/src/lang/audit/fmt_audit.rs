@@ -72,14 +72,15 @@ impl FmtAuditBackend<'_> {
     }
 
     fn should_visit_case(self, case: &CaseAuditEntry) -> bool {
+        if !case.is_credit_eligible() {
+            return false;
+        }
         match self {
             Self::KayoLang { .. } => Path::new(&case.path)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo")),
             Self::Generic(_) => {
-                !case.source.trim().is_empty()
-                    && !case.id.contains("::")
-                    && case.outcome_kind != "waived"
+                !case.source.trim().is_empty() && !case.id.contains("::")
             }
         }
     }
