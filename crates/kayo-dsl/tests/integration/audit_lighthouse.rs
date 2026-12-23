@@ -1057,7 +1057,7 @@ fn spec_self_tests_run_on_all_legs() {
 
 #[test]
 fn per_leg_cell_disagreement_is_isolated() {
-    use kayo_dsl::lang::flow::{PreparedVector, VectorProjection, grade_vector_leg_outcomes};
+    use kayo_dsl::lang::flow::{CasePins, PreparedVector, VectorProjection, grade_vector_leg_outcomes};
     let vector = PreparedVector {
         id: "synthetic".into(),
         kayo_test_src: String::new(),
@@ -1084,7 +1084,14 @@ fn per_leg_cell_disagreement_is_isolated() {
             )
         })
         .collect();
-    let flow = grade_vector_leg_outcomes(&vector, None, false, &CompareLeg::CANONICAL, &outputs, 0);
+    let flow = grade_vector_leg_outcomes(
+        &vector,
+        None,
+        CasePins::default(),
+        &CompareLeg::CANONICAL,
+        &outputs,
+        0,
+    );
     assert!(!flow.holds);
     assert_eq!(flow.leg_verdicts.len(), 5);
     for (name, verdict) in &flow.leg_verdicts {

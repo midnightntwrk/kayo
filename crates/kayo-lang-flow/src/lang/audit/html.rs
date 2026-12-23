@@ -124,7 +124,7 @@ pub fn render_audit_html_with_token(
             LegRunStatus::Ran => {
                 let class = if row.does_not_hold > 0 || row.inconclusive > 0 {
                     "leg-fail"
-                } else if row.waived > 0 || leg.domain == 0 {
+                } else if row.gaps + row.waived > 0 || leg.domain == 0 {
                     "c-warn"
                 } else {
                     "leg-ok"
@@ -319,7 +319,8 @@ fn render_scorecard_table(out: &mut String, report: &AuditReport) {
                         )
                     } else {
                         format!(
-                            "<span class=\"c-fail\">{}</span>",
+                            "<span class=\"{}\">{}</span>",
+                            if prop.waived { "c-warn" } else { "c-fail" },
                             esc(&prop.failures.join("; "))
                         )
                     };
@@ -334,7 +335,13 @@ fn render_scorecard_table(out: &mut String, report: &AuditReport) {
                         "      <tr class=\"sub-row\" data-jump=\"all-cases\"><td class=\"indent\"><code>{}</code> {tip}</td><td class=\"num mono\">{} cases</td><td class=\"num mono\">{}</td><td></td><td>{deficit}</td></tr>",
                         esc(&prop.name),
                         prop.cases.len(),
-                        if prop.holds { "<span class=\"c-ok\">Holds</span>" } else { "<span class=\"c-fail\">DoesNotHold</span>" }
+                        if prop.holds {
+                            "<span class=\"c-ok\">Holds</span>"
+                        } else if prop.waived {
+                            "<span class=\"c-warn\">Waived</span>"
+                        } else {
+                            "<span class=\"c-fail\">DoesNotHold</span>"
+                        }
                     );
                 }
             }
@@ -404,6 +411,9 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             _ => "DoesNotHold",
         };
         parts.push(format!("<span class=\"c-fail\">{} {lbl}</span>", ax.failed));
+    }
+    if ax.gaps > 0 {
+        parts.push(format!("<span class=\"c-warn\">{} declared gaps</span>", ax.gaps));
     }
     if ax.waived > 0 {
         parts.push(format!("<span class=\"c-warn\">{} waived</span>", ax.waived));
@@ -542,6 +552,9 @@ fn render_subject_subrow(out: &mut String, subj: &SubjectRow) {
     if subj.outside_domain > 0 {
         notes.push(format!("{} outside domain", subj.outside_domain));
     }
+    if subj.gaps > 0 {
+        notes.push(format!("<span class=\"c-warn\">{} declared gaps</span>", subj.gaps));
+    }
     if subj.waived > 0 {
         notes.push(format!("<span class=\"c-warn\">{} waived</span>", subj.waived));
     }
@@ -562,7 +575,7 @@ fn render_subject_subrow(out: &mut String, subj: &SubjectRow) {
     };
     let cls = if subj.does_not_hold > 0 || subj.inconclusive > 0 {
         "c-fail"
-    } else if subj.waived > 0 {
+    } else if subj.gaps + subj.waived > 0 {
         "c-warn"
     } else {
         "muted"
@@ -721,6 +734,7 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
             let (class, label) = match cell.status {
                 LegCellStatus::Agree => ("leg-ok", "agree"),
                 LegCellStatus::StaticRefusalAgree => ("leg-ok", "static refusal"),
+                LegCellStatus::Gap => ("c-warn", "declared gap"),
                 LegCellStatus::NotApplicable => ("muted", "n/a"),
                 LegCellStatus::NotRun => ("leg-notrun", "NOT RUN"),
                 LegCellStatus::Error => ("leg-fail", "error"),
@@ -1269,7 +1283,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
 
     // 1. User-Declared Metamorphic Properties (if any)
     if !report.properties.is_empty() {
-        let failing_props: Vec<_> = report.properties.iter().filter(|p| !p.holds).collect();
+        let failing_props: Vec<_> = report.properties.iter().filter(|p| !p.holds && !p.waived).collect();
         let holding_props: Vec<_> = report.properties.iter().filter(|p| p.holds).collect();
         let _ = writeln!(
             out,

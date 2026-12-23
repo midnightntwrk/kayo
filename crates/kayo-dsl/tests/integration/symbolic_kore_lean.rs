@@ -25,6 +25,7 @@ fn verdict_tag(v: &LegVerdict) -> String {
     match v {
         LegVerdict::Agree => "agree".to_owned(),
         LegVerdict::StaticRefusalAgree => "static".to_owned(),
+        LegVerdict::GapAgree => "gap".to_owned(),
         LegVerdict::Disagree { expected, actual } => {
             format!("DISAGREE expected={expected:?} actual={actual:?}")
         }

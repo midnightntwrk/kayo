@@ -203,6 +203,8 @@ pub enum LegVerdict {
     Agree,
     /// Shared static refusal matches reference (tracked separately from runtime execution!).
     StaticRefusalAgree,
+    /// Leg produced the exact incomplete outcome declared by the case's `gap` pin.
+    GapAgree,
     /// Leg honestly reported an unimplemented/stubbed coverage gap.
     Incomplete {
         /// Gap reason identifier.
@@ -3668,6 +3670,13 @@ fn record_verdict(sum: &mut LegSummary, verdict: &LegVerdict, is_runtime_case: b
         }
         LegVerdict::StaticRefusalAgree => {
             sum.static_refusal_agree += 1;
+        }
+        LegVerdict::GapAgree => {
+            if is_runtime_case {
+                sum.runtime_total += 1;
+            }
+            sum.incomplete += 1;
+            *sum.blockers.entry("declared-gap".to_owned()).or_insert(0) += 1;
         }
         LegVerdict::Incomplete { reason } => {
             if is_runtime_case {

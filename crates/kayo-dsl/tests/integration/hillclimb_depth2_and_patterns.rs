@@ -31,6 +31,17 @@ use kayo_dsl::lang::prove::{
     z3_available,
 };
 
+fn agreeing_core_eval() -> BTreeMap<String, LegCell> {
+    BTreeMap::from([(
+        "core-eval".to_owned(),
+        LegCell {
+            status: LegCellStatus::Agree,
+            output: Some("ok".to_owned()),
+            detail: None,
+        },
+    )])
+}
+
 #[test]
 fn invariant_1_zero_lies_four_bucket_accounting_auto_lapse_and_hub_waivers() {
     let spec = r"
@@ -2123,7 +2134,7 @@ fn corpus_minimization_set_cover_unique_witnesses_and_property_protection() {
         outcome_kind: "finished".to_owned(),
         outcome_summary: "ok".to_owned(),
         parity_ok: true,
-        legs: BTreeMap::new(),
+        legs: agreeing_core_eval(),
         mutants_killed: Vec::new(),
         mutants_survived: Vec::new(),
         rule_hits: BTreeMap::new(),
@@ -2173,6 +2184,7 @@ fn corpus_minimization_set_cover_unique_witnesses_and_property_protection() {
         projection: "fmt".to_owned(),
         relation: PropertyRelation::FixedPoint,
         cases: vec!["prop_only".to_owned()],
+        waive: None,
     }];
     let mut static_refusals = BTreeMap::new();
     static_refusals.insert("KY0001".to_owned(), vec!["refusal_only".to_owned()]);
@@ -3182,7 +3194,7 @@ test c_tf { guarded(1, 0) }
         description: String::new(),
         outcome_kind: "ok".to_owned(),
         outcome_summary: "ok".to_owned(),
-        legs: BTreeMap::new(),
+        legs: agreeing_core_eval(),
         parity_ok: true,
         mutants_killed: Vec::new(),
         mutants_survived: Vec::new(),
@@ -4124,7 +4136,7 @@ grammar G: Lex <-> Root {
         description: String::new(),
         outcome_kind: "holds".to_owned(),
         outcome_summary: "holds".to_owned(),
-        legs: BTreeMap::new(),
+        legs: agreeing_core_eval(),
         parity_ok: true,
         mutants_killed: Vec::new(),
         mutants_survived: Vec::new(),
@@ -4150,6 +4162,7 @@ grammar G: Lex <-> Root {
         projection: "fmt".to_owned(),
         relation: PropertyRelation::EquivalentOutputs,
         cases: vec!["p1".to_owned(), "p2".to_owned()],
+        waive: None,
     }];
     let obls = vec![ObligationRow {
         id: "both-cases".to_owned(),
@@ -4783,7 +4796,7 @@ law other_m_law: forall x: Int . { x == x };
         description: String::new(),
         outcome_kind: "holds".to_owned(),
         outcome_summary: "holds".to_owned(),
-        legs: BTreeMap::new(),
+        legs: agreeing_core_eval(),
         parity_ok: true,
         mutants_killed: Vec::new(),
         mutants_survived: Vec::new(),

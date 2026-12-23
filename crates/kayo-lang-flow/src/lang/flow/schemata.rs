@@ -4,9 +4,9 @@
 //! A campaign retains digests, changed declarations and edits, never a mutant's `CoreProgram`:
 //! each worker elaborates one mutant, extracts what it needs, and drops the program.
 use super::{
-    BTreeMap, CanonicalOutcome, CaseDepSet, CompareLeg, CoreProgram, KayoFlowMutationInput,
-    KayoFlowReport, LangError, LoadedFlowSpec, curated_candidates, elaborate_mutant, generate_auto,
-    grade_vector_leg_outcomes, resolve_vector_test,
+    BTreeMap, CanonicalOutcome, CaseDepSet, CasePins, CompareLeg, CoreProgram,
+    KayoFlowMutationInput, KayoFlowReport, LangError, LoadedFlowSpec, curated_candidates,
+    elaborate_mutant, generate_auto, grade_vector_leg_outcomes, resolve_vector_test,
 };
 use crate::lang::cache::{ArtifactCache, CuratedMutantCacheKey, ToolchainId};
 use crate::lang::compare::ordered_workers;
@@ -465,7 +465,7 @@ impl<'a> Campaign<'a> {
         let all_holds_covered = loaded
             .vectors
             .iter()
-            .filter(|(entry, _)| entry.waive.is_none())
+            .filter(|(entry, _)| !entry.has_deficit_pin())
             .flat_map(|(_, vs)| vs)
             .all(|v| {
                 !rows.get(v.id.as_str()).is_some_and(|r| r.holds)
@@ -524,7 +524,7 @@ impl<'a> Campaign<'a> {
         let rows: BTreeMap<_, _> = baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
             for (vi, v) in vs.iter().enumerate() {
-                if entry.waive.is_none()
+                if !entry.has_deficit_pin()
                     && rows.get(v.id.as_str()).is_some_and(|r| r.holds)
                     && let Ok(test) = resolve_vector_test(loaded, base, v)
                     && supports_native_request(base, &test)
@@ -540,7 +540,7 @@ impl<'a> Campaign<'a> {
         let targets: Vec<_> = self.hunt_targets().collect();
         let mut all_holds_keys: Vec<(usize, usize)> = Vec::new();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
-            if entry.waive.is_some() {
+            if entry.has_deficit_pin() {
                 continue;
             }
             for (vi, v) in vs.iter().enumerate() {
@@ -620,7 +620,7 @@ impl<'a> Campaign<'a> {
                 let row = grade_vector_leg_outcomes(
                     v,
                     v.pinned_expect.as_deref(),
-                    false,
+                    CasePins::default(),
                     &[leg],
                     &BTreeMap::from([(leg, vec![outcome])]),
                     0,
@@ -707,7 +707,7 @@ impl<'a> Campaign<'a> {
                     let row = grade_vector_leg_outcomes(
                         v,
                         v.pinned_expect.as_deref(),
-                        false,
+                        CasePins::default(),
                         &[leg],
                         &BTreeMap::from([(leg, vec![outcome])]),
                         0,

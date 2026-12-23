@@ -357,8 +357,18 @@ grammar Text : Lex <-> Term { Term { Num(n) <-> Term::Lit(n); } }
         )
         .expect("rerun")
     };
-    fs::write(&manifest, format!("{text}\nwaive='reviewed'\n")).expect("waived");
-    pass(&rerun());
+    fs::write(&manifest, format!("{text}\nwaive='reviewed'\n")).expect("stale waive");
+    let stale = rerun();
+    assert!(
+        !stale.gate_ok
+            && stale
+                .gate_failures
+                .iter()
+                .any(|g| g.contains("`positive`: XPass")),
+        "{:?}",
+        stale.gate_failures
+    );
+    assert!(stale.spec_properties.iter().all(|p| p.holds));
     fs::write(&manifest, text.replace("ok:ok", "refused:bad")).expect("no positives");
     fail(&rerun(), "codec_policy", "no positive source cases");
     pass(&clean);

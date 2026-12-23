@@ -152,6 +152,10 @@ pub struct KayoFlowProgramEntry {
     /// Optional waiver reason (marks known upstream limitation without hiding it).
     #[serde(default)]
     pub waive: Option<String>,
+    /// Declared unimplemented behavior: `true` accepts any outcome of an `[[end]]` rule with
+    /// `incomplete = true`, and a string accepts exactly that outcome.
+    #[serde(default)]
+    pub gap: Option<GapPin>,
     /// Per-entry object comparison legs (leg names as accepted by `--object-legs`).
     /// Empty means the entry inherits the plan-wide object legs.
     #[serde(default)]
@@ -181,6 +185,64 @@ impl KayoFlowEntryBudget {
             machine_steps: self.machine_steps.unwrap_or(base.machine_steps),
             call_depth: self.call_depth.unwrap_or(base.call_depth),
             call_fuel: self.call_fuel.unwrap_or(base.call_fuel),
+        }
+    }
+}
+
+impl KayoFlowProgramEntry {
+    /// The declared gap, ignoring `gap = false`.
+    #[must_use]
+    pub fn gap_pin(&self) -> Option<&GapPin> {
+        self.gap.as_ref().filter(|gap| gap.is_active())
+    }
+
+    /// Whether a `gap` or `waive` pin excludes this entry from corpus credit.
+    #[must_use]
+    pub fn has_deficit_pin(&self) -> bool {
+        self.waive.is_some() || self.gap_pin().is_some()
+    }
+}
+
+/// Declared `gap` of a `[[program]]` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum GapPin {
+    /// `gap = true`: any outcome of an `[[end]]` rule with `incomplete = true`.
+    Any(bool),
+    /// `gap = "<outcome>"`: exactly this projected outcome.
+    Exact(String),
+}
+
+impl GapPin {
+    const fn is_active(&self) -> bool {
+        !matches!(self, Self::Any(false))
+    }
+
+    /// Whether `actual` is the declared gap under the manifest's `[[end]]` classifiers.
+    #[must_use]
+    pub fn accepts(&self, actual: &str, ends: &[KayoFlowEndSection]) -> bool {
+        let classified = ends.iter().any(|end| end.is_incomplete_outcome(actual));
+        match self {
+            Self::Any(any) => *any && classified,
+            Self::Exact(pin) => {
+                pin == actual && (classified || !ends.iter().any(|end| end.incomplete))
+            }
+        }
+    }
+
+    fn target(&self, ends: &[KayoFlowEndSection]) -> Option<&str> {
+        match self {
+            Self::Exact(pin) if self.accepts(pin, ends) => Some(pin),
+            Self::Exact(_) | Self::Any(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for GapPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Any(_) => f.write_str("gap (no `[[end]] incomplete = true` prefix matches)"),
+            Self::Exact(pin) => write!(f, "gap `{pin}`"),
         }
     }
 }
@@ -235,10 +297,27 @@ pub struct KayoFlowEndSection {
     /// Outcome class name (e.g. `"finished"` or `"refused"`).
     pub class: String,
     /// Predicate function name on the spec's outcome value.
-    pub function: String,
+    #[serde(default)]
+    pub function: Option<String>,
     /// Optional reason-extractor function name for refused outcomes.
     #[serde(default)]
     pub reason: Option<String>,
+    /// Prefix of the projected outcomes in this class, matched on the host.
+    #[serde(default)]
+    pub prefix: Option<String>,
+    /// Whether outcomes in this class mark unimplemented behavior.
+    #[serde(default)]
+    pub incomplete: bool,
+}
+
+impl KayoFlowEndSection {
+    fn is_incomplete_outcome(&self, outcome: &str) -> bool {
+        self.incomplete
+            && self
+                .prefix
+                .as_deref()
+                .is_some_and(|prefix| outcome.starts_with(prefix))
+    }
 }
 
 /// Known top-level keys accepted in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
@@ -328,10 +407,24 @@ impl KayoFlowManifest {
                 });
             }
         }
-        toml::from_str(raw).map_err(|e| LangError::Io {
+        let manifest: Self = toml::from_str(raw).map_err(|e| LangError::Io {
             context: context.to_owned(),
             detail: format!("FLOW.toml parse error: {e}"),
-        })
+        })?;
+        for end in &manifest.end {
+            let problem = if end.prefix.as_deref() == Some("") {
+                "has an empty `prefix`, which matches every outcome"
+            } else if end.prefix.is_none() && end.function.is_none() {
+                "needs a `prefix` or a `function`"
+            } else {
+                continue;
+            };
+            return Err(LangError::Io {
+                context: context.to_owned(),
+                detail: format!("[[end]] class `{}` {problem}", end.class),
+            });
+        }
+        Ok(manifest)
     }
 }
 
@@ -481,13 +574,23 @@ pub enum VectorProjection {
 
 /// Outcome for a single vector case in [`KayoFlowReport`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "disjoint grade flags are the serialized report format"
+)]
 pub struct KayoFlowCaseReport {
     /// Vector identifier.
     pub id: String,
-    /// `true` when all legs agreed with each other and with the oracle/expectation.
+    /// `true` only when all legs agreed with each other and with the oracle/expectation.
     pub holds: bool,
-    /// Waived status (when `waive` was set in `FLOW.toml`).
+    /// The case differs from its expectation under a `waive` reason.
     pub waived: bool,
+    /// All legs agreed on the outcome declared by `gap`.
+    #[serde(default)]
+    pub gap: bool,
+    /// The case matches its expectation although `gap` or `waive` declares that it does not.
+    #[serde(default)]
+    pub xpass: bool,
     /// Reference oracle result (if configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oracle: Option<String>,
@@ -504,7 +607,46 @@ pub struct KayoFlowCaseReport {
     pub wall_ms: u64,
 }
 
+impl KayoFlowCaseReport {
+    fn ungraded(vec: &PreparedVector, detail: Option<String>) -> Self {
+        Self {
+            id: vec.id.clone(),
+            holds: false,
+            waived: false,
+            gap: false,
+            xpass: false,
+            oracle: vec.oracle_outcome.clone(),
+            leg_verdicts: BTreeMap::new(),
+            legs: BTreeMap::new(),
+            detail,
+            wall_ms: 0,
+        }
+    }
+
+    fn elaboration_error(vec: &PreparedVector, waived: bool, err: &str) -> Self {
+        Self::ungraded(vec, Some(format!("vector elaboration error: {err}"))).with_grade(if waived {
+            CaseGrade::Waived
+        } else {
+            CaseGrade::Failed
+        })
+    }
+
+    const fn set_grade(&mut self, grade: CaseGrade) {
+        self.holds = matches!(grade, CaseGrade::Holds);
+        self.waived = matches!(grade, CaseGrade::Waived);
+        self.gap = matches!(grade, CaseGrade::Gap);
+        self.xpass = matches!(grade, CaseGrade::XPass);
+    }
+
+    fn with_grade(mut self, grade: CaseGrade) -> Self {
+        self.set_grade(grade);
+        self
+    }
+}
+
 /// Full baseline report from [`run_kayo_flow`].
+///
+/// `total == holds + gaps + waived + xpass + does_not_hold`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KayoFlowReport {
     /// Path to the `FLOW.toml` manifest.
@@ -525,6 +667,12 @@ pub struct KayoFlowReport {
     pub does_not_hold: usize,
     /// Number of waived assertions.
     pub waived: usize,
+    /// Number of assertions at their declared `gap`.
+    #[serde(default)]
+    pub gaps: usize,
+    /// Number of assertions whose `gap` or `waive` pin is stale.
+    #[serde(default)]
+    pub xpass: usize,
     /// Total elapsed wall time in milliseconds.
     pub wall_ms: u64,
     /// Individual case outcomes.
@@ -545,10 +693,10 @@ impl KayoFlowReport {
         }
         kayo_verify::VerifyLedger::from_counts(
             "kayo-lang-flow",
-            self.holds + self.waived,
-            self.does_not_hold,
+            self.holds + self.waived + self.gaps,
+            self.does_not_hold + self.xpass,
             0,
-            self.waived,
+            self.waived + self.gaps,
             obligations,
         )
     }
@@ -559,7 +707,7 @@ impl KayoFlowReport {
         self.verify_ledger().determination
     }
 
-    /// Returns `true` when zero non-waived assertions failed.
+    /// Returns `true` when no assertion failed and no `gap` or `waive` pin is stale.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.verify_ledger().is_clean()
@@ -572,7 +720,7 @@ impl KayoFlowReport {
         let status = if self.is_clean() { "ok" } else { "FAIL" };
         let _ = writeln!(
             out,
-            "kayo check {} [driver={}, oracle={}, hooks={}]: {status} ({}/{} holds, {} fail, {} waived) in {} ms",
+            "kayo check {} [driver={}, oracle={}, hooks={}]: {status} ({}/{} holds, {} fail, {} waived, {} gaps, {} xpass) in {} ms",
             self.manifest.display(),
             self.driver,
             self.oracle,
@@ -581,10 +729,14 @@ impl KayoFlowReport {
             self.total,
             self.does_not_hold,
             self.waived,
+            self.gaps,
+            self.xpass,
             self.wall_ms
         );
         for c in &self.cases {
-            if !c.holds {
+            if c.gap {
+                let _ = writeln!(out, "  GAP {}: {}", c.id, c.detail.as_deref().unwrap_or(""));
+            } else if !c.holds && !c.waived {
                 let _ = writeln!(
                     out,
                     "  FAIL {}: oracle={:?} legs={:?} ({})",
@@ -1087,7 +1239,14 @@ pub(crate) fn run_prepared(
             flat_meta.push((
                 v,
                 v.pinned_expect.as_deref(),
-                entry.waive.is_some(),
+                CasePins {
+                    // A secondary projection without a reference has nothing to fall short of.
+                    gap: entry.gap_pin().filter(|_| {
+                        v.id == entry.id || v.pinned_expect.is_some() || v.oracle_outcome.is_some()
+                    }),
+                    waived: entry.waive.is_some(),
+                    ends: &manifest.end,
+                },
                 selected,
             ));
             resolved_tests
@@ -1198,35 +1357,24 @@ pub(crate) fn run_prepared(
     }
 
     let mut cases = Vec::with_capacity(flat_meta.len());
-    let mut holds = 0_usize;
-    let mut does_not_hold = 0_usize;
-    let mut waived = 0_usize;
-
-    for (flat_idx, (v, explicit_expect, is_waived, legs)) in flat_meta.into_iter().enumerate() {
-        let case_res = if let Err(err_msg) = &resolved_tests[flat_idx] {
-            KayoFlowCaseReport {
-                id: v.id.clone(),
-                holds: is_waived,
-                waived: is_waived,
-                oracle: v.oracle_outcome.clone(),
-                leg_verdicts: BTreeMap::new(),
-                legs: BTreeMap::new(),
-                detail: Some(format!("vector elaboration error: {err_msg}")),
-                wall_ms: 0,
-            }
+    for (pos, (v, explicit_expect, pins, legs)) in flat_meta.into_iter().enumerate() {
+        cases.push(if let Err(err_msg) = &resolved_tests[pos] {
+            KayoFlowCaseReport::elaboration_error(v, pins.waived, err_msg)
         } else {
-            let pos = flat_idx;
-            grade_vector_leg_outcomes(v, explicit_expect, is_waived, &legs, &per_leg_outputs, pos)
-        };
-        if case_res.waived {
-            waived += 1;
-        } else if case_res.holds {
-            holds += 1;
-        } else {
-            does_not_hold += 1;
-        }
-        cases.push(case_res);
+            grade_vector_leg_outcomes(v, explicit_expect, pins, &legs, &per_leg_outputs, pos)
+        });
     }
+    let mut start = 0;
+    for (entry, vecs) in &loaded.vectors {
+        let end = start + vecs.len();
+        settle_pinned_entry(entry, &mut cases[start..end]);
+        start = end;
+    }
+    let count = |of: fn(&KayoFlowCaseReport) -> bool| cases.iter().filter(|c| of(c)).count();
+    let holds = count(|c| c.holds);
+    let waived = count(|c| c.waived);
+    let gaps = count(|c| c.gap);
+    let xpass = count(|c| c.xpass);
 
     let report = KayoFlowReport {
         manifest: manifest_path.to_path_buf(),
@@ -1240,8 +1388,10 @@ pub(crate) fn run_prepared(
         hooks_loaded: loaded.wasm_hooks.keys().cloned().collect(),
         total: cases.len(),
         holds,
-        does_not_hold,
+        does_not_hold: cases.len() - holds - waived - gaps - xpass,
         waived,
+        gaps,
+        xpass,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         cases,
     };
@@ -1495,7 +1645,7 @@ fn curated_candidates(
         });
     let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
     for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
-        if entry.waive.is_some() {
+        if entry.has_deficit_pin() {
             continue;
         }
         let is_comp_suite = entry.id.contains("comp")
@@ -1533,7 +1683,7 @@ pub(crate) const fn leg_verdict_kind(verdict: &LegVerdict) -> VerdictKind {
     match verdict {
         LegVerdict::Agree | LegVerdict::StaticRefusalAgree => VerdictKind::Pass,
         LegVerdict::Disagree { .. } => VerdictKind::Fail,
-        LegVerdict::Incomplete { .. } => VerdictKind::Inconclusive,
+        LegVerdict::Incomplete { .. } | LegVerdict::GapAgree => VerdictKind::Inconclusive,
         LegVerdict::Error { .. }
         | LegVerdict::NotRun {
             reason:
@@ -1618,7 +1768,7 @@ fn corpus_pinned_static_refusals(loaded: &LoadedFlowSpec) -> std::collections::B
     loaded
         .vectors
         .iter()
-        .filter(|(entry, _)| entry.waive.is_none())
+        .filter(|(entry, _)| !entry.has_deficit_pin())
         .flat_map(|(_, vecs)| vecs.iter())
         .flat_map(|v| {
             [v.pinned_expect.as_deref(), v.oracle_outcome.as_deref()]
@@ -1873,11 +2023,11 @@ pub(crate) fn baseline_corpus_digest(
     let mut rows: Vec<(&PreparedVector, &KayoFlowCaseReport)> = loaded
         .vectors
         .iter()
-        .filter(|(entry, _)| entry.waive.is_none())
+        .filter(|(entry, _)| !entry.has_deficit_pin())
         .flat_map(|(_, vecs)| vecs.iter())
         .filter_map(|v| {
             let bc = baseline_by_id.get(v.id.as_str()).copied()?;
-            (bc.holds && !bc.waived).then_some((v, bc))
+            bc.holds.then_some((v, bc))
         })
         .collect();
     rows.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
@@ -1965,7 +2115,7 @@ fn verify_secondary_killers_on_leg(
             }
             return;
         };
-        if !base_case.holds || base_case.waived {
+        if !base_case.holds {
             return;
         }
         let res = eval_single_vector(
@@ -1975,7 +2125,6 @@ fn verify_secondary_killers_on_leg(
             &[mut_leg],
             v,
             v.pinned_expect.as_deref(),
-            false,
         );
         if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
             if !strict_proposal && suggested_complete && !suggested_ids.contains(v.id.as_str()) {
@@ -2048,7 +2197,6 @@ fn eval_single_mutation(
         })
         && let Some(base_case) = baseline_by_id.get(witness.killer_case_id.as_str())
         && base_case.holds
-        && !base_case.waived
         && let Some(v) = loaded
             .vectors
             .iter()
@@ -2066,7 +2214,6 @@ fn eval_single_mutation(
             &[mut_leg],
             v,
             v.pinned_expect.as_deref(),
-            false,
         );
         let got_val = res.legs.get(mut_leg.as_str());
         if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
@@ -2147,7 +2294,6 @@ fn eval_single_mutation(
             &[mut_leg],
             v,
             v.pinned_expect.as_deref(),
-            false,
         );
         let got_val = res.legs.get(mut_leg.as_str());
         match mutation_changed(base_case, &res, mut_leg) {
@@ -2266,7 +2412,6 @@ fn eval_single_vector(
     legs: &[CompareLeg],
     vec: &PreparedVector,
     explicit_expect: Option<&str>,
-    waived: bool,
 ) -> KayoFlowCaseReport {
     let started = Instant::now();
     let evaluate = || {
@@ -2294,19 +2439,20 @@ fn eval_single_vector(
         Ok(outputs) => outputs,
         Err(err) => {
             return KayoFlowCaseReport {
-                id: vec.id.clone(),
-                holds: waived,
-                waived,
-                oracle: vec.oracle_outcome.clone(),
-                leg_verdicts: BTreeMap::new(),
-                legs: BTreeMap::new(),
-                detail: Some(format!("vector elaboration error: {err}")),
                 wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                ..KayoFlowCaseReport::elaboration_error(vec, false, &err.to_string())
             };
         }
     };
 
-    let mut report = grade_vector_leg_outcomes(vec, explicit_expect, waived, legs, &outputs, 0);
+    let mut report = grade_vector_leg_outcomes(
+        vec,
+        explicit_expect,
+        CasePins::default(),
+        legs,
+        &outputs,
+        0,
+    );
     report.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     report
 }
@@ -2356,30 +2502,145 @@ fn resolve_vector_test(
     }
 }
 
-/// Grade one vector from a batch against its pin, oracle, or reference output.
+/// Manifest pins that change how a case is graded.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CasePins<'a> {
+    /// Declared `gap`, when active.
+    pub gap: Option<&'a GapPin>,
+    /// Whether the case carries a `waive` reason.
+    pub waived: bool,
+    /// `[[end]]` classifiers of the manifest.
+    pub ends: &'a [KayoFlowEndSection],
+}
+
+/// Disjoint grade of one vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaseGrade {
+    Holds,
+    Gap,
+    Waived,
+    XPass,
+    Failed,
+}
+
+struct GradedLegs {
+    outputs: BTreeMap<String, String>,
+    verdicts: BTreeMap<String, LegVerdict>,
+    disagreement: Option<String>,
+}
+
+/// Grade one vector from a batch against its pins, oracle, or reference output.
 #[must_use]
 pub fn grade_vector_leg_outcomes(
     vec: &PreparedVector,
     explicit_expect: Option<&str>,
-    waived: bool,
+    pins: CasePins<'_>,
     legs: &[CompareLeg],
     per_leg_outputs: &BTreeMap<CompareLeg, Vec<CanonicalOutcome>>,
     pos: usize,
 ) -> KayoFlowCaseReport {
     let expected = vec.oracle_outcome.as_deref().or(explicit_expect);
     let pin = vec.pinned_expect.as_deref().or(explicit_expect);
-    let mut disagreement = match (pin, expected) {
+    let contradiction = match (pin, expected) {
         (Some(pin), Some(oracle)) if pin != oracle => {
             Some(format!("pinned expect `{pin}` != oracle `{oracle}`"))
         }
         _ => None,
     };
-    let mut leg_results = BTreeMap::new();
-    let mut leg_verdicts = BTreeMap::new();
-    let mut reference = pin.or(expected).map(str::to_owned);
+    let reference = pin.or(expected);
     let mut ordered = legs.to_vec();
     ordered.sort_by_key(|leg| (*leg != CompareLeg::CoreEval, *leg == CompareLeg::Tooling));
-    for leg in ordered {
+    let grade_against =
+        |reference: Option<&str>| grade_legs(vec, reference, &ordered, per_leg_outputs, pos);
+
+    let mut graded = grade_against(reference);
+    let gap = pins.gap.filter(|gap| gap.is_active());
+    let (grade, detail) = if gap.is_none() && !pins.waived {
+        let detail = contradiction.or_else(|| graded.disagreement.take());
+        let grade = if detail.is_none() {
+            CaseGrade::Holds
+        } else {
+            CaseGrade::Failed
+        };
+        (grade, detail)
+    } else {
+        let observed = ordered
+            .iter()
+            .filter(|leg| **leg != CompareLeg::Tooling)
+            .filter_map(|leg| per_leg_outputs.get(leg)?.get(pos))
+            .find(|raw| {
+                !matches!(
+                    raw,
+                    CanonicalOutcome::NotApplicable | CanonicalOutcome::NotRun { .. }
+                )
+            })
+            .map(|raw| project_outcome(raw, vec.projection));
+        let split = contradiction.or_else(|| match observed.as_deref() {
+            Some(actual) => grade_against(Some(actual)).disagreement,
+            None => Some("no in-domain leg produced an outcome".to_owned()),
+        });
+        match (split, observed.as_deref(), gap) {
+            (None, Some(actual), _) if reference == Some(actual) => {
+                let detail = if gap.is_some() {
+                    "XPass: case declared gap now matches expect — remove gap pin"
+                } else {
+                    "XPass: waived case now matches expect — remove waive"
+                };
+                (CaseGrade::XPass, Some(detail.to_owned()))
+            }
+            (None, Some(actual), Some(gap)) if gap.accepts(actual, pins.ends) => {
+                graded = grade_against(Some(actual));
+                for (leg, verdict) in &mut graded.verdicts {
+                    if leg != CompareLeg::Tooling.as_str()
+                        && matches!(verdict, LegVerdict::Agree | LegVerdict::StaticRefusalAgree)
+                    {
+                        *verdict = LegVerdict::GapAgree;
+                    }
+                }
+                let detail = reference.map_or_else(
+                    || format!("declared gap `{actual}`"),
+                    |expect| format!("declared gap `{actual}`, expect `{expect}`"),
+                );
+                (CaseGrade::Gap, Some(detail))
+            }
+            (split @ Some(_), _, _) if pins.waived => {
+                (CaseGrade::Waived, graded.disagreement.take().or(split))
+            }
+            (_, _, None) => (CaseGrade::Waived, graded.disagreement.take()),
+            (split, _, Some(gap)) => {
+                graded = grade_against(gap.target(pins.ends).or(reference));
+                let detail = split.unwrap_or_else(|| {
+                    format!(
+                        "outcome `{}` is not the declared {gap}",
+                        observed.as_deref().unwrap_or_default()
+                    )
+                });
+                (CaseGrade::Failed, Some(detail))
+            }
+        }
+    };
+    KayoFlowCaseReport {
+        oracle: expected.map(str::to_owned),
+        legs: graded.outputs,
+        leg_verdicts: graded.verdicts,
+        ..KayoFlowCaseReport::ungraded(vec, detail)
+    }
+    .with_grade(grade)
+}
+
+/// Judges every leg against `reference`, or against the first completed leg when it is `None`.
+fn grade_legs(
+    vec: &PreparedVector,
+    reference: Option<&str>,
+    ordered: &[CompareLeg],
+    per_leg_outputs: &BTreeMap<CompareLeg, Vec<CanonicalOutcome>>,
+    pos: usize,
+) -> GradedLegs {
+    let mut disagreement: Option<String> = None;
+    let mut leg_results = BTreeMap::new();
+    let mut leg_verdicts = BTreeMap::new();
+    let mut reference = reference.map(str::to_owned);
+    for &leg in ordered {
         let name = leg.as_str();
         let Some(raw) = per_leg_outputs.get(&leg).and_then(|v| v.get(pos)) else {
             let message = format!("leg `{name}` missing batch outcome");
@@ -2442,15 +2703,28 @@ pub fn grade_vector_leg_outcomes(
         leg_results.insert(name.to_owned(), projected);
         leg_verdicts.insert(name.to_owned(), verdict);
     }
-    KayoFlowCaseReport {
-        id: vec.id.clone(),
-        holds: waived || disagreement.is_none(),
-        waived,
-        oracle: expected.map(str::to_owned),
-        legs: leg_results,
-        leg_verdicts,
-        detail: disagreement,
-        wall_ms: 0,
+    GradedLegs {
+        outputs: leg_results,
+        verdicts: leg_verdicts,
+        disagreement,
+    }
+}
+
+/// Drops `XPass` grades of an entry whose pin is still in use by another of its vectors: the pin
+/// covers the whole entry, so it cannot be removed yet.
+fn settle_pinned_entry(entry: &KayoFlowProgramEntry, cases: &mut [KayoFlowCaseReport]) {
+    if !cases.iter().any(|c| c.gap || c.waived) {
+        return;
+    }
+    let (grade, detail) = if entry.gap_pin().is_some() {
+        (CaseGrade::Holds, None)
+    } else {
+        let detail = "waived with another vector of the same entry".to_owned();
+        (CaseGrade::Waived, Some(detail))
+    };
+    for case in cases.iter_mut().filter(|c| c.xpass) {
+        case.set_grade(grade);
+        case.detail.clone_from(&detail);
     }
 }
 
@@ -3592,7 +3866,7 @@ fn auto_candidates(
     // Order baseline vectors deterministically (never sort by wall_ms).
     let mut candidates: Vec<(usize, usize)> = Vec::new();
     for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
-        if entry.waive.is_some() {
+        if entry.has_deficit_pin() {
             continue;
         }
         for (vi, v) in vecs.iter().enumerate() {
@@ -3705,7 +3979,6 @@ pub(crate) fn grade_auto(
                 &[CompareLeg::CoreEval],
                 v,
                 v.pinned_expect.as_deref(),
-                false,
             );
             match mutation_changed(bc, &res, CompareLeg::CoreEval) {
                 Ok(true) => {
@@ -3834,8 +4107,10 @@ pub(crate) fn grade_auto(
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeMap, CanonicalOutcome, CompareLeg, NormativeLimits, PreparedVector, VectorProjection,
-        grade_vector_leg_outcomes, invoke_external_jsonl_oracle_with_timeout,
+        BTreeMap, CanonicalOutcome, CasePins, CompareLeg, GapPin, KayoFlowCaseReport,
+        KayoFlowEndSection, KayoFlowManifest, KayoFlowProgramEntry, LegVerdict, NormativeLimits,
+        PreparedVector, VectorProjection, grade_vector_leg_outcomes,
+        invoke_external_jsonl_oracle_with_timeout, settle_pinned_entry,
     };
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -3920,7 +4195,14 @@ mod tests {
             limits: NormativeLimits::DEFAULT,
         };
         let outs = BTreeMap::from([(CompareLeg::CoreEval, vec![outcome])]);
-        grade_vector_leg_outcomes(&vec, pin, false, &[CompareLeg::CoreEval], &outs, 0)
+        grade_vector_leg_outcomes(
+            &vec,
+            pin,
+            CasePins::default(),
+            &[CompareLeg::CoreEval],
+            &outs,
+            0,
+        )
     }
 
     #[cfg(feature = "wasm-hooks")]
@@ -4058,7 +4340,7 @@ mod tests {
         let ext_rep = grade_vector_leg_outcomes(
             &ext_vec,
             Some("finished:int(2)"),
-            false,
+            CasePins::default(),
             &[CompareLeg::CoreEval],
             &ext_outs,
             0,
@@ -4067,6 +4349,269 @@ mod tests {
             !ext_rep.holds,
             "external driver vector must still honor explicit manifest expect pin"
         );
+    }
+
+    fn incomplete_ends() -> Vec<KayoFlowEndSection> {
+        vec![KayoFlowEndSection {
+            class: "incomplete".to_owned(),
+            function: None,
+            reason: None,
+            prefix: Some("ok:unsupported:".to_owned()),
+            incomplete: true,
+        }]
+    }
+
+    fn grade_legs_pinned(
+        expect: Option<&str>,
+        gap: Option<&GapPin>,
+        waived: bool,
+        ends: &[KayoFlowEndSection],
+        outcomes: &[(CompareLeg, CanonicalOutcome)],
+    ) -> KayoFlowCaseReport {
+        let vec = PreparedVector {
+            id: "v".to_owned(),
+            kayo_test_src: String::new(),
+            test_name: "t".to_owned(),
+            oracle_outcome: expect.map(str::to_owned),
+            oracle_phase: None,
+            pinned_expect: expect.map(str::to_owned),
+            projection: VectorProjection::SourceOutcome,
+            limits: NormativeLimits::DEFAULT,
+        };
+        let legs: Vec<_> = outcomes.iter().map(|(leg, _)| *leg).collect();
+        let outs = outcomes
+            .iter()
+            .map(|(leg, out)| (*leg, vec![out.clone()]))
+            .collect();
+        let pins = CasePins { gap, waived, ends };
+        let report = grade_vector_leg_outcomes(&vec, expect, pins, &legs, &outs, 0);
+        let flags = [report.holds, report.gap, report.waived, report.xpass];
+        assert!(flags.iter().filter(|f| **f).count() <= 1, "{report:?}");
+        report
+    }
+
+    fn text(value: &str) -> CanonicalOutcome {
+        CanonicalOutcome::Finished {
+            value: format!("str(\"{value}\")"),
+        }
+    }
+
+    fn both(value: &str) -> [(CompareLeg, CanonicalOutcome); 2] {
+        [
+            (CompareLeg::CoreEval, text(value)),
+            (CompareLeg::Native, text(value)),
+        ]
+    }
+
+    fn failed(report: &KayoFlowCaseReport) -> bool {
+        !(report.holds || report.gap || report.waived || report.xpass)
+    }
+
+    #[test]
+    fn unpinned_unsupported_expectation_holds() {
+        let expect = "ok:unsupported:x";
+        let report =
+            grade_legs_pinned(Some(expect), None, false, &incomplete_ends(), &both(expect));
+        assert!(report.holds, "{report:?}");
+        assert!(report.leg_verdicts.values().all(|v| *v == LegVerdict::Agree));
+    }
+
+    #[test]
+    fn declared_gap_grades_every_transition() {
+        let ends = incomplete_ends();
+        let exact = GapPin::Exact("ok:unsupported:t1".to_owned());
+        let expect = Some("ok:done(1)");
+        for gap in [&exact, &GapPin::Any(true)] {
+            let at_gap =
+                grade_legs_pinned(expect, Some(gap), false, &ends, &both("ok:unsupported:t1"));
+            assert!(at_gap.gap, "{at_gap:?}");
+            assert!(at_gap.leg_verdicts.values().all(|v| *v == LegVerdict::GapAgree));
+
+            let wrong = grade_legs_pinned(expect, Some(gap), false, &ends, &both("ok:done(2)"));
+            assert!(failed(&wrong), "{wrong:?}");
+            assert!(
+                wrong
+                    .leg_verdicts
+                    .values()
+                    .all(|v| matches!(v, LegVerdict::Disagree { .. }))
+            );
+
+            let fixed = grade_legs_pinned(expect, Some(gap), false, &ends, &both("ok:done(1)"));
+            assert!(fixed.xpass, "{fixed:?}");
+            assert_eq!(
+                fixed.detail.as_deref(),
+                Some("XPass: case declared gap now matches expect — remove gap pin")
+            );
+        }
+
+        let other_ticket = both("ok:unsupported:t2");
+        assert!(failed(&grade_legs_pinned(expect, Some(&exact), false, &ends, &other_ticket)));
+        assert!(grade_legs_pinned(expect, Some(&GapPin::Any(true)), false, &ends, &other_ticket).gap);
+        assert!(
+            failed(&grade_legs_pinned(
+                expect,
+                Some(&GapPin::Any(false)),
+                false,
+                &ends,
+                &other_ticket
+            )),
+            "`gap = false` declares no gap"
+        );
+    }
+
+    #[test]
+    fn declared_gap_requires_cross_leg_agreement_and_completed_legs() {
+        let ends = incomplete_ends();
+        let exact = GapPin::Exact("ok:unsupported:t1".to_owned());
+        let expect = Some("ok:done(1)");
+        let gap_out = || text("ok:unsupported:t1");
+        let incomplete = CanonicalOutcome::Incomplete {
+            reason: "fuel".to_owned(),
+        };
+        let error = CanonicalOutcome::Error {
+            message: "crash".to_owned(),
+        };
+        for gap in [&exact, &GapPin::Any(true)] {
+            for other in [
+                text("ok:unsupported:t2"),
+                text("ok:done(1)"),
+                incomplete.clone(),
+                error.clone(),
+            ] {
+                let legs = [(CompareLeg::CoreEval, gap_out()), (CompareLeg::Native, other)];
+                let report = grade_legs_pinned(expect, Some(gap), false, &ends, &legs);
+                assert!(failed(&report), "{report:?}");
+                let waived = grade_legs_pinned(expect, Some(gap), true, &ends, &legs);
+                assert!(waived.waived, "{waived:?}");
+            }
+            let stuck = [
+                (CompareLeg::CoreEval, incomplete.clone()),
+                (CompareLeg::Native, incomplete.clone()),
+            ];
+            assert!(failed(&grade_legs_pinned(expect, Some(gap), false, &ends, &stuck)));
+            let absent = [(CompareLeg::CoreEval, CanonicalOutcome::NotApplicable)];
+            assert!(failed(&grade_legs_pinned(expect, Some(gap), false, &ends, &absent)));
+        }
+    }
+
+    #[test]
+    fn exact_gap_must_match_a_declared_incomplete_end() {
+        let gap = GapPin::Exact("ok:done(2)".to_owned());
+        let expect = Some("ok:done(1)");
+        let report =
+            grade_legs_pinned(expect, Some(&gap), false, &incomplete_ends(), &both("ok:done(2)"));
+        assert!(failed(&report), "{report:?}");
+        assert!(
+            report
+                .leg_verdicts
+                .values()
+                .all(|v| matches!(v, LegVerdict::Disagree { .. }))
+        );
+        assert!(grade_legs_pinned(expect, Some(&gap), false, &[], &both("ok:done(2)")).gap);
+        let any = GapPin::Any(true);
+        assert!(failed(&grade_legs_pinned(
+            expect,
+            Some(&any),
+            false,
+            &[],
+            &both("ok:unsupported:t1")
+        )));
+    }
+
+    #[test]
+    fn waived_case_ratchets_when_it_matches_its_expectation() {
+        let expect = Some("ok:done(1)");
+        let differs = grade_legs_pinned(expect, None, true, &[], &both("ok:done(2)"));
+        assert!(differs.waived && !differs.holds, "{differs:?}");
+        let agrees = grade_legs_pinned(expect, None, true, &[], &both("ok:done(1)"));
+        assert!(agrees.xpass, "{agrees:?}");
+        assert_eq!(
+            agrees.detail.as_deref(),
+            Some("XPass: waived case now matches expect — remove waive")
+        );
+    }
+
+    #[test]
+    fn entry_pin_stays_while_another_vector_still_needs_it() {
+        let ends = incomplete_ends();
+        let any = GapPin::Any(true);
+        let expect = Some("ok:done(1)");
+        let entry = |pin: &str| {
+            toml::from_str::<KayoFlowProgramEntry>(&format!("id = \"e\"\n{pin}")).expect("entry")
+        };
+        let at_gap =
+            grade_legs_pinned(expect, Some(&any), false, &ends, &both("ok:unsupported:t1"));
+        let stale = grade_legs_pinned(expect, Some(&any), false, &ends, &both("ok:done(1)"));
+
+        let mut mixed = [at_gap, stale.clone()];
+        settle_pinned_entry(&entry("gap = true"), &mut mixed);
+        assert!(mixed[0].gap && mixed[1].holds, "{mixed:?}");
+
+        let mut all_stale = [stale.clone(), stale];
+        settle_pinned_entry(&entry("gap = true"), &mut all_stale);
+        assert!(all_stale.iter().all(|c| c.xpass));
+
+        let mut waived = [
+            grade_legs_pinned(expect, None, true, &[], &both("ok:done(2)")),
+            grade_legs_pinned(expect, None, true, &[], &both("ok:done(1)")),
+        ];
+        settle_pinned_entry(&entry("waive = \"upstream\""), &mut waived);
+        assert!(waived.iter().all(|c| c.waived));
+    }
+
+    #[test]
+    fn end_and_gap_sections_parse_and_reject_unusable_classifiers() {
+        let parse = |tail: &str| {
+            KayoFlowManifest::parse_str(
+                &format!("[spec]\nentry = \"spec.kayo\"\n{tail}"),
+                "hillclimb.toml",
+            )
+        };
+        let manifest = parse(
+            r#"
+[[end]]
+class = "refused"
+function = "isRefused"
+reason = "refusalReason"
+
+[[end]]
+class = "incomplete"
+prefix = "ok:unsupported:"
+incomplete = true
+
+[[program]]
+id = "any"
+gap = true
+
+[[program]]
+id = "exact"
+gap = "ok:unsupported:t1"
+
+[[program]]
+id = "inactive"
+gap = false
+"#,
+        )
+        .expect("manifest");
+        assert_eq!(manifest.end[1], incomplete_ends()[0]);
+        let pins: Vec<_> = manifest.program.iter().map(|p| p.gap_pin().cloned()).collect();
+        assert_eq!(
+            pins,
+            [
+                Some(GapPin::Any(true)),
+                Some(GapPin::Exact("ok:unsupported:t1".to_owned())),
+                None
+            ]
+        );
+        assert!(!manifest.program[2].has_deficit_pin());
+
+        for bad in [
+            "[[end]]\nclass = \"x\"\nprefix = \"\"\nincomplete = true\n",
+            "[[end]]\nclass = \"x\"\nincomplete = true\n",
+            "[[program]]\nid = \"p\"\ngap = 3\n",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

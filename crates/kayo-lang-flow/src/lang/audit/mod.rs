@@ -120,6 +120,9 @@ pub struct AuditSettings {
     /// Fail `--gate` if Z3 reports any reachable checked-arithmetic overflow/underflow warning.
     #[serde(default)]
     pub fail_on_bounds_warnings: bool,
+    /// Fail `--gate` while any case is still at its declared `gap`.
+    #[serde(default)]
+    pub fail_on_gaps: bool,
     /// Optional grammar class assertion (`any`, `data_dependent`, `glr`, `unambiguous`, `lr1`, `ll1`).
     /// Advisory by default (`any`); policy/assertion ONLY (never gates language features).
     #[serde(default)]
@@ -174,6 +177,9 @@ pub struct FlowPropertySpec {
     pub relation: PropertyRelation,
     /// Case IDs participating in this property group (at least 2).
     pub cases: Vec<String>,
+    /// Optional reason accepting that the property does not hold yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waive: Option<String>,
 }
 
 /// Reconciled determination for one user-declared `[[property]]`.
@@ -191,6 +197,12 @@ pub struct FlowPropertyResult {
     pub cases: Vec<String>,
     /// `true` iff the property determination is `Holds`.
     pub holds: bool,
+    /// The property does not hold under a `waive` reason.
+    #[serde(default)]
+    pub waived: bool,
+    /// The property holds on `Holds` cases although `waive` declares that it does not.
+    #[serde(default)]
+    pub xpass: bool,
     /// Failure witnesses when `holds == false`.
     pub failures: Vec<String>,
 }
@@ -387,22 +399,22 @@ impl Default for AuditOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AxisStatus {
-    /// Exact 100% (`passed == total && failed == 0 && waived == 0 && uncovered == 0`).
+    /// Exact 100% (`passed == total`, every other bucket empty).
     Pass,
     /// Zero failures/uncovered, but explicit waivers exist (never hidden as pure green).
     PassWithWaivers,
-    /// Non-strict row below 100% (`uncovered > 0`, `failed == 0`).
+    /// Row below 100% without failures (`gaps > 0` or `uncovered > 0`).
     Warn,
     /// Any hard failure (`failed > 0`) or strict row with `uncovered > 0`.
     Fail,
 }
 
-/// Exact, disjoint 4-bucket scorecard row.
+/// Exact, disjoint 5-bucket scorecard row.
 ///
 /// Invariants:
-/// - `total == passed + failed + waived + uncovered`
+/// - `total == passed + failed + gaps + waived + uncovered`
 /// - `floor_pct_tenths` is strictly floored (`0..=1000`) and NEVER reaches `1000` (`100%`) unless
-///   `passed == total && failed == 0 && waived == 0 && uncovered == 0`.
+///   `passed == total` and every other bucket is empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxisScore {
     /// Section grouping (`parity`, `coverage`, `hillclimb`, `proofs`, `review`).
@@ -417,11 +429,14 @@ pub struct AxisScore {
     pub passed: usize,
     /// Exact failing count.
     pub failed: usize,
+    /// Exact count of cases at their declared `gap` (never folded into `passed`).
+    #[serde(default)]
+    pub gaps: usize,
     /// Exact explicitly waived count (never folded into `passed`).
     pub waived: usize,
     /// Exact uncovered / survived / unknown / unreviewed count.
     pub uncovered: usize,
-    /// Exact total (`passed + failed + waived + uncovered`).
+    /// Exact total (`passed + failed + gaps + waived + uncovered`).
     pub total: usize,
     /// Strictly floored percentage in tenths (`0..=1000`, e.g. `3999/4000 -> 999` = `99.9%`).
     pub floor_pct_tenths: u16,
@@ -437,8 +452,10 @@ pub struct AxisScore {
 
 impl AxisScore {
     /// Construct a scorecard row enforcing exact disjoint accounting and floor-only percentages.
+    ///
+    /// The row starts with zero declared gaps; see [`Self::with_gaps`].
     #[must_use]
-    #[expect(clippy::too_many_arguments, reason = "explicit disjoint 4-bucket constructor")]
+    #[expect(clippy::too_many_arguments, reason = "explicit disjoint bucket constructor")]
     pub fn build(
         section: impl Into<String>,
         key: impl Into<String>,
@@ -450,19 +467,6 @@ impl AxisScore {
         uncovered: usize,
         drill_tab: impl Into<String>,
     ) -> Self {
-        let total = passed + failed + waived + uncovered;
-        let remaining_gaps = total.saturating_sub(passed);
-        let floor_pct_tenths = compute_floor_pct_tenths(passed, total);
-        let pct_display = format_floor_pct(floor_pct_tenths);
-        let status = if failed > 0 || (strict && uncovered > 0) {
-            AxisStatus::Fail
-        } else if waived > 0 && uncovered == 0 {
-            AxisStatus::PassWithWaivers
-        } else if uncovered > 0 {
-            AxisStatus::Warn
-        } else {
-            AxisStatus::Pass
-        };
         Self {
             section: section.into(),
             key: key.into(),
@@ -470,15 +474,37 @@ impl AxisScore {
             strict,
             passed,
             failed,
+            gaps: 0,
             waived,
             uncovered,
-            total,
-            floor_pct_tenths,
-            pct_display,
-            remaining_gaps,
-            status,
+            total: 0,
+            floor_pct_tenths: 0,
+            pct_display: String::new(),
+            remaining_gaps: 0,
+            status: AxisStatus::Pass,
             drill_tab: drill_tab.into(),
         }
+        .with_gaps(0)
+    }
+
+    /// Sets the declared-gap bucket and recomputes the total, percentage, and status.
+    #[must_use]
+    pub fn with_gaps(mut self, gaps: usize) -> Self {
+        self.gaps = gaps;
+        self.total = self.passed + self.failed + gaps + self.waived + self.uncovered;
+        self.remaining_gaps = self.total - self.passed;
+        self.floor_pct_tenths = compute_floor_pct_tenths(self.passed, self.total);
+        self.pct_display = format_floor_pct(self.floor_pct_tenths);
+        self.status = if self.failed > 0 || (self.strict && self.uncovered > 0) {
+            AxisStatus::Fail
+        } else if gaps > 0 || self.uncovered > 0 {
+            AxisStatus::Warn
+        } else if self.waived > 0 {
+            AxisStatus::PassWithWaivers
+        } else {
+            AxisStatus::Pass
+        };
+        self
     }
 }
 
@@ -538,6 +564,8 @@ pub enum LegCellStatus {
     Agree,
     /// Matching parse or checker refusal.
     StaticRefusalAgree,
+    /// Matching the outcome declared by the case's `gap` pin.
+    Gap,
     /// Unexpected result.
     Disagree,
     /// Execution failed.
@@ -569,6 +597,7 @@ impl LegCell {
         let (status, detail) = match verdict {
             LegVerdict::Agree => (Status::Agree, None),
             LegVerdict::StaticRefusalAgree => (Status::StaticRefusalAgree, None),
+            LegVerdict::GapAgree => (Status::Gap, None),
             LegVerdict::NotApplicable => (Status::NotApplicable, None),
             LegVerdict::NotRun { reason } => (Status::NotRun, Some(reason.to_string())),
             LegVerdict::Incomplete { reason } => (Status::Incomplete, Some(reason.clone())),
@@ -579,7 +608,7 @@ impl LegCell {
             ),
         };
         let output = match status {
-            Status::Agree | Status::StaticRefusalAgree | Status::Disagree => output,
+            Status::Agree | Status::StaticRefusalAgree | Status::Gap | Status::Disagree => output,
             _ => None,
         };
         Self {
@@ -621,6 +650,9 @@ pub struct SubjectRow {
     pub static_refusal_domain: usize,
     /// Cases whose determination is `DoesNotHold` (disagreement or error).
     pub does_not_hold: usize,
+    /// Cases on which the subject agrees with the declared `gap`.
+    #[serde(default)]
+    pub gaps: usize,
     /// Cases with an active `[[waiver]]`.
     pub waived: usize,
     /// Cases whose determination is `Inconclusive`.
@@ -854,6 +886,8 @@ pub struct ProofAuditSummary {
 pub enum GapSeverity {
     /// Hard soundness failure (disagreement, error, refuted law, property failure, stale waiver).
     Soundness,
+    /// Case still at its declared `gap`.
+    Gap,
     /// Unproved / unknown law, rule overlap, or arithmetic bounds warning.
     Proof,
     /// Surviving semantic mutant.
@@ -897,7 +931,8 @@ pub struct CaseAuditEntry {
     pub group_label: String,
     /// First-line comment summary extracted from the file.
     pub description: String,
-    /// Canonical outcome kind (`finished`, `refused:<code>`, `error`).
+    /// Canonical outcome kind (`finished`, `refused:<code>`, `error`), or a manifest pin label
+    /// (`gap`, `waived`, `xpass`) read through [`Self::determination_kind`].
     pub outcome_kind: String,
     /// Canonical verified result or refusal string.
     pub outcome_summary: String,
@@ -915,6 +950,80 @@ pub struct CaseAuditEntry {
     pub review: CaseReviewInfo,
     /// Full source code of the case.
     pub source: String,
+}
+
+/// Mutually exclusive determination of one corpus case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaseKind {
+    /// Parity holds and no non-oracle leg ran.
+    Skipped,
+    /// Parity fails with at least one `Error`/`Disagree` leg, or with no `Incomplete` leg.
+    Failed,
+    /// Parity fails only through `Incomplete` legs.
+    Incomplete,
+    /// Parity is accepted through an explicit manifest waiver.
+    Waived,
+    /// Every leg agrees on the declared `gap`.
+    Gap,
+    /// The case matches its expectation although `gap` or `waive` declares that it does not.
+    XPass,
+    /// Parity holds and at least one non-oracle leg ran.
+    Holds,
+}
+
+impl CaseKind {
+    /// The `outcome_kind` label of a manifest pin.
+    pub(super) const fn pin_label(self) -> Option<&'static str> {
+        match self {
+            Self::Gap => Some("gap"),
+            Self::Waived => Some("waived"),
+            Self::XPass => Some("xpass"),
+            Self::Skipped | Self::Failed | Self::Incomplete | Self::Holds => None,
+        }
+    }
+}
+
+impl CaseAuditEntry {
+    /// The manifest pin recorded in `outcome_kind`, independent of later leg failures.
+    pub(super) fn pin_kind(&self) -> Option<CaseKind> {
+        [CaseKind::Gap, CaseKind::Waived, CaseKind::XPass]
+            .into_iter()
+            .find(|kind| kind.pin_label() == Some(self.outcome_kind.as_str()))
+    }
+
+    /// The disjoint determination of this case.
+    #[must_use]
+    pub fn determination_kind(&self) -> CaseKind {
+        let pin = self.pin_kind();
+        if self.parity_ok {
+            return pin.unwrap_or_else(|| {
+                let ran = self.legs.iter().any(|(name, cell)| {
+                    !name.starts_with("oracle:")
+                        && !matches!(
+                            cell.status,
+                            LegCellStatus::NotRun | LegCellStatus::NotApplicable
+                        )
+                });
+                if ran { CaseKind::Holds } else { CaseKind::Skipped }
+            });
+        }
+        let has = |of: fn(LegCellStatus) -> bool| self.legs.values().any(|l| of(l.status));
+        if has(|s| matches!(s, LegCellStatus::Error | LegCellStatus::Disagree)) {
+            CaseKind::Failed
+        } else if has(|s| s == LegCellStatus::Incomplete) {
+            CaseKind::Incomplete
+        } else if pin == Some(CaseKind::XPass) {
+            CaseKind::XPass
+        } else {
+            CaseKind::Failed
+        }
+    }
+
+    /// Whether this case may earn coverage, obligation, refusal, mutation, or property credit.
+    #[must_use]
+    pub fn is_credit_eligible(&self) -> bool {
+        self.parity_ok && matches!(self.determination_kind(), CaseKind::Holds)
+    }
 }
 
 /// Summary of native content-addressing transform & witness invariants.
@@ -1359,6 +1468,9 @@ pub fn render_next_text(report: &AuditReport, limit: usize) -> String {
         if a.failed > 0 {
             extras.push(format!("{} failed", a.failed));
         }
+        if a.gaps > 0 {
+            extras.push(format!("{} declared gaps", a.gaps));
+        }
         if a.waived > 0 {
             extras.push(format!("{} waived", a.waived));
         }
@@ -1389,6 +1501,7 @@ pub fn render_next_text(report: &AuditReport, limit: usize) -> String {
     for (idx, g) in report.gaps.iter().take(shown).enumerate() {
         let sev = match g.severity {
             GapSeverity::Soundness => "SOUNDNESS",
+            GapSeverity::Gap => "GAP",
             GapSeverity::Proof => "PROOF",
             GapSeverity::Mutation => "MUTATION",
             GapSeverity::Coverage => "COVERAGE",
