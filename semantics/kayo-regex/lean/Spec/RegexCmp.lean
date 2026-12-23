@@ -54,6 +54,22 @@ def __kayo_cmp_ReParseStep (x y : ReParseStep) : Ordering :=
 instance : KayoCmp ReParseStep := ⟨__kayo_cmp_ReParseStep⟩
 instance : BEq ReParseStep := ⟨fun x y => __kayo_cmp_ReParseStep x y == .eq⟩
 instance : KayoKeyOrd ReParseStep := ⟨fun x y => __kayo_cmp_ReParseStep x y == .lt⟩
+def __kayo_cmp_RePrefixState (x y : RePrefixState) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 => match y with | .mk b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp RePrefixState := ⟨__kayo_cmp_RePrefixState⟩
+instance : BEq RePrefixState := ⟨fun x y => __kayo_cmp_RePrefixState x y == .eq⟩
+instance : KayoKeyOrd RePrefixState := ⟨fun x y => __kayo_cmp_RePrefixState x y == .lt⟩
+def __kayo_tag_RePrefixRes : RePrefixRes → Nat
+  | .More _ => 0
+  | .Done _ => 1
+def __kayo_cmp_RePrefixRes (x y : RePrefixRes) : Ordering :=
+  match x with
+  | .More a0 => match y with | .More b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_RePrefixRes y)
+  | .Done a0 => match y with | .Done b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_RePrefixRes y)
+instance : KayoCmp RePrefixRes := ⟨__kayo_cmp_RePrefixRes⟩
+instance : BEq RePrefixRes := ⟨fun x y => __kayo_cmp_RePrefixRes x y == .eq⟩
+instance : KayoKeyOrd RePrefixRes := ⟨fun x y => __kayo_cmp_RePrefixRes x y == .lt⟩
 def __kayo_cmp_ReStepState (x y : ReStepState) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)

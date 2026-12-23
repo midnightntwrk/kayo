@@ -303,7 +303,7 @@ test t { Bad::run({ x: 0 }).last.tapes }
 title = \"Minimal Diagnostic Coverage Probe\"
 require_compiler_diagnostics = true
 
-[[program]]
+[[case]]
 id = \"01-readonly\"
 file = \"corpus/01-readonly.kayo\"
 ",
@@ -351,7 +351,7 @@ fn compiler_fixtures_require_the_actual_refusal() {
         r#"
 [hillclimb]
 compiler_cases = [{ file = "bad.kayo", expect = "unresolved-name" }]
-[[program]]
+[[case]]
 id = "input"
 file = "input.kayo"
 "#,

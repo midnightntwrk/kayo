@@ -16,6 +16,8 @@ pub mod core_hash;
 pub mod core_ir;
 #[doc(hidden)]
 pub mod core_nodes;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod corpus;
 pub mod coverage;
 pub mod cst;
 #[doc(hidden)]

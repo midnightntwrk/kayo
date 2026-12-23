@@ -3,6 +3,8 @@ public import Spec.EvalDecls
 public import Spec.AstCmp
 public import Spec.EvalBaseCmp
 public import Spec.HelpersCmp
+public import Spec.KayoRegexAstCmp
+public import Spec.KayoRegexRegexCmp
 public import Spec.LimitsCmp
 
 @[expose] public section

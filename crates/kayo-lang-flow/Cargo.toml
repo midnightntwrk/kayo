@@ -23,6 +23,7 @@ kayo-par = { workspace = true }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
 kayo-verify = { workspace = true }
+regex-automata = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

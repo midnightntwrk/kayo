@@ -13,6 +13,7 @@ pub grammar RegexCase: RegexLex <-> RegexDoc {
 
     RegexStmt {
         "check" Quoted(pat) Quoted(tok) <-> RegexStmt::Check(pat, tok);
+        "prefix" Quoted(pat) Quoted(src) <-> RegexStmt::Prefix(pat, src);
     }
 
     format {

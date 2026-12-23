@@ -15,10 +15,19 @@ use std::fmt::Write as _;
 
 use crate::lang::audit::review::CaseReviewStatus;
 use crate::lang::audit::{
-    AuditReport, AxisScore, AxisStatus, CaseAuditEntry, LegCellStatus, LegRunStatus,
+    AuditReport, AxisScore, AxisStatus, CaseAuditEntry, CaseKind, LegCellStatus, LegRunStatus,
     PropertyRelation, SubjectRow,
 };
 use crate::lang::compare::CompareLeg;
+
+/// Corpora with at most this many cases render every case as a full card.
+const FULL_CORPUS_CASES: usize = 500;
+/// Full-card limit of a larger corpus.
+const MAX_FULL_CARDS: usize = 500;
+/// Limit on the rendered bytes of the full cards of a larger corpus.
+const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
+/// Length limit of the free text in one compact row.
+const COMPACT_TEXT_CHARS: usize = 120;
 
 /// Render a self-contained, table-first zero-lies HTML audit report.
 #[must_use]
@@ -111,7 +120,10 @@ pub fn render_audit_html_with_token(
         " &middot; <span class=\"mode-txt\">{mode_lbl}</span></div>"
     );
     out.push_str("<div class=\"leg-badges\">");
-    for (leg, row) in report.canonical_legs.iter().zip(&report.subjects) {
+    for leg in &report.canonical_legs {
+        let Some(row) = report.subjects.iter().find(|row| row.name == leg.name) else {
+            continue;
+        };
         let name = esc(&leg.name);
         match &leg.run_status {
             LegRunStatus::NotRun(reason) => {
@@ -124,7 +136,7 @@ pub fn render_audit_html_with_token(
             LegRunStatus::Ran => {
                 let class = if row.does_not_hold > 0 || row.inconclusive > 0 {
                     "leg-fail"
-                } else if row.waived > 0 || leg.domain == 0 {
+                } else if row.gaps + row.waived > 0 || leg.domain == 0 {
                     "c-warn"
                 } else {
                     "leg-ok"
@@ -210,17 +222,27 @@ pub fn render_audit_html_with_token(
         );
     }
     out.push_str("    </div>\n    <div class=\"toolbar-actions\">\n");
-    out.push_str("      <input class=\"search\" id=\"case-search\" type=\"search\" placeholder=\"Filter id, refusal, hash, code...\" />\n");
+    out.push_str("      <input class=\"search\" id=\"case-search\" type=\"search\" placeholder=\"Filter id, path, result, hash...\" />\n");
     out.push_str("      <button class=\"btn\" id=\"toggle-all-source\">Expand source</button>\n");
     out.push_str("      <button class=\"btn approve-all\" id=\"approve-visible-btn\">Approve visible</button>\n");
     out.push_str("    </div>\n  </div>\n");
 
-    out.push_str("  <div id=\"empty-review-banner\" class=\"empty-note hidden\">All corpus cases are signed off at their current BLAKE3 content hashes.</div>\n");
-    out.push_str("  <div class=\"cards\" id=\"cards\">\n");
-    for case in &report.cases {
-        render_case_card(&mut out, case, serve_mode);
-    }
-    out.push_str("  </div>\n</section>\n");
+    let untracked = report
+        .cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::NotTracked)
+        .count();
+    let signed_off = if untracked == 0 {
+        "All corpus cases are signed off at their current BLAKE3 content hashes.".to_owned()
+    } else {
+        format!("No case awaits sign-off; {untracked} cases are outside <code>[review].domain</code>.")
+    };
+    let _ = writeln!(
+        out,
+        "  <div id=\"empty-review-banner\" class=\"empty-note hidden\">{signed_off}</div>"
+    );
+    render_cases(&mut out, &report.cases, serve_mode);
+    out.push_str("</section>\n");
 
     // Panel: Coverage (Dynamic Rules + Declared Requirements + Observed Refusals)
     render_coverage_panel(&mut out, report);
@@ -319,7 +341,8 @@ fn render_scorecard_table(out: &mut String, report: &AuditReport) {
                         )
                     } else {
                         format!(
-                            "<span class=\"c-fail\">{}</span>",
+                            "<span class=\"{}\">{}</span>",
+                            if prop.waived { "c-warn" } else { "c-fail" },
                             esc(&prop.failures.join("; "))
                         )
                     };
@@ -334,7 +357,13 @@ fn render_scorecard_table(out: &mut String, report: &AuditReport) {
                         "      <tr class=\"sub-row\" data-jump=\"all-cases\"><td class=\"indent\"><code>{}</code> {tip}</td><td class=\"num mono\">{} cases</td><td class=\"num mono\">{}</td><td></td><td>{deficit}</td></tr>",
                         esc(&prop.name),
                         prop.cases.len(),
-                        if prop.holds { "<span class=\"c-ok\">Holds</span>" } else { "<span class=\"c-fail\">DoesNotHold</span>" }
+                        if prop.holds {
+                            "<span class=\"c-ok\">Holds</span>"
+                        } else if prop.waived {
+                            "<span class=\"c-warn\">Waived</span>"
+                        } else {
+                            "<span class=\"c-fail\">DoesNotHold</span>"
+                        }
                     );
                 }
             }
@@ -404,6 +433,9 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             _ => "DoesNotHold",
         };
         parts.push(format!("<span class=\"c-fail\">{} {lbl}</span>", ax.failed));
+    }
+    if ax.gaps > 0 {
+        parts.push(format!("<span class=\"c-warn\">{} declared gaps</span>", ax.gaps));
     }
     if ax.waived > 0 {
         parts.push(format!("<span class=\"c-warn\">{} waived</span>", ax.waived));
@@ -540,7 +572,10 @@ fn render_subject_subrow(out: &mut String, subj: &SubjectRow) {
         ));
     }
     if subj.outside_domain > 0 {
-        notes.push(format!("{} outside domain", subj.outside_domain));
+        notes.push(format!("domain: {domain}/{}", domain + subj.outside_domain));
+    }
+    if subj.gaps > 0 {
+        notes.push(format!("<span class=\"c-warn\">{} declared gaps</span>", subj.gaps));
     }
     if subj.waived > 0 {
         notes.push(format!("<span class=\"c-warn\">{} waived</span>", subj.waived));
@@ -562,7 +597,7 @@ fn render_subject_subrow(out: &mut String, subj: &SubjectRow) {
     };
     let cls = if subj.does_not_hold > 0 || subj.inconclusive > 0 {
         "c-fail"
-    } else if subj.waived > 0 {
+    } else if subj.gaps + subj.waived > 0 {
         "c-warn"
     } else {
         "muted"
@@ -575,16 +610,157 @@ fn render_subject_subrow(out: &mut String, subj: &SubjectRow) {
     );
 }
 
-#[expect(clippy::too_many_lines, reason = "renders single case card with inline diff, legs, dynamic rules, and review controls")]
-fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
-    let (rev_key, rev_lbl, rev_cls) = match c.review.status {
+/// Full cards by case index.
+///
+/// A corpus above [`FULL_CORPUS_CASES`] omits passing cases outside `[review].domain`, and admits
+/// the others in the order failing, pinned, awaiting sign-off, signed off until a limit is reached.
+fn full_cards(cases: &[CaseAuditEntry], serve_mode: bool) -> BTreeMap<usize, String> {
+    let render = |case| {
+        let mut card = String::new();
+        render_case_card(&mut card, case, serve_mode);
+        card
+    };
+    if cases.len() <= FULL_CORPUS_CASES {
+        return cases.iter().map(render).enumerate().collect();
+    }
+    let mut ranked: Vec<(usize, usize)> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(index, case)| {
+            let rank = match case.determination_kind() {
+                CaseKind::Failed | CaseKind::Incomplete | CaseKind::XPass => 0,
+                CaseKind::Gap | CaseKind::Waived => 1,
+                _ if needs_review(case) => 2,
+                _ if case.review.status == CaseReviewStatus::NotTracked => return None,
+                _ => 3,
+            };
+            Some((rank, index))
+        })
+        .collect();
+    ranked.sort_unstable();
+    let mut budget = MAX_CARD_BYTES;
+    let mut full = BTreeMap::new();
+    for (_, index) in ranked {
+        if full.len() == MAX_FULL_CARDS {
+            break;
+        }
+        // Rendering never shrinks the source, so an oversized one needs no trial.
+        if cases[index].source.len() > budget {
+            continue;
+        }
+        let card = render(&cases[index]);
+        if let Some(rest) = budget.checked_sub(card.len()) {
+            budget = rest;
+            full.insert(index, card);
+        }
+    }
+    full
+}
+
+fn render_cases(out: &mut String, cases: &[CaseAuditEntry], serve_mode: bool) {
+    let full = full_cards(cases, serve_mode);
+    out.push_str("  <div class=\"cards\" id=\"cards\">\n");
+    for card in full.values() {
+        out.push_str(card);
+    }
+    out.push_str("  </div>\n");
+    if full.len() == cases.len() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "  <p class=\"muted\">{} cases are listed without source. Sign them off with <code>kayo review</code>.</p>",
+        cases.len() - full.len()
+    );
+    out.push_str("  <table class=\"data-tbl\" id=\"case-rows\"><thead><tr><th>Case</th><th>Result</th><th>Legs</th><th>Review</th></tr></thead><tbody>\n");
+    for (index, case) in cases.iter().enumerate() {
+        if !full.contains_key(&index) {
+            render_case_row(out, case);
+        }
+    }
+    out.push_str("  </tbody></table>\n");
+}
+
+/// The first [`COMPACT_TEXT_CHARS`] characters of `text`, escaped.
+fn clipped(text: &str) -> String {
+    match text.char_indices().nth(COMPACT_TEXT_CHARS) {
+        Some((end, _)) => format!("{}…", esc(&text[..end])),
+        None => esc(text),
+    }
+}
+
+/// Summary row without source; the filter script searches its text.
+fn render_case_row(out: &mut String, c: &CaseAuditEntry) {
+    let (_, rev_lbl, rev_cls) = review_labels(c.review.status);
+    let mut legs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, cell) in &c.legs {
+        if !matches!(
+            cell.status,
+            LegCellStatus::NotApplicable | LegCellStatus::NotRun
+        ) {
+            legs.entry(leg_status_label(cell.status).1)
+                .or_default()
+                .push(name);
+        }
+    }
+    let legs: Vec<String> = legs
+        .iter()
+        .map(|(label, names)| format!("{}: {label}", esc(&names.join(", "))))
+        .collect();
+    let _ = writeln!(
+        out,
+        "<tr class=\"case-row\" data-id=\"{}\" data-group=\"{}\" data-needs-review=\"{}\"><td><code>{}</code> <small>{}</small> {}</td><td{}><code>{}</code></td><td>{}</td><td><span class=\"rev-tag {rev_cls}\">{rev_lbl}</span> <small>{}</small></td></tr>",
+        esc(&c.id),
+        esc(&c.group_key),
+        u8::from(needs_review(c)),
+        esc(&c.id),
+        esc(&c.path),
+        clipped(&c.description),
+        if c.parity_ok { "" } else { " class=\"c-fail\"" },
+        clipped(&c.outcome_summary),
+        legs.join("; "),
+        esc(&c.review.short_hash)
+    );
+}
+
+const fn needs_review(c: &CaseAuditEntry) -> bool {
+    matches!(
+        c.review.status,
+        CaseReviewStatus::New | CaseReviewStatus::Changed | CaseReviewStatus::StaleWaiver
+    )
+}
+
+/// `(key, label, CSS class)` of a review status.
+const fn review_labels(status: CaseReviewStatus) -> (&'static str, &'static str, &'static str) {
+    match status {
         CaseReviewStatus::Approved => ("approved", "approved", "rev-ok"),
         CaseReviewStatus::FormattingOnly => ("format-only", "format-only", "rev-ok"),
         CaseReviewStatus::Waived => ("waived", "waived", "rev-warn"),
         CaseReviewStatus::Changed => ("changed", "changed", "rev-warn"),
         CaseReviewStatus::StaleWaiver => ("stale-waiver", "stale waiver", "rev-fail"),
         CaseReviewStatus::New => ("new", "new", "rev-info"),
-    };
+        CaseReviewStatus::NotTracked => ("not-tracked", "not tracked", ""),
+    }
+}
+
+/// `(CSS class, label)` of a leg status.
+const fn leg_status_label(status: LegCellStatus) -> (&'static str, &'static str) {
+    match status {
+        LegCellStatus::Agree => ("leg-ok", "agree"),
+        LegCellStatus::StaticRefusalAgree => ("leg-ok", "static refusal"),
+        LegCellStatus::Gap => ("c-warn", "declared gap"),
+        LegCellStatus::NotApplicable => ("muted", "n/a"),
+        LegCellStatus::NotRun => ("leg-notrun", "NOT RUN"),
+        LegCellStatus::Error => ("leg-fail", "error"),
+        LegCellStatus::Disagree => ("leg-fail", "disagree"),
+        LegCellStatus::Incomplete => ("c-warn", "incomplete"),
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "renders single case card with inline diff, legs, dynamic rules, and review controls")]
+fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
+    let (rev_key, rev_lbl, rev_cls) = review_labels(c.review.status);
+    let tracked = c.review.status != CaseReviewStatus::NotTracked;
     let delta_stat = match c.review.status {
         CaseReviewStatus::Changed | CaseReviewStatus::StaleWaiver => {
             format!(" +{}/-{}", c.review.added_lines, c.review.removed_lines)
@@ -593,16 +769,14 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
             format!(" fmt +{}/-{}", c.review.added_lines, c.review.removed_lines)
         }
         CaseReviewStatus::New => format!(" +{}", c.review.added_lines),
-        CaseReviewStatus::Approved | CaseReviewStatus::Waived => String::new(),
+        CaseReviewStatus::Approved
+        | CaseReviewStatus::Waived
+        | CaseReviewStatus::NotTracked => String::new(),
     };
-    let needs_review = matches!(
-        c.review.status,
-        CaseReviewStatus::New | CaseReviewStatus::Changed | CaseReviewStatus::StaleWaiver
-    );
     let has_diff = c.review.diff.as_deref().is_some_and(|d| !d.is_empty());
     let search_blob = format!(
-        "{} {} {} {} {}",
-        c.id, c.description, c.outcome_summary, c.review.short_hash, c.source
+        "{} {} {} {} {} {}",
+        c.id, c.path, c.group_label, c.description, c.outcome_summary, c.review.short_hash
     )
     .to_lowercase();
 
@@ -611,19 +785,21 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
         "    <article class=\"card\" data-id=\"{}\" data-group=\"{}\" data-review=\"{rev_key}\" data-needs-review=\"{}\" data-search=\"{}\">",
         esc(&c.id),
         esc(&c.group_key),
-        if needs_review { "1" } else { "0" },
+        u8::from(needs_review(c)),
         esc(&search_blob)
     );
     out.push_str("      <div class=\"card-head\">\n        <div class=\"card-left\">\n");
     out.push_str("          <div class=\"card-title-row\">\n");
     let _ = writeln!(out, "            <span class=\"rev-tag {rev_cls}\">{rev_lbl}{delta_stat}</span>");
     let _ = writeln!(out, "            <h3>{}</h3>", esc(&c.id));
-    let _ = writeln!(
-        out,
-        "            <span class=\"mono muted sm\" title=\"BLAKE3: {}\">#{}</span>",
-        esc(&c.review.blake3),
-        esc(&c.review.short_hash)
-    );
+    if tracked {
+        let _ = writeln!(
+            out,
+            "            <span class=\"mono muted sm\" title=\"BLAKE3: {}\">#{}</span>",
+            esc(&c.review.blake3),
+            esc(&c.review.short_hash)
+        );
+    }
     if let Some(commit) = &c.review.approved_commit {
         let _ = writeln!(
             out,
@@ -653,17 +829,19 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
     } else {
         "Copy approve"
     };
-    let _ = writeln!(
-        out,
-        "            <button class=\"btn approve-btn {}\" data-id=\"{}\">{approve_lbl}</button>",
-        if c.review.status == CaseReviewStatus::Approved { "is-approved" } else { "approve-all" },
-        esc(&c.id)
-    );
-    let _ = writeln!(
-        out,
-        "            <button class=\"btn waive-btn\" data-id=\"{}\">Waive</button>",
-        esc(&c.id)
-    );
+    if tracked {
+        let _ = writeln!(
+            out,
+            "            <button class=\"btn approve-btn {}\" data-id=\"{}\">{approve_lbl}</button>",
+            if c.review.status == CaseReviewStatus::Approved { "is-approved" } else { "approve-all" },
+            esc(&c.id)
+        );
+        let _ = writeln!(
+            out,
+            "            <button class=\"btn waive-btn\" data-id=\"{}\">Waive</button>",
+            esc(&c.id)
+        );
+    }
     if matches!(c.review.status, CaseReviewStatus::Approved | CaseReviewStatus::Waived) {
         let _ = writeln!(
             out,
@@ -687,11 +865,13 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
     } else {
         "code full-view"
     };
-    let _ = writeln!(
-        out,
-        "      <pre class=\"{full_cls}\"><code>{}</code></pre>",
-        highlight_kayo(&c.source)
-    );
+    if tracked || !c.source.is_empty() {
+        let _ = writeln!(
+            out,
+            "      <pre class=\"{full_cls}\"><code>{}</code></pre>",
+            highlight_kayo(&c.source)
+        );
+    }
 
     if let Some(cell) = c.legs.get("object:z3") {
         let (class, label) = if cell.status == LegCellStatus::Agree {
@@ -718,15 +898,7 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
         .chain(others)
         .map(|name| {
             let cell = &c.legs[name];
-            let (class, label) = match cell.status {
-                LegCellStatus::Agree => ("leg-ok", "agree"),
-                LegCellStatus::StaticRefusalAgree => ("leg-ok", "static refusal"),
-                LegCellStatus::NotApplicable => ("muted", "n/a"),
-                LegCellStatus::NotRun => ("leg-notrun", "NOT RUN"),
-                LegCellStatus::Error => ("leg-fail", "error"),
-                LegCellStatus::Disagree => ("leg-fail", "disagree"),
-                LegCellStatus::Incomplete => ("c-warn", "incomplete"),
-            };
+            let (class, label) = leg_status_label(cell.status);
             let detail = cell
                 .detail
                 .as_deref()
@@ -1269,7 +1441,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
 
     // 1. User-Declared Metamorphic Properties (if any)
     if !report.properties.is_empty() {
-        let failing_props: Vec<_> = report.properties.iter().filter(|p| !p.holds).collect();
+        let failing_props: Vec<_> = report.properties.iter().filter(|p| !p.holds && !p.waived).collect();
         let holding_props: Vec<_> = report.properties.iter().filter(|p| p.holds).collect();
         let _ = writeln!(
             out,
@@ -2468,7 +2640,7 @@ const panelMap = {
   "proofs": document.getElementById("panel-proofs"),
   "waivers": document.getElementById("panel-waivers"),
 };
-const cards = Array.from(document.querySelectorAll(".card"));
+const cards = Array.from(document.querySelectorAll(".card, .case-row"));
 const searchEl = document.getElementById("case-search");
 const emptyBanner = document.getElementById("empty-review-banner");
 
@@ -2489,6 +2661,11 @@ function setPanel(name) {
   if (name === "review" || name === "all-cases") applyFilters();
 }
 
+function searchText(c) {
+  c.dataset.search ??= c.textContent.toLowerCase();
+  return c.dataset.search;
+}
+
 function applyFilters() {
   const q = searchEl.value.trim().toLowerCase();
   let visible = 0;
@@ -2498,7 +2675,7 @@ function applyFilters() {
     if (pending) needsRev++;
     const panelOk = activePanel === "all-cases" || pending;
     const grpOk = activeGroup === "all" || c.dataset.group === activeGroup;
-    const qOk = !q || c.dataset.search.includes(q);
+    const qOk = !q || searchText(c).includes(q);
     const show = panelOk && grpOk && qOk;
     c.classList.toggle("hidden", !show);
     if (show) visible++;
@@ -2581,7 +2758,7 @@ async function submitReview(action, ids, reason) {
   const data = await resp.json();
   ids.forEach(id => {
     const card = cards.find(c => c.dataset.id === id);
-    if (!card) return;
+    if (!card || !card.matches(".card")) return;
     const pill = card.querySelector(".rev-tag");
     const abtn = card.querySelector(".approve-btn");
     if (action === "approve") {
@@ -2616,7 +2793,7 @@ document.querySelectorAll(".waive-btn").forEach(b => b.addEventListener("click",
 }));
 document.querySelectorAll(".revoke-btn").forEach(b => b.addEventListener("click", () => submitReview("revoke", [b.dataset.id])));
 document.getElementById("approve-visible-btn").addEventListener("click", () => {
-  const ids = cards.filter(c => !c.classList.contains("hidden") && c.dataset.needsReview === "1").map(c => c.dataset.id);
+  const ids = cards.filter(c => c.matches(".card") && !c.classList.contains("hidden") && c.dataset.needsReview === "1").map(c => c.dataset.id);
   if (ids.length === 0) { showToast("No unapproved visible cases."); return; }
   submitReview("approve", ids);
 });
@@ -2626,7 +2803,95 @@ setPanel("review");
 
 #[cfg(test)]
 mod tests {
-    use super::{highlight_kayo, script_json_string};
+    use super::{highlight_kayo, render_cases, script_json_string};
+    use crate::lang::audit::review::{CaseReviewInfo, CaseReviewStatus};
+    use crate::lang::audit::{CaseAuditEntry, LegCell, LegCellStatus};
+    use std::collections::BTreeMap;
+
+    const SOURCE_MARKER: &str = "UNIQUE_SOURCE_MARKER";
+
+    /// Passing cases outside `[review].domain`, each with a 5 KB source.
+    fn passing_cases(count: usize) -> Vec<CaseAuditEntry> {
+        let source = format!("// {SOURCE_MARKER}\n{}", "fn f() -> Int { 1 }\n".repeat(250));
+        (0..count)
+            .map(|i| CaseAuditEntry {
+                id: format!("regression/case-{i:04}"),
+                path: format!("corpus/regression/case-{i:04}.kayo"),
+                group_key: "regression".to_owned(),
+                group_label: "Regression".to_owned(),
+                description: "A regression case".to_owned(),
+                outcome_kind: "finished".to_owned(),
+                outcome_summary: format!("native=finished:int({i}) {}", "x".repeat(4096)),
+                legs: crate::lang::compare::CompareLeg::CANONICAL
+                    .iter()
+                    .map(|leg| {
+                        let cell = LegCell {
+                            status: LegCellStatus::Agree,
+                            output: None,
+                            detail: None,
+                        };
+                        (leg.as_str().to_owned(), cell)
+                    })
+                    .collect(),
+                parity_ok: true,
+                mutants_killed: Vec::new(),
+                mutants_survived: Vec::new(),
+                rule_hits: BTreeMap::new(),
+                review: CaseReviewInfo::not_tracked(),
+                source: source.clone(),
+            })
+            .collect()
+    }
+
+    fn render(cases: &[CaseAuditEntry]) -> String {
+        let mut out = String::new();
+        render_cases(&mut out, cases, false);
+        out
+    }
+
+    #[test]
+    fn large_corpora_list_passing_unreviewed_cases_without_source() {
+        let mut cases = passing_cases(1_000);
+        let html = render(&cases);
+        assert!(html.len() < 1024 * 1024, "{} bytes", html.len());
+        assert!(!html.contains(SOURCE_MARKER));
+        assert_eq!(html.matches("class=\"case-row\"").count(), 1_000);
+
+        cases[7].parity_ok = false;
+        cases[7].legs.get_mut("native").expect("native").status = LegCellStatus::Disagree;
+        cases[8].outcome_kind = "gap".to_owned();
+        cases[9].review.status = CaseReviewStatus::New;
+        let html = render(&cases);
+        for (index, full) in [(6, false), (7, true), (8, true), (9, true)] {
+            let card = format!("<article class=\"card\" data-id=\"regression/case-{index:04}\"");
+            assert_eq!(html.contains(&card), full, "{index}");
+        }
+        assert_eq!(html.matches(SOURCE_MARKER).count(), 3, "one copy per full card");
+        assert_eq!(html.matches("class=\"case-row\"").count(), 997);
+    }
+
+    #[test]
+    fn a_full_scale_corpus_stays_below_five_mebibytes_when_every_case_needs_a_card() {
+        let html = render(&passing_cases(5_769));
+        assert!(html.len() < 5 * 1024 * 1024, "{} bytes", html.len());
+        eprintln!("rows only: {} bytes", html.len());
+        let mut cases = passing_cases(5_769);
+        for case in &mut cases {
+            case.review.status = CaseReviewStatus::New;
+        }
+        let html = render(&cases);
+        assert!(html.len() < 5 * 1024 * 1024, "{} bytes", html.len());
+        eprintln!("rows and cards: {} bytes", html.len());
+        assert!(html.contains("<article"));
+    }
+
+    #[test]
+    fn small_corpora_keep_full_cards_but_not_source_in_the_search_text() {
+        let html = render(&passing_cases(3));
+        assert_eq!(html.matches("<article").count(), 3);
+        assert_eq!(html.matches(SOURCE_MARKER).count(), 3);
+        assert!(!html.contains(&SOURCE_MARKER.to_lowercase()));
+    }
 
     #[test]
     fn highlight_kayo_handles_non_ascii_without_panicking() {

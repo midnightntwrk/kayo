@@ -64,7 +64,7 @@ fn native_coverage_full_corpora() {
         .stack_size(128 * 1024 * 1024)
         .spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
-            parity(&root.join("kayo-regex"), 32, true);
+            parity(&root.join("kayo-regex"), 33, true);
             parity(&root.join("kayo-lang-ir"), 122, true);
             parity(&root.join("kayo-lang"), 894, true);
         })
@@ -130,10 +130,10 @@ pub(super) fn named_flow(root: &Path, src: &str, names: &[&str]) -> PathBuf {
     fs::write(root.join("main.kayo"), src).expect("spec");
     let path = root.join("FLOW.toml");
     let mut manifest = String::from(
-        "[spec]\nentry = \"main.kayo\"\ndriver = \"kayo-tests\"\n[oracle]\nkind = \"none\"\n",
+        "[spec]\nentry = \"main.kayo\"\ndriver = \"kayo-tests\"\n",
     );
     for name in names {
-        writeln!(manifest, "[[program]]\nid = \"{name}\"\nfile = \"{name}\"").expect("program");
+        writeln!(manifest, "[[case]]\nid = \"{name}\"\nfile = \"{name}\"").expect("program");
     }
     fs::write(&path, manifest).expect("manifest");
     path
@@ -603,7 +603,7 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
         grade_vector_leg_outcomes(
             &vector,
             None,
-            false,
+            super::CasePins::default(),
             &[leg],
             &BTreeMap::from([(leg, vec![out])]),
             0,
@@ -674,7 +674,7 @@ fn budget_exhaustion_is_never_a_kill() {
         grade_vector_leg_outcomes(
             &vector,
             None,
-            false,
+            super::CasePins::default(),
             &[leg],
             &BTreeMap::from([(leg, vec![out])]),
             0,
@@ -800,7 +800,7 @@ fn leg_judgments_never_count_tool_errors_or_skips_as_kills() {
         grade_vector_leg_outcomes(
             &vector,
             None,
-            false,
+            super::CasePins::default(),
             &[leg],
             &BTreeMap::from([(leg, vec![out])]),
             0,
@@ -1290,8 +1290,8 @@ fn manifest_budget_resolves_entry_over_section_over_default() {
             .map(|v| (v.id.clone(), v.limits))
             .collect::<BTreeMap<_, _>>()
     };
-    let legacy = limits("[budget]\ntime_ms = 1\nmax_depth = 7\nwork_factor = 4", "");
-    assert!(legacy.values().all(|&l| l == NormativeLimits::DEFAULT));
+    let host_only = limits("[budget]\ntime_ms = 1", "");
+    assert!(host_only.values().all(|&l| l == NormativeLimits::DEFAULT));
     let got = limits(
         "[budget]\ncall_fuel = 500000\ncall_depth = 64\nmemory_mb = 1\njobs = 2",
         "budget = { call_depth = 16, machine_steps = 5 }",

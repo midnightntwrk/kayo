@@ -115,6 +115,8 @@ pub enum CaseReviewStatus {
     StaleWaiver,
     /// Never recorded in `REVIEW.toml`.
     New,
+    /// Outside `[review].domain`: neither hashed nor signed off.
+    NotTracked,
 }
 
 /// Live review reconciliation detail for a single corpus entry.
@@ -147,6 +149,25 @@ pub struct CaseReviewInfo {
     pub outcome_drifted: bool,
 }
 
+impl CaseReviewInfo {
+    /// The state of a case outside `[review].domain`.
+    #[must_use]
+    pub const fn not_tracked() -> Self {
+        Self {
+            blake3: String::new(),
+            short_hash: String::new(),
+            status: CaseReviewStatus::NotTracked,
+            approved_commit: None,
+            reviewer: None,
+            reason: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff: None,
+            outcome_drifted: false,
+        }
+    }
+}
+
 /// Compute lowercase hex BLAKE3 digest of raw content.
 #[must_use]
 pub fn blake3_hex(content: &str) -> String {
@@ -154,7 +175,7 @@ pub fn blake3_hex(content: &str) -> String {
 }
 
 /// Select the observed outcome bound into `outcome_blake3`: the reference oracle output when
-/// present, else the `core-eval` leg output.
+/// present, else the `core-eval` leg output, else the first canonical leg that ran on the case.
 ///
 /// Every sign-off and reconciliation path (`kayo review`, `kayo hillclimb`, `--serve`) must use
 /// this selection so an approval recorded by one path does not drift under another.
@@ -163,7 +184,13 @@ pub fn review_observed_outcome<'a>(
     oracle: Option<&'a str>,
     legs: &'a BTreeMap<String, String>,
 ) -> Option<&'a str> {
-    oracle.or_else(|| legs.get("core-eval").map(String::as_str))
+    oracle.or_else(|| {
+        crate::lang::compare::CompareLeg::CANONICAL
+            .iter()
+            .filter_map(|leg| legs.get(leg.as_str()))
+            .map(String::as_str)
+            .find(|output| *output != "not-applicable")
+    })
 }
 
 /// Digest of an observed outcome as recorded in `outcome_blake3`.

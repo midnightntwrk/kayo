@@ -5,7 +5,7 @@ use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, KORE_LEAN_BUDGET, KORE_LEAN_TIMEOUT_SECS, LegVerdict,
     evaluate_core_leg, evaluate_object_kore, judge_leg, kore_lean_timeout,
 };
-use crate::lang::flow::{KayoFlowManifest, KayoFlowProgramEntry, artifacts::Outcomes};
+use crate::lang::flow::{KayoFlowManifest, KayoFlowCaseEntry, artifacts::Outcomes};
 use crate::lang::prove::{
     LawProofStatus, OverlapZ3Status, ProveReport, prove_core_laws_with_z3,
     prove_core_laws_with_z3_cached,
@@ -49,7 +49,7 @@ fn overlap_status_label(status: &OverlapZ3Status) -> &'static str {
     }
 }
 
-fn proof_cell(entry: &KayoFlowProgramEntry, report: &ProveReport) -> LegCell {
+fn proof_cell(entry: &KayoFlowCaseEntry, report: &ProveReport) -> LegCell {
     let laws: BTreeMap<_, _> = report
         .laws
         .iter()
@@ -134,47 +134,26 @@ fn proof_cell(entry: &KayoFlowProgramEntry, report: &ProveReport) -> LegCell {
 }
 
 struct Driver<'a> {
-    prove: bool,
     oracle_timeout_secs: Option<u64>,
     timeout: std::time::Duration,
     outcomes: &'a Outcomes<'a>,
     toolchain: Option<crate::lang::cache::ToolchainId>,
 }
 
-/// Object legs for one entry: the plan-wide legs followed by the entry's additional legs.
-fn entry_object_legs(
-    base: &[CompareLeg],
-    entry: &KayoFlowProgramEntry,
-    allow_entry_legs: bool,
-) -> Result<Vec<CompareLeg>, LangError> {
-    let mut legs = base.to_vec();
-    if allow_entry_legs {
-        for name in &entry.object_legs {
-            let leg = CompareLeg::parse_name(name)
-                .map_err(|e| error(format!("{} object_legs: {e}", entry.id)))?;
-            if !legs.contains(&leg) {
-                legs.push(leg);
-            }
-        }
-    }
-    Ok(legs)
-}
-
 impl Driver<'_> {
     #[expect(
         clippy::too_many_lines,
-        reason = "coordinates object-leg comparison, Z3 proofs, and per-case leg overrides"
+        reason = "coordinates object-leg comparison and Z3 proofs"
     )]
     fn run(
         &self,
-        entry: &KayoFlowProgramEntry,
+        entry: &KayoFlowCaseEntry,
         legs: &[CompareLeg],
+        prove: bool,
         case: &mut CaseAuditEntry,
     ) -> Result<(), LangError> {
         let core = elaborate_spec(&case.source);
-        let expected = entry.expected_laws.is_some()
-            || entry.expected_overlaps.is_some()
-            || entry.expected_bounds.is_some();
+        let expected = entry.pins_proofs();
         let timer = crate::lang::Profile::start("object.core-eval");
         let reference = match &core {
             Ok(c) => evaluate_core_leg(CompareLeg::CoreEval, c),
@@ -291,7 +270,7 @@ impl Driver<'_> {
             case.parity_ok &= !cell.failed();
             case.legs.insert(format!("object:{}", leg.as_str()), cell);
         }
-        if self.prove && (!is_static || expected) {
+        if prove && (!is_static || expected) {
             let proof = match &core {
                 Ok(c) => {
                     let timer = crate::lang::Profile::start("object.z3");
@@ -333,35 +312,30 @@ pub(super) fn compare(
     opts: &ObjectOptions<'_>,
     outcomes: &Outcomes<'_>,
     legs: &[CompareLeg],
-    allow_entry_legs: bool,
     prove: bool,
 ) -> Result<(), LangError> {
-    let oracle = &manifest.oracle;
     if manifest.spec.driver != "source" {
         return Ok(());
     }
-    let prove = prove
-        && (oracle.prove
-            || manifest.program.iter().any(|p| {
-                p.expected_laws.is_some()
-                    || p.expected_overlaps.is_some()
-                    || p.expected_bounds.is_some()
-            }));
-    let allow_entry_legs = allow_entry_legs && opts.legs.as_ref().is_none_or(|l| !l.is_empty());
-    let entries: BTreeMap<&str, (&KayoFlowProgramEntry, Vec<CompareLeg>)> = manifest
-        .program
-        .iter()
-        .filter(|e| !e.modules())
-        .map(|e| entry_object_legs(legs, e, allow_entry_legs).map(|l| (e.id.as_str(), (e, l))))
-        .collect::<Result<_, LangError>>()?;
-    if !prove && entries.values().all(|(_, l)| l.is_empty()) {
-        return Ok(());
+    let mut entries: BTreeMap<&str, (&KayoFlowCaseEntry, Vec<CompareLeg>, bool)> =
+        BTreeMap::new();
+    for entry in manifest.cases.iter().filter(|e| !e.modules()) {
+        let legs: Vec<CompareLeg> = legs
+            .iter()
+            .copied()
+            .filter(|leg| manifest.object_leg_in_domain(entry, *leg))
+            .collect();
+        let prove = prove && manifest.proves_object(entry);
+        if prove || !legs.is_empty() {
+            entries.insert(&entry.id, (entry, legs, prove));
+        }
     }
+    let prove = entries.values().any(|(_, _, prove)| *prove);
     let tasks: Vec<_> = cases
         .iter_mut()
         .filter_map(|case| {
-            let (entry, entry_legs) = entries.get(case.id.as_str())?;
-            Some((*entry, entry_legs.as_slice(), case))
+            let (entry, entry_legs, prove) = entries.get(case.id.as_str())?;
+            Some((*entry, entry_legs.as_slice(), *prove, case))
         })
         .collect();
     if tasks.is_empty() {
@@ -369,20 +343,16 @@ pub(super) fn compare(
     }
     let requested = opts
         .jobs
-        .or(oracle.jobs)
+        .or(manifest.worker_jobs())
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     if requested == 0 {
         return Err(error("object jobs must be positive"));
     }
     let jobs = requested.min(tasks.len()).max(1);
+    let oracle_timeout_secs = manifest.object_kore_lean_timeout_secs();
     let driver = Driver {
-        prove,
-        oracle_timeout_secs: oracle.kore_lean_timeout_secs,
-        timeout: kore_lean_timeout(
-            oracle
-                .kore_lean_timeout_secs
-                .unwrap_or(KORE_LEAN_TIMEOUT_SECS),
-        ),
+        oracle_timeout_secs,
+        timeout: kore_lean_timeout(oracle_timeout_secs.unwrap_or(KORE_LEAN_TIMEOUT_SECS)),
         outcomes,
         toolchain: (prove && outcomes.cache.is_some())
             .then(crate::lang::cache::detect_external_tools),
@@ -401,8 +371,10 @@ pub(super) fn compare(
                                 .lock()
                                 .map_err(|_| error("object queue poisoned"))?
                                 .next();
-                            let Some((entry, entry_legs, case)) = task else { break };
-                            driver.run(entry, entry_legs, case)?;
+                            let Some((entry, entry_legs, prove, case)) = task else {
+                                break;
+                            };
+                            driver.run(entry, entry_legs, prove, case)?;
                         }
                         Ok::<_, LangError>(())
                     })
@@ -414,24 +386,4 @@ pub(super) fn compare(
         }
         Ok(())
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CompareLeg, KayoFlowProgramEntry, entry_object_legs};
-
-    fn entry(toml_src: &str) -> KayoFlowProgramEntry {
-        toml::from_str(toml_src).expect("entry")
-    }
-
-    #[test]
-    fn entry_object_legs_union_plan_legs_and_reject_unknown_names() {
-        let e = entry("id = \"c1\"\nfile = \"c1.kayo\"\nobject_legs = [\"native\", \"core-eval\"]\n");
-        let legs = entry_object_legs(&[CompareLeg::CoreEval], &e, true).expect("legs");
-        assert_eq!(legs, vec![CompareLeg::CoreEval, CompareLeg::Native]);
-        assert!(entry_object_legs(&[], &e, false).expect("legs").is_empty());
-
-        let bad = entry("id = \"c2\"\nfile = \"c2.kayo\"\nobject_legs = [\"no-such-leg\"]\n");
-        assert!(entry_object_legs(&[], &bad, true).is_err());
-    }
 }

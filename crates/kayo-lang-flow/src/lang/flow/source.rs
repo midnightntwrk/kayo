@@ -1,14 +1,14 @@
 //! Source projection inputs and independent Rust oracles.
 use super::{
-    BTreeMap, Deserialize, KayoFlowManifest, KayoFlowProgramEntry, KayoManifest, LangError, NormativeLimits,
+    BTreeMap, Deserialize, DomainExpr, KayoFlowManifest, KayoFlowCaseEntry, KayoManifest, LangError, NormativeLimits,
     Path, PathBuf, PreparedVector, RefusalPhase, VectorProjection, check_and_elaborate,
-    escape_kayo_str_lit, eval_kayo_dsl_oracle, fs, invoke_external_jsonl_oracle,
-    load_program_with_overrides, parse_program,
+    escape_kayo_str_lit, eval_kayo_dsl_oracle, fs, invoke_external_jsonl_oracle_with_timeout,
+    load_program_with_overrides, parse_program, query_timeout,
 };
 use crate::lang::audit::review::{ensure_confined, resolve_confined_path};
 use std::collections::BTreeSet;
 
-/// Domain of a source observation.
+/// Input shape that a domain predicate selects.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Domain {
@@ -37,9 +37,12 @@ pub struct SourceProjection {
     /// Optional grammar name in `[spec]` for generic user-DSL `kind = "fmt"` projections (`FMT-1`/`FMT-2`).
     #[serde(default)]
     pub grammar: Option<String>,
-    /// Applicable program shapes.
+    /// Cases this projection observes (default: every case, or `[fmt].domain` for `kind = "fmt"`).
     #[serde(default)]
-    pub applies_to: Domain,
+    pub domain: Option<DomainExpr>,
+    /// Names of the `[[subject]]` entries bound to this projection (default: every unbound one).
+    #[serde(default)]
+    pub subjects: Vec<String>,
     /// Explicit backends for this observation.
     #[serde(default)]
     pub legs: Vec<String>,
@@ -66,18 +69,30 @@ impl KayoFlowManifest {
 
     /// Resolves the primary `driver = "source"` single-file evaluation function name consistently
     /// across corpus preparation and grammar/fuzz parity checks (preferring `kind == "end"` over
-    /// `kind == "check"`, skipping host-tool `kind == "fmt"` and module-graph `applies_to = "modules"`
+    /// `kind == "check"`, skipping host-tool `kind == "fmt"` and module-graph
     /// projections, and falling back to `[spec].eval`).
     #[must_use]
     pub fn primary_source_eval(&self) -> &str {
-        self.projection
-            .iter()
-            .find(|p| p.kind == "end" && p.applies_to != Domain::Modules)
-            .or_else(|| {
-                self.projection
-                    .iter()
-                    .find(|p| p.kind != "fmt" && p.applies_to != Domain::Modules)
+        let single_file = |index: usize, p: &SourceProjection| {
+            let mut observed = self
+                .cases
+                .iter()
+                .filter(|entry| entry.scope.projection(index))
+                .peekable();
+            p.domain.as_ref().is_none_or(|domain| {
+                !self.selects_modules_only(domain)
+                    && (observed.peek().is_none() || observed.any(|entry| !entry.modules()))
             })
+        };
+        let find = |kind: fn(&str) -> bool| {
+            self.projection
+                .iter()
+                .enumerate()
+                .find(|(i, p)| kind(&p.kind) && single_file(*i, p))
+                .map(|(_, p)| p)
+        };
+        find(|kind| kind == "end")
+            .or_else(|| find(|kind| kind != "fmt"))
             .and_then(|p| p.eval.as_deref())
             .or(self.spec.eval.as_deref())
             .unwrap_or("eval_source")
@@ -90,14 +105,14 @@ pub(crate) struct ReviewInput {
     pub members: BTreeMap<PathBuf, String>,
 }
 
-impl KayoFlowProgramEntry {
+impl KayoFlowCaseEntry {
     /// Whether the input is a module graph.
     #[must_use]
     pub fn modules(&self) -> bool {
         self.project.is_some() || !self.files.is_empty()
     }
 
-    fn paths(&self, base: &Path) -> Result<(PathBuf, Vec<PathBuf>), LangError> {
+    pub(super) fn paths(&self, base: &Path) -> Result<(PathBuf, Vec<PathBuf>), LangError> {
         if usize::from(!self.file.as_os_str().is_empty())
             + usize::from(self.project.is_some())
             + usize::from(!self.files.is_empty())
@@ -182,9 +197,9 @@ impl KayoFlowProgramEntry {
 }
 
 impl super::LoadedFlowSpec {
-    /// Review path and exact hashed text for one `[[program]]` entry.
+    /// Review path and exact hashed text for one `[[case]]` or discovered entry.
     ///
-    /// `driver = "source"` entries use [`KayoFlowProgramEntry::review_source`].
+    /// `driver = "source"` entries use [`KayoFlowCaseEntry::review_source`].
     /// `driver = "kayo-tests"` entries name a specification `test` block, so the review text is
     /// that block's source.
     /// Other drivers name a vector file confined to the manifest directory.
@@ -194,7 +209,7 @@ impl super::LoadedFlowSpec {
     pub fn entry_review_source(
         &self,
         manifest: &KayoFlowManifest,
-        entry: &KayoFlowProgramEntry,
+        entry: &KayoFlowCaseEntry,
     ) -> Result<(PathBuf, String), LangError> {
         match manifest.spec.driver.as_str() {
             "source" => entry.review_source(&self.flow_dir),
@@ -226,8 +241,8 @@ impl super::LoadedFlowSpec {
     }
 }
 
-/// List every source corpus path, including project members and declared negative
-/// `[hillclimb] compiler_cases` fixtures, without running the driver.
+/// List every source corpus path, including project members, files discovered by `[[corpus]]`
+/// globs, and declared negative `[hillclimb] compiler_cases` fixtures, without running the driver.
 ///
 /// # Errors
 /// Returns manifest and project resolution errors.
@@ -236,14 +251,13 @@ pub fn source_corpus_files(input: &Path) -> Result<BTreeSet<PathBuf>, LangError>
     let base = path.parent().unwrap_or(Path::new("."));
     let manifest = KayoFlowManifest::load(&path)?;
     let mut paths = BTreeSet::new();
-    if manifest.spec.driver == "source" {
-        for entry in manifest.program {
-            paths.extend(entry.paths(base)?.1);
-        }
+    for cc in &manifest.meta.audit.compiler_cases {
+        paths.insert(base.join(cc.file()));
     }
-    if let Ok(meta) = crate::lang::audit::load_flow_audit_metadata(&path) {
-        for cc in &meta.audit.compiler_cases {
-            paths.insert(base.join(cc.file()));
+    let source_driver = manifest.spec.driver == "source";
+    for entry in manifest.cases {
+        if source_driver || entry.corpus.is_some() {
+            paths.extend(entry.paths(base)?.1);
         }
     }
     Ok(paths)
@@ -264,17 +278,12 @@ fn checked<T>(result: Result<T, LangError>) -> (Option<String>, Option<RefusalPh
 
 pub(super) fn prepare(
     manifest: &KayoFlowManifest,
-    entry: &KayoFlowProgramEntry,
+    entry: &KayoFlowCaseEntry,
     base: &Path,
     cmd: Option<&[String]>,
 ) -> Result<Vec<PreparedVector>, LangError> {
     let (root, sources) = entry.sources(base)?;
     let src = &sources[&root];
-    let domain = if entry.modules() {
-        Domain::Modules
-    } else {
-        Domain::Single
-    };
     let arg = if entry.modules() {
         let mut modules = Vec::new();
         for (file, text) in &sources {
@@ -291,7 +300,7 @@ pub(super) fn prepare(
     };
     let mut out = Vec::new();
     for (i, p) in manifest.projection.iter().enumerate() {
-        if p.applies_to != Domain::All && p.applies_to != domain {
+        if !entry.scope.projection(i) {
             continue;
         }
         if p.kind == "fmt" {
@@ -316,12 +325,23 @@ pub(super) fn prepare(
             .as_deref()
             .or(manifest.spec.eval.as_deref())
             .unwrap_or("eval_source");
-        let oracle = p.oracle.as_deref().unwrap_or(&manifest.oracle.kind);
+        let subject = manifest.oracle_for(entry, Some(p)).map_err(error)?;
+        let oracle = p
+            .oracle
+            .as_deref()
+            .or(subject.map(|s| s.kind.as_str()))
+            .unwrap_or("none");
         let (oracle_outcome, oracle_phase) = if let Some(argv) =
-            cmd.or_else(|| (oracle == "command").then_some(manifest.oracle.cmd.as_slice()))
+            cmd.or_else(|| subject.filter(|_| oracle == "command").map(|s| s.cmd.as_slice()))
         {
             (
-                Some(invoke_external_jsonl_oracle(argv, &id, &root, src)?),
+                Some(invoke_external_jsonl_oracle_with_timeout(
+                    argv,
+                    &id,
+                    &root,
+                    src,
+                    query_timeout(subject),
+                )?),
                 None,
             )
         } else {

@@ -36,6 +36,7 @@ instance : Repr Re where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_RegexStmt (x : RegexStmt) : String :=
   match x with
   | .Check a0 a1 => "ctor(RegexStmt::Check(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Prefix a0 a1 => "ctor(RegexStmt::Prefix(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 instance : KayoCanon RegexStmt := ⟨__kayo_canon_RegexStmt⟩
 instance : Repr RegexStmt where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_RegexDoc (x : RegexDoc) : String :=

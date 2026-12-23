@@ -1027,6 +1027,8 @@ mod tests {
                 "eval",
                 "eval_base",
                 "helpers",
+                "kayo_regex::ast",
+                "kayo_regex::regex",
                 "limits",
                 "lower_to_core",
                 "main",

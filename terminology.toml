@@ -13,13 +13,13 @@
 [[term]]
 name = 'case'
 definition = 'The smallest unit of test: one program of the language with its inputs, and its case metadata (expectations, provenance).'
-in_kayo = '[[program]] entry in hillclimb.toml (or legacy FLOW.toml); corpus file'
+in_kayo = '[[case]] entry in hillclimb.toml, or a file that a [[corpus]] glob discovers'
 status = 'exists'
 
 [[term]]
 name = 'corpus'
 definition = 'The set of cases a hillclimb manifest declares. It aims to reach every obligation and tell apart every subject the manifest distinguishes.'
-in_kayo = 'corpus root and [[program]] entries in hillclimb.toml (or legacy FLOW.toml)'
+in_kayo = '[[corpus]] and [[case]] entries in hillclimb.toml; [domain.<name>] selects subsets'
 status = 'exists'
 
 [[term]]
@@ -40,7 +40,7 @@ status = 'rename'
 [[term]]
 name = 'subject'
 definition = 'A procedure that produces a result for a case. Projections are applied to its result; checks compare subjects through the same projection.'
-in_kayo = 'specification, implementation (core-eval / native / symbolic / lean / tooling / external oracle), mutant; replaces "leg", "side", "comparator"'
+in_kayo = '[[subject]] in hillclimb.toml: specification, implementation (core-eval / native / symbolic / lean / tooling / external oracle), mutant; replaces "leg", "side", "comparator"'
 status = 'rename'
 
 [[term]]
@@ -52,7 +52,7 @@ status = 'exists'
 [[term]]
 name = 'implementation'
 definition = 'A subject Kayo runs as a compiled backend (Native, Symbolic, Lean, Tooling) or external command under the adapter protocol (wasmtime, revm, rustc, Reference-K), identified by its identity.'
-in_kayo = 'CompareLeg / Adapter / [oracle]'
+in_kayo = 'CompareLeg / Adapter / [[subject]] with role = "spec" or "object"'
 status = 'exists'
 
 [[term]]
@@ -91,13 +91,13 @@ status = 'exists'
 [[term]]
 name = 'projection'
 definition = 'A computation that derives a value from a subject result on a case, applying no expectation. Examples: CanonicalOutput, Classify (end class), Cell, WasmResult, MirResult, EvmCheck.'
-in_kayo = '[[projection]] in FLOW.toml; ProjectionKind; VectorProjection'
+in_kayo = '[[projection]] in hillclimb.toml; [[end]] classifies its outcomes; ProjectionKind; VectorProjection'
 status = 'exists'
 
 [[term]]
 name = 'domain'
 definition = 'The set of cases a projection or subject applies to. Outside the domain a check is not run, and that is no failure.'
-in_kayo = '[[projection]] domain; LegVerdict::NotApplicable'
+in_kayo = '[domain.<name>]; `domain` of [[subject]], [[projection]], [coverage], [mutations], [fmt], [proofs] and [review]; LegVerdict::NotApplicable'
 status = 'exists'
 
 [[term]]
@@ -121,7 +121,7 @@ status = 'proposed'
 [[term]]
 name = 'oracle'
 definition = 'The source of a check expectation: the ruling for the specification, the specification for implementations and mutants, or an external reference engine (wasmtime, revm, rustc).'
-in_kayo = '[oracle] in FLOW.toml'
+in_kayo = '[[subject]] with role = "oracle" in hillclimb.toml'
 status = 'exists'
 
 [[term]]

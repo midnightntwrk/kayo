@@ -197,7 +197,7 @@ fn load_manifest_examples(
     let expected_tag = format!("refused:{}", doc.code);
 
     let mut examples = Vec::new();
-    for prog in &manifest.program {
+    for prog in &manifest.cases {
         let abs = base_dir.join(&prog.file);
         let matches = if let Some(exp) = prog.expect.as_deref() {
             parse_refusal(exp).is_some_and(|(c, _)| doc.matches(c))

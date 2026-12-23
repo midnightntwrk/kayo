@@ -20,6 +20,7 @@ pub enum Re {
 
 pub enum RegexStmt {
     Check(Str, Str),
+    Prefix(Str, Str),
 }
 
 pub enum RegexDoc {

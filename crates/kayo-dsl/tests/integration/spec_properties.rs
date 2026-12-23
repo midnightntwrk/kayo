@@ -25,12 +25,15 @@ fn run(dir: &Path, source: &str, settings: &str, input: &str) -> AuditReport {
 entry = "spec.kayo"
 driver = "source"
 eval = "run_case"
-legs = ["core-eval"]
-[oracle]
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
 kind = "expected"
+role = "oracle"
 [hillclimb]
 {settings}
-[[program]]
+[[case]]
 id = "positive"
 file = "input.txt"
 expect = "ok:ok"
@@ -357,8 +360,18 @@ grammar Text : Lex <-> Term { Term { Num(n) <-> Term::Lit(n); } }
         )
         .expect("rerun")
     };
-    fs::write(&manifest, format!("{text}\nwaive='reviewed'\n")).expect("waived");
-    pass(&rerun());
+    fs::write(&manifest, format!("{text}\nwaive='reviewed'\n")).expect("stale waive");
+    let stale = rerun();
+    assert!(
+        !stale.gate_ok
+            && stale
+                .gate_failures
+                .iter()
+                .any(|g| g.contains("`positive`: XPass")),
+        "{:?}",
+        stale.gate_failures
+    );
+    assert!(stale.spec_properties.iter().all(|p| p.holds));
     fs::write(&manifest, text.replace("ok:ok", "refused:bad")).expect("no positives");
     fail(&rerun(), "codec_policy", "no positive source cases");
     pass(&clean);
@@ -628,12 +641,16 @@ driver = "source"
 eval = "check_files"
 [[projection]]
 name = "files"
-applies_to = "modules"
-[oracle]
+domain = { shape = "modules" }
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
 kind = "expected"
+role = "oracle"
 [hillclimb]
 codec_policy = "roundtrip"
-[[program]]
+[[case]]
 id = "bundle"
 files = ["main.kayo", "dep.kayo"]
 expect = "ok:ok"

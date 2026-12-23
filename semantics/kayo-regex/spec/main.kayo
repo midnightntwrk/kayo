@@ -1,10 +1,14 @@
 import ast::{Re, RegexDoc, RegexStmt};
 import syntax::{RegexCase};
 import regex::{
+    re_compile,
     re_parse,
     re_is_valid_token_regex,
     re_parse_and_match,
+    re_matches_compiled,
     re_matches_exact,
+    re_longest_prefix,
+    re_longest_prefix_at,
     re_is_word_byte,
     re_is_escapeable_ascii,
     re_hex_nibble,
@@ -27,6 +31,12 @@ fn eval_stmts(ss: List<RegexStmt>, acc: Str) -> Result<Str, Str> {
                 "F"
             };
             eval_stmts(rest, acc ++ ch)
+        },
+        [RegexStmt::Prefix(pat_lit, src_lit), rest @ ..] => {
+            let pat = Str::unescape_lit(pat_lit);
+            let src = Str::unescape_lit(src_lit);
+            let n = re_longest_prefix(pat, src)?;
+            eval_stmts(rest, acc ++ U64::to_str(n) ++ ";")
         },
     }
 }
@@ -52,6 +62,7 @@ law escapeable_rejects_angle_brackets: forall b: U8. re_is_escapeable_ascii(b) =
 test smoke_match {
     assert(eval_regex_case("check \"(?i)[^k]\" \"K\"") == Result::Ok("F"));
     assert(eval_regex_case("check \"(?<n>a)b\" \"ab\"") == Result::Ok("T"));
+    assert(eval_regex_case("prefix \"#[^\\n]*\" \"# hi\\nrest\"") == Result::Ok("4;"));
     assert(eval_regex_case("check \"\\p{L}\" \"a\"") == Result::Err("invalid-regex"));
     assert(eval_regex_case("bad syntax") == Result::Err("parse-error"))
 }

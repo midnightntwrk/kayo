@@ -3,6 +3,8 @@ public import KayoPrelude
 public import Spec.AstDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
+public import Spec.KayoRegexAstDecls
+public import Spec.KayoRegexRegexDecls
 public import Spec.LimitsDecls
 
 @[expose] public section

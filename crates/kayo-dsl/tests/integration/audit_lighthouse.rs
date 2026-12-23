@@ -399,7 +399,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .expect("checks axis");
     let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow.join("hillclimb.toml"))
         .expect("manifest");
-    assert_eq!(checks.passed, manifest.program.len());
+    assert_eq!(checks.passed, manifest.cases.len());
     assert_eq!(checks.failed, 0);
     assert_eq!(checks.status, AxisStatus::Pass);
 
@@ -441,7 +441,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.subjects[0].kind, "specification");
     assert_eq!(
         report.subjects[0].runtime_holds,
-        manifest.program.iter().filter(|p| !p.modules()).count()
+        manifest.cases.iter().filter(|p| !p.modules()).count()
             - report.subjects[0].static_refusal_holds
     );
     assert_eq!(report.subjects[0].does_not_hold, 0);
@@ -529,7 +529,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
 
     assert_eq!(
         report.cases.len(),
-        manifest.program.len()
+        manifest.cases.len()
             + report
                 .cases
                 .iter()
@@ -694,24 +694,28 @@ entry = "calc.kayo"
 driver = "source"
 eval = "eval_source"
 
-[oracle]
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
 kind = "expected"
+role = "oracle"
 
 [audit]
 title = "Calc Language Spec"
 grammar_class = "lr1"
 
-[[program]]
+[[case]]
 id = "01-prec"
 file = "corpus/01-prec.calc"
 expect = "ok:7"
 
-[[program]]
+[[case]]
 id = "02-paren"
 file = "corpus/02-paren.calc"
 expect = "ok:7"
 
-[[program]]
+[[case]]
 id = "03-refuse-div-zero"
 file = "corpus/03-refuse-div-zero.calc"
 expect = "refused:div-zero"
@@ -1057,7 +1061,7 @@ fn spec_self_tests_run_on_all_legs() {
 
 #[test]
 fn per_leg_cell_disagreement_is_isolated() {
-    use kayo_dsl::lang::flow::{PreparedVector, VectorProjection, grade_vector_leg_outcomes};
+    use kayo_dsl::lang::flow::{CasePins, PreparedVector, VectorProjection, grade_vector_leg_outcomes};
     let vector = PreparedVector {
         id: "synthetic".into(),
         kayo_test_src: String::new(),
@@ -1084,7 +1088,14 @@ fn per_leg_cell_disagreement_is_isolated() {
             )
         })
         .collect();
-    let flow = grade_vector_leg_outcomes(&vector, None, false, &CompareLeg::CANONICAL, &outputs, 0);
+    let flow = grade_vector_leg_outcomes(
+        &vector,
+        None,
+        CasePins::default(),
+        &CompareLeg::CANONICAL,
+        &outputs,
+        0,
+    );
     assert!(!flow.holds);
     assert_eq!(flow.leg_verdicts.len(), 5);
     for (name, verdict) in &flow.leg_verdicts {
@@ -1307,14 +1318,18 @@ entry = "spec.kayo"
 driver = "source"
 eval = "eval_src"
 
-[oracle]
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
 kind = "expected"
+role = "oracle"
 
 [hillclimb]
 title = "MiniCalc Grammar Coverage"
 grammar_class = "lr1"
 
-[[program]]
+[[case]]
 id = "01-add"
 file = "corpus/01-add.txt"
 expect = "ok:3"
@@ -1351,7 +1366,7 @@ expect = "ok:3"
 
     fs::write(tmp.join("corpus/02-sub.txt"), "3 - 2").expect("write 02");
     let manifest_full = format!(
-        "{manifest_partial}\n[[program]]\nid = \"02-sub\"\nfile = \"corpus/02-sub.txt\"\nexpect = \"ok:1\"\n"
+        "{manifest_partial}\n[[case]]\nid = \"02-sub\"\nfile = \"corpus/02-sub.txt\"\nexpect = \"ok:1\"\n"
     );
     fs::write(tmp.join("hillclimb.toml"), manifest_full).expect("update hillclimb.toml");
     let r2 = run_audit(&tmp, &opts).expect("audit full grammar coverage");
@@ -1813,21 +1828,24 @@ fn run_case(src: Str) -> Result<Str, Str> {
 entry = "spec.kayo"
 driver = "source"
 eval = "run_case"
-legs = ["core-eval"]
 
-[oracle]
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
 kind = "expected"
+role = "oracle"
 
 [hillclimb]
 title = "Strict LR1"
 grammar_class = "lr1"
 
-[[program]]
+[[case]]
 id = "01-xml"
 file = "corpus/01-xml.txt"
 expect = "ok:xml"
 
-[[program]]
+[[case]]
 id = "02-expr"
 file = "corpus/02-expr.txt"
 expect = "ok:expr"
@@ -2241,7 +2259,6 @@ fn run_src(s: Str) -> Option<Int> {
 entry = "spec.kayo"
 driver = "source"
 eval = "run_src"
-legs = ["core-eval"]
 
 [coverage]
 depth = 1
@@ -2249,7 +2266,7 @@ depth = 1
 [coverage.syntax_paths]
 depth = 2
 
-[[program]]
+[[case]]
 id = "basic"
 file = "corpus/basic.txt"
 expect = "ok:some(int(3))"
@@ -2693,7 +2710,7 @@ test factored_unparse_parens {
     std::fs::write(fact_dir.join("corpus/c1.kayo"), "(1 + 2) * 3\n").expect("write c1");
     std::fs::write(
         fact_dir.join("hillclimb.toml"),
-        "[spec]\nentry = \"spec.kayo\"\ndriver = \"source\"\neval = \"eval_source\"\n[hillclimb]\ngrammar_class = \"lr1\"\ncodec_policy = \"roundtrip\"\n[[program]]\nid = \"c1\"\nfile = \"corpus/c1.kayo\"\nexpect = \"ok:int(1)\"\n",
+        "[spec]\nentry = \"spec.kayo\"\ndriver = \"source\"\neval = \"eval_source\"\n[hillclimb]\ngrammar_class = \"lr1\"\ncodec_policy = \"roundtrip\"\n[[case]]\nid = \"c1\"\nfile = \"corpus/c1.kayo\"\nexpect = \"ok:int(1)\"\n",
     )
     .expect("write hillclimb.toml");
     let fact_rep = run_audit(

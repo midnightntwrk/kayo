@@ -40,6 +40,15 @@ structure ReParseState where
 inductive ReParseStep where
   | More : ReParseState → ReParseStep
   | Done : (Option Re) → ReParseStep
+structure RePrefixState where
+  rs : (List Re)
+  prev_non_ascii : Bool
+  prev_w : Bool
+  idx : UInt64
+  best_end : UInt64
+inductive RePrefixRes where
+  | More : RePrefixState → RePrefixRes
+  | Done : UInt64 → RePrefixRes
 structure ReStepState where
   rs : (List Re)
   prev_non_ascii : Bool

@@ -52,14 +52,15 @@ def as_v0 : Value → Option RegexDoc | .v0 x => some x | _ => none
 def as_v1 : Value → Option RegexStmt | .v1 x => some x | _ => none
 def as_v2 : Value → Option (List RegexStmt) | .v2 x => some x | _ => none
 def as_v3 : Value → Option String | .v3 x => some x | _ => none
-def termCount : Nat := 3
-def rowOffsets : ByteArray := "AAAAEAAAFAAAGAAAIAAALAAAMAAAOAAAQAAA".toUTF8
-def entries : ByteArray := "BAAGAAEAADAAFAAEAAGAAFAACAAOAAAAABAAAAAJAABAAJAAAAAFAABAAGAAFAAHAACAASAAAAALAABAALAAAAAHAABAAHAA".toUTF8
-def prodMeta : ByteArray := "AAABAABAABAACAADAADAABAADAACAA".toUTF8
+def termCount : Nat := 4
+def rowOffsets : ByteArray := "AAAAFAAAGAAAHAAAIAAALAAAPAAAQAAARAAAUAAAXAAAaAAA".toUTF8
+def entries : ByteArray := "BAAGAADAAIAAFAAEAAGAAFAAHAAGAACAAQAACAASAAAAABAAAAALAABAALAADAALAAAAAFAABAAGAADAAIAAGAAJAACAAWAACAAYAAAAANAABAANAADAANAAAAAHAABAAHAADAAHAAAAAJAABAAJAADAAJAA".toUTF8
+def prodMeta : ByteArray := "AAABAABAABAACAADAACAADAADAABAADAACAA".toUTF8
 def reductions : Array (List Value → Option Value) := #[
   fun xs => xs.head?,
   fun xs => do let v0 ← xs[0]?.bind as_v2; return .v0 (RegexDoc.Doc v0.reverse),
   fun xs => do let v1 ← xs[1]?.bind as_v3; let v2 ← xs[2]?.bind as_v3; return .v1 (RegexStmt.Check v1 v2),
+  fun xs => do let v1 ← xs[1]?.bind as_v3; let v2 ← xs[2]?.bind as_v3; return .v1 (RegexStmt.Prefix v1 v2),
   fun xs => do let v0 ← xs[0]?.bind as_v1; return .v2 ([v0]),
   fun xs => do let v0 ← xs[0]?.bind as_v2; let v1 ← xs[1]?.bind as_v1; return .v2 (v1 :: v0)
 ]
@@ -164,8 +165,8 @@ def tokDfa_2 (tok : String) : Bool :=
 def tokPrefix_2 (bs : ByteArray) (pos : Nat) : Option Nat :=
   dfaPrefix 0 "AAAABAAAQAAAQAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAAnAAAoAAA".toUTF8 "iICBAAAkABAALwABAAOECBAAiICCAAjsFBAAcxFDAAd9HBAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkABAAL8HBAAC/NLAAgDOMAAhzONAAt3OOAAu/ONAAwDPPAAxPPQAA0TPRAAA+LBAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LBAAg+LLAAA+LLAAA+JLAAQ+LNAAA+LNAAA+INAA".toUTF8 "001000000000000000".toUTF8 bs pos
 def symbols := ([] : List String).map String.toList
-def literals : List (String × Nat) := [("check", 1)]
-def litsSorted : List (String × ByteArray × Bool × Nat) := [("check", "check".toUTF8, true, 1)]
+def literals : List (String × Nat) := [("check", 1), ("prefix", 3)]
+def litsSorted : List (String × ByteArray × Bool × Nat) := [("prefix", "prefix".toUTF8, true, 3), ("check", "check".toUTF8, true, 1)]
 def skipDfas : List (ByteArray → Nat → Option Nat) := [tokPrefix_0, tokPrefix_1]
 def hasBlockSlashStar : Bool := false
 def tokens : List (Nat × (String → Option Value)) := [(2, fun t => if tokDfa_2 t then some (.v3 t) else none)]
@@ -337,13 +338,13 @@ def parseStrLoop : Nat → List Nat → List Value → ByteArray → Nat → Kay
           | none => .rejected
           | some (states', vs') => parseStrLoop n states' vs' bs pos
 def parseChecked (ts : List String) : KayoParseStatus RegexDoc :=
-  (parseLoop ((tokenFuelUnits ts + 2) * 21) [0] [] ts).andThen as_v0
+  (parseLoop ((tokenFuelUnits ts + 2) * 28) [0] [] ts).andThen as_v0
 def parse (ts : List String) : Option RegexDoc := (parseChecked ts).toOption
 def parseStrChecked (src : String) : KayoParseStatus RegexDoc :=
   let bs := src.toUTF8
   match skipTrivia bs 0 with
   | none => .rejected
-  | some p0 => (parseStrLoop ((bs.size + 2) * 21) [0] [] bs p0).andThen as_v0
+  | some p0 => (parseStrLoop ((bs.size + 2) * 28) [0] [] bs p0).andThen as_v0
 def parseStr (src : String) : Option RegexDoc := (parseStrChecked src).toOption
 end RegexCaseLR
 def __kayo_fn_RegexCase_lex (src : String) : List String := RegexCaseLR.lex true true RegexCaseLR.symbols src
@@ -357,7 +358,7 @@ def __kayo_fn_RegexCase_parse_str_checked (src : String) : Outcome (Option Regex
 def __kayo_fn_RegexCase_highlight (toks : List String) : List (String × String) :=
   toks.map (fun t =>
     let cls : String :=
-      if (["check"] : List String).contains t then "keyword"
+      if (["check", "prefix"] : List String).contains t then "keyword"
       else if RegexCaseLR.tokDfa_2 t then "ident"
       else "unknown"
     (t, cls))

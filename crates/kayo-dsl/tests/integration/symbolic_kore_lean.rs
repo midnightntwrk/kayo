@@ -25,6 +25,7 @@ fn verdict_tag(v: &LegVerdict) -> String {
     match v {
         LegVerdict::Agree => "agree".to_owned(),
         LegVerdict::StaticRefusalAgree => "static".to_owned(),
+        LegVerdict::GapAgree => "gap".to_owned(),
         LegVerdict::Disagree { expected, actual } => {
             format!("DISAGREE expected={expected:?} actual={actual:?}")
         }
@@ -135,7 +136,7 @@ fn kore_lean_scoreboard_on_flow_corpus() {
     );
     let get = |leg: &str, k: &str| counts.get(&(leg, k.to_owned())).copied().unwrap_or(0);
     let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow).expect("manifest");
-    let singles: Vec<_> = manifest.program.iter().filter(|p| !p.modules()).collect();
+    let singles: Vec<_> = manifest.cases.iter().filter(|p| !p.modules()).collect();
     assert_eq!(runtime + static_refused, singles.len());
     assert_eq!(
         finished,

@@ -4,9 +4,9 @@
 //! A campaign retains digests, changed declarations and edits, never a mutant's `CoreProgram`:
 //! each worker elaborates one mutant, extracts what it needs, and drops the program.
 use super::{
-    BTreeMap, CanonicalOutcome, CaseDepSet, CompareLeg, CoreProgram, KayoFlowMutationInput,
-    KayoFlowReport, LangError, LoadedFlowSpec, curated_candidates, elaborate_mutant, generate_auto,
-    grade_vector_leg_outcomes, resolve_vector_test,
+    BTreeMap, CanonicalOutcome, CaseDepSet, CasePins, CompareLeg, CoreProgram,
+    KayoFlowMutationInput, KayoFlowReport, LangError, LoadedFlowSpec, curated_candidates,
+    elaborate_mutant, generate_auto, grade_vector_leg_outcomes, kills_on, resolve_vector_test,
 };
 use crate::lang::cache::{ArtifactCache, CuratedMutantCacheKey, ToolchainId};
 use crate::lang::compare::ordered_workers;
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const KILL_MATRIX_BUDGET: usize = 1024;
 
-/// Upper bound on concurrently elaborated mutants, whatever `[oracle] jobs` requests.
+/// Upper bound on concurrently elaborated mutants, whatever `[[subject]] jobs` requests.
 const MAX_LIVE_MUTANTS: usize = 8;
 
 pub(super) fn mutant_jobs(jobs: usize) -> usize {
@@ -465,10 +465,10 @@ impl<'a> Campaign<'a> {
         let all_holds_covered = loaded
             .vectors
             .iter()
-            .filter(|(entry, _)| entry.waive.is_none())
+            .filter(|(entry, _)| entry.grades_mutants())
             .flat_map(|(_, vs)| vs)
             .all(|v| {
-                !rows.get(v.id.as_str()).is_some_and(|r| r.holds)
+                !rows.get(v.id.as_str()).is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
                     || native.coverage.contains_key(&v.id)
             });
         if !all_holds_covered {
@@ -524,8 +524,10 @@ impl<'a> Campaign<'a> {
         let rows: BTreeMap<_, _> = baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
             for (vi, v) in vs.iter().enumerate() {
-                if entry.waive.is_none()
-                    && rows.get(v.id.as_str()).is_some_and(|r| r.holds)
+                if entry.grades_mutants()
+                    && rows
+                        .get(v.id.as_str())
+                        .is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
                     && let Ok(test) = resolve_vector_test(loaded, base, v)
                     && supports_native_request(base, &test)
                 {
@@ -540,11 +542,14 @@ impl<'a> Campaign<'a> {
         let targets: Vec<_> = self.hunt_targets().collect();
         let mut all_holds_keys: Vec<(usize, usize)> = Vec::new();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
-            if entry.waive.is_some() {
+            if !entry.grades_mutants() {
                 continue;
             }
             for (vi, v) in vs.iter().enumerate() {
-                if rows.get(v.id.as_str()).is_some_and(|r| r.holds) {
+                if rows
+                    .get(v.id.as_str())
+                    .is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
+                {
                     all_holds_keys.push((si, vi));
                 }
             }
@@ -620,7 +625,7 @@ impl<'a> Campaign<'a> {
                 let row = grade_vector_leg_outcomes(
                     v,
                     v.pinned_expect.as_deref(),
-                    false,
+                    CasePins::default(),
                     &[leg],
                     &BTreeMap::from([(leg, vec![outcome])]),
                     0,
@@ -707,7 +712,7 @@ impl<'a> Campaign<'a> {
                     let row = grade_vector_leg_outcomes(
                         v,
                         v.pinned_expect.as_deref(),
-                        false,
+                        CasePins::default(),
                         &[leg],
                         &BTreeMap::from([(leg, vec![outcome])]),
                         0,
@@ -778,7 +783,7 @@ mod tests {
                         &base,
                         &loaded,
                         &edits,
-                        manifest.oracle.jobs.unwrap_or(1),
+                        manifest.worker_jobs().unwrap_or(1),
                         None,
                     );
                     campaign.add_auto(&loaded, 8);

@@ -21,6 +21,7 @@ use crate::lang::core_eval::{
     eval_wasm_hook_runtime,
 };
 use crate::lang::core_ir::{CoreProgram, CoreTy, IntWidth};
+use crate::lang::corpus::CorpusSource;
 use crate::lang::parser::parse_program;
 use crate::lang::span::LangError;
 use crate::lang::u256::KayoU256;
@@ -136,7 +137,7 @@ pub enum NotRunReason {
     #[error("0 cases")]
     NoCases,
     /// Omitted from the flow configuration.
-    #[error("disabled by manifest [spec].legs")]
+    #[error("disabled by manifest [[subject]]")]
     DisabledByManifest,
     /// Omitted from the explicit leg list.
     #[error("disabled by --legs")]
@@ -203,6 +204,8 @@ pub enum LegVerdict {
     Agree,
     /// Shared static refusal matches reference (tracked separately from runtime execution!).
     StaticRefusalAgree,
+    /// Leg produced the exact incomplete outcome declared by the case's `gap` pin.
+    GapAgree,
     /// Leg honestly reported an unimplemented/stubbed coverage gap.
     Incomplete {
         /// Gap reason identifier.
@@ -3669,6 +3672,13 @@ fn record_verdict(sum: &mut LegSummary, verdict: &LegVerdict, is_runtime_case: b
         LegVerdict::StaticRefusalAgree => {
             sum.static_refusal_agree += 1;
         }
+        LegVerdict::GapAgree => {
+            if is_runtime_case {
+                sum.runtime_total += 1;
+            }
+            sum.incomplete += 1;
+            *sum.blockers.entry("declared-gap".to_owned()).or_insert(0) += 1;
+        }
         LegVerdict::Incomplete { reason } => {
             if is_runtime_case {
                 sum.runtime_total += 1;
@@ -3696,7 +3706,7 @@ fn record_verdict(sum: &mut LegSummary, verdict: &LegVerdict, is_runtime_case: b
 }
 
 /// Discover `.kayo` cases from a single `.kayo` file, a directory of `.kayo` files, or a
-/// `FLOW.toml` manifest (`[[program]] id = "..." file = "..."`), sorted deterministically.
+/// `hillclimb.toml` manifest (`[[case]]` and `[[corpus]]`), sorted deterministically.
 ///
 /// # Errors
 ///
@@ -3704,7 +3714,7 @@ fn record_verdict(sum: &mut LegSummary, verdict: &LegVerdict, is_runtime_case: b
 pub fn load_kayo_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, LangError> {
     if target.is_file() {
         if target.extension().is_some_and(|ext| ext == "toml") {
-            return load_flow_toml_cases(target);
+            return load_manifest_cases(target);
         }
         let id = target
             .file_stem()
@@ -3743,55 +3753,68 @@ pub fn load_kayo_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
     Ok(out)
 }
 
-fn load_flow_toml_cases(manifest: &Path) -> Result<Vec<(String, PathBuf, String)>, LangError> {
-    let base_dir = manifest.parent().unwrap_or_else(|| Path::new("."));
-    let raw = fs::read_to_string(manifest).map_err(|e| LangError::Io {
-        context: manifest.display().to_string(),
-        detail: e.to_string(),
-    })?;
-    let mut out = Vec::new();
-    let mut cur_id: Option<String> = None;
-    let mut cur_file: Option<String> = None;
-    let mut in_program = false;
-
-    for line in raw.lines().chain(std::iter::once("[[program]]")) {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') || trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.starts_with('[') {
-            if in_program
-                && let (Some(id), Some(rel)) = (cur_id.take(), cur_file.take())
-            {
-                let full = base_dir.join(&rel);
-                let src = fs::read_to_string(&full).map_err(|e| LangError::Io {
-                    context: full.display().to_string(),
-                    detail: e.to_string(),
-                })?;
-                out.push((id, full, src));
-            }
-            cur_id = None;
-            cur_file = None;
-            in_program = trimmed == "[[program]]";
-            continue;
-        }
-        if !in_program {
-            continue;
-        }
-        if let Some(val) = parse_toml_kv(trimmed, "id") {
-            cur_id = Some(val);
-        } else if let Some(val) = parse_toml_kv(trimmed, "file") {
-            cur_file = Some(val);
-        }
-    }
-    Ok(out)
+#[derive(Deserialize)]
+struct ManifestCases {
+    #[serde(default)]
+    case: Vec<ManifestCase>,
+    #[serde(default)]
+    corpus: Vec<CorpusSource>,
+    #[serde(default)]
+    program: Option<toml::Value>,
 }
 
-fn parse_toml_kv(line: &str, key: &str) -> Option<String> {
-    let rest = line.strip_prefix(key)?.trim_start();
-    let rest = rest.strip_prefix('=')?.trim();
-    let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
-    Some(inner.to_owned())
+#[derive(Deserialize)]
+struct ManifestCase {
+    id: String,
+    /// Absent on module graphs, which this single-file loader skips.
+    #[serde(default)]
+    file: Option<PathBuf>,
+}
+
+/// `(id, path, source)` of every single-file case: explicit `[[case]]` entries in manifest order,
+/// then `[[corpus]]` files sorted by path.
+fn load_manifest_cases(manifest: &Path) -> Result<Vec<(String, PathBuf, String)>, LangError> {
+    let base_dir = manifest.parent().unwrap_or_else(|| Path::new("."));
+    let io = |path: &Path, detail: String| LangError::Io {
+        context: path.display().to_string(),
+        detail,
+    };
+    let raw = fs::read_to_string(manifest).map_err(|e| io(manifest, e.to_string()))?;
+    let parsed: ManifestCases =
+        toml::from_str(&raw).map_err(|e| io(manifest, format!("manifest parse error: {e}")))?;
+    if parsed.program.is_some() {
+        return Err(io(
+            manifest,
+            "`program` was removed in manifest v2; use `[[case]]` or `[[corpus]]`".to_owned(),
+        ));
+    }
+    let mut members: Vec<(String, PathBuf)> = parsed
+        .case
+        .into_iter()
+        .filter_map(|case| Some((case.id, case.file?)))
+        .collect();
+    let mut discovered = BTreeMap::new();
+    for corpus in &parsed.corpus {
+        let found = corpus
+            .discover(base_dir)
+            .map_err(|e| io(manifest, format!("[[corpus]]: {e}")))?;
+        discovered.extend(found);
+    }
+    members.extend(discovered.into_iter().map(|(path, id)| (id, PathBuf::from(path))));
+    if members.is_empty() {
+        return Err(io(
+            manifest,
+            "manifest declares no single-file `[[case]]` and no `[[corpus]]`".to_owned(),
+        ));
+    }
+    members
+        .into_iter()
+        .map(|(id, rel)| {
+            let full = base_dir.join(rel);
+            let src = fs::read_to_string(&full).map_err(|e| io(&full, e.to_string()))?;
+            Ok((id, full, src))
+        })
+        .collect()
 }
 
 /// Single `kayo-adapter/1` JSONL request frame (wire-compatible with `kayo-check`).

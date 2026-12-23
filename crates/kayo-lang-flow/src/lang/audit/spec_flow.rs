@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Corpus-mode and spec-driven external-driver audit pipelines, flow properties, and obligations.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -9,11 +10,12 @@ use super::law_antecedents::{LawAntecedentEval, evaluate_law_antecedent_obligati
 use super::proofs::{collect_core_proofs, proof_package, run_single_core_proof};
 use super::properties::Assertions;
 use super::review::{
-    ReviewLedger, reconcile_case, reconcile_case_with_outcome, review_observed_outcome,
+    CaseReviewInfo, ReviewLedger, reconcile_case, reconcile_case_with_outcome,
+    review_observed_outcome,
 };
 use super::{
-    AuditOptions, AuditReport, CaseAuditEntry, CuratedMutationRow, CuratedMutationSummary,
-    FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, LegCell, LegCellStatus, LegRunStatus,
+    AuditOptions, AuditReport, CaseAuditEntry, CaseKind, CuratedMutationRow, CuratedMutationSummary,
+    FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, LegCell, LegCellStatus, LegRunStatus, ManifestPlanInputs,
     ObligationRow, ObligationSpec, ProofAuditSummary, PropertyRelation, RuleCoverageRow,
     SpecCoverageReport, SubjectRow, format_projection_label,
 };
@@ -23,7 +25,7 @@ use crate::lang::cache::{
 };
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
-    CanonicalOutcome, CompareLeg, LegVerdict, NotRunReason, RefusalPhase, compare_core_all_tests,
+    CanonicalOutcome, CompareLeg, KORE_LEAN_TIMEOUT_SECS, LegVerdict, NotRunReason, RefusalPhase, compare_core_all_tests,
     evaluate_batch_with_timeout, evaluate_core_leg, judge_leg, kore_lean_timeout,
     lang_error_to_outcome, load_kayo_cases, unavailable_reason,
 };
@@ -31,7 +33,7 @@ use crate::lang::flow::artifacts::Outcomes;
 use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_with_native,
     find_sibling_mutations_toml, grade_auto, grade_curated, load_mutations_toml, prepare_kayo_flow,
-    resolve_legs, resolve_spec_root_dir, run_prepared,
+    resolve_spec_root_dir, run_prepared,
     schemata::{Campaign, CuratedEntries},
 };
 use crate::lang::grammar_lr::cached_lalr1_table;
@@ -99,7 +101,14 @@ pub(super) fn run_kayo_corpus_audit(
         ..ProofAuditSummary::default()
     };
     clock.record(|t| &mut t.proofs_ms);
-    let mut plan = opts.resolve_plan(None, None, None, flow_meta, false, false);
+    let mut plan = opts.resolve_plan(
+        None,
+        flow_meta,
+        ManifestPlanInputs {
+            supports_fuzz: false,
+            ..ManifestPlanInputs::default()
+        },
+    );
     let selected = plan.subject_legs.value.clone();
     let mut legs = selected.clone();
     if !legs.contains(&CompareLeg::CoreEval) {
@@ -329,19 +338,6 @@ pub(super) fn run_kayo_corpus_audit(
                     )
                 })
                 .collect();
-            if let CanonicalOutcome::Refused { code, phase } = reference {
-                match phase {
-                    RefusalPhase::Static => static_refusals
-                        .entry(code.clone())
-                        .or_default()
-                        .push(id.clone()),
-                    RefusalPhase::Runtime => runtime_refusals
-                        .entry(code.clone())
-                        .or_default()
-                        .push(id.clone()),
-                }
-            }
-
             clock.record(|t| &mut t.flow_ms);
             // Measure dynamic rule/step, grammar-production, and depth-2 rich coverage (CAS-cached).
             let mut case_rule_hits = BTreeMap::new();
@@ -406,17 +402,7 @@ pub(super) fn run_kayo_corpus_audit(
                 })
             });
             let parity_ok = !leg_map.values().any(LegCell::failed);
-            if parity_ok
-                && outcome_kind != "waived"
-                && let Some(rc) = case_rich_cov
-            {
-                for oid in rc.hit_obligation_ids() {
-                    fired_rule_names.insert(oid);
-                }
-                corpus_rich.merge(&rc);
-                corpus_per_case_rich.insert(id.clone(), rc);
-            }
-            case_entries.push(CaseAuditEntry {
+            let case = CaseAuditEntry {
                 id: id.clone(),
                 path: rel_display(abs_path, repo_root),
                 group_key,
@@ -431,7 +417,24 @@ pub(super) fn run_kayo_corpus_audit(
                 rule_hits: case_rule_hits,
                 review: rev_info,
                 source: src.clone(),
-            });
+            };
+            if case.is_credit_eligible() {
+                if let CanonicalOutcome::Refused { code, phase } = reference {
+                    let codes = match phase {
+                        RefusalPhase::Static => &mut static_refusals,
+                        RefusalPhase::Runtime => &mut runtime_refusals,
+                    };
+                    codes.entry(code.clone()).or_default().push(id.clone());
+                }
+                if let Some(rc) = case_rich_cov {
+                    for oid in rc.hit_obligation_ids() {
+                        fired_rule_names.insert(oid);
+                    }
+                    corpus_rich.merge(&rc);
+                    corpus_per_case_rich.insert(id.clone(), rc);
+                }
+            }
+            case_entries.push(case);
         }
         if case_ledger.is_declared(id) {
             let evidence = case_evidence(load_failure, &case_entries[entries_start..]);
@@ -639,7 +642,6 @@ pub(super) fn run_external_driver_audit(
     ledger_path: &Path,
     clock: &mut super::PhaseClock,
     ledger: &ReviewLedger,
-    flow_meta: &FlowAuditMetadata,
     curated: Option<CuratedMutationSummary>,
     repo_root: Option<&Path>,
     git_head: Option<String>,
@@ -670,7 +672,6 @@ pub(super) fn run_external_driver_audit(
             ledger_path,
             clock,
             ledger,
-            flow_meta,
             curated,
             repo_root,
             git_head,
@@ -726,7 +727,6 @@ fn audit_prepared_driver<'scope>(
     ledger_path: &Path,
     clock: &mut super::PhaseClock,
     ledger: &'scope ReviewLedger,
-    flow_meta: &FlowAuditMetadata,
     mut curated: Option<CuratedMutationSummary>,
     repo_root: Option<&'scope Path>,
     git_head: Option<String>,
@@ -739,20 +739,17 @@ fn audit_prepared_driver<'scope>(
         loaded,
         base_core,
     } = prepared;
+    let flow_meta: &FlowAuditMetadata = &manifest.meta;
     let started = std::time::Instant::now();
-    let spec_legs = resolve_legs(&manifest.spec.legs, None)?;
-    let oracle_legs = if manifest.spec.driver == "source" && !manifest.oracle.legs.is_empty() {
-        Some(resolve_legs(&manifest.oracle.legs, None)?)
-    } else {
-        None
-    };
+    let spec_legs = manifest.spec_legs();
+    let oracle_legs = Some(manifest.object_legs())
+        .filter(|legs| manifest.spec.driver == "source" && !legs.is_empty());
     let extra_needs_proofs = (manifest.spec.driver == "source"
-        && (manifest.oracle.prove
-            || manifest.program.iter().any(|p| {
-                p.expected_laws.is_some()
-                    || p.expected_overlaps.is_some()
-                    || p.expected_bounds.is_some()
-            })))
+        && (manifest.proves_objects()
+            || manifest
+                .cases
+                .iter()
+                .any(crate::lang::flow::KayoFlowCaseEntry::pins_proofs)))
         || !base_core.laws.is_empty()
         || base_core.hooks.iter().any(|h| !h.laws.is_empty())
         || base_core
@@ -761,11 +758,13 @@ fn audit_prepared_driver<'scope>(
             .any(|g| g.scanner_machine().is_some());
     let plan = opts.resolve_plan(
         objects.legs.as_deref(),
-        Some(&spec_legs),
-        oracle_legs.as_deref(),
         flow_meta,
-        extra_needs_proofs,
-        true,
+        ManifestPlanInputs {
+            spec_legs: Some(&spec_legs),
+            oracle_legs: oracle_legs.as_deref(),
+            needs_proofs: extra_needs_proofs,
+            supports_fuzz: true,
+        },
     );
     let eff = plan.subject_legs.value.clone();
     let disabled = plan.subject_not_run_reason();
@@ -843,6 +842,9 @@ fn audit_prepared_driver<'scope>(
         super::compiler_cases::check(target, &flow_meta.audit.compiler_cases)?;
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
+    let mut observed_refusals: Vec<(usize, String, Option<RefusalPhase>)> = Vec::new();
+    let mut outside_coverage = BTreeSet::new();
+    let mut unread_sources = BTreeSet::new();
     let mut sources = Vec::new();
     let check_sources = manifest.spec.driver == "source"
         && (flow_meta.audit.codec_policy != super::CodecPolicyRequirement::Any
@@ -854,11 +856,7 @@ fn audit_prepared_driver<'scope>(
     for (fc, (entry, vector)) in flow_report.cases.iter().zip(vectors) {
         let projection = manifest.projection_for(vector);
         let secondary = projection.is_some_and(|p| manifest.projection.first() != Some(p));
-        let selected = if let Some(p) = projection.filter(|p| !p.legs.is_empty()) {
-            resolve_legs(&p.legs, None)?
-        } else {
-            eff.clone()
-        };
+        let selected = manifest.legs_for_projection(projection, &eff)?;
         let mut members = BTreeMap::new();
         let (abs_path, src) = if manifest.spec.driver == "source" {
             let input = entry.review_input(base_dir)?;
@@ -868,16 +866,29 @@ fn audit_prepared_driver<'scope>(
             loaded.entry_review_source(manifest, entry)?
         };
         let observed_preview = review_observed_outcome(fc.oracle.as_deref(), &fc.legs);
-        let rev_info = reconcile_case_with_outcome(
-            &fc.id,
-            &abs_path,
-            &src,
-            observed_preview,
-            ledger,
-            repo_root,
-        );
+        let rev_info = if entry.scope.review {
+            reconcile_case_with_outcome(
+                &fc.id,
+                &abs_path,
+                &src,
+                observed_preview,
+                ledger,
+                repo_root,
+            )
+        } else {
+            CaseReviewInfo::not_tracked()
+        };
         let (group_key, group_label) = classify_case_group(&fc.id, &abs_path, flow_meta);
-        let parity_ok = fc.holds || fc.waived;
+        let pin = if fc.xpass {
+            Some(CaseKind::XPass)
+        } else if fc.waived {
+            Some(CaseKind::Waived)
+        } else if fc.gap {
+            Some(CaseKind::Gap)
+        } else {
+            None
+        };
+        let parity_ok = fc.holds || fc.waived || fc.gap || fc.skipped;
         let mut leg_map = leg_cells(&fc.leg_verdicts, &selected, &disabled, |name, _| {
             fc.legs.get(name).cloned()
         });
@@ -908,6 +919,7 @@ fn audit_prepared_driver<'scope>(
             {
                 case.legs.extend(extra);
                 case.parity_ok &= parity_ok;
+                merge_projection_pin(case, pin, fc);
                 continue;
             }
             leg_map = leg_cells(&BTreeMap::new(), &[], &disabled, |_, _| None);
@@ -920,22 +932,19 @@ fn audit_prepared_driver<'scope>(
             }
             leg_map.extend(extra);
         }
-        let observed_out = fc
-            .oracle
-            .as_deref()
-            .or_else(|| fc.legs.get("core-eval").map(String::as_str));
+        let observed_out = observed_preview;
         if let Some(outcome) = observed_out {
-            record_refusal(
-                outcome,
-                vector.oracle_phase,
-                &fc.id,
-                &mut static_refusals,
-                &mut runtime_refusals,
-            );
+            observed_refusals.push((case_entries.len(), outcome.to_owned(), vector.oracle_phase));
         }
-        let outcome_kind = if fc.waived {
-            "waived".to_owned()
-        } else if !fc.holds {
+        if !entry.scope.coverage {
+            outside_coverage.insert(fc.id.clone());
+            if !entry.scope.review {
+                unread_sources.insert(fc.id.clone());
+            }
+        }
+        let outcome_kind = if let Some(label) = pin.and_then(CaseKind::pin_label) {
+            label.to_owned()
+        } else if !parity_ok {
             "error".to_owned()
         } else if observed_out.is_some_and(|s| s.starts_with("refused:")) {
             "refused".to_owned()
@@ -1006,7 +1015,7 @@ fn audit_prepared_driver<'scope>(
                     base_core,
                     loaded,
                     &edits,
-                    manifest.oracle.jobs.unwrap_or(1),
+                    manifest.worker_jobs().unwrap_or(1),
                     entries,
                 );
                 if run_mutations {
@@ -1018,20 +1027,12 @@ fn audit_prepared_driver<'scope>(
             })
             .expect("spawn native proposals");
         let timer = crate::lang::Profile::start("flow.objects");
-        let allow_entry_legs = matches!(
-            plan.object_legs.source,
-            super::PlanSource::Manifest | super::PlanSource::Default
-        ) && matches!(
-            plan.subject_legs.source,
-            super::PlanSource::Manifest | super::PlanSource::Default
-        );
         super::object::compare(
             manifest,
             &mut case_entries,
             objects,
             cache,
             &plan.object_legs.value,
-            allow_entry_legs,
             plan.z3_proofs.value,
         )?;
         drop(timer);
@@ -1039,6 +1040,29 @@ fn audit_prepared_driver<'scope>(
         proposals.join().expect("native proposals")
     })?;
     clock.record(|t| &mut t.curated_mutations_ms);
+    let mut corpus_static_refusals = static_refusals.clone();
+    for (index, outcome, phase) in &observed_refusals {
+        let case = &case_entries[*index];
+        if !case.is_credit_eligible() {
+            continue;
+        }
+        record_refusal(
+            outcome,
+            *phase,
+            &case.id,
+            &mut corpus_static_refusals,
+            &mut BTreeMap::new(),
+        );
+        if !outside_coverage.contains(&case.id) {
+            record_refusal(
+                outcome,
+                *phase,
+                &case.id,
+                &mut static_refusals,
+                &mut runtime_refusals,
+            );
+        }
+    }
     let corpus_len = case_entries.len();
     // Dynamic rule, function, depth-2 & grammar-production coverage of `[spec]` accumulated
     // ONLY from `Holds` corpus vectors (Invariant I-4; preserves intentional `expect = "refused:*"`!).
@@ -1048,7 +1072,7 @@ fn audit_prepared_driver<'scope>(
     let mut fired_rules = fmt_fired_rules;
     let failing_base_ids: BTreeSet<&str> = case_entries
         .iter()
-        .filter(|c| !c.parity_ok || c.outcome_kind == "waived")
+        .filter(|c| !c.is_credit_eligible())
         .map(|c| c.id.as_str())
         .collect();
     let vector_entry_ids: BTreeMap<&str, &str> = loaded
@@ -1065,7 +1089,6 @@ fn audit_prepared_driver<'scope>(
                 .copied()
                 .unwrap_or(fc.id.as_str());
             fc.holds
-                && !fc.waived
                 && !failing_base_ids.contains(base)
                 && !failing_base_ids.contains(fc.id.as_str())
         })
@@ -1307,7 +1330,7 @@ fn audit_prepared_driver<'scope>(
         &disabled,
         &projection_label,
         Some(&oracle_name),
-        &static_refusals,
+        &corpus_static_refusals,
     );
     let extras: BTreeSet<_> = case_entries
         .iter()
@@ -1338,6 +1361,7 @@ fn audit_prepared_driver<'scope>(
                 row.runtime_domain += 1;
                 match cell.status {
                     LegCellStatus::Agree => row.runtime_holds += 1,
+                    LegCellStatus::Gap => row.gaps += 1,
                     LegCellStatus::Incomplete | LegCellStatus::NotRun => row.inconclusive += 1,
                     _ => row.does_not_hold += 1,
                 }
@@ -1350,7 +1374,8 @@ fn audit_prepared_driver<'scope>(
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, manifest);
 
     clock.record(|t| &mut t.flow_ms);
-    let corpus_cases = &case_entries[..corpus_len];
+    let corpus_cases = coverage_cases(&case_entries[..corpus_len], &outside_coverage);
+    let corpus_cases = &*corpus_cases;
     let fmt_pattern_hits =
         collect_fmt_pattern_hits(target, flow_meta, base_core, corpus_cases, &spec_root)?;
 
@@ -1557,7 +1582,7 @@ fn audit_prepared_driver<'scope>(
             .chain(auto_kills(&mutations)),
     );
     let corpus_minimization = super::patterns::compute_corpus_minimization(
-        &case_entries,
+        &coverage_cases(&case_entries, &outside_coverage),
         &spec_cov.per_case_rich,
         &obligations,
         &flow_meta.property,
@@ -1673,7 +1698,33 @@ fn audit_prepared_driver<'scope>(
         &report.mutations.unreached,
     );
     super::mutant_dominators::sort_gaps_with_dominators(&mut report.gaps, &survivor_ranking);
+    for case in &mut report.cases {
+        let passes = matches!(
+            case.determination_kind(),
+            CaseKind::Holds | CaseKind::Skipped
+        );
+        if passes && unread_sources.contains(&case.id) {
+            case.source = String::new();
+        }
+    }
     Ok(report)
+}
+
+/// The cases that may witness an obligation: those not `outside` `[coverage].domain`.
+fn coverage_cases<'a>(
+    cases: &'a [CaseAuditEntry],
+    outside: &BTreeSet<String>,
+) -> Cow<'a, [CaseAuditEntry]> {
+    if outside.is_empty() {
+        return Cow::Borrowed(cases);
+    }
+    Cow::Owned(
+        cases
+            .iter()
+            .filter(|case| !outside.contains(&case.id))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// Statically validates and evaluates host-side `[[fmt_pattern]]` obligations over parsed
@@ -1722,7 +1773,7 @@ fn collect_fmt_pattern_hits(
         let entries = parsed_cache.entry(gkey).or_insert_with(|| {
             let mut parsed = Vec::new();
             for c in case_entries {
-                if !c.parity_ok || c.outcome_kind == "waived" || c.source.trim().is_empty() {
+                if !c.is_credit_eligible() || c.source.trim().is_empty() {
                     continue;
                 }
                 let cst = if let Some(g) = target_grammar {
@@ -2570,7 +2621,7 @@ impl AuditAxis for GeneratedFuzzAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
         let (manifest, plan) = (ctx.manifest, ctx.plan);
         if manifest.spec.driver == "source"
-            && manifest.oracle.kind == "kayo-dsl"
+            && manifest.compares_with_kayo_dsl()
             && plan.fuzz_legs.value.contains(&CompareLeg::Native)
         {
             let eval_fn = manifest.primary_source_eval();
@@ -2683,7 +2734,7 @@ impl AuditAxis for GrammarGenParityAxis {
             return Ok(());
         }
         let tier2_eval = (ctx.manifest.spec.driver == "source"
-            && ctx.manifest.oracle.kind != "kayo-dsl")
+            && !ctx.manifest.compares_with_kayo_dsl())
             .then(|| ctx.manifest.primary_source_eval());
         let gf_summary = super::grammar_fuzz::run_grammar_cross_leg_parity(
             ctx.base_core,
@@ -2741,7 +2792,7 @@ impl AuditAxis for TransformAxis {
                     && !c.source.trim().is_empty()
                     && !c.source.starts_with("// entry ")
                     && !c.id.contains("::")
-                    && c.outcome_kind != "waived"
+                    && c.is_credit_eligible()
                     && crate::lang::parser::parse_cst(&c.source).is_ok()
             })
             .map(|c| (c.id.clone(), c.source.clone()))
@@ -3822,10 +3873,18 @@ pub(super) fn evaluate_flow_properties(
         } else {
             spec.projection.clone()
         };
+        let mut manifest_errors = Vec::new();
         let mut failures = Vec::new();
         let mut resolved: Vec<(&str, &str)> = Vec::new();
         for cid in &spec.cases {
             if let Some(entry) = by_id.get(cid.as_str()) {
+                if !entry.is_credit_eligible() {
+                    failures.push(format!(
+                        "member `{cid}` is {:?}, not Holds ({})",
+                        entry.determination_kind(),
+                        entry.outcome_summary
+                    ));
+                }
                 let prefix = if spec.projection.is_empty()
                     || spec.projection == "result"
                     || default_projection.split_whitespace().next() == Some(proj.as_str())
@@ -3863,7 +3922,7 @@ pub(super) fn evaluate_flow_properties(
                     failures.push(format!("missing {proj} output for {cid}"));
                 }
             } else {
-                failures.push(format!("missing case `{cid}` in flow"));
+                manifest_errors.push(format!("missing case `{cid}` in flow"));
             }
         }
         let min_cases = if spec.relation == PropertyRelation::FixedPoint {
@@ -3871,9 +3930,10 @@ pub(super) fn evaluate_flow_properties(
         } else {
             2
         };
-        if resolved.len() < min_cases && failures.is_empty() {
-            failures.push(format!("property requires at least {min_cases} case(s)"));
-        } else if failures.is_empty() {
+        if spec.cases.len() < min_cases {
+            manifest_errors.push(format!("property requires at least {min_cases} case(s)"));
+        }
+        if failures.is_empty() && manifest_errors.is_empty() {
             match spec.relation {
                 PropertyRelation::FixedPoint => {
                     for &(cid, val) in &resolved {
@@ -3915,6 +3975,13 @@ pub(super) fn evaluate_flow_properties(
                 }
             }
         }
+        let valid = manifest_errors.is_empty();
+        failures.splice(0..0, manifest_errors);
+        let waived = valid && spec.waive.is_some() && !failures.is_empty();
+        let xpass = spec.waive.is_some() && failures.is_empty();
+        if xpass {
+            failures.push("XPass: waived property now holds — remove waive".to_owned());
+        }
         let holds = failures.is_empty();
         out.push(FlowPropertyResult {
             name: spec.name.clone(),
@@ -3923,10 +3990,26 @@ pub(super) fn evaluate_flow_properties(
             relation: spec.relation,
             cases: spec.cases.clone(),
             holds,
+            waived,
+            xpass,
             failures,
         });
     }
     out
+}
+
+/// Folds a secondary projection's manifest pin into its case. A stale pin outranks a waiver, a
+/// waiver outranks a gap, and a failed primary projection keeps its own outcome.
+fn merge_projection_pin(case: &mut CaseAuditEntry, pin: Option<CaseKind>, fc: &KayoFlowCaseReport) {
+    const RANKED: [CaseKind; 3] = [CaseKind::Gap, CaseKind::Waived, CaseKind::XPass];
+    let rank = |kind: Option<CaseKind>| kind.and_then(|k| RANKED.iter().position(|r| *r == k));
+    if case.outcome_kind != "error"
+        && rank(pin) > rank(case.pin_kind())
+        && let Some(label) = pin.and_then(CaseKind::pin_label)
+    {
+        label.clone_into(&mut case.outcome_kind);
+        case.outcome_summary = describe_flow_case(fc);
+    }
 }
 
 fn leg_cells(
@@ -4019,18 +4102,21 @@ fn subject_rows(
                     row.outside_domain += 1;
                     continue;
                 }
-                if static_ids.contains(&case.id) {
+                if static_ids.contains(&case.id)
+                    || cell.status == LegCellStatus::StaticRefusalAgree
+                {
                     row.static_refusal_domain += 1;
                 } else {
                     row.runtime_domain += 1;
                 }
-                if case.outcome_kind == "waived" {
+                if case.pin_kind() == Some(CaseKind::Waived) {
                     row.waived += 1;
                     continue;
                 }
                 match cell.status {
                     LegCellStatus::Agree => row.runtime_holds += 1,
                     LegCellStatus::StaticRefusalAgree => row.static_refusal_holds += 1,
+                    LegCellStatus::Gap => row.gaps += 1,
                     LegCellStatus::Disagree | LegCellStatus::Error => row.does_not_hold += 1,
                     LegCellStatus::Incomplete => {
                         row.inconclusive += 1;
@@ -4137,7 +4223,11 @@ fn spec_self_tests(
         base_core,
         cache,
     } = prepared;
-    let timeout = kore_lean_timeout(manifest.oracle.kore_lean_timeout_secs.unwrap_or(30));
+    let timeout = kore_lean_timeout(
+        manifest
+            .object_kore_lean_timeout_secs()
+            .unwrap_or(KORE_LEAN_TIMEOUT_SECS),
+    );
     let outcomes = self_test_batches(
         base_core,
         &CompareLeg::CANONICAL,
@@ -4185,11 +4275,11 @@ fn spec_self_tests(
         .collect())
 }
 
-/// Cases that may witness a declared obligation: parity holds and the case is not waived.
+/// Cases that may witness a declared obligation.
 fn witness_case_ids(cases: &[CaseAuditEntry]) -> BTreeSet<&str> {
     cases
         .iter()
-        .filter(|c| c.parity_ok && c.outcome_kind != "waived")
+        .filter(|c| c.is_credit_eligible())
         .map(|c| c.id.as_str())
         .collect()
 }
@@ -4514,6 +4604,7 @@ mod tests {
     use super::super::PhaseClock;
     use super::super::review::{CaseReviewInfo, CaseReviewStatus};
     use super::*;
+    use std::fmt::Write as _;
 
     fn graded_row(parity_ok: bool) -> CaseAuditEntry {
         CaseAuditEntry {
@@ -4770,6 +4861,239 @@ refusals=["code"]"#,
         ));
     }
 
+    const PINNED_SPEC: &str = r#"
+fn eval_src(s: Str) -> Str {
+    if (s == "gap") { "ok:unsupported:t1" }
+    else if (s == "wrong") { "ok:done(2)" }
+    else if (s == "boundary") { "ok:unsupported:b1" }
+    else { "ok:done(1)" }
+}
+"#;
+
+    /// Audits a corpus whose cases are `(id, input, manifest lines)`.
+    fn audit_pinned(settings: &str, programs: &[(&str, &str, &str)], tail: &str) -> AuditReport {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("spec.kayo"), PINNED_SPEC).expect("write spec");
+        std::fs::write(
+            dir.path().join("MUTATIONS.toml"),
+            r#"
+[[mutation]]
+id = "gap-branch"
+[[mutation.edit]]
+file = "spec.kayo"
+find = "ok:unsupported:t1"
+replace = "ok:unsupported:t9"
+
+[[mutation]]
+id = "done-branch"
+[[mutation.edit]]
+file = "spec.kayo"
+find = "ok:done(1)"
+replace = "ok:done(9)"
+"#,
+        )
+        .expect("write mutations");
+        let mut manifest = format!(
+            r#"
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "eval_src"
+
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
+kind = "native"
+
+[hillclimb]
+{settings}
+
+[[end]]
+class = "incomplete"
+prefix = "ok:unsupported:"
+incomplete = true
+"#
+        );
+        for (id, input, lines) in programs {
+            std::fs::write(dir.path().join(format!("{id}.txt")), input).expect("write case");
+            writeln!(
+                manifest,
+                "\n[[case]]\nid = \"{id}\"\nfile = \"{id}.txt\"\n{lines}"
+            )
+            .expect("write to string");
+        }
+        manifest.push_str(tail);
+        std::fs::write(dir.path().join("hillclimb.toml"), manifest).expect("write manifest");
+        let opts = AuditOptions {
+            legs: vec![CompareLeg::CoreEval, CompareLeg::Native],
+            mutation_cap: 0,
+            run_prove: false,
+            run_fuzz: false,
+            ..AuditOptions::default()
+        };
+        super::super::run_audit(&dir.path().join("hillclimb.toml"), &opts).expect("audit")
+    }
+
+    /// Gate failures other than the transform self-check and the disabled fuzzer, which do not
+    /// depend on case grades.
+    fn case_gate_failures(report: &AuditReport) -> Vec<&str> {
+        report
+            .gate_failures
+            .iter()
+            .map(String::as_str)
+            .filter(|f| !f.contains("__isolated_rule_probe") && !f.contains("--no-fuzz"))
+            .collect()
+    }
+
+    fn kind_of(report: &AuditReport, id: &str) -> CaseKind {
+        report
+            .cases
+            .iter()
+            .find(|c| c.id == id)
+            .expect("case")
+            .determination_kind()
+    }
+
+    const DONE: (&str, &str, &str) = ("done", "done", r#"expect = "ok:done(1)""#);
+    const BOUNDARY: (&str, &str, &str) =
+        ("boundary", "boundary", r#"expect = "ok:unsupported:b1""#);
+    const GAP_LINES: &str = "expect = \"ok:done(1)\"\ngap = \"ok:unsupported:t1\"";
+
+    #[test]
+    fn declared_gap_passes_the_gate_and_stays_visible_without_credit() {
+        let refused_gap = (
+            "refusal",
+            "gap",
+            "expect = \"refused:linear\"\ngap = \"ok:unsupported:t1\"",
+        );
+        let obligation = r#"
+[[obligation]]
+id = "refuse-linear"
+category = "refusals"
+refusals = ["linear"]
+
+[[obligation]]
+id = "gap-case"
+category = "cases"
+cases = ["gap"]
+"#;
+        let programs = [DONE, BOUNDARY, ("gap", "gap", GAP_LINES), refused_gap];
+        let report = audit_pinned("", &programs, obligation);
+        assert!(case_gate_failures(&report).is_empty(), "{:?}", report.gate_failures);
+        assert_eq!(kind_of(&report, "gap"), CaseKind::Gap);
+        assert_eq!(kind_of(&report, "boundary"), CaseKind::Holds);
+
+        let checks = report.axes.iter().find(|a| a.key == "checks").expect("checks");
+        assert_eq!((checks.passed, checks.gaps, checks.total), (2, 2, 4));
+        let legs = report
+            .axes
+            .iter()
+            .find(|a| a.key == "canonical-legs")
+            .expect("canonical legs");
+        assert_eq!(legs.failed, 0, "{:?}", report.subjects);
+        for leg in ["core-eval", "native"] {
+            let row = report.subjects.iter().find(|s| s.name == leg).expect("subject");
+            assert_eq!((row.runtime_holds, row.gaps, row.does_not_hold), (2, 2, 0), "{row:?}");
+        }
+        assert!(
+            report
+                .gaps
+                .iter()
+                .any(|g| g.severity == super::super::GapSeverity::Gap && g.id == "gap")
+        );
+        let next = super::super::render_next_text(&report, 50);
+        assert!(next.contains("[GAP] (checks) gap"), "{next}");
+
+        assert!(!report.coverage.runtime_refusal_codes.contains_key("linear"));
+        assert!(!report.coverage.static_refusal_codes.contains_key("linear"));
+        assert!(report.coverage.obligations.iter().all(|o| !o.reached));
+        let curated = report.curated_mutations.as_ref().expect("curated");
+        assert_eq!(curated.survived, ["gap-branch"]);
+        assert_eq!(curated.killed, 1);
+        let minimized = report.coverage.corpus_minimization.as_ref().expect("minimization");
+        assert_eq!(minimized.total_holding_cases, 2);
+
+        let strict = audit_pinned("fail_on_gaps = true", &programs, "");
+        assert!(!strict.gate_ok);
+        assert!(
+            case_gate_failures(&strict).iter().any(|f| f.contains("fail_on_gaps")),
+            "{:?}",
+            strict.gate_failures
+        );
+    }
+
+    #[test]
+    fn regressed_and_fixed_pins_fail_the_gate() {
+        let wrong = audit_pinned("", &[DONE, ("p", "wrong", GAP_LINES)], "");
+        assert_eq!(kind_of(&wrong, "p"), CaseKind::Failed);
+        assert_eq!(case_gate_failures(&wrong).len(), 1, "{:?}", wrong.gate_failures);
+
+        let other_ticket = "expect = \"ok:done(1)\"\ngap = \"ok:unsupported:t2\"";
+        let ticket = audit_pinned("", &[DONE, ("p", "gap", other_ticket)], "");
+        assert_eq!(kind_of(&ticket, "p"), CaseKind::Failed);
+
+        let waived = "expect = \"ok:done(1)\"\nwaive = \"upstream\"";
+        for (lines, message) in [
+            (GAP_LINES, "XPass: case declared gap now matches expect — remove gap pin"),
+            (waived, "XPass: waived case now matches expect — remove waive"),
+        ] {
+            let fixed = audit_pinned("", &[DONE, ("p", "done", lines)], "");
+            assert_eq!(kind_of(&fixed, "p"), CaseKind::XPass);
+            assert!(!fixed.gate_ok);
+            assert_eq!(case_gate_failures(&fixed), [format!("`p`: {message}")]);
+            let checks = fixed.axes.iter().find(|a| a.key == "checks").expect("checks");
+            assert_eq!((checks.passed, checks.failed, checks.total), (1, 1, 2));
+            assert!(fixed.gaps.iter().any(|g| g.id == "p" && g.summary.contains("XPass")));
+        }
+
+        let still_waived = audit_pinned("", &[DONE, ("p", "wrong", waived)], "");
+        assert_eq!(kind_of(&still_waived, "p"), CaseKind::Waived);
+        assert!(case_gate_failures(&still_waived).is_empty());
+    }
+
+    #[test]
+    fn properties_fail_closed_on_pinned_members_and_ratchet_their_waiver() {
+        let property = |cases: &str, waive: &str| {
+            format!(
+                "\n[[property]]\nname = \"same\"\nrelation = \"equivalent_outputs\"\ncases = {cases}\n{waive}\n"
+            )
+        };
+        let waive = "waive = \"pending t1\"";
+        let gaps = [DONE, ("g1", "gap", GAP_LINES), ("g2", "gap", GAP_LINES)];
+        let members = r#"["g1", "g2"]"#;
+
+        let closed = audit_pinned("", &gaps, &property(members, ""));
+        assert!(!closed.properties[0].holds && !closed.properties[0].waived);
+        assert!(closed.properties[0].failures[0].contains("member `g1` is Gap, not Holds"));
+        assert!(!case_gate_failures(&closed).is_empty());
+
+        let accepted = audit_pinned("", &gaps, &property(members, waive));
+        assert!(accepted.properties[0].waived && !accepted.properties[0].holds);
+        assert!(case_gate_failures(&accepted).is_empty(), "{:?}", accepted.gate_failures);
+        let axis = accepted.axes.iter().find(|a| a.key == "properties").expect("axis");
+        assert_eq!((axis.passed, axis.failed, axis.waived), (0, 0, 1));
+
+        let waived_case = "expect = \"ok:done(1)\"\nwaive = \"upstream\"";
+        let programs = [("w1", "wrong", waived_case), ("w2", "wrong", waived_case)];
+        let waived = audit_pinned("", &programs, &property(r#"["w1", "w2"]"#, ""));
+        assert!(waived.properties[0].failures[0].contains("member `w1` is Waived"));
+
+        let holding = [DONE, ("d2", "done", r#"expect = "ok:done(1)""#)];
+        let members = r#"["done", "d2"]"#;
+        assert!(audit_pinned("", &holding, &property(members, "")).properties[0].holds);
+        let stale = audit_pinned("", &holding, &property(members, waive));
+        assert!(stale.properties[0].xpass && !stale.properties[0].holds);
+        assert_eq!(
+            case_gate_failures(&stale),
+            ["Property `same`: XPass: waived property now holds — remove waive"]
+        );
+
+        let typo = audit_pinned("", &holding, &property(r#"["done", "missing"]"#, waive));
+        assert!(!typo.properties[0].waived, "a waiver does not excuse an unknown case");
+        assert!(!case_gate_failures(&typo).is_empty());
+    }
+
     #[test]
     fn failing_self_tests_fail_the_gate_when_every_leg_agrees() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4787,12 +5111,8 @@ refusals=["code"]"#,
 entry = "spec.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "a"
 file = "a.txt"
 expect = "ok:int(1)"

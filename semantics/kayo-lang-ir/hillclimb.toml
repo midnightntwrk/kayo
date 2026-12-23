@@ -2,11 +2,26 @@
 entry = "kayo.toml"
 driver = "source"
 eval = "eval_core_dump"
-legs = ["core-eval", "native", "symbolic", "kore-lean", "lean"]
 
-[oracle]
-kind = "expected"
+[[subject]]
+kind = "core-eval"
 jobs = 6
+
+[[subject]]
+kind = "native"
+
+[[subject]]
+kind = "symbolic"
+
+[[subject]]
+kind = "kore-lean"
+
+[[subject]]
+kind = "lean"
+
+[[subject]]
+kind = "expected"
+role = "oracle"
 
 [[projection]]
 name = "result"
@@ -29,612 +44,612 @@ laws = "all_proved"
 require_signed_off = false
 fail_on_bounds_warnings = false
 
-[[program]]
+[[case]]
 id = "01-wrapping-arith"
 file = "corpus/01-wrapping-arith.core"
 expect = "ok:tuple(int(13), tuple(tuple(int(4), tuple(int(254), int(144))), tuple(tuple(some(int(7)), none), int(0))))"
 
-[[program]]
+[[case]]
 id = "02-checked-euclid-div-rem"
 file = "corpus/02-checked-euclid-div-rem.core"
 expect = "ok:tuple(tuple(tuple(none, none), tuple(int(8), int(2))), tuple(tuple(tuple(int(-3), int(2)), tuple(tuple(int(-2), int(1)), tuple(int(3), int(2)))), tuple(tuple(tuple(int(-2), int(-1)), tuple(tuple(int(-2), int(1)), tuple(int(2), int(-1)))), tuple(tuple(none, some(int(0))), tuple(some(int(-3)), some(int(2)))))))"
 
-[[program]]
+[[case]]
 id = "03-adt-and-struct-update"
 file = "corpus/03-adt-and-struct-update.core"
 expect = "ok:tuple(int(35), int(36))"
 
-[[program]]
+[[case]]
 id = "04-patterns-nonlinear-or-at"
 file = "corpus/04-patterns-nonlinear-or-at.core"
 expect = "ok:tuple(tuple(bool(true), bool(false)), tuple(int(1), int(17)))"
 
-[[program]]
+[[case]]
 id = "05-try-option-result-fn"
 file = "corpus/05-try-option-result-fn.core"
 expect = "ok:tuple(tuple(ok(int(5)), err(str(\"underflow\"))), tuple(some(int(10)), none))"
 
-[[program]]
+[[case]]
 id = "06-decreases-recursion"
 file = "corpus/06-decreases-recursion.core"
 expect = "ok:tuple(int(1024), tuple(int(12), int(8)))"
 
-[[program]]
+[[case]]
 id = "07-collections-map-set-list"
 file = "corpus/07-collections-map-set-list.core"
 expect = "ok:tuple(some(int(99)), tuple(bool(true), int(140)))"
 
-[[program]]
+[[case]]
 id = "29-refuse-decreases-violation"
 file = "corpus/29-refuse-decreases-violation.core"
 expect = "refused:decreases-not-decreasing"
 
-[[program]]
+[[case]]
 id = "41-u256-arith-and-bytes"
 file = "corpus/41-u256-arith-and-bytes.core"
 expect = "ok:tuple(int(5), tuple(int(32), bytes([0, 0, 187])))"
 
-[[program]]
+[[case]]
 id = "42-i64-and-width-casts"
 file = "corpus/42-i64-and-width-casts.core"
 expect = "ok:tuple(int(15), tuple(int(1307), int(1307)))"
 
-[[program]]
+[[case]]
 id = "43-collections-extended-and-patterns"
 file = "corpus/43-collections-extended-and-patterns.core"
 expect = "ok:tuple(struct(Pair{x: int(60), y: int(42)}), tuple(list([int(7), int(61)]), int(77)))"
 
-[[program]]
+[[case]]
 id = "45-fn-requires-and-checked-widths"
 file = "corpus/45-fn-requires-and-checked-widths.core"
 expect = "ok:tuple(int(110), tuple(int(45), int(50)))"
 
-[[program]]
+[[case]]
 id = "61-refuse-u64-overflow"
 file = "corpus/61-refuse-u64-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "62-refuse-i64-overflow"
 file = "corpus/62-refuse-i64-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "100-str-and-u256-stdlib"
 file = "corpus/100-str-and-u256-stdlib.core"
 expect = "ok:tuple(tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello\")), tuple(none, tuple(str(\"llo_k\"), tuple(some(int(104)), tuple(none, str(\"a\\nb\\tc\\\"\\\\\")))))))), tuple(list([str(\"255\"), str(\"1024\"), str(\"70000\"), str(\"9000000000\"), str(\"-42\"), str(\"-12345\")]), tuple(some(int(255)), tuple(some(int(4096)), tuple(none, tuple(none, tuple(none, tuple(str(\"255\"), tuple(str(\"00000000000000000000000000000000000000000000000000000000000000ff\"), str(\"0000000000000000000000000000000000000000000000000000000000000000\"))))))))))"
 
-[[program]]
+[[case]]
 id = "106-match-exhaustive-structural"
 file = "corpus/106-match-exhaustive-structural.core"
 expect = "ok:tuple(tuple(int(0), int(9)), tuple(tuple(int(2), int(5)), tuple(tuple(int(5), int(8)), bool(false))))"
 
-[[program]]
+[[case]]
 id = "107-match-var-shadow-binds"
 file = "corpus/107-match-var-shadow-binds.core"
 expect = "ok:int(2)"
 
-[[program]]
+[[case]]
 id = "108-u256-checked-saturating-div"
 file = "corpus/108-u256-checked-saturating-div.core"
 expect = "ok:tuple(tuple(none, tuple(none, tuple(some(int(12)), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(none, tuple(none, tuple(int(14), int(2)))))))))), tuple(int(1), tuple(int(1), tuple(int(18446744073709551615), none))))"
 
-[[program]]
+[[case]]
 id = "109-refuse-u256-add-overflow"
 file = "corpus/109-refuse-u256-add-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "110-u256-narrow-eq-shift"
 file = "corpus/110-u256-narrow-eq-shift.core"
 expect = "ok:tuple(int(44), tuple(bool(false), int(0)))"
 
-[[program]]
+[[case]]
 id = "111-refuse-i64-div-overflow"
 file = "corpus/111-refuse-i64-div-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "112-refuse-u64-mul-overflow"
 file = "corpus/112-refuse-u64-mul-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "113-nary-tuples-and-pub"
 file = "corpus/113-nary-tuples-and-pub.core"
 expect = "ok:tuple(tuple(int(7), tuple(bool(false), str(\"line\"))), tuple(tuple(str(\"line\"), tuple(int(7), bool(false))), tuple(int(1), int(9))))"
 
-[[program]]
+[[case]]
 id = "114-nary-tuple-indexing"
 file = "corpus/114-nary-tuple-indexing.core"
 expect = "ok:tuple(int(11), tuple(bool(false), tuple(str(\"ok\"), int(9))))"
 
-[[program]]
+[[case]]
 id = "120-refuse-div-by-zero"
 file = "corpus/120-refuse-div-by-zero.core"
 expect = "refused:div-by-zero"
 
-[[program]]
+[[case]]
 id = "121-refuse-rem-by-zero"
 file = "corpus/121-refuse-rem-by-zero.core"
 expect = "refused:div-by-zero"
 
-[[program]]
+[[case]]
 id = "122-refuse-u256-div-by-zero"
 file = "corpus/122-refuse-u256-div-by-zero.core"
 expect = "refused:div-by-zero"
 
-[[program]]
+[[case]]
 id = "128-exact-integers"
 file = "corpus/128-exact-integers.core"
 expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639936), tuple(int(7), int(115792089237316195423570985008687907853269984665640564039457584007913129639929)))"
 
-[[program]]
+[[case]]
 id = "129-widths-bytes-wide-calls"
 file = "corpus/129-widths-bytes-wide-calls.core"
 expect = "ok:tuple(tuple(int(247), tuple(list([int(7), int(61)]), bytes([0, 0, 187]))), tuple(tuple(int(1), int(0)), tuple(int(0), tuple(int(18446744073709551615), tuple(tuple(none, int(9223372036854775807)), tuple(int(13), tuple(int(170141183460469231731687303715884105728), int(170141183460469231731687303715884105728))))))))"
 
-[[program]]
+[[case]]
 id = "133-refuse-wide-fn-overflow"
 file = "corpus/133-refuse-wide-fn-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "137-refuse-let-pattern-mismatch"
 file = "corpus/137-refuse-let-pattern-mismatch.core"
 expect = "refused:let-pattern-mismatch"
 
-[[program]]
+[[case]]
 id = "138-refuse-let-pattern-mismatch"
 file = "corpus/138-refuse-let-pattern-mismatch.core"
 expect = "refused:let-pattern-mismatch"
 
-[[program]]
+[[case]]
 id = "bit-pattern"
 file = "corpus/bit-pattern.core"
 expect = "ok:tuple(int(11), int(0))"
 
-[[program]]
+[[case]]
 id = "bits-wide-widths"
 file = "corpus/bits-wide-widths.core"
 expect = "ok:tuple(int(5), tuple(int(9), tuple(int(7), int(5))))"
 
-[[program]]
+[[case]]
 id = "operations"
 file = "corpus/operations.core"
 expect = "ok:tuple(unit, tuple(int(2), tuple(bool(true), tuple(map({int(1) => int(20), int(3) => int(10)}), tuple(set({int(1), int(3)}), tuple(bool(false), tuple(list([tuple(int(1), int(20)), tuple(int(3), int(10))]), tuple(int(2), tuple(some(int(1)), tuple(some(int(3)), str(\"ab\")))))))))))"
 
-[[program]]
+[[case]]
 id = "ordered-keys"
 file = "corpus/ordered-keys.core"
 expect = "ok:tuple(list([tuple(some(int(2)), int(3)), tuple(none, int(7))]), tuple(map({some(int(2)) => int(3), none => int(7)}), tuple(set({ok(int(8)), err(str(\"no\"))}), tuple(set({int(2), int(10)}), tuple(set({str(\"a\"), str(\"z\")}), tuple(set({bytes([20]), bytes([100])}), tuple(map({tuple(int(3), int(1)) => bool(false), tuple(int(3), int(2)) => bool(true)}), set({list([int(1), int(2)]), list([int(1), int(3)])}))))))))"
 
-[[program]]
+[[case]]
 id = "record-order"
 file = "corpus/record-order.core"
 expect = "ok:set({struct(Key{n: int(2)}), struct(Key{n: int(10)})})"
 
-[[program]]
+[[case]]
 id = "shadow"
 file = "corpus/shadow.core"
 expect = "ok:tuple(int(9), tuple(int(14), int(16)))"
 
-[[program]]
+[[case]]
 id = "underflow"
 file = "corpus/underflow.core"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "values"
 file = "corpus/values.core"
 expect = "ok:tuple(ctor(Value::Empty), tuple(ctor(Value::Scalar(int(-1))), tuple(ctor_struct(Value::Record{a: int(2), z: str(\"a\\t\\\"b\\\"\\n\")}), tuple(int(-2), tuple(int(-3), tuple(int(-4), tuple(int(-1), tuple(int(18446744073709551615), bool(false)))))))))"
 
-[[program]]
+[[case]]
 id = "neg-u256-0"
 file = "corpus/neg-u256-0.core"
 expect = "refused:neg-non-int"
 
-[[program]]
+[[case]]
 id = "neg-u256-1"
 file = "corpus/neg-u256-1.core"
 expect = "refused:neg-non-int"
 
-[[program]]
+[[case]]
 id = "156-numeric-keys"
 file = "corpus/156-numeric-keys.core"
 expect = "ok:tuple(some(int(3)), tuple(map({int(2) => int(4)}), tuple(bool(true), set({int(2)}))))"
 
-[[program]]
+[[case]]
 id = "160-composite-keys"
 file = "corpus/160-composite-keys.core"
 expect = "ok:tuple(set({list([int(2)])}), tuple(set({tuple(int(2), bool(true))}), tuple(set({some(int(2))}), tuple(some(int(3)), some(int(3))))))"
 
-[[program]]
+[[case]]
 id = "161-refuse-let-overflow"
 file = "corpus/161-refuse-let-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "162-refuse-let-underflow"
 file = "corpus/162-refuse-let-underflow.core"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "163-refuse-branch-overflow"
 file = "corpus/163-refuse-branch-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "165-nested-keys"
 file = "corpus/165-nested-keys.core"
 expect = "ok:tuple(some(int(3)), some(int(3)))"
 
-[[program]]
+[[case]]
 id = "166-let-scope"
 file = "corpus/166-let-scope.core"
 expect = "ok:int(3)"
 
-[[program]]
+[[case]]
 id = "167-generic-ctor-and-struct-literals"
 file = "corpus/167-generic-ctor-and-struct-literals.core"
 expect = "ok:tuple(int(3), tuple(bool(true), tuple(bool(true), tuple(int(255), tuple(int(256), bool(true))))))"
 
-[[program]]
+[[case]]
 id = "choice"
 file = "corpus/choice.core"
 expect = "refused:unconstrained"
 
-[[program]]
+[[case]]
 id = "158-refuse-negative-measure"
 file = "corpus/158-refuse-negative-measure.core"
 expect = "refused:decreases-negative"
 
-[[program]]
+[[case]]
 id = "fold-order"
 file = "corpus/fold-order.core"
 expect = "ok:int(12)"
 
-[[program]]
+[[case]]
 id = "absent-key"
 file = "corpus/absent-key.core"
 expect = "ok:bool(false)"
 
-[[program]]
+[[case]]
 id = "short-circuit-or"
 file = "corpus/short-circuit-or.core"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "bit-widths"
 file = "corpus/bit-widths.core"
 expect = "ok:tuple(int(-4), tuple(int(2), int(0)))"
 
-[[program]]
+[[case]]
 id = "168-refuse-negative-measure-expression"
 file = "corpus/168-refuse-negative-measure-expression.core"
 expect = "refused:decreases-negative"
 
-[[program]]
+[[case]]
 id = "170-i64-checked-saturating-limits"
 file = "corpus/170-i64-checked-saturating-limits.core"
 expect = "ok:tuple(tuple(none, int(-9223372036854775808)), tuple(none, int(9223372036854775807)))"
 
-[[program]]
+[[case]]
 id = "172-exact-add-one"
 file = "corpus/172-exact-add-one.core"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "173-exact-negate-min"
 file = "corpus/173-exact-negate-min.core"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "176-refuse-i64-sub-overflow"
 file = "corpus/176-refuse-i64-sub-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "177-exact-sub-negative"
 file = "corpus/177-exact-sub-negative.core"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "178-exact-add-negative"
 file = "corpus/178-exact-add-negative.core"
 expect = "ok:int(-170141183460469231731687303715884105729)"
 
-[[program]]
+[[case]]
 id = "179-exact-multiply-negative"
 file = "corpus/179-exact-multiply-negative.core"
 expect = "ok:int(-340282366920938463463374607431768211454)"
 
-[[program]]
+[[case]]
 id = "180-refuse-u8-sub-underflow"
 file = "corpus/180-refuse-u8-sub-underflow.core"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "181-refuse-i64-mul-underflow"
 file = "corpus/181-refuse-i64-mul-underflow.core"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "182-refuse-u16-add-overflow"
 file = "corpus/182-refuse-u16-add-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "183-refuse-u32-sub-underflow"
 file = "corpus/183-refuse-u32-sub-underflow.core"
 expect = "refused:int-underflow"
 
-[[program]]
+[[case]]
 id = "184-refuse-u64-mul-overflow"
 file = "corpus/184-refuse-u64-mul-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "185-refuse-i64-min-div"
 file = "corpus/185-refuse-i64-min-div.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "186-exact-negate-sub"
 file = "corpus/186-exact-negate-sub.core"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "187-exact-negate-literal"
 file = "corpus/187-exact-negate-literal.core"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "188-product-max-negative"
 file = "corpus/188-product-max-negative.core"
 expect = "ok:int(-340282366920938463463374607431768211454)"
 
-[[program]]
+[[case]]
 id = "189-product-mixed-i64"
 file = "corpus/189-product-mixed-i64.core"
 expect = "ok:int(-340282366920938463463374607431768211454)"
 
-[[program]]
+[[case]]
 id = "190-product-min-boundary"
 file = "corpus/190-product-min-boundary.core"
 expect = "ok:int(-170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "191-product-min-identity"
 file = "corpus/191-product-min-identity.core"
 expect = "ok:int(-170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "192-product-min-negate"
 file = "corpus/192-product-min-negate.core"
 expect = "ok:int(170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "193-product-min-double"
 file = "corpus/193-product-min-double.core"
 expect = "ok:int(-340282366920938463463374607431768211456)"
 
-[[program]]
+[[case]]
 id = "194-product-min-zero"
 file = "corpus/194-product-min-zero.core"
 expect = "ok:int(0)"
 
-[[program]]
+[[case]]
 id = "195-product-max-double"
 file = "corpus/195-product-max-double.core"
 expect = "ok:int(340282366920938463463374607431768211454)"
 
-[[program]]
+[[case]]
 id = "196-product-negative-double"
 file = "corpus/196-product-negative-double.core"
 expect = "ok:int(-170141183460469231731687303715884105728)"
 
-[[program]]
+[[case]]
 id = "203-u256-from-negative"
 file = "corpus/203-u256-from-negative.core"
 expect = "ok:int(115792089237316195423570985008687907853269984665640564039457584007913129639935)"
 
-[[program]]
+[[case]]
 id = "205-wide-positive"
 file = "corpus/205-wide-positive.core"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "206-wide-negative"
 file = "corpus/206-wide-negative.core"
 expect = "ok:int(-170141183460469231731687303715884105729)"
 
-[[program]]
+[[case]]
 id = "209-numeric-map-u256"
 file = "corpus/209-numeric-map-u256.core"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "210-numeric-map-u8"
 file = "corpus/210-numeric-map-u8.core"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "211-numeric-nested-map"
 file = "corpus/211-numeric-nested-map.core"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "212-mixed-comparisons"
 file = "corpus/212-mixed-comparisons.core"
 expect = "ok:bool(true)"
 
-[[program]]
+[[case]]
 id = "213-fixed-shifts"
 file = "corpus/213-fixed-shifts.core"
 expect = "ok:tuple(int(0), tuple(int(0), int(-2)))"
 
-[[program]]
+[[case]]
 id = "214-exact-division"
 file = "corpus/214-exact-division.core"
 expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(-2), tuple(int(-1), int(-1))))"
 
-[[program]]
+[[case]]
 id = "215-contextual-shift"
 file = "corpus/215-contextual-shift.core"
 expect = "ok:int(0)"
 
-[[program]]
+[[case]]
 id = "216-refuse-contextual-sum"
 file = "corpus/216-refuse-contextual-sum.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "217-refuse-map-entry-overflow"
 file = "corpus/217-refuse-map-entry-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "218-refuse-map-get-or-overflow"
 file = "corpus/218-refuse-map-get-or-overflow.core"
 expect = "refused:int-overflow"
 
-[[program]]
+[[case]]
 id = "299-at-and-bits-repeat-equality"
 file = "corpus/299-at-and-bits-repeat-equality.core"
 expect = "ok:tuple(tuple(bool(false), bool(true)), tuple(bool(false), bool(true)))"
 
-[[program]]
+[[case]]
 id = "float-builtins"
 file = "corpus/float-builtins.core"
 expect = "ok:tuple(list([f32(0x3f800000), f32(0xbf800000), f32(0x40000000), f32(0x40400000), f32(0x40400000), f32(0x40800000), f32(0x40000000), f32(0x00000000), f32(0x40000000), f32(0x40800000)]), tuple(list([bool(false), bool(false), bool(true), bool(true), bool(true), bool(true), bool(true)]), tuple(set({f32(0x3f800000), f32(0x40000000)}), tuple(f64(0x4000000000000000), tuple(int(1065353216), bool(true))))))"
 
-[[program]]
+[[case]]
 id = "fixed-width-builtins"
 file = "corpus/fixed-width-builtins.core"
 expect = "ok:tuple(list([int(4), int(2), int(2), int(96), int(129), int(3), int(0), int(192), int(255), int(255)]), tuple(list([bool(true), bool(true), bool(true), bool(true)]), tuple(none, some(int(0)))))"
 
-[[program]]
+[[case]]
 id = "fmt-core-dump-spacing-in"
 file = "corpus/fmt/core-dump-spacing.in.core"
 expect = "ok:int(8)"
 
-[[program]]
+[[case]]
 id = "fmt-core-dump-spacing-out"
 file = "corpus/fmt/core-dump-spacing.out.core"
 expect = "ok:int(8)"
 
-[[program]]
+[[case]]
 id = "empty-program-no-tests"
 file = "corpus/empty-program-no-tests.core"
 expect = "ok:unit"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-missing-var"
 file = "syntax-refusals/syntax-refusal-missing-var.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-unclosed-paren"
 file = "syntax-refusals/syntax-refusal-unclosed-paren.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-header"
 file = "syntax-refusals/syntax-refusal-bad-header.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-unterminated-str"
 file = "syntax-refusals/syntax-refusal-unterminated-str.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-struct"
 file = "syntax-refusals/syntax-refusal-bad-struct.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-field-ty"
 file = "syntax-refusals/syntax-refusal-bad-field-ty.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-const"
 file = "syntax-refusals/syntax-refusal-bad-const.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-fn"
 file = "syntax-refusals/syntax-refusal-bad-fn.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-param"
 file = "syntax-refusals/syntax-refusal-bad-param.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-test"
 file = "syntax-refusals/syntax-refusal-bad-test.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-ty"
 file = "syntax-refusals/syntax-refusal-bad-ty.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-expr"
 file = "syntax-refusals/syntax-refusal-bad-expr.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-pat"
 file = "syntax-refusals/syntax-refusal-bad-pat.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-bitpart"
 file = "syntax-refusals/syntax-refusal-bad-bitpart.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-builtin"
 file = "syntax-refusals/syntax-refusal-bad-builtin.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-field-expr"
 file = "syntax-refusals/syntax-refusal-bad-field-expr.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-field-pat"
 file = "syntax-refusals/syntax-refusal-bad-field-pat.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "syntax-refusal-bad-variant"
 file = "syntax-refusals/syntax-refusal-bad-variant.core"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "pattern-slots"
 file = "corpus/pattern-slots.core"
 expect = "ok:int(18)"
 
-[[program]]
+[[case]]
 id = "float-operators"
 file = "corpus/float-operators.core"
 expect = "ok:tuple(list([f32(0x41180000), f32(0x40b00000), f32(0x41700000), f32(0x40700000), f32(0xbf000000)]), list([f64(0x4023000000000000), f64(0x4016000000000000), f64(0x402e000000000000), f64(0x400e000000000000), f64(0xbfe0000000000000)]))"
 
-[[program]]
+[[case]]
 id = "variant-record-order"
 file = "corpus/variant-record-order.core"
 expect = "ok:tuple(set({ctor_struct(Shape::Line{a: int(1), z: int(9)}), ctor_struct(Shape::Line{a: int(2), z: int(3)}), ctor_struct(Shape::Point{a: int(9), z: int(1)}), ctor_struct(Shape::Point{a: int(3), z: int(2)})}), set({ctor_struct(Other::Point{a: int(1), z: int(9)}), ctor_struct(Other::Point{a: int(2), z: int(3)})}))"
 
-[[program]]
+[[case]]
 id = "undeclared-record-order"
 file = "corpus/undeclared-record-order.core"
 expect = "ok:set({struct(P{a: int(1), b: int(9)}), struct(P{a: int(2), b: int(3)})})"

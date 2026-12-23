@@ -4,54 +4,11 @@
 use super::grammar_analysis::GrammarClassRequirement;
 use super::review::CaseReviewStatus;
 use super::{
-    AuditReport, AxisScore, CaseAuditEntry, CuratedMutationSummary, EffectiveExecutionPlan,
+    AuditReport, AxisScore, CaseAuditEntry, CaseKind, CuratedMutationSummary, EffectiveExecutionPlan,
     FlowAuditMetadata, FlowPropertyResult, GapItem, GapSeverity, LegCellStatus, LegHeader,
     LegRunStatus, ProofAuditSummary, SpecCoverageReport, SubjectRow,
 };
 use crate::lang::hillclimb::MutationKillReport;
-
-/// Mutually exclusive determination of one corpus case for the checks axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CaseDetermination {
-    /// Parity holds and no non-oracle leg ran.
-    Skipped,
-    /// Parity fails with at least one `Error`/`Disagree` leg, or with no `Incomplete` leg.
-    Failed,
-    /// Parity fails only through `Incomplete` legs.
-    Incomplete,
-    /// Parity holds through an explicit manifest waiver.
-    Waived,
-    /// Parity holds and at least one non-oracle leg ran.
-    Holds,
-}
-
-impl CaseDetermination {
-    pub(super) fn of(case: &CaseAuditEntry) -> Self {
-        if case.parity_ok {
-            if case.outcome_kind == "waived" {
-                return Self::Waived;
-            }
-            let ran = case.legs.iter().any(|(name, cell)| {
-                !name.starts_with("oracle:")
-                    && !matches!(cell.status, LegCellStatus::NotRun | LegCellStatus::NotApplicable)
-            });
-            return if ran { Self::Holds } else { Self::Skipped };
-        }
-        let failed = case
-            .legs
-            .values()
-            .any(|l| matches!(l.status, LegCellStatus::Error | LegCellStatus::Disagree));
-        let incomplete = case
-            .legs
-            .values()
-            .any(|l| l.status == LegCellStatus::Incomplete);
-        if incomplete && !failed {
-            Self::Incomplete
-        } else {
-            Self::Failed
-        }
-    }
-}
 
 /// Disjoint per-determination counts whose sum is the corpus length.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,6 +17,8 @@ pub(super) struct CaseTally {
     pub failed: usize,
     pub incomplete: usize,
     pub waived: usize,
+    pub gaps: usize,
+    pub xpass: usize,
     pub holds: usize,
 }
 
@@ -67,12 +26,14 @@ impl CaseTally {
     pub(super) fn of(cases: &[CaseAuditEntry]) -> Self {
         let mut t = Self::default();
         for case in cases {
-            match CaseDetermination::of(case) {
-                CaseDetermination::Skipped => t.skipped += 1,
-                CaseDetermination::Failed => t.failed += 1,
-                CaseDetermination::Incomplete => t.incomplete += 1,
-                CaseDetermination::Waived => t.waived += 1,
-                CaseDetermination::Holds => t.holds += 1,
+            match case.determination_kind() {
+                CaseKind::Skipped => t.skipped += 1,
+                CaseKind::Failed => t.failed += 1,
+                CaseKind::Incomplete => t.incomplete += 1,
+                CaseKind::Waived => t.waived += 1,
+                CaseKind::Gap => t.gaps += 1,
+                CaseKind::XPass => t.xpass += 1,
+                CaseKind::Holds => t.holds += 1,
             }
         }
         t
@@ -125,25 +86,56 @@ pub(super) fn finalize_audit_report(
         format!("Subject Checks (projection: {projection_label})"),
         skipped == 0 || p_inc > 0,
         p_holds,
-        p_dnh,
+        p_dnh + tally.xpass,
         p_waived,
         p_inc + skipped,
         "all-cases",
-    ));
+    )
+    .with_gaps(tally.gaps));
     if p_dnh > 0 || p_inc > 0 {
         soundness_failures.push(format!(
             "Check determination failure: {p_dnh} DoesNotHold, {p_inc} Inconclusive"
         ));
-        for c in corpus.iter().filter(|c| !c.parity_ok) {
-            gaps.push(GapItem {
-                severity: GapSeverity::Soundness,
-                axis: "checks".to_owned(),
-                id: c.id.clone(),
-                file: Some(c.path.clone()),
-                summary: format!("DoesNotHold on `{}` ({})", c.id, c.outcome_summary),
-                action: format!("Inspect failing subject(s) on `{}`", c.path),
-            });
-        }
+    }
+    if flow_meta.audit.fail_on_gaps && tally.gaps > 0 {
+        soundness_failures.push(format!(
+            "{} case(s) still at their declared gap (`fail_on_gaps = true`)",
+            tally.gaps
+        ));
+    }
+    for c in corpus {
+        let (severity, summary, action) = match c.determination_kind() {
+            CaseKind::Failed | CaseKind::Incomplete => (
+                GapSeverity::Soundness,
+                format!("DoesNotHold on `{}` ({})", c.id, c.outcome_summary),
+                format!("Inspect failing subject(s) on `{}`", c.path),
+            ),
+            CaseKind::XPass => {
+                soundness_failures.push(format!("`{}`: {}", c.id, c.outcome_summary));
+                (
+                    GapSeverity::Soundness,
+                    format!("Stale pin on `{}` ({})", c.id, c.outcome_summary),
+                    format!(
+                        "Remove the stale `gap` or `waive` of `[[case]]` `{}` in `{target}`",
+                        c.id
+                    ),
+                )
+            }
+            CaseKind::Gap => (
+                GapSeverity::Gap,
+                format!("Unimplemented behavior on `{}` ({})", c.id, c.outcome_summary),
+                format!("Implement the behavior `{}` expects, then remove its `gap`", c.id),
+            ),
+            CaseKind::Skipped | CaseKind::Waived | CaseKind::Holds => continue,
+        };
+        gaps.push(GapItem {
+            severity,
+            axis: "checks".to_owned(),
+            id: c.id.clone(),
+            file: Some(c.path.clone()),
+            summary,
+            action,
+        });
     }
 
     let canonical_legs = canonical_summary(&subjects, &mut axes, &mut gaps);
@@ -160,7 +152,8 @@ pub(super) fn finalize_audit_report(
             0,
             row.inconclusive,
             "all-cases",
-        ));
+        )
+        .with_gaps(row.gaps));
     }
     let object: Vec<_> = subjects
         .iter()
@@ -615,8 +608,9 @@ pub(super) fn finalize_audit_report(
 
     // --- Section 1b: User-Declared Metamorphic Properties (`[[property]]` in FLOW.toml) ---
     if !properties.is_empty() {
-        let prop_fail = properties.iter().filter(|p| !p.holds).count();
-        let prop_holds = properties.len().saturating_sub(prop_fail);
+        let prop_holds = properties.iter().filter(|p| p.holds).count();
+        let prop_waived = properties.iter().filter(|p| p.waived).count();
+        let prop_fail = properties.len() - prop_holds - prop_waived;
         axes.push(AxisScore::build(
             "checks",
             "properties",
@@ -624,25 +618,37 @@ pub(super) fn finalize_audit_report(
             true,
             prop_holds,
             prop_fail,
-            0,
+            prop_waived,
             0,
             "all-cases",
         ));
         for p in &properties {
-            if !p.holds {
-                soundness_failures.push(format!(
-                    "Property `{}` DoesNotHold ({} witness(es))",
-                    p.name,
-                    p.failures.len()
-                ));
+            if !p.holds && !p.waived {
+                soundness_failures.push(if p.xpass {
+                    format!("Property `{}`: {}", p.name, p.failures.join("; "))
+                } else {
+                    format!(
+                        "Property `{}` DoesNotHold ({} witness(es))",
+                        p.name,
+                        p.failures.len()
+                    )
+                });
                 for f in &p.failures {
                     gaps.push(GapItem {
                         severity: GapSeverity::Soundness,
                         axis: "properties".to_owned(),
                         id: p.name.clone(),
                         file: Some(target.clone()),
-                        summary: format!("Property `{}` DoesNotHold: {f}", p.name),
-                        action: "Inspect participating cases in hillclimb.toml".to_owned(),
+                        summary: if p.xpass {
+                            format!("Property `{}`: {f}", p.name)
+                        } else {
+                            format!("Property `{}` DoesNotHold: {f}", p.name)
+                        },
+                        action: if p.xpass {
+                            format!("Remove the stale `waive` of `[[property]]` `{}`", p.name)
+                        } else {
+                            "Inspect participating cases in hillclimb.toml".to_owned()
+                        },
                     });
                 }
             }
@@ -997,7 +1003,8 @@ pub(super) fn finalize_audit_report(
             }),
             CaseReviewStatus::Approved
             | CaseReviewStatus::FormattingOnly
-            | CaseReviewStatus::Waived => {}
+            | CaseReviewStatus::Waived
+            | CaseReviewStatus::NotTracked => {}
         }
     }
 
@@ -1127,7 +1134,10 @@ fn self_test_axis(
     for case in self_tests {
         for (name, cell) in &case.legs {
             let severity = match cell.status {
-                LegCellStatus::Disagree | LegCellStatus::Error | LegCellStatus::Incomplete => {
+                LegCellStatus::Disagree
+                | LegCellStatus::Error
+                | LegCellStatus::Incomplete
+                | LegCellStatus::Gap => {
                     failed += 1;
                     soundness_failures.push(format!("Self-test `{}` failed on `{name}`", case.id));
                     GapSeverity::Soundness
@@ -1178,7 +1188,11 @@ fn canonical_summary(
     let mut skipped = 0;
     let legs: Vec<_> = subjects
         .iter()
-        .take(crate::lang::compare::CompareLeg::CANONICAL.len())
+        .filter(|row| {
+            crate::lang::compare::CompareLeg::CANONICAL
+                .iter()
+                .any(|leg| leg.as_str() == row.name)
+        })
         .map(|row| {
             let not_run_reason = match &row.run_status {
                 LegRunStatus::NotRun(reason) => {
@@ -1227,9 +1241,9 @@ fn canonical_summary(
 
 #[cfg(test)]
 mod tests {
-    use super::{CaseDetermination, CaseTally, self_test_axis};
+    use super::{CaseTally, self_test_axis};
     use crate::lang::audit::review::{ReviewLedger, reconcile_case};
-    use crate::lang::audit::{AxisStatus, CaseAuditEntry, GapSeverity, LegCell, LegCellStatus};
+    use crate::lang::audit::{AxisStatus, CaseAuditEntry, CaseKind, GapSeverity, LegCell, LegCellStatus};
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -1318,24 +1332,35 @@ mod tests {
                 ],
             ),
             case("incomplete", "error", false, &[("lean", LegCellStatus::Incomplete)]),
+            case("gap", "gap", true, &[("core-eval", LegCellStatus::Gap)]),
+            case("gap-object-fail", "gap", false, &[("object:native", LegCellStatus::Error)]),
+            case("xpass", "xpass", false, &[("core-eval", LegCellStatus::Agree)]),
             case("skipped", "finished", true, &[("core-eval", LegCellStatus::NotRun)]),
             case("failed-no-legs", "error", false, &[]),
         ];
-        assert_eq!(CaseDetermination::of(&cases[2]), CaseDetermination::Failed);
+        assert_eq!(cases[2].determination_kind(), CaseKind::Failed);
         let t = CaseTally::of(&cases);
         assert_eq!(
             t,
             CaseTally {
                 skipped: 1,
-                failed: 2,
+                failed: 3,
                 incomplete: 1,
                 waived: 1,
+                gaps: 1,
+                xpass: 1,
                 holds: 1,
             }
         );
         assert_eq!(
-            t.skipped + t.failed + t.incomplete + t.waived + t.holds,
+            t.skipped + t.failed + t.incomplete + t.waived + t.gaps + t.xpass + t.holds,
             cases.len()
         );
+        let eligible: Vec<_> = cases
+            .iter()
+            .filter(|c| c.is_credit_eligible())
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(eligible, ["holds"]);
     }
 }

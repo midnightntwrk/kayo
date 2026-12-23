@@ -27,5 +27,9 @@ kayo hillclimb semantics/kayo-regex
 bash semantics/kayo-regex/lean/generate.sh && (cd semantics/kayo-regex/lean && lake build)
 ```
 
-## Pending Cross-Project Import Follow-Up
-> **TODO (Cross-Project Imports):** Once cross-project `kayo.toml` package imports land, replace the inline `enum Re` + Antimirov matcher in `semantics/kayo-lang/spec/eval_base.kayo` with `import kayo_regex::{re_parse, re_matches_exact, re_is_valid_token_regex};` so `semantics/kayo-regex/` is the sole executable Kayo source of truth.
+## Cross-Project Composition
+`semantics/kayo-lang/spec/kayo.toml` depends directly on `kayo-regex = { path = "../../kayo-regex" }`:
+- `semantics/kayo-lang/spec/check.kayo` imports `kayo_regex::regex::{re_is_valid_token_regex};`, and
+- `semantics/kayo-lang/spec/eval_base.kayo` imports `kayo_regex::regex::{Re, re_compile, re_matches_compiled, re_matches_exact, re_longest_prefix_at};`.
+
+`semantics/kayo-regex/` is the sole executable Kayo source of truth for the portable token-regex dialect.

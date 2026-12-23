@@ -226,7 +226,7 @@ mod tests {
         let manifest = dir.path().join("FLOW.toml");
         std::fs::write(
             &manifest,
-            "[spec]\nentry = \"missing.kayo\"\ndriver = \"evm\"\n\n[[program]]\nid = \"v1\"\nfile = \"v1.json\"\n",
+            "[spec]\nentry = \"missing.kayo\"\ndriver = \"evm\"\n\n[[case]]\nid = \"v1\"\nfile = \"v1.json\"\n",
         )
         .expect("write FLOW.toml");
         let Err(err) = crate::lang::flow::prepare_kayo_flow(&manifest, None) else {

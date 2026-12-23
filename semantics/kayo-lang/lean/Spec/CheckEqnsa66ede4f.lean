@@ -2,6 +2,7 @@ module
 public import Spec.Check
 public import Spec.EvalBaseEqns
 public import Spec.HelpersEqns
+public import Spec.KayoRegexRegexEqns
 public import Spec.CheckEqns593f3d74
 public import Spec.CheckEqnscaabce51
 public import Spec.CheckEqns16936745
