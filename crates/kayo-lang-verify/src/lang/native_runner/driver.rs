@@ -39,7 +39,7 @@ macro_rules! decimal {
     )*};
 }
 
-decimal!(u8, u16, u32, u64, i64, spec::KayoInt);
+decimal!(u8, u16, u32, u64, i64, usize, spec::KayoInt);
 
 impl Decode for spec::KayoU256 {
     fn decode(value: &Arg) -> Option<Self> {
@@ -167,27 +167,48 @@ fn quote(s: &str) -> String {
 
 const INVALID: &str = r#"{"kind":"error","message":"invalid native runner request"}"#;
 
+const LIMITS_TAG: &str = "__limits";
+
 fn evaluate(call: &Arg) -> String {
+    evaluate_call(call).unwrap_or_else(|| INVALID.into())
+}
+
+fn evaluate_call(call: &Arg) -> Option<String> {
     let Arg::Array(items) = call else {
-        return INVALID.into();
+        return None;
     };
-    let [entry, args @ ..] = items.as_slice() else {
-        return INVALID.into();
+    let (hooks, call) = match items.as_slice() {
+        [Arg::Text(tag), rest @ ..] if tag == LIMITS_TAG => {
+            let [fuel, depth, steps, call @ ..] = rest else {
+                return None;
+            };
+            let hooks = spec::__KayoHooks::__evaluation_with_limits(
+                Decode::decode(fuel)?,
+                Decode::decode(depth)?,
+                Decode::decode(steps)?,
+            );
+            (hooks, call)
+        }
+        call => (spec::__KayoHooks::__evaluation(), call),
     };
-    let Some(name) = String::decode(entry) else {
-        return INVALID.into();
+    let [Arg::Text(name), args @ ..] = call else {
+        return None;
     };
-    match dispatch(&name, args) {
-        Some(Ok(value)) => format!(r#"{{"kind":"finished","value":{}}}"#, quote(&value)),
-        Some(Err(code)) => match code.strip_prefix("__kayo_incomplete:") {
-            Some(reason) => format!(r#"{{"kind":"incomplete","reason":{}}}"#, quote(reason)),
-            None => format!(
-                r#"{{"kind":"refused","code":{},"phase":"runtime"}}"#,
-                quote(code)
-            ),
-        },
-        None => INVALID.into(),
-    }
+    Some(match dispatch(name, args, &hooks)? {
+        Ok(value) => format!(r#"{{"kind":"finished","value":{}}}"#, quote(&value)),
+        Err(code) => {
+            let line = hooks.__format_err(code);
+            if let Some(reason) = line.strip_prefix("incomplete:") {
+                format!(r#"{{"kind":"incomplete","reason":{}}}"#, quote(reason))
+            } else {
+                let code = line.strip_prefix("refused:").unwrap_or(&line);
+                format!(
+                    r#"{{"kind":"refused","code":{},"phase":"runtime"}}"#,
+                    quote(code)
+                )
+            }
+        }
+    })
 }
 
 fn batch(calls: &[Arg]) -> Vec<String> {

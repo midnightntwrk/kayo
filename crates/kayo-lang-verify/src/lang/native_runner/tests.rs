@@ -3,6 +3,10 @@ use crate::lang::compare::{CompareLeg, RefusalPhase, evaluate_core_leg_batch_wit
 use crate::lang::elaborate_spec;
 use std::collections::BTreeMap;
 
+fn defaults(count: usize) -> Vec<NormativeLimits> {
+    vec![NormativeLimits::DEFAULT; count]
+}
+
 fn scratch() -> tempfile::TempDir {
     let root = cache_dir().expect("cache root");
     fs::create_dir_all(&root).expect("create root");
@@ -97,7 +101,7 @@ fn jsonl_batches_preserve_escaping_order_and_refusals() {
     assert!(!emit_runner_lib(&core).contains("sentinel"));
     let expected =
         evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &BTreeMap::new());
-    assert_eq!(evaluate(&core, &tests).expect("runner"), expected);
+    assert_eq!(evaluate(&core, &tests, &defaults(tests.len())).expect("runner"), expected);
     assert_eq!(
         evaluate_core_leg_batch_with_hooks(
             CompareLeg::Native,
@@ -108,7 +112,7 @@ fn jsonl_batches_preserve_escaping_order_and_refusals() {
         expected[..1]
     );
     let inline = elaborate_spec("test t { 1 + 2 }").expect("inline");
-    assert!(evaluate(&inline, &[&inline.tests[0]]).is_none());
+    assert!(evaluate(&inline, &[&inline.tests[0]], &defaults(1)).is_none());
 }
 
 #[test]
@@ -589,7 +593,7 @@ fn schemata_reuse_only_matching_variants_and_leave_production_clean() {
     assert_ne!(warm.path, changed.path);
     let test = &base.tests[0];
     let outputs = warm
-        .batch(&base, &[(1, test), (0, test), (1, test)])
+        .batch(&base, &[(1, test, NormativeLimits::DEFAULT), (0, test, NormativeLimits::DEFAULT), (1, test, NormativeLimits::DEFAULT)])
         .expect("dispatch");
     for (actual, program) in outputs.iter().zip([&mutant, &base, &mutant]) {
         assert_eq!(
@@ -674,7 +678,7 @@ fn native_parity(core: &CoreProgram) -> Vec<(CanonicalOutcome, RichCaseCoverage)
     let hooks = BTreeMap::new();
     let schema = std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(core));
     let expected = evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, core, &tests, &hooks);
-    assert_eq!(evaluate(core, &tests).expect("ordinary runner"), expected);
+    assert_eq!(evaluate(core, &tests, &defaults(tests.len())).expect("ordinary runner"), expected);
     let rows = evaluate_native_coverage(core, &tests, &hooks)
         .expect("runner")
         .expect("coverage");
@@ -720,7 +724,7 @@ fn recursive_key_order_matches_core_in_all_emitters() {
     let runner = MutantSchemata::build(&core, &[&mutant])
         .expect("build")
         .expect("schemata");
-    let calls: Vec<_> = core.tests.iter().map(|test| (0, test)).collect();
+    let calls: Vec<_> = core.tests.iter().map(|test| (0, test, NormativeLimits::DEFAULT)).collect();
     assert_eq!(
         runner.batch(&core, &calls).expect("batch"),
         rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
@@ -829,7 +833,7 @@ fn native_call_fuel_stops_before_lazy_initializer_and_resets_per_case() {
         .expect("supported");
     let id = runner.id(0).expect("mutation id");
     assert_eq!(
-        runner.batch(&core, &[(id, &core.tests[0])]).expect("run"),
+        runner.batch(&core, &[(id, &core.tests[0], NormativeLimits::DEFAULT)]).expect("run"),
         [exhausted]
     );
 }
@@ -959,5 +963,241 @@ fn bytes_zeros_over_budget_is_incomplete_on_core_eval_and_native() {
             reason: crate::lang::stdlib_pure::BYTES_ALLOC_LIMIT_REASON.into()
         }
     );
-    assert_eq!(evaluate(&core, &tests).expect("runner"), expected);
+    assert_eq!(evaluate(&core, &tests, &defaults(tests.len())).expect("runner"), expected);
+}
+
+const LIMITS_SPEC: &str = "
+    partial fn count(n: Int) -> Int { if n == 0 { 0 } else { count(n - 1) } }
+    partial fn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }
+    machine Tick {
+        tapes { x: U64 }
+        rule tick { x: v => v + 1 } where { requires v < 8; }
+    }
+    machine Held {
+        states { Wait, terminal Done }
+        tapes { x: U64 }
+        rule add(d: U64): Wait -> Wait { x: v => v + d }
+    }
+    test fuel { count(150000) }
+    test depth { deep(20) }
+    test fuel_inline { count(150000) + 1 }
+    test depth_inline { deep(20) + 1 }
+    test run { Tick::run({ x: 0 }).last.tapes.x }
+    test resume { Tick::init({ x: 0 }).resume().last.tapes.x }
+    test handled { (Held::run({ x: 0 }) handle { Wait => add(1), }).last.tapes.x }
+";
+
+fn incomplete(reason: &str) -> CanonicalOutcome {
+    CanonicalOutcome::Incomplete {
+        reason: reason.into(),
+    }
+}
+
+/// Runs `names` on both legs in one batch each and requires equal outcomes.
+fn both_legs(names: &[(&str, NormativeLimits)]) -> Vec<CanonicalOutcome> {
+    let core = elaborate_spec(LIMITS_SPEC).expect("limits spec");
+    let tests: Vec<&TestDecl> = names
+        .iter()
+        .map(|(name, _)| core.tests.iter().find(|t| t.name == *name).expect("test"))
+        .collect();
+    let limits: Vec<_> = names.iter().map(|&(_, l)| l).collect();
+    let run = |leg| {
+        crate::lang::compare::evaluate_batch_with_limits(
+            leg,
+            &core,
+            &tests,
+            &BTreeMap::new(),
+            std::time::Duration::from_secs(60),
+            &limits,
+        )
+    };
+    let native = run(CompareLeg::Native);
+    assert_eq!(native, run(CompareLeg::CoreEval));
+    native
+}
+
+#[test]
+fn dynamic_limits_agree_with_core_eval_for_calls_and_inline_bodies() {
+    let default = NormativeLimits::DEFAULT;
+    let fuel = NormativeLimits {
+        call_fuel: 500_000,
+        ..default
+    };
+    let depth = NormativeLimits {
+        call_depth: 16,
+        ..default
+    };
+    let steps = NormativeLimits {
+        machine_steps: 5,
+        ..default
+    };
+    let exact = NormativeLimits {
+        machine_steps: 8,
+        ..default
+    };
+    for suffix in ["", "_inline"] {
+        let name = |base: &str| format!("{base}{suffix}");
+        let names = [name("fuel"), name("depth")];
+        let [f, d] = names.each_ref().map(String::as_str);
+        let got = both_legs(&[(f, default), (f, fuel), (d, default), (d, depth)]);
+        assert_eq!(got[0], incomplete("call-fuel-exhausted"));
+        assert_eq!(got[3], incomplete("call-depth-limit:16"));
+        for i in [1, 2] {
+            assert!(matches!(got[i], CanonicalOutcome::Finished { .. }), "{i}: {:?}", got[i]);
+        }
+    }
+    for name in ["run", "resume"] {
+        let got = both_legs(&[(name, steps), (name, exact)]);
+        assert_eq!(got[0], incomplete("fuel-exhausted:5"));
+        assert_eq!(
+            got[1],
+            CanonicalOutcome::Finished {
+                value: "int(8)".into()
+            }
+        );
+    }
+    assert_eq!(both_legs(&[("handled", steps)]), [incomplete("fuel-exhausted:5")]);
+}
+
+#[test]
+fn one_runner_applies_the_limits_of_each_call() {
+    let src = "partial fn count(n: Int) -> Int { if n == 0 { 0 } else { count(n - 1) } }
+         test a { count(1000) } test b { count(1000) } test c { count(1000) }";
+    let core = elaborate_spec(src).expect("spec");
+    let tests: Vec<_> = core.tests.iter().collect();
+    let with_fuel = |call_fuel| NormativeLimits {
+        call_fuel,
+        ..NormativeLimits::DEFAULT
+    };
+    let limits = [with_fuel(50), with_fuel(5000), with_fuel(50)];
+    let finished = CanonicalOutcome::Finished {
+        value: "int(0)".into(),
+    };
+    let exhausted = incomplete("call-fuel-exhausted");
+    let expected = [exhausted.clone(), finished.clone(), exhausted];
+    let calls = limited_requests(&core, &tests, &limits).expect("calls");
+
+    let root = scratch();
+    let mut builds = 0;
+    let mut build = |dir: &Path, lib: &str, driver: &str| {
+        builds += 1;
+        compile(dir, lib, driver)
+    };
+    let shared = evaluate_calls(&core, &calls, Ok(root.path()), &mut build).expect("shared");
+    assert_eq!(shared, expected);
+    assert_eq!(builds, 1);
+
+    let plain = tempfile::tempdir_in(root.path()).expect("plain dir");
+    compile(plain.path(), &emit_runner_lib(&core), &driver(&core)).expect("plain");
+    let runner = plain.path().join("runner");
+    assert_eq!(run::<CanonicalOutcome>(&runner, &calls).expect("batch"), expected);
+    let text = |s: &str| Value::String(s.into());
+    let malformed = [
+        vec![text("__limits"), text("1"), text("2")],
+        vec![text("__limits"), text("x"), text("2"), text("3"), text("count"), text("1")],
+        vec![text("__limits"), text("1"), text("2"), text("3")],
+    ]
+    .map(Value::Array);
+    for row in run::<CanonicalOutcome>(&runner, &malformed).expect("malformed") {
+        assert!(matches!(row, CanonicalOutcome::Error { .. }), "{row:?}");
+    }
+    let bare = request(&core, tests[0]).expect("bare");
+    assert_eq!(
+        run::<CanonicalOutcome>(&runner, &[bare]).expect("bare call"),
+        [finished],
+        "a bare call uses the default limits"
+    );
+
+    let rows = evaluate_native_coverage_with_limits(&core, &tests, &BTreeMap::new(), &limits)
+        .expect("coverage runner")
+        .expect("coverage");
+    let schema = std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(&core));
+    for (i, (outcome, coverage)) in rows.into_iter().enumerate() {
+        assert_eq!(outcome, expected[i]);
+        let core_eval = crate::lang::core_eval::eval_test_with_schema_and_limits(
+            &core,
+            tests[i],
+            &schema,
+            &BTreeMap::new(),
+            limits[i],
+        );
+        assert_eq!(coverage, core_eval.1, "case {i}");
+    }
+    assert!(
+        evaluate_native_coverage_with_limits(&core, &tests, &BTreeMap::new(), &limits[..1])
+            .is_err()
+    );
+
+    let mutant = elaborate_spec(&src.replace("{ 0 }", "{ 7 }")).expect("mutant");
+    let schemata = MutantSchemata::build(&core, &[&mutant])
+        .expect("build")
+        .expect("compatible");
+    let id = schemata.id(0).expect("id");
+    assert_eq!(
+        schemata
+            .batch(&core, &[(id, tests[0], limits[0]), (id, tests[0], limits[1])])
+            .expect("schemata"),
+        [
+            incomplete("call-fuel-exhausted"),
+            CanonicalOutcome::Finished {
+                value: "int(7)".into()
+            }
+        ]
+    );
+}
+
+#[test]
+fn legs_without_dynamic_limits_fail_closed() {
+    use crate::lang::compare::{UNSUPPORTED_LIMITS_REASON, leg_supports_limits};
+    let default = NormativeLimits::DEFAULT;
+    let changed = [
+        NormativeLimits {
+            call_depth: 16,
+            ..default
+        },
+        NormativeLimits {
+            machine_steps: 5,
+            ..default
+        },
+        NormativeLimits {
+            call_fuel: 50,
+            ..default
+        },
+    ];
+    let raised = NormativeLimits {
+        call_fuel: 500_000,
+        ..default
+    };
+    for leg in [CompareLeg::Lean, CompareLeg::Symbolic, CompareLeg::KoreLean] {
+        assert!(leg_supports_limits(leg, default) && leg_supports_limits(leg, raised));
+        assert!(changed.iter().all(|&l| !leg_supports_limits(leg, l)));
+    }
+    let core = elaborate_spec("fn one() -> Int { 1 } test a { one() } test b { one() }")
+        .expect("spec");
+    let tests: Vec<_> = core.tests.iter().collect();
+    let batch = |limits: &[NormativeLimits]| {
+        crate::lang::compare::evaluate_batch_with_limits(
+            CompareLeg::Symbolic,
+            &core,
+            &tests,
+            &BTreeMap::new(),
+            std::time::Duration::from_secs(60),
+            limits,
+        )
+    };
+    assert_eq!(
+        batch(&[changed[0], raised]),
+        [
+            incomplete(UNSUPPORTED_LIMITS_REASON),
+            CanonicalOutcome::Finished {
+                value: "int(1)".into()
+            }
+        ]
+    );
+    assert!(
+        batch(&[default])
+            .iter()
+            .all(|row| matches!(row, CanonicalOutcome::Error { .. })),
+        "a length mismatch is an error on every row"
+    );
 }

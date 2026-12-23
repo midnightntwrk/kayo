@@ -36,10 +36,10 @@ use crate::lang::cache::{ArtifactCache, OutcomeBatchKey, SpecOutcomeKey, Toolcha
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, KORE_LEAN_BUDGET, KORE_LEAN_TIMEOUT_SECS, LegVerdict,
-    RefusalPhase, evaluate_batch_with_timeout, evaluate_core_leg_batch_with_hooks,
-    evaluate_core_leg_with_hooks, evaluate_native_coverage, judge_leg, kore_lean_timeout,
+    RefusalPhase, evaluate_batch_with_limits, evaluate_core_leg_with_limits,
+    evaluate_native_coverage_with_limits, judge_leg, kore_lean_timeout,
 };
-use crate::lang::core_eval::eval_program;
+use crate::lang::core_eval::{NormativeLimits, eval_program};
 use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::depset::{CaseDepSet, MutantKillWitness};
@@ -147,21 +147,76 @@ pub struct KayoFlowProgramEntry {
     /// Empty means the entry inherits the plan-wide object legs.
     #[serde(default)]
     pub object_legs: Vec<String>,
+    /// Normative limits of this entry's vectors, resolved over the manifest `[budget]`.
+    #[serde(default)]
+    pub budget: Option<KayoFlowEntryBudget>,
+}
+
+/// Normative limit overrides of one `[[program]]` entry.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowEntryBudget {
+    /// Maximum function calls before `call-fuel-exhausted`.
+    pub call_fuel: Option<u64>,
+    /// Maximum non-tail call depth before `call-depth-limit:<call_depth>`.
+    pub call_depth: Option<usize>,
+    /// Maximum machine steps before `fuel-exhausted:<machine_steps>`.
+    pub machine_steps: Option<u64>,
+}
+
+impl KayoFlowEntryBudget {
+    /// Replaces the limits of `base` that this entry sets.
+    #[must_use]
+    pub fn resolve_over(&self, base: NormativeLimits) -> NormativeLimits {
+        NormativeLimits {
+            machine_steps: self.machine_steps.unwrap_or(base.machine_steps),
+            call_depth: self.call_depth.unwrap_or(base.call_depth),
+            call_fuel: self.call_fuel.unwrap_or(base.call_fuel),
+        }
+    }
 }
 
 /// `[budget]` execution limits in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct KayoFlowBudgetSection {
-    /// Per-case timeout in milliseconds.
+    /// Normative: maximum function calls per vector before `call-fuel-exhausted`.
+    #[serde(default)]
+    pub call_fuel: Option<u64>,
+    /// Normative: maximum non-tail call depth before `call-depth-limit:<call_depth>`.
+    #[serde(default)]
+    pub call_depth: Option<usize>,
+    /// Normative: maximum machine steps before `fuel-exhausted:<machine_steps>`.
+    #[serde(default)]
+    pub machine_steps: Option<u64>,
+    /// Host: per-case timeout in milliseconds. Accepted but not enforced.
     #[serde(default)]
     pub time_ms: Option<u64>,
-    /// Maximum execution depth / fuel limit.
+    /// Host: memory limit in MiB. Accepted but not enforced.
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    /// Host: worker limit. Accepted but not enforced.
+    #[serde(default)]
+    pub jobs: Option<usize>,
+    /// Deprecated and ignored; set [`Self::call_depth`] or [`Self::call_fuel`] instead.
     #[serde(default)]
     pub max_depth: Option<usize>,
-    /// Relative work multiplier for differential oracles.
+    /// Deprecated and ignored.
     #[serde(default)]
     pub work_factor: Option<u64>,
+}
+
+impl KayoFlowBudgetSection {
+    /// Resolves the normative limits of this section over [`NormativeLimits::DEFAULT`].
+    #[must_use]
+    pub fn normative_limits(&self) -> NormativeLimits {
+        KayoFlowEntryBudget {
+            call_fuel: self.call_fuel,
+            call_depth: self.call_depth,
+            machine_steps: self.machine_steps,
+        }
+        .resolve_over(NormativeLimits::DEFAULT)
+    }
 }
 
 /// `[[end]]` terminal outcome classifier entry in a `.kayo` `hillclimb.toml` manifest.
@@ -218,6 +273,17 @@ pub struct KayoFlowManifest {
 }
 
 impl KayoFlowManifest {
+    /// Resolves the normative limits of `entry` over the manifest `[budget]` over
+    /// [`NormativeLimits::DEFAULT`].
+    #[must_use]
+    pub fn limits_for(&self, entry: &KayoFlowProgramEntry) -> NormativeLimits {
+        let base = self
+            .budget
+            .as_ref()
+            .map_or(NormativeLimits::DEFAULT, KayoFlowBudgetSection::normative_limits);
+        entry.budget.map_or(base, |budget| budget.resolve_over(base))
+    }
+
     /// Load and parse a `.kayo` `FLOW.toml` manifest from disk, rejecting unknown top-level keys
     /// and unknown fields in every manifest section.
     ///
@@ -361,6 +427,9 @@ pub struct PreparedVector {
     pub pinned_expect: Option<String>,
     /// Optional normalization function tag for projecting `CanonicalOutcome` to oracle space.
     pub projection: VectorProjection,
+    /// Normative limits every leg evaluates this vector under. [`prepare_kayo_flow`] resolves them
+    /// from the manifest, so drivers set [`NormativeLimits::DEFAULT`].
+    pub limits: NormativeLimits,
 }
 
 /// Projection mapping raw `CanonicalOutcome` from `kayo-lang` into the reference oracle's domain.
@@ -708,7 +777,7 @@ pub fn prepare_kayo_flow(
     let mut vectors = Vec::with_capacity(manifest.program.len());
     for prog in &manifest.program {
         let vec_path = flow_dir.join(&prog.file);
-        let prepared = if manifest.spec.driver == "source" && !manifest.projection.is_empty() {
+        let mut prepared = if manifest.spec.driver == "source" && !manifest.projection.is_empty() {
             source::prepare(&manifest, prog, &flow_dir, oracle_cmd_override)?
         } else {
             prepare_vectors_for_entry(
@@ -721,7 +790,9 @@ pub fn prepare_kayo_flow(
                 &vec_path,
             )?
         };
-        for v in &prepared {
+        let limits = manifest.limits_for(prog);
+        for v in &mut prepared {
+            v.limits = limits;
             if !ids.insert(v.id.clone()) {
                 return Err(source::error(format!("duplicate vector {}", v.id)));
             }
@@ -820,9 +891,10 @@ pub(crate) fn native_coverage_or_fallback(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: &[NormativeLimits],
     fallback: &str,
 ) -> Option<Vec<(CanonicalOutcome, crate::lang::coverage::RichCaseCoverage)>> {
-    evaluate_native_coverage(core, tests, hooks).unwrap_or_else(|err| {
+    evaluate_native_coverage_with_limits(core, tests, hooks, limits).unwrap_or_else(|err| {
         eprintln!("Native coverage failed, falling back to {fallback}: {err}");
         None
     })
@@ -830,10 +902,12 @@ pub(crate) fn native_coverage_or_fallback(
 
 /// Run literal calls once for both the Native leg and the coverage witness.
 /// Keep inline tests on the baked Native leg and restore the original order.
-pub(crate) fn joint_native_batch(
+/// `limits` must have one entry per test.
+pub(crate) fn joint_native_batch<'a>(
     core: &CoreProgram,
-    tests: &[&crate::lang::core_ir::TestDecl],
+    tests: &[&'a crate::lang::core_ir::TestDecl],
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: &[NormativeLimits],
     case_id: impl Fn(usize) -> String,
     hits: &mut NativeCoverage,
 ) -> Option<Vec<CanonicalOutcome>> {
@@ -845,16 +919,26 @@ pub(crate) fn joint_native_batch(
     if calls.is_empty() {
         return None;
     }
-    let refs: Vec<_> = calls.iter().map(|&(_, t)| t).collect();
-    let rows = native_coverage_or_fallback(core, &refs, hooks, "ordinary Native")?;
+    let split = |rows: &[(usize, &'a crate::lang::core_ir::TestDecl)]| -> (Vec<_>, Vec<_>) {
+        rows.iter().map(|&(i, t)| (t, limits[i])).unzip()
+    };
+    let (refs, call_limits) = split(&calls);
+    let rows = native_coverage_or_fallback(core, &refs, hooks, &call_limits, "ordinary Native")?;
     let mut results = vec![CanonicalOutcome::NotApplicable; tests.len()];
     for ((i, _), (outcome, rc)) in calls.into_iter().zip(rows) {
         hits.insert(case_id(i), (outcome.clone(), rc));
         results[i] = outcome;
     }
     if !inline.is_empty() {
-        let refs: Vec<_> = inline.iter().map(|&(_, t)| t).collect();
-        let outcomes = evaluate_core_leg_batch_with_hooks(CompareLeg::Native, core, &refs, hooks);
+        let (refs, inline_limits) = split(&inline);
+        let outcomes = evaluate_batch_with_limits(
+            CompareLeg::Native,
+            core,
+            &refs,
+            hooks,
+            kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS),
+            &inline_limits,
+        );
         for ((i, _), outcome) in inline.into_iter().zip(outcomes) {
             results[i] = outcome;
         }
@@ -968,6 +1052,7 @@ pub(crate) fn run_prepared(
             .filter_map(|(i, test)| Some((i, test.as_ref().ok()?)))
             .collect();
         let tests: Vec<_> = selected.iter().map(|(_, t)| *t).collect();
+        let limits: Vec<_> = selected.iter().map(|(i, _)| flat_meta[*i].0.limits).collect();
         let mut outputs = vec![CanonicalOutcome::NotApplicable; flat_meta.len()];
         let mut run = || {
             native.cache_hit = false;
@@ -977,13 +1062,21 @@ pub(crate) fn run_prepared(
                     base_core,
                     &tests,
                     &loaded.wasm_hooks,
+                    &limits,
                     |idx| flat_meta[selected[idx].0].0.id.clone(),
                     &mut native.coverage,
                 )
             {
                 return rows;
             }
-            evaluate_batch_with_timeout(leg, base_core, &tests, &loaded.wasm_hooks, timeout)
+            evaluate_batch_with_limits(
+                leg,
+                base_core,
+                &tests,
+                &loaded.wasm_hooks,
+                timeout,
+                &limits,
+            )
         };
         let label = format!("spec.{}", leg.as_str());
         let timer = crate::lang::Profile::start(&label);
@@ -1002,6 +1095,7 @@ pub(crate) fn run_prepared(
                     oracle_timeout_secs: manifest.oracle.kore_lean_timeout_secs.unwrap_or(0),
                     timeout_secs: timeout.as_secs(),
                     budget: KORE_LEAN_BUDGET,
+                    limits: &limits,
                     sources: &sources,
                 }),
                 selected.len(),
@@ -1532,7 +1626,7 @@ fn mutation_priority(
 
 /// Computes a content digest over the entire `Holds` non-waived baseline corpus
 /// (including live Wasm hooks, canonical World-2 queries, vector projections, canonical test
-/// bodies, expectations, and baseline outcomes on `leg`). Binding `MutantKillWitnessKey` to this
+/// bodies, normative limits, expectations, and baseline outcomes on `leg`). Binding `MutantKillWitnessKey` to this
 /// digest isolates corpus edits/reverts in CAS, keeps warm hits 1-eval fast with cold==warm
 /// determinism, and immediately invalidates secondary killers whenever any corpus dependency shifts.
 pub(crate) fn baseline_corpus_digest(
@@ -1543,7 +1637,7 @@ pub(crate) fn baseline_corpus_digest(
     leg: CompareLeg,
 ) -> kayo_cas_core::ContentDigest {
     let mut h = blake3::Hasher::new();
-    h.update(b"kayo-flow:baseline-corpus-digest:v2\0");
+    h.update(b"kayo-flow:baseline-corpus-digest:v3\0");
     h.update(leg.as_str().as_bytes());
     h.update(b"\0");
     h.update(crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks).as_bytes());
@@ -1591,6 +1685,7 @@ pub(crate) fn baseline_corpus_digest(
         h.update(b"\0");
         h.update(v.test_name.as_bytes());
         h.update(b"\0");
+        h.update(&v.limits.canonical_bytes());
         h.update(format!("{:?}", v.projection).as_bytes());
         if let VectorProjection::Named(idx) = v.projection
             && let Some(proj) = manifest.and_then(|m| m.projection.get(idx))
@@ -2065,8 +2160,8 @@ fn eval_single_vector(
     let evaluate = || {
         let test = resolve_vector_test(loaded, base_core, vec)?;
         if legs == [CompareLeg::CoreEval] {
-            let outcomes = vec![crate::lang::compare::evaluate_core_test(
-                base_core, &test, wasm_hooks,
+            let outcomes = vec![crate::lang::compare::evaluate_core_test_with_limits(
+                base_core, &test, wasm_hooks, vec.limits,
             )?];
             return Ok::<_, LangError>(BTreeMap::from([(CompareLeg::CoreEval, outcomes)]));
         }
@@ -2076,7 +2171,9 @@ fn eval_single_vector(
             .map(|&leg| {
                 (
                     leg,
-                    vec![evaluate_core_leg_with_hooks(leg, &core, wasm_hooks)],
+                    vec![evaluate_core_leg_with_limits(
+                        leg, &core, wasm_hooks, vec.limits,
+                    )],
                 )
             })
             .collect())
@@ -2476,6 +2573,7 @@ fn prepare_vectors_for_entry(
                 oracle_phase: None,
                 pinned_expect: entry.expect.clone(),
                 projection: VectorProjection::Raw,
+                limits: NormativeLimits::DEFAULT,
             }]
         }
         "source" => {
@@ -2499,6 +2597,7 @@ fn prepare_vectors_for_entry(
                 oracle_phase,
                 pinned_expect: entry.expect.clone(),
                 projection: VectorProjection::SourceOutcome,
+                limits: NormativeLimits::DEFAULT,
             }]
         }
         "command" => {
@@ -2928,7 +3027,8 @@ pub(crate) fn collect_with_native(
     let spec_scope = spec_scope_id(&loaded.entry_path);
 
     // 1. Resolve tests and check CAS hits first (zero threads spawned on warm cache!).
-    let mut resolved: Vec<(String, String, crate::lang::core_ir::TestDecl)> = Vec::new();
+    let mut resolved: Vec<(String, String, crate::lang::core_ir::TestDecl, NormativeLimits)> =
+        Vec::new();
     for (_, vecs) in &loaded.vectors {
         for v in vecs {
             if let Some(allowed) = holds_case_ids
@@ -2938,14 +3038,14 @@ pub(crate) fn collect_with_native(
             }
             if let Ok(test_decl) = resolve_vector_test(loaded, base_core, v) {
                 let cache_id = format!("flow-cov::{spec_scope}::{}", v.id);
-                resolved.push((v.id.clone(), cache_id, test_decl));
+                resolved.push((v.id.clone(), cache_id, test_decl, v.limits));
             }
         }
     }
 
     let mut cases: Vec<_> = resolved
         .iter()
-        .map(|(id, key, t)| (id.as_str(), key.as_str(), t))
+        .map(|(id, key, t, limits)| (id.as_str(), key.as_str(), t, *limits))
         .collect();
     let self_keys: Vec<_> = base_core
         .tests
@@ -2957,7 +3057,7 @@ pub(crate) fn collect_with_native(
         self_keys
             .iter()
             .zip(&base_core.tests)
-            .map(|(key, t)| ("", key.as_str(), t)),
+            .map(|(key, t)| ("", key.as_str(), t, NormativeLimits::DEFAULT)),
     );
     let per_slot = collect_case_witnesses(
         base_core,
@@ -2967,7 +3067,7 @@ pub(crate) fn collect_with_native(
         toolchain,
         native,
     );
-    for (idx, ((vid, _, _), slot)) in cases.into_iter().zip(per_slot).enumerate() {
+    for (idx, ((vid, ..), slot)) in cases.into_iter().zip(per_slot).enumerate() {
         let Some((rc, ds)) = slot else {
             continue;
         };
@@ -2995,7 +3095,7 @@ pub(crate) fn collect_with_native(
 )]
 pub(crate) fn collect_case_witnesses(
     base_core: &CoreProgram,
-    resolved: &[(&str, &str, &crate::lang::core_ir::TestDecl)],
+    resolved: &[(&str, &str, &crate::lang::core_ir::TestDecl, NormativeLimits)],
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     cache: Option<&dyn ArtifactCache>,
     toolchain: Option<&ToolchainId>,
@@ -3022,7 +3122,7 @@ pub(crate) fn collect_case_witnesses(
             Arc::new(crate::lang::coverage::CoverageSchema::from_program(base_core))
         })
     };
-    for (idx, (_, cache_id, test_decl)) in resolved.iter().enumerate() {
+    for (idx, (_, cache_id, test_decl, limits)) in resolved.iter().enumerate() {
         if let Some(c) = cache
             && let Ok(Some((witness, ds))) = crate::lang::depset::lookup_test_rich_coverage_cached(
                 base_core,
@@ -3032,6 +3132,7 @@ pub(crate) fn collect_case_witnesses(
                 c,
                 tc,
                 &scoped(cache_id),
+                *limits,
             )
             .inspect_err(|err| {
                 eprintln!("coverage cache lookup failed for {cache_id}, recomputing: {err}");
@@ -3057,9 +3158,12 @@ pub(crate) fn collect_case_witnesses(
             })
             .copied()
             .collect();
-        let calls: Vec<_> = missing.iter().map(|&idx| resolved[idx].2).collect();
+        let (calls, limits): (Vec<_>, Vec<_>) = missing
+            .iter()
+            .map(|&idx| (resolved[idx].2, resolved[idx].3))
+            .unzip();
         if !calls.is_empty()
-            && let Some(rows) = native_coverage_or_fallback(base_core, &calls, hooks, "CoreEval")
+            && let Some(rows) = native_coverage_or_fallback(base_core, &calls, hooks, &limits, "CoreEval")
         {
             joint.extend(missing.into_iter().zip(rows));
         }
@@ -3077,12 +3181,13 @@ pub(crate) fn collect_case_witnesses(
             false
         });
         let eval_miss = |idx: usize| {
-            let (_, _, test_decl) = &resolved[idx];
-            let (outcome, rc) = crate::lang::core_eval::eval_test_with_shared_schema(
+            let (_, _, test_decl, limits) = &resolved[idx];
+            let (outcome, rc) = crate::lang::core_eval::eval_test_with_schema_and_limits(
                 base_core,
                 test_decl,
                 schema_of(),
                 hooks,
+                *limits,
             );
             if matches!(
                 outcome,
@@ -3108,7 +3213,7 @@ pub(crate) fn collect_case_witnesses(
         for (idx, outcome, rc, from_native) in
             ready.into_iter().chain(computed.into_iter().flatten().flatten())
         {
-            let (_, cache_id, test_decl) = &resolved[idx];
+            let (_, cache_id, test_decl, limits) = &resolved[idx];
             let mut ds = build_dep_set_from_rich(base_core, test_decl, &base_table, &rc);
             if from_native {
                 retain_static_dependencies(base_core, test_decl, &base_table, &mut ds);
@@ -3122,6 +3227,7 @@ pub(crate) fn collect_case_witnesses(
                     c,
                     tc,
                     &scoped(cache_id),
+                    *limits,
                 )
             {
                 eprintln!("coverage cache write failed for {cache_id}: {err}");
@@ -3627,7 +3733,7 @@ pub(crate) fn grade_auto(
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeMap, CanonicalOutcome, CompareLeg, PreparedVector, VectorProjection,
+        BTreeMap, CanonicalOutcome, CompareLeg, NormativeLimits, PreparedVector, VectorProjection,
         grade_vector_leg_outcomes, invoke_external_jsonl_oracle_with_timeout,
     };
     use std::path::Path;
@@ -3710,6 +3816,7 @@ mod tests {
             oracle_phase: None,
             pinned_expect: pin.map(str::to_owned),
             projection: VectorProjection::Raw,
+            limits: NormativeLimits::DEFAULT,
         };
         let outs = BTreeMap::from([(CompareLeg::CoreEval, vec![outcome])]);
         grade_vector_leg_outcomes(&vec, pin, false, &[CompareLeg::CoreEval], &outs, 0)
@@ -3798,7 +3905,7 @@ mod tests {
                 assert!(witness.outcome_summary.starts_with("Incomplete("));
                 let rows = super::collect_case_witnesses(
                     &program,
-                    &[("t", "limit", &program.tests[0])],
+                    &[("t", "limit", &program.tests[0], NormativeLimits::DEFAULT)],
                     &hooks,
                     Some(&cache),
                     Some(&tc),
@@ -3838,6 +3945,7 @@ mod tests {
             oracle_phase: None,
             pinned_expect: None,
             projection: VectorProjection::Raw,
+            limits: NormativeLimits::DEFAULT,
         };
         let mut ext_outs = BTreeMap::new();
         ext_outs.insert(

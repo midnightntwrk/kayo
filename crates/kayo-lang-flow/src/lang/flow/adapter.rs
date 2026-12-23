@@ -6,6 +6,7 @@
 //! vector decoders remain strictly disjoint from the specifications under test.
 
 use crate::lang::compare::CanonicalOutcome;
+use crate::lang::core_eval::NormativeLimits;
 use crate::lang::flow::{EXTERNAL_ORACLE_TIMEOUT, PreparedVector, VectorProjection};
 use crate::lang::span::LangError;
 use serde::Deserialize;
@@ -183,6 +184,7 @@ pub fn prepare_command_vectors(
                 oracle_phase: None,
                 pinned_expect: v.pinned_expect,
                 projection,
+                limits: NormativeLimits::DEFAULT,
             }
         })
         .collect())

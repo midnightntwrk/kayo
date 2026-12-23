@@ -161,6 +161,7 @@ pub(super) fn run_kayo_corpus_audit(
                         &core,
                         &tests,
                         &BTreeMap::new(),
+                        &vec![crate::lang::core_eval::NormativeLimits::DEFAULT; tests.len()],
                         |idx| tests[idx].name.clone(),
                         &mut native,
                     )
@@ -300,7 +301,10 @@ pub(super) fn run_kayo_corpus_audit(
                     .tests
                     .iter()
                     .zip(&keys)
-                    .map(|(t, key)| (t.name.as_str(), key.as_str(), t))
+                    .map(|(t, key)| {
+                        let limits = crate::lang::core_eval::NormativeLimits::DEFAULT;
+                        (t.name.as_str(), key.as_str(), t, limits)
+                    })
                     .collect();
                 crate::lang::flow::collect_case_witnesses(
                     core,

@@ -506,7 +506,12 @@ fn main() {
                     .unwrap_or("");
                 if let Some(rest) = msg.split("\"__kayo_incomplete:").nth(1) {
                     let reason = rest.split('"').next().unwrap_or("");
-                    println!("{name}\tincomplete:{reason}");
+                    let limit = match reason {
+                        "call-depth-limit" => format!(":{}", kayo_spec::__KayoHooks::default().__depth_limit()),
+                        "fuel-exhausted" => format!(":{}", kayo_spec::__KayoHooks::default().__machine_steps()),
+                        _ => String::new(),
+                    };
+                    println!("{name}\tincomplete:{reason}{limit}");
                 } else {
                     std::panic::resume_unwind(payload);
                 }

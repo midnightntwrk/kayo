@@ -20,6 +20,7 @@ use crate::lang::backend::native::types::{
     local_ident, prefixed_ident, rust_type,
 };
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
+use crate::lang::core_eval::NormativeLimits;
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::core_ir::{
     EnumDecl, FnDecl, HookDecl, LawBody, LawDecl, QueryDecl, StructDecl, TypeExpr, VariantDecl,
@@ -492,11 +493,21 @@ pub fn emit_batch_native_lib(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> String {
+    let cases: Vec<_> = tests.iter().map(|&t| (t, NormativeLimits::DEFAULT)).collect();
+    emit_batch_native_lib_with_limits(core, &cases)
+}
+
+/// Like [`emit_batch_native_lib`], evaluating each test under its own normative limits.
+#[must_use]
+pub fn emit_batch_native_lib_with_limits(
+    core: &CoreProgram,
+    tests: &[(&crate::lang::core_ir::TestDecl, NormativeLimits)],
+) -> String {
     let ctx = native_types(core);
     let mut out = String::with_capacity(16_384);
     emit_with_observers(&mut out, core, &ctx);
-    for (idx, test) in tests.iter().enumerate() {
-        emit_single_test_body(&mut out, &format!("__kayo_vec_{idx}"), test, core, &ctx);
+    for (idx, &(test, limits)) in tests.iter().enumerate() {
+        emit_single_test_body(&mut out, &format!("__kayo_vec_{idx}"), test, core, &ctx, limits);
     }
     let _ = writeln!(
         out,
@@ -506,12 +517,13 @@ pub fn emit_batch_native_lib(
     out.push_str(
         "pub fn __kayo_batch_run(idx: usize, __ext_cb: Option<KayoExtHookFn>) -> String {\n",
     );
-    out.push_str("    let res = match idx {\n");
+    out.push_str("    match idx {\n");
     for idx in 0..tests.len() {
         let _ = writeln!(out, "        {idx} => __kayo_vec_{idx}(__ext_cb),");
     }
-    out.push_str("        _ => Err(\"batch-index-oob\"),\n    };\n");
-    out.push_str("    match res {\n        Ok(s) => s,\n        Err(code) => match code.strip_prefix(\"__kayo_incomplete:\") {\n            Some(reason) => format!(\"incomplete:{reason}\"),\n            None => format!(\"refused:{code}\"),\n        },\n    }\n}\n");
+    out.push_str(
+        "        _ => String::from(\"refused:batch-index-oob\"),\n    }\n}\n",
+    );
     export_constants(&mut out, core);
     out
 }
@@ -2188,12 +2200,14 @@ impl PartialOrd for __KayoDepth { fn partial_cmp(&self, other: &Self) -> Option<
 pub struct __KayoCallFrame(alloc::rc::Rc<core::cell::Cell<usize>>);
 impl Drop for __KayoCallFrame { fn drop(&mut self) { self.0.set(self.0.get() - 1); } }
 ");
-    out.push_str("#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]\n");
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     out.push_str(
-        "pub struct __KayoHooks {\n    __fuel: Option<alloc::rc::Rc<core::cell::Cell<u64>>>,\n    __depth: __KayoDepth,\n",
+        "pub struct __KayoHooks {\n    __fuel: Option<alloc::rc::Rc<core::cell::Cell<u64>>>,\n    __depth: __KayoDepth,\n    __depth_limit: usize,\n    __machine_steps: u64,\n",
     );
+    let mut defaults = String::new();
     if !ctx.lazy.is_empty() {
         out.push_str("    __constants: alloc::rc::Rc<__KayoConstants>,\n");
+        defaults.push_str(", __constants: Default::default()");
     }
     for h in hooks {
         let _ = writeln!(
@@ -2202,18 +2216,49 @@ impl Drop for __KayoCallFrame { fn drop(&mut self) { self.0.set(self.0.get() - 1
             bare_ident(&h.name.to_ascii_lowercase()),
             h.name
         );
+        let _ = write!(
+            defaults,
+            ", {}: Default::default()",
+            bare_ident(&h.name.to_ascii_lowercase())
+        );
     }
     out.push_str("}\n");
-    let limits = crate::lang::core_eval::NormativeLimits::DEFAULT;
+    emit_hooks_impl(out, &defaults);
+}
+
+/// Emits the evaluation limits of `__KayoHooks`; `defaults` initializes the remaining fields of
+/// its `Default` impl.
+fn emit_hooks_impl(out: &mut String, defaults: &str) {
+    let limits = NormativeLimits::DEFAULT;
     let _ = writeln!(
         out,
-        r"impl __KayoHooks {{
+        r#"impl Default for __KayoHooks {{
+    fn default() -> Self {{
+        Self {{ __fuel: None, __depth: Default::default(), __depth_limit: {depth_limit}, __machine_steps: {machine_steps}{defaults} }}
+    }}
+}}
+impl __KayoHooks {{
     pub fn __evaluation() -> Self {{
-        Self {{ __fuel: Some(alloc::rc::Rc::new(core::cell::Cell::new({fuel}))), ..Self::default() }}
+        Self::__evaluation_with_limits({fuel}, {depth_limit}, {machine_steps})
+    }}
+    pub fn __evaluation_with_limits(call_fuel: u64, call_depth: usize, machine_steps: u64) -> Self {{
+        Self {{ __fuel: Some(alloc::rc::Rc::new(core::cell::Cell::new(call_fuel))), __depth_limit: call_depth, __machine_steps: machine_steps, ..Self::default() }}
+    }}
+    pub fn __depth_limit(&self) -> usize {{ self.__depth_limit }}
+    pub fn __machine_steps(&self) -> u64 {{ self.__machine_steps }}
+    pub fn __format_err(&self, code: &'static str) -> String {{
+        match code {{
+            {depth_sentinel:?} => format!("incomplete:{depth_prefix}{{}}", self.__depth_limit),
+            {steps_sentinel:?} => format!("incomplete:{steps_prefix}{{}}", self.__machine_steps),
+            _ => match code.strip_prefix("__kayo_incomplete:") {{
+                Some(reason) => format!("incomplete:{{reason}}"),
+                None => format!("refused:{{code}}"),
+            }},
+        }}
     }}
     fn __enter_call(&self) -> Result<__KayoCallFrame, &'static str> {{
         let depth = self.__depth.0.get();
-        if depth >= {depth_limit} {{ return Err({depth_reason:?}); }}
+        if depth >= self.__depth_limit {{ return Err({depth_sentinel:?}); }}
         self.__depth.0.set(depth + 1);
         Ok(__KayoCallFrame(alloc::rc::Rc::clone(&self.__depth.0)))
     }}
@@ -2224,25 +2269,38 @@ impl Drop for __KayoCallFrame { fn drop(&mut self) { self.0.set(self.0.get() - 1
         Ok(())
     }}
 }}
-",
+"#,
         fuel = limits.call_fuel,
         depth_limit = limits.call_depth,
-        depth_reason = format!("__kayo_incomplete:{}", limits.call_depth_limit_reason()),
+        machine_steps = limits.machine_steps,
+        depth_sentinel = CALL_DEPTH_SENTINEL,
+        steps_sentinel = MACHINE_STEPS_SENTINEL,
+        depth_prefix = kayo_budget::CALL_DEPTH_LIMIT_REASON_PREFIX,
+        steps_prefix = kayo_budget::FUEL_EXHAUSTED_REASON_PREFIX,
         fuel_reason = format!("__kayo_incomplete:{}", limits.call_fuel_exhausted_reason()),
     );
 }
 
+/// Static error of an exceeded call depth. `__KayoHooks::__format_err` appends the active limit,
+/// because generated functions return `&'static str` and the limit is a run-time value.
+const CALL_DEPTH_SENTINEL: &str = "__kayo_incomplete:call-depth-limit";
+
+/// Static error of exhausted machine steps, completed like [`CALL_DEPTH_SENTINEL`].
+const MACHINE_STEPS_SENTINEL: &str = "__kayo_incomplete:fuel-exhausted";
+
+/// Emits `{fn_name}(ext_cb) -> String`, which evaluates `test` under `limits` and renders its
+/// canonical line.
 fn emit_single_test_body(
     out: &mut String,
     fn_name: &str,
     test: &crate::lang::core_ir::TestDecl,
     core: &CoreProgram,
     ctx: &TypeCtx,
+    limits: NormativeLimits,
 ) {
     let mut ectx = EmitCtx::new(ctx, TryMode::None);
-    let mut hook_init = String::from(
-        "    let __kayo_hooks = &__KayoHooks::__evaluation();\n    let mut __kayo_hooks_owned = __kayo_hooks.clone();\n",
-    );
+    let mut hook_init =
+        String::from("    let mut __kayo_hooks_owned = __kayo_hooks.clone();\n");
     for hb in &test.hook_binds {
         if let Some((ptys, rty)) = ctx.hooks.get(&(hb.hook.clone(), hb.op.clone())).cloned() {
             let key = match hb.args.as_slice() {
@@ -2279,7 +2337,8 @@ fn emit_single_test_body(
     let body = ectx.emit_expr(&test.body, None);
     let _ = writeln!(
         out,
-        "fn {fn_name}(__ext_cb: Option<KayoExtHookFn>) -> Result<String, &'static str> {{\n{hook_init}    let __res = {body};\n    Ok(format!(\"finished:{{}}\", __res.kayo_canon()))\n}}\n"
+        "fn {fn_name}_result(__ext_cb: Option<KayoExtHookFn>, __kayo_hooks: &__KayoHooks) -> Result<String, &'static str> {{\n{hook_init}    let __res = {body};\n    Ok(format!(\"finished:{{}}\", __res.kayo_canon()))\n}}\n\nfn {fn_name}(__ext_cb: Option<KayoExtHookFn>) -> String {{\n    let hooks = __KayoHooks::__evaluation_with_limits({}, {}, {});\n    {fn_name}_result(__ext_cb, &hooks).unwrap_or_else(|code| hooks.__format_err(code))\n}}\n",
+        limits.call_fuel, limits.call_depth, limits.machine_steps
     );
 }
 
@@ -2287,9 +2346,9 @@ fn emit_test_main(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
     let Some(test) = core.tests.first() else {
         return;
     };
-    emit_single_test_body(out, "__kayo_test_body", test, core, ctx);
+    emit_single_test_body(out, "__kayo_test_body", test, core, ctx, NormativeLimits::DEFAULT);
     out.push_str(
-        "pub fn __kayo_test_main_with_ext(__ext_cb: Option<KayoExtHookFn>) -> String {\n    match __kayo_test_body(__ext_cb) {\n        Ok(s) => s,\n        Err(code) => match code.strip_prefix(\"__kayo_incomplete:\") {\n            Some(reason) => format!(\"incomplete:{reason}\"),\n            None => format!(\"refused:{code}\"),\n        },\n    }\n}\n\npub fn __kayo_test_main() -> String {\n    __kayo_test_main_with_ext(None)\n}\n",
+        "pub fn __kayo_test_main_with_ext(__ext_cb: Option<KayoExtHookFn>) -> String {\n    __kayo_test_body(__ext_cb)\n}\n\npub fn __kayo_test_main() -> String {\n    __kayo_test_main_with_ext(None)\n}\n",
     );
 }
 
@@ -2466,7 +2525,7 @@ mod tests {
         assert!(out.contains("__kayo_prev_dec = Some("), "{out}");
         assert_eq!(out.matches("'__kayo_tail: loop {").count(), 1, "{out}");
         assert!(out.matches("__kayo_hooks.__enter_call()?").count() >= 2, "{out}");
-        assert!(out.contains("\"__kayo_incomplete:call-depth-limit:512\""), "{out}");
+        assert!(out.contains("\"__kayo_incomplete:call-depth-limit\""), "{out}");
         assert!(out.contains("\"__kayo_incomplete:call-fuel-exhausted\""), "{out}");
     }
 

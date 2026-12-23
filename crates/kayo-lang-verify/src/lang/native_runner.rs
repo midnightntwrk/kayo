@@ -1,11 +1,14 @@
 //! Compile once per sealed specification. Each JSONL request is an array
 //! `[entry, arg, ...]` or a batch of such arrays. Pairs and lists are arrays,
 //! integers are decimal strings (including unbounded values).
+//! The envelope `["__limits", call_fuel, call_depth, machine_steps, entry, arg, ...]` evaluates
+//! one call under explicit normative limits; a bare call uses [`NormativeLimits::DEFAULT`].
 
 use super::backend::native::{
     emit_coverage_lib, emit_runner_lib, native_types, pass_owned_args, types::prefixed_ident,
 };
 use super::compare::{CanonicalOutcome, validate_native_lib};
+use super::core_eval::NormativeLimits;
 use super::core_ir::{CalleeTarget, CoreProgram, Expr, FnDecl, IntWidth, TestDecl, TypeExpr};
 use super::coverage::RichCaseCoverage;
 use kayo_process::ProcessSpec;
@@ -130,6 +133,34 @@ fn request(core: &CoreProgram, test: &TestDecl) -> Option<Value> {
     Some(Value::Array(call))
 }
 
+/// The literal call of `test` in a limits envelope. The envelope is always explicit, so an entry
+/// function named `__limits` cannot be mistaken for one.
+fn limited_request(core: &CoreProgram, test: &TestDecl, limits: NormativeLimits) -> Option<Value> {
+    let Value::Array(call) = request(core, test)? else {
+        return None;
+    };
+    let mut envelope = vec![
+        Value::String("__limits".to_owned()),
+        Value::String(limits.call_fuel.to_string()),
+        Value::String(limits.call_depth.to_string()),
+        Value::String(limits.machine_steps.to_string()),
+    ];
+    envelope.extend(call);
+    Some(Value::Array(envelope))
+}
+
+fn limited_requests(
+    core: &CoreProgram,
+    tests: &[&TestDecl],
+    limits: &[NormativeLimits],
+) -> Option<Vec<Value>> {
+    tests
+        .iter()
+        .zip(limits)
+        .map(|(t, &limits)| limited_request(core, t, limits))
+        .collect()
+}
+
 /// Whether the JSONL protocol accepts this test as a literal call.
 #[must_use]
 pub fn supports_native_request(core: &CoreProgram, test: &TestDecl) -> bool {
@@ -144,7 +175,7 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
     let types = native_types(core);
     let mut src = DRIVER.to_owned();
     src.push_str(response);
-    src.push_str("\nfn dispatch(name: &str, args: &[Arg]) -> Option<Result<String, &'static str>> {\nuse spec::KayoCanon;\nmatch (name, args) {\n");
+    src.push_str("\nfn dispatch(name: &str, args: &[Arg], hooks: &spec::__KayoHooks) -> Option<Result<String, &'static str>> {\nuse spec::KayoCanon;\nmatch (name, args) {\n");
     for f in core.fns.iter().filter(|f| entry(f)) {
         let params: Vec<_> = (0..f.params.len()).map(|i| format!("a{i}")).collect();
         let mut args: Vec<_> = params
@@ -152,7 +183,7 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
             .map(|a| format!("Decode::decode({a})?"))
             .collect();
         pass_owned_args(&types, &f.name, &mut args);
-        args.push("&spec::__KayoHooks::__evaluation()".into());
+        args.push("hooks".into());
         if f.decreases.is_some() {
             args.push("None".into());
         }
@@ -390,7 +421,13 @@ fn run<T: serde::de::DeserializeOwned>(path: &Path, calls: &[Value]) -> Result<V
     Ok(results)
 }
 
-pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<CanonicalOutcome>> {
+/// Evaluates literal calls in one runner invocation, each under its own entry of `limits`.
+/// `limits` must have one entry per test.
+pub(super) fn evaluate(
+    core: &CoreProgram,
+    tests: &[&TestDecl],
+    limits: &[NormativeLimits],
+) -> Option<Vec<CanonicalOutcome>> {
     let mono = match super::backend::native::native_batch(core, tests) {
         Ok(mono) => mono,
         Err(e) => {
@@ -406,10 +443,7 @@ pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<Ca
         }
         None => (core, tests),
     };
-    let calls = tests
-        .iter()
-        .map(|t| request(core, t))
-        .collect::<Option<Vec<_>>>()?;
+    let calls = limited_requests(core, tests, limits)?;
     let root = cache_dir();
     evaluate_calls(
         core,
@@ -567,6 +601,23 @@ pub fn evaluate_native_coverage(
     tests: &[&TestDecl],
     wasm_hooks: &std::collections::BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
 ) -> Result<Option<Vec<(CanonicalOutcome, RichCaseCoverage)>>, String> {
+    let limits = vec![NormativeLimits::DEFAULT; tests.len()];
+    evaluate_native_coverage_with_limits(core, tests, wasm_hooks, &limits)
+}
+
+/// Like [`evaluate_native_coverage`], evaluating each test under its own entry of `limits`.
+///
+/// # Errors
+/// Also returns a diagnostic unless `limits` has one entry per test.
+pub fn evaluate_native_coverage_with_limits(
+    core: &CoreProgram,
+    tests: &[&TestDecl],
+    wasm_hooks: &std::collections::BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+    limits: &[NormativeLimits],
+) -> Result<Option<Vec<(CanonicalOutcome, RichCaseCoverage)>>, String> {
+    if limits.len() != tests.len() {
+        return Err(super::compare::limits_length_error(tests.len(), limits.len()));
+    }
     if !wasm_hooks.is_empty() || !coverage_runner_supported(core) {
         return Ok(None);
     }
@@ -579,11 +630,7 @@ pub fn evaluate_native_coverage(
         }
         None => (core, tests),
     };
-    let Some(calls) = tests
-        .iter()
-        .map(|t| request(core, t))
-        .collect::<Option<Vec<_>>>()
-    else {
+    let Some(calls) = limited_requests(core, tests, limits) else {
         return Ok(None);
     };
     if calls.is_empty() {
@@ -690,19 +737,20 @@ fn response(request: &Arg) -> String {{
         self.ids.get(index).copied().flatten()
     }
 
-    /// Run one frontier of a campaign in parallel, preserving input order.
+    /// Run one frontier of a campaign in parallel, each case under its own normative limits,
+    /// preserving input order.
     ///
     /// # Errors
     /// Returns a diagnostic for unsupported calls, invalid output or worker failures.
     pub fn batch(
         &self,
         base: &CoreProgram,
-        tests: &[(usize, &TestDecl)],
+        tests: &[(usize, &TestDecl, NormativeLimits)],
     ) -> Result<Vec<CanonicalOutcome>, String> {
         let calls = tests
             .iter()
-            .map(|(id, t)| {
-                let call = request(base, t).ok_or("unsupported mutation vector")?;
+            .map(|&(id, t, limits)| {
+                let call = limited_request(base, t, limits).ok_or("unsupported mutation vector")?;
                 Ok(Value::Array(vec![Value::String(id.to_string()), call]))
             })
             .collect::<Result<Vec<_>, &str>>()?;
@@ -710,7 +758,7 @@ fn response(request: &Arg) -> String {{
         outputs
             .into_iter()
             .zip(tests)
-            .map(|(out, (_, t))| {
+            .map(|(out, (_, t, _))| {
                 match super::compare::validate_leg_outcome(
                     super::compare::CompareLeg::Native,
                     out,

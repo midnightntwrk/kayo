@@ -50,7 +50,9 @@ fn read_blob(
 ) -> Result<Option<CacheBlob>, CacheError> {
     miss_on_corruption(cache.get_blob(digest))
 }
-use crate::lang::core_eval::{EvalOutcome, eval_program_all_tests_with_grammar_coverage};
+use crate::lang::core_eval::{
+    EvalOutcome, NormativeLimits, eval_all_tests_with_coverage_and_limits,
+};
 use crate::lang::core_hash::{
     CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test, collect_observer_refs,
 };
@@ -600,10 +602,10 @@ pub struct CaseOutcomeWitness {
 
 impl CaseOutcomeWitness {
     /// Builds the content-addressed [`CacheKey`] for looking up a witness by `case_id` under
-    /// `toolchain`.
+    /// `toolchain` and `limits`.
     #[must_use]
-    pub fn cache_key(toolchain: ToolchainId, case_id: &str) -> CacheKey {
-        CaseOutcomeWitnessKey { case_id }.to_cache_key(toolchain)
+    pub fn cache_key(toolchain: ToolchainId, case_id: &str, limits: NormativeLimits) -> CacheKey {
+        CaseOutcomeWitnessKey { case_id, limits }.to_cache_key(toolchain)
     }
 }
 
@@ -646,8 +648,22 @@ pub fn eval_program_cached(
     toolchain: &ToolchainId,
     case_id: &str,
 ) -> Result<CachedCaseOutcome, CacheError> {
+    eval_program_cached_with_limits(program, cache, toolchain, case_id, NormativeLimits::DEFAULT)
+}
+
+/// Like [`eval_program_cached`], evaluating and keying under explicit normative `limits`.
+///
+/// # Errors
+/// Returns [`CacheError`] on storage, integrity, or serialization failure.
+pub fn eval_program_cached_with_limits(
+    program: &CoreProgram,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+    limits: NormativeLimits,
+) -> Result<CachedCaseOutcome, CacheError> {
     let table = program.digest_table();
-    let key = CaseOutcomeWitness::cache_key(toolchain.clone(), case_id);
+    let key = CaseOutcomeWitness::cache_key(toolchain.clone(), case_id, limits);
 
     if let Some(outcome_digest) = read_ref(cache, CASE_WITNESS_REF_NAMESPACE, &key)?
         && let Some(outcome_blob) = read_blob(cache, &outcome_digest)?
@@ -671,7 +687,7 @@ pub fn eval_program_cached(
     }
 
     let (outcomes, rule_hits, fn_hits, grammar_hits) =
-        eval_program_all_tests_with_grammar_coverage(program, &BTreeMap::new());
+        eval_all_tests_with_coverage_and_limits(program, &BTreeMap::new(), limits);
     let dep_set = CaseDepSet::from_eval(program, &table, &rule_hits, &fn_hits, &grammar_hits);
 
     let cache: &dyn ArtifactCache = if outcomes
@@ -763,16 +779,18 @@ struct PersistedCoverageWitness {
 
 impl CaseRichCoverageWitness {
     /// Builds the content-addressed [`CacheKey`] for a rich coverage witness of `case_id`
-    /// written against the dense universe of `schema`.
+    /// written against the dense universe of `schema` under `limits`.
     #[must_use]
     pub fn cache_key(
         toolchain: ToolchainId,
         case_id: &str,
         schema: &crate::lang::coverage::CoverageSchema,
+        limits: NormativeLimits,
     ) -> CacheKey {
         CaseRichCoverageKey {
             case_id,
             schema_dense_digest: schema.dense_digest(),
+            limits,
         }
         .to_cache_key(toolchain)
     }
@@ -817,6 +835,10 @@ impl CaseRichCoverageWitness {
 ///
 /// # Errors
 /// Returns [`CacheError`] on storage or integrity failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is part of the witness identity or its validation"
+)]
 pub fn lookup_test_rich_coverage_cached(
     base_program: &CoreProgram,
     table: &CoreDigestTable,
@@ -825,8 +847,9 @@ pub fn lookup_test_rich_coverage_cached(
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
+    limits: NormativeLimits,
 ) -> Result<Option<(CaseRichCoverageWitness, CaseDepSet)>, CacheError> {
-    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, schema);
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, schema, limits);
     if let Some(cov_digest) = read_ref(cache, CASE_COVERAGE_REF_NAMESPACE, &key)?
         && let Some(cov_blob) = read_blob(cache, &cov_digest)?
         && cov_blob.kind == CacheArtifactKind::CaseCoverage
@@ -859,6 +882,7 @@ pub fn store_test_rich_coverage_cached(
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
+    limits: NormativeLimits,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
     let cache = coverage_cache(cache, outcome);
     store_coverage_summary(
@@ -871,6 +895,7 @@ pub fn store_test_rich_coverage_cached(
         cache,
         toolchain,
         case_id,
+        limits,
     )
 }
 
@@ -902,6 +927,7 @@ pub fn store_coverage_summary(
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
+    limits: NormativeLimits,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
     let rule_hits_usize: BTreeMap<String, usize> = coverage
         .rule_fired
@@ -937,6 +963,7 @@ pub fn store_coverage_summary(
         cache,
         toolchain,
         case_id,
+        limits,
     )
 }
 
@@ -947,6 +974,10 @@ pub fn store_coverage_summary(
 ///
 /// # Errors
 /// Returns storage or serialization errors from the artifact cache.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is part of the witness or its identity"
+)]
 pub fn store_coverage_witness(
     dep_set: CaseDepSet,
     outcome_summary: String,
@@ -955,8 +986,9 @@ pub fn store_coverage_witness(
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
+    limits: NormativeLimits,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
-    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, schema);
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, schema, limits);
     let dep_bytes =
         serde_json::to_vec(&dep_set).map_err(|e| CacheError::Serialization(e.to_string()))?;
 
@@ -1002,6 +1034,39 @@ pub fn eval_test_rich_coverage_cached(
     toolchain: &ToolchainId,
     case_id: &str,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet, bool), CacheError> {
+    eval_test_rich_coverage_cached_with_limits(
+        base_program,
+        table,
+        test,
+        schema,
+        wasm_hooks,
+        cache,
+        toolchain,
+        case_id,
+        NormativeLimits::DEFAULT,
+    )
+}
+
+/// Like [`eval_test_rich_coverage_cached`], evaluating and keying under explicit normative
+/// `limits`.
+///
+/// # Errors
+/// Returns [`CacheError`] on storage, integrity, or serialization failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same inputs as eval_test_rich_coverage_cached plus the normative limits"
+)]
+pub fn eval_test_rich_coverage_cached_with_limits(
+    base_program: &CoreProgram,
+    table: &CoreDigestTable,
+    test: &crate::lang::core_ir::TestDecl,
+    schema: &std::sync::Arc<crate::lang::coverage::CoverageSchema>,
+    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+    limits: NormativeLimits,
+) -> Result<(CaseRichCoverageWitness, CaseDepSet, bool), CacheError> {
     let hooks = crate::lang::cache::compute_hooks_digest(wasm_hooks);
     let case_id = &format!("{hooks}::{case_id}");
     let schema = if schema.matches_program(base_program) {
@@ -1017,15 +1082,17 @@ pub fn eval_test_rich_coverage_cached(
         cache,
         toolchain,
         case_id,
+        limits,
     )? {
         return Ok((witness, dep_set, true));
     }
 
-    let (outcome, coverage) = crate::lang::core_eval::eval_test_with_shared_schema(
+    let (outcome, coverage) = crate::lang::core_eval::eval_test_with_schema_and_limits(
         base_program,
         test,
         &schema,
         wasm_hooks,
+        limits,
     );
     let (witness, dep_set) = store_test_rich_coverage_cached(
         base_program,
@@ -1037,6 +1104,7 @@ pub fn eval_test_rich_coverage_cached(
         cache,
         toolchain,
         case_id,
+        limits,
     )?;
     Ok((witness, dep_set, false))
 }
@@ -1055,7 +1123,12 @@ pub fn eval_program_rich_coverage_cached(
 ) -> Result<(CaseRichCoverageWitness, bool), CacheError> {
     let table = program.digest_table();
     let schema = crate::lang::coverage::CoverageSchema::from_program(program);
-    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, &schema);
+    let key = CaseRichCoverageWitness::cache_key(
+        toolchain.clone(),
+        case_id,
+        &schema,
+        NormativeLimits::DEFAULT,
+    );
 
     if let Some(cov_digest) = read_ref(cache, CASE_COVERAGE_REF_NAMESPACE, &key)?
         && let Some(cov_blob) = read_blob(cache, &cov_digest)?
@@ -1106,6 +1179,7 @@ pub fn eval_program_rich_coverage_cached(
         coverage_cache(cache, &outcome),
         toolchain,
         case_id,
+        NormativeLimits::DEFAULT,
     )?;
     Ok((witness, false))
 }
@@ -1324,7 +1398,10 @@ fn compute_consts_digest(program: &CoreProgram, table: &CoreDigestTable) -> Cont
 #[cfg(test)]
 mod tests {
     use crate::lang::cache::MemoryCache;
-    use crate::lang::core_eval::{eval_program, eval_program_with_grammar_coverage};
+    use crate::lang::core_eval::{
+        eval_program, eval_program_all_tests_with_grammar_coverage,
+        eval_program_with_grammar_coverage,
+    };
     use crate::lang::elaborate_spec;
     use crate::lang::transform::{alpha_rename_fn_locals, append_independent_fn};
 
@@ -1343,6 +1420,57 @@ test run_positive {
     dispatch(5)
 }
 ";
+
+    #[test]
+    fn witnesses_are_isolated_by_normative_limits() {
+        let core = elaborate_spec(
+            "partial fn count(n: Int) -> Int { if n == 0 { 0 } else { count(n - 1) } }
+             test t { count(150000) }",
+        )
+        .expect("spec");
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::ephemeral();
+        let raised = NormativeLimits {
+            call_fuel: 500_000,
+            ..NormativeLimits::DEFAULT
+        };
+        let table = core.digest_table();
+        let schema =
+            std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(&core));
+        let outcome = |limits| {
+            let r = eval_program_cached_with_limits(&core, &cache, &tc, "c", limits)
+                .expect("outcome");
+            (r.witness.outcome_summary, r.cache_hit)
+        };
+        let coverage = |limits| {
+            let (w, _, hit) = eval_test_rich_coverage_cached_with_limits(
+                &core,
+                &table,
+                &core.tests[0],
+                &schema,
+                &BTreeMap::new(),
+                &cache,
+                &tc,
+                "c",
+                limits,
+            )
+            .expect("coverage");
+            (w.outcome_summary, hit)
+        };
+        let finished = "Finished(int(0))".to_owned();
+        let exhausted = "Incomplete(call-fuel-exhausted)".to_owned();
+        for run in [&outcome as &dyn Fn(_) -> _, &coverage] {
+            assert_eq!(run(raised), (finished.clone(), false));
+            assert_eq!(run(raised), (finished.clone(), true));
+            assert_eq!(run(NormativeLimits::DEFAULT), (exhausted.clone(), false));
+            let deeper = NormativeLimits {
+                call_depth: 513,
+                ..raised
+            };
+            assert_eq!(run(deeper), (finished.clone(), false));
+            assert_eq!(run(raised), (finished.clone(), true));
+        }
+    }
 
     #[test]
     fn whole_program_witnesses_preserve_test_order() {

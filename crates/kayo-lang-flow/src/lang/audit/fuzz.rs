@@ -751,6 +751,7 @@ pub(super) fn run_generated_differential_fuzz(
                 base_core,
                 &subset,
                 wasm_hooks,
+                &vec![crate::lang::core_eval::NormativeLimits::DEFAULT; subset.len()],
                 "ordinary Native fuzz execution",
             ) {
                 return rows.into_iter().map(|(out, _)| out).collect();

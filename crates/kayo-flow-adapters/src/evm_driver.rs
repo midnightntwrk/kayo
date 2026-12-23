@@ -10,6 +10,7 @@
 //! literal is parsed into a canonical 256-bit value before it reaches the generated source.
 
 use kayo_lang_core::lang::span::LangError;
+use kayo_lang_flow::lang::core_eval::NormativeLimits;
 use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
 use serde::Deserialize;
@@ -352,6 +353,7 @@ pub fn prepare_evm_json_vectors(
         oracle_phase: None,
         pinned_expect: None,
         projection: VectorProjection::Driver("evm"),
+        limits: NormativeLimits::DEFAULT,
     }])
 }
 

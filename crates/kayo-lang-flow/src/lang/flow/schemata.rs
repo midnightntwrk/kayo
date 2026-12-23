@@ -313,7 +313,10 @@ impl Campaign {
             if active.is_empty() {
                 break;
             }
-            let batch: Vec<_> = active.iter().map(|(_, id, k)| (*id, &tests[k])).collect();
+            let batch: Vec<_> = active
+                .iter()
+                .map(|(_, id, k)| (*id, &tests[k], loaded.vectors[k.0].1[k.1].limits))
+                .collect();
             let results = match runner.batch(base, &batch) {
                 Ok(results) => results,
                 Err(err) => {
@@ -404,7 +407,7 @@ impl Campaign {
         } else {
             let batch: Vec<_> = matrix_pairs
                 .iter()
-                .map(|(_, id, k)| (*id, &tests[k]))
+                .map(|(_, id, k)| (*id, &tests[k], loaded.vectors[k.0].1[k.1].limits))
                 .collect();
             if let Ok(results) = runner.batch(base, &batch) {
                 for ((index, _, (si, vi)), outcome) in matrix_pairs.into_iter().zip(results) {

@@ -1066,6 +1066,7 @@ fn per_leg_cell_disagreement_is_isolated() {
         oracle_phase: None,
         pinned_expect: None,
         projection: VectorProjection::Raw,
+        limits: kayo_dsl::lang::core_eval::NormativeLimits::DEFAULT,
     };
     let outputs = CompareLeg::CANONICAL
         .into_iter()
