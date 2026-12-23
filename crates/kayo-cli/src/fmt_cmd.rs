@@ -2020,7 +2020,7 @@ mod tests {
         let dir = tempdir().expect("create tempdir");
         fs::write(
             dir.path().join("hillclimb.toml"),
-            "[spec]\nentry = \"spec/main.kayo\"\ndriver = \"source\"\n\n[[program]]\nid = \"p1\"\nfile = \"corpus/p1.kayo\"\n",
+            "[spec]\nentry = \"spec/main.kayo\"\ndriver = \"source\"\n\n[[case]]\nid = \"p1\"\nfile = \"corpus/p1.kayo\"\n",
         )
         .expect("write hillclimb.toml");
 
@@ -2877,7 +2877,7 @@ grammar MiniB: Lex <-> Expr {
         fs::create_dir_all(hc_dir.join("spec")).expect("mkdir spec");
         fs::write(
             hc_dir.join("hillclimb.toml"),
-            "[spec]\nentry = \"spec/main.kayo\"\ndriver = \"source\"\n\n[[program]]\nid = \"p1\"\nproject = \"corpus/pkg/kayo.toml\"\n",
+            "[spec]\nentry = \"spec/main.kayo\"\ndriver = \"source\"\n\n[[case]]\nid = \"p1\"\nproject = \"corpus/pkg/kayo.toml\"\n",
         )
         .expect("write hillclimb.toml");
         fs::write(
@@ -2923,7 +2923,7 @@ grammar MiniB: Lex <-> Expr {
                 .expect("write spec");
             fs::write(
                 sym_dir.join("hillclimb.toml"),
-                "[spec]\nentry = \"spec/main.kayo\"\ndriver = \"source\"\n\n[[program]]\nid = \"s1\"\nfile = \"corpus/link.kayo\"\n",
+                "[spec]\nentry = \"spec/main.kayo\"\ndriver = \"source\"\n\n[[case]]\nid = \"s1\"\nfile = \"corpus/link.kayo\"\n",
             )
             .expect("write hillclimb.toml");
             let router_sym = super::WorkspaceRouter::for_args(&FmtArgs::default()).expect("router");

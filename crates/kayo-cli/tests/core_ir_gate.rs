@@ -47,7 +47,7 @@ fn pure_core_gate() {
     assert_eq!(
         report["gate_failures"],
         serde_json::json!([
-            "manifest [spec].legs requires native, symbolic, kore-lean, lean; disabled by --legs"
+            "manifest [[subject]] role `spec` requires native, symbolic, kore-lean, lean; disabled by --legs"
         ])
     );
     assert_eq!(report["soundness_ok"], true);

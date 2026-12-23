@@ -10,6 +10,9 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::lang::corpus::CorpusSource;
+
 /// Callback type for resolving source-driver corpus files from a `hillclimb.toml` / `FLOW.toml`.
 pub type CorpusFilesResolver = fn(&Path) -> Option<Vec<PathBuf>>;
 
@@ -172,11 +175,9 @@ struct MinimalExclusionManifest {
     #[serde(default)]
     spec: MinimalExclusionSpec,
     #[serde(default)]
-    program: Vec<MinimalExclusionProgram>,
+    case: Vec<MinimalExclusionCase>,
     #[serde(default)]
-    case: Vec<MinimalExclusionProgram>,
-    #[serde(default)]
-    corpus: Vec<MinimalExclusionCorpus>,
+    corpus: Vec<CorpusSource>,
     #[serde(default)]
     hillclimb: MinimalExclusionCases,
     #[serde(default)]
@@ -192,35 +193,13 @@ struct MinimalExclusionSpec {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(serde::Deserialize, Default)]
-struct MinimalExclusionProgram {
+struct MinimalExclusionCase {
     #[serde(default)]
     file: Option<String>,
     #[serde(default)]
     files: Vec<String>,
     #[serde(default)]
-    dir: Option<String>,
-    #[serde(default)]
     project: Option<String>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(serde::Deserialize, Default)]
-struct MinimalExclusionCorpus {
-    #[serde(default)]
-    glob: Option<String>,
-    #[serde(default)]
-    globs: Vec<String>,
-}
-
-/// The directories of `pattern` before its first wildcard segment.
-#[cfg(not(target_arch = "wasm32"))]
-fn literal_glob_dir(pattern: &str) -> String {
-    let mut dirs: Vec<&str> = pattern.trim_start_matches("./").split('/').collect();
-    dirs.pop();
-    dirs.into_iter()
-        .take_while(|dir| !dir.contains(['*', '?', '[', ']', '{', '}', '\\']))
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -269,24 +248,28 @@ fn load_manifest_exclusions(manifest_path: &Path, manifest_dir: &Path) -> Option
     }
     if let Ok(parsed) = toml::from_str::<MinimalExclusionManifest>(&raw) {
         if parsed.spec.driver.as_deref() == Some("source") {
-            // Globs are not expanded here, so the whole literal directory of a corpus is excluded.
-            for pattern in parsed.corpus.iter().flat_map(|c| c.glob.iter().chain(&c.globs)) {
-                let dir = literal_glob_dir(pattern);
-                if !dir.is_empty() {
-                    dirs.push(resolve_manifest_member(manifest_dir, &dir));
+            for corpus in &parsed.corpus {
+                if let Ok(found) = corpus.discover(manifest_dir) {
+                    files.extend(
+                        found.keys().map(|rel| resolve_manifest_member(manifest_dir, rel)),
+                    );
+                    continue;
+                }
+                // A corpus that cannot be expanded excludes its whole literal directory, so that
+                // `kayo fmt` never rewrites a case.
+                let roots = corpus.roots().unwrap_or_default();
+                for root in roots.iter().filter(|root| !root.is_empty()) {
+                    dirs.push(resolve_manifest_member(manifest_dir, root));
                 }
             }
-            for prog in parsed.program.iter().chain(&parsed.case) {
-                if let Some(rel) = &prog.file {
+            for case in &parsed.case {
+                if let Some(rel) = &case.file {
                     files.insert(resolve_manifest_member(manifest_dir, rel));
                 }
-                for rel in &prog.files {
+                for rel in &case.files {
                     files.insert(resolve_manifest_member(manifest_dir, rel));
                 }
-                if let Some(rel_dir) = &prog.dir {
-                    dirs.push(resolve_manifest_member(manifest_dir, rel_dir));
-                }
-                if let Some(rel_proj) = &prog.project {
+                if let Some(rel_proj) = &case.project {
                     let candidate = resolve_manifest_member(manifest_dir, rel_proj);
                     let proj_dir = if candidate.is_file()
                         || candidate.extension().is_some_and(|e| e == "toml")

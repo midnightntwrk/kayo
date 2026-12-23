@@ -25,12 +25,15 @@ fn run(dir: &Path, source: &str, settings: &str, input: &str) -> AuditReport {
 entry = "spec.kayo"
 driver = "source"
 eval = "run_case"
-legs = ["core-eval"]
-[oracle]
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
 kind = "expected"
+role = "oracle"
 [hillclimb]
 {settings}
-[[program]]
+[[case]]
 id = "positive"
 file = "input.txt"
 expect = "ok:ok"
@@ -638,12 +641,16 @@ driver = "source"
 eval = "check_files"
 [[projection]]
 name = "files"
-applies_to = "modules"
-[oracle]
+domain = { shape = "modules" }
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
 kind = "expected"
+role = "oracle"
 [hillclimb]
 codec_policy = "roundtrip"
-[[program]]
+[[case]]
 id = "bundle"
 files = ["main.kayo", "dep.kayo"]
 expect = "ok:ok"

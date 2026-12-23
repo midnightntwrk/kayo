@@ -272,22 +272,18 @@ fn bad_branch() -> Int { 99 }
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "case-ok"
 file = "cases/ok.txt"
 expect = "ok:int(42)"
 
-[[program]]
+[[case]]
 id = "case-expected-refusal"
 file = "cases/refuse.txt"
 expect = "refused:assertion-failed"
 
-[[program]]
+[[case]]
 id = "case-wrong-expect"
 file = "cases/bad.txt"
 expect = "ok:int(12345)"
@@ -878,12 +874,8 @@ fn eval_src(s: Str) -> Int {
 entry = "spec/oracle.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "case-a"
 file = "cases/a.txt"
 expect = "ok:int(10)"
@@ -1323,16 +1315,12 @@ fn eval_src(s: Str) -> Int {
 entry = "spec/prune.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
-
-[oracle]
-kind = "none"
 
 [coverage]
 depth = 2
 fn_branches = "strict"
 
-[[program]]
+[[case]]
 id = "case-a"
 file = "cases/a.txt"
 expect = "ok:int(1)"
@@ -1861,17 +1849,13 @@ fn eval_src(src: Str) -> Int { 1 }
 entry = "spec/tiny.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
-
-[oracle]
-kind = "none"
 
 [[projection]]
 name = "result"
 kind = "end"
 eval = "eval_src"
 oracle = "none"
-applies_to = "single"
+domain = { shape = "single" }
 legs = ["core-eval"]
 compare = ["result"]
 
@@ -1880,7 +1864,7 @@ name = "fmt"
 kind = "fmt"
 grammar = "Tiny"
 oracle = "kayo-dsl-fmt"
-applies_to = "single"
+domain = { shape = "single" }
 compare = ["result"]
 
 [[waiver]]
@@ -1889,7 +1873,7 @@ scope = "item"
 item = "fmt-trivia:eof_comment"
 reason = "Tiny corpus does not include EOF comments yet"
 
-[[program]]
+[[case]]
 id = "plain"
 file = "cases/plain.txt"
 expect = "ok:int(1)"
@@ -1965,7 +1949,7 @@ fn flow_audit_metadata_keys_synced_with_manifest_parser() {
     };
     let meta_toml = toml::to_string(&meta).expect("serialize FlowAuditMetadata");
     let full_manifest = format!(
-        "{meta_toml}\n[spec]\nentry = \"spec.kayo\"\n\n[oracle]\nkind = \"none\"\n\n[[program]]\nid = \"p\"\nfile = \"p.txt\"\n"
+        "{meta_toml}\n[spec]\nentry = \"spec.kayo\"\n\n[[case]]\nid = \"p\"\nfile = \"p.txt\"\n"
     );
     let parsed = KayoFlowManifest::parse_str(&full_manifest, "sync-test.toml");
     assert!(
@@ -2244,17 +2228,13 @@ fn eval_src(src: Str) -> Int {
 entry = "spec/min.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-a"
 file = "cases/a.txt"
 expect = "ok:int(2)"
 
-[[program]]
+[[case]]
 id = "c-ab"
 file = "cases/ab.txt"
 expect = "ok:int(5)"
@@ -2327,7 +2307,6 @@ fn eval_src(src: Str) -> Int {
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [hillclimb]
 require_fmt_completeness = true
@@ -2343,10 +2322,7 @@ name = "fmt"
 kind = "fmt"
 grammar = "Mini"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-one"
 file = "corpus/one.txt"
 expect = "ok:int(1)"
@@ -2471,27 +2447,23 @@ fn eval_src(s: Str) -> Int {
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [coverage]
 depth = 1
 guard_mcdc = "strict"
 non_vacuous = "strict"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-tt0"
 file = "cases/tt0.txt"
 expect = "ok:int(3)"
 
-[[program]]
+[[case]]
 id = "c-ff0"
 file = "cases/ff0.txt"
 expect = "refused:fn-requires-failed"
 
-[[program]]
+[[case]]
 id = "c-ff1"
 file = "cases/ff1.txt"
 expect = "ok:int(1)"
@@ -2520,7 +2492,7 @@ expect = "ok:int(1)"
 
     // Add `c-tf0` -> now all 3 atoms (`x > 0`, `y > 0`, `z == 1`) have independent flip pairs!
     let manifest_complete = format!(
-        "{manifest_missing}\n[[program]]\nid = \"c-tf0\"\nfile = \"cases/tf0.txt\"\nexpect = \"refused:fn-requires-failed\"\n"
+        "{manifest_missing}\n[[case]]\nid = \"c-tf0\"\nfile = \"cases/tf0.txt\"\nexpect = \"refused:fn-requires-failed\"\n"
     );
     std::fs::write(tmp.join("hillclimb.toml"), manifest_complete).expect("write full manifest");
     let rep_pass = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit full");
@@ -2613,16 +2585,12 @@ law pos_law: forall x: Int . {
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [coverage]
 depth = 1
 non_vacuous = "strict"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-neg"
 file = "cases/neg.txt"
 expect = "refused:fn-requires-failed"
@@ -2730,7 +2698,7 @@ expect = "refused:fn-requires-failed"
     );
 
     let manifest_ok = format!(
-        "{manifest_vac}\n[[program]]\nid = \"c-pos\"\nfile = \"cases/pos.txt\"\nexpect = \"ok:int(6)\"\n"
+        "{manifest_vac}\n[[case]]\nid = \"c-pos\"\nfile = \"cases/pos.txt\"\nexpect = \"ok:int(6)\"\n"
     );
     std::fs::write(tmp.join("hillclimb.toml"), manifest_ok).expect("write manifest ok");
     let rep_ok = run_audit(
@@ -2944,12 +2912,8 @@ fn never_called(x: Int) -> Int {
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-a"
 file = "cases/a.txt"
 expect = "ok:int(2)"
@@ -3294,16 +3258,12 @@ law pos_law: forall x: Int . { is_pos(x) ==> (inc(x) > 1) };
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [coverage]
 depth = 1
 non_vacuous = "strict"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-miss"
 file = "cases/miss.txt"
 expect = "ok:int(1)"
@@ -3339,16 +3299,12 @@ expect = "ok:int(1)"
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [coverage]
 depth = 2
 non_vacuous = "strict"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-hit"
 file = "cases/hit.txt"
 expect = "ok:int(6)"
@@ -3671,16 +3627,12 @@ law vac_law: forall x: Int . { (is_pos(x) && !is_pos(x)) ==> false };
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [coverage]
 depth = 1
 non_vacuous = "strict"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-ok"
 file = "cases/ok.txt"
 expect = "ok:int(1)"
@@ -3802,16 +3754,12 @@ law list_law: forall xs: List<Int> . { head_pos(xs) ==> (List::len(xs) > 0) };
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [coverage]
 depth = 1
 non_vacuous = "strict"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-ok"
 file = "cases/ok.txt"
 expect = "ok:bool(true)"
@@ -4222,7 +4170,6 @@ test self_marker { f(0) == 1 }
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [audit]
 require_fmt_completeness = true
@@ -4236,10 +4183,7 @@ name = "fmt"
 kind = "fmt"
 grammar = "MiniTypo"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-a"
 file = "cases/a.txt"
 expect = "ok:int(2)"
@@ -4268,7 +4212,6 @@ expect = "ok:int(2)"
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [coverage]
 depth = 1
@@ -4277,16 +4220,13 @@ non_vacuous = "strict"
 [audit]
 require_fmt_completeness = true
 
-[oracle]
-kind = "none"
-
 [[obligation]]
 id = "self-leak-check"
 category = "Core"
 description = "must not match spec self-tests"
 query = "q_self_only"
 
-[[program]]
+[[case]]
 id = "c-a"
 file = "cases/a.txt"
 expect = "ok:int(2)"
@@ -4338,7 +4278,6 @@ expect = "ok:int(2)"
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [[projection]]
 name = "result"
@@ -4348,18 +4287,15 @@ kind = "end"
 name = "fmt-single"
 kind = "fmt"
 grammar = "MiniG"
-applies_to = "single"
+domain = { shape = "single" }
 
 [[projection]]
 name = "fmt-all"
 kind = "fmt"
 grammar = "MiniG"
-applies_to = "all"
+domain = "all"
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "c-a"
 file = "cases/a.txt"
 expect = "ok:int(2)"
@@ -4545,7 +4481,6 @@ query always_ok(src: Str) -> Bool { true }
 entry = "spec/mini.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
 [[projection]]
 name = "result"
@@ -4556,9 +4491,6 @@ name = "fmt"
 kind = "fmt"
 grammar = "MiniG"
 
-[oracle]
-kind = "none"
-
 [[obligation]]
 id = "conjunctive-query"
 category = "Core"
@@ -4566,17 +4498,17 @@ description = "query must hold on both q1 and q2"
 query = "always_ok"
 cases = ["q1", "q2"]
 
-[[program]]
+[[case]]
 id = "q1"
 file = "cases/q1.txt"
 expect = "ok:int(1)"
 
-[[program]]
+[[case]]
 id = "q2"
 file = "cases/q2.txt"
 expect = "ok:int(1)"
 
-[[program]]
+[[case]]
 id = "fmt_sole"
 file = "cases/fmt_sole.txt"
 expect = "ok:int(1)"

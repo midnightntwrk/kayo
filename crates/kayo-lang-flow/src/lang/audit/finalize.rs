@@ -116,7 +116,7 @@ pub(super) fn finalize_audit_report(
                     GapSeverity::Soundness,
                     format!("Stale pin on `{}` ({})", c.id, c.outcome_summary),
                     format!(
-                        "Remove the stale `gap` or `waive` of `[[program]]` `{}` in `{target}`",
+                        "Remove the stale `gap` or `waive` of `[[case]]` `{}` in `{target}`",
                         c.id
                     ),
                 )

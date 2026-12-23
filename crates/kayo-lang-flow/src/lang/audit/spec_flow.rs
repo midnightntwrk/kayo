@@ -25,7 +25,7 @@ use crate::lang::cache::{
 };
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
-    CanonicalOutcome, CompareLeg, LegVerdict, NotRunReason, RefusalPhase, compare_core_all_tests,
+    CanonicalOutcome, CompareLeg, KORE_LEAN_TIMEOUT_SECS, LegVerdict, NotRunReason, RefusalPhase, compare_core_all_tests,
     evaluate_batch_with_timeout, evaluate_core_leg, judge_leg, kore_lean_timeout,
     lang_error_to_outcome, load_kayo_cases, unavailable_reason,
 };
@@ -33,7 +33,7 @@ use crate::lang::flow::artifacts::Outcomes;
 use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_with_native,
     find_sibling_mutations_toml, grade_auto, grade_curated, load_mutations_toml, prepare_kayo_flow,
-    resolve_legs, resolve_spec_root_dir, run_prepared,
+    resolve_spec_root_dir, run_prepared,
     schemata::{Campaign, CuratedEntries},
 };
 use crate::lang::grammar_lr::cached_lalr1_table;
@@ -741,18 +741,15 @@ fn audit_prepared_driver<'scope>(
     } = prepared;
     let flow_meta: &FlowAuditMetadata = &manifest.meta;
     let started = std::time::Instant::now();
-    let spec_legs = resolve_legs(&manifest.spec.legs, None)?;
-    let oracle_legs = if manifest.spec.driver == "source" && !manifest.oracle.legs.is_empty() {
-        Some(resolve_legs(&manifest.oracle.legs, None)?)
-    } else {
-        None
-    };
+    let spec_legs = manifest.spec_legs();
+    let oracle_legs = Some(manifest.object_legs())
+        .filter(|legs| manifest.spec.driver == "source" && !legs.is_empty());
     let extra_needs_proofs = (manifest.spec.driver == "source"
-        && (manifest.oracle.prove
+        && (manifest.proves_objects()
             || manifest
-                .program
+                .cases
                 .iter()
-                .any(crate::lang::flow::KayoFlowProgramEntry::pins_proofs)))
+                .any(crate::lang::flow::KayoFlowCaseEntry::pins_proofs)))
         || !base_core.laws.is_empty()
         || base_core.hooks.iter().any(|h| !h.laws.is_empty())
         || base_core
@@ -767,7 +764,6 @@ fn audit_prepared_driver<'scope>(
             oracle_legs: oracle_legs.as_deref(),
             needs_proofs: extra_needs_proofs,
             supports_fuzz: true,
-            subjects_declared: manifest.declares_subjects,
         },
     );
     let eff = plan.subject_legs.value.clone();
@@ -1019,7 +1015,7 @@ fn audit_prepared_driver<'scope>(
                     base_core,
                     loaded,
                     &edits,
-                    manifest.oracle.jobs.unwrap_or(1),
+                    manifest.worker_jobs().unwrap_or(1),
                     entries,
                 );
                 if run_mutations {
@@ -1031,20 +1027,12 @@ fn audit_prepared_driver<'scope>(
             })
             .expect("spawn native proposals");
         let timer = crate::lang::Profile::start("flow.objects");
-        let allow_entry_legs = matches!(
-            plan.object_legs.source,
-            super::PlanSource::Manifest | super::PlanSource::Default
-        ) && matches!(
-            plan.subject_legs.source,
-            super::PlanSource::Manifest | super::PlanSource::Default
-        );
         super::object::compare(
             manifest,
             &mut case_entries,
             objects,
             cache,
             &plan.object_legs.value,
-            allow_entry_legs,
             plan.z3_proofs.value,
         )?;
         drop(timer);
@@ -2633,7 +2621,7 @@ impl AuditAxis for GeneratedFuzzAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
         let (manifest, plan) = (ctx.manifest, ctx.plan);
         if manifest.spec.driver == "source"
-            && manifest.oracle.kind == "kayo-dsl"
+            && manifest.compares_with_kayo_dsl()
             && plan.fuzz_legs.value.contains(&CompareLeg::Native)
         {
             let eval_fn = manifest.primary_source_eval();
@@ -2746,7 +2734,7 @@ impl AuditAxis for GrammarGenParityAxis {
             return Ok(());
         }
         let tier2_eval = (ctx.manifest.spec.driver == "source"
-            && ctx.manifest.oracle.kind != "kayo-dsl")
+            && !ctx.manifest.compares_with_kayo_dsl())
             .then(|| ctx.manifest.primary_source_eval());
         let gf_summary = super::grammar_fuzz::run_grammar_cross_leg_parity(
             ctx.base_core,
@@ -4235,7 +4223,11 @@ fn spec_self_tests(
         base_core,
         cache,
     } = prepared;
-    let timeout = kore_lean_timeout(manifest.oracle.kore_lean_timeout_secs.unwrap_or(30));
+    let timeout = kore_lean_timeout(
+        manifest
+            .object_kore_lean_timeout_secs()
+            .unwrap_or(KORE_LEAN_TIMEOUT_SECS),
+    );
     let outcomes = self_test_batches(
         base_core,
         &CompareLeg::CANONICAL,
@@ -4907,10 +4899,12 @@ replace = "ok:done(9)"
 entry = "spec.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval", "native"]
 
-[oracle]
-kind = "none"
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
+kind = "native"
 
 [hillclimb]
 {settings}
@@ -4925,7 +4919,7 @@ incomplete = true
             std::fs::write(dir.path().join(format!("{id}.txt")), input).expect("write case");
             writeln!(
                 manifest,
-                "\n[[program]]\nid = \"{id}\"\nfile = \"{id}.txt\"\n{lines}"
+                "\n[[case]]\nid = \"{id}\"\nfile = \"{id}.txt\"\n{lines}"
             )
             .expect("write to string");
         }
@@ -5117,12 +5111,8 @@ cases = ["gap"]
 entry = "spec.kayo"
 driver = "source"
 eval = "eval_src"
-legs = ["core-eval"]
 
-[oracle]
-kind = "none"
-
-[[program]]
+[[case]]
 id = "a"
 file = "a.txt"
 expect = "ok:int(1)"

@@ -2,11 +2,20 @@
 entry = "kayo.toml"
 driver = "source"
 eval = "eval_regex_case"
-legs = ["core-eval", "native", "lean"]
 
-[oracle]
-kind = "expected"
+[[subject]]
+kind = "core-eval"
 jobs = 6
+
+[[subject]]
+kind = "native"
+
+[[subject]]
+kind = "lean"
+
+[[subject]]
+kind = "expected"
+role = "oracle"
 
 [[projection]]
 name = "result"
@@ -31,164 +40,164 @@ fail_on_bounds_warnings = false
 
 # --- Positive Portable Token-Regex Dialect Corpus ---
 
-[[program]]
+[[case]]
 id = "01-classes-and-ranges"
 file = "corpus/01-classes-and-ranges.rxcase"
 expect = "ok:FTTTTFTTTTTTTFTF"
 
-[[program]]
+[[case]]
 id = "02-shorthands-and-unicode-ws"
 file = "corpus/02-shorthands-and-unicode-ws.rxcase"
 expect = "ok:TFTFFFFTTFFTTTFFTT"
 
-[[program]]
+[[case]]
 id = "03-flags-and-case-folding"
 file = "corpus/03-flags-and-case-folding.rxcase"
 expect = "ok:TTFTFTFFFTTFT"
 
-[[program]]
+[[case]]
 id = "04-groups-and-quantifiers"
 file = "corpus/04-groups-and-quantifiers.rxcase"
 expect = "ok:TTTTFTTTFTTTF"
 
-[[program]]
+[[case]]
 id = "05-utf8-and-negated-classes"
 file = "corpus/05-utf8-and-negated-classes.rxcase"
 expect = "ok:TFFTTTTTFT"
 
-[[program]]
+[[case]]
 id = "06-anchors-and-word-boundaries"
 file = "corpus/06-anchors-and-word-boundaries.rxcase"
 expect = "ok:TTFFTFTTTTFFF"
 
-[[program]]
+[[case]]
 id = "07-escapes-and-punctuation"
 file = "corpus/07-escapes-and-punctuation.rxcase"
 expect = "ok:TFFFFFFFFFTTTFTT"
 
-[[program]]
+[[case]]
 id = "08-bounds-and-nesting"
 file = "corpus/08-bounds-and-nesting.rxcase"
 expect = "ok:TFTTTTTFTTTTTTFTTTTFTTTF"
 
 # --- Negative / Fail-Closed Non-Portable Regex & Syntax Refusals ---
 
-[[program]]
+[[case]]
 id = "refuse-empty-pattern"
 file = "corpus/refuse-empty-pattern.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-unicode-prop"
 file = "corpus/refuse-unicode-prop.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-posix-class"
 file = "corpus/refuse-posix-class.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-unicode-escape"
 file = "corpus/refuse-unicode-escape.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-unsupported-flags"
 file = "corpus/refuse-unsupported-flags.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-neg-u-flag"
 file = "corpus/refuse-neg-u-flag.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-class-set-op"
 file = "corpus/refuse-class-set-op.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-repeat-overflow"
 file = "corpus/refuse-repeat-overflow.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-node-expansion-limit"
 file = "corpus/refuse-node-expansion-limit.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-total-node-limit"
 file = "corpus/refuse-total-node-limit.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-nesting-limit"
 file = "corpus/refuse-nesting-limit.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-quant-nesting-limit"
 file = "corpus/refuse-quant-nesting-limit.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-brace-nesting-limit"
 file = "corpus/refuse-brace-nesting-limit.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-inverted-range"
 file = "corpus/refuse-inverted-range.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-shorthand-range"
 file = "corpus/refuse-shorthand-range.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-angle-escape"
 file = "corpus/refuse-angle-escape.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-unescaped-brace"
 file = "corpus/refuse-unescaped-brace.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-inline-flag-quant"
 file = "corpus/refuse-inline-flag-quant.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-bad-named-group"
 file = "corpus/refuse-bad-named-group.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-bad-hex-escape"
 file = "corpus/refuse-bad-hex-escape.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-octal-escape"
 file = "corpus/refuse-octal-escape.rxcase"
 expect = "refused:invalid-regex"
 
-[[program]]
+[[case]]
 id = "refuse-syntax-bad-stmt"
 file = "corpus/refuse-syntax-bad-stmt.rxcase"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "refuse-syntax-unterminated-str"
 file = "corpus/refuse-syntax-unterminated-str.rxcase"
 expect = "refused:parse-error"
 
-[[program]]
+[[case]]
 id = "refuse-syntax-empty"
 file = "corpus/refuse-syntax-empty.rxcase"
 expect = "refused:parse-error"

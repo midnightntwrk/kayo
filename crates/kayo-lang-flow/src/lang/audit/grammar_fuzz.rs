@@ -2,7 +2,7 @@
 //! CAS-cached, deterministic grammar-driven cross-leg parity verification (`GGEN-3`).
 //!
 //! Runs automatically for EVERY spec declaring `base_core.grammars` (not limited to
-//! `oracle.kind == "kayo-dsl"`):
+//! a `kayo-dsl` oracle subject):
 //! - **Tier 1 (Grammar-Intrinsic Batch):** single batched `evaluate_core_leg_batch_with_hooks`
 //!   over cached Purdom $k=1$, Tribble $k=2$, and Pottier/Lämmel/DFA negative probes, checking
 //!   `G_parse_str` (positive + negative), `G_unparse` roundtrip (`G_unparse(ast)` + re-parse),

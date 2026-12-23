@@ -130,10 +130,10 @@ pub(super) fn named_flow(root: &Path, src: &str, names: &[&str]) -> PathBuf {
     fs::write(root.join("main.kayo"), src).expect("spec");
     let path = root.join("FLOW.toml");
     let mut manifest = String::from(
-        "[spec]\nentry = \"main.kayo\"\ndriver = \"kayo-tests\"\n[oracle]\nkind = \"none\"\n",
+        "[spec]\nentry = \"main.kayo\"\ndriver = \"kayo-tests\"\n",
     );
     for name in names {
-        writeln!(manifest, "[[program]]\nid = \"{name}\"\nfile = \"{name}\"").expect("program");
+        writeln!(manifest, "[[case]]\nid = \"{name}\"\nfile = \"{name}\"").expect("program");
     }
     fs::write(&path, manifest).expect("manifest");
     path
@@ -1290,8 +1290,8 @@ fn manifest_budget_resolves_entry_over_section_over_default() {
             .map(|v| (v.id.clone(), v.limits))
             .collect::<BTreeMap<_, _>>()
     };
-    let legacy = limits("[budget]\ntime_ms = 1\nmax_depth = 7\nwork_factor = 4", "");
-    assert!(legacy.values().all(|&l| l == NormativeLimits::DEFAULT));
+    let host_only = limits("[budget]\ntime_ms = 1", "");
+    assert!(host_only.values().all(|&l| l == NormativeLimits::DEFAULT));
     let got = limits(
         "[budget]\ncall_fuel = 500000\ncall_depth = 64\nmemory_mb = 1\njobs = 2",
         "budget = { call_depth = 16, machine_steps = 5 }",

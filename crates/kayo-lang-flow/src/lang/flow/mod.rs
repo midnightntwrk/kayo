@@ -87,9 +87,6 @@ pub struct KayoFlowSpecSection {
     /// Optional entry function name for `driver = "source"` (defaults to `"eval_source"`).
     #[serde(default)]
     pub eval: Option<String>,
-    /// Default spec legs to evaluate (`["core-eval"]` when omitted).
-    #[serde(default = "default_legs")]
-    pub legs: Vec<String>,
     /// Proof package relative to the flow manifest.
     #[serde(default)]
     pub lean_proofs_dir: Option<PathBuf>,
@@ -102,50 +99,10 @@ fn default_driver() -> String {
     "kayo-tests".to_owned()
 }
 
-fn default_legs() -> Vec<String> {
-    vec!["core-eval".to_owned()]
-}
-
-/// `[oracle]` section of a `.kayo` `FLOW.toml` manifest.
+/// One corpus case: a `[[case]]` entry, or a file that a `[[corpus]]` discovered.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct KayoFlowOracleSection {
-    /// Reference oracle kind: `"none"`, `"expected"`, `"wasmtime"`, `"rustc"`, or `"command"`.
-    #[serde(default = "default_oracle_kind")]
-    pub kind: String,
-    /// Command argv when `kind = "command"` (speaks JSONL `{"id","file","input"}` -> `{"outcome"}`).
-    #[serde(default)]
-    pub cmd: Vec<String>,
-    /// Object backends, separate from the specification backends.
-    #[serde(default)]
-    pub legs: Vec<String>,
-    /// Run object proof obligations.
-    #[serde(default)]
-    pub prove: bool,
-    /// Object worker limit.
-    pub jobs: Option<usize>,
-    /// KORE timeout for objects and specification self-tests.
-    pub kore_lean_timeout_secs: Option<u64>,
-    /// Deadline of one `command` query, set by `[[subject]] time_ms`.
-    #[serde(skip)]
-    pub query_ms: Option<u64>,
-}
-
-impl KayoFlowOracleSection {
-    fn query_timeout(&self) -> std::time::Duration {
-        self.query_ms
-            .map_or(EXTERNAL_ORACLE_TIMEOUT, std::time::Duration::from_millis)
-    }
-}
-
-fn default_oracle_kind() -> String {
-    "none".to_owned()
-}
-
-/// One corpus case: a `[[case]]` (v1 `[[program]]`) entry, or a file that a `[[corpus]]` discovered.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KayoFlowProgramEntry {
+pub struct KayoFlowCaseEntry {
     /// Stable vector identifier.
     pub id: String,
     /// Relative vector file path (or test name when `driver = "kayo-tests"`).
@@ -174,10 +131,6 @@ pub struct KayoFlowProgramEntry {
     /// `incomplete = true`, and a string accepts exactly that outcome.
     #[serde(default)]
     pub gap: Option<GapPin>,
-    /// Per-entry object comparison legs (leg names as accepted by `--object-legs`).
-    /// Empty means the entry inherits the plan-wide object legs.
-    #[serde(default)]
-    pub object_legs: Vec<String>,
     /// Normative limits of this entry's vectors, resolved over the manifest `[budget]`.
     #[serde(default)]
     pub budget: Option<KayoFlowEntryBudget>,
@@ -192,7 +145,7 @@ pub struct KayoFlowProgramEntry {
     pub scope: CaseScope,
 }
 
-/// Normative limit overrides of one `[[program]]` entry.
+/// Normative limit overrides of one case.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct KayoFlowEntryBudget {
@@ -216,7 +169,7 @@ impl KayoFlowEntryBudget {
     }
 }
 
-impl KayoFlowProgramEntry {
+impl KayoFlowCaseEntry {
     pub(crate) const fn pins_proofs(&self) -> bool {
         self.expected_laws.is_some()
             || self.expected_overlaps.is_some()
@@ -241,7 +194,7 @@ impl KayoFlowProgramEntry {
     }
 }
 
-/// Declared `gap` of a `[[program]]` entry.
+/// Declared `gap` of a case.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum GapPin {
@@ -307,12 +260,6 @@ pub struct KayoFlowBudgetSection {
     /// Host: worker limit. Accepted but not enforced.
     #[serde(default)]
     pub jobs: Option<usize>,
-    /// Deprecated and ignored; set [`Self::call_depth`] or [`Self::call_fuel`] instead.
-    #[serde(default)]
-    pub max_depth: Option<usize>,
-    /// Deprecated and ignored.
-    #[serde(default)]
-    pub work_factor: Option<u64>,
 }
 
 impl KayoFlowBudgetSection {
@@ -361,11 +308,9 @@ impl KayoFlowEndSection {
 /// Known top-level keys accepted in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
 const KNOWN_FLOW_TOP_LEVEL_KEYS: &[&str] = &[
     "spec",
-    "oracle",
     "budget",
     "end",
     "projection",
-    "program",
     "audit",
     "hillclimb",
     "group",
@@ -384,14 +329,40 @@ const KNOWN_FLOW_TOP_LEVEL_KEYS: &[&str] = &[
     "proofs",
 ];
 
+/// Manifest v1 keys as `(section, key, replacement)`; an empty section is the top level.
+const REMOVED_V1_KEYS: &[(&str, &str, &str)] = &[
+    ("", "program", "`[[case]]` or `[[corpus]]`"),
+    ("", "oracle", "`[[subject]]` with `role = \"oracle\"` or `role = \"object\"`"),
+    ("spec", "legs", "one `[[subject]]` for each backend"),
+    ("projection", "applies_to", "`domain = { shape = \"single\" }`"),
+    ("case", "object_legs", "a `[[subject]]` with `role = \"object\"` and a `domain`"),
+    ("budget", "max_depth", "`call_depth`"),
+    ("budget", "work_factor", "`call_fuel`"),
+];
+
+/// The first manifest v1 key of `table` and what replaces it.
+fn removed_v1_key(table: &toml::Table) -> Option<(String, &'static str)> {
+    REMOVED_V1_KEYS.iter().find_map(|(section, key, replacement)| {
+        let found = match (*section, table.get(*section)) {
+            ("", _) => table.contains_key(*key),
+            (_, Some(toml::Value::Array(rows))) => rows.iter().any(|row| row.get(key).is_some()),
+            (_, Some(value)) => value.get(key).is_some(),
+            (_, None) => false,
+        };
+        let name = if section.is_empty() {
+            format!("`{key}`")
+        } else {
+            format!("`{key}` in `{section}`")
+        };
+        found.then_some((name, *replacement))
+    })
+}
+
 /// Parsed `.kayo`-backed `FLOW.toml` manifest.
 #[derive(Debug, Clone, Deserialize)]
 pub struct KayoFlowManifest {
     /// Spec entry & execution settings.
     pub spec: KayoFlowSpecSection,
-    /// Reference oracle configuration.
-    #[serde(default)]
-    pub oracle: KayoFlowOracleSection,
     /// Optional execution budget configuration.
     #[serde(default)]
     pub budget: Option<KayoFlowBudgetSection>,
@@ -400,23 +371,17 @@ pub struct KayoFlowManifest {
     pub end: Vec<KayoFlowEndSection>,
     /// Corpus cases: explicit entries in manifest order, then files discovered by `[[corpus]]`
     /// sorted by path.
-    #[serde(default)]
-    pub program: Vec<KayoFlowProgramEntry>,
-    /// `[[case]]` entries, moved into [`Self::program`] when the manifest is parsed.
-    #[serde(default)]
-    case: Vec<KayoFlowProgramEntry>,
+    #[serde(default, rename = "case")]
+    pub cases: Vec<KayoFlowCaseEntry>,
     /// Glob-discovered case owners.
     #[serde(default)]
     pub corpus: Vec<CorpusSpec>,
     /// Named read-only case predicates.
     #[serde(default)]
     pub domain: BTreeMap<String, DomainPredicate>,
-    /// Comparison participants; synthesized from the v1 leg lists when the manifest has none.
+    /// Comparison participants; one `core-eval` spec subject when the manifest declares none.
     #[serde(default)]
     pub subject: Vec<SubjectSpec>,
-    /// Whether the manifest declares `[[subject]]` entries.
-    #[serde(skip)]
-    pub declares_subjects: bool,
     /// Named observations of the source driver.
     #[serde(default)]
     pub projection: Vec<SourceProjection>,
@@ -444,7 +409,7 @@ impl KayoFlowManifest {
     /// Resolves the normative limits of `entry` over the manifest `[budget]` over
     /// [`NormativeLimits::DEFAULT`].
     #[must_use]
-    pub fn limits_for(&self, entry: &KayoFlowProgramEntry) -> NormativeLimits {
+    pub fn limits_for(&self, entry: &KayoFlowCaseEntry) -> NormativeLimits {
         let base = self
             .budget
             .as_ref()
@@ -485,6 +450,12 @@ impl KayoFlowManifest {
             context: context.to_owned(),
             detail: format!("FLOW.toml parse error: {e}"),
         })?;
+        if let Some((key, replacement)) = removed_v1_key(&table) {
+            return Err(LangError::Io {
+                context: context.to_owned(),
+                detail: format!("{key} was removed in manifest v2; use {replacement}"),
+            });
+        }
         for key in table.keys() {
             if !KNOWN_FLOW_TOP_LEVEL_KEYS.contains(&key.as_str()) {
                 return Err(LangError::Io {
@@ -500,15 +471,6 @@ impl KayoFlowManifest {
             context: context.to_owned(),
             detail,
         };
-        if table.contains_key("subject") {
-            let legs = table.get("spec").is_some_and(|spec| spec.get("legs").is_some());
-            if legs || table.contains_key("oracle") {
-                return Err(invalid(
-                    "[[subject]] replaces `[spec] legs` and `[oracle]`; declare one or the other"
-                        .to_owned(),
-                ));
-            }
-        }
         let mut manifest: Self =
             toml::from_str(raw).map_err(|e| invalid(format!("FLOW.toml parse error: {e}")))?;
         manifest.meta = Box::new(crate::lang::audit::parse_flow_audit_metadata(raw, context)?);
@@ -995,7 +957,7 @@ pub struct LoadedFlowSpec {
     /// Loaded live Wasm Component hooks from `kayo.toml` `[hooks.*]`.
     pub wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
     /// Prepared vectors from `FLOW.toml`.
-    pub vectors: Vec<(KayoFlowProgramEntry, Vec<PreparedVector>)>,
+    pub vectors: Vec<(KayoFlowCaseEntry, Vec<PreparedVector>)>,
 }
 
 impl LoadedFlowSpec {
@@ -1094,8 +1056,8 @@ pub fn prepare_kayo_flow(
     let (base_program, wasm_hooks) = load_spec_and_hooks(&entry_path, &BTreeMap::new())?;
 
     let mut ids = std::collections::BTreeSet::new();
-    let mut vectors = Vec::with_capacity(manifest.program.len());
-    for prog in &manifest.program {
+    let mut vectors = Vec::with_capacity(manifest.cases.len());
+    for prog in &manifest.cases {
         let vec_path = flow_dir.join(&prog.file);
         let oracle = manifest.oracle_for(prog, None).map_err(source::error);
         let mut prepared = if manifest.spec.driver == "source" && !manifest.projection.is_empty() {
@@ -1105,7 +1067,7 @@ pub fn prepare_kayo_flow(
                 &manifest.spec.driver,
                 &manifest.spec.driver_cmd,
                 manifest.spec.eval.as_deref(),
-                &*oracle?,
+                oracle?,
                 oracle_cmd_override,
                 prog,
                 &vec_path,
@@ -1396,7 +1358,9 @@ pub(crate) fn run_prepared(
     coverage: Option<&mut NativeBatch>,
     started: Instant,
 ) -> Result<KayoFlowReport, LangError> {
-    let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
+    let legs = legs_override
+        .filter(|legs| !legs.is_empty())
+        .map_or_else(|| manifest.spec_legs(), <[CompareLeg]>::to_vec);
     // Flatten vectors and resolve each vector's `TestDecl` ONCE up front, then evaluate each leg
     // in single-compile batch mode (compiling `[spec]` ONCE per leg instead of N times!).
     let mut flat_meta = Vec::new();
@@ -1502,7 +1466,7 @@ pub(crate) fn run_prepared(
                     resolved_digest: resolved_batch_digest(base_core, &tests),
                     driver: &manifest.spec.driver,
                     hooks_digest: &hooks_digest,
-                    oracle_timeout_secs: manifest.oracle.kore_lean_timeout_secs.unwrap_or(0),
+                    oracle_timeout_secs: manifest.object_kore_lean_timeout_secs().unwrap_or(0),
                     timeout_secs: timeout.as_secs(),
                     budget: KORE_LEAN_BUDGET,
                     limits: &limits,
@@ -1567,7 +1531,7 @@ pub(crate) fn run_prepared(
         oracle: if command_oracle {
             "command".to_owned()
         } else {
-            manifest.oracle.kind.clone()
+            manifest.oracle_label()
         },
         hooks_loaded: loaded.wasm_hooks.keys().cloned().collect(),
         total: cases.len(),
@@ -1640,7 +1604,9 @@ pub fn run_kayo_flow_mutations_cached(
     toolchain: Option<&ToolchainId>,
 ) -> Result<KayoFlowMutationReport, LangError> {
     let started = Instant::now();
-    let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
+    let legs = legs_override
+        .filter(|legs| !legs.is_empty())
+        .map_or_else(|| manifest.spec_legs(), <[CompareLeg]>::to_vec);
     // Use the fastest leg (`CoreEval` if present, else first leg) for killer-first mutation checking.
     let mut_leg = if legs.contains(&CompareLeg::CoreEval) {
         CompareLeg::CoreEval
@@ -1680,7 +1646,7 @@ pub fn run_kayo_flow_mutations_cached(
         base,
         loaded,
         mutations,
-        manifest.oracle.jobs.unwrap_or(1),
+        manifest.worker_jobs().unwrap_or(1),
         entries,
     );
     if !full && mut_leg == CompareLeg::CoreEval {
@@ -1727,7 +1693,7 @@ pub(crate) fn grade_curated(
     let pinned_refusals = corpus_pinned_static_refusals(loaded);
     let results = crate::lang::compare::ordered_workers(
         mutations.len(),
-        schemata::mutant_jobs(manifest.oracle.jobs.unwrap_or(1)),
+        schemata::mutant_jobs(manifest.worker_jobs().unwrap_or(1)),
         |i| {
             let m = &mutations[i];
             let unbuilt = |err: &LangError| {
@@ -2152,7 +2118,7 @@ fn grade_outcome(
 
 fn mutation_priority(
     m: &KayoFlowMutationInput,
-    entry: &KayoFlowProgramEntry,
+    entry: &KayoFlowCaseEntry,
     v: &PreparedVector,
 ) -> usize {
     let refusal = v.oracle_phase == Some(RefusalPhase::Static);
@@ -2576,13 +2542,7 @@ fn eval_single_mutation(
 
 pub(crate) fn resolve_legs(
     manifest_legs: &[String],
-    override_legs: Option<&[CompareLeg]>,
 ) -> Result<Vec<CompareLeg>, LangError> {
-    if let Some(ov) = override_legs
-        && !ov.is_empty()
-    {
-        return Ok(ov.to_vec());
-    }
     let mut out = Vec::new();
     for raw in manifest_legs {
         let leg = CompareLeg::parse_name(raw).map_err(|msg| LangError::Backend {
@@ -2906,7 +2866,7 @@ fn grade_legs(
 
 /// Drops `XPass` grades of an entry whose pin is still in use by another of its vectors: the pin
 /// covers the whole entry, so it cannot be removed yet.
-fn settle_pinned_entry(entry: &KayoFlowProgramEntry, cases: &mut [KayoFlowCaseReport]) {
+fn settle_pinned_entry(entry: &KayoFlowCaseEntry, cases: &mut [KayoFlowCaseReport]) {
     if !cases.iter().any(|c| c.gap || c.waived) {
         return;
     }
@@ -3140,11 +3100,12 @@ fn prepare_vectors_for_entry(
     driver: &str,
     driver_cmd: &[String],
     eval_fn: Option<&str>,
-    oracle: &KayoFlowOracleSection,
+    oracle: Option<&SubjectSpec>,
     oracle_cmd_override: Option<&[String]>,
-    entry: &KayoFlowProgramEntry,
+    entry: &KayoFlowCaseEntry,
     vec_path: &Path,
 ) -> Result<Vec<PreparedVector>, LangError> {
+    let oracle_kind = oracle.map_or("none", |s| s.kind.as_str());
     let mut vecs = match driver {
         "kayo-tests" => {
             let test_name = entry.file.to_string_lossy().into_owned();
@@ -3166,7 +3127,7 @@ fn prepare_vectors_for_entry(
             })?;
             let fn_name = eval_fn.unwrap_or("eval_source");
             let escaped = escape_kayo_str_lit(&raw_src);
-            let (oracle_outcome, oracle_phase) = if matches!(oracle.kind.as_str(), "kayo-dsl" | "kayo-dsl-eval") {
+            let (oracle_outcome, oracle_phase) = if matches!(oracle_kind, "kayo-dsl" | "kayo-dsl-eval") {
                 let (value, phase) = eval_kayo_dsl_oracle(&raw_src);
                 (Some(value), phase)
             } else {
@@ -3184,12 +3145,12 @@ fn prepare_vectors_for_entry(
             }]
         }
         "command" => {
-            adapter::prepare_command_vectors(driver_cmd, &entry.id, vec_path, &oracle.kind)?
+            adapter::prepare_command_vectors(driver_cmd, &entry.id, vec_path, oracle_kind)?
         }
         other => adapter::resolve_vector_driver(other)?.prepare_vectors(
             &entry.id,
             vec_path,
-            &oracle.kind,
+            oracle_kind,
         )?,
     };
 
@@ -3201,13 +3162,11 @@ fn prepare_vectors_for_entry(
         }
     }
 
-    // Optional external JSONL command oracle override (`--oracle <cmd>` or `[oracle] kind = "command"`).
-    let cmd_argv: Option<&[String]> = oracle_cmd_override.or_else(|| {
-        if oracle.kind == "command" && !oracle.cmd.is_empty() {
-            Some(oracle.cmd.as_slice())
-        } else {
-            None
-        }
+    // Optional external JSONL command oracle override (`--oracle <cmd>` or a `command` oracle subject).
+    let cmd_argv = oracle_cmd_override.or_else(|| {
+        oracle
+            .filter(|s| s.kind == "command")
+            .map(|s| s.cmd.as_slice())
     });
     if let Some(argv) = cmd_argv {
         let raw_input = fs::read_to_string(vec_path).unwrap_or_default();
@@ -3217,13 +3176,19 @@ fn prepare_vectors_for_entry(
                 &v.id,
                 vec_path,
                 &raw_input,
-                oracle.query_timeout(),
+                query_timeout(oracle),
             )?;
             v.oracle_outcome = Some(oracle_out);
             v.oracle_phase = None;
         }
     }
     Ok(vecs)
+}
+
+fn query_timeout(oracle: Option<&SubjectSpec>) -> std::time::Duration {
+    oracle
+        .and_then(|s| s.time_ms)
+        .map_or(EXTERNAL_ORACLE_TIMEOUT, std::time::Duration::from_millis)
 }
 
 /// Wall-clock deadline for one external JSONL oracle query.
@@ -4313,7 +4278,7 @@ pub(crate) fn grade_auto(
 mod tests {
     use super::{
         BTreeMap, CanonicalOutcome, CasePins, CompareLeg, GapPin, KayoFlowCaseReport,
-        KayoFlowEndSection, KayoFlowManifest, KayoFlowProgramEntry, LegVerdict, NormativeLimits,
+        KayoFlowEndSection, KayoFlowManifest, KayoFlowCaseEntry, LegVerdict, NormativeLimits,
         PreparedVector, VectorProjection, grade_vector_leg_outcomes,
         invoke_external_jsonl_oracle_with_timeout, settle_pinned_entry,
     };
@@ -4742,7 +4707,7 @@ mod tests {
         let any = GapPin::Any(true);
         let expect = Some("ok:done(1)");
         let entry = |pin: &str| {
-            toml::from_str::<KayoFlowProgramEntry>(&format!("id = \"e\"\n{pin}")).expect("entry")
+            toml::from_str::<KayoFlowCaseEntry>(&format!("id = \"e\"\n{pin}")).expect("entry")
         };
         let at_gap =
             grade_legs_pinned(expect, Some(&any), false, &ends, &both("ok:unsupported:t1"));
@@ -4784,22 +4749,22 @@ class = "incomplete"
 prefix = "ok:unsupported:"
 incomplete = true
 
-[[program]]
+[[case]]
 id = "any"
 gap = true
 
-[[program]]
+[[case]]
 id = "exact"
 gap = "ok:unsupported:t1"
 
-[[program]]
+[[case]]
 id = "inactive"
 gap = false
 "#,
         )
         .expect("manifest");
         assert_eq!(manifest.end[1], incomplete_ends()[0]);
-        let pins: Vec<_> = manifest.program.iter().map(|p| p.gap_pin().cloned()).collect();
+        let pins: Vec<_> = manifest.cases.iter().map(|p| p.gap_pin().cloned()).collect();
         assert_eq!(
             pins,
             [
@@ -4808,12 +4773,12 @@ gap = false
                 None
             ]
         );
-        assert!(!manifest.program[2].has_deficit_pin());
+        assert!(!manifest.cases[2].has_deficit_pin());
 
         for bad in [
             "[[end]]\nclass = \"x\"\nprefix = \"\"\nincomplete = true\n",
             "[[end]]\nclass = \"x\"\nincomplete = true\n",
-            "[[program]]\nid = \"p\"\ngap = 3\n",
+            "[[case]]\nid = \"p\"\ngap = 3\n",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
@@ -4861,7 +4826,7 @@ bogus_key = true
             .expect("semantics/kayo-lang/hillclimb.toml must load");
         let mut owners: std::collections::BTreeMap<&str, Vec<&str>> =
             std::collections::BTreeMap::new();
-        for prog in &manifest.program {
+        for prog in &manifest.cases {
             let digits = prog
                 .id
                 .find(|c: char| !c.is_ascii_digit())
@@ -4874,7 +4839,7 @@ bogus_key = true
             if ids.len() > 1 {
                 assert!(
                     LEGACY_DUPLICATE_PREFIXES.contains(prefix),
-                    "numeric prefix `{prefix}` is shared by {ids:?}; every new [[program]] needs a fresh prefix"
+                    "numeric prefix `{prefix}` is shared by {ids:?}; every new [[case]] needs a fresh prefix"
                 );
                 assert_eq!(ids.len(), 2, "legacy prefix `{prefix}` gained another program: {ids:?}");
             }

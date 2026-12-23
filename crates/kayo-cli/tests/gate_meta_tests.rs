@@ -188,7 +188,7 @@ fn gate_rejects_lapsed_waiver_and_schema1_review_ledger() {
 entry = "c1.kayo"
 driver = "kayo-tests"
 
-[[program]]
+[[case]]
 id = "c1"
 file = "c1.kayo"
 "#,

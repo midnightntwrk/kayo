@@ -13,7 +13,7 @@ use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::compare::{CanonicalOutcome, LegVerdict};
 use crate::lang::core_ir::{CoreGrammar, CoreProgram};
 use crate::lang::depset::{Fmt2dCacheEntry, FmtCacheFingerprint};
-use crate::lang::flow::{KayoFlowManifest, KayoFlowProgramEntry, resolve_spec_root_dir};
+use crate::lang::flow::{KayoFlowManifest, KayoFlowCaseEntry, resolve_spec_root_dir};
 use crate::lang::fmt::lint::SMASHED_LINE_MAX_CHARS;
 use crate::lang::fmt::{
     FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind, LintRule,
@@ -576,8 +576,8 @@ pub(super) fn evaluate_fmt_projections(
         })
         .flat_map(|p| p.cases.iter().cloned())
         .collect();
-    let entries: BTreeMap<&str, &KayoFlowProgramEntry> =
-        manifest.program.iter().map(|p| (p.id.as_str(), p)).collect();
+    let entries: BTreeMap<&str, &KayoFlowCaseEntry> =
+        manifest.cases.iter().map(|p| (p.id.as_str(), p)).collect();
     let fmt_tc = ToolchainId::current();
 
     let grouped = group_fmt_projections(target, manifest, base_core)?;
@@ -678,7 +678,7 @@ pub(super) fn evaluate_fmt_projections(
 fn run_fmt_audit(
     backend: FmtAuditBackend<'_>,
     proj_legs: &[(String, usize)],
-    entries: &BTreeMap<&str, &KayoFlowProgramEntry>,
+    entries: &BTreeMap<&str, &KayoFlowCaseEntry>,
     fmt_property_cases: &BTreeSet<String>,
     case_entries: &mut [CaseAuditEntry],
     fmt_fired_rules: &mut BTreeSet<String>,

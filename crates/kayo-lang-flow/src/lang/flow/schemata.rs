@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const KILL_MATRIX_BUDGET: usize = 1024;
 
-/// Upper bound on concurrently elaborated mutants, whatever `[oracle] jobs` requests.
+/// Upper bound on concurrently elaborated mutants, whatever `[[subject]] jobs` requests.
 const MAX_LIVE_MUTANTS: usize = 8;
 
 pub(super) fn mutant_jobs(jobs: usize) -> usize {
@@ -783,7 +783,7 @@ mod tests {
                         &base,
                         &loaded,
                         &edits,
-                        manifest.oracle.jobs.unwrap_or(1),
+                        manifest.worker_jobs().unwrap_or(1),
                         None,
                     );
                     campaign.add_auto(&loaded, 8);
