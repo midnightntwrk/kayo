@@ -3387,18 +3387,23 @@ fn list_context(ctx: KType) -> KType {
 
 // The expected type of the operand of `?` whose own expected type is `expected`: `Option<expected>`
 // when the operand type `inner` (else the enclosing `fn` return type `ret`) is an `Option`, else
-// `Result<expected, E>` with the error type `E` of `inner` (else of `ret`).
+// `Result<expected, E>` with the error type `E` of the enclosing `fn` return type `ret` (else of `inner`).
 fn try_operand_expected(expected: KType, inner: KType, ret: KType) -> KType {
-    let err = match List::get_or(type_args_of(inner, "Result"), 1, KType::Any) {
-        KType::Any => List::get_or(type_args_of(ret, "Result"), 1, KType::Any),
+    let err = match List::get_or(type_args_of(ret, "Result"), 1, KType::Any) {
+        KType::Any => List::get_or(type_args_of(inner, "Result"), 1, KType::Any),
         t => t,
     };
-    match (expected, inner, ret) {
-        (KType::Any, _, _) => KType::Any,
-        (_, KType::Generic("Option", _), _) => container_type("Option", expected),
-        (_, KType::Generic("Result", _), _) => KType::Generic("Result", KTypeList::Cons(expected, KTypeList::Single(err))),
-        (_, _, KType::Generic("Option", _)) => container_type("Option", expected),
-        (_, _, KType::Generic("Result", _)) => KType::Generic("Result", KTypeList::Cons(expected, KTypeList::Single(err))),
+    match (inner, ret) {
+        (KType::Generic("Option", _), _) => match expected {
+            KType::Any => KType::Any,
+            _ => container_type("Option", expected),
+        },
+        (KType::Generic("Result", _), _) => KType::Generic("Result", KTypeList::Cons(expected, KTypeList::Single(err))),
+        (_, KType::Generic("Option", _)) => match expected {
+            KType::Any => KType::Any,
+            _ => container_type("Option", expected),
+        },
+        (_, KType::Generic("Result", _)) => KType::Generic("Result", KTypeList::Cons(expected, KTypeList::Single(err))),
         _ => KType::Any,
     }
 }

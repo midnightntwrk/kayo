@@ -1967,6 +1967,22 @@ expect = "polymorphic-const-recursion"
 source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let ys: List<List<T>> = []; if (ys != grow(n - 1)) { [] } else { [] } } }"
 
 [[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> Result<U8, List<T>> { if (n == 0) { Result::Ok(0) } else { Result::Ok(same(n - 1)?) } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> Result<U8, List<T>> { if (n == 0) { Result::Ok(0) } else { let y: U8 = same(n - 1)?; Result::Ok(y) } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> Result<U8, List<T>> { if (n == 0) { Result::Ok(0) } else { let _ = same(n - 1)?; Result::Ok(0) } }"
+
+[[case]]
+expect = "ok"
+source = "partial fn a<T>(n: U8) -> Result<U8, List<T>> { if (n == 0) { Result::Ok(0) } else { let y: U8 = b(n - 1)?; Result::Ok(y) } }\npartial fn b<U>(n: U8) -> Result<U8, List<U>> { if (n == 0) { Result::Ok(0) } else { a(n - 1) } }"
+
+[[case]]
 expect = "abi-signature-mismatch"
 source = "pub abi A { rule tick(); }\npub machine M : A { tapes { n: U8, } rule tick { n: a => U8::wrapping_add(a, 1) } }"
 
