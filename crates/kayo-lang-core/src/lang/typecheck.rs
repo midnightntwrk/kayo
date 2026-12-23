@@ -11,8 +11,8 @@ use super::ast::{
 };
 use super::core_ir::IntWidth as W;
 use super::kinds::{self, TypeKinds};
-use super::resolve::{self, Declarations};
-use super::typed_ir::{Ty, TypeTable, TypedProgram, expr_id, pat_id};
+use super::resolve::{self, ConstNatOutOfRange, Declarations};
+use super::typed_ir::{NatSolution, NatTerm, Ty, TypeTable, TypedProgram, expr_id, pat_id};
 use super::{LangError, Span};
 use std::collections::BTreeMap;
 
@@ -217,6 +217,15 @@ struct Unifier {
     floats: std::collections::BTreeSet<usize>,
     scalars: std::collections::BTreeSet<usize>,
     initializers: Vec<(usize, String)>,
+    /// Const-`Nat` equations with several free variables, retried after every binding.
+    nat_equations: Vec<NatEquation>,
+}
+
+/// `difference = 0`, required by unifying two indices at `span`.
+struct NatEquation {
+    difference: NatTerm,
+    span: Span,
+    code: &'static str,
 }
 
 impl Unifier {
@@ -227,6 +236,7 @@ impl Unifier {
             floats: std::collections::BTreeSet::new(),
             scalars: std::collections::BTreeSet::new(),
             initializers: Vec::new(),
+            nat_equations: Vec::new(),
         }
     }
 
@@ -290,15 +300,58 @@ impl Unifier {
         {
             *t = v.clone();
         }
+        if let Ty::Nat(n) = t {
+            let bound = |i: usize| self.vars[i].is_some().then(|| self.resolve(Ty::Var(i)));
+            *t = n.resolve(bound).into_ty();
+        }
         t.children(&mut |v| self.normalize(v));
     }
     fn occurs(i: usize, t: &mut Ty) -> bool {
-        let mut found = *t == Ty::Var(i);
+        let mut found = match t {
+            Ty::Var(j) => *j == i,
+            Ty::Nat(n) => n.vars().any(|j| j == i),
+            _ => false,
+        };
         t.children(&mut |v| found |= Self::occurs(i, v));
         found
     }
+    fn bind(&mut self, i: usize, t: Ty) -> Checked<()> {
+        self.vars[i] = Some(t);
+        for e in std::mem::take(&mut self.nat_equations) {
+            self.solve_nat(e)?;
+        }
+        Ok(())
+    }
+    fn solve_nat(&mut self, mut e: NatEquation) -> Checked<()> {
+        e.difference = e
+            .difference
+            .resolve(|i| self.vars[i].is_some().then(|| self.resolve(Ty::Var(i))));
+        match e.difference.solve() {
+            NatSolution::Holds => Ok(()),
+            NatSolution::Fails => Err(LangError::refusal(
+                e.code,
+                e.span,
+                format!("const `Nat` arguments differ: `{} = 0` has no solution", e.difference),
+            )),
+            NatSolution::Bind(i, value) => self.bind(i, value.into_ty()),
+            NatSolution::Open => {
+                self.nat_equations.push(e);
+                Ok(())
+            }
+        }
+    }
+    /// `a - b` for two indices that unify by solving an equation. A variable takes any index of the
+    /// other side directly: only a rearranged equation needs a non-negative solution.
+    fn nat_difference(a: &Ty, b: &Ty) -> Option<NatTerm> {
+        let takes = |v: &Ty, t: &Ty| matches!(v, Ty::Var(i) if !Self::occurs(*i, &mut t.clone()));
+        if !matches!((a, b), (Ty::Nat(_), _) | (_, Ty::Nat(_))) || takes(a, b) || takes(b, a) {
+            return None;
+        }
+        Some(NatTerm::from_ty(a)?.minus(&NatTerm::from_ty(b)?))
+    }
     /// Constrain `a` (the actual type) to be a subtype of `b` (the expected type) and return
     /// the expected-side type.
+    #[expect(clippy::too_many_lines, reason = "one unification rule per type former")]
     fn unify(&mut self, a: Ty, b: Ty, sp: Span, code: &'static str) -> Checked<Ty> {
         let a = self.resolve(a);
         let b = self.resolve(b);
@@ -307,6 +360,13 @@ impl Unifier {
         }
         let mismatch =
             || LangError::refusal(code, sp, format!("incompatible types {a:?} and {b:?}"));
+        if let Some(difference) = Self::nat_difference(&a, &b) {
+            if difference.vars().next().is_none() {
+                return Err(mismatch());
+            }
+            self.solve_nat(NatEquation { difference, span: sp, code })?;
+            return Ok(self.resolve(b));
+        }
         match (&a, &b) {
             (Ty::Var(i), v) | (v, Ty::Var(i)) => {
                 if self.numbers.contains(i) {
@@ -339,7 +399,7 @@ impl Unifier {
                 if Self::occurs(*i, &mut v.clone()) {
                     return Err(mismatch());
                 }
-                self.vars[*i] = Some(v.clone());
+                self.bind(*i, v.clone())?;
                 return Ok(v.clone());
             }
             (Ty::Discarded, _) | (_, Ty::Discarded) => return Ok(Ty::Discarded),
@@ -556,6 +616,7 @@ fn finish_typechecker<'a>(
         numeric_exprs,
         numeric_patterns,
         concat_exprs,
+        nat_exprs,
         mut u,
         unresolved,
         out_of_range,
@@ -600,6 +661,16 @@ fn finish_typechecker<'a>(
             ));
         }
     }
+    if let Some(e) = u.nat_equations.first() {
+        return Err(LangError::refusal(
+            e.code,
+            e.span,
+            format!("cannot infer the const `Nat` arguments from `{} = 0`", e.difference),
+        ));
+    }
+    for (sp, t) in nat_exprs {
+        check_solved_nats(&mut u.resolve(t), sp, &out_of_range)?;
+    }
     for t in table
         .expressions
         .values_mut()
@@ -611,6 +682,30 @@ fn finish_typechecker<'a>(
     }
     resolve_numeric_types(&mut u, numeric_patterns, numeric_exprs)?;
     Ok((table, unresolved, out_of_range.into_inner(), matches))
+}
+
+/// Checks every const-`Nat` index of a solved expression type. Instantiating a signature can take an
+/// index out of range although every written argument is valid.
+fn check_solved_nats(
+    t: &mut Ty,
+    sp: Span,
+    out_of_range: &std::cell::OnceCell<LangError>,
+) -> Checked<()> {
+    if let Ty::Nat(n) = t {
+        if let Some(found) = n.ill_kinded() {
+            return Err(mismatch(sp, format!("expected a const `Nat` argument, found type {found}")));
+        }
+        if !n.in_range() {
+            out_of_range.get_or_init(|| ConstNatOutOfRange::value(&format!("`{n}`")).at(sp));
+        }
+    }
+    let mut status = Ok(());
+    t.children(&mut |c| {
+        if status.is_ok() {
+            status = check_solved_nats(c, sp, out_of_range);
+        }
+    });
+    status
 }
 
 fn resolve_numeric_types(
@@ -733,9 +828,12 @@ struct TypeChecker<'a, 'd> {
     numeric_exprs: Vec<(&'a Expr, Ty)>,
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
     concat_exprs: Vec<(Span, Ty)>,
+    /// Expression types recorded since the first compound const-`Nat` index.
+    nat_exprs: Vec<(Span, Ty)>,
+    has_nat: std::cell::Cell<bool>,
     matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
     unresolved: Option<LangError>,
-    /// The first closed const-`Nat` argument without a value in range.
+    /// The first const-`Nat` argument that is out of range or may be negative.
     out_of_range: std::cell::OnceCell<LangError>,
     effect_scope: Option<&'a str>,
     active_type_params: std::collections::BTreeSet<String>,
@@ -770,6 +868,8 @@ impl<'a, 'd> TypeChecker<'a, 'd> {
             numeric_exprs: vec![],
             numeric_patterns: vec![],
             concat_exprs: vec![],
+            nat_exprs: vec![],
+            has_nat: std::cell::Cell::new(false),
             matches: vec![],
             unresolved: None,
             out_of_range: std::cell::OnceCell::new(),
@@ -907,10 +1007,14 @@ impl<'a> TypeChecker<'a, '_> {
     fn sig_ty(&self, t: &TypeExpr) -> Ty {
         self.subst(t, &Scope::new())
     }
-    fn enter_type_params(&mut self, params: &[String], sp: Span) -> Checked<()> {
+    fn enter_type_params<'p>(
+        &mut self,
+        params: impl IntoIterator<Item = &'p str>,
+        sp: Span,
+    ) -> Checked<()> {
         self.active_type_params.clear();
         for p in params {
-            if !self.active_type_params.insert(p.clone()) {
+            if !self.active_type_params.insert(p.to_owned()) {
                 return Err(LangError::refusal(
                     "duplicate-type-param",
                     sp,
@@ -951,16 +1055,17 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             T::Tuple(a, b, flat) => tuple(sub(a), sub(b), *flat),
-            // Type-level naturals are rigid indices compared by their canonical linear form; a
-            // lone const parameter reuses any binding already in scope.
             T::ConstNat(expr) => {
-                let lone_var = match expr.terms().first_key_value() {
-                    Some((v, 1)) if expr.constant() == 0 && expr.terms().len() == 1 => Some(v),
-                    _ => None,
+                let t = match expr.terms().first_key_value() {
+                    Some((v, 1)) if expr.constant() == 0 && expr.terms().len() == 1 => {
+                        vars.get(v).cloned().unwrap_or_else(|| Ty::Param(v.clone()))
+                    }
+                    _ => NatTerm::from_expr(expr, |v| vars.get(v)).into_ty(),
                 };
-                lone_var
-                    .and_then(|v| vars.get(v).cloned())
-                    .unwrap_or_else(|| Ty::Param(expr.to_string()))
+                if matches!(t, Ty::Nat(_)) {
+                    self.has_nat.set(true);
+                }
+                t
             }
             T::Named(n, ts) => {
                 let args = || ts.iter().map(sub).collect();
@@ -1032,7 +1137,7 @@ impl<'a> TypeChecker<'a, '_> {
                     format!("generic argument {} of `{n}` is a type, found const `Nat` `{expr}`", i + 1),
                 ));
             }
-            if let Err(e) = super::resolve::check_closed_nat(expr) {
+            if let Err(e) = resolve::check_nat(expr) {
                 self.out_of_range.get_or_init(|| e.at(sp));
             }
             return Ok(());
@@ -1191,14 +1296,14 @@ impl<'a> TypeChecker<'a, '_> {
         let empty = Scope::new();
         match item {
             TopItem::Struct(s) => {
-                self.enter_type_params(&s.type_params, s.span)?;
+                self.enter_type_params(s.type_params.iter().map(String::as_str), s.span)?;
                 for f in &s.fields {
                     self.validate_type_expr(&f.ty, f.span)?;
                 }
                 self.active_type_params.clear();
             }
             TopItem::Enum(e) => {
-                self.enter_type_params(&e.type_params, e.span)?;
+                self.enter_type_params(e.type_params.iter().map(String::as_str), e.span)?;
                 for v in &e.variants {
                     match &v.kind {
                         VariantKind::Unit => {}
@@ -1234,7 +1339,7 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             TopItem::Fn(f) => {
-                self.enter_type_params(&f.type_params, f.span)?;
+                self.enter_type_params(f.type_params.iter().map(String::as_str), f.span)?;
                 for p in &f.params {
                     self.validate_type_expr(&p.ty, p.span)?;
                 }
@@ -1289,11 +1394,7 @@ impl<'a> TypeChecker<'a, '_> {
                 self.effect_scope = None;
             }
             TopItem::Machine(m) => {
-                self.active_type_params = m
-                    .generic_params
-                    .iter()
-                    .map(|p| p.name().to_owned())
-                    .collect();
+                self.enter_type_params(m.generic_params.iter().map(GenericParam::name), m.span)?;
                 let res = self.machine(m);
                 self.active_type_params.clear();
                 res?;
@@ -1320,11 +1421,7 @@ impl<'a> TypeChecker<'a, '_> {
                 self.check_grammar_decl_body(g, &empty)?;
             }
             TopItem::Abi(h) => {
-                self.active_type_params = h
-                    .generic_params
-                    .iter()
-                    .map(|p| p.name().to_owned())
-                    .collect();
+                self.enter_type_params(h.generic_params.iter().map(GenericParam::name), h.span)?;
                 let res = self.abi_signatures(h);
                 self.active_type_params.clear();
                 res?;
@@ -1343,11 +1440,7 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             TopItem::Refinement(r) => {
-                self.active_type_params = r
-                    .generic_params
-                    .iter()
-                    .map(|p| p.name().to_owned())
-                    .collect();
+                self.enter_type_params(r.generic_params.iter().map(GenericParam::name), r.span)?;
                 let res = [&r.impl_ty, &r.spec_ty].into_iter().try_for_each(|t| {
                     // A machine subject's generic arity is a `refinement-invalid-subject`
                     // refusal of the v2 checker; only its arguments are validated here.
@@ -2773,6 +2866,9 @@ impl<'a> TypeChecker<'a, '_> {
                 recorded = Some(actual);
             }
             t = joined;
+        }
+        if self.has_nat.get() {
+            self.nat_exprs.push((e.span(), t.clone()));
         }
         self.table
             .expressions

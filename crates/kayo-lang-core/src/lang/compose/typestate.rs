@@ -26,6 +26,15 @@ struct RuleEnv {
     opt_states: BTreeMap<String, Vec<Option<BTreeSet<String>>>>,
 }
 
+impl RuleEnv {
+    /// A binder named `v` shadows whatever `v` tracked.
+    fn unbind(&mut self, v: &str) {
+        self.kinds.remove(v);
+        self.states.remove(v);
+        self.opt_states.remove(v);
+    }
+}
+
 #[derive(Clone)]
 struct LoweredExpr {
     expr: Expr,
@@ -61,6 +70,20 @@ impl LoweredExpr {
             kind: TapeKind::Unknown,
             state: None,
             elem_states: Vec::new(),
+        }
+    }
+
+    /// Result of an operation this pass does not model: `Plain` only when the checked type of
+    /// `source` holds no trackable sub-machine.
+    fn opaque(source: &Expr, expr: Expr, ctx: &SubmachineContext<'_>) -> Self {
+        let plain = ctx
+            .types
+            .expr(source)
+            .is_some_and(|t| matches!(type_to_kind(&t.surface(), ctx), TapeKind::Plain(_)));
+        if plain {
+            Self::plain(expr, TypeExpr::Unit)
+        } else {
+            Self::unknown(expr)
         }
     }
 }
@@ -712,6 +735,8 @@ fn bind_pat_env(
                         bind_pat_env(p, k, st, &[], env, ctx);
                     }
                 }
+            } else {
+                unbind_pat_env(pat, env);
             }
         }
         Pat::Some(inner, _) => match kind {
@@ -741,9 +766,9 @@ fn bind_pat_env(
                     ctx,
                 );
             }
-            _ => {}
+            _ => unbind_pat_env(pat, env),
         },
-        _ => {}
+        _ => unbind_pat_env(pat, env),
     }
 }
 
@@ -814,11 +839,9 @@ fn lower_expr(
     let sp = expr.span();
     match expr {
         Expr::Var(v, _) => {
-            let kind = env
-                .kinds
-                .get(v)
-                .cloned()
-                .unwrap_or(TapeKind::Plain(TypeExpr::Unit));
+            let Some(kind) = env.kinds.get(v).cloned() else {
+                return Ok(LoweredExpr::opaque(expr, expr.clone(), ctx));
+            };
             let state = env.states.get(v).cloned();
             let elem_states = env.opt_states.get(v).cloned().unwrap_or_default();
             Ok(LoweredExpr {
@@ -921,7 +944,7 @@ fn lower_expr(
                     init_st,
                 ));
             }
-            Ok(LoweredExpr::plain(expr.clone(), TypeExpr::Unit))
+            Ok(LoweredExpr::opaque(expr, expr.clone(), ctx))
         }
 
         // Pure sub-machine rule call `sub.rule(args...)` or `sub.run()`
@@ -949,15 +972,13 @@ fn lower_expr(
             for a in args {
                 nargs.push(lower_expr(a, None, env, ctx)?.expr);
             }
-            Ok(LoweredExpr::plain(
-                Expr::MethodCall {
-                    base: Box::new(lb.expr),
-                    method: method.clone(),
-                    args: nargs,
-                    span: *span,
-                },
-                TypeExpr::Unit,
-            ))
+            let call = Expr::MethodCall {
+                base: Box::new(lb.expr),
+                method: method.clone(),
+                args: nargs,
+                span: *span,
+            };
+            Ok(LoweredExpr::opaque(expr, call, ctx))
         }
 
         // One-shot effect handler `handle c.step_instr(args) with BusMem => b`
@@ -1016,7 +1037,14 @@ fn lower_expr(
             op,
             args: Some(args),
             span,
-        } => lower_qual_call(ns, op, args, expected, *span, env, ctx),
+        } => {
+            let out = lower_qual_call(ns, op, args, expected, *span, env, ctx)?;
+            Ok(if matches!(out.kind, TapeKind::Plain(_)) {
+                LoweredExpr::opaque(expr, out.expr, ctx)
+            } else {
+                out
+            })
+        }
 
         // `match (scrutinee) { ... }`: supports sub-machine state matching AND Option<SubMachine> narrowing!
         Expr::Match {
@@ -1117,12 +1145,15 @@ fn lower_expr(
         } => {
             let ll = lower_expr(list, None, env, ctx)?;
             let li = lower_expr(init, None, env, ctx)?;
+            let mut acc_kind = li.kind.clone();
             let mut acc_state = li.state.clone();
             let mut acc_elems = li.elem_states.clone();
             let mut final_body_expr;
             loop {
                 let mut inner = env.clone();
-                inner.kinds.insert(acc_var.clone(), li.kind.clone());
+                inner.unbind(acc_var);
+                inner.unbind(elem_var);
+                inner.kinds.insert(acc_var.clone(), acc_kind.clone());
                 if let Some(st) = &acc_state {
                     inner.states.insert(acc_var.clone(), st.clone());
                 }
@@ -1131,17 +1162,18 @@ fn lower_expr(
                 }
                 let lb = lower_expr(body, Some(&li.kind), &inner, ctx)?;
                 final_body_expr = lb.expr;
-                let (_, next_state, next_elems) = join_branch_abstractions(
-                    li.kind.clone(),
+                let (next_kind, next_state, next_elems) = join_branch_abstractions(
+                    acc_kind.clone(),
                     acc_state.clone(),
                     acc_elems.clone(),
                     lb.kind,
                     lb.state,
                     lb.elem_states,
                 );
-                if next_state == acc_state && next_elems == acc_elems {
+                if next_kind == acc_kind && next_state == acc_state && next_elems == acc_elems {
                     break;
                 }
+                acc_kind = next_kind;
                 acc_state = next_state;
                 acc_elems = next_elems;
             }
@@ -1154,7 +1186,7 @@ fn lower_expr(
                     body: Box::new(final_body_expr),
                     span: *span,
                 },
-                kind: li.kind,
+                kind: acc_kind,
                 state: acc_state,
                 elem_states: acc_elems,
             })
@@ -1217,6 +1249,7 @@ fn lower_expr(
         )),
         Expr::Try(x, span) => {
             let lx = lower_expr(x, None, env, ctx)?;
+            let source = expr;
             let expr = Expr::Try(Box::new(lx.expr), *span);
             Ok(match lx.kind {
                 TapeKind::OptSubMachine(m) => LoweredExpr::submachine(
@@ -1230,7 +1263,7 @@ fn lower_expr(
                     state: None,
                     elem_states: lx.elem_states,
                 },
-                TapeKind::Plain(_) => LoweredExpr::plain(expr, TypeExpr::Unit),
+                TapeKind::Plain(_) => LoweredExpr::opaque(source, expr, ctx),
                 TapeKind::Unknown
                 | TapeKind::SubMachine(_)
                 | TapeKind::MapSubMachine(..)
@@ -1364,9 +1397,7 @@ fn lower_expr(
             span,
         } => {
             let mut inner = env.clone();
-            inner.kinds.remove(var);
-            inner.states.remove(var);
-            inner.opt_states.remove(var);
+            inner.unbind(var);
             let lp = lower_expr(pred, None, &inner, ctx)?.expr;
             let (var, list_id, pred, span) = (var.clone(), list_id.clone(), Box::new(lp), *span);
             Ok(LoweredExpr::plain(
@@ -1421,9 +1452,7 @@ fn unbind_pat_env(pat: &Pat, env: &mut RuleEnv) {
     let mut names = Vec::new();
     let _ = crate::lang::usefulness::collect_binders(pat, &mut names, &mut false, &|_| Ok(()));
     for n in names {
-        env.kinds.remove(&n);
-        env.states.remove(&n);
-        env.opt_states.remove(&n);
+        env.unbind(&n);
     }
 }
 
@@ -1766,6 +1795,9 @@ fn lower_qual_call(
                 _ => ctx.fresh("mel"),
             };
             let mut inner_env = env.clone();
+            for p in params {
+                unbind_pat_env(p, &mut inner_env);
+            }
             inner_env
                 .kinds
                 .insert(el_var.clone(), TapeKind::SubMachine(mname.clone()));
@@ -2178,6 +2210,7 @@ fn lower_match(
             } else {
                 pat.clone()
             };
+            unbind_pat_env(pat, &mut arm_env);
             let lb = lower_expr(body, expected, &arm_env, ctx)?;
             acc = Some(match acc {
                 None => (lb.kind, lb.state, lb.elem_states),
@@ -2242,7 +2275,9 @@ type BranchAbstraction = (TapeKind, Option<BTreeSet<String>>, Vec<Option<BTreeSe
 /// Join abstract typestate summaries across two control-flow branches.
 ///
 /// `Plain` means "provably holds no sub-machine instance" (e.g. `Option::None` alongside
-/// `Option::Some(sub)`), so the other branch determines the kind and element states.
+/// `Option::Some(sub)`), so the other branch determines the kind and element states. It is never
+/// the kind of a value whose type is a sub-machine; beside a bare sub-machine it is therefore
+/// joined like `Unknown`.
 /// `Unknown` is ⊤: joined with a sub-machine abstraction it keeps that kind but forgets every
 /// state set. When both branches carry sub-machine abstractions, `Some(s1) ⊔ Some(s2) =
 /// Some(s1 ∪ s2)` and `None` (⊤) absorbs any set.
@@ -2254,17 +2289,18 @@ fn join_branch_abstractions(
     s2: Option<BTreeSet<String>>,
     e2: Vec<Option<BTreeSet<String>>>,
 ) -> BranchAbstraction {
-    if matches!(k2, TapeKind::Plain(_)) {
+    let bare = |k: &TapeKind| matches!(k, TapeKind::SubMachine(_));
+    if matches!(k2, TapeKind::Plain(_)) && !bare(&k1) {
         return (k1, s1, e1);
     }
-    if matches!(k1, TapeKind::Plain(_)) {
+    if matches!(k1, TapeKind::Plain(_)) && !bare(&k2) {
         return (k2, s2, e2);
     }
-    if matches!(k1, TapeKind::Unknown) {
+    if matches!(k1, TapeKind::Unknown | TapeKind::Plain(_)) {
         let widened = vec![None; e2.len()];
         return (k2, None, widened);
     }
-    if matches!(k2, TapeKind::Unknown) {
+    if matches!(k2, TapeKind::Unknown | TapeKind::Plain(_)) {
         let widened = vec![None; e1.len()];
         return (k1, None, widened);
     }
@@ -2289,7 +2325,28 @@ fn join_branch_abstractions(
             })
             .collect()
     };
-    (k1, state, elem_states)
+    (join_kinds(k1, k2), state, elem_states)
+}
+
+fn join_kinds(k1: TapeKind, k2: TapeKind) -> TapeKind {
+    let zip = |a: Vec<TapeKind>, b: Vec<TapeKind>| {
+        a.into_iter().zip(b).map(|(x, y)| join_kinds(x, y)).collect()
+    };
+    match (k1, k2) {
+        (TapeKind::Tuple(a), TapeKind::Tuple(b)) if a.len() == b.len() => TapeKind::Tuple(zip(a, b)),
+        (TapeKind::OptTuple(a), TapeKind::OptTuple(b)) if a.len() == b.len() => {
+            TapeKind::OptTuple(zip(a, b))
+        }
+        (a, b) => {
+            if matches!(b, TapeKind::Plain(_))
+                || !matches!(a, TapeKind::Plain(_) | TapeKind::Unknown)
+            {
+                a
+            } else {
+                b
+            }
+        }
+    }
 }
 
 fn rewrite_submachine_state_pat(

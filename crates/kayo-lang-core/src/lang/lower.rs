@@ -66,6 +66,8 @@ impl CoreTy {
             }
             Ty::Cst(x) => Self::Struct("Cst".into(), vec![Self::from_ty(x)]),
             Ty::Param(n) => Self::TypeParam(n.clone()),
+            Ty::Nat(n) if n.vars().next().is_some() => Self::Unit,
+            Ty::Nat(n) => Self::TypeParam(n.to_string()),
         }
     }
     #[doc(hidden)]

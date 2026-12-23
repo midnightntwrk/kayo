@@ -264,6 +264,9 @@ pub(super) fn collect_lean_and_grammar_proofs(
                 .find(|(suffix, _)| name.ends_with(suffix)) else {
                     continue;
                 };
+                if kind == "fuel-monotonicity" && is_fuel_mono_alias(rest) {
+                    continue;
+                }
                 let domain = if kind == "codec-roundtrip" {
                     name.strip_suffix("_decode_encode_roundtrip")
                         .and_then(|mapping| {
@@ -452,10 +455,32 @@ pub(super) fn proof_package(
     })
 }
 
+fn is_fuel_mono_alias(theorem: &str) -> bool {
+    theorem.rsplit_once(" := ").is_some_and(|(_, proof)| {
+        proof.ends_with("_fuel_mono")
+            && proof
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '\'' | '@'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::lang::backend::lean::obligations::Check;
+
+    #[test]
+    fn fuel_mono_member_alias_is_not_a_second_theorem() {
+        assert!(is_fuel_mono_alias(
+            "kayo_odd_fuel_mono : FuelMono (runFuel kayo_odd_step) := kayo_even_fuel_mono"
+        ));
+        assert!(!is_fuel_mono_alias(
+            "kayo_even_fuel_mono : FuelMono (runFuel kayo_even_step) :="
+        ));
+        assert!(!is_fuel_mono_alias(
+            "eval_fuel_mono : FuelMono run := by exact fuel_bind kayo_even_fuel_mono"
+        ));
+    }
 
     #[test]
     fn tool_error_law_not_counted_refuted() {

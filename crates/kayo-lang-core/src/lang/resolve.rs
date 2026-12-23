@@ -197,23 +197,25 @@ pub(crate) fn unknown_type() -> TypeExpr {
     TypeExpr::Named(String::new(), vec![])
 }
 
-/// A const-`Nat` argument whose value is negative or whose linear form exceeds `i64`.
+/// A const-`Nat` argument that is negative, may be negative, or exceeds `i64`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub struct ConstNatOutOfRange(String);
 
 impl std::fmt::Display for ConstNatOutOfRange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "const `Nat` argument {} is outside `0..={}`",
-            self.0,
-            i64::MAX
-        )
+        f.write_str(&self.0)
     }
 }
 
 impl ConstNatOutOfRange {
+    pub(crate) fn value(argument: &str) -> Self {
+        Self(format!(
+            "const `Nat` argument {argument} is outside `0..={}`",
+            i64::MAX
+        ))
+    }
+
     /// The `const-nat-out-of-range` refusal of the declaration at `span`.
     #[must_use]
     pub fn at(&self, span: Span) -> LangError {
@@ -224,9 +226,24 @@ impl ConstNatOutOfRange {
 /// Refuses a closed const-`Nat` argument with a negative value.
 pub(crate) fn check_closed_nat(expr: &ConstNatExpr) -> Result<(), ConstNatOutOfRange> {
     if expr.is_closed() && expr.is_lit().is_none() {
-        return Err(ConstNatOutOfRange(format!("`{expr}`")));
+        return Err(ConstNatOutOfRange::value(&format!("`{expr}`")));
     }
     Ok(())
+}
+
+/// Refuses a const-`Nat` argument when it, or a subtraction written inside it, is negative for some
+/// value of its parameters.
+pub(crate) fn check_nat(expr: &ConstNatExpr) -> Result<(), ConstNatOutOfRange> {
+    let Some(part) = expr.possibly_negative() else {
+        return Ok(());
+    };
+    Err(if part.is_closed() {
+        ConstNatOutOfRange::value(&format!("`{part}`"))
+    } else {
+        ConstNatOutOfRange(format!(
+            "const `Nat` argument `{part}` is negative for some values of its parameters"
+        ))
+    })
 }
 
 /// Replaces the generic parameters `params` in `t` by `args`.
@@ -284,7 +301,7 @@ pub fn substitute(
                             _ => None,
                         })
                         .collect();
-                    return Err(ConstNatOutOfRange(if env.is_empty() {
+                    return Err(ConstNatOutOfRange::value(&if env.is_empty() {
                         format!("`{expr}`")
                     } else {
                         format!("`{expr}` with {}", env.join(", "))

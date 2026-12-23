@@ -15,7 +15,7 @@ theorem insert_numeric (fuel : Nat) (ds : List DataDecl) (u v : String) (a b : I
     __kayo_fn_insert_entry_fuel (fuel + 2) ds p [q] =
       .ok (if a < b then [p, q] else [q, p]) := by
   intro p q
-  simp only [__kayo_fn_insert_entry_fuel, runFuel, kayo_lex_before_step, kayo_lex_before_body,
+  simp only [__kayo_fn_insert_entry_fuel, runFuel, kayo_insert_entry_step_eq, kayo_before_step_eq,
     __kayo_body_insert_entry, __kayo_body_before, __kayo_req_before, __kayo_req_insert_entry,
     KayoProg.run, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval,
     Outcome.bind, bind, pure, p, q, decide_eq_true_eq]

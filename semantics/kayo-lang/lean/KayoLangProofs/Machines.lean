@@ -70,8 +70,8 @@ theorem checked_protects (name : String) (ty : KType) (decls : KayoMap String (B
           | _ => rw [hc] at ok; contradiction
         | _ => rw [he] at ok; contradiction
 
-abbrev Run := kayo_eval_trace_method_callIn → Outcome kayo_eval_trace_method_callOut
-abbrev Body := KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty
+abbrev Run := kayo_apply_rule_writes_effIn → Outcome kayo_apply_rule_writes_effOut
+abbrev Body := KayoBody kayo_apply_rule_writes_effIn kayo_apply_rule_writes_effOut Empty
 
 theorem run_bind {α β : Type} (x : Body α) (k : α → Body β) (f : Run) :
     (x >>= k).run f = (x.run f >>= fun a => (k a).run f) := by
@@ -82,7 +82,7 @@ theorem run_bind {α β : Type} (x : Body α) (k : α → Body β) (f : Run) :
 theorem run_bind_fn {α β : Type} (x : Body α) (k : α → Body β) (f : Run) :
     (KayoProg.bind x k).run f = (x.run f >>= fun a => (k a).run f) := run_bind x k f
 
-theorem run_request (s : kayo_eval_trace_method_callIn) (f : Run) :
+theorem run_request (s : kayo_apply_rule_writes_effIn) (f : Run) :
     (KayoBody.request s : Body _).run f = f s :=
   KayoProg.run_request s f
 
@@ -97,7 +97,7 @@ theorem bind_ok {α β : Type} {r : Outcome α} {k : α → Outcome β} {b : β}
 
 theorem ok_bind {α β : Type} (a : α) (k : α → Outcome β) : (Outcome.ok a >>= k) = k a := rfl
 
-abbrev dispatch := runFuel kayo_eval_trace_method_call_step
+abbrev dispatch := runFuel kayo_apply_rule_writes_eff_step
 
 theorem writes_preserve (name : String) (tys : KayoMap String KType) (w : EvalWorld)
     (env before after effs effs' : Tapes) (ds : List KTapeDiff) (fuel : Nat)
@@ -110,11 +110,8 @@ theorem writes_preserve (name : String) (tys : KayoMap String KType) (w : EvalWo
     cases fuel with
     | zero => contradiction
     | succ n =>
-      change ((do
-        let v ← __kayo_body_apply_rule_writes_eff [] tys before w env effs
-        pure (kayo_eval_trace_method_callOut.ret_apply_rule_writes_eff v)) : Body _).run
-          (dispatch n) = _ at hit
-      rw [run_bind] at hit
+      rw [dispatch, runFuel, kayo_apply_rule_writes_eff_step_eq] at hit
+      simp only [run_bind] at hit
       obtain ⟨v, hv, ret⟩ := bind_ok hit
       rw [run_pure] at ret
       cases ret
@@ -127,11 +124,8 @@ theorem writes_preserve (name : String) (tys : KayoMap String KType) (w : EvalWo
     cases fuel with
     | zero => contradiction
     | succ n =>
-      change ((do
-        let v ← __kayo_body_apply_rule_writes_eff (d :: ds) tys before w env effs
-        pure (kayo_eval_trace_method_callOut.ret_apply_rule_writes_eff v)) : Body _).run
-          (dispatch n) = _ at hit
-      rw [run_bind] at hit
+      rw [dispatch, runFuel, kayo_apply_rule_writes_eff_step_eq] at hit
+      simp only [run_bind] at hit
       obtain ⟨v, hv, ret⟩ := bind_ok hit
       rw [run_pure] at ret
       cases ret
@@ -189,8 +183,7 @@ theorem first_enabled (sm : SealedMachine) (r : SealedRule) (rs : List SealedRul
   cases ret
   unfold __kayo_fn_try_auto_rules_fuel
   rw [runFuel]
-  simp only [kayo_eval_trace_method_call_step, kayo_eval_trace_method_call_body,
-    __kayo_body_try_auto_rules, __kayo_req_try_fire_rule, __kayo_req_try_auto_rules,
+  simp only [kayo_try_auto_rules_step_eq, __kayo_body_try_auto_rules, __kayo_req_try_fire_rule, __kayo_req_try_auto_rules,
     run_bind, run_bind_fn, run_pure, ok_bind, auto, Bool.false_eq_true,
     ↓reduceIte, run_request, call]
   rfl
@@ -207,11 +200,10 @@ theorem skip_disabled (sm : SealedMachine) (r : SealedRule) (rs : List SealedRul
   cases ret
   unfold __kayo_fn_try_auto_rules_fuel
   rw [runFuel]
-  simp only [kayo_eval_trace_method_call_step, kayo_eval_trace_method_call_body,
-    __kayo_body_try_auto_rules, __kayo_req_try_fire_rule, __kayo_req_try_auto_rules,
+  simp only [kayo_try_auto_rules_step_eq, __kayo_body_try_auto_rules, __kayo_req_try_fire_rule, __kayo_req_try_auto_rules,
     run_bind, run_bind_fn, run_pure, ok_bind, auto, Bool.false_eq_true,
     ↓reduceIte, run_request, call]
-  cases runFuel kayo_eval_trace_method_call_step n (.call_try_auto_rules sm rs cur w) with
+  cases runFuel kayo_try_auto_rules_step n (.call_try_auto_rules sm rs cur w) with
   | ok v =>
     simp only [ok_bind]
     split <;> simp [KayoProg.run, KayoProg.eval, KayoProg.run_kRefuse, Outcome.bind, bind, pure]
@@ -249,8 +241,7 @@ theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
   cases ret
   unfold __kayo_fn_try_fire_rule_eff_fuel
   rw [runFuel]
-  simp only [kayo_eval_trace_method_call_step, kayo_eval_trace_method_call_body,
-    __kayo_body_try_fire_rule_eff, __kayo_req_eval_rule_where_eff,
+  simp only [kayo_try_fire_rule_eff_step_eq, __kayo_body_try_fire_rule_eff, __kayo_req_eval_rule_where_eff,
     run_bind, run_pure, ok_bind, reads, bound,
     KayoProg.run_lift, KayoProg.run_kLift]
   cases trans : r.trans with

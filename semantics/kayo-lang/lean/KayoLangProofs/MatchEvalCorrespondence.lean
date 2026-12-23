@@ -60,7 +60,7 @@ theorem normalize_pat_matches_implies_eval_match_pat
   rcases fits_safe wf .empty (fun _ _ => rfl) with ⟨_, no⟩ | ⟨out, h, _⟩
   · exact False.elim (no ⟨_, origin, hit⟩)
   refine ⟨out, ?_⟩
-  change runFuel kayo_match_tuple_pat_step defaultFuel (.call_match_pat p v .empty) =
+  change runFuel kayo_match_pat_step defaultFuel (.call_match_pat p v .empty) =
     .ok (.ret_match_pat (some out)) at h
   unfold __kayo_fn_match_pat __kayo_fn_match_pat_fuel
   rw [h]

@@ -186,6 +186,46 @@ fn rule_is_functional(rule: &RuleDecl, pre: &PrePass) -> bool {
             .is_none_or(|st| state_expr_is_functional(&st.to, pre))
 }
 
+/// A sealed machine that waits for its sub-machines to be elaborated.
+struct PendingMachine<'p> {
+    index: usize,
+    decl: &'p MachineDecl,
+    sealed: CoreMachine,
+    deps: BTreeSet<String>,
+}
+
+/// Machines other than `m` named by its tapes, rule signatures and rule bodies.
+fn submachine_names(m: &CoreMachine, machines: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut types: Vec<&TypeExpr> = m.tapes.iter().map(|t| &t.ty).collect();
+    let found = std::cell::RefCell::new(BTreeSet::new());
+    for r in &m.rules {
+        types.extend(r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t));
+        types.extend(&r.ret_ty);
+        super::compose::rule_any_expr(r, &|e| {
+            match e {
+                Expr::MachineInit { machine, .. } => {
+                    found.borrow_mut().insert(machine.clone());
+                }
+                Expr::Let { ty: Some(t), .. } => {
+                    v2::visit_named(t, &mut |n, _| {
+                        found.borrow_mut().insert(n.to_owned());
+                    });
+                }
+                _ => {}
+            }
+            false
+        });
+    }
+    let mut found = found.into_inner();
+    for t in types {
+        v2::visit_named(t, &mut |n, _| {
+            found.insert(n.to_owned());
+        });
+    }
+    found.retain(|n| *n != m.name && machines.contains(n));
+    found
+}
+
 /// Validate and elaborate a parsed [`Program`] into a sealed [`CoreProgram`].
 ///
 /// # Errors
@@ -240,7 +280,8 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     let mut fns: Vec<FnDecl> = Vec::new();
     let mut mappings: Vec<MappingDecl> = Vec::new();
     let mut grammars: Vec<CoreGrammar> = Vec::new();
-    let mut machines: Vec<CoreMachine> = Vec::new();
+    let mut pending: Vec<PendingMachine<'_>> = Vec::new();
+    let mut elaborated: Vec<(usize, CoreMachine)> = Vec::new();
     let mut machine_map: BTreeMap<String, CoreMachine> = BTreeMap::new();
     let mut effect_map: BTreeMap<String, crate::lang::ast::HookDecl> = BTreeMap::new();
     let mut synthesized_machines: BTreeSet<String> = BTreeSet::new();
@@ -278,8 +319,55 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
         super::compose::fn_effect_summaries(user_fns.iter().copied(), &effect_names)
     };
 
-    for item in &program.items {
-        let mut fresh_counter = 0;
+    // Elaborates every pending machine whose sub-machines are elaborated, and with `true` first the
+    // oldest pending one. A machine may be declared before its sub-machines.
+    macro_rules! elaborate_ready {
+        ($force:expr) => {{
+            let mut force = $force;
+            while let Some(at) = pending
+                .iter()
+                .position(|p| force || p.deps.iter().all(|d| machine_map.contains_key(d)))
+            {
+                force = false;
+                let PendingMachine { index, decl, mut sealed, .. } = pending.remove(at);
+                let prev_structs = structs.len();
+                let prev_enums = enums.len();
+                let prev_fns = fns.len();
+                let mut fresh_counter = 0;
+                let parent_hooks: BTreeSet<String> = sealed.hooks.iter().cloned().collect();
+                let mut sctx = SubmachineContext {
+                    structs: &mut structs,
+                    enums: &mut enums,
+                    fns: &mut fns,
+                    machines: &machine_map,
+                    effects: &effect_map,
+                    parent_hooks: &parent_hooks,
+                    fn_effects: &fn_effects,
+                    synthesized_machines: &mut synthesized_machines,
+                    synthesized_pools: &mut synthesized_pools,
+                    synthesized_handlers: &mut synthesized_handlers,
+                    fresh_counter: &mut fresh_counter,
+                    types: typed.types(),
+                };
+                elaborate_hierarchical_machine(&mut sealed, decl.span, &mut sctx)?;
+                if let Some(owner) = decl_modules.get(Ns::Machine, &decl.name).cloned() {
+                    for s in &structs[prev_structs..] {
+                        decl_modules.insert((Ns::Type, s.name.clone()), owner.clone());
+                    }
+                    for e in &enums[prev_enums..] {
+                        decl_modules.insert((Ns::Type, e.name.clone()), owner.clone());
+                    }
+                    for f in &fns[prev_fns..] {
+                        decl_modules.insert((Ns::Value, f.name.clone()), owner.clone());
+                    }
+                }
+                machine_map.insert(sealed.name.clone(), sealed.clone());
+                elaborated.push((index, sealed));
+            }
+        }};
+    }
+
+    for (idx, item) in program.items.iter().enumerate() {
         match item {
             TopItem::Import {
                 is_pub: true,
@@ -407,45 +495,14 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
                 grammars.push(seal_grammar(g, &token_groups, &tape_groups, &pre)?);
             }
             TopItem::Machine(m) => {
-                let owner = decl_modules.get(Ns::Machine, &m.name).cloned();
-                let prev_structs = structs.len();
-                let prev_enums = enums.len();
-                let prev_fns = fns.len();
-                let mut sealed = seal_machine(m, &tape_groups, &pre)?;
+                let sealed = seal_machine(m, &tape_groups, &pre)?;
                 super::compose::check_machine_linearity(&sealed, m, struct_linearity, decls)?;
-                let parent_hooks: BTreeSet<String> = sealed.hooks.iter().cloned().collect();
-                let mut sctx = SubmachineContext {
-                    structs: &mut structs,
-                    enums: &mut enums,
-                    fns: &mut fns,
-                    machines: &machine_map,
-                    effects: &effect_map,
-                    parent_hooks: &parent_hooks,
-                    fn_effects: &fn_effects,
-                    synthesized_machines: &mut synthesized_machines,
-                    synthesized_pools: &mut synthesized_pools,
-                    synthesized_handlers: &mut synthesized_handlers,
-                    fresh_counter: &mut fresh_counter,
-                    types: typed.types(),
-                };
-                elaborate_hierarchical_machine(&mut sealed, m.span, &mut sctx)?;
-                if let Some(owner) = owner {
-                    for s in &structs[prev_structs..] {
-                        decl_modules.insert((Ns::Type, s.name.clone()), owner.clone());
-                    }
-                    for e in &enums[prev_enums..] {
-                        decl_modules.insert((Ns::Type, e.name.clone()), owner.clone());
-                    }
-                    for f in &fns[prev_fns..] {
-                        decl_modules.insert((Ns::Value, f.name.clone()), owner.clone());
-                    }
-                }
-
-                machine_map.insert(sealed.name.clone(), sealed.clone());
-                machines.push(sealed);
+                let deps = submachine_names(&sealed, &pre.machine_names);
+                pending.push(PendingMachine { index: idx, decl: m, sealed, deps });
+                elaborate_ready!(false);
             }
             TopItem::Law(l) => {
-                validate_law(l, &machine_map)?;
+                validate_law(l, &pre.machine_names)?;
                 check_law_resources(l)?;
                 if need_stage_clones {
                     laws.push(l.clone());
@@ -454,13 +511,19 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             TopItem::Query(q) => {
                 check_fn_linearity(&q.params, &q.body, struct_linearity, decls)?;
                 if need_stage_clones {
-                    let mut q_clean = q.clone();
-                    let rewritten = rewrite_submachine_inits(&q.body, &machine_map, typed.types());
-                    q_clean.body = rewritten;
-                    queries.push(q_clean);
+                    queries.push(q.clone());
                 }
             }
         }
+    }
+    // Only a containment cycle leaves a machine waiting; its members see the ones before them.
+    while !pending.is_empty() {
+        elaborate_ready!(true);
+    }
+    elaborated.sort_by_key(|(idx, _)| *idx);
+    let machines: Vec<CoreMachine> = elaborated.into_iter().map(|(_, m)| m).collect();
+    for q in &mut queries {
+        q.body = rewrite_submachine_inits(&q.body, &machine_map, typed.types());
     }
 
     if !deferred_fns.is_empty() {
@@ -2041,11 +2104,11 @@ fn check_rule_expr(
     )
 }
 
-fn validate_law(l: &LawDecl, machines: &BTreeMap<String, CoreMachine>) -> Result<(), LangError> {
+fn validate_law(l: &LawDecl, machines: &BTreeSet<String>) -> Result<(), LangError> {
     match &l.body {
         LawBody::Expr(_) | LawBody::ForallVal { .. } => Ok(()),
         LawBody::Steps { machine, kind, .. } => {
-            if !machines.contains_key(machine) {
+            if !machines.contains(machine) {
                 return Err(LangError::refusal(
                     "unknown-law-machine",
                     l.span,
@@ -2062,7 +2125,7 @@ fn validate_law(l: &LawDecl, machines: &BTreeMap<String, CoreMachine>) -> Result
             Ok(())
         }
         LawBody::Runs { machine, kind, .. } => {
-            if !machines.contains_key(machine) {
+            if !machines.contains(machine) {
                 return Err(LangError::refusal(
                     "unknown-law-machine",
                     l.span,
@@ -2561,7 +2624,7 @@ mod v2 {
     };
     use crate::lang::instantiate::is_closed;
     use crate::lang::resolve::{
-        Declarations, ResolvedTarget, check_closed_nat, qualified_module_id, substitute,
+        Declarations, ResolvedTarget, check_nat, qualified_module_id, substitute,
     };
     use crate::lang::span::{LangError, Span};
     use std::collections::{BTreeMap, BTreeSet};
@@ -2604,6 +2667,17 @@ mod v2 {
             return Ok(());
         }
         check_transparent_fns(program)?;
+        for item in &program.items {
+            if let TopItem::Machine(MachineDecl { generic_params, .. })
+            | TopItem::Abi(HookDecl { generic_params, .. }) = item
+            {
+                for p in generic_params {
+                    if let GenericParam::Type { abi_bound: Some(b), span, .. } = p {
+                        resolve_abi(b, decls, *span)?;
+                    }
+                }
+            }
+        }
         let machines: BTreeMap<&str, &MachineDecl> = program
             .items
             .iter()
@@ -2920,7 +2994,7 @@ mod v2 {
         out
     }
 
-    fn visit_named<'t>(t: &'t TypeExpr, f: &mut dyn FnMut(&'t str, &'t [TypeExpr])) {
+    pub(super) fn visit_named<'t>(t: &'t TypeExpr, f: &mut dyn FnMut(&'t str, &'t [TypeExpr])) {
         match t {
             TypeExpr::Named(n, args) => {
                 f(n, args);
@@ -2950,6 +3024,21 @@ mod v2 {
         /// Declarations named without a type expression.
         named: Vec<&'p str>,
         types: Vec<&'p TypeExpr>,
+    }
+
+    /// Every type written in a bound of a generic parameter of `item`.
+    fn generic_bounds(item: &TopItem) -> impl Iterator<Item = &TypeExpr> {
+        let params = match item {
+            TopItem::Machine(d) => d.generic_params.as_slice(),
+            TopItem::Abi(d) => &d.generic_params,
+            TopItem::Refinement(d) => &d.generic_params,
+            _ => &[],
+        };
+        params.iter().flat_map(|p| match p {
+            GenericParam::Type { abi_bound, .. } => [abi_bound.as_ref(), None],
+            GenericParam::RefBound { impl_ty, spec_ty, .. } => [Some(impl_ty), Some(spec_ty)],
+            GenericParam::ConstNat { .. } => [None, None],
+        }).flatten()
     }
 
     /// The interface of `item`; `None` for a kind of item that shows no type.
@@ -3312,8 +3401,8 @@ mod v2 {
         Ok(())
     }
 
-    /// Refuses a closed const-`Nat` argument without a value in range, written in a declaration or
-    /// reached by instantiating the declarations it applies.
+    /// Refuses a written const-`Nat` argument that may be negative, and a closed one without a value
+    /// in range that is reached by instantiating the declarations a declaration applies.
     ///
     /// [`check_const_recursion`] makes the set of reachable instances finite, but its size can be
     /// exponential in the program, so the walk is charged to the const-step budget.
@@ -3347,6 +3436,17 @@ mod v2 {
             } else {
                 continue;
             };
+            for t in types.iter().copied().chain(generic_bounds(item)) {
+                let mut status = Ok(());
+                visit_named(t, &mut |_, args| {
+                    for a in args {
+                        if let (Ok(()), TypeExpr::ConstNat(e)) = (&status, a) {
+                            status = check_nat(e);
+                        }
+                    }
+                });
+                status.map_err(|e| e.at(span))?;
+            }
             for t in types {
                 push_closed(t, &params, span, &mut todo);
             }
@@ -3363,7 +3463,7 @@ mod v2 {
             })?;
             for a in &args {
                 if let TypeExpr::ConstNat(e) = a {
-                    check_closed_nat(e).map_err(|e| e.at(span))?;
+                    check_nat(e).map_err(|e| e.at(span))?;
                 }
             }
             let Some((params, types)) = templates.get(name.as_str()) else {
@@ -4300,7 +4400,8 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             machine P<const N: Nat> { tapes { m: Option<M<ARG>>, w: Option<W<N>> } rule step() { w: x => x } }\n\
             relation o(p: P<3>);\n";
         for (arg, ok) in [
-            ("N - 3", true),
+            ("N + 3", true),
+            ("N - 3", false),
             ("N - 4", false),
             ("3074457345618258602 * N", true),
             ("3074457345618258603 * N", false),
@@ -4330,7 +4431,188 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
         let doubling = format!("{}struct D40<N> {{ x: U8 }}\nstruct R {{ r: D0<1> }}\n", doubling.concat());
         assert_eq!(refusal(elaborate(&doubling)), "const-instance-limit");
         // A template that no declaration instantiates keeps its open arguments.
-        elaborate(&template.replace("ARG", "N - 9").replace("P<3>", "U8")).expect("open template");
+        let open = |arg: &str| elaborate(&template.replace("ARG", arg).replace("P<3>", "U8"));
+        open("9223372036854775807 * N").expect("open template");
+        assert_eq!(refusal(open("N - 9")), "const-nat-out-of-range");
+    }
+
+    fn code(src: &str) -> Option<String> {
+        elaborate(src).err().map(|e| e.refusal_code().map_or_else(|| format!("{e}"), str::to_owned))
+    }
+
+    const NATS: &str = "struct Word<N> { bits: U8 }\nstruct Batch<N> { w: Word<N>, next: Word<N + 1> }\n\
+        fn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: x.bits } }\n\
+        fn succ<N>(x: Word<N>) -> Word<N + 1> { new Word { bits: x.bits } }\n\
+        fn pop<N>(x: Word<N + 1>) -> Word<N> { new Word { bits: x.bits } }\n\
+        fn double<N>(x: Word<N>) -> Word<2 * N> { new Word { bits: x.bits } }\n";
+
+    #[test]
+    fn const_nat_indices_unify_structurally() {
+        for (decl, want) in [
+            ("fn f(x: Word<3>, y: Word<5>) -> Word<8> { concat(x, y) }", None),
+            ("fn f(x: Word<3>, y: Word<5>) -> Word<9> { concat(x, y) }", Some("type-mismatch")),
+            ("fn f(x: Word<3>, y: Word<5>) -> Word<8> { let z = concat(x, y); z }", None),
+            ("fn f(x: Word<3>, y: Word<5>) -> Word<9> { let z = concat(x, y); z }", Some("type-mismatch")),
+            ("fn f(b: Batch<7>) -> Word<7> { b.w }", None),
+            ("fn f(b: Batch<7>) -> Word<8> { b.next }", None),
+            ("fn f(b: Batch<7>) -> Word<7> { b.next }", Some("type-mismatch")),
+            ("fn f<C, D>(x: Word<C>, y: Word<D>) -> Word<D + C> { concat(x, y) }", None),
+            ("fn f<A, B>(y: Word<A + B>) -> Word<2 * A + 2 * B> { concat(y, y) }", None),
+            ("fn f<A, B>(y: Word<A + B>) -> Word<A + B> { concat(y, y) }", Some("type-mismatch")),
+            ("fn f<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { concat(y, x) }", None),
+            ("fn f<A, B>(x: Word<A>, y: Word<B>) -> Word<2 * B> { concat(y, x) }", Some("type-mismatch")),
+            ("fn f<N>(x: Word<N>) -> Word<N + 2> { succ(succ(x)) }", None),
+            ("fn f<N>(x: Word<N>) -> Word<N> { pop(succ(x)) }", None),
+            ("fn f<N>(x: Word<N + 3>) -> Word<N + 2> { pop(x) }", None),
+            ("fn f(x: Word<4>) -> Word<3> { pop(x) }", None),
+            ("fn f(x: Word<0>) -> U8 { pop(x).bits }", Some("type-mismatch")),
+            ("fn f<N>(x: Word<N>) -> U8 { pop(x).bits }", Some("type-mismatch")),
+            ("fn f<N>(x: Word<N>) -> Word<4 * N> { double(double(x)) }", None),
+            ("fn f(x: Word<3>) -> Word<7> { double(x) }", Some("type-mismatch")),
+            ("fn f() -> Word<8> { concat(new Word { bits: 1 }, new Word { bits: 2 }) }", Some("type-mismatch")),
+            ("fn f(b: Batch<U8>) -> Word<U8> { b.w }", None),
+            ("fn f<N>(b: Batch<U8>) -> Word<N + 1> { b.next }", Some("type-mismatch")),
+            ("fn f(b: Batch<U8>) -> U8 { b.next.bits }", Some("type-mismatch")),
+        ] {
+            assert_eq!(code(&format!("{NATS}{decl}\n")).as_deref(), want, "{decl}");
+        }
+        let big = "fn big<N>(x: Word<N>) -> Word<9223372036854775807 * N> { new Word { bits: x.bits } }\n";
+        for (n, want) in [(1, None), (2, Some("const-nat-out-of-range"))] {
+            let src = format!("{NATS}{big}fn f(x: Word<{n}>) -> U8 {{ big(x).bits }}\n");
+            assert_eq!(code(&src).as_deref(), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn growing_const_nat_recursion_is_refused() {
+        let f = |arg: &str| {
+            format!("{NATS}#[decreases(k)]\nfn grow<N>(k: U8, x: Word<N>) -> U8 {{ if (k == 0) {{ 0 }} else {{ grow(k - 1, {arg}) }} }}\n")
+        };
+        assert_eq!(code(&f("x")), None);
+        assert_eq!(code(&f("pop(succ(x))")), None);
+        assert_eq!(code(&f("succ(x)")).as_deref(), Some("polymorphic-const-recursion"));
+        assert_eq!(code(&f("double(x)")).as_deref(), Some("polymorphic-const-recursion"));
+    }
+
+    #[test]
+    fn open_const_nats_must_be_non_negative() {
+        let base = "struct Word<N> { bits: U8 }\nmachine S { tapes { w: U8 } rule step() { w: x => x } }\n\
+            machine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\n";
+        for (arg, ok) in [
+            ("W + 1", true),
+            ("W + 1 - 1", true),
+            ("3 * W - 2 * W - W + 4", true),
+            ("5 - 2 + 1", true),
+            ("0 - 1", false),
+            ("W - 1", false),
+            ("W - 1 + 1", false),
+            ("5 - W", false),
+            ("5 - W + W", false),
+            ("2 - 5 + 4", false),
+            ("0 * W - 1 + 1", false),
+        ] {
+            for decl in [
+                "struct H<W> { w: Word<ARG> }",
+                "enum E<W> { A(Word<ARG>) }",
+                "fn f<W>(w: Word<ARG>) -> U8 { 1 }",
+                "fn f<W>(v: Word<W>) -> U8 { let w: Option<Word<ARG>> = Option::None; 1 }",
+                "fn f<W>(v: Word<W>) -> U8 { let w: Word<ARG> = new Word { bits: 1 }; w.bits }",
+                "abi A<const W: Nat> { rule load(w: Word<ARG>); }",
+                "abi A<const W: Nat> { rule step(); }\nmachine I<const W: Nat> : A<ARG> { tapes { n: U8 } rule step() { n: x => x } }",
+                "abi A<const W: Nat> { rule step(); }\nabi B<const W: Nat, T: A<ARG>> { rule go(); }",
+                "machine P<const W: Nat> { tapes { m: Option<M<ARG>>, n: U8 } rule step() { n: x => x } }",
+                "refinement R<const W: Nat> : M<ARG> => S { }",
+            ] {
+                let src = format!("{base}{}\n", decl.replace("ARG", arg));
+                let want = (!ok).then_some("const-nat-out-of-range");
+                assert_eq!(code(&src).as_deref(), want, "{src}");
+            }
+        }
+    }
+
+    #[test]
+    fn headers_refuse_duplicate_params_and_unknown_bounds() {
+        let base = "abi Tick { rule tick(); }\nabi Wide<const W: Nat> { rule tick(); }\nstruct Rec { v: U8 }\n\
+            machine Conn { tapes { n: U8 } rule tick() { n: x => x } }\n";
+        let body = "{ tapes { n: U8 } rule tick() { n: x => x } }";
+        for (decl, want) in [
+            (format!("machine H<T, T> {body}"), "duplicate-type-param"),
+            (format!("machine H<T, const T: Nat> {body}"), "duplicate-type-param"),
+            ("abi A<T, T> { rule go(); }".into(), "duplicate-type-param"),
+            ("abi A<const T: Nat, const T: Nat> { rule go(); }".into(), "duplicate-type-param"),
+            ("refinement R<S: Tick, S: Tick> : S => S { }".into(), "duplicate-type-param"),
+            ("transparent fn f<T, T>(x: T) -> T { x }".into(), "duplicate-type-param"),
+        ] {
+            assert_eq!(code(&format!("{base}{decl}\n")).as_deref(), Some(want), "{decl}");
+        }
+        for (bound, want) in [
+            ("Tick", None),
+            ("Wide<3>", None),
+            ("Nope", Some("unknown-abi")),
+            ("Conn", Some("abi-not-an-abi")),
+            ("Rec", Some("abi-not-an-abi")),
+            ("U8", Some("abi-not-an-abi")),
+            ("Tick<3>", Some("abi-arity-mismatch")),
+            ("Wide", Some("abi-arity-mismatch")),
+            ("Wide<U8>", Some("abi-arity-mismatch")),
+        ] {
+            for decl in [
+                format!("machine Host<S: {bound}> {body}"),
+                format!("abi A<S: {bound}> {{ rule go(); }}"),
+            ] {
+                assert_eq!(code(&format!("{base}{decl}\n")).as_deref(), want, "{decl}");
+            }
+        }
+    }
+
+    const CONN: &str = "machine Conn { tapes { n: U8 } states { Closed, Open }\n\
+        rule open(): Closed -> Open { n: x => x }\n\
+        rule close(): Open -> Closed { n: x => x } }\n";
+
+    #[test]
+    fn opaque_submachine_values_may_be_in_any_state() {
+        for (after, want) in [
+            ("c.open()", None),
+            ("if (k) { Map::get_or(m, 1, c) } else { c.open() }", Some("wrong-submachine-state")),
+            ("if (k) { c.open() } else { Map::get_or(m, 1, c) }", Some("wrong-submachine-state")),
+            ("match k { true => c.open(), false => Map::get_or(m, 1, c) }", Some("wrong-submachine-state")),
+            ("if (k) { same(c) } else { c.open() }", Some("wrong-submachine-state")),
+            ("if (k) { List::get_or([c], 0, c) } else { c.open() }", Some("wrong-submachine-state")),
+            ("match List::first([c]) { Option::Some(o) => if (k) { o } else { c.open() }, Option::None => c.open() }", Some("wrong-submachine-state")),
+            ("match List::first([c]) { Option::Some(c) => c, Option::None => c.open() }", Some("wrong-submachine-state")),
+            ("List::fold([c], c.open(), |a, e| if (k) { a } else { e })", Some("wrong-submachine-state")),
+            ("match (if (k) { (Option::None, 1) } else { (Option::Some(Map::get_or(m, 1, c)), 1) }) { (Option::Some(o), _) => if (k) { o } else { c.open() }, _ => c.open() }", Some("wrong-submachine-state")),
+            ("match (if (k) { Option::None } else { Option::Some(c.open()) }) { Option::Some(o) => o, Option::None => c.open() }", None),
+            ("if (k) { c.open() } else { c.open() }", None),
+        ] {
+            let src = format!(
+                "{CONN}fn same<T>(x: T) -> T {{ x }}\n\
+                 machine Host {{ tapes {{ c: Conn, m: Map<U8, Conn> }} states {{ Idle, Live, Done }}\n\
+                 rule go(k: Bool): Idle -> Live {{ c: _ => {after} }}\n\
+                 rule stop(): Live -> Done {{ c: _ => c.close() }} }}\n"
+            );
+            assert_eq!(code(&src).as_deref(), want, "{after}");
+        }
+    }
+
+    #[test]
+    fn a_machine_may_be_declared_before_its_submachines() {
+        let mid = |rule: &str| format!(
+            "machine Mid {{ tapes {{ c: Conn }} states {{ Idle, Live }} rule go(): Idle -> Live {{ c: _ => c.{rule}() }} }}\n"
+        );
+        let top = "machine Top { tapes { m: Mid } states { A, B } rule go(): A -> B { m: _ => m.go() } }\n\
+            query q(t: Trace<Top>) -> Bool { true }\n";
+        let decls = [top.to_owned(), mid("open"), CONN.to_owned()];
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let src: String = order.iter().map(|&i| decls[i].as_str()).collect();
+            let core = elaborate(&src).unwrap_or_else(|e| panic!("{order:?}: {e}"));
+            let names: Vec<_> = core.machines.iter().map(|m| m.name.as_str()).collect();
+            let want: Vec<_> = order.iter().map(|&i| ["Top", "Mid", "Conn"][i]).collect();
+            assert_eq!(names, want);
+        }
+        for src in [format!("{}{CONN}", mid("close")), format!("{CONN}{}", mid("close"))] {
+            assert_eq!(code(&src).as_deref(), Some("wrong-submachine-state"), "{src}");
+        }
     }
 
     #[test]

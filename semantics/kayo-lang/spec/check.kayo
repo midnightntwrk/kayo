@@ -1502,6 +1502,14 @@ partial fn substitute_type(t: KType, subst: Map<Str, KType>) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(substitute_type(a, subst), inferred_types(substitute_types(ts, subst))),
         KType::MachineStep(inner) => KType::MachineStep(substitute_type(inner, subst)),
         KType::MachineTapes(inner) => KType::MachineTapes(substitute_type(inner, subst)),
+        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => match v2_nat_form(v2_subst(t, subst)) {
+            Option::Some(form) => v2_nat_type(form),
+            Option::None => if v2_nat_unknown(v2_subst(t, subst)) {
+                KType::Any
+            } else {
+                KType::Conflict
+            },
+        },
         _ => t,
     }
 }
@@ -1826,7 +1834,7 @@ partial fn visible_args(n: Str, params: List<Str>, args: List<KType>, env: Check
                 } else if env.any_nat {
                     Result::Ok(())
                 } else {
-                    v2_check_nats([a])
+                    v2_check_written_nats([a])
                 }
             } else if Set::contains(env.nat_kinds, key) {
                 Result::Err("type-mismatch")
@@ -1954,6 +1962,18 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
             })?;
             visible_types(rest, env)
         },
+    }
+}
+
+// A refinement subject. The generic arity of a machine subject is checked by `v2_subject`.
+fn visible_subject(t: KType, env: CheckEnv) -> Result<Unit, Str> {
+    match v2_type_head(t) {
+        Option::Some((n, args)) => if Set::contains(env.declared_machines, n) {
+            visible_args(n, Map::get_or(env.type_params, n, []), args, env)
+        } else {
+            visible_types([t], env)
+        },
+        Option::None => visible_types([t], env),
     }
 }
 
@@ -2657,7 +2677,8 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                         Option::None => match Map::get(env.generic_fns, f) {
                             Option::Some((names, formals)) => {
                                 let _ = check_arguments(es, instantiate_generic_args(names, formals, es, env, env.local_types), env)?;
-                                check_generic_recursion(f, names, formals, es, outer.expected_ty, env)
+                                let _ = check_generic_recursion(f, names, formals, es, outer.expected_ty, env)?;
+                                check_instance_nats(f, names, formals, es, outer.expected_ty, env)
                             },
                             Option::None => if Map::contains(env.fns_ret, f) || env.recovering {
                                 Result::Ok(())
@@ -3165,10 +3186,13 @@ pub partial fn merge_components(a: KType, b: KType) -> KType {
         } else {
             KType::Conflict
         },
-        _ => if a == b {
-            a
-        } else {
-            KType::Conflict
+        _ => {
+            let t = v2_normal_type(a);
+            if t == v2_normal_type(b) {
+                t
+            } else {
+                KType::Conflict
+            }
         },
     }
 }
@@ -3279,7 +3303,50 @@ partial fn unify_type(formal: KType, actual: KType, inferred: Map<Str, KType>) -
             inferred
         },
         (KType::Tuple(a, xs), KType::Tuple(b, ys)) => unify_types(type_list_vec(xs), type_list_vec(ys), unify_type(a, b, inferred)),
+        (KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _), _) => unify_nat(formal, actual, inferred),
         _ => inferred,
+    }
+}
+
+// Solves `formal == actual` for the only parameter of `formal` that `inferred` leaves unknown. The
+// parameter conflicts when no const `Nat` solves the equation.
+fn unify_nat(formal: KType, actual: KType, inferred: Map<Str, KType>) -> Map<Str, KType> {
+    let unknown = match v2_nat_form(formal) {
+        Option::Some(form) => List::filter(form.terms, |e| Map::get_or(inferred, e.0, KType::Any) == KType::Any),
+        Option::None => [],
+    };
+    match (unknown, actual) {
+        (_, KType::Any | KType::Conflict) => inferred,
+        ([(x, k)], _) => {
+            let rest = v2_subst(v2_normal_type(formal), Map::insert(inferred, x, KType::NatLit(0)));
+            let value = match v2_nat_form(KType::NatSub(actual, rest)) {
+                Option::Some(form) => v2_nat_quotient(form, k),
+                Option::None => KType::Conflict,
+            };
+            Map::insert(inferred, x, value)
+        },
+        _ => inferred,
+    }
+}
+
+// `form / k` when it is an integer combination in range.
+fn v2_nat_quotient(form: NatForm, k: Int) -> KType {
+    let q = new NatForm { constant: form.constant / k, terms: List::map(form.terms, |e| (e.0, e.1 / k)) };
+    let exact = List::fold(form.terms, form.constant % k == 0, |ok, e| ok && e.1 % k == 0);
+    if exact && v2_nat_form_in_range(q) {
+        v2_nat_type(q)
+    } else {
+        KType::Conflict
+    }
+}
+
+// `inferred` extended by `unify_types` until no equation determines another parameter.
+partial fn solve_types(formals: List<KType>, actuals: List<KType>, inferred: Map<Str, KType>) -> Map<Str, KType> {
+    let next = unify_types(formals, actuals, inferred);
+    if next == inferred {
+        next
+    } else {
+        solve_types(formals, actuals, next)
     }
 }
 
@@ -3318,8 +3385,7 @@ fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: L
                 Result::Err("type-mismatch")
             } else if List::fold(names, false, |bad, nm| bad || (match Map::get_or(inferred, nm, KType::Any) {
                 KType::Any => true,
-                KType::Named(_) => false,
-                t => v2_mentions(t, params),
+                t => v2_grows(t, params),
             })) {
                 Result::Err("polymorphic-const-recursion")
             } else {
@@ -3332,11 +3398,21 @@ fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: L
     }
 }
 
+// Every const `Nat` argument in the signature of a call to generic `fn f` is in range.
+fn check_instance_nats(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
+    if env.any_nat {
+        Result::Ok(())
+    } else {
+        let subst = generic_call_subst(f, names, formals, es, expected, env);
+        v2_check_written_nats(List::map(List::push(formals, Map::get_or(env.fns_ret, f, KType::Any)), |t| substitute_type(t, subst)))
+    }
+}
+
 // The type arguments of a call to generic `fn f`, recovered by unifying `formals` with the argument
 // types and the return type of `f` with the `expected` type of the call; unrecovered ones are `KType::Any`.
 fn generic_call_subst(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Map<Str, KType> {
     let actuals = List::map(es, |a| component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty())));
-    let inferred = unify_type(Map::get_or(env.fns_ret, f, KType::Any), expected, unify_types(formals, actuals, Map::empty()));
+    let inferred = solve_types(List::push(formals, Map::get_or(env.fns_ret, f, KType::Any)), List::push(actuals, expected), Map::empty());
     List::fold(names, Map::empty(), |m, nm| Map::insert(m, nm, Map::get_or(inferred, nm, KType::Any)))
 }
 
@@ -3454,7 +3530,7 @@ fn qual_expected_args(ns: Str, op: Str, ctx: KType, env: CheckEnv) -> List<KType
 
 pub fn instantiate_generic_args(names: List<Str>, formals: List<KType>, es: List<KExpr>, env: CheckEnv, ls: Map<Str, KType>) -> List<KType> {
     let actuals = List::map(es, |a| component_type(infer_simple_expr_type(a, env, ls, Map::empty())));
-    let inferred = unify_types(formals, actuals, Map::empty());
+    let inferred = solve_types(formals, actuals, Map::empty());
     let subst = List::fold(names, Map::empty(), |m, nm| Map::insert(m, nm, Map::get_or(inferred, nm, KType::Any)));
     List::map(formals, |ft| substitute_type(ft, subst))
 }
@@ -3507,7 +3583,7 @@ pub partial fn infer_call(n: Str, op: Str, args: List<KExpr>, env: CheckEnv, ls:
             _ => acc,
         });
         let actuals = List::map(args, |a| component_type(infer_simple_expr_type(a, env, ls, cur_tapes)));
-        Option::Some(constructed_type(n, unify_types(formals, actuals, Map::empty()), env))
+        Option::Some(constructed_type(n, solve_types(formals, actuals, Map::empty()), env))
     } else {
         let ts = List::map(args, |a| component_type(infer_simple_expr_type(a, env, ls, cur_tapes)));
         let unknown = KType::Any;
@@ -3757,7 +3833,7 @@ pub partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str,
         KExpr::Call(f, args) => match (Map::get(env.fns_ret, f), Map::get(env.generic_fns, f)) {
             (Option::Some(ret), Option::Some((names, formals))) => {
                 let actuals = List::map(args, |a| component_type(infer_simple_expr_type(a, env, var_tys, cur_tapes)));
-                let inferred = unify_types(formals, actuals, Map::empty());
+                let inferred = solve_types(formals, actuals, Map::empty());
                 let subst = List::fold(names, Map::empty(), |m, n| Map::insert(m, n, Map::get_or(inferred, n, KType::Any)));
                 Option::Some(substitute_type(ret, subst))
             },
@@ -4933,13 +5009,12 @@ fn pool_member_not_copyable(ty: KType, env: CheckEnv) -> Bool {
     }
 }
 
-fn with_machine_generics(md: KMachineDecl, env: CheckEnv) -> CheckEnv {
-    let (ps, _) = v2_machine_sig(md);
+fn with_generics(ps: List<KGenericParam>, env: CheckEnv) -> CheckEnv {
     new CheckEnv { ..env, active_type_params: List::fold(ps, env.active_type_params, |s, p| Set::insert(s, v2_param_name(p))), nat_params: v2_const_params(ps) }
 }
 
 fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<CheckEnv, Str> {
-    let env = with_machine_generics(md, outer);
+    let env = with_generics(v2_machine_sig(md).0, outer);
     match md {
         KMachineDecl::Machine(_, mname, opt_hooks, opt_emits, items) | KMachineDecl::Typed(_, mname, _, opt_hooks, opt_emits, items) => {
             let _ = (match opt_emits {
@@ -4974,7 +5049,6 @@ fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<CheckEnv, Str
                 Result::Ok(())
             })?;
             let (rules, rule_decls) = check_machine_rules(mname, items, tape_scope(tps, env), tps, sts, terms, has_emits, allowed_hooks, Map::empty(), [])?;
-            let _ = check_hier_machine(tps, sts, rule_decls, env)?;
             let cm = new CheckedMachine { tps: tps, sts: sts, terminals: terms, rules: rules, rule_decls: rule_decls, has_emits: has_emits, hooks: allowed_hooks };
             Result::Ok(new CheckEnv { ..outer, machines: Map::insert(env.machines, mname, cm) })
         },
@@ -4984,8 +5058,10 @@ fn check_machine_decl(md: KMachineDecl, outer: CheckEnv) -> Result<CheckEnv, Str
 // --- Pure Hierarchical Machine Checking (encapsulation, submachine rules, one-shot effects,
 //     per-parent-state fixed-point typestate widening) ---
 
+// `Plain` tracks no sub-machine; `Absent` is `Option::None`, which holds none.
 enum SubValShape {
     Plain,
+    Absent,
     Sub(Str, List<Str>),
     OptSub(Str, List<Str>),
     Tuple(List<SubValShape>),
@@ -5055,8 +5131,35 @@ fn merge_ts_entries(es: List<(Str, List<Str>)>, acc: Map<Str, List<Str>>) -> Map
     }
 }
 
-fn union_shape(a: SubValShape, b: SubValShape) -> SubValShape {
+fn machine_states(m: Str, env: CheckEnv) -> List<Str> {
+    match Map::get(env.machines, m) {
+        Option::Some(cm) => cm.sts,
+        Option::None => [],
+    }
+}
+
+// `sh` with every tracked sub-machine in any of its states.
+partial fn widen_shape(sh: SubValShape, env: CheckEnv) -> SubValShape {
+    match sh {
+        SubValShape::Sub(m, _) => SubValShape::Sub(m, machine_states(m, env)),
+        SubValShape::OptSub(m, _) => SubValShape::OptSub(m, machine_states(m, env)),
+        SubValShape::Tuple(shs) => SubValShape::Tuple(List::map(shs, |x| widen_shape(x, env))),
+        SubValShape::OptTuple(shs) => SubValShape::OptTuple(List::map(shs, |x| widen_shape(x, env))),
+        _ => sh,
+    }
+}
+
+partial fn union_shapes(xs: List<SubValShape>, ys: List<SubValShape>, env: CheckEnv) -> List<SubValShape> {
+    match (xs, ys) {
+        ([x, xr @ ..], [y, yr @ ..]) => List::concat([union_shape(x, y, env)], union_shapes(xr, yr, env)),
+        _ => [],
+    }
+}
+
+// The shape of a value that has shape `a` on one branch and shape `b` on the other.
+partial fn union_shape(a: SubValShape, b: SubValShape, env: CheckEnv) -> SubValShape {
     match (a, b) {
+        (SubValShape::Absent, other) | (other, SubValShape::Absent) => other,
         (SubValShape::Sub(m1, s1), SubValShape::Sub(m2, s2)) => if m1 == m2 {
             SubValShape::Sub(m1, set_union_strs(s1, s2))
         } else {
@@ -5067,18 +5170,28 @@ fn union_shape(a: SubValShape, b: SubValShape) -> SubValShape {
         } else {
             SubValShape::Plain
         },
-        (SubValShape::Sub(m1, s1), SubValShape::Plain) | (SubValShape::Plain, SubValShape::Sub(m1, s1)) => SubValShape::Sub(m1, s1),
+        (SubValShape::Tuple(xs), SubValShape::Tuple(ys)) => SubValShape::Tuple(union_shapes(xs, ys, env)),
+        (SubValShape::OptTuple(xs), SubValShape::OptTuple(ys)) => SubValShape::OptTuple(union_shapes(xs, ys, env)),
         (SubValShape::MapOf(m), _) | (_, SubValShape::MapOf(m)) => SubValShape::MapOf(m),
         (SubValShape::PoolOf(m), _) | (_, SubValShape::PoolOf(m)) => SubValShape::PoolOf(m),
-        (SubValShape::Plain, other) => other,
-        (other, SubValShape::Plain) => other,
-        (first, _) => first,
+        (SubValShape::Plain, other) | (other, SubValShape::Plain) => widen_shape(other, env),
+        _ => SubValShape::Plain,
+    }
+}
+
+// `sh` of a value that matched `pat`.
+partial fn narrow_shape(pat: KPat, sh: SubValShape) -> SubValShape {
+    match (pat, sh) {
+        (KPat::CtorUnit(_, st) | KPat::CtorTuple(_, st, _) | KPat::CtorStruct(_, st, _), SubValShape::Sub(m, _)) => SubValShape::Sub(m, [st]),
+        (KPat::At(_, inner), _) => narrow_shape(inner, sh),
+        _ => sh,
     }
 }
 
 partial fn bind_sub_pat(pat: KPat, shape: SubValShape, vars: Map<Str, SubValShape>) -> Map<Str, SubValShape> {
     match (pat, shape) {
         (KPat::Var(v), sh) => Map::insert(vars, v, sh),
+        (KPat::At(v, inner), sh) => bind_sub_pat(inner, sh, Map::insert(vars, v, narrow_shape(inner, sh))),
         (KPat::Tuple(a, rest_l), SubValShape::Tuple(shs)) => bind_sub_pats(List::concat([a], pat_list_vec(rest_l)), shs, vars),
         (KPat::CtorTuple("Option", "Some", ps_l), SubValShape::OptSub(m, sts)) => match pat_list_vec(ps_l) {
             [p] => bind_sub_pat(p, SubValShape::Sub(m, sts), vars),
@@ -5088,7 +5201,10 @@ partial fn bind_sub_pat(pat: KPat, shape: SubValShape, vars: Map<Str, SubValShap
             [p] => bind_sub_pat(p, SubValShape::Tuple(shs), vars),
             _ => vars,
         },
-        _ => vars,
+        _ => {
+            let names = bind_pat_names_set(pat, Set::empty());
+            List::fold(List::filter(Map::entries(vars), |e| Set::contains(names, e.0)), vars, |m, e| Map::remove(m, e.0))
+        },
     }
 }
 
@@ -5142,7 +5258,18 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
             Option::Some(SubValShape::Sub(_, _)) => Result::Err("private-submachine-tape"),
             _ => Result::Ok(SubValShape::Plain),
         },
-        KExpr::Field(base, _) | KExpr::Index(base, _) | KExpr::Neg(base) | KExpr::Not(base) | KExpr::Try(base) | KExpr::IsPat(base, _) => {
+        KExpr::QualPath("Option", "None") => Result::Ok(SubValShape::Absent),
+        KExpr::QualCall("Option", "Some", [x]) => match check_hier_expr(x, env, vars)? {
+            SubValShape::Sub(mty, sts) => Result::Ok(SubValShape::OptSub(mty, sts)),
+            SubValShape::Tuple(shs) => Result::Ok(SubValShape::OptTuple(shs)),
+            _ => Result::Ok(SubValShape::Plain),
+        },
+        KExpr::Try(x) => match check_hier_expr(x, env, vars)? {
+            SubValShape::OptSub(mty, sts) => Result::Ok(SubValShape::Sub(mty, sts)),
+            SubValShape::OptTuple(shs) => Result::Ok(SubValShape::Tuple(shs)),
+            _ => Result::Ok(SubValShape::Plain),
+        },
+        KExpr::Field(base, _) | KExpr::Index(base, _) | KExpr::Neg(base) | KExpr::Not(base) | KExpr::IsPat(base, _) => {
             let _ = check_hier_expr(base, env, vars)?;
             Result::Ok(SubValShape::Plain)
         },
@@ -5242,12 +5369,12 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
             [m_e, KExpr::Lambda(ps_l, body)] => {
                 let msh = check_hier_expr(m_e, env, vars)?;
                 match (pat_list_vec(ps_l), msh) {
-                    ([_, item_p], SubValShape::MapOf(mty)) => {
+                    ([key_p, item_p], SubValShape::MapOf(mty)) => {
                         let all_sts = match Map::get(env.machines, mty) {
                             Option::Some(cm) => cm.sts,
                             Option::None => [],
                         };
-                        let v2 = bind_sub_pat(item_p, SubValShape::Sub(mty, all_sts), vars);
+                        let v2 = bind_sub_pat(item_p, SubValShape::Sub(mty, all_sts), bind_sub_pat(key_p, SubValShape::Plain, vars));
                         let _ = check_hier_expr(body, env, v2)?;
                         Result::Ok(SubValShape::Tuple([SubValShape::MapOf(mty), SubValShape::Plain]))
                     },
@@ -5263,12 +5390,12 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
             [p_e, KExpr::Lambda(ps_l, body)] => {
                 let psh = check_hier_expr(p_e, env, vars)?;
                 match (pat_list_vec(ps_l), psh) {
-                    ([_, item_p], SubValShape::PoolOf(mty)) => {
+                    ([key_p, item_p], SubValShape::PoolOf(mty)) => {
                         let live_sts = match Map::get(env.machines, mty) {
                             Option::Some(cm) => List::filter(cm.sts, |s| !Set::contains(cm.terminals, s)),
                             Option::None => [],
                         };
-                        let v2 = bind_sub_pat(item_p, SubValShape::Sub(mty, live_sts), vars);
+                        let v2 = bind_sub_pat(item_p, SubValShape::Sub(mty, live_sts), bind_sub_pat(key_p, SubValShape::Plain, vars));
                         let _ = check_hier_expr(body, env, v2)?;
                         Result::Ok(SubValShape::Tuple([SubValShape::PoolOf(mty), SubValShape::Plain]))
                     },
@@ -5285,11 +5412,7 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
                 let _ = check_hier_expr(xs_e, env, vars)?;
                 let ish = check_hier_expr(init_e, env, vars)?;
                 match pat_list_vec(ps_l) {
-                    [acc_p, _] => {
-                        let v2 = bind_sub_pat(acc_p, ish, vars);
-                        let bsh = check_hier_expr(body, env, v2)?;
-                        Result::Ok(union_shape(ish, bsh))
-                    },
+                    [acc_p, elem_p] => check_hier_fold(acc_p, body, env, bind_sub_pat(elem_p, SubValShape::Plain, vars), ish),
                     _ => Result::Ok(ish),
                 }
             },
@@ -5353,7 +5476,7 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
                 KExpr::Var(v) => Option::Some(v),
                 _ => Option::None,
             };
-            check_hier_match_arms(arms_l, scr_var, scr_sh, env, vars, SubValShape::Plain)
+            check_hier_match_arms(arms_l, scr_var, scr_sh, env, vars, SubValShape::Absent)
         },
         KExpr::If(KCondExpr::Wrap(cond), tb, el) => {
             let _ = check_hier_expr(cond, env, vars)?;
@@ -5370,7 +5493,7 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
                 Option::Some(ee) => check_hier_expr(ee, env, vars)?,
                 Option::None => SubValShape::Plain,
             };
-            Result::Ok(union_shape(tsh, esh))
+            Result::Ok(union_shape(tsh, esh, env))
         },
         KExpr::Block(b) => check_hier_block(b, env, vars),
         KExpr::Let(pat, _, val, body) => {
@@ -5383,8 +5506,8 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
             let shs = check_hier_expr_shapes(rest_l, env, vars)?;
             Result::Ok(SubValShape::Tuple(List::concat([sh0], shs)))
         },
-        KExpr::Lambda(_, body) => {
-            let _ = check_hier_expr(body, env, vars)?;
+        KExpr::Lambda(ps_l, body) => {
+            let _ = check_hier_expr(body, env, List::fold(pat_list_vec(ps_l), vars, |v, p| bind_sub_pat(p, SubValShape::Plain, v)))?;
             Result::Ok(SubValShape::Plain)
         },
         KExpr::Forall(v, _, body) | KExpr::Exists(v, _, body) => {
@@ -5413,6 +5536,16 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
             Result::Ok(SubValShape::Plain)
         },
         _ => Result::Ok(SubValShape::Plain),
+    }
+}
+
+// Shape of a fold from its accumulator shape `sh`, widened until the callback `body` preserves it.
+partial fn check_hier_fold(acc_p: KPat, body: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>, sh: SubValShape) -> Result<SubValShape, Str> {
+    let next = union_shape(sh, check_hier_expr(body, env, bind_sub_pat(acc_p, sh, vars))?, env);
+    if next == sh {
+        Result::Ok(sh)
+    } else {
+        check_hier_fold(acc_p, body, env, vars, next)
     }
 }
 
@@ -5458,12 +5591,12 @@ partial fn check_hier_match_arms(arms: List<KMatchArm>, scr_var: Option<Str>, sc
         [] => Result::Ok(acc),
         [KMatchArm::Arm(pat, _, rhs), rest @ ..] => {
             let v1 = bind_sub_pat(pat, scr_sh, vars);
-            let v2 = match (scr_var, scr_sh, pat) {
-                (Option::Some(sv), SubValShape::Sub(mty, _), KPat::CtorUnit(_, vn)) | (Option::Some(sv), SubValShape::Sub(mty, _), KPat::CtorTuple(_, vn, _)) | (Option::Some(sv), SubValShape::Sub(mty, _), KPat::CtorStruct(_, vn, _)) => Map::insert(v1, sv, SubValShape::Sub(mty, [vn])),
+            let v2 = match (scr_var, scr_sh) {
+                (Option::Some(sv), SubValShape::Sub(_, _)) => Map::insert(v1, sv, narrow_shape(pat, scr_sh)),
                 _ => v1,
             };
             let arm_sh = check_hier_expr(rhs, env, v2)?;
-            check_hier_match_arms(rest, scr_var, scr_sh, env, vars, union_shape(acc, arm_sh))
+            check_hier_match_arms(rest, scr_var, scr_sh, env, vars, union_shape(acc, arm_sh, env))
         },
     }
 }
@@ -5544,7 +5677,7 @@ fn init_rule_sub_vars(tps: List<(Str, (Bool, KType))>, diffs: List<KTapeDiff>, t
             };
             let acc2 = List::fold(diffs, acc1, |a, d| match d {
                 KTapeDiff::Read(dn, p) | KTapeDiff::Write(dn, p, _) => if dn == tname {
-                    bind_sub_pat(p, base_sh, a)
+                    bind_sub_pat(KPat::At(tname, p), base_sh, a)
                 } else {
                     a
                 },
@@ -5554,17 +5687,32 @@ fn init_rule_sub_vars(tps: List<(Str, (Bool, KType))>, diffs: List<KTapeDiff>, t
     }
 }
 
-fn check_hier_diffs_after(diffs: List<KTapeDiff>, env: CheckEnv, vars: Map<Str, SubValShape>, post: Map<Str, List<Str>>) -> Result<Map<Str, List<Str>>, Str> {
+// `vars` extended with every rule parameter that holds a sub-machine, in any of its states.
+fn param_sub_vars(ps: List<KParam>, env: CheckEnv, vars: Map<Str, SubValShape>) -> Map<Str, SubValShape> {
+    List::fold(ps, vars, |acc, p| match p {
+        KParam::Param(n, ty) => match tape_sub_shape(ty, env) {
+            SubValShape::Plain => acc,
+            sh => Map::insert(acc, n, sh),
+        },
+    })
+}
+
+// States each sub-machine tape may hold after `diffs`; an untracked value may be in any state.
+fn check_hier_diffs_after(diffs: List<KTapeDiff>, tps: Map<Str, (Bool, KType)>, env: CheckEnv, vars: Map<Str, SubValShape>, post: Map<Str, List<Str>>) -> Result<Map<Str, List<Str>>, Str> {
     match diffs {
         [] => Result::Ok(post),
-        [KTapeDiff::Read(_, _), rest @ ..] => check_hier_diffs_after(rest, env, vars, post),
+        [KTapeDiff::Read(_, _), rest @ ..] => check_hier_diffs_after(rest, tps, env, vars, post),
         [KTapeDiff::Write(tname, _, rhs), rest @ ..] => {
             let sh = check_hier_expr(rhs, env, vars)?;
-            let post2 = match sh {
-                SubValShape::Sub(_, sts) => Map::insert(post, tname, sts),
+            let tape = match Map::get(tps, tname) {
+                Option::Some((_, ty)) => tape_sub_shape(ty, env),
+                Option::None => SubValShape::Plain,
+            };
+            let post2 = match (sh, tape) {
+                (SubValShape::Sub(_, sts), _) | (_, SubValShape::Sub(_, sts)) => Map::insert(post, tname, sts),
                 _ => post,
             };
-            check_hier_diffs_after(rest, env, vars, post2)
+            check_hier_diffs_after(rest, tps, env, vars, post2)
         },
     }
 }
@@ -5609,59 +5757,88 @@ fn propagate_post_states(targets: List<Str>, post: Map<Str, List<Str>>, ts_by_st
     }
 }
 
-fn check_hier_rules_pass(rls: List<KRuleDecl>, tps: Map<Str, (Bool, KType)>, env: CheckEnv, ts_by_state: Map<Str, Map<Str, List<Str>>>) -> Result<Map<Str, Map<Str, List<Str>>>, Str> {
-    match rls {
-        [] => Result::Ok(ts_by_state),
-        [rd, rest @ ..] => {
-            let (rbody, opt_wh) = match rd {
-                KRuleDecl::Rule(_, _, _, rb, wh) => (rb, wh),
-            };
-            let trans_opt = rule_body_trans(rbody);
-            let (from_key, targets) = match trans_opt {
-                Option::None => ("", [""]),
-                Option::Some((fp, to_e)) => {
-                    let fk = state_pat_name(fp);
-                    let is_g = match opt_wh {
-                        Option::Some(wb) => block_has_requires(wb),
-                        Option::None => false,
-                    };
-                    let ts = state_expr_targets(to_e);
-                    (fk, if is_g {
-                        List::concat([fk], ts)
-                    } else {
-                        ts
-                    })
-                },
-            };
-            let next_map = match Map::get(ts_by_state, from_key) {
-                Option::None => ts_by_state,
-                Option::Some(ts_in) => {
-                    let diffs = rule_body_diffs(rbody);
-                    let vars0 = init_rule_sub_vars(Map::entries(tps), diffs, ts_in, env, Map::empty());
-                    let vars1 = match opt_wh {
-                        Option::Some(wb) => check_hier_where_bind(wb, env, vars0)?,
-                        Option::None => vars0,
-                    };
-                    let post = check_hier_diffs_after(diffs, env, vars1, ts_in)?;
-                    let _ = (match trans_opt {
-                        Option::Some((_, to_e)) => check_hier_state_expr(to_e, env, vars1),
-                        Option::None => Result::Ok(()),
-                    })?;
-                    propagate_post_states(targets, post, ts_by_state)
-                },
-            };
-            check_hier_rules_pass(rest, tps, env, next_map)
-        },
+fn rule_from_state(rd: KRuleDecl) -> Str {
+    let KRuleDecl::Rule(_, _, _, body, _) = rd;
+    match rule_body_trans(body) {
+        Option::Some((from, _)) => state_pat_name(from),
+        Option::None => "",
     }
 }
 
-partial fn check_hier_fixpoint(rls: List<KRuleDecl>, tps: Map<Str, (Bool, KType)>, env: CheckEnv, ts_by_state: Map<Str, Map<Str, List<Str>>>, iters: Int) -> Result<Unit, Str> {
-    if iters <= 0 {
-        Result::Ok(())
-    } else {
-        let next = check_hier_rules_pass(rls, tps, env, ts_by_state)?;
-        check_hier_fixpoint(rls, tps, env, next, iters - 1)
+// Checks `rd` with the sub-machine tapes in the states `ts_in`; the result is the parent states it
+// enters and the states it leaves the tapes in. A rule whose guard fails changes nothing.
+fn check_hier_rule(rd: KRuleDecl, tps: Map<Str, (Bool, KType)>, env: CheckEnv, ts_in: Map<Str, List<Str>>) -> Result<(List<Str>, Map<Str, List<Str>>), Str> {
+    let KRuleDecl::Rule(_, ops, _, body, opt_wh) = rd;
+    let diffs = rule_body_diffs(body);
+    let vars0 = init_rule_sub_vars(Map::entries(tps), diffs, ts_in, env, param_sub_vars(rule_params_vec(ops), env, Map::empty()));
+    let vars1 = match opt_wh {
+        Option::Some(wb) => check_hier_where_bind(wb, env, vars0)?,
+        Option::None => vars0,
+    };
+    let post = check_hier_diffs_after(diffs, tps, env, vars1, ts_in)?;
+    match rule_body_trans(body) {
+        Option::Some((_, to_e)) => {
+            let _ = check_hier_state_expr(to_e, env, vars1)?;
+            Result::Ok((state_expr_targets(to_e), post))
+        },
+        Option::None => Result::Ok(([""], post)),
     }
+}
+
+fn check_hier_rules_pass(rls: List<KRuleDecl>, tps: Map<Str, (Bool, KType)>, env: CheckEnv, ts_by_state: Map<Str, Map<Str, List<Str>>>) -> Result<Map<Str, Map<Str, List<Str>>>, Str> {
+    List::fold(rls, Result::Ok(ts_by_state), |prev, rd| {
+        let cur = prev?;
+        match Map::get(cur, rule_from_state(rd)) {
+            Option::None => Result::Ok(cur),
+            Option::Some(ts_in) => {
+                let (targets, post) = check_hier_rule(rd, tps, env, ts_in)?;
+                Result::Ok(propagate_post_states(targets, post, cur))
+            },
+        }
+    })
+}
+
+// Every parent state, tape and sub-machine state of `b` is in `a`.
+fn ts_maps_cover(a: Map<Str, Map<Str, List<Str>>>, b: Map<Str, Map<Str, List<Str>>>) -> Bool {
+    List::fold(Map::entries(b), true, |ok, e| ok && (match Map::get(a, e.0) {
+        Option::Some(have) => List::fold(Map::entries(e.1), true, |ok2, t| ok2 && all_listed(t.1, Map::get_or(have, t.0, []))),
+        Option::None => false,
+    }))
+}
+
+fn ts_maps_same_sets(a: Map<Str, Map<Str, List<Str>>>, b: Map<Str, Map<Str, List<Str>>>) -> Bool {
+    ts_maps_cover(a, b) && ts_maps_cover(b, a)
+}
+
+// Least fixpoint of `check_hier_rules_pass` above `cur`.
+partial fn check_hier_fixpoint(rls: List<KRuleDecl>, tps: Map<Str, (Bool, KType)>, env: CheckEnv, cur: Map<Str, Map<Str, List<Str>>>, fuel: Int) -> Result<Map<Str, Map<Str, List<Str>>>, Str> {
+    if fuel <= 0 {
+        Result::Err("internal-typestate-divergence")
+    } else {
+        let next = check_hier_rules_pass(rls, tps, env, cur)?;
+        if ts_maps_same_sets(next, cur) {
+            Result::Ok(cur)
+        } else {
+            check_hier_fixpoint(rls, tps, env, next, fuel - 1)
+        }
+    }
+}
+
+// Passes that reach the fixpoint: each pass but the last adds a parent state or a sub-machine state
+// of a tape in a parent state.
+fn hier_fuel(tps: Map<Str, (Bool, KType)>, sts: List<Str>, env: CheckEnv) -> Int {
+    let parents = if List::len(sts) == 0 {
+        1
+    } else {
+        U64::to_int(List::len(sts))
+    };
+    let subs = List::fold(Map::entries(tps), 0, |n, e| match e {
+        (_, (_, ty)) => match tape_sub_shape(ty, env) {
+            SubValShape::Sub(_, all) => n + U64::to_int(List::len(all)),
+            _ => n,
+        },
+    });
+    parents * subs + parents + 1
 }
 
 fn check_hier_machine(tps: Map<Str, (Bool, KType)>, sts: List<Str>, rls: List<KRuleDecl>, env: CheckEnv) -> Result<Unit, Str> {
@@ -5673,9 +5850,17 @@ fn check_hier_machine(tps: Map<Str, (Bool, KType)>, sts: List<Str>, rls: List<KR
             [s0, ..] => s0,
             [] => "",
         };
-        let map0 = Map::insert(Map::empty(), init_key, ts0);
-        let rounds = U64::to_int(List::len(sts)) + 2;
-        check_hier_fixpoint(rls, tps, env, map0, rounds)
+        let reached = check_hier_fixpoint(rls, tps, env, Map::insert(Map::empty(), init_key, ts0), hier_fuel(tps, sts, env))?;
+        // A rule from an unreachable parent state is checked with every tape in any state.
+        List::fold(rls, Result::Ok(()), |prev, rd| {
+            let _ = prev?;
+            if Map::contains(reached, rule_from_state(rd)) {
+                Result::Ok(())
+            } else {
+                let _ = check_hier_rule(rd, tps, env, Map::empty())?;
+                Result::Ok(())
+            }
+        })
     }
 }
 
@@ -6217,13 +6402,37 @@ fn check_top_items_loop(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv
                 let _ = check_expected(value, ty, env)?;
                 check_top_items_loop(rest, env)
             },
+            KTopItem::Relation(_, _, ps) => {
+                let _ = visible_types(all_params(ps), env)?;
+                check_top_items_loop(rest, env)
+            },
+            KTopItem::Refinement(_, g, imp, spec, _, _) => {
+                let scope = with_generics(v2_generic_params(g), env);
+                let _ = visible_subject(imp, scope)?;
+                let _ = visible_subject(spec, scope)?;
+                check_top_items_loop(rest, env)
+            },
             _ => check_top_items_loop(rest, env),
         },
     }
 }
 
-fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str> {
-    check_top_items_loop(items, env)
+// Sub-machine uses are checked once every machine is registered, whatever the declaration order.
+fn check_top_items(items: List<KTopItem>, initial: CheckEnv) -> Result<CheckEnv, Str> {
+    let env = check_top_items_loop(items, initial)?;
+    List::fold(items, Result::Ok(env), |prev, it| {
+        let _ = prev?;
+        match it {
+            KTopItem::Machine(md) => match Map::get(env.machines, v2_machine_name(md)) {
+                Option::Some(cm) => {
+                    let _ = check_hier_machine(cm.tps, cm.sts, cm.rule_decls, env)?;
+                    Result::Ok(env)
+                },
+                Option::None => Result::Ok(env),
+            },
+            _ => Result::Ok(env),
+        }
+    })
 }
 
 partial fn check_tapes_spreads_structural(ts: List<KTapeDecl>, env: CheckEnv, seen_tapes: Set<Str>, seen_names: Set<Str>, visiting: Set<Str>) -> Result<Set<Str>, Str> {
@@ -6704,7 +6913,7 @@ partial fn v2_requal_type(t: KType, ren: Map<Str, Str>) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(v2_requal_type(a, ren), v2_requal_types(ts, ren)),
         KType::MachineStep(a) => KType::MachineStep(v2_requal_type(a, ren)),
         KType::MachineTapes(a) => KType::MachineTapes(v2_requal_type(a, ren)),
-        _ => t,
+        _ => v2_normal_type(t),
     }
 }
 
@@ -7426,6 +7635,24 @@ fn v2_resolve_abi(t: KType, consts: Set<Str>, d: V2Decls) -> Result<(List<Str>, 
     }
 }
 
+// The bound of `p`, declared among `gps`, applies an `abi` to arguments of its arity and kinds.
+fn v2_check_bound(p: KGenericParam, gps: List<KGenericParam>, d: V2Decls) -> Result<Unit, Str> {
+    match p {
+        KGenericParam::Bound(_, b) => {
+            let _ = v2_resolve_abi(b, v2_const_params(gps), d)?;
+            Result::Ok(())
+        },
+        _ => Result::Ok(()),
+    }
+}
+
+fn v2_check_bounds(gps: List<KGenericParam>, d: V2Decls) -> Result<Unit, Str> {
+    List::fold(gps, Result::Ok(()), |prev, p| {
+        let _ = prev?;
+        v2_check_bound(p, gps, d)
+    })
+}
+
 partial fn v2_subst(t: KType, m: Map<Str, KType>) -> KType {
     match t {
         KType::Named(n) => Map::get_or(m, n, t),
@@ -7473,7 +7700,7 @@ fn v2_find_rule(mitems: List<KMachineItem>, n: Str) -> Option<KRuleDecl> {
 }
 
 fn v2_inst_params(ps: List<KParam>, m: Map<Str, KType>) -> List<KType> {
-    List::map(all_params(ps), |x| v2_subst(x, m))
+    List::map(all_params(ps), |x| v2_normal_type(v2_subst(x, m)))
 }
 
 fn v2_unit_if_none(t: Option<KType>) -> KType {
@@ -7503,18 +7730,18 @@ fn v2_check_machine_abi(md: KMachineDecl, d: V2Decls) -> Result<Unit, Str> {
         Option::Some(t) => {
             let (names, args, its) = v2_resolve_abi(t, v2_const_params(gps), d)?;
             let m = v2_bind(names, args, Map::empty());
-            let (_, mitems) = v2_machine_parts(md);
+            let mitems = v2_requal_machine_items(v2_machine_parts(md).1, Map::empty());
             let _ = List::fold(its, Result::Ok(()), |prev, it| {
                 let _ = prev?;
                 match it {
-                    KAbiItem::RuleSig(n, ps, ort) => v2_check_member(mitems, n, v2_inst_params(ps, m), v2_subst(v2_unit_if_none(ort), m)),
+                    KAbiItem::RuleSig(n, ps, ort) => v2_check_member(mitems, n, v2_inst_params(ps, m), v2_normal_type(v2_subst(v2_unit_if_none(ort), m))),
                     _ => Result::Ok(()),
                 }
             })?;
             List::fold(its, Result::Ok(()), |prev, it| {
                 let _ = prev?;
                 match it {
-                    KAbiItem::FnSig(n, ps, rt) => v2_check_member(mitems, n, v2_inst_params(ps, m), v2_subst(rt, m)),
+                    KAbiItem::FnSig(n, ps, rt) => v2_check_member(mitems, n, v2_inst_params(ps, m), v2_normal_type(v2_subst(rt, m))),
                     _ => Result::Ok(()),
                 }
             })
@@ -7555,7 +7782,11 @@ fn v2_subject(t: KType, gps: List<KGenericParam>, d: V2Decls) -> Result<(Bool, S
                 } else {
                     Result::Err("refinement-invalid-subject")
                 },
-                Option::None => Result::Err("refinement-invalid-subject"),
+                Option::None => if Set::contains(d.kinds, x) || Map::contains(d.abis, x) || list_contains_str(["Option", "Result", "List", "Map", "Set", "Pool", "Trace", "Cst", "Span"], x) {
+                    Result::Err("refinement-invalid-subject")
+                } else {
+                    Result::Err("type-mismatch")
+                },
             },
         },
     }
@@ -7605,7 +7836,7 @@ fn v2_is_state_of(t: KType, s: (Bool, Str, List<KType>, Option<KType>)) -> Bool 
     };
     let (_, name, args, _) = s;
     match v2_type_head(inner) {
-        Option::Some((n, targs)) => n == name && targs == args,
+        Option::Some((n, targs)) => n == name && List::map(targs, |x| v2_normal_type(x)) == List::map(args, |x| v2_normal_type(x)),
         Option::None => false,
     }
 }
@@ -7637,7 +7868,6 @@ fn v2_check_map(e: KExpr, imp: (Bool, Str, List<KType>, Option<KType>), spec: (B
 
 fn v2_check_refinement(g: KGenericParams, imp_ty: KType, spec_ty: KType, fs: List<KRefineField>, d: V2Decls) -> Result<Unit, Str> {
     let gps = v2_generic_params(g);
-    let consts = v2_const_params(gps);
     let _ = List::fold(gps, Result::Ok(()), |prev, p| {
         let _ = prev?;
         match p {
@@ -7646,11 +7876,7 @@ fn v2_check_refinement(g: KGenericParams, imp_ty: KType, spec_ty: KType, fs: Lis
                 let _ = v2_subject(s, gps, d)?;
                 Result::Ok(())
             },
-            KGenericParam::Bound(_, b) => {
-                let _ = v2_resolve_abi(b, consts, d)?;
-                Result::Ok(())
-            },
-            _ => Result::Ok(()),
+            _ => v2_check_bound(p, gps, d),
         }
     })?;
     let imp = v2_subject(imp_ty, gps, d)?;
@@ -8000,7 +8226,7 @@ fn v2_inst_graph(mods: List<(Str, List<KTopItem>)>) -> Map<Str, (Bool, List<Str>
             Option::None => g,
             Option::Some((n, is_machine)) => {
                 let (generics, types) = v2_interface(it, groups);
-                let edges = List::map(List::fold(types, [], |acc, t| v2_type_apps(t, acc)), |e| (v2_node_key(name, items, e.0, mods), e.1));
+                let edges = List::map(List::fold(types, [], |acc, t| v2_type_apps(t, acc)), |e| (v2_node_key(name, items, e.0, mods), List::map(e.1, |t| v2_normal_type(t))));
                 Map::insert(g, name ++ "::" ++ n, (is_machine, generics, edges))
             },
         })
@@ -8026,6 +8252,14 @@ fn v2_mentions(t: KType, params: List<Str>) -> Bool {
     List::fold(params, false, |found, p| found || Set::contains(names, p))
 }
 
+// `t` is neither closed nor a lone parameter.
+fn v2_grows(t: KType, params: List<Str>) -> Bool {
+    match v2_normal_type(t) {
+        KType::Named(_) => false,
+        n => v2_mentions(n, params),
+    }
+}
+
 fn v2_mutual(reach: Map<Str, Set<Str>>, a: Str, b: Str) -> Bool {
     Set::contains(Map::get_or(reach, a, Set::empty()), b) && Set::contains(Map::get_or(reach, b, Set::empty()), a)
 }
@@ -8039,10 +8273,7 @@ fn v2_check_recursion(mods: List<(Str, List<KTopItem>)>) -> Result<Unit, Str> {
     List::fold(names, Result::Ok(()), |prev, a| {
         let _ = prev?;
         let (_, params, edges) = Map::get_or(g, a, (false, [], []));
-        let grows = List::fold(edges, false, |bad, e| bad || (v2_mutual(reach, a, e.0) && List::fold(e.1, false, |b2, arg| b2 || (match arg {
-            KType::Named(_) => false,
-            _ => v2_mentions(arg, params),
-        }))));
+        let grows = List::fold(edges, false, |bad, e| bad || (v2_mutual(reach, a, e.0) && List::fold(e.1, false, |b2, arg| b2 || v2_grows(arg, params))));
         if grows {
             Result::Err("polymorphic-const-recursion")
         } else {
@@ -8077,6 +8308,68 @@ fn v2_nat_plus(a: Map<Str, Int>, b: Map<Str, Int>, k: Int) -> Map<Str, Int> {
     List::fold(Map::entries(b), a, |acc, e| Map::insert(acc, e.0, Map::get_or(acc, e.0, 0) + k * e.1))
 }
 
+// Normal form `constant + sum(coefficient * parameter)` of a const `Nat` argument: `terms` is sorted
+// by parameter and has no zero coefficient.
+struct NatForm {
+    constant: Int,
+    terms: List<(Str, Int)>,
+}
+
+fn v2_nat_form(t: KType) -> Option<NatForm> {
+    let terms = v2_nat_terms(t)?;
+    Option::Some(new NatForm { constant: Map::get_or(terms, "", 0), terms: List::filter(Map::entries(terms), |e| e.0 != "" && e.1 != 0) })
+}
+
+// `true` when an operand of `t` is not inferred.
+partial fn v2_nat_unknown(t: KType) -> Bool {
+    match t {
+        KType::Any => true,
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_nat_unknown(a) || v2_nat_unknown(b),
+        _ => false,
+    }
+}
+
+fn v2_nat_term(x: Str, k: Int) -> KType {
+    if k == 1 {
+        KType::Named(x)
+    } else {
+        KType::NatMul(KType::NatLit(k), KType::Named(x))
+    }
+}
+
+// The const `Nat` argument that spells `form`; equal forms have equal spellings.
+fn v2_nat_type(form: NatForm) -> KType {
+    match form.terms {
+        [] => KType::NatLit(form.constant),
+        [(x, k), rest @ ..] => {
+            let sum = List::fold(rest, v2_nat_term(x, k), |acc, e| KType::NatAdd(acc, v2_nat_term(e.0, e.1)));
+            if form.constant == 0 {
+                sum
+            } else {
+                KType::NatAdd(sum, KType::NatLit(form.constant))
+            }
+        },
+    }
+}
+
+// The constant and every coefficient of `form` is in `0..=i64::MAX`.
+fn v2_nat_form_in_range(form: NatForm) -> Bool {
+    List::fold(form.terms, 0 <= form.constant && form.constant <= 9223372036854775807, |ok, e| ok && 0 <= e.1 && e.1 <= 9223372036854775807)
+}
+
+// `t` and its operands have a normal form in range. Each operand is checked before terms cancel,
+// so the value of `N - 1 + 1` at `N = 0` is refused.
+partial fn v2_nat_in_range(t: KType) -> Bool {
+    let operands = match t {
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_nat_in_range(a) && v2_nat_in_range(b),
+        _ => true,
+    };
+    operands && (match v2_nat_form(t) {
+        Option::Some(form) => v2_nat_form_in_range(form),
+        Option::None => false,
+    })
+}
+
 fn v2_nat_constant(terms: Map<Str, Int>) -> Option<Int> {
     if List::fold(Map::entries(terms), true, |closed, e| closed && (e.0 == "" || e.1 == 0)) {
         Option::Some(Map::get_or(terms, "", 0))
@@ -8102,6 +8395,23 @@ fn v2_nat_value(t: KType) -> Option<Int> {
     v2_nat_constant(v2_nat_terms(t)?)
 }
 
+// Every const `Nat` argument written in `ts` is in range for every value of its parameters.
+partial fn v2_check_written_nats(ts: List<KType>) -> Result<Unit, Str> {
+    List::fold(ts, Result::Ok(()), |prev, t| {
+        let _ = prev?;
+        match t {
+            KType::Generic(_, args) => v2_check_written_nats(type_list_vec(args)),
+            KType::Tuple(a, rest) => v2_check_written_nats(List::push(type_list_vec(rest), a)),
+            KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => if v2_nat_in_range(t) {
+                Result::Ok(())
+            } else {
+                Result::Err("const-nat-out-of-range")
+            },
+            _ => Result::Ok(()),
+        }
+    })
+}
+
 // Every const `Nat` argument in `ts` that mentions no parameter has a value in `0..=i64::MAX`.
 partial fn v2_check_nats(ts: List<KType>) -> Result<Unit, Str> {
     List::fold(ts, Result::Ok(()), |prev, t| {
@@ -8121,31 +8431,32 @@ partial fn v2_check_nats(ts: List<KType>) -> Result<Unit, Str> {
     })
 }
 
-// `t` with every const `Nat` argument that mentions no parameter replaced by its value.
-partial fn v2_eval_nats(t: KType) -> KType {
+// `t` with every const `Nat` argument in normal form.
+partial fn v2_normal_type(t: KType) -> KType {
     match t {
-        KType::Generic(n, args) => KType::Generic(n, v2_eval_nat_list(args)),
-        KType::Tuple(a, rest) => KType::Tuple(v2_eval_nats(a), v2_eval_nat_list(rest)),
-        _ => match v2_nat_value(t) {
-            Option::Some(n) => KType::NatLit(n),
+        KType::Generic(n, args) => KType::Generic(n, v2_normal_types(args)),
+        KType::Tuple(a, rest) => KType::Tuple(v2_normal_type(a), v2_normal_types(rest)),
+        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => match v2_nat_form(t) {
+            Option::Some(form) => v2_nat_type(form),
             Option::None => t,
         },
+        _ => t,
     }
 }
 
-partial fn v2_eval_nat_list(ts: KTypeList) -> KTypeList {
+partial fn v2_normal_types(ts: KTypeList) -> KTypeList {
     match ts {
         KTypeList::Nil => KTypeList::Nil,
-        KTypeList::Single(a) => KTypeList::Single(v2_eval_nats(a)),
-        KTypeList::Cons(a, rest) => KTypeList::Cons(v2_eval_nats(a), v2_eval_nat_list(rest)),
+        KTypeList::Single(a) => KTypeList::Single(v2_normal_type(a)),
+        KTypeList::Cons(a, rest) => KTypeList::Cons(v2_normal_type(a), v2_normal_types(rest)),
     }
 }
 
-// The applications in `apps` whose arguments mention none of `params`, with evaluated arguments;
+// The applications in `apps` whose arguments mention none of `params`, with arguments in normal form;
 // an application of no declared type matters only for the const `Nat` arguments it is given.
 fn v2_closed_apps(apps: List<(Str, List<KType>)>, params: List<Str>) -> List<(Str, List<KType>)> {
     List::filter_map(apps, |e| {
-        let args = List::map(e.1, |t| v2_eval_nats(t));
+        let args = List::map(e.1, |t| v2_normal_type(t));
         let open = List::fold(args, false, |found, t| found || v2_mentions(t, params));
         if open || (e.0 == "" && !List::fold(args, false, |found, t| found || v2_is_nat_form(t, Set::empty()))) {
             Option::None
@@ -8170,22 +8481,41 @@ partial fn v2_walk_instances(todo: List<(Str, List<KType>)>, g: Map<Str, (Bool, 
     }
 }
 
-// Every closed const `Nat` argument, written in a declaration or reached by instantiating the
-// declarations it applies, has a value in range. `v2_check_recursion` makes the walk finite.
+// The arguments of every bound in `gps`.
+fn v2_bound_types(gps: List<KGenericParam>) -> List<KType> {
+    List::fold(gps, [], |acc, p| match p {
+        KGenericParam::Bound(_, b) => List::push(acc, b),
+        KGenericParam::RefBound(_, i, s) => List::concat(acc, [i, s]),
+        _ => acc,
+    })
+}
+
+// `(generic parameters, types)` written in the header and the interface of `it`.
+fn v2_written_types(it: KTopItem, groups: Map<Str, List<KTapeDecl>>) -> (List<Str>, List<KType>) {
+    let (params, types) = v2_interface(it, groups);
+    match it {
+        KTopItem::Refinement(_, g, imp, spec, _, _) => (List::map(v2_generic_params(g), |p| v2_param_name(p)), List::concat([imp, spec], v2_bound_types(v2_generic_params(g)))),
+        KTopItem::Abi(_, g, _) => (params, List::concat(types, v2_bound_types(v2_generic_params(g)))),
+        KTopItem::Machine(md) => (params, List::concat(types, v2_bound_types(v2_machine_sig(md).0))),
+        _ => (params, types),
+    }
+}
+
+// Every const `Nat` argument written in a declaration is in range, and so is every closed one
+// reached by instantiating the declarations it applies. `v2_check_recursion` makes the walk finite.
 fn v2_check_nat_ranges(mods: List<(Str, List<KTopItem>)>) -> Result<Unit, Str> {
     let g = v2_inst_graph(mods);
-    let roots = List::fold(mods, [], |acc0, m| {
+    let roots = List::fold(mods, Result::Ok([]), |prev, m| {
         let (name, items) = m;
         let groups = v2_tape_groups(List::concat(v2_imported(items, mods), items));
-        List::fold(items, acc0, |acc, it| {
-            let (params, types) = match it {
-                KTopItem::Refinement(_, gs, imp, spec, _, _) => (List::map(v2_generic_params(gs), |p| v2_param_name(p)), [imp, spec]),
-                _ => v2_interface(it, groups),
-            };
+        List::fold(items, prev, |acc0, it| {
+            let acc = acc0?;
+            let (params, types) = v2_written_types(it, groups);
+            let _ = v2_check_written_nats(types)?;
             let apps = List::map(List::fold(types, [], |a, t| v2_type_apps(t, a)), |e| (v2_node_key(name, items, e.0, mods), e.1));
-            List::concat(acc, v2_closed_apps(apps, params))
+            Result::Ok(List::concat(acc, v2_closed_apps(apps, params)))
         })
-    });
+    })?;
     v2_walk_instances(roots, g, [])
 }
 
@@ -8213,7 +8543,11 @@ fn check_v2_module(name: Str, prog: KProgram, all: List<KTopItem>, mods: List<(S
         let _ = List::fold(items, Result::Ok(()), |prev, it| {
             let _ = prev?;
             match it {
-                KTopItem::Machine(md) => v2_check_machine_abi(md, d),
+                KTopItem::Machine(md) => {
+                    let _ = v2_check_bounds(v2_machine_sig(md).0, d)?;
+                    v2_check_machine_abi(md, d)
+                },
+                KTopItem::Abi(_, g, _) => v2_check_bounds(v2_generic_params(g), d),
                 _ => Result::Ok(()),
             }
         })?;
@@ -9007,6 +9341,10 @@ fn opt_type_params_dup(tps: KOptTypeParams) -> Bool {
     }
 }
 
+fn generic_params_dup(ps: List<KGenericParam>) -> Bool {
+    has_duplicate_name(List::map(ps, |p| v2_param_name(p)))
+}
+
 fn top_item_type_params_dup(item: KTopItem) -> Bool {
     match item {
         KTopItem::Pub(inner) => top_item_type_params_dup(inner),
@@ -9014,9 +9352,9 @@ fn top_item_type_params_dup(item: KTopItem) -> Bool {
         KTopItem::LinearStruct(_, tps, _) => opt_type_params_dup(tps),
         KTopItem::AffineStruct(_, tps, _) => opt_type_params_dup(tps),
         KTopItem::Enum(_, tps, _) => opt_type_params_dup(tps),
-        KTopItem::Fn(KFnDecl::Fn(_, _, tps, _, _, _, _)) => opt_type_params_dup(tps),
-        KTopItem::Fn(KFnDecl::PartialFn(_, _, tps, _, _, _, _)) => opt_type_params_dup(tps),
-        KTopItem::Machine(KMachineDecl::Machine(_, _, Option::Some(ids), _, _) | KMachineDecl::Typed(_, _, _, Option::Some(ids), _, _)) => has_duplicate_name(id_list_vec(ids)),
+        KTopItem::Fn(KFnDecl::Fn(_, _, tps, _, _, _, _) | KFnDecl::TransparentFn(_, _, tps, _, _, _, _) | KFnDecl::PartialFn(_, _, tps, _, _, _, _) | KFnDecl::TransparentPartialFn(_, _, tps, _, _, _, _)) => opt_type_params_dup(tps),
+        KTopItem::Machine(md) => generic_params_dup(v2_machine_sig(md).0),
+        KTopItem::Abi(_, g, _) | KTopItem::Refinement(_, g, _, _, _, _) => generic_params_dup(v2_generic_params(g)),
         _ => false,
     }
 }
@@ -9061,17 +9399,6 @@ fn attrs_have_decreases(attrs: List<KAttr>) -> Bool {
     }
 }
 
-// (name, total fn with a measure, callees) for each top-level function.
-partial fn fn_call_nodes(items: List<KTopItem>) -> List<(Str, Bool, List<Str>)> {
-    match items {
-        [] => [],
-        [KTopItem::Pub(inner), rest @ ..] => List::concat(fn_call_nodes([inner]), fn_call_nodes(rest)),
-        [KTopItem::Fn(KFnDecl::Fn(attrs, n, _, _, _, _, body)), rest @ ..] => List::concat([(n, attrs_have_decreases(attrs), exprs_calls(block_exprs(body)))], fn_call_nodes(rest)),
-        [KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _, body)), rest @ ..] => List::concat([(n, false, exprs_calls(block_exprs(body)))], fn_call_nodes(rest)),
-        [_, rest @ ..] => fn_call_nodes(rest),
-    }
-}
-
 // Callees of every top-level `fn`, from its body, `requires` clause and `#[decreases]` measure.
 fn fn_call_graph(items: List<KTopItem>) -> Map<Str, List<Str>> {
     List::fold(items, Map::empty(), |g, it| match it {
@@ -9112,9 +9439,12 @@ partial fn measured_fn_in_cycle(graph: Map<Str, List<Str>>, nodes: List<(Str, Bo
 }
 
 partial fn check_mutual_recursion_measures(prog: KProgram) -> Result<Unit, Str> {
-    let KProgram::Program(items, _) = prog;
-    let nodes = fn_call_nodes(items);
-    let graph = List::fold(nodes, Map::empty(), |g, node| Map::insert(g, node.0, node.2));
+    let items = strip_pub(program_items(prog));
+    let graph = fn_call_graph(items);
+    let nodes = List::filter_map(items, |it| match it {
+        KTopItem::Fn(KFnDecl::Fn(attrs, n, _, _, _, _, _) | KFnDecl::TransparentFn(attrs, n, _, _, _, _, _)) => Option::Some((n, attrs_have_decreases(attrs), Map::get_or(graph, n, []))),
+        _ => Option::None,
+    });
     if measured_fn_in_cycle(graph, nodes) {
         Result::Err("mutual-recursion-measure")
     } else {

@@ -2546,6 +2546,43 @@ refinement LoRefinesHi : Lo => Hi { allow_undef = { div_zero }; } using arith@"1
 "#;
 
     #[test]
+    fn recursive_group_is_tagged_by_its_least_member_and_addressed_per_member() {
+        use crate::lang::backend::Backend as _;
+        let core = crate::lang::elaborate_spec(
+            "partial fn step(n: Int) -> Bool { if n == 0 { false } else { even(n - 1) } }
+             partial fn even(n: Int) -> Bool { if n == 0 { true } else { step(n - 1) } }
+             partial fn solo(n: Int) -> Int { if n > 0 { solo(n - 1) } else { n } }
+             test t { even(2) }",
+        )
+        .expect("elaborate");
+        let types = TypeCtx::from_core(&core);
+        assert!(types.groups.contains(&vec!["even".to_owned(), "step".to_owned()]));
+        assert_eq!(types.fuel["step"], "kayo_even");
+        let lean: String = super::super::LeanBackend
+            .emit(&core)
+            .expect("emit")
+            .files
+            .into_iter()
+            .map(|f| f.contents)
+            .collect();
+        let count = |needle: &str| lean.matches(needle).count();
+        assert_eq!(count("inductive kayo_evenIn where"), 1);
+        assert_eq!(count("abbrev kayo_stepIn := kayo_evenIn"), 1);
+        assert_eq!(count("abbrev kayo_stepOut := kayo_evenOut"), 1);
+        assert_eq!(count("abbrev kayo_step_step := kayo_even_step"), 1);
+        assert_eq!(
+            count("theorem kayo_step_fuel_mono : FuelMono (runFuel kayo_step_step) := kayo_even_fuel_mono"),
+            1
+        );
+        assert_eq!(count("theorem kayo_even_step_eq "), 1);
+        assert_eq!(count("theorem kayo_step_step_eq "), 1);
+        assert_eq!(count("kayo_step_step "), 2);
+        assert_eq!(count("abbrev kayo_even"), 0);
+        assert_eq!(count("kayo_solo_step_eq"), 0);
+        assert_eq!(count("abbrev kayo_solo"), 0);
+    }
+
+    #[test]
     fn from_core_partitions_reviewed_and_subject_and_extracts_guards() {
         let core = crate::lang::elaborate_spec(SOURCE).expect("elaborate");
         let mut pkg = V2Package::from_core(&core, "Pkg").expect("lower");
