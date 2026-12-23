@@ -1,9 +1,12 @@
 //! Canonical CAS inputs. Every field is required, including explicit absences.
 
+#![deny(unused_variables)]
+
 use super::{CacheKey, ToolchainId, update_len_prefixed};
 use crate::lang::compare::CompareLeg;
 use crate::lang::core_eval::NormativeLimits;
 use kayo_kore::ContentDigest;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// Presence-tagged optional part: `[0]` when absent, `[1] ‖ bytes` when present.
@@ -117,6 +120,7 @@ tool_deps! {
     };
     OutcomeVectorSharedKey<'_> => |k| ToolDeps::for_leg(k.leg());
     FuzzRustChunkKey<'_> => |k| ToolDeps::for_leg(k.leg.leg());
+    FuzzBatchKey<'_> => |k| ToolDeps::for_leg(k.leg);
     TransformProbeKey => |_| ToolDeps::NONE;
     GrammarGenBatchKey<'_> => |k| ToolDeps::for_leg(k.leg);
     GrammarGenSummaryKey<'_> => |k| ToolDeps::for_leg_names(k.legs_tag);
@@ -143,10 +147,55 @@ impl ToolDependent for OutcomeBatchKey<'_> {
             Self::SelfTests(k) => k.tool_deps(),
             Self::LeanLive(k) => k.tool_deps(),
             Self::FuzzRust(k) => k.tool_deps(),
+            Self::FuzzBatch(k) => k.tool_deps(),
             Self::GrammarGen(k) => k.tool_deps(),
             Self::Transform(k) => k.tool_deps(),
         }
     }
+}
+
+/// A typed key that encodes itself as one [`CacheKey`].
+pub trait TypedCacheKey: ToolDependent {
+    /// Encode every field under the tools the key depends on.
+    #[must_use]
+    fn cache_key(&self, toolchain: ToolchainId) -> CacheKey;
+}
+
+macro_rules! typed_cache_keys {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl TypedCacheKey for $ty {
+            fn cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+                self.to_cache_key(toolchain)
+            }
+        }
+    )+};
+}
+
+typed_cache_keys! {
+    SpecOutcomeKey<'_>,
+    ObjectOutcomeKey<'_>,
+    SelfTestOutcomeKey<'_>,
+    LeanLiveProbeKey<'_>,
+    FuzzSummaryKey<'_>,
+    FuzzRustChunkKey<'_>,
+    FuzzBatchKey<'_>,
+    TransformProbeKey,
+    GrammarGenBatchKey<'_>,
+    GrammarGenSummaryKey<'_>,
+    LeanPackageAuditKey<'_>,
+    LeanReplayKey<'_>,
+    LeanObligationsKey<'_>,
+    MutantKillWitnessKey<'_>,
+    CuratedMutantCacheKey<'_>,
+    SchemataHuntReceiptKey,
+    CaseOutcomeWitnessKey<'_>,
+    CaseRichCoverageKey<'_>,
+    Fmt2dCoverageKey<'_>,
+    Z3QueryOutcomeKey<'_>,
+    Z3LawVerdictKey<'_>,
+    Z3RuleWindowKey<'_>,
+    LeanRefineVerdictKey<'_>,
+    OutcomeBatchKey<'_>,
 }
 
 macro_rules! namespace {
@@ -189,26 +238,37 @@ impl SpecOutcomeKey<'_> {
     /// Encode the batch, keeping each source a separate part.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        let oracle = self.oracle_timeout_secs.to_le_bytes();
-        let timeout = self.timeout_secs.to_le_bytes();
-        let budget = self.budget.to_le_bytes();
-        let limits: Vec<u8> = self
-            .limits
+        let Self {
+            leg,
+            base_digest,
+            resolved_digest,
+            driver,
+            hooks_digest,
+            oracle_timeout_secs,
+            timeout_secs,
+            budget,
+            limits,
+            sources,
+        } = *self;
+        let oracle = oracle_timeout_secs.to_le_bytes();
+        let timeout = timeout_secs.to_le_bytes();
+        let budget = budget.to_le_bytes();
+        let limits: Vec<u8> = limits
             .iter()
             .flat_map(NormativeLimits::canonical_bytes)
             .collect();
         let mut parts: Vec<&[u8]> = vec![
-            self.leg.as_str().as_bytes(),
-            self.base_digest.as_bytes(),
-            self.resolved_digest.as_bytes(),
-            self.driver.as_bytes(),
-            self.hooks_digest.as_bytes(),
+            leg.as_str().as_bytes(),
+            base_digest.as_bytes(),
+            resolved_digest.as_bytes(),
+            driver.as_bytes(),
+            hooks_digest.as_bytes(),
             &oracle,
             &timeout,
             &budget,
             &limits,
         ];
-        parts.extend(self.sources.iter().map(|s| s.as_bytes()));
+        parts.extend(sources.iter().map(|s| s.as_bytes()));
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
@@ -239,17 +299,24 @@ impl ObjectOutcomeKey<'_> {
     /// Distinguish the default path from an explicit zero timeout.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        let oracle = self.oracle_timeout_secs.map(u64::to_le_bytes);
+        let Self {
+            leg,
+            source,
+            oracle_timeout_secs,
+            timeout_secs,
+            budget,
+        } = *self;
+        let oracle = oracle_timeout_secs.map(u64::to_le_bytes);
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
-                self.leg.as_str().as_bytes(),
-                self.source.as_bytes(),
+                leg.as_str().as_bytes(),
+                source.as_bytes(),
                 oracle.as_slice().as_flattened(),
-                &self.timeout_secs.to_le_bytes(),
-                &self.budget.to_le_bytes(),
+                &timeout_secs.to_le_bytes(),
+                &budget.to_le_bytes(),
             ],
         )
     }
@@ -278,17 +345,25 @@ impl SelfTestOutcomeKey<'_> {
     /// Encode the resolved self-test batch.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            leg,
+            base_digest,
+            resolved_digest,
+            hooks_digest,
+            timeout_secs,
+            budget,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
-                self.leg.as_str().as_bytes(),
-                self.base_digest.as_bytes(),
-                self.resolved_digest.as_bytes(),
-                self.hooks_digest.as_bytes(),
-                &self.timeout_secs.to_le_bytes(),
-                &self.budget.to_le_bytes(),
+                leg.as_str().as_bytes(),
+                base_digest.as_bytes(),
+                resolved_digest.as_bytes(),
+                hooks_digest.as_bytes(),
+                &timeout_secs.to_le_bytes(),
+                &budget.to_le_bytes(),
             ],
         )
     }
@@ -311,15 +386,20 @@ impl LeanLiveProbeKey<'_> {
     /// Encode the Lean probe.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            base_digest,
+            resolved_digest,
+            hooks_digest,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 CompareLeg::Lean.as_str().as_bytes(),
-                self.base_digest.as_bytes(),
-                self.resolved_digest.as_bytes(),
-                self.hooks_digest.as_bytes(),
+                base_digest.as_bytes(),
+                resolved_digest.as_bytes(),
+                hooks_digest.as_bytes(),
             ],
         )
     }
@@ -348,7 +428,15 @@ impl FuzzSummaryKey<'_> {
     /// Encode the full fuzz campaign identity, naming the effective legs.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        let legs: &[u8] = if self.lean_leg {
+        let Self {
+            base_digest,
+            eval_fn,
+            seed,
+            tables_digest,
+            lean_leg,
+            hooks_digest,
+        } = *self;
+        let legs: &[u8] = if lean_leg {
             b"native,lean"
         } else {
             b"native"
@@ -359,12 +447,12 @@ impl FuzzSummaryKey<'_> {
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v1:fuzz-summary-key\0",
-                self.base_digest.as_bytes(),
-                self.eval_fn.as_bytes(),
-                &self.seed.to_le_bytes(),
-                &self.tables_digest,
+                base_digest.as_bytes(),
+                eval_fn.as_bytes(),
+                &seed.to_le_bytes(),
+                &tables_digest,
                 legs,
-                self.hooks_digest.as_bytes(),
+                hooks_digest.as_bytes(),
             ],
         )
     }
@@ -388,12 +476,17 @@ impl FuzzSpecVectorSharedKey<'_> {
     namespace!("hillclimb-fuzz-spec", 4);
 
     fn shared_digest(&self) -> blake3::Hash {
+        let Self {
+            base_digest,
+            eval_fn,
+            hooks_digest,
+        } = *self;
         let mut hasher = blake3::Hasher::new();
         for part in [
             CompareLeg::Native.as_str().as_bytes(),
-            self.base_digest.as_bytes(),
-            self.eval_fn.as_bytes(),
-            self.hooks_digest.as_bytes(),
+            base_digest.as_bytes(),
+            eval_fn.as_bytes(),
+            hooks_digest.as_bytes(),
         ] {
             update_len_prefixed(&mut hasher, part);
         }
@@ -498,7 +591,13 @@ impl FuzzRustChunkKey<'_> {
     /// Encode the bundle for the selected backend.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        let domain = match self.leg {
+        let Self {
+            leg,
+            bundle_digest,
+            seed,
+            chunk_index,
+        } = *self;
+        let domain = match leg {
             FuzzRustLeg::Native => Self::NATIVE_DOMAIN,
             FuzzRustLeg::Lean => Self::LEAN_DOMAIN,
         };
@@ -507,10 +606,57 @@ impl FuzzRustChunkKey<'_> {
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
-                self.leg.leg().as_str().as_bytes(),
-                self.bundle_digest.as_bytes(),
-                &self.seed.to_le_bytes(),
-                &self.chunk_index.to_le_bytes(),
+                leg.leg().as_str().as_bytes(),
+                bundle_digest.as_bytes(),
+                &seed.to_le_bytes(),
+                &chunk_index.to_le_bytes(),
+            ],
+        )
+    }
+}
+
+/// Generated fuzz probes evaluated on one backend, identified by probe content instead of seed.
+#[derive(Clone, Copy)]
+pub struct FuzzBatchKey<'a> {
+    /// Selected backend.
+    pub leg: CompareLeg,
+    /// World-1 semantic digest.
+    pub base_digest: &'a str,
+    /// Specification evaluator.
+    pub eval_fn: &'a str,
+    /// Hook providers and limits, including the empty set.
+    pub hooks_digest: &'a str,
+    /// Digest of the exact probes in execution order.
+    pub probes_digest: ContentDigest,
+    /// Generator identity, or `None` when the outcome depends on the probes alone.
+    pub generator_digest: Option<ContentDigest>,
+}
+
+impl FuzzBatchKey<'_> {
+    namespace!("hillclimb-fuzz-batch", 1);
+
+    /// Encode the backend, specification, probes and optional generator.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            leg,
+            base_digest,
+            eval_fn,
+            hooks_digest,
+            probes_digest,
+            generator_digest,
+        } = *self;
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &[
+                leg.as_str().as_bytes(),
+                base_digest.as_bytes(),
+                eval_fn.as_bytes(),
+                hooks_digest.as_bytes(),
+                probes_digest.as_bytes(),
+                &tagged(generator_digest.as_ref().map(|d| d.as_bytes().as_slice())),
             ],
         )
     }
@@ -526,6 +672,7 @@ impl TransformProbeKey {
     /// Encode the fixed metamorphic probe.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {} = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
@@ -548,6 +695,8 @@ pub enum OutcomeBatchKey<'a> {
     LeanLive(LeanLiveProbeKey<'a>),
     /// Bundled differential checks.
     FuzzRust(FuzzRustChunkKey<'a>),
+    /// Generated probes identified by content.
+    FuzzBatch(FuzzBatchKey<'a>),
     /// Grammar-driven cross-leg parity batch (Tier-1 intrinsic & Tier-2 `driver = "source"`).
     GrammarGen(GrammarGenBatchKey<'a>),
     /// Cold/warm probe.
@@ -564,6 +713,7 @@ impl OutcomeBatchKey<'_> {
             Self::SelfTests(k) => k.to_cache_key(toolchain),
             Self::LeanLive(k) => k.to_cache_key(toolchain),
             Self::FuzzRust(k) => k.to_cache_key(toolchain),
+            Self::FuzzBatch(k) => k.to_cache_key(toolchain),
             Self::GrammarGen(k) => k.to_cache_key(toolchain),
             Self::Transform(k) => k.to_cache_key(toolchain),
         }
@@ -599,21 +749,32 @@ impl GrammarGenBatchKey<'_> {
     /// Encode the grammar-gen cross-leg batch identity.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            leg,
+            base_digest,
+            grammar_name,
+            grammar_digest,
+            tier,
+            eval_fn,
+            probe_count,
+            probes_digest,
+            hooks_digest,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v2:grammar-gen-batch\0",
-                self.leg.as_str().as_bytes(),
-                self.base_digest.as_bytes(),
-                self.grammar_name.as_bytes(),
-                self.grammar_digest.as_bytes(),
-                self.tier.as_bytes(),
-                self.eval_fn.as_bytes(),
-                &self.probe_count.to_le_bytes(),
-                self.probes_digest.as_bytes(),
-                self.hooks_digest.as_bytes(),
+                leg.as_str().as_bytes(),
+                base_digest.as_bytes(),
+                grammar_name.as_bytes(),
+                grammar_digest.as_bytes(),
+                tier.as_bytes(),
+                eval_fn.as_bytes(),
+                &probe_count.to_le_bytes(),
+                probes_digest.as_bytes(),
+                hooks_digest.as_bytes(),
             ],
         )
     }
@@ -646,20 +807,30 @@ impl GrammarGenSummaryKey<'_> {
     /// Encode the full grammar-gen summary identity.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            base_digest,
+            grammar_name,
+            grammar_digest,
+            eval_fn,
+            legs_tag,
+            hooks_digest,
+            max_k2,
+            max_negatives,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v2:grammar-gen-summary\0",
-                self.base_digest.as_bytes(),
-                self.grammar_name.as_bytes(),
-                self.grammar_digest.as_bytes(),
-                self.eval_fn.as_bytes(),
-                self.legs_tag.as_bytes(),
-                self.hooks_digest.as_bytes(),
-                &self.max_k2.to_le_bytes(),
-                &self.max_negatives.to_le_bytes(),
+                base_digest.as_bytes(),
+                grammar_name.as_bytes(),
+                grammar_digest.as_bytes(),
+                eval_fn.as_bytes(),
+                legs_tag.as_bytes(),
+                hooks_digest.as_bytes(),
+                &max_k2.to_le_bytes(),
+                &max_negatives.to_le_bytes(),
             ],
         )
     }
@@ -699,10 +870,16 @@ impl LeanPackageAuditKey<'_> {
         toolchain: ToolchainId,
         trust_base: Option<ContentDigest>,
     ) -> CacheKey {
-        let policy = [u8::from(self.sandboxed), u8::from(self.paranoid)];
+        let Self {
+            package_digest,
+            sandboxed,
+            paranoid,
+            statements,
+        } = *self;
+        let policy = [u8::from(sandboxed), u8::from(paranoid)];
         let trust = tagged(trust_base.as_ref().map(|d| &d.as_bytes()[..]));
-        let mut parts: Vec<&[u8]> = vec![self.package_digest.as_bytes(), &policy, &trust];
-        for (id, statement) in self.statements {
+        let mut parts: Vec<&[u8]> = vec![package_digest.as_bytes(), &policy, &trust];
+        for (id, statement) in statements {
             parts.extend([id.as_bytes(), statement.as_bytes()]);
         }
         CacheKey::from_parts(
@@ -737,18 +914,26 @@ impl LeanReplayKey<'_> {
     /// Encode each list under its own count so no entry can move between lists.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        let policy = [u8::from(self.sandboxed), u8::from(self.paranoid)];
-        let checkers = (self.checkers.len() as u64).to_le_bytes();
-        let axioms = (self.permitted_axioms.len() as u64).to_le_bytes();
-        let obligations = (self.obligations.len() as u64).to_le_bytes();
-        let mut parts: Vec<&[u8]> = vec![self.export_digest.as_bytes(), &policy, &checkers];
-        for (name, digest) in self.checkers {
+        let Self {
+            export_digest,
+            checkers,
+            sandboxed,
+            paranoid,
+            permitted_axioms,
+            obligations,
+        } = *self;
+        let policy = [u8::from(sandboxed), u8::from(paranoid)];
+        let checker_count = (checkers.len() as u64).to_le_bytes();
+        let axiom_count = (permitted_axioms.len() as u64).to_le_bytes();
+        let obligation_count = (obligations.len() as u64).to_le_bytes();
+        let mut parts: Vec<&[u8]> = vec![export_digest.as_bytes(), &policy, &checker_count];
+        for (name, digest) in checkers {
             parts.extend([name.as_bytes(), digest.as_bytes()]);
         }
-        parts.push(&axioms);
-        parts.extend(self.permitted_axioms.iter().map(|axiom| axiom.as_bytes()));
-        parts.push(&obligations);
-        parts.extend(self.obligations.iter().map(String::as_bytes));
+        parts.push(&axiom_count);
+        parts.extend(permitted_axioms.iter().map(|axiom| axiom.as_bytes()));
+        parts.push(&obligation_count);
+        parts.extend(obligations.iter().map(String::as_bytes));
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
@@ -771,11 +956,14 @@ impl LeanObligationsKey<'_> {
     /// Keep the hex encoding used by the executable cache.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            executable_key,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
-            &[self.executable_key.as_bytes()],
+            &[executable_key.as_bytes()],
         )
     }
 }
@@ -803,17 +991,24 @@ impl MutantKillWitnessKey<'_> {
     /// Encode the ordered baseline, mutant (World-1 + World-2), leg, and corpus digest.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            baseline_world1,
+            mutant_world1,
+            mutant_world2,
+            leg,
+            corpus_digest,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v3:mutant-kill-key\0",
-                self.baseline_world1.as_bytes(),
-                self.mutant_world1.as_bytes(),
-                self.mutant_world2.as_bytes(),
-                self.leg.as_bytes(),
-                self.corpus_digest.as_bytes(),
+                baseline_world1.as_bytes(),
+                mutant_world1.as_bytes(),
+                mutant_world2.as_bytes(),
+                leg.as_bytes(),
+                corpus_digest.as_bytes(),
             ],
         )
     }
@@ -838,16 +1033,22 @@ impl CuratedMutantCacheKey<'_> {
     /// Encode the ordered sources, baseline, corpus, and leg.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            sources_digest,
+            baseline_world1,
+            corpus_digest,
+            leg,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v1:curated-mutant-entry\0",
-                self.sources_digest.as_bytes(),
-                self.baseline_world1.as_bytes(),
-                self.corpus_digest.as_bytes(),
-                self.leg.as_bytes(),
+                sources_digest.as_bytes(),
+                baseline_world1.as_bytes(),
+                corpus_digest.as_bytes(),
+                leg.as_bytes(),
             ],
         )
     }
@@ -874,16 +1075,22 @@ impl SchemataHuntReceiptKey {
     /// Encode the hunt receipt identity.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            baseline_world1,
+            corpus_digest,
+            campaign_digest,
+            matrix_budget,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v1:schemata-hunt-receipt\0",
-                self.baseline_world1.as_bytes(),
-                self.corpus_digest.as_bytes(),
-                self.campaign_digest.as_bytes(),
-                &self.matrix_budget.to_le_bytes(),
+                baseline_world1.as_bytes(),
+                corpus_digest.as_bytes(),
+                campaign_digest.as_bytes(),
+                &matrix_budget.to_le_bytes(),
             ],
         )
     }
@@ -906,14 +1113,18 @@ impl CaseOutcomeWitnessKey<'_> {
     /// Locate the outcome and its dependency set.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            case_id,
+            limits,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 DOMAIN_CASE_ID,
-                self.case_id.as_bytes(),
-                &self.limits.canonical_bytes(),
+                case_id.as_bytes(),
+                &limits.canonical_bytes(),
             ],
         )
     }
@@ -937,15 +1148,20 @@ impl CaseRichCoverageKey<'_> {
     /// Locate the coverage and its dependency set under one dense counter layout.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            case_id,
+            schema_dense_digest,
+            limits,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 DOMAIN_CASE_ID,
-                self.case_id.as_bytes(),
-                &self.schema_dense_digest,
-                &self.limits.canonical_bytes(),
+                case_id.as_bytes(),
+                &schema_dense_digest,
+                &limits.canonical_bytes(),
             ],
         )
     }
@@ -968,15 +1184,20 @@ impl Fmt2dCoverageKey<'_> {
     /// Encode source and policy separately.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            case_id,
+            source_blake3,
+            fingerprint,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v1:fmt-2d-key\0",
-                self.case_id.as_bytes(),
-                self.source_blake3.as_bytes(),
-                self.fingerprint.as_bytes(),
+                case_id.as_bytes(),
+                source_blake3.as_bytes(),
+                fingerprint.as_bytes(),
             ],
         )
     }
@@ -1033,19 +1254,28 @@ impl Z3QueryOutcomeKey<'_> {
     /// Encode the class, solver identity, framing, prefix and goal.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            class,
+            encoding_version,
+            resource_limit,
+            z3_identity,
+            prefix_digest,
+            goal_digest,
+            framing_tag,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v2:z3-query-key\0",
-                self.class.tag(),
-                &self.encoding_version.to_le_bytes(),
-                &self.resource_limit.to_le_bytes(),
-                self.z3_identity,
-                self.framing_tag,
-                self.prefix_digest.as_bytes(),
-                self.goal_digest.as_bytes(),
+                class.tag(),
+                &encoding_version.to_le_bytes(),
+                &resource_limit.to_le_bytes(),
+                z3_identity,
+                framing_tag,
+                prefix_digest.as_bytes(),
+                goal_digest.as_bytes(),
             ],
         )
     }
@@ -1087,17 +1317,32 @@ impl Z3LawVerdictKey<'_> {
     /// Encode optional parts with a presence tag so absence never shifts later parts.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        let encoding = self.encoding_version.to_le_bytes();
-        let limit = self.resource_limit.to_le_bytes();
-        let digest = tagged(self.law_digest.as_ref().map(|d| d.as_bytes().as_slice()));
-        let count = (self.cases.len() as u64).to_le_bytes();
-        let optional: Vec<[Vec<u8>; 2]> = self
-            .cases
+        let Self {
+            encoding_version,
+            resource_limit,
+            z3_identity,
+            law,
+            law_digest,
+            cases,
+        } = *self;
+        let encoding = encoding_version.to_le_bytes();
+        let limit = resource_limit.to_le_bytes();
+        let digest = tagged(law_digest.as_ref().map(|d| d.as_bytes().as_slice()));
+        let count = (cases.len() as u64).to_le_bytes();
+        let scripts: Vec<[Cow<'_, [u8]>; 4]> = cases
             .iter()
             .map(|case| {
+                let Z3LawCaseScripts {
+                    name,
+                    intermediate_safety,
+                    script,
+                    premises_only,
+                } = case;
                 [
-                    tagged(case.intermediate_safety.as_deref().map(str::as_bytes)),
-                    tagged(case.premises_only.as_deref().map(str::as_bytes)),
+                    name.as_bytes().into(),
+                    tagged(intermediate_safety.as_deref().map(str::as_bytes)).into(),
+                    script.as_bytes().into(),
+                    tagged(premises_only.as_deref().map(str::as_bytes)).into(),
                 ]
             })
             .collect();
@@ -1105,19 +1350,12 @@ impl Z3LawVerdictKey<'_> {
             b"kayo-dsl:v2:z3-law-key\0",
             &encoding,
             &limit,
-            self.z3_identity,
-            self.law.as_bytes(),
+            z3_identity,
+            law.as_bytes(),
             digest.as_slice(),
             &count,
         ];
-        for (case, [intermediate, premises]) in self.cases.iter().zip(&optional) {
-            parts.extend([
-                case.name.as_bytes(),
-                intermediate.as_slice(),
-                case.script.as_bytes(),
-                premises.as_slice(),
-            ]);
-        }
+        parts.extend(scripts.iter().flatten().map(Cow::as_ref));
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
@@ -1152,19 +1390,28 @@ impl Z3RuleWindowKey<'_> {
     /// Preserve the direction of the requested transition.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            machine_digest,
+            machine,
+            rule_a,
+            rule_b,
+            z3_identity,
+            encoding_version,
+            resource_limit,
+        } = *self;
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v3:z3-rule-window-key\0",
-                self.machine_digest.as_bytes(),
-                self.machine.as_bytes(),
-                self.rule_a.as_bytes(),
-                self.rule_b.as_bytes(),
-                self.z3_identity,
-                &self.encoding_version.to_le_bytes(),
-                &self.resource_limit.to_le_bytes(),
+                machine_digest.as_bytes(),
+                machine.as_bytes(),
+                rule_a.as_bytes(),
+                rule_b.as_bytes(),
+                z3_identity,
+                &encoding_version.to_le_bytes(),
+                &resource_limit.to_le_bytes(),
             ],
         )
     }
@@ -1197,7 +1444,7 @@ pub struct FrozenSixTuple {
     pub claim_digest: ContentDigest,
 }
 
-const SIX_TUPLE_CONTEXT: &str = "kayo/v2/FrozenSixTuple/1";
+const SIX_TUPLE_CONTEXT: &str = "kayo/v2/FrozenSixTuple/2";
 const TOOLCHAIN_ID_CONTEXT: &str = "kayo/v2/LeanToolchainId/1";
 const COMPARATOR_CFG_CONTEXT: &str = "kayo/v2/ComparatorCfg/1";
 const DEP_MANIFEST_CONTEXT: &str = "kayo/v2/DepManifest/1";
@@ -1246,12 +1493,30 @@ impl FrozenSixTuple {
             .collect()
     }
 
-    /// Digest of the whole tuple.
+    /// Digest of the whole tuple and its claim digest.
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
-        let digests = self.digests();
-        let parts: Vec<&[u8]> = digests.iter().map(|d| d.as_bytes().as_slice()).collect();
-        derive(SIX_TUPLE_CONTEXT, &parts)
+        let Self {
+            stmt_digest,
+            subject_bound_impl,
+            subject_bound_spec,
+            toolchain_id,
+            comparator_cfg_digest,
+            dep_manifest_digest,
+            claim_digest,
+        } = *self;
+        derive(
+            SIX_TUPLE_CONTEXT,
+            &[
+                stmt_digest.as_bytes(),
+                subject_bound_impl.as_bytes(),
+                subject_bound_spec.as_bytes(),
+                toolchain_id.as_bytes(),
+                comparator_cfg_digest.as_bytes(),
+                dep_manifest_digest.as_bytes(),
+                claim_digest.as_bytes(),
+            ],
+        )
     }
 
     /// Toolchain identity: the `lean-toolchain` pin and every replaying tool digest, by name.
@@ -1379,17 +1644,21 @@ impl LeanRefineVerdictKey<'_> {
     /// leaves to the certificate) and the discharged premises.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        let judge = self.judge_key.digest();
-        let count = (self.discharged.len() as u64).to_le_bytes();
+        let Self {
+            judge_key,
+            discharged,
+        } = *self;
+        let judge = judge_key.digest();
+        let count = (discharged.len() as u64).to_le_bytes();
         let mut parts: Vec<&[u8]> = vec![
             judge.as_bytes(),
-            self.judge_key.subject_bound_impl.as_bytes(),
-            self.judge_key.subject_bound_spec.as_bytes(),
-            self.judge_key.toolchain_id.as_bytes(),
-            self.judge_key.comparator_cfg_digest.as_bytes(),
+            judge_key.subject_bound_impl.as_bytes(),
+            judge_key.subject_bound_spec.as_bytes(),
+            judge_key.toolchain_id.as_bytes(),
+            judge_key.comparator_cfg_digest.as_bytes(),
             &count,
         ];
-        parts.extend(self.discharged.iter().map(String::as_bytes));
+        parts.extend(discharged.iter().map(String::as_bytes));
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
