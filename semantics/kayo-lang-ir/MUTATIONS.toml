@@ -2,7 +2,7 @@
 id = "wrong-var-id"
 misunderstanding = "Every variable refers to the first local"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "Map::get(env.locals, i)"
 replace = "Map::get(env.locals, 0)"
 
@@ -10,7 +10,7 @@ replace = "Map::get(env.locals, 0)"
 id = "eqvar-rebind"
 misunderstanding = "A repeated name introduces a new binding"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "        (CorePat::EqVar(v), _) => if lookup(env, v)? == x {\n            yes\n        } else {\n            Option::None\n        },"
 replace = "        (CorePat::EqVar(v), _) => Option::Some(bind(env, v, x)),"
 
@@ -18,7 +18,7 @@ replace = "        (CorePat::EqVar(v), _) => Option::Some(bind(env, v, x)),"
 id = "coerce-identity"
 misunderstanding = "Explicit width conversion preserves all bits"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "Node::Coerce(src, a) => convert(src, width(t), eval(a, e, w)?),"
 replace = "Node::Coerce(src, a) => eval(a, e, w),"
 
@@ -26,7 +26,7 @@ replace = "Node::Coerce(src, a) => eval(a, e, w),"
 id = "builtin-subtraction"
 misunderstanding = "Wrapping subtraction dispatches to addition"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "BuiltinOp::IntWrappingSub(w) => Result::Ok(cast(w, a - b))"
 replace = "BuiltinOp::IntWrappingSub(w) => Result::Ok(cast(w, a + b))"
 
@@ -34,7 +34,7 @@ replace = "BuiltinOp::IntWrappingSub(w) => Result::Ok(cast(w, a + b))"
 id = "checked-wrap"
 misunderstanding = "Overflow in a checked operation returns a wrapped value"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "Result::Err(_) => CoreVal::Opt(Option::None),"
 replace = "Result::Err(_) => CoreVal::Opt(Option::Some(cast(w, n))),"
 
@@ -42,7 +42,7 @@ replace = "Result::Err(_) => CoreVal::Opt(Option::Some(cast(w, n))),"
 id = "overflow-bound"
 misunderstanding = "The exclusive upper bound still fits, including I64::MIN / -1 and U256::MAX + 1"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "n >= lo + m"
 replace = "n > lo + m"
 
@@ -50,7 +50,7 @@ replace = "n > lo + m"
 id = "at-loses-whole"
 misunderstanding = "An at-pattern binds only the variables in its subpattern"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "accepts(sub, x, bind(env, v, x))"
 replace = "accepts(sub, x, env)"
 
@@ -58,7 +58,7 @@ replace = "accepts(sub, x, env)"
 id = "at-rebinds"
 misunderstanding = "x @ p always introduces a fresh binding"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "        (CorePat::At(v, sub), _) => match lookup(env, v) {\n            Option::Some(prev) => if prev == x {\n                accepts(sub, x, env)\n            } else {\n                Option::None\n            },\n            Option::None => accepts(sub, x, bind(env, v, x)),\n        },"
 replace = "        (CorePat::At(v, sub), _) => accepts(sub, x, bind(env, v, x)),"
 
@@ -66,7 +66,7 @@ replace = "        (CorePat::At(v, sub), _) => accepts(sub, x, bind(env, v, x)),
 id = "take-rebinds"
 misunderstanding = "A repeated bits! field rebinds instead of comparing"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "                        Option::Some(prev) => if prev == cell {\n                            bit_patterns(rest, n / base, env)"
 replace = "                        Option::Some(prev) => if true {\n                            bit_patterns(rest, n / base, bind(env, v, cell))"
 
@@ -74,7 +74,7 @@ replace = "                        Option::Some(prev) => if true {\n            
 id = "or-left-only"
 misunderstanding = "Failure of the first alternative rejects the whole or-pattern"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "Option::None => accepts(b, x, env)"
 replace = "Option::None => Option::None"
 
@@ -82,7 +82,7 @@ replace = "Option::None => Option::None"
 id = "bits-low-first"
 misunderstanding = "The first written bit field occupies the least significant bits"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "bit_patterns(List::reverse(parts), n, env)"
 replace = "bit_patterns(parts, n, env)"
 
@@ -90,7 +90,7 @@ replace = "bit_patterns(parts, n, env)"
 id = "fields-presence-only"
 misunderstanding = "Finding a field in a struct or struct variant suffices even if its pattern fails"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "fields_match(rest, fs, accepts(p, Map::get(fs, k)?, env)?)"
 replace = "fields_match(rest, fs, match accepts(p, Map::get(fs, k)?, env) { Option::Some(next) => next, Option::None => env })"
 
@@ -98,7 +98,7 @@ replace = "fields_match(rest, fs, match accepts(p, Map::get(fs, k)?, env) { Opti
 id = "cons-empty-tail"
 misunderstanding = "A list cons pattern always binds an empty tail"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "accepts(t, CoreVal::Seq(vs), accepts(h, v, env)?)"
 replace = "accepts(t, CoreVal::Seq([]), accepts(h, v, env)?)"
 
@@ -106,7 +106,7 @@ replace = "accepts(t, CoreVal::Seq([]), accepts(h, v, env)?)"
 id = "bitwise-unmasked"
 misunderstanding = "AND, OR, XOR and shifts retain the unsigned intermediate bits regardless of result width"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "cast(w, U256::to_int(bits))"
 replace = "CoreVal::Num(w, U256::to_int(bits))"
 
@@ -114,7 +114,7 @@ replace = "CoreVal::Num(w, U256::to_int(bits))"
 id = "shift-count-modulo"
 misunderstanding = "Left and right shift counts wrap modulo the register size"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "if b > limit {\n        limit\n    } else {\n        b\n    }"
 replace = "{ b % limit }"
 
@@ -122,11 +122,11 @@ replace = "{ b % limit }"
 id = "truncating-operators"
 misunderstanding = "Signed division rounds toward zero and remainder takes the dividend sign"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "checked(mode, a / b)"
 replace = "checked(mode, Int::trunc_div(a, b))"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "checked(mode, a % b)"
 replace = "checked(mode, Int::trunc_rem(a, b))"
 
@@ -134,7 +134,7 @@ replace = "checked(mode, Int::trunc_rem(a, b))"
 id = "zero-quotient"
 misunderstanding = "Dividing by zero produces zero"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "\"Div\" => if b == 0 {\n                Result::Err(Exit::Fault(\"div-by-zero\"))"
 replace = "\"Div\" => if b == 0 {\n                Result::Ok(cast(mode, 0))"
 
@@ -142,7 +142,7 @@ replace = "\"Div\" => if b == 0 {\n                Result::Ok(cast(mode, 0))"
 id = "negate-u256"
 misunderstanding = "Unary minus on U256 wraps modulo 2^256"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = '("Neg", CoreVal::Num("U256", _)) => Result::Err(Exit::Fault("neg-non-int"))'
 replace = '("Neg", CoreVal::Num("U256", i)) => Result::Ok(cast("U256", 0 - i))'
 
@@ -150,7 +150,7 @@ replace = '("Neg", CoreVal::Num("U256", i)) => Result::Ok(cast("U256", 0 - i))'
 id = "negative-initial-measure"
 misunderstanding = "The nonnegative measure check starts at the first recursive call"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "if m < 0 {"
 replace = "if m < 0 && caller.measure != Option::None {"
 
@@ -158,7 +158,7 @@ replace = "if m < 0 && caller.measure != Option::None {"
 id = "non-strict-decreases"
 misunderstanding = "A recursive call may preserve its measure"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "name != n || m < old"
 replace = "name != n || m <= old"
 
@@ -166,7 +166,7 @@ replace = "name != n || m <= old"
 id = "fold-right-to-left"
 misunderstanding = "List::fold visits the last element first"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "reduce(vs, eval(z, e, w)?, a, v, b, e, w)"
 replace = "reduce(List::reverse(vs), eval(z, e, w)?, a, v, b, e, w)"
 
@@ -174,7 +174,7 @@ replace = "reduce(List::reverse(vs), eval(z, e, w)?, a, v, b, e, w)"
 id = "quantifier-dual"
 misunderstanding = "The quantifier flag selects existence when true and universality when false"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = 'quantify(q == "true", xs, v, b, e, w)'
 replace = 'quantify(q != "true", xs, v, b, e, w)'
 
@@ -182,11 +182,11 @@ replace = 'quantify(q != "true", xs, v, b, e, w)'
 id = "eager-boolean"
 misunderstanding = "Both operands of conjunction and disjunction must evaluate successfully"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = '("And", CoreVal::Bool(false)) => Result::Ok(l),'
 replace = '("And", CoreVal::Bool(false)) | ("Or", CoreVal::Bool(true)) => { let _ = eval(b, e, w)?; Result::Ok(l) },'
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = '("Or", CoreVal::Bool(true)) | ("Implies", CoreVal::Bool(false))'
 replace = '("Implies", CoreVal::Bool(false))'
 
@@ -194,7 +194,7 @@ replace = '("Implies", CoreVal::Bool(false))'
 id = "try-continues"
 misunderstanding = "The question mark passes None or Err on to the surrounding expression"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "=> Result::Err(Exit::Return(v)),"
 replace = "=> Result::Ok(v),"
 
@@ -202,7 +202,7 @@ replace = "=> Result::Ok(v),"
 id = "pair-key-prefix"
 misunderstanding = "Ordered entries with the same first tuple component represent a single key"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "if before(ds, p.0, head.0) {"
 replace = "if match (p.0, head.0) { (CoreVal::Pair(a, _), CoreVal::Pair(b, _)) => a == b, _ => false } { xs } else if before(ds, p.0, head.0) {"
 
@@ -210,7 +210,7 @@ replace = "if match (p.0, head.0) { (CoreVal::Pair(a, _), CoreVal::Pair(b, _)) =
 id = "remove-no-op"
 misunderstanding = "Map::remove returns the original map"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "CoreVal::Dict(Map::remove(m, k))"
 replace = "CoreVal::Dict(m)"
 
@@ -218,7 +218,7 @@ replace = "CoreVal::Dict(m)"
 id = "contains-nonempty"
 misunderstanding = "Set membership succeeds whenever the set has any entries"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "(BuiltinOp::SetContains, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Bool(Map::contains(m, k)))"
 replace = "(BuiltinOp::SetContains, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Bool(Map::entries(m) != []))"
 
@@ -226,7 +226,7 @@ replace = "(BuiltinOp::SetContains, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal
 id = "raw-string-output"
 misunderstanding = "Canonical strings can include literal control characters, quotes and backslashes"
 [[mutation.edit]]
-file = "spec/eval_core.kayo"
+file = "eval_core.kayo"
 find = "escape(s, 0, 0)"
 replace = "s"
 
@@ -234,7 +234,7 @@ replace = "s"
 id = "core-syntax-token-nat-single-digit"
 misunderstanding = "Core dump `Nat` token only matches single digits instead of multi-digit numbers"
 [[mutation.edit]]
-file = "spec/core_syntax.kayo"
+file = "core_syntax.kayo"
 find = 'Nat: Int = "[0-9]+",'
 replace = 'Nat: Int = "[0-9]",'
 
@@ -242,7 +242,7 @@ replace = 'Nat: Int = "[0-9]",'
 id = "core-syntax-token-name-no-digits"
 misunderstanding = "Core dump `Name` token rejects digits in identifiers"
 [[mutation.edit]]
-file = "spec/core_syntax.kayo"
+file = "core_syntax.kayo"
 find = 'Name: Str = "[a-zA-Z_][a-zA-Z0-9_]*",'
 replace = 'Name: Str = "[a-zA-Z_]+",'
 
@@ -250,11 +250,11 @@ replace = 'Name: Str = "[a-zA-Z_]+",'
 id = "core-syntax-signed-drops-neg"
 misunderstanding = "Core dump signed integer production ignores leading `-`"
 [[mutation.edit]]
-file = "spec/core_syntax.kayo"
+file = "core_syntax.kayo"
 find = '"-" Nat(n) <-> Signed::Negative(n);'
 replace = '"-" Nat(n) <-> Signed::Positive(n);'
 [[mutation.edit]]
-file = "spec/core_syntax.kayo"
+file = "core_syntax.kayo"
 find = "        tight Signed::Negative;\n"
 replace = ""
 
@@ -262,7 +262,7 @@ replace = ""
 id = "core-syntax-binary-swaps-operands"
 misunderstanding = "Core dump binary expression production swaps left and right operands"
 [[mutation.edit]]
-file = "spec/core_syntax.kayo"
+file = "core_syntax.kayo"
 find = '"binary" Name(op) Name(m) a:CoreExpr b:CoreExpr <-> Node::Binary(op, m, a, b);'
 replace = '"binary" Name(op) Name(m) a:CoreExpr b:CoreExpr <-> Node::Binary(op, m, b, a);'
 
@@ -270,6 +270,6 @@ replace = '"binary" Name(op) Name(m) a:CoreExpr b:CoreExpr <-> Node::Binary(op, 
 id = "core-syntax-entry-wrong-header"
 misunderstanding = "Core dump grammar entry expects the wrong format magic header"
 [[mutation.edit]]
-file = "spec/core_syntax.kayo"
+file = "core_syntax.kayo"
 find = '"core1" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest*'
 replace = '"core2" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest*'

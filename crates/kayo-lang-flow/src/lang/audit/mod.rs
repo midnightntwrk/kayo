@@ -36,6 +36,7 @@ mod proofs;
 mod properties;
 pub use properties::*;
 pub mod review;
+mod root_scope;
 mod spec_flow;
 
 use std::collections::BTreeMap;

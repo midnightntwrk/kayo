@@ -1346,8 +1346,9 @@ pub fn find_obligation_leg_blind_spots(
     out
 }
 
-/// Coverage-feedback helper for coverage-guided fuzzing: returns uncovered obligation IDs
-/// from a sealed [`CoreProgram`], `[coverage]` config, and merged [`RichCaseCoverage`].
+/// Coverage-feedback helper for coverage-guided fuzzing: returns uncovered root-package
+/// obligation IDs from a sealed [`CoreProgram`], `[coverage]` config, and merged
+/// [`RichCaseCoverage`].
 #[must_use]
 pub fn uncovered_obligations_for_fuzzing(
     program: &CoreProgram,
@@ -1355,7 +1356,10 @@ pub fn uncovered_obligations_for_fuzzing(
     merged: &RichCaseCoverage,
 ) -> Vec<String> {
     let schema = CoverageSchema::from_program(program);
-    merged.uncovered_obligations(&schema, cfg)
+    let foreign = super::root_scope::RootScope::new(program).foreign_obligations(&schema);
+    let mut uncovered = merged.uncovered_obligations(&schema, cfg);
+    uncovered.retain(|id| !foreign.contains(id));
+    uncovered
 }
 
 /// One load-bearing corpus case that is the **sole** witness for one or more obligations.

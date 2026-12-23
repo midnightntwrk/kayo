@@ -342,7 +342,11 @@ pub(super) fn run_kayo_corpus_audit(
             let mut case_rule_hits = BTreeMap::new();
             let mut case_rich_cov: Option<crate::lang::coverage::RichCaseCoverage> = None;
             if let (Some(core), Some(Some((rich_cov, _)))) = (&program, witnesses.next()) {
+                let scope = super::root_scope::RootScope::new(core);
                 for m in &core.machines {
+                    if !scope.owns_machine(&m.name) {
+                        continue;
+                    }
                     for r in &m.rules {
                         if m.name.contains("__") || r.name.contains("__") {
                             continue;
@@ -359,7 +363,7 @@ pub(super) fn run_kayo_corpus_audit(
                         });
                     }
                 }
-                for g in &core.grammars {
+                for g in core.grammars.iter().filter(|g| scope.owns_grammar(&g.name)) {
                     let tbl = cached_lalr1_table(g);
                     for (_, key) in tbl.user_production_keys(&g.name) {
                         let count =
@@ -1056,6 +1060,7 @@ fn audit_prepared_driver<'scope>(
     for oid in spec_cov.rich.hit_obligation_ids() {
         fired_rules.insert(oid);
     }
+    let root_scope = super::root_scope::RootScope::new(base_core);
     for m in &base_core.machines {
         for r in &m.rules {
             if m.name.contains("__") || r.name.contains("__") {
@@ -1066,11 +1071,13 @@ fn audit_prepared_driver<'scope>(
             if h > 0 {
                 fired_rules.insert(fq.clone());
             }
-            rule_rows.push(RuleCoverageRow {
-                scope: spec_label.clone(),
-                rule: fq,
-                hits: h,
-            });
+            if root_scope.owns_machine(&m.name) {
+                rule_rows.push(RuleCoverageRow {
+                    scope: spec_label.clone(),
+                    rule: fq,
+                    hits: h,
+                });
+            }
         }
     }
     for f in &base_core.fns {
@@ -1083,11 +1090,13 @@ fn audit_prepared_driver<'scope>(
             fired_rules.insert(fq.clone());
             fired_rules.insert(f.name.clone());
         }
-        rule_rows.push(RuleCoverageRow {
-            scope: spec_label.clone(),
-            rule: fq,
-            hits: h,
-        });
+        if root_scope.owns_fn(&f.name) {
+            rule_rows.push(RuleCoverageRow {
+                scope: spec_label.clone(),
+                rule: fq,
+                hits: h,
+            });
+        }
     }
     for g in &base_core.grammars {
         let tbl = cached_lalr1_table(g);
@@ -1096,11 +1105,13 @@ fn audit_prepared_driver<'scope>(
             if h > 0 {
                 fired_rules.insert(key.clone());
             }
-            grammar_prod_rows.push(RuleCoverageRow {
-                scope: spec_label.clone(),
-                rule: key,
-                hits: h,
-            });
+            if root_scope.owns_grammar(&g.name) {
+                grammar_prod_rows.push(RuleCoverageRow {
+                    scope: spec_label.clone(),
+                    rule: key,
+                    hits: h,
+                });
+            }
         }
     }
 
@@ -1446,6 +1457,7 @@ fn audit_prepared_driver<'scope>(
     // exact same auto-lapse, 4-bucket accounting, and typo detection).
     let cov_schema = crate::lang::coverage::CoverageSchema::from_program(base_core);
     let mut active_universe = cov_schema.obligations_for_config(&flow_meta.coverage);
+    root_scope.retain_root_obligations(&cov_schema, &mut active_universe);
     let mut rich_hits = spec_cov.rich.hit_obligation_ids();
     let z3_checked =
         plan.z3_proofs.value && proofs.z3_available && proofs.checked_specs.contains(&spec_label);
@@ -1454,7 +1466,12 @@ fn audit_prepared_driver<'scope>(
     } else {
         evaluate_law_antecedent_obligations(base_core, &spec_cov.rich, &proofs.laws, z3_checked)
     };
-    active_universe.extend(law_eval.active_obligations().cloned());
+    active_universe.extend(
+        law_eval
+            .active_obligations()
+            .filter(|id| root_scope.owns_law_obligation(id))
+            .cloned(),
+    );
     rich_hits.extend(law_eval.active_hits().cloned());
     let mut waiver_universe = active_universe.clone();
     let mut waiver_hits = rich_hits.clone();

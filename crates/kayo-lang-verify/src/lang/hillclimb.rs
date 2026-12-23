@@ -3,7 +3,7 @@
 //! program mutation checks for hill-climbing `kayo-lang` backends without overfitting.
 
 use crate::lang::ast::{
-    BinOp, DeclKey, DeclNamespace, Expr, MachineDecl, MachineItem, Program, RuleDecl, StateExpr, TopItem,
+    BinOp, DeclKey, DeclModules, DeclNamespace, Expr, MachineDecl, MachineItem, Program, RuleDecl, StateExpr, TopItem,
     WhereClause,
 };
 use crate::lang::backend::Backend as _;
@@ -16,6 +16,7 @@ use crate::lang::compare::{
     evaluate_leg, judge_leg,
 };
 use crate::lang::core_eval::{EvalOutcome, eval_program};
+use crate::lang::core_hash::QualKey;
 use crate::lang::core_ir::{CoreProgram, CoreProgramData};
 use crate::lang::parser::parse_program;
 use serde::{Deserialize, Serialize};
@@ -757,7 +758,7 @@ pub fn sample_scoped_mutants(
     cap: usize,
     excluded: &BTreeSet<DeclKey>,
 ) -> (Vec<(String, CoreProgram)>, usize) {
-    let mut population: Vec<(String, CoreEdit)> = core_sites(core, excluded)
+    let mut population: Vec<(String, CoreEdit)> = core_sites(core, excluded, SiteOwners::Any)
         .into_iter()
         .flat_map(|(_, site)| core_edits(core, site, usize::MAX))
         .collect();
@@ -977,10 +978,42 @@ fn surface_rule_edits(mach: &MachineDecl, mi: usize) -> Vec<(String, TopItem)> {
 /// Position of a mutable surface declaration: the item index, and the rule index for a machine.
 type SurfaceSite = (usize, Option<usize>);
 
+/// Whether `(ns, name)` is owned by the package being compiled ([`QualKey::ROOT_PKG`]) rather
+/// than by an imported dependency package.
+///
+/// Declarations without a recorded owner (single-file programs) belong to the root package.
+#[must_use]
+pub fn is_root_package_decl(decl_modules: &DeclModules, ns: DeclNamespace, name: &str) -> bool {
+    decl_modules
+        .get(ns, name)
+        .is_none_or(|module| QualKey::split_module_id(module).0 == QualKey::ROOT_PKG)
+}
+
+/// Owners whose declarations a mutant site enumeration may visit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SiteOwners {
+    /// Root-package declarations only (default automatic mutation).
+    RootPackage,
+    /// Every declaration, including dependency packages (explicit [`MutationScope`]s).
+    Any,
+}
+
+/// Owning module of the mutable declaration `(ns, name)`, or `None` when it is excluded.
+fn site_module(
+    decl_modules: &DeclModules,
+    excluded: &BTreeSet<DeclKey>,
+    owners: SiteOwners,
+    ns: DeclNamespace,
+    name: &str,
+) -> Option<String> {
+    let in_scope = !excluded.contains(&(ns, name.to_owned()))
+        && (owners == SiteOwners::Any || is_root_package_decl(decl_modules, ns, name));
+    in_scope.then(|| decl_modules.get(ns, name).cloned().unwrap_or_default())
+}
+
 fn surface_sites(prog: &Program, excluded: &BTreeSet<DeclKey>) -> Vec<(String, SurfaceSite)> {
     let module_of = |ns, name: &str| {
-        (!excluded.contains(&(ns, name.to_owned())))
-            .then(|| prog.decl_modules.get(ns, name).cloned().unwrap_or_default())
+        site_module(&prog.decl_modules, excluded, SiteOwners::RootPackage, ns, name)
     };
     let mut sites = Vec::new();
     for (idx, item) in prog.items.iter().enumerate() {
@@ -1054,7 +1087,8 @@ fn surface_edits(
 /// sealed [`CoreProgram`] (general to any Kayo spec, including `compose` sub-machines & SOACs).
 ///
 /// Mutants are sampled round-robin across source modules, and across declarations within a module.
-/// Declarations in `excluded` are never mutated.
+/// Only root-package declarations ([`is_root_package_decl`]) are mutated: an imported dependency
+/// package owns its own mutation gates. Declarations in `excluded` are never mutated.
 #[must_use]
 pub fn generate_surface_mutants(
     prog: &Program,
@@ -1080,7 +1114,8 @@ pub fn generate_surface_mutants(
 /// Generate up to `cap` semantic Core-IR mutants for `core` (consts, functions, machines).
 ///
 /// Mutants are sampled round-robin across source modules, and across declarations within a module.
-/// Declarations in `excluded` are never mutated.
+/// Only root-package declarations ([`is_root_package_decl`]) are mutated: an imported dependency
+/// package owns its own mutation gates. Declarations in `excluded` are never mutated.
 /// Grammar auto-mutants are produced only by [`generate_grammar_auto_mutants_standalone`].
 #[must_use]
 pub fn generate_core_mutants(
@@ -1089,7 +1124,7 @@ pub fn generate_core_mutants(
     excluded: &BTreeSet<DeclKey>,
 ) -> Vec<(String, CoreProgram)> {
     let mut out = sample_stratified(
-        core_sites(core, excluded),
+        core_sites(core, excluded, SiteOwners::RootPackage),
         cap,
         |&site, limit| core_edits(core, site, limit),
         |_, edit| core.try_reseal(edit).ok(),
@@ -1107,11 +1142,13 @@ enum CoreSite {
     Rule(usize, usize),
 }
 
-fn core_sites(core: &CoreProgram, excluded: &BTreeSet<DeclKey>) -> Vec<(String, CoreSite)> {
-    let module_of = |ns, name: &str| {
-        (!excluded.contains(&(ns, name.to_owned())))
-            .then(|| core.decl_modules.get(ns, name).cloned().unwrap_or_default())
-    };
+fn core_sites(
+    core: &CoreProgram,
+    excluded: &BTreeSet<DeclKey>,
+    owners: SiteOwners,
+) -> Vec<(String, CoreSite)> {
+    let module_of =
+        |ns, name: &str| site_module(&core.decl_modules, excluded, owners, ns, name);
     let mut sites = Vec::new();
     for (idx, c) in core.consts.iter().enumerate() {
         sites.extend(
@@ -1403,8 +1440,9 @@ fn try_push_grammar_candidate(
     }
 }
 
-/// Generates up to `cap` distinguishability-filtered `CoreGrammar` auto-mutants with a dedicated
-/// budget (so specs with many functions/machines never starve grammar mutants to zero — `GGEN-4`).
+/// Generates up to `cap` distinguishability-filtered `CoreGrammar` auto-mutants of root-package
+/// grammars with a dedicated budget (so specs with many functions/machines never starve grammar
+/// mutants to zero — `GGEN-4`).
 #[must_use]
 pub fn generate_grammar_auto_mutants_standalone(
     core: &CoreProgram,
@@ -1438,6 +1476,9 @@ fn generate_grammar_auto_mutants(
     let mut drop_rules: Vec<(usize, String, CoreGrammar)> = Vec::new();
 
     for (gi, g) in core.grammars.iter().enumerate() {
+        if !is_root_package_decl(&core.decl_modules, DeclNamespace::Grammar, &g.name) {
+            continue;
+        }
         let Some(baseline) = PreparedGrammarBaseline::prepare(g) else {
             continue;
         };
@@ -2370,6 +2411,101 @@ grammar OptG: OptLex <-> OptWrap {
             assert!(all.len() > 6 && all.len() < 1000, "{all:?}");
             assert!(generate(0).is_empty());
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Dependency package `dep` (module `dep::m`) with several functions and a machine.
+    const MULTI_PKG_DEP: &str = "pub fn d0(x: Int) -> Int { x + 1 - 2 }\n\
+        pub fn d1(x: Int) -> Int { x * 2 + 3 }\n\
+        pub fn d2(x: Int) -> Bool { x > 3 && x < 10 }\n\
+        pub fn d3(x: Int) -> Int { if x > 0 { x - 1 } else { x + 1 } }\n\
+        pub machine Counter {\n    tapes { n: Int }\n    rule bump(v: Int) {\n        n: c => c + v + 1,\n    }\n}\n";
+
+    /// Root package `app` importing every declaration of [`MULTI_PKG_DEP`].
+    const MULTI_PKG_APP: &str = "import dep::m::{d0, d1, d2, d3, Counter};\n\
+        const K: Int = 4;\n\
+        fn r0(x: Int) -> Int { d0(x) + d1(x) - 1 }\n\
+        fn r1(x: Int) -> Bool { d2(x) || x == 7 }\n\
+        machine Acc {\n    tapes { total: Int }\n    rule add(v: Int) {\n        total: t => t + r0(v) + K,\n    }\n}\n\
+        test t0 { r0(3) }\n\
+        test t1 { r1(4) }\n\
+        test t2 { Acc::init({ total: 0 }).add(2).last.tapes.total }\n\
+        test t3 { Counter::init({ n: 0 }).bump(5).last.tapes.n + d3(2) }\n";
+
+    /// Writes the `app -> dep` workspace under `root` and returns the `app` entry path.
+    fn write_multi_pkg(root: &Path) -> PathBuf {
+        let write = |rel: &str, contents: &str| {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            fs::write(path, contents).expect("write");
+        };
+        write(
+            "dep/kayo.toml",
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nentry = \"m.kayo\"\n",
+        );
+        write("dep/m.kayo", MULTI_PKG_DEP);
+        write(
+            "app/kayo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        );
+        write("app/main.kayo", MULTI_PKG_APP);
+        root.join("app/main.kayo")
+    }
+
+    #[test]
+    fn automatic_mutants_target_only_root_package_declarations() {
+        let dir = std::env::temp_dir().join(format!(
+            "kayo-root-pkg-mutants-{}-{}",
+            std::process::id(),
+            NEG_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let entry = write_multi_pkg(&dir);
+        let (prog, core) =
+            crate::lang::load_and_elaborate_with_overrides(&entry, &std::collections::BTreeMap::new())
+                .expect("load app -> dep");
+
+        let dep_decls = [
+            (DeclNamespace::Value, "d0"),
+            (DeclNamespace::Value, "d1"),
+            (DeclNamespace::Value, "d2"),
+            (DeclNamespace::Value, "d3"),
+            (DeclNamespace::Machine, "Counter"),
+        ];
+        let root_decls = [
+            (DeclNamespace::Constant, "K"),
+            (DeclNamespace::Value, "r0"),
+            (DeclNamespace::Value, "r1"),
+            (DeclNamespace::Machine, "Acc"),
+        ];
+        for (ns, name) in dep_decls {
+            assert!(!is_root_package_decl(&core.decl_modules, ns, name), "{name}");
+            assert!(!is_root_package_decl(&prog.decl_modules, ns, name), "{name}");
+        }
+        for (ns, name) in root_decls {
+            assert!(is_root_package_decl(&core.decl_modules, ns, name), "{name}");
+        }
+
+        let owners = |mutants: &[(String, CoreProgram)]| -> BTreeSet<String> {
+            mutants
+                .iter()
+                .map(|(tag, _)| tag.split('.').nth(1).expect("declaration").to_owned())
+                .collect()
+        };
+        let root_names: BTreeSet<String> =
+            root_decls.iter().map(|(_, n)| (*n).to_owned()).collect();
+        let dep_names: BTreeSet<String> = dep_decls.iter().map(|(_, n)| (*n).to_owned()).collect();
+
+        let core_mutants = generate_core_mutants(&core, usize::MAX, &BTreeSet::new());
+        assert_eq!(owners(&core_mutants), root_names, "core mutants");
+        let surface_mutants = generate_surface_mutants(&prog, usize::MAX, &BTreeSet::new());
+        let surface_owners = owners(&surface_mutants);
+        assert!(surface_owners.is_disjoint(&dep_names), "{surface_owners:?}");
+        assert_eq!(surface_owners, root_names, "surface mutants");
+
+        let explicit = sample_scoped_mutants(&core, MutantOrigin::Impl, usize::MAX, &BTreeSet::new());
+        let explicit_owners = owners(&explicit.0);
+        assert!(dep_names.is_subset(&explicit_owners), "{explicit_owners:?}");
+        assert!(root_names.is_subset(&explicit_owners), "{explicit_owners:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 

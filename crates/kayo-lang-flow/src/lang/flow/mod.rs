@@ -277,17 +277,42 @@ pub fn resolve_hillclimb_manifest(input: &Path) -> PathBuf {
     input.to_path_buf()
 }
 
-/// Locate a sibling `MUTATIONS.toml` (or `mutations.toml`) file beside a manifest.
+/// Locate the `MUTATIONS.toml` (or `mutations.toml`) catalog of a flow manifest.
+///
+/// The catalog is searched beside the manifest first; when the manifest's `[spec] entry` names a
+/// `kayo.toml`, then beside that `kayo.toml` (the package root) and in the package module
+/// directory ([`resolve_spec_root_dir`]).
 #[must_use]
 pub fn find_sibling_mutations_toml(manifest_path: &Path) -> Option<PathBuf> {
     let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    for name in ["MUTATIONS.toml", "mutations.toml"] {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    let in_dir = |dir: &Path| {
+        ["MUTATIONS.toml", "mutations.toml"]
+            .into_iter()
+            .map(|name| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    };
+    in_dir(dir).or_else(|| {
+        let manifest = KayoFlowManifest::load(manifest_path).ok()?;
+        spec_package_dirs(manifest_path, &manifest)
+            .into_iter()
+            .find_map(|(root_dir, module_dir)| in_dir(&root_dir).or_else(|| in_dir(&module_dir)))
+    })
+}
+
+/// `(root_dir, module_dir)` of the package a `[spec] entry = ".../kayo.toml"` names.
+fn spec_package_dirs(
+    manifest_path: &Path,
+    manifest: &KayoFlowManifest,
+) -> Option<(PathBuf, PathBuf)> {
+    let flow_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let entry_path = flow_dir.join(&manifest.spec.entry);
+    if entry_path.file_name().is_some_and(|n| n == "kayo.toml") {
+        let m = KayoManifest::load(&entry_path).ok()?;
+        let module_dir = m.module_dir();
+        Some((m.root_dir, module_dir))
+    } else {
+        None
     }
-    None
 }
 
 /// Parses `manifest_path` as a TOML table when it names a `.toml` file.
@@ -764,18 +789,19 @@ fn load_spec_and_hooks(
     }
 }
 
-/// Resolve the spec's source directory (used to apply relative paths from `MUTATIONS.toml`).
+/// Resolve the spec's source directory: the directory holding the `[spec]` `.kayo` modules.
+///
+/// For `[spec] entry = ".../kayo.toml"` this is the package module directory (the directory of
+/// its `[package] entry`), so `entry = "spec/main.kayo"` resolves to `spec/`. `MUTATIONS.toml`
+/// `file` paths and `[spec]` source enumeration are relative to this directory.
 #[must_use]
 pub fn resolve_spec_root_dir(manifest_path: &Path, manifest: &KayoFlowManifest) -> PathBuf {
     let flow_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let entry_path = flow_dir.join(&manifest.spec.entry);
     if entry_path.is_dir() {
         entry_path
-    } else if entry_path.file_name().is_some_and(|n| n == "kayo.toml") {
-        KayoManifest::load(&entry_path).map_or_else(
-            |_| entry_path.parent().unwrap_or(flow_dir).to_path_buf(),
-            |m| m.root_dir,
-        )
+    } else if let Some((_, module_dir)) = spec_package_dirs(manifest_path, manifest) {
+        module_dir
     } else {
         entry_path.parent().unwrap_or(flow_dir).to_path_buf()
     }
@@ -4001,5 +4027,112 @@ replace = "1 + 2"
         assert!(super::load_mutations_toml(&unknown, &tmp_dir).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}
+
+#[cfg(test)]
+mod spec_root_tests {
+    use super::{
+        KayoFlowManifest, find_sibling_mutations_toml, load_mutations_toml, resolve_spec_root_dir,
+    };
+    use std::fs;
+    use std::path::Path;
+
+    fn write(root: &Path, rel: &str, contents: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, contents).expect("write");
+    }
+
+    const MUTATION: &str = "[[mutation]]\nid = \"m\"\nmisunderstanding = \"m\"\n[[mutation.edit]]\nfile = \"lib.kayo\"\nfind = \"x + 1\"\nreplace = \"x + 2\"\n";
+
+    #[test]
+    fn kayo_toml_spec_entry_resolves_to_the_package_module_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "hillclimb.toml", "[spec]\nentry = \"kayo.toml\"\n");
+        write(
+            root,
+            "kayo.toml",
+            "[package]\nname = \"rx\"\nversion = \"0.1.0\"\nentry = \"spec/main.kayo\"\n",
+        );
+        write(root, "spec/main.kayo", "import lib::{f};\ntest t { f(1) }\n");
+        write(root, "spec/lib.kayo", "pub fn f(x: Int) -> Int { x + 1 }\n");
+        write(root, "MUTATIONS.toml", MUTATION);
+
+        let manifest_path = root.join("hillclimb.toml");
+        let manifest = KayoFlowManifest::load(&manifest_path).expect("manifest");
+        let spec_root = resolve_spec_root_dir(&manifest_path, &manifest);
+        assert_eq!(spec_root, root.join("spec"));
+        let catalog = find_sibling_mutations_toml(&manifest_path).expect("catalog");
+        assert_eq!(catalog, root.join("MUTATIONS.toml"));
+        assert_eq!(load_mutations_toml(&catalog, &spec_root).expect("edits").len(), 1);
+    }
+
+    #[test]
+    fn mutations_catalog_is_found_beside_the_spec_package_or_in_its_module_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "flow/hillclimb.toml", "[spec]\nentry = \"../pkg/kayo.toml\"\n");
+        write(
+            root,
+            "pkg/kayo.toml",
+            "[package]\nname = \"rx\"\nversion = \"0.1.0\"\nentry = \"spec/main.kayo\"\n",
+        );
+        write(root, "pkg/spec/main.kayo", "pub fn f(x: Int) -> Int { x + 1 }\n");
+        let manifest_path = root.join("flow/hillclimb.toml");
+        let found = || {
+            find_sibling_mutations_toml(&manifest_path)
+                .map(|p| fs::canonicalize(p).expect("canonical catalog"))
+        };
+        let at = |rel: &str| Some(fs::canonicalize(root.join(rel)).expect("canonical"));
+        assert_eq!(found(), None);
+
+        write(root, "pkg/spec/MUTATIONS.toml", MUTATION);
+        assert_eq!(found(), at("pkg/spec/MUTATIONS.toml"));
+        write(root, "pkg/MUTATIONS.toml", MUTATION);
+        assert_eq!(found(), at("pkg/MUTATIONS.toml"));
+        write(root, "flow/mutations.toml", MUTATION);
+        assert_eq!(found(), at("flow/mutations.toml"));
+    }
+
+    #[test]
+    fn repository_mutation_catalogs_resolve_against_the_spec_root() {
+        let semantics = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
+        for (pkg, spec_dir, apply) in [
+            ("kayo-regex", "kayo-regex/spec", true),
+            ("kayo-lang-ir", "kayo-lang-ir/spec", true),
+            ("kayo-lang", "kayo-lang/spec", false),
+            ("kore-in-kayo", "kore-in-kayo/spec", false),
+        ] {
+            let manifest_path = semantics.join(pkg).join("hillclimb.toml");
+            let manifest = KayoFlowManifest::load(&manifest_path).expect("manifest");
+            let spec_root = resolve_spec_root_dir(&manifest_path, &manifest);
+            assert_eq!(
+                fs::canonicalize(&spec_root).expect("spec root"),
+                fs::canonicalize(semantics.join(spec_dir)).expect("spec dir"),
+                "{pkg}"
+            );
+            let catalog = find_sibling_mutations_toml(&manifest_path).expect("catalog");
+            assert_eq!(catalog, semantics.join(pkg).join("MUTATIONS.toml"), "{pkg}");
+            let raw: toml::Table =
+                toml::from_str(&fs::read_to_string(&catalog).expect("read")).expect("toml");
+            let files: std::collections::BTreeSet<&str> = raw["mutation"]
+                .as_array()
+                .expect("mutations")
+                .iter()
+                .flat_map(|m| m["edit"].as_array().expect("edits"))
+                .map(|e| e["file"].as_str().expect("file"))
+                .collect();
+            assert!(!files.is_empty(), "{pkg}");
+            for file in files {
+                assert!(spec_root.join(file).is_file(), "{pkg}: {file}");
+            }
+            if apply {
+                let edits = load_mutations_toml(&catalog, &spec_root)
+                    .unwrap_or_else(|e| panic!("{pkg}: {e}"));
+                assert!(!edits.is_empty(), "{pkg}");
+            }
+        }
     }
 }
