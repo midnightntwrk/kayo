@@ -1,0 +1,43 @@
+enum Expr {
+    Lit(U8),
+    Var,
+    Sum(List<Expr>),
+}
+
+partial fn eval(e: Expr, s: U8) -> U8 {
+    match e {
+        Expr::Lit(n) => n,
+        Expr::Var => s,
+        Expr::Sum(es) => eval_sum(es, s),
+    }
+}
+
+partial fn eval_sum(es: List<Expr>, s: U8) -> U8 {
+    match es {
+        [] => 0,
+        [e, rest @ ..] => eval(e, s) + eval_sum(rest, s),
+    }
+}
+
+machine Runner {
+    tapes {
+        readonly step: Expr,
+        readonly limit: Expr,
+        s: U8,
+    }
+
+    rule advance {
+        s: x => eval(step, x),
+    } where {
+        requires x < eval(limit, x);
+    }
+}
+
+test machine_rule_mutual_recursion {
+    let t = Runner::run({
+        step: Expr::Sum([Expr::Var, Expr::Sum([Expr::Lit(1), Expr::Lit(2)])]),
+        limit: Expr::Lit(10),
+        s: 0,
+    });
+    t.last.tapes.s
+}

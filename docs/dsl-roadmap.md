@@ -26,9 +26,9 @@ This roadmap tracks the implementation and verification of `kayo-lang` as specif
 - **Unified `hillclimb.toml` Conformance, Reference Oracles & Mutation Hill-Climbing (`kayo hillclimb` & `kayo check`)**:
   - `.kayo` and `kayo.toml` projects run directly through `kayo hillclimb <dir> [--next] [--gate] [--html ...] [--serve]` and `kayo check <dir> [--mutations MUTATIONS.toml]`, with pure in-memory mutation patching across multi-file projects (legacy `FLOW.toml` manifests remain supported as fallback).
   - Built-in drivers for WebAssembly (`.wast`), Rust Stable-MIR, Ethereum EVM state tests, and generic JSONL subprocess oracles (`[[subject]] role = "oracle" kind = "command"` / `--oracle`).
-- **Self-Hosting & `k-in-kayo` Replacement Track (`semantics/k-in-kayo/` & `semantics/kayo-in-kayo/`)**:
+- **Self-Hosting & `k-in-kayo` Replacement Track (`semantics/k-in-kayo/`, `semantics/kayo-lang/` & `semantics/kayo-lang-ir/`)**:
   - [semantics/k-in-kayo/](../semantics/k-in-kayo/) is the **in-progress replacement for the boxed legacy `kayo-k-frontend` crate**. Today it ships Stage-1 (`k-in-kayo.kayo` + verified `MiniKProofs.lean`) and Stage-2 ([k-module-to-kore.kayo](../semantics/k-in-kayo/k-module-to-kore.kayo)), which compiles structured `KModule` ASTs (preserving rule priorities, `[owise]`, and exact unbounded integer literals) to `kayo_kore::validate_definition`-verified, executable Reference-K 7.1.337 KORE verified across all 4 legs (`CoreEval == Native == Symbolic == Lean`).
-  - [semantics/kayo-in-kayo/kayo-in-kayo.kayo](../semantics/kayo-in-kayo/kayo-in-kayo.kayo) self-hosts a core `kayo-lang` evaluator and machine stepper across all 4 legs.
+  - [semantics/kayo-lang/](../semantics/kayo-lang/) self-hosts the `kayo-lang` parser, checker, and evaluator; [semantics/kayo-lang-ir/](../semantics/kayo-lang-ir/) self-hosts the Core IR evaluator and machine stepper.
 - **Browser / `wasm32-unknown-unknown` Support**: `kayo-dsl` + `kayo-hooks` + `kayo-symbolic` + `wasmtime 51` (`pulley32` + `custom-virtual-memory`) compiles cleanly for `--target wasm32-unknown-unknown` alongside `browser.rs`.
 
 ### Stage 2 — Certified KORE Foundation in Lean 4 (`kore-in-lean/`) *(Shipped)*

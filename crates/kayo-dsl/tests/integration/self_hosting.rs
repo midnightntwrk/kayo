@@ -2,8 +2,7 @@
 //! 1. `semantics/k-in-kayo/k-module-to-kore.kayo`: compiles a structured K module to Reference-K
 //!    7.1.337 textual KORE across all 4 legs (`CoreEval == Native == Symbolic == Lean`), parses
 //!    and validates the emitted KORE via `kayo_kore`, AND executes it live in `kayo_symbolic`!
-//! 2. `semantics/kayo-in-kayo/kayo-in-kayo.kayo`: self-hosted `kayo-lang` Core-IR evaluator &
-//!    machine stepper verified across all 4 legs + `hillclimb` Core-IR mutation killing!
+//! 2. The same spec holds the metamorphic properties and kills Core-IR mutants.
 
 use kayo_dsl::lang::compare::{
     CanonicalOutcome, CompareLeg, evaluate_leg, lean_toolchain_available,
@@ -117,44 +116,24 @@ fn stage2_k_in_kayo_emits_valid_executable_kore_and_agrees_across_all_legs() {
 }
 
 #[test]
-fn stage2_kayo_in_kayo_self_hosts_across_all_legs_and_kills_hillclimb_mutants() {
+fn stage2_k_in_kayo_holds_metamorphic_properties_and_kills_core_ir_mutants() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
-        .spawn(run_stage2_kayo_in_kayo_self_host)
+        .spawn(run_stage2_k_in_kayo_properties_and_mutations)
         .expect("spawn self-host worker")
         .join()
         .expect("self-host worker");
 }
 
-fn run_stage2_kayo_in_kayo_self_host() {
-    let path = repo_path("semantics/kayo-in-kayo/kayo-in-kayo.kayo");
-    let src = fs::read_to_string(&path).expect("read kayo-in-kayo.kayo");
-
-    let expected = CanonicalOutcome::Finished {
-        value: "tuple(tuple(ctor(CoreOutcome::Ok(ctor(CoreVal::Int(int(120))))), ctor(CoreOutcome::Refused(str(\"int-overflow\")))), tuple(ctor(CoreOutcome::Ok(ctor(CoreVal::Int(int(42))))), tuple(ctor(CoreVal::Int(int(4))), int(4))))".to_owned(),
-    };
-
-    let legs = active_legs();
-    for &leg in &legs {
-        let got = evaluate_leg(leg, &src);
-        assert_eq!(
-            got, expected,
-            "kayo-in-kayo.kayo disagreed on leg `{leg:?}`"
-        );
-    }
-
-    // Run anti-shortcut metamorphic properties & Core-IR mutation hill-climbing on both self-hosted specs!
-    let k_path = repo_path("semantics/k-in-kayo/k-module-to-kore.kayo");
-    let k_src = fs::read_to_string(&k_path).expect("read k-module-to-kore.kayo");
-    let cases = vec![
-        ("k-module-to-kore".to_owned(), k_path, k_src),
-        ("kayo-in-kayo".to_owned(), path, src),
-    ];
+fn run_stage2_k_in_kayo_properties_and_mutations() {
+    let path = repo_path("semantics/k-in-kayo/k-module-to-kore.kayo");
+    let src = fs::read_to_string(&path).expect("read k-module-to-kore.kayo");
+    let cases = vec![("k-module-to-kore".to_owned(), path, src)];
     let props = run_metamorphic_properties(&cases);
     for p in &props {
         assert!(
             p.failures.is_empty(),
-            "metamorphic property `{}` failed on self-hosted specs: {:?}",
+            "metamorphic property `{}` failed on k-module-to-kore: {:?}",
             p.name,
             p.failures
         );
@@ -162,10 +141,6 @@ fn run_stage2_kayo_in_kayo_self_host() {
     let mut_report = run_core_ir_mutations(&cases, 24);
     assert!(
         mut_report.total >= 3 && mut_report.killed > 0,
-        "expected self-hosted hillclimb to generate & kill Core-IR mutants: {mut_report:?}"
-    );
-    eprintln!(
-        "  [STAGE-2 kayo-in-kayo] agreed across {legs:?}; hillclimb killed {}/{} Core-IR mutants",
-        mut_report.killed, mut_report.total
+        "expected k-module-to-kore to generate & kill Core-IR mutants: {mut_report:?}"
     );
 }

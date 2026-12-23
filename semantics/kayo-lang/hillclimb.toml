@@ -1667,6 +1667,11 @@ file = "corpus/314-refuse-abi-const-nat-assoc.kayo"
 expect = "refused:abi-signature-mismatch"
 
 [[case]]
+id = "315-machine-rule-mutual-recursion"
+file = "corpus/315-machine-rule-mutual-recursion.kayo"
+expect = "ok:int(12)"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -3142,6 +3147,13 @@ category = "Cross-leg parity"
 description = "Normative limits (machine_steps 200000, call_depth 512) end in `incomplete`, never truncation; self tail calls are depth-exempt"
 cases = ["273-machine-501-steps", "276-call-depth-limit", "277-self-tail-call-depth-exempt"]
 rules = ["fn::machine_run_loop"]
+
+[[obligation]]
+id = "cross-leg:machine-recursion"
+category = "Cross-leg parity"
+description = "Mutually recursive `partial fn`s evaluate identically from a machine rule's guard and tape update"
+cases = ["315-machine-rule-mutual-recursion"]
+rules = ["fn::eval_fn_call", "fn::try_fire_rule_eff"]
 
 [[obligation]]
 id = "cross-leg:handle-scope"

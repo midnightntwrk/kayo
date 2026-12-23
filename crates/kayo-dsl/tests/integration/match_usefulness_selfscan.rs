@@ -1,5 +1,5 @@
 //! Self-scan: the Maranget `match` usefulness checker must not refuse any program that is
-//! expected to elaborate (the self-hosted spec, the K and Kayo self-hosting specs, and every
+//! expected to elaborate (the self-hosted spec, the Core IR spec, the K self-hosting specs, and every
 //! non-refusal corpus case and project).
 
 use std::collections::BTreeMap;
@@ -32,17 +32,18 @@ fn load(path: &Path) -> Result<Program, LangError> {
 
 fn targets() -> Vec<PathBuf> {
     let root = repo_root();
-    let mut out = vec![root.join("semantics/kayo-lang/spec/kayo.toml")];
-    for dir in ["semantics/k-in-kayo", "semantics/kayo-in-kayo"] {
-        let mut files: Vec<PathBuf> = fs::read_dir(root.join(dir))
-            .expect("read self-hosting dir")
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
-            .collect();
-        files.sort();
-        out.extend(files);
-    }
+    let mut out = vec![
+        root.join("semantics/kayo-lang/spec/kayo.toml"),
+        root.join("semantics/kayo-lang-ir/kayo.toml"),
+    ];
+    let mut k_specs: Vec<PathBuf> = fs::read_dir(root.join("semantics/k-in-kayo"))
+        .expect("read k-in-kayo dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
+        .collect();
+    k_specs.sort();
+    out.extend(k_specs);
     let corpus = root.join("semantics/kayo-lang/corpus");
     let mut cases: Vec<PathBuf> = fs::read_dir(&corpus)
         .expect("read corpus dir")
