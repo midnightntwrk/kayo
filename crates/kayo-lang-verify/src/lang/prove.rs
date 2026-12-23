@@ -5,8 +5,9 @@
 //!
 //! Discharges three classes of proof obligations against live `z3 -in -smt2`:
 //! 1. **Pure equational `law`s** (`forall x: T, ... . P(x)`): proves universal validity (`unsat`
-//!    on `¬P`, verified non-vacuous) or returns a concrete Z3 counterexample model (`sat`,
-//!    replayed in `core_eval` for scalar `ForallVal` laws).
+//!    on `¬P`, verified non-vacuous) or reports `Refuted` when `core_eval` confirms the Z3
+//!    counterexample model (`sat`).
+//!    A model that `core_eval` does not confirm is reported as `Unknown`.
 //! 2. **1-step inductive machine laws** (`forall [s1, s2] in M::steps. P(s1, s2)`): verifies
 //!    every rule transition of machine `M`, reporting `Proved` when all rules preserve `P` (with
 //!    at least one non-vacuous case) or `Refuted` naming the violating rule and witness state.
@@ -39,13 +40,14 @@ use super::cache::{
 use super::core_eval::{EvalOutcome, Val, eval_program};
 use super::core_hash::CoreDigestTable;
 use super::core_ir::{
-    CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, IntWidth, LawBody, LawDecl, Pat, TestDecl,
-    TypeExpr, VarId,
+    CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FloatWidth, IntWidth, LawBody, LawDecl, Pat,
+    TestDecl, TypeExpr, VarId,
 };
 use super::instantiate::InstantiationSpec;
 use super::slice::SliceProfile;
 use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 use super::span::LangError;
+use super::u256::KayoU256;
 
 /// Named ref-table namespace for cached Z3 law verdicts.
 pub const Z3_VERDICT_REF_NAMESPACE: &str = Z3LawVerdictKey::DOMAIN;
@@ -1144,14 +1146,21 @@ fn discharge(
                 }
             }
             Z3Outcome::Sat(model) => {
-                let input_names = query.input_names();
-                let replay_note =
-                    replay_counterexample_in_core_eval(core, &law.name, &input_names, &model)
-                        .map_or(String::new(), |note| format!(" [{note}]"));
-                return entry(
-                    LawProofStatus::Refuted,
-                    Some(format!("{name} counterexample: {model}{replay_note}")),
+                let replay = replay_counterexample_in_core_eval(
+                    core,
+                    &law.name,
+                    &query.input_names(),
+                    &model,
                 );
+                let (status, label) = match &replay {
+                    ReplayOutcome::ConfirmedFalse
+                    | ReplayOutcome::ConfirmedRefused(_)
+                    | ReplayOutcome::MachineStep => (LawProofStatus::Refuted, "counterexample"),
+                    ReplayOutcome::SpuriousTrue | ReplayOutcome::Unavailable(_) => {
+                        (LawProofStatus::Unknown, "unconfirmed model")
+                    }
+                };
+                return entry(status, Some(format!("{name} {label}: {model} [{replay}]")));
             }
             Z3Outcome::Unknown(msg) => return entry(LawProofStatus::Unknown, Some(msg)),
             Z3Outcome::ToolError(msg) => return entry(LawProofStatus::ToolError, Some(msg)),
@@ -1942,24 +1951,74 @@ fn non_vacuity(
     Ok(settled)
 }
 
-/// Attempts to replay a Z3 counterexample model for a scalar `ForallVal` law directly inside
-/// `core_eval`.
+/// Result of evaluating a law body in `core_eval` under the inputs of a Z3 model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReplayOutcome {
+    /// The law body evaluated to `false`.
+    ConfirmedFalse,
+    /// The law body refused with this reason.
+    ConfirmedRefused(String),
+    /// The law body evaluated to `true`, so the model is not a counterexample.
+    SpuriousTrue,
+    /// The law quantifies over machine steps, whose models have no closed `core_eval` term.
+    /// Their encoding is exact: it has no uninterpreted functions.
+    MachineStep,
+    /// The model was not evaluated to a verdict, for this reason.
+    Unavailable(String),
+}
+
+impl std::fmt::Display for ReplayOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConfirmedFalse => f.write_str("core_eval replay: confirmed false"),
+            Self::ConfirmedRefused(reason) => {
+                write!(f, "core_eval replay: confirmed refused({reason})")
+            }
+            Self::SpuriousTrue => {
+                f.write_str("core_eval replay: spurious model, the law evaluated true")
+            }
+            Self::MachineStep => f.write_str("core_eval replay: not run for a machine step law"),
+            Self::Unavailable(reason) => write!(f, "core_eval replay: unavailable ({reason})"),
+        }
+    }
+}
+
+/// Declaration of the SMT law `name`: a top-level law, or an effect law `<effect>::<law>`.
+fn smt_law_decl<'a>(core: &'a CoreProgram, name: &str) -> Option<&'a LawDecl> {
+    core.laws.iter().find(|l| l.name == name).or_else(|| {
+        core.hooks.iter().find_map(|h| {
+            let member = name.strip_prefix(h.name.as_str())?.strip_prefix("::")?;
+            h.laws.iter().find(|l| l.name == member)
+        })
+    })
+}
+
+/// Evaluates the body of law `law_name` in `core_eval` under the inputs of a Z3 `model`.
 fn replay_counterexample_in_core_eval(
     core: &CoreProgram,
     law_name: &str,
     input_names: &[String],
     model: &str,
-) -> Option<String> {
-    let law_decl = core.laws.iter().find(|l| l.name == law_name)?;
-    let LawBody::ForallVal { params, body } = &law_decl.body else {
-        return None;
+) -> ReplayOutcome {
+    let unavailable = |reason: String| ReplayOutcome::Unavailable(reason);
+    let Some(law_decl) = smt_law_decl(core, law_name) else {
+        return unavailable("law is not in the program".to_owned());
     };
-    let parsed = parse_z3_int_model(model);
+    let (params, body) = match &law_decl.body {
+        LawBody::Expr(body) => (&[][..], body),
+        LawBody::ForallVal { params, body } => (params.as_slice(), body),
+        LawBody::Steps { .. } => return ReplayOutcome::MachineStep,
+        LawBody::Runs { .. } => return unavailable("law quantifies over machine runs".to_owned()),
+    };
+    let values = parse_z3_model(model);
     let mut wrapped = body.clone();
     for (idx, param) in params.iter().enumerate().rev() {
-        let var_key = input_names.get(idx)?;
-        let raw_val = parsed.get(var_key)?;
-        let lit = model_value_to_core_expr(raw_val, &param.ty)?;
+        let Some(raw) = input_names.get(idx).and_then(|var| values.get(var)) else {
+            return unavailable(format!("no model value for `{}`", param.name));
+        };
+        let Some(value) = model_value_to_core_expr(raw, &param.ty) else {
+            return unavailable(format!("model value `{raw}` does not fit `{}`", param.name));
+        };
         let result_ty = wrapped.ty().clone();
         wrapped = Expr::Let {
             pat: Pat::Bind(VarId {
@@ -1967,36 +2026,38 @@ fn replay_counterexample_in_core_eval(
                 name_hint: param.name.clone(),
             }),
             ty: Some(Box::new(param.ty.clone())),
-            value: Box::new(lit),
+            value: Box::new(value),
             body: Box::new(wrapped),
             result_ty,
         };
     }
 
-    let replay_core = core
-        .with_tests(vec![TestDecl {
-            name: "__z3_counterexample_replay".to_owned(),
-            hook_binds: Vec::new(),
-            body: wrapped,
-        }])
-        .ok()?;
+    let replay_core = match core.with_tests(vec![TestDecl {
+        name: "__z3_counterexample_replay".to_owned(),
+        hook_binds: Vec::new(),
+        body: wrapped,
+    }]) {
+        Ok(program) => program,
+        Err(e) => return unavailable(format!("replay program is invalid: {e}")),
+    };
     match eval_program(&replay_core) {
-        EvalOutcome::Finished(Val::Bool(false)) => {
-            Some("core_eval replay: confirmed false".to_owned())
-        }
-        EvalOutcome::Refused(reason) => {
-            Some(format!("core_eval replay: confirmed refused({reason})"))
-        }
-        EvalOutcome::Finished(Val::Bool(true)) => {
-            Some("core_eval replay: model evaluated true (abstracted)".to_owned())
-        }
-        EvalOutcome::Finished(_) | EvalOutcome::Incomplete { .. } => None,
+        EvalOutcome::Finished(Val::Bool(false)) => ReplayOutcome::ConfirmedFalse,
+        EvalOutcome::Finished(Val::Bool(true)) => ReplayOutcome::SpuriousTrue,
+        EvalOutcome::Finished(_) => unavailable("law body is not a Bool".to_owned()),
+        EvalOutcome::Refused(reason) => ReplayOutcome::ConfirmedRefused(reason),
+        EvalOutcome::Incomplete { reason } => unavailable(reason),
     }
 }
 
+/// Core literal of type `ty` for a value of [`parse_z3_model`].
+/// `Bool` law inputs are encoded as the integers 0 and 1.
 fn model_value_to_core_expr(raw: &str, ty: &TypeExpr) -> Option<Expr> {
     match ty {
-        TypeExpr::Bool => Some(Expr::Bool(raw != "0" && raw != "false", CoreTy::Bool)),
+        TypeExpr::Bool => match raw {
+            "true" | "1" => Some(bool_lit(true)),
+            "false" | "0" => Some(bool_lit(false)),
+            _ => None,
+        },
         TypeExpr::Int
         | TypeExpr::U8
         | TypeExpr::U16
@@ -2004,46 +2065,134 @@ fn model_value_to_core_expr(raw: &str, ty: &TypeExpr) -> Option<Expr> {
         | TypeExpr::U64
         | TypeExpr::I64
         | TypeExpr::U256 => {
-            let w = IntWidth::from_type(ty);
-            if let Ok(n) = raw.parse::<i128>() {
-                Some(Expr::Int(n, CoreTy::Int(w)))
-            } else {
-                Some(Expr::BigInt(raw.to_owned(), CoreTy::Int(w)))
+            if !is_numeral(raw.strip_prefix('-').unwrap_or(raw)) {
+                return None;
             }
+            let ty = CoreTy::Int(IntWidth::from_type(ty));
+            Some(match raw.parse::<i128>() {
+                Ok(n) => Expr::Int(n, ty),
+                Err(_) => Expr::BigInt(raw.to_owned(), ty),
+            })
+        }
+        TypeExpr::F32 | TypeExpr::F64 => {
+            let (width, digits) = if matches!(ty, TypeExpr::F32) {
+                (FloatWidth::F32, 8)
+            } else {
+                (FloatWidth::F64, 16)
+            };
+            let hex = raw.strip_prefix("0x").filter(|hex| hex.len() == digits)?;
+            let bits = u64::from_str_radix(hex, 16).ok()?;
+            Some(Expr::Float(width, bits, CoreTy::Float(width)))
         }
         _ => None,
     }
 }
 
-fn parse_z3_int_model(model: &str) -> BTreeMap<String, String> {
+fn is_numeral(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Splits SMT-LIB2 text into parentheses and atoms, keeping `|quoted symbols|` whole.
+fn smt_tokens(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let len = match first {
+            '(' | ')' => 1,
+            '|' => rest[1..].find('|').map_or(rest.len(), |end| end + 2),
+            _ => rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+                .unwrap_or(rest.len()),
+        };
+        let (token, tail) = rest.split_at(len);
+        out.push(token);
+        rest = tail.trim_start();
+    }
+    out
+}
+
+/// Values of the scalar constants `v*` of a Z3 model, by name.
+///
+/// `Int` and `BitVec` values are decimal, `Bool` values are `true` or `false`, and `Float32` and
+/// `Float64` values are `0x` followed by their IEEE 754 bits at full width.
+/// Other definitions are omitted.
+fn parse_z3_model(model: &str) -> BTreeMap<String, String> {
+    let tokens = smt_tokens(model);
     let mut out = BTreeMap::new();
-    let mut rest = model;
-    while let Some(pos) = rest.find("(define-fun ") {
-        rest = &rest[pos + "(define-fun ".len()..];
-        let mut parts = rest.split_whitespace();
-        let Some(name) = parts.next() else { break };
+    for (i, token) in tokens.iter().enumerate() {
+        if *token != "define-fun" {
+            continue;
+        }
+        let [name, "(", ")", definition @ ..] = &tokens[i + 1..] else {
+            continue;
+        };
         if !name.starts_with('v') {
             continue;
         }
-        let Some(after_sort) = rest.find("() Int ") else {
-            continue;
+        let value = match definition {
+            ["Int", "(", "-", n, ")", ..] if is_numeral(n) => Some(format!("-{n}")),
+            ["Int", n, ..] if is_numeral(n) => Some((*n).to_owned()),
+            ["Bool", b @ ("true" | "false"), ..] => Some((*b).to_owned()),
+            ["(", "_", "BitVec", width, ")", value @ ..] => bitvector_decimal(width, value),
+            ["Float32", value @ ..] => float_bits(8, 23, value).map(|b| format!("0x{b:08x}")),
+            ["Float64", value @ ..] => float_bits(11, 52, value).map(|b| format!("0x{b:016x}")),
+            _ => None,
         };
-        let val_slice = rest[after_sort + "() Int ".len()..].trim_start();
-        if let Some(neg) = val_slice.strip_prefix("(- ") {
-            if let Some(end) = neg.find(')') {
-                let digits = neg[..end].trim();
-                if digits.chars().all(|c| c.is_ascii_digit()) && !digits.is_empty() {
-                    out.insert(name.to_owned(), format!("-{digits}"));
-                }
-            }
-        } else if let Some(end) = val_slice.find(')') {
-            let digits = val_slice[..end].trim();
-            if digits.chars().all(|c| c.is_ascii_digit()) && !digits.is_empty() {
-                out.insert(name.to_owned(), digits.to_owned());
-            }
+        if let Some(value) = value {
+            out.insert((*name).to_owned(), value);
         }
     }
     out
+}
+
+/// Binary digits of a `#b` or `#x` literal, with leading zeros.
+fn literal_bits(literal: &str) -> Option<String> {
+    if let Some(bits) = literal.strip_prefix("#b") {
+        return (!bits.is_empty() && bits.bytes().all(|b| matches!(b, b'0' | b'1')))
+            .then(|| bits.to_owned());
+    }
+    let hex = literal.strip_prefix("#x").filter(|hex| !hex.is_empty())?;
+    hex.chars()
+        .map(|c| c.to_digit(16).map(|d| format!("{d:04b}")))
+        .collect()
+}
+
+/// Unsigned decimal value of a bitvector literal of at most 256 bits.
+fn bitvector_decimal(width: &str, value: &[&str]) -> Option<String> {
+    let width: usize = width.parse().ok().filter(|w| (1..=256).contains(w))?;
+    if let ["(", "_", numeral, _, ")", ..] = value {
+        let n = numeral.strip_prefix("bv").filter(|n| is_numeral(n))?;
+        return Some(KayoU256::from_str_radix(n, 10)?.to_dec_string());
+    }
+    let bits = literal_bits(value.first()?).filter(|bits| bits.len() == width)?;
+    let n = bits.bytes().fold(KayoU256::ZERO, |n, b| {
+        n.shl(1).bitor(KayoU256::from_u64(u64::from(b == b'1')))
+    });
+    Some(n.to_dec_string())
+}
+
+/// IEEE 754 bits of a floating-point literal with these exponent and fraction widths.
+fn float_bits(exponent: usize, fraction: usize, value: &[&str]) -> Option<u64> {
+    let infinity = ((1_u64 << exponent) - 1) << fraction;
+    let sign = 1_u64 << (exponent + fraction);
+    match value {
+        ["(", "fp", s, e, f, ")", ..] => {
+            let (s, e, f) = (literal_bits(s)?, literal_bits(e)?, literal_bits(f)?);
+            if (s.len(), e.len(), f.len()) != (1, exponent, fraction) {
+                return None;
+            }
+            u64::from_str_radix(&format!("{s}{e}{f}"), 2).ok()
+        }
+        ["(", "_", special, _, _, ")", ..] => match *special {
+            "+zero" => Some(0),
+            "-zero" => Some(sign),
+            "+oo" => Some(infinity),
+            "-oo" => Some(sign | infinity),
+            "NaN" => Some(infinity | (1 << (fraction - 1))),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn check_property(
@@ -2060,7 +2209,7 @@ fn check_property(
         Ok(Z3Outcome::Unsat) if !expect_sat => None,
         Ok(Z3Outcome::Unsat) => Some(format!("{label} (UNSAT)")),
         Ok(Z3Outcome::Sat(model)) => {
-            let values = parse_z3_int_model(&model);
+            let values = parse_z3_model(&model);
             let inputs = test
                 .inputs
                 .iter()
@@ -2959,9 +3108,10 @@ mod tests {
     use std::borrow::Cow;
 
     use super::{
-        LawProofEntry, LawProofStatus, ProveCache, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION,
+        LawProofEntry, LawProofStatus, ProveCache, ReplayOutcome, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION,
         Z3_RESET_FRAMING, Z3Outcome, Z3QueryOutcomeKey, Z3Session, cached_query,
-        deterministic_script, lookup_cached_law_verdict, lookup_cached_outcome,
+        deterministic_script, discharge, lookup_cached_law_verdict, lookup_cached_outcome,
+        parse_z3_model, replay_counterexample_in_core_eval,
         prove_core_laws_with_z3, prove_core_laws_with_z3_cached, query_frame, run_z3,
         smt_part_digest, split_goal, store_cached_law_verdict, store_cached_outcome,
         z3_available, z3_law_cache_key, z3_query_cache_key, z3_spawns_on_this_thread,
@@ -3419,6 +3569,135 @@ mod tests {
         assert!(warned.contains(&"fn bad_i64_div"), "warned={warned:?}");
         assert!(!warned.contains(&"fn guarded_div"), "warned={warned:?}");
         assert!(!warned.contains(&"fn req_div"), "warned={warned:?}");
+    }
+
+    #[test]
+    fn z3_model_parser_reads_every_scalar_sort() {
+        let model = "( (define-fun v1 () Int 42) (define-fun v2 () Int   (- 5)) \
+            (define-fun v3 () Bool true) (define-fun v4 () Bool false) \
+            (define-fun v5 () (_ BitVec 8) #xaB) (define-fun v6 () (_ BitVec 7) #b0000101) \
+            (define-fun v7 () (_ BitVec 64) (_ bv18446744073709551615 64)) \
+            (define-fun v8 () Float32 (fp #b1 #x7f #b10000000000000000000000)) \
+            (define-fun v9 () Float64 (_ -zero 11 53)) (define-fun v10 () Float32 (_ NaN 8 24)) \
+            (define-fun v11 () Float64 (_ +oo 11 53)) \
+            (define-fun uf0 ((x!0 Int)) Int 7) (define-fun v12 ((x!0 Int)) Int 7) \
+            (define-fun |a ) (define-fun v13 () Int 1| () Int 3) \
+            (define-fun v14 () (_ BitVec 8) #xabc) (define-fun v15 () Opt none) )";
+        let values = parse_z3_model(model);
+        let expected = [
+            ("v1", "42"),
+            ("v10", "0x7fc00000"),
+            ("v11", "0x7ff0000000000000"),
+            ("v2", "-5"),
+            ("v3", "true"),
+            ("v4", "false"),
+            ("v5", "171"),
+            ("v6", "5"),
+            ("v7", "18446744073709551615"),
+            ("v8", "0xbfc00000"),
+            ("v9", "0x8000000000000000"),
+        ];
+        assert_eq!(
+            values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(),
+            expected
+        );
+        let max = format!("(define-fun v1 () (_ BitVec 256) #x{})", "f".repeat(64));
+        assert_eq!(
+            parse_z3_model(&max)["v1"],
+            "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+        );
+    }
+
+    #[test]
+    fn model_that_evaluates_true_is_unknown_not_refuted() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec("law claim: forall x: Int. x == x;").expect("true law");
+        let weaker = elaborate_spec("law claim: forall x: Int. x > 10;").expect("false law");
+        let entry = discharge(&mut Z3Session::new(), &core, &weaker.smt.laws[0]).expect("z3");
+        assert_eq!(entry.status, LawProofStatus::Unknown, "{entry:?}");
+        assert!(
+            entry.detail.as_deref().is_some_and(|d| d.contains("spurious model")),
+            "{entry:?}"
+        );
+    }
+
+    #[test]
+    fn model_that_cannot_be_replayed_is_unknown_not_refuted() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec("law claim: forall x: Option<Int>. x == x;").expect("option law");
+        let scalar = elaborate_spec("law claim: forall x: Int. x > 10;").expect("scalar law");
+        let entry = discharge(&mut Z3Session::new(), &core, &scalar.smt.laws[0]).expect("z3");
+        assert_eq!(entry.status, LawProofStatus::Unknown, "{entry:?}");
+        assert!(
+            entry.detail.as_deref().is_some_and(|d| d.contains("replay: unavailable")),
+            "{entry:?}"
+        );
+    }
+
+    #[test]
+    fn replay_reads_bool_and_bitvector_model_values() {
+        let core = elaborate_spec("law bad: forall a: U8, p: Bool. p || a != 171;").expect("law");
+        let inputs = ["v1".to_owned(), "v2".to_owned()];
+        let replay = |model: &str| replay_counterexample_in_core_eval(&core, "bad", &inputs, model);
+        assert_eq!(
+            replay("((define-fun v2 () Bool false) (define-fun v1 () (_ BitVec 8) #xab))"),
+            ReplayOutcome::ConfirmedFalse
+        );
+        assert_eq!(
+            replay("((define-fun v2 () Bool true) (define-fun v1 () (_ BitVec 8) #xab))"),
+            ReplayOutcome::SpuriousTrue
+        );
+        assert_eq!(
+            replay("((define-fun v2 () Bool false))"),
+            ReplayOutcome::Unavailable("no model value for `a`".to_owned())
+        );
+    }
+
+    #[test]
+    fn false_scalar_and_closed_laws_are_refuted_with_confirmed_replay() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(
+            "law bools: forall p: Bool, q: Bool. p || q;
+             law bits: forall a: U8, b: U8. U8::lt_s(a, b) || U8::gt_s(a, b);
+             law floats: forall a: F32. F32::ieee_eq(a, a);
+             law closed: 1 == 2;
+             effect E { fn read() -> U8; law owned: forall p: Bool. p; }",
+        )
+        .expect("false laws");
+        let report = prove_core_laws_with_z3(&core).expect("z3");
+        assert_eq!(report.laws.len(), 5);
+        for law in &report.laws {
+            assert_eq!(law.status, LawProofStatus::Refuted, "{law:?}");
+            assert!(
+                law.detail.as_deref().is_some_and(|d| d.contains("confirmed false")),
+                "{law:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn false_machine_step_law_is_refuted_without_claiming_a_replay() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(
+            "machine M { tapes { x: Int } rule inc { x: v => v + 1 } }
+             law fixed: forall [s, t] in M::steps. t.tapes.x == s.tapes.x;",
+        )
+        .expect("step law");
+        let report = prove_core_laws_with_z3(&core).expect("z3");
+        let law = &report.laws[0];
+        assert_eq!(law.status, LawProofStatus::Refuted, "{law:?}");
+        assert!(
+            law.detail.as_deref().is_some_and(|d| d.contains("not run for a machine step law")),
+            "{law:?}"
+        );
     }
 
     #[test]
