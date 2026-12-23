@@ -112,27 +112,25 @@ def Sm83_rule_exec_step_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg : Sm83Cfg) : 
 
 inductive Sm83Label where
   | auto
+  | input_exec_step_0
 
 inductive Sm83AutoFrom (hooks : __KayoHooks) (c : Sm83Cfg) : Nat → KayoStepOut Sm83Cfg CpuEvent → Prop where
-  | rule_exec_step_0 {out : KayoStepOut Sm83Cfg CpuEvent} (hit : Sm83_rule_exec_step_0 hooks c = (KayoStepOut.toRule out)) : Sm83AutoFrom hooks c 1 out
-  | skip_exec_step_0 {out : KayoStepOut Sm83Cfg CpuEvent} (skip : Sm83_rule_exec_step_0 hooks c = .propNone) (next : Sm83AutoFrom hooks c 0 out) : Sm83AutoFrom hooks c 1 out
 
 inductive Sm83Step (hooks : __KayoHooks) : Sm83Cfg → Sm83Label → KayoStepOut Sm83Cfg CpuEvent → Prop where
-  | auto {c : Sm83Cfg} {out : KayoStepOut Sm83Cfg CpuEvent} (h : Sm83AutoFrom hooks c 1 out) : Sm83Step hooks c .auto out
+  | auto {c : Sm83Cfg} {out : KayoStepOut Sm83Cfg CpuEvent} (h : Sm83AutoFrom hooks c 0 out) : Sm83Step hooks c .auto out
+  | input_exec_step_0 {c c' : Sm83Cfg} {ev : Option CpuEvent} (hit : Sm83_rule_exec_step_0 hooks c = .ok (c', ev)) : Sm83Step hooks c (.input_exec_step_0) (.ok c' ev)
+  | input_exec_step_0_refused {c : Sm83Cfg} {code : String} (hit : Sm83_rule_exec_step_0 hooks c = .refused code) : Sm83Step hooks c (.input_exec_step_0) (.refused code)
+  | input_exec_step_0_timeout {c : Sm83Cfg} (hit : Sm83_rule_exec_step_0 hooks c = .timeout) : Sm83Step hooks c (.input_exec_step_0) .timeout
 
-def Sm83_step_from (hooks : __KayoHooks) (c : Sm83Cfg) : Nat → KayoRule (Sm83Cfg × Option CpuEvent)
-  | 0 => .propNone
-  | k + 1 =>
-    let rest := fun _ : Unit => Sm83_step_from hooks c k
-    match k with
-      | 0 => kayoDispatch (Sm83_rule_exec_step_0 hooks c) rest
-      | _ => .propNone
+def Sm83_step_from (_ : __KayoHooks) (_ : Sm83Cfg) : Nat → KayoRule (Sm83Cfg × Option CpuEvent)
+  | _ => .propNone
 
 def Sm83_step_fn (hooks : __KayoHooks) (c : Sm83Cfg) : KayoRule (Sm83Cfg × Option CpuEvent) :=
-  Sm83_step_from hooks c 1
+  Sm83_step_from hooks c 0
 
 def Sm83_eval_label (hooks : __KayoHooks) (c : Sm83Cfg) : Sm83Label → KayoRule (Sm83Cfg × Option CpuEvent)
   | .auto => Sm83_step_fn hooks c
+  | .input_exec_step_0 => Sm83_rule_exec_step_0 hooks c
 
 def Sm83AutoStep (hooks : __KayoHooks) (c : Sm83Cfg) (ev : Option CpuEvent) (c' : Sm83Cfg) : Prop :=
   Sm83Step hooks c .auto (.ok c' ev)
@@ -144,22 +142,14 @@ section
 variable {hooks : __KayoHooks} {c c' c₁ c₂ : Sm83Cfg} {ev ev₁ ev₂ : Option CpuEvent} {code : String}
 
 theorem Sm83_auto_from_sound {out : KayoStepOut Sm83Cfg CpuEvent}
-    (h : Sm83_step_fn hooks c = (KayoStepOut.toRule out)) : Sm83AutoFrom hooks c 1 out := by
+    (h : Sm83_step_fn hooks c = (KayoStepOut.toRule out)) : Sm83AutoFrom hooks c 0 out := by
   unfold Sm83_step_fn at h
-  unfold Sm83_step_from at h
-  dsimp only at h
-  rcases kayoDispatch_toRule.mp h with hit | ⟨skip, h⟩
-  · exact .rule_exec_step_0 hit
-  refine .skip_exec_step_0 skip ?_
   unfold Sm83_step_from at h
   cases out <;> cases h
 
 theorem Sm83_auto_from_complete {k : Nat} {out : KayoStepOut Sm83Cfg CpuEvent}
     (h : Sm83AutoFrom hooks c k out) : Sm83_step_from hooks c k = (KayoStepOut.toRule out) := by
-  induction h with
-  | rule_exec_step_0 hit => rw [Sm83_step_from]; exact kayoDispatch_toRule.mpr (.inl hit)
-  | skip_exec_step_0 skip _ ih => rw [Sm83_step_from]; exact kayoDispatch_toRule.mpr (.inr ⟨skip, ih⟩)
-
+  cases h
 
 theorem Sm83_step_sound (h : Sm83_step_fn hooks c = .ok (c', ev)) : Sm83AutoStep hooks c ev c' :=
   .auto (Sm83_auto_from_sound (out := .ok c' ev) h)
@@ -186,6 +176,11 @@ theorem Sm83_labeled_step_sound {lbl : Sm83Label} {out : KayoStepOut Sm83Cfg Cpu
     (h : Sm83_eval_label hooks c lbl = (KayoStepOut.toRule out)) : Sm83Step hooks c lbl out := by
   cases lbl with
   | auto => exact .auto (Sm83_auto_from_sound h)
+  | input_exec_step_0 =>
+    cases out with
+    | ok c' ev => exact .input_exec_step_0 h
+    | refused code => exact .input_exec_step_0_refused h
+    | timeout => exact .input_exec_step_0_timeout h
 
 theorem Sm83_labeled_step_complete {lbl : Sm83Label} {out : KayoStepOut Sm83Cfg CpuEvent}
     (h : Sm83Step hooks c lbl out) :
@@ -193,6 +188,9 @@ theorem Sm83_labeled_step_complete {lbl : Sm83Label} {out : KayoStepOut Sm83Cfg 
   unfold Sm83_eval_label
   cases h with
   | auto h => exact Sm83_auto_from_complete h
+  | input_exec_step_0 hit => exact hit
+  | input_exec_step_0_refused hit => exact hit
+  | input_exec_step_0_timeout hit => exact hit
 
 theorem Sm83_step_deterministic (a : Sm83AutoStep hooks c ev₁ c₁) (b : Sm83AutoStep hooks c ev₂ c₂) :
     c₁ = c₂ ∧ ev₁ = ev₂ :=
@@ -227,6 +225,20 @@ def Sm83_step_exec (hooks : __KayoHooks) (c : Sm83Cfg) : Outcome (Option (Sm83Cf
   | .timeout => .timeout
   | .refused code => .refused code
   | .propNone => .ok none
+
+def Sm83_input_step_exec_step (__kayo_hooks : __KayoHooks) (c : Sm83Cfg) : Outcome (Option (Sm83Cfg × Option CpuEvent)) :=
+  match Sm83_rule_exec_step_0 __kayo_hooks c with
+  | .ok res => .ok (Option.some res)
+  | .timeout => .timeout
+  | .refused code => .refused code
+  | .propNone => .ok Option.none
+
+def Sm83_input_exec_step (__kayo_hooks : __KayoHooks) (tr : List Sm83StepRec) : Outcome (List Sm83StepRec) := do
+  let last ← KayoLift.kLift (kayoListLast tr)
+  let cur : Sm83Cfg := { tapes := last.tapes, state := last.state }
+  match (← Sm83_input_step_exec_step __kayo_hooks cur) with
+  | Option.some (nxt, ev) => pure (tr ++ [{ tapes := nxt.tapes, state := nxt.state, event := ev }])
+  | Option.none => .refused "input-rule-not-enabled"
 
 def Sm83_run_loop (__kayo_hooks : __KayoHooks) (n : Nat) (tr : List Sm83StepRec) (handler : Sm83Cfg → Outcome (Option (Sm83Cfg × Option CpuEvent))) : Outcome (List Sm83StepRec) :=
   kayoRunLoop (fun r => { tapes := r.tapes, state := r.state }) (fun c ev => { tapes := c.tapes, state := c.state, event := ev }) (Sm83_step_exec __kayo_hooks) handler n tr
@@ -324,27 +336,25 @@ def ZkSm83_rule_exec_step_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg : ZkSm83Cfg
 
 inductive ZkSm83Label where
   | auto
+  | input_exec_step_0
 
 inductive ZkSm83AutoFrom (hooks : __KayoHooks) (c : ZkSm83Cfg) : Nat → KayoStepOut ZkSm83Cfg CpuEvent → Prop where
-  | rule_exec_step_0 {out : KayoStepOut ZkSm83Cfg CpuEvent} (hit : ZkSm83_rule_exec_step_0 hooks c = (KayoStepOut.toRule out)) : ZkSm83AutoFrom hooks c 1 out
-  | skip_exec_step_0 {out : KayoStepOut ZkSm83Cfg CpuEvent} (skip : ZkSm83_rule_exec_step_0 hooks c = .propNone) (next : ZkSm83AutoFrom hooks c 0 out) : ZkSm83AutoFrom hooks c 1 out
 
 inductive ZkSm83Step (hooks : __KayoHooks) : ZkSm83Cfg → ZkSm83Label → KayoStepOut ZkSm83Cfg CpuEvent → Prop where
-  | auto {c : ZkSm83Cfg} {out : KayoStepOut ZkSm83Cfg CpuEvent} (h : ZkSm83AutoFrom hooks c 1 out) : ZkSm83Step hooks c .auto out
+  | auto {c : ZkSm83Cfg} {out : KayoStepOut ZkSm83Cfg CpuEvent} (h : ZkSm83AutoFrom hooks c 0 out) : ZkSm83Step hooks c .auto out
+  | input_exec_step_0 {c c' : ZkSm83Cfg} {ev : Option CpuEvent} (hit : ZkSm83_rule_exec_step_0 hooks c = .ok (c', ev)) : ZkSm83Step hooks c (.input_exec_step_0) (.ok c' ev)
+  | input_exec_step_0_refused {c : ZkSm83Cfg} {code : String} (hit : ZkSm83_rule_exec_step_0 hooks c = .refused code) : ZkSm83Step hooks c (.input_exec_step_0) (.refused code)
+  | input_exec_step_0_timeout {c : ZkSm83Cfg} (hit : ZkSm83_rule_exec_step_0 hooks c = .timeout) : ZkSm83Step hooks c (.input_exec_step_0) .timeout
 
-def ZkSm83_step_from (hooks : __KayoHooks) (c : ZkSm83Cfg) : Nat → KayoRule (ZkSm83Cfg × Option CpuEvent)
-  | 0 => .propNone
-  | k + 1 =>
-    let rest := fun _ : Unit => ZkSm83_step_from hooks c k
-    match k with
-      | 0 => kayoDispatch (ZkSm83_rule_exec_step_0 hooks c) rest
-      | _ => .propNone
+def ZkSm83_step_from (_ : __KayoHooks) (_ : ZkSm83Cfg) : Nat → KayoRule (ZkSm83Cfg × Option CpuEvent)
+  | _ => .propNone
 
 def ZkSm83_step_fn (hooks : __KayoHooks) (c : ZkSm83Cfg) : KayoRule (ZkSm83Cfg × Option CpuEvent) :=
-  ZkSm83_step_from hooks c 1
+  ZkSm83_step_from hooks c 0
 
 def ZkSm83_eval_label (hooks : __KayoHooks) (c : ZkSm83Cfg) : ZkSm83Label → KayoRule (ZkSm83Cfg × Option CpuEvent)
   | .auto => ZkSm83_step_fn hooks c
+  | .input_exec_step_0 => ZkSm83_rule_exec_step_0 hooks c
 
 def ZkSm83AutoStep (hooks : __KayoHooks) (c : ZkSm83Cfg) (ev : Option CpuEvent) (c' : ZkSm83Cfg) : Prop :=
   ZkSm83Step hooks c .auto (.ok c' ev)
@@ -356,22 +366,14 @@ section
 variable {hooks : __KayoHooks} {c c' c₁ c₂ : ZkSm83Cfg} {ev ev₁ ev₂ : Option CpuEvent} {code : String}
 
 theorem ZkSm83_auto_from_sound {out : KayoStepOut ZkSm83Cfg CpuEvent}
-    (h : ZkSm83_step_fn hooks c = (KayoStepOut.toRule out)) : ZkSm83AutoFrom hooks c 1 out := by
+    (h : ZkSm83_step_fn hooks c = (KayoStepOut.toRule out)) : ZkSm83AutoFrom hooks c 0 out := by
   unfold ZkSm83_step_fn at h
-  unfold ZkSm83_step_from at h
-  dsimp only at h
-  rcases kayoDispatch_toRule.mp h with hit | ⟨skip, h⟩
-  · exact .rule_exec_step_0 hit
-  refine .skip_exec_step_0 skip ?_
   unfold ZkSm83_step_from at h
   cases out <;> cases h
 
 theorem ZkSm83_auto_from_complete {k : Nat} {out : KayoStepOut ZkSm83Cfg CpuEvent}
     (h : ZkSm83AutoFrom hooks c k out) : ZkSm83_step_from hooks c k = (KayoStepOut.toRule out) := by
-  induction h with
-  | rule_exec_step_0 hit => rw [ZkSm83_step_from]; exact kayoDispatch_toRule.mpr (.inl hit)
-  | skip_exec_step_0 skip _ ih => rw [ZkSm83_step_from]; exact kayoDispatch_toRule.mpr (.inr ⟨skip, ih⟩)
-
+  cases h
 
 theorem ZkSm83_step_sound (h : ZkSm83_step_fn hooks c = .ok (c', ev)) : ZkSm83AutoStep hooks c ev c' :=
   .auto (ZkSm83_auto_from_sound (out := .ok c' ev) h)
@@ -398,6 +400,11 @@ theorem ZkSm83_labeled_step_sound {lbl : ZkSm83Label} {out : KayoStepOut ZkSm83C
     (h : ZkSm83_eval_label hooks c lbl = (KayoStepOut.toRule out)) : ZkSm83Step hooks c lbl out := by
   cases lbl with
   | auto => exact .auto (ZkSm83_auto_from_sound h)
+  | input_exec_step_0 =>
+    cases out with
+    | ok c' ev => exact .input_exec_step_0 h
+    | refused code => exact .input_exec_step_0_refused h
+    | timeout => exact .input_exec_step_0_timeout h
 
 theorem ZkSm83_labeled_step_complete {lbl : ZkSm83Label} {out : KayoStepOut ZkSm83Cfg CpuEvent}
     (h : ZkSm83Step hooks c lbl out) :
@@ -405,6 +412,9 @@ theorem ZkSm83_labeled_step_complete {lbl : ZkSm83Label} {out : KayoStepOut ZkSm
   unfold ZkSm83_eval_label
   cases h with
   | auto h => exact ZkSm83_auto_from_complete h
+  | input_exec_step_0 hit => exact hit
+  | input_exec_step_0_refused hit => exact hit
+  | input_exec_step_0_timeout hit => exact hit
 
 theorem ZkSm83_step_deterministic (a : ZkSm83AutoStep hooks c ev₁ c₁) (b : ZkSm83AutoStep hooks c ev₂ c₂) :
     c₁ = c₂ ∧ ev₁ = ev₂ :=
@@ -439,6 +449,20 @@ def ZkSm83_step_exec (hooks : __KayoHooks) (c : ZkSm83Cfg) : Outcome (Option (Zk
   | .timeout => .timeout
   | .refused code => .refused code
   | .propNone => .ok none
+
+def ZkSm83_input_step_exec_step (__kayo_hooks : __KayoHooks) (c : ZkSm83Cfg) : Outcome (Option (ZkSm83Cfg × Option CpuEvent)) :=
+  match ZkSm83_rule_exec_step_0 __kayo_hooks c with
+  | .ok res => .ok (Option.some res)
+  | .timeout => .timeout
+  | .refused code => .refused code
+  | .propNone => .ok Option.none
+
+def ZkSm83_input_exec_step (__kayo_hooks : __KayoHooks) (tr : List ZkSm83StepRec) : Outcome (List ZkSm83StepRec) := do
+  let last ← KayoLift.kLift (kayoListLast tr)
+  let cur : ZkSm83Cfg := { tapes := last.tapes, state := last.state }
+  match (← ZkSm83_input_step_exec_step __kayo_hooks cur) with
+  | Option.some (nxt, ev) => pure (tr ++ [{ tapes := nxt.tapes, state := nxt.state, event := ev }])
+  | Option.none => .refused "input-rule-not-enabled"
 
 def ZkSm83_run_loop (__kayo_hooks : __KayoHooks) (n : Nat) (tr : List ZkSm83StepRec) (handler : ZkSm83Cfg → Outcome (Option (ZkSm83Cfg × Option CpuEvent))) : Outcome (List ZkSm83StepRec) :=
   kayoRunLoop (fun r => { tapes := r.tapes, state := r.state }) (fun c ev => { tapes := c.tapes, state := c.state, event := ev }) (ZkSm83_step_exec __kayo_hooks) handler n tr
@@ -494,7 +518,7 @@ def __kayo_test_main : String :=
   let res : Outcome _ := do
     let __kayo_hooks := __KayoHooks.empty
     let __kayo_hooks ← (pure __kayo_hooks)
-    (do let __k_lv_6 ← (do let __k_hk_0 ← (pure __kayo_hooks); let __kayo_hooks := __k_hk_0; let __k_mt_2 ← (pure [(0 : UInt8), (65 : UInt8), (129 : UInt8)]); let __k_mt_3 ← (pure (1 : UInt8)); let __k_mt_4 ← (pure (10 : UInt8)); let __k_mt_5 ← (pure (0 : UInt16)); let __k_tp_1 := ({ rom := __k_mt_2, a := __k_mt_3, b := __k_mt_4, pc := __k_mt_5 } : Sm83Tapes); (Sm83_run_with __k_hk_0 __k_tp_1 (fun _ => pure Option.none))); (let t_base := __k_lv_6; (do let __k_lv_13 ← (do let __k_hk_7 ← (pure __kayo_hooks); let __kayo_hooks := __k_hk_7; let __k_mt_9 ← (pure [(0 : UInt8), (65 : UInt8), (129 : UInt8)]); let __k_mt_10 ← (pure (1 : UInt8)); let __k_mt_11 ← (pure (10 : UInt8)); let __k_mt_12 ← (pure (0 : UInt16)); let __k_tp_8 := ({ rom := __k_mt_9, a := __k_mt_10, b := __k_mt_11, pc := __k_mt_12 } : ZkSm83Tapes); (ZkSm83_run_with __k_hk_7 __k_tp_8 (fun _ => pure Option.none))); (let t_zk := __k_lv_13; (__kayo_query_compare_refinement __kayo_hooks t_base t_zk)))))
+    (do let __k_lv_9 ← (do let __k_tr_0 ← (do let __k_tr_1 ← (do let __k_tr_2 ← (do let __k_hk_3 ← (pure __kayo_hooks); let __kayo_hooks := __k_hk_3; let __k_mt_5 ← (pure [(0 : UInt8), (65 : UInt8), (129 : UInt8)]); let __k_mt_6 ← (pure (1 : UInt8)); let __k_mt_7 ← (pure (10 : UInt8)); let __k_mt_8 ← (pure (0 : UInt16)); let __k_tp_4 := ({ rom := __k_mt_5, a := __k_mt_6, b := __k_mt_7, pc := __k_mt_8 } : Sm83Tapes); pure (Sm83_init_trace __k_tp_4)); (Sm83_input_exec_step __kayo_hooks __k_tr_2)); (Sm83_input_exec_step __kayo_hooks __k_tr_1)); (Sm83_input_exec_step __kayo_hooks __k_tr_0)); (let t_base := __k_lv_9; (do let __k_lv_19 ← (do let __k_tr_10 ← (do let __k_tr_11 ← (do let __k_tr_12 ← (do let __k_hk_13 ← (pure __kayo_hooks); let __kayo_hooks := __k_hk_13; let __k_mt_15 ← (pure [(0 : UInt8), (65 : UInt8), (129 : UInt8)]); let __k_mt_16 ← (pure (1 : UInt8)); let __k_mt_17 ← (pure (10 : UInt8)); let __k_mt_18 ← (pure (0 : UInt16)); let __k_tp_14 := ({ rom := __k_mt_15, a := __k_mt_16, b := __k_mt_17, pc := __k_mt_18 } : ZkSm83Tapes); pure (ZkSm83_init_trace __k_tp_14)); (ZkSm83_input_exec_step __kayo_hooks __k_tr_12)); (ZkSm83_input_exec_step __kayo_hooks __k_tr_11)); (ZkSm83_input_exec_step __kayo_hooks __k_tr_10)); (let t_zk := __k_lv_19; (__kayo_query_compare_refinement __kayo_hooks t_base t_zk)))))
   kayoFormatOutcome res
 
 

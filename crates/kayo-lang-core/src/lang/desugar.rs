@@ -49,11 +49,13 @@ pub fn desugar_program(program: &Program) -> Result<Program, LangError> {
 fn desugar_top_item(item: &TopItem) -> Result<TopItem, LangError> {
     Ok(match item {
         TopItem::Import {
+            is_pub,
             package,
             module,
             names,
             span,
         } => TopItem::Import {
+            is_pub: *is_pub,
             package: package.clone(),
             module: module.clone(),
             names: names.clone(),

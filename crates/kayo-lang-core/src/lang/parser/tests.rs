@@ -533,6 +533,7 @@ fn v2_vignettes_format_idempotently_through_syntax_kayo_tables() {
         "machine M<S: StepAbi, const N: Nat> : StepAbi<S, N> [Bus] emits Ev { }\n",
         "pub #[decreases(n)] transparent partial fn b(n: U8) -> U8 { 0 }\n",
         "relation r(x: U8);\nuse law_group m::g@\"0.1.0\";\nimport p::m;\n",
+        "pub import sub::{a, b};\nimport m::{c};\npub import p::m::{d};\n",
     ] {
         let once = crate::lang::fmt::format_source(src)
             .unwrap_or_else(|e| panic!("format failed: {e:?}\n{src}"));
@@ -546,6 +547,33 @@ fn v2_vignettes_format_idempotently_through_syntax_kayo_tables() {
             "formatting changed the AST:\n{src}\n---\n{once}"
         );
     }
+}
+
+#[test]
+fn pub_import_marks_the_import_and_formats_canonically() {
+    let prog = parse("pub import sub::{a, b};\npub import p::m::{c};\nimport q::{d};\n");
+    let flags: Vec<_> = prog
+        .items
+        .iter()
+        .map(|it| match it {
+            TopItem::Import {
+                is_pub, package, ..
+            } => (*is_pub, package.clone()),
+            other => panic!("expected import, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [(true, None), (true, Some("p".to_owned())), (false, None)]
+    );
+    assert!(prog.pub_decls.is_empty(), "re-exports are not declarations");
+    assert_eq!(
+        crate::lang::fmt::format_source("pub   import sub::{ a,b } ;\npub import p :: m::{c};\n")
+            .expect("formats"),
+        "pub import sub::{a, b};\npub import p::m::{c};\n"
+    );
+    let err = parse_program("pub use law_group m::g@\"1\";\n").expect_err("pub use");
+    assert!(err.to_string().contains("cannot be marked `pub`"), "{err}");
 }
 
 #[test]

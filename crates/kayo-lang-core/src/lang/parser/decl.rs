@@ -39,6 +39,7 @@ impl Parser {
         }
         let end = self.expect(&TokenKind::Semi, "`;`")?;
         Ok(TopItem::Import {
+            is_pub: false,
             package,
             module,
             names,

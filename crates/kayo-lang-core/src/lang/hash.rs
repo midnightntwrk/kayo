@@ -377,6 +377,7 @@ impl CanonEncode for TopItem {
     fn canon_encode(&self, sink: &mut CanonSink) {
         match self {
             Self::Import {
+                is_pub,
                 package,
                 module,
                 names,
@@ -389,6 +390,9 @@ impl CanonEncode for TopItem {
                 if let Some(package) = package {
                     sink.write_tag(1);
                     sink.write_str(package);
+                }
+                if *is_pub {
+                    sink.write_tag(0xF0);
                 }
             }
             Self::Const {

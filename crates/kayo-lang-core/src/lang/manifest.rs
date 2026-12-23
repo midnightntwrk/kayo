@@ -36,6 +36,8 @@ struct RawDepTable {
     version: Option<String>,
     #[serde(default)]
     rev: Option<String>,
+    #[serde(default)]
+    package: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,15 +96,43 @@ pub struct HookLinkSpec {
 }
 
 /// Dependency declared under `[dependencies]` in `kayo.toml`
-/// (`name = "1.2.0"` or `name = { path = "../name", version = "..", rev = ".." }`).
+/// (`name = "1.2.0"` or `name = { path = "../name", version = "..", rev = "..", package = ".." }`).
+///
+/// The dependency key is imported as its identifier form ([`import_ident`]: `kayo-regex` is
+/// imported as `kayo_regex`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DepSpec {
+    /// Package name when it differs from the dependency key (`rx = { package = "kayo-regex" }`).
+    pub package: Option<String>,
     /// Local source directory, relative to the declaring `kayo.toml`.
     pub path: Option<PathBuf>,
     /// Required package version.
     pub version: Option<String>,
     /// Pinned source revision.
     pub rev: Option<String>,
+}
+
+impl DepSpec {
+    /// Package name this dependency must resolve to: [`Self::package`], else the dependency key.
+    #[must_use]
+    pub fn package_name<'a>(&'a self, key: &'a str) -> &'a str {
+        self.package.as_deref().unwrap_or(key)
+    }
+}
+
+/// Identifier form of a package name or dependency key (`kayo-regex` -> `kayo_regex`): the
+/// spelling of the package in `import pkg::mod::{..};` and in loaded module identifiers.
+#[must_use]
+pub fn import_ident(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+fn is_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Declarative grammar-to-file-extension mapping (`[[grammar]]` in `kayo.toml`, `FMT-28a`)
@@ -202,24 +232,48 @@ impl KayoManifest {
                     .collect(),
             })
             .collect();
-        let dependencies = raw
-            .dependencies
-            .into_iter()
-            .map(|(name, spec)| {
-                let spec = match spec {
-                    RawDepSpec::Version(version) => DepSpec {
-                        version: Some(version),
-                        ..DepSpec::default()
-                    },
-                    RawDepSpec::Table(t) => DepSpec {
-                        path: t.path,
-                        version: t.version,
-                        rev: t.rev,
-                    },
-                };
-                (name, spec)
-            })
-            .collect();
+        let mut dependencies = BTreeMap::new();
+        let mut idents: BTreeMap<String, String> = BTreeMap::new();
+        let dep_error = |detail: String| LangError::Io {
+            context: format!("{} [dependencies]", root_dir.join("kayo.toml").display()),
+            detail,
+        };
+        for (name, spec) in raw.dependencies {
+            let spec = match spec {
+                RawDepSpec::Version(version) => DepSpec {
+                    version: Some(version),
+                    ..DepSpec::default()
+                },
+                RawDepSpec::Table(t) => DepSpec {
+                    package: t.package,
+                    path: t.path,
+                    version: t.version,
+                    rev: t.rev,
+                },
+            };
+            let ident = import_ident(&name);
+            if !is_ident(&ident) {
+                return Err(dep_error(format!(
+                    "dependency key `{name}` is not importable: its identifier form `{ident}` \
+                     must match `[a-zA-Z_][a-zA-Z0-9_]*`"
+                )));
+            }
+            if let Some(package) = &spec.package
+                && !is_ident(&import_ident(package))
+            {
+                return Err(dep_error(format!(
+                    "dependency `{name}` names package `{package}`, whose identifier form `{}` \
+                     must match `[a-zA-Z_][a-zA-Z0-9_]*`",
+                    import_ident(package)
+                )));
+            }
+            if let Some(prior) = idents.insert(ident.clone(), name.clone()) {
+                return Err(dep_error(format!(
+                    "dependencies `{prior}` and `{name}` are both imported as `{ident}`"
+                )));
+            }
+            dependencies.insert(name, spec);
+        }
         Ok(Self {
             name: raw.package.name,
             version: raw.package.version,
@@ -239,6 +293,15 @@ impl KayoManifest {
     pub fn dependency_dir(&self, name: &str) -> Option<PathBuf> {
         let path = self.dependencies.get(name)?.path.as_ref()?;
         Some(self.root_dir.join(path))
+    }
+
+    /// Dependency key imported as `ident` (`kayo_regex` names the key `kayo-regex`).
+    #[must_use]
+    pub fn dependency_key(&self, ident: &str) -> Option<&str> {
+        self.dependencies
+            .keys()
+            .find(|key| import_ident(key) == ident)
+            .map(String::as_str)
     }
 
     /// Directory holding this package's modules (the directory of [`Self::entry_path`]).
@@ -283,6 +346,9 @@ pub struct ResolvedPackage {
     pub manifest: KayoManifest,
     /// Canonical directory of `kayo.toml`.
     pub canonical_root: PathBuf,
+    /// Direct dependencies: import identifier of each dependency key to the package identifier
+    /// ([`import_ident`] of its package name) it resolves to.
+    pub dependencies: BTreeMap<String, String>,
 }
 
 /// Failure while resolving the `[dependencies]` graph of a workspace.
@@ -290,7 +356,7 @@ pub struct ResolvedPackage {
 pub enum WorkspaceError {
     /// The package dependency graph has a cycle (`chain` starts and ends with the same package).
     Cycle {
-        /// Package names along the cycle.
+        /// Package identifiers along the cycle.
         chain: Vec<String>,
     },
     /// A dependency has no local `path` (registry and `rev`-only sources are not resolvable).
@@ -300,16 +366,19 @@ pub enum WorkspaceError {
         /// Dependency name.
         dependency: String,
     },
-    /// A dependency's `kayo.toml` declares a different `[package] name` than its dependency key.
+    /// A dependency's `kayo.toml` declares a `[package] name` other than the package its
+    /// dependency entry names (its `package`, else its key), up to `-`/`_` spelling.
     NameMismatch {
         /// Dependency key.
         dependency: String,
+        /// Package name the dependency entry names.
+        expected: String,
         /// Name in the dependency's manifest.
         found: String,
     },
-    /// One package name resolves to two different directories.
+    /// One package identifier resolves to two different directories.
     Conflict {
-        /// Package name.
+        /// Package identifier.
         package: String,
         /// First resolved directory.
         first: PathBuf,
@@ -337,9 +406,15 @@ impl WorkspaceError {
                 context: format!("kayo.toml [dependencies] of `{package}`"),
                 detail: format!("dependency `{dependency}` has no local `path`"),
             },
-            Self::NameMismatch { dependency, found } => LangError::Io {
+            Self::NameMismatch {
+                dependency,
+                expected,
+                found,
+            } => LangError::Io {
                 context: "kayo.toml [dependencies]".to_owned(),
-                detail: format!("dependency `{dependency}` resolves to package `{found}`"),
+                detail: format!(
+                    "dependency `{dependency}` names package `{expected}` but resolves to package `{found}`"
+                ),
             },
             Self::Conflict {
                 package,
@@ -358,14 +433,15 @@ impl WorkspaceError {
     }
 }
 
-/// Resolved, acyclic package graph rooted at one `kayo.toml`: one directory per package name.
+/// Resolved, acyclic package graph rooted at one `kayo.toml`: one directory per package
+/// identifier ([`import_ident`] of the package name).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KayoWorkspace {
-    /// Root package name.
+    /// Root package identifier.
     pub root: String,
-    /// Every package of the workspace (including the root) by name.
+    /// Every package of the workspace (including the root) by package identifier.
     pub packages: BTreeMap<String, ResolvedPackage>,
-    /// Package names in dependency order (every package after all of its dependencies).
+    /// Package identifiers in dependency order (every package after all of its dependencies).
     pub order: Vec<String>,
 }
 
@@ -377,60 +453,61 @@ impl KayoWorkspace {
     /// Returns [`WorkspaceError`] on a dependency cycle, a non-`path` source, a package-name
     /// mismatch or conflict, or an unreadable dependency manifest.
     pub fn load(root: KayoManifest) -> Result<Self, WorkspaceError> {
-        let root_name = root.name.clone();
+        let root_id = import_ident(&root.name);
         let canonical_root = canonical(&root.root_dir);
         let mut ws = Self {
-            root: root_name.clone(),
+            root: root_id.clone(),
             packages: BTreeMap::new(),
             order: Vec::new(),
         };
         ws.packages.insert(
-            root_name.clone(),
+            root_id.clone(),
             ResolvedPackage {
                 manifest: root,
                 canonical_root,
+                dependencies: BTreeMap::new(),
             },
         );
-        let mut stack = vec![root_name.clone()];
-        ws.visit(&root_name, &mut stack)?;
+        let mut stack = vec![root_id.clone()];
+        ws.visit(&root_id, &mut stack)?;
         Ok(ws)
     }
 
-    fn visit(&mut self, name: &str, stack: &mut Vec<String>) -> Result<(), WorkspaceError> {
-        let Some(pkg) = self.packages.get(name) else {
+    fn visit(&mut self, id: &str, stack: &mut Vec<String>) -> Result<(), WorkspaceError> {
+        let Some(pkg) = self.packages.get(id) else {
             return Ok(());
         };
         let manifest = pkg.manifest.clone();
-        for dep in manifest.dependencies.keys() {
-            if let Some(pos) = stack.iter().position(|p| p == dep) {
+        for (key, spec) in &manifest.dependencies {
+            let expected = spec.package_name(key);
+            let dep = import_ident(expected);
+            if let Some(pos) = stack.iter().position(|p| *p == dep) {
                 let mut chain = stack[pos..].to_vec();
-                chain.push(dep.clone());
+                chain.push(dep);
                 return Err(WorkspaceError::Cycle { chain });
             }
             let dir =
                 manifest
-                    .dependency_dir(dep)
+                    .dependency_dir(key)
                     .ok_or_else(|| WorkspaceError::UnsupportedSource {
                         package: manifest.name.clone(),
-                        dependency: dep.clone(),
+                        dependency: key.clone(),
                     })?;
             let canonical_root = canonical(&dir);
-            if let Some(existing) = self.packages.get(dep) {
+            if let Some(existing) = self.packages.get(&dep) {
                 if existing.canonical_root != canonical_root {
                     return Err(WorkspaceError::Conflict {
-                        package: dep.clone(),
+                        package: dep,
                         first: existing.canonical_root.clone(),
                         second: canonical_root,
                     });
                 }
-                if self.order.contains(dep) {
-                    continue;
-                }
             } else {
                 let dep_manifest = KayoManifest::load(&dir).map_err(WorkspaceError::Manifest)?;
-                if &dep_manifest.name != dep {
+                if import_ident(&dep_manifest.name) != dep {
                     return Err(WorkspaceError::NameMismatch {
-                        dependency: dep.clone(),
+                        dependency: key.clone(),
+                        expected: expected.to_owned(),
                         found: dep_manifest.name,
                     });
                 }
@@ -439,29 +516,32 @@ impl KayoWorkspace {
                     ResolvedPackage {
                         manifest: dep_manifest,
                         canonical_root,
+                        dependencies: BTreeMap::new(),
                     },
                 );
             }
+            if let Some(pkg) = self.packages.get_mut(id) {
+                pkg.dependencies.insert(import_ident(key), dep.clone());
+            }
+            if self.order.contains(&dep) {
+                continue;
+            }
             stack.push(dep.clone());
-            self.visit(dep, stack)?;
+            self.visit(&dep, stack)?;
             stack.pop();
         }
-        if !self.order.iter().any(|p| p == name) {
-            self.order.push(name.to_owned());
+        if !self.order.iter().any(|p| p == id) {
+            self.order.push(id.to_owned());
         }
         Ok(())
     }
 
-    /// Resolves `dependency` as imported from package `from`.
+    /// Resolves the dependency imported as `ident` from package `from`, returning its package
+    /// identifier and package.
     #[must_use]
-    pub fn dependency_of(&self, from: &str, dependency: &str) -> Option<&ResolvedPackage> {
-        self.packages
-            .get(from)?
-            .manifest
-            .dependencies
-            .contains_key(dependency)
-            .then(|| self.packages.get(dependency))
-            .flatten()
+    pub fn dependency_of(&self, from: &str, ident: &str) -> Option<(&str, &ResolvedPackage)> {
+        let id = self.packages.get(from)?.dependencies.get(ident)?;
+        self.packages.get_key_value(id).map(|(id, pkg)| (id.as_str(), pkg))
     }
 }
 
@@ -499,6 +579,7 @@ mod tests {
         assert_eq!(
             m.dependencies["stdlib"],
             DepSpec {
+                package: None,
                 path: Some(PathBuf::from("../stdlib")),
                 version: Some("0.1.0".to_owned()),
                 rev: None,
@@ -519,6 +600,72 @@ mod tests {
             .is_err(),
             "unknown dependency fields are rejected"
         );
+    }
+
+    #[test]
+    fn dependency_keys_import_as_identifiers_and_reject_collisions() {
+        let parse = |deps: &str| {
+            KayoManifest::parse(
+                &format!("[package]\nname = \"app\"\nentry = \"m.kayo\"\n[dependencies]\n{deps}"),
+                PathBuf::from("/ws/app"),
+            )
+        };
+        let m = parse(
+            "kayo-regex = { path = \"../kayo-regex\" }\n\
+             rx = { package = \"kayo-regex\", path = \"../kayo-regex\" }\n",
+        )
+        .expect("manifest");
+        assert_eq!(m.dependency_key("kayo_regex"), Some("kayo-regex"));
+        assert_eq!(m.dependency_key("kayo-regex"), None);
+        assert_eq!(m.dependency_key("rx"), Some("rx"));
+        assert_eq!(m.dependencies["rx"].package_name("rx"), "kayo-regex");
+        for (deps, want) in [
+            (
+                "foo-bar = { path = \"a\" }\nfoo_bar = { path = \"b\" }\n",
+                "dependencies `foo-bar` and `foo_bar` are both imported as `foo_bar`",
+            ),
+            (
+                "foo_bar = { path = \"a\" }\n\"foo-bar\" = { package = \"x\", path = \"b\" }\n",
+                "dependencies `foo-bar` and `foo_bar` are both imported as `foo_bar`",
+            ),
+            ("\"1x\" = { path = \"a\" }\n", "dependency key `1x` is not importable"),
+            (
+                "y = { package = \"a.b\", path = \"a\" }\n",
+                "dependency `y` names package `a.b`",
+            ),
+        ] {
+            let err = parse(deps).expect_err(deps).to_string();
+            assert!(err.contains(want), "{deps}: {err}");
+        }
+    }
+
+    #[test]
+    fn workspace_keys_packages_by_identifier_and_rejects_spelling_conflicts() {
+        let tmp = std::env::temp_dir().join(format!("kayo-ws-ident-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        write_pkg(
+            &tmp.join("app"),
+            "app",
+            &[("left", "../left"), ("foo-bar", "../foo-bar")],
+        );
+        write_pkg(&tmp.join("left"), "left", &[("foo_bar", "../foo-bar")]);
+        write_pkg(&tmp.join("foo-bar"), "foo-bar", &[]);
+        let ws = KayoWorkspace::load(KayoManifest::load(&tmp.join("app")).expect("app"))
+            .expect("one package under both spellings");
+        assert_eq!(ws.order, ["foo_bar", "left", "app"]);
+        assert_eq!(
+            ws.dependency_of("left", "foo_bar").map(|(id, p)| (id, p.manifest.name.as_str())),
+            Some(("foo_bar", "foo-bar"))
+        );
+        write_pkg(&tmp.join("foo_bar"), "foo_bar", &[]);
+        write_pkg(&tmp.join("left"), "left", &[("foo_bar", "../foo_bar")]);
+        let err = KayoWorkspace::load(KayoManifest::load(&tmp.join("app")).expect("app"))
+            .expect_err("two packages share the identifier `foo_bar`");
+        assert!(
+            matches!(&err, WorkspaceError::Conflict { package, .. } if package == "foo_bar"),
+            "{err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -87,14 +87,14 @@ pub fn elaborate_spec(source: &str) -> Result<CoreProgram, LangError> {
 /// Returns [`LangError`] on filesystem, parse, or static validation failure.
 pub fn load_and_elaborate_with_overrides(
     entry: &Path,
-    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    overrides: &Overrides,
 ) -> Result<(Program, CoreProgram), LangError> {
     load_and_elaborate_with_options(entry, overrides, true)
 }
 
 fn load_and_elaborate_with_options(
     entry: &Path,
-    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    overrides: &Overrides,
     build_smt_plan: bool,
 ) -> Result<(Program, CoreProgram), LangError> {
     let (program, loaded_sources) = load_program_and_sources(entry, overrides)?;
@@ -118,7 +118,11 @@ fn diagnostic_name(program: &Program, source: &str, canonical: &str) -> String {
     program
         .modules
         .iter()
-        .find(|m| m.exports.iter().any(|(_, n)| n == canonical) || {
+        .find(|m| {
+            m.exports
+                .iter()
+                .any(|k| k.1 == canonical && !m.reexports.contains_key(k))
+        } || {
             program
                 .items
                 .get(m.items.clone())
@@ -168,55 +172,111 @@ pub fn load_program_with_imports(entry: &Path) -> Result<Program, LangError> {
     load_program_with_overrides(entry, &std::collections::BTreeMap::new())
 }
 
-/// Same as [`load_program_with_imports`], substituting in-memory source text for any path whose
-/// canonical path or filename matches an entry in `overrides` (used by `MUTATIONS.toml` patching).
+/// Same as [`load_program_with_imports`], substituting in-memory source text for any module whose
+/// full or canonical path matches an entry in `overrides`, or whose bare filename does for a root
+/// package module and whose `pkg/module.kayo` path does for a dependency module (used by
+/// `MUTATIONS.toml` patching).
 ///
 /// # Errors
 ///
 /// Returns [`LangError`] on filesystem or parse failure.
 pub fn load_program_with_overrides(
     entry: &Path,
-    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    overrides: &Overrides,
 ) -> Result<Program, LangError> {
     let (program, _) = load_program_and_sources(entry, overrides)?;
     Ok(program)
 }
 
-/// Parses the root module's direct imports in parallel, keyed by canonical path.
+type Overrides = std::collections::BTreeMap<std::path::PathBuf, String>;
+type Preparsed =
+    std::collections::HashMap<std::path::PathBuf, (String, Result<Program, LangError>)>;
+
+/// Module id and source path of `import [package::]module` written in loader module `importer`
+/// (whose own source directory is `base_dir`), with the package identifier of `package`.
+fn import_target(
+    importer: &str,
+    package: Option<&str>,
+    module: &str,
+    base_dir: &Path,
+    packages: &mut PackageLoader,
+    span: Span,
+) -> Result<(String, Option<String>, std::path::PathBuf), LangError> {
+    match package {
+        Some(alias) => {
+            let (pkg_id, dir) = packages.module_dir(importer, alias, span)?;
+            let id = resolve::qualified_module_id(importer, Some(&pkg_id), module);
+            Ok((id, Some(pkg_id), dir.join(format!("{module}.kayo"))))
+        }
+        None => Ok((
+            resolve::qualified_module_id(importer, None, module),
+            None,
+            base_dir.join(format!("{module}.kayo")),
+        )),
+    }
+}
+
+/// Override key matched after the full and canonical source path: the bare filename of a root
+/// package module, the package-qualified `pkg/module.kayo` path of a dependency module.
+fn override_key(module_id: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{}.kayo", module_id.replace("::", "/")))
+}
+
+/// Parses the root module's direct imports (local and package) in parallel, keyed by canonical
+/// path. Unresolvable imports are skipped and refused by [`collect_imports`].
 fn preparse_imports(
     root: &Program,
+    root_id: &str,
     base_dir: &Path,
     root_canon: &Path,
-    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
-) -> std::collections::HashMap<std::path::PathBuf, (String, Result<Program, LangError>)> {
-    let mut preparsed: std::collections::HashMap<
-        std::path::PathBuf,
-        (String, Result<Program, LangError>),
-    > = std::collections::HashMap::new();
+    overrides: &Overrides,
+    packages: &mut PackageLoader,
+) -> Preparsed {
+    let mut preparsed = Preparsed::new();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut to_preparse: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+        let mut to_preparse: Vec<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> =
+            Vec::new();
         let mut seen_pre = BTreeSet::new();
         for item in &root.items {
-            if let TopItem::Import { package: None, module, .. } = item {
-                let mod_path = base_dir.join(format!("{module}.kayo"));
-                let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
-                if canon != *root_canon
-                    && seen_pre.insert(canon.clone())
-                    && (mod_path.is_file()
-                        || overrides.contains_key(&mod_path)
-                        || overrides.contains_key(&canon))
-                {
-                    to_preparse.push((canon, mod_path));
-                }
+            let (package, module, span) = match item {
+                TopItem::Import {
+                    package,
+                    module,
+                    span,
+                    ..
+                } => (package, module, span),
+                TopItem::UseLawGroup(u) => (&u.package, &u.module, &u.span),
+                _ => continue,
+            };
+            let Ok((target_id, _, mod_path)) = import_target(
+                root_id,
+                package.as_deref(),
+                module,
+                base_dir,
+                packages,
+                *span,
+            ) else {
+                continue;
+            };
+            let key = override_key(&target_id);
+            let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
+            if canon != *root_canon
+                && seen_pre.insert(canon.clone())
+                && (mod_path.is_file()
+                    || overrides.contains_key(&mod_path)
+                    || overrides.contains_key(&canon)
+                    || overrides.contains_key(&key))
+            {
+                to_preparse.push((canon, mod_path, key));
             }
         }
         if to_preparse.len() >= 2 {
             let parsed_chunks = kayo_par::map_chunks(&to_preparse, 2, 4, |chunk| {
                 chunk
                     .iter()
-                    .filter_map(|(canon, mod_path)| {
-                        let src = read_kayo_with_overrides(mod_path, overrides).ok()?;
+                    .filter_map(|(canon, mod_path, key)| {
+                        let src = read_kayo_with_overrides(mod_path, key, overrides).ok()?;
                         let res = parse_program(&src);
                         Some((canon.clone(), src, res))
                     })
@@ -227,12 +287,14 @@ fn preparse_imports(
             }
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (root, root_id, base_dir, root_canon, overrides, packages);
     preparsed
 }
 
 fn load_program_and_sources(
     entry: &Path,
-    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    overrides: &Overrides,
 ) -> Result<(Program, Vec<LoadedSource>), LangError> {
     let mut visited = BTreeSet::new();
     let mut visiting = BTreeSet::new();
@@ -240,9 +302,15 @@ fn load_program_and_sources(
     let mut modules = Vec::new();
     let mut loaded_sources: Vec<LoadedSource> = Vec::new();
     let base_dir = entry.parent().unwrap_or_else(|| Path::new("."));
-    let src = read_kayo_with_overrides(entry, overrides)?;
+    let root_rel = entry
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main.kayo")
+        .to_owned();
+    let src = read_kayo_with_overrides(entry, Path::new(&root_rel), overrides)?;
     let entry_display = entry.display().to_string();
-    let root = parse_program(&src).map_err(|e| e.with_source(entry_display.clone(), src.clone()))?;
+    let mut root =
+        parse_program(&src).map_err(|e| e.with_source(entry_display.clone(), src.clone()))?;
     let root_id = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_owned();
     loaded_sources.push(LoadedSource {
         module: root_id.clone(),
@@ -251,10 +319,17 @@ fn load_program_and_sources(
     });
     let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
     visiting.insert(root_canon.clone());
-    let mut preparsed = preparse_imports(&root, base_dir, &root_canon, overrides);
     let mut packages = PackageLoader::new(entry);
-    let root_imports = collect_imports(
+    let mut preparsed = preparse_imports(
         &root,
+        &root_id,
+        base_dir,
+        &root_canon,
+        overrides,
+        &mut packages,
+    );
+    let root_imports = collect_imports(
+        &mut root,
         &root_id,
         &entry_display,
         &src,
@@ -270,19 +345,8 @@ fn load_program_and_sources(
     )?;
     visiting.remove(&root_canon);
     visited.insert(root_canon);
-    let root_rel = entry
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("main.kayo")
-        .to_owned();
     let items = resolve::merge(root.items, &mut merged_items);
-    modules.push(ModuleInfo {
-        id: root_id,
-        rel_path: root_rel,
-        imports: root_imports,
-        items,
-        exports: root.pub_decls,
-    });
+    modules.push(root_imports.into_module(root_id, root_rel, items, root.pub_decls));
     let mut tests = root.tests;
     let mut decl_modules = qualify::qualify(&mut merged_items, &mut tests, &mut modules)
         .map_err(|e| match loaded_sources.iter().find(|s| s.module == e.module) {
@@ -308,9 +372,12 @@ fn load_program_and_sources(
     ))
 }
 
+/// Source text of `path`: the override keyed by its full path, by its canonical path, or by
+/// `key` ([`override_key`]), else the file on disk.
 fn read_kayo_with_overrides(
     path: &Path,
-    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    key: &Path,
+    overrides: &Overrides,
 ) -> Result<String, LangError> {
     if let Some(s) = overrides.get(path) {
         return Ok(s.clone());
@@ -320,9 +387,7 @@ fn read_kayo_with_overrides(
     {
         return Ok(s.clone());
     }
-    if let Some(fname) = path.file_name()
-        && let Some(s) = overrides.get(Path::new(fname))
-    {
+    if let Some(s) = overrides.get(key) {
         return Ok(s.clone());
     }
     std::fs::read_to_string(path).map_err(|e| LangError::Io {
@@ -331,12 +396,61 @@ fn read_kayo_with_overrides(
     })
 }
 
+/// Source and parse of the module at `path`, reusing its [`preparse_imports`] result if any.
+fn parse_module(
+    preparsed: Option<(String, Result<Program, LangError>)>,
+    path: &Path,
+    key: &Path,
+    overrides: &Overrides,
+) -> Result<(String, Program), LangError> {
+    let (src, parsed) = if let Some(found) = preparsed {
+        found
+    } else {
+        let src = read_kayo_with_overrides(path, key, overrides)?;
+        let parsed = parse_program(&src);
+        (src, parsed)
+    };
+    match parsed {
+        Ok(program) => Ok((src, program)),
+        Err(e) => Err(e.with_source(path.display().to_string(), src)),
+    }
+}
+
+/// Direct imports of one module and the exports its `pub import`s re-export.
+struct ModuleImports {
+    /// Directly imported module identifiers in declaration order.
+    direct: Vec<String>,
+    /// Re-exported keys to the module declaring each.
+    reexports: std::collections::BTreeMap<ast::DeclKey, String>,
+}
+
+impl ModuleImports {
+    /// Module `id` whose `pub` declarations are `pub_decls` and whose imports are `self`.
+    fn into_module(
+        self,
+        id: String,
+        rel_path: String,
+        items: std::ops::Range<usize>,
+        mut pub_decls: BTreeSet<ast::DeclKey>,
+    ) -> ModuleInfo {
+        pub_decls.extend(self.reexports.keys().cloned());
+        ModuleInfo {
+            id,
+            rel_path,
+            imports: self.direct,
+            items,
+            exports: pub_decls,
+            reexports: self.reexports,
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "recursive module loader tracks DAG traversal and provenance tables"
 )]
 fn collect_imports(
-    program: &Program,
+    program: &mut Program,
     current_id: &str,
     current_path: &str,
     current_src: &str,
@@ -346,100 +460,141 @@ fn collect_imports(
     out_items: &mut Vec<TopItem>,
     out_modules: &mut Vec<ModuleInfo>,
     loaded_sources: &mut Vec<LoadedSource>,
-    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
-    preparsed: &mut std::collections::HashMap<
-        std::path::PathBuf,
-        (String, Result<Program, LangError>),
-    >,
+    overrides: &Overrides,
+    preparsed: &mut Preparsed,
     packages: &mut PackageLoader,
-) -> Result<Vec<String>, LangError> {
+) -> Result<ModuleImports, LangError> {
     let mut direct_imports = Vec::new();
-    for item in &program.items {
+    let mut reexports = std::collections::BTreeMap::new();
+    let declared: BTreeSet<String> = program
+        .items
+        .iter()
+        .filter_map(resolve::decl_key)
+        .map(|(_, n)| n)
+        .collect();
+    for item in &mut program.items {
         // `use law_group [pkg::]mod::G@"v";` loads `mod` like an import but binds no names.
-        let (package, module, names, span) = match item {
+        let (package, module, names, is_pub, span) = match item {
             TopItem::Import {
+                is_pub,
                 package,
                 module,
                 names,
                 span,
-            } => (package, module, Some(names), span),
-            TopItem::UseLawGroup(u) => (&u.package, &u.module, None, &u.span),
+            } => (package, module.as_str(), Some(&*names), *is_pub, *span),
+            TopItem::UseLawGroup(u) => (&mut u.package, u.module.as_str(), None, false, u.span),
             _ => continue,
         };
+        let (target_id, pkg_id, mod_path) = import_target(
+            current_id,
+            package.as_deref(),
+            module,
+            base_dir,
+            packages,
+            span,
+        )
+        .map_err(|e| e.with_source(current_path, current_src))?;
+        if pkg_id.is_some() && *package != pkg_id {
+            *package = pkg_id;
+        }
+        if !direct_imports.contains(&target_id) {
+            direct_imports.push(target_id.clone());
+        }
+        let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
+        if visiting.contains(&canon) {
+            return Err(LangError::refusal(
+                "import-cycle",
+                span,
+                format!("circular module import involving `{module}`"),
+            )
+            .with_source(current_path, current_src));
+        }
+        if !visited.contains(&canon) {
+            visiting.insert(canon.clone());
+            let mod_display = mod_path.display().to_string();
+            let rel_path = override_key(&target_id);
+            let (src, mut sub) =
+                parse_module(preparsed.remove(&canon), &mod_path, &rel_path, overrides)?;
+            loaded_sources.push(LoadedSource {
+                module: target_id.clone(),
+                path: mod_display.clone(),
+                text: src.clone(),
+            });
+            let sub_dir = mod_path.parent().unwrap_or(base_dir);
+            let sub_imports = collect_imports(
+                &mut sub,
+                &target_id,
+                &mod_display,
+                &src,
+                sub_dir,
+                visiting,
+                visited,
+                out_items,
+                out_modules,
+                loaded_sources,
+                overrides,
+                preparsed,
+                packages,
+            )?;
+            visiting.remove(&canon);
+            visited.insert(canon);
+            let items = resolve::merge(sub.items, out_items);
+            out_modules.push(sub_imports.into_module(
+                target_id.clone(),
+                rel_path.to_string_lossy().into_owned(),
+                items,
+                sub.pub_decls,
+            ));
+        }
+        if let Some(names) = names
+            && let Some(target) = out_modules.iter().find(|m| m.id == target_id)
         {
-            let target_id = resolve::qualified_module_id(current_id, package.as_deref(), module);
-            if !direct_imports.contains(&target_id) {
-                direct_imports.push(target_id.clone());
-            }
-            let mod_path = match package {
-                Some(pkg) => packages
-                    .module_dir(current_id, pkg, *span)
-                    .map_err(|e| e.with_source(current_path, current_src))?
-                    .join(format!("{module}.kayo")),
-                None => base_dir.join(format!("{module}.kayo")),
-            };
-            let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
-            if visiting.contains(&canon) {
-                return Err(LangError::refusal(
-                    "import-cycle",
-                    *span,
-                    format!("circular module import involving `{module}`"),
-                )
-                .with_source(current_path, current_src));
-            }
-            if !visited.contains(&canon) {
-                visiting.insert(canon.clone());
-                let mod_display = mod_path.display().to_string();
-                let (src, sub) = if let Some((src, parsed)) = preparsed.remove(&canon) {
-                    let sub = parsed.map_err(|e| e.with_source(mod_display.clone(), src.clone()))?;
-                    (src, sub)
-                } else {
-                    let src = read_kayo_with_overrides(&mod_path, overrides)?;
-                    let sub = parse_program(&src)
-                        .map_err(|e| e.with_source(mod_display.clone(), src.clone()))?;
-                    (src, sub)
-                };
-                loaded_sources.push(LoadedSource {
-                    module: target_id.clone(),
-                    path: mod_display.clone(),
-                    text: src.clone(),
-                });
-                let sub_dir = mod_path.parent().unwrap_or(base_dir);
-                let sub_imports = collect_imports(
-                    &sub,
-                    &target_id,
-                    &mod_display,
-                    &src,
-                    sub_dir,
-                    visiting,
-                    visited,
-                    out_items,
-                    out_modules,
-                    loaded_sources,
-                    overrides,
-                    preparsed,
-                    packages,
-                )?;
-                visiting.remove(&canon);
-                visited.insert(canon);
-                let items = resolve::merge(sub.items, out_items);
-                out_modules.push(ModuleInfo {
-                    rel_path: format!("{}.kayo", target_id.replace("::", "/")),
-                    id: target_id.clone(),
-                    imports: sub_imports,
-                    items,
-                    exports: sub.pub_decls,
-                });
-            }
-            if let Some(names) = names
-                && let Some(target) = out_modules.iter().find(|m| m.id == target_id)
-            {
-                resolve::check_import(target, names, *span)
-                    .map_err(|e| e.with_source(current_path, current_src))?;
-            }
+            resolve::check_import(target, names, span)
+                .and_then(|()| {
+                    if is_pub {
+                        reexport(target, names, current_id, &declared, span, &mut reexports)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|e| e.with_source(current_path, current_src))?;
         }
     }
-    Ok(direct_imports)
+    Ok(ModuleImports {
+        direct: direct_imports,
+        reexports,
+    })
+}
+
+/// Records the exports of `target` named by `pub import target::{names};` in module `current_id`
+/// as re-exports, each to the module declaring it.
+fn reexport(
+    target: &ModuleInfo,
+    names: &[String],
+    current_id: &str,
+    declared: &BTreeSet<String>,
+    span: Span,
+    reexports: &mut std::collections::BTreeMap<ast::DeclKey, String>,
+) -> Result<(), LangError> {
+    for key in target.exports.iter().filter(|(_, n)| names.contains(n)) {
+        if declared.contains(&key.1) {
+            return Err(LangError::refusal(
+                "duplicate-declaration",
+                span,
+                format!(
+                    "module `{current_id}` declares `{}` and cannot also re-export `{}::{}`",
+                    key.1, target.id, key.1
+                ),
+            ));
+        }
+        let origin = target
+            .reexports
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| target.id.clone());
+        reexports.insert(key.clone(), origin);
+    }
+    Ok(())
 }
 
 /// Lazily resolved package graph for `import pkg::mod::{..}` items, located from the entry file's
@@ -516,13 +671,14 @@ impl PackageLoader {
         out
     }
 
-    /// Module directory of dependency `pkg` as imported from loader module `importer`.
+    /// Package identifier and module directory of the dependency imported as `pkg` from loader
+    /// module `importer`.
     fn module_dir(
         &mut self,
         importer: &str,
         pkg: &str,
         span: Span,
-    ) -> Result<std::path::PathBuf, LangError> {
+    ) -> Result<(String, std::path::PathBuf), LangError> {
         let ws = self.workspace(span)?;
         let (importer_pkg, _) = core_hash::QualKey::split_module_id(importer);
         let importer_pkg = if importer_pkg.is_empty() {
@@ -531,7 +687,7 @@ impl PackageLoader {
             importer_pkg
         };
         ws.dependency_of(importer_pkg, pkg)
-            .map(|dep| dep.manifest.module_dir())
+            .map(|(id, dep)| (id.to_owned(), dep.manifest.module_dir()))
             .ok_or_else(|| LangError::Io {
                 context: format!("kayo.toml [dependencies] of `{importer_pkg}`"),
                 detail: format!("package `{pkg}` is not a declared dependency"),
@@ -579,4 +735,246 @@ pub fn elaborate_project_or_path_for_check(input: &Path) -> Result<CoreProgram, 
     let (_, core) =
         load_and_elaborate_with_options(&entry, &std::collections::BTreeMap::new(), false)?;
     Ok(core)
+}
+
+#[cfg(test)]
+mod package_tests {
+    use super::resolve::fixtures::TempWorkspace;
+    use super::{LangError, Program, load_and_elaborate_with_overrides, load_program_with_overrides};
+    use crate::lang::ast::TopItem;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    fn load(entry: &Path) -> Result<Program, LangError> {
+        load_and_elaborate_with_overrides(entry, &BTreeMap::new()).map(|(p, _)| p)
+    }
+
+    fn kayo_regex_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-regex")
+    }
+
+    fn app(ws: &TempWorkspace, deps: &str, main: &str) -> PathBuf {
+        ws.write(
+            "app/kayo.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n\
+                 [dependencies]\n{deps}"
+            ),
+        );
+        ws.write("app/main.kayo", main)
+    }
+
+    fn lib(ws: &TempWorkspace, name: &str, modules: &[(&str, &str)]) {
+        ws.write(
+            &format!("{name}/kayo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nentry = \"src/main.kayo\"\n"),
+        );
+        for (module, src) in modules {
+            ws.write(&format!("{name}/src/{module}.kayo"), src);
+        }
+    }
+
+    fn fn_names(program: &Program) -> Vec<&str> {
+        program
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                TopItem::Fn(f) => Some(f.name.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `CHECKED` refuses at elaboration unless `cond` holds.
+    fn checked(cond: &str) -> String {
+        format!("const CHECKED: U8 = if {cond} {{ 1 }} else {{ unconstrained<U8>() }};\n")
+    }
+
+    #[test]
+    fn kebab_case_dependency_imports_and_evaluates_the_real_kayo_regex() {
+        let ws = TempWorkspace::new("kebab-regex");
+        let path = kayo_regex_dir().display().to_string();
+        let valid = "re_is_valid_token_regex(\"[a-z]+\") && !re_is_valid_token_regex(\"(\")";
+        let main = |cond: &str| {
+            format!(
+                "import kayo_regex::regex::{{re_is_valid_token_regex}};\n\
+                 import kayo_regex::ast::{{Re}};\n{}\
+                 pub fn valid(p: Str) -> Bool {{ re_is_valid_token_regex(p) }}\n",
+                checked(cond)
+            )
+        };
+        let entry = app(&ws, &format!("kayo-regex = {{ path = \"{path}\" }}\n"), &main(valid));
+        let program = load(&entry).expect("kayo-regex imports as kayo_regex");
+        assert!(program.modules.iter().any(|m| m.id == "kayo_regex::regex"));
+        assert_eq!(
+            program.decl_modules.package("kayo_regex").map(|p| p.name.as_str()),
+            Some("kayo-regex")
+        );
+        let entry = app(
+            &ws,
+            &format!("kayo-regex = {{ path = \"{path}\" }}\n"),
+            &main(&format!("!({valid})")),
+        );
+        let err = load(&entry).expect_err("the constant evaluates the imported function");
+        assert_eq!(err.refusal_code(), Some("const-eval-refused"), "{err}");
+
+        let entry = app(
+            &ws,
+            &format!("rx = {{ package = \"kayo-regex\", path = \"{path}\" }}\n"),
+            &main(valid).replace("kayo_regex::", "rx::"),
+        );
+        let program = load(&entry).expect("renamed dependency");
+        assert!(
+            program.modules.iter().any(|m| m.id == "kayo_regex::regex"),
+            "a renamed dependency keeps its package identity"
+        );
+        let entry = app(
+            &ws,
+            &format!("rx = {{ package = \"kayo-regex\", path = \"{path}\" }}\n"),
+            &main(valid),
+        );
+        let err = load(&entry).expect_err("a renamed dependency is imported by its key only");
+        assert!(err.to_string().contains("not a declared dependency"), "{err}");
+        let entry = app(
+            &ws,
+            &format!("rx = {{ package = \"kayo-lexer\", path = \"{path}\" }}\n"),
+            &main(valid).replace("kayo_regex::", "rx::"),
+        );
+        let err = load(&entry).expect_err("package name mismatch");
+        assert!(
+            err.to_string()
+                .contains("names package `kayo-lexer` but resolves to package `kayo-regex`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn bare_filename_overrides_only_root_package_modules() {
+        let ws = TempWorkspace::new("override-scope");
+        lib(
+            &ws,
+            "lib",
+            &[
+                ("main", "pub fn lib_main() -> U8 { 0 }\n"),
+                ("ast", "pub fn lib_ast() -> U8 { 7 }\n"),
+            ],
+        );
+        ws.write("app/ast.kayo", "pub fn root_ast() -> U8 { 1 }\n");
+        let entry = app(
+            &ws,
+            "lib = { path = \"../lib\" }\n",
+            "import ast::{root_ast};\nimport lib::ast::{lib_ast};\n\
+             pub fn f() -> U8 { root_ast() + lib_ast() }\n",
+        );
+        let overrides = BTreeMap::from([(
+            PathBuf::from("ast.kayo"),
+            "pub fn root_ast() -> U8 { 2 }\npub fn root_overridden() -> U8 { 3 }\n".to_owned(),
+        )]);
+        let program = load_program_with_overrides(&entry, &overrides).expect("loads");
+        let names = fn_names(&program);
+        assert!(names.contains(&"root_overridden"), "{names:?}");
+        assert!(
+            names.contains(&"lib_ast"),
+            "the dependency's ast.kayo is untouched: {names:?}"
+        );
+        load_and_elaborate_with_overrides(&entry, &overrides).expect("elaborates");
+
+        let overrides = BTreeMap::from([(
+            PathBuf::from("lib/ast.kayo"),
+            "pub fn lib_ast() -> U8 { 8 }\npub fn lib_overridden() -> U8 { 9 }\n".to_owned(),
+        )]);
+        let names = fn_names(&load_program_with_overrides(&entry, &overrides).expect("loads"))
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert!(names.iter().any(|n| n == "lib_overridden"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "root_overridden"), "{names:?}");
+    }
+
+    #[test]
+    fn pub_import_reexports_through_intra_package_facades() {
+        let ws = TempWorkspace::new("pub-import");
+        ws.write(
+            "sub.kayo",
+            "pub fn foo() -> U8 { 1 }\nfn hidden() -> U8 { 2 }\npub struct S { n: U8 }\n",
+        );
+        ws.write(
+            "other.kayo",
+            "pub fn foo() -> U8 { 9 }\npub fn other_val() -> U8 { foo() }\n",
+        );
+        ws.write("facade.kayo", "pub import sub::{foo, S};\npub fn twice() -> U8 { foo() + foo() }\n");
+        ws.write("outer.kayo", "pub import facade::{foo};\n");
+        let main = |imports: &str| {
+            format!(
+                "{imports}\nimport other::{{other_val}};\n{}\
+                 pub fn f() -> U8 {{ let s = new S {{ n: 1 }}; s.n + foo() }}\n",
+                checked("foo() == 1 && other_val() == 9 && twice() == 2")
+            )
+        };
+        let entry = ws.write(
+            "main.kayo",
+            &main("import facade::{foo, S, twice};"),
+        );
+        let program = load(&entry).expect("facade re-exports");
+        let facade = program.modules.iter().find(|m| m.id == "facade").expect("facade");
+        assert_eq!(
+            facade.reexports.values().collect::<Vec<_>>(),
+            ["sub", "sub"],
+            "{:?}",
+            facade.reexports
+        );
+        let entry = ws.write(
+            "main.kayo",
+            &main("import outer::{foo};\nimport sub::{S};\nimport facade::{twice};"),
+        );
+        load(&entry).expect("re-exports chain");
+
+        for (facade, code) in [
+            ("pub import sub::{hidden};\n", "private-import"),
+            ("pub fn foo() -> U8 { 3 }\npub import sub::{foo};\n", "duplicate-declaration"),
+        ] {
+            ws.write("facade.kayo", facade);
+            let entry = ws.write("main.kayo", "import facade::{foo};\n");
+            let err = load(&entry).expect_err(facade);
+            assert_eq!(err.refusal_code(), Some(code), "{facade}: {err}");
+        }
+        ws.write("facade.kayo", "import sub::{foo};\npub fn g() -> U8 { foo() }\n");
+        let entry = ws.write("main.kayo", "import facade::{foo};\n");
+        let err = load(&entry).expect_err("a plain import is not re-exported");
+        assert_eq!(err.refusal_code(), Some("private-import"), "{err}");
+    }
+
+    #[test]
+    fn pub_import_reexports_across_packages() {
+        let ws = TempWorkspace::new("pub-import-pkg");
+        lib(
+            &ws,
+            "my-lib",
+            &[
+                ("main", "pub import imp::{lib_fn, Cfg};\n"),
+                ("imp", "pub struct Cfg { k: U8 }\npub fn lib_fn(c: Cfg) -> U8 { c.k }\nfn private_fn() -> U8 { 0 }\n"),
+            ],
+        );
+        ws.write("app/facade.kayo", "pub import my_lib::imp::{lib_fn};\n");
+        let entry = app(
+            &ws,
+            "my-lib = { path = \"../my-lib\" }\n",
+            &format!(
+                "import my_lib::main::{{lib_fn, Cfg}};\n{}",
+                checked("lib_fn(new Cfg { k: 4 }) == 4")
+            ),
+        );
+        load(&entry).expect("the dependency's facade module re-exports");
+        let entry = app(
+            &ws,
+            "my-lib = { path = \"../my-lib\" }\n",
+            "import facade::{lib_fn};\nimport my_lib::main::{Cfg};\n\
+             pub fn f() -> U8 { lib_fn(new Cfg { k: 1 }) }\n",
+        );
+        load(&entry).expect("a root facade re-exports a dependency item");
+        ws.write("app/facade.kayo", "pub import my_lib::imp::{private_fn};\n");
+        let entry = app(&ws, "my-lib = { path = \"../my-lib\" }\n", "import facade::{private_fn};\n");
+        let err = load(&entry).expect_err("private");
+        assert_eq!(err.refusal_code(), Some("private-import"), "{err}");
+    }
 }

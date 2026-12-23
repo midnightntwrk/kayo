@@ -99,8 +99,15 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "import" Ident(m) ids:KOptImportList ";" <-> KTopItem::Import(m, ids);
         "import" Ident(p) "::" Ident(m) ids:KOptImportList ";" <-> KTopItem::ImportPkg(p, m, ids);
         "use" "law_group" path:{Ident "::"}+ "@" StrLit(v) ";" <-> KTopItem::UseLawGroup(path, v);
+        "pub" d:KPubImport <-> KTopItem::Pub(d);
         "pub" d:KPubDecl <-> KTopItem::Pub(d);
         d:KPubDecl <-> d;
+    }
+
+    // `pub import` re-exports the names it imports from the importing module.
+    KPubImport -> KTopItem {
+        "import" Ident(m) ids:KOptImportList ";" <-> KTopItem::Import(m, ids);
+        "import" Ident(p) "::" Ident(m) ids:KOptImportList ";" <-> KTopItem::ImportPkg(p, m, ids);
     }
 
     KOptImportList -> KIdList {

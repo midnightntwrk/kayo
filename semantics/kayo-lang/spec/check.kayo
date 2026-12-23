@@ -26,6 +26,7 @@ import ast::{
     KHandleArm,
     KHookBind,
     KHookItem,
+    KIdList,
     KLawBody,
     KLawDecl,
     KListElem,
@@ -6194,31 +6195,100 @@ fn program_items(prog: KProgram) -> List<KTopItem> {
     }
 }
 
+// Names the `pub import`s of `items` re-export.
+fn reexported_names(items: List<KTopItem>) -> List<Str> {
+    List::fold(items, [], |acc, it| match it {
+        KTopItem::Pub(KTopItem::Import(_, ids)) => List::concat(acc, id_list_vec(ids)),
+        _ => acc,
+    })
+}
+
+// A module exports its `pub` items and the names its `pub import`s re-export.
 fn module_pub_names(name: Str, mods: List<(Str, KProgram)>) -> Option<List<Str>> {
     match mods {
         [] => Option::None,
         [(m, prog), rest @ ..] => if m == name {
-            Option::Some(pub_names(program_items(prog)))
+            Option::Some(List::concat(pub_names(program_items(prog)), reexported_names(program_items(prog))))
         } else {
             module_pub_names(name, rest)
         },
     }
 }
 
-// Only `pub` items are importable: a module without `pub` items exports nothing.
+// Only exported items are importable, and only `pub` items or re-exports are re-exportable: a
+// module without `pub` items or re-exports exports nothing.
 fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
-    match items {
-        [] => Result::Ok(()),
-        [KTopItem::Import(m, ids), rest @ ..] => match module_pub_names(m, mods) {
-            Option::Some(pubs) => if !all_listed(id_list_vec(ids), pubs) {
-                Result::Err("private-import")
-            } else {
-                check_imports_visible(rest, mods)
+    List::fold(items, Result::Ok(()), |prev, it| {
+        let _ = prev?;
+        match it {
+            KTopItem::Import(m, ids) | KTopItem::Pub(KTopItem::Import(m, ids)) => match module_pub_names(m, mods) {
+                Option::Some(pubs) => if all_listed(id_list_vec(ids), pubs) {
+                    Result::Ok(())
+                } else {
+                    Result::Err("private-import")
+                },
+                Option::None => Result::Ok(()),
             },
-            Option::None => check_imports_visible(rest, mods),
+            _ => Result::Ok(()),
+        }
+    })
+}
+
+// Module the `pub import`s of `items` re-export `n` from.
+fn reexport_source(items: List<KTopItem>, n: Str) -> Option<Str> {
+    List::fold(items, Option::None, |found, it| match found {
+        Option::Some(_) => found,
+        Option::None => match it {
+            KTopItem::Pub(KTopItem::Import(m, ids)) => if list_contains_str(id_list_vec(ids), n) {
+                Option::Some(m)
+            } else {
+                Option::None
+            },
+            _ => Option::None,
         },
-        [_, rest @ ..] => check_imports_visible(rest, mods),
+    })
+}
+
+// Module declaring the export `n` of module `m`, following at most `List::len(fuel)` re-exports.
+fn export_origin(m: Str, n: Str, mods: List<(Str, KProgram)>, fuel: List<(Str, KProgram)>) -> Str {
+    match fuel {
+        [] => m,
+        [_, rest @ ..] => {
+            let items = module_items(m, mods);
+            if list_contains_str(pub_names(items), n) {
+                m
+            } else {
+                match reexport_source(items, n) {
+                    Option::Some(src) => export_origin(src, n, mods, rest),
+                    Option::None => m,
+                }
+            }
+        },
     }
+}
+
+// `[pub] import m::{..}` importing every name from the module declaring it.
+fn resolve_import(it: KTopItem, mods: List<(Str, KProgram)>) -> List<KTopItem> {
+    match it {
+        KTopItem::Import(m, ids) | KTopItem::Pub(KTopItem::Import(m, ids)) => {
+            let names = id_list_vec(ids);
+            if List::fold(names, true, |all, n| all && export_origin(m, n, mods, mods) == m) {
+                [KTopItem::Import(m, ids)]
+            } else {
+                List::map(names, |n| KTopItem::Import(export_origin(m, n, mods, mods), KIdList::Single(n)))
+            }
+        },
+        KTopItem::Pub(KTopItem::ImportPkg(p, m, ids)) => [KTopItem::ImportPkg(p, m, ids)],
+        _ => [it],
+    }
+}
+
+// Modules with `pub import` re-exports resolved: a re-exporting module binds the names it
+// re-exports like a plain `import`, and every import names the module declaring each name.
+fn resolve_reexports(mods: List<(Str, KProgram)>) -> List<(Str, KProgram)> {
+    List::map(mods, |m| match m.1 {
+        KProgram::Program(items, tests) => (m.0, KProgram::Program(List::fold(items, [], |acc, it| List::concat(acc, resolve_import(it, mods))), tests)),
+    })
 }
 
 fn private_keys(it: KTopItem) -> List<Str> {
@@ -6367,8 +6437,17 @@ fn check_scope_slots(name: Str, items: List<KTopItem>, mods: List<(Str, KProgram
     Result::Ok(())
 }
 
+// Imports and re-exports name exported items; re-exports are then resolved to the declaring module.
+pub fn check_module_imports(srcs: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    let _ = List::fold(srcs, Result::Ok(()), |prev, m| {
+        let _ = prev?;
+        check_imports_visible(program_items(m.1), srcs)
+    })?;
+    check_resolved_modules(resolve_reexports(srcs))
+}
+
 // Names are unique per `(module, class)`: two modules may declare the same name.
-pub fn check_module_imports(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+fn check_resolved_modules(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     let decls = v2_module_decls(mods);
     let _ = List::fold(decls, Result::Ok(()), |prev, m| {
         let _ = prev?;

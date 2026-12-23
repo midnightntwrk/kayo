@@ -263,7 +263,6 @@ fn else_twins_are_named_ordered_and_tagged() {
 
 const SHARED_ABI_SRC: &str = r"
 pub abi StepAbi {
-    rule step();
 }
 
 machine Base : StepAbi {
@@ -296,7 +295,6 @@ machine Plain : StepAbi {
 }
 
 refinement PlainRefinesBase : Plain => Base {
-    observes = { step };
 }
 ";
 
@@ -326,6 +324,18 @@ fn else_twins_belong_to_their_own_machine_under_a_shared_abi() {
     // Plain has no twins, so x = -1 is stuck.
     assert_eq!(eval_program(&core), EvalOutcome::Finished(Val::Bool(true)));
     assert_all_legs_agree(&[case("shared-abi", src)]);
+    // An `abi` rule is implemented by a callable rule, which never reaches an else twin.
+    let callable = SHARED_ABI_SRC
+        .replace("pub abi StepAbi {\n}", "pub abi StepAbi {\n    rule step();\n}")
+        .replace("rule step {", "rule step() {");
+    assert_eq!(
+        refusal_code(&callable).as_deref(),
+        Some("else-on-input-rule")
+    );
+    assert_eq!(
+        refusal_code(&callable.replace(" else { tag => 2; done => true; }", "")),
+        None
+    );
 }
 
 fn refusal_code(src: &str) -> Option<String> {

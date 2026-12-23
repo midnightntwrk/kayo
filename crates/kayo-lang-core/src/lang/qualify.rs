@@ -181,7 +181,13 @@ pub(super) fn qualify(
                         continue;
                     };
                     for n in names {
-                        *n = canonical(t, n);
+                        let origin = modules[t]
+                            .reexports
+                            .iter()
+                            .find(|(k, _)| k.1 == *n)
+                            .and_then(|(_, id)| position(id))
+                            .unwrap_or(t);
+                        *n = canonical(origin, n);
                     }
                 }
                 _ => {}
@@ -191,13 +197,41 @@ pub(super) fn qualify(
             rewriter.tests(tests);
         }
     }
+    canonicalize_exports(modules, &canonical);
+    Ok(owners)
+}
+
+/// Rewrites every export (and re-export) to the canonical name of its declaring module.
+fn canonicalize_exports(modules: &mut [ModuleInfo], canonical: &impl Fn(usize, &str) -> String) {
+    let origins: Vec<BTreeMap<DeclKey, usize>> = (0..modules.len())
+        .map(|idx| {
+            modules[idx]
+                .reexports
+                .keys()
+                .map(|k| (k.clone(), export_origin(modules, idx, k)))
+                .collect()
+        })
+        .collect();
     for (idx, m) in modules.iter_mut().enumerate() {
+        let origin = |key: &DeclKey| origins[idx].get(key).copied().unwrap_or(idx);
         m.exports = std::mem::take(&mut m.exports)
             .into_iter()
-            .map(|(ns, name)| (ns, canonical(idx, &name)))
+            .map(|k| (k.0, canonical(origin(&k), &k.1)))
+            .collect();
+        m.reexports = std::mem::take(&mut m.reexports)
+            .into_iter()
+            .map(|(k, id)| ((k.0, canonical(origin(&k), &k.1)), id))
             .collect();
     }
-    Ok(owners)
+}
+
+/// Module declaring `key`, exported by module `target`: `target` unless it re-exports `key`.
+fn export_origin(modules: &[ModuleInfo], target: usize, key: &DeclKey) -> usize {
+    modules[target]
+        .reexports
+        .get(key)
+        .and_then(|id| modules.iter().position(|m| m.id == *id))
+        .unwrap_or(target)
 }
 
 /// Per module, the source spelling of every declaration that needs an owner-qualified name.
@@ -325,6 +359,7 @@ fn module_scope(
                 module,
                 names,
                 span,
+                ..
             } => {
                 if let Some(target) = find(package.as_deref(), module) {
                     for key in modules[target]
@@ -332,7 +367,7 @@ fn module_scope(
                         .iter()
                         .filter(|(_, n)| names.contains(n))
                     {
-                        import(target, key, *span)?;
+                        import(export_origin(modules, target, key), key, *span)?;
                     }
                 }
             }

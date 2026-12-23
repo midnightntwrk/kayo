@@ -1315,6 +1315,87 @@ fn self_hosted_spec_isolates_module_namespaces_like_rust() {
 }
 
 #[test]
+fn self_hosted_spec_resolves_pub_import_reexports_like_rust() {
+    let sub = "pub fn foo() -> U8 { 1 }\nfn hidden() -> U8 { 2 }\npub struct S { n: U8 }\n";
+    let other = "pub fn foo() -> U8 { 9 }\npub fn other_val() -> U8 { foo() }\n";
+    let facade = "pub import sub::{foo, S};\npub fn twice() -> U8 { foo() + foo() }\n";
+    let use_s = "fn f() -> U8 { let s = new S { n: 1 }; s.n + foo() + twice() }\n";
+    let cases: [(&[(&str, &str)], Option<&str>); 7] = [
+        (
+            &[
+                ("sub", sub),
+                ("facade", facade),
+                ("main", &format!("import facade::{{foo, S, twice}};\n{use_s}")),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("sub", sub),
+                ("other", other),
+                ("facade", facade),
+                ("outer", "pub import facade::{foo, S};\n"),
+                (
+                    "main",
+                    "import outer::{foo, S};\nimport other::{other_val};\n\
+                     fn f() -> U8 { let s = new S { n: other_val() }; s.n + foo() }\n",
+                ),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("sub", sub),
+                ("facade", "pub import sub::{hidden};\n"),
+                ("main", "import facade::{hidden};\n"),
+            ],
+            Some("private-import"),
+        ),
+        (
+            &[
+                ("sub", sub),
+                ("facade", "import sub::{foo};\npub fn g() -> U8 { foo() }\n"),
+                ("main", "import facade::{foo};\n"),
+            ],
+            Some("private-import"),
+        ),
+        (
+            &[
+                ("sub", sub),
+                ("facade", facade),
+                ("main", "import facade::{foo};\nfn foo() -> U8 { 3 }\n"),
+            ],
+            Some("duplicate-declaration"),
+        ),
+        (
+            &[
+                ("sub", sub),
+                ("other", other),
+                ("facade", facade),
+                ("main", "import facade::{foo};\nimport other::{foo};\n"),
+            ],
+            Some("duplicate-declaration"),
+        ),
+        (
+            &[
+                ("sub", sub),
+                ("facade", facade),
+                ("main", "import facade::{S};\nfn f(s: S) -> Bool { s.n }\n"),
+            ],
+            Some("type-mismatch"),
+        ),
+    ];
+    for (modules, expected) in cases {
+        let expected = expected.map(str::to_owned);
+        assert_eq!(
+            module_refusals(modules),
+            (expected.clone(), expected),
+            "{modules:?}"
+        );
+    }
+}
+
+#[test]
 fn self_hosted_spec_keys_imported_types_by_declaring_module_like_rust() {
     let m = "pub struct Box { v: U8 }\npub fn mk() -> Box { new Box { v: 1 } }\n";
     let cases: [(&str, Option<&str>); 4] = [

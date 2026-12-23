@@ -629,11 +629,11 @@ abi Finisher {
 }
 machine Base : Finisher {
     tapes { readonly limit: U8, done: Bool }
-    rule finish { done: false => true, }
+    rule finish() { done: false => true, }
 }
 machine Fast : Finisher {
     tapes { readonly limit: U8, done: Bool }
-    rule finish { done: false => true, }
+    rule finish() { done: false => true, }
 }
 refinement FastRefinesBase : Fast => Base {
     observes = { finish };
@@ -643,7 +643,7 @@ machine Pair {
     rule tick { count: n => n + delta, } where { requires n < cap; }
     rule reset(value: U8) { count: _ => value }
 }
-test go { Fast::run({ limit: 1, done: false }).last.tapes.done }
+test go { Fast::init({ limit: 1, done: false }).finish().last.tapes.done }
 ",
     )
     .expect("machines");
@@ -657,19 +657,17 @@ test go { Fast::run({ limit: 1, done: false }).last.tapes.done }
 def related (a : FastCfg) (b : BaseCfg) := a.tapes.limit = b.tapes.limit ∧ a.tapes.done = b.tapes.done
 
 theorem sim (hooks : __KayoHooks) {a a' : FastCfg} {b : BaseCfg}
-    (h : FastStepRel hooks a a') (r : related a b) :
-    ∃ b', BaseStar hooks b b' ∧ related a' b' := by
-  obtain ⟨ev, step⟩ := h
+    (h : FastHandledStepRel hooks a a') (r : related a b) :
+    ∃ b', BaseHandledStar hooks b b' ∧ related a' b' := by
+  obtain ⟨ev, lbl, step⟩ := h
   obtain ⟨limit, done⟩ := r
   cases step with
-  | auto ha =>
-    cases ha with
-    | rule_finish_0 hit =>
-      dsimp only [Fast_rule_finish_0, Bind.bind, pure] at hit
-      split at hit <;> cases hit
-      refine ⟨⟨⟨b.tapes.limit, true⟩, ()⟩, .step ⟨none, .auto (.rule_finish_0 ?_)⟩ .refl, limit, rfl⟩
-      simp_all [Base_rule_finish_0, Bind.bind, pure, KayoStepOut.toRule]
-    | skip_finish_0 _ next => cases next
+  | auto ha => cases ha
+  | input_finish_0 hit =>
+    dsimp only [Fast_rule_finish_0, Bind.bind, pure] at hit
+    split at hit <;> cases hit
+    refine ⟨⟨⟨b.tapes.limit, true⟩, ()⟩, .step ⟨none, .input_finish_0, .input_finish_0 ?_⟩ .refl, limit, rfl⟩
+    simp_all [Base_rule_finish_0, Bind.bind, pure]
 
 example (hooks : __KayoHooks) (a b : BaseCfg) (path : BaseStar hooks a b) :
     b.tapes.limit = a.tapes.limit := Base_readonly_star hooks a b path

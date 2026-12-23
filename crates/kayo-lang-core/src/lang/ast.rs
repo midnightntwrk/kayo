@@ -17,8 +17,10 @@ pub struct ModuleInfo {
     pub imports: Vec<String>,
     /// Range of declarations in the merged source program.
     pub items: std::ops::Range<usize>,
-    /// Explicit exports, local to this source module.
+    /// Explicit exports: this module's `pub` declarations and its `pub import` re-exports.
     pub exports: BTreeSet<DeclKey>,
+    /// Exports re-exported by `pub import`, each to the module that declares it.
+    pub reexports: BTreeMap<DeclKey, String>,
 }
 
 /// Declaration namespaces used by module resolution.
@@ -174,9 +176,12 @@ pub struct Program {
 /// Top-level declaration item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum TopItem {
-    /// `import [pkg::]mod::{a, b};`
+    /// `[pub] import [pkg::]mod::{a, b};`
     Import {
-        /// Dependency package name (`None` for a module of the current package).
+        /// `pub import` re-exports the imported names from the importing module.
+        is_pub: bool,
+        /// Dependency package (`None` for a module of the current package). Loading resolves it
+        /// to the package identifier of the dependency it names.
         package: Option<String>,
         /// Module name.
         module: String,

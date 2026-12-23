@@ -259,18 +259,17 @@ impl Parser {
             } else {
                 let pub_sp = self.span();
                 let is_pub = self.eat(&TokenKind::KwPub);
-                let item = self.parse_top_item()?;
+                let mut item = self.parse_top_item()?;
                 if is_pub {
-                    if matches!(item, TopItem::UseLawGroup(_)) {
+                    if let TopItem::Import { is_pub, .. } = &mut item {
+                        *is_pub = true;
+                    } else if let Some(key) = super::resolve::decl_key(&item) {
+                        pub_decls.insert(key);
+                    } else {
                         return Err(LangError::parse(
                             pub_sp,
                             "`use law_group` cannot be marked `pub`",
                         ));
-                    }
-                    if let Some(key) = super::resolve::decl_key(&item) {
-                        pub_decls.insert(key);
-                    } else {
-                        return Err(LangError::parse(pub_sp, "imports cannot be marked `pub`"));
                     }
                 }
                 items.push(item);
