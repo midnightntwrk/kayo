@@ -196,13 +196,13 @@ pub struct ProveReport {
     /// obligation was checked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsupported_bounds: Vec<String>,
-    /// Non-vacuity of every law of [`Self::laws`]: `true` when Z3 found a satisfying witness
-    /// for the premise of every implication sub-formula of the law (in its `let`, conjunction,
-    /// branch and enclosing-premise context), or the law has no implication; `false` when a
-    /// premise is unsatisfiable or its satisfiability could not be decided. A law whose
-    /// non-vacuity is `false` is never [`LawProofStatus::Proved`]: an unsatisfiable premise
-    /// makes it [`LawProofStatus::Refuted`] with a detail starting with `vacuous`, an undecided
-    /// one [`LawProofStatus::Unknown`] with a detail starting with [`NON_VACUITY_UNVERIFIED`].
+    /// Non-vacuity of every law of [`Self::laws`]: `true` when Z3 falsified every vacuity
+    /// mutant of the law (the law body with one guarded literal occurrence weakened to a
+    /// constant, see `Mutants`), or the law has none; `false` when a mutant is valid, undecided,
+    /// not lowered, or the body has a form the mutant walker does not model. A law whose
+    /// non-vacuity is `false` is never [`LawProofStatus::Proved`]: a valid mutant makes it
+    /// [`LawProofStatus::Refuted`] with a detail starting with `vacuous`, an undecided one
+    /// [`LawProofStatus::Unknown`] with a detail starting with [`NON_VACUITY_UNVERIFIED`].
     #[serde(default)]
     pub non_vacuous: BTreeMap<String, bool>,
 }
@@ -230,7 +230,11 @@ impl ProveReport {
             let (status, detail) = match (verdict, &entry.status) {
                 (NonVacuity::Vacuous(premise), LawProofStatus::Proved | LawProofStatus::Refuted) => (
                     LawProofStatus::Refuted,
-                    format!("vacuous law: implication premise #{premise} is unsatisfiable"),
+                    format!(
+                        "vacuous law: it still holds with literal occurrence #{premise} weakened \
+                         (an unsatisfiable guard, an unreachable branch, or a disjunct that \
+                         holds alone)"
+                    ),
                 ),
                 (NonVacuity::Unverified(why), LawProofStatus::Proved) => (
                     LawProofStatus::Unknown,
@@ -465,9 +469,20 @@ pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError>
             ),
         });
     }
-    program
-        .try_reseal(|d| d.laws.extend(members))
-        .map(Cow::Owned)
+    reseal_scratch(&program, |d| d.laws.extend(members)).map(Cow::Owned)
+}
+
+/// `program` with `edit` applied, resealed as a module-free scratch program: hoisted and
+/// synthetic laws have no source module, and Z3 lowering never reads provenance, so a loaded
+/// multi-module package reseals like a single-source one.
+fn reseal_scratch(
+    program: &CoreProgram,
+    edit: impl FnOnce(&mut super::core_ir::CoreProgramData),
+) -> Result<CoreProgram, LangError> {
+    program.try_reseal(|d| {
+        edit(d);
+        d.decl_modules = super::ast::DeclModules::default();
+    })
 }
 
 /// SMT law name of `abi` law `law` instantiated for implementing machine `machine`.
@@ -1156,105 +1171,119 @@ fn discharge(
 /// Non-vacuity verdict of one law.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NonVacuity {
-    /// Every implication premise has a satisfying witness (or there is none).
+    /// Z3 falsified every vacuity mutant (or there is none), see [`Mutants`].
     Witnessed,
-    /// The premise of the implication with this zero-based index is unsatisfiable.
+    /// The vacuity mutant with this zero-based index is valid.
     Vacuous(usize),
-    /// Satisfiability of some premise is undecided.
+    /// Some mutant is undecided, was not lowered, or the law body is outside [`Mutants`].
     Unverified(String),
 }
 
-/// Context an implication premise is reached in.
-enum Frame<'e> {
-    Let(&'e Expr),
-    Holds(Box<Expr>),
-    Exists(&'e Expr),
+/// Bound on nested function inlining while collecting vacuity mutants.
+const MUTANT_INLINE_DEPTH: usize = 8;
+
+/// First binder id of the fresh `let`s that pass inlined call arguments.
+const MUTANT_FRESH_BASE: u32 = 1 << 30;
+
+fn bool_lit(b: bool) -> Expr {
+    Expr::Bool(b, CoreTy::Bool)
 }
 
-fn bool_bin(op: super::core_ir::BinOp, lhs: Expr, rhs: Expr) -> Expr {
-    Expr::Binary {
-        op,
-        mode: super::core_ir::BinaryMode::Logical,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-        result_ty: CoreTy::Bool,
-    }
+fn is_bool(ty: &CoreTy) -> bool {
+    matches!(ty, CoreTy::Bool)
 }
 
-fn bool_not(e: Expr) -> Expr {
-    Expr::Unary {
-        op: super::core_ir::UnOp::Not,
-        expr: Box::new(e),
-        result_ty: CoreTy::Bool,
-    }
-}
-
-/// `premise` closed over `frames`: satisfiable exactly when some assignment reaches the
-/// implication with its premise true.
-fn witness_of(frames: &[Frame<'_>], premise: &Expr) -> Expr {
-    let mut w = premise.clone();
-    for frame in frames.iter().rev() {
-        w = match frame {
-            Frame::Holds(c) => bool_bin(super::core_ir::BinOp::And, (**c).clone(), w),
-            Frame::Let(Expr::Let { pat, ty, value, .. }) => Expr::Let {
-                pat: pat.clone(),
-                ty: ty.clone(),
-                value: value.clone(),
-                body: Box::new(w),
-                result_ty: CoreTy::Bool,
-            },
-            Frame::Exists(Expr::Quantifier { var, list_id, .. }) => Expr::Quantifier {
-                universal: false,
-                var: var.clone(),
-                list_id: list_id.clone(),
-                pred: Box::new(w),
-                result_ty: CoreTy::Bool,
-            },
-            Frame::Let(_) | Frame::Exists(_) => w,
-        };
-    }
-    w
-}
-
-/// Witness formulas of every implication premise of `e`, including implications inside
-/// conjunctions, `let` bodies, `if` branches, universal list quantifiers and the conclusions of
-/// other implications.
-fn premise_witnesses<'e>(e: &'e Expr, frames: &mut Vec<Frame<'e>>, out: &mut Vec<Expr>) {
-    use super::core_ir::BinOp;
+/// Visits the direct subexpressions of `e`; `false` when `e` embeds expressions this walker does
+/// not traverse (handle arms, hook bindings, temporal clauses).
+#[expect(clippy::too_many_lines, reason = "one arm per Core expression form")]
+fn core_children(e: &Expr, f: &mut dyn FnMut(&Expr)) -> bool {
     match e {
-        Expr::Let { body, .. } => {
-            frames.push(Frame::Let(e));
-            premise_witnesses(body, frames, out);
-            frames.pop();
+        Expr::Unconstrained(_)
+        | Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Float(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::Var(..)
+        | Expr::Const(..)
+        | Expr::None(_) => {}
+        Expr::Coerce { value, .. } => f(value),
+        Expr::Some(x, _)
+        | Expr::Ok(x, _)
+        | Expr::Err(x, _)
+        | Expr::Try(x, _, _)
+        | Expr::Unary { expr: x, .. }
+        | Expr::Field { base: x, .. }
+        | Expr::IsPat { expr: x, .. } => f(x),
+        Expr::Tuple(a, b, _) => {
+            f(a);
+            f(b);
         }
-        Expr::Quantifier {
-            universal: true,
-            pred,
+        Expr::ListCons { head, tail, .. } => {
+            f(head);
+            f(tail);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            f(lhs);
+            f(rhs);
+        }
+        Expr::Quantifier { pred, .. } => f(pred),
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
+            f(list);
+            f(init);
+            f(body);
+        }
+        Expr::List(xs, _) => xs.iter().for_each(f),
+        Expr::Call { args, .. } => args.iter().for_each(f),
+        Expr::QualCall { args, .. } => args.iter().flatten().for_each(f),
+        Expr::MethodCall { base, args, .. } => {
+            f(base);
+            args.iter().for_each(f);
+        }
+        Expr::CtorStruct { fields, .. } => {
+            for (_, x) in fields {
+                f(x);
+            }
+        }
+        Expr::StructLit { base, fields, .. } => {
+            if let Some(b) = base {
+                f(b);
+            }
+            for (_, x) in fields {
+                f(x);
+            }
+        }
+        Expr::MachineInit {
+            fields, hook_binds, ..
+        } => {
+            for (_, x) in fields {
+                f(x);
+            }
+            return hook_binds.is_empty();
+        }
+        Expr::MachineRun {
+            fields,
+            handle_arms,
+            hook_binds,
             ..
         } => {
-            frames.push(Frame::Exists(e));
-            premise_witnesses(pred, frames, out);
-            frames.pop();
+            for (_, x) in fields {
+                f(x);
+            }
+            return handle_arms.is_empty() && hook_binds.is_empty();
         }
-        Expr::Binary {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } => {
-            premise_witnesses(lhs, frames, out);
-            premise_witnesses(rhs, frames, out);
+        Expr::Assert { cond, rest, .. } => {
+            f(cond);
+            if let Some(r) = rest {
+                f(r);
+            }
         }
-        Expr::Binary {
-            op: BinOp::Implies,
-            lhs,
-            rhs,
-            ..
-        } => {
-            out.push(witness_of(frames, lhs));
-            frames.push(Frame::Holds(lhs.clone()));
-            premise_witnesses(rhs, frames, out);
-            frames.pop();
+        Expr::Let { value, body, .. } => {
+            f(value);
+            f(body);
         }
         Expr::If {
             cond,
@@ -1262,20 +1291,493 @@ fn premise_witnesses<'e>(e: &'e Expr, frames: &mut Vec<Frame<'e>>, out: &mut Vec
             else_br,
             ..
         } => {
-            frames.push(Frame::Holds(cond.clone()));
-            premise_witnesses(then_br, frames, out);
-            frames.pop();
-            frames.push(Frame::Holds(Box::new(bool_not((**cond).clone()))));
-            premise_witnesses(else_br, frames, out);
-            frames.pop();
+            f(cond);
+            f(then_br);
+            f(else_br);
         }
-        _ => {}
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            f(scrutinee);
+            for (_, x) in arms {
+                f(x);
+            }
+        }
+        Expr::TemporalMatch { .. } => return false,
+    }
+    true
+}
+
+/// Whether pattern `p` may bind a variable.
+fn pat_binds(p: &Pat) -> bool {
+    match p {
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
+        | Pat::Float(..)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::EqVar(_)
+        | Pat::None
+        | Pat::ListEmpty => false,
+        Pat::Some(x) | Pat::Ok(x) | Pat::Err(x) | Pat::ListSingle(x) => pat_binds(x),
+        Pat::Or(a, b) | Pat::Tuple(a, b) | Pat::ListCons { head: a, tail: b } => {
+            pat_binds(a) || pat_binds(b)
+        }
+        Pat::Ctor { args, .. } => args.iter().any(pat_binds),
+        _ => true,
     }
 }
 
-/// Synthetic law `forall <law binders>. !witness`: Z3 refutes it exactly when the premise is
-/// satisfiable.
-fn witness_law(law: &LawDecl, name: String, witness: Expr) -> LawDecl {
+/// Polarity of a formula occurrence: under an even or odd number of negations, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pol {
+    Pos,
+    Neg,
+    Both,
+}
+
+impl Pol {
+    fn flip(self) -> Self {
+        match self {
+            Self::Pos => Self::Neg,
+            Self::Neg => Self::Pos,
+            Self::Both => Self::Both,
+        }
+    }
+}
+
+/// One vacuity mutant: the law body with one literal occurrence replaced, once per replacement
+/// constant (two for an occurrence of both polarities). The law is vacuous in the occurrence
+/// when the conjunction of the alternatives is valid.
+type Mutant = Vec<Expr>;
+
+fn rebuild(muts: Vec<Mutant>, f: impl Fn(Expr) -> Expr) -> Vec<Mutant> {
+    muts.into_iter()
+        .map(|alts| alts.into_iter().map(&f).collect())
+        .collect()
+}
+
+/// Position of a formula occurrence.
+#[derive(Debug, Clone, Copy, Default)]
+struct Role {
+    /// A guard encloses the occurrence.
+    guarded: bool,
+    /// The nearest enclosing `==>` has the occurrence in its antecedent.
+    premise: bool,
+}
+
+/// Formula-position uses of a boolean `let` binder.
+#[derive(Debug, Clone, Copy, Default)]
+struct Uses {
+    /// Joined polarity of the uses.
+    pol: Option<Pol>,
+    guarded: bool,
+    /// Some use is outside the antecedent of its nearest enclosing `==>`.
+    conclusion: bool,
+}
+
+/// Collector of the vacuity mutants of one law body.
+///
+/// A mutant replaces one literal occurrence of the body by the constant that makes it weakest
+/// for the law (`false` in positive position, `true` under an odd number of negations, both for
+/// an occurrence of both polarities). The law is vacuous in that occurrence when the mutant still
+/// holds for every assignment, so Z3 must falsify every mutant. This subsumes an unsatisfiable
+/// implication antecedent, an unreachable `if` branch or `match` arm, and a disjunct that holds
+/// alone, wherever `!`, `==>`, `let`, a call or a quantifier puts them.
+///
+/// Only occurrences under a guard are mutated (a disjunct, an implication conclusion, an `if`
+/// branch, a `match` arm, a negated conjunction, a list quantifier), and never one whose nearest
+/// enclosing `==>` has it in its antecedent: a redundant premise conjunct is not vacuity, while
+/// the conclusion of an implication nested in a premise is. A logical `if` condition or `match`
+/// scrutinee is mutated in both polarities. Boolean `let` values
+/// are mutated at their binding in the polarities of their uses, user function calls whose bodies
+/// have logical structure are inlined, and every form the walker does not model is refused.
+struct Mutants<'c> {
+    core: &'c CoreProgram,
+    /// Boolean `let` binders whose value has logical structure, with their formula-position
+    /// uses.
+    inlined: BTreeMap<u32, Uses>,
+    /// Binders whose value has logical structure that this walker cannot follow.
+    tainted: BTreeSet<u32>,
+    /// Functions being inlined.
+    stack: Vec<String>,
+    next_fresh: u32,
+}
+
+impl<'c> Mutants<'c> {
+    fn new(core: &'c CoreProgram) -> Self {
+        Self {
+            core,
+            inlined: BTreeMap::new(),
+            tainted: BTreeSet::new(),
+            stack: Vec::new(),
+            next_fresh: MUTANT_FRESH_BASE,
+        }
+    }
+
+    /// Mutants of law body `body`, or why its non-vacuity cannot be decided.
+    fn of(core: &'c CoreProgram, body: &Expr) -> Result<Vec<Expr>, String> {
+        let muts = Self::new(core).walk(body, Pol::Pos, Role::default())?;
+        Ok(muts
+            .into_iter()
+            .filter_map(|alts| {
+                alts.into_iter().reduce(|a, b| Expr::Binary {
+                    op: super::core_ir::BinOp::And,
+                    mode: super::core_ir::BinaryMode::Logical,
+                    lhs: Box::new(a),
+                    rhs: Box::new(b),
+                    result_ty: CoreTy::Bool,
+                })
+            })
+            .collect())
+    }
+
+    fn user_fn(&self, e: &Expr) -> Option<&'c super::core_ir::FnDecl> {
+        let Expr::Call {
+            target: super::core_ir::CalleeTarget::Fn(_),
+            callee,
+            ..
+        } = e
+        else {
+            return None;
+        };
+        self.core.fns.iter().find(|f| &f.name == callee)
+    }
+
+    /// Whether `e` has logical structure a literal occurrence could hide in.
+    fn logic(&self, e: &Expr) -> bool {
+        use super::core_ir::{BinOp, UnOp};
+        let bool_ty = is_bool(e.ty());
+        let here = match e {
+            Expr::Binary {
+                op: BinOp::And | BinOp::Or | BinOp::Implies,
+                ..
+            }
+            | Expr::Unary { op: UnOp::Not, .. }
+            | Expr::TemporalMatch { .. } => true,
+            Expr::Binary {
+                op: BinOp::Eq | BinOp::Ne,
+                lhs,
+                ..
+            } => is_bool(lhs.ty()) && !matches!(**lhs, Expr::Var(..) | Expr::Bool(..)),
+            Expr::Binary {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor,
+                ..
+            }
+            | Expr::If { .. }
+            | Expr::Match { .. }
+            | Expr::Let { .. }
+            | Expr::Quantifier { .. }
+            | Expr::Assert { .. }
+            | Expr::ListFold { .. } => bool_ty,
+            Expr::Var(v, _) => self.tainted.contains(&v.id) || self.inlined.contains_key(&v.id),
+            Expr::Call { .. } => {
+                bool_ty
+                    && self
+                        .user_fn(e)
+                        .is_some_and(|f| !self.stack.contains(&f.name) && self.logic(&f.body))
+            }
+            _ => false,
+        };
+        if here {
+            return true;
+        }
+        let mut found = false;
+        let complete = core_children(e, &mut |c| found = found || self.logic(c));
+        found || !complete
+    }
+
+    /// Mutants of the boolean expression `e` in polarity `pol` and role `role`.
+    #[expect(clippy::too_many_lines, reason = "one arm per formula form")]
+    fn walk(&mut self, e: &Expr, pol: Pol, role: Role) -> Result<Vec<Mutant>, String> {
+        use super::core_ir::{BinOp, UnOp};
+        let guarded = role.guarded || pol == Pol::Both;
+        let guard = Role {
+            guarded: true,
+            ..role
+        };
+        match e {
+            Expr::Unary {
+                op: UnOp::Not,
+                expr,
+                result_ty,
+            } => {
+                let inner = self.walk(expr, pol.flip(), guard)?;
+                Ok(rebuild(inner, |m| Expr::Unary {
+                    op: UnOp::Not,
+                    expr: Box::new(m),
+                    result_ty: result_ty.clone(),
+                }))
+            }
+            Expr::Binary {
+                op: op @ (BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Eq | BinOp::Ne),
+                mode,
+                lhs,
+                rhs,
+                result_ty,
+            } if is_bool(lhs.ty()) => {
+                let node = |l: Expr, r: Expr| Expr::Binary {
+                    op: *op,
+                    mode: *mode,
+                    lhs: Box::new(l),
+                    rhs: Box::new(r),
+                    result_ty: result_ty.clone(),
+                };
+                let (lhs_pol, rhs_pol, guarded) = match op {
+                    BinOp::And => (pol, pol, guarded || pol == Pol::Neg),
+                    BinOp::Or => (pol, pol, guarded || pol == Pol::Pos),
+                    BinOp::Implies => (pol.flip(), pol, guarded || pol == Pol::Pos),
+                    _ => (Pol::Both, Pol::Both, true),
+                };
+                let (lhs_role, rhs_role) = if *op == BinOp::Implies {
+                    (
+                        Role {
+                            guarded,
+                            premise: true,
+                        },
+                        Role {
+                            guarded,
+                            premise: false,
+                        },
+                    )
+                } else {
+                    (Role { guarded, ..role }, Role { guarded, ..role })
+                };
+                let mut out = Vec::new();
+                let lhs_muts = self.walk(lhs, lhs_pol, lhs_role)?;
+                out.extend(rebuild(lhs_muts, |m| node(m, (**rhs).clone())));
+                let rhs_muts = self.walk(rhs, rhs_pol, rhs_role)?;
+                out.extend(rebuild(rhs_muts, |m| node((**lhs).clone(), m)));
+                Ok(out)
+            }
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                result_ty,
+                site,
+            } => {
+                let node = |c: Expr, t: Expr, f: Expr| Expr::If {
+                    cond: Box::new(c),
+                    then_br: Box::new(t),
+                    else_br: Box::new(f),
+                    result_ty: result_ty.clone(),
+                    site: *site,
+                };
+                let mut out = Vec::new();
+                if self.logic(cond) {
+                    let cond_muts = self.walk(cond, Pol::Both, guard)?;
+                    out.extend(rebuild(cond_muts, |m| {
+                        node(m, (**then_br).clone(), (**else_br).clone())
+                    }));
+                }
+                let then_muts = self.walk(then_br, pol, guard)?;
+                out.extend(rebuild(then_muts, |m| {
+                    node((**cond).clone(), m, (**else_br).clone())
+                }));
+                let else_muts = self.walk(else_br, pol, guard)?;
+                out.extend(rebuild(else_muts, |m| {
+                    node((**cond).clone(), (**then_br).clone(), m)
+                }));
+                Ok(out)
+            }
+            Expr::Match {
+                scrutinee,
+                arms,
+                result_ty,
+                site,
+            } => {
+                let node = |s: Expr, arms: Vec<(Pat, Expr)>| Expr::Match {
+                    scrutinee: Box::new(s),
+                    arms,
+                    result_ty: result_ty.clone(),
+                    site: *site,
+                };
+                let mut out = Vec::new();
+                if self.logic(scrutinee) {
+                    if !is_bool(scrutinee.ty()) || arms.iter().any(|(p, _)| pat_binds(p)) {
+                        return Err("a `match` on a logical non-boolean scrutinee".into());
+                    }
+                    let scrutinee_muts = self.walk(scrutinee, Pol::Both, guard)?;
+                    out.extend(rebuild(scrutinee_muts, |m| node(m, arms.clone())));
+                }
+                for (i, (_, body)) in arms.iter().enumerate() {
+                    let arm_muts = self.walk(body, pol, guard)?;
+                    out.extend(rebuild(arm_muts, |m| {
+                        let mut arms = arms.clone();
+                        arms[i].1 = m;
+                        node((**scrutinee).clone(), arms)
+                    }));
+                }
+                Ok(out)
+            }
+            Expr::Quantifier {
+                universal,
+                var,
+                list_id,
+                pred,
+                result_ty,
+            } => {
+                let inner = self.walk(pred, pol, guard)?;
+                Ok(rebuild(inner, |m| Expr::Quantifier {
+                    universal: *universal,
+                    var: var.clone(),
+                    list_id: list_id.clone(),
+                    pred: Box::new(m),
+                    result_ty: result_ty.clone(),
+                }))
+            }
+            Expr::Let {
+                pat,
+                ty,
+                value,
+                body,
+                result_ty,
+            } => {
+                let node = |v: Expr, b: Expr| Expr::Let {
+                    pat: pat.clone(),
+                    ty: ty.clone(),
+                    value: Box::new(v),
+                    body: Box::new(b),
+                    result_ty: result_ty.clone(),
+                };
+                let id = match pat {
+                    _ if !self.logic(value) => None,
+                    Pat::Wild => None,
+                    Pat::Bind(v) => Some(v.id),
+                    _ => return Err("a destructuring `let` of a logical value".into()),
+                };
+                let Some(id) = id else {
+                    let body_muts = self.walk(body, pol, role)?;
+                    return Ok(rebuild(body_muts, |m| node((**value).clone(), m)));
+                };
+                if !is_bool(value.ty()) {
+                    self.tainted.insert(id);
+                    let body_muts = self.walk(body, pol, role);
+                    self.tainted.remove(&id);
+                    return Ok(rebuild(body_muts?, |m| node((**value).clone(), m)));
+                }
+                self.inlined.insert(id, Uses::default());
+                let body_muts = self.walk(body, pol, role);
+                let uses = self.inlined.remove(&id).unwrap_or_default();
+                let mut out = rebuild(body_muts?, |m| node((**value).clone(), m));
+                let Some(value_pol) = uses.pol else {
+                    return Ok(out);
+                };
+                let value_role = Role {
+                    guarded: uses.guarded,
+                    premise: !uses.conclusion,
+                };
+                let value_muts = self.walk(value, value_pol, value_role)?;
+                out.extend(rebuild(value_muts, |m| node(m, (**body).clone())));
+                Ok(out)
+            }
+            Expr::Var(v, _) if self.inlined.contains_key(&v.id) => {
+                if let Some(uses) = self.inlined.get_mut(&v.id) {
+                    uses.pol = Some(match uses.pol {
+                        Some(p) if p != pol => Pol::Both,
+                        _ => pol,
+                    });
+                    uses.guarded |= guarded;
+                    uses.conclusion |= !role.premise;
+                }
+                Ok(Vec::new())
+            }
+            Expr::Call { args, .. } if self.logic(e) => {
+                let f = self.user_fn(e).ok_or("an unresolved call")?;
+                if self.stack.len() >= MUTANT_INLINE_DEPTH {
+                    return Err(format!("calls nest deeper than {MUTANT_INLINE_DEPTH}"));
+                }
+                if args.iter().any(|a| self.logic(a)) {
+                    return Err(format!("a logical argument of `{}`", f.name));
+                }
+                let inlined = self.inline_call(f, args)?;
+                let saved = (
+                    std::mem::take(&mut self.inlined),
+                    std::mem::take(&mut self.tainted),
+                );
+                self.stack.push(f.name.clone());
+                let muts = self.walk(&inlined, pol, role);
+                self.stack.pop();
+                (self.inlined, self.tainted) = saved;
+                muts
+            }
+            Expr::Assert { .. } => Err("`assert` in a law formula".into()),
+            Expr::TemporalMatch { .. } => Err("a temporal match in a law formula".into()),
+            _ if !is_bool(e.ty()) => Err("a non-boolean law formula".into()),
+            _ if self.logic(e) => Err("logical structure inside an atomic formula".into()),
+            _ if !guarded || role.premise => Ok(Vec::new()),
+            Expr::Bool(b, _) => Ok(match pol {
+                Pol::Pos if !*b => Vec::new(),
+                Pol::Neg if *b => Vec::new(),
+                _ => vec![vec![bool_lit(!*b)]],
+            }),
+            _ => Ok(vec![match pol {
+                Pol::Pos => vec![bool_lit(false)],
+                Pol::Neg => vec![bool_lit(true)],
+                Pol::Both => vec![bool_lit(false), bool_lit(true)],
+            }]),
+        }
+    }
+
+    /// `f(args)` as `let a_i = args_i; let p_i = a_i; body` with fresh `a_i`, so no argument
+    /// is captured by a parameter or by a binder of the body.
+    fn inline_call(&mut self, f: &super::core_ir::FnDecl, args: &[Expr]) -> Result<Expr, String> {
+        if f.params.len() != args.len() {
+            return Err(format!("call of `{}` with a wrong arity", f.name));
+        }
+        let fresh: Vec<VarId> = args
+            .iter()
+            .map(|_| {
+                let id = self.next_fresh;
+                self.next_fresh += 1;
+                VarId {
+                    id,
+                    name_hint: format!("__kayo_arg{id}"),
+                }
+            })
+            .collect();
+        let mut out = f.body.clone();
+        for (p, (a, arg)) in f.params.iter().zip(fresh.iter().zip(args)).rev() {
+            out = Expr::Let {
+                pat: Pat::Bind(VarId {
+                    id: p.id,
+                    name_hint: p.name.clone(),
+                }),
+                ty: None,
+                value: Box::new(Expr::Var(a.clone(), arg.ty().clone())),
+                body: Box::new(out),
+                result_ty: CoreTy::Bool,
+            };
+        }
+        for (a, arg) in fresh.into_iter().zip(args).rev() {
+            out = Expr::Let {
+                pat: Pat::Bind(a),
+                ty: None,
+                value: Box::new(arg.clone()),
+                body: Box::new(out),
+                result_ty: CoreTy::Bool,
+            };
+        }
+        Ok(out)
+    }
+}
+
+/// Whether Z3 must witness the non-vacuity of law `law` of `core`: its body has a literal
+/// occurrence under a guard (see [`Mutants`]), or a form whose non-vacuity cannot be decided.
+#[must_use]
+pub fn law_needs_non_vacuity(core: &CoreProgram, law: &LawDecl) -> bool {
+    let (LawBody::Expr(body)
+    | LawBody::ForallVal { body, .. }
+    | LawBody::Steps { body, .. }
+    | LawBody::Runs { body, .. }) = &law.body;
+    Mutants::of(core, body).map_or(true, |m| !m.is_empty())
+}
+
+/// Synthetic law `law` with body `mutant`: Z3 refutes it exactly when the mutant is falsifiable.
+fn mutant_law(law: &LawDecl, name: String, mutant: Expr) -> LawDecl {
     let mut synthetic = law.clone();
     synthetic.name = name;
     synthetic.is_premise = false;
@@ -1284,19 +1786,19 @@ fn witness_law(law: &LawDecl, name: String, witness: Expr) -> LawDecl {
         LawBody::Expr(body)
         | LawBody::ForallVal { body, .. }
         | LawBody::Steps { body, .. }
-        | LawBody::Runs { body, .. } => *body = bool_not(witness),
+        | LawBody::Runs { body, .. } => *body = mutant,
     }
     synthetic
 }
 
-/// Synthetic premise-witness laws of every law Z3 discharges.
+/// Synthetic vacuity-mutant laws of every law Z3 discharges.
 #[derive(Default)]
 struct WitnessPlan {
-    /// Synthetic laws, see [`witness_law`].
+    /// Synthetic laws, see [`mutant_law`].
     synthetic: Vec<LawDecl>,
-    /// Synthetic law name to its law and premise index.
+    /// Synthetic law name to its law and mutant index.
     owners: BTreeMap<String, (String, usize)>,
-    /// Law name to its number of implication premises.
+    /// Law name to its number of mutants.
     counts: BTreeMap<String, usize>,
     /// Laws whose non-vacuity is settled without Z3.
     settled: BTreeMap<String, NonVacuity>,
@@ -1315,15 +1817,21 @@ impl WitnessPlan {
             if assumed.contains(&name) || !discharged.contains(name.as_str()) {
                 continue;
             }
-            let mut witnesses = Vec::new();
             let (LawBody::Expr(body)
             | LawBody::ForallVal { body, .. }
             | LawBody::Steps { body, .. }
             | LawBody::Runs { body, .. }) = &law.body;
-            premise_witnesses(body, &mut Vec::new(), &mut witnesses);
-            if witnesses.is_empty() {
-                continue;
-            }
+            let mutants = match Mutants::of(core, body) {
+                Ok(mutants) if mutants.is_empty() => continue,
+                Ok(mutants) => mutants,
+                Err(why) => {
+                    plan.settled.insert(
+                        name,
+                        NonVacuity::Unverified(format!("the law body has {why}")),
+                    );
+                    continue;
+                }
+            };
             if matches!(law.body, LawBody::Runs { .. }) {
                 plan.settled.insert(
                     name,
@@ -1331,18 +1839,18 @@ impl WitnessPlan {
                 );
                 continue;
             }
-            plan.counts.insert(name.clone(), witnesses.len());
-            for (i, w) in witnesses.into_iter().enumerate() {
+            plan.counts.insert(name.clone(), mutants.len());
+            for (i, m) in mutants.into_iter().enumerate() {
                 let synth = format!("__kayo_nonvacuity::{name}::{i}");
                 plan.owners.insert(synth.clone(), (name.clone(), i));
-                plan.synthetic.push(witness_law(law, synth, w));
+                plan.synthetic.push(mutant_law(law, synth, m));
             }
         }
         plan
     }
 }
 
-/// Satisfiability of premise `i` from its synthetic witness law `law`.
+/// Non-vacuity verdict of mutant `i` from its synthetic law `law`.
 fn premise_verdict(
     session: &mut Z3Session,
     ctx: Option<&ProveCache<'_>>,
@@ -1351,7 +1859,7 @@ fn premise_verdict(
 ) -> Result<NonVacuity, LangError> {
     let Some(cases) = &law.cases else {
         return Ok(NonVacuity::Unverified(format!(
-            "premise #{i} is outside the typed SMT fragment"
+            "vacuity mutant #{i} is outside the typed SMT fragment"
         )));
     };
     let mut verdict = NonVacuity::Vacuous(i);
@@ -1360,15 +1868,15 @@ fn premise_verdict(
             Z3Outcome::Sat(_) => return Ok(NonVacuity::Witnessed),
             Z3Outcome::Unsat => {}
             Z3Outcome::Unknown(msg) | Z3Outcome::ToolError(msg) => {
-                verdict = NonVacuity::Unverified(format!("premise #{i}: {msg}"));
+                verdict = NonVacuity::Unverified(format!("vacuity mutant #{i}: {msg}"));
             }
         }
     }
     Ok(verdict)
 }
 
-/// Non-vacuity of a law from the verdicts of its premises: vacuous when one premise is
-/// unsatisfiable, otherwise unverified when one premise is undecided or was not lowered.
+/// Non-vacuity of a law from the verdicts of its mutants: vacuous when one mutant is valid,
+/// otherwise unverified when one mutant is undecided or was not lowered.
 fn law_non_vacuity(premises: Vec<Option<NonVacuity>>) -> NonVacuity {
     let mut law = NonVacuity::Witnessed;
     for (i, v) in premises.into_iter().enumerate() {
@@ -1376,7 +1884,7 @@ fn law_non_vacuity(premises: Vec<Option<NonVacuity>>) -> NonVacuity {
             Some(v @ NonVacuity::Vacuous(_)) => return v,
             Some(v @ NonVacuity::Unverified(_)) if law == NonVacuity::Witnessed => law = v,
             None if law == NonVacuity::Witnessed => {
-                law = NonVacuity::Unverified(format!("premise #{i} was not lowered"));
+                law = NonVacuity::Unverified(format!("vacuity mutant #{i} was not lowered"));
             }
             Some(NonVacuity::Witnessed | NonVacuity::Unverified(_)) | None => {}
         }
@@ -1385,7 +1893,7 @@ fn law_non_vacuity(premises: Vec<Option<NonVacuity>>) -> NonVacuity {
 }
 
 /// Non-vacuity of every law of `core` Z3 discharges (see [`ProveReport::non_vacuous`]). Laws
-/// without an implication are absent from the result.
+/// without a vacuity mutant are absent from the result.
 fn non_vacuity(
     session: &mut Z3Session,
     ctx: Option<&ProveCache<'_>>,
@@ -1401,13 +1909,13 @@ fn non_vacuity(
     if synthetic.is_empty() {
         return Ok(settled);
     }
-    let program = match core.try_reseal(|d| d.laws = synthetic) {
+    let program = match reseal_scratch(core, |d| d.laws = synthetic) {
         Ok(program) => program,
         Err(e) => {
             for name in counts.into_keys() {
                 settled.insert(
                     name,
-                    NonVacuity::Unverified(format!("premise witnesses do not lower: {e}")),
+                    NonVacuity::Unverified(format!("vacuity mutants do not lower: {e}")),
                 );
             }
             return Ok(settled);
@@ -3472,5 +3980,129 @@ law fine: forall x: U64 . (x > 5 ==> x > 4) && (x < 3 ==> x < 4) && x >= 0;",
         assert_eq!(report.non_vacuous.get("fine"), Some(&true));
         assert_eq!(report.proved, 1);
         assert_eq!(report.refuted, 2);
+    }
+
+    fn loaded(name: &str, src: &str) -> CoreProgram {
+        let dir = std::env::temp_dir().join(format!("kayo-prove-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join(format!("{name}.kayo"));
+        std::fs::write(&path, src).expect("write fixture");
+        let core = crate::lang::elaborate_project_or_path(&path).expect("loaded package");
+        let _ = std::fs::remove_dir_all(&dir);
+        core
+    }
+
+    #[test]
+    fn hoisted_abi_laws_reseal_on_a_loaded_multi_module_package() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../semantics/kayo-lang/corpus/15-abi-refinement-v2.kayo");
+        let core = crate::lang::elaborate_project_or_path(&path).expect("corpus 15 loads");
+        assert_ne!(core.decl_modules, crate::lang::ast::DeclModules::default());
+        let program = z3_program(&core).expect("hoisted abi laws reseal");
+        assert!(
+            program.smt.laws.iter().any(|l| l.name.ends_with("::inc_grows")),
+            "{:?}",
+            program.smt.laws.iter().map(|l| &l.name).collect::<Vec<_>>()
+        );
+        if !z3_available() {
+            return;
+        }
+        let report = prove_core_laws_with_z3(&core).expect("z3 prove of corpus 15");
+        assert_eq!(report.tool_errors, 0, "{:?}", report.laws);
+        assert!(
+            report
+                .laws
+                .iter()
+                .all(|l| !l.detail.as_deref().unwrap_or_default().contains("owned by no")),
+            "{:?}",
+            report.laws
+        );
+    }
+
+    #[test]
+    fn an_honest_implication_is_witnessed_on_a_loaded_package() {
+        let core = loaded("honest", "law honest: forall x: U64. (x > 5) ==> (x > 4);\n");
+        assert_ne!(core.decl_modules, crate::lang::ast::DeclModules::default());
+        if !z3_available() {
+            return;
+        }
+        let report = prove_core_laws_with_z3(&core).expect("z3");
+        let e = report.laws.iter().find(|l| l.name == "honest").expect("honest");
+        assert_eq!(e.status, LawProofStatus::Proved, "{e:?}");
+        assert!(entry_non_vacuous(e));
+        assert_eq!(report.non_vacuous.get("honest"), Some(&true));
+    }
+
+    #[test]
+    fn q1_catches_vacuity_hidden_by_or_not_let_if_match_guards_and_calls() {
+        if !z3_available() {
+            return;
+        }
+        let src = "fn hidden(x: U64) -> Bool { (x > 5 && x < 3) ==> x == 99 }
+law r3_or: forall x: U64. ((x > 5 && x < 3) ==> x == 99) || x == 12345;
+law r3_not: forall x: U64. !((x > 5 && x < 3) && !(x == 99));
+law r3_let: forall x: U64. { let v = ((x > 5 && x < 3) ==> x == 99); v };
+law via_if: forall x: U64. if (x > 5 && x < 3) { x == 99 } else { true };
+law via_match: forall x: U64. match (x > 5 && x < 3) { true => x == 99, false => true };
+law via_guard: forall x: U64. (((x > 5 && x < 3) ==> x == 99) ==> false) ==> false;
+law via_cond: forall x: U64. if ((x > 5 && x < 3) ==> x == 99) { true } else { false };
+law via_call: forall x: U64. hidden(x);
+law via_disjunct: forall x: U64. x <= 5 || (x == 99 || x >= 3);
+law honest_or: forall x: U64. !(x > 5) || x > 4;
+law honest_if: forall x: U64. if (x > 5) { x > 4 } else { x < 6 };
+law honest_conj: forall x: U64. (x > 5 ==> x > 4) && x >= 0;
+";
+        for core in [elaborate_spec(src).expect("single source"), loaded("r3q1", src)] {
+            let report = prove_core_laws_with_z3(&core).expect("z3");
+            let entry = |name: &str| report.laws.iter().find(|l| l.name == name).expect(name);
+            let e = entry("via_match");
+            assert_ne!(e.status, LawProofStatus::Proved, "{e:?}");
+            assert_eq!(report.non_vacuous.get("via_match"), Some(&false));
+            for name in [
+                "r3_or",
+                "r3_not",
+                "r3_let",
+                "via_if",
+                "via_guard",
+                "via_cond",
+                "via_call",
+                "via_disjunct",
+            ] {
+                let e = entry(name);
+                assert_eq!(e.status, LawProofStatus::Refuted, "{name}: {e:?}");
+                assert!(
+                    e.detail.as_deref().is_some_and(|d| d.starts_with("vacuous")),
+                    "{name}: {e:?}"
+                );
+                assert!(!entry_non_vacuous(e), "{name}");
+                assert_eq!(report.non_vacuous.get(name), Some(&false), "{name}");
+            }
+            for name in ["honest_or", "honest_if", "honest_conj"] {
+                let e = entry(name);
+                assert_eq!(e.status, LawProofStatus::Proved, "{name}: {e:?}");
+                assert!(entry_non_vacuous(e), "{name}: {e:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn q1_never_defaults_an_unmodelled_law_form_to_witnessed() {
+        let core = elaborate_spec(
+            "law destructured: forall x: U64. { let (a, b) = (((x > 5 && x < 3) ==> x == 99), true); a && b };
+law plain: forall x: U64. x + 0 == x;",
+        )
+        .expect("fixture");
+        let law = |name: &str| core.laws.iter().find(|l| l.name == name).expect(name);
+        assert!(super::law_needs_non_vacuity(&core, law("destructured")));
+        assert!(!super::law_needs_non_vacuity(&core, law("plain")));
+        if !z3_available() {
+            return;
+        }
+        let report = prove_core_laws_with_z3(&core).expect("z3");
+        let e = report.laws.iter().find(|l| l.name == "destructured").expect("law");
+        assert_ne!(e.status, LawProofStatus::Proved, "{e:?}");
+        assert_eq!(report.non_vacuous.get("destructured"), Some(&false));
+        let plain = report.laws.iter().find(|l| l.name == "plain").expect("plain");
+        assert_eq!(plain.status, LawProofStatus::Proved);
     }
 }

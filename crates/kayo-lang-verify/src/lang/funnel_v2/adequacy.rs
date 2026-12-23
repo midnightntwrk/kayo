@@ -414,7 +414,8 @@ fn antecedents(e: &Expr, out: &mut Vec<Expr>) {
 
 /// Non-premise laws (top level, `law_group` members named `group::law`, and the `abi` laws
 /// Z3 discharges per implementing machine) whose body has an implication antecedent, including
-/// antecedents under nested universal quantifiers.
+/// antecedents under nested universal quantifiers, or any other guard whose non-vacuity Z3 must
+/// witness ([`crate::lang::prove::law_needs_non_vacuity`]).
 #[must_use]
 pub fn implication_laws(core: &CoreProgram) -> Vec<String> {
     let has_antecedent = |body: &LawBody| {
@@ -429,7 +430,12 @@ pub fn implication_laws(core: &CoreProgram) -> Vec<String> {
         return program
             .laws
             .iter()
-            .filter(|l| !l.is_premise && has_antecedent(&l.body) && seen.insert(&l.name))
+            .filter(|l| {
+                !l.is_premise
+                    && (has_antecedent(&l.body)
+                        || crate::lang::prove::law_needs_non_vacuity(&program, l))
+                    && seen.insert(&l.name)
+            })
             .map(|l| l.name.clone())
             .collect();
     }

@@ -445,6 +445,8 @@ pub(super) struct LakeMounts<'a> {
     frozen: Option<&'a BTreeMap<PathBuf, String>>,
     /// Directories replaced by an empty, discarded tmpfs.
     scratch: Vec<PathBuf>,
+    /// Environment variables set for the tool, on top of the profile's own.
+    env: Vec<(String, OsString)>,
 }
 
 /// Run `lake <args>` in `dir` under the `lake comparator` sandbox profile: read-only root,
@@ -481,10 +483,13 @@ pub(super) fn sandboxed_tool(
 ) -> io::Result<(kayo_process::ProcessSpec, bool)> {
     let bin = toolchain_bin()?;
     if !sandbox_required() {
-        let spec = kayo_process::ProcessSpec::new(tool)
+        let mut spec = kayo_process::ProcessSpec::new(tool)
             .current_dir(dir)
             .env("ELAN_TOOLCHAIN", TOOLCHAIN)
             .args(args);
+        for (key, value) in &mounts.env {
+            spec = spec.env(key, value);
+        }
         return Ok((spec, false));
     }
     let sandbox = Sandbox::resolve().map_err(|e| {
@@ -534,6 +539,9 @@ pub(super) fn sandboxed_tool(
     let mut path_dirs = vec![bin.clone()];
     path_dirs.extend(std::env::split_paths(&path_var));
     let path_var = std::env::join_paths(path_dirs).map_err(Error::other)?;
+    for (key, value) in &mounts.env {
+        bwrap_cmd.extend([OsString::from("--setenv"), key.into(), value.clone()]);
+    }
     bwrap_cmd.extend(
         [
             OsString::from("--setenv"),
@@ -630,8 +638,168 @@ pub struct ChainGateExports {
     /// BLAKE3 digest of every file of the gate's `.lake` that both exports read, keyed by the
     /// path relative to the gate directory.
     pub artifacts: BTreeMap<String, String>,
+    /// [`ChainGateExports::lake_config_digest`] of the gate, identical before and after both
+    /// exports.
+    pub dep_manifest_digest: kayo_cas_core::ContentDigest,
     /// Whether both exports ran inside `bwrap`.
     pub sandboxed: bool,
+}
+
+/// Build directory of a Lake package, relative to the package directory, that the pinned
+/// toolchain uses when the package configuration does not relocate it.
+const LAKE_LEAN_LIB_DIR: &str = ".lake/build/lib/lean";
+
+/// Lake configuration keys that relocate where a package's build artifacts or dependencies
+/// live, or let Lake restore artifacts from a cache outside the package.
+const LAKE_RELOCATION_KEYS: [&str; 5] = [
+    "buildDir",
+    "leanLibDir",
+    "packagesDir",
+    "enableArtifactCache",
+    "restoreAllArtifacts",
+];
+
+/// Identifier components that a chain-gate `lakefile.lean` must not contain: anything that
+/// runs code, reads the environment or the Lake invocation while the configuration is
+/// elaborated, or defines syntax that could spell a relocation key.
+const LAKEFILE_LEAN_BANNED: [&str; 22] = [
+    "macro",
+    "macro_rules",
+    "syntax",
+    "notation",
+    "infix",
+    "elab",
+    "elab_rules",
+    "run_io",
+    "run_cmd",
+    "run_elab",
+    "run_meta",
+    "eval",
+    "initialize",
+    "builtin_initialize",
+    "getEnv",
+    "get_config",
+    "__args__",
+    "__dir__",
+    "implemented_by",
+    "extern",
+    "IO",
+    "System",
+];
+
+impl ChainGateExports {
+    /// Digest bound into the chain-gate 6-tuple as its `dep_manifest_digest`: the bytes of
+    /// `lake-manifest.json` and of the gate's single root Lake configuration (`lakefile.toml`
+    /// or `lakefile.lean`), after checking that neither the gate's configuration nor that of
+    /// any resolved dependency can relocate its build or make it depend on the environment
+    /// ([`check_lake_config`]). The comparator therefore judges exactly the
+    /// `.lake/build/lib/lean` artifacts that [`export_chain_gate_digests`] reads.
+    ///
+    /// # Errors
+    /// Fails closed when `lake-manifest.json` is missing, the gate has no or both
+    /// configurations, a configuration is not a regular file, or any configuration violates
+    /// the policy.
+    pub fn lake_config_digest(dir: &Path) -> io::Result<kayo_cas_core::ContentDigest> {
+        let manifest = read_regular(&dir.join("lake-manifest.json"))?;
+        let configs: Vec<&str> = ["lakefile.lean", "lakefile.toml"]
+            .into_iter()
+            .filter(|name| fs::symlink_metadata(dir.join(name)).is_ok())
+            .collect();
+        let name = match configs.as_slice() {
+            [one] => *one,
+            [] => return Err(other("the chain gate has no lakefile.lean or lakefile.toml")),
+            _ => {
+                return Err(other(
+                    "the chain gate has both lakefile.lean and lakefile.toml; keep exactly one",
+                ));
+            }
+        };
+        let config = read_regular(&dir.join(name))?;
+        check_lake_config(name, &config).map_err(|why| other(format!("gate {name}: {why}")))?;
+        for dep in resolved_package_dirs(dir)? {
+            for name in ["lakefile.lean", "lakefile.toml"] {
+                let path = dep.join(name);
+                if path.exists() {
+                    check_lake_config(name, &fs::read(&path)?).map_err(|why| {
+                        other(format!("dependency {}: {why}", path.display()))
+                    })?;
+                }
+            }
+        }
+        let mut encoded = b"kayo/v2/ChainGateLakeConfig/1\0".to_vec();
+        for (part, bytes) in [("lake-manifest.json", manifest.as_slice()), (name, config.as_slice())] {
+            for field in [part.as_bytes(), bytes] {
+                encoded.extend_from_slice(&(field.len() as u64).to_le_bytes());
+                encoded.extend_from_slice(field);
+            }
+        }
+        Ok(FrozenSixTuple::dep_manifest_digest(&encoded))
+    }
+}
+
+/// Bytes of `path`, which must be a regular file and not a symbolic link.
+fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        other(format!(
+            "{}: {e}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ))
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(other(format!(
+            "{} is not a regular file",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )));
+    }
+    fs::read(path)
+}
+
+/// Why the Lake configuration `name` (`lakefile.toml` or `lakefile.lean`) with contents `src`
+/// could make `lake comparator` judge artifacts outside `.lake/build/lib/lean`, or resolve
+/// differently under another environment. A `lakefile.toml` is declarative and only its
+/// relocation keys are refused; a `lakefile.lean` is Lean code and additionally must not run
+/// code, read the environment, define syntax or import anything but `Lake`.
+fn check_lake_config(name: &str, src: &[u8]) -> Result<(), String> {
+    fn walk(value: &toml::Value) -> Result<(), String> {
+        match value {
+            toml::Value::Table(t) => {
+                for (key, v) in t {
+                    if LAKE_RELOCATION_KEYS.contains(&key.as_str()) {
+                        return Err(format!("`{key}` is not allowed in a chain gate"));
+                    }
+                    walk(v)?;
+                }
+                Ok(())
+            }
+            toml::Value::Array(items) => items.iter().try_for_each(walk),
+            _ => Ok(()),
+        }
+    }
+    let src = std::str::from_utf8(src).map_err(|e| format!("not UTF-8: {e}"))?;
+    if name == "lakefile.toml" {
+        let table: toml::Table = toml::from_str(src).map_err(|e| format!("invalid TOML: {e}"))?;
+        return walk(&toml::Value::Table(table));
+    }
+    let code = super::lean_code(src, true);
+    for line in code.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let Some(at) = words.iter().position(|w| *w == "import")
+            && let Some(bad) = words[at + 1..]
+                .iter()
+                .find(|m| **m != "Lake" && !m.starts_with("Lake."))
+        {
+            return Err(format!("`import {bad}` is not allowed (only `import Lake`)"));
+        }
+    }
+    for token in code.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        if LAKE_RELOCATION_KEYS.contains(&token) {
+            return Err(format!("`{token}` is not allowed in a chain gate"));
+        }
+        if LAKEFILE_LEAN_BANNED.contains(&token) || token.starts_with("unsafe") {
+            return Err(format!("banned `{token}`"));
+        }
+    }
+    Ok(())
 }
 
 /// BLAKE3 digest of every file of `dir/.lake`, keyed by the path relative to `dir`, as in
@@ -656,17 +824,21 @@ fn relative_digests(dir: &Path, tree: BTreeMap<PathBuf, String>) -> BTreeMap<Str
 
 /// Export the statements of a chain gate in `dir` for its statement digests.
 ///
-/// Both `lake env leanexport` runs use the pinned toolchain inside the read-only `bwrap`
-/// profile of the v2 harness: nothing of the gate or its dependencies is writable, and Lake's
-/// cached configuration is replaced by an empty tmpfs and re-elaborated (`-R`), so a cached
-/// `.lake/config` written by a prover build is never reused. Every file of the gate's `.lake`
-/// must be identical before, between and after the two exports, and the returned
+/// Both exports run the pinned toolchain's `leanexport` directly, inside the read-only `bwrap`
+/// profile of the v2 harness, with `LEAN_PATH` set to `.lake/build/lib/lean` of the gate and of
+/// every dependency resolved by `lake-manifest.json`. Neither Lake nor any package
+/// configuration runs, so the environment cannot steer the export to other artifacts, and
+/// [`ChainGateExports::lake_config_digest`] guarantees that `lake comparator` judged artifacts
+/// in those same directories. Every file of the gate's `.lake`, and the lake configuration
+/// digest, must be identical before, between and after the two exports, and the returned
 /// [`ChainGateExports::artifacts`] lets the caller bind the exports to the artifacts its own
 /// comparator run judged.
 ///
 /// # Errors
-/// Fails closed when the toolchain pin differs, the sandbox is required and unavailable, an
-/// export fails, or any `.lake` file changes or is not a regular file.
+/// Fails closed when the toolchain pin differs, the Lake configuration violates the
+/// chain-gate policy, the challenge or solution `.olean` is not in the gate's
+/// `.lake/build/lib/lean`, the sandbox is required and unavailable, an export fails, or any
+/// `.lake` file changes or is not a regular file.
 pub fn export_chain_gate_digests(
     dir: &Path,
     solution_module: &str,
@@ -676,17 +848,37 @@ pub fn export_chain_gate_digests(
 ) -> io::Result<ChainGateExports> {
     check_toolchain(dir)?;
     let dir = dir.canonicalize()?;
-    let config = dir.join(".lake/config");
-    fs::create_dir_all(&config)?;
+    let dep_manifest_digest = ChainGateExports::lake_config_digest(&dir)?;
+    let lib = dir.join(LAKE_LEAN_LIB_DIR);
+    for module in [solution_module, challenge_module] {
+        let olean = lib.join(format!("{}.olean", module.replace('.', "/")));
+        if !fs::symlink_metadata(&olean).is_ok_and(|m| m.file_type().is_file()) {
+            return Err(other(format!(
+                "`{module}` has no built .olean in the gate's {LAKE_LEAN_LIB_DIR}; a chain gate must build into Lake's default build directory"
+            )));
+        }
+    }
+    let mut lean_path = vec![lib];
+    lean_path.extend(
+        resolved_package_dirs(&dir)?
+            .into_iter()
+            .map(|d| d.join(LAKE_LEAN_LIB_DIR)),
+    );
+    let lean_path = std::env::join_paths(lean_path).map_err(Error::other)?;
     let before = snapshot_tree(&dir.join(".lake"))?;
     let mounts = LakeMounts {
-        scratch: vec![config],
+        env: vec![("LEAN_PATH".to_owned(), lean_path)],
         ..LakeMounts::default()
     };
+    let leanexport = toolchain_bin()?.join("leanexport");
     let run = |module: &str, roots: &[String]| -> io::Result<(String, bool)> {
-        let mut args = vec!["-R".to_owned()];
-        args.extend(leanexport_args(module, roots.iter().cloned()));
-        let (out, sandboxed) = sandboxed_lake(&dir, &args, &mounts)?;
+        let mut args = vec![module.to_owned(), "--".to_owned()];
+        args.extend(roots.iter().cloned());
+        let (spec, sandboxed) = sandboxed_tool(&dir, &leanexport, &args, &mounts)?;
+        let out = spec
+            .timeout(std::time::Duration::from_secs(600))
+            .run()
+            .map_err(proc_err)?;
         let text = export_output(out, module)?;
         if snapshot_tree(&dir.join(".lake"))? != before {
             return Err(other(format!(
@@ -697,11 +889,17 @@ pub fn export_chain_gate_digests(
     };
     let (solution, sol_sandboxed) = run(solution_module, solution_roots)?;
     let (challenge, chal_sandboxed) = run(challenge_module, theorems)?;
+    if ChainGateExports::lake_config_digest(&dir)? != dep_manifest_digest {
+        return Err(other(
+            "the chain gate's Lake configuration changed while exporting",
+        ));
+    }
     let artifacts = relative_digests(&dir, before);
     Ok(ChainGateExports {
         solution,
         challenge,
         artifacts,
+        dep_manifest_digest,
         sandboxed: sol_sandboxed && chal_sandboxed,
     })
 }
@@ -828,6 +1026,18 @@ pub fn six_tuple_from_export(
             .map(|d| d.subject_bound_digest)
             .map_err(|e| other(e.to_string()))
     };
+    let claim = index
+        .root_normalized_digests(&manifest.theorems, &manifest.subject_roots, &manifest.package)
+        .map_err(|e| other(e.to_string()))?;
+    let claim_bound = |roots: &[String]| -> io::Result<kayo_cas_core::ContentDigest> {
+        if roots.is_empty() {
+            return Ok(claim.subject_bound_digest);
+        }
+        index
+            .root_normalized_digests(roots, &manifest.subject_roots, &manifest.package)
+            .map(|d| d.subject_bound_digest)
+            .map_err(|e| other(e.to_string()))
+    };
     let six = FrozenSixTuple {
         stmt_digest: stmt.stmt_digest,
         subject_bound_impl: bound(&manifest.impl_roots)?,
@@ -835,6 +1045,11 @@ pub fn six_tuple_from_export(
         toolchain_id: toolchain_id.content_digest(),
         comparator_cfg_digest,
         dep_manifest_digest,
+        claim_digest: crate::lang::backend::lean::claim_digest(
+            &claim.stmt_digest,
+            &claim_bound(&manifest.impl_roots)?,
+            &claim_bound(&manifest.spec_roots)?,
+        ),
     };
     Ok((six, stmt.stmt_cone))
 }
@@ -1675,6 +1890,123 @@ pub(crate) mod tests {
         index
             .digests(&manifest.theorems, &[])
             .expect("challenge export covers every frozen theorem");
+        assert_eq!(
+            exports.dep_manifest_digest,
+            ChainGateExports::lake_config_digest(dir).expect("lake config digest")
+        );
+
+        let built = dir.join(".lake/build/lib/lean/Toy/Challenge.olean");
+        let moved = dir.join(".lake/Challenge.olean.moved");
+        fs::rename(&built, &moved).expect("move the challenge olean");
+        let err = export_chain_gate_digests(
+            dir,
+            &manifest.solution_module,
+            &manifest.theorems,
+            &manifest.challenge_module,
+            &manifest.theorems,
+        )
+        .expect_err("an export never reads artifacts outside .lake/build/lib/lean")
+        .to_string();
+        assert!(err.contains("default build directory"), "{err}");
+        fs::rename(&moved, &built).expect("restore the challenge olean");
+
+        let lakefile = fs::read_to_string(dir.join("lakefile.lean")).expect("lakefile");
+        write(
+            dir,
+            "lakefile.lean",
+            &lakefile.replace("where\n", "where\n  buildDir := \".lake/elsewhere\"\n"),
+        );
+        let err = export_chain_gate_digests(
+            dir,
+            &manifest.solution_module,
+            &manifest.theorems,
+            &manifest.challenge_module,
+            &manifest.theorems,
+        )
+        .expect_err("a relocated build directory is refused")
+        .to_string();
+        assert!(err.contains("buildDir"), "{err}");
+    }
+
+    fn lake_config_gate(lakefile: (&str, &str), deps: &[(&str, &str, &str)]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        let packages: Vec<serde_json::Value> = deps
+            .iter()
+            .map(|(name, file, src)| {
+                write(dir, &format!("packages/{name}/{file}"), src);
+                serde_json::json!({"type": "path", "scope": "", "name": name,
+                    "manifestFile": "lake-manifest.json", "inherited": false,
+                    "dir": format!("packages/{name}"), "copy": false, "configFile": file})
+            })
+            .collect();
+        write(
+            dir,
+            "lake-manifest.json",
+            &serde_json::json!({"version": "1.3.0", "packagesDir": ".lake/packages",
+                "packages": packages, "name": "gate", "lakeDir": ".lake"})
+            .to_string(),
+        );
+        write(dir, lakefile.0, lakefile.1);
+        tmp
+    }
+
+    #[test]
+    fn chain_gate_lake_config_is_bound_and_cannot_relocate_or_read_the_environment() {
+        const TOML: &str = "name = \"gate\"\ndefaultTargets = [\"G\"]\n\n[[lean_lib]]\nname = \"G\"\n";
+        const DEP: &str = "name = \"dep\"\n";
+        let digest = |gate: &tempfile::TempDir| ChainGateExports::lake_config_digest(gate.path());
+        let base = digest(&lake_config_gate(("lakefile.toml", TOML), &[("dep", "lakefile.toml", DEP)]))
+            .expect("plain toml gate");
+        let edited = digest(&lake_config_gate(
+            ("lakefile.toml", &TOML.replace("[\"G\"]", "[\"H\"]")),
+            &[("dep", "lakefile.toml", DEP)],
+        ))
+        .expect("edited toml gate");
+        assert_ne!(base, edited, "the lakefile is bound into dep_manifest_digest");
+        let other_manifest = digest(&lake_config_gate(("lakefile.toml", TOML), &[]))
+            .expect("gate without dependencies");
+        assert_ne!(base, other_manifest, "lake-manifest.json is bound into dep_manifest_digest");
+
+        let harness = v2_lakefile("Toy", Path::new("."), None, false).expect("harness lakefile");
+        digest(&lake_config_gate(("lakefile.lean", &harness), &[])).expect("harness lakefile.lean");
+
+        for (lakefile, deps, needle) in [
+            (("lakefile.toml", format!("{TOML}buildDir = \"x\"\n")), vec![], "buildDir"),
+            (("lakefile.toml", format!("{TOML}leanLibDir = \"x\"\n")), vec![], "leanLibDir"),
+            (("lakefile.toml", format!("{TOML}enableArtifactCache = true\n")), vec![], "enableArtifactCache"),
+            (("lakefile.toml", TOML.to_owned()), vec![("dep", "lakefile.toml", "name = \"dep\"\nbuildDir = \"x\"\n")], "buildDir"),
+            (("lakefile.toml", TOML.to_owned()), vec![("dep", "lakefile.lean", "import Lake\nopen Lake DSL\npackage dep where\n  buildDir := \"x\"\n")], "buildDir"),
+            (("lakefile.lean", harness.replace("where\n", "where\n  buildDir := \"x\"\n")), vec![], "buildDir"),
+            (("lakefile.lean", harness.replace("where\n", "where\n  «leanLibDir» := \"x\"\n")), vec![], "leanLibDir"),
+            (("lakefile.lean", format!("{harness}\ndef b : String := match (IO.getEnv \"E\" : IO _) () with | _ => \"\"\n")), vec![], "banned `IO`"),
+            (("lakefile.lean", format!("{harness}\ndef b : Nat := unsafeBaseIO (pure 0)\n")), vec![], "unsafeBaseIO"),
+            (("lakefile.lean", format!("{harness}\ndef b : String := run_io pure \"\"\n")), vec![], "run_io"),
+            (("lakefile.lean", format!("{harness}\ndef b : String := s!\"{{get_config? x}}\"\n")), vec![], "get_config"),
+            (("lakefile.lean", format!("{harness}\nmacro \"bd\" : term => `(1)\n")), vec![], "macro"),
+            (("lakefile.lean", format!("{harness}\n#eval 1\n")), vec![], "eval"),
+            (("lakefile.lean", harness.replace("import Lake", "import Lake Lean")), vec![], "import Lean"),
+        ] {
+            let gate = lake_config_gate((lakefile.0, &lakefile.1), &deps);
+            let err = digest(&gate).expect_err(needle).to_string();
+            assert!(err.contains(needle), "{needle}: {err}");
+        }
+
+        let both = lake_config_gate(("lakefile.toml", TOML), &[]);
+        write(both.path(), "lakefile.lean", &harness);
+        let err = digest(&both).expect_err("two configurations").to_string();
+        assert!(err.contains("both"), "{err}");
+        let neither = lake_config_gate(("lakefile.toml", TOML), &[]);
+        fs::remove_file(neither.path().join("lakefile.toml")).expect("rm");
+        assert!(digest(&neither).is_err());
+        #[cfg(unix)]
+        {
+            let linked = lake_config_gate(("real.toml", TOML), &[]);
+            std::os::unix::fs::symlink("real.toml", linked.path().join("lakefile.toml"))
+                .expect("symlink");
+            let err = digest(&linked).expect_err("symlinked lakefile").to_string();
+            assert!(err.contains("not a regular file"), "{err}");
+        }
     }
 
     #[test]

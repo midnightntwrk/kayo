@@ -26,6 +26,10 @@ use std::fmt;
 pub const STMT_DIGEST_CONTEXT: &str = "kayo/v2/StmtDigest/1";
 /// BLAKE3 derive-key context of the Subject-bound digest.
 pub const SUBJECT_BOUND_CONTEXT: &str = "kayo/v2/SubjectBound/1";
+/// BLAKE3 derive-key context of the claim digest ([`claim_digest`]).
+pub const CLAIM_DIGEST_CONTEXT: &str = "kayo/v2/ClaimDigest/1";
+/// Placeholder that replaces the package root component in root-normalized digests.
+pub const PACKAGE_ROOT_PLACEHOLDER: &str = "<pkg>";
 const DECL_CONTEXT: &str = "kayo/v2/LeanDecl/1";
 const EXPR_CONTEXT: &str = "kayo/v2/LeanExpr/1";
 
@@ -122,8 +126,41 @@ impl LeanName {
     }
 
     fn feed(&self, hasher: &mut blake3::Hasher) {
+        self.feed_rooted(hasher, None);
+    }
+
+    /// Indices of the components naming the package root: the first component, and for a
+    /// private name `_private.<root>.<module…>.<n>.<name…>` the module root and the root of the
+    /// name after the numeric component.
+    fn root_slots(&self, root: &str) -> Vec<usize> {
+        let is_root = |i: usize| matches!(self.0.get(i), Some(NamePart::Str(s)) if s == root);
+        let mut slots = Vec::new();
+        if matches!(self.0.first(), Some(NamePart::Str(s)) if s == "_private") {
+            if is_root(1) {
+                slots.push(1);
+            }
+            if let Some(n) = self.0.iter().position(|p| matches!(p, NamePart::Num(_)))
+                && is_root(n + 1)
+            {
+                slots.push(n + 1);
+            }
+        } else if is_root(0) {
+            slots.push(0);
+        }
+        slots
+    }
+
+    /// Feed the name, with every component naming the package `root` (see [`Self::root_slots`])
+    /// replaced by a placeholder tag that no string or numeric component can produce.
+    fn feed_rooted(&self, hasher: &mut blake3::Hasher, root: Option<&str>) {
+        let slots = root.map(|r| self.root_slots(r)).unwrap_or_default();
         feed_len(hasher, self.0.len());
-        for part in &self.0 {
+        for (i, part) in self.0.iter().enumerate() {
+            if slots.contains(&i) {
+                hasher.update(&[2]);
+                feed_str(hasher, PACKAGE_ROOT_PLACEHOLDER);
+                continue;
+            }
             match part {
                 NamePart::Str(s) => {
                     hasher.update(&[0]);
@@ -489,9 +526,36 @@ impl<'a> ExportIndex<'a> {
         targets: &[String],
         subject_roots: &[String],
     ) -> Result<ExportDigests, LangError> {
+        self.digests_in(targets, subject_roots, None)
+    }
+
+    /// [`Self::digests`] with every reference to the Lean package `root` normalized to
+    /// [`PACKAGE_ROOT_PLACEHOLDER`], so the digests of one claim do not depend on the package
+    /// name it was emitted under. `per_target` and `stmt_cone` keep the exact names.
+    ///
+    /// # Errors
+    /// Returns an error when a target or a referenced constant is missing from the export.
+    pub fn root_normalized_digests(
+        &self,
+        targets: &[String],
+        subject_roots: &[String],
+        root: &str,
+    ) -> Result<ExportDigests, LangError> {
+        self.digests_in(targets, subject_roots, Some(root))
+    }
+
+    fn digests_in(
+        &self,
+        targets: &[String],
+        subject_roots: &[String],
+        root: Option<&str>,
+    ) -> Result<ExportDigests, LangError> {
         let subjects: BTreeSet<LeanName> =
             subject_roots.iter().map(|s| LeanName::parse(s)).collect();
-        let mut memo = Memo::default();
+        let mut memo = Memo {
+            root: root.map(str::to_owned),
+            ..Memo::default()
+        };
         let mut sorted: Vec<LeanName> = targets.iter().map(|t| LeanName::parse(t)).collect();
         sorted.sort_unstable();
         sorted.dedup();
@@ -608,11 +672,11 @@ impl<'a> ExportIndex<'a> {
         let mut hasher = blake3::Hasher::new_derive_key(context);
         feed_len(&mut hasher, targets.len());
         for t in targets {
-            t.feed(&mut hasher);
+            memo.feed_name(t, &mut hasher);
         }
         feed_len(&mut hasher, cone.len());
         for name in cone {
-            name.feed(&mut hasher);
+            memo.feed_name(name, &mut hasher);
             hasher.update(&self.decl_digest(name, subjects, bound, memo)?);
         }
         Ok(ContentDigest::from_bytes(*hasher.finalize().as_bytes()))
@@ -643,7 +707,7 @@ impl<'a> ExportIndex<'a> {
                     .collect();
                 feed_len(&mut hasher, items.len());
                 for item in items {
-                    self.name(field_u64(item, "name")?)?.feed(&mut hasher);
+                    memo.feed_name(self.name(field_u64(item, "name")?)?, &mut hasher);
                     self.feed_level_params(&mut hasher, item)?;
                     for key in extra {
                         hasher.update(
@@ -661,7 +725,7 @@ impl<'a> ExportIndex<'a> {
             }
             return Ok(*hasher.finalize().as_bytes());
         }
-        name.feed(&mut hasher);
+        memo.feed_name(name, &mut hasher);
         self.feed_level_params(&mut hasher, body)?;
         hasher.update(&self.expr_hash(field_u64(body, "type")?, memo)?);
         if include_value(kind, name, subjects, bound) {
@@ -777,7 +841,7 @@ impl<'a> ExportIndex<'a> {
                     }
                     Node::Const(n, us) => {
                         hasher.update(b"Ec");
-                        self.name(*n)?.feed(&mut hasher);
+                        memo.feed_name(self.name(*n)?, &mut hasher);
                         feed_len(&mut hasher, us.len());
                         for u in us {
                             hasher.update(&self.level_hash(*u, memo)?);
@@ -804,7 +868,7 @@ impl<'a> ExportIndex<'a> {
                     }
                     Node::Proj(t, i, e) => {
                         hasher.update(b"Ej");
-                        self.name(*t)?.feed(&mut hasher);
+                        memo.feed_name(self.name(*t)?, &mut hasher);
                         hasher.update(&i.to_le_bytes());
                         hasher.update(&child(memo, e)?);
                     }
@@ -853,9 +917,17 @@ impl<'a> ExportIndex<'a> {
 
 #[derive(Default)]
 struct Memo {
+    /// Package root normalized to [`PACKAGE_ROOT_PLACEHOLDER`], if any.
+    root: Option<String>,
     exprs: HashMap<u64, [u8; 32]>,
     levels: HashMap<u64, [u8; 32]>,
     consts: HashMap<u64, Vec<LeanName>>,
+}
+
+impl Memo {
+    fn feed_name(&self, name: &LeanName, hasher: &mut blake3::Hasher) {
+        name.feed_rooted(hasher, self.root.as_deref());
+    }
 }
 
 fn include_value(
@@ -921,6 +993,36 @@ pub fn compute_export_digests(
     ExportIndex::parse(leanexport_ndjson)?.digests(targets, subject_roots)
 }
 
+/// Claim digest of a frozen statement: the root-normalized
+/// ([`ExportIndex::root_normalized_digests`]) statement digest and both Subject-bound digests.
+/// It identifies the claim independently of the Lean package name it was emitted under.
+#[must_use]
+pub fn claim_digest(
+    stmt_digest: &ContentDigest,
+    subject_bound_impl: &ContentDigest,
+    subject_bound_spec: &ContentDigest,
+) -> ContentDigest {
+    let mut hasher = blake3::Hasher::new_derive_key(CLAIM_DIGEST_CONTEXT);
+    for d in [stmt_digest, subject_bound_impl, subject_bound_spec] {
+        hasher.update(d.as_bytes());
+    }
+    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// [`compute_export_digests`] normalized to the Lean package `root`
+/// ([`ExportIndex::root_normalized_digests`]).
+///
+/// # Errors
+/// Returns an error for malformed exports or targets missing from the export.
+pub fn compute_claim_digests(
+    leanexport_ndjson: &str,
+    targets: &[String],
+    subject_roots: &[String],
+    root: &str,
+) -> Result<ExportDigests, LangError> {
+    ExportIndex::parse(leanexport_ndjson)?.root_normalized_digests(targets, subject_roots, root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -983,6 +1085,72 @@ mod tests {
         assert!(!base.stmt_cone.contains("helper"));
         assert!(hidden_edit.subject_cone_len > base.stmt_cone.len());
         assert_eq!(base.per_target["t"], base.stmt_digest);
+    }
+
+    fn rooted(text: &str, pkg: &str) -> String {
+        let mut out = text.replacen(
+            "\n{\"in\":1,",
+            &format!("\n{{\"in\":20,\"str\":{{\"pre\":0,\"str\":\"{pkg}\"}}}}\n{{\"in\":1,"),
+            1,
+        );
+        for name in ["spec", "impl", "t", "helper"] {
+            out = out.replace(
+                &format!("\"pre\":0,\"str\":\"{name}\""),
+                &format!("\"pre\":20,\"str\":\"{name}\""),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn claim_digests_do_not_depend_on_the_package_root_name() {
+        let claim = |body: &str, pkg: &str, normalize: bool| {
+            let text = rooted(&export(body, "0", "x"), pkg);
+            let targets = [format!("{pkg}.t")];
+            let subjects = [format!("{pkg}.impl")];
+            let d = if normalize {
+                compute_claim_digests(&text, &targets, &subjects, pkg)
+            } else {
+                compute_export_digests(&text, &targets, &subjects)
+            }
+            .expect("digests");
+            assert!(d.stmt_cone.contains(&format!("{pkg}.spec")), "{:?}", d.stmt_cone);
+            (d.stmt_digest, d.subject_bound_digest)
+        };
+        assert_ne!(claim("3", "Counter", false), claim("3", "Counter2", false));
+        assert_eq!(claim("3", "Counter", true), claim("3", "Counter2", true));
+        let (stmt, bound) = claim("3", "Counter", true);
+        let (edited_stmt, edited_bound) = claim("5", "Counter2", true);
+        assert_eq!(stmt, edited_stmt);
+        assert_ne!(bound, edited_bound, "a hidden body edit still changes the claim");
+        assert_ne!(
+            claim_digest(&stmt, &bound, &bound),
+            claim_digest(&edited_stmt, &edited_bound, &edited_bound)
+        );
+        assert_ne!(claim("3", "Counter", true), claim("3", "Counter", false));
+    }
+
+    #[test]
+    fn root_normalization_covers_private_names_and_only_root_slots() {
+        let slots = |n: &str| LeanName::parse(n).root_slots("Counter");
+        assert_eq!(slots("Counter.Spec.Counter.step"), [0]);
+        assert_eq!(slots("_private.Counter.Impl.0.Counter.Impl.helper"), [1, 4]);
+        assert_eq!(slots("Other.Counter"), Vec::<usize>::new());
+        assert_eq!(slots("«<pkg>».x"), Vec::<usize>::new());
+        let feed = |n: &str, root: Option<&str>| {
+            let mut h = blake3::Hasher::new();
+            LeanName::parse(n).feed_rooted(&mut h, root);
+            *h.finalize().as_bytes()
+        };
+        assert_eq!(
+            feed("Counter.Spec.x", Some("Counter")),
+            feed("Counter2.Spec.x", Some("Counter2"))
+        );
+        assert_ne!(
+            feed("Counter.Spec.x", Some("Counter")),
+            feed("«<pkg>».Spec.x", Some("Counter2")),
+            "the placeholder is not a string component"
+        );
     }
 
     #[test]

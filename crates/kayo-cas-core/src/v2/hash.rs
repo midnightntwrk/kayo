@@ -13,7 +13,7 @@ use crate::{ArtifactKind, ContentDigest};
 use super::V2Error;
 
 /// Format version folded into every v2 derive-key context (`kayo/v2/<kind>/<fmt_ver>`).
-pub const V2_FMT_VER: u16 = 3;
+pub const V2_FMT_VER: u16 = 4;
 
 /// RFC 6962 leaf-hash domain prefix.
 pub const RFC6962_LEAF_PREFIX: u8 = 0x00;
@@ -780,7 +780,7 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(
             a,
-            ContentDigest::from_bytes(blake3::derive_key("kayo/v2/ImportPin/3", b"x"))
+            ContentDigest::from_bytes(blake3::derive_key("kayo/v2/ImportPin/4", b"x"))
         );
         assert_ne!(a, crate::digest_bytes(b"x"));
     }

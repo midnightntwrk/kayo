@@ -36,6 +36,7 @@ fn kayo_raw_env(args: &[&str], lean: bool, env: &[(&str, &str)]) -> ProcessOutpu
             .args([LAKE_LOCK, bin])
             .args(args)
             .env("LEAN_NUM_THREADS", "4")
+            .timeout(std::time::Duration::from_secs(3600))
     } else {
         ProcessSpec::new(bin).args(args)
     };
@@ -1415,8 +1416,14 @@ fn crdt_sign_off_refuses_unanchored_fresh_and_truncated_logs() {
     let (clean, _, stderr) = sign(&[]);
     assert!(!clean);
     assert!(
-        stderr.contains("requires an accepted live comparator run"),
-        "the anchored log opens and the sign-off fails only for lack of a gate: {stderr}"
+        stderr.contains("pass --law-only"),
+        "a slice without a refinement needs --law-only: {stderr}"
+    );
+    let (clean, _, stderr) = sign(&["--law-only"]);
+    assert!(!clean);
+    assert!(
+        stderr.contains("Z3 law Q1") && stderr.contains("law `bump_spec` is refuted"),
+        "the anchored log opens and the sign-off fails on the refuted certified law: {stderr}"
     );
 
     fs::remove_file(crdt.join("checkpoint.toml")).expect("drop the anchor");
@@ -1703,4 +1710,235 @@ fn kayo_refinement_is_accepted_live_and_signed_off_with_full_q0_q7() {
     assert_eq!(snapshot.signoffs.len(), 1);
     let ledger = fs::read_to_string(out.join("trust-ledger.toml")).expect("ledger");
     assert!(ledger.contains("verdict = \"accepted\""), "{ledger}");
+}
+
+/// Emits the `NEG_COUNTER` refinement of `src` into `lean` under Lean package name `lean_name`
+/// (the default name of `src` when `None`), writes the closed proof into it, and returns the
+/// gate JSON.
+fn proved_counter_gate(src: &Path, lean: &Path, lean_name: Option<&str>) -> PathBuf {
+    let mut args = vec!["refine", s(src), "--emit-lean", s(lean), "--json"];
+    if let Some(name) = lean_name {
+        args.extend(["--lean-name", name]);
+    }
+    let emitted = kayo_ok(&args, false);
+    let pkg = emitted["lean"]["package"]
+        .as_str()
+        .expect("lean package")
+        .to_owned();
+    let proofs = lean.join(&pkg).join("Proofs.lean");
+    let scaffold = fs::read_to_string(&proofs).expect("scaffold");
+    let header = scaffold
+        .split_once(&format!("namespace {pkg}.Challenge"))
+        .expect("scaffold namespace")
+        .0;
+    let proof = NEG_COUNTER_PROOF
+        .replace("Counter.", &format!("{pkg}."))
+        .replace("open Counter\n", &format!("open {pkg}\n"));
+    fs::write(&proofs, format!("{header}{proof}")).expect("write proof");
+    lean.join("comparator.json")
+}
+
+#[test]
+fn a_revoked_verdict_cannot_be_re_signed_under_another_lean_package_name() {
+    if !lean_available() {
+        eprintln!("skipping: lake or the built Lean prelude is unavailable");
+        return;
+    }
+    let tmp = target_tmp();
+    let src = write(tmp.path(), "counter.kayo", NEG_COUNTER);
+    let renamed_src = write(tmp.path(), "counter2.kayo", NEG_COUNTER);
+    let l1 = proved_counter_gate(&src, &tmp.path().join("L1"), None);
+    let l2 = proved_counter_gate(&src, &tmp.path().join("L2"), Some("Counter2"));
+    let l3 = proved_counter_gate(&renamed_src, &tmp.path().join("L3"), None);
+    assert!(
+        fs::read_to_string(tmp.path().join("L3/Counter2/Challenge.lean")).is_ok(),
+        "the renamed copy defaults to Lean package Counter2"
+    );
+    let crdt = tmp.path().join("crdt");
+    let sign = |src: &Path, gate: &Path, out: &str, crdt_dir: Option<&Path>| {
+        let out = tmp.path().join(out);
+        let mut args = vec![
+            "sign-off".to_owned(),
+            s(src).to_owned(),
+            "--comparator".to_owned(),
+            s(gate).to_owned(),
+            "--out-dir".to_owned(),
+            s(&out).to_owned(),
+            "--json".to_owned(),
+        ];
+        if let Some(dir) = crdt_dir {
+            args.extend(["--crdt-dir".to_owned(), s(dir).to_owned()]);
+            if !dir.join("checkpoint.toml").exists() {
+                args.push("--allow-unanchored-log".to_owned());
+            }
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        kayo_json(&args, true)
+    };
+    let (ok, first, stderr) = sign(&src, &l1, "o1", Some(&crdt));
+    assert!(ok, "{stderr}\n{first:#}");
+    assert_eq!(first["verdict"], "accepted", "{first:#}");
+    let verdict = first["verdict_digest"].as_str().expect("verdict").to_owned();
+    let cert = first["cert_digest"].as_str().expect("cert").to_owned();
+
+    for (src, gate, out) in [(&src, &l2, "p2"), (&renamed_src, &l3, "p3")] {
+        let (ok, preview, stderr) = sign(src, gate, out, None);
+        assert!(ok, "{stderr}\n{preview:#}");
+        assert_eq!(preview["verdict"], "accepted", "{preview:#}");
+        assert_eq!(
+            preview["verdict_digest"].as_str(),
+            Some(verdict.as_str()),
+            "the same claim under Lean package Counter2 keeps its verdict: {preview:#}"
+        );
+        assert_ne!(
+            preview["cert_digest"].as_str(),
+            Some(cert.as_str()),
+            "the certificate still binds the exact qualified names"
+        );
+    }
+
+    let revoke = kayo_ok(
+        &[
+            "revoke",
+            &verdict,
+            "--scope",
+            "verdict",
+            "--reason",
+            "unsound claim",
+            "--crdt-dir",
+            s(&crdt),
+            "--json",
+        ],
+        false,
+    );
+    assert_eq!(revoke["revoked"][0]["scope"], "verdict", "{revoke:#}");
+
+    for (src, gate, out) in [
+        (&src, &l1, "r1"),
+        (&src, &l2, "r2"),
+        (&renamed_src, &l3, "r3"),
+    ] {
+        let (ok, report, stderr) = sign(src, gate, out, Some(&crdt));
+        assert!(!ok, "{} with {} must be refused: {report:#}", s(src), s(gate));
+        assert!(stderr.contains("permanently revoked"), "{stderr}");
+        assert!(!tmp.path().join(out).join("chain.html").exists());
+    }
+    let snapshot = kayo_cas_core::v2::read_crdt_dir(&crdt).expect("CRDT dir verifies");
+    assert_eq!(snapshot.signoffs.len(), 1, "no renamed sign-off was written");
+}
+
+fn z3_on_path() -> bool {
+    kayo_process::run(&ProcessSpec::new("z3").arg("--version")).is_ok_and(|o| o.success())
+}
+
+#[test]
+fn dsl_prove_succeeds_on_loaded_abi_and_implication_packages() {
+    if !z3_on_path() {
+        eprintln!("skipping: z3 is unavailable");
+        return;
+    }
+    let corpus = repo_root().join("semantics/kayo-lang/corpus/15-abi-refinement-v2.kayo");
+    let tmp = target_tmp();
+    let honest = write(
+        tmp.path(),
+        "honest.kayo",
+        "law honest: forall x: U64. (x > 5) ==> (x > 4);\n",
+    );
+    for path in [&corpus, &honest] {
+        let out = kayo_raw(&["dsl", "prove", s(path), "--json"], false);
+        let text = format!("{}\n{}", out.stdout_lossy(), out.stderr_lossy());
+        assert!(out.success(), "dsl prove {}: {text}", s(path));
+        assert!(!text.contains("owned by no loaded module"), "{text}");
+        let report: Value = serde_json::from_slice(&out.stdout).expect("prove JSON");
+        assert_eq!(report["tool_errors"], 0, "{report:#}");
+        assert_eq!(report["unknown"], 0, "{report:#}");
+        assert_eq!(report["refuted"], 0, "{report:#}");
+    }
+    let out = kayo_raw(&["dsl", "prove", s(&honest), "--json"], false);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("prove JSON");
+    assert_eq!(report["laws"][0]["status"], "proved", "{report:#}");
+    assert_eq!(report["non_vacuous"]["honest"], true, "{report:#}");
+}
+
+#[test]
+fn dsl_prove_catches_the_r3_q1_vacuity_bypasses() {
+    if !z3_on_path() {
+        eprintln!("skipping: z3 is unavailable");
+        return;
+    }
+    let tmp = target_tmp();
+    let src = write(
+        tmp.path(),
+        "bypass.kayo",
+        "law r3_or: forall x: U64. ((x > 5 && x < 3) ==> x == 99) || x == 12345;
+law r3_not: forall x: U64. !((x > 5 && x < 3) && !(x == 99));
+law r3_let: forall x: U64. { let v = ((x > 5 && x < 3) ==> x == 99); v };
+",
+    );
+    let (_, report, stderr) = kayo_json(&["dsl", "prove", s(&src), "--json"], false);
+    for law in ["r3_or", "r3_not", "r3_let"] {
+        let entry = report["laws"]
+            .as_array()
+            .and_then(|l| l.iter().find(|e| e["name"] == law))
+            .unwrap_or_else(|| panic!("{law}: {stderr}\n{report:#}"));
+        assert_eq!(entry["status"], "refuted", "{law}: {report:#}");
+        assert!(
+            entry["detail"].as_str().is_some_and(|d| d.starts_with("vacuous")),
+            "{law}: {report:#}"
+        );
+        assert_eq!(report["non_vacuous"][law], false, "{law}: {report:#}");
+    }
+}
+
+#[test]
+fn law_only_packages_need_law_only_and_a_non_vacuous_z3_law_q1() {
+    if !z3_on_path() {
+        eprintln!("skipping: z3 is unavailable");
+        return;
+    }
+    let tmp = target_tmp();
+    let vacuous = write(
+        tmp.path(),
+        "vacuous.kayo",
+        "law vac: forall x: U64. ((x > 5 && x < 3) ==> x == 99) || x == 12345;\n",
+    );
+    let honest = write(
+        tmp.path(),
+        "honest.kayo",
+        "law honest: forall x: U64. (x > 5) ==> (x > 4);\n",
+    );
+    let sign = |src: &Path, tag: &str, law_only: bool| {
+        let out = tmp.path().join(format!("out-{tag}"));
+        let crdt = tmp.path().join(format!("crdt-{tag}"));
+        let mut args = vec![
+            "sign-off",
+            s(src),
+            "--out-dir",
+            s(&out),
+            "--crdt-dir",
+            s(&crdt),
+            "--allow-unanchored-log",
+            "--json",
+        ];
+        if law_only {
+            args.push("--law-only");
+        }
+        let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (ok, _, stderr) = kayo_json(&args, false);
+        assert!(!ok, "{tag}: a law-only CRDT sign-off without a gate is never accepted");
+        assert!(!crdt.join("signoffs").exists(), "{tag}: {stderr}");
+        stderr
+    };
+    let stderr = sign(&honest, "no-flag", false);
+    assert!(stderr.contains("--law-only"), "{stderr}");
+    let stderr = sign(&vacuous, "vacuous", true);
+    assert!(stderr.contains("Z3 law Q1"), "{stderr}");
+    assert!(stderr.contains("law `vac` lacks non-vacuity"), "{stderr}");
+    let stderr = sign(&honest, "honest", true);
+    assert!(!stderr.contains("Z3 law Q1"), "{stderr}");
+    assert!(
+        stderr.contains("requires an accepted live comparator run"),
+        "an honest law passes Q1 and only lacks a gate: {stderr}"
+    );
 }

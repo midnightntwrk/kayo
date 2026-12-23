@@ -30,6 +30,7 @@ fn six(impl_tag: &str, toolchain: &str) -> FrozenSixTuple {
         toolchain_id: digest(toolchain),
         comparator_cfg_digest: digest("cfg"),
         dep_manifest_digest: digest("deps"),
+        claim_digest: digest(&format!("claim:{impl_tag}")),
     }
 }
 

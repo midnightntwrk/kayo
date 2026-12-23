@@ -22,7 +22,7 @@ use kayo_dsl::lang::slice::SliceProfile;
 use serde::Serialize;
 
 use crate::CliError;
-use crate::adequacy_cmd::{AdequacyView, Q7Source, harness_q7, run_adequacy};
+use crate::adequacy_cmd::{AdequacyView, LawQ1View, Q7Source, harness_q7, law_q1, run_adequacy};
 use crate::chain_html::ChainGraph;
 use crate::comparator_gate::{
     ComparatorRun, RECEIPT_STATUS, SixView, read_v2_manifest, run_gate, sandbox_problem,
@@ -92,6 +92,8 @@ pub struct Subject {
     pub paranoid: bool,
     /// Live `Q0`–`Q7` adequacy of every root refinement.
     pub adequacy: Vec<AdequacyView>,
+    /// Z3 law `Q1` of the certified slice (`.kayo` subjects only).
+    pub law_q1: Option<LawQ1View>,
     /// Obligation discharged by the comparator run.
     pub obligation: ObligationKey,
 }
@@ -418,6 +420,7 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
             tie: None,
             paranoid,
             adequacy: Vec::new(),
+            law_q1: None,
             obligation: ObligationKey::Generic,
         });
     }
@@ -460,6 +463,7 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         (None, None) => Q7Source::NoGate,
     };
     let adequacy = run_adequacy(&package, &roots, &refinements, &source);
+    let law_q1 = Some(law_q1(&package, &roots));
     let obligation = obligation_of(&package, &roots);
     Ok(Subject {
         package: Some(package),
@@ -470,6 +474,7 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         tie,
         paranoid,
         adequacy,
+        law_q1,
         obligation,
     })
 }

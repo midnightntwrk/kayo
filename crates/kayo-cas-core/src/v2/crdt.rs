@@ -534,7 +534,7 @@ mod tests {
         write_signoff_crdt_toml(dir.path(), &s1).expect("idempotent");
         assert_eq!(fs::read(&p1).expect("read"), first);
         let text = String::from_utf8(first).expect("utf8");
-        assert!(text.starts_with("schema = \"kayo-v2-signoff\"\nfmt_ver = 3\n"));
+        assert!(text.starts_with("schema = \"kayo-v2-signoff\"\nfmt_ver = 4\n"));
         assert!(text.contains(&format!("cert_digest = \"blake3:{}\"", d(1))));
 
         let no_supersede = RevocationRecord {

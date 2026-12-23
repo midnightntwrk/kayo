@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kayo_dsl::lang::backend::lean::audit::{
-    KAYO_LEAN_NO_SANDBOX_ENV, PARANOID_CHECKERS, PERMITTED_AXIOMS, PremiseStatus,
+    ChainGateExports, KAYO_LEAN_NO_SANDBOX_ENV, PARANOID_CHECKERS, PERMITTED_AXIOMS, PremiseStatus,
     compute_six_tuple, export_chain_gate_digests, lake_tree_digests, sandbox_required,
     verify_refine_challenge,
 };
@@ -556,6 +556,12 @@ fn run_chain_gate(
             ))
         })
     };
+    let lake_config = ChainGateExports::lake_config_digest(dir).map_err(|e| {
+        CliError::PolicyViolation(format!(
+            "{file_name}: {}",
+            scrub_paths(&e.to_string(), dir)
+        ))
+    })?;
     let lake_before = lake_snapshot()?;
     let mut spec = lake(dir).args(["comparator", "--config", file_name]);
     if paranoid {
@@ -571,6 +577,7 @@ fn run_chain_gate(
     let judged = LakeJudged {
         before: lake_before,
         after: lake_snapshot()?,
+        lake_config,
     };
     let receipt: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
         other(format!(
@@ -752,10 +759,12 @@ fn chain_manifest(run: &ComparatorRun) -> V2Manifest {
 }
 
 /// Digests of the gate's `.lake` ([`lake_tree_digests`]) before and right after
-/// `lake comparator` ran.
+/// `lake comparator` ran, and the [`ChainGateExports::lake_config_digest`] checked before it
+/// ran.
 struct LakeJudged {
     before: BTreeMap<String, String>,
     after: BTreeMap<String, String>,
+    lake_config: kayo_cas_core::ContentDigest,
 }
 
 impl LakeJudged {
@@ -828,8 +837,14 @@ fn chain_six_tuple(
     if let Some(why) = judged.drift(&exports.artifacts) {
         return Err(CliError::PolicyViolation(why));
     }
+    if exports.dep_manifest_digest != judged.lake_config {
+        return Err(CliError::PolicyViolation(
+            "the gate's lakefile or lake-manifest.json changed between lake comparator and the statement export".to_owned(),
+        ));
+    }
     let solution = exports.solution;
-    let six = compute_six_tuple(dir, &manifest, &solution, run.paranoid).map_err(lang)?;
+    let mut six = compute_six_tuple(dir, &manifest, &solution, run.paranoid).map_err(lang)?;
+    six.dep_manifest_digest = exports.dep_manifest_digest;
     let index = ExportIndex::parse(&solution).map_err(lang)?;
     let sol = index.digests(theorems, &[]).map_err(lang)?;
     let mut discharges = BTreeSet::new();
@@ -1245,6 +1260,7 @@ mod tests {
         let judged = LakeJudged {
             before: tree(&[(olean, "a")]),
             after: tree(&[(olean, "a"), (built, "b")]),
+            lake_config: FrozenSixTuple::dep_manifest_digest(b"cfg"),
         };
         assert_eq!(judged.drift(&judged.after.clone()), None);
         for exported in [
@@ -1258,11 +1274,52 @@ mod tests {
         let rewritten = LakeJudged {
             before: tree(&[(olean, "a")]),
             after: tree(&[(olean, "z")]),
+            lake_config: FrozenSixTuple::dep_manifest_digest(b"cfg"),
         };
         let why = rewritten
             .drift(&rewritten.after.clone())
             .expect("a pre-existing artifact was rewritten");
         assert!(why.contains(olean), "{why}");
+    }
+
+    #[test]
+    fn chain_gate_with_a_relocating_or_environment_reading_lakefile_is_refused_before_lake_runs() {
+        for (name, lakefile, needle) in [
+            ("lakefile.toml", "name = \"g\"\nbuildDir = \".lake/elsewhere\"\n", "buildDir"),
+            (
+                "lakefile.lean",
+                "import Lake\nopen Lake DSL\npackage g where\n  buildDir := if (match (IO.getEnv \"ELAN_TOOLCHAIN\" : IO _) () with | _ => true) then \".lake/a\" else \".lake/b\"\n",
+                "buildDir",
+            ),
+            (
+                "lakefile.lean",
+                "import Lake\nopen Lake DSL\ndef dir : String := match (IO.getEnv \"ELAN_TOOLCHAIN\" : IO _) () with | _ => \"\"\npackage g where\n",
+                "banned `IO`",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().expect("tmp");
+            let dir = tmp.path();
+            fs::write(
+                dir.join("comparator.json"),
+                r#"{"challenge_module":"G.Challenge","solution_module":"G.Solution","theorem_names":["G.t"],"permitted_axioms":[]}"#,
+            )
+            .expect("cfg");
+            fs::write(dir.join("lean-toolchain"), "leanprover/lean4:v4.0.0\n").expect("tc");
+            fs::write(
+                dir.join("lake-manifest.json"),
+                r#"{"version":"1.3.0","packagesDir":".lake/packages","packages":[]}"#,
+            )
+            .expect("manifest");
+            fs::write(dir.join(name), lakefile).expect("lakefile");
+            let err = run_gate(&dir.join("comparator.json"), true)
+                .expect_err("policy violation before lake comparator");
+            let CliError::PolicyViolation(why) = err else {
+                panic!("expected a policy violation, got {err}");
+            };
+            assert!(why.contains(needle), "{needle}: {why}");
+            assert!(!why.contains(&dir.display().to_string()), "{why}");
+            assert!(!dir.join(".lake").exists(), "lake ran on a refused gate");
+        }
     }
 
     #[test]

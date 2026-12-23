@@ -13,7 +13,7 @@ use super::edges::EdgeSet;
 use super::hash::{V2_FMT_VER, b3, v2_context};
 
 const LOG_ENTRY_CONTEXT: &str = "kayo/v2/LogEntry/2";
-const VERDICT_CONTEXT: &str = "kayo/v2/Verdict/2";
+const VERDICT_CONTEXT: &str = "kayo/v2/Verdict/3";
 
 fn kind_hasher(kind: ArtifactKind) -> blake3::Hasher {
     blake3::Hasher::new_derive_key(&v2_context(kind, V2_FMT_VER))
@@ -245,6 +245,11 @@ pub struct EdgeCert {
     /// `subject_bound(Spec)` digest.
     #[serde(with = "b3")]
     pub subject_bound_spec: ContentDigest,
+    /// Claim digest: the statement and both Subject-bound digests with the Lean package root
+    /// normalized to a fixed placeholder, so it does not depend on the package name the claim
+    /// was emitted under. It is the claim part of [`EdgeCert::verdict_digest`].
+    #[serde(with = "b3")]
+    pub claim_digest: ContentDigest,
     /// Lean toolchain identity.
     pub toolchain_id: ToolchainDigest,
     /// Comparator configuration digest.
@@ -300,6 +305,7 @@ impl EdgeCert {
             &self.stmt_digest,
             &self.subject_bound_impl,
             &self.subject_bound_spec,
+            &self.claim_digest,
             &self.toolchain_id.0,
             &self.comparator_cfg_digest,
             &self.dep_manifest_digest,
@@ -314,8 +320,8 @@ impl EdgeCert {
     }
 
     /// Computes the verdict identity of this certificate ([`JudgeKey::verdict_digest`]): the
-    /// semantic claim only, independent of `toolchain_id`, `comparator_cfg_digest`,
-    /// `dep_manifest_digest`, `kernels_passed`, and `premises`.
+    /// semantic claim only, independent of the Lean package name, `toolchain_id`,
+    /// `comparator_cfg_digest`, `dep_manifest_digest`, `kernels_passed`, and `premises`.
     #[must_use]
     pub fn verdict_digest(&self) -> ContentDigest {
         self.judge_key().verdict_digest()
@@ -328,6 +334,7 @@ impl EdgeCert {
             stmt_digest: self.stmt_digest,
             subject_bound_impl: self.subject_bound_impl,
             subject_bound_spec: self.subject_bound_spec,
+            claim_digest: self.claim_digest,
             obligation: self.obligation,
             toolchain_id: self.toolchain_id,
             comparator_cfg_digest: self.comparator_cfg_digest,
@@ -355,6 +362,9 @@ pub struct JudgeKey {
     /// `subject_bound(Spec)` digest.
     #[serde(with = "b3")]
     pub subject_bound_spec: ContentDigest,
+    /// Package-root-normalized claim digest ([`EdgeCert::claim_digest`]).
+    #[serde(with = "b3")]
+    pub claim_digest: ContentDigest,
     /// Obligation being judged.
     pub obligation: ObligationKey,
     /// Lean toolchain identity.
@@ -367,13 +377,17 @@ pub struct JudgeKey {
 }
 
 impl JudgeKey {
-    /// Computes the order-insensitive identity of the judged claim: statement, both
-    /// Subject-bound digests, obligation, and import pins.
+    /// Computes the order-insensitive identity of the judged claim: the package-root-normalized
+    /// claim digest (statement and both Subject-bound digests), obligation, and import pins.
     ///
     /// The verdict digest is a function of the semantic claim only.
     /// It excludes every input that describes how the claim was checked rather than what it
     /// states:
     ///
+    /// - the exact `stmt_digest` and Subject-bound digests name every constant by its fully
+    ///   qualified Lean name, whose root is the package name the prover or caller picks freely
+    ///   (`--lean-name`, or the `.kayo` file name), so a renamed package would otherwise mint a
+    ///   fresh verdict and bypass a verdict-scoped revocation;
     /// - `toolchain_id` hashes the host checker binaries (Lean, the kernels, `bwrap`), so a
     ///   distro update or a one-byte copy of `bwrap` would otherwise mint a fresh verdict and
     ///   bypass a verdict-scoped revocation;
@@ -386,9 +400,7 @@ impl JudgeKey {
     #[must_use]
     pub fn verdict_digest(&self) -> ContentDigest {
         let mut hasher = blake3::Hasher::new_derive_key(VERDICT_CONTEXT);
-        hasher.update(self.stmt_digest.as_bytes());
-        hasher.update(self.subject_bound_impl.as_bytes());
-        hasher.update(self.subject_bound_spec.as_bytes());
+        hasher.update(self.claim_digest.as_bytes());
         self.obligation.feed(&mut hasher);
         feed_pins(&mut hasher, &self.import_pins);
         finish(&hasher)
@@ -401,6 +413,7 @@ impl JudgeKey {
         hasher.update(self.stmt_digest.as_bytes());
         hasher.update(self.subject_bound_impl.as_bytes());
         hasher.update(self.subject_bound_spec.as_bytes());
+        hasher.update(self.claim_digest.as_bytes());
         self.obligation.feed(&mut hasher);
         hasher.update(self.toolchain_id.as_bytes());
         hasher.update(self.comparator_cfg_digest.as_bytes());
@@ -749,6 +762,7 @@ pub(crate) mod tests {
             stmt_digest: d(stmt),
             subject_bound_impl: d(2),
             subject_bound_spec: d(3),
+            claim_digest: d(stmt ^ 0x80),
             toolchain_id: ToolchainDigest::from_lean_toolchain(d(4)),
             comparator_cfg_digest: d(5),
             dep_manifest_digest: d(6),
@@ -833,6 +847,9 @@ pub(crate) mod tests {
         let mut spec_change = cert.clone();
         spec_change.subject_bound_spec = d(0x5a);
         assert_ne!(spec_change.judge_key().digest(), cert.judge_key().digest());
+        let mut claim_change = cert.clone();
+        claim_change.claim_digest = d(0x5b);
+        assert_ne!(claim_change.judge_key().digest(), cert.judge_key().digest());
     }
 
     #[test]
@@ -846,10 +863,8 @@ pub(crate) mod tests {
         policy.toolchain_id = ToolchainDigest::from_lean_toolchain(d(0x74));
         assert_ne!(policy.digest(), cert.digest());
         assert_eq!(policy.verdict_digest(), cert.verdict_digest());
-        let edits: [fn(&mut EdgeCert); 5] = [
-            |c| c.stmt_digest = d(0x73),
-            |c| c.subject_bound_impl = d(0x73),
-            |c| c.subject_bound_spec = d(0x73),
+        let edits: [fn(&mut EdgeCert); 3] = [
+            |c| c.claim_digest = d(0x73),
             |c| c.obligation = ObligationKey::PerInstance(d(0x73)),
             |c| c.import_pins[0].def_semantic = Some(d(0x73)),
         ];
@@ -858,6 +873,18 @@ pub(crate) mod tests {
             edit(&mut claim);
             assert_ne!(claim.verdict_digest(), cert.verdict_digest(), "edit {index}");
         }
+        let mut renamed = cert.clone();
+        renamed.stmt_digest = d(0x75);
+        renamed.subject_bound_impl = d(0x76);
+        renamed.subject_bound_spec = d(0x77);
+        assert_ne!(renamed.digest(), cert.digest());
+        assert_ne!(renamed.judge_key().digest(), cert.judge_key().digest());
+        assert_eq!(
+            renamed.verdict_digest(),
+            cert.verdict_digest(),
+            "the same claim under another Lean package name keeps its verdict"
+        );
+        assert!(RevocationRecord::for_cert(&cert, "sec", "bad", None)[1].revokes(&renamed));
         let [by_cert, by_verdict] = RevocationRecord::for_cert(&cert, "sec", "bad", None);
         assert!(by_cert.revokes(&cert) && by_verdict.revokes(&cert));
         assert!(!by_cert.revokes(&policy) && by_verdict.revokes(&policy));

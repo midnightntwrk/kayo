@@ -3235,3 +3235,48 @@ fn field_bound_stages(fields: &[FieldPat], bound: &mut BTreeSet<String>) -> Vec<
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::backend::Backend;
+    use crate::lang::backend::lean::LeanBackend;
+    use crate::lang::compare::{CompareLeg, compare_core_all_tests, lean_toolchain_available};
+
+    #[test]
+    fn generic_call_with_a_literal_argument_uses_the_argument_type() {
+        let core = crate::lang::elaborate_spec(
+            "fn idf<T>(x: T) -> T { x }\ntest t { idf(3) }\n",
+        )
+        .expect("elaborates");
+        let out = LeanBackend.emit(&core).expect("emits");
+        let spec = &out
+            .files
+            .iter()
+            .find(|f| f.path == "Spec.lean")
+            .expect("Spec.lean")
+            .contents;
+        let call = spec
+            .lines()
+            .find(|l| l.contains("(__kayo_fn_idf "))
+            .expect("call to idf");
+        assert!(call.contains("(3 : Int)"), "literal argument is not typed by its Core type: {call}");
+        assert!(!call.contains(": T)"), "type parameter leaked into a literal: {call}");
+        if lean_toolchain_available() {
+            let results = compare_core_all_tests(&core, &[CompareLeg::CoreEval, CompareLeg::Lean]);
+            for (test, legs) in results {
+                assert!(
+                    matches!(
+                        legs.get(&CompareLeg::Lean),
+                        Some(crate::lang::compare::CanonicalOutcome::Finished { .. })
+                    ),
+                    "{test}: {legs:?}"
+                );
+                assert_eq!(
+                    legs.get(&CompareLeg::CoreEval),
+                    legs.get(&CompareLeg::Lean),
+                    "{test}: {legs:?}"
+                );
+            }
+        }
+    }
+}

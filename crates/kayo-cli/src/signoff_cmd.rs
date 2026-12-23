@@ -12,8 +12,10 @@
 //!    `signoffs/*.toml`) are first merged into the log under an exclusive lock, and the sign-off
 //!    is refused when the certificate or its verdict is revoked in the log, when the run is not
 //!    an accepted, sandboxed, 6-kernel live run, when a root refinement of a `.kayo` subject lacks
-//!    or fails a `Q0`–`Q7` gate, or when the subject is a comparator JSON (which has no `.kayo`
-//!    source to compute `Q0`–`Q6` from) without `--raw-lean-gate`.
+//!    or fails a `Q0`–`Q7` gate, when a certified law of a `.kayo` subject fails the Z3 law `Q1`
+//!    (refuted, vacuous, or a guarded law without non-vacuity evidence), when a `.kayo` slice
+//!    without a refinement lacks `--law-only`, or when the subject is a comparator JSON (which
+//!    has no `.kayo` source to compute `Q0`–`Q6` from) without `--raw-lean-gate`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -28,7 +30,7 @@ use kayo_dsl::lang::lockfile::CheckpointPin;
 use serde::Serialize;
 
 use crate::CliError;
-use crate::adequacy_cmd::AdequacyView;
+use crate::adequacy_cmd::{AdequacyView, LawQ1View};
 use crate::chain_html::{ChainReport, render};
 use crate::comparator_gate::sandbox_problem;
 use crate::contract_diff::{ContractDiff, contract_diff};
@@ -43,6 +45,7 @@ use crate::v2_pkg::{b3_bytes, load_package};
 
 /// Command-line arguments for `kayo sign-off`.
 #[derive(Debug, Args)]
+#[expect(clippy::struct_excessive_bools, reason = "independent CLI opt-in flags")]
 pub struct SignOffArgs {
     /// Subject.
     #[command(flatten)]
@@ -77,6 +80,11 @@ pub struct SignOffArgs {
     /// `Q0`–`Q7` adequacy evidence; the sign-off record says so.
     #[arg(long, requires = "crdt_dir")]
     pub raw_lean_gate: bool,
+    /// Allow a CRDT sign-off of a `.kayo` package whose certified slice has no refinement, so
+    /// no `Q0`–`Q7` refinement adequacy applies; its laws still need the Z3 law `Q1` (no law
+    /// refuted or vacuous, every guarded law with non-vacuity evidence).
+    #[arg(long, requires = "crdt_dir")]
+    pub law_only: bool,
 }
 
 /// One written artifact.
@@ -119,6 +127,9 @@ pub struct SignOffReport {
     /// Live `Q0`–`Q7` adequacy of every root refinement.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adequacy: Vec<AdequacyView>,
+    /// Z3 law `Q1` of the certified slice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub law_q1: Option<LawQ1View>,
 }
 
 fn write(dir: &Path, name: &str, text: &str, out: &mut Vec<Artifact>) -> Result<(), CliError> {
@@ -180,6 +191,7 @@ fn check_crdt(
     ledger: &TrustLedger,
 ) -> Result<(), CliError> {
     let refuse = |why: String| Err(CliError::PolicyViolation(why));
+    check_adequacy(args, subject)?;
     let Some(cert) = cert else {
         return refuse(
             "CRDT sign-off requires an accepted live comparator run with a frozen 6-tuple"
@@ -210,7 +222,6 @@ fn check_crdt(
             run.mode, run.paranoid, run.kernel_score
         ));
     }
-    check_adequacy(args, subject)?;
     if ledger.summary.anchored_stale > 0 && !args.allow_stale_anchors {
         return refuse(format!(
             "{} stale [[anchor]] record(s); refresh them or pass --allow-stale-anchors",
@@ -220,9 +231,10 @@ fn check_crdt(
     Ok(())
 }
 
-/// Refuses a CRDT sign-off whose refinements lack complete `Q0`–`Q7` evidence: a comparator JSON
-/// subject has no `.kayo` source (unless `--raw-lean-gate`), and every root refinement of a
-/// `.kayo` subject must have a complete adequacy result.
+/// Refuses a CRDT sign-off whose refinements or laws lack complete adequacy evidence: a
+/// comparator JSON subject has no `.kayo` source (unless `--raw-lean-gate`); every certified law
+/// of a `.kayo` subject must pass the Z3 law `Q1`; a slice without a refinement needs
+/// `--law-only`; and every root refinement must have a complete `Q0`–`Q7` result.
 fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError> {
     let refuse = |why: String| Err(CliError::PolicyViolation(why));
     let Some(_) = subject.package.as_deref() else {
@@ -234,6 +246,37 @@ fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError>
                 .to_owned(),
         );
     };
+    let refinements = subject
+        .roots
+        .iter()
+        .filter(|k| k.0 == DeclNamespace::Refinement)
+        .count();
+    if refinements == 0 && !args.law_only {
+        return refuse(
+            "CRDT sign-off of a .kayo package whose certified slice has no refinement has no Q0-Q7 refinement adequacy; pass --law-only to sign off its laws on the Z3 law Q1 alone"
+                .to_owned(),
+        );
+    }
+    if refinements > 0 && args.law_only {
+        return Err(CliError::InvalidArgument(
+            "--law-only applies only to a certified slice without a refinement; this one has Q0-Q7 refinement adequacy".to_owned(),
+        ));
+    }
+    match &subject.law_q1 {
+        Some(q1) if q1.complete => {}
+        Some(q1) => {
+            return refuse(format!(
+                "CRDT sign-off requires the Z3 law Q1 of every certified law: {}",
+                q1.failures.join("; ")
+            ));
+        }
+        None => {
+            return refuse(
+                "CRDT sign-off requires the Z3 law Q1 of the certified slice, and none was computed"
+                    .to_owned(),
+            );
+        }
+    }
     for (_, name) in subject
         .roots
         .iter()
@@ -271,10 +314,11 @@ fn adequacy_note(subject: &Subject) -> String {
         .iter()
         .map(|a| a.refinement.as_str())
         .collect();
+    let laws = subject.law_q1.as_ref().map_or(0, |q| q.laws);
     if names.is_empty() {
-        "adequacy=no-refinement".to_owned()
+        format!("adequacy=law-only(Z3 law Q1:{laws} laws)")
     } else {
-        format!("adequacy=Q0-Q7:{}", names.join(","))
+        format!("adequacy=Q0-Q7:{} law-Q1:{laws}", names.join(","))
     }
 }
 
@@ -292,6 +336,11 @@ fn anchor_pins(args: &SignOffArgs, crdt: &Path) -> Result<Vec<CheckpointPin>, Cl
 /// Refuses an unanchored or non-extending log before any Lean runs; the check is repeated
 /// under the write lock.
 fn precheck_anchor(args: &SignOffArgs) -> Result<(), CliError> {
+    if args.law_only && is_gate(&args.subject.path) {
+        return Err(CliError::InvalidArgument(
+            "--law-only applies to a .kayo package subject; a comparator JSON subject is signed with --raw-lean-gate".to_owned(),
+        ));
+    }
     if args.raw_lean_gate && !is_gate(&args.subject.path) {
         return Err(CliError::InvalidArgument(
             "--raw-lean-gate only applies to a comparator JSON subject; a .kayo package is signed with its Q0-Q7 adequacy".to_owned(),
@@ -431,6 +480,7 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
         signoff,
         contract_diff: diff,
         adequacy: subject.adequacy,
+        law_q1: subject.law_q1,
     })
 }
 
@@ -481,6 +531,19 @@ pub fn run(args: &SignOffArgs, json_output: bool) -> Result<(bool, String), CliE
                 a.refinement, g.gate, g.status, g.detail
             );
         }
+    }
+    if let Some(q1) = &report.law_q1 {
+        let _ = writeln!(
+            out,
+            "  law Q1: {} ({} laws){}",
+            if q1.complete { "passed" } else { "failed" },
+            q1.laws,
+            if q1.failures.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", q1.failures.join("; "))
+            }
+        );
     }
     Ok((ok, out))
 }

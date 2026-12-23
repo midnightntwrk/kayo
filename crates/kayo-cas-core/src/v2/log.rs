@@ -972,6 +972,7 @@ mod tests {
         assert!(!log.gc_roots().expect("roots").contains(&manifest_newline.digest()));
         let mut other_claim = cert;
         other_claim.subject_bound_impl = d(0x63);
+        other_claim.claim_digest = d(0x63);
         assert!(!log.is_cert_revoked(&other_claim));
         log.append(LogEvent::inclusion(&other_claim))
             .expect("fixed implementation");

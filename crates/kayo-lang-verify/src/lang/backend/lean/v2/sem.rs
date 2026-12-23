@@ -169,10 +169,7 @@ fn resolve_side<'a>(
     };
     if args.is_empty() {
         for g in generics {
-            if let CoreGenericParam::Type {
-                name: p,
-                abi_bound,
-            } = g
+            if let CoreGenericParam::Type { name: p, abi_bound } = g
                 && p == name
             {
                 let abi = abi_bound.clone().ok_or_else(|| {
@@ -481,7 +478,9 @@ struct Codes {
 }
 
 fn ev_type(m: &CoreMachine) -> String {
-    m.emits.as_ref().map_or_else(|| "Unit".to_owned(), lean_type)
+    m.emits
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), lean_type)
 }
 
 fn row_args(row: &Row) -> String {
@@ -517,7 +516,10 @@ fn obs_source(out: &mut String, ns: &str, rows: &[Row], observed: &BTreeSet<Stri
             "def {ns}.obs (row : {ns}.Row) (v : {ns}.Ret row) : {ns}.Ev := .answer row v\n"
         );
     } else {
-        let _ = writeln!(out, "def {ns}.obs : (row : {ns}.Row) → {ns}.Ret row → {ns}.Ev");
+        let _ = writeln!(
+            out,
+            "def {ns}.obs : (row : {ns}.Row) → {ns}.Ret row → {ns}.Ev"
+        );
         for row in rows {
             let pat = row_pattern(row);
             if observed.contains(&row.name) {
@@ -637,7 +639,354 @@ fn init_state(m: &CoreMachine) -> Result<Option<String>, LangError> {
     Ok(Some(format!("s.1.state = .{}", first.name)))
 }
 
-fn sem_source(shape: &Shape<'_>, m: &CoreMachine) -> Result<String, LangError> {
+/// Well-formedness of configuration values: every `KayoMap` / `KayoSet` reachable from a tape is
+/// strictly sorted (`KayoMap.WF` / `KayoSet.WF`), matching the canonical `BTreeMap` / `BTreeSet`
+/// values `CoreEval` produces.
+/// Variants of a data type with their named (or positional, unnamed) fields; a struct is one
+/// unnamed variant.
+type Variants = Vec<(String, Vec<(String, TypeExpr)>)>;
+
+struct Wf<'a> {
+    core: &'a CoreProgram,
+    visiting: Vec<TypeExpr>,
+    fresh: usize,
+}
+
+fn conj(parts: Vec<String>) -> Option<String> {
+    match parts.len() {
+        0 => None,
+        1 => parts.into_iter().next(),
+        _ => Some(format!("({})", parts.join(" ∧ "))),
+    }
+}
+
+impl<'a> Wf<'a> {
+    fn new(core: &'a CoreProgram) -> Self {
+        Self {
+            core,
+            visiting: Vec::new(),
+            fresh: 0,
+        }
+    }
+
+    fn var(&mut self) -> String {
+        self.fresh += 1;
+        format!("__wf{}", self.fresh)
+    }
+
+    fn machine(&self, ty: &TypeExpr) -> Option<&'a CoreMachine> {
+        let TypeExpr::Named(mn, _) = ty else {
+            return None;
+        };
+        self.core.machines.iter().find(|m| &m.name == mn)
+    }
+
+    fn data(&self, name: &str, args: &[TypeExpr]) -> Option<Variants> {
+        let fields = |params: &[String], fs: Vec<(String, TypeExpr)>| {
+            fs.into_iter()
+                .map(|(n, mut t)| {
+                    crate::lang::resolve::substitute(&mut t, params, args);
+                    (n, t)
+                })
+                .collect::<Vec<_>>()
+        };
+        if let Some(s) = self.core.structs.iter().find(|s| s.name == name) {
+            let fs = s
+                .fields
+                .iter()
+                .map(|f| (f.name.clone(), f.ty.clone()))
+                .collect();
+            return Some(vec![(String::new(), fields(&s.type_params, fs))]);
+        }
+        let e = self.core.enums.iter().find(|e| e.name == name)?;
+        Some(
+            e.variants
+                .iter()
+                .map(|v| {
+                    (
+                        v.name.clone(),
+                        fields(&e.type_params, variant_fields(&v.kind)),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// `WF` of a step record of machine `m` bound to `t`.
+    fn step_rec(&mut self, m: &CoreMachine, t: &str) -> Result<Option<String>, LangError> {
+        let mut parts = Vec::new();
+        for tape in &m.tapes {
+            parts.extend(self.of(&tape.ty, &format!("{t}.tapes.{}", lean_ident(&tape.name)))?);
+        }
+        if !m.states.is_empty() {
+            let variants = m
+                .states
+                .iter()
+                .map(|v| (v.name.clone(), variant_fields(&v.kind)))
+                .collect::<Vec<_>>();
+            parts.extend(self.variants(&variants, &format!("{t}.state"))?);
+        }
+        if let Some(ev) = &m.emits {
+            parts.extend(self.of(
+                &TypeExpr::Option(Box::new(ev.clone())),
+                &format!("{t}.event"),
+            )?);
+        }
+        Ok(conj(parts))
+    }
+
+    fn variants(
+        &mut self,
+        variants: &[(String, Vec<(String, TypeExpr)>)],
+        t: &str,
+    ) -> Result<Option<String>, LangError> {
+        let mut parts = Vec::new();
+        for (ctor, fields) in variants {
+            let names: Vec<String> = fields.iter().map(|_| self.var()).collect();
+            let mut inner = Vec::new();
+            for ((_, ty), n) in fields.iter().zip(&names) {
+                inner.extend(self.of(ty, n)?);
+            }
+            let Some(inner) = conj(inner) else {
+                continue;
+            };
+            let mut binders = String::new();
+            let mut args = String::new();
+            for ((_, ty), n) in fields.iter().zip(&names) {
+                let _ = write!(binders, " ({n} : {})", lean_type(ty));
+                let _ = write!(args, " {n}");
+            }
+            parts.push(format!("(∀{binders}, {t} = .{ctor}{args} → {inner})"));
+        }
+        Ok(conj(parts))
+    }
+
+    /// `WF` of the value `t : ty`, or `None` when no map or set is reachable from `ty`.
+    ///
+    /// # Errors
+    /// Returns an error for a recursive type or a `Pool` of machines that reaches a map or set.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per type constructor that can reach a map or set"
+    )]
+    fn of(&mut self, ty: &TypeExpr, t: &str) -> Result<Option<String>, LangError> {
+        if !self.reaches_collection(ty, &mut Vec::new()) {
+            return Ok(None);
+        }
+        Ok(match ty {
+            TypeExpr::Map(k, v) => {
+                let p = self.var();
+                let mut parts = vec![format!("KayoMap.WF {t}")];
+                let inner = conj(
+                    [
+                        self.of(k, &format!("{p}.1"))?,
+                        self.of(v, &format!("{p}.2"))?,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                );
+                if let Some(inner) = inner {
+                    parts.push(format!("(∀ {p} ∈ {t}.entries, {inner})"));
+                }
+                conj(parts)
+            }
+            TypeExpr::Set(a) => {
+                let x = self.var();
+                let mut parts = vec![format!("KayoSet.WF {t}")];
+                if let Some(inner) = self.of(a, &x)? {
+                    parts.push(format!("(∀ {x} ∈ {t}.elems, {inner})"));
+                }
+                conj(parts)
+            }
+            TypeExpr::Pool(inner) => match inner.as_ref() {
+                TypeExpr::Named(..) => {
+                    return Err(error(format!(
+                        "kayo2lean v2 does not lower a `Pool<{}>` tape into a Sem configuration",
+                        lean_type(inner)
+                    )));
+                }
+                other => self.of(
+                    &TypeExpr::Map(Box::new(TypeExpr::U64), Box::new(other.clone())),
+                    t,
+                )?,
+            },
+            TypeExpr::List(a) => {
+                let x = self.var();
+                self.of(a, &x)?
+                    .map(|inner| format!("(∀ {x} ∈ {t}, {inner})"))
+            }
+            TypeExpr::Trace(m) => match self.machine(m) {
+                Some(mach) => {
+                    let x = self.var();
+                    self.enter(ty)?;
+                    let inner = self.step_rec(mach, &x)?;
+                    self.visiting.pop();
+                    inner.map(|inner| format!("(∀ {x} ∈ {t}, {inner})"))
+                }
+                None => self.of(&TypeExpr::List(m.clone()), t)?,
+            },
+            TypeExpr::Option(a) => {
+                let x = self.var();
+                self.of(a, &x)?
+                    .map(|inner| format!("(∀ {x} : {}, {t} = some {x} → {inner})", lean_type(a)))
+            }
+            TypeExpr::Result(ok, err) => {
+                let (x, y) = (self.var(), self.var());
+                let mut parts = Vec::new();
+                if let Some(inner) = self.of(ok, &x)? {
+                    parts.push(format!(
+                        "(∀ {x} : {}, {t} = Except.ok {x} → {inner})",
+                        lean_type(ok)
+                    ));
+                }
+                if let Some(inner) = self.of(err, &y)? {
+                    parts.push(format!(
+                        "(∀ {y} : {}, {t} = Except.error {y} → {inner})",
+                        lean_type(err)
+                    ));
+                }
+                conj(parts)
+            }
+            TypeExpr::Tuple(a, b, _) => conj(
+                [
+                    self.of(a, &format!("{t}.1"))?,
+                    self.of(b, &format!("{t}.2"))?,
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            ),
+            TypeExpr::Named(n, args) => {
+                if let Some(mn) = n.strip_suffix("__Step")
+                    && let Some(mach) = self.core.machines.iter().find(|m| m.name == mn)
+                {
+                    self.enter(ty)?;
+                    let inner = self.step_rec(mach, t)?;
+                    self.visiting.pop();
+                    inner
+                } else if let Some(variants) = self.data(n, args) {
+                    self.enter(ty)?;
+                    let inner = if self.core.structs.iter().any(|s| &s.name == n) {
+                        let mut parts = Vec::new();
+                        for (f, fty) in &variants[0].1 {
+                            parts.extend(self.of(fty, &format!("{t}.{}", lean_ident(f)))?);
+                        }
+                        conj(parts)
+                    } else {
+                        self.variants(&variants, t)?
+                    };
+                    self.visiting.pop();
+                    inner
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+    }
+
+    fn enter(&mut self, ty: &TypeExpr) -> Result<(), LangError> {
+        if self.visiting.contains(ty) {
+            return Err(error(format!(
+                "kayo2lean v2 does not lower the recursive type `{}` into a Sem configuration: it reaches a `Map` or `Set` whose well-formedness `init` must constrain",
+                lean_type(ty)
+            )));
+        }
+        self.visiting.push(ty.clone());
+        Ok(())
+    }
+
+    /// Whether a `Map`, `Set` or `Pool` is reachable from `ty`.
+    fn reaches_collection(&self, ty: &TypeExpr, seen: &mut Vec<TypeExpr>) -> bool {
+        match ty {
+            TypeExpr::Map(..) | TypeExpr::Set(..) | TypeExpr::Pool(..) => true,
+            TypeExpr::Option(a) | TypeExpr::List(a) => self.reaches_collection(a, seen),
+            TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, _) => {
+                self.reaches_collection(a, seen) || self.reaches_collection(b, seen)
+            }
+            TypeExpr::Trace(m) => match self.machine(m) {
+                Some(mach) => {
+                    if seen.contains(ty) {
+                        return false;
+                    }
+                    seen.push(ty.clone());
+                    self.machine_reaches(mach, seen)
+                }
+                None => self.reaches_collection(m, seen),
+            },
+            TypeExpr::Named(n, args) => {
+                if seen.contains(ty) {
+                    return false;
+                }
+                seen.push(ty.clone());
+                if let Some(mn) = n.strip_suffix("__Step")
+                    && let Some(mach) = self.core.machines.iter().find(|m| m.name == mn)
+                {
+                    return self.machine_reaches(mach, seen);
+                }
+                self.data(n, args).is_some_and(|variants| {
+                    variants
+                        .iter()
+                        .flat_map(|(_, fs)| fs)
+                        .any(|(_, fty)| self.reaches_collection(fty, seen))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn machine_reaches(&self, m: &CoreMachine, seen: &mut Vec<TypeExpr>) -> bool {
+        m.tapes.iter().any(|t| self.reaches_collection(&t.ty, seen))
+            || m.states
+                .iter()
+                .flat_map(|v| variant_fields(&v.kind))
+                .any(|(_, fty)| self.reaches_collection(&fty, seen))
+            || m.emits
+                .as_ref()
+                .is_some_and(|e| self.reaches_collection(e, seen))
+    }
+}
+
+fn variant_fields(kind: &VariantKind) -> Vec<(String, TypeExpr)> {
+    match kind {
+        VariantKind::Unit => Vec::new(),
+        VariantKind::Tuple(ts) => ts.iter().map(|t| (String::new(), t.clone())).collect(),
+        VariantKind::Struct(fs) => fs.iter().map(|f| (f.name.clone(), f.ty.clone())).collect(),
+    }
+}
+
+/// Well-formedness of a configuration of `m`: every map and set reachable from a tape is
+/// canonical. `None` when no tape reaches a map or set.
+fn cfg_wf(core: &CoreProgram, m: &CoreMachine) -> Result<Option<String>, LangError> {
+    let mut wf = Wf::new(core);
+    let mut parts = Vec::new();
+    for tape in &m.tapes {
+        parts.extend(wf.of(&tape.ty, &format!("c.tapes.{}", lean_ident(&tape.name)))?);
+    }
+    Ok(conj(parts))
+}
+
+/// `init` of `m`'s `Sem`, appending the configuration well-formedness predicate it uses to `out`.
+fn init_cond(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    key: &str,
+    out: &mut String,
+) -> Result<String, LangError> {
+    let mn = &m.name;
+    let mut init = match init_state(m)? {
+        Some(state) => format!("s.2 = .idle ∧ {state}"),
+        None => "s.2 = .idle".to_owned(),
+    };
+    if let Some(wf) = cfg_wf(core, m)? {
+        let _ = writeln!(out, "\ndef {key}.wf (c : {mn}Cfg) : Prop :=\n  {wf}");
+        let _ = write!(init, " ∧ {key}.wf s.1");
+    }
+    Ok(init)
+}
+
+fn sem_source(core: &CoreProgram, shape: &Shape<'_>, m: &CoreMachine) -> Result<String, LangError> {
     let Shape {
         ns,
         rows,
@@ -670,7 +1019,13 @@ fn sem_source(shape: &Shape<'_>, m: &CoreMachine) -> Result<String, LangError> {
     }
     if auto {
         let mut chain = ".propNone".to_owned();
-        for (idx, _) in m.rules.iter().enumerate().filter(|(_, r)| !is_input(r)).rev() {
+        for (idx, _) in m
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !is_input(r))
+            .rev()
+        {
             let call = format!("kayoAuto ({} __KayoHooks.empty c)", rule_fn(m, idx));
             chain = if chain == ".propNone" {
                 call
@@ -693,10 +1048,7 @@ fn sem_source(shape: &Shape<'_>, m: &CoreMachine) -> Result<String, LangError> {
     } else {
         "[]".to_owned()
     };
-    let init = match init_state(m)? {
-        Some(state) => format!("s.2 = .idle ∧ {state}"),
-        None => "s.2 = .idle".to_owned(),
-    };
+    let init = init_cond(core, m, &key, &mut out)?;
     let (auto_steps, auto_ret) = if auto {
         (
             format!(
@@ -792,7 +1144,11 @@ impl<'a> Plan<'a> {
     /// Every side with whether it is a specification side, in statement order.
     fn sides(&self) -> Vec<(&Side<'a>, bool)> {
         let mut out = vec![(&self.imp, false), (&self.spec, true)];
-        out.extend(self.bounds.iter().flat_map(|(_, i, s)| [(i, false), (s, true)]));
+        out.extend(
+            self.bounds
+                .iter()
+                .flat_map(|(_, i, s)| [(i, false), (s, true)]),
+        );
         out
     }
 
@@ -986,7 +1342,7 @@ pub(super) fn lower(
                     } else {
                         SemSide::Subject
                     },
-                    source: sem_source(&shape, m)?,
+                    source: sem_source(core, &shape, m)?,
                 });
             }
         }
@@ -1013,4 +1369,115 @@ pub(super) fn lower(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::V2Package;
+
+    /// R3 `h.kayo`: the spec's start configuration was any `KayoMap`, so a duplicate-key map
+    /// `⟨[(true, 0), (true, 0)]⟩` enabled both rows although no canonical map does.
+    const DUP_KEY_KAYO: &str = r"
+pub abi A {
+    rule a();
+    rule b();
+}
+
+pub struct Inner {
+    s: Set<U8>,
+    k: U8,
+}
+
+pub enum Shape {
+    Plain,
+    Holds(Option<Map<U8, Bool>>),
+}
+
+pub machine Spec : A {
+    tapes {
+        m: Map<Bool, U8>,
+        nested: List<(Inner, Shape)>,
+    }
+
+    rule a() {
+        m: mm,
+    } where {
+        requires List::len(Map::entries(mm)) == 2;
+    }
+
+    rule b() {
+        m: mm,
+    } where {
+        requires Map::contains(mm, false) == false;
+    }
+}
+
+machine Impl : A {
+    tapes {
+        n: Int,
+    }
+
+    rule a() {
+        n: v => v + 1,
+    }
+
+    rule b() {
+        n: v,
+    }
+}
+
+refinement ImplRefinesSpec : Impl => Spec {
+    observes = { a, b };
+}
+";
+
+    fn sem_of(src: &str, key: &str) -> String {
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        let pkg = V2Package::from_core(&core, "H").expect("lowers");
+        pkg.sems
+            .iter()
+            .find(|s| s.machine == key)
+            .map_or_else(|| panic!("no Sem for {key}"), |s| s.source.clone())
+    }
+
+    #[test]
+    fn spec_init_excludes_non_canonical_maps_and_sets() {
+        let spec = sem_of(DUP_KEY_KAYO, "ImplRefinesSpec.Spec");
+        assert!(
+            spec.contains("  init _ s := s.2 = .idle ∧ ImplRefinesSpec.Spec.wf s.1\n"),
+            "{spec}"
+        );
+        assert!(
+            spec.contains(
+                "def ImplRefinesSpec.Spec.wf (c : SpecCfg) : Prop :=\n  (KayoMap.WF c.tapes.m ∧ "
+            ),
+            "{spec}"
+        );
+        for nested in [
+            "∀ __wf2 ∈ c.tapes.nested, ",
+            "KayoSet.WF __wf2.1.s",
+            "__wf2.2 = .Holds __wf",
+            "= some __wf",
+            "→ KayoMap.WF __wf",
+        ] {
+            assert!(spec.contains(nested), "missing `{nested}` in {spec}");
+        }
+        let imp = sem_of(DUP_KEY_KAYO, "ImplRefinesSpec.Impl");
+        assert!(imp.contains("  init _ s := s.2 = .idle\n"), "{imp}");
+        assert!(!imp.contains(".wf"), "{imp}");
+    }
+
+    #[test]
+    fn impl_init_is_also_well_formed() {
+        let src = DUP_KEY_KAYO.replace(
+            "machine Impl : A {\n    tapes {\n        n: Int,",
+            "machine Impl : A {\n    tapes {\n        n: Int,\n        seen: Set<Int>,",
+        );
+        let imp = sem_of(&src, "ImplRefinesSpec.Impl");
+        assert!(
+            imp.contains("  init _ s := s.2 = .idle ∧ ImplRefinesSpec.Impl.wf s.1\n")
+                && imp.contains("def ImplRefinesSpec.Impl.wf (c : ImplCfg) : Prop :=\n  KayoSet.WF c.tapes.seen\n"),
+            "{imp}"
+        );
+    }
 }

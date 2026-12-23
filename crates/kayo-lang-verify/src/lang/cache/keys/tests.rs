@@ -1048,6 +1048,7 @@ fn frozen_six_tuple_converts_to_edge_cert_and_judge_key_without_dep_manifest() {
         toolchain_id: digest(4),
         comparator_cfg_digest: digest(5),
         dep_manifest_digest: digest(6),
+        claim_digest: digest(10),
     };
     let pin = ImportPin {
         pkg_id: "pkg".to_owned(),
@@ -1093,6 +1094,7 @@ fn frozen_six_tuple_converts_to_edge_cert_and_judge_key_without_dep_manifest() {
             toolchain_id: digests[3],
             comparator_cfg_digest: digests[4],
             dep_manifest_digest: digests[5],
+            claim_digest: six.claim_digest,
         };
         assert_eq!(six.drift(&changed), [*field]);
         let judged = changed
@@ -1146,6 +1148,7 @@ fn lean_refine_verdict_binds_judge_key_subjects_and_discharges() {
         toolchain_id: digest(4),
         comparator_cfg_digest: digest(5),
         dep_manifest_digest: digest(6),
+        claim_digest: digest(10),
     };
     let base = six.judge_key(ObligationKey::Generic, Vec::new());
     let variants = [

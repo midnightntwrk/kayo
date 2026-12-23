@@ -39,7 +39,10 @@ use kayo_dsl::lang::core_eval::{
 };
 use kayo_dsl::lang::core_ir::{CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, TypeExpr};
 use kayo_dsl::lang::hillclimb::{MutationScope, run_scoped_mutation_kills};
-use kayo_dsl::lang::prove::{prove_core_laws_with_z3, z3_available};
+use kayo_dsl::lang::prove::{
+    LawProofStatus, entry_non_vacuous, law_needs_non_vacuity, prove_core_laws_with_z3,
+    prove_slice_with_z3, z3_available, z3_slice,
+};
 use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::val::{CodeInterner, EvalOutcome};
 use kayo_lang_verify::lang::funnel_v2::{
@@ -384,10 +387,18 @@ pub fn run_adequacy(
     let lean_slice = core.try_slice(roots, SliceProfile::Lean).ok();
     let rich = eval_program_all_tests_with_rich_coverage(core, &BTreeMap::new());
     let mut non_vacuity = non_vacuity_evidence(core, &rich, &[], false, &BTreeSet::new());
-    if z3_available()
-        && let Ok(report) = prove_core_laws_with_z3(core)
-    {
-        non_vacuity.z3_laws = report.laws;
+    let mut z3_failure = None;
+    if z3_available() {
+        match prove_core_laws_with_z3(core) {
+            Ok(report) => non_vacuity.z3_laws = report.laws,
+            Err(e) => {
+                z3_failure = Some(GateFailure::new(
+                    GateId::Q1,
+                    BlameTarget::Toolchain,
+                    format!("Z3 law verdicts are unavailable, so law non-vacuity is unverified: {e}"),
+                ));
+            }
+        }
     }
     refinements
         .iter()
@@ -426,6 +437,11 @@ pub fn run_adequacy(
                             *slot = Err(f.clone());
                         }
                     }
+                    GateId::Q1 => {
+                        if let Some(f) = &z3_failure {
+                            *slot = Err(f.clone());
+                        }
+                    }
                     GateId::Q2 => *slot = q2_result(pkg, name),
                     GateId::Q7 => *slot = q7_result(lean_slice.as_ref(), q7),
                     _ => {}
@@ -440,6 +456,83 @@ pub fn run_adequacy(
             }
         })
         .collect()
+}
+
+/// Z3 law `Q1` of the certified slice, computed whether or not the slice has a refinement.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LawQ1View {
+    /// Non-premise laws Z3 discharges for the slice.
+    pub laws: usize,
+    /// Whether every law is non-refuted and carries non-vacuity evidence.
+    pub complete: bool,
+    /// Why a law fails, one entry per law (or one for a Z3 failure).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
+}
+
+/// Runs Z3 over every non-premise law of the [`SliceProfile::Z3`] slice of `roots` (top level,
+/// `law_group` members and `abi` laws): a refuted or vacuous law, a law whose non-vacuity Z3
+/// could not establish, a Z3 error, or an unavailable Z3 makes the result incomplete.
+#[must_use]
+pub fn law_q1(pkg: &LoadedPackage, roots: &[DeclKey]) -> LawQ1View {
+    let fail = |laws: usize, why: String| LawQ1View {
+        laws,
+        complete: false,
+        failures: vec![why],
+    };
+    if roots.is_empty() {
+        return LawQ1View {
+            complete: true,
+            ..LawQ1View::default()
+        };
+    }
+    let sliced = match z3_slice(&pkg.core, roots) {
+        Ok((sliced, _)) => sliced,
+        Err(e) => return fail(0, format!("the Z3 law slice does not lower: {e}")),
+    };
+    let laws = sliced.laws.iter().filter(|l| !l.is_premise).count();
+    if laws == 0 {
+        return LawQ1View {
+            complete: true,
+            ..LawQ1View::default()
+        };
+    }
+    if !z3_available() {
+        return fail(laws, "Z3 is unavailable, so no law is checked for refutation or vacuity".to_owned());
+    }
+    let report = match prove_slice_with_z3(&pkg.core, roots) {
+        Ok((report, _)) => report,
+        Err(e) => return fail(laws, format!("Z3 law check failed: {e}")),
+    };
+    let mut failures = Vec::new();
+    for law in sliced.laws.iter().filter(|l| !l.is_premise) {
+        let Some(entry) = report.laws.iter().find(|e| e.name == law.name) else {
+            failures.push(format!("law `{}` has no Z3 verdict", law.name));
+            continue;
+        };
+        let detail = entry.detail.as_deref().unwrap_or_default();
+        if !entry_non_vacuous(entry) || report.non_vacuous.get(&law.name) == Some(&false) {
+            failures.push(format!("law `{}` lacks non-vacuity: {detail}", law.name));
+        } else if entry.status == LawProofStatus::Refuted {
+            failures.push(format!("law `{}` is refuted by Z3: {detail}", law.name));
+        } else if entry.status != LawProofStatus::Proved && law_needs_non_vacuity(&sliced, law) {
+            failures.push(format!(
+                "law `{}` has a guard but no Z3 non-vacuity evidence ({:?}{})",
+                law.name,
+                entry.status,
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {detail}")
+                }
+            ));
+        }
+    }
+    LawQ1View {
+        laws,
+        complete: failures.is_empty(),
+        failures,
+    }
 }
 
 #[cfg(test)]

@@ -1137,6 +1137,10 @@ pub struct FrozenSixTuple {
     pub comparator_cfg_digest: ContentDigest,
     /// Dependency manifest digest.
     pub dep_manifest_digest: ContentDigest,
+    /// Package-root-normalized claim digest of the statement and both Subject-bound digests
+    /// ([`crate::lang::backend::lean::claim_digest`]). It is carried into
+    /// [`kayo_cas_core::v2::EdgeCert::claim_digest`] and is not one of the six tuple fields.
+    pub claim_digest: ContentDigest,
 }
 
 const SIX_TUPLE_CONTEXT: &str = "kayo/v2/FrozenSixTuple/1";
@@ -1259,6 +1263,7 @@ impl FrozenSixTuple {
             stmt_digest: self.stmt_digest,
             subject_bound_impl: self.subject_bound_impl,
             subject_bound_spec: self.subject_bound_spec,
+            claim_digest: self.claim_digest,
             toolchain_id: self.toolchain(),
             comparator_cfg_digest: self.comparator_cfg_digest,
             dep_manifest_digest: self.dep_manifest_digest,
@@ -1280,6 +1285,7 @@ impl FrozenSixTuple {
             toolchain_id: cert.toolchain_id.content_digest(),
             comparator_cfg_digest: cert.comparator_cfg_digest,
             dep_manifest_digest: cert.dep_manifest_digest,
+            claim_digest: cert.claim_digest,
         }
     }
 

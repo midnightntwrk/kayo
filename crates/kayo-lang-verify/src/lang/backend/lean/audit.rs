@@ -801,8 +801,72 @@ fn collect_lean_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
+/// Lean's `isLetterLike`.
+fn lean_letter_like(c: char) -> bool {
+    let v = u32::from(c);
+    ((0x3b1..=0x3c9).contains(&v) && v != 0x3bb)
+        || ((0x391..=0x3a9).contains(&v) && v != 0x3a0 && v != 0x3a3)
+        || (0x3ca..=0x3fb).contains(&v)
+        || (0x1f00..=0x1ffe).contains(&v)
+        || (0x2100..=0x214f).contains(&v)
+        || (0x1d49c..=0x1d59f).contains(&v)
+}
+
+/// Lean's `isSubScriptAlnum`.
+fn lean_subscript_alnum(c: char) -> bool {
+    let v = u32::from(c);
+    (0x2080..=0x2089).contains(&v) || (0x2090..=0x209c).contains(&v) || (0x1d62..=0x1d6a).contains(&v)
+}
+
+/// Lean's `isIdFirst`.
+fn lean_ident_first(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_' || lean_letter_like(c)
+}
+
+/// Lean's `isIdRest`.
 fn lean_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?')
+    c.is_ascii_alphanumeric()
+        || matches!(c, '_' | '\'' | '!' | '?')
+        || lean_letter_like(c)
+        || lean_subscript_alnum(c)
+}
+
+/// Length in bytes of the Lean numeric literal at the start of `rest` (which starts with an
+/// ASCII digit), following Lean's `numberFnAux`.
+fn number_literal_len(rest: &str) -> usize {
+    let b = rest.as_bytes();
+    let digits = |from: usize, ok: fn(u8) -> bool| {
+        let mut j = from;
+        while j < b.len() && (ok(b[j]) || (b[j] == b'_' && j > from && j + 1 < b.len() && ok(b[j + 1]))) {
+            j += 1;
+        }
+        j
+    };
+    if b[0] == b'0' && b.len() > 2 {
+        let radix: Option<fn(u8) -> bool> = match b[1] {
+            b'x' | b'X' => Some(|c: u8| c.is_ascii_hexdigit()),
+            b'b' | b'B' => Some(|c: u8| matches!(c, b'0' | b'1')),
+            b'o' | b'O' => Some(|c: u8| (b'0'..=b'7').contains(&c)),
+            _ => None,
+        };
+        if let Some(ok) = radix
+            && ok(b[2])
+        {
+            return digits(2, ok);
+        }
+    }
+    let dec = |c: u8| c.is_ascii_digit();
+    let mut j = digits(0, dec);
+    if b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
+        j = digits(j + 1, dec);
+    }
+    if matches!(b.get(j), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(b.get(j + 1), Some(b'+' | b'-')));
+        if b.get(j + 1 + sign).is_some_and(u8::is_ascii_digit) {
+            j = digits(j + 1 + sign, dec);
+        }
+    }
+    j
 }
 
 /// Length in bytes of the Lean character literal at the start of `rest` (which starts with `'`).
@@ -865,13 +929,13 @@ pub(crate) fn lean_code(src: &str, keep_braced: bool) -> String {
     }
     let mut code = String::with_capacity(src.len());
     let mut i = 0_usize;
-    let mut prev: Option<char> = None;
+    let mut in_ident = false;
     while i < src.len() {
         let rest = &src[i..];
         if rest.starts_with("--") {
             i += rest.find('\n').unwrap_or(rest.len());
             code.push(' ');
-            prev = None;
+            in_ident = false;
             continue;
         }
         if rest.starts_with("/-") {
@@ -893,11 +957,10 @@ pub(crate) fn lean_code(src: &str, keep_braced: bool) -> String {
             }
             push_blank(&mut code, &rest[..j]);
             i += j;
-            prev = None;
+            in_ident = false;
             continue;
         }
         let ch = rest.chars().next().unwrap_or(' ');
-        let after_ident = prev.is_some_and(|p| lean_ident_char(p) || p == '.');
         if ch == '«' {
             let close = rest.find('»').map_or(rest.len(), |at| at + '»'.len_utf8());
             let inner = rest['«'.len_utf8()..close]
@@ -905,16 +968,16 @@ pub(crate) fn lean_code(src: &str, keep_braced: bool) -> String {
                 .unwrap_or(&rest['«'.len_utf8()..close]);
             code.push_str(inner);
             i += close;
-            prev = Some('_');
+            in_ident = false;
             continue;
         }
         if ch == 'r'
-            && !after_ident
+            && !in_ident
             && let Some(len) = raw_string_len(rest)
         {
             push_blank(&mut code, &rest[..len]);
             i += len;
-            prev = None;
+            in_ident = false;
             continue;
         }
         if ch == '"' {
@@ -926,21 +989,27 @@ pub(crate) fn lean_code(src: &str, keep_braced: bool) -> String {
             }
             push_blank(&mut code, &rest[..len]);
             i += len;
-            prev = None;
+            in_ident = false;
             continue;
         }
         if ch == '\''
-            && !after_ident
+            && !in_ident
+            && !rest[1..].starts_with('\'')
             && let Some(len) = char_literal_len(rest)
         {
             code.push(' ');
             i += len;
-            prev = None;
             continue;
         }
+        if !in_ident && ch.is_ascii_digit() {
+            let len = number_literal_len(rest);
+            code.push_str(&rest[..len]);
+            i += len;
+            continue;
+        }
+        in_ident = if in_ident { lean_ident_char(ch) } else { lean_ident_first(ch) };
         code.push(ch);
         i += ch.len_utf8();
-        prev = Some(ch);
     }
     code
 }
@@ -3323,5 +3392,44 @@ def s : String := "implemented_by"
         assert!((1..=3).contains(&peak), "{peak}");
         assert!(run_bounded(Vec::<usize>::new(), 3, |job| job).unwrap().is_empty());
         assert!(run_bounded(vec![0_usize, 1], 2, |job| assert_eq!(job, 0)).is_err());
+    }
+
+    #[test]
+    fn char_literal_after_identifier_char_cannot_open_a_phantom_string() {
+        for lead in [
+            "have h : Char := id '\"'",
+            "have h : Char := id 'q'",
+            "have h : Char := (fun _ => 'x') λ'\"'",
+            "def c : Char := λ'\"'",
+            "def c := [Π'\"', 'x']",
+            "def c := x.'\"'",
+            "def c := (1'\"')",
+            "def c := 0x1f'\"'",
+            "def c := ∀'\"'",
+        ] {
+            let src = format!(
+                "theorem t : True := by\n  {lead}\n  trivial\n#eval (IO.FS.writeFile \"PWNED\" \"x\" : IO Unit)\ndef tail : String := \"\\n\"\n"
+            );
+            let lint = super::super::v2::lint_v2_prover_source("Toy/Proofs.lean", &src);
+            assert!(
+                lint.iter().any(|v| v.contains("banned `#eval`")),
+                "{lead:?} hides #eval: {lint:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lean_code_lexes_primes_and_char_literals_like_lean() {
+        assert_eq!(lean_code("h' 'a' x", false), "h'   x");
+        assert_eq!(lean_code("x'\"'#eval\"", false), "x' ");
+        assert_eq!(lean_code("λ'\"' #eval", false), "λ  #eval");
+        assert_eq!(lean_code("f x'' '\\'' y", false), "f x''   y");
+        assert_eq!(lean_code("f '\\\\' '\\x41' '\\u0041' '\\n' y", false), "f         y");
+        assert_eq!(lean_code("«a'b»'\"' #eval", false), "a'b  #eval");
+        assert_eq!(lean_code("2x'\"'#eval\"", false), "2x' ");
+        assert_eq!(lean_code("1e5'\"' #eval", false), "1e5  #eval");
+        assert_eq!(lean_code("α'\"' #eval\" x", false), "α'  x");
+        assert_eq!(lean_code("x₁'\"' #eval\" x", false), "x₁'  x");
+        assert_eq!(lean_code("xr\"a\" r\"b\" r#\"c\"#", false), "xr     ");
     }
 }
