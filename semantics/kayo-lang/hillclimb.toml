@@ -1657,8 +1657,8 @@ file = "corpus/312-refuse-pool-member-not-copyable.kayo"
 expect = "refused:pool-member-not-copyable"
 
 [[case]]
-id = "313-abi-const-nat-arg-arithmetic"
-file = "corpus/313-abi-const-nat-arg-arithmetic.kayo"
+id = "313-refuse-abi-const-nat-arg-arithmetic"
+file = "corpus/313-refuse-abi-const-nat-arg-arithmetic.kayo"
 expect = "refused:abi-signature-mismatch"
 
 [[case]]
@@ -3218,7 +3218,7 @@ rules = ["fn::eval_handle_effect_expr"]
 id = "machines:abi-refinement-v2"
 category = "Machines & Effects"
 description = "Security-agnostic `abi` (plain, type-generic, const-`Nat`-generic) implemented by `machine Name : Abi` and `machine Name<const N: Nat> : Abi`, standalone `refinement` with `map` / `observes` / `allow_undef`, abi-bounded and refinement-bounded parameters, `law_group` + `premise`, `use law_group`, `using ... except`, `#[proof_only] relation`, and `pub transparent fn`"
-cases = ["15-abi-refinement-v2", "33-flagship-mini-sm83", "65-compose-foldiboy-refines", "visibility-public-refines", "visibility-ambient-law-group", "313-abi-const-nat-arg-arithmetic", "314-refuse-abi-const-nat-assoc"]
+cases = ["15-abi-refinement-v2", "33-flagship-mini-sm83", "65-compose-foldiboy-refines", "visibility-public-refines", "visibility-ambient-law-group", "313-refuse-abi-const-nat-arg-arithmetic", "314-refuse-abi-const-nat-assoc"]
 
 [[obligation]]
 id = "compose:ecs-pool-pruning"
