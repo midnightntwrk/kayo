@@ -95,6 +95,16 @@ impl InstantiationSpec {
     }
 }
 
+/// `true` when [`CoreProgram::instantiate`] changes `program` even without a requested instance:
+/// some `struct` or `enum` has a parameter that index erasure removes.
+///
+/// [`InstantiationSpec::closed_uses`] reports only generic machines, so an empty result does not
+/// imply that a backend can compile `program` as it is.
+#[must_use]
+pub fn has_index_params(program: &CoreProgramData) -> bool {
+    !index_params(program).is_empty()
+}
+
 /// Appends an injective identifier spelling of `t`.
 ///
 /// Every `_` of a declared name is written `_u`; `_o`, `_c` and `_e` open, separate and close the
@@ -1117,44 +1127,22 @@ fn inherit_ownership(draft: &mut CoreProgramData, ns: DeclNamespace, from: &str,
     }
 }
 
-/// Erases every `struct` and `enum` parameter that only indexes the declaration by a const `Nat`.
-///
-/// No field stores a value of such a parameter, so `Batch<2>` and `Batch<4>` have the layout of
-/// `Batch`, and the backends need no const generics.
-fn erase_indices(draft: &mut CoreProgramData) {
-    let mut indexed: BTreeSet<(String, usize)> = BTreeSet::new();
-    let mut templates = draft.clone();
-    for m in &mut templates.machines {
-        m.generic_params.clear();
-    }
-    for i in &mut templates.abis {
-        i.generic_params.clear();
-    }
-    for (t, _) in declared_types_mut(&mut templates) {
-        visit_named(t, &mut |n, args| {
-            for (i, a) in args.iter().enumerate() {
-                if matches!(a, TypeExpr::ConstNat(_)) {
-                    indexed.insert((n.to_owned(), i));
-                }
-            }
-        });
-    }
-    if indexed.is_empty() {
-        return;
-    }
-    let machines = draft
+/// Kept-parameter flags of every `struct` and `enum` with an index parameter: one that takes a
+/// const `Nat` or that no field stores a value of, whether or not the declaration is used.
+fn index_params(data: &CoreProgramData) -> Kept {
+    let machines = data
         .machines
         .iter()
         .map(|m| (m.name.as_str(), vec![true; m.generic_params.len()]))
         .collect();
-    let decls: Vec<kinds::DataDecl<'_>> = draft
+    let decls: Vec<kinds::DataDecl<'_>> = data
         .structs
         .iter()
         .map(|s| {
             let types = s.fields.iter().map(|f| &f.ty).collect();
             (s.name.as_str(), s.type_params.as_slice(), types)
         })
-        .chain(draft.enums.iter().map(|e| {
+        .chain(data.enums.iter().map(|e| {
             let types = e
                 .variants
                 .iter()
@@ -1168,13 +1156,22 @@ fn erase_indices(draft: &mut CoreProgramData) {
         }))
         .collect();
     let takes_type = kinds::infer(&decls, machines);
-    let kept: Kept = decls
+    decls
         .iter()
-        .filter(|(n, params, _)| (0..params.len()).any(|i| indexed.contains(&((*n).to_owned(), i))))
         .map(|(n, _, _)| ((*n).to_owned(), takes_type[n].clone()))
-        .collect();
-    // An erased declaration forwards its own parameters, so its uses must be erased as well.
-    let kept = close_erasure(&decls, &takes_type, kept);
+        .filter(|(_, flags)| flags.contains(&false))
+        .collect()
+}
+
+/// Erases every index parameter of a `struct` or `enum`.
+///
+/// No field stores a value of such a parameter, so `Batch<2>` and `Batch<4>` have the layout of
+/// `Batch`, and the backends need no const generics.
+fn erase_indices(draft: &mut CoreProgramData) {
+    let kept = index_params(draft);
+    if kept.is_empty() {
+        return;
+    }
     for s in &mut draft.structs {
         retain_kept(&kept, &s.name, &mut s.type_params);
     }
@@ -1207,45 +1204,6 @@ fn erase_indices(draft: &mut CoreProgramData) {
         kept,
     };
     rewrite_exprs(draft, &rewriter);
-}
-
-/// Adds every declaration that receives a parameter of an erased declaration.
-fn close_erasure(
-    decls: &[kinds::DataDecl<'_>],
-    takes_type: &kinds::TypeKinds<'_>,
-    mut kept: Kept,
-) -> Kept {
-    loop {
-        let mut found = Vec::new();
-        for (name, params, types) in decls {
-            let Some(flags) = kept.get(*name) else {
-                continue;
-            };
-            let erased: Vec<&String> = params
-                .iter()
-                .zip(flags)
-                .filter(|(_, keep)| !**keep)
-                .map(|(p, _)| p)
-                .collect();
-            for t in types {
-                visit_named(t, &mut |n, args| {
-                    let forwards = args.iter().any(|a| {
-                        matches!(a, TypeExpr::Named(p, rest) if rest.is_empty() && erased.contains(&p))
-                    });
-                    if forwards && !kept.contains_key(n) && decls.iter().any(|d| d.0 == n) {
-                        found.push(n.to_owned());
-                    }
-                });
-            }
-        }
-        if found.is_empty() {
-            return kept;
-        }
-        for n in found {
-            let flags = takes_type[n.as_str()].clone();
-            kept.insert(n, flags);
-        }
-    }
 }
 
 fn erase_type(t: &mut TypeExpr, kept: &Kept) {
@@ -1355,6 +1313,62 @@ law ends: forall [a, .., b] in M::runs. a.tapes.n == b.tapes.n;
             .expect("two instances");
         let laws: Vec<&str> = mono.laws.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(laws, ["keeps__2", "keeps__4", "ends__2", "ends__4"]);
+    }
+
+    #[test]
+    fn indices_are_erased_without_a_generic_machine() {
+        const WORD: &str = "struct Word<N> { bits: List<Bool> }\n";
+        for (rest, erased) in [
+            ("", &["Word"][..]),
+            (
+                "fn flip(x: Word<7>) -> Word<7> { x }\n\
+                 test t { flip(new Word { bits: [true] }).bits }\n",
+                &["Word"],
+            ),
+            (
+                "struct Outer<N> { w: Option<Word<N + 1>> }\nenum Lane<N> { Idle, Busy(Word<N>) }\n\
+                 machine S { tapes { o: Outer<3>, l: Lane<3> } rule step() { l: x => x } }\n",
+                &["Word", "Outer", "Lane"],
+            ),
+        ] {
+            let core = elaborate_spec(&format!("{WORD}{rest}")).expect("elaborates");
+            assert!(has_index_params(&core), "{rest}");
+            let uses = InstantiationSpec::closed_uses(&core);
+            assert_eq!(uses, [], "{rest}");
+            let mono = core.instantiate(&uses).expect("erases");
+            assert!(!has_index_params(&mono), "{rest}");
+            for name in erased {
+                let params = mono
+                    .structs
+                    .iter()
+                    .map(|s| (&s.name, &s.type_params))
+                    .chain(mono.enums.iter().map(|e| (&e.name, &e.type_params)))
+                    .find(|(n, _)| n == name)
+                    .expect("declaration")
+                    .1;
+                assert!(params.is_empty(), "{name}: {params:?}");
+            }
+            for (t, _) in declared_types_mut(&mut (*mono).clone()) {
+                visit_named(t, &mut |n, args| assert!(args.is_empty(), "{n}<{args:?}>"));
+            }
+            mono.for_each_expr(|e: &Expr| {
+                if let CoreTy::Struct(n, args) | CoreTy::Enum(n, args) = e.ty() {
+                    assert!(args.is_empty(), "{n}<{args:?}>");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn erasure_keeps_stored_type_parameters() {
+        let core = elaborate_spec("struct Cell<T> { v: T }\nfn get(c: Cell<U8>) -> U8 { c.v }\n")
+            .expect("elaborates");
+        assert!(!has_index_params(&core));
+        assert_eq!(InstantiationSpec::closed_uses(&core), []);
+        let mono = core.instantiate(&[]).expect("unchanged");
+        assert_eq!(mono.structs, core.structs);
+        assert_eq!(mono.fns, core.fns);
+        assert_eq!(mono.semantic_digest, core.semantic_digest);
     }
 
     #[test]
