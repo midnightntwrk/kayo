@@ -1803,6 +1803,110 @@ expect = "ok"
 source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<T> = same(n - 1); y } }"
 
 [[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Option<List<T>> = Option::Some(same(n - 1)); [] } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Result<List<T>, U8> = Result::Ok(same(n - 1)); [] } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Result<U8, List<T>> = Result::Err(same(n - 1)); [] } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<List<T>> = [same(n - 1)]; [] } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: (List<T>, U8) = (same(n - 1), 0); [] } }"
+
+[[case]]
+expect = "ok"
+source = "fn take(l: List<U8>) -> U8 { 0 }\n#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let k: U8 = take(same(n - 1)); [] } }"
+
+[[case]]
+expect = "ok"
+source = "fn wrap<U>(x: U) -> Option<U> { Option::Some(x) }\n#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Option<List<T>> = wrap(same(n - 1)); [] } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<T> = []; let z = y ++ same(n - 1); z } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<T> = []; let z = same(n - 1) ++ y; z } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<T> = []; y ++ same(n - 1) } }"
+
+[[case]]
+expect = "ok"
+source = "struct Box<T> { w: T }\n#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Box<List<T>> = new Box { w: same(n - 1) }; [] } }"
+
+[[case]]
+expect = "ok"
+source = "struct W { l: List<U8> }\n#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: W = new W { l: same(n - 1) }; [] } }"
+
+[[case]]
+expect = "ok"
+source = "enum E<T> { A(T), B }\n#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: E<List<T>> = E::A(same(n - 1)); [] } }"
+
+[[case]]
+expect = "ok"
+source = "enum F { A(List<U8>), B }\n#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: F = F::A(same(n - 1)); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Option<List<List<T>>> = Option::Some(grow(n - 1)); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<List<List<T>>> = [grow(n - 1)]; [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: (List<List<T>>, U8) = (grow(n - 1), 0); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "struct Box<T> { w: T }\n#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Box<List<List<T>>> = new Box { w: grow(n - 1) }; [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<List<T>> = []; let z = y ++ grow(n - 1); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn free<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let _ = Option::Some(free(n - 1)); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn free<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let _ = [free(n - 1)]; [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Result<List<List<T>>, U8> = Result::Ok(grow(n - 1)); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "fn wrap<U>(x: U) -> Option<U> { Option::Some(x) }\n#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: Option<List<List<T>>> = wrap(grow(n - 1)); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "enum E<T> { A(T), B }\n#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: E<List<List<T>>> = E::A(grow(n - 1)); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "struct Box<T> { w: T }\n#[decreases(n)]\nfn free<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let _ = new Box { w: free(n - 1) }; [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "fn wrap<U>(x: U) -> Option<U> { Option::Some(x) }\n#[decreases(n)]\nfn free<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let _ = wrap(free(n - 1)); [] } }"
+
+[[case]]
 expect = "abi-signature-mismatch"
 source = "pub abi A { rule tick(); }\npub machine M : A { tapes { n: U8, } rule tick { n: a => U8::wrapping_add(a, 1) } }"
 

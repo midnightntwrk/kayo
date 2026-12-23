@@ -4138,3 +4138,50 @@ fn rule_ret_expr_refusal_and_stuck_agree_across_legs() {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn generic_self_tail_calls_agree_across_legs() {
+    let core = crate::lang::elaborate_spec(
+        "
+        #[decreases(n)]
+        fn closed<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { closed(n - 1, true) } }
+        #[decreases(n)]
+        fn same_tail<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { same_tail(n - 1, x) } }
+        pub fn top() -> U8 { closed(3, 7) }
+        test closed_type_arg { top() }
+        test same_type_arg { same_tail(3, 7) }
+    ",
+    )
+    .expect("generic tail-call fixture");
+    let lib = crate::lang::backend::native::emit_runner_lib(&core);
+    let body = |name: &str| {
+        let start = lib
+            .find(&format!("fn __kayo_fn_{name}<"))
+            .unwrap_or_else(|| panic!("{name} in {lib}"));
+        let rest = &lib[start..];
+        &rest[..rest.find("\n}\n").unwrap_or(rest.len())]
+    };
+    assert!(body("same_tail").contains("continue '__kayo_tail"));
+    assert!(!body("closed").contains("continue '__kayo_tail"));
+    let legs = [
+        CompareLeg::CoreEval,
+        CompareLeg::Native,
+        CompareLeg::Symbolic,
+        CompareLeg::Lean,
+    ];
+    let want = CanonicalOutcome::Finished {
+        value: "int(0)".to_owned(),
+    };
+    let rows = compare_core_all_tests(&core, &legs);
+    assert_eq!(rows.len(), 2);
+    for (name, per_leg) in &rows {
+        for leg in legs {
+            match &per_leg[&leg] {
+                CanonicalOutcome::NotRun { .. }
+                    if matches!(leg, CompareLeg::Native | CompareLeg::Lean) => {}
+                got => assert_eq!(got, &want, "{name} on {}", leg.as_str()),
+            }
+        }
+    }
+}

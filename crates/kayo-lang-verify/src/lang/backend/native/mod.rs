@@ -1798,6 +1798,25 @@ fn hook_key_expr(params: &[crate::lang::core_ir::Param]) -> String {
     }
 }
 
+/// Whether `ty` mentions one of `params`; a const-generic argument counts as a mention.
+fn mentions_type_param(ty: &TypeExpr, params: &[String]) -> bool {
+    match ty {
+        TypeExpr::Named(n, args) => {
+            params.contains(n) || args.iter().any(|a| mentions_type_param(a, params))
+        }
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Trace(t)
+        | TypeExpr::Pool(t) => mentions_type_param(t, params),
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            mentions_type_param(a, params) || mentions_type_param(b, params)
+        }
+        TypeExpr::ConstNat(_) => true,
+        _ => false,
+    }
+}
+
 /// Hygienic Rust spelling of a declaration parameter.
 fn param_ident(p: &crate::lang::core_ir::Param) -> String {
     local_ident(p.id, &p.name)
@@ -1822,6 +1841,11 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
             fn_name: f.name.clone(),
             params,
             used: false,
+            generic_tys: f
+                .params
+                .iter()
+                .map(|p| mentions_type_param(&p.ty, &f.type_params).then(|| p.ty.clone()))
+                .collect(),
         });
     }
 

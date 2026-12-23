@@ -20,8 +20,11 @@
 //! A root-normalized digest requires the package root to be a namespace owned by the package:
 //! it must pass [`check_lean_root`], the export must not declare the bare root as a constant,
 //! and no private declaration of a module outside the root may live in the root namespace.
-//! Otherwise normalization would also rewrite constants of the Lean core library or the Kayo
-//! prelude (for example `Nat.succ` under the root `Nat`) and mint a fresh digest for an
+//! When the caller passes the constants declared by the modules the package built, every
+//! exported constant that carries the root must also be one of them, which needs no list of
+//! core namespaces. Otherwise normalization would also rewrite constants of the Lean core
+//! library, the Kayo prelude or an imported dependency (for example `Nat.succ` under the root
+//! `Nat`, or `Break.runK.match_1` under the root `Break`) and mint a fresh digest for an
 //! unchanged claim.
 
 use super::v2::check_lean_root;
@@ -560,13 +563,36 @@ impl<'a> ExportIndex<'a> {
         subject_roots: &[String],
         root: &str,
     ) -> Result<ExportDigests, LangError> {
-        self.check_package_root(root)?;
+        self.root_normalized_digests_owned(targets, subject_roots, root, None)
+    }
+
+    /// [`Self::root_normalized_digests`] that also requires every exported constant whose name
+    /// carries the package `root` (as its first component, or as the module or name root of a
+    /// private name) to be one of `package_owned`, the constants declared by the modules the
+    /// package itself built.
+    ///
+    /// # Errors
+    /// Returns an error when the root is not owned by the package, or when a target or a
+    /// referenced constant is missing from the export.
+    pub fn root_normalized_digests_owned(
+        &self,
+        targets: &[String],
+        subject_roots: &[String],
+        root: &str,
+        package_owned: Option<&BTreeSet<LeanName>>,
+    ) -> Result<ExportDigests, LangError> {
+        self.check_package_root(root, package_owned)?;
         self.digests_in(targets, subject_roots, Some(root))
     }
 
     /// Checks that the package `root` is a namespace the package owns (see the module
-    /// documentation), so that normalizing it rewrites only package constants.
-    fn check_package_root(&self, root: &str) -> Result<(), LangError> {
+    /// documentation), so that normalizing it rewrites only package constants. With
+    /// `package_owned`, every exported constant that carries the root must be one of them.
+    fn check_package_root(
+        &self,
+        root: &str,
+        package_owned: Option<&BTreeSet<LeanName>>,
+    ) -> Result<(), LangError> {
         check_lean_root(root).map_err(error)?;
         let bare = LeanName(vec![NamePart::Str(root.to_owned())]);
         if self.decls.contains_key(&bare) {
@@ -592,7 +618,30 @@ impl<'a> ExportIndex<'a> {
                 foreign.join(", ")
             )));
         }
-        Ok(())
+        package_owned.map_or(Ok(()), |owned| self.check_root_ownership(root, owned))
+    }
+
+    /// Checks that every exported constant whose name carries the package `root` is one of
+    /// `owned`, the constants declared by the modules the package built.
+    fn check_root_ownership(
+        &self,
+        root: &str,
+        owned: &BTreeSet<LeanName>,
+    ) -> Result<(), LangError> {
+        let mut foreign: Vec<String> = self
+            .decls
+            .keys()
+            .filter(|name| !name.root_slots(root).is_empty() && !owned.contains(*name))
+            .map(ToString::to_string)
+            .collect();
+        if foreign.is_empty() {
+            return Ok(());
+        }
+        foreign.sort_unstable();
+        Err(error(format!(
+            "package root `{root}` collides with foreign/imported constant(s) that the package did not declare: {}",
+            foreign.join(", ")
+        )))
     }
 
     fn digests_in(
@@ -1305,6 +1354,115 @@ mod tests {
             r#"{"in":25,"str":{"pre":24,"str":"Counter"}}"#,
         );
         assert!(compute_claim_digests(&own, &targets, &subjects, "Counter").is_ok());
+    }
+
+    /// `text` with one more axiom, named by the string components `parts`.
+    fn with_foreign(text: &str, parts: &[&str]) -> String {
+        let mut names = String::new();
+        let mut pre = 0;
+        for (i, part) in parts.iter().enumerate() {
+            let id = 40 + i;
+            writeln!(names, r#"{{"in":{id},"str":{{"pre":{pre},"str":"{part}"}}}}"#).expect("write");
+            pre = id;
+        }
+        text.replacen("\n{\"in\":1,", &format!("\n{names}{{\"in\":1,"), 1)
+            + &format!(
+                "{{\"axiom\":{{\"isUnsafe\":false,\"levelParams\":[],\"name\":{pre},\"type\":0}}}}\n"
+            )
+    }
+
+    fn owned(pkg: &str, names: &[&str]) -> BTreeSet<LeanName> {
+        names
+            .iter()
+            .map(|n| LeanName::parse(&format!("{pkg}.{n}")))
+            .collect()
+    }
+
+    const PACKAGE_DECLS: [&str; 4] = ["spec", "impl", "t", "helper"];
+
+    #[test]
+    fn package_roots_colliding_with_foreign_constants_fail_closed_structurally() {
+        for (root, foreign) in [
+            ("Pi", &["Pi", "instInhabited"][..]),
+            ("Break", &["Break", "runK", "match_1"][..]),
+            ("Relation", &["Relation", "TransGen"][..]),
+            ("Ghost", &["Ghost", "imported"][..]),
+        ] {
+            let text = with_foreign(&with_prelude(&rooted(&export("3", "0", "x"), root)), foreign);
+            let index = ExportIndex::parse(&text).expect("parse");
+            let foreign = foreign.join(".");
+            assert!(index.declares(&foreign), "{foreign}");
+            let mine = owned(root, &PACKAGE_DECLS);
+            let err = index
+                .check_root_ownership(root, &mine)
+                .expect_err("a foreign constant under the root fails closed")
+                .to_string();
+            assert!(err.contains("foreign/imported") && err.contains(&foreign), "{root}: {err}");
+            let targets = [format!("{root}.t")];
+            let subjects = [format!("{root}.impl")];
+            assert!(
+                index
+                    .root_normalized_digests_owned(&targets, &subjects, root, Some(&mine))
+                    .is_err(),
+                "{root}"
+            );
+        }
+        let text = with_prelude(&rooted(&export("3", "0", "x"), "Ghost"));
+        let index = ExportIndex::parse(&text).expect("parse");
+        let targets = ["Ghost.t".to_owned()];
+        let subjects = ["Ghost.impl".to_owned()];
+        assert!(check_lean_root("Ghost").is_ok(), "Ghost needs no reservation");
+        let err = index
+            .root_normalized_digests_owned(
+                &targets,
+                &subjects,
+                "Ghost",
+                Some(&owned("Ghost", &["spec", "impl", "t"])),
+            )
+            .expect_err("an exported root constant the package did not declare fails closed")
+            .to_string();
+        assert!(err.contains("foreign/imported") && err.contains("Ghost.helper"), "{err}");
+        assert!(
+            index
+                .root_normalized_digests_owned(
+                    &targets,
+                    &subjects,
+                    "Ghost",
+                    Some(&owned("Ghost", &PACKAGE_DECLS))
+                )
+                .is_ok()
+        );
+        for root in ["Pi", "Break", "Relation", "Continue", "EarlyReturn", "Runtime"] {
+            assert!(check_lean_root(root).is_err(), "{root} must be reserved");
+        }
+    }
+
+    #[test]
+    fn owned_package_roots_keep_claim_digests_independent_of_the_root_name() {
+        let claim = |pkg: &str| {
+            let text = with_prelude(&rooted(&export("3", "0", "x"), pkg));
+            ExportIndex::parse(&text)
+                .expect("parse")
+                .root_normalized_digests_owned(
+                    &[format!("{pkg}.t")],
+                    &[format!("{pkg}.impl")],
+                    pkg,
+                    Some(&owned(pkg, &PACKAGE_DECLS)),
+                )
+                .expect("an owned root normalizes")
+        };
+        let (counter, zeta) = (claim("Counter"), claim("Zeta"));
+        assert_eq!(counter.stmt_digest, zeta.stmt_digest);
+        assert_eq!(counter.subject_bound_digest, zeta.subject_bound_digest);
+        let unowned = rooted(&export("3", "0", "x"), "Counter");
+        let plain = compute_claim_digests(
+            &with_prelude(&unowned),
+            &["Counter.t".to_owned()],
+            &["Counter.impl".to_owned()],
+            "Counter",
+        )
+        .expect("digests");
+        assert_eq!(plain.stmt_digest, counter.stmt_digest);
     }
 
     #[test]

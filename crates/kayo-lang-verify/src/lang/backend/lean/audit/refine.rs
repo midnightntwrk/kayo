@@ -18,12 +18,14 @@
 //! cached configuration included) bound read-only on top. After the prover build every frozen
 //! file must be unchanged and every new file under `stage/.lake` must be a build output of a
 //! prover module; the frozen files are checked again after `lake comparator [--paranoid]` and
-//! after the read-only `leanexport` that the frozen 6-tuple is computed from. A sidecar premise
-//! is proved only when its `thm_e2e_discharged_*` theorem was accepted in this same comparator
-//! run.
+//! after the read-only `leanexport` that the frozen 6-tuple is computed from. The claim digest
+//! normalizes the package root only when every exported constant under it was declared by a
+//! module the package built, as a read-only probe of the package's `.lake/build/lib/lean` finds.
+//! A sidecar premise is proved only when its `thm_e2e_discharged_*` theorem was accepted in this
+//! same comparator run.
 
 use super::super::TOOLCHAIN;
-use super::super::stmt_digest::ExportIndex;
+use super::super::stmt_digest::{ExportIndex, LeanName, NamePart};
 use super::super::v2::{
     V2Manifest, check_lean_root, header_imports, lint_v2_prover_source, lint_v2_source,
     proof_only_mentions, v2_lake_manifest, v2_lakefile,
@@ -623,6 +625,133 @@ fn export_to_string(
     Ok((export_output(out, module)?, sandboxed))
 }
 
+/// `LEAN_PATH` of the Lake package in `dir`: its own `.lake/build/lib/lean`, then that of every
+/// dependency resolved by `lake-manifest.json`.
+fn package_lean_path(dir: &Path) -> io::Result<OsString> {
+    let mut lean_path = vec![dir.join(LAKE_LEAN_LIB_DIR)];
+    lean_path.extend(
+        resolved_package_dirs(dir)?
+            .into_iter()
+            .map(|d| d.join(LAKE_LEAN_LIB_DIR)),
+    );
+    std::env::join_paths(lean_path).map_err(Error::other)
+}
+
+/// Marker of the result line of [`PACKAGE_OWNED_PROBE`].
+const PACKAGE_OWNED_MARKER: &str = "KAYO_PACKAGE_OWNED ";
+
+/// Lean program of [`collect_package_owned_constants`]. It imports the module named by
+/// `KAYO_OWNED_MODULE` without loading environment extensions or plugins, so no code of the
+/// package runs, and prints every constant of each imported module whose `.olean` resolves
+/// strictly inside `.lake/build/lib/lean` of the working directory, as name component lists.
+const PACKAGE_OWNED_PROBE: &str = r#"import Lean
+open Lean
+
+partial def kayoNameParts : Name → Array Json
+  | .anonymous => #[]
+  | .str p s => (kayoNameParts p).push (toJson s)
+  | .num p n => (kayoNameParts p).push (toJson n)
+
+#eval show IO Unit from do
+  let some text ← IO.getEnv "KAYO_OWNED_MODULE"
+    | throw <| IO.userError "KAYO_OWNED_MODULE is not set"
+  let root := text.toName
+  let lib ← IO.FS.realPath ((← IO.currentDir) / ".lake" / "build" / "lib" / "lean")
+  let libPrefix := lib.toString ++ System.FilePath.pathSeparator.toString
+  let env ← importModules #[{ module := root }] {} 0 (loadExts := false)
+  let mut rootOwned := false
+  let mut constants : Array Json := #[]
+  for i in [0:env.header.moduleNames.size] do
+    let m := env.header.moduleNames[i]!
+    let olean ← IO.FS.realPath (← findOLean m)
+    if olean.toString.startsWith libPrefix then
+      rootOwned := rootOwned || m == root
+      for c in env.header.moduleData[i]!.constNames do
+        constants := constants.push (Json.arr (kayoNameParts c))
+  IO.println ("KAYO_PACKAGE_OWNED " ++
+    (Json.mkObj [("root_owned", toJson rootOwned), ("constants", Json.arr constants)]).compress)
+"#;
+
+/// Constants declared by the modules that the Lake package in `dir` built itself: every
+/// constant of a module in the import closure of `module` whose `.olean` resolves strictly
+/// inside `dir/.lake/build/lib/lean`, never one of the toolchain (`Init`, `Std`, `Lean`) or of
+/// a dependency, whose artifacts live in their own package directories.
+///
+/// The probe runs the pinned `lean` inside the read-only `bwrap` profile of the v2 harness with
+/// nothing writable and the `LEAN_PATH` that [`export_chain_gate_digests`] uses, and loads no
+/// environment extension, so neither `initialize` nor any other package code runs.
+///
+/// # Errors
+/// Fails closed when the sandbox is required and unavailable, the probe fails, or `module`
+/// itself does not resolve inside `dir/.lake/build/lib/lean`.
+fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTreeSet<LeanName>> {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        root_owned: bool,
+        constants: Vec<Vec<serde_json::Value>>,
+    }
+    let dir = dir.canonicalize()?;
+    let mounts = LakeMounts {
+        env: vec![
+            ("LEAN_PATH".to_owned(), package_lean_path(&dir)?),
+            ("KAYO_OWNED_MODULE".to_owned(), module.into()),
+        ],
+        ..LakeMounts::default()
+    };
+    let lean = toolchain_bin()?.join("lean");
+    let (spec, _) = sandboxed_tool(&dir, &lean, &["--stdin".to_owned()], &mounts)?;
+    let out = spec
+        .stdin_bytes(PACKAGE_OWNED_PROBE)
+        .timeout(std::time::Duration::from_secs(600))
+        .run()
+        .map_err(proc_err)?;
+    let stdout = out.stdout_lossy();
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix(PACKAGE_OWNED_MARKER))
+        .collect();
+    let [line] = lines.as_slice() else {
+        return Err(other(format!(
+            "package ownership probe of `{module}` failed ({}): {stdout}{}",
+            out.status,
+            out.stderr_lossy()
+        )));
+    };
+    if !out.success() {
+        return Err(other(format!(
+            "package ownership probe of `{module}` failed ({}): {}",
+            out.status,
+            out.stderr_lossy()
+        )));
+    }
+    let probe: Probe = serde_json::from_str(line)
+        .map_err(|e| other(format!("malformed package ownership probe output: {e}")))?;
+    if !probe.root_owned {
+        return Err(other(format!(
+            "`{module}` does not resolve to an .olean inside the package's {LAKE_LEAN_LIB_DIR}"
+        )));
+    }
+    probe
+        .constants
+        .into_iter()
+        .map(|parts| {
+            parts
+                .into_iter()
+                .map(|part| match part {
+                    serde_json::Value::String(s) => Ok(NamePart::Str(s)),
+                    serde_json::Value::Number(n) => n.as_u64().map(NamePart::Num).ok_or_else(|| {
+                        other(format!("malformed name component {n} in the ownership probe"))
+                    }),
+                    other_part => Err(other(format!(
+                        "malformed name component {other_part} in the ownership probe"
+                    ))),
+                })
+                .collect::<io::Result<Vec<_>>>()
+                .map(LeanName)
+        })
+        .collect()
+}
+
 /// Statement exports of a chain gate, taken by [`export_chain_gate_digests`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainGateExports {
@@ -853,13 +982,7 @@ pub fn export_chain_gate_digests(
             )));
         }
     }
-    let mut lean_path = vec![lib];
-    lean_path.extend(
-        resolved_package_dirs(&dir)?
-            .into_iter()
-            .map(|d| d.join(LAKE_LEAN_LIB_DIR)),
-    );
-    let lean_path = std::env::join_paths(lean_path).map_err(Error::other)?;
+    let lean_path = package_lean_path(&dir)?;
     let before = snapshot_tree(&dir.join(".lake"))?;
     let mounts = LakeMounts {
         env: vec![("LEAN_PATH".to_owned(), lean_path)],
@@ -977,7 +1100,9 @@ fn toolchain_digest_io(dir: &Path) -> io::Result<ToolchainDigest> {
 
 /// Frozen 6-tuple of the solution export `ndjson`, checking the totality and isolation policy
 /// of every exported declaration in any namespace (`permitted_opaques` are the exact `opaque`
-/// names of the pinned standard library).
+/// names of the pinned standard library). With `package_owned` (the constants declared by the
+/// modules the package built), the claim digest also requires every exported constant under the
+/// package root to be one of them ([`ExportIndex::root_normalized_digests_owned`]).
 ///
 /// # Errors
 /// Returns an error for malformed exports, policy violations or missing roots.
@@ -988,6 +1113,7 @@ pub fn six_tuple_from_export(
     comparator_cfg_digest: kayo_cas_core::ContentDigest,
     dep_manifest_digest: kayo_cas_core::ContentDigest,
     permitted_opaques: &BTreeSet<String>,
+    package_owned: Option<&BTreeSet<LeanName>>,
 ) -> io::Result<(FrozenSixTuple, BTreeSet<String>)> {
     let index = ExportIndex::parse(ndjson).map_err(|e| other(e.to_string()))?;
     let violations = index
@@ -1022,14 +1148,24 @@ pub fn six_tuple_from_export(
             .map_err(|e| other(e.to_string()))
     };
     let claim = index
-        .root_normalized_digests(&manifest.theorems, &manifest.subject_roots, &manifest.package)
+        .root_normalized_digests_owned(
+            &manifest.theorems,
+            &manifest.subject_roots,
+            &manifest.package,
+            package_owned,
+        )
         .map_err(|e| other(e.to_string()))?;
     let claim_bound = |roots: &[String]| -> io::Result<kayo_cas_core::ContentDigest> {
         if roots.is_empty() {
             return Ok(claim.subject_bound_digest);
         }
         index
-            .root_normalized_digests(roots, &manifest.subject_roots, &manifest.package)
+            .root_normalized_digests_owned(
+                roots,
+                &manifest.subject_roots,
+                &manifest.package,
+                package_owned,
+            )
             .map(|d| d.subject_bound_digest)
             .map_err(|e| other(e.to_string()))
     };
@@ -1051,11 +1187,13 @@ pub fn six_tuple_from_export(
 
 /// Canonical frozen 6-tuple of the v2 package built in `dir` from the solution export
 /// `export_ndjson`: [`compute_toolchain_digest`], the comparator configuration of `manifest`
-/// under `paranoid` and the sandbox policy, and the bytes of `dir/lake-manifest.json`.
+/// under `paranoid` and the sandbox policy, and the bytes of `dir/lake-manifest.json`. The
+/// package root must own every exported constant under it: each must be declared by a module
+/// whose `.olean` lies in `dir/.lake/build/lib/lean` ([`collect_package_owned_constants`]).
 ///
 /// # Errors
-/// Fails closed when `lake-manifest.json` or any toolchain tool is missing, and returns the
-/// errors of [`six_tuple_from_export`].
+/// Fails closed when `lake-manifest.json` or any toolchain tool is missing, when the ownership
+/// probe fails, and returns the errors of [`six_tuple_from_export`].
 pub fn compute_six_tuple(
     dir: &Path,
     manifest: &V2Manifest,
@@ -1083,13 +1221,16 @@ fn six_tuple_io(
         paranoid,
         sandbox_required(),
     );
+    let toolchain_id = toolchain_digest_io(dir)?;
+    let package_owned = collect_package_owned_constants(dir, &manifest.solution_module)?;
     six_tuple_from_export(
         export_ndjson,
         manifest,
-        toolchain_digest_io(dir)?,
+        toolchain_id,
         comparator_cfg_digest,
         FrozenSixTuple::dep_manifest_digest(&lake_manifest),
         stdlib_opaques(dir)?,
+        Some(&package_owned),
     )
 }
 
@@ -1392,6 +1533,95 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     const SIM_R: &str = "namespace Toy\n\ndef simR (a b : Nat) : Prop := a = b\n\nend Toy\n\n";
+
+    /// Lean program printing every root of a module name or constant name (and of the name
+    /// after the module of a private name) imported by `KayoPrelude` and `KayoPlausible`.
+    const TRUSTED_ROOTS_PROBE: &str = r#"import Lean
+open Lean
+
+def kayoRoot : Name → Option String
+  | .str .anonymous s => some s
+  | .str p _ => kayoRoot p
+  | .num p _ => kayoRoot p
+  | .anonymous => none
+
+def kayoNameRoots (n : Name) : List String :=
+  match n.components with
+  | `_private :: rest =>
+    let afterNum := (rest.dropWhile (fun c => !c.isNum)).drop 1
+    (rest.head?.bind kayoRoot).toList ++ (afterNum.head?.bind kayoRoot).toList
+  | _ => (kayoRoot n).toList
+
+#eval show IO Unit from do
+  let env ← importModules #[{ module := `KayoPrelude }, { module := `KayoPlausible }] {} 0
+    (loadExts := false)
+  let mut roots : Std.HashSet String := {}
+  for i in [0:env.header.moduleNames.size] do
+    roots := roots.insertMany (kayoRoot env.header.moduleNames[i]!).toList
+    for c in env.header.moduleData[i]!.constNames do
+      roots := roots.insertMany (kayoNameRoots c)
+  IO.println ("KAYO_ROOTS " ++ (toJson roots.toArray).compress)
+"#;
+
+    #[test]
+    fn v2_reserved_lean_roots_cover_every_trusted_root() {
+        if toolchain_bin().is_err() {
+            eprintln!("skipping: the pinned Lean toolchain is not installed");
+            return;
+        }
+        let _lock = lake_lock();
+        let opts = super::super::super::v2::tests::opts(true);
+        let prelude = opts.prelude_dir.canonicalize().expect("prelude");
+        let plausible = opts
+            .plausible_dir
+            .expect("plausible dir")
+            .canonicalize()
+            .expect("plausible");
+        build_trusted_dependencies(&prelude, Some(&plausible)).expect("trusted builds");
+        let lean_path = std::env::join_paths([
+            prelude.join(LAKE_LEAN_LIB_DIR),
+            plausible.join(LAKE_LEAN_LIB_DIR),
+        ])
+        .expect("LEAN_PATH");
+        let mounts = LakeMounts {
+            readable: vec![plausible.clone()],
+            env: vec![("LEAN_PATH".to_owned(), lean_path)],
+            ..LakeMounts::default()
+        };
+        let lean = toolchain_bin().expect("toolchain").join("lean");
+        let (spec, _) =
+            sandboxed_tool(&prelude, &lean, &["--stdin".to_owned()], &mounts).expect("sandbox");
+        let out = spec
+            .stdin_bytes(TRUSTED_ROOTS_PROBE)
+            .timeout(std::time::Duration::from_secs(600))
+            .run()
+            .expect("lean runs");
+        let stdout = out.stdout_lossy();
+        assert!(out.success(), "{stdout}{}", out.stderr_lossy());
+        let line = stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("KAYO_ROOTS "))
+            .unwrap_or_else(|| panic!("no root list in {stdout}"));
+        let roots: BTreeSet<String> = serde_json::from_str(line).expect("root list");
+        let camel: BTreeSet<&String> = roots
+            .iter()
+            .filter(|r| {
+                r.starts_with(|c: char| c.is_ascii_uppercase())
+                    && r.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+            .collect();
+        for core in ["Nat", "Pi", "Break", "Relation", "KayoPlausible", "Init"] {
+            assert!(camel.contains(&core.to_owned()), "{core} missing from the query");
+        }
+        let unreserved: Vec<&&String> = camel
+            .iter()
+            .filter(|r| check_lean_root(r).is_ok())
+            .collect();
+        assert!(
+            unreserved.is_empty(),
+            "add these roots of the pinned toolchain, KayoPrelude or KayoPlausible to RESERVED_LEAN_ROOTS: {unreserved:?}"
+        );
+    }
 
     #[test]
     fn manifests_naming_a_core_or_prelude_root_are_refused() {
@@ -1946,6 +2176,42 @@ pub(crate) mod tests {
         .expect_err("a relocated build directory is refused")
         .to_string();
         assert!(err.contains("buildDir"), "{err}");
+    }
+
+    #[test]
+    fn package_ownership_probe_owns_only_the_package_build() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        live_package(dir);
+        let manifest = read_manifest(dir).expect("manifest");
+        build_v2_modules(
+            dir,
+            &[manifest.challenge_module.clone(), manifest.solution_module.clone()],
+        )
+        .expect("package builds");
+        let owned = timed("package ownership probe", || {
+            collect_package_owned_constants(dir, &manifest.solution_module)
+        })
+        .expect("ownership probe");
+        for theorem in &manifest.theorems {
+            assert!(owned.contains(&LeanName::parse(theorem)), "{theorem} not owned");
+        }
+        let foreign: Vec<String> = owned
+            .iter()
+            .filter(|n| {
+                !matches!(n.0.first(), Some(NamePart::Str(s)) if s == &manifest.package || s == "_private")
+            })
+            .map(ToString::to_string)
+            .collect();
+        assert!(foreign.is_empty(), "constants outside the package: {foreign:?}");
+        for core in ["Nat.succ", "Eq.refl", "Break.runK"] {
+            assert!(!owned.contains(&LeanName::parse(core)), "{core} owned");
+        }
+        let err = collect_package_owned_constants(dir, "KayoPrelude")
+            .expect_err("a dependency module is not the package's own build")
+            .to_string();
+        assert!(err.contains("does not resolve"), "{err}");
     }
 
     fn lake_config_gate(lakefile: (&str, &str), deps: &[(&str, &str, &str)]) -> tempfile::TempDir {

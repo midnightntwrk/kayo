@@ -142,92 +142,92 @@ theorem check_handle_arms_static_request_run (__k : Nat) (arms : (List KHandleAr
   cases __kayo_fn_check_handle_arms_static_fuel __k arms env in_world1 in_rule has_emits allowed_hooks <;> rfl
 
 
-theorem check_field_inits_static_zero (fs : (List KFieldInit)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    __kayo_fn_check_field_inits_static_fuel 0 fs env in_world1 in_rule has_emits allowed_hooks = .timeout := rfl
+theorem check_field_inits_static_zero (fs : (List KFieldInit)) (ds : (List KFieldDecl)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    __kayo_fn_check_field_inits_static_fuel 0 fs ds env in_world1 in_rule has_emits allowed_hooks = .timeout := rfl
 
-theorem check_field_inits_static_raw_succ (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    runFuel kayo_check_match_arms_static_step (__k + 1) (.call_check_field_inits_static fs env in_world1 in_rule has_emits allowed_hooks) =
-      tagOutcome kayo_check_match_arms_staticOut.ret_check_field_inits_static (KayoProg.run (__kayo_body_check_field_inits_static fs env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_field_inits_static fs env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) kayo_check_match_arms_staticOut.ret_check_field_inits_static
+theorem check_field_inits_static_raw_succ (__k : Nat) (fs : (List KFieldInit)) (ds : (List KFieldDecl)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    runFuel kayo_check_match_arms_static_step (__k + 1) (.call_check_field_inits_static fs ds env in_world1 in_rule has_emits allowed_hooks) =
+      tagOutcome kayo_check_match_arms_staticOut.ret_check_field_inits_static (KayoProg.run (__kayo_body_check_field_inits_static fs ds env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_field_inits_static fs ds env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) kayo_check_match_arms_staticOut.ret_check_field_inits_static
 
-theorem check_field_inits_static_succ (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    __kayo_fn_check_field_inits_static_fuel (__k + 1) fs env in_world1 in_rule has_emits allowed_hooks = KayoProg.run (__kayo_body_check_field_inits_static fs env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) := by
+theorem check_field_inits_static_succ (__k : Nat) (fs : (List KFieldInit)) (ds : (List KFieldDecl)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    __kayo_fn_check_field_inits_static_fuel (__k + 1) fs ds env in_world1 in_rule has_emits allowed_hooks = KayoProg.run (__kayo_body_check_field_inits_static fs ds env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) := by
   unfold __kayo_fn_check_field_inits_static_fuel
   rw [check_field_inits_static_raw_succ]
-  cases KayoProg.run (__kayo_body_check_field_inits_static fs env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_check_field_inits_static fs ds env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) <;> rfl
 
-theorem check_field_inits_static_dispatch (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    runFuel kayo_check_match_arms_static_step __k (.call_check_field_inits_static fs env in_world1 in_rule has_emits allowed_hooks) = tagOutcome kayo_check_match_arms_staticOut.ret_check_field_inits_static (__kayo_fn_check_field_inits_static_fuel __k fs env in_world1 in_rule has_emits allowed_hooks) := by
+theorem check_field_inits_static_dispatch (__k : Nat) (fs : (List KFieldInit)) (ds : (List KFieldDecl)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    runFuel kayo_check_match_arms_static_step __k (.call_check_field_inits_static fs ds env in_world1 in_rule has_emits allowed_hooks) = tagOutcome kayo_check_match_arms_staticOut.ret_check_field_inits_static (__kayo_fn_check_field_inits_static_fuel __k fs ds env in_world1 in_rule has_emits allowed_hooks) := by
   cases __k with
   | zero => rfl
   | succ k => rw [check_field_inits_static_raw_succ, check_field_inits_static_succ]
 
-theorem check_field_inits_static_return_tag (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) (__out : kayo_check_match_arms_staticOut)
-    (__h : runFuel kayo_check_match_arms_static_step __k (.call_check_field_inits_static fs env in_world1 in_rule has_emits allowed_hooks) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_check_field_inits_static __v ∧ __kayo_fn_check_field_inits_static_fuel __k fs env in_world1 in_rule has_emits allowed_hooks = .ok __v := by
+theorem check_field_inits_static_return_tag (__k : Nat) (fs : (List KFieldInit)) (ds : (List KFieldDecl)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) (__out : kayo_check_match_arms_staticOut)
+    (__h : runFuel kayo_check_match_arms_static_step __k (.call_check_field_inits_static fs ds env in_world1 in_rule has_emits allowed_hooks) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_field_inits_static __v ∧ __kayo_fn_check_field_inits_static_fuel __k fs ds env in_world1 in_rule has_emits allowed_hooks = .ok __v := by
   rw [check_field_inits_static_dispatch] at __h
-  cases __r : __kayo_fn_check_field_inits_static_fuel __k fs env in_world1 in_rule has_emits allowed_hooks <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_check_field_inits_static_fuel __k fs ds env in_world1 in_rule has_emits allowed_hooks <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_field_inits_static_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    KayoProg.eval (__kayo_req_check_field_inits_static (ε := ε) fs env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) =
-      match __kayo_fn_check_field_inits_static_fuel __k fs env in_world1 in_rule has_emits allowed_hooks with
+theorem check_field_inits_static_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (ds : (List KFieldDecl)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_check_field_inits_static (ε := ε) fs ds env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) =
+      match __kayo_fn_check_field_inits_static_fuel __k fs ds env in_world1 in_rule has_emits allowed_hooks with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_check_field_inits_static KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, check_field_inits_static_dispatch]
-  cases __kayo_fn_check_field_inits_static_fuel __k fs env in_world1 in_rule has_emits allowed_hooks <;> rfl
+  cases __kayo_fn_check_field_inits_static_fuel __k fs ds env in_world1 in_rule has_emits allowed_hooks <;> rfl
 
-theorem check_field_inits_static_request_run (__k : Nat) (fs : (List KFieldInit)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    KayoProg.run (__kayo_req_check_field_inits_static (ε := Empty) fs env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) = __kayo_fn_check_field_inits_static_fuel __k fs env in_world1 in_rule has_emits allowed_hooks := by
+theorem check_field_inits_static_request_run (__k : Nat) (fs : (List KFieldInit)) (ds : (List KFieldDecl)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    KayoProg.run (__kayo_req_check_field_inits_static (ε := Empty) fs ds env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) = __kayo_fn_check_field_inits_static_fuel __k fs ds env in_world1 in_rule has_emits allowed_hooks := by
   unfold KayoProg.run
   rw [check_field_inits_static_request_eval]
-  cases __kayo_fn_check_field_inits_static_fuel __k fs env in_world1 in_rule has_emits allowed_hooks <;> rfl
+  cases __kayo_fn_check_field_inits_static_fuel __k fs ds env in_world1 in_rule has_emits allowed_hooks <;> rfl
 
 
-theorem check_exprs_static_zero (es : (List KExpr)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    __kayo_fn_check_exprs_static_fuel 0 es env in_world1 in_rule has_emits allowed_hooks = .timeout := rfl
+theorem check_exprs_static_zero (es : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    __kayo_fn_check_exprs_static_fuel 0 es tys env in_world1 in_rule has_emits allowed_hooks = .timeout := rfl
 
-theorem check_exprs_static_raw_succ (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    runFuel kayo_check_match_arms_static_step (__k + 1) (.call_check_exprs_static es env in_world1 in_rule has_emits allowed_hooks) =
-      tagOutcome kayo_check_match_arms_staticOut.ret_check_exprs_static (KayoProg.run (__kayo_body_check_exprs_static es env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_exprs_static es env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) kayo_check_match_arms_staticOut.ret_check_exprs_static
+theorem check_exprs_static_raw_succ (__k : Nat) (es : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    runFuel kayo_check_match_arms_static_step (__k + 1) (.call_check_exprs_static es tys env in_world1 in_rule has_emits allowed_hooks) =
+      tagOutcome kayo_check_match_arms_staticOut.ret_check_exprs_static (KayoProg.run (__kayo_body_check_exprs_static es tys env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_exprs_static es tys env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) kayo_check_match_arms_staticOut.ret_check_exprs_static
 
-theorem check_exprs_static_succ (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    __kayo_fn_check_exprs_static_fuel (__k + 1) es env in_world1 in_rule has_emits allowed_hooks = KayoProg.run (__kayo_body_check_exprs_static es env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) := by
+theorem check_exprs_static_succ (__k : Nat) (es : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    __kayo_fn_check_exprs_static_fuel (__k + 1) es tys env in_world1 in_rule has_emits allowed_hooks = KayoProg.run (__kayo_body_check_exprs_static es tys env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) := by
   unfold __kayo_fn_check_exprs_static_fuel
   rw [check_exprs_static_raw_succ]
-  cases KayoProg.run (__kayo_body_check_exprs_static es env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_check_exprs_static es tys env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) <;> rfl
 
-theorem check_exprs_static_dispatch (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    runFuel kayo_check_match_arms_static_step __k (.call_check_exprs_static es env in_world1 in_rule has_emits allowed_hooks) = tagOutcome kayo_check_match_arms_staticOut.ret_check_exprs_static (__kayo_fn_check_exprs_static_fuel __k es env in_world1 in_rule has_emits allowed_hooks) := by
+theorem check_exprs_static_dispatch (__k : Nat) (es : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    runFuel kayo_check_match_arms_static_step __k (.call_check_exprs_static es tys env in_world1 in_rule has_emits allowed_hooks) = tagOutcome kayo_check_match_arms_staticOut.ret_check_exprs_static (__kayo_fn_check_exprs_static_fuel __k es tys env in_world1 in_rule has_emits allowed_hooks) := by
   cases __k with
   | zero => rfl
   | succ k => rw [check_exprs_static_raw_succ, check_exprs_static_succ]
 
-theorem check_exprs_static_return_tag (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) (__out : kayo_check_match_arms_staticOut)
-    (__h : runFuel kayo_check_match_arms_static_step __k (.call_check_exprs_static es env in_world1 in_rule has_emits allowed_hooks) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_check_exprs_static __v ∧ __kayo_fn_check_exprs_static_fuel __k es env in_world1 in_rule has_emits allowed_hooks = .ok __v := by
+theorem check_exprs_static_return_tag (__k : Nat) (es : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) (__out : kayo_check_match_arms_staticOut)
+    (__h : runFuel kayo_check_match_arms_static_step __k (.call_check_exprs_static es tys env in_world1 in_rule has_emits allowed_hooks) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_exprs_static __v ∧ __kayo_fn_check_exprs_static_fuel __k es tys env in_world1 in_rule has_emits allowed_hooks = .ok __v := by
   rw [check_exprs_static_dispatch] at __h
-  cases __r : __kayo_fn_check_exprs_static_fuel __k es env in_world1 in_rule has_emits allowed_hooks <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_check_exprs_static_fuel __k es tys env in_world1 in_rule has_emits allowed_hooks <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_exprs_static_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    KayoProg.eval (__kayo_req_check_exprs_static (ε := ε) es env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) =
-      match __kayo_fn_check_exprs_static_fuel __k es env in_world1 in_rule has_emits allowed_hooks with
+theorem check_exprs_static_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_check_exprs_static (ε := ε) es tys env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) =
+      match __kayo_fn_check_exprs_static_fuel __k es tys env in_world1 in_rule has_emits allowed_hooks with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_check_exprs_static KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, check_exprs_static_dispatch]
-  cases __kayo_fn_check_exprs_static_fuel __k es env in_world1 in_rule has_emits allowed_hooks <;> rfl
+  cases __kayo_fn_check_exprs_static_fuel __k es tys env in_world1 in_rule has_emits allowed_hooks <;> rfl
 
-theorem check_exprs_static_request_run (__k : Nat) (es : (List KExpr)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
-    KayoProg.run (__kayo_req_check_exprs_static (ε := Empty) es env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) = __kayo_fn_check_exprs_static_fuel __k es env in_world1 in_rule has_emits allowed_hooks := by
+theorem check_exprs_static_request_run (__k : Nat) (es : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :
+    KayoProg.run (__kayo_req_check_exprs_static (ε := Empty) es tys env in_world1 in_rule has_emits allowed_hooks) (runFuel kayo_check_match_arms_static_step __k) = __kayo_fn_check_exprs_static_fuel __k es tys env in_world1 in_rule has_emits allowed_hooks := by
   unfold KayoProg.run
   rw [check_exprs_static_request_eval]
-  cases __kayo_fn_check_exprs_static_fuel __k es env in_world1 in_rule has_emits allowed_hooks <;> rfl
+  cases __kayo_fn_check_exprs_static_fuel __k es tys env in_world1 in_rule has_emits allowed_hooks <;> rfl
 
 
 theorem check_block_static_env_zero (b : KBlock) (env : CheckEnv) (in_world1 : Bool) (in_rule : Bool) (has_emits : Bool) (allowed_hooks : (KayoSet String)) :

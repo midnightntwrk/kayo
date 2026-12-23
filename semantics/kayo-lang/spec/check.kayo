@@ -2618,7 +2618,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 Result::Err("machine-run-in-world1")
             } else {
                 let inits = fs;
-                let _ = check_field_inits_static(inits, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+                let _ = check_field_inits_static(inits, [], env, in_world1, in_rule, has_emits, allowed_hooks)?;
                 check_machine_init_fields(n, inits, env)
             }
         },
@@ -2661,7 +2661,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                         },
                     }
                 })?;
-                check_exprs_static(es, env, in_world1, in_rule, has_emits, allowed_hooks)
+                check_exprs_static(es, call_expected_args(f, es, outer.expected_ty, env), env, in_world1, in_rule, has_emits, allowed_hooks)
             }
         },
         KExpr::QualCall(ns, op, args) => {
@@ -2673,22 +2673,34 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             } else {
                 let es = args;
                 let _ = check_qualified(ns, op, es, env)?;
-                let _ = List::fold(es, Result::Ok(()), |prev, arg| {
-                    let _ = prev?;
-                    match arg {
-                        KExpr::Lambda(ps_l, body) => {
-                            let pats = pat_list_vec(ps_l);
-                            let types = callback_types(ns, op, es, pats, env, env.local_types);
-                            if List::len(pats) != List::len(types) {
-                                Result::Err("type-mismatch")
-                            } else {
-                                let scope = lambda_pats_scope(pats, types, env)?;
-                                check_expr_static(body, scope, in_world1, in_rule, has_emits, allowed_hooks)
-                            }
+                let start: (Result<Unit, Str>, List<KType>) = (Result::Ok(()), qual_expected_args(ns, op, context_type(e, outer.expected_ty, env), env));
+                let (checked, _) = List::fold(es, start, |prev, arg| {
+                    let (res, tys) = prev;
+                    let (t, ts) = match tys {
+                        [t, ts @ ..] => (t, ts),
+                        [] => (KType::Any, []),
+                    };
+                    let next = match res {
+                        Result::Err(err) => Result::Err(err),
+                        Result::Ok(_) => match arg {
+                            KExpr::Lambda(ps_l, body) => {
+                                let pats = pat_list_vec(ps_l);
+                                let types = callback_types(ns, op, es, pats, env, env.local_types);
+                                if List::len(pats) != List::len(types) {
+                                    Result::Err("type-mismatch")
+                                } else {
+                                    match lambda_pats_scope(pats, types, env) {
+                                        Result::Ok(scope) => check_expr_static(body, scope, in_world1, in_rule, has_emits, allowed_hooks),
+                                        Result::Err(err) => Result::Err(err),
+                                    }
+                                }
+                            },
+                            _ => check_expr_static(arg, new CheckEnv { ..env, expected_ty: t }, in_world1, in_rule, has_emits, allowed_hooks),
                         },
-                        _ => check_expr_static(arg, env, in_world1, in_rule, has_emits, allowed_hooks),
-                    }
-                })?;
+                    };
+                    (next, ts)
+                });
+                let _ = checked?;
                 if (ns == "Option" && op == "Some") || (ns == "Result" && (op == "Ok" || op == "Err")) {
                     if List::len(es) == 1 {
                         Result::Ok(())
@@ -2710,11 +2722,19 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
         },
         KExpr::Block(b) => check_block_static(b, outer, in_world1, in_rule, has_emits, allowed_hooks),
         KExpr::Tuple(a, rest) => {
-            let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
-            check_exprs_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
+            let (ta, trest) = match context_type(e, outer.expected_ty, env) {
+                KType::Tuple(t0, ts) => if List::len(type_list_vec(ts)) == List::len(rest) {
+                    (t0, type_list_vec(ts))
+                } else {
+                    (KType::Any, [])
+                },
+                _ => (KType::Any, []),
+            };
+            let _ = check_expr_static(a, new CheckEnv { ..env, expected_ty: ta }, in_world1, in_rule, has_emits, allowed_hooks)?;
+            check_exprs_static(rest, trest, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::List(es) => {
-            let _ = check_list_elems_static(es, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_list_elems_static(es, new CheckEnv { ..env, expected_ty: context_type(e, outer.expected_ty, env) }, in_world1, in_rule, has_emits, allowed_hooks)?;
             match infer_simple_expr_type(e, env, env.local_types, Map::empty()) {
                 Option::Some(lt) => if conflicting_type(lt) {
                     Result::Err("type-mismatch")
@@ -2736,7 +2756,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 },
                 Option::None => Result::Ok(()),
             })?;
-            check_field_inits_static(fs, env, in_world1, in_rule, has_emits, allowed_hooks)
+            check_field_inits_static(fs, member_fields(Map::get_or(env.struct_fields, n, []), decl_expected_subst(n, context_type(e, outer.expected_ty, env), env)), env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::QualStruct(n, tag, fs) => {
             let _ = visible_item("type:" ++ n, env)?;
@@ -2754,12 +2774,12 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                     Result::Err("type-mismatch")
                 },
             })?;
-            check_field_inits_static(fs, env, in_world1, in_rule, has_emits, allowed_hooks)
+            check_field_inits_static(fs, member_fields(variant_struct_fields(Map::get_or(env.variants, n, []), tag), decl_expected_subst(n, context_type(e, outer.expected_ty, env), env)), env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::MachineInit(n, fs) => {
             let _ = visible_item("machine:" ++ n, env)?;
             let inits = fs;
-            let _ = check_field_inits_static(inits, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_field_inits_static(inits, [], env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_machine_init_fields(n, inits, env)
         },
         KExpr::Try(a) => {
@@ -2826,7 +2846,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             let es = args;
             let _ = check_receiver(a, method, es, env)?;
-            check_exprs_static(es, env, in_world1, in_rule, has_emits, allowed_hooks)
+            check_exprs_static(es, [], env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::Handle(a, arms) => {
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
@@ -2841,7 +2861,13 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 check_expr_static(KExpr::Var(handler), env, in_world1, in_rule, has_emits, allowed_hooks)
             })
         },
-        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Concat(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => {
+        KExpr::Concat(a, b) => {
+            let ctx = new CheckEnv { ..env, expected_ty: context_type(e, outer.expected_ty, env) };
+            let _ = check_expr_static(a, ctx, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_expr_static(b, ctx, in_world1, in_rule, has_emits, allowed_hooks)?;
+            check_binary_types(e, a, b, env)
+        },
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => {
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             let _ = check_expr_static(b, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_binary_types(e, a, b, env)
@@ -2952,21 +2978,27 @@ fn handle_machine_env(a: KExpr, env: CheckEnv) -> CheckEnv {
     }
 }
 
-partial fn check_exprs_static(es: List<KExpr>, env: CheckEnv, in_world1: Bool, in_rule: Bool, has_emits: Bool, allowed_hooks: Set<Str>) -> Result<Unit, Str> {
+// The expected type of each expression is the matching type in `tys`, or `KType::Any`.
+partial fn check_exprs_static(es: List<KExpr>, tys: List<KType>, env: CheckEnv, in_world1: Bool, in_rule: Bool, has_emits: Bool, allowed_hooks: Set<Str>) -> Result<Unit, Str> {
     match es {
         [] => Result::Ok(()),
         [e, rest @ ..] => {
-            let _ = check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks)?;
-            check_exprs_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
+            let (t, ts) = match tys {
+                [t, ts @ ..] => (t, ts),
+                [] => (KType::Any, []),
+            };
+            let _ = check_expr_static(e, new CheckEnv { ..env, expected_ty: t }, in_world1, in_rule, has_emits, allowed_hooks)?;
+            check_exprs_static(rest, ts, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
     }
 }
 
+// The expected type of each element is the element type of the expected `List` type in `env`.
 partial fn check_list_elems_static(es: List<KListElem>, env: CheckEnv, in_world1: Bool, in_rule: Bool, has_emits: Bool, allowed_hooks: Set<Str>) -> Result<Unit, Str> {
     match es {
         [] => Result::Ok(()),
         [KListElem::Expr(e), rest @ ..] => {
-            let _ = check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_expr_static(e, new CheckEnv { ..env, expected_ty: List::get_or(type_args_of(env.expected_ty, "List"), 0, KType::Any) }, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_list_elems_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         [KListElem::Spread(e), rest @ ..] => {
@@ -2976,15 +3008,17 @@ partial fn check_list_elems_static(es: List<KListElem>, env: CheckEnv, in_world1
     }
 }
 
-partial fn check_field_inits_static(fs: List<KFieldInit>, env: CheckEnv, in_world1: Bool, in_rule: Bool, has_emits: Bool, allowed_hooks: Set<Str>) -> Result<Unit, Str> {
+// The expected type of each initialized field is its declared type in `ds`.
+partial fn check_field_inits_static(fs: List<KFieldInit>, ds: List<KFieldDecl>, env: CheckEnv, in_world1: Bool, in_rule: Bool, has_emits: Bool, allowed_hooks: Set<Str>) -> Result<Unit, Str> {
     match fs {
         [] => Result::Ok(()),
         [f, rest @ ..] => {
             let _ = (match f {
-                KFieldInit::Init(_, e) | KFieldInit::Spread(e) => check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks),
+                KFieldInit::Init(k, e) => check_expr_static(e, new CheckEnv { ..env, expected_ty: component_type(field_type(ds, k)) }, in_world1, in_rule, has_emits, allowed_hooks),
+                KFieldInit::Spread(e) => check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks),
                 KFieldInit::Shorthand(n) => check_expr_static(KExpr::Var(n), env, in_world1, in_rule, has_emits, allowed_hooks),
             })?;
-            check_field_inits_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
+            check_field_inits_static(rest, ds, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
     }
 }
@@ -3253,8 +3287,7 @@ fn instantiate_generic_fields(tps: List<Str>, ds: List<KFieldDecl>, fs: List<KFi
 fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
     match Map::get(env.generic_fns, env.enclosing_fn) {
         Option::Some((params, _)) => if calls_reach(env.fn_calls, [f], env.enclosing_fn, []) {
-            let actuals = List::map(es, |a| component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty())));
-            let inferred = unify_type(Map::get_or(env.fns_ret, f, KType::Any), expected, unify_types(formals, actuals, Map::empty()));
+            let inferred = generic_call_subst(f, names, formals, es, expected, env);
             if List::fold(names, false, |bad, nm| bad || (match Map::get_or(inferred, nm, KType::Any) {
                 KType::Any => true,
                 KType::Named(_) => false,
@@ -3268,6 +3301,89 @@ fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: L
             Result::Ok(())
         },
         Option::None => Result::Ok(()),
+    }
+}
+
+// The type arguments of a call to generic `fn f`, recovered by unifying `formals` with the argument
+// types and the return type of `f` with the `expected` type of the call; unrecovered ones are `KType::Any`.
+fn generic_call_subst(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Map<Str, KType> {
+    let actuals = List::map(es, |a| component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty())));
+    let inferred = unify_type(Map::get_or(env.fns_ret, f, KType::Any), expected, unify_types(formals, actuals, Map::empty()));
+    List::fold(names, Map::empty(), |m, nm| Map::insert(m, nm, Map::get_or(inferred, nm, KType::Any)))
+}
+
+// The expected type of each argument of a call to `fn f` whose own expected type is `expected`.
+fn call_expected_args(f: Str, es: List<KExpr>, expected: KType, env: CheckEnv) -> List<KType> {
+    if f == "assert" {
+        [KType::Bool]
+    } else {
+        match Map::get(env.fn_args, f) {
+            Option::Some(types) => types,
+            Option::None => match Map::get(env.generic_fns, f) {
+                Option::Some((names, formals)) => {
+                    let subst = generic_call_subst(f, names, formals, es, expected, env);
+                    List::map(formals, |ft| substitute_type(ft, subst))
+                },
+                Option::None => [],
+            },
+        }
+    }
+}
+
+fn type_args_of(t: KType, n: Str) -> List<KType> {
+    match t {
+        KType::Generic(m, ts) => if m == n {
+            type_list_vec(ts)
+        } else {
+            []
+        },
+        _ => [],
+    }
+}
+
+fn bind_params(ps: List<Str>, args: List<KType>, acc: Map<Str, KType>) -> Map<Str, KType> {
+    match ps {
+        [] => acc,
+        [p, rest @ ..] => match args {
+            [a, more @ ..] => bind_params(rest, more, Map::insert(acc, p, a)),
+            [] => bind_params(rest, [], Map::insert(acc, p, KType::Any)),
+        },
+    }
+}
+
+// Binds each type parameter of declaration `n` to the matching type argument of `ctx`, or `KType::Any`.
+fn decl_expected_subst(n: Str, ctx: KType, env: CheckEnv) -> Map<Str, KType> {
+    bind_params(Map::get_or(env.type_params, n, []), type_args_of(ctx, n), Map::empty())
+}
+
+// The type of `e` given its `expected` type and the types of its subexpressions.
+fn context_type(e: KExpr, expected: KType, env: CheckEnv) -> KType {
+    merge_components(expected, component_type(infer_simple_expr_type(e, env, env.local_types, Map::empty())))
+}
+
+fn variant_struct_fields(vs: List<KVariantDecl>, tag: Str) -> List<KFieldDecl> {
+    match find_variant_decl(vs, tag) {
+        Option::Some(KVariantDecl::Struct(_, ds)) | Option::Some(KVariantDecl::TermStruct(_, ds)) => ds,
+        _ => [],
+    }
+}
+
+// The expected type of each argument of constructor `ns::op` whose own type is `ctx`.
+fn qual_expected_args(ns: Str, op: Str, ctx: KType, env: CheckEnv) -> List<KType> {
+    if ns == "Option" && op == "Some" {
+        [List::get_or(type_args_of(ctx, "Option"), 0, KType::Any)]
+    } else if ns == "Result" && op == "Ok" {
+        [List::get_or(type_args_of(ctx, "Result"), 0, KType::Any)]
+    } else if ns == "Result" && op == "Err" {
+        [List::get_or(type_args_of(ctx, "Result"), 1, KType::Any)]
+    } else if Map::contains(env.enums, ns) {
+        let subst = decl_expected_subst(ns, ctx, env);
+        match find_variant_decl(Map::get_or(env.variants, ns, []), op) {
+            Option::Some(KVariantDecl::Tuple(_, ts)) | Option::Some(KVariantDecl::TermTuple(_, ts)) => List::map(type_list_vec(ts), |t| substitute_type(t, subst)),
+            _ => [],
+        }
+    } else {
+        []
     }
 }
 
@@ -5833,7 +5949,7 @@ fn byte_read_result_type(op: Str) -> KType {
 }
 
 fn check_grammar_nt_call_args(nt: Str, args: List<KExpr>, gctx: GrammarCheckCtx, env: CheckEnv) -> Result<Unit, Str> {
-    let _ = check_exprs_static(args, env, false, false, false, Set::empty())?;
+    let _ = check_exprs_static(args, [], env, false, false, false, Set::empty())?;
     match Map::get(gctx.nt_params, nt) {
         Option::Some(ptys) => check_arguments(args, ptys, env),
         Option::None => Result::Ok(()),

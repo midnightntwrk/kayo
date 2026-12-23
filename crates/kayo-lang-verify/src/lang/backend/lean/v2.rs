@@ -714,27 +714,49 @@ pub fn sidecar_theorem(premise: &str) -> String {
 }
 
 /// Lean roots that a package may not use: they collide with Lean, Lake, the standard library,
-/// the Kayo prelude, the `Main` module of the search path, or a root namespace of the Lean core
-/// library. A package root is normalized to [`super::stmt_digest::PACKAGE_ROOT_PLACEHOLDER`] in
-/// claim digests, so a root that names a core namespace would rewrite core constants such as
-/// `Nat.succ` and mint a fresh claim digest for an unchanged claim.
+/// the Kayo prelude, the `Main` module of the search path, or a root namespace (with or without
+/// a bare root constant, such as `Break` or `Pi`) of a constant of the pinned Lean core library,
+/// `KayoPrelude` or `KayoPlausible`. A package root is normalized to
+/// [`super::stmt_digest::PACKAGE_ROOT_PLACEHOLDER`] in claim digests, so a root that names a
+/// core namespace would rewrite core constants such as `Nat.succ` and mint a fresh claim digest
+/// for an unchanged claim. The live test `v2_reserved_lean_roots_cover_every_trusted_root` keeps
+/// this list in sync with the pinned toolchain.
 pub const RESERVED_LEAN_ROOTS: &[&str] = &[
-    "Main", "Init", "Lean", "Lake", "Std", "Mathlib", "Batteries", "Aesop", "Qq", "Plausible",
-    "Kayo", "KayoPrelude", "KayoPlausible", "KayoSpec", "KayoLRAT", "System", "IO", "Classical", "Quot", "Quotient",
-    "Nat", "Int", "Bool", "Char", "String", "Substring", "ByteArray", "FloatArray", "Float",
-    "Float32", "Option", "Except", "ExceptT", "Result", "List", "Array", "Subarray", "Prod",
-    "Sum", "PProd", "PSum", "MProd", "Sigma", "PSigma", "Subtype", "Unit", "PUnit", "Empty",
-    "PEmpty", "True", "False", "Eq", "HEq", "Ne", "And", "Or", "Not", "Iff", "Xor", "Exists",
-    "Decidable", "DecidableEq", "UInt8", "UInt16", "UInt32", "UInt64", "USize", "Int8", "Int16",
-    "Int32", "Int64", "ISize", "BitVec", "Fin", "Ordering", "Function", "Functor", "Monad",
-    "Applicative", "Pure", "Bind", "Seq", "SeqLeft", "SeqRight", "ToString", "Repr", "BEq",
-    "Ord", "Hashable", "Inhabited", "Nonempty", "OfNat", "Add", "Sub", "Mul", "Div", "Mod",
-    "Neg", "Pow", "Dvd", "HAdd", "HSub", "HMul", "HDiv", "HMod", "HPow", "HAnd", "HOr", "HXor",
-    "HShiftLeft", "HShiftRight", "AndOp", "OrOp", "Complement", "ShiftLeft",
-    "ShiftRight", "LT", "LE", "GT", "GE", "Max", "Min", "Append", "HAppend", "GetElem",
-    "Membership", "Coe", "CoeT", "CoeTC", "CoeHTCT", "CoeHead", "CoeTail", "CoeDep",
-    "CoeOut", "CoeFun", "CoeSort", "WellFounded", "WellFoundedRelation", "Acc", "SizeOf",
-    "Id", "StateT", "ReaderT", "Thunk", "Task", "Squash", "Setoid", "PLift", "ULift",
+    "Main", "Init", "Lake", "Mathlib", "Batteries", "Aesop", "Qq", "Plausible", "Kayo",
+    "KayoPrelude", "KayoLRAT", "Result", "Xor",
+    "Acc", "Add", "Alternative", "And", "AndOp", "AndThen", "Append", "Applicative", "Array", "BEq",
+    "BaseIO", "Bind", "BitVec", "Bool", "Break", "BreakT", "ByteArray", "Char", "Classical", "Coe",
+    "CoeDep", "CoeFun", "CoeHTC", "CoeHTCT", "CoeHead", "CoeOTC", "CoeOut", "CoeSort", "CoeT",
+    "CoeTC", "CoeTail", "Complement", "Continue", "ContinueT", "Decidable", "DecidableEq",
+    "DecidableLE", "DecidableLT", "DecidablePred", "DecidableRel", "DerivingHelpers", "Div",
+    "DoResultBC", "DoResultPR", "DoResultPRBC", "DoResultSBC", "Dvd", "Dyadic", "Dynamic",
+    "DynamicPointed", "EIO", "EST", "EStateM", "EarlyReturn", "EarlyReturnT", "Empty",
+    "EmptyCollection", "Eq", "EquivBEq", "Equivalence", "Erased", "Except", "ExceptCpsT", "ExceptT",
+    "Exists", "False", "Fin", "Float", "Float32", "FloatArray", "ForIn", "ForInStep", "ForM",
+    "Function", "Functor", "GE", "GT", "GetElem", "HAdd", "HAnd", "HAndThen", "HAppend", "HDiv",
+    "HEq", "HMod", "HMul", "HOr", "HOrElse", "HPow", "HSMul", "HShiftLeft", "HShiftRight", "HSub",
+    "HXor", "HasEquiv", "HasModel", "HasSSubset", "HasSubset", "Hashable", "HomogeneousPow", "IO",
+    "ISize", "Id", "Iff", "Inhabited", "Insert", "Int", "Int16", "Int32", "Int64", "Int8",
+    "IntCast", "Inter", "Inv", "InvImage", "KayoPlausible", "KayoSpec", "LE", "LT",
+    "LawfulApplicative", "LawfulBEq", "LawfulFunctor", "LawfulGetElem", "LawfulHashable",
+    "LawfulMonad", "LawfulMonadAttach", "LawfulMonadLift", "LawfulMonadLiftT", "LawfulSingleton",
+    "Lean", "List", "ListSlice", "MProd", "Max", "Membership", "Min", "Mod", "Monad", "MonadAttach",
+    "MonadControl", "MonadControlT", "MonadEval", "MonadEvalT", "MonadExcept", "MonadExceptOf",
+    "MonadFinally", "MonadFunctor", "MonadFunctorT", "MonadLift", "MonadLiftT", "MonadReader",
+    "MonadReaderOf", "MonadShareCommon", "MonadState", "MonadStateOf", "MonadWithReader",
+    "MonadWithReaderOf", "Mul", "Nat", "NatCast", "NatPow", "Ne", "NeZero", "Neg", "NonScalar",
+    "Nonempty", "NonemptyType", "Not", "OfNat", "OfScientific", "One", "Option", "OptionT", "Or",
+    "OrElse", "OrOp", "Ord", "Ordering", "PEmpty", "PLift", "PNonScalar", "PProd", "PSigma", "PSum",
+    "PULift", "PUnit", "PartialEquivBEq", "Pi", "Pow", "Prod", "Pure", "Quot", "Quotient",
+    "RandomGen", "Rat", "ReaderM", "ReaderT", "ReflBEq", "Relation", "Repr", "ReprAtom",
+    "ReprTuple", "Runtime", "SDiff", "SMul", "SSuperset", "ST", "STWorld", "Sep", "Seq", "SeqLeft",
+    "SeqRight", "Setoid", "ShareCommon", "ShareCommonM", "ShareCommonT", "ShiftLeft", "ShiftRight",
+    "Sigma", "Singleton", "SizeOf", "Squash", "StateCpsT", "StateM", "StateT", "Std", "StdGen",
+    "Stream", "String", "Sub", "Subarray", "SubarrayIterator", "Subrelation", "Subsingleton",
+    "Substring", "Subtype", "Sum", "Superset", "System", "Task", "Thunk", "ToBool", "ToStream",
+    "ToString", "Trans", "True", "TypeName", "TypeNameData", "UInt16", "UInt32", "UInt64", "UInt8",
+    "ULift", "USize", "Union", "Unit", "Vector", "WeaklyLawfulMonadAttach", "WellFounded",
+    "WellFoundedRelation", "XorOp", "Zero",
 ];
 
 /// Checks that `name` is a valid, unreserved Lean package root: an ASCII CamelCase identifier

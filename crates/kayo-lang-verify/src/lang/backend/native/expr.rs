@@ -56,6 +56,23 @@ pub struct TailSelf {
     pub params: Vec<String>,
     /// Whether a self tail call was emitted (parameters must then be `mut`).
     pub used: bool,
+    /// Declared type of each parameter that mentions a type parameter of the function, `None`
+    /// for a closed one.
+    pub generic_tys: Vec<Option<TypeExpr>>,
+}
+
+impl TailSelf {
+    /// Whether `callee(args)` re-enters this activation with the same type arguments, so that
+    /// rebinding the parameters type-checks in the generic Rust body.
+    fn accepts(&self, callee: &str, args: &[Expr]) -> bool {
+        self.fn_name == callee
+            && self.params.len() == args.len()
+            && self
+                .generic_tys
+                .iter()
+                .zip(args)
+                .all(|(t, a)| t.as_ref().is_none_or(|t| a.ty().repr().as_ref() == Some(t)))
+    }
 }
 
 /// Label of the self tail-call loop wrapping a function body.
@@ -320,11 +337,7 @@ impl<'a> EmitCtx<'a> {
                 target: crate::lang::core_ir::CalleeTarget::Fn(_),
                 args,
                 ..
-            } if tail
-                && self
-                    .tail_self
-                    .as_ref()
-                    .is_some_and(|t| t.fn_name == *callee && t.params.len() == args.len()) =>
+            } if tail && self.tail_self.as_ref().is_some_and(|t| t.accepts(callee, args)) =>
             {
                 self.emit_self_tail_call(callee, args)
             }
