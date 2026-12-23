@@ -26,7 +26,7 @@ pub machine BaseVm : CounterAbi<U64> {
         acc: a => a + 100,
     }
 
-    rule run_inc {
+    rule run_inc() {
         ops: [Op::Inc, rest @ ..] => rest,
         acc: a => a + 1,
     }
@@ -45,7 +45,7 @@ pub machine FastVm : CounterAbi<U64> {
         acc: U64,
     }
 
-    rule run_inc {
+    rule run_inc() {
         ops: [Op::Inc, rest @ ..] => rest,
         acc: a => a + 10,
     }
@@ -64,7 +64,7 @@ pub machine BatchedVm<const N: Nat> : CounterAbi<U64> {
         acc: U64,
     }
 
-    rule run_inc {
+    rule run_inc() {
         ops: [Op::Inc, rest @ ..] => rest,
         acc: a => a + 10,
     }
@@ -123,7 +123,7 @@ refinement AnyRefinesBase<S: CounterAbi<U64>> : S => BaseVm {
     observes = { run_inc };
 }
 
-refinement Chain<R1: BatchedVm<3 + 1> => FastVm, R2: FastVm => BaseVm> : BatchedVm<4> => BaseVm {
+refinement Chain<S: CounterAbi<U64>, T: CounterAbi<U64>, R1: S => T, R2: T => BaseVm> : S => BaseVm {
     observes = { total };
 }
 
@@ -131,6 +131,6 @@ refinement WideLanes : LaneBuf<2 * 4> => LaneBuf<8 - 4> {
 }
 
 test abi_refinement_v2 {
-    let fast = FastVm::run({ ops: [Op::Inc, Op::Inc, Op::Legacy], acc: 0 });
+    let fast = FastVm::init({ ops: [Op::Inc, Op::Inc, Op::Legacy], acc: 0 }).run_inc().run_inc();
     (fast.last.tapes, descale(fast.last.tapes.acc))
 }

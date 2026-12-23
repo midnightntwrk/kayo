@@ -12,9 +12,10 @@
 //! - `Q3` pairs every implementation witness trace with every specification witness trace that
 //!   runs the same call script, and checks `ΔUB = 0` on their real `CoreEval` outcomes against
 //!   `allow_undef`;
-//! - `Q5` kills scoped mutants of the refinement against that corpus. A refinement without a
-//!   `map` has no relation mutants, so its relation population is exempt and only the
-//!   specification (100%) and implementation floors apply;
+//! - `Q5` kills scoped mutants of the refinement against that corpus under the native
+//!   [`RelationMutants`](kayo_lang_verify::lang::funnel_v2::RelationMutants) policy: the relation
+//!   population of a refinement without a `map` is exempt, and the specification (100%) and
+//!   implementation floors always apply;
 //! - `Q7` runs only for `kayo sign-off --crdt-dir` on the package's own gate: a second paranoid
 //!   trusted-harness run ([`harness_submission`]) diffs the gate against the fresh emission the
 //!   gate is tied to, must recompute the 6-tuple of the judged run, and must be the emission of
@@ -42,10 +43,9 @@ use kayo_dsl::lang::prove::{prove_core_laws_with_z3, z3_available};
 use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::val::{CodeInterner, EvalOutcome};
 use kayo_lang_verify::lang::funnel_v2::{
-    BlameTarget, GateFailure, GateId, GateResult, HarnessSubmission, IMPL_KILL_FLOOR_PERCENT,
-    MutantOrigin, PackageSnapshot, ProofLaneSubmission, RepairLane, SidecarDischarge, StageOutcome,
-    SubmissionLane, UbObservation, collect_q0_observations, harness_submission,
-    q7_six_tuple_discipline,
+    BlameTarget, GateFailure, GateId, GateResult, HarnessSubmission, PackageSnapshot,
+    ProofLaneSubmission, RepairLane, SidecarDischarge, StageOutcome, SubmissionLane,
+    UbObservation, collect_q0_observations, harness_submission, q7_six_tuple_discipline,
 };
 use serde::Serialize;
 
@@ -368,64 +368,6 @@ fn ub_observations(
     out
 }
 
-/// `Q5` of a refinement without a `map`: it has no relation mutants, so the relation
-/// population is exempt and only the specification (all killed, already checked before the
-/// relation population) and implementation floors apply.
-fn q5_without_map(
-    core: &CoreProgram,
-    refinement: &str,
-    result: GateResult,
-    mutation: Option<&BTreeMap<MutantOrigin, kayo_dsl::lang::hillclimb::MutationKillReport>>,
-) -> GateResult {
-    let has_map = core
-        .refinements
-        .iter()
-        .any(|r| r.name == refinement && r.map_expr.is_some());
-    let empty_relation = matches!(
-        &result,
-        Err(f) if f.witness.as_deref() == Some("Relation") && f.detail.starts_with("no Relation mutants")
-    );
-    let (false, true, Some(reports)) = (has_map, empty_relation, mutation) else {
-        return result;
-    };
-    let fail = |blame, detail: String| Err(GateFailure::new(GateId::Q5, blame, detail));
-    let Some(imp) = reports.get(&MutantOrigin::Impl) else {
-        return fail(
-            BlameTarget::ImplCode,
-            "no Impl mutants were evaluated; an empty mutation scope fails closed".to_owned(),
-        );
-    };
-    let open = imp.survived.len() + imp.inconclusive.len();
-    if imp.total == 0 || imp.killed + open != imp.total {
-        return fail(
-            BlameTarget::Toolchain,
-            format!(
-                "Impl kill counts are empty or inconsistent: {} killed + {open} open of {}",
-                imp.killed, imp.total
-            ),
-        );
-    }
-    if imp.killed * 100 < IMPL_KILL_FLOOR_PERCENT * imp.total {
-        return fail(
-            BlameTarget::SpecContract,
-            format!(
-                "implementation mutant kill rate {}/{} is below {IMPL_KILL_FLOOR_PERCENT}%",
-                imp.killed, imp.total
-            ),
-        );
-    }
-    let spec = reports.get(&MutantOrigin::Spec);
-    Ok(StageOutcome::Passed {
-        evidence: format!(
-            "spec {}/{}, relation exempt (refinement `{refinement}` declares no `map`), impl {}/{} killed",
-            spec.map_or(0, |s| s.killed),
-            spec.map_or(0, |s| s.total),
-            imp.killed,
-            imp.total
-        ),
-    })
-}
-
 /// Runs `Q0`–`Q7` for every refinement in `refinements` of `pkg` on live evidence; `roots` are
 /// the slice roots of the package's Lean emission.
 #[must_use]
@@ -472,7 +414,7 @@ pub fn run_adequacy(
                 z3_dead: BTreeMap::new(),
                 waivers: Vec::new(),
                 today: NO_WAIVERS_DATE.to_owned(),
-                mutation: mutation.clone(),
+                mutation,
                 ct: None,
                 submission: None,
             });
@@ -485,9 +427,6 @@ pub fn run_adequacy(
                         }
                     }
                     GateId::Q2 => *slot = q2_result(pkg, name),
-                    GateId::Q5 => {
-                        *slot = q5_without_map(core, name, slot.clone(), mutation.as_ref());
-                    }
                     GateId::Q7 => *slot = q7_result(lean_slice.as_ref(), q7),
                     _ => {}
                 }

@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use kayo_lang_verify::lang::funnel_v2::{
     AdequacyInputs, AdequacyReport, BranchUniverse, CoverageFloorReport, CtClaim, DeadBranchProof,
     GateFailure, GateId, GateResult, HarnessSubmission, HookTapeLeg, MutantOrigin,
-    MutationKillCounts, NonVacuityEvidence, ObservationSample, Stage5Handoff, UbObservation,
+    MutationKillCounts, NonVacuityEvidence, ObservationSample, RelationMutants, Stage5Handoff,
+    UbObservation,
     Waiver, branch_universe, classify_branches, hits_from_rich_coverage, q5_mutation_kills,
     run_adequacy_gates,
 };
@@ -42,10 +43,12 @@ pub struct MutationAdequacy {
     pub leverage_survivors: BTreeMap<MutantOrigin, Vec<String>>,
 }
 
-/// `Q5` over scoped kill reports (see `hillclimb::run_scoped_mutation_kills`).
+/// `Q5` over scoped kill reports (see `hillclimb::run_scoped_mutation_kills`) under the
+/// `relation` population policy of the audited refinement.
 #[must_use]
 pub fn q5_with_dominators(
     reports: &BTreeMap<MutantOrigin, MutationKillReport>,
+    relation: RelationMutants,
 ) -> MutationAdequacy {
     let mut dominators = BTreeMap::new();
     let mut leverage_survivors = BTreeMap::new();
@@ -71,7 +74,7 @@ pub fn q5_with_dominators(
         .iter()
         .map(|(o, r)| (*o, MutationKillCounts::from(r)))
         .collect();
-    let result = q5_mutation_kills(&counts).map_err(|mut f: GateFailure| {
+    let result = q5_mutation_kills(&counts, relation).map_err(|mut f: GateFailure| {
         let origin = leverage_survivors
             .iter()
             .find(|(_, ids)| f.witness.as_ref().is_some_and(|w| ids.contains(w)))
@@ -209,7 +212,11 @@ pub fn run_adequacy_v2(inputs: &AdequacyAuditInputs<'_>) -> AdequacyAuditV2 {
             &inputs.today,
         )
     });
-    let mutation = inputs.mutation.as_ref().map(q5_with_dominators);
+    let relation = RelationMutants::of(inputs.core, &inputs.refinement);
+    let mutation = inputs
+        .mutation
+        .as_ref()
+        .map(|reports| q5_with_dominators(reports, relation));
     let gate_inputs = AdequacyInputs {
         core: inputs.core,
         refinement: inputs.refinement.clone(),
@@ -468,7 +475,7 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
         spec.complete_kill_matrix_tags
             .insert("spec::fn.a.flip-bool".to_owned());
         let reports = BTreeMap::from([(MutantOrigin::Spec, spec)]);
-        let m = q5_with_dominators(&reports);
+        let m = q5_with_dominators(&reports, RelationMutants::Required);
         let f = m.result.expect_err("spec survivors");
         assert_eq!(f.witness.as_deref(), Some("spec::fn.a.binop-Lt-to-Gt"));
         let d = &m.dominators[&MutantOrigin::Spec];
@@ -497,13 +504,16 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
             relation: BTreeSet::new(),
             impl_decls: BTreeSet::from([(DeclNamespace::Value, "impl_clamp".to_owned())]),
         };
-        let f = q5_with_dominators(&run_scoped_mutation_kills(&core, &scope, 16))
+        let f = q5_with_dominators(
+            &run_scoped_mutation_kills(&core, &scope, 16),
+            RelationMutants::Required,
+        )
             .result
             .expect_err("an empty relation scope fails closed");
         assert_eq!(f.blame, BlameTarget::RefinementMap);
         scope.relation = BTreeSet::from([(DeclNamespace::Value, "clamp_rel".to_owned())]);
         let reports = run_scoped_mutation_kills(&core, &scope, 16);
-        let m = q5_with_dominators(&reports);
+        let m = q5_with_dominators(&reports, RelationMutants::Required);
         assert!(m.result.is_ok(), "{:?}", m.result);
         assert!(m.dominators[&MutantOrigin::Spec].total_killed > 0);
         let rich = eval_program_all_tests_with_rich_coverage(&core, &BTreeMap::new());

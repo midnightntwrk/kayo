@@ -4001,7 +4001,13 @@ fn collect_refinement_deps(r: &CoreRefinement, deps: &mut DepSink<'_>) {
         collect_type_expr_deps(&r.spec_ty, deps);
     });
     if let Some(e) = &r.map_expr {
-        deps.with(EdgeSet::SEM, |deps| collect_expr_deps(e, deps));
+        deps.with(EdgeSet::SEM, |deps| {
+            if let Expr::Const(name, _) = e {
+                deps.record(DeclNamespace::Relation, name);
+                deps.record(DeclNamespace::Value, name);
+            }
+            collect_expr_deps(e, deps);
+        });
     }
     collect_using_law_group_deps(&r.using_groups, deps);
 }

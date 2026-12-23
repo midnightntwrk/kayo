@@ -648,6 +648,33 @@ mod tests {
         assert_eq!(sa.semantic_digest, sb.semantic_digest);
     }
 
+    #[test]
+    fn z3_slice_keeps_proof_only_relation_named_by_refinement_map() {
+        let core = elaborate_spec(
+            "machine A { tapes { acc: U64, } rule step { acc: a => a + 1, } }\n\
+             machine B { tapes { acc: U64, } rule step { acc: a => a + 2, } }\n\
+             #[proof_only] relation r(a: A, b: B);\n\
+             refinement R : A => B { map = r; }\n",
+        )
+        .expect("elaborates");
+        let root = [key(DeclNamespace::Refinement, "R")];
+        assert!(
+            core.digest_table()
+                .edge(&root[0], &key(DeclNamespace::Relation, "r"))
+                .contains(EdgeSet::SEM)
+        );
+        for profile in [SliceProfile::Z3, SliceProfile::Lean, SliceProfile::Eval] {
+            let sliced = core.try_slice(&root, profile).expect("slice reseals");
+            assert_eq!(names(&sliced.relations, |r| &r.name), ["r"], "{profile:?}");
+            assert_eq!(
+                names(&sliced.refinements, |r| &r.name),
+                ["R"],
+                "{profile:?}"
+            );
+            assert_eq!(sliced, core.slice(&root, profile));
+        }
+    }
+
     /// `law_group` is not lowered from source yet, so the group is attached to Core-IR directly.
     fn law_group_program(except: &[&str]) -> CoreProgram {
         let base = elaborate_spec(

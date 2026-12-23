@@ -17,8 +17,8 @@ mod refine;
 pub use inputs::package_digest;
 pub use refine::{
     ChainGateExports, PremiseStatus, RefineVerdict, build_v2_modules, compute_six_tuple,
-    compute_toolchain_digest, export_chain_gate_digests, lint_v2_package, raw_refine_comparator,
-    six_tuple_from_export, verify_refine_challenge,
+    compute_toolchain_digest, export_chain_gate_digests, lake_tree_digests, lint_v2_package,
+    raw_refine_comparator, six_tuple_from_export, verify_refine_challenge,
 };
 #[cfg(test)]
 pub(crate) use refine::tests::{lake_lock, live_package as live_toy_package};

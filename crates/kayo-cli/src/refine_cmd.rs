@@ -5,15 +5,16 @@
 //! comparator gate JSON such as `lean/kayo-v2-showcase/comparator-showcase.json`; a package can
 //! also attach a gate with `--comparator`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use kayo_cas_core::v2::ObligationKey;
 use kayo_dsl::lang::backend::lean::audit::{PARANOID_CHECKERS, verify_refine_challenge};
+pub use kayo_dsl::lang::backend::lean::v2::{RESERVED_LEAN_ROOTS, lean_package_name};
 use kayo_dsl::lang::backend::lean::v2::{
-    SidecarDischarge, V2Options, V2Package, emit_v2_package, sidecar_theorem, write_v2_package,
+    V2Options, V2Package, emit_v2_package, write_v2_package,
 };
 use kayo_dsl::lang::core_ir::{DeclKey, DeclNamespace, TypeExpr};
 use kayo_dsl::lang::instantiate::InstantiationSpec;
@@ -127,23 +128,6 @@ pub struct PackageTie {
     pub emission: BTreeMap<String, String>,
 }
 
-/// Lean roots that a package may not use: they collide with Lean, Lake, the standard library,
-/// the Kayo prelude, or the `Main` module of the search path.
-pub const RESERVED_LEAN_ROOTS: [&str; 12] = [
-    "Main",
-    "Init",
-    "Lean",
-    "Lake",
-    "Std",
-    "Mathlib",
-    "Batteries",
-    "Aesop",
-    "Qq",
-    "Plausible",
-    "KayoPrelude",
-    "KayoPlausible",
-];
-
 /// Checks that `name` is a valid, unreserved Lean package root.
 ///
 /// # Errors
@@ -204,20 +188,6 @@ fn premise_key(pkg: &V2Package, spelled: &str) -> Result<String, CliError> {
         )));
     }
     Ok(group.map_or_else(|| law.to_owned(), |g| format!("{g}.{law}")))
-}
-
-/// Adds one sidecar per premise key, sorted by sidecar theorem so the emission is canonical.
-fn add_sidecars(v2: &mut V2Package, premises: impl IntoIterator<Item = String>) {
-    let mut keys: Vec<String> = premises.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
-    keys.sort_by_key(|k| sidecar_theorem(k));
-    for premise in keys {
-        let module = format!(
-            "{}.Sidecar.Proofs.{}",
-            v2.name,
-            lean_package_name(&premise)
-        );
-        v2.sidecars.push(SidecarDischarge { premise, module });
-    }
 }
 
 fn lean_v2_package(
@@ -304,7 +274,7 @@ fn tie_gate(
     }
     let manifest = read_v2_manifest(dir)?;
     let mut v2 = lean_v2_package(pkg, roots, &manifest.package)?;
-    add_sidecars(&mut v2, manifest.sidecar_theorems.values().cloned());
+    v2.add_sidecars(manifest.sidecar_theorems.values().cloned())?;
     let output = emit_v2_package(&v2, &v2_options()?)?;
     let name = &manifest.package;
     let emission: BTreeMap<String, String> = output
@@ -760,23 +730,6 @@ fn package_view(pkg: &LoadedPackage, roots: &[DeclKey], pins: &[PinView]) -> Res
     })
 }
 
-/// CamelCase Lean package name of a Kayo package name.
-#[must_use]
-pub fn lean_package_name(name: &str) -> String {
-    let mut out = String::new();
-    for part in name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()) {
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            out.push(first.to_ascii_uppercase());
-            out.extend(chars);
-        }
-    }
-    if out.chars().next().is_none_or(|c| c.is_ascii_digit()) || RESERVED_LEAN_ROOTS.contains(&out.as_str()) {
-        out.insert_str(0, "Kayo");
-    }
-    out
-}
-
 fn verify_view(dir: &Path, paranoid: bool) -> LeanVerifyView {
     match verify_refine_challenge(dir, paranoid, None) {
         Ok(v) => {
@@ -881,7 +834,7 @@ fn emit_lean(
         .iter()
         .map(|p| premise_key(&v2, p))
         .collect::<Result<Vec<_>, _>>()?;
-    add_sidecars(&mut v2, keys);
+    v2.add_sidecars(keys)?;
     let files_written = write_v2_package(&v2, &v2_options()?, req.dir)?;
     let manifest = v2.manifest()?;
     let verify = req.verify.then(|| verify_view(req.dir, req.paranoid));

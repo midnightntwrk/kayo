@@ -8,8 +8,11 @@
 //!
 //! Every `lake` invocation runs inside `bwrap` with the profile of `lake comparator`: read-only
 //! root, staging tree and dependencies, covered home and temporary directories, no network, and
-//! a cleared environment. The trusted dependency build may write `stage/.lake` and the
-//! dependencies' `.lake`; the trusted module build only `stage/.lake/build`; the prover build
+//! a cleared environment. The trusted dependencies are built first in their own checkouts, with
+//! only their own `.lake` writable and no package file in their working tree; every staging `lake` run then
+//! binds them read-only and may write only inside the fresh staging directory. The staging
+//! dependency build may write `stage/.lake`; the trusted module build only
+//! `stage/.lake/build`; the prover build
 //! (`Pkg/Proofs.lean` and `Pkg/Sidecar/**/*.lean`, linted with the prover allow-list first)
 //! only `stage/.lake/build`, with every file the trusted builds left in `stage/.lake` (Lake's
 //! cached configuration included) bound read-only on top. After the prover build every frozen
@@ -562,15 +565,26 @@ pub(super) fn sandboxed_tool(
     Ok((spec, true))
 }
 
-/// `.lake` directories of the trusted dependencies of a staging directory, created if missing.
-fn dependency_lake_dirs(staging: &Staging) -> io::Result<Vec<PathBuf>> {
-    let mut out = Vec::new();
-    for dep in std::iter::once(&staging.prelude).chain(&staging.plausible) {
+/// Build the trusted dependencies in their own checkouts, each inside `bwrap` with only its own
+/// `.lake` writable. No package file is in the working tree of these builds, and every later
+/// `lake` run binds the dependencies read-only.
+fn build_trusted_dependencies(prelude: &Path, plausible: Option<&Path>) -> io::Result<()> {
+    for (dep, target) in std::iter::once((prelude, "KayoPrelude"))
+        .chain(plausible.map(|p| (p, "KayoPlausible")))
+    {
         let dot_lake = dep.join(".lake");
         fs::create_dir_all(&dot_lake)?;
-        out.push(dot_lake.canonicalize()?);
+        let (out, _) = sandboxed_lake(
+            dep,
+            &["build".to_owned(), target.to_owned()],
+            &LakeMounts {
+                writable: vec![dot_lake.canonicalize()?],
+                ..LakeMounts::default()
+            },
+        )?;
+        checked_output(&out, &format!("lake build {target} (trusted dependency, sandboxed)"))?;
     }
-    Ok(out)
+    Ok(())
 }
 
 fn leanexport_args(module: &str, roots: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -620,6 +634,26 @@ pub struct ChainGateExports {
     pub sandboxed: bool,
 }
 
+/// BLAKE3 digest of every file of `dir/.lake`, keyed by the path relative to `dir`, as in
+/// [`ChainGateExports::artifacts`] (nothing when `.lake` is missing).
+///
+/// # Errors
+/// Fails closed when `dir` cannot be resolved or any `.lake` entry is not a regular file or
+/// directory.
+pub fn lake_tree_digests(dir: &Path) -> io::Result<BTreeMap<String, String>> {
+    let dir = dir.canonicalize()?;
+    Ok(relative_digests(&dir, snapshot_tree(&dir.join(".lake"))?))
+}
+
+fn relative_digests(dir: &Path, tree: BTreeMap<PathBuf, String>) -> BTreeMap<String, String> {
+    tree.into_iter()
+        .map(|(p, d)| {
+            let rel = p.strip_prefix(dir).unwrap_or(&p).display().to_string();
+            (rel, d)
+        })
+        .collect()
+}
+
 /// Export the statements of a chain gate in `dir` for its statement digests.
 ///
 /// Both `lake env leanexport` runs use the pinned toolchain inside the read-only `bwrap`
@@ -663,13 +697,7 @@ pub fn export_chain_gate_digests(
     };
     let (solution, sol_sandboxed) = run(solution_module, solution_roots)?;
     let (challenge, chal_sandboxed) = run(challenge_module, theorems)?;
-    let artifacts = before
-        .into_iter()
-        .map(|(p, d)| {
-            let rel = p.strip_prefix(&dir).unwrap_or(&p).display().to_string();
-            (rel, d)
-        })
-        .collect();
+    let artifacts = relative_digests(&dir, before);
     Ok(ChainGateExports {
         solution,
         challenge,
@@ -925,17 +953,16 @@ fn prepare(dir: &Path, lint: Lint) -> io::Result<Prepared> {
         lint_v2_package(&stage, &manifest)?;
     }
 
+    build_trusted_dependencies(&staging.prelude, staging.plausible.as_deref())?;
     let mut deps = vec!["build".to_owned(), "+KayoPrelude".to_owned()];
     if staging.plausible.is_some() {
         deps.push("+KayoPlausible".to_owned());
     }
-    let mut writable = vec![stage.join(".lake")];
-    writable.extend(dependency_lake_dirs(&staging)?);
     let (out, _) = sandboxed_lake(
         &stage,
         &deps,
         &LakeMounts {
-            writable,
+            writable: vec![stage.join(".lake")],
             ..LakeMounts::default()
         },
     )?;
@@ -1128,25 +1155,8 @@ pub fn build_v2_modules(dir: &Path, modules: &[String]) -> io::Result<String> {
     let dir = dir.canonicalize()?;
     let prelude = trusted_prelude()?;
     let plausible = trusted_plausible();
-    let mut deps = vec![prelude.clone()];
-    for (dep, target) in std::iter::once((&prelude, "KayoPrelude"))
-        .chain(plausible.as_ref().map(|p| (p, "KayoPlausible")))
-    {
-        let dot_lake = dep.join(".lake");
-        fs::create_dir_all(&dot_lake)?;
-        let (out, _) = sandboxed_lake(
-            dep,
-            &["build".to_owned(), target.to_owned()],
-            &LakeMounts {
-                writable: vec![dot_lake.canonicalize()?],
-                ..LakeMounts::default()
-            },
-        )?;
-        checked_output(&out, &format!("lake build {target} (trusted dependency, sandboxed)"))?;
-        if dep != &prelude {
-            deps.push(dep.clone());
-        }
-    }
+    build_trusted_dependencies(&prelude, plausible.as_deref())?;
+    let deps: Vec<PathBuf> = std::iter::once(prelude).chain(plausible).collect();
     let mut args = vec!["build".to_owned()];
     args.extend(module_targets(modules));
     let (out, _) = sandboxed_lake(
@@ -1460,6 +1470,39 @@ pub(crate) mod tests {
             !escape.exists(),
             "prover code wrote outside the sandbox"
         );
+    }
+
+    #[test]
+    fn hostile_trusted_module_build_writes_only_inside_the_fresh_staging_dir() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        live_package(dir);
+        let prelude_marker = trusted_prelude()
+            .expect("prelude")
+            .join(".lake/PWNED_BY_TRUSTED_SPEC");
+        let escape = dir.join("escaped-from-trusted-build");
+        let mut spec = fs::read_to_string(dir.join("Toy/Spec.lean")).expect("spec");
+        for target in [&prelude_marker, &escape] {
+            let line = format!("\n#eval IO.FS.writeFile \"{}\" \"x\"\n", target.display());
+            spec.push_str(&line);
+        }
+        write(dir, "Toy/Spec.lean", &spec);
+        let err = timed("hostile trusted Spec, sandbox only", || {
+            judge(dir, true, None, Lint::Skip)
+        })
+        .expect_err("a trusted module that writes outside the staging dir must fail")
+        .to_string();
+        assert!(
+            err.contains("trusted v2 modules")
+                && err.to_ascii_lowercase().contains("read-only file system"),
+            "hostile Spec rejected for another reason: {err}"
+        );
+        assert!(
+            !prelude_marker.exists(),
+            "trusted build wrote into the prelude checkout"
+        );
+        assert!(!escape.exists(), "trusted build wrote outside the sandbox");
     }
 
     const HOSTILE_LAKEFILE: &str = "\n#eval (IO.FS.writeFile \"MARKER\" \"x\" : IO Unit)\n";
@@ -1848,7 +1891,7 @@ end Counter.Challenge
         let _lock = lake_lock();
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path();
-        let src = super::super::super::v2::sem_tests::corpus15_without_chain();
+        let src = super::super::super::v2::sem_tests::corpus15();
         kayo_package(dir, &src, "Abi");
         build_v2_modules(
             dir,

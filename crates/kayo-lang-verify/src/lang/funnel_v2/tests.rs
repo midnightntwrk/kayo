@@ -688,6 +688,76 @@ fn q7_ties_the_harness_submission_to_the_audited_program() {
 }
 
 #[test]
+fn q7_ties_a_package_with_prover_sidecars_to_the_audited_program() {
+    use crate::lang::backend::lean::v2::{V2Options, V2Package, emit_v2_package};
+    let src = format!("{TIE_SRC}premise step_zero: step(0) == 0;\n");
+    let core = elaborate(&src);
+    let emit = |sidecars: &[&str]| -> BTreeMap<String, Vec<u8>> {
+        let mut pkg = V2Package::from_core(&core, "Tie").expect("from_core");
+        pkg.add_sidecars(sidecars.iter().map(|s| (*s).to_owned()))
+            .expect("premise sidecar");
+        emit_v2_package(
+            &pkg,
+            &V2Options {
+                prelude_dir: std::env::temp_dir(),
+                plausible_dir: None,
+            },
+        )
+        .expect("emit")
+        .files
+        .into_iter()
+        .map(|f| (f.path, f.contents.into_bytes()))
+        .collect()
+    };
+    let mut files = emit(&["step_zero"]);
+    assert!(
+        String::from_utf8_lossy(&files["kayo-v2.toml"]).contains("step_zero"),
+        "the manifest declares the sidecar"
+    );
+    files.insert(
+        "Tie/Proofs.lean".to_owned(),
+        b"-- prover-owned proofs".to_vec(),
+    );
+    files.insert(
+        "Tie/Sidecar/Proofs/StepZero.lean".to_owned(),
+        b"-- prover-owned sidecar".to_vec(),
+    );
+    let frozen = six("impl", "lean");
+    let sub = |files| {
+        HarnessSubmission::forged(
+            tie_submission(SubmissionLane::ContractEdit, frozen, frozen),
+            files,
+        )
+    };
+    sub(files.clone())
+        .tie_to_core(&core)
+        .expect("a sidecar package with prover files is tied to its program");
+
+    let mut dropped = emit(&[]);
+    dropped.insert(
+        "Tie/Challenge.lean".to_owned(),
+        files["Tie/Challenge.lean"].clone(),
+    );
+    let f = sub(dropped)
+        .tie_to_core(&core)
+        .expect_err("a sidecar challenge without its manifest entry is not tied");
+    assert_eq!(f.witness.as_deref(), Some("Tie/Challenge.lean"), "{f}");
+
+    let mut bogus = files;
+    let manifest = String::from_utf8_lossy(&bogus["kayo-v2.toml"]).replace(
+        "= \"step_zero\"",
+        "= \"step_le\"",
+    );
+    assert!(manifest.contains("\"step_le\""), "{manifest}");
+    bogus.insert("kayo-v2.toml".to_owned(), manifest.into_bytes());
+    let f = sub(bogus)
+        .tie_to_core(&core)
+        .expect_err("a sidecar for a non-premise is never emitted");
+    assert_eq!((f.gate, f.blame), (GateId::Q7, BlameTarget::SpecContract), "{f}");
+    assert!(f.detail.contains("not a premise"), "{f}");
+}
+
+#[test]
 fn d5_on_harness_evidence_ignores_caller_supplied_six_tuples() {
     let (_, files) = tie_package(TIE_SRC);
     let frozen = six("impl", "lean");

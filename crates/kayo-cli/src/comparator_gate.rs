@@ -22,7 +22,8 @@ use std::time::Duration;
 
 use kayo_dsl::lang::backend::lean::audit::{
     KAYO_LEAN_NO_SANDBOX_ENV, PARANOID_CHECKERS, PERMITTED_AXIOMS, PremiseStatus,
-    compute_six_tuple, export_chain_gate_digests, sandbox_required, verify_refine_challenge,
+    compute_six_tuple, export_chain_gate_digests, lake_tree_digests, sandbox_required,
+    verify_refine_challenge,
 };
 use kayo_dsl::lang::backend::lean::v2::V2Manifest;
 use kayo_dsl::lang::backend::lean::{ExportIndex, compute_export_digests};
@@ -547,6 +548,15 @@ fn run_chain_gate(
             )));
         }
     }
+    let lake_snapshot = || {
+        lake_tree_digests(dir).map_err(|e| {
+            CliError::PolicyViolation(format!(
+                "{file_name}: cannot digest the gate's .lake: {}",
+                scrub_paths(&e.to_string(), dir)
+            ))
+        })
+    };
+    let lake_before = lake_snapshot()?;
     let mut spec = lake(dir).args(["comparator", "--config", file_name]);
     if paranoid {
         spec = spec.arg("--paranoid");
@@ -558,6 +568,10 @@ fn run_chain_gate(
         .arg("--json")
         .run()
         .map_err(|e| other(format!("lake comparator: {e}")))?;
+    let judged = LakeJudged {
+        before: lake_before,
+        after: lake_snapshot()?,
+    };
     let receipt: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
         other(format!(
             "lake comparator produced no JSON receipt ({}): {e}\n{}",
@@ -582,7 +596,7 @@ fn run_chain_gate(
     if !run.accepted {
         return Ok(run);
     }
-    match chain_six_tuple(dir, &run) {
+    match chain_six_tuple(dir, &run, &judged) {
         Ok(six) => {
             run.six_tuple = Some(SixView::from(&six.six));
             run.six = Some(six.six);
@@ -737,6 +751,38 @@ fn chain_manifest(run: &ComparatorRun) -> V2Manifest {
     }
 }
 
+/// Digests of the gate's `.lake` ([`lake_tree_digests`]) before and right after
+/// `lake comparator` ran.
+struct LakeJudged {
+    before: BTreeMap<String, String>,
+    after: BTreeMap<String, String>,
+}
+
+impl LakeJudged {
+    /// Why the `.lake` the statement export read (`exported`) is not the one `lake comparator`
+    /// judged: a file changed between the comparator and the export, or the comparator
+    /// rewrote or removed an artifact that existed before it ran.
+    fn drift(&self, exported: &BTreeMap<String, String>) -> Option<String> {
+        let changed = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| {
+            a.iter()
+                .find(|(k, v)| b.get(*k) != Some(*v))
+                .or_else(|| b.iter().find(|(k, _)| !a.contains_key(*k)))
+                .map(|(k, _)| k.clone())
+        };
+        if let Some(path) = changed(&self.after, exported) {
+            return Some(format!(
+                "the gate's .lake changed between lake comparator and the statement export (`{path}`)"
+            ));
+        }
+        self.before
+            .iter()
+            .find(|(k, v)| self.after.get(*k) != Some(*v))
+            .map(|(k, _)| {
+                format!("lake comparator rewrote or removed the pre-existing .lake artifact `{k}`")
+            })
+    }
+}
+
 struct ChainSix {
     six: FrozenSixTuple,
     solution: BTreeMap<String, String>,
@@ -750,8 +796,13 @@ struct ChainSix {
 /// statements check: the discharge theorem and the premise's `proof` theorem are accepted with
 /// their frozen statements, and the exported type of `proof` is structurally the premise
 /// ([`premise_statement_problem`]). Both statement exports run through the read-only `bwrap`
-/// profile of [`export_chain_gate_digests`].
-fn chain_six_tuple(dir: &Path, run: &ComparatorRun) -> Result<ChainSix, CliError> {
+/// profile of [`export_chain_gate_digests`], and must read exactly the `.lake` that
+/// `lake comparator` judged ([`LakeJudged::drift`]).
+fn chain_six_tuple(
+    dir: &Path,
+    run: &ComparatorRun,
+    judged: &LakeJudged,
+) -> Result<ChainSix, CliError> {
     let lang = |e: kayo_dsl::lang::LangError| other(e.to_string());
     let manifest = chain_manifest(run);
     let theorems = &run.theorem_names;
@@ -773,6 +824,9 @@ fn chain_six_tuple(dir: &Path, run: &ComparatorRun) -> Result<ChainSix, CliError
     .map_err(|e| other(format!("sandboxed leanexport: {e}")))?;
     if let Some(p) = sandbox_problem(exports.sandboxed) {
         return Err(other(format!("chain-gate statement export: {p}")));
+    }
+    if let Some(why) = judged.drift(&exports.artifacts) {
+        return Err(CliError::PolicyViolation(why));
     }
     let solution = exports.solution;
     let six = compute_six_tuple(dir, &manifest, &solution, run.paranoid).map_err(lang)?;
@@ -1177,6 +1231,39 @@ fn premise_statement_problem(types: &ExportTypes, proof: &str, premise: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chain_gate_export_must_read_the_lake_the_comparator_judged() {
+        let tree = |files: &[(&str, &str)]| -> BTreeMap<String, String> {
+            files
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        let olean = ".lake/build/lib/lean/G/Solution.olean";
+        let built = ".lake/build/lib/lean/G/Challenge.olean";
+        let judged = LakeJudged {
+            before: tree(&[(olean, "a")]),
+            after: tree(&[(olean, "a"), (built, "b")]),
+        };
+        assert_eq!(judged.drift(&judged.after.clone()), None);
+        for exported in [
+            tree(&[(olean, "x"), (built, "b")]),
+            tree(&[(olean, "a")]),
+            tree(&[(olean, "a"), (built, "b"), (".lake/build/evil.olean", "c")]),
+        ] {
+            let why = judged.drift(&exported).expect("drift after the comparator");
+            assert!(why.contains("between lake comparator and the statement export"), "{why}");
+        }
+        let rewritten = LakeJudged {
+            before: tree(&[(olean, "a")]),
+            after: tree(&[(olean, "z")]),
+        };
+        let why = rewritten
+            .drift(&rewritten.after.clone())
+            .expect("a pre-existing artifact was rewritten");
+        assert!(why.contains(olean), "{why}");
+    }
 
     #[test]
     fn readme_with_unrelated_and_chain_fences_reads_only_the_chain() {

@@ -418,6 +418,45 @@ pub struct V2Manifest {
 }
 
 impl V2Package {
+    /// Adds one sidecar discharge per premise key (`name` or `group.name`) in module
+    /// `Pkg.Sidecar.Proofs.<lean_package_name(key)>`, sorted by sidecar theorem so the emission
+    /// is canonical.
+    ///
+    /// # Errors
+    /// Returns an error for a key that is not a premise of the package.
+    pub fn add_sidecars(
+        &mut self,
+        premises: impl IntoIterator<Item = String>,
+    ) -> Result<(), LangError> {
+        let mut keys: Vec<String> = premises
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        keys.sort_by_key(|k| sidecar_theorem(k));
+        for premise in keys {
+            let known = match premise.split_once('.') {
+                Some((group, law)) => self.law_groups.iter().any(|g| {
+                    g.name == group && g.laws.iter().any(|l| l.name == law && l.is_premise)
+                }),
+                None => self.laws.iter().any(|l| l.name == premise && l.is_premise),
+            };
+            if !known {
+                return Err(error(format!(
+                    "sidecar premise `{premise}` is not a premise of package `{}`",
+                    self.name
+                )));
+            }
+            let module = format!(
+                "{}.Sidecar.Proofs.{}",
+                self.name,
+                lean_package_name(&premise)
+            );
+            self.sidecars.push(SidecarDischarge { premise, module });
+        }
+        Ok(())
+    }
+
     /// Lean name of law `law` of group `group`.
     fn law_ref(&self, group: Option<&str>, law: &str) -> String {
         match group {
@@ -672,6 +711,47 @@ pub fn sidecar_theorem(premise: &str) -> String {
         "thm_e2e_discharged_{}",
         lean_ident(&premise.replace('.', "_"))
     )
+}
+
+/// Lean roots that a package may not use: they collide with Lean, Lake, the standard library,
+/// the Kayo prelude, or the `Main` module of the search path.
+pub const RESERVED_LEAN_ROOTS: [&str; 12] = [
+    "Main",
+    "Init",
+    "Lean",
+    "Lake",
+    "Std",
+    "Mathlib",
+    "Batteries",
+    "Aesop",
+    "Qq",
+    "Plausible",
+    "KayoPrelude",
+    "KayoPlausible",
+];
+
+/// CamelCase Lean package (or module component) name of `name`: its ASCII alphanumeric parts
+/// with their first letter upper-cased, prefixed with `Kayo` when empty, digit-led, or one of
+/// [`RESERVED_LEAN_ROOTS`].
+#[must_use]
+pub fn lean_package_name(name: &str) -> String {
+    let mut out = String::new();
+    for part in name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+    {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.extend(chars);
+        }
+    }
+    if out.chars().next().is_none_or(|c| c.is_ascii_digit())
+        || RESERVED_LEAN_ROOTS.contains(&out.as_str())
+    {
+        out.insert_str(0, "Kayo");
+    }
+    out
 }
 
 /// Namespace whose scoped simp and grind attributes a `law_group` activates.
@@ -2690,24 +2770,13 @@ refinement NegRefinesBase : Neg => Base {
         );
     }
 
-    /// Corpus 15 without `Chain`, whose refinement-bound parameters relate closed machines.
-    pub(crate) fn corpus15_without_chain() -> String {
-        let src = std::fs::read_to_string(corpus("15-abi-refinement-v2.kayo")).expect("corpus 15");
-        let start = src.find("refinement Chain<").expect("Chain refinement");
-        let end = start + src[start..].find("}\n").expect("Chain end") + 2;
-        format!("{}{}", &src[..start], &src[end..])
+    pub(crate) fn corpus15() -> String {
+        std::fs::read_to_string(corpus("15-abi-refinement-v2.kayo")).expect("corpus 15")
     }
 
     #[test]
     fn from_core_lowers_the_v2_refinement_corpus() {
-        let full = std::fs::read_to_string(corpus("15-abi-refinement-v2.kayo")).expect("corpus 15");
-        let core = crate::lang::elaborate_spec(&full).expect("corpus 15 elaborates");
-        let chain = V2Package::from_core(&core, "Abi")
-            .expect_err("Chain binds hypotheses between closed machines")
-            .to_string();
-        assert!(chain.contains("bounds `R1` over closed machines"), "{chain}");
-        let src = corpus15_without_chain();
-        let core = crate::lang::elaborate_spec(&src).expect("corpus 15 elaborates");
+        let core = crate::lang::elaborate_spec(&corpus15()).expect("corpus 15 elaborates");
         let pkg = V2Package::from_core(&core, "Abi").expect("from_core on corpus 15");
         emit_v2_package(&pkg, &opts(false)).expect("emit corpus 15");
         let stmts = statements(&pkg);
@@ -2723,7 +2792,10 @@ refinement NegRefinesBase : Neg => Base {
             stmts["AnyRefinesBase"],
             "(S : KayoPrelude.Sem KayoPrelude.Iface.empty Abi.AnyRefinesBase.F Abi.AnyRefinesBase.Ev) : KayoPrelude.Refines S Abi.AnyRefinesBase.BaseVm.sem"
         );
-        assert!(!stmts.contains_key("Chain"));
+        assert_eq!(
+            stmts["Chain"],
+            "(S : KayoPrelude.Sem KayoPrelude.Iface.empty Abi.Chain.F Abi.Chain.Ev) (T : KayoPrelude.Sem KayoPrelude.Iface.empty Abi.Chain.F Abi.Chain.Ev) (R1 : KayoPrelude.Refines S T) (R2 : KayoPrelude.Refines T Abi.Chain.BaseVm.sem) : KayoPrelude.Refines S Abi.Chain.BaseVm.sem"
+        );
         assert_eq!(
             stmts["WideLanes"],
             ": KayoPrelude.Refines Abi.WideLanes.LaneBuf__8.sem Abi.WideLanes.LaneBuf__4.sem"
@@ -2743,10 +2815,13 @@ refinement NegRefinesBase : Neg => Base {
         assert!(spec.contains("  | .total, v => .answer (.total) v\n"));
         assert!(!spec.contains("| run_legacy"), "spec-only rule outside the abi became a row");
         assert!(
-            spec.contains("  | .run_inc => .refused \"unknown-input-rule\"\n"),
-            "an automatic rule is not callable by name"
+            spec.contains("  | .run_inc => kayoInput (FastVm_v2rule_run_inc_0 __KayoHooks.empty c)\n")
+                && spec.contains("  | .run_inc => kayoInput (BaseVm_v2rule_run_inc_1 __KayoHooks.empty c)\n"),
+            "the callable abi row `run_inc()` dispatches to the machines' callable rule"
         );
-        assert!(spec.contains("def FastRefinesBase.BaseVm.auto (c : BaseVmCfg) : KayoRule (BaseVmCfg × Option (Unit)) :=\n  kayoDispatch (kayoAuto (BaseVm_v2rule_run_legacy_0 __KayoHooks.empty c)) (fun _ => kayoAuto (BaseVm_v2rule_run_inc_1 __KayoHooks.empty c))\n"));
+        assert!(!spec.contains("  | .run_inc => .refused \"unknown-input-rule\"\n"));
+        assert!(spec.contains("def FastRefinesBase.BaseVm.auto (c : BaseVmCfg) : KayoRule (BaseVmCfg × Option (Unit)) :=\n  kayoAuto (BaseVm_v2rule_run_legacy_0 __KayoHooks.empty c)\n"));
+        assert!(spec.contains("def FastRefinesBase.FastVm.auto (c : FastVmCfg) : KayoRule (FastVmCfg × Option (Unit)) :=\n  .propNone\n"));
         assert!(spec.contains("inductive FastRefinesBase.Mode where\n  | idle\n  | call (row : FastRefinesBase.Row)\n  | resume\n"));
 
         let project = crate::lang::elaborate_project_or_path(&corpus(

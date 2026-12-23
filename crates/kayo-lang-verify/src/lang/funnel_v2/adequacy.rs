@@ -946,20 +946,52 @@ impl From<&MutationKillReport> for MutationKillCounts {
 /// Minimum implementation mutant kill rate in percent.
 pub const IMPL_KILL_FLOOR_PERCENT: usize = 90;
 
+/// Relation mutant population a `Q5` run requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelationMutants {
+    /// The refinement declares a `map`: its relation population must be non-empty and fully
+    /// killed.
+    Required,
+    /// The refinement declares no `map`, so there is no relation to mutate: an empty relation
+    /// population is exempt. A non-empty one must still be fully killed.
+    NoMap,
+}
+
+impl RelationMutants {
+    /// Policy of refinement `refinement` in `core`. An unknown refinement is
+    /// [`RelationMutants::Required`], so its relation population is never exempted.
+    #[must_use]
+    pub fn of(core: &CoreProgram, refinement: &str) -> Self {
+        match core.refinements.iter().find(|r| r.name == refinement) {
+            Some(r) if r.map_expr.is_none() => Self::NoMap,
+            Some(_) | None => Self::Required,
+        }
+    }
+}
+
 /// `Q5`: 100% of specification and relation mutants and at least
 /// [`IMPL_KILL_FLOOR_PERCENT`]% of implementation mutants are killed. Inconclusive mutants count
-/// as survivors. A specification without any mutant fails closed.
+/// as survivors. An empty specification or implementation population fails closed; an empty
+/// relation population fails closed unless `relation` is [`RelationMutants::NoMap`].
 ///
 /// # Errors
 ///
 /// Returns the first surviving specification/relation mutant or the impl kill-rate shortfall.
-pub fn q5_mutation_kills(counts: &BTreeMap<MutantOrigin, MutationKillCounts>) -> GateResult {
+pub fn q5_mutation_kills(
+    counts: &BTreeMap<MutantOrigin, MutationKillCounts>,
+    relation: RelationMutants,
+) -> GateResult {
     let empty = MutationKillCounts::default();
+    let rel_total = counts.get(&MutantOrigin::Relation).map_or(0, |c| c.total);
+    let relation_exempt = relation == RelationMutants::NoMap && rel_total == 0;
     for (origin, blame) in [
         (MutantOrigin::Spec, BlameTarget::SpecContract),
         (MutantOrigin::Relation, BlameTarget::RefinementMap),
         (MutantOrigin::Impl, BlameTarget::ImplCode),
     ] {
+        if origin == MutantOrigin::Relation && relation_exempt {
+            continue;
+        }
         let c = counts.get(&origin).unwrap_or(&empty);
         if c.total == 0 {
             return Err(GateFailure::new(
@@ -1017,9 +1049,14 @@ pub fn q5_mutation_kills(counts: &BTreeMap<MutantOrigin, MutationKillCounts>) ->
         .with_witness(imp.survivors.first().cloned().unwrap_or_default()));
     }
     let rel = counts.get(&MutantOrigin::Relation).unwrap_or(&empty);
+    let relation = if relation_exempt {
+        "relation exempt (the refinement declares no `map`)".to_owned()
+    } else {
+        format!("relation {}/{}", rel.killed, rel.total)
+    };
     passed(format!(
-        "spec {}/{}, relation {}/{}, impl {imp_killed}/{} killed",
-        spec.killed, spec.total, rel.killed, rel.total, imp.total
+        "spec {}/{}, {relation}, impl {imp_killed}/{} killed",
+        spec.killed, spec.total, imp.total
     ))
 }
 
@@ -1501,7 +1538,9 @@ impl HarnessSubmission {
 
     /// Checks that the judged package is the one `core` lowers to: every generated file the
     /// harness took from the package must equal the `kayo2lean v2` emission of `core` under
-    /// the package's root.
+    /// the package's root, with the sidecar discharges the judged `kayo-v2.toml` declares.
+    /// The prover-owned `Pkg/Proofs.lean` and `Pkg/Sidecar/**/*.lean` are never generated, so
+    /// they are not compared; every sidecar premise must be a premise of `core`.
     ///
     /// # Errors
     ///
@@ -1509,7 +1548,15 @@ impl HarnessSubmission {
     pub fn tie_to_core(&self, core: &CoreProgram) -> Result<(), GateFailure> {
         use super::super::backend::lean::v2::{V2Options, V2Package, emit_v2_package};
         let pkg = self.submission.package.as_str();
-        let lowered = V2Package::from_core(core, pkg).and_then(|p| {
+        let sidecar_premises: Vec<String> = self
+            .generated
+            .get("kayo-v2.toml")
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|t| toml::from_str::<V2Manifest>(t).ok())
+            .map(|m| m.sidecar_theorems.into_values().collect())
+            .unwrap_or_default();
+        let lowered = V2Package::from_core(core, pkg).and_then(|mut p| {
+            p.add_sidecars(sidecar_premises)?;
             emit_v2_package(
                 &p,
                 &V2Options {
@@ -1835,7 +1882,10 @@ pub fn run_adequacy_gates(inputs: &AdequacyInputs<'_>) -> AdequacyReport {
             inputs
                 .mutation
                 .as_ref()
-                .map_or_else(|| missing(GateId::Q5), q5_mutation_kills),
+                .map_or_else(
+                    || missing(GateId::Q5),
+                    |c| q5_mutation_kills(c, RelationMutants::of(core, name)),
+                ),
         ),
         (GateId::Q6, q6_ct_canaries(core, inputs.ct.as_ref())),
         (

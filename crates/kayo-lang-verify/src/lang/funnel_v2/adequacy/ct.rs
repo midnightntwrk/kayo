@@ -139,6 +139,7 @@ pub(super) fn initial_shape(
 }
 
 /// Part of the value `s` that pattern `p` tests refutably.
+#[deny(clippy::wildcard_enum_match_arm)]
 fn pat_tests(p: &Pat, s: &Shape) -> Shape {
     match p {
         Pat::Wild | Pat::Bind(_) => Shape::Clean,
@@ -151,10 +152,28 @@ fn pat_tests(p: &Pat, s: &Shape) -> Shape {
             let flat = s.flat();
             pat_tests(a, &flat).join(pat_tests(b, &flat))
         }
-        _ => s.flat(),
+        Pat::Int(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
+        | Pat::Float(..)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::EqVar(_)
+        | Pat::Or(..)
+        | Pat::Some(_)
+        | Pat::None
+        | Pat::Ok(_)
+        | Pat::Err(_)
+        | Pat::Ctor { .. }
+        | Pat::CtorStruct { .. }
+        | Pat::Bits(_)
+        | Pat::ListEmpty
+        | Pat::ListSingle(_)
+        | Pat::ListCons { .. } => s.flat(),
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 fn binders(p: &Pat, out: &mut Vec<u32>) {
     match p {
         Pat::Bind(v) => out.push(v.id),
@@ -215,6 +234,7 @@ pub(super) enum Timing {
     clippy::too_many_lines,
     reason = "one exhaustive match arm per timing class over every builtin"
 )]
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(super) const fn builtin_timing(op: BuiltinOp) -> Timing {
     use BuiltinOp as B;
     use IntWidth as W;
@@ -323,23 +343,53 @@ pub(super) const fn builtin_timing(op: BuiltinOp) -> Timing {
 /// Whether `op` in `mode` takes data-dependent time, or traps (`int-overflow`) on
 /// data-dependent operands: checked `+`, `-`, `*` at every fixed width, every operation on the
 /// unbounded `Int`, and `++` on sequences of data-dependent length.
+#[deny(clippy::wildcard_enum_match_arm)]
 const fn binary_variable_time(op: BinOp, mode: BinaryMode, scalar_operands: bool) -> bool {
     match mode {
         BinaryMode::Numeric(IntWidth::Int) | BinaryMode::Concat => true,
-        BinaryMode::Numeric(_) => matches!(
-            op,
+        BinaryMode::Numeric(
+            IntWidth::U8 | IntWidth::U16 | IntWidth::U32 | IntWidth::U64 | IntWidth::I64
+            | IntWidth::U256,
+        ) => match op {
             BinOp::Add
-                | BinOp::Sub
-                | BinOp::Mul
-                | BinOp::Div
-                | BinOp::Rem
-                | BinOp::Shl
-                | BinOp::Shr
-        ),
-        BinaryMode::Float(_) => matches!(
-            op,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-        ),
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Rem
+            | BinOp::Shl
+            | BinOp::Shr => true,
+            BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Concat
+            | BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or
+            | BinOp::Implies => false,
+        },
+        BinaryMode::Float(_) => match op {
+            BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Shl
+            | BinOp::Shr
+            | BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or
+            | BinOp::Implies
+            | BinOp::Concat => false,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => true,
+        },
         BinaryMode::Comparison => !scalar_operands,
         BinaryMode::Logical => false,
     }
@@ -628,8 +678,24 @@ impl<'a> Flow<'a> {
         let shapes = self.eval_args(args)?;
         match (target, builtin) {
             (CalleeTarget::Fn(_), _) => self.call_fn(callee, shapes),
-            (CalleeTarget::Builtin(op), _) | (_, Some(op)) => self.builtin(*op, callee, &shapes),
-            _ => {
+            (
+                CalleeTarget::Builtin(op),
+                _,
+            )
+            | (
+                CalleeTarget::Query(_)
+                | CalleeTarget::Law(_)
+                | CalleeTarget::Grammar { .. }
+                | CalleeTarget::Mapping { .. },
+                Some(op),
+            ) => self.builtin(*op, callee, &shapes),
+            (
+                CalleeTarget::Query(_)
+                | CalleeTarget::Law(_)
+                | CalleeTarget::Grammar { .. }
+                | CalleeTarget::Mapping { .. },
+                None,
+            ) => {
                 let joined = shapes
                     .iter()
                     .fold(Shape::Clean, |acc, a| acc.join(a.flat()));
@@ -712,6 +778,7 @@ impl<'a> Flow<'a> {
         clippy::too_many_lines,
         reason = "one arm per Core-IR expression form; compound forms delegate to helpers"
     )]
+    #[deny(clippy::wildcard_enum_match_arm)]
     pub(super) fn eval(&mut self, e: &Expr) -> Result<Shape, GateFailure> {
         match e {
             Expr::Var(v, _) => Ok(self.env.get(&v.id).cloned().unwrap_or_default()),
@@ -839,7 +906,22 @@ impl<'a> Flow<'a> {
                 Ok(tested)
             }
             Expr::StructLit { base, fields, .. } => self.eval_struct_lit(base.as_deref(), fields),
-            _ => self.children(e),
+            Expr::Unconstrained(..)
+            | Expr::Unit(..)
+            | Expr::Int(..)
+            | Expr::BigInt(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::Str(..)
+            | Expr::Const(..)
+            | Expr::Tuple(..)
+            | Expr::Some(..)
+            | Expr::None(..)
+            | Expr::Ok(..)
+            | Expr::Err(..)
+            | Expr::CtorStruct { .. }
+            | Expr::List(..)
+            | Expr::ListCons { .. } => self.children(e),
         }
     }
 }

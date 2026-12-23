@@ -2725,6 +2725,11 @@ mod v2 {
     }
 
     /// Refuses a `pub` signature that names a declaration its importers cannot see.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one explicit arm per top-level item kind so a new kind cannot fail open"
+    )]
     fn check_public_interfaces(program: &Program) -> Result<(), LangError> {
         let private: BTreeSet<&str> = program
             .items
@@ -2734,7 +2739,20 @@ mod v2 {
                 TopItem::Enum(d) => Some((Ns::Type, &d.name)),
                 TopItem::Machine(d) => Some((Ns::Machine, &d.name)),
                 TopItem::Abi(d) => Some((Ns::Abi, &d.name)),
-                _ => None,
+                TopItem::Import { .. }
+                | TopItem::Const { .. }
+                | TopItem::Fn(_)
+                | TopItem::TapesGroup { .. }
+                | TopItem::Effect(_)
+                | TopItem::Law(_)
+                | TopItem::LawGroup(_)
+                | TopItem::UseLawGroup(_)
+                | TopItem::Relation(_)
+                | TopItem::Refinement(_)
+                | TopItem::Mapping(_)
+                | TopItem::TokensGroup { .. }
+                | TopItem::Grammar(_)
+                | TopItem::Query(_) => None,
             })
             .filter(|(ns, name)| !program.pub_decls.contains(&(*ns, (*name).clone())))
             .map(|(_, name)| name.as_str())
@@ -2779,7 +2797,10 @@ mod v2 {
                     named.extend([g.ast_ty.as_str(), g.source.as_str()]);
                     let tokens = g.items.iter().filter_map(|i| match i {
                         GrammarItemDecl::InlineToken(t) => t.ty.as_ref(),
-                        _ => None,
+                        GrammarItemDecl::Precedence { .. }
+                        | GrammarItemDecl::Format { .. }
+                        | GrammarItemDecl::Rule { .. }
+                        | GrammarItemDecl::NonTermBlock { .. } => None,
                     });
                     (Ns::Grammar, &g.name, g.span, tokens.collect())
                 }
@@ -2800,7 +2821,13 @@ mod v2 {
                         .flat_map(|r| r.params.iter().map(|p| &p.ty).chain(&r.ret_ty));
                     (ns, &d.name, d.span, fns.chain(rules).collect())
                 }
-                _ => continue,
+                TopItem::Import { .. }
+                | TopItem::TapesGroup { .. }
+                | TopItem::Law(_)
+                | TopItem::LawGroup(_)
+                | TopItem::UseLawGroup(_)
+                | TopItem::Refinement(_)
+                | TopItem::TokensGroup { .. } => continue,
             };
             if !program.pub_decls.contains(&(ns, name.clone())) {
                 continue;
