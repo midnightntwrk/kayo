@@ -2626,17 +2626,17 @@ impl NativeSymbolicEngine {
         polls: u64,
     ) {
         let duration_micros = started.elapsed_micros();
-        telemetry.record(TelemetryEvent {
-            stage: "symbolic.run".to_owned(),
+        telemetry.record(TelemetryEvent::new(
+            "symbolic.run",
             duration_micros,
-            count: Some(steps),
-        });
+            Some(steps),
+        ));
         if self.config.observational.telemetry_verbosity == TelemetryVerbosity::Detailed {
-            telemetry.record(TelemetryEvent {
-                stage: "symbolic.polls".to_owned(),
+            telemetry.record(TelemetryEvent::new(
+                "symbolic.polls",
                 duration_micros,
-                count: Some(polls),
-            });
+                Some(polls),
+            ));
         }
     }
 

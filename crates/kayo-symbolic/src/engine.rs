@@ -176,17 +176,17 @@ impl SymbolicEngine for ScriptedSymbolicEngine {
         outcome.trace = filter_trace_for_coverage(outcome.trace, request.coverage);
 
         let duration_micros = started.elapsed_micros();
-        telemetry.record(TelemetryEvent {
-            stage: "symbolic.run".to_owned(),
+        telemetry.record(TelemetryEvent::new(
+            "symbolic.run",
             duration_micros,
-            count: Some(outcome.steps),
-        });
+            Some(outcome.steps),
+        ));
         if self.config.observational.telemetry_verbosity == TelemetryVerbosity::Detailed {
-            telemetry.record(TelemetryEvent {
-                stage: "symbolic.polls".to_owned(),
+            telemetry.record(TelemetryEvent::new(
+                "symbolic.polls",
                 duration_micros,
-                count: Some(outcome.polls),
-            });
+                Some(outcome.polls),
+            ));
         }
 
         Ok(outcome)

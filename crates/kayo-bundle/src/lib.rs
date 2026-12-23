@@ -246,11 +246,7 @@ mod tests {
             modified_exe.fingerprint_digest()
         );
 
-        NullTelemetrySink.record(TelemetryEvent {
-            stage: "compile".to_owned(),
-            duration_micros: 42,
-            count: Some(1),
-        });
+        NullTelemetrySink.record(TelemetryEvent::new("compile", 42, Some(1)));
     }
 
     #[test]
