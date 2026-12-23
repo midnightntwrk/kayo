@@ -6,8 +6,8 @@ open KayoSpec
 namespace KayoLangProofs.Bridge
 
 abbrev Names := List String
-abbrev MIn := kayo_match_tuple_patIn
-abbrev MOut := kayo_match_tuple_patOut
+abbrev MIn := kayo_match_patIn
+abbrev MOut := kayo_match_patOut
 
 structure Job where
   input : Bindings → MIn
@@ -30,7 +30,7 @@ def fields (fs : List KFieldPat) (vals : Bindings) (layout : List (String × Val
   ⟨.call_match_field_pats fs vals, .ret_match_field_pats, FieldHits fs layout⟩
 
 def Returns (k : Nat) (j : Job) (e : Bindings) (o : Option Bindings) :=
-  runFuel kayo_match_tuple_pat_step k (j.input e) = .ok (j.output o)
+  runFuel kayo_match_pat_step k (j.input e) = .ok (j.output o)
 
 def Fresh (e : Bindings) (xs : Names) := ∀ x ∈ xs, e.get x = none
 

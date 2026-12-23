@@ -66,7 +66,7 @@ theorem useful_nil (ok : useful fuel rs [] env = .ok b) :
   | succ k =>
     unfold useful __kayo_fn_match_useful_fuel at ok
     rw [runFuel] at ok
-    simp only [kayo_match_useful_step, kayo_match_useful_body, __kayo_body_match_useful,
+    simp only [kayo_match_useful_step_eq, __kayo_body_match_useful,
       KayoProg.run, KayoProg.eval_bind, KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure] at ok
     cases h : __kayo_fn_any_unguarded rs with
     | refused => rw [h] at ok; contradiction
@@ -81,7 +81,7 @@ theorem useful_wild (ok : useful fuel rs (.Wild :: qs) env = .ok b) :
   | succ k =>
     unfold useful __kayo_fn_match_useful_fuel at ok
     rw [runFuel] at ok
-    simp only [kayo_match_useful_step, kayo_match_useful_body, __kayo_body_match_useful,
+    simp only [kayo_match_useful_step_eq, __kayo_body_match_useful,
       KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift,
       KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure] at ok
     cases h : __kayo_fn_column_heads rs [] with
@@ -108,7 +108,7 @@ theorem useful_wild (ok : useful fuel rs (.Wild :: qs) env = .ok b) :
           refine ⟨rfl, ?_⟩
           unfold heads __kayo_fn_any_head_useful_fuel
           simp only [KayoProg.eval_bind, KayoProg.eval_request, ↓reduceIte] at ok
-          cases r : runFuel kayo_match_useful_step k (.call_any_head_useful hs rs qs env) with
+          cases r : runFuel kayo_any_head_useful_step k (.call_any_head_useful hs rs qs env) with
           | ok ans => rw [r] at ok; cases ans <;> first | exact ok | cases ok
           | _ => rw [r] at ok; contradiction
       | _ => rw [sig] at ok; contradiction
@@ -126,7 +126,7 @@ theorem heads_step (ok : heads fuel (c :: hs) rs qs env = .ok b) :
   | succ k =>
     unfold heads __kayo_fn_any_head_useful_fuel at ok
     rw [runFuel] at ok
-    simp only [kayo_match_useful_step, kayo_match_useful_body, __kayo_body_any_head_useful,
+    simp only [kayo_any_head_useful_step_eq, __kayo_body_any_head_useful,
       KayoProg.run, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
       KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure] at ok
     cases ha : __kayo_fn_head_arity_names c rs with
@@ -154,7 +154,7 @@ theorem heads_step (ok : heads fuel (c :: hs) rs qs env = .ok b) :
                 refine ⟨rfl, ?_⟩
                 simp only [KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval, pure,
                   Bool.false_eq_true, ↓reduceIte] at ok
-                cases rr : runFuel kayo_match_useful_step k (.call_any_head_useful hs rs qs env) with
+                cases rr : runFuel kayo_any_head_useful_step k (.call_any_head_useful hs rs qs env) with
                 | ok ans => rw [rr] at ok; cases ans <;> first | exact ok | cases ok
                 | _ => rw [rr] at ok; contradiction
               · left

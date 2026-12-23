@@ -5,9 +5,9 @@ namespace KayoLangProofs.Bridge
 
 abbrev Alts := List (MPat × List String × Bool)
 abbrev Combos := List (List MPat × List String × Bool)
-abbrev NIn := kayo_tuple_maltsIn
-abbrev NOut := kayo_tuple_maltsOut
-abbrev normRun := runFuel kayo_tuple_malts_step
+abbrev NIn := kayo_normalize_patIn
+abbrev NOut := kayo_normalize_patOut
+abbrev normRun := runFuel kayo_normalize_pat_step
 
 inductive Paired {α β : Type} (R : α → β → Prop) : List α → List β → Prop where
   | nil : Paired R [] []
@@ -141,14 +141,16 @@ theorem binary_pick {c d a b alts m x y}
 macro "norm_step " h:ident : tactic => `(tactic|
   (unfold normRun at $h:ident
    rw [runFuel] at $h:ident
-   simp only [kayo_tuple_malts_step, kayo_tuple_malts_body, __kayo_body_normalize_pat,
+   simp only [kayo_normalize_pat_step_eq, kayo_tuple_malts_step_eq, kayo_pats_malts_step_eq,
+     kayo_list_malts_step_eq, kayo_entry_pat_malts_step_eq, kayo_rec_malts_step_eq,
+     __kayo_body_normalize_pat,
      __kayo_body_tuple_malts, __kayo_body_pats_malts, __kayo_body_list_malts,
      __kayo_body_entry_pat_malts, __kayo_body_rec_malts, KayoProg.run, KayoProg.eval_bind,
      KayoProg.eval_request, KayoProg.eval_lift, KayoProg.eval_kLift, KayoProg.eval,
      Bind.bind, pure, List.cons_append, List.nil_append] at $h:ident))
 
 macro "extract_call " k:ident h:ident " via " e:ident " : " s:term : tactic => `(tactic|
-  (cases $e:ident : runFuel kayo_tuple_malts_step $k $s
+  (cases $e:ident : runFuel kayo_normalize_pat_step $k $s
    case' ok ans _ => cases ans
    all_goals rw [($e)] at $h:ident <;> try contradiction
    all_goals simp only [KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,

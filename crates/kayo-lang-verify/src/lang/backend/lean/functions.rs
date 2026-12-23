@@ -73,7 +73,8 @@ impl TypeCtx {
         let mut timeout = BTreeSet::new();
         let mut pure = BTreeSet::new();
         let mut hook_fns = BTreeSet::new();
-        for group in tarjan_scc(adj.keys().copied(), &adj) {
+        for mut group in tarjan_scc(adj.keys().copied(), &adj) {
+            group.sort_unstable();
             let first = group[0];
             let recursive = group.len() > 1
                 || recursive_contracts.contains(first)
@@ -902,6 +903,9 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         out,
         "def {tag}_step (r : {tag}In → Outcome {tag}Out) (s : {tag}In) := ({tag}_body s).run r\ntheorem {tag}_fuel_mono : FuelMono (runFuel {tag}_step) :=\n  runFuel_mono_of_step_mono _ (KayoBody.mono {tag}_body)"
     );
+    if fs.len() > 1 {
+        emit_member_addresses(out, t, tag, fs);
+    }
     for f in fs {
         let (ps, vs) = signature(f, t);
         let prev = if f.decreases.is_some() { " none" } else { "" };
@@ -930,6 +934,32 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         );
     }
     out.push_str("end\n");
+}
+
+fn emit_member_addresses(out: &mut String, t: &TypeCtx, tag: &str, fs: &[&FnDecl]) {
+    for f in fs {
+        let n = &f.name;
+        if format!("kayo_{n}") != tag {
+            let _ = writeln!(
+                out,
+                "abbrev kayo_{n}In := {tag}In\nabbrev kayo_{n}Out := {tag}Out\nabbrev kayo_{n}_step := {tag}_step\ntheorem kayo_{n}_fuel_mono : FuelMono (runFuel kayo_{n}_step) := {tag}_fuel_mono"
+            );
+        }
+        let (ps, vs) = signature(f, t);
+        let (prev, prev_arg) = if f.decreases.is_some() {
+            (" (__prev : Option Int)", " __prev")
+        } else {
+            ("", "")
+        };
+        let mut r = String::from("__r");
+        while f.params.iter().any(|p| p.name == r) || f.type_params.contains(&r) {
+            r.push('\'');
+        }
+        let _ = writeln!(
+            out,
+            "theorem kayo_{n}_step_eq ({r} : {tag}In → Outcome {tag}Out){ps}{prev} :\n    kayo_{n}_step {r} (.call_{n}{vs}{prev_arg}) =\n      KayoProg.run (do let v ← __kayo_body_{n}{vs}{prev_arg}; pure (.ret_{n} v)) {r} := rfl"
+        );
+    }
 }
 
 fn worker_signature(f: &FnDecl) -> (String, &'static str, &'static str) {
