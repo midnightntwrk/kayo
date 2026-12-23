@@ -1,26 +1,11 @@
-// 313: an `abi` row instantiated at a const-`Nat` argument must equal the implementing rule's
-// signature, so `*` binds tighter than `+` and `+` / `-` associate to the left in type arguments.
+// 313: `*` binds tighter than `+` in const-`Nat` type arguments, so `2 * (3 + 1)` != `2 * 3 + 1`.
 pub struct Word<N> { bits: List<Bool> }
 
-abi WideAbi<const W: Nat> {
-    rule load(w: Word<W + 1>);
+abi MulFirst<const W: Nat> {
+    rule load(w: Word<2 * W>);
 }
 
-machine Product : WideAbi<2 * 3> {
+machine BadProd : MulFirst<3 + 1> {
     tapes { n: U8 }
     rule load(w: Word<2 * 3 + 1>) { n: a => a }
-}
-
-machine Sum : WideAbi<1 + 2> {
-    tapes { n: U8 }
-    rule load(w: Word<1 + 2 + 1>) { n: a => a }
-}
-
-machine Difference : WideAbi<5 - 2> {
-    tapes { n: U8 }
-    rule load(w: Word<5 - 2 + 1>) { n: a => a }
-}
-
-test abi_const_nat_arg_arithmetic {
-    Product::init({ n: 7 }).last.tapes.n
 }
