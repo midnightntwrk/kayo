@@ -310,11 +310,56 @@ pub enum TypeExpr {
 /// so structural equality coincides with equality of linear forms
 /// (`N + 0 == N`, `(N + 1) - 1 == N`, `(N + 2) + (M - 2) == M + N`).
 /// Arithmetic is checked; an `i64` overflow yields `None` rather than wrapping.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+///
+/// Normalization erases how the form was written, so [`Self::differences`] keeps every
+/// subtraction whose result may be negative, such as `N - 1` in `N - 1 + 1`.
+/// The differences are an obligation of the checker, not a part of the value:
+/// equality, order, hashing and serialization ignore them.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(from = "ConstNatExprRepr")]
 pub struct ConstNatExpr {
     constant: i64,
     terms: BTreeMap<String, i64>,
+    #[serde(skip)]
+    differences: Vec<Self>,
+}
+
+impl std::fmt::Debug for ConstNatExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("ConstNatExpr");
+        out.field("constant", &self.constant).field("terms", &self.terms);
+        if !self.differences.is_empty() {
+            out.field("differences", &self.differences);
+        }
+        out.finish()
+    }
+}
+
+impl PartialEq for ConstNatExpr {
+    fn eq(&self, other: &Self) -> bool {
+        self.constant == other.constant && self.terms == other.terms
+    }
+}
+
+impl Eq for ConstNatExpr {}
+
+impl PartialOrd for ConstNatExpr {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ConstNatExpr {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.constant, &self.terms).cmp(&(other.constant, &other.terms))
+    }
+}
+
+impl std::hash::Hash for ConstNatExpr {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.constant.hash(state);
+        self.terms.hash(state);
+    }
 }
 
 /// Unnormalized serde representation of [`ConstNatExpr`]; normalized on deserialization.
@@ -336,7 +381,11 @@ impl ConstNatExpr {
     #[must_use]
     pub fn from_parts(constant: i64, mut terms: BTreeMap<String, i64>) -> Self {
         terms.retain(|_, coeff| *coeff != 0);
-        Self { constant, terms }
+        Self {
+            constant,
+            terms,
+            differences: Vec::new(),
+        }
     }
 
     /// Literal `n`; `None` when `n` exceeds `i64::MAX`.
@@ -346,6 +395,7 @@ impl ConstNatExpr {
         Some(Self {
             constant,
             terms: BTreeMap::new(),
+            differences: Vec::new(),
         })
     }
 
@@ -355,6 +405,7 @@ impl ConstNatExpr {
         Self {
             constant: 0,
             terms: BTreeMap::from([(name, 1)]),
+            differences: Vec::new(),
         }
     }
 
@@ -370,6 +421,28 @@ impl ConstNatExpr {
         &self.terms
     }
 
+    /// Subtractions in the written expression whose result may be negative, innermost first.
+    #[must_use]
+    pub fn differences(&self) -> &[Self] {
+        &self.differences
+    }
+
+    /// `true` when the form is non-negative for every value of its parameters.
+    #[must_use]
+    pub fn is_non_negative(&self) -> bool {
+        self.constant >= 0 && self.terms.values().all(|coeff| *coeff >= 0)
+    }
+
+    /// The first part of the expression that may be negative: one of [`Self::differences`], or the
+    /// expression itself.
+    #[must_use]
+    pub fn possibly_negative(&self) -> Option<&Self> {
+        self.differences
+            .iter()
+            .chain([self])
+            .find(|e| !e.is_non_negative())
+    }
+
     /// `self + other`; `None` on `i64` overflow.
     #[must_use]
     pub fn add(&self, other: &Self) -> Option<Self> {
@@ -379,7 +452,12 @@ impl ConstNatExpr {
     /// `self - other`; `None` on `i64` overflow.
     #[must_use]
     pub fn sub(&self, other: &Self) -> Option<Self> {
-        self.combine(other, -1)
+        let mut out = self.combine(other, -1)?;
+        if !out.is_non_negative() {
+            out.differences
+                .push(Self::from_parts(out.constant, out.terms.clone()));
+        }
+        Some(out)
     }
 
     /// `k * self`; `None` on `i64` overflow.
@@ -390,7 +468,10 @@ impl ConstNatExpr {
         for (name, coeff) in &self.terms {
             terms.insert(name.clone(), coeff.checked_mul(k)?);
         }
-        Some(Self::from_parts(constant, terms))
+        Some(Self {
+            differences: self.differences.clone(),
+            ..Self::from_parts(constant, terms)
+        })
     }
 
     fn combine(&self, other: &Self, sign: i64) -> Option<Self> {
@@ -403,7 +484,10 @@ impl ConstNatExpr {
             let slot = terms.entry(name.clone()).or_insert(0);
             *slot = slot.checked_add(delta)?;
         }
-        Some(Self::from_parts(constant, terms))
+        Some(Self {
+            differences: [self.differences.as_slice(), &other.differences].concat(),
+            ..Self::from_parts(constant, terms)
+        })
     }
 
     /// Evaluates under `env`; `None` when a parameter is unbound,
@@ -437,8 +521,22 @@ impl ConstNatExpr {
     /// `lookup(name)` returns `Some(e)` is replaced by `coeff·e`; other terms are kept.
     /// `None` when a constant or coefficient of the result does not fit `i64`; the order of the
     /// terms never matters.
+    ///
+    /// A difference that is non-negative after the substitution is dropped; the differences of the
+    /// replacements are kept.
     #[must_use]
     pub fn subst(&self, mut lookup: impl FnMut(&str) -> Option<Self>) -> Option<Self> {
+        let mut out = self.subst_form(&mut lookup)?;
+        for d in &self.differences {
+            let d = d.subst_form(&mut lookup)?;
+            if !d.is_non_negative() {
+                out.differences.push(Self::from_parts(d.constant, d.terms));
+            }
+        }
+        Some(out)
+    }
+
+    fn subst_form(&self, lookup: &mut dyn FnMut(&str) -> Option<Self>) -> Option<Self> {
         let int = |n: i64| KayoInt::from_i128(n.into());
         let narrow = |n: KayoInt| match n {
             KayoInt::Small(n) => i64::try_from(n).ok(),
@@ -446,6 +544,7 @@ impl ConstNatExpr {
         };
         let mut constant = int(self.constant);
         let mut terms: BTreeMap<String, KayoInt> = BTreeMap::new();
+        let mut differences = Vec::new();
         for (name, coeff) in &self.terms {
             let replacement = lookup(name).unwrap_or_else(|| Self::var(name.clone()));
             constant = constant + int(*coeff) * int(replacement.constant);
@@ -453,12 +552,16 @@ impl ConstNatExpr {
                 let slot = terms.entry(v).or_default();
                 *slot = std::mem::take(slot) + int(*coeff) * int(c);
             }
+            differences.extend(replacement.differences);
         }
         let terms = terms
             .into_iter()
             .map(|(v, c)| Some((v, narrow(c)?)))
             .collect::<Option<_>>()?;
-        Some(Self::from_parts(narrow(constant)?, terms))
+        Some(Self {
+            differences,
+            ..Self::from_parts(narrow(constant)?, terms)
+        })
     }
 
     /// `true` when the expression mentions no const parameter.
@@ -471,6 +574,14 @@ impl ConstNatExpr {
     /// `None` on `i64` overflow while merging.
     #[must_use]
     pub fn rename_vars(&self, mut rename: impl FnMut(&str) -> String) -> Option<Self> {
+        let mut out = self.rename_form(&mut rename)?;
+        for d in &self.differences {
+            out.differences.push(d.rename_form(&mut rename)?);
+        }
+        Some(out)
+    }
+
+    fn rename_form(&self, rename: &mut dyn FnMut(&str) -> String) -> Option<Self> {
         let mut terms: BTreeMap<String, i64> = BTreeMap::new();
         for (name, coeff) in &self.terms {
             let slot = terms.entry(rename(name)).or_insert(0);
@@ -482,34 +593,46 @@ impl ConstNatExpr {
 
 impl std::fmt::Display for ConstNatExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut first = true;
-        for (name, coeff) in &self.terms {
-            let magnitude = coeff.unsigned_abs();
-            if first {
-                if *coeff < 0 {
-                    f.write_str("-")?;
-                }
-            } else if *coeff < 0 {
-                f.write_str(" - ")?;
-            } else {
-                f.write_str(" + ")?;
-            }
-            if magnitude == 1 {
-                f.write_str(name)?;
-            } else {
-                write!(f, "{magnitude} * {name}")?;
-            }
-            first = false;
-        }
-        if first {
-            write!(f, "{}", self.constant)
-        } else if self.constant > 0 {
-            write!(f, " + {}", self.constant)
-        } else if self.constant < 0 {
-            write!(f, " - {}", self.constant.unsigned_abs())
+        fmt_linear(
+            f,
+            &self.constant.into(),
+            self.terms.iter().map(|(name, c)| (name, (*c).into())),
+        )
+    }
+}
+
+/// Writes `constant + Σ coeff·name` with the terms first.
+pub(crate) fn fmt_linear(
+    f: &mut std::fmt::Formatter<'_>,
+    constant: &KayoInt,
+    terms: impl Iterator<Item = (impl std::fmt::Display, KayoInt)>,
+) -> std::fmt::Result {
+    let zero = KayoInt::default();
+    let magnitude = |n: &KayoInt| if *n < zero { -n.clone() } else { n.clone() };
+    let mut first = true;
+    for (name, coeff) in terms {
+        f.write_str(match (first, coeff < zero) {
+            (true, false) => "",
+            (true, true) => "-",
+            (false, false) => " + ",
+            (false, true) => " - ",
+        })?;
+        let m = magnitude(&coeff);
+        if m == KayoInt::from(1_i64) {
+            write!(f, "{name}")?;
         } else {
-            Ok(())
+            write!(f, "{m} * {name}")?;
         }
+        first = false;
+    }
+    if first {
+        write!(f, "{constant}")
+    } else if *constant > zero {
+        write!(f, " + {constant}")
+    } else if *constant < zero {
+        write!(f, " - {}", magnitude(constant))
+    } else {
+        Ok(())
     }
 }
 
@@ -3725,6 +3848,38 @@ mod const_nat_tests {
         );
         assert_eq!(sum.subst(|_| Some(lit(i64::MAX.unsigned_abs()))), Some(lit(7)));
         assert_eq!(sum.subst(|_| Some(var("X").scale(i64::MAX).expect("ok"))), Some(lit(7)));
+    }
+
+    #[test]
+    fn differences_record_every_possibly_negative_subtraction() {
+        let (n, one) = (var("N"), lit(1));
+        let back = n.sub(&one).and_then(|e| e.add(&one)).expect("ok");
+        assert_eq!(back, n);
+        assert_eq!(back.cmp(&n), std::cmp::Ordering::Equal);
+        assert_eq!(std::collections::HashSet::from([back.clone(), n.clone()]).len(), 1);
+        assert_eq!(back.differences(), [n.sub(&one).expect("ok")]);
+        assert_eq!(back.possibly_negative().expect("N - 1").to_string(), "N - 1");
+        for ok in [
+            n.add(&one).and_then(|e| e.sub(&one)),
+            n.scale(3).and_then(|e| e.sub(&n.scale(2)?)),
+            lit(5).sub(&lit(5)),
+        ] {
+            assert_eq!(ok.expect("ok").possibly_negative(), None);
+        }
+        for bad in [lit(5).sub(&var("W")), lit(0).sub(&one), var("A").sub(&var("B"))] {
+            let bad = bad.expect("ok");
+            assert_eq!(bad.possibly_negative(), Some(&bad));
+        }
+        for kept in [
+            back.scale(0),
+            lit(7).sub(&back.scale(0).expect("ok")),
+            back.rename_vars(|v| format!("{v}2")),
+            n.subst(|_| Some(back.clone())),
+            back.subst(|_| Some(lit(0))),
+        ] {
+            assert!(kept.expect("ok").possibly_negative().is_some());
+        }
+        assert_eq!(back.subst(|_| Some(lit(1))).expect("ok").differences(), []);
     }
 
     #[test]

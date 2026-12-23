@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
 //! Types attached to nodes of an immutable, resolved program.
 
-use super::ast::{Expr, Pat, Program, TypeExpr};
+use super::ast::{ConstNatExpr, Expr, Pat, Program, TypeExpr, fmt_linear};
 use super::core_ir::{FloatWidth, IntWidth};
 use super::resolve::{Declarations, NameTable};
 use super::usefulness::{EnumSigs, analyze_typed_pats};
 use super::{LangError, Span};
+use kayo_native_rt::KayoInt;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -34,6 +35,220 @@ impl Hasher for NodeIdHasher {
 }
 
 pub(crate) type NodeMap<V> = HashMap<NodeId, V, BuildHasherDefault<NodeIdHasher>>;
+
+/// Name with a coefficient in a [`NatTerm`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NatAtom {
+    /// Universally quantified source parameter.
+    Param(String),
+    /// Unification variable, numbered like [`Ty::Var`].
+    Var(usize),
+    /// A type that was supplied where a const `Nat` is needed. The checker refuses it.
+    Type(String),
+}
+
+impl std::fmt::Display for NatAtom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Param(n) | Self::Type(n) => f.write_str(n),
+            Self::Var(i) => write!(f, "?{i}"),
+        }
+    }
+}
+
+/// Linear const-`Nat` form `constant + Σ coeff·atom` without zero coefficients, so equal forms are
+/// structurally equal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NatTerm {
+    constant: KayoInt,
+    terms: BTreeMap<NatAtom, KayoInt>,
+}
+
+/// Consequence of requiring a [`NatTerm`] to be zero.
+pub(crate) enum NatSolution {
+    Holds,
+    Fails,
+    /// The equation is equivalent to this binding.
+    Bind(usize, NatTerm),
+    /// Several variables are free and none has a non-negative form in the others.
+    Open,
+}
+
+impl NatTerm {
+    fn atom(a: NatAtom) -> Self {
+        Self {
+            constant: KayoInt::default(),
+            terms: BTreeMap::from([(a, KayoInt::from(1_i64))]),
+        }
+    }
+
+    /// The form of `t` as an index: itself, a lone parameter, or a lone variable.
+    pub(crate) fn from_ty(t: &Ty) -> Option<Self> {
+        match t {
+            Ty::Nat(n) => Some(n.clone()),
+            Ty::Param(p) => Some(Self::atom(NatAtom::Param(p.clone()))),
+            Ty::Var(i) => Some(Self::atom(NatAtom::Var(*i))),
+            _ => None,
+        }
+    }
+
+    fn index(t: &Ty) -> Self {
+        Self::from_ty(t).unwrap_or_else(|| Self::atom(NatAtom::Type(format!("{t:?}"))))
+    }
+
+    /// Replaces every parameter of `e` for which `lookup` returns a type. The replacement is
+    /// simultaneous, so a parameter inside a replacement is never replaced again.
+    pub(crate) fn from_expr<'t>(
+        e: &ConstNatExpr,
+        mut lookup: impl FnMut(&str) -> Option<&'t Ty>,
+    ) -> Self {
+        let mut out = Self {
+            constant: e.constant().into(),
+            terms: BTreeMap::new(),
+        };
+        for (name, coeff) in e.terms() {
+            let value = lookup(name)
+                .map_or_else(|| Self::atom(NatAtom::Param(name.clone())), Self::index);
+            out.add_scaled(&(*coeff).into(), &value);
+        }
+        out
+    }
+
+    /// Replaces every variable for which `lookup` returns a type.
+    pub(crate) fn resolve(&self, mut lookup: impl FnMut(usize) -> Option<Ty>) -> Self {
+        let mut out = Self {
+            constant: self.constant.clone(),
+            terms: BTreeMap::new(),
+        };
+        for (atom, coeff) in &self.terms {
+            let bound = match atom {
+                NatAtom::Var(i) => lookup(*i),
+                NatAtom::Param(_) | NatAtom::Type(_) => None,
+            };
+            let value = bound.map_or_else(|| Self::atom(atom.clone()), |t| Self::index(&t));
+            out.add_scaled(coeff, &value);
+        }
+        out
+    }
+
+    fn add_scaled(&mut self, k: &KayoInt, other: &Self) {
+        self.constant = self.constant.clone() + k.clone() * other.constant.clone();
+        for (atom, coeff) in &other.terms {
+            let slot = self.terms.entry(atom.clone()).or_default();
+            *slot = std::mem::take(slot) + k.clone() * coeff.clone();
+        }
+        self.terms.retain(|_, c| *c != KayoInt::default());
+    }
+
+    pub(crate) fn minus(&self, other: &Self) -> Self {
+        let mut out = self.clone();
+        out.add_scaled(&KayoInt::from(-1_i64), other);
+        out
+    }
+
+    pub(crate) fn vars(&self) -> impl Iterator<Item = usize> {
+        self.terms.keys().filter_map(|a| match a {
+            NatAtom::Var(i) => Some(*i),
+            NatAtom::Param(_) | NatAtom::Type(_) => None,
+        })
+    }
+
+    /// The first type supplied where a const `Nat` is needed.
+    pub(crate) fn ill_kinded(&self) -> Option<&str> {
+        self.terms.keys().find_map(|a| match a {
+            NatAtom::Type(t) => Some(t.as_str()),
+            NatAtom::Param(_) | NatAtom::Var(_) => None,
+        })
+    }
+
+    /// `true` when the constant and every coefficient lie in `0..=i64::MAX`.
+    pub(crate) fn in_range(&self) -> bool {
+        [&self.constant]
+            .into_iter()
+            .chain(self.terms.values())
+            .all(|n| !n.negative() && i64::try_from(n.clone()).is_ok())
+    }
+
+    fn div_exact(&self, d: &KayoInt) -> Option<Self> {
+        let zero = KayoInt::default();
+        let div = |n: &KayoInt| {
+            (n.clone().trunc_rem(d.clone())? == zero).then(|| n.clone().trunc_div(d.clone()))?
+        };
+        Some(Self {
+            constant: div(&self.constant)?,
+            terms: self
+                .terms
+                .iter()
+                .map(|(a, c)| Some((a.clone(), div(c)?)))
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    /// Solves `self = 0`. A variable is bound only to a form that is non-negative for every value
+    /// of its atoms.
+    pub(crate) fn solve(&self) -> NatSolution {
+        if self.vars().next().is_none() {
+            return if *self == Self::default() {
+                NatSolution::Holds
+            } else {
+                NatSolution::Fails
+            };
+        }
+        for v in self.vars() {
+            let mut rest = self.clone();
+            let Some(coeff) = rest.terms.remove(&NatAtom::Var(v)) else {
+                continue;
+            };
+            if let Some(value) = rest.div_exact(&-coeff)
+                && !value.constant.negative()
+                && value.terms.values().all(|c| !c.negative())
+            {
+                return NatSolution::Bind(v, value);
+            }
+        }
+        if self.vars().nth(1).is_none() {
+            NatSolution::Fails
+        } else {
+            NatSolution::Open
+        }
+    }
+
+    /// The type-argument form; a lone atom is the parameter or variable itself.
+    pub(crate) fn into_ty(self) -> Ty {
+        if self.constant == KayoInt::default()
+            && self.terms.len() == 1
+            && let Some((atom, coeff)) = self.terms.first_key_value()
+            && *coeff == KayoInt::from(1_i64)
+        {
+            match atom {
+                NatAtom::Param(p) => return Ty::Param(p.clone()),
+                NatAtom::Var(i) => return Ty::Var(*i),
+                NatAtom::Type(_) => {}
+            }
+        }
+        Ty::Nat(self)
+    }
+
+    /// `None` when a variable is unsolved, an atom is a type, or a number exceeds `i64`.
+    pub(crate) fn to_expr(&self) -> Option<ConstNatExpr> {
+        let terms = self
+            .terms
+            .iter()
+            .map(|(a, c)| match a {
+                NatAtom::Param(p) => Some((p.clone(), i64::try_from(c.clone()).ok()?)),
+                NatAtom::Var(_) | NatAtom::Type(_) => None,
+            })
+            .collect::<Option<_>>()?;
+        let constant = i64::try_from(self.constant.clone()).ok()?;
+        Some(ConstNatExpr::from_parts(constant, terms))
+    }
+}
+
+impl std::fmt::Display for NatTerm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt_linear(f, &self.constant, self.terms.iter().map(|(a, c)| (a, c.clone())))
+    }
+}
 
 /// A tuple has exactly one entry per source element, including nested tuples.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +303,9 @@ pub enum Ty {
     Discarded,
     /// Universally quantified source parameter.
     Param(String),
+    /// Const-`Nat` index that is not a lone parameter or variable.
+    /// Those are [`Ty::Param`] and [`Ty::Var`], so that every index has one representation.
+    Nat(NatTerm),
     /// An unconstrained component, e.g. the element of an empty list.
     Var(usize),
 }
@@ -118,6 +336,7 @@ impl Ty {
             | Self::Step(_)
             | Self::Tapes(_)
             | Self::Param(_)
+            | Self::Nat(_)
             | Self::Var(_) => {}
         }
     }
@@ -160,6 +379,7 @@ impl Ty {
                 T::Named(n.clone(), ts.iter().map(Self::surface).collect())
             }
             Self::Machine(n) | Self::Effect(n) | Self::Param(n) => named(n),
+            Self::Nat(n) => n.to_expr().map_or_else(|| named(""), T::ConstNat),
             Self::Trace(n) => T::Trace(Box::new(named(n))),
             Self::Step(n) => T::Named("#step".into(), vec![named(n)]),
             Self::Tapes(n) => T::Named("#tapes".into(), vec![named(n)]),
@@ -244,7 +464,7 @@ pub struct TypedProgram<'a> {
     pub(crate) resources: BTreeMap<String, super::ast::Linearity>,
     pub(crate) decls: Declarations<'a>,
     pub(crate) matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
-    /// The first closed const-`Nat` argument without a value in range.
+    /// The first const-`Nat` argument that is out of range or may be negative.
     pub(crate) out_of_range: Option<LangError>,
 }
 impl TypedProgram<'_> {
