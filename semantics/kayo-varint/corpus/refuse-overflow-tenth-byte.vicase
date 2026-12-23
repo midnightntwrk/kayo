@@ -1,0 +1,2 @@
+// Overflow: 10th byte is 0x02 (exceeds 2^64 - 1).
+decode "ff ff ff ff ff ff ff ff ff 02"

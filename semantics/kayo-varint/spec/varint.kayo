@@ -1,0 +1,169 @@
+// Canonical unsigned LEB128 (`U64`) wire codec with EverParse-style strict refusal
+// of overlong/non-canonical encodings, truncated streams, 64-bit overflows, and trailing bytes.
+
+pub fn varint_hex_nibble(b: U8) -> Option<U8> {
+    if b >= 48 && b <= 57 {
+        Option::Some(b - 48)
+    } else if b >= 65 && b <= 70 {
+        Option::Some(b - 55)
+    } else if b >= 97 && b <= 102 {
+        Option::Some(b - 87)
+    } else {
+        Option::None
+    }
+}
+
+pub fn varint_nibble_hex(n: U8) -> Str {
+    match n {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "a",
+        11 => "b",
+        12 => "c",
+        13 => "d",
+        14 => "e",
+        _ => "f",
+    }
+}
+
+partial fn varint_parse_hex_loop(s: Str, idx: U64, len: U64, acc: List<U8>) -> Result<List<U8>, Str> {
+    if idx >= len {
+        Result::Ok(acc)
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::None => Result::Err("invalid-hex"),
+            Option::Some(b0) => if b0 == 32 || b0 == 95 {
+                varint_parse_hex_loop(s, idx + 1, len, acc)
+            } else {
+                match Str::byte_at(s, idx + 1) {
+                    Option::None => Result::Err("invalid-hex"),
+                    Option::Some(b1) => match varint_hex_nibble(b0) {
+                        Option::None => Result::Err("invalid-hex"),
+                        Option::Some(hi) => match varint_hex_nibble(b1) {
+                            Option::None => Result::Err("invalid-hex"),
+                            Option::Some(lo) => varint_parse_hex_loop(s, idx + 2, len, List::push(acc, hi * 16 + lo)),
+                        },
+                    },
+                }
+            },
+        }
+    }
+}
+
+pub fn varint_parse_hex(s: Str) -> Result<List<U8>, Str> {
+    varint_parse_hex_loop(s, 0, Str::len(s), [])
+}
+
+pub fn varint_format_hex(bs: List<U8>) -> Str {
+    match bs {
+        [] => "",
+        [b, rest @ ..] => varint_nibble_hex(b / 16) ++ varint_nibble_hex(b % 16) ++ varint_format_hex(rest),
+    }
+}
+
+partial fn varint_parse_u64_loop(s: Str, idx: U64, len: U64, acc: U64) -> Result<U64, Str> {
+    if idx >= len {
+        Result::Ok(acc)
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::None => Result::Err("invalid-number"),
+            Option::Some(b) => if b < 48 || b > 57 {
+                Result::Err("invalid-number")
+            } else {
+                let digit = U8::to_u64(b - 48);
+                if acc > 1844674407370955161 || (acc == 1844674407370955161 && digit > 5) {
+                    Result::Err("overflow")
+                } else {
+                    varint_parse_u64_loop(s, idx + 1, len, acc * 10 + digit)
+                }
+            },
+        }
+    }
+}
+
+pub fn varint_parse_u64(s: Str) -> Result<U64, Str> {
+    let len = Str::len(s);
+    if len == 0 {
+        Result::Err("invalid-number")
+    } else {
+        varint_parse_u64_loop(s, 0, len, 0)
+    }
+}
+
+partial fn varint_encode_loop(v: U64, acc: List<U8>) -> List<U8> {
+    let low = U64::to_u8(v % 128);
+    let next = v / 128;
+    if next == 0 {
+        List::push(acc, low)
+    } else {
+        varint_encode_loop(next, List::push(acc, low + 128))
+    }
+}
+
+pub fn varint_encode_u64(v: U64) -> List<U8> {
+    varint_encode_loop(v, [])
+}
+
+pub fn varint_is_continuation(b: U8) -> Bool {
+    b >= 128
+}
+
+pub fn varint_payload(b: U8) -> U8 {
+    if b >= 128 {
+        b - 128
+    } else {
+        b
+    }
+}
+
+fn varint_decode_loop(bs: List<U8>, acc: U64, step: U64, mul: U64) -> Result<(U64, U64), Str> {
+    match bs {
+        [] => Result::Err("truncated"),
+        [b, rest @ ..] => if step == 9 {
+            if b == 0 {
+                Result::Err("non-canonical")
+            } else if b > 1 {
+                Result::Err("overflow")
+            } else {
+                Result::Ok((acc + 9223372036854775808, 10))
+            }
+        } else if !varint_is_continuation(b) {
+            if step > 0 && b == 0 {
+                Result::Err("non-canonical")
+            } else {
+                Result::Ok((acc + U8::to_u64(b) * mul, step + 1))
+            }
+        } else {
+            let payload = varint_payload(b);
+            let next_acc = acc + U8::to_u64(payload) * mul;
+            let next_mul = if step == 8 {
+                9223372036854775808
+            } else {
+                mul * 128
+            };
+            varint_decode_loop(rest, next_acc, step + 1, next_mul)
+        },
+    }
+}
+
+pub fn varint_decode_prefix(bs: List<U8>) -> Result<(U64, U64), Str> {
+    varint_decode_loop(bs, 0, 0, 1)
+}
+
+pub fn varint_decode_exact(bs: List<U8>) -> Result<U64, Str> {
+    let total_len = List::len(bs);
+    let (val, consumed) = varint_decode_prefix(bs)?;
+    if consumed != total_len {
+        Result::Err("trailing-bytes")
+    } else {
+        Result::Ok(val)
+    }
+}

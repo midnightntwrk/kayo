@@ -1,0 +1,2 @@
+// EverParse non-canonical refusal: overlong 10-byte encoding whose 10th byte is 0x00.
+decode "81 80 80 80 80 80 80 80 80 00"

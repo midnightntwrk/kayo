@@ -1,0 +1,6 @@
+// Prefix decoding stops after the terminating byte and reports exact bytes consumed.
+prefix "00 ff"
+prefix "7f aa bb"
+prefix "80 01 de ad"
+prefix "ac 02 00"
+prefix "ff ff ff ff ff ff ff ff ff 01 99"

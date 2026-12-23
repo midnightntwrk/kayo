@@ -1,0 +1,2 @@
+// EverParse non-canonical refusal: overlong zero `0x80 0x00`.
+decode "80 00"

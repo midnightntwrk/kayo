@@ -1,0 +1,10 @@
+pub enum VarintStmt {
+    Decode(Str),
+    Prefix(Str),
+    Encode(Str),
+    Roundtrip(Str),
+}
+
+pub enum VarintDoc {
+    Doc(List<VarintStmt>),
+}

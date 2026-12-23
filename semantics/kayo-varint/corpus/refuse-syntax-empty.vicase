@@ -1,0 +1,1 @@
+// Empty document must be refused by `VarintStmt+` (kills EBNF widening to `VarintStmt*`).

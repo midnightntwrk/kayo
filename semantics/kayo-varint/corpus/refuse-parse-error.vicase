@@ -1,0 +1,2 @@
+// Malformed test statement refused cleanly at parse time.
+bad syntax

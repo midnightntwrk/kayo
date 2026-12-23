@@ -1,0 +1,25 @@
+import ast::{VarintDoc, VarintStmt};
+
+tokens VarintLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Quoted: Str = "\"(?:[^\"\\\\\r\n]|\\\\.)*\"",
+    Digits: Str = "[0-9]+",
+}
+
+pub grammar VarintCase: VarintLex <-> VarintDoc {
+    VarintDoc {
+        ss:VarintStmt+ <-> VarintDoc::Doc(ss);
+    }
+
+    VarintStmt {
+        "decode" Quoted(hex) <-> VarintStmt::Decode(hex);
+        "prefix" Quoted(hex) <-> VarintStmt::Prefix(hex);
+        "encode" Digits(num) <-> VarintStmt::Encode(num);
+        "roundtrip" Digits(num) <-> VarintStmt::Roundtrip(num);
+    }
+
+    format {
+        line VarintDoc::Doc.ss;
+    }
+}

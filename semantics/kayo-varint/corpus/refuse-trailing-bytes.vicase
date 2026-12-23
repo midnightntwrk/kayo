@@ -1,0 +1,2 @@
+// Exact decode refuses trailing bytes after a valid single-byte varint.
+decode "05 00"

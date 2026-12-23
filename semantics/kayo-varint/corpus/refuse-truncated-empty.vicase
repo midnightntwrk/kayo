@@ -1,0 +1,2 @@
+// Truncated varint: empty byte stream.
+decode ""
