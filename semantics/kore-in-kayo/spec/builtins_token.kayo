@@ -377,8 +377,8 @@ law trail_join_is_injective: forall x: Int, y: Int, b: Int, c: Int. trail(b) && 
 
 law surrogate_pair_round_trips: forall c: Int. c >= 65536 && c <= 1114111 ==> pair_first(c) >= 55296 && pair_first(c) <= 56319 && pair_second(c) >= 56320 && pair_second(c) <= 57343 && pair_code(pair_first(c), pair_second(c)) == c;
 
-law surrogate_pair_reads_a_supplementary_scalar: forall u: Int, v: Int. u >= 55296 && u <= 56319 && v >= 56320 && v <= 57343 ==> pair_code(u, v) >= 65536 && scalar_value(pair_code(u, v)) && pair_first(pair_code(u, v)) == u && pair_second(pair_code(u, v)) == v;
+law surrogate_pair_reads_a_supplementary_scalar: forall u: Int, v: Int. u >= 55296 && u <= 56319 && v >= 56320 && v <= 57343 ==> pair_code(u, v) >= 65536 && pair_code(u, v) <= 1114111 && pair_first(pair_code(u, v)) == u && pair_second(pair_code(u, v)) == v;
 
-law surrogate_halves_are_no_scalar_values: forall c: Int. c >= 65536 && c <= 1114111 ==> !scalar_value(pair_first(c)) && !scalar_value(pair_second(c));
+law scalar_value_is_exact: forall c: Int. scalar_value(c) == (c >= 0 && c <= 1114111 && (c < 55296 || c > 57343));
 
-law variable_letter_is_an_unaccented_letter_or_underscore: forall c: Int. word_letter(c) ==> c >= 65 && c <= 122 && !trail(c) && (word_letter(c + 32) || c >= 91);
+law variable_letter_is_an_unaccented_letter_or_underscore: forall c: Int. word_letter(c) == ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95);

@@ -528,7 +528,7 @@ pub fn json_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: List<Ko
 
 law json_class_join_is_the_worse_class: forall a: Int, b: Int. class_join(a, b) >= a && class_join(a, b) >= b && (class_join(a, b) == a || class_join(a, b) == b) && class_join(a, b) == class_join(b, a);
 
-law json_blank_starts_no_token: forall c: Int. !(blank(c) && (hex_digit(c) || simple_escape(c) || c == 45 || c == 34));
+law json_blank_is_ascii_whitespace: forall c: Int. blank(c) == (c == 9 || c == 10 || c == 13 || c == 32);
 
 law json_class_join_is_a_semilattice: forall a: Int, b: Int, c: Int. class_join(a, class_join(b, c)) == class_join(class_join(a, b), c) && (class_join(a, b) == b) == (a <= b);
 

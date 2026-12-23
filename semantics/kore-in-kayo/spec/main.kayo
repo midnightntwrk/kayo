@@ -133,7 +133,7 @@ law to_nat_clamps_at_zero: forall a: Int. to_nat(a) >= 0 && to_nat(a) >= a && (t
 
 law mint_signed_reading_is_negative_exactly_above_half: forall x: Int, h: Int. h > 0 && x >= 0 && x < 2 * h ==> (mint_signed_of(x, h) < 0) == (x >= h) && (mint_signed_of(x, h) == x || mint_signed_of(x, h) == x - 2 * h);
 
-law json_digit_is_a_hex_digit_and_no_blank: forall c: Int. digit(c) ==> hex_digit(c) && !blank(c);
+law json_digit_is_decimal_ascii: forall c: Int. digit(c) == (c >= 48 && c <= 57);
 
 law rangemap_cut_never_widens: forall lo: Int, hi: Int, i: Int, j: Int. int_min(hi, i) <= hi && int_min(hi, i) <= i && int_max(lo, j) >= lo && int_max(lo, j) >= j;
 

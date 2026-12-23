@@ -182,13 +182,7 @@ pub fn reading_of(rs: Map<Str, Str>, key: Str) -> Option<Str> {
     Map::get(rs, key)
 }
 
-law alternatives_are_admissible: forall p: Bool, n: Bool. value_allowed(true, p, n);
-
-law fixed_parameter_admits_only_alternatives: forall n: Bool. !value_allowed(false, false, n);
-
-law policy_name_is_admissible: forall a: Bool. value_allowed(a, true, true);
-
-law foreign_value_is_inadmissible: forall p: Bool. !value_allowed(false, p, false);
+law value_allowed_is_exact: forall a: Bool, p: Bool, n: Bool. value_allowed(a, p, n) == (a || (p && n));
 
 law explicit_reading_wins: forall m: Bool, h: Bool. reading_source(m, true, h) == SOURCE_GIVEN;
 

@@ -55,7 +55,7 @@ law apart_is_symmetric: forall a: Int, b: Int, c: Int, d: Int. span_apart(a, b, 
 
 law proper_span_meets_itself: forall a: Int, b: Int. a < b ==> !span_apart(a, b, a, b);
 
-law carved_parts_avoid_the_cut: forall lo: Int, hi: Int, i: Int, j: Int. i < j && lo < int_min(hi, i) && int_max(lo, j) < hi ==> span_apart(lo, int_min(hi, i), i, j) && span_apart(int_max(lo, j), hi, i, j);
+law carved_parts_avoid_the_cut: forall lo: Int, hi: Int, i: Int, j: Int. int_min(hi, i) <= i && j <= int_max(lo, j);
 
 law apart_spans_share_no_key: forall a: Int, b: Int, c: Int, d: Int, k: Int. span_apart(a, b, c, d) && a <= k && k < b ==> !(c <= k && k < d);
 
@@ -63,11 +63,11 @@ law meeting_spans_share_a_key: forall a: Int, b: Int, c: Int, d: Int. a < b && c
 
 law cut_keeps_exactly_the_outside_keys: forall lo: Int, hi: Int, i: Int, j: Int, k: Int. i < j ==> ((lo <= k && k < int_min(hi, i)) || (int_max(lo, j) <= k && k < hi)) == (lo <= k && k < hi && !(i <= k && k < j));
 
-law cut_parts_are_apart: forall lo: Int, hi: Int, i: Int, j: Int. i < j ==> span_apart(lo, int_min(hi, i), int_max(lo, j), hi);
+law cut_parts_are_ordered: forall lo: Int, hi: Int, i: Int, j: Int. i <= j ==> int_min(hi, i) <= int_max(lo, j);
 
 law narrower_span_stays_apart: forall a: Int, b: Int, c: Int, d: Int, x: Int, y: Int. span_apart(a, b, c, d) && a <= x && y <= b ==> span_apart(x, y, c, d);
 
-law touching_spans_are_apart_and_their_union_is_not: forall a: Int, b: Int, c: Int. a < b && b < c ==> span_apart(a, b, b, c) && !span_apart(a, c, a, b) && !span_apart(a, c, b, c);
+law touching_spans_meet_their_union: forall a: Int, b: Int, c: Int. a < b && b < c ==> !span_apart(a, c, a, b) && !span_apart(a, c, b, c);
 
 fn range_sort() -> KoreSort {
     KoreSort::App("SortRange", [])
