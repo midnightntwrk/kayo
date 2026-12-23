@@ -614,6 +614,12 @@ pub struct HillclimbArgs {
     /// Maximum gaps listed by `--next`.
     #[arg(long, default_value_t = 15)]
     pub next_limit: usize,
+    /// Report the corpus cases that no obligation needs; never modifies or deletes a file.
+    #[arg(long, conflicts_with_all = ["next", "serve"])]
+    pub prune: bool,
+    /// Restrict the prune report to a domain (default `[coverage].domain`); implies `--prune`.
+    #[arg(long, value_name = "DOMAIN", conflicts_with_all = ["next", "serve"])]
+    pub prune_domain: Option<String>,
     /// Fail on soundness violations or unmet gate requirements.
     #[arg(long)]
     pub gate: bool,
@@ -1047,6 +1053,8 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
                 no_cache: args.no_cache,
                 next: args.next,
                 next_limit: args.next_limit,
+                prune: args.prune,
+                prune_domain: args.prune_domain.as_deref(),
                 gate: args.gate,
                 no_mutations: args.no_mutations,
                 no_prove: args.no_prove,

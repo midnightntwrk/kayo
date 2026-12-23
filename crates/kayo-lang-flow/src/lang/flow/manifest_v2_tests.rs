@@ -13,7 +13,8 @@ use super::manifest_v2::{
 use super::{Domain, KayoFlowManifest, NormativeLimits, prepare_kayo_flow, source_corpus_files};
 use crate::lang::audit::review::CaseReviewStatus;
 use crate::lang::audit::{
-    AuditOptions, AuditReport, CaseKind, GapSeverity, LegCellStatus, run_audit,
+    AuditOptions, AuditReport, CaseKind, CorpusPruneReport, GapSeverity, LegCellStatus,
+    render_prune_text, run_audit,
 };
 use crate::lang::compare::CompareLeg;
 
@@ -778,4 +779,160 @@ fn a_leg_override_skips_cases_outside_its_domain() {
         "{:?}",
         report.gate_failures
     );
+}
+
+/// Three `core` cases in `[coverage].domain` and three `regression` cases outside it.
+fn prune_tree() -> TempDir {
+    let dir = tree(&[("spec.kayo", MIXED_SPEC)]);
+    for i in 0..3 {
+        write(dir.path(), &format!("core/c{i}.txt"), "core");
+        write(dir.path(), &format!("regression/r{i}.txt"), "light");
+    }
+    let domains = "[domain.tail]\ncases = [\"c2\", \"r2\"]\n";
+    load(&dir, &format!("{MIXED_MANIFEST}{domains}")).expect("load");
+    dir
+}
+
+fn prune(dir: &TempDir, domain: Option<&str>) -> Result<AuditReport, String> {
+    let opts = AuditOptions {
+        run_mutations: false,
+        run_prove: false,
+        run_fuzz: false,
+        prune: true,
+        prune_domain: domain.map(str::to_owned),
+        ..AuditOptions::default()
+    };
+    run_audit(&dir.path().join("hillclimb.toml"), &opts).map_err(|e| e.to_string())
+}
+
+fn candidates(report: &CorpusPruneReport) -> Vec<(&str, Option<&str>)> {
+    report
+        .zero_marginal_cases
+        .iter()
+        .map(|c| (c.case_id.as_str(), c.corpus.as_deref()))
+        .collect()
+}
+
+#[test]
+fn minimization_covers_only_the_coverage_domain() {
+    let dir = prune_tree();
+    let report = prune(&dir, None).expect("audit");
+    assert_eq!(report.cases.len(), 6);
+    assert!(report.cases.iter().all(|c| c.determination_kind() == CaseKind::Holds));
+    let summary = report.coverage.corpus_minimization.as_ref().expect("minimization");
+    assert_eq!(summary.total_holding_cases, 3);
+    assert_eq!(summary.minimal_spanning_cases, ["c0"]);
+    assert_eq!(summary.zero_marginal_cases, ["c1", "c2"]);
+    assert!(summary.unique_witness_cases.is_empty());
+
+    let pruned = report.prune.as_deref().expect("prune report");
+    assert_eq!(pruned.domain, "core");
+    assert_eq!(candidates(pruned), [("c1", Some("core")), ("c2", Some("core"))]);
+    assert_eq!(pruned.uncollected_evidence, ["mutations"]);
+    let text = render_prune_text(pruned);
+    let header = format!(
+        "Corpus prune report [domain=core]: spanning=1/3 cases ({} obligations) | unique_witness=0 | zero_marginal=2\n",
+        pruned.total_covered_obligations
+    );
+    assert!(text.starts_with(&header), "{text}");
+    assert!(text.contains("\n  c1  (") && text.contains("core/c1.txt, corpus=core)\n"), "{text}");
+    assert_eq!(text, render_prune_text(prune(&dir, None).expect("rerun").prune.as_deref().expect("prune")));
+}
+
+#[test]
+fn prune_domain_is_intersected_with_the_coverage_domain() {
+    let dir = prune_tree();
+    let scoped = |name: &str| *prune(&dir, Some(name)).expect("audit").prune.expect("prune");
+
+    let tail = scoped("tail");
+    assert_eq!((tail.total_holding_cases, tail.outside_coverage), (1, 1));
+    assert_eq!(tail.minimal_spanning_cases, ["c2"]);
+    assert!(tail.zero_marginal_cases.is_empty());
+
+    let regression = scoped("regression");
+    assert_eq!((regression.total_holding_cases, regression.outside_coverage), (0, 3));
+    assert!(regression.zero_marginal_cases.is_empty());
+    assert!(render_prune_text(&regression).contains("3 case(s) of this domain are outside"));
+
+    assert_eq!(scoped("all").zero_marginal_cases, scoped("core").zero_marginal_cases);
+    let err = prune(&dir, Some("ghost")).expect_err("unknown domain");
+    assert!(err.contains("unknown domain `ghost` (expected one of: all, core, regression, tail)"), "{err}");
+    assert!(run_audit(&dir.path().join("hillclimb.toml"), &AuditOptions {
+        run_mutations: false,
+        run_prove: false,
+        run_fuzz: false,
+        ..AuditOptions::default()
+    })
+    .expect("audit")
+    .prune
+    .is_none());
+}
+
+#[test]
+fn cases_outside_the_coverage_domain_are_never_instrumented() {
+    let dir = prune_tree();
+    let (manifest, loaded) =
+        prepare_kayo_flow(&dir.path().join("hillclimb.toml"), None).expect("prepare");
+    let core = super::check_and_elaborate(&loaded.base_program).expect("core");
+    let mut native = super::NativeBatch::default();
+    let report = super::run_prepared(
+        &dir.path().join("hillclimb.toml"),
+        &manifest,
+        &loaded,
+        &core,
+        None,
+        false,
+        &super::artifacts::Outcomes::new(None),
+        Some(&mut native),
+        std::time::Instant::now(),
+    )
+    .expect("flow");
+    assert_eq!(report.cases.iter().filter(|c| c.holds).count(), 6);
+    assert_eq!(native.coverage.keys().collect::<Vec<_>>(), ["c0", "c1", "c2"]);
+    let holds: BTreeSet<String> = report.cases.iter().map(|c| c.id.clone()).collect();
+    let coverage =
+        super::collect_with_native(&core, &loaded, Some(&holds), None, None, native.coverage);
+    assert_eq!(coverage.per_case_rich.keys().collect::<Vec<_>>(), ["c0", "c1", "c2"]);
+}
+
+#[test]
+fn object_legs_and_pinned_object_proofs_protect_their_cases() {
+    let dir = tree(&[
+        ("spec.kayo", "fn eval_source(s: Str) -> Str { \"ok\" }"),
+        ("a.kayo", "test a { 1 }"),
+        ("b.kayo", "test b { 1 }"),
+        ("leg.kayo", "test leg { 1 }"),
+        ("law.kayo", "law l: 1 == 1; test law_case { 1 }"),
+        ("bound.kayo", "fn add(x: U8, y: U8) -> U8 { x + y } test bound { 1 }"),
+    ]);
+    let mut manifest = String::from(
+        "[[subject]]\nkind = \"core-eval\"\n[[subject]]\nkind = \"native\"\nrole = \"object\"\ndomain = { cases = [\"leg\"] }\n",
+    );
+    for (id, pin) in [
+        ("a", ""),
+        ("b", ""),
+        ("leg", ""),
+        ("law", "expected_laws = { l = \"proved\" }"),
+        ("bound", "expected_bounds = [\"fn add:U8::Add\"]"),
+        ("empty", "expected_overlaps = {}"),
+    ] {
+        let file = if id == "empty" { "empty.kayo".to_owned() } else { format!("{id}.kayo") };
+        writeln!(manifest, "[[case]]\nid = \"{id}\"\nfile = \"{file}\"\n{pin}").expect("manifest");
+    }
+    write(dir.path(), "empty.kayo", "test empty { 1 }");
+    load(&dir, &manifest).expect("load");
+    let report = *prune(&dir, None).expect("audit").prune.expect("prune");
+    let witness = |id: &str| {
+        report
+            .unique_witness_cases
+            .iter()
+            .find(|row| row.case_id == id)
+            .map(|row| row.unique_obligations.join(","))
+    };
+    assert_eq!(witness("leg").as_deref(), Some("object_leg::native"));
+    assert_eq!(witness("law").as_deref(), Some("object_proof::law::l"));
+    assert_eq!(witness("bound").as_deref(), Some("object_proof::bound::fn add:U8::Add"));
+    assert_eq!(witness("empty").as_deref(), Some("object_proof::overlap::<none>"));
+    assert_eq!(candidates(&report), [("a", None), ("b", None)]);
+    assert!(render_prune_text(&report).contains("a.kayo, corpus=-)\n"));
 }

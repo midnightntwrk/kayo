@@ -1378,7 +1378,7 @@ pub struct CorpusMinimizationSummary {
     /// Total eligible holding corpus cases (excluding `spec-self-tests` and waived cases).
     pub total_holding_cases: usize,
     /// Total distinct obligations (World-1, declared, `[[fmt_pattern]]`, `[[property]]`, refusals,
-    /// and killed mutants) witnessed by eligible corpus cases.
+    /// killed mutants, object legs, and pinned object proofs) witnessed by eligible corpus cases.
     pub total_covered_obligations: usize,
     /// Deterministic priority-ordered greedy set-cover achieving 100% of `total_covered_obligations`
     /// (unique-witness cases first, then highest marginal gain; tie-broken lexicographically).
@@ -1393,13 +1393,84 @@ pub struct CorpusMinimizationSummary {
     pub zero_marginal_cases: Vec<String>,
 }
 
+/// Picks `seeds`, then repeatedly the footprint that covers the most uncovered elements of
+/// `0..universe`, until every element that some footprint contains is covered.
+///
+/// Ties resolve to the lowest index.
+/// Coverage gains only shrink, so a stale heap entry is an upper bound and is re-queued.
+pub(crate) fn greedy_set_cover(
+    footprints: &[Vec<usize>],
+    seeds: &[usize],
+    universe: usize,
+) -> Vec<usize> {
+    use std::cmp::Reverse;
+    let gain = |covered: &[bool], i: usize| footprints[i].iter().filter(|&&o| !covered[o]).count();
+    let mut covered = vec![false; universe];
+    let mut picks = seeds.to_vec();
+    for &i in seeds {
+        for &o in &footprints[i] {
+            covered[o] = true;
+        }
+    }
+    let mut queue: std::collections::BinaryHeap<_> = (0..footprints.len())
+        .map(|i| (gain(&covered, i), Reverse(i)))
+        .collect();
+    while let Some((bound, Reverse(i))) = queue.pop() {
+        let current = gain(&covered, i);
+        if current == 0 {
+            continue;
+        }
+        if current < bound {
+            queue.push((current, Reverse(i)));
+            continue;
+        }
+        for &o in &footprints[i] {
+            covered[o] = true;
+        }
+        picks.push(i);
+    }
+    picks
+}
+
+/// Adds the `object_proofs` tags of every case in `case_obls`.
+///
+/// Each case is an independent program, so equal names in two cases denote different proofs and get
+/// distinct per-case tags.
+fn tag_object_proofs(
+    case_obls: &mut BTreeMap<String, BTreeSet<String>>,
+    object_proofs: &BTreeMap<String, BTreeSet<String>>,
+) {
+    let mut owners: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (cid, tags) in object_proofs {
+        if case_obls.contains_key(cid) {
+            for tag in tags {
+                owners.entry(tag).or_default().push(cid);
+            }
+        }
+    }
+    for (tag, cids) in owners {
+        for &cid in &cids {
+            if let Some(set) = case_obls.get_mut(cid) {
+                set.insert(if cids.len() == 1 {
+                    tag.to_owned()
+                } else {
+                    format!("{tag}@{cid}")
+                });
+            }
+        }
+    }
+}
+
 /// Computes deterministic greedy set-cover (`minimal_spanning_cases`), sole-witness attribution
 /// (`unique_witness_cases`), and subsumed cases (`zero_marginal_cases`) at zero extra execution
 /// cost.
 ///
 /// Accounts for World-1 rich coverage, declared `[[obligation]]` / `[[fmt_pattern]]` witnesses,
-/// `[[property]]` membership, static/runtime refusals, and killed mutants so no case pinning a
-/// property, refusal, or mutant is falsely marked redundant.
+/// `[[property]]` membership, static/runtime refusals, killed mutants, agreeing object legs, and
+/// `object_proofs` (`case ID -> object_proof::*` tags) so no case pinning any of them is falsely
+/// marked redundant.
+///
+/// `cases` must hold only the cases of the analyzed domain; evidence of any other case is ignored.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -1412,6 +1483,7 @@ pub fn compute_corpus_minimization(
     properties: &[super::FlowPropertySpec],
     static_refusals: &BTreeMap<String, Vec<String>>,
     runtime_refusals: &BTreeMap<String, Vec<String>>,
+    object_proofs: &BTreeMap<String, BTreeSet<String>>,
 ) -> CorpusMinimizationSummary {
     // 1. Collect eligible holding corpus cases (exclude spec-self-tests and waived/failing cases).
     let eligible_ids: BTreeSet<&str> = cases
@@ -1507,7 +1579,7 @@ pub fn compute_corpus_minimization(
         }
     }
 
-    // 2b. Standalone per-case `rule_hits` and killed mutants.
+    // 2b. Standalone per-case `rule_hits`, killed mutants, and agreeing object legs.
     for c in cases {
         if let Some(set) = case_obls.get_mut(c.id.as_str()) {
             for (rule, &hits) in &c.rule_hits {
@@ -1517,6 +1589,17 @@ pub fn compute_corpus_minimization(
             }
             for m in &c.mutants_killed {
                 set.insert(format!("mutant::{m}"));
+            }
+            for (name, cell) in &c.legs {
+                if let Some(leg) = name.strip_prefix("object:")
+                    && leg != "z3"
+                    && matches!(
+                        cell.status,
+                        LegCellStatus::Agree | LegCellStatus::StaticRefusalAgree
+                    )
+                {
+                    set.insert(format!("object_leg::{leg}"));
+                }
             }
         }
     }
@@ -1682,6 +1765,9 @@ pub fn compute_corpus_minimization(
         }
     }
 
+    // 2f. Pinned object proofs.
+    tag_object_proofs(&mut case_obls, object_proofs);
+
     // 3. Invert `(case -> obls)` to count witnesses per obligation and locate sole witnesses.
     let mut obl_witnesses: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (cid, obls) in &case_obls {
@@ -1718,57 +1804,25 @@ pub fn compute_corpus_minimization(
     });
 
     // 4. Exact reduction + deterministic greedy set-cover.
-    let mut uncovered: BTreeSet<&str> = obl_witnesses.keys().copied().collect();
-    let mut selected_set: BTreeSet<String> = BTreeSet::new();
-    let mut minimal_spanning_cases: Vec<String> = Vec::new();
-
-    // Every unique-witness case is mandatory in any spanning subset.
-    for row in &unique_witness_cases {
-        if selected_set.insert(row.case_id.clone()) {
-            minimal_spanning_cases.push(row.case_id.clone());
-            if let Some(obls) = case_obls.get(&row.case_id) {
-                for o in obls {
-                    uncovered.remove(o.as_str());
-                }
-            }
-        }
-    }
-
-    while !uncovered.is_empty() {
-        let mut best: Option<(&str, usize)> = None;
-        for (cid, obls) in &case_obls {
-            if selected_set.contains(cid) {
-                continue;
-            }
-            let gain = obls.iter().filter(|o| uncovered.contains(o.as_str())).count();
-            if gain == 0 {
-                continue;
-            }
-            let replace = match best {
-                None => true,
-                Some((best_id, best_gain)) => {
-                    gain > best_gain || (gain == best_gain && cid.as_str() < best_id)
-                }
-            };
-            if replace {
-                best = Some((cid.as_str(), gain));
-            }
-        }
-        let Some((pick, _)) = best else {
-            break;
-        };
-        selected_set.insert(pick.to_owned());
-        minimal_spanning_cases.push(pick.to_owned());
-        if let Some(obls) = case_obls.get(pick) {
-            for o in obls {
-                uncovered.remove(o.as_str());
-            }
-        }
-    }
+    // Every unique-witness case is mandatory in any spanning subset, so those cases seed the cover.
+    let ids: Vec<&String> = case_obls.keys().collect();
+    let obl_index: BTreeMap<&str, usize> =
+        obl_witnesses.keys().enumerate().map(|(i, &obl)| (obl, i)).collect();
+    let footprints: Vec<Vec<usize>> = case_obls
+        .values()
+        .map(|obls| obls.iter().map(|o| obl_index[o.as_str()]).collect())
+        .collect();
+    let seeds: Vec<usize> = unique_witness_cases
+        .iter()
+        .filter_map(|row| ids.binary_search(&&row.case_id).ok())
+        .collect();
+    let picks = greedy_set_cover(&footprints, &seeds, obl_index.len());
+    let selected_set: BTreeSet<&String> = picks.iter().map(|&i| ids[i]).collect();
+    let minimal_spanning_cases: Vec<String> = picks.iter().map(|&i| ids[i].clone()).collect();
 
     let zero_marginal_cases: Vec<String> = case_obls
         .keys()
-        .filter(|cid| !selected_set.contains(*cid))
+        .filter(|cid| !selected_set.contains(cid))
         .cloned()
         .collect();
 
@@ -1881,9 +1935,11 @@ mod hub_match_tests {
 mod witness_tests {
     use super::super::review::{CaseReviewInfo, CaseReviewStatus};
     use super::{
-        BTreeMap, CaseAuditEntry, ObligationRow, backfill_mutants_killed,
-        compute_corpus_minimization, obligation_witness_cases,
+        BTreeMap, BTreeSet, CaseAuditEntry, CorpusMinimizationSummary, ObligationRow,
+        backfill_mutants_killed, compute_corpus_minimization, greedy_set_cover,
+        obligation_witness_cases,
     };
+    use crate::lang::compare::LegVerdict;
 
     fn case(id: &str) -> CaseAuditEntry {
         CaseAuditEntry {
@@ -1944,6 +2000,7 @@ mod witness_tests {
             &[],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(before.zero_marginal_cases, vec!["b".to_owned()]);
 
@@ -1969,6 +2026,7 @@ mod witness_tests {
             &[],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(after.minimal_spanning_cases, vec!["b".to_owned()]);
         assert_eq!(after.zero_marginal_cases, vec!["a".to_owned()]);
@@ -1979,6 +2037,125 @@ mod witness_tests {
                 .any(|row| row.case_id == "b"
                     && row.unique_obligations.contains(&"mutant::spec::m1".to_owned()))
         );
+    }
+
+    fn minimize(
+        cases: &[CaseAuditEntry],
+        proofs: &[(&str, &[&str])],
+    ) -> CorpusMinimizationSummary {
+        let proofs = proofs
+            .iter()
+            .map(|(id, tags)| ((*id).to_owned(), tags.iter().map(|&t| t.to_owned()).collect()))
+            .collect();
+        compute_corpus_minimization(
+            cases,
+            &BTreeMap::new(),
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &proofs,
+        )
+    }
+
+    fn with_leg(id: &str, leg: &str, verdict: &LegVerdict) -> CaseAuditEntry {
+        let mut case = case(id);
+        let cell = super::super::LegCell::from_verdict(verdict, None);
+        case.legs.insert(leg.to_owned(), cell);
+        case
+    }
+
+    fn unique(summary: &CorpusMinimizationSummary) -> Vec<(&str, Vec<&str>)> {
+        summary
+            .unique_witness_cases
+            .iter()
+            .map(|row| {
+                let obligations = row.unique_obligations.iter().map(String::as_str).collect();
+                (row.case_id.as_str(), obligations)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sole_object_leg_witness_is_load_bearing() {
+        let agree = LegVerdict::Agree;
+        let mut cases = vec![
+            with_leg("a", "object:native", &agree),
+            with_leg("b", "object:native", &agree),
+            with_leg("c", "object:kore-lean", &agree),
+            with_leg("d", "object:kore-lean", &LegVerdict::NotApplicable),
+            with_leg("e", "object:z3", &agree),
+        ];
+        let summary = minimize(&cases, &[]);
+        assert_eq!(unique(&summary), [("c", vec!["object_leg::kore-lean"])]);
+        assert_eq!(summary.minimal_spanning_cases, ["c", "a"]);
+        assert_eq!(summary.zero_marginal_cases, ["b", "d", "e"]);
+
+        for pin in ["gap", "waived", "xpass"] {
+            pin.clone_into(&mut cases[2].outcome_kind);
+            let pinned = minimize(&cases, &[("c", &["object_proof::law::l"])]);
+            assert_eq!(pinned.total_holding_cases, 4, "{pin}");
+            assert!(unique(&pinned).is_empty(), "{pin}");
+            assert!(!pinned.zero_marginal_cases.contains(&"c".to_owned()), "{pin}");
+        }
+        "finished".clone_into(&mut cases[2].outcome_kind);
+        cases[2].parity_ok = false;
+        assert_eq!(minimize(&cases, &[]).total_holding_cases, 4);
+    }
+
+    #[test]
+    fn pinned_object_proofs_are_load_bearing_even_when_names_repeat() {
+        let cases = ["a", "b", "c", "d"].map(case);
+        let summary = minimize(
+            &cases,
+            &[
+                ("b", &["object_proof::law::sum", "object_proof::overlap::M::r:s"]),
+                ("c", &["object_proof::law::sum"]),
+                ("d", &["object_proof::bound::fn f:U8::Add"]),
+                ("outside", &["object_proof::bound::fn f:U8::Add"]),
+            ],
+        );
+        assert_eq!(
+            unique(&summary),
+            [
+                ("b", vec!["object_proof::law::sum@b", "object_proof::overlap::M::r:s"]),
+                ("c", vec!["object_proof::law::sum@c"]),
+                ("d", vec!["object_proof::bound::fn f:U8::Add"]),
+            ]
+        );
+        assert_eq!(summary.zero_marginal_cases, ["a"]);
+    }
+
+    #[test]
+    fn greedy_set_cover_matches_an_exhaustive_rescan() {
+        let mut state = 7_usize;
+        let mut next = |bound: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % bound
+        };
+        for _ in 0..200 {
+            let footprints: Vec<Vec<usize>> = (0..12)
+                .map(|_| {
+                    let size = next(6);
+                    (0..size).map(|_| next(15)).collect::<BTreeSet<_>>().into_iter().collect()
+                })
+                .collect();
+            let seeds = [next(12)];
+            let mut covered: BTreeSet<usize> = footprints[seeds[0]].iter().copied().collect();
+            let mut expected = seeds.to_vec();
+            loop {
+                let gain = |i: usize| footprints[i].iter().filter(|o| !covered.contains(o)).count();
+                let Some(best) = (0..12).max_by_key(|&i| (gain(i), std::cmp::Reverse(i))) else {
+                    break;
+                };
+                if gain(best) == 0 {
+                    break;
+                }
+                covered.extend(&footprints[best]);
+                expected.push(best);
+            }
+            assert_eq!(greedy_set_cover(&footprints, &seeds, 15), expected);
+        }
     }
 
     #[test]
@@ -1994,6 +2171,7 @@ mod witness_tests {
             &BTreeMap::new(),
             &[obligation(&["case:b"], &[])],
             &[],
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
         );

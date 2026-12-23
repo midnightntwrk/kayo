@@ -1118,6 +1118,7 @@ pub(super) fn finalize_audit_report(
         transforms: None,
         fmt_completeness: None,
         fuzz: None,
+        prune: None,
     }
 }
 
