@@ -1087,6 +1087,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         explanation: "When a module uses explicit `pub` visibility annotations, non-`pub` items are private to that module and cannot be imported or accessed from other modules.",
         how_to_fix: "Mark the item `pub` in its defining module if it is part of the module's public interface, or use a public wrapper instead.",
     },
+    DiagnosticDoc {
+        code: "empty-pub-import",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::ModulesAndVisibility,
+        summary: "A `pub import` does not list any names to re-export",
+        explanation: "`pub import` re-exports explicitly named public items so a module's public surface and verification cone stay explicit. Writing `pub import m;` or `pub import m::{};` names nothing to re-export.",
+        how_to_fix: "List the items to re-export (`pub import m::{item_a, item_b};`), or drop `pub` if you only want a private import.",
+    },
 
     // --- Key Runtime Refusals ---
     DiagnosticDoc {

@@ -17,18 +17,19 @@ struct ModuleSource {
     path: PathBuf,
     canonical: PathBuf,
     package: Option<(String, String)>,
+    package_aliases: BTreeMap<String, String>,
     imports: BTreeSet<String>,
     text: String,
     digest: blake3::Hash,
 }
 
 impl ModuleSource {
-    /// Same precedence as the module loader: exact path, canonical path, then bare file name.
+    /// Same precedence as the module loader: exact path, canonical path, then scoped override key.
     fn overridden<'a>(&self, overrides: &'a BTreeMap<PathBuf, String>) -> Option<&'a String> {
         overrides
             .get(&self.path)
             .or_else(|| overrides.get(&self.canonical))
-            .or_else(|| overrides.get(Path::new(self.path.file_name()?)))
+            .or_else(|| overrides.get(&super::override_key(&self.id)))
     }
 }
 
@@ -65,6 +66,7 @@ impl ModuleSources {
                     id: source.module,
                     path: source.file,
                     package,
+                    package_aliases: source.package_aliases,
                     imports,
                     text: source.text,
                 }
@@ -127,9 +129,16 @@ impl ModuleSources {
                     TopItem::UseLawGroup(u) => (&u.package, &u.module),
                     _ => return true,
                 };
+                let pkg = match package.as_deref() {
+                    None => None,
+                    Some(p) => match module.package_aliases.get(p) {
+                        Some(canon) => Some(canon.as_str()),
+                        None => return false,
+                    },
+                };
                 module.imports.contains(&resolve::qualified_module_id(
                     &module.id,
-                    package.as_deref(),
+                    pkg,
                     target,
                 ))
             })

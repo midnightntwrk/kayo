@@ -1983,6 +1983,30 @@ expect = "ok"
 source = "partial fn a<T>(n: U8) -> Result<U8, List<T>> { if (n == 0) { Result::Ok(0) } else { let y: U8 = b(n - 1)?; Result::Ok(y) } }\npartial fn b<U>(n: U8) -> Result<U8, List<U>> { if (n == 0) { Result::Ok(0) } else { a(n - 1) } }"
 
 [[case]]
+expect = "type-mismatch"
+source = "partial fn s<T>(n: U8, x: T) -> Result<U8, T> { if (n == 0) { Result::Ok(0) } else { let _ = s(n - 1, [x])?; Result::Ok(0) } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "partial fn s<T>(n: U8, x: T) -> Result<U8, T> { if (n == 0) { Result::Ok(0) } else { Result::Ok(s(n - 1, [x])?) } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "partial fn s<T>(n: U8, x: T) -> Result<U8, T> { if (n == 0) { Result::Ok(0) } else { let _ = s2(n - 1, [x])?; Result::Ok(0) } }\npartial fn s2<U>(n: U8, x: U) -> Result<U8, U> { if (n == 0) { Result::Ok(0) } else { s(n - 1, x) } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn g() -> Result<U8, U8> { Result::Ok(1) }\nfn f() -> Result<U8, Bool> { let _ = g()?; Result::Ok(0) }"
+
+[[case]]
+expect = "empty-pub-import"
+source = "pub import m;"
+
+[[case]]
+expect = "empty-pub-import"
+source = "pub import m::{};"
+
+[[case]]
 expect = "abi-signature-mismatch"
 source = "pub abi A { rule tick(); }\npub machine M : A { tapes { n: U8, } rule tick { n: a => U8::wrapping_add(a, 1) } }"
 

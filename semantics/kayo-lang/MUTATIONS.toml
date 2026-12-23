@@ -255,7 +255,7 @@ id = "match-in-call-arg-unchecked"
 misunderstanding = "`match` inside call arguments is not statically checked"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                check_exprs_static(es, env, in_world1, in_rule, has_emits, allowed_hooks)\n            }\n        },\n        KExpr::QualCall(ns, op, args) =>"
+  find = "                check_exprs_static(es, call_expected_args(f, es, outer.expected_ty, env), env, in_world1, in_rule, has_emits, allowed_hooks)\n            }\n        },\n        KExpr::QualCall(ns, op, args) =>"
   replace = "                Result::Ok(())\n            }\n        },\n        KExpr::QualCall(ns, op, args) =>"
 
 [[mutation]]

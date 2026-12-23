@@ -276,6 +276,21 @@ pub(crate) fn check_and_elaborate_with_options(
     for item in &program.items {
         let mut fresh_counter = 0;
         match item {
+            TopItem::Import {
+                is_pub: true,
+                module,
+                names,
+                span,
+                ..
+            } if names.is_empty() => {
+                return Err(LangError::refusal(
+                    "empty-pub-import",
+                    *span,
+                    format!(
+                        "`pub import` of `{module}` must list at least one name in `::{{...}}`"
+                    ),
+                ));
+            }
             TopItem::Import { .. }
             | TopItem::UseLawGroup(_)
             | TopItem::Relation(_)

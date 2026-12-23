@@ -141,6 +141,7 @@ struct LoadedSource {
     file: std::path::PathBuf,
     path: String,
     text: String,
+    package_aliases: std::collections::BTreeMap<String, String>,
 }
 
 fn attach_matching_source(err: LangError, loaded_sources: &[LoadedSource]) -> LangError {
@@ -319,6 +320,7 @@ fn load_program_and_sources(
         file: entry.to_path_buf(),
         path: entry_display.clone(),
         text: src.clone(),
+        package_aliases: std::collections::BTreeMap::new(),
     });
     let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
     visiting.insert(root_canon.clone());
@@ -358,6 +360,9 @@ fn load_program_and_sources(
         })?;
     for (loader_id, id) in packages.identities(&modules) {
         decl_modules.set_package(loader_id, id);
+    }
+    for source in &mut loaded_sources {
+        source.package_aliases = packages.dep_aliases(&source.module);
     }
     let pub_decls = modules
         .iter()
@@ -450,7 +455,8 @@ impl ModuleImports {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "recursive module loader tracks DAG traversal and provenance tables"
+    clippy::too_many_lines,
+    reason = "recursive module loader tracks DAG traversal, provenance, and re-export validation"
 )]
 fn collect_imports(
     program: &mut Program,
@@ -488,6 +494,14 @@ fn collect_imports(
             TopItem::UseLawGroup(u) => (&mut u.package, u.module.as_str(), None, false, u.span),
             _ => continue,
         };
+        if is_pub && names.is_some_and(Vec::is_empty) {
+            return Err(LangError::refusal(
+                "empty-pub-import",
+                span,
+                format!("`pub import` of `{module}` must list at least one name in `::{{...}}`"),
+            )
+            .with_source(current_path, current_src));
+        }
         let (target_id, pkg_id, mod_path) = import_target(
             current_id,
             package.as_deref(),
@@ -523,6 +537,7 @@ fn collect_imports(
                 file: mod_path.clone(),
                 path: mod_display.clone(),
                 text: src.clone(),
+                package_aliases: std::collections::BTreeMap::new(),
             });
             let sub_dir = mod_path.parent().unwrap_or(base_dir);
             let sub_imports = collect_imports(
@@ -673,6 +688,32 @@ impl PackageLoader {
             );
         }
         out
+    }
+
+    /// Map of every dependency import identifier (including `package = "..."` aliases) declared
+    /// by the package owning `module_id` to its canonical resolved package identifier.
+    fn dep_aliases(&self, module_id: &str) -> std::collections::BTreeMap<String, String> {
+        let Some(ws) = &self.workspace else {
+            return std::collections::BTreeMap::new();
+        };
+        let (owner, _) = core_hash::QualKey::split_module_id(module_id);
+        let owner = if owner.is_empty() {
+            ws.root.as_str()
+        } else {
+            owner
+        };
+        let Some(pkg) = ws.packages.get(owner) else {
+            return std::collections::BTreeMap::new();
+        };
+        pkg.manifest
+            .dependencies
+            .keys()
+            .filter_map(|key| {
+                let ident = manifest::import_ident(key);
+                ws.dependency_of(owner, &ident)
+                    .map(|(canon, _)| (ident, canon.to_owned()))
+            })
+            .collect()
     }
 
     /// Package identifier and module directory of the dependency imported as `pkg` from loader
@@ -980,5 +1021,89 @@ mod package_tests {
         let entry = app(&ws, "my-lib = { path = \"../my-lib\" }\n", "import facade::{private_fn};\n");
         let err = load(&entry).expect_err("private");
         assert_eq!(err.refusal_code(), Some("private-import"), "{err}");
+
+        for empty in [
+            "pub import my_lib::imp;\n",
+            "pub import my_lib::imp::{};\n",
+        ] {
+            ws.write("app/facade.kayo", empty);
+            let entry = app(&ws, "my-lib = { path = \"../my-lib\" }\n", "import facade;\n");
+            let err = load(&entry).expect_err(empty);
+            assert_eq!(err.refusal_code(), Some("empty-pub-import"), "{empty}: {err}");
+        }
+    }
+
+    #[test]
+    fn module_sources_respects_scoped_override_keys_and_aliased_deps() {
+        let ws = TempWorkspace::new("mod-sources-pkg");
+        lib(
+            &ws,
+            "my-lib",
+            &[
+                ("ast", "pub fn dep_v() -> U8 { 10 }\n"),
+                ("extra", "pub fn extra_v() -> U8 { 20 }\n"),
+            ],
+        );
+        let root_ast = ws.write("app/ast.kayo", "pub fn root_v() -> U8 { 1 }\n");
+        let entry = app(
+            &ws,
+            "rx = { package = \"my-lib\", path = \"../my-lib\" }\n",
+            "import ast::{root_v};\nimport rx::ast::{dep_v};\n\
+             pub fn f() -> U8 { root_v() + dep_v() }\n",
+        );
+        let (_, sources) =
+            super::module_sources::ModuleSources::load(&entry).expect("load snapshot");
+
+        // Bare `ast.kayo` overrides only the root module, never `my_lib::ast`.
+        let bare_override = BTreeMap::from([(
+            PathBuf::from("ast.kayo"),
+            "pub fn root_v() -> U8 { 2 }\n".to_owned(),
+        )]);
+        let pinned = sources.pinned(&bare_override);
+        let dep_ast = root_ast
+            .parent()
+            .expect("app dir")
+            .join("../my-lib/src/ast.kayo");
+        let dep_ast_canon = std::fs::canonicalize(&dep_ast).expect("canon dep_ast");
+        assert_eq!(
+            pinned.get(&root_ast).map(String::as_str),
+            Some("pub fn root_v() -> U8 { 2 }\n")
+        );
+        assert!(
+            pinned
+                .iter()
+                .any(|(p, text)| std::fs::canonicalize(p).ok().as_deref() == Some(&dep_ast_canon)
+                    && text == "pub fn dep_v() -> U8 { 10 }\n"),
+            "bare ast.kayo override must not clobber my_lib::ast: {pinned:?}"
+        );
+        let dep_override = BTreeMap::from([(
+            PathBuf::from("my_lib/ast.kayo"),
+            "pub fn dep_v() -> U8 { 11 }\n".to_owned(),
+        )]);
+        assert_ne!(
+            sources.digest(&bare_override),
+            sources.digest(&dep_override),
+            "root override and scoped dependency override must hash distinct modules"
+        );
+
+        // `covers` resolves declared dependency aliases (`rx` -> `my_lib`).
+        let keep_alias = BTreeMap::from([(
+            entry.clone(),
+            "import ast::{root_v};\nimport rx::ast::{dep_v};\n\
+             pub fn f() -> U8 { root_v() + dep_v() + 1 }\n"
+                .to_owned(),
+        )]);
+        assert!(sources.covers(&keep_alias), "existing aliased import stays covered");
+
+        // Unaliased canonical name (not declared as a key), new dep module, and unknown alias
+        // must all fail closed (`covers == false`).
+        for uncovered in [
+            "import ast::{root_v};\nimport my_lib::ast::{dep_v};\npub fn f() -> U8 { 0 }\n",
+            "import ast::{root_v};\nimport rx::ast::{dep_v};\nimport rx::extra::{extra_v};\npub fn f() -> U8 { 0 }\n",
+            "import ast::{root_v};\nimport bogus::ast::{dep_v};\npub fn f() -> U8 { 0 }\n",
+        ] {
+            let ov = BTreeMap::from([(entry.clone(), uncovered.to_owned())]);
+            assert!(!sources.covers(&ov), "must not cover: {uncovered}");
+        }
     }
 }

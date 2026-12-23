@@ -2794,8 +2794,16 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             if in_rule && is_res {
                 Result::Err("result-try-in-rule")
             } else {
+                let ret = Map::get_or(env.fns_ret, env.enclosing_fn, KType::Any);
                 let inner = component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty()));
-                let expected = try_operand_expected(outer.expected_ty, inner, Map::get_or(env.fns_ret, env.enclosing_fn, KType::Any));
+                let ret_err = List::get_or(type_args_of(ret, "Result"), 1, KType::Any);
+                let inner_err = List::get_or(type_args_of(inner, "Result"), 1, KType::Any);
+                let _ = (if !types_compatible(ret_err, inner_err, env) {
+                    Result::Err("type-mismatch")
+                } else {
+                    Result::Ok(())
+                })?;
+                let expected = try_operand_expected(outer.expected_ty, inner, ret);
                 check_expr_static(a, new CheckEnv { ..env, expected_ty: expected }, in_world1, in_rule, has_emits, allowed_hooks)
             }
         },
@@ -3298,6 +3306,11 @@ fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: L
         Option::Some((params, _)) => if calls_reach(env.fn_calls, [f], env.enclosing_fn, []) {
             let inferred = generic_call_subst(f, names, formals, es, expected, env);
             if List::fold(names, false, |bad, nm| bad || (match Map::get_or(inferred, nm, KType::Any) {
+                KType::Conflict => true,
+                _ => false,
+            })) {
+                Result::Err("type-mismatch")
+            } else if List::fold(names, false, |bad, nm| bad || (match Map::get_or(inferred, nm, KType::Any) {
                 KType::Any => true,
                 KType::Named(_) => false,
                 t => v2_mentions(t, params),
@@ -6390,6 +6403,14 @@ fn module_pub_names(name: Str, mods: List<(Str, KProgram)>) -> Option<List<Str>>
 fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     List::fold(items, Result::Ok(()), |prev, it| {
         let _ = prev?;
+        let _ = match it {
+            KTopItem::Pub(KTopItem::Import(_, ids) | KTopItem::ImportPkg(_, _, ids)) => if List::len(id_list_vec(ids)) == 0 {
+                Result::Err("empty-pub-import")
+            } else {
+                Result::Ok(())
+            },
+            _ => Result::Ok(()),
+        }?;
         match it {
             KTopItem::Import(m, ids) | KTopItem::Pub(KTopItem::Import(m, ids)) => match module_pub_names(m, mods) {
                 Option::Some(pubs) => if !all_listed(id_list_vec(ids), pubs) {
@@ -6876,6 +6897,7 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
 }
 
 pub fn check_program_typed(prog: KProgram) -> Result<KChecked, Str> {
+    let _ = check_imports_visible(program_items(prog), [])?;
     let items = strip_pub(program_items(prog));
     let _ = check_callable_names(items)?;
     let _ = v2_check_recursion([("", items)])?;
