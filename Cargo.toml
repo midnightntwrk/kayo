@@ -38,6 +38,7 @@ kayo-telemetry = { path = "crates/kayo-telemetry" }
 
 blake3 = "1.8"
 clap = { version = "4.5", features = ["derive"] }
+globset = "0.4.20"
 num-bigint = "0.4.8"
 num-traits = "0.2.19"
 postcard = { version = "1.2", features = ["use-std"] }

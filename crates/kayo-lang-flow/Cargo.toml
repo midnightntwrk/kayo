@@ -13,6 +13,7 @@ wasm-hooks = ["kayo-lang-verify/wasm-hooks", "kayo-lang-eval/wasm-hooks", "kayo-
 
 [dependencies]
 blake3 = { workspace = true }
+globset = { workspace = true }
 kayo-cas-core = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-lang-core = { workspace = true }
