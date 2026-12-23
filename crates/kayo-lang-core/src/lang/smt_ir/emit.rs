@@ -4,6 +4,7 @@ use super::{
     E, FW, Mode, Query, SmtArithOp, SmtBoolOp, SmtBvOp, SmtCmpOp, SmtFloatBinOp, SmtFloatUnaryOp,
     SmtOption, SmtSort, W,
 };
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 const U256_MAX_DEC: &str =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
@@ -176,8 +177,9 @@ pub const Z3_DEFAULT_RLIMIT: u64 = 5_000_000;
 ///
 /// Version 12 covers path-conditioned `?` definedness (`SmtExpr::Partial`) and overlap pairs
 /// that share variant-keyed state payload inputs; version 13 adds `undef(label)`
-/// (`SmtExpr::Undef`) alongside them.
-pub const Z3_ENC_VERSION: u32 = 13;
+/// (`SmtExpr::Undef`) alongside them; version 14 defines unsigned inputs
+/// read only as bits by bitvector constants.
+pub const Z3_ENC_VERSION: u32 = 14;
 
 /// Operation label of the definedness check emitted for an `SmtExpr::Partial` (`?`).
 const TRY_CHECK_OP: &str = "try";
@@ -257,6 +259,106 @@ fn query_uses_floats(q: &Query) -> bool {
         || q.goal.as_ref().is_some_and(expr_uses_floats)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reading {
+    Bits,
+    Integer,
+}
+
+#[derive(Default)]
+struct Readings(BTreeMap<usize, Reading>);
+
+impl Readings {
+    fn of(q: &Query) -> Self {
+        let mut readings = Self::default();
+        let updates = q
+            .updates
+            .iter()
+            .flat_map(|(target, e)| target.iter().chain(std::iter::once(e)));
+        for e in q.guards.iter().chain(updates).chain(&q.goal) {
+            readings.collect(e, Reading::Integer);
+        }
+        readings
+    }
+
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn collect(&mut self, e: &E, at: Reading) {
+        use Reading::{Bits, Integer};
+        match e {
+            E::Var(id, _) => {
+                let strongest = self.0.entry(id.0).or_insert(at);
+                *strongest = at.max(*strongest);
+            }
+            E::IntLit(..) | E::FloatLit(..) | E::BoolLit(_) | E::Optional(SmtOption::None(_)) => {}
+            E::Bv(_, op, _, args) => {
+                for (i, a) in args.iter().enumerate() {
+                    let read = match op {
+                        SmtBvOp::DivS | SmtBvOp::Sext => Integer,
+                        SmtBvOp::RemS if i == 1 => Integer,
+                        SmtBvOp::RemS
+                        | SmtBvOp::Clz
+                        | SmtBvOp::Ctz
+                        | SmtBvOp::Popcnt
+                        | SmtBvOp::Rotl
+                        | SmtBvOp::Rotr
+                        | SmtBvOp::LtS
+                        | SmtBvOp::LeS
+                        | SmtBvOp::GtS
+                        | SmtBvOp::GeS
+                        | SmtBvOp::ShrSMasked
+                        | SmtBvOp::ShrSSat => Bits,
+                    };
+                    self.collect(a, read);
+                }
+            }
+            E::Bits(_, _, a, b) => {
+                self.collect(a, Bits);
+                self.collect(b, Bits);
+            }
+            E::FloatUnary(SmtFloatUnaryOp::FromBits, _, a) => self.collect(a, Bits),
+            E::Outcome(es) | E::Apply(_, _, es) => {
+                for a in es {
+                    self.collect(a, Integer);
+                }
+            }
+            E::Not(a) | E::FloatUnary(_, _, a) | E::Coerce(_, _, a) => self.collect(a, Integer),
+            E::BoolBin(_, a, b)
+            | E::Cmp(_, a, b)
+            | E::Arith(_, _, _, a, b)
+            | E::FloatBin(_, _, a, b) => {
+                self.collect(a, Integer);
+                self.collect(b, Integer);
+            }
+            E::Exists(_, a)
+            | E::Optional(SmtOption::Some(a) | SmtOption::Payload(a))
+            | E::Undef(_, a) => self.collect(a, at),
+            E::Ite(c, a, b) => {
+                self.collect(c, Integer);
+                self.collect(a, at);
+                self.collect(b, at);
+            }
+            E::Let(id, _, value, body) => {
+                self.collect(body, at);
+                let bound = self.0.get(&id.0).copied().unwrap_or(Integer);
+                self.collect(value, bound);
+            }
+            E::Partial { value, defined } => {
+                self.collect(defined, Integer);
+                self.collect(value, at);
+            }
+        }
+    }
+
+    fn bitvector_input(&self, id: usize, sort: SmtSort) -> Option<u32> {
+        match sort {
+            SmtSort::Int(w @ (W::U8 | W::U16 | W::U32 | W::U64 | W::U256)) => {
+                (self.0.get(&id) == Some(&Reading::Bits)).then(|| bv_bits(w))
+            }
+            SmtSort::Int(W::I64 | W::Int) | SmtSort::Bool | SmtSort::Float(_) => None,
+        }
+    }
+}
+
 const SMT_FLOAT_HELPERS: &str = "\
 (define-fun kayo_f32_to_bv ((x Float32)) (_ BitVec 32) (ite (fp.isNaN x) #x7fc00000 (fp.to_ieee_bv x)))
 (define-fun kayo_f64_to_bv ((x Float64)) (_ BitVec 64) (ite (fp.isNaN x) #x7ff8000000000000 (fp.to_ieee_bv x)))
@@ -291,6 +393,16 @@ fn smt_input_bounds(s: SmtSort, x: &str) -> String {
 
 impl Encoder {
     pub(super) fn new(q: &Query) -> Self {
+        let mut enc = Self::declare(q);
+        for guard in &q.guards {
+            let g = enc.expr(guard, "true");
+            enc.require_defined();
+            let _ = writeln!(enc.text, "(assert {g})");
+        }
+        enc
+    }
+
+    fn declare(q: &Query) -> Self {
         let mut enc = Self {
             text: format!(
                 "(set-logic ALL)\n(set-option :smt.random_seed 0)\n(set-option :rlimit {Z3_DEFAULT_RLIMIT})\n(declare-datatype Opt ((none) (some (payload Int))))\n"
@@ -324,18 +436,20 @@ impl Encoder {
         if strings.len() > 1 {
             let _ = writeln!(enc.text, "(assert (distinct {}))", strings.join(" "));
         }
+        let readings = Readings::of(q);
         for (id, sort) in &q.inputs {
             let x = format!("v{}", id.0);
             let bounds = smt_input_bounds(*sort, &x);
             let _ = writeln!(enc.text, "(declare-const {x} {})", smt_input_sort(*sort));
-            if bounds != "true" {
+            if let Some(bits) = readings.bitvector_input(id.0, *sort) {
+                let b = format!("b{}", id.0);
+                let _ = writeln!(
+                    enc.text,
+                    "(declare-const {b} (_ BitVec {bits}))\n(assert (= {x} (bv2int {b})))"
+                );
+            } else if bounds != "true" {
                 let _ = writeln!(enc.text, "(assert {bounds})");
             }
-        }
-        for guard in &q.guards {
-            let g = enc.expr(guard, "true");
-            enc.require_defined();
-            let _ = writeln!(enc.text, "(assert {g})");
         }
         enc
     }
@@ -759,10 +873,7 @@ impl Query {
     #[doc(hidden)]
     #[must_use]
     pub fn bounds(&self) -> Vec<(String, String)> {
-        let mut enc = Encoder::new(&Query {
-            guards: vec![],
-            ..self.clone()
-        });
+        let mut enc = Encoder::declare(self);
         let mut out = vec![];
         for (e, guard) in self
             .guards
@@ -868,5 +979,45 @@ fn extract_implication_premises(e: &E) -> Option<E> {
             )),
         },
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Plan, Query};
+
+    fn law_query(law: &str) -> Query {
+        let core = crate::lang::elaborate_spec(law).expect("spec");
+        let (plan, _) = Plan::lower(&core);
+        plan.laws[0].cases.as_ref().expect("lowered")[0].1.clone()
+    }
+
+    #[test]
+    fn only_inputs_read_as_bits_are_bitvector_constants() {
+        for (law, expected) in [
+            ("U32::lt_s(a, b) || U32::clz(b) > 3", [true, true]),
+            ("U32::lt_s(a, b) || a > 3", [false, true]),
+            ("U32::lt_s(U32::wrapping_add(a, 1), b)", [false, true]),
+            ("let x = a; let y = x; U32::lt_s(y, b)", [true, true]),
+            ("let x = a; let y = x; U32::lt_s(y, b) || x > 3", [false, true]),
+            ("U32::lt_s(if a > 3 { b } else { 1 }, 3)", [false, true]),
+            ("U32::rem_s(a, b) == 0", [true, false]),
+            ("U32::div_s(a, b) == 0", [false, false]),
+            ("U32::sext(a, 3) == 0 || U32::ge_s(b, 1)", [false, true]),
+            ("a > b", [false, false]),
+        ] {
+            let query = law_query(&format!("law l: forall a: U32, b: U32. {law};"));
+            let script = query.script();
+            for ((id, _), bits) in query.inputs.iter().zip(expected) {
+                let id = id.0;
+                let declared = if bits {
+                    format!("(declare-const b{id} (_ BitVec 32))\n(assert (= v{id} (bv2int b{id})))\n")
+                } else {
+                    format!("(assert (<= 0 v{id} 4294967295))\n")
+                };
+                let declared = format!("(declare-const v{id} Int)\n{declared}");
+                assert!(script.contains(&declared), "{law}: {script}");
+            }
+        }
     }
 }

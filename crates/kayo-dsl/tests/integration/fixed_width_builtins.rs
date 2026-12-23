@@ -629,3 +629,37 @@ law u8_false_lt_s_is_lt: forall a: U8, b: U8. U8::lt_s(a, b) == (a < b);
     assert_eq!(status("u16_false_checked_div_total"), LawProofStatus::Refuted);
     assert_eq!(status("u8_false_lt_s_is_lt"), LawProofStatus::Refuted);
 }
+
+#[test]
+fn fixed_width_z3_witnesses_wide_bitvector_counterexamples() {
+    if !z3_available() {
+        return;
+    }
+    let src = r"
+law u256_signed_trichotomy: forall a: U256, b: U256. U256::lt_s(a, b) || U256::ge_s(a, b);
+law u256_signed_complement: forall a: U256, b: U256. U256::le_s(a, b) == !U256::gt_s(a, b);
+law u256_false_signed_total: forall a: U256, b: U256. U256::lt_s(a, b) || U256::gt_s(a, b);
+law u256_false_rotations_agree: forall a: U256, k: U256. U256::lt_s(U256::rotl(a, k), U256::rotr(a, k)) || U256::clz(a) == 0;
+law u256_false_clz_of_zero: forall a: U256, b: U256. (U256::lt_s(a, b) || U256::ge_s(a, b)) && U256::clz(0) == 255;
+law u32_false_computed_operand: forall a: U32, b: U32. U32::lt_s(U32::wrapping_add(a, b), a);
+law u256_vacuous_disjunct: forall a: U256, b: U256. U256::lt_s(a, b) || U256::ge_s(a, a);
+";
+    let core = elaborate_spec(src).expect("elaborate fixed-width laws");
+    let report = prove_core_laws_with_z3(&core).expect("z3 prove");
+    for law in &report.laws {
+        let detail = law.detail.as_deref().unwrap_or_default();
+        if law.name.contains("_false_") {
+            assert_eq!(law.status, LawProofStatus::Refuted, "{law:?}");
+            assert!(
+                detail.contains("core_eval replay: confirmed false"),
+                "{law:?}"
+            );
+        } else if law.name.contains("_vacuous_") {
+            assert_eq!(law.status, LawProofStatus::Refuted, "{law:?}");
+            assert!(detail.starts_with("vacuous law"), "{law:?}");
+        } else {
+            assert_eq!(law.status, LawProofStatus::Proved, "{law:?}");
+        }
+    }
+    assert_eq!(report.laws.len(), 7);
+}
