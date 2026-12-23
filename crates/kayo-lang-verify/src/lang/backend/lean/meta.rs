@@ -4,12 +4,15 @@ use super::{lean_ident, lean_type};
 use crate::lang::{
     LangError,
     core_eval::{EvalOutcome, Val, eval_program},
+    core_ir::for_each_child,
     core_ir::{
         BinOp, BinaryMode, Expr, LawBody, Pat, RuleDecl, TestDecl, TypeExpr, UnOp, VariantKind,
         WhereClause,
     },
     core_ir::{CoreMachine, CoreProgram},
     core_ir::{CoreTy as T, IntWidth, VarId},
+    stdlib_pure::checked_int,
+    val::EvalFlow,
 };
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -53,6 +56,34 @@ impl MetaVerdict {
     }
 }
 
+/// Whether an explored run reaches the start of a one-step counterexample.
+///
+/// Runs start from the `init` and `run` expressions of the specification's tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reachability {
+    /// A concrete run reaches every start configuration of the witness.
+    /// The specification or implementation violates the property.
+    Reached,
+    /// No explored run reaches some start configuration of the witness.
+    /// The configuration can be unreachable, so the property can need a stronger invariant.
+    Unreached,
+}
+
+impl Reachability {
+    /// One-line description with the declaration to correct.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Reached => {
+                "reached: a run from a test `init` reaches this step; correct the specification or implementation"
+            }
+            Self::Unreached => {
+                "unreached: no explored run from a test `init` reaches this step; the property may need a stronger invariant"
+            }
+        }
+    }
+}
+
 /// Generated Lean source together with the conclusion its theorems state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetaModule {
@@ -60,6 +91,8 @@ pub struct MetaModule {
     pub source: String,
     /// Conclusion stated by the module once Lean accepts it.
     pub verdict: MetaVerdict,
+    /// Reachability of an invariant or noninterference counterexample, `None` otherwise.
+    pub reachability: Option<Reachability>,
 }
 
 /// Predicate expressions use Kayo operators and tape names.
@@ -374,12 +407,208 @@ struct Search {
     core: CoreProgram,
     seeds: Vec<Seed>,
     machine: usize,
+    /// Probes that exhausted an evaluation bound and were not compared.
+    incomplete: usize,
 }
 
 struct Seed {
     init: Expr,
     cfg: String,
     state: usize,
+    reachability: Reachability,
+}
+
+impl Seed {
+    fn new(
+        m: &CoreMachine,
+        fields: Vec<(String, Expr)>,
+        state: usize,
+        reachability: Reachability,
+    ) -> Option<Self> {
+        let values = fields
+            .iter()
+            .map(|(_, v)| match v {
+                Expr::Int(n, _) => Some(n.to_string()),
+                Expr::Bool(b, _) => Some(b.to_string()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?
+            .join(", ");
+        let name = m
+            .states
+            .get(state)
+            .map_or_else(|| "()".to_owned(), |s| format!(".{}", s.name));
+        Some(Self {
+            init: Expr::MachineInit {
+                machine: m.name.clone(),
+                fields,
+                hook_binds: vec![],
+                result_ty: T::Trace(m.name.clone()),
+            },
+            state,
+            cfg: format!("⟨⟨{values}⟩, {name}⟩"),
+            reachability,
+        })
+    }
+
+    fn reached(m: &CoreMachine, step: &Val) -> Option<Self> {
+        let Val::Step {
+            machine,
+            tapes,
+            state,
+            ..
+        } = step
+        else {
+            return None;
+        };
+        if *machine != m.name {
+            return None;
+        }
+        let state = match &**state {
+            Val::Unit => 0,
+            Val::Ctor(_, name, args) if args.is_empty() => {
+                m.states.iter().position(|s| s.name == *name)?
+            }
+            _ => return None,
+        };
+        let fields = m
+            .tapes
+            .iter()
+            .map(|t| {
+                let value = match tapes.get(&t.name)? {
+                    Val::Bool(b) => Expr::Bool(*b, T::Bool),
+                    Val::Int(w, n) => Expr::Int(*n, T::Int(*w)),
+                    Val::Z(n) => Expr::Int(n.to_string().parse().ok()?, T::Int(IntWidth::Int)),
+                    _ => return None,
+                };
+                Some((t.name.clone(), value))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Self::new(m, fields, state, Reachability::Reached)
+    }
+}
+
+/// Tape assignments tried per machine state.
+const MAX_ROWS: usize = 512;
+/// Reached configurations explored from the runs in the tests.
+const REACHED_STATES: usize = 64;
+
+/// Rows of value indices, one index per tape: the full product up to [`MAX_ROWS`] rows, and a
+/// pairwise covering array beyond it.
+///
+/// Two runs are comparable for noninterference only when their public tapes agree, which a
+/// covering array rarely provides. Each covering row is therefore followed by a copy that takes
+/// the `secrets` columns from another row.
+fn tape_rows(domains: &[usize], secrets: &[usize]) -> Vec<Vec<usize>> {
+    let product = domains.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+    if let Some(product) = product.filter(|&n| n <= MAX_ROWS) {
+        return (0..product)
+            .map(|mut n| {
+                let mut row = vec![0; domains.len()];
+                for (value, &size) in row.iter_mut().zip(domains).rev() {
+                    *value = n % size;
+                    n /= size;
+                }
+                row
+            })
+            .collect();
+    }
+    if secrets.is_empty() {
+        return pairwise_rows(domains, MAX_ROWS);
+    }
+    let rows = pairwise_rows(domains, MAX_ROWS / 2);
+    let mut paired = Vec::with_capacity(rows.len() * 2);
+    for (i, row) in rows.iter().enumerate() {
+        paired.push(row.clone());
+        if let Some(other) = rows[i + 1..]
+            .iter()
+            .chain(&rows[..i])
+            .find(|other| secrets.iter().any(|&k| other[k] != row[k]))
+        {
+            let mut partner = row.clone();
+            for &k in secrets {
+                partner[k] = other[k];
+            }
+            paired.push(partner);
+        }
+    }
+    paired
+}
+
+/// Greedy strength-2 covering array: every pair of values of two tapes occurs in some row,
+/// unless `cap` rows are reached first. Each row starts from the value with the most uncovered
+/// pairs, so all tapes vary from the first rows on.
+fn pairwise_rows(domains: &[usize], cap: usize) -> Vec<Vec<usize>> {
+    if let &[size] = domains {
+        return (0..size.min(cap)).map(|value| vec![value]).collect();
+    }
+    let total: usize = domains.iter().sum();
+    let mut next = 0;
+    let columns: Vec<std::ops::Range<usize>> = domains
+        .iter()
+        .map(|&size| {
+            next += size;
+            next - size..next
+        })
+        .collect();
+    let mut covered = vec![false; total * total];
+    let mut open: Vec<usize> = domains
+        .iter()
+        .flat_map(|&size| std::iter::repeat_n(total - size, size))
+        .collect();
+    let mut rows = Vec::new();
+    while rows.len() < cap {
+        let Some(lead) = (0..total).rev().max_by_key(|&v| open[v]) else {
+            break;
+        };
+        if open[lead] == 0 {
+            break;
+        }
+        let mut chosen = vec![lead];
+        for column in columns.iter().filter(|c| !c.contains(&lead)) {
+            let best = column.clone().rev().max_by_key(|&v| {
+                let gain = chosen.iter().filter(|&&u| !covered[u * total + v]).count();
+                (gain, open[v])
+            });
+            chosen.extend(best);
+        }
+        chosen.sort_unstable();
+        for &u in &chosen {
+            for &v in chosen.iter().filter(|&&v| v != u) {
+                if !std::mem::replace(&mut covered[u * total + v], true) {
+                    open[u] -= 1;
+                }
+            }
+        }
+        rows.push(chosen.iter().zip(&columns).map(|(v, c)| v - c.start).collect());
+    }
+    rows
+}
+
+/// Whether `e` evaluates without local variables, mock hooks or `handle` arms.
+fn is_closed(e: &Expr) -> bool {
+    match e {
+        Expr::Var(..) => return false,
+        Expr::MachineInit { hook_binds, .. } if !hook_binds.is_empty() => return false,
+        Expr::MachineRun {
+            hook_binds,
+            handle_arms,
+            ..
+        } if !hook_binds.is_empty() || !handle_arms.is_empty() => return false,
+        _ => (),
+    }
+    let mut closed = true;
+    for_each_child(e, &mut |child| closed &= is_closed(child));
+    closed
+}
+
+/// Largest closed `Trace<machine>` expressions in `e`.
+fn closed_traces(e: &Expr, machine: &str, out: &mut Vec<Expr>) {
+    if matches!(e.ty(), T::Trace(name) if name == machine) && is_closed(e) {
+        out.push(e.clone());
+    } else {
+        for_each_child(e, &mut |child| closed_traces(child, machine, out));
+    }
 }
 
 fn literals(e: &Expr, out: &mut BTreeSet<i128>) {
@@ -494,7 +723,12 @@ fn input_rule_entries(m: &CoreMachine) -> Vec<(String, &RuleDecl)> {
 }
 
 impl Search {
-    fn new(core: &CoreProgram, m: &CoreMachine, inv: Option<&Expr>) -> Option<Self> {
+    fn new(
+        core: &CoreProgram,
+        m: &CoreMachine,
+        inv: Option<&Expr>,
+        secrets: &[usize],
+    ) -> Option<Self> {
         let mut constants = BTreeSet::from([0, 1, 2]);
         if let Some(e) = inv {
             literals(e, &mut constants);
@@ -511,71 +745,54 @@ impl Search {
                 }
             }
         }
-        let states = if m.states.is_empty() {
-            vec![(0, "()".to_owned())]
+        let states: Vec<usize> = if m.states.is_empty() {
+            vec![0]
         } else {
             m.states
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| matches!(s.kind, VariantKind::Unit))
-                .map(|(i, s)| (i, format!(".{}", s.name)))
+                .map(|(i, _)| i)
                 .collect()
         };
 
-        let mut rows = vec![Vec::new()];
+        let mut values: Vec<Vec<Expr>> = vec![];
         for t in &m.tapes {
-            let vals = match t.ty {
+            values.push(match t.ty {
                 TypeExpr::Bool => vec![Expr::Bool(false, T::Bool), Expr::Bool(true, T::Bool)],
                 TypeExpr::Int
                 | TypeExpr::I64
                 | TypeExpr::U8
                 | TypeExpr::U16
                 | TypeExpr::U32
-                | TypeExpr::U64 => constants
-                    .iter()
-                    .flat_map(|&n| [n, n.saturating_add(1), n.saturating_sub(1)])
-                    .filter(|&n| n >= 0 || matches!(t.ty, TypeExpr::Int | TypeExpr::I64))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .map(|n| Expr::Int(n, T::Int(IntWidth::from_type(&t.ty))))
-                    .collect(),
+                | TypeExpr::U64 => {
+                    let width = IntWidth::from_type(&t.ty);
+                    constants
+                        .iter()
+                        .flat_map(|&n| [n, n.saturating_add(1), n.saturating_sub(1)])
+                        .filter(|&n| {
+                            width == IntWidth::Int
+                                || matches!(checked_int(width, n), EvalFlow::Ok(_))
+                        })
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .map(|n| Expr::Int(n, T::Int(width)))
+                        .collect()
+                }
                 _ => return None,
-            };
-            rows = rows
-                .iter()
-                .flat_map(|row| {
-                    vals.iter().map(move |v| {
-                        let mut row = row.clone();
-                        row.push((t.name.clone(), v.clone()));
-                        row
-                    })
-                })
-                .take(512)
-                .collect();
+            });
         }
+        let domains: Vec<usize> = values.iter().map(Vec::len).collect();
         let mut seeds = vec![];
-        for fields in rows {
-            let values = fields
+        for row in tape_rows(&domains, secrets) {
+            let fields: Vec<(String, Expr)> = row
                 .iter()
-                .map(|(_, v)| match v {
-                    Expr::Int(n, _) => Some(n.to_string()),
-                    Expr::Bool(b, _) => Some(b.to_string()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let init = Expr::MachineInit {
-                machine: m.name.clone(),
-                fields,
-                hook_binds: vec![],
-                result_ty: T::Trace(m.name.clone()),
-            };
-            let values = values.join(", ");
-            for (state, name) in &states {
-                seeds.push(Seed {
-                    init: init.clone(),
-                    state: *state,
-                    cfg: format!("⟨⟨{values}⟩, {name}⟩"),
-                });
+                .zip(&values)
+                .zip(&m.tapes)
+                .map(|((&i, vals), t)| (t.name.clone(), vals[i].clone()))
+                .collect();
+            for &state in &states {
+                seeds.push(Seed::new(m, fields.clone(), state, Reachability::Unreached)?);
             }
         }
         let machine = core.machines.iter().position(|item| item.name == m.name)?;
@@ -595,7 +812,68 @@ impl Search {
             core,
             seeds,
             machine,
+            incomplete: 0,
         })
+    }
+
+    /// Marks the configurations on runs from the tests of `core` as reached, adds those missing
+    /// from the seeds, and moves the reached seeds first so that witnesses prefer them.
+    fn explore_reached(&mut self, core: &CoreProgram, m: &CoreMachine, rs: &[Rule<'_>]) {
+        let mut traces = vec![];
+        for test in core.tests.iter().filter(|t| t.hook_binds.is_empty()) {
+            closed_traces(&test.body, &m.name, &mut traces);
+        }
+        let mut queue = vec![];
+        for body in traces {
+            if let Ok(probe_core) = core.with_tests(vec![TestDecl {
+                name: "probe".to_owned(),
+                body,
+                hook_binds: vec![],
+            }]) && let EvalOutcome::Finished(Val::List(steps)) = eval_program(&probe_core)
+            {
+                for step in &steps {
+                    self.mark_reached(m, step, &mut queue);
+                }
+            }
+        }
+        let inputs = input_rule_entries(m);
+        let mut at = 0;
+        while let Some(&seed) = queue.get(at) {
+            at += 1;
+            if let ProbeOutcome::Ok(next) = self.probe_auto(seed, rs) {
+                self.mark_reached(m, &next, &mut queue);
+            }
+            for (_, rule) in &inputs {
+                for (args, _) in sample_input_args(rule).unwrap_or_default() {
+                    if let ProbeOutcome::Ok(next) = self.probe_input(seed, &rule.name, &args) {
+                        self.mark_reached(m, &next, &mut queue);
+                    }
+                }
+            }
+        }
+        self.seeds.sort_by_key(|seed| seed.reachability);
+    }
+
+    fn mark_reached(&mut self, m: &CoreMachine, step: &Val, queue: &mut Vec<usize>) {
+        if queue.len() >= REACHED_STATES {
+            return;
+        }
+        let Some(seed) = Seed::reached(m, step) else {
+            return;
+        };
+        let index = self
+            .seeds
+            .iter()
+            .position(|known| known.cfg == seed.cfg)
+            .unwrap_or(self.seeds.len());
+        if index == self.seeds.len() {
+            self.seeds.push(seed);
+        } else if self.seeds[index].reachability == Reachability::Reached {
+            return;
+        } else {
+            self.seeds[index].reachability = Reachability::Reached;
+        }
+        queue.push(index);
     }
 
     fn evaluate(&mut self, seed: usize, rs: &[&Rule<'_>]) -> EvalOutcome {
@@ -656,7 +934,10 @@ impl Search {
                 EvalOutcome::Finished(v) => return ProbeOutcome::Ok(v),
                 EvalOutcome::Refused(reason) if reason == "input-rule-not-enabled" => (),
                 EvalOutcome::Refused(code) => return ProbeOutcome::Refused(code),
-                EvalOutcome::Incomplete { .. } => return ProbeOutcome::Timeout,
+                EvalOutcome::Incomplete { .. } => {
+                    self.incomplete += 1;
+                    return ProbeOutcome::Timeout;
+                }
             }
         }
         ProbeOutcome::Skipped
@@ -669,7 +950,10 @@ impl Search {
                 ProbeOutcome::Skipped
             }
             EvalOutcome::Refused(code) => ProbeOutcome::Refused(code),
-            EvalOutcome::Incomplete { .. } => ProbeOutcome::Timeout,
+            EvalOutcome::Incomplete { .. } => {
+                self.incomplete += 1;
+                ProbeOutcome::Timeout
+            }
         }
     }
 
@@ -1188,7 +1472,7 @@ fn violation(
     m: &CoreMachine,
     rs: &[Rule<'_>],
     expr: &Expr,
-) -> Option<String> {
+) -> Option<(String, Reachability)> {
     let n = &m.name;
     let inputs = input_rule_entries(m);
     for seed in 0..search.seeds.len() {
@@ -1199,10 +1483,14 @@ fn violation(
             continue;
         }
         let cfg = search.seeds[seed].cfg.clone();
+        let reachability = search.seeds[seed].reachability;
         if let ProbeOutcome::Ok(next) = search.probe_auto(seed, rs)
             && search.holds(&next, expr).refutes()
         {
-            return Some(format!("⟨{cfg}, _, ⟨_, .auto, {n}_step_sound rfl⟩, ?_, ?_⟩"));
+            return Some((
+                format!("⟨{cfg}, _, ⟨_, .auto, {n}_step_sound rfl⟩, ?_, ?_⟩"),
+                reachability,
+            ));
         }
         for (rn, rule) in &inputs {
             let Some(arg_sets) = sample_input_args(rule) else {
@@ -1212,8 +1500,11 @@ fn violation(
                 if let ProbeOutcome::Ok(next) = search.probe_input(seed, &rule.name, &arg_exprs)
                     && search.holds(&next, expr).refutes()
                 {
-                    return Some(format!(
-                        "⟨{cfg}, _, ⟨_, .input_{rn}{lean_args}, .input_{rn}{lean_args} rfl⟩, ?_, ?_⟩"
+                    return Some((
+                        format!(
+                            "⟨{cfg}, _, ⟨_, .input_{rn}{lean_args}, .input_{rn}{lean_args} rfl⟩, ?_, ?_⟩"
+                        ),
+                        reachability,
                     ));
                 }
             }
@@ -1228,22 +1519,27 @@ fn invariant(
     rs: &[Rule<'_>],
     cfg: &MetaConfig,
     core: &CoreProgram,
-) -> Result<MetaVerdict, LangError> {
+) -> Result<(MetaVerdict, Option<Reachability>), LangError> {
     let n = &m.name;
     let inputs = input_rule_entries(m);
     let (assertion, parameter) = if let Some(src) = &cfg.invariant {
         let (expr, inv) = predicate(m, src)?;
         let _ = writeln!(out, "def I (c : {n}Cfg) : Prop := {inv}");
-        if let Some(witness) =
-            Search::new(core, m, Some(&expr)).and_then(|mut s| violation(&mut s, m, rs, &expr))
+        if let Some((witness, reachability)) =
+            Search::new(core, m, Some(&expr), &[]).and_then(|mut s| {
+                s.explore_reached(core, m, rs);
+                violation(&mut s, m, rs, &expr)
+            })
         {
             let _ = writeln!(
                 out,
                 r"
+-- {}
 theorem violation : ∃ a b, {n}HandledStepRel __KayoHooks.empty a b ∧ I a ∧ ¬ I b := by
-  refine {witness} <;> unfold I <;> decide"
+  refine {witness} <;> unfold I <;> decide",
+                reachability.describe()
             );
-            return Ok(MetaVerdict::Counterexample);
+            return Ok((MetaVerdict::Counterexample, Some(reachability)));
         }
         ("I", "")
     } else {
@@ -1315,7 +1611,7 @@ theorem final_of_terminal (h : __KayoHooks) {{a b}} (ha : {assertion} a)
     (ab : {n}Star h a b) (hb : Terminal ({n}StepRel h) b) : Final h b :=
   (progress {parameter}h).final_of_terminal (preserved {parameter}h) ha ab hb"
     );
-    Ok(MetaVerdict::Proof)
+    Ok((MetaVerdict::Proof, None))
 }
 
 fn public_equal(a: &Val, b: &Val, cfg: &MetaConfig) -> bool {
@@ -1343,73 +1639,76 @@ fn public_equal(a: &Val, b: &Val, cfg: &MetaConfig) -> bool {
             || x == y)
 }
 
-fn public_outcome_equal(a: &ProbeOutcome, b: &ProbeOutcome, cfg: &MetaConfig) -> bool {
+/// Whether the observer sees equal outcomes, or `None` when either run is incomplete.
+fn public_outcome_equal(a: &ProbeOutcome, b: &ProbeOutcome, cfg: &MetaConfig) -> Option<bool> {
     match (a, b) {
-        (ProbeOutcome::Ok(x), ProbeOutcome::Ok(y)) => {
+        (ProbeOutcome::Timeout, _) | (_, ProbeOutcome::Timeout) => None,
+        (ProbeOutcome::Ok(x), ProbeOutcome::Ok(y)) => Some(
             public_equal(x, y, cfg)
                 && matches!(
                     (x, y),
                     (Val::Step { event: left, .. }, Val::Step { event: right, .. }) if left == right
-                )
-        }
-        (ProbeOutcome::Refused(c1), ProbeOutcome::Refused(c2)) => c1 == c2,
-        (ProbeOutcome::Timeout, ProbeOutcome::Timeout)
-        | (ProbeOutcome::Skipped, ProbeOutcome::Skipped) => true,
-        _ => false,
+                ),
+        ),
+        (ProbeOutcome::Refused(c1), ProbeOutcome::Refused(c2)) => Some(c1 == c2),
+        (ProbeOutcome::Skipped, ProbeOutcome::Skipped) => Some(true),
+        _ => Some(false),
     }
 }
 
+/// Two configurations with equal public projections whose step under `label` differs publicly.
+struct Leak {
+    left: String,
+    right: String,
+    label: String,
+    reachability: Reachability,
+}
+
+/// First leak between two reached configurations, else the first leak between any two seeds.
 fn leak(
     search: &mut Search,
     machine: &CoreMachine,
     rs: &[Rule<'_>],
     cfg: &MetaConfig,
-) -> Option<(String, String, String)> {
-    // 1. Probe automatic step transitions (including refusal/timeout/skip divergence).
-    let mut seen: Vec<(String, Val, ProbeOutcome)> = vec![];
-    for idx in 0..search.seeds.len() {
-        let Some(start) = search.run(idx, &[]) else {
-            continue;
-        };
-        let outcome = search.probe_auto(idx, rs);
-        for (other_cfg, other_start, other_outcome) in &seen {
-            if public_equal(&start, other_start, cfg)
-                && !public_outcome_equal(&outcome, other_outcome, cfg)
-            {
-                return Some((
-                    search.seeds[idx].cfg.clone(),
-                    other_cfg.clone(),
-                    ".auto".to_owned(),
-                ));
-            }
-        }
-        seen.push((search.seeds[idx].cfg.clone(), start, outcome));
-    }
-    // 2. Probe every input/callable rule with sampled arguments.
-    let mname = &machine.name;
+) -> Option<Leak> {
+    let reached = search
+        .seeds
+        .iter()
+        .take_while(|s| s.reachability == Reachability::Reached)
+        .count();
+    let mut labels = vec![(".auto".to_owned(), None)];
     for (rn, rule) in input_rule_entries(machine) {
-        let Some(arg_sets) = sample_input_args(rule) else {
-            continue;
-        };
-        for (arg_exprs, lean_args) in arg_sets {
-            let mut input_seen: Vec<(String, Val, ProbeOutcome)> = vec![];
-            for idx in 0..search.seeds.len() {
+        for (args, lean_args) in sample_input_args(rule).unwrap_or_default() {
+            labels.push((
+                format!("{}Label.input_{rn}{lean_args}", machine.name),
+                Some((rule.name.as_str(), args)),
+            ));
+        }
+    }
+    for limit in [reached, search.seeds.len()] {
+        for (label, input) in &labels {
+            let mut seen: Vec<(usize, Val, ProbeOutcome)> = vec![];
+            for idx in 0..limit {
                 let Some(start) = search.run(idx, &[]) else {
                     continue;
                 };
-                let outcome = search.probe_input(idx, &rule.name, &arg_exprs);
-                for (other_cfg, other_start, other_outcome) in &input_seen {
-                    if public_equal(&start, other_start, cfg)
-                        && !public_outcome_equal(&outcome, other_outcome, cfg)
-                    {
-                        return Some((
-                            search.seeds[idx].cfg.clone(),
-                            other_cfg.clone(),
-                            format!("{mname}Label.input_{rn}{lean_args}"),
-                        ));
-                    }
+                let outcome = match input {
+                    None => search.probe_auto(idx, rs),
+                    Some((rule, args)) => search.probe_input(idx, rule, args),
+                };
+                if let Some((other, ..)) = seen.iter().find(|(_, other_start, other_outcome)| {
+                    public_equal(&start, other_start, cfg)
+                        && public_outcome_equal(&outcome, other_outcome, cfg) == Some(false)
+                }) {
+                    let (left, right) = (&search.seeds[idx], &search.seeds[*other]);
+                    return Some(Leak {
+                        left: left.cfg.clone(),
+                        right: right.cfg.clone(),
+                        label: label.clone(),
+                        reachability: left.reachability.max(right.reachability),
+                    });
                 }
-                input_seen.push((search.seeds[idx].cfg.clone(), start, outcome));
+                seen.push((idx, start, outcome));
             }
         }
     }
@@ -1466,8 +1765,8 @@ fn privacy(
     m: &CoreMachine,
     rs: &[Rule<'_>],
     cfg: &MetaConfig,
-    search: Option<&mut Search>,
-) -> Result<MetaVerdict, LangError> {
+    core: &CoreProgram,
+) -> Result<(MetaVerdict, Option<Reachability>), LangError> {
     let n = &m.name;
     let ev = m
         .emits
@@ -1499,17 +1798,39 @@ def ObsStepOut (out : KayoStepOut {n}Cfg {ev}) := match out with
   | .refused code => KayoStepOut.refused code
   | .timeout => KayoStepOut.timeout"
     );
-    let verdict = if let Some((a, b, lbl)) = search.and_then(|s| leak(s, m, rs, cfg)) {
+    let secrets: Vec<usize> = (0..m.tapes.len())
+        .filter(|&i| !cfg.public_tapes.contains(&m.tapes[i].name))
+        .collect();
+    let mut search = Search::new(core, m, None, &secrets);
+    let found = search.as_mut().and_then(|s| {
+        s.explore_reached(core, m, rs);
+        leak(s, m, rs, cfg)
+    });
+    let verdict = if let Some(Leak {
+        left,
+        right,
+        label,
+        reachability,
+    }) = found
+    {
         let _ = writeln!(
             out,
             r"
+-- {}
 theorem interference : ∃ a b lbl, EqPub a b ∧
     view ({n}_eval_label __KayoHooks.empty a lbl) ≠ view ({n}_eval_label __KayoHooks.empty b lbl) := by
-  refine ⟨{a}, {b}, {lbl}, by simp [EqPub, Public], ?_⟩
-  simp [view, {n}_eval_label, {all_simp}, Public]"
+  refine ⟨{left}, {right}, {label}, by simp [EqPub, Public], ?_⟩
+  simp [view, {n}_eval_label, {all_simp}, Public]",
+            reachability.describe()
         );
-        MetaVerdict::Counterexample
+        (MetaVerdict::Counterexample, Some(reachability))
     } else {
+        if let Some(incomplete) = search.map(|s| s.incomplete).filter(|&n| n > 0) {
+            let _ = writeln!(
+                out,
+                "-- incomplete: {incomplete} probes exhausted an evaluation bound and were not compared"
+            );
+        }
         let mut input_arms = String::new();
         for (rn, r) in &inputs {
             let mut binders = String::new();
@@ -1625,7 +1946,7 @@ theorem secure_events (h : __KayoHooks) :
     exact Prod.ext he (hb.trans hc.symm)
 "
         );
-        MetaVerdict::Proof
+        (MetaVerdict::Proof, None)
     };
     Ok(verdict)
 }
@@ -1643,6 +1964,7 @@ fn refinement_module(core: &CoreProgram, name: &str) -> Result<MetaModule, LangE
             "-- kayo:file {REFINEMENT_PACKAGE}/Challenge.lean\n{challenge}\n-- kayo:file {REFINEMENT_PACKAGE}/Proofs.lean\n{scaffold}"
         ),
         verdict: MetaVerdict::Proof,
+        reachability: None,
     })
 }
 
@@ -1662,7 +1984,10 @@ pub fn emit_meta(
 /// Generate a Lean module importing the modular `Spec` package, with the conclusion it states.
 /// Ordered properties use automatic steps. Unordered relations include all nullary rules,
 /// including callable compose steps. Counterexample search probes up to 512 scalar tape
-/// assignments per payload-free state using literals and adjacent values.
+/// assignments per payload-free state using literals and adjacent values: every combination
+/// when at most 512 exist, and otherwise rows that cover every pair of values of two tapes.
+/// Invariant and noninterference search also probes the configurations that runs in the tests
+/// reach, and [`MetaModule::reachability`] states whether a counterexample starts from them.
 /// Build and audit the module before relying on the result. Search is bounded,
 /// and an unsuccessful proof attempt is a Lean build error.
 ///
@@ -1698,18 +2023,19 @@ pub fn emit_meta_module(
     let mut out = format!(
         "import KayoPrelude\nimport Spec\nopen KayoSpec\nset_option autoImplicit false\nset_option linter.unusedSimpArgs false\nset_option linter.unusedVariables false\nset_option maxHeartbeats 2000000\nnamespace {machine}Meta{kind:?}\n"
     );
-    let search = || Search::new(core, m, None);
-    let verdict = match kind {
-        MetaKind::Determinism => determinism(&mut out, machine, &rs, search().as_mut()),
+    let search = || Search::new(core, m, None, &[]);
+    let (verdict, reachability) = match kind {
+        MetaKind::Determinism => (determinism(&mut out, machine, &rs, search().as_mut()), None),
         MetaKind::InvariantProgress => invariant(&mut out, m, &rs, cfg, core)?,
-        MetaKind::Confluence => confluence(&mut out, machine, &rs, search().as_mut()),
-        MetaKind::NonInterference => privacy(&mut out, m, &rs, cfg, search().as_mut())?,
+        MetaKind::Confluence => (confluence(&mut out, machine, &rs, search().as_mut()), None),
+        MetaKind::NonInterference => privacy(&mut out, m, &rs, cfg, core)?,
         MetaKind::Refinement => return refinement_module(core, machine),
     };
     let _ = writeln!(out, "end {machine}Meta{kind:?}");
     Ok(MetaModule {
         source: out,
         verdict,
+        reachability,
     })
 }
 
@@ -1789,7 +2115,7 @@ mod tests {
         let machine = &core.machines[0];
         let (expr, lean) = predicate(machine, "x + 1 == 0").expect("predicate");
         assert!(lean.contains("≤ 255)"), "{lean}");
-        let mut search = Search::new(&core, machine, Some(&expr)).expect("search");
+        let mut search = Search::new(&core, machine, Some(&expr), &[]).expect("search");
         let at = |x: i128| Val::Step {
             machine: "Byte".to_owned(),
             tapes: BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U8, x))]),
@@ -1815,7 +2141,7 @@ mod tests {
         .expect("byte");
         let machine = &core.machines[0];
         let rs = rules(machine, false);
-        let mut search = Search::new(&core, machine, None).expect("search");
+        let mut search = Search::new(&core, machine, None, &[]).expect("search");
         let refused = seed(&search, "⟨⟨0⟩, ()⟩");
         let stepped = seed(&search, "⟨⟨1⟩, ()⟩");
         let skipped = seed(&search, "⟨⟨2⟩, ()⟩");
@@ -1895,5 +2221,175 @@ machine Square {
             emit_meta(&core, "Pair", MetaKind::Determinism, &config).expect("source"),
             overlap.source
         );
+    }
+
+    fn wide(rule: &str, tests: &str) -> CoreProgram {
+        elaborate_spec(&format!(
+            "machine Wide {{ tapes {{ a: U8, b: U8, c: U8, d: U8, e: U8, }} {rule} }}\n{tests}"
+        ))
+        .expect("wide")
+    }
+
+    fn emit(core: &CoreProgram, kind: MetaKind, cfg: &MetaConfig) -> MetaModule {
+        emit_meta_module(core, &core.machines[0].name, kind, cfg).expect("module")
+    }
+
+    fn invariant_of(src: &str) -> MetaConfig {
+        MetaConfig {
+            invariant: Some(src.to_owned()),
+            ..MetaConfig::default()
+        }
+    }
+
+    #[test]
+    fn small_products_stay_exhaustive() {
+        let rows = tape_rows(&[2, 3], &[]);
+        assert_eq!(
+            rows,
+            [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]].map(|r| r.to_vec())
+        );
+        assert_eq!(tape_rows(&[8, 8, 8], &[]).len(), 512);
+        assert_eq!(tape_rows(&[], &[]), [Vec::<usize>::new()]);
+        assert_eq!(tape_rows(&[600], &[]).len(), 512);
+    }
+
+    #[test]
+    fn pairwise_rows_cover_every_pair_that_a_product_prefix_misses() {
+        let prefix_reaches = (0..512).any(|n| n / 1296 == 5 && n / 216 % 6 == 5);
+        assert!(!prefix_reaches);
+        let rows = tape_rows(&[6; 5], &[]);
+        assert!(rows.len() <= 60, "{} rows", rows.len());
+        assert_eq!(rows, tape_rows(&[6; 5], &[]));
+        for i in 0..5 {
+            for j in i + 1..5 {
+                let pairs: BTreeSet<_> = rows.iter().map(|r| (r[i], r[j])).collect();
+                assert_eq!(pairs.len(), 36, "tapes {i} and {j}");
+            }
+        }
+        let capped = tape_rows(&[60; 6], &[]);
+        assert_eq!(capped.len(), 512);
+        let first: BTreeSet<_> = capped[..60].iter().map(|r| r[0]).collect();
+        assert!(first.len() > 30, "first tape takes {} values", first.len());
+    }
+
+    #[test]
+    fn pairwise_search_finds_a_violation_on_the_first_two_tapes() {
+        let core = wide("rule trip { a: 4 => 5, b: 4 => 5, }", "");
+        let search = Search::new(&core, &core.machines[0], None, &[]).expect("search");
+        assert!(search.seeds.len() <= 60, "{} seeds", search.seeds.len());
+        let module = emit(&core, MetaKind::InvariantProgress, &invariant_of("a <= 4"));
+        assert_eq!(module.verdict, MetaVerdict::Counterexample);
+        assert_eq!(module.reachability, Some(Reachability::Unreached));
+    }
+
+    #[test]
+    fn pairwise_search_finds_a_leak_behind_a_public_guard() {
+        let core = wide("rule leak { a: 4, b: _ => k, e: k, }", "");
+        let cfg = MetaConfig {
+            public_tapes: ["a", "b", "c", "d"].map(str::to_owned).to_vec(),
+            ..MetaConfig::default()
+        };
+        let module = emit(&core, MetaKind::NonInterference, &cfg);
+        assert_eq!(module.verdict, MetaVerdict::Counterexample);
+        let safe = wide("rule keep { a: 4, b: v => v, e: k => k, }", "");
+        let module = emit(&safe, MetaKind::NonInterference, &cfg);
+        assert_eq!(module.verdict, MetaVerdict::Proof);
+        assert_eq!(module.reachability, None);
+    }
+
+    #[test]
+    fn invariant_counterexamples_state_whether_a_run_reaches_them() {
+        let counter = |start: u8| {
+            elaborate_spec(&format!(
+                "machine Count {{ tapes {{ x: Int, }} rule jump {{ x: 5 => 9, }} rule up {{ x: 1 => 5, }} }}\n\
+                 test t {{ Count::init({{ x: {start} }}).last.tapes.x }}"
+            ))
+            .expect("count")
+        };
+        let cfg = invariant_of("x <= 5");
+        for (start, expected, label) in [
+            (1, Reachability::Reached, "-- reached: "),
+            (0, Reachability::Unreached, "-- unreached: "),
+        ] {
+            let module = emit(&counter(start), MetaKind::InvariantProgress, &cfg);
+            assert_eq!(module.verdict, MetaVerdict::Counterexample);
+            assert_eq!(module.reachability, Some(expected));
+            assert!(module.source.contains(label), "{}", module.source);
+            assert!(module.source.contains("theorem violation"));
+        }
+    }
+
+    #[test]
+    fn reached_values_outside_the_literals_are_searched() {
+        let core = elaborate_spec(
+            "machine Far { tapes { x: Int, } rule up { x: v => v + 1, } where { requires v % 70 == 69; } }\n\
+             test t { Far::init({ x: 139 }).last.tapes.x }",
+        )
+        .expect("far");
+        let module = emit(&core, MetaKind::InvariantProgress, &invariant_of("x != 140"));
+        assert_eq!(module.reachability, Some(Reachability::Reached));
+    }
+
+    #[test]
+    fn interference_is_reached_only_when_runs_reach_both_configurations() {
+        let machine = "machine Leak { tapes { out: Int, key: Int, } rule leak { out: 0 => k, key: k, } }\n";
+        let cfg = MetaConfig {
+            public_tapes: vec!["out".to_owned()],
+            ..MetaConfig::default()
+        };
+        let one = "test one { Leak::init({ out: 0, key: 1 }).last.tapes.out }\n";
+        let two = "test two { Leak::init({ out: 0, key: 2 }).last.tapes.out }\n";
+        for (tests, expected) in [
+            (one.to_owned(), Reachability::Unreached),
+            (format!("{one}{two}"), Reachability::Reached),
+        ] {
+            let core = elaborate_spec(&format!("{machine}{tests}")).expect("leak");
+            let module = emit(&core, MetaKind::NonInterference, &cfg);
+            assert_eq!(module.verdict, MetaVerdict::Counterexample);
+            assert_eq!(module.reachability, Some(expected));
+            assert!(module.source.contains(expected.describe()));
+        }
+    }
+
+    #[test]
+    fn incomplete_outcomes_are_never_compared() {
+        let cfg = MetaConfig::default();
+        let refused = |code: &str| ProbeOutcome::Refused(code.to_owned());
+        for other in [
+            ProbeOutcome::Timeout,
+            ProbeOutcome::Skipped,
+            refused("div-by-zero"),
+            ProbeOutcome::Ok(Val::Unit),
+        ] {
+            assert_eq!(public_outcome_equal(&ProbeOutcome::Timeout, &other, &cfg), None);
+            assert_eq!(public_outcome_equal(&other, &ProbeOutcome::Timeout, &cfg), None);
+        }
+        let skipped = ProbeOutcome::Skipped;
+        assert_eq!(public_outcome_equal(&skipped, &skipped, &cfg), Some(true));
+        assert_eq!(public_outcome_equal(&refused("a"), &refused("a"), &cfg), Some(true));
+        assert_eq!(public_outcome_equal(&refused("a"), &refused("b"), &cfg), Some(false));
+        assert_eq!(public_outcome_equal(&refused("a"), &skipped, &cfg), Some(false));
+    }
+
+    #[test]
+    fn an_exhausted_bound_is_reported_and_is_not_interference() {
+        let emit_step = |after: &str| {
+            let core = elaborate_spec(&format!(
+                "partial fn depth(n: Int) -> Int {{ if n <= 0 {{ 0 }} else {{ 1 + depth(n - 1) }} }}\n\
+                 machine Deep {{ tapes {{ out: Int, key: Int, }} \
+                 rule walk {{ out: p => {after}, key: k, }} where {{ requires k <= 1000 || k > 1000; }} }}"
+            ))
+            .expect("deep");
+            let cfg = MetaConfig {
+                public_tapes: vec!["out".to_owned()],
+                ..MetaConfig::default()
+            };
+            emit(&core, MetaKind::NonInterference, &cfg)
+        };
+        let safe = emit_step("p + depth(k) * 0");
+        assert_eq!(safe.verdict, MetaVerdict::Proof);
+        assert!(safe.source.contains("\n-- incomplete: "));
+        let leaking = emit_step("depth(k)");
+        assert_eq!(leaking.verdict, MetaVerdict::Counterexample);
     }
 }
