@@ -1,0 +1,9 @@
+#[decreases(n)]
+fn even(n: U64) -> Bool {
+    if n == 0 { true } else { odd(n - 1) }
+}
+
+#[decreases(n)]
+fn odd(n: U64) -> Bool {
+    if n == 0 { false } else { even(n - 1) }
+}

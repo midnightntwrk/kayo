@@ -32,6 +32,7 @@ import eval_core::{
     annotate_core_val,
     render_core_val,
 };
+import limits::{machine_steps_limit, incomplete_fuel_exhausted};
 
 enum WhereStep {
     Matched(Map<Int, CoreVal>, Option<CoreVal>),
@@ -283,15 +284,17 @@ fn init_state(m: CoreMachine) -> CoreVal {
 }
 
 partial fn run_machine_loop(m: CoreMachine, fuel: Int, trace: List<CoreStep>, cur: CoreStep, w: World) -> Result<List<CoreStep>, Str> {
-    if fuel <= 0 {
-        Result::Err("machine-step-limit")
-    } else if is_terminal_state(m, cur.cur_state) {
+    if is_terminal_state(m, cur.cur_state) {
         Result::Ok(trace)
     } else {
         match try_auto_rules(m, m.rules, cur, w) {
             FireOutcome::NotEnabled => Result::Ok(trace),
             FireOutcome::Refused(code) => Result::Err(code),
-            FireOutcome::Fired(nxt) => run_machine_loop(m, fuel - 1, List::push(trace, nxt), nxt, w),
+            FireOutcome::Fired(nxt) => if fuel <= 0 {
+                Result::Err(incomplete_fuel_exhausted())
+            } else {
+                run_machine_loop(m, fuel - 1, List::push(trace, nxt), nxt, w)
+            },
         }
     }
 }
@@ -303,7 +306,7 @@ pub fn run_core_machine(m: CoreMachine, init_tapes: Map<Str, CoreVal>, w: World)
         cur_state: init_state(m),
         event: Option::None,
     };
-    run_machine_loop(m, 10000, [s0], s0, w)
+    run_machine_loop(m, machine_steps_limit(), [s0], s0, w)
 }
 
 pub fn eval_core_mapping_decode(mp: CoreMapping, input: CoreVal, w: World) -> Result<Option<CoreVal>, Str> {

@@ -1,0 +1,20 @@
+// 309 (Refusal): an `override rule` keeps the base rule's parameters and transition.
+machine B {
+    tapes {
+        done: Bool,
+    }
+
+    rule finish {
+        done: false => true,
+    }
+}
+
+machine D refines B {
+    override rule finish(x: Int) {
+        done: false => true,
+    }
+}
+
+test refuse_override_signature_mismatch {
+    0
+}

@@ -72,7 +72,8 @@ impl DiagnosticCategory {
 /// Compiler-owned documentation entry for a canonical refusal code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct DiagnosticDoc {
-    /// Canonical kebab-case refusal code (e.g. `"readonly-tape-mutation"`).
+    /// Canonical kebab-case refusal code (e.g. `"readonly-tape-mutation"`), or a parameterized
+    /// code pattern `family:<param>` (e.g. `"fuel-exhausted:<N>"`).
     pub code: &'static str,
     /// Whether the refusal is enforced statically or at runtime.
     pub phase: DiagnosticPhase,
@@ -84,6 +85,45 @@ pub struct DiagnosticDoc {
     pub explanation: &'static str,
     /// Actionable guidance for resolving the violation.
     pub how_to_fix: &'static str,
+}
+
+impl DiagnosticDoc {
+    /// Return the code family: the code with any `:<param>` suffix removed.
+    #[must_use]
+    pub fn family(&self) -> &'static str {
+        self.code.split_once(':').map_or(self.code, |(family, _)| family)
+    }
+
+    /// Return the parameter name of a parameterized code (`N` for `fuel-exhausted:<N>`).
+    #[must_use]
+    pub fn parameter(&self) -> Option<&'static str> {
+        let (_, param) = self.code.split_once(':')?;
+        param.strip_prefix('<')?.strip_suffix('>')
+    }
+
+    /// Return `true` when `code` is this entry's code or an instance of its parameterized pattern.
+    ///
+    /// A parameter named `N` accepts only ASCII digits; any other parameter accepts a non-empty
+    /// run of printable ASCII characters.
+    #[must_use]
+    pub fn matches(&self, code: &str) -> bool {
+        let Some(param) = self.parameter() else {
+            return code == self.code;
+        };
+        let Some((family, value)) = code.split_once(':') else {
+            return false;
+        };
+        family == self.family() && parameter_value_is_valid(param, value)
+    }
+}
+
+fn parameter_value_is_valid(param: &str, value: &str) -> bool {
+    !value.is_empty()
+        && if param == "N" {
+            value.bytes().all(|b| b.is_ascii_digit())
+        } else {
+            value.bytes().all(|b| b.is_ascii_graphic())
+        }
 }
 
 /// Complete compiler-owned catalog of canonical static and runtime refusal codes.
@@ -120,14 +160,6 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         summary: "The function selected for alpha-renaming is missing",
         explanation: "The transform renames local bindings within a top-level function declared in the supplied source file.",
         how_to_fix: "Check the function name and supply the source file that declares it.",
-    },
-    DiagnosticDoc {
-        code: "unbound-quantifier-list",
-        phase: DiagnosticPhase::Static,
-        category: DiagnosticCategory::PatternsAndTypes,
-        summary: "A quantifier has no local binding for its input list",
-        explanation: "List quantifiers refer to the identity of a list parameter or a binding in the surrounding scope.",
-        how_to_fix: "Bind the list with a local `let` before the quantifier and use that name after `in`.",
     },
     DiagnosticDoc {
         code: "unlowered-expression",
@@ -167,8 +199,8 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::PatternsAndTypes,
         summary: "A `bits!` pattern does not partition its unsigned fixed-width scrutinee",
-        explanation: "A `bits!(...)` pattern, in a `mapping` arm or a `match` arm, partitions an unsigned fixed-width integer (`U8`, `U16`, `U32`, `U64` or `U256`) into disjoint bit slices. Every field must be at least 1 bit wide, every literal field must fit in its declared width, and the sum of all field widths must equal the exact width of the scrutinee type so encoding and decoding form a total bijection.",
-        how_to_fix: "Use an unsigned fixed-width scrutinee, and adjust the bit widths and literals in the `bits!(...)` pattern so the widths sum to the scrutinee width (for example 8 for `U8`, 16 for `U16`, or 256 for `U256`).",
+        explanation: "A `bits![...]` pattern, in a `mapping` arm or a `match` arm, partitions an unsigned fixed-width integer (`U8`, `U16`, `U32`, `U64` or `U256`) into disjoint bit slices. Every field must be at least 1 bit wide, every literal field must fit in its declared width, and the sum of all field widths must equal the exact width of the scrutinee type so encoding and decoding form a total bijection.",
+        how_to_fix: "Use an unsigned fixed-width scrutinee, and adjust the bit widths and literals in the `bits![...]` pattern so the widths sum to the scrutinee width (for example 8 for `U8`, 16 for `U16`, or 256 for `U256`).",
     },
     DiagnosticDoc {
         code: "ctor-arity-mismatch",
@@ -177,6 +209,38 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         summary: "Enum variant pattern supplies the wrong number of payload arguments",
         explanation: "Every tuple-style enum variant pattern must supply the exact number of sub-patterns declared by that variant in its `enum` definition.",
         how_to_fix: "Match the pattern's argument count to the variant declaration, using `_` for unused payload positions.",
+    },
+    DiagnosticDoc {
+        code: "duplicate-type-param",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A declaration lists the same type parameter twice",
+        explanation: "Each generic parameter of a `struct`, `enum` or `fn` names one distinct type; a repeated name would make every use of it ambiguous.",
+        how_to_fix: "Rename or remove the repeated type parameter.",
+    },
+    DiagnosticDoc {
+        code: "try-without-target",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A `?` appears where no enclosing boundary can receive its early exit",
+        explanation: "`?` propagates a failure to the nearest function, query or rule boundary. Contracts (`requires`, `decreases`), constants, laws, tests and handle arms have no such target, so a `?` inside them has nowhere to go. A lambda or fold callback is not a boundary: a `?` in its body also completes the enclosing function, query or rule, and the callback must itself return the matching `Option` or `Result`.",
+        how_to_fix: "Match on the `Option`/`Result` explicitly, make the callback return the matching `Option`/`Result`, or move the expression into a function, query or rule body.",
+    },
+    DiagnosticDoc {
+        code: "ast-depth-limit",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "The source nests expressions, patterns or types deeper than the host AST-depth budget",
+        explanation: "Every checker and backend walks the surface AST, so elaboration refuses a program whose nesting exceeds `HostBudgetLimits::ast_depth` before any recursive pass can exhaust the host stack. Sequential statements in a block do not add depth.",
+        how_to_fix: "Flatten the nesting, for example by binding intermediate results with `let` or by splitting the expression into helper functions.",
+    },
+    DiagnosticDoc {
+        code: "mutual-recursion-measure",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Mutually recursive functions rely on `#[decreases]` measures that are not checked across the cycle",
+        explanation: "A `#[decreases]` measure is verified only on direct self-calls. Functions that call each other in a cycle would be accepted as total without any proof that the cycle terminates.",
+        how_to_fix: "Merge the cycle into one self-recursive function with a single measure, or mark the functions in the cycle `partial fn`.",
     },
     DiagnosticDoc {
         code: "duplicate-enum-variant",
@@ -291,6 +355,22 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         summary: "`discard(...)` was called on a `linear` value",
         explanation: "A `linear` resource must be genuinely consumed (transferred or destructured) and cannot be discarded. Only `affine` resources permit `discard(...)`.",
         how_to_fix: "Consume the linear value by destructuring or passing it to a consuming function, or declare the struct `affine` if discarding is intended.",
+    },
+    DiagnosticDoc {
+        code: "guarded-rule-owned-input",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "A rule that may not fire takes a `linear` or `affine` input",
+        explanation: "A guarded rule (`requires`, a refutable `let`, a `?`, or a refutable state or tape pattern) can decline to fire after the caller has handed over its input. The input would then be dropped with no owner.",
+        how_to_fix: "Make the rule total, or take a copyable input (such as an identifier) and look the resource up on a tape.",
+    },
+    DiagnosticDoc {
+        code: "pool-member-not-copyable",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "A `Pool<M>` holds members that carry a `linear` or `affine` resource",
+        explanation: "A pool prunes members that reach a terminal state and copies members out through `Pool::entries`, so it would drop or duplicate any resource its members own.",
+        how_to_fix: "Keep the resource outside the pooled machine, or store it on copyable tapes only.",
     },
     DiagnosticDoc {
         code: "linear-field-borrow",
@@ -551,6 +631,30 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Add the missing state to `states { ... }` or fix the state name spelling.",
     },
     DiagnosticDoc {
+        code: "override-signature-mismatch",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "An `override rule` changes the signature of the rule it replaces",
+        explanation: "Callers of a refined machine keep using the base rule's signature. An override must take the same input, return the same type, be guarded exactly when the base rule is, and, when both machines share one state type, keep the source state and only target states the base rule could reach.",
+        how_to_fix: "Align the override's input, return type, guards and state transition with the base rule, or declare a new rule instead of overriding.",
+    },
+    DiagnosticDoc {
+        code: "multiple-emits-per-rule",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule, or one of its else arms, emits more than one event",
+        explanation: "A machine step produces at most one event. A rule path with several `emit` clauses would have to drop or reorder events.",
+        how_to_fix: "Emit a single event whose payload carries all of the information, or split the rule.",
+    },
+    DiagnosticDoc {
+        code: "pool-spawn-terminal",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "`Pool::spawn` adds a member that is already in a terminal state",
+        explanation: "A pool prunes terminal members after each step, so spawning one in a terminal state would make it vanish before it ever ran.",
+        how_to_fix: "Spawn the member in a non-terminal state.",
+    },
+    DiagnosticDoc {
         code: "unknown-pool-machine",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,
@@ -647,6 +751,22 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         summary: "A function or rule calls an effect/hook operation not declared in its capability list",
         explanation: "Effect and hook calls are capability-checked: a machine or rule invoking `Eff::op(...)` must declare `[Eff]` (or handle `Eff` inline) so external side effects remain explicit in signatures.",
         how_to_fix: "Declare `[Eff]` on the enclosing machine/effect list or wrap the call in a `handle ... with Eff => ...` expression.",
+    },
+    DiagnosticDoc {
+        code: "effect-escapes-handler",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A handled rule performs an effect, directly or through a called function, that no handler covers",
+        explanation: "A sub-machine run inside an effect handler is closed over exactly the effects its handlers answer. Effects reached transitively through called functions count, so an unhandled one would escape the handler scope.",
+        how_to_fix: "Add a handler for the escaping effect, or move the call outside the handled sub-machine.",
+    },
+    DiagnosticDoc {
+        code: "stateful-effect-handler",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "An effect handler keeps state across operations",
+        explanation: "Effect handlers are elaborated as pure per-operation answers. A handler that threads state between operations has no sound lowering and is refused rather than silently reset.",
+        how_to_fix: "Keep the state on a tape of the enclosing machine and make the handler a pure function of its arguments.",
     },
     DiagnosticDoc {
         code: "unknown-effect",
@@ -833,12 +953,36 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Inspect the failing input or state that violated the assertion and fix either the implementation or the test expectation.",
     },
     DiagnosticDoc {
-        code: "call-depth-exceeded",
+        code: "call-depth-limit:<N>",
         phase: DiagnosticPhase::Runtime,
         category: DiagnosticCategory::RuntimeExecution,
-        summary: "Function recursion exceeded the evaluator's maximum call depth",
-        explanation: "Unbounded or excessively deep recursion is refused to guarantee evaluator termination.",
-        how_to_fix: "Check recursive base cases and add or tighten a `#[decreases(...)]` termination measure.",
+        summary: "Function calls nested deeper than the evaluator's call-depth limit `N`",
+        explanation: "The evaluator stops when the active call stack exceeds `N` frames. The outcome is `incomplete:call-depth-limit:<N>`, not a refusal: the program may still terminate under a larger limit.",
+        how_to_fix: "Check recursive base cases, or restructure deep recursion as a fold or a machine loop.",
+    },
+    DiagnosticDoc {
+        code: "call-fuel-exhausted",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "An evaluation consumed its entire function-call fuel",
+        explanation: "Each function call, including each iteration of a self tail call, consumes one unit of a bounded per-evaluation call fuel. When the fuel reaches zero, the evaluator refuses instead of looping forever.",
+        how_to_fix: "Check the recursion's base case, or bound the iteration with a `#[decreases(...)]` measure.",
+    },
+    DiagnosticDoc {
+        code: "fuel-exhausted:<N>",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "A machine run took more than `N` steps",
+        explanation: "`Machine::run` steps the machine until it halts or reaches the step bound `N`. Reaching the bound yields `incomplete:fuel-exhausted:<N>`, not a refusal.",
+        how_to_fix: "Check that the machine reaches a terminal state or a configuration where no rule is enabled.",
+    },
+    DiagnosticDoc {
+        code: "machine-step-limit",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "A machine run exceeded the step limit of a fuel-indexed specification leg",
+        explanation: "Fuel-indexed legs (Lean and the self-hosted IR specification) bound `Machine::run` by a step count and refuse with this code when the bound is reached.",
+        how_to_fix: "Check that the machine reaches a terminal state or a configuration where no rule is enabled.",
     },
     DiagnosticDoc {
         code: "decreases-negative",
@@ -938,10 +1082,25 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
     },
 ];
 
-/// Look up compiler-owned documentation for a canonical refusal code.
+/// Look up compiler-owned documentation for an emitted refusal code.
+///
+/// Matches a plain catalog code exactly, or an instance of a parameterized catalog pattern
+/// (`fuel-exhausted:200000` matches `fuel-exhausted:<N>`). Bare families and pattern strings do
+/// not match; use [`lookup_diagnostic_family`] for user queries.
 #[must_use]
 pub fn lookup_diagnostic(code: &str) -> Option<&'static DiagnosticDoc> {
-    DIAGNOSTIC_CATALOG.iter().find(|doc| doc.code == code)
+    DIAGNOSTIC_CATALOG.iter().find(|doc| doc.matches(code))
+}
+
+/// Look up documentation for a user query that names an emitted code, a code family
+/// (`fuel-exhausted`), or a catalog pattern string (`fuel-exhausted:<N>`).
+#[must_use]
+pub fn lookup_diagnostic_family(query: &str) -> Option<&'static DiagnosticDoc> {
+    lookup_diagnostic(query).or_else(|| {
+        DIAGNOSTIC_CATALOG
+            .iter()
+            .find(|doc| doc.code == query || doc.family() == query)
+    })
 }
 
 /// Return the full compiler-owned diagnostic catalog.
@@ -1051,7 +1210,7 @@ impl StructuredDiagnostic {
                 Self {
                     kind: "refusal",
                     code: Some(code),
-                    phase: Some(doc.map_or(DiagnosticPhase::Static, |d| d.phase)),
+                    phase: doc.map(|d| d.phase),
                     category: doc.map(|d| d.category),
                     message: message.clone(),
                     path: context.source_path.clone(),
@@ -1059,7 +1218,7 @@ impl StructuredDiagnostic {
                     labels: context.labels.clone(),
                     notes: context.notes.clone(),
                     help,
-                    explain: doc.map(|d| format!("kayo explain {}", d.code)),
+                    explain: doc.map(|_| format!("kayo explain {code}")),
                 }
             }
             LangError::Parse {
@@ -1223,7 +1382,7 @@ fn render_spanned_error(
     if let Some(help) = context.help.as_deref().or_else(|| doc.map(|d| d.how_to_fix)) {
         group = group.element(Level::HELP.message(help));
     }
-    let explain_msg = doc.map(|d| format!("run `kayo explain {}` for more information", d.code));
+    let explain_msg = doc.map(|_| format!("run `kayo explain {id}` for more information"));
     if let Some(explain) = &explain_msg {
         group = group.element(Level::HELP.message(explain));
     }
@@ -1278,5 +1437,163 @@ pub fn render_lang_error(err: &LangError, styled: bool) -> String {
             let group = Group::with_title(Level::ERROR.primary_title(&title));
             renderer.render(&[group])
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        DIAGNOSTIC_CATALOG, DiagnosticPhase, lookup_diagnostic, lookup_diagnostic_family,
+    };
+
+    fn is_kebab_code(s: &str) -> bool {
+        s.contains('-')
+            && !s.starts_with('-')
+            && !s.ends_with('-')
+            && !s.contains("--")
+            && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }
+
+    fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn literals_after(text: &str, needle: &str, out: &mut BTreeSet<String>) {
+        let mut rest = text;
+        while let Some(at) = rest.find(needle) {
+            rest = &rest[at + needle.len()..];
+            if let Some(body) = rest.trim_start().strip_prefix('"')
+                && let Some(end) = body.find('"')
+                && is_kebab_code(&body[..end])
+            {
+                out.insert(body[..end].to_owned());
+            }
+        }
+    }
+
+    fn trailing_code_arguments(text: &str, callee: &str, out: &mut BTreeSet<String>) {
+        let mut rest = text;
+        while let Some(at) = rest.find(callee) {
+            rest = &rest[at + callee.len()..];
+            let call = rest.split(';').next().unwrap_or_default();
+            if let Some(close) = call.find("\")")
+                && let Some(open) = call[..close].rfind('"')
+                && is_kebab_code(&call[open + 1..close])
+            {
+                out.insert(call[open + 1..close].to_owned());
+            }
+        }
+    }
+
+    fn emitted_static_codes() -> BTreeSet<String> {
+        let mut files = Vec::new();
+        rust_sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lang"), &mut files);
+        let mut codes = BTreeSet::new();
+        for path in files {
+            if path.ends_with("diagnostics.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            for needle in [
+                "LangError::refusal(",
+                "let code =",
+                "Linearity::Linear =>",
+                "Linearity::Affine =>",
+            ] {
+                literals_after(&text, needle, &mut codes);
+            }
+            for callee in [".unify(", " arity("] {
+                trailing_code_arguments(&text, callee, &mut codes);
+            }
+        }
+        codes
+    }
+
+    #[test]
+    fn catalog_codes_are_unique_well_formed_and_documented() {
+        let mut codes = BTreeSet::new();
+        let mut families = BTreeSet::new();
+        for doc in DIAGNOSTIC_CATALOG {
+            assert!(codes.insert(doc.code), "duplicate catalog code `{}`", doc.code);
+            assert!(families.insert(doc.family()), "duplicate catalog family `{}`", doc.family());
+            assert!(is_kebab_code(doc.family()), "malformed catalog code `{}`", doc.code);
+            if doc.code != doc.family() {
+                let param = doc.parameter().unwrap_or_else(|| {
+                    panic!("`{}` must spell its parameter as `family:<name>`", doc.code)
+                });
+                assert!(
+                    !param.is_empty() && param.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                    "malformed parameter in `{}`",
+                    doc.code
+                );
+            }
+            for (field, text) in [
+                ("summary", doc.summary),
+                ("explanation", doc.explanation),
+                ("how_to_fix", doc.how_to_fix),
+            ] {
+                assert!(!text.trim().is_empty(), "empty {field} for `{}`", doc.code);
+            }
+            assert_eq!(lookup_diagnostic_family(doc.code), Some(doc));
+            assert_eq!(lookup_diagnostic_family(doc.family()), Some(doc));
+        }
+    }
+
+    #[test]
+    fn every_emitted_static_refusal_code_is_catalogued() {
+        let emitted = emitted_static_codes();
+        assert!(
+            emitted.contains("readonly-tape-mutation") && emitted.contains("type-mismatch"),
+            "refusal-code scanner found no codes: {emitted:?}"
+        );
+        let missing: Vec<&String> = emitted
+            .iter()
+            .filter(|code| {
+                lookup_diagnostic(code).is_none_or(|doc| doc.phase != DiagnosticPhase::Static)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "static refusal code(s) emitted in kayo-lang-core missing from DIAGNOSTIC_CATALOG: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn parameterized_codes_match_only_well_formed_instances() {
+        let fuel = lookup_diagnostic("fuel-exhausted:200000").expect("fuel instance");
+        assert_eq!(fuel.code, "fuel-exhausted:<N>");
+        assert_eq!(fuel.parameter(), Some("N"));
+        assert_eq!(
+            lookup_diagnostic("call-depth-limit:512").map(|d| d.code),
+            Some("call-depth-limit:<N>")
+        );
+        for rejected in [
+            "fuel-exhausted",
+            "fuel-exhausted:",
+            "fuel-exhausted:<N>",
+            "fuel-exhausted:12x",
+            "call-depth-limit:-1",
+            "readonly-tape-mutation:1",
+            "no-such-code",
+        ] {
+            assert!(lookup_diagnostic(rejected).is_none(), "`{rejected}` must not match");
+        }
+        assert_eq!(lookup_diagnostic_family("fuel-exhausted"), Some(fuel));
+        assert_eq!(lookup_diagnostic_family("fuel-exhausted:<N>"), Some(fuel));
+        assert!(lookup_diagnostic_family("no-such-code").is_none());
+        assert!(lookup_diagnostic_family("refused:readonly-tape-mutation").is_none());
     }
 }

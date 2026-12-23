@@ -1282,7 +1282,8 @@ pub(super) fn wast_val_to_cabi(v: &WastVal<'_>) -> Result<CAbiVal, String> {
 // Kayo Term Emitters for Component Store, Types, and Values
 // ---------------------------------------------------------------------------
 
-fn emit_kayo_str(s: &str) -> String {
+/// Renders `s` as a Kayo string literal, escaping quotes, backslashes, and control whitespace.
+pub(crate) fn emit_kayo_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {

@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 //! Sub-machine `M__Inst` / `M__State`, `Pool<M>`, and one-shot `effect` state-passing synthesis.
 
-use super::{SubmachineContext, TapeKind, pat_is_irrefutable, rule_is_guarded};
+use super::{
+    SubmachineContext, TapeKind, pat_is_irrefutable, rule_is_guarded, state_enum_name,
+    state_pat_binders,
+};
 use crate::lang::ast::{
     BinOp, BitField, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, HandleArm,
     HookBind, Linearity, Param, Pat, QueryClause, RuleDecl, StateExpr, StatePat, StructDecl,
@@ -40,6 +43,11 @@ pub(super) fn make_nary_tuple_pat(mut elems: Vec<Pat>, sp: Span) -> Pat {
         acc = Pat::Tuple(Box::new(prev), Box::new(acc), i != 0, sp);
     }
     acc
+}
+
+/// Name of the synthesized run-to-quiescence helper of sub-machine `mname`.
+pub(super) fn quiesce_fn_name(mname: &str) -> String {
+    format!("{mname}__quiesce")
 }
 
 /// Classify a tape type on a `machine` and synthesize any required `M__Inst` / `Pool__M` helpers.
@@ -126,18 +134,20 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
     };
     let sp = Span::default();
     let inst_name = format!("{mname}__Inst");
-    let state_enum_name = format!("{mname}__State");
+    let state_enum_name = state_enum_name(mname, ctx.machines);
     let inst_ty = TypeExpr::Named(inst_name.clone(), Vec::new());
 
-    // 1. State enum + instance struct
+    // 1. State enum (shared with every refinement that inherits it) + instance struct
     let mut fields = Vec::new();
     if !m.states.is_empty() {
-        ctx.enums.push(EnumDecl {
-            name: state_enum_name.clone(),
-            type_params: Vec::new(),
-            variants: m.states.clone(),
-            span: sp,
-        });
+        if !ctx.enums.iter().any(|e| e.name == state_enum_name) {
+            ctx.enums.push(EnumDecl {
+                name: state_enum_name.clone(),
+                type_params: Vec::new(),
+                variants: m.states.clone(),
+                span: sp,
+            });
+        }
         fields.push(FieldDecl {
             name: "__state".to_owned(),
             ty: TypeExpr::Named(state_enum_name.clone(), Vec::new()),
@@ -303,10 +313,10 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         span: sp,
     });
 
-    // 5. Autonomous run-to-quiescence helper `M__call_run(__inst: M__Inst) -> M__Inst`
-    //    (skip if the machine explicitly declared a user `rule run(...)`!)
-    let run_fn_name = format!("{mname}__call_run");
-    if !ctx.fns.iter().any(|f| f.name == run_fn_name) {
+    // 5. Autonomous run-to-quiescence helper `M__quiesce(__inst: M__Inst) -> M__Inst`. Its name
+    //    cannot collide with a rule helper `M__call_<rule>`, so a user `rule run` never hijacks it.
+    let run_fn_name = quiesce_fn_name(mname);
+    {
         let run_next_v = "__run_nxt".to_owned();
         let run_body = Expr::Match {
             scrutinee: Box::new(Expr::Call {
@@ -404,6 +414,15 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
                 format!("effect handler `{h_mname}` is not a declared `machine`"),
             ));
         };
+        if !h_m.states.is_empty() {
+            return Err(LangError::refusal(
+                "stateful-effect-handler",
+                span,
+                format!(
+                    "effect handler `{h_mname}` for effect `{eff_name}` declares `states`; handler machines must be stateless because `handle` does not track their typestate"
+                ),
+            ));
+        }
         ensure_machine_synthesized(h_mname, ctx);
         let mut op_has_ret = BTreeMap::new();
         for sig in &eff_decl.fns {
@@ -450,6 +469,8 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
         eff_to_handler.insert(eff_name.clone(), (idx, h_mname.clone(), op_has_ret));
     }
 
+    let handled: BTreeSet<&str> = handlers.iter().map(|(eff, _)| eff.as_str()).collect();
+    super::check_effects_stay_handled(&rule, &handled, ctx.fn_effects, span)?;
     ensure_machine_synthesized(sub_mname, ctx);
     let guarded = rule_is_guarded(&rule);
     let has_ret = rule
@@ -465,7 +486,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     let saved = std::mem::take(ctx.fresh_counter);
     let sp = Span::default();
     let inst_name = format!("{sub_mname}__Inst");
-    let state_enum_name = format!("{sub_mname}__State");
+    let state_enum_name = state_enum_name(sub_mname, ctx.machines);
     let inst_ty = TypeExpr::Named(inst_name.clone(), Vec::new());
 
     let mut params = vec![Param {
@@ -2103,8 +2124,13 @@ fn wrap_rule_tape_and_state_binds(
     fallback: impl Fn() -> Expr,
     sp: Span,
 ) -> Expr {
-    // 1. Forward pass across tape diffs to preserve cross-diff non-linear `Pat::EqVar` equality.
-    let mut seen_diff_vars = BTreeSet::new();
+    // 1. Forward pass across tape diffs to preserve non-linear `Pat::EqVar` equality. The `From`
+    //    state pattern opens the same pattern group, so its binders seed the seen set.
+    let mut seen_diff_vars = rule
+        .state_trans
+        .as_ref()
+        .and_then(|st| state_pat_binders(&st.from))
+        .unwrap_or_default();
     let mut eq_counter = 0usize;
     let mut prepared_diffs = Vec::with_capacity(rule.diffs.len());
     for d in &rule.diffs {
@@ -2444,12 +2470,16 @@ mod effect_scope_tests {
             (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let mut counter = 0;
         let types = crate::lang::typed_ir::TypeTable::default();
+        let parent_hooks = BTreeSet::new();
+        let fn_effects = BTreeMap::new();
         let mut ctx = SubmachineContext {
             structs: &mut structs,
             enums: &mut enums,
             fns: &mut fns,
             machines: &machines,
             effects: &effects,
+            parent_hooks: &parent_hooks,
+            fn_effects: &fn_effects,
             synthesized_machines: &mut synth_m,
             synthesized_pools: &mut synth_p,
             synthesized_handlers: &mut synth_h,

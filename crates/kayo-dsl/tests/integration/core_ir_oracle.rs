@@ -101,6 +101,31 @@ fn pinned_dumps_are_live() {
         } else {
             root.join("examples").join(file)
         };
+        let pinned = fs::read_to_string(root.join(&case.file)).expect("dump");
+        if !path.is_file() {
+            // Hand-authored IR-only corpus fixture (no paired `.kayo` source): still verify
+            // `eval_core_dump` executes cleanly against `case.expect`.
+            let out = hosted(&ir, "eval_core_dump", &pinned);
+            let actual = match out {
+                EvalOutcome::Finished(Val::Ok(v)) => match *v {
+                    Val::Str(s) => format!("ok:{s}"),
+                    other => panic!("unexpected ok payload for {}: {other:?}", case.id),
+                },
+                EvalOutcome::Finished(Val::Err(v)) => match *v {
+                    Val::Str(s) if s.starts_with("incomplete:") => s,
+                    Val::Str(s) => format!("refused:{s}"),
+                    other => panic!("unexpected err payload for {}: {other:?}", case.id),
+                },
+                other => panic!("unexpected eval_core_dump outcome for {}: {other:?}", case.id),
+            };
+            assert_eq!(
+                Some(actual.as_str()),
+                case.expect.as_deref(),
+                "IR-only fixture {} mismatch",
+                case.id
+            );
+            continue;
+        }
         let src = fs::read_to_string(path).expect("fixture source");
         if case
             .expect
@@ -115,7 +140,6 @@ fn pinned_dumps_are_live() {
             );
         }
         let dump = compare(&ir, &surface, &src);
-        let pinned = fs::read_to_string(root.join(&case.file)).expect("dump");
         if let Some(name) = fixture {
             assert_eq!(
                 hosted(&ir, "eval_core_dump", &pinned),

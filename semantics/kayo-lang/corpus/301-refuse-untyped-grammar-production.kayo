@@ -1,0 +1,22 @@
+// 301 (Refusal): a grammar production is typed against its constructor, so an `Int` capture cannot fill a `Str` field.
+tokens Lex {
+    #[skip] Ws = "[ \t]+",
+    Num: Int = "[0-9]+",
+    Id: Str = "[a-z]+",
+}
+
+enum E {
+    Lit(Int),
+    Pair(Int, Str),
+}
+
+grammar G : Lex <-> E {
+    E {
+        Num(n) <-> E::Lit(n);
+        "(" Num(a) "," Num(b) ")" <-> E::Pair(a, b);
+    }
+}
+
+test refuse_untyped_grammar_production {
+    0
+}

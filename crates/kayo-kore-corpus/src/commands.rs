@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use kayo_cas_core::fs::{Durability, Perms, ReplaceSpec, atomic_replace};
 use kayo_check::CheckError;
 use kayo_kore::{KoreError, digest_bytes, parse_definition};
 use serde::Serialize;
@@ -29,7 +30,6 @@ use crate::ruling_index::{
     load_and_validate_catalogue, verify_stamps_against_catalogue,
 };
 use crate::transforms::{KoreTransform, all_kore_transforms, apply_kore_transform_text};
-
 
 /// Errors returned by KORE-in-K corpus command operations.
 #[derive(Debug, Error)]
@@ -60,40 +60,14 @@ impl From<KoreError> for CorpusCommandError {
     }
 }
 
-/// Replaces `path` with `contents` via a sibling temp file and `rename`, so readers and
-/// crashes observe either the old or the new bytes, never a truncated file.
+/// Durably replaces `path` with `contents` through [`kayo_cas_core::fs::atomic_replace`]: an
+/// exclusively created random sibling temp file, `fsync`, and `rename`, so readers and crashes
+/// observe either the old or the new bytes, and a symlink at `path` is refused, never followed.
 pub(crate) fn write_file_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
-    fn write_and_rename(tmp: &Path, path: &Path, contents: &[u8]) -> io::Result<()> {
-        let mut file = fs::File::create(tmp)?;
-        io::Write::write_all(&mut file, contents)?;
-        file.sync_all()?;
-        fs::rename(tmp, path)
-    }
-    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let file_name = path.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} has no file name", path.display()),
-        )
-    })?;
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(file_name);
-    tmp_name.push(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let tmp = parent.join(tmp_name);
-    let result = write_and_rename(&tmp, path, contents);
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    let spec = ReplaceSpec::new(path)
+        .with_perms(Perms::Default)
+        .with_durability(Durability::Durable);
+    atomic_replace(spec, contents).map(drop)
 }
 
 impl From<CheckError> for CorpusCommandError {
@@ -1227,8 +1201,9 @@ fn render_rulings_stamps_and_stale(out: &mut String, report: &RulingsCommandRepo
     if let Some(stale) = &report.stale_evidence {
         let _ = writeln!(
             out,
-            "  stale evidence: changed_rulings={}, stale_sites={}",
+            "  stale evidence: changed_rulings={}, dependent_rulings={}, stale_sites={}",
             stale.changed_rulings.len(),
+            stale.dependent_rulings.len(),
             stale.stale_sites.len(),
         );
         for changed in &stale.changed_rulings {
@@ -1236,6 +1211,13 @@ fn render_rulings_stamps_and_stale(out: &mut String, report: &RulingsCommandRepo
                 out,
                 "    ruling {:?}: {}",
                 changed.change, changed.ruling_id
+            );
+        }
+        for dependent in &stale.dependent_rulings {
+            let _ = writeln!(
+                out,
+                "    ruling rests on changed {}: {}",
+                dependent.rests_on_changed, dependent.ruling_id
             );
         }
         for site in &stale.stale_sites {
@@ -1381,4 +1363,45 @@ pub fn run_expect(args: &ExpectCommandOptions, json_output: bool) -> Result<(boo
         );
     }
     Ok((clean, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn write_file_atomic_replaces_creates_parents_and_leaves_no_temp_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("nested/digests.json");
+        write_file_atomic(&target, b"v1").expect("first write");
+        write_file_atomic(&target, b"v2").expect("replace");
+        assert_eq!(fs::read(&target).expect("read"), b"v2");
+        assert_eq!(entries(&dir.path().join("nested")), vec!["digests.json".to_owned()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_atomic_refuses_a_symlink_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, b"untouched").expect("write victim");
+        let link = dir.path().join("digests.json");
+        std::os::unix::fs::symlink(&victim, &link).expect("symlink");
+        let err = write_file_atomic(&link, b"payload").expect_err("symlink target is refused");
+        assert!(kayo_cas_core::fs::replace_refusal(&err).is_some(), "{err}");
+        assert_eq!(fs::read(&victim).expect("read victim"), b"untouched");
+        assert_eq!(
+            entries(dir.path()),
+            vec!["digests.json".to_owned(), "victim.txt".to_owned()]
+        );
+    }
 }

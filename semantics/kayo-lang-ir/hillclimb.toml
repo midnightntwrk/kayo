@@ -500,6 +500,11 @@ file = "corpus/218-refuse-map-get-or-overflow.core"
 expect = "refused:int-overflow"
 
 [[program]]
+id = "299-at-and-bits-repeat-equality"
+file = "corpus/299-at-and-bits-repeat-equality.core"
+expect = "ok:tuple(tuple(bool(false), bool(true)), tuple(bool(false), bool(true)))"
+
+[[program]]
 id = "float-builtins"
 file = "corpus/float-builtins.core"
 expect = "ok:tuple(list([f32(0x3f800000), f32(0xbf800000), f32(0x40000000), f32(0x40400000), f32(0x40400000), f32(0x40800000), f32(0x40000000), f32(0x00000000), f32(0x40000000), f32(0x40800000)]), tuple(list([bool(false), bool(false), bool(true), bool(true), bool(true), bool(true), bool(true)]), tuple(set({f32(0x3f800000), f32(0x40000000)}), tuple(f64(0x4000000000000000), tuple(int(1065353216), bool(true))))))"
@@ -619,6 +624,21 @@ id = "pattern-slots"
 file = "corpus/pattern-slots.core"
 expect = "ok:int(18)"
 
+[[program]]
+id = "float-operators"
+file = "corpus/float-operators.core"
+expect = "ok:tuple(list([f32(0x41180000), f32(0x40b00000), f32(0x41700000), f32(0x40700000), f32(0xbf000000)]), list([f64(0x4023000000000000), f64(0x4016000000000000), f64(0x402e000000000000), f64(0x400e000000000000), f64(0xbfe0000000000000)]))"
+
+[[program]]
+id = "variant-record-order"
+file = "corpus/variant-record-order.core"
+expect = "ok:tuple(set({ctor_struct(Shape::Line{a: int(1), z: int(9)}), ctor_struct(Shape::Line{a: int(2), z: int(3)}), ctor_struct(Shape::Point{a: int(9), z: int(1)}), ctor_struct(Shape::Point{a: int(3), z: int(2)})}), set({ctor_struct(Other::Point{a: int(1), z: int(9)}), ctor_struct(Other::Point{a: int(2), z: int(3)})}))"
+
+[[program]]
+id = "undeclared-record-order"
+file = "corpus/undeclared-record-order.core"
+expect = "ok:set({struct(P{a: int(1), b: int(9)}), struct(P{a: int(2), b: int(3)})})"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
@@ -686,7 +706,7 @@ cases = ["fmt-core-dump-spacing-in", "fmt-core-dump-spacing-out"]
 id = "binders"
 category = "Patterns"
 description = "Resolve shadowed locals by VarId, enforce repeated bindings and match alternatives, aliases, lists and bit fields"
-cases = ["04-patterns-nonlinear-or-at", "106-match-exhaustive-structural", "107-match-var-shadow-binds", "137-refuse-let-pattern-mismatch", "138-refuse-let-pattern-mismatch", "bit-pattern", "bits-wide-widths", "shadow"]
+cases = ["04-patterns-nonlinear-or-at", "299-at-and-bits-repeat-equality", "106-match-exhaustive-structural", "107-match-var-shadow-binds", "137-refuse-let-pattern-mismatch", "138-refuse-let-pattern-mismatch", "bit-pattern", "bits-wide-widths", "shadow"]
 refusals = ["let-pattern-mismatch"]
 rules = ["fn::bind", "fn::lookup", "fn::accepts", "fn::select", "fn::bit_patterns"]
 
@@ -732,8 +752,8 @@ rules = ["fn::invoke", "fn::params", "fn::finish"]
 id = "collections"
 category = "Data"
 description = "Fold and quantify over lists, deduplicate equal keys and order composite keys lexicographically"
-cases = ["07-collections-map-set-list", "43-collections-extended-and-patterns", "156-numeric-keys", "160-composite-keys", "absent-key", "fold-order", "operations", "ordered-keys", "record-order"]
-rules = ["fn::reduce", "fn::quantify", "fn::builtin", "fn::ordered", "fn::before", "fn::lex_before", "fn::insert_entry"]
+cases = ["07-collections-map-set-list", "43-collections-extended-and-patterns", "156-numeric-keys", "160-composite-keys", "absent-key", "fold-order", "operations", "ordered-keys", "record-order", "undeclared-record-order", "variant-record-order"]
+rules = ["fn::reduce", "fn::quantify", "fn::builtin", "fn::ordered", "fn::before", "fn::lex_before", "fn::insert_entry", "fn::variant_fields", "fn::record_fields", "fn::field_values"]
 
 [[obligation]]
 id = "adts"

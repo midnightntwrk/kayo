@@ -72,7 +72,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     spec_files.sort();
-    assert_eq!(spec_files.len(), 8, "expected 8 self-hosted spec .kayo files");
+    assert_eq!(spec_files.len(), 9, "expected 9 self-hosted spec .kayo files");
     files.extend(spec_files);
 
     let mut parsed_ok = 0usize;
@@ -314,6 +314,16 @@ test t {{ Parse_parse([{tokens}]) is Option::Some(_) }}"#
 
 #[test]
 fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
+    std::thread::Builder::new()
+        .name("self-hosted-oracle".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files_inner)
+        .expect("spawn 64 MiB stack thread")
+        .join()
+        .expect("self-hosted oracle thread");
+}
+
+fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files_inner() {
     use kayo_dsl::lang::compare::canonicalize_val;
     use kayo_dsl::lang::core_eval::eval_program;
     use kayo_dsl::lang::parser::parse_program;
@@ -357,11 +367,12 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
                 other => format!("ok-raw:{other:?}"),
             },
             EvalOutcome::Finished(Val::Err(b)) => match *b {
+                Val::Str(s) if s.starts_with("incomplete:") => s,
                 Val::Str(s) => format!("refused:{s}"),
                 other => format!("err-raw:{other:?}"),
             },
             EvalOutcome::Refused(c) => format!("host-refused:{c}"),
-            EvalOutcome::Incomplete { reason } => format!("host-incomplete:{reason}"),
+            EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             other @ EvalOutcome::Finished(_) => format!("host-other:{other:?}"),
         };
         if got == expected {
@@ -377,6 +388,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
     assert!(mismatches.is_empty(), "{} evaluator mismatches", mismatches.len());
 }
 
+#[expect(clippy::too_many_lines, reason = "compiles self-hosted lib.rs and runs native bootstrap driver over all corpus files")]
 fn run_native_bootstrap_driver(lib_rs_contents: &str, corpus_dir: &std::path::Path) -> BTreeMap<String, String> {
     let tmp_dir = std::env::temp_dir().join(format!(
         "kayo-self-hosted-native-bootstrap-{}",
@@ -428,9 +440,23 @@ fn main() {
     for p in &files {
         let src = fs::read_to_string(p).unwrap();
         let name = p.file_name().unwrap().to_str().unwrap();
-        match kayo_spec::eval_kayo_source(src) {
-            Ok(v) => println!("{name}\tok:{v}"),
-            Err(e) => println!("{name}\trefused:{e}"),
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kayo_spec::eval_kayo_source(src))) {
+            Ok(Ok(v)) => println!("{name}\tok:{v}"),
+            Ok(Err(e)) if e.starts_with("incomplete:") => println!("{name}\t{e}"),
+            Ok(Err(e)) => println!("{name}\trefused:{e}"),
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("");
+                if let Some(rest) = msg.split("\"__kayo_incomplete:").nth(1) {
+                    let reason = rest.split('"').next().unwrap_or("");
+                    println!("{name}\tincomplete:{reason}");
+                } else {
+                    std::panic::resume_unwind(payload);
+                }
+            }
         }
     }
 }
@@ -475,6 +501,16 @@ fn main() {
 
 #[test]
 fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files() {
+    std::thread::Builder::new()
+        .name("self-hosted-bootstrap".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files_inner)
+        .expect("spawn 64 MiB stack thread")
+        .join()
+        .expect("self-hosted bootstrap thread");
+}
+
+fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files_inner() {
     use kayo_dsl::lang::backend::lean::LeanBackend;
     use kayo_dsl::lang::backend::native::NativeBackend;
     use kayo_dsl::lang::backend::symbolic::SymbolicBackend;

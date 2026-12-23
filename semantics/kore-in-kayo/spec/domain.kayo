@@ -1,5 +1,5 @@
 import ast::{KoreApp, KorePattern, KoreSort};
-import signature::{Sig, SortInfo, has, lit_body};
+import signature::{Sig, SortInfo, all_digits, has, lit_body};
 
 pub fn library_hooks() -> List<Str> {
     [
@@ -310,31 +310,23 @@ pub fn split_on(s: Str, sep: U8) -> List<Str> {
 }
 
 #[decreases(Str::len(s) - i)]
-fn lower_from(s: Str, i: U64, acc: Str, from: U8, to: Str) -> Str {
+fn replace_byte_from(s: Str, i: U64, acc: Str, from: U8, to: Str) -> Str {
     match Str::byte_at(s, i) {
         Option::None => acc,
         Option::Some(b) => if b == from {
-            lower_from(s, i + 1, acc ++ to, from, to)
+            replace_byte_from(s, i + 1, acc ++ to, from, to)
         } else {
-            lower_from(s, i + 1, acc ++ Str::slice(s, i, i + 1), from, to)
+            replace_byte_from(s, i + 1, acc ++ Str::slice(s, i, i + 1), from, to)
         },
     }
 }
 
 pub fn replace_byte(s: Str, from: U8, to: Str) -> Str {
-    lower_from(s, 0, "", from, to)
-}
-
-#[decreases(Str::len(s) - i)]
-fn digits_from(s: Str, i: U64) -> Bool {
-    match Str::byte_at(s, i) {
-        Option::None => true,
-        Option::Some(b) => b >= 48 && b <= 57 && digits_from(s, i + 1),
-    }
+    replace_byte_from(s, 0, "", from, to)
 }
 
 pub fn unsigned_text(t: Str) -> Bool {
-    Str::len(t) > 0 && digits_from(t, 0)
+    Str::len(t) > 0 && all_digits(t)
 }
 
 pub fn signed_text(t: Str) -> Bool {
@@ -404,6 +396,7 @@ pub fn float_literal(t: Str) -> Bool {
 
 pub fn outside_domain(sig: Sig, p: KorePattern) -> Bool {
     match p {
+        KorePattern::Dv(KoreSort::Var(_), _) => true,
         KorePattern::Dv(KoreSort::App(n, _), t) => match Map::get(sig.sorts, n) {
             Option::None => false,
             Option::Some(SortInfo::Sort(params, hooked, attrs)) => if hook_name(attrs) == Option::Some("FLOAT.Float") {

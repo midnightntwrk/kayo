@@ -1,0 +1,4 @@
+// 261 (Refusal): a callback is not a `?` boundary, so `?` inside a callback in a `test` has no target.
+test refuse_try_in_closure_inside_test {
+    List::fold([1], Option::Some(0), |acc, x| Option::Some(acc? + x)) == Option::Some(1)
+}

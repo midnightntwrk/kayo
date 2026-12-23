@@ -624,6 +624,9 @@ impl<'a> LeanEmitCtx<'a> {
         if self.function.is_none() && self.monad == LeanMonad::Opt {
             return format!("(do let {v} ← {ev}; KayoRule.unwrap {v})");
         }
+        if self.function.is_none() && self.monad == LeanMonad::Err {
+            return format!("(do let {v} ← {ev}; KayoBody.err {v})");
+        }
         if self
             .function
             .is_some_and(|n| self.types.timeout.contains(n))
@@ -764,6 +767,8 @@ impl<'a> LeanEmitCtx<'a> {
             }
         } else if self.monad == LeanMonad::Opt {
             "KayoRule"
+        } else if self.monad == LeanMonad::Err {
+            "KayoBody Unit Unit _"
         } else {
             "Outcome"
         }
@@ -914,12 +919,12 @@ impl<'a> LeanEmitCtx<'a> {
                     .iter()
                     .map(|p| Self::native_pat(types, p, bound))
                     .collect::<Option<Vec<_>>>()?;
-                let state = if types.machines.contains_key(enum_name) {
-                    "State"
+                let owner = if types.machines.contains_key(enum_name) {
+                    format!("{}State", types.state_owner(enum_name))
                 } else {
-                    ""
+                    enum_name.clone()
                 };
-                format!("({enum_name}{state}.{variant} {})", ps.join(" "))
+                format!("({owner}.{variant} {})", ps.join(" "))
             }
             Pat::CtorStruct {
                 enum_name,
@@ -927,12 +932,12 @@ impl<'a> LeanEmitCtx<'a> {
                 fields,
                 ..
             } => {
-                let state = if types.machines.contains_key(enum_name) {
-                    "State"
+                let owner = if types.machines.contains_key(enum_name) {
+                    format!("{}State", types.state_owner(enum_name))
                 } else {
-                    ""
+                    enum_name.clone()
                 };
-                let mut pat = format!("({enum_name}{state}.{variant}");
+                let mut pat = format!("({owner}.{variant}");
                 for field in fields {
                     let (name, sub) = match field {
                         FieldPat::Named(n, p) => (n, Self::native_pat(types, p, bound)?),
@@ -1025,7 +1030,7 @@ impl<'a> LeanEmitCtx<'a> {
     ) -> Term {
         let ordered = self.ctor_struct_field_order(enum_name, variant);
         let owner = if self.types.machines.contains_key(enum_name) {
-            format!("{enum_name}State")
+            format!("{}State", self.types.state_owner(enum_name))
         } else {
             enum_name.to_owned()
         };
@@ -1743,7 +1748,7 @@ impl<'a> LeanEmitCtx<'a> {
             return Term::Action(wrap_call_lets(&lets, &format!("KayoLift.kLift ({lookup})")));
         }
         let owner = if self.types.machines.contains_key(ns) {
-            format!("{ns}State")
+            format!("{}State", self.types.state_owner(ns))
         } else {
             ns.to_owned()
         };
@@ -1804,7 +1809,7 @@ impl<'a> LeanEmitCtx<'a> {
                     let (lets, vars) = self.emit_call_args(args, &ptys);
                     let call = format!(
                         "__kayo_query_{}{} __kayo_hooks {}",
-                        lean_ident(callee),
+                        callee,
                         if self.law_fuel_param && self.types.world_fuel.contains(callee) {
                             "_fuel __kayo_fuel"
                         } else {
@@ -1825,7 +1830,7 @@ impl<'a> LeanEmitCtx<'a> {
                     let (lets, vars) = self.emit_call_args(args, &ptys);
                     let call = format!(
                         "__kayo_law_{}{} __kayo_hooks {}",
-                        lean_ident(callee),
+                        callee,
                         if self.law_fuel_param && self.types.world_fuel.contains(callee) {
                             "_fuel __kayo_fuel"
                         } else {
@@ -1844,7 +1849,26 @@ impl<'a> LeanEmitCtx<'a> {
             CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {}
         }
         if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
-            let (lets, mut vars) = self.emit_call_args(args, &ptys);
+            let callee_tparams: &[String] = self
+                .core
+                .fns
+                .iter()
+                .find(|f| f.name == callee)
+                .map_or(&[], |f| f.type_params.as_slice());
+            let resolved_ptys: Vec<TypeExpr> = ptys
+                .iter()
+                .enumerate()
+                .map(|(i, pty)| {
+                    if !callee_tparams.is_empty() && type_mentions_any_param(pty, callee_tparams) {
+                        args.get(i)
+                            .and_then(|a| a.ty().repr())
+                            .unwrap_or_else(|| pty.clone())
+                    } else {
+                        pty.clone()
+                    }
+                })
+                .collect();
+            let (lets, mut vars) = self.emit_call_args(args, &resolved_ptys);
             let hooks = if self.types.hook_fns.contains(callee) {
                 " __kayo_hooks"
             } else {
@@ -1884,7 +1908,9 @@ impl<'a> LeanEmitCtx<'a> {
                     vars.join(" ")
                 )
             } else if self.types.timeout.contains(callee) {
-                if self.types.timeout.contains(here) {
+                if self.types.timeout.contains(here)
+                    || (self.function.is_none() && self.monad == LeanMonad::Err)
+                {
                     format!("KayoBody.lift ({call})")
                 } else if self.monad == LeanMonad::Opt {
                     format!("KayoRule.lift ({call})")
@@ -2255,7 +2281,7 @@ impl<'a> LeanEmitCtx<'a> {
             self.locals = saved_locals;
             let invoke = format!(
                 "(do let {av} ← {ea}; let stepResult ← {machine}_input_step_{} {hvar} {cfg_v} {av}; match stepResult with | some pair => pure (some pair) | none => .refused \"input-rule-not-enabled\")",
-                lean_ident(&arm.rule_name)
+                arm.rule_name
             );
             let mut bound = BTreeSet::new();
             chain = self.emit_pat_cps(&st_v, &pat, None, &mut bound, &invoke, &chain);
@@ -2363,7 +2389,7 @@ impl<'a> LeanEmitCtx<'a> {
         format!(
             "(do {}; ({mn}_input_{} __kayo_hooks {vb}{extra}))",
             lets.join("; "),
-            lean_ident(method)
+            method
         )
     }
 
@@ -2637,7 +2663,7 @@ impl<'a> LeanEmitCtx<'a> {
         fail_k: &str,
     ) -> String {
         let owner = if self.types.machines.contains_key(enum_name) {
-            format!("{enum_name}State")
+            format!("{}State", self.types.state_owner(enum_name))
         } else {
             enum_name.to_owned()
         };
@@ -2694,7 +2720,7 @@ impl<'a> LeanEmitCtx<'a> {
         fail_k: &str,
     ) -> String {
         let owner = if self.types.machines.contains_key(enum_name) {
-            format!("{enum_name}State")
+            format!("{}State", self.types.state_owner(enum_name))
         } else {
             enum_name.to_owned()
         };
@@ -2853,6 +2879,24 @@ impl<'a> LeanEmitCtx<'a> {
     }
 }
 
+fn type_mentions_any_param(ty: &TypeExpr, params: &[String]) -> bool {
+    match ty {
+        TypeExpr::Named(n, args) => {
+            params.iter().any(|p| p == n)
+                || args.iter().any(|a| type_mentions_any_param(a, params))
+        }
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Trace(t)
+        | TypeExpr::Pool(t) => type_mentions_any_param(t, params),
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            type_mentions_any_param(a, params) || type_mentions_any_param(b, params)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn lean_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
     let n = ty.map_or(n, |ty| {
         crate::lang::core_eval::mask_width(crate::lang::core_ir::IntWidth::from_type(ty), n)
@@ -2860,7 +2904,7 @@ pub(super) fn lean_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
     match ty {
         Some(TypeExpr::I64) => format!("(Int64.ofInt ({n}))"),
         Some(TypeExpr::U256) => format!("(KayoU256.ofNat {n})"),
-        Some(t) if !matches!(t, TypeExpr::Int) => {
+        Some(t @ (TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64)) => {
             if n < 0 {
                 format!("(({n}) : {})", lean_type(t))
             } else {
@@ -3050,7 +3094,7 @@ pub(super) fn emit_state_expr_lean(
     m: &crate::lang::core_ir::CoreMachine,
     se: &Expr,
 ) -> String {
-    let mn = &m.name;
+    let mn = ectx.types.state_owner(&m.name).to_owned();
     match se {
         Expr::QualCall {
             op: v, args: None, ..

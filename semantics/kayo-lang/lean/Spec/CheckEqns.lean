@@ -35,3 +35,9 @@ public import Spec.CheckEqns29
 public import Spec.CheckEqns30
 public import Spec.CheckEqns31
 public import Spec.CheckEqns32
+public import Spec.CheckEqns33
+public import Spec.CheckEqns34
+public import Spec.CheckEqns35
+public import Spec.CheckEqns36
+public import Spec.CheckEqns37
+public import Spec.CheckEqns38

@@ -600,40 +600,42 @@ fn package_audit_binds_sandbox_paranoid_and_sorted_statement_pairs() {
         paranoid: false => true,
         statements: &original => &changed,
     });
-    let key = input.to_cache_key(ToolchainId::ephemeral());
+    let trust = Some(digest(7));
+    let keyed = |k: LeanPackageAuditKey<'_>, trust| {
+        k.to_cache_key_with_trust_base(ToolchainId::ephemeral(), trust)
+    };
+    let key = keyed(input, trust);
+    let mut tagged_trust = vec![1_u8];
+    tagged_trust.extend([7_u8; 32]);
     assert_eq!(
         key,
         legacy(
             "hillclimb-lean-package-audit",
-            4,
-            &[&[1; 32], &[1, 0], b"a", b"first", b"z", b"last"]
+            5,
+            &[&[1; 32], &[1, 0], &tagged_trust, b"a", b"first", b"z", b"last"]
         )
     );
     upgraded(
         &key,
         &legacy(
             "hillclimb-lean-package-audit",
-            3,
-            &[&[1; 32], &[1], b"a", b"first", b"z", b"last"],
+            4,
+            &[&[1; 32], &[1, 0], b"a", b"first", b"z", b"last"],
         ),
     );
+    assert_ne!(key.digest(), keyed(input, Some(digest(8))).digest());
+    assert_ne!(key.digest(), keyed(input, None).digest());
     let swapped = LeanPackageAuditKey {
         sandboxed: false,
         paranoid: true,
         ..input
     };
-    assert_ne!(
-        key.digest(),
-        swapped.to_cache_key(ToolchainId::ephemeral()).digest()
-    );
+    assert_ne!(key.digest(), keyed(swapped, trust).digest());
     let renamed = LeanPackageAuditKey {
         statements: &statements("b", "first"),
         ..input
     };
-    assert_ne!(
-        key.digest(),
-        renamed.to_cache_key(ToolchainId::ephemeral()).digest()
-    );
+    assert_ne!(key.digest(), keyed(renamed, trust).digest());
 }
 
 #[test]
@@ -817,17 +819,37 @@ fn formatter_binds_case_source_grammar_and_policy() {
 }
 
 #[test]
-fn query_outcome_binds_class_solver_and_exact_script() {
+fn query_outcome_binds_class_solver_prefix_goal_and_framing() {
     let input = sensitive!(Z3QueryOutcomeKey {
         class: Z3ObligationClass::Overlap => Z3ObligationClass::Bound,
         encoding_version: 3 => 4,
         resource_limit: 5_000_000 => 10,
         z3_identity: b"z3:a" => b"z3:b",
-        script: "(assert true)" => "(assert false)",
+        prefix_digest: digest(1) => digest(2),
+        goal_digest: digest(3) => digest(4),
+        framing_tag: b"reset" => b"push-pop",
     });
+    let key = input.to_cache_key(ToolchainId::ephemeral());
     assert_eq!(
-        input.to_cache_key(ToolchainId::ephemeral()),
+        key,
         legacy(
+            "z3-query-outcome",
+            2,
+            &[
+                b"kayo-dsl:v2:z3-query-key\0",
+                b"overlap",
+                &3u32.to_le_bytes(),
+                &5_000_000u64.to_le_bytes(),
+                b"z3:a",
+                b"reset",
+                &[1; 32],
+                &[3; 32],
+            ]
+        )
+    );
+    upgraded(
+        &key,
+        &legacy(
             "z3-query-outcome",
             1,
             &[
@@ -836,9 +858,18 @@ fn query_outcome_binds_class_solver_and_exact_script() {
                 &3u32.to_le_bytes(),
                 &5_000_000u64.to_le_bytes(),
                 b"z3:a",
-                b"(assert true)"
-            ]
-        )
+                b"(assert true)",
+            ],
+        ),
+    );
+    let swapped = Z3QueryOutcomeKey {
+        prefix_digest: input.goal_digest,
+        goal_digest: input.prefix_digest,
+        ..input
+    };
+    assert_ne!(
+        key.digest(),
+        swapped.to_cache_key(ToolchainId::ephemeral()).digest()
     );
     assert_eq!(Z3ObligationClass::Bound.tag(), b"bound");
 }

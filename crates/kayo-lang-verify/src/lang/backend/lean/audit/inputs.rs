@@ -363,6 +363,51 @@ fn collect_tree(dir: &Path, skip_tools: bool, out: &mut Vec<PathBuf>) -> io::Res
     Ok(())
 }
 
+/// Placeholder for the trusted `kayo-prelude` directory in a templated Lake configuration.
+pub const PRELUDE_SLOT: &str = "{{KAYO_PRELUDE}}";
+/// Placeholder for the trusted `kayo-plausible` directory in a templated Lake configuration.
+pub const PLAUSIBLE_SLOT: &str = "{{KAYO_PLAUSIBLE}}";
+
+/// Canonical checkout paths of the trusted Lean libraries, paired with their placeholders.
+fn trusted_library_slots() -> &'static [(String, &'static str)] {
+    static SLOTS: OnceLock<Vec<(String, &'static str)>> = OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let lean = kayo_process::find_repo_resource(Some("KAYO_LEAN_DIR"), "lean");
+        let prelude = kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude");
+        [
+            (prelude, PRELUDE_SLOT),
+            (lean.map(|l| l.join("kayo-plausible")), PLAUSIBLE_SLOT),
+        ]
+        .into_iter()
+        .filter_map(|(dir, slot)| {
+            let dir = dir?.canonicalize().ok()?;
+            Some((dir.to_str()?.to_owned(), slot))
+        })
+        .collect()
+    })
+}
+
+/// `contents` with every quoted occurrence of a `slots` path replaced by its quoted placeholder.
+#[must_use]
+pub fn template_paths(contents: &[u8], slots: &[(String, &str)]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(contents) else {
+        return contents.to_vec();
+    };
+    let mut out = text.to_owned();
+    for (path, slot) in slots {
+        out = out.replace(&format!("\"{path}\""), &format!("\"{slot}\""));
+    }
+    out.into_bytes()
+}
+
+/// Whether `name` is a Lake configuration whose path literals are templated before hashing.
+fn is_lake_config(name: &Path) -> bool {
+    matches!(
+        name.to_str(),
+        Some("lakefile.lean" | "lakefile.toml" | "lake-manifest.json")
+    )
+}
+
 /// Fingerprint the package and every local input it names, including cycles: required
 /// packages, source directories outside the package tree and files read by `include_str`.
 ///
@@ -372,18 +417,16 @@ fn collect_tree(dir: &Path, skip_tools: bool, out: &mut Vec<PathBuf>) -> io::Res
 /// # Errors
 /// Returns an error for unreadable inputs or unresolved Lake configurations.
 pub fn package_digest(dir: &Path) -> io::Result<kayo_kore::ContentDigest> {
-    let mut visited = BTreeMap::new();
-    let mut pending = vec![(dir.to_owned(), false)];
+    // Every node is named by its discovery index and every edge by the index of its target, so
+    // the digest depends on the dependency graph and file contents, never on where it is checked
+    // out or how a lakefile spells a path to the same directory.
+    let root = dir.canonicalize().map_err(|e| at(dir, &e))?;
+    let mut visited: BTreeMap<(PathBuf, bool), u64> = BTreeMap::from([((root.clone(), false), 0)]);
+    let mut pending = vec![(root, false, 0_u64)];
     let mut h = blake3::Hasher::new();
-    while let Some((path, source_root)) = pending.pop() {
-        let root = path.canonicalize().map_err(|e| at(&path, &e))?;
-        // Encode graph edges by traversal index, independent of checkout location.
-        let index = visited.len() as u64;
-        let id = *visited.entry((root.clone(), source_root)).or_insert(index);
+    while let Some((root, source_root, id)) = pending.pop() {
         h.update(&id.to_le_bytes());
-        if id != index {
-            continue;
-        }
+        h.update(&[u8::from(source_root)]);
         let mut files = Vec::new();
         let PackageInputs {
             mut edges,
@@ -399,7 +442,12 @@ pub fn package_digest(dir: &Path) -> io::Result<kayo_kore::ContentDigest> {
             let rel = file.strip_prefix(&root).map_err(Error::other)?;
             let bytes = fs::read(&file).map_err(|e| at(&file, &e))?;
             update_len_prefixed(&mut h, rel.as_os_str().as_encoded_bytes());
-            update_len_prefixed(&mut h, &bytes);
+            if file.file_name().is_some_and(|n| is_lake_config(Path::new(n))) {
+                // The trusted libraries are hashed as dependency nodes; their checkout path is not.
+                update_len_prefixed(&mut h, &template_paths(&bytes, trusted_library_slots()));
+            } else {
+                update_len_prefixed(&mut h, &bytes);
+            }
             if file.extension().is_some_and(|ext| ext == "lean") {
                 hash_included(&mut h, &file, &bytes).map_err(|e| at(&file, &e))?;
             }
@@ -414,8 +462,14 @@ pub fn package_digest(dir: &Path) -> io::Result<kayo_kore::ContentDigest> {
                         root.display()
                     )));
                 }
-                update_len_prefixed(&mut h, dep.as_os_str().as_encoded_bytes());
-                pending.push((root.join(dep), is_source_root));
+                let joined = root.join(&dep);
+                let target = joined.canonicalize().map_err(|e| at(&joined, &e))?;
+                let next = visited.len() as u64;
+                let dep_id = *visited.entry((target.clone(), is_source_root)).or_insert(next);
+                h.update(&dep_id.to_le_bytes());
+                if dep_id == next {
+                    pending.push((target, is_source_root, dep_id));
+                }
             }
         }
     }
@@ -431,6 +485,40 @@ fn at(path: &Path, error: &Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_digest_is_independent_of_the_checkout_location() -> io::Result<()> {
+        let digest_at = |checkout: &str, helper_text: &str| -> io::Result<_> {
+            let tmp = tempfile::tempdir()?;
+            let base = tmp.path().join(checkout);
+            let (root, helper) = (base.join("pkg"), base.join("helper"));
+            fs::create_dir_all(&root)?;
+            fs::create_dir_all(&helper)?;
+            fs::write(
+                root.join("lakefile.toml"),
+                "[[require]]\nname='helper'\npath='../helper'",
+            )?;
+            fs::write(root.join("Main.lean"), "def main := 0")?;
+            fs::write(helper.join("Helper.lean"), helper_text)?;
+            package_digest(&root)
+        };
+        let here = digest_at("a", "def h := 0")?;
+        assert_eq!(here, digest_at("deeper/checkout/b", "def h := 0")?);
+        assert_ne!(here, digest_at("a", "def h := 1")?);
+        Ok(())
+    }
+
+    #[test]
+    fn lake_configs_template_trusted_library_paths() {
+        let slots = [("/w1/lean/kayo-prelude".to_owned(), PRELUDE_SLOT)];
+        let lakefile = r#"require «kayo-prelude» from "/w1/lean/kayo-prelude""#;
+        assert_eq!(
+            template_paths(lakefile.as_bytes(), &slots),
+            r#"require «kayo-prelude» from "{{KAYO_PRELUDE}}""#.as_bytes()
+        );
+        let other = r#"require x from "/w1/lean/kayo-prelude-fork""#;
+        assert_eq!(template_paths(other.as_bytes(), &slots), other.as_bytes());
+    }
 
     #[test]
     fn only_root_tools_are_excluded_from_package_digest() -> io::Result<()> {

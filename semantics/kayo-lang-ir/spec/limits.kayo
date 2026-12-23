@@ -1,0 +1,19 @@
+pub fn machine_steps_limit() -> Int {
+    200000
+}
+
+pub fn call_depth_limit() -> Int {
+    512
+}
+
+pub fn call_fuel_limit() -> Int {
+    100000
+}
+
+pub fn incomplete_fuel_exhausted() -> Str {
+    "incomplete:fuel-exhausted:" ++ Int::to_str(machine_steps_limit())
+}
+
+pub fn incomplete_call_depth() -> Str {
+    "incomplete:call-depth-limit:" ++ Int::to_str(call_depth_limit())
+}

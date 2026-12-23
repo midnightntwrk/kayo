@@ -82,6 +82,12 @@ pub fn enter(id: usize) -> Call {
     });
     Call
 }
+pub fn tail_self(id: usize) {
+    LOCAL.with_borrow_mut(|c| {
+        c.hit(id);
+        c.edge(id, id);
+    });
+}
 impl Drop for Call {
     fn drop(&mut self) {
         LOCAL.with_borrow_mut(|c| {

@@ -87,7 +87,7 @@ fn kore_lean_scoreboard_on_flow_corpus() {
         )
     });
     let mut counts: BTreeMap<(&str, String), usize> = BTreeMap::new();
-    let (mut finished, mut refused, mut static_refused) = (0, 0, 0);
+    let (mut finished, mut refused, mut incomplete, mut static_refused) = (0, 0, 0, 0);
     for (id, reference, s, k) in &rows {
         match reference {
             CanonicalOutcome::Finished { .. } => finished += 1,
@@ -95,6 +95,7 @@ fn kore_lean_scoreboard_on_flow_corpus() {
                 phase: RefusalPhase::Runtime,
                 ..
             } => refused += 1,
+            CanonicalOutcome::Incomplete { .. } => incomplete += 1,
             CanonicalOutcome::Refused {
                 phase: RefusalPhase::Static,
                 ..
@@ -128,9 +129,9 @@ fn kore_lean_scoreboard_on_flow_corpus() {
     if std::env::var_os("KAYO_W0_FILTER").is_some() {
         return;
     }
-    let runtime = finished + refused;
+    let runtime = finished + refused + incomplete;
     eprintln!(
-        "REFERENCE finished={finished} runtime-refused={refused} static-refused={static_refused}"
+        "REFERENCE finished={finished} runtime-refused={refused} incomplete={incomplete} static-refused={static_refused}"
     );
     let get = |leg: &str, k: &str| counts.get(&(leg, k.to_owned())).copied().unwrap_or(0);
     let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow).expect("manifest");

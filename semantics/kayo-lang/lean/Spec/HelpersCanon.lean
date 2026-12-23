@@ -10,6 +10,11 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+def __kayo_canon_DeclOrder (x : DeclOrder) : String :=
+  match x with
+  | .mk a0 a1 => "struct(DeclOrder{" ++ String.intercalate ", " [("fields: " ++ (KayoCanon.kCanon a1)), ("variants: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon DeclOrder := ⟨__kayo_canon_DeclOrder⟩
+instance : Repr DeclOrder where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KWidth (x : KWidth) : String :=
   match x with
   | .U8 => "ctor(KWidth::U8" ++ String.intercalate ", " [] ++ ")"

@@ -35,9 +35,9 @@ pub use grammar::{
 };
 pub use lexer::{LexToken, Lexer, LexerCache};
 pub use lower::{
-    LoweredDefinition, LoweredSentence, RuleGlobalFlags, RuleKind,
+    LoweredDefinition, LoweredSentence, RuleGlobalFlags, RuleKind, RuleRole,
     SourceFile, encode_kore_ident, encode_sort_name, encode_symbol_name, encode_variable_name,
-    load_sources_from_disk, lower_modules_parallel,
+    load_sources_from_disk, lower_modules_parallel, lower_modules_parallel_with_profile,
 };
 pub use outer::{
     Associativity, AssociativityDecl, BubbleKind, ImportDecl, LexicalDecl, OuterAttribute,
@@ -62,6 +62,42 @@ pub struct CompileOptions {
     pub include_dirs: Vec<PathBuf>,
     /// Emit standard textual `definition.kore` alongside the binary bundle.
     pub emit_standard_kore: bool,
+}
+
+/// Target backend selecting which `[concrete]` / `[symbolic]` / `[haskell]` modules are visible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KBackend {
+    /// Concrete (LLVM-style) backend: drops `[symbolic]` and `[haskell]` semantic modules.
+    #[default]
+    Concrete,
+    /// Symbolic Haskell backend: drops `[concrete]` semantic modules.
+    Haskell,
+}
+
+/// Reference-K compliance switches layered on top of [`CompileOptions`].
+///
+/// [`CompileProfile::default`] keeps the historical concrete-backend behavior of every switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CompileProfile {
+    /// Backend used for `[concrete]` / `[symbolic]` / `[haskell]` module filtering.
+    pub backend: KBackend,
+    /// Synthesize `configuration <k> $PGM:K </k>` when the definition declares none, and wrap
+    /// cell-less rewrite rules in `<k> LHS => RHS ... </k>`.
+    pub default_configuration: bool,
+    /// Emit `functional`, no-confusion, and no-junk axioms for emitted symbol declarations.
+    pub constructor_axioms: bool,
+}
+
+impl CompileProfile {
+    /// Profile matching Reference K `kompile --backend haskell` output conventions.
+    #[must_use]
+    pub const fn reference_haskell() -> Self {
+        Self {
+            backend: KBackend::Haskell,
+            default_configuration: true,
+            constructor_axioms: true,
+        }
+    }
 }
 
 /// Targeted replacement of one rule body inside a compiled workspace.

@@ -8,19 +8,111 @@
 //!   panic outcome as the ground-truth reference oracle!
 //! - Lowers the Stable-MIR CFG into `mir.kayo` `MirProgram` + `Mir::run({ ... })`!
 
+use super::wasm_component::emit_kayo_str;
 use kayo_lang_core::lang::span::LangError;
 use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static RUSTC_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Largest `local_count` accepted for one MIR body.
+const MAX_MIR_LOCALS: usize = 1 << 16;
+
+/// Prefix of the single line the `rustc` oracle wrapper prints to report its outcome.
+const ORACLE_TAG: &str = "KAYO-ORACLE ";
+
+/// `UnOp` variants of `semantics/mir/body.kayo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+enum MirUnOp {
+    Not,
+    Neg,
+}
+
+impl MirUnOp {
+    const ALL: [(Self, &'static str); 2] = [(Self::Not, "Not"), (Self::Neg, "Neg")];
+
+    fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(op, _)| *op == self).map_or("", |(_, n)| n)
+    }
+
+    fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, n)| *n == s).map(|(op, _)| *op)
+    }
+}
+
+/// `BinOp` variants of `semantics/mir/body.kayo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+enum MirBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    BitXor,
+    BitAnd,
+    BitOr,
+    Shl,
+    Shr,
+    Eq,
+    Lt,
+    Le,
+    Ne,
+    Ge,
+    Gt,
+}
+
+impl MirBinOp {
+    const ALL: [(Self, &'static str); 16] = [
+        (Self::Add, "Add"),
+        (Self::Sub, "Sub"),
+        (Self::Mul, "Mul"),
+        (Self::Div, "Div"),
+        (Self::Rem, "Rem"),
+        (Self::BitXor, "BitXor"),
+        (Self::BitAnd, "BitAnd"),
+        (Self::BitOr, "BitOr"),
+        (Self::Shl, "Shl"),
+        (Self::Shr, "Shr"),
+        (Self::Eq, "Eq"),
+        (Self::Lt, "Lt"),
+        (Self::Le, "Le"),
+        (Self::Ne, "Ne"),
+        (Self::Ge, "Ge"),
+        (Self::Gt, "Gt"),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(op, _)| *op == self).map_or("", |(_, n)| n)
+    }
+
+    fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, n)| *n == s).map(|(op, _)| *op)
+    }
+}
+
+/// `AggregateKind` variants of `semantics/mir/body.kayo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+enum MirAggKind {
+    Tuple,
+    Array,
+    Adt { variant: u32 },
+}
+
+impl MirAggKind {
+    fn emit(self) -> String {
+        match self {
+            Self::Tuple => "AggregateKind::Tuple".to_owned(),
+            Self::Array => "AggregateKind::Array".to_owned(),
+            Self::Adt { variant } => format!("AggregateKind::Adt {{ variant: {variant} }}"),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MirVectorFile {
     /// Optional real Rust source defining `fn entry() -> i64` executed live by `rustc` as oracle.
     #[serde(default)]
@@ -33,6 +125,7 @@ struct MirVectorFile {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MirFnJson {
     fn_id: u32,
     arg_count: u32,
@@ -41,6 +134,7 @@ struct MirFnJson {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MirBlockJson {
     #[serde(default)]
     statements: Vec<MirStmtJson>,
@@ -75,22 +169,24 @@ enum MirRvalueJson {
         operand: MirOpJson,
     },
     UnaryOp {
-        op: String,
+        op: MirUnOp,
         operand: MirOpJson,
     },
     BinaryOp {
-        op: String,
+        op: MirBinOp,
         lhs: MirOpJson,
         rhs: MirOpJson,
     },
     CheckedBinaryOp {
-        op: String,
+        op: MirBinOp,
         lhs: MirOpJson,
         rhs: MirOpJson,
     },
     Ref {
         mutable: bool,
         local: u32,
+        #[serde(default)]
+        projections: Vec<MirProjJson>,
     },
     CastInt {
         dst_bits: u16,
@@ -98,7 +194,7 @@ enum MirRvalueJson {
         operand: MirOpJson,
     },
     Aggregate {
-        agg: String,
+        agg: MirAggKind,
         operands: Vec<MirOpJson>,
     },
 }
@@ -206,22 +302,32 @@ fn emit_rvalue(rv: &MirRvalueJson) -> String {
     match rv {
         MirRvalueJson::Use { operand } => format!("Rvalue::Use({})", emit_op(operand)),
         MirRvalueJson::UnaryOp { op, operand } => format!(
-            "Rvalue::UnaryOp {{ op: UnOp::{op}, operand: {} }}",
+            "Rvalue::UnaryOp {{ op: UnOp::{}, operand: {} }}",
+            op.name(),
             emit_op(operand)
         ),
         MirRvalueJson::BinaryOp { op, lhs, rhs } => format!(
-            "Rvalue::BinaryOp {{ op: BinOp::{op}, lhs: {}, rhs: {} }}",
+            "Rvalue::BinaryOp {{ op: BinOp::{}, lhs: {}, rhs: {} }}",
+            op.name(),
             emit_op(lhs),
             emit_op(rhs)
         ),
         MirRvalueJson::CheckedBinaryOp { op, lhs, rhs } => format!(
-            "Rvalue::CheckedBinaryOp {{ op: BinOp::{op}, lhs: {}, rhs: {} }}",
+            "Rvalue::CheckedBinaryOp {{ op: BinOp::{}, lhs: {}, rhs: {} }}",
+            op.name(),
             emit_op(lhs),
             emit_op(rhs)
         ),
-        MirRvalueJson::Ref { mutable, local } => {
+        MirRvalueJson::Ref {
+            mutable,
+            local,
+            projections,
+        } => {
             let m = if *mutable { "Mutability::Mut" } else { "Mutability::Not" };
-            format!("Rvalue::Ref {{ mutability: {m}, place: local_place({local}) }}")
+            format!(
+                "Rvalue::Ref {{ mutability: {m}, place: {} }}",
+                emit_place(*local, projections)
+            )
         }
         MirRvalueJson::CastInt { dst_bits, dst_signed, operand } => format!(
             "Rvalue::Cast {{ kind: CastKind::IntToInt {{ dst_bits: {dst_bits}, dst_signed: {dst_signed} }}, operand: {} }}",
@@ -230,7 +336,8 @@ fn emit_rvalue(rv: &MirRvalueJson) -> String {
         MirRvalueJson::Aggregate { agg, operands } => {
             let ops: Vec<String> = operands.iter().map(emit_op).collect();
             format!(
-                "Rvalue::Aggregate {{ kind: AggregateKind::{agg}, operands: [{}] }}",
+                "Rvalue::Aggregate {{ kind: {}, operands: [{}] }}",
+                agg.emit(),
                 ops.join(", ")
             )
         }
@@ -253,8 +360,9 @@ fn emit_term(term: &MirTermJson) -> String {
             )
         }
         MirTermJson::Assert { cond, expected, msg, target, cleanup } => format!(
-            "TerminatorKind::Assert {{ cond: {}, expected: {expected}, msg: {msg:?}, target: {target}, unwind: {} }}",
+            "TerminatorKind::Assert {{ cond: {}, expected: {expected}, msg: {}, target: {target}, unwind: {} }}",
             emit_op(cond),
+            emit_kayo_str(msg),
             unwind(*cleanup)
         ),
         MirTermJson::Call { fn_id, args, dest, target, cleanup } => {
@@ -272,15 +380,48 @@ fn emit_term(term: &MirTermJson) -> String {
     format!("new Terminator {{ kind: {kind}, span: 1 }}")
 }
 
+/// Creates a private (`0700`, unpredictable name) scratch directory; it is removed when the
+/// returned guard drops, so callers keep it alive until every child process has finished.
+fn scratch_dir() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new()
+        .prefix("kayo-mir-")
+        .tempdir()
+        .map_err(|e| format!("create rustc scratch dir: {e}"))
+}
+
+/// Reads the oracle outcome from the wrapper's tagged output: exactly one
+/// `KAYO-ORACLE ok:<int>` or `KAYO-ORACLE panic` line and a successful exit. Anything else,
+/// including aborts and signals that never reach the tag, is an error rather than a panic.
+fn parse_oracle_output(success: bool, status: &str, stdout: &str) -> Result<String, String> {
+    let tagged: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.trim_end().strip_prefix(ORACLE_TAG))
+        .collect();
+    let outcome = match tagged.as_slice() {
+        [one] if success => *one,
+        _ => {
+            return Err(format!(
+                "rustc oracle binary ended without exactly one tagged outcome \
+                 (status {status}, {} tagged lines)",
+                tagged.len()
+            ));
+        }
+    };
+    if outcome == "panic" {
+        return Ok(outcome.to_owned());
+    }
+    match outcome.strip_prefix("ok:") {
+        Some(v) if v.parse::<i128>().is_ok() => Ok(outcome.to_owned()),
+        _ => Err(format!("rustc oracle reported malformed outcome `{outcome}`")),
+    }
+}
+
 fn run_rustc_oracle(rust_src: &str) -> Result<String, String> {
-    let seq = RUSTC_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("kayo-mir-oracle-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let src_path = dir.join("oracle.rs");
-    let bin_path = dir.join("oracle_bin");
+    let dir = scratch_dir()?;
+    let src_path = dir.path().join("oracle.rs");
+    let bin_path = dir.path().join("oracle_bin");
     let wrapped = format!(
-        "{rust_src}\nfn main() {{\n    match std::panic::catch_unwind(entry) {{\n        Ok(v) => println!(\"ok:{{v}}\"),\n        Err(_) => println!(\"panic\"),\n    }}\n}}\n"
+        "{rust_src}\nfn main() {{\n    match std::panic::catch_unwind(entry) {{\n        Ok(v) => println!(\"{ORACLE_TAG}ok:{{v}}\"),\n        Err(_) => println!(\"{ORACLE_TAG}panic\"),\n    }}\n}}\n"
     );
     fs::write(&src_path, wrapped).map_err(|e| e.to_string())?;
     let build = kayo_process::run(
@@ -291,28 +432,21 @@ fn run_rustc_oracle(rust_src: &str) -> Result<String, String> {
     )
     .map_err(|e| format!("invoke rustc: {e}"))?;
     if !build.success() {
-        let stderr = build.stderr_lossy();
-        let _ = fs::remove_dir_all(&dir);
-        return Err(format!("rustc oracle compile failed: {stderr}"));
+        return Err(format!("rustc oracle compile failed: {}", build.stderr_lossy()));
     }
     let run = kayo_process::run(
         &kayo_process::ProcessSpec::new(&bin_path).timeout(std::time::Duration::from_secs(30)),
     )
     .map_err(|e| format!("run rustc oracle bin: {e}"))?;
-    let _ = fs::remove_dir_all(&dir);
-    if !run.success() {
-        return Ok("panic".to_owned());
-    }
-    Ok(run.stdout_lossy().trim().to_owned())
+    let outcome = parse_oracle_output(run.success(), &run.status.to_string(), &run.stdout_lossy());
+    drop(dir);
+    outcome
 }
 
 fn extract_mir_from_rust_src(rust_src: &str) -> Result<Vec<MirFnJson>, String> {
-    let seq = RUSTC_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("kayo-mir-emit-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let src_path = dir.join("spec.rs");
-    let mir_path = dir.join("spec.mir");
+    let dir = scratch_dir()?;
+    let src_path = dir.path().join("spec.rs");
+    let mir_path = dir.path().join("spec.mir");
     fs::write(&src_path, rust_src).map_err(|e| e.to_string())?;
     let build = kayo_process::run(
         &kayo_process::ProcessSpec::new("rustc")
@@ -330,13 +464,29 @@ fn extract_mir_from_rust_src(rust_src: &str) -> Result<Vec<MirFnJson>, String> {
     )
     .map_err(|e| format!("invoke rustc --emit=mir: {e}"))?;
     if !build.success() {
-        let stderr = build.stderr_lossy();
-        let _ = fs::remove_dir_all(&dir);
-        return Err(format!("rustc --emit=mir failed: {stderr}"));
+        return Err(format!("rustc --emit=mir failed: {}", build.stderr_lossy()));
     }
     let mir_text = fs::read_to_string(&mir_path).map_err(|e| e.to_string())?;
-    let _ = fs::remove_dir_all(&dir);
+    drop(dir);
     parse_rustc_mir_dump(&mir_text)
+}
+
+/// Returns the text between the `(` at byte `open` and its matching `)`.
+fn balanced_parens(s: &str, open: usize) -> Option<&str> {
+    let mut depth = 0_usize;
+    for (i, ch) in s[open..].char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(&s[open + 1..open + i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn parse_rustc_mir_dump(text: &str) -> Result<Vec<MirFnJson>, String> {
@@ -351,16 +501,10 @@ fn parse_rustc_mir_dump(text: &str) -> Result<Vec<MirFnJson>, String> {
             && trimmed.ends_with('{')
         {
             let name = rest[..paren].trim().to_owned();
-            let params_str = rest[paren + 1..]
-                .split(')')
-                .next()
-                .unwrap_or("")
-                .trim();
-            let arg_count = if params_str.is_empty() {
-                0_u32
-            } else {
-                u32::try_from(params_str.split(',').count()).unwrap_or(0)
-            };
+            let params_str = balanced_parens(rest, paren)
+                .ok_or_else(|| format!("unbalanced parameter list in `{trimmed}`"))?;
+            let arg_count = u32::try_from(split_top_level_args(params_str).len())
+                .map_err(|_| format!("too many parameters in `{trimmed}`"))?;
             let mut body_lines = Vec::new();
             let mut depth = 1_usize;
             i += 1;
@@ -428,7 +572,11 @@ fn parse_rustc_mir_fn(
         }
         if let Some(rest) = t.strip_prefix("bb")
             && let Some(colon) = rest.find(':')
-            && let Ok(bb_idx) = rest[..colon].trim().parse::<usize>()
+            && let Ok(bb_idx) = rest[..colon]
+                .trim()
+                .trim_end_matches("(cleanup)")
+                .trim()
+                .parse::<usize>()
             && t.ends_with('{')
         {
             i += 1;
@@ -445,42 +593,55 @@ fn parse_rustc_mir_fn(
                     continue;
                 }
                 let stmt_str = bt.strip_suffix(';').unwrap_or(bt).trim();
+                if term.is_some() {
+                    return Err(format!("bb{bb_idx}: `{stmt_str}` follows the terminator"));
+                }
                 if let Some(parsed_term) = try_parse_mir_term(stmt_str, fn_ids)? {
                     term = Some(parsed_term);
-                } else if let Some(parsed_stmt) = try_parse_mir_stmt(stmt_str, &mut max_local)? {
-                    stmts.push(parsed_stmt);
+                } else {
+                    stmts.push(parse_mir_stmt(stmt_str, &mut max_local)?);
                 }
                 i += 1;
             }
-            blocks_map.insert(
-                bb_idx,
-                MirBlockJson {
-                    statements: stmts,
-                    terminator: term.unwrap_or(MirTermJson::Unreachable),
-                },
-            );
+            let terminator = term.ok_or_else(|| format!("bb{bb_idx} has no terminator"))?;
+            if blocks_map
+                .insert(
+                    bb_idx,
+                    MirBlockJson {
+                        statements: stmts,
+                        terminator,
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!("duplicate basic block bb{bb_idx}"));
+            }
             continue;
         }
         i += 1;
     }
 
-    let max_bb = blocks_map.keys().next_back().copied().unwrap_or(0);
-    let mut blocks = Vec::with_capacity(max_bb + 1);
-    for idx in 0..=max_bb {
-        blocks.push(
-            blocks_map
-                .remove(&idx)
-                .unwrap_or(MirBlockJson {
-                    statements: Vec::new(),
-                    terminator: MirTermJson::Unreachable,
-                }),
-        );
+    let blocks: Vec<MirBlockJson> = blocks_map
+        .into_iter()
+        .enumerate()
+        .map(|(expected, (idx, block))| {
+            if idx == expected {
+                Ok(block)
+            } else {
+                Err(format!("basic block bb{expected} is missing"))
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    if blocks.is_empty() {
+        return Err("MIR body has no basic blocks".to_owned());
     }
 
     Ok(MirFnJson {
         fn_id,
         arg_count,
-        local_count: max_local + 1,
+        local_count: max_local
+            .checked_add(1)
+            .ok_or_else(|| "local index overflows".to_owned())?,
         blocks,
     })
 }
@@ -679,25 +840,34 @@ fn try_parse_mir_term(
     Ok(None)
 }
 
-fn try_parse_mir_stmt(s: &str, max_local: &mut usize) -> Result<Option<MirStmtJson>, String> {
-    if s.starts_with("StorageLive(")
-        || s.starts_with("StorageDead(")
-        || s == "nop"
-        || s.starts_with("drop(")
-    {
-        return Ok(Some(MirStmtJson::Nop));
+/// Statements without runtime effect in the integer MIR subset.
+const NOP_STATEMENT_PREFIXES: &[&str] = &[
+    "StorageLive(",
+    "StorageDead(",
+    "PlaceMention(",
+    "FakeRead(",
+    "AscribeUserType(",
+    "Coverage::",
+    "ConstEvalCounter",
+];
+
+/// Parses a non-terminator statement; anything outside the supported subset is an error
+/// rather than being dropped.
+fn parse_mir_stmt(s: &str, max_local: &mut usize) -> Result<MirStmtJson, String> {
+    if s == "nop" || NOP_STATEMENT_PREFIXES.iter().any(|p| s.starts_with(p)) {
+        return Ok(MirStmtJson::Nop);
     }
     let Some((lhs, rhs)) = s.split_once(" = ") else {
-        return Ok(None);
+        return Err(format!("unsupported rustc MIR statement `{s}`"));
     };
     let (local, projections) = parse_mir_place(lhs.trim())?;
     *max_local = (*max_local).max(local as usize);
     let rvalue = parse_mir_rvalue(rhs.trim())?;
-    Ok(Some(MirStmtJson::Assign {
+    Ok(MirStmtJson::Assign {
         local,
         projections,
         rvalue,
-    }))
+    })
 }
 
 fn parse_int_type_spec(ty: &str) -> Option<(u16, bool)> {
@@ -716,18 +886,16 @@ fn parse_int_type_spec(ty: &str) -> Option<(u16, bool)> {
 
 fn parse_mir_rvalue(s: &str) -> Result<MirRvalueJson, String> {
     let s = s.trim();
-    if let Some(rest) = s.strip_prefix("&mut ") {
-        let (local, _) = parse_mir_place(rest.trim())?;
+    if let Some((mutable, rest)) = s
+        .strip_prefix("&mut ")
+        .map(|r| (true, r))
+        .or_else(|| s.strip_prefix('&').map(|r| (false, r)))
+    {
+        let (local, projections) = parse_mir_place(rest.trim())?;
         return Ok(MirRvalueJson::Ref {
-            mutable: true,
+            mutable,
             local,
-        });
-    }
-    if let Some(rest) = s.strip_prefix('&') {
-        let (local, _) = parse_mir_place(rest.trim())?;
-        return Ok(MirRvalueJson::Ref {
-            mutable: false,
-            local,
+            projections,
         });
     }
     // Cast: `<op> as u8 (IntToInt)`
@@ -749,7 +917,7 @@ fn parse_mir_rvalue(s: &str) -> Result<MirRvalueJson, String> {
             ops.push(parse_mir_operand(&item)?);
         }
         return Ok(MirRvalueJson::Aggregate {
-            agg: "Array".to_owned(),
+            agg: MirAggKind::Array,
             operands: ops,
         });
     }
@@ -760,29 +928,29 @@ fn parse_mir_rvalue(s: &str) -> Result<MirRvalueJson, String> {
         let head = s[..paren].trim();
         let inner = &s[paren + 1..s.len() - 1];
         let args = split_top_level_args(inner);
-        match head {
-            "AddWithOverflow" | "SubWithOverflow" | "MulWithOverflow" if args.len() == 2 => {
-                let op = head.strip_suffix("WithOverflow").unwrap_or(head).to_owned();
+        let checked = head
+            .strip_suffix("WithOverflow")
+            .filter(|base| matches!(*base, "Add" | "Sub" | "Mul"))
+            .and_then(MirBinOp::from_name);
+        match (checked, MirBinOp::from_name(head), MirUnOp::from_name(head), args.as_slice()) {
+            (Some(op), _, _, [lhs, rhs]) => {
                 return Ok(MirRvalueJson::CheckedBinaryOp {
                     op,
-                    lhs: parse_mir_operand(&args[0])?,
-                    rhs: parse_mir_operand(&args[1])?,
+                    lhs: parse_mir_operand(lhs)?,
+                    rhs: parse_mir_operand(rhs)?,
                 });
             }
-            "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge"
-            | "BitAnd" | "BitOr" | "BitXor"
-                if args.len() == 2 =>
-            {
+            (None, Some(op), _, [lhs, rhs]) => {
                 return Ok(MirRvalueJson::BinaryOp {
-                    op: head.to_owned(),
-                    lhs: parse_mir_operand(&args[0])?,
-                    rhs: parse_mir_operand(&args[1])?,
+                    op,
+                    lhs: parse_mir_operand(lhs)?,
+                    rhs: parse_mir_operand(rhs)?,
                 });
             }
-            "Neg" | "Not" if args.len() == 1 => {
+            (None, None, Some(op), [operand]) => {
                 return Ok(MirRvalueJson::UnaryOp {
-                    op: head.to_owned(),
-                    operand: parse_mir_operand(&args[0])?,
+                    op,
+                    operand: parse_mir_operand(operand)?,
                 });
             }
             _ => {}
@@ -796,7 +964,7 @@ fn parse_mir_rvalue(s: &str) -> Result<MirRvalueJson, String> {
             ops.push(parse_mir_operand(&item)?);
         }
         return Ok(MirRvalueJson::Aggregate {
-            agg: "Tuple".to_owned(),
+            agg: MirAggKind::Tuple,
             operands: ops,
         });
     }
@@ -892,6 +1060,55 @@ fn parse_mir_operand(raw: &str) -> Result<MirOpJson, String> {
     Err(format!("unsupported rustc MIR operand `{raw}`"))
 }
 
+fn check_local(fn_id: u32, local: u32, local_count: usize) -> Result<(), String> {
+    if (local as usize) < local_count {
+        Ok(())
+    } else {
+        Err(format!("fn {fn_id}: local _{local} is outside local_count {local_count}"))
+    }
+}
+
+/// Checks the structural invariants the generated `MirProgram` relies on: unique function ids
+/// with an entry `fn_id == 0`, a bounded `local_count` covering the return place, the
+/// arguments, and every assigned local, and at least one basic block per body.
+fn validate_mir_functions(functions: &[MirFnJson]) -> Result<(), String> {
+    let mut ids = BTreeSet::new();
+    for f in functions {
+        if !ids.insert(f.fn_id) {
+            return Err(format!("duplicate fn_id {}", f.fn_id));
+        }
+        if f.local_count > MAX_MIR_LOCALS {
+            return Err(format!(
+                "fn {}: local_count {} exceeds the {MAX_MIR_LOCALS}-local limit",
+                f.fn_id, f.local_count
+            ));
+        }
+        if (f.arg_count as usize) >= f.local_count {
+            return Err(format!(
+                "fn {}: local_count {} does not cover the return place and {} arguments",
+                f.fn_id, f.local_count, f.arg_count
+            ));
+        }
+        if f.blocks.is_empty() {
+            return Err(format!("fn {}: no basic blocks", f.fn_id));
+        }
+        for b in &f.blocks {
+            for st in &b.statements {
+                if let MirStmtJson::Assign { local, .. } = st {
+                    check_local(f.fn_id, *local, f.local_count)?;
+                }
+            }
+            if let MirTermJson::Call { dest, .. } = &b.terminator {
+                check_local(f.fn_id, *dest, f.local_count)?;
+            }
+        }
+    }
+    if !ids.contains(&0) {
+        return Err("no entry function with fn_id 0".to_owned());
+    }
+    Ok(())
+}
+
 /// Prepare a runnable [`PreparedVector`] for `mir.kayo` (and run live `rustc` as oracle when enabled).
 ///
 /// Accepts EITHER:
@@ -929,6 +1146,11 @@ pub fn prepare_mir_vectors(
             detail: format!("{}: {e}", vec_path.display()),
         })?
     };
+
+    validate_mir_functions(&vf.functions).map_err(|detail| LangError::Backend {
+        backend: "mir-driver",
+        detail: format!("{}: {detail}", vec_path.display()),
+    })?;
 
     let oracle_outcome = if use_rustc_oracle
         && let Some(ref rust_src) = vf.rust_src
@@ -1064,5 +1286,164 @@ mod tests {
         ] {
             assert!(switch(bad).is_err(), "must refuse `{bad}`");
         }
+    }
+
+    #[test]
+    fn operator_and_aggregate_kinds_are_closed() {
+        let bad = r#"{ "kind": "binary_op", "op": "Pow",
+            "lhs": { "kind": "bool", "value": true }, "rhs": { "kind": "bool", "value": true } }"#;
+        assert!(serde_json::from_str::<MirRvalueJson>(bad).is_err());
+        let bad_un = r#"{ "kind": "unary_op", "op": "Inc", "operand": { "kind": "bool", "value": true } }"#;
+        assert!(serde_json::from_str::<MirRvalueJson>(bad_un).is_err());
+        let adt = r#"{ "kind": "aggregate", "agg": { "Adt": { "variant": 2 } }, "operands": [] }"#;
+        let rv = serde_json::from_str::<MirRvalueJson>(adt).expect("adt");
+        assert!(emit_rvalue(&rv).contains("AggregateKind::Adt { variant: 2 }"));
+        assert!(serde_json::from_str::<MirRvalueJson>(&adt.replace("Adt", "Union")).is_err());
+    }
+
+    #[test]
+    fn rustc_operator_names_map_to_closed_ops() {
+        assert!(matches!(
+            parse_mir_rvalue("AddWithOverflow(copy _1, const 1_u8)"),
+            Ok(MirRvalueJson::CheckedBinaryOp { op: MirBinOp::Add, .. })
+        ));
+        assert!(matches!(
+            parse_mir_rvalue("Shl(copy _1, const 1_i32)"),
+            Ok(MirRvalueJson::BinaryOp { op: MirBinOp::Shl, .. })
+        ));
+        assert!(matches!(
+            parse_mir_rvalue("Neg(copy _1)"),
+            Ok(MirRvalueJson::UnaryOp { op: MirUnOp::Neg, .. })
+        ));
+        assert!(parse_mir_rvalue("Pow(copy _1, copy _2)").is_err());
+        assert!(parse_mir_rvalue("ShlWithOverflow(copy _1, copy _2)").is_err());
+    }
+
+    #[test]
+    fn borrow_projections_are_preserved() {
+        let rv = parse_mir_rvalue("&mut (*_1)").expect("reborrow");
+        assert!(matches!(
+            &rv,
+            MirRvalueJson::Ref { mutable: true, local: 1, projections } if matches!(projections.as_slice(), [MirProjJson::Deref])
+        ));
+        assert!(emit_rvalue(&rv).contains("projections: [ProjectionElem::Deref]"));
+        assert!(matches!(
+            parse_mir_rvalue("&(_2.0: i64)"),
+            Ok(MirRvalueJson::Ref { mutable: false, local: 2, projections }) if matches!(projections.as_slice(), [MirProjJson::Field { index: 0 }])
+        ));
+        assert!(parse_mir_rvalue("&raw mut _1").is_err());
+    }
+
+    #[test]
+    fn unrecognized_statements_fail_closed() {
+        let mut max_local = 0;
+        assert!(matches!(parse_mir_stmt("StorageLive(_1)", &mut max_local), Ok(MirStmtJson::Nop)));
+        for bad in ["Retag(_1)", "Deinit(_1)", "drop(_1) -> [return: bb1, unwind continue]"] {
+            assert!(parse_mir_stmt(bad, &mut max_local).is_err(), "must refuse `{bad}`");
+        }
+        let no_term = vec!["bb0: {".to_owned(), "_0 = const 1_i64;".to_owned(), "}".to_owned()];
+        let err = parse_rustc_mir_fn(0, 0, &no_term, &BTreeMap::new()).expect_err("no terminator");
+        assert!(err.contains("no terminator"), "{err}");
+        let gap = vec!["bb1: {".to_owned(), "return;".to_owned(), "}".to_owned()];
+        assert!(parse_rustc_mir_fn(0, 0, &gap, &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn tuple_parameters_count_as_one_argument() {
+        let dump = "fn entry() -> i64 {\n    bb0: {\n        _0 = const 1_i64;\n        return;\n    }\n}\n\
+                    fn helper(_1: (i64, i64), _2: i64) -> i64 {\n    bb0: {\n        _0 = copy _2;\n        return;\n    }\n}\n";
+        let fns = parse_rustc_mir_dump(dump).expect("dump");
+        let helper = fns.iter().find(|f| f.fn_id == 1).expect("helper");
+        assert_eq!(helper.arg_count, 2);
+        assert_eq!(helper.local_count, 3);
+    }
+
+    #[test]
+    fn cleanup_blocks_are_parsed() {
+        let lines: Vec<String> = ["bb0: {", "return;", "}", "bb1 (cleanup): {", "resume;", "}"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let f = parse_rustc_mir_fn(0, 0, &lines, &BTreeMap::new()).expect("cleanup");
+        assert_eq!(f.blocks.len(), 2);
+        assert!(matches!(f.blocks[1].terminator, MirTermJson::Resume));
+    }
+
+    fn body(local_count: usize, arg_count: u32, local: u32) -> MirFnJson {
+        MirFnJson {
+            fn_id: 0,
+            arg_count,
+            local_count,
+            blocks: vec![MirBlockJson {
+                statements: vec![MirStmtJson::Assign {
+                    local,
+                    projections: Vec::new(),
+                    rvalue: MirRvalueJson::Use {
+                        operand: MirOpJson::Bool { value: true },
+                    },
+                }],
+                terminator: MirTermJson::Return,
+            }],
+        }
+    }
+
+    #[test]
+    fn local_counts_are_bounded_and_cover_every_local() {
+        assert!(validate_mir_functions(&[body(2, 1, 1)]).is_ok());
+        assert!(validate_mir_functions(&[body(MAX_MIR_LOCALS + 1, 0, 0)]).is_err());
+        assert!(validate_mir_functions(&[body(1, 1, 0)]).is_err());
+        assert!(validate_mir_functions(&[body(2, 0, 2)]).is_err());
+        let mut other = body(2, 0, 0);
+        other.fn_id = 1;
+        assert!(validate_mir_functions(&[other]).is_err());
+    }
+
+    #[test]
+    fn assert_messages_are_escaped_as_kayo_strings() {
+        let term = MirTermJson::Assert {
+            cond: MirOpJson::Bool { value: true },
+            expected: true,
+            msg: "a\"b\\c\n".to_owned(),
+            target: 0,
+            cleanup: None,
+        };
+        assert!(emit_term(&term).contains(r#"msg: "a\"b\\c\n""#));
+    }
+
+    #[test]
+    fn oracle_output_requires_exactly_one_tag_and_a_clean_exit() {
+        assert_eq!(
+            parse_oracle_output(true, "exit status: 0", "noise\nKAYO-ORACLE ok:-42\n"),
+            Ok("ok:-42".to_owned())
+        );
+        assert_eq!(
+            parse_oracle_output(true, "exit status: 0", "KAYO-ORACLE panic\n"),
+            Ok("panic".to_owned())
+        );
+        for (success, stdout) in [
+            (false, ""),
+            (false, "KAYO-ORACLE ok:1\n"),
+            (true, ""),
+            (true, "ok:1\n"),
+            (true, "KAYO-ORACLE ok:1\nKAYO-ORACLE ok:2\n"),
+            (true, "KAYO-ORACLE ok:x\n"),
+            (true, "KAYO-ORACLE aborted\n"),
+        ] {
+            assert!(parse_oracle_output(success, "signal: 6", stdout).is_err(), "{stdout:?}");
+        }
+    }
+
+    #[test]
+    fn scratch_dirs_are_private_and_removed_on_drop() {
+        let dir = scratch_dir().expect("tempdir");
+        let path = dir.path().to_path_buf();
+        assert!(
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("kayo-mir-") && n.len() > "kayo-mir-".len())
+        );
+        assert!(path.is_dir());
+        drop(dir);
+        assert!(!path.exists());
     }
 }

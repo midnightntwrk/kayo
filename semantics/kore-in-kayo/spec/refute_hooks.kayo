@@ -1,14 +1,16 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSort};
-import theory::{Coll, Eqn, Prio, Shape, Theory, classify, direct_children, eqn_prio, has_vars, one_value_app, reading, replace_vars, var_key};
+import matching::{Matches, empty_env, is_subsort, match_all};
+import theory::{Coll, Eqn, Prio, Shape, Theory, classify, direct_children, eqn_prio, has_vars, occurs, one_value_app, reading, replace_vars, var_key};
 import domain::{has_domain_values, hook_name, hook_strings};
 import priority::{parse_signed};
-import signature::{SymInfo, bare_attr, has_attr, lit_body, simplification_attr};
-import eval::{hook_of};
-import matching::{Matches, empty_env, match_all};
+import signature::{SymInfo, bare, has, has_attr, lit_body, simplification_attr};
+import eval::{app_head, hook_of};
 import hooks::{HookOut, dispatch};
 import values::{canon, is_value, same_value};
 import validate::{free_vars};
 import helpers::{insert_sorted_uniq};
+import builtins_coll::{item_sort};
+import hook_views::{ground, has_unit};
 
 pub const HK_T340: Str = "kk:t340-hook-eq-values";
 
@@ -30,13 +32,13 @@ const HK_AXIOM_CAP: Int = 64;
 
 const HK_TEXT_BUDGET: Int = 900;
 
-enum HkHv {
+pub enum HkHv {
     Val(KorePattern),
     NoVal,
     Unknown,
 }
 
-fn hk_is_top(p: KorePattern) -> Bool {
+pub fn is_top(p: KorePattern) -> Bool {
     match p {
         KorePattern::Top(_) => true,
         _ => false,
@@ -47,11 +49,15 @@ partial fn hk_hval_args(th: Theory, xs: List<KorePattern>) -> (List<KorePattern>
     List::fold(xs, ([], 0), |(vs, st), x| match hk_hval(th, x) {
         HkHv::Val(v) => (List::push(vs, v), st),
         HkHv::NoVal => (vs, 2),
-        HkHv::Unknown => (vs, if st == 2 { 2 } else { 1 }),
+        HkHv::Unknown => (vs, if st == 2 {
+            2
+        } else {
+            1
+        }),
     })
 }
 
-fn hk_hooked_value(th: Theory, key: Str, f: Str, ss: List<KoreSort>, vs: List<KorePattern>) -> HkHv {
+pub fn hk_hooked_value(th: Theory, key: Str, f: Str, ss: List<KoreSort>, vs: List<KorePattern>) -> HkHv {
     match dispatch(th, key, f, ss, vs) {
         HookOut::Value(v) => if is_value(th, v) {
             HkHv::Val(canon(th, v))
@@ -71,7 +77,7 @@ fn hk_hooked_value(th: Theory, key: Str, f: Str, ss: List<KoreSort>, vs: List<Ko
 partial fn hk_hval(th: Theory, p: KorePattern) -> HkHv {
     match p {
         KorePattern::Dv(_, _) => HkHv::Val(canon(th, p)),
-        KorePattern::And(_, xs) => match List::filter(xs, |x| !hk_is_top(x)) {
+        KorePattern::And(_, xs) => match List::filter(xs, |x| !is_top(x)) {
             [x] => hk_hval(th, x),
             _ => HkHv::Unknown,
         },
@@ -121,7 +127,7 @@ fn hk_int_dv(s: KoreSort, n: Int) -> KorePattern {
     KorePattern::Dv(s, "\"" ++ Int::to_str(n) ++ "\"")
 }
 
-fn hk_samples(th: Theory, s: KoreSort, width: Int) -> List<KorePattern> {
+pub fn hk_samples(th: Theory, s: KoreSort, width: Int) -> List<KorePattern> {
     let dom = match s {
         KoreSort::App(n, []) => Map::get_or(th.sort_hooks, n, ""),
         _ => "",
@@ -211,7 +217,11 @@ fn hk_diagonal(th: Theory, vars: List<(Str, KoreSort)>) -> List<Map<Str, KorePat
 
 fn hk_valuations(th: Theory, vars: List<(Str, KoreSort)>) -> Option<List<Map<Str, KorePattern>>> {
     let width = hk_width_for(U64::to_int(List::len(vars)));
-    let diag = if U64::to_int(List::len(vars)) > 1 { hk_diagonal(th, vars) } else { [] };
+    let diag = if U64::to_int(List::len(vars)) > 1 {
+        hk_diagonal(th, vars)
+    } else {
+        []
+    };
     if U64::to_int(List::len(vars)) > 6 {
         Option::None
     } else {
@@ -256,22 +266,30 @@ fn hk_one_value_of(p: KorePattern, attrs: List<KoreApp>) -> Option<Str> {
 
 fn hk_stated_apps(th: Theory, ss: List<KoreSentence>) -> List<KorePattern> {
     List::filter_map(ss, |s| match s {
-        KoreSentence::Axiom([], KorePattern::Exists(k, v, KorePattern::Equals(a, r, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(f, fs, xs)))), attrs) => hk_stated_app(th, KorePattern::Exists(k, v, KorePattern::Equals(a, r, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(f, fs, xs)))), v == w && hook_of(th, f) != Option::None, attrs, KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::ElemVar(v)),
-        KoreSentence::Axiom([q], KorePattern::Exists(KoreSort::Var(k), v, KorePattern::Equals(a, r, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(f, fs, xs)))), attrs) => hk_stated_app(th, KorePattern::Exists(KoreSort::Var(k), v, KorePattern::Equals(a, r, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(f, fs, xs)))), q == k && v == w && hook_of(th, f) != Option::None, attrs, KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::ElemVar(v)),
+        KoreSentence::Axiom([], KorePattern::Exists(k, v, KorePattern::Equals(a, r, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(f, fs, xs)))), attrs) => hk_stated_app(
+            KorePattern::Exists(k, v, KorePattern::Equals(a, r, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(f, fs, xs)))),
+            v == w && hook_of(th, f) != Option::None,
+            attrs,
+            KorePattern::App(KoreApp::App(f, fs, xs)),
+            KorePattern::ElemVar(v),
+        ),
+        KoreSentence::Axiom([q], KorePattern::Exists(KoreSort::Var(k), v, KorePattern::Equals(a, r, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(f, fs, xs)))), attrs) => hk_stated_app(
+            KorePattern::Exists(KoreSort::Var(k), v, KorePattern::Equals(a, r, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(f, fs, xs)))),
+            q == k && v == w && hook_of(th, f) != Option::None,
+            attrs,
+            KorePattern::App(KoreApp::App(f, fs, xs)),
+            KorePattern::ElemVar(v),
+        ),
         _ => Option::None,
     })
 }
 
-fn hk_stated_app(th: Theory, body: KorePattern, fits: Bool, attrs: List<KoreApp>, app: KorePattern, v: KorePattern) -> Option<KorePattern> {
-    if fits && !simplification_attr(attrs) && one_value_app(body) == Option::None && !hk_holds_part(v, app) {
+fn hk_stated_app(body: KorePattern, fits: Bool, attrs: List<KoreApp>, app: KorePattern, v: KorePattern) -> Option<KorePattern> {
+    if fits && !simplification_attr(attrs) && one_value_app(body) == Option::None && !occurs(v, app) {
         Option::Some(app)
     } else {
         Option::None
     }
-}
-
-partial fn hk_holds_part(v: KorePattern, p: KorePattern) -> Bool {
-    p == v || List::fold(direct_children(p), false, |acc, x| acc || hk_holds_part(v, x))
 }
 
 fn hk_app_stated(th: Theory, mk: HkMarks, p: KorePattern) -> Bool {
@@ -285,10 +303,22 @@ fn hk_marks_of(th: Theory, ss: List<KoreSentence>) -> HkMarks {
     let fattr = reading(th, "functional-attribute-meaning") == Option::Some("functional-axiom");
     let raw = hk_raw_marks(ss);
     new HkMarks { ..raw, apps: hk_stated_apps(th, ss), claim: List::fold(ss, Set::empty(), |acc, s| match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if fattr && bare_attr(attrs, "functional") && hook_of(th, n) != Option::None { Set::insert(acc, n) } else { acc },
-        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if fattr && bare_attr(attrs, "functional") && hook_of(th, n) != Option::None { Set::insert(acc, n) } else { acc },
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if fattr && bare(attrs, "functional") && hook_of(th, n) != Option::None {
+            Set::insert(acc, n)
+        } else {
+            acc
+        },
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if fattr && bare(attrs, "functional") && hook_of(th, n) != Option::None {
+            Set::insert(acc, n)
+        } else {
+            acc
+        },
         KoreSentence::Axiom(_, p, attrs) => match hk_one_value_of(p, attrs) {
-            Option::Some(f) => if hook_of(th, f) != Option::None { Set::insert(acc, f) } else { acc },
+            Option::Some(f) => if hook_of(th, f) != Option::None {
+                Set::insert(acc, f)
+            } else {
+                acc
+            },
             Option::None => acc,
         },
         _ => acc,
@@ -297,12 +327,12 @@ fn hk_marks_of(th: Theory, ss: List<KoreSentence>) -> HkMarks {
 
 fn hk_raw_marks(ss: List<KoreSentence>) -> HkMarks {
     List::fold(ss, new HkMarks { total_fn: Set::empty(), one_value: Set::empty(), claim: Set::empty(), hooked_total: false, apps: [] }, |m, s| match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if bare_attr(attrs, "function") && bare_attr(attrs, "total") {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if bare(attrs, "function") && bare(attrs, "total") {
             new HkMarks { ..m, total_fn: Set::insert(m.total_fn, n), hooked_total: m.hooked_total || has_attr(attrs, "hook") }
         } else {
             m
         },
-        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if bare_attr(attrs, "function") && bare_attr(attrs, "total") {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if bare(attrs, "function") && bare(attrs, "total") {
             new HkMarks { ..m, total_fn: Set::insert(m.total_fn, n), hooked_total: true }
         } else {
             m
@@ -331,13 +361,6 @@ fn hk_no_value_ids(th: Theory, mk: HkMarks, f: Str) -> List<Str> {
     }
 }
 
-fn hk_head_name(p: KorePattern) -> Str {
-    match p {
-        KorePattern::App(KoreApp::App(f, _, _)) => f,
-        _ => "",
-    }
-}
-
 fn hk_union_ids(a: List<Str>, b: List<Str>) -> List<Str> {
     List::fold(b, a, |acc, x| insert_sorted_uniq(x, acc))
 }
@@ -355,7 +378,7 @@ fn hk_witness_at(th: Theory, mk: HkMarks, e: Eqn, env: Map<Str, KorePattern>) ->
                 },
                 (HkHv::NoVal, HkHv::Val(_)) => match replace_vars(env, lhs) {
                     KorePattern::App(KoreApp::App(_, _, args)) => match hk_hval_args(th, args) {
-                        (_, 0) => hk_no_value_ids(th, mk, hk_head_name(lhs)),
+                        (_, 0) => hk_no_value_ids(th, mk, app_head(lhs)),
                         _ => [],
                     },
                     _ => [],
@@ -403,7 +426,11 @@ fn hk_foremost(es: List<Eqn>) -> List<Eqn> {
         []
     } else {
         let least = List::fold(ns, 0 - 1, |m, n| match n {
-            Option::Some(k) => if m < 0 || k < m { k } else { m },
+            Option::Some(k) => if m < 0 || k < m {
+                k
+            } else {
+                m
+            },
             Option::None => m,
         });
         List::filter(es, |e| hk_known_prio(e) == Option::Some(least))
@@ -458,7 +485,11 @@ fn hk_coll_laws(th: Theory, ss: List<KoreSentence>) -> List<(Str, Eqn, List<Kore
 
 fn hk_coll_eqn_ids(th: Theory, mk: HkMarks, ss: List<KoreSentence>, budget: Int) -> List<Str> {
     let laws = hk_coll_laws(th, ss);
-    let kept = List::filter(laws, |(f, e, _)| List::fold(hk_foremost(List::filter_map(laws, |(g, x, _)| if g == f { Option::Some(x) } else { Option::None })), false, |b, x| b || x == e));
+    let kept = List::filter(laws, |(f, e, _)| List::fold(hk_foremost(List::filter_map(laws, |(g, x, _)| if g == f {
+        Option::Some(x)
+    } else {
+        Option::None
+    })), false, |b, x| b || x == e));
     match List::fold(kept, ([], budget), |(acc, spare), (_, e, attrs)| match hk_eqn_witness(th, mk, e, spare) {
         (ids, rest) => if List::fold(ids, false, |b, x| b || x == HK_T340) {
             (hk_union_ids(acc, hk_coll_law_ids(attrs)), rest)
@@ -675,7 +706,55 @@ fn hk_total_make(th: Theory, ss: List<KoreSentence>) -> List<Str> {
     }
 }
 
-fn hk_axiom_count(ss: List<KoreSentence>) -> Int {
+fn hk_choice_ids(th: Theory, attrs: List<KoreApp>, valued: Bool) -> List<Str> {
+    if has_attr(attrs, "function") && has_attr(attrs, "total") {
+        if valued {
+            [HK_T465, HK_T836]
+        } else {
+            [HK_T465]
+        }
+    } else if valued || (has_attr(attrs, "functional") && reading(th, "functional-attribute-meaning") == Option::Some("functional-axiom")) {
+        [HK_T836]
+    } else {
+        []
+    }
+}
+
+fn hk_valued_head(ss: List<KoreSentence>, f: Str) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, body, attrs) => !simplification_attr(attrs) && match one_value_app(body) {
+            Option::Some((g, _)) => g == f,
+            Option::None => false,
+        },
+        _ => false,
+    })
+}
+
+fn hk_strange_sorts(th: Theory, ss: List<KoreSentence>) -> Bool {
+    let sorts = List::filter_map(ss, |s| match s {
+        KoreSentence::SortDecl(n, [], _) => Option::Some(KoreSort::App(n, [])),
+        KoreSentence::HookedSortDecl(n, [], _) => Option::Some(KoreSort::App(n, [])),
+        _ => Option::None,
+    });
+    List::fold(sorts, false, |acc, a| acc || List::fold(sorts, false, |c, b| c || (a != b && !is_subsort(th.subsorts, b, a))))
+}
+
+fn hk_split_choice(th: Theory, ss: List<KoreSentence>) -> List<Str> {
+    if reading(th, "hook-at-declared-sort") != Option::Some("hook-carries") || !hk_strange_sorts(th, ss) {
+        []
+    } else {
+        List::fold(ss, [], |acc, s| match s {
+            KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), [_, KoreSort::Var(x), KoreSort::Var(y)], KoreSort::Var(r), attrs) => if x != y && (r == x || r == y) && hook_name(attrs) == Option::Some("KEQUAL.ite") {
+                hk_union_ids(acc, hk_choice_ids(th, attrs, hk_valued_head(ss, f)))
+            } else {
+                acc
+            },
+            _ => acc,
+        })
+    }
+}
+
+pub fn axiom_count(ss: List<KoreSentence>) -> Int {
     List::fold(ss, 0, |n, s| match s {
         KoreSentence::Axiom(_, _, _) => n + 1,
         _ => n,
@@ -683,7 +762,7 @@ fn hk_axiom_count(ss: List<KoreSentence>) -> Int {
 }
 
 pub fn hook_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
-    if hk_axiom_count(ss) > HK_AXIOM_CAP {
+    if axiom_count(ss) > HK_AXIOM_CAP {
         Option::None
     } else {
         hk_small_text_clash(th, ss, start)
@@ -693,7 +772,10 @@ pub fn hook_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Opt
 fn hk_small_text_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
     match hk_total_world(th, ss) {
         [] => match hk_total_make(th, ss) {
-            [] => hk_value_clash(th, ss, start),
+            [] => match hk_split_choice(th, ss) {
+                [] => hk_value_clash(th, ss, start),
+                ids => Option::Some(KoreEnd::NoModel(ids)),
+            },
             ids => Option::Some(KoreEnd::NoModel(ids)),
         },
         ids => Option::Some(KoreEnd::NoModel(ids)),
@@ -759,20 +841,6 @@ fn hk_decls(ss: List<KoreSentence>) -> List<HkDecl> {
     })
 }
 
-fn hk_bare(attrs: List<KoreApp>, key: Str) -> Bool {
-    List::fold(attrs, false, |acc, a| acc || match a {
-        KoreApp::App(n, [], []) => n == key,
-        _ => false,
-    })
-}
-
-fn hk_has_unit(attrs: List<KoreApp>) -> Bool {
-    List::fold(attrs, false, |acc, a| acc || match a {
-        KoreApp::App(n, [], [KorePattern::App(KoreApp::App(_, [], []))]) => n == "unit",
-        _ => false,
-    })
-}
-
 fn hk_has_overload(attrs: List<KoreApp>) -> Bool {
     List::fold(attrs, false, |acc, a| acc || match a {
         KoreApp::App(n, [], [KorePattern::App(_), KorePattern::App(_)]) => n == "symbol-overload",
@@ -781,30 +849,31 @@ fn hk_has_overload(attrs: List<KoreApp>) -> Bool {
 }
 
 fn hk_law_form(attrs: List<KoreApp>) -> Bool {
-    hk_bare(attrs, "assoc") || hk_bare(attrs, "comm") || hk_bare(attrs, "idem") || hk_has_unit(attrs) || has_attr(attrs, "overload") || hk_has_overload(attrs)
+    bare(attrs, "assoc") || bare(attrs, "comm") || bare(attrs, "idem") || has_unit(attrs) || has_attr(attrs, "overload") || hk_has_overload(attrs)
 }
 
 fn hk_stable(d: HkDecl) -> Bool {
-    hk_bare(d.attrs, "constructor") && !has_attr(d.attrs, "function")
+    bare(d.attrs, "constructor") && !has_attr(d.attrs, "function")
 }
 
 fn hk_ctor_term(d: HkDecl) -> Bool {
-    !d.hooked && d.result != KoreSort::App("SortK", []) && !has_attr(d.attrs, "function") && !hk_bare(d.attrs, "sortInjection") && !hk_bare(d.attrs, "anywhere") && !hk_bare(d.attrs, "macro") && !hk_bare(d.attrs, "macro-rec") && !hk_bare(d.attrs, "alias'Kywd'") && !hk_bare(d.attrs, "alias-rec")
-}
-
-partial fn hk_ground(s: KoreSort) -> Bool {
-    match s {
-        KoreSort::Var(_) => false,
-        KoreSort::App(_, ts) => List::fold(ts, true, |acc, t| acc && hk_ground(t)),
-    }
+    !d.hooked && d.result != KoreSort::App("SortK", []) && !has_attr(d.attrs, "function") && !bare(d.attrs, "sortInjection") && !bare(d.attrs, "anywhere") && !bare(d.attrs, "macro") && !bare(d.attrs, "macro-rec") && !bare(d.attrs, "alias'Kywd'") && !bare(d.attrs, "alias-rec")
 }
 
 fn hk_sort_decl(ss: List<KoreSentence>, n: Str) -> Option<(List<Str>, List<KoreApp>)> {
     List::fold(ss, Option::None, |acc, s| match acc {
         Option::Some(_) => acc,
         Option::None => match s {
-            KoreSentence::SortDecl(m, ps, attrs) => if m == n { Option::Some((ps, attrs)) } else { Option::None },
-            KoreSentence::HookedSortDecl(m, ps, attrs) => if m == n { Option::Some((ps, attrs)) } else { Option::None },
+            KoreSentence::SortDecl(m, ps, attrs) => if m == n {
+                Option::Some((ps, attrs))
+            } else {
+                Option::None
+            },
+            KoreSentence::HookedSortDecl(m, ps, attrs) => if m == n {
+                Option::Some((ps, attrs))
+            } else {
+                Option::None
+            },
             _ => Option::None,
         },
     })
@@ -832,7 +901,7 @@ fn hk_domain(ss: List<KoreSentence>, s: KoreSort) -> Option<Str> {
 
 fn hk_hookless(ss: List<KoreSentence>, n: Str) -> Bool {
     match hk_sort_decl(ss, n) {
-        Option::Some(([], attrs)) => hk_bare(attrs, "hasDomainValues") && hook_strings(attrs) == [],
+        Option::Some(([], attrs)) => bare(attrs, "hasDomainValues") && hook_strings(attrs) == [],
         _ => false,
     }
 }
@@ -845,7 +914,11 @@ fn hk_result(ds: List<HkDecl>, p: KorePattern) -> Option<KoreSort> {
     match p {
         KorePattern::App(KoreApp::App(h, [], _)) => List::fold(ds, Option::None, |acc, d| match acc {
             Option::Some(_) => acc,
-            Option::None => if d.name == h && d.params == [] { Option::Some(d.result) } else { Option::None },
+            Option::None => if d.name == h && d.params == [] {
+                Option::Some(d.result)
+            } else {
+                Option::None
+            },
         }),
         _ => Option::None,
     }
@@ -855,16 +928,12 @@ fn hk_int_token(raw: Str) -> Option<Int> {
     parse_signed(lit_body(raw))
 }
 
-fn hk_item() -> KoreSort {
-    KoreSort::App("SortKItem", [])
-}
-
-fn hk_has_str(xs: List<Str>, x: Str) -> Bool {
-    List::fold(xs, false, |acc, y| acc || y == x)
-}
-
 fn hk_names_by_hook(ds: List<HkDecl>, key: Str) -> List<Str> {
-    List::filter_map(ds, |d| if hook_name(d.attrs) == Option::Some(key) { Option::Some(d.name) } else { Option::None })
+    List::filter_map(ds, |d| if hook_name(d.attrs) == Option::Some(key) {
+        Option::Some(d.name)
+    } else {
+        Option::None
+    })
 }
 
 fn hk_fp_small(q: HkFp, s: KoreSort) -> Bool {
@@ -875,7 +944,7 @@ fn hk_fp_small(q: HkFp, s: KoreSort) -> Bool {
 }
 
 fn hk_fp_identity(q: HkFp, n: Str) -> Bool {
-    n != q.inner && n != q.outer && !hk_has_str(q.elements, n) && !hk_has_str(q.sizes, n)
+    n != q.inner && n != q.outer && !has(q.elements, n) && !has(q.sizes, n)
 }
 
 fn hk_fp_plain(q: HkFp, s: KoreSort) -> Bool {
@@ -922,7 +991,7 @@ fn hk_fp_law(q: HkFp, ss: List<KoreSentence>, body: KorePattern) -> Bool {
     match body {
         KorePattern::Exists(s, v, KorePattern::Equals(_, t, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(_, _, [])))) => v == w && s == t,
         KorePattern::Exists(s, v, KorePattern::Equals(_, t, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(h, _, [KorePattern::ElemVar(x)])))) => match (v, x) {
-            (KoreElemVar::ElemVar(_, vt), KoreElemVar::ElemVar(_, xt)) => v == w && x != v && hk_ground(vt) && hk_ground(xt) && hk_fp_narrow(q, h, xt, vt) && s == t && hk_sort_ok(ss, xt),
+            (KoreElemVar::ElemVar(_, vt), KoreElemVar::ElemVar(_, xt)) => v == w && x != v && ground(vt) && ground(xt) && hk_fp_narrow(q, h, xt, vt) && s == t && hk_sort_ok(ss, xt),
         },
         KorePattern::Exists(_, v, KorePattern::Equals(_, _, KorePattern::ElemVar(w), KorePattern::App(KoreApp::App(g, _, [KorePattern::ElemVar(x), KorePattern::ElemVar(y)])))) => g == q.inner && v == w && x != v && y != v && noflag,
         KorePattern::Not(_, KorePattern::And(_, [KorePattern::App(KoreApp::App(a, _, [])), KorePattern::App(KoreApp::App(b, _, []))])) => hk_some_is(q.second, a) != hk_some_is(q.second, b),
@@ -937,9 +1006,14 @@ fn hk_fp_law(q: HkFp, ss: List<KoreSentence>, body: KorePattern) -> Bool {
 
 fn hk_fp_or_law(q: HkFp, noflag: Bool, xs: List<KorePattern>) -> Bool {
     match xs {
-        [KorePattern::Exists(_, v, KorePattern::App(KoreApp::App(h, _, [KorePattern::ElemVar(w)]))), KorePattern::App(KoreApp::App(a, _, [])), KorePattern::App(KoreApp::App(b, _, [])), KorePattern::Bottom(_)] => noflag && v == w && h == q.inner && !hk_some_is(q.second, a) && hk_some_is(q.second, b) && !q.direct,
+        [
+            KorePattern::Exists(_, v, KorePattern::App(KoreApp::App(h, _, [KorePattern::ElemVar(w)]))),
+            KorePattern::App(KoreApp::App(a, _, [])),
+            KorePattern::App(KoreApp::App(b, _, [])),
+            KorePattern::Bottom(_),
+        ] => noflag && v == w && h == q.inner && !hk_some_is(q.second, a) && hk_some_is(q.second, b) && !q.direct,
         [KorePattern::Exists(_, v, KorePattern::App(KoreApp::App(h, _, [KorePattern::ElemVar(w)]))), KorePattern::Bottom(_)] => match v {
-            KoreElemVar::ElemVar(_, vt) => v == w && hk_fp_identity(q, h) && !hk_fp_small(q, vt) && hk_ground(vt),
+            KoreElemVar::ElemVar(_, vt) => v == w && hk_fp_identity(q, h) && !hk_fp_small(q, vt) && ground(vt),
         },
         [KorePattern::App(KoreApp::App(a, _, [])), KorePattern::Exists(_, v, KorePattern::App(KoreApp::App(h, _, [KorePattern::ElemVar(w)]))), KorePattern::Bottom(_)] => v == w && h == q.inner && q.direct && noflag && !hk_some_is(q.second, a),
         [KorePattern::App(KoreApp::App(a, _, [])), KorePattern::Exists(_, x, KorePattern::Exists(_, y, KorePattern::App(KoreApp::App(g, _, [KorePattern::ElemVar(u), KorePattern::ElemVar(b)])))), KorePattern::Bottom(_)] => x != y && u == x && b == y && g == q.inner && !hk_some_is(q.second, a) && noflag,
@@ -952,15 +1026,15 @@ fn hk_fp_allowed(q: HkFp, d: HkDecl) -> Bool {
     let hs = hook_strings(d.attrs);
     let nargs = List::len(d.args);
     let noflag = q.flag == Option::None;
-    let generator = hk_bare(d.attrs, "constructor") || hk_bare(d.attrs, "injective");
-    !hk_law_form(d.attrs) && hk_ground(d.result) && List::fold(d.args, true, |acc, t| acc && hk_ground(t))
-        && (hn == Option::None || (hn == Option::Some("LIST.make") && d.name == q.make) || (hn == Option::Some("LIST.element") && hk_has_str(q.elements, d.name)) || (hn == Option::Some("LIST.size") && hk_has_str(q.sizes, d.name)))
-        && (d.name != q.make || (d.params == [] && hk_has_str(hs, "LIST.make") && !hk_bare(d.attrs, "total") && !hk_ctor_term(d) && !hk_bare(d.attrs, "functional")))
-        && (!generator || (d.name == q.inner && (nargs == 1 || (nargs == 2 && q.direct)) && d.result == q.mid && noflag) || (nargs == 0 && d.result == q.mid && hk_some_is(q.base, d.name)) || (d.name == q.key && nargs == 1 && d.result == hk_item()))
-        && (!hk_fp_small(q, d.result) || nargs == 0 || (nargs == 1 && hk_fp_narrow(q, d.name, List::get_or(d.args, 0, hk_item()), d.result)))
+    let generator = bare(d.attrs, "constructor") || bare(d.attrs, "injective");
+    !hk_law_form(d.attrs) && ground(d.result) && List::fold(d.args, true, |acc, t| acc && ground(t))
+        && (hn == Option::None || (hn == Option::Some("LIST.make") && d.name == q.make) || (hn == Option::Some("LIST.element") && has(q.elements, d.name)) || (hn == Option::Some("LIST.size") && has(q.sizes, d.name)))
+        && (d.name != q.make || (d.params == [] && has(hs, "LIST.make") && !bare(d.attrs, "total") && !hk_ctor_term(d) && !bare(d.attrs, "functional")))
+        && (!generator || (d.name == q.inner && (nargs == 1 || (nargs == 2 && q.direct)) && d.result == q.mid && noflag) || (nargs == 0 && d.result == q.mid && hk_some_is(q.base, d.name)) || (d.name == q.key && nargs == 1 && d.result == item_sort()))
+        && (!hk_fp_small(q, d.result) || nargs == 0 || (nargs == 1 && hk_fp_narrow(q, d.name, List::get_or(d.args, 0, item_sort()), d.result)))
         && (d.result != q.state || q.direct || (d.name == q.outer && d.args == [q.mid]) || nargs == 0)
         && (d.result != q.mid || (d.name == q.inner && ((q.sibling == Option::None && d.args == [q.list]) || (q.direct && q.sibling != Option::None && d.args == [q.list, q.num]))) || (nargs == 0 && (!(q.flag != Option::None || q.direct) || !hk_some_is(q.second, d.name))))
-        && (d.result != q.list || d.name == q.make || (hk_has_str(q.elements, d.name) && nargs == 1) || (nargs == 0 && hk_some_is(q.second, d.name) && !hk_has_str(hs, "LIST.unit")))
+        && (d.result != q.list || d.name == q.make || (has(q.elements, d.name) && nargs == 1) || (nargs == 0 && hk_some_is(q.second, d.name) && !has(hs, "LIST.unit")))
 }
 
 fn hk_fp_sort_ok(q: HkFp, ss: List<KoreSentence>, n: Str, attrs: List<KoreApp>) -> Bool {
@@ -970,7 +1044,7 @@ fn hk_fp_sort_ok(q: HkFp, ss: List<KoreSentence>, n: Str, attrs: List<KoreApp>) 
 }
 
 fn hk_fp_symbol_ok(q: HkFp, ds: List<HkDecl>, d: HkDecl) -> Bool {
-    hk_fp_allowed(q, d) && (hook_strings(d.attrs) == [] || List::len(hook_strings(d.attrs)) == 1) && (!hk_bare(d.attrs, "constructor") || List::fold(ds, true, |acc, o| acc && (o.result != d.result || hk_stable(o))))
+    hk_fp_allowed(q, d) && (hook_strings(d.attrs) == [] || List::len(hook_strings(d.attrs)) == 1) && (!bare(d.attrs, "constructor") || List::fold(ds, true, |acc, o| acc && (o.result != d.result || hk_stable(o))))
 }
 
 fn hk_fp_profile(q: HkFp, ss: List<KoreSentence>, ds: List<HkDecl>) -> Bool {
@@ -981,7 +1055,11 @@ fn hk_fp_profile(q: HkFp, ss: List<KoreSentence>, ds: List<HkDecl>) -> Bool {
         KoreSentence::HookedSymbolDecl(_, _, _, _) => true,
         KoreSentence::AliasDecl(_, _, _, _, _, _) => false,
         KoreSentence::Axiom(_, body, attrs) => {
-            let conv = if simplification_attr(attrs) { [] } else { attrs };
+            let conv = if simplification_attr(attrs) {
+                []
+            } else {
+                attrs
+            };
             !has_attr(conv, "subsort") && !hk_has_overload(conv) && (!hk_asserted(body, attrs) || hk_fp_law(q, ss, body))
         },
         _ => true,
@@ -1003,12 +1081,16 @@ fn hk_unopposed(ss: List<KoreSentence>, ds: List<HkDecl>) -> Bool {
         },
         KoreSentence::AliasDecl(_, _, _, _, _, _) => false,
         _ => true,
-    }) && List::fold(ds, true, |acc, d| acc && !hk_law_form(d.attrs) && !d.hooked && !hk_bare(d.attrs, "sortInjection") && (!hk_bare(d.attrs, "constructor") || hk_stable(d)))
+    }) && List::fold(ds, true, |acc, d| acc && !hk_law_form(d.attrs) && !d.hooked && !bare(d.attrs, "sortInjection") && (!bare(d.attrs, "constructor") || hk_stable(d)))
 }
 
 fn hk_rules(ss: List<KoreSentence>) -> List<(List<Str>, KoreSort, KorePattern, KorePattern)> {
     List::filter_map(ss, |s| match s {
-        KoreSentence::Axiom(ps, KorePattern::Rewrites(t, l, r), attrs) => if simplification_attr(attrs) { Option::None } else { Option::Some((ps, t, l, r)) },
+        KoreSentence::Axiom(ps, KorePattern::Rewrites(t, l, r), attrs) => if simplification_attr(attrs) {
+            Option::None
+        } else {
+            Option::Some((ps, t, l, r))
+        },
         _ => Option::None,
     })
 }
@@ -1033,16 +1115,32 @@ fn hk_fp_candidate(ss: List<KoreSentence>, ds: List<HkDecl>, s: KoreSort, rty: K
                 let flag = List::fold(ss, Option::None, |acc, x| match acc {
                     Option::Some(_) => acc,
                     Option::None => match x {
-                        KoreSentence::SortDecl(f, _, attrs) => if hook_name(attrs) == Option::Some("BOOL.Bool") { Option::Some(KoreSort::App(f, [])) } else { Option::None },
-                        KoreSentence::HookedSortDecl(f, _, attrs) => if hook_name(attrs) == Option::Some("BOOL.Bool") { Option::Some(KoreSort::App(f, [])) } else { Option::None },
+                        KoreSentence::SortDecl(f, _, attrs) => if hook_name(attrs) == Option::Some("BOOL.Bool") {
+                            Option::Some(KoreSort::App(f, []))
+                        } else {
+                            Option::None
+                        },
+                        KoreSentence::HookedSortDecl(f, _, attrs) => if hook_name(attrs) == Option::Some("BOOL.Bool") {
+                            Option::Some(KoreSort::App(f, []))
+                        } else {
+                            Option::None
+                        },
                         _ => Option::None,
                     },
                 });
-                let bases = List::filter_map(ds, |d| if d.result == t && d.args == [] { Option::Some(d.name) } else { Option::None });
+                let bases = List::filter_map(ds, |d| if d.result == t && d.args == [] {
+                    Option::Some(d.name)
+                } else {
+                    Option::None
+                });
                 let second = if direct {
                     List::fold(ds, Option::None, |acc, d| match acc {
                         Option::Some(_) => acc,
-                        Option::None => if d.result == s && d.args == [] { Option::Some(d.name) } else { Option::None },
+                        Option::None => if d.result == s && d.args == [] {
+                            Option::Some(d.name)
+                        } else {
+                            Option::None
+                        },
                     })
                 } else {
                     match bases {
@@ -1054,7 +1152,26 @@ fn hk_fp_candidate(ss: List<KoreSentence>, ds: List<HkDecl>, s: KoreSort, rty: K
                     [b, ..] => Option::Some(b),
                     [] => Option::None,
                 };
-                Option::Some(new HkFp { state: rty, mid: t, list: s, num: n, flag: flag, start: a, direct: direct, sibling: sibling, outer: outer, inner: c, make: m, key: k, elements: hk_names_by_hook(ds, "LIST.element"), sizes: hk_names_by_hook(ds, "LIST.size"), base: base, second: second, count: count, literal: val })
+                Option::Some(new HkFp {
+                    state: rty,
+                    mid: t,
+                    list: s,
+                    num: n,
+                    flag: flag,
+                    start: a,
+                    direct: direct,
+                    sibling: sibling,
+                    outer: outer,
+                    inner: c,
+                    make: m,
+                    key: k,
+                    elements: hk_names_by_hook(ds, "LIST.element"),
+                    sizes: hk_names_by_hook(ds, "LIST.size"),
+                    base: base,
+                    second: second,
+                    count: count,
+                    literal: val,
+                })
             },
             Option::None => Option::None,
         },
@@ -1063,9 +1180,9 @@ fn hk_fp_candidate(ss: List<KoreSentence>, ds: List<HkDecl>, s: KoreSort, rty: K
 }
 
 fn hk_fp_checks(th: Theory, ss: List<KoreSentence>, ds: List<HkDecl>, q: HkFp, start: KorePattern, rhs: KorePattern) -> Bool {
-    let item = hk_item();
+    let item = item_sort();
     let elements_apart = List::fold(q.elements, true, |acc, n| acc && n != q.outer && n != q.inner);
-    let sizes_apart = List::fold(q.sizes, true, |acc, n| acc && n != q.outer && n != q.inner && !hk_has_str(q.elements, n));
+    let sizes_apart = List::fold(q.sizes, true, |acc, n| acc && n != q.outer && n != q.inner && !has(q.elements, n));
     let sibling_ok = match q.sibling {
         Option::Some(t) => q.direct && hk_int_token(t) != Option::None,
         Option::None => true,
@@ -1080,7 +1197,7 @@ fn hk_fp_checks(th: Theory, ss: List<KoreSentence>, ds: List<HkDecl>, q: HkFp, s
         Option::None => true,
     };
     rhs == hk_fp_wrap(q, hk_fp_call(q)) && start == KorePattern::App(KoreApp::App(q.start, [], []))
-        && hk_result(ds, start) == Option::Some(q.state) && hk_ground(q.state)
+        && hk_result(ds, start) == Option::Some(q.state) && ground(q.state)
         && hk_fp_reading(th)
         && hk_domain(ss, q.num) == Option::Some("INT.Int") && hk_domain(ss, q.list) == Option::Some("LIST.List")
         && hk_named(ds, q.make, [q.num, item], q.list, "LIST.make")
@@ -1103,7 +1220,11 @@ fn hk_fp_reading(th: Theory) -> Bool {
 fn hk_element_head(ss: List<KoreSentence>, n: Str) -> Option<Str> {
     match hk_sort_decl(ss, n) {
         Option::Some((_, attrs)) => match List::filter_map(attrs, |a| match a {
-            KoreApp::App(e, [], [KorePattern::App(KoreApp::App(h, _, _))]) => if e == "element" { Option::Some(h) } else { Option::None },
+            KoreApp::App(e, [], [KorePattern::App(KoreApp::App(h, _, _))]) => if e == "element" {
+                Option::Some(h)
+            } else {
+                Option::None
+            },
             _ => Option::None,
         }) {
             [h] => Option::Some(h),
@@ -1114,8 +1235,8 @@ fn hk_element_head(ss: List<KoreSentence>, n: Str) -> Option<Str> {
 }
 
 fn hk_unitless(ds: List<HkDecl>, s: KoreSort) -> Bool {
-    List::fold(ds, true, |acc, d| acc && !(hk_has_str(hook_strings(d.attrs), "LIST.unit") && d.args == [] && match d.result {
-        KoreSort::Var(n) => hk_has_str(d.params, n),
+    List::fold(ds, true, |acc, d| acc && !(has(hook_strings(d.attrs), "LIST.unit") && d.args == [] && match d.result {
+        KoreSort::Var(n) => has(d.params, n),
         t => t == s,
     }))
 }
@@ -1126,10 +1247,10 @@ fn hk_empty_make(ss: List<KoreSentence>, ds: List<HkDecl>, p: KorePattern) -> Op
             Option::Some(s) => match s {
                 KoreSort::App(ln, []) => {
                     let element_ok = match hk_element_head(ss, ln) {
-                        Option::Some(e) => hk_named(ds, e, [hk_item()], s, "LIST.element"),
+                        Option::Some(e) => hk_named(ds, e, [item_sort()], s, "LIST.element"),
                         Option::None => false,
                     };
-                    if hk_named(ds, h, [n, hk_item()], s, "LIST.make") && hk_sort_ok(ss, n) && hk_domain(ss, n) == Option::Some("INT.Int") && hk_domain(ss, s) == Option::Some("LIST.List") && element_ok && hk_unitless(ds, s) && hk_int_token(text) == Option::Some(0) {
+                    if hk_named(ds, h, [n, item_sort()], s, "LIST.make") && hk_sort_ok(ss, n) && hk_domain(ss, n) == Option::Some("INT.Int") && hk_domain(ss, s) == Option::Some("LIST.List") && element_ok && hk_unitless(ds, s) && hk_int_token(text) == Option::Some(0) {
                         Option::Some(s)
                     } else {
                         Option::None

@@ -240,6 +240,12 @@ pub enum FormatError {
         /// First differing line diagnostic.
         detail: String,
     },
+    /// The `syntax.kayo` CST parser accepted input that the compiler parser rejects.
+    #[error("parser parity violation: the formatter grammar accepted input the compiler rejects ({detail})")]
+    ParserParity {
+        /// Compiler parse error for the accepted input.
+        detail: String,
+    },
 }
 
 /// Detailed formatting output including coverage counters and structural anti-smashing lints.
@@ -454,9 +460,10 @@ fn format_parsed_cow_with_mutant<'a>(
     // Parser-Determinism Fast Oracle: when `tokens_identical` is true, two deterministic parses
     // over identical token streams produce identical ASTs; run full `canon_surface` whenever
     // trailing commas changed (or to cross-check surface parser parity!).
-    if !tokens_identical
-        && let Ok(prog_before) = parse_program(src)
-    {
+    if !tokens_identical {
+        let prog_before = parse_program(src).map_err(|e| FormatError::ParserParity {
+            detail: e.to_string(),
+        })?;
         let prog_after = parse_program(&formatted)
             .map_err(|e| FormatError::ReparseFailed(e.to_string()))?;
         let digest_before = canon_surface(&prog_before);

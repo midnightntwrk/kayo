@@ -1,2 +1,0 @@
-const xs: List<Int> = [1];
-test t { (forall x in xs. x == 1) }

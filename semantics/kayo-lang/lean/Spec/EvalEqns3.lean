@@ -10,6 +10,94 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem mark_self_tail_expr_zero (f : String) (e : KExpr) :
+    __kayo_fn_mark_self_tail_expr_fuel 0 f e = .timeout := rfl
+
+theorem mark_self_tail_expr_raw_succ (__k : Nat) (f : String) (e : KExpr) :
+    runFuel kayo_mark_self_tail_expr_step (__k + 1) (.call_mark_self_tail_expr f e) =
+      tagOutcome kayo_mark_self_tail_exprOut.ret_mark_self_tail_expr (KayoProg.run (__kayo_body_mark_self_tail_expr f e) (runFuel kayo_mark_self_tail_expr_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_mark_self_tail_expr f e) (runFuel kayo_mark_self_tail_expr_step __k) kayo_mark_self_tail_exprOut.ret_mark_self_tail_expr
+
+theorem mark_self_tail_expr_succ (__k : Nat) (f : String) (e : KExpr) :
+    __kayo_fn_mark_self_tail_expr_fuel (__k + 1) f e = KayoProg.run (__kayo_body_mark_self_tail_expr f e) (runFuel kayo_mark_self_tail_expr_step __k) := by
+  unfold __kayo_fn_mark_self_tail_expr_fuel
+  rw [mark_self_tail_expr_raw_succ]
+  cases KayoProg.run (__kayo_body_mark_self_tail_expr f e) (runFuel kayo_mark_self_tail_expr_step __k) <;> rfl
+
+theorem mark_self_tail_expr_dispatch (__k : Nat) (f : String) (e : KExpr) :
+    runFuel kayo_mark_self_tail_expr_step __k (.call_mark_self_tail_expr f e) = tagOutcome kayo_mark_self_tail_exprOut.ret_mark_self_tail_expr (__kayo_fn_mark_self_tail_expr_fuel __k f e) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [mark_self_tail_expr_raw_succ, mark_self_tail_expr_succ]
+
+theorem mark_self_tail_expr_return_tag (__k : Nat) (f : String) (e : KExpr) (__out : kayo_mark_self_tail_exprOut)
+    (__h : runFuel kayo_mark_self_tail_expr_step __k (.call_mark_self_tail_expr f e) = .ok __out) :
+    ∃ __v : KExpr, __out = .ret_mark_self_tail_expr __v ∧ __kayo_fn_mark_self_tail_expr_fuel __k f e = .ok __v := by
+  rw [mark_self_tail_expr_dispatch] at __h
+  cases __r : __kayo_fn_mark_self_tail_expr_fuel __k f e <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem mark_self_tail_expr_request_eval {ε : Type} (__k : Nat) (f : String) (e : KExpr) :
+    KayoProg.eval (__kayo_req_mark_self_tail_expr (ε := ε) f e) (runFuel kayo_mark_self_tail_expr_step __k) =
+      match __kayo_fn_mark_self_tail_expr_fuel __k f e with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_mark_self_tail_expr KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, mark_self_tail_expr_dispatch]
+  cases __kayo_fn_mark_self_tail_expr_fuel __k f e <;> rfl
+
+theorem mark_self_tail_expr_request_run (__k : Nat) (f : String) (e : KExpr) :
+    KayoProg.run (__kayo_req_mark_self_tail_expr (ε := Empty) f e) (runFuel kayo_mark_self_tail_expr_step __k) = __kayo_fn_mark_self_tail_expr_fuel __k f e := by
+  unfold KayoProg.run
+  rw [mark_self_tail_expr_request_eval]
+  cases __kayo_fn_mark_self_tail_expr_fuel __k f e <;> rfl
+
+
+theorem mark_self_tail_block_zero (f : String) (b : KBlock) :
+    __kayo_fn_mark_self_tail_block_fuel 0 f b = .timeout := rfl
+
+theorem mark_self_tail_block_raw_succ (__k : Nat) (f : String) (b : KBlock) :
+    runFuel kayo_mark_self_tail_expr_step (__k + 1) (.call_mark_self_tail_block f b) =
+      tagOutcome kayo_mark_self_tail_exprOut.ret_mark_self_tail_block (KayoProg.run (__kayo_body_mark_self_tail_block f b) (runFuel kayo_mark_self_tail_expr_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_mark_self_tail_block f b) (runFuel kayo_mark_self_tail_expr_step __k) kayo_mark_self_tail_exprOut.ret_mark_self_tail_block
+
+theorem mark_self_tail_block_succ (__k : Nat) (f : String) (b : KBlock) :
+    __kayo_fn_mark_self_tail_block_fuel (__k + 1) f b = KayoProg.run (__kayo_body_mark_self_tail_block f b) (runFuel kayo_mark_self_tail_expr_step __k) := by
+  unfold __kayo_fn_mark_self_tail_block_fuel
+  rw [mark_self_tail_block_raw_succ]
+  cases KayoProg.run (__kayo_body_mark_self_tail_block f b) (runFuel kayo_mark_self_tail_expr_step __k) <;> rfl
+
+theorem mark_self_tail_block_dispatch (__k : Nat) (f : String) (b : KBlock) :
+    runFuel kayo_mark_self_tail_expr_step __k (.call_mark_self_tail_block f b) = tagOutcome kayo_mark_self_tail_exprOut.ret_mark_self_tail_block (__kayo_fn_mark_self_tail_block_fuel __k f b) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [mark_self_tail_block_raw_succ, mark_self_tail_block_succ]
+
+theorem mark_self_tail_block_return_tag (__k : Nat) (f : String) (b : KBlock) (__out : kayo_mark_self_tail_exprOut)
+    (__h : runFuel kayo_mark_self_tail_expr_step __k (.call_mark_self_tail_block f b) = .ok __out) :
+    ∃ __v : KBlock, __out = .ret_mark_self_tail_block __v ∧ __kayo_fn_mark_self_tail_block_fuel __k f b = .ok __v := by
+  rw [mark_self_tail_block_dispatch] at __h
+  cases __r : __kayo_fn_mark_self_tail_block_fuel __k f b <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem mark_self_tail_block_request_eval {ε : Type} (__k : Nat) (f : String) (b : KBlock) :
+    KayoProg.eval (__kayo_req_mark_self_tail_block (ε := ε) f b) (runFuel kayo_mark_self_tail_expr_step __k) =
+      match __kayo_fn_mark_self_tail_block_fuel __k f b with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_mark_self_tail_block KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, mark_self_tail_block_dispatch]
+  cases __kayo_fn_mark_self_tail_block_fuel __k f b <;> rfl
+
+theorem mark_self_tail_block_request_run (__k : Nat) (f : String) (b : KBlock) :
+    KayoProg.run (__kayo_req_mark_self_tail_block (ε := Empty) f b) (runFuel kayo_mark_self_tail_expr_step __k) = __kayo_fn_mark_self_tail_block_fuel __k f b := by
+  unfold KayoProg.run
+  rw [mark_self_tail_block_request_eval]
+  cases __kayo_fn_mark_self_tail_block_fuel __k f b <;> rfl
+
+
 theorem expand_eval_tapes_ro_zero (ts : (List KTapeDecl)) (groups : (KayoMap String (List KTapeDecl))) (acc : (KayoMap String KType)) (ro : (KayoSet String)) :
     __kayo_fn_expand_eval_tapes_ro_fuel 0 ts groups acc ro = .timeout := rfl
 

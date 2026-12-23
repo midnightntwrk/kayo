@@ -1,0 +1,14 @@
+#run CODEC #default () {
+  go{}()
+}
+[]
+module CODEC
+  sort S{} []
+  hooked-sort B{} [hook{}("BYTES.Bytes")]
+  hooked-sort T{} [hook{}("STRING.String")]
+  symbol go{}() : S{} [constructor{}(), functional{}()]
+  symbol c{}(B{}, B{}, T{}, T{}) : S{} [constructor{}(), functional{}()]
+  hooked-symbol enc{}(T{}, T{}) : B{} [function{}(), hook{}("BYTES.encodeBytes")]
+  hooked-symbol dec{}(T{}, B{}) : T{} [function{}(), hook{}("BYTES.decodeBytes")]
+  axiom{} \rewrites{S{}}(go{}(), c{}(enc{}(\dv{T{}}("UTF-8"), \dv{T{}}("\u00e9\u20ac\U0001f600")), enc{}(\dv{T{}}("UTF-16BE"), \dv{T{}}("\U0001f600")), dec{}(\dv{T{}}("UTF-8"), \dv{B{}}("\xc3\xa9\xf0\x9f\x98\x80")), dec{}(\dv{T{}}("UTF-16LE"), \dv{B{}}("\x3d\xd8\x00\xde")))) []
+endmodule []

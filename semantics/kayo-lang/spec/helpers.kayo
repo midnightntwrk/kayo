@@ -285,25 +285,69 @@ fn join_strs(xs: List<Str>, sep: Str) -> Str {
     }
 }
 
-partial fn format_val_list(xs: List<KVal>) -> Str {
-    join_strs(List::map(xs, |v| format_val(v)), ", ")
+pub struct DeclOrder {
+    variants: Map<Str, Map<Str, Int>>,
+    fields: Map<Str, List<Str>>,
 }
 
-partial fn format_struct_fields(entries: List<(Str, KVal)>) -> Str {
+pub fn empty_decl_order() -> DeclOrder {
+    new DeclOrder { variants: Map::empty(), fields: Map::empty() }
+}
+
+pub fn decl_order_add_struct(ord: DeclOrder, s: Str, names: List<Str>) -> DeclOrder {
+    new DeclOrder { ..ord, fields: Map::insert(ord.fields, s, names) }
+}
+
+fn add_variant_ranks(e: Str, vs: List<(Str, List<Str>)>, i: Int, ranks: Map<Str, Int>, fields: Map<Str, List<Str>>) -> (Map<Str, Int>, Map<Str, List<Str>>) {
+    match vs {
+        [] => (ranks, fields),
+        [(vn, names), rest @ ..] => add_variant_ranks(e, rest, i + 1, Map::insert(ranks, vn, i), Map::insert(fields, e ++ "::" ++ vn, names)),
+    }
+}
+
+pub fn decl_order_add_enum(ord: DeclOrder, e: Str, vs: List<(Str, List<Str>)>) -> DeclOrder {
+    let (ranks, fields) = add_variant_ranks(e, vs, 0, Map::empty(), ord.fields);
+    new DeclOrder { variants: Map::insert(ord.variants, e, ranks), fields: fields }
+}
+
+fn variant_rank(ord: DeclOrder, e: Str, v: Str) -> Int {
+    Map::get_or(Map::get_or(ord.variants, e, Map::empty()), v, 0)
+}
+
+fn decl_field_vals(ord: DeclOrder, key: Str, fs: Map<Str, KVal>) -> List<KVal> {
+    match Map::get(ord.fields, key) {
+        Option::Some(names) => List::filter_map(names, |n| Map::get(fs, n)),
+        Option::None => List::map(Map::entries(fs), |p| p.1),
+    }
+}
+
+fn ctor_parts(ord: DeclOrder, v: KVal) -> (Str, Str, List<KVal>) {
+    match v {
+        KVal::Ctor(e, vn, args) => (e, vn, args),
+        KVal::CtorStruct(e, vn, fs) => (e, vn, decl_field_vals(ord, e ++ "::" ++ vn, fs)),
+        _ => ("", "", []),
+    }
+}
+
+partial fn format_val_list(ord: DeclOrder, xs: List<KVal>) -> Str {
+    join_strs(List::map(xs, |v| format_val(ord, v)), ", ")
+}
+
+partial fn format_struct_fields(ord: DeclOrder, entries: List<(Str, KVal)>) -> Str {
     join_strs(List::map(entries, |p| match p {
-        (k, v) => k ++ ": " ++ format_val(v),
+        (k, v) => k ++ ": " ++ format_val(ord, v),
     }), ", ")
 }
 
-partial fn format_map_entries(entries: List<(KVal, KVal)>) -> Str {
+partial fn format_map_entries(ord: DeclOrder, entries: List<(KVal, KVal)>) -> Str {
     join_strs(List::map(entries, |p| match p {
-        (k, v) => format_val(k) ++ " => " ++ format_val(v),
+        (k, v) => format_val(ord, k) ++ " => " ++ format_val(ord, v),
     }), ", ")
 }
 
-partial fn format_set_entries(entries: List<(KVal, Bool)>) -> Str {
+partial fn format_set_entries(ord: DeclOrder, entries: List<(KVal, Bool)>) -> Str {
     join_strs(List::map(entries, |p| match p {
-        (k, _) => format_val(k),
+        (k, _) => format_val(ord, k),
     }), ", ")
 }
 
@@ -348,61 +392,75 @@ partial fn byte_key_before(a: Bytes, b: Bytes, i: U64) -> Bool {
     }
 }
 
-partial fn keys_before(xs: List<KVal>, ys: List<KVal>) -> Bool {
+partial fn keys_before(ord: DeclOrder, xs: List<KVal>, ys: List<KVal>) -> Bool {
     match (xs, ys) {
         ([x, rest @ ..], [y, tail @ ..]) => if x == y {
-            keys_before(rest, tail)
+            keys_before(ord, rest, tail)
         } else {
-            key_before(x, y)
+            key_before(ord, x, y)
         },
         _ => List::len(xs) < List::len(ys),
     }
 }
 
-partial fn key_before(a: KVal, b: KVal) -> Bool {
+partial fn ctor_key_before(ord: DeclOrder, a: KVal, b: KVal) -> Bool {
+    let (e1, v1, p1) = ctor_parts(ord, a);
+    let (e2, v2, p2) = ctor_parts(ord, b);
+    let r1 = variant_rank(ord, e1, v1);
+    let r2 = variant_rank(ord, e2, v2);
+    if r1 != r2 {
+        r1 < r2
+    } else {
+        keys_before(ord, p1, p2)
+    }
+}
+
+partial fn key_before(ord: DeclOrder, a: KVal, b: KVal) -> Bool {
     match (a, b) {
+        (KVal::Bool(x), KVal::Bool(y)) => !x && y,
         (KVal::Int(_, x), KVal::Int(_, y)) => x < y,
         (KVal::U256Val(x), KVal::U256Val(y)) => x < y,
         (KVal::F32Val(x), KVal::F32Val(y)) => x < y,
         (KVal::F64Val(x), KVal::F64Val(y)) => x < y,
         (KVal::Bytes(x), KVal::Bytes(y)) => byte_key_before(x, y, 0),
         (KVal::SomeVal(_), KVal::NoneVal) | (KVal::OkVal(_), KVal::ErrVal(_)) => true,
-        (KVal::SomeVal(x), KVal::SomeVal(y)) | (KVal::OkVal(x), KVal::OkVal(y)) | (KVal::ErrVal(x), KVal::ErrVal(y)) => key_before(x, y),
+        (KVal::SomeVal(x), KVal::SomeVal(y)) | (KVal::OkVal(x), KVal::OkVal(y)) | (KVal::ErrVal(x), KVal::ErrVal(y)) => key_before(ord, x, y),
         (KVal::Tuple(x, u), KVal::Tuple(y, v)) => if x == y {
-            key_before(u, v)
+            key_before(ord, u, v)
         } else {
-            key_before(x, y)
+            key_before(ord, x, y)
         },
-        (KVal::List(xs), KVal::List(ys)) | (KVal::NTuple(xs), KVal::NTuple(ys)) => keys_before(xs, ys),
-        (KVal::Struct(_, xs), KVal::Struct(_, ys)) => keys_before(List::map(Map::entries(xs), |p| p.1), List::map(Map::entries(ys), |p| p.1)),
+        (KVal::List(xs), KVal::List(ys)) | (KVal::NTuple(xs), KVal::NTuple(ys)) => keys_before(ord, xs, ys),
+        (KVal::Struct(s, xs), KVal::Struct(_, ys)) => keys_before(ord, decl_field_vals(ord, s, xs), decl_field_vals(ord, s, ys)),
+        (KVal::Ctor(_, _, _), KVal::Ctor(_, _, _)) | (KVal::Ctor(_, _, _), KVal::CtorStruct(_, _, _)) | (KVal::CtorStruct(_, _, _), KVal::Ctor(_, _, _)) | (KVal::CtorStruct(_, _, _), KVal::CtorStruct(_, _, _)) => ctor_key_before(ord, a, b),
         _ => false,
     }
 }
 
-fn insert_entry<V>(pair: (KVal, V), entries: List<(KVal, V)>) -> List<(KVal, V)> {
+fn insert_entry<V>(ord: DeclOrder, pair: (KVal, V), entries: List<(KVal, V)>) -> List<(KVal, V)> {
     match entries {
         [] => [pair],
-        [head, rest @ ..] => if key_before(pair.0, head.0) {
+        [head, rest @ ..] => if key_before(ord, pair.0, head.0) {
             List::concat([pair], entries)
         } else {
-            List::concat([head], insert_entry(pair, rest))
+            List::concat([head], insert_entry(ord, pair, rest))
         },
     }
 }
 
-pub fn ordered_entries<V>(m: Map<KVal, V>) -> List<(KVal, V)> {
-    List::fold(Map::entries(m), [], |acc, pair| insert_entry(pair, acc))
+pub fn ordered_entries<V>(ord: DeclOrder, m: Map<KVal, V>) -> List<(KVal, V)> {
+    List::fold(Map::entries(m), [], |acc, pair| insert_entry(ord, pair, acc))
 }
 
-partial fn format_ntuple(xs: List<KVal>) -> Str {
+partial fn format_ntuple(ord: DeclOrder, xs: List<KVal>) -> Str {
     match xs {
         [] => "unit",
-        [x] => format_val(x),
-        [x, rest @ ..] => "tuple(" ++ format_val(x) ++ ", " ++ format_ntuple(rest) ++ ")",
+        [x] => format_val(ord, x),
+        [x, rest @ ..] => "tuple(" ++ format_val(ord, x) ++ ", " ++ format_ntuple(ord, rest) ++ ")",
     }
 }
 
-pub partial fn format_val(v: KVal) -> Str {
+pub partial fn format_val(ord: DeclOrder, v: KVal) -> Str {
     match v {
         KVal::Unit => "unit",
         KVal::Bool(b) => if b {
@@ -417,47 +475,47 @@ pub partial fn format_val(v: KVal) -> Str {
         KVal::Str(s) => "str(\"" ++ escape_canon_str_loop(s, 0, 0) ++ "\")",
         KVal::Bytes(bs) => "bytes([" ++ format_bytes_dec(bs, 0, Bytes::len(bs), []) ++ "])",
         KVal::NoneVal => "none",
-        KVal::SomeVal(inner) => "some(" ++ format_val(inner) ++ ")",
-        KVal::OkVal(inner) => "ok(" ++ format_val(inner) ++ ")",
-        KVal::ErrVal(inner) => "err(" ++ format_val(inner) ++ ")",
-        KVal::Tuple(a, b) => "tuple(" ++ format_val(a) ++ ", " ++ format_val(b) ++ ")",
-        KVal::NTuple(xs) => format_ntuple(xs),
-        KVal::List(xs) => "list([" ++ format_val_list(xs) ++ "])",
-        KVal::Map(m) => "map({" ++ format_map_entries(ordered_entries(m)) ++ "})",
-        KVal::Set(s) => "set({" ++ format_set_entries(ordered_entries(s)) ++ "})",
-        KVal::Struct(name, fs) => "struct(" ++ name ++ "{" ++ format_struct_fields(Map::entries(fs)) ++ "})",
+        KVal::SomeVal(inner) => "some(" ++ format_val(ord, inner) ++ ")",
+        KVal::OkVal(inner) => "ok(" ++ format_val(ord, inner) ++ ")",
+        KVal::ErrVal(inner) => "err(" ++ format_val(ord, inner) ++ ")",
+        KVal::Tuple(a, b) => "tuple(" ++ format_val(ord, a) ++ ", " ++ format_val(ord, b) ++ ")",
+        KVal::NTuple(xs) => format_ntuple(ord, xs),
+        KVal::List(xs) => "list([" ++ format_val_list(ord, xs) ++ "])",
+        KVal::Map(m) => "map({" ++ format_map_entries(ord, ordered_entries(ord, m)) ++ "})",
+        KVal::Set(s) => "set({" ++ format_set_entries(ord, ordered_entries(ord, s)) ++ "})",
+        KVal::Struct(name, fs) => "struct(" ++ name ++ "{" ++ format_struct_fields(ord, Map::entries(fs)) ++ "})",
         KVal::Ctor(en, vn, args) => if List::len(args) == 0 {
             "ctor(" ++ en ++ "::" ++ vn ++ ")"
         } else {
-            "ctor(" ++ en ++ "::" ++ vn ++ "(" ++ format_val_list(args) ++ "))"
+            "ctor(" ++ en ++ "::" ++ vn ++ "(" ++ format_val_list(ord, args) ++ "))"
         },
-        KVal::CtorStruct(en, vn, fs) => "ctor_struct(" ++ en ++ "::" ++ vn ++ "{" ++ format_struct_fields(Map::entries(fs)) ++ "})",
-        KVal::Step(m, tps, st, ev) => "step(" ++ m ++ ", state=" ++ format_val(st) ++ ", tapes={" ++ format_struct_fields(Map::entries(tps)) ++ "}, event=" ++ format_val(ev) ++ ")",
-        KVal::Pool(m, next_id, items) => "struct(Pool__" ++ m ++ "{items: map({" ++ format_pool_entries(Map::entries(items)) ++ "}), next_id: int(" ++ Int::to_str(next_id) ++ ")})",
+        KVal::CtorStruct(en, vn, fs) => "ctor_struct(" ++ en ++ "::" ++ vn ++ "{" ++ format_struct_fields(ord, Map::entries(fs)) ++ "})",
+        KVal::Step(m, tps, st, ev) => "step(" ++ m ++ ", state=" ++ format_val(ord, st) ++ ", tapes={" ++ format_struct_fields(ord, Map::entries(tps)) ++ "}, event=" ++ format_val(ord, ev) ++ ")",
+        KVal::Pool(m, next_id, items) => "struct(Pool__" ++ m ++ "{items: map({" ++ format_pool_entries(ord, Map::entries(items)) ++ "}), next_id: int(" ++ Int::to_str(next_id) ++ ")})",
         KVal::Closure(_, _, _) => "closure",
     }
 }
 
-partial fn format_pool_item(v: KVal) -> Str {
+partial fn format_pool_item(ord: DeclOrder, v: KVal) -> Str {
     match v {
         KVal::List(steps) => match List::reverse(steps) {
             [KVal::Step(mname, tps, st, _), ..] => match st {
-                KVal::Unit => "struct(" ++ mname ++ "__Inst{" ++ format_struct_fields(Map::entries(tps)) ++ "})",
+                KVal::Unit => "struct(" ++ mname ++ "__Inst{" ++ format_struct_fields(ord, Map::entries(tps)) ++ "})",
                 KVal::Ctor(en, vn, _) => {
                     let with_st = Map::insert(tps, "__state", KVal::Ctor(en ++ "__State", vn, []));
-                    "struct(" ++ mname ++ "__Inst{" ++ format_struct_fields(Map::entries(with_st)) ++ "})"
+                    "struct(" ++ mname ++ "__Inst{" ++ format_struct_fields(ord, Map::entries(with_st)) ++ "})"
                 },
-                _ => format_val(v),
+                _ => format_val(ord, v),
             },
-            _ => format_val(v),
+            _ => format_val(ord, v),
         },
-        _ => format_val(v),
+        _ => format_val(ord, v),
     }
 }
 
-partial fn format_pool_entries(entries: List<(Int, KVal)>) -> Str {
+partial fn format_pool_entries(ord: DeclOrder, entries: List<(Int, KVal)>) -> Str {
     join_strs(List::map(entries, |p| match p {
-        (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(v),
+        (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(ord, v),
     }), ", ")
 }
 

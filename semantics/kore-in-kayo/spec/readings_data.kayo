@@ -1,7 +1,5 @@
 import ast::{KoreDecision, KoreParam};
 
-pub const REGISTRY_SIZE: U64 = 166;
-
 pub fn executable_policies() -> List<Str> {
     [
         "least-candidate",

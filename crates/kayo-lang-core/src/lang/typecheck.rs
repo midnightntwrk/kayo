@@ -58,7 +58,7 @@ fn width(ns: &str) -> Option<W> {
     clippy::large_stack_frames,
     reason = "declarative primitive signatures"
 )]
-fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
+pub(crate) fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
     use Ty::{Bool, Bytes, Int, Str};
     let a = || Ty::Var(0);
     let b = || Ty::Var(1);
@@ -425,6 +425,22 @@ pub(super) fn check_recovering(
     check_with_grammars(program, &[], &std::collections::BTreeSet::new())
 }
 
+/// Type the sealed productions of `grammars` against the declarations of an already checked
+/// program, for elaboration paths that reuse the first typecheck instead of retyping a stage.
+///
+/// # Errors
+/// Returns the first production whose captures do not fit its constructor or nonterminal type.
+pub(super) fn check_sealed_grammars<'g>(
+    typed: &'g TypedProgram<'_>,
+    grammars: &'g [super::stage::StageGrammar],
+) -> Checked<()> {
+    let mut cx = TypeChecker::new(&typed.resources, &typed.decls);
+    for g in grammars {
+        cx.sealed_grammar(g)?;
+    }
+    Ok(())
+}
+
 // The sealed productions have their own node identities after precedence sorting.
 // Record types against those exact nodes before lowering.
 #[expect(clippy::too_many_lines, reason = "top-level bidirectional typecheck driver")]
@@ -450,23 +466,7 @@ pub(super) fn check_with_grammars<'a>(
         })
         .collect();
     let resources = super::compose::data_linearities(&structs, &decls);
-    let make_checker = || TypeChecker {
-        resources: &resources,
-        d: &decls,
-        u: Unifier::new(&decls.refinement),
-        table: TypeTable::default(),
-        numeric_exprs: vec![],
-        numeric_patterns: vec![],
-        concat_exprs: vec![],
-        matches: vec![],
-        unresolved: None,
-        effect_scope: None,
-        active_type_params: std::collections::BTreeSet::new(),
-        current_ret_ty: None,
-        in_rule: false,
-        let_else_top_try: false,
-        uncertain: false,
-    };
+    let make_checker = || TypeChecker::new(&resources, &decls);
 
     #[cfg(not(target_arch = "wasm32"))]
     let (table, unresolved, matches) = if program.items.len() >= 64 {
@@ -482,7 +482,7 @@ pub(super) fn check_with_grammars<'a>(
             },
             || {
                 let mut cx = make_checker();
-                let mut res = cx.check_core_grammars(grammars);
+                let mut res = grammars.iter().try_for_each(|g| cx.sealed_grammar(g));
                 if res.is_ok() {
                     for test in &program.tests {
                         if let Err(e) = cx.hooks(&test.hook_binds, &Scope::new())
@@ -516,7 +516,9 @@ pub(super) fn check_with_grammars<'a>(
         for item in &program.items {
             cx.item(item)?;
         }
-        cx.check_core_grammars(grammars)?;
+        for g in grammars {
+            cx.sealed_grammar(g)?;
+        }
         for test in &program.tests {
             cx.hooks(&test.hook_binds, &Scope::new())?;
             cx.expr(&test.body, &Scope::new(), None)?;
@@ -529,7 +531,9 @@ pub(super) fn check_with_grammars<'a>(
         for item in &program.items {
             cx.item(item)?;
         }
-        cx.check_core_grammars(grammars)?;
+        for g in grammars {
+            cx.sealed_grammar(g)?;
+        }
         for test in &program.tests {
             cx.hooks(&test.hook_binds, &Scope::new())?;
             cx.expr(&test.body, &Scope::new(), None)?;
@@ -737,7 +741,37 @@ struct TypeChecker<'a, 'd> {
     /// Set while typing the operand of `let p = x? else { … }`: its top-level `?` may unwrap a
     /// `Result`, because the else twin handles the `Err` case explicitly.
     let_else_top_try: bool,
+    /// `?` sites (span, operand type) inside the innermost lambda or fold callback body. Each is
+    /// checked against the callback's own result once the body is typed, then against the
+    /// enclosing propagation target, because core inlines the callback into a fold step.
+    closure_tries: Option<Vec<(Span, Ty)>>,
     uncertain: bool,
+}
+
+impl<'a, 'd> TypeChecker<'a, 'd> {
+    fn new(
+        resources: &'d BTreeMap<String, super::ast::Linearity>,
+        d: &'d Declarations<'a>,
+    ) -> Self {
+        Self {
+            resources,
+            d,
+            u: Unifier::new(&d.refinement),
+            table: TypeTable::default(),
+            numeric_exprs: vec![],
+            numeric_patterns: vec![],
+            concat_exprs: vec![],
+            matches: vec![],
+            unresolved: None,
+            effect_scope: None,
+            active_type_params: std::collections::BTreeSet::new(),
+            current_ret_ty: None,
+            in_rule: false,
+            let_else_top_try: false,
+            closure_tries: None,
+            uncertain: false,
+        }
+    }
 }
 
 fn mismatch(sp: Span, why: impl Into<String>) -> LangError {
@@ -764,7 +798,28 @@ fn tuple(a: Ty, b: Ty, flat: bool) -> Ty {
 
 impl<'a> TypeChecker<'a, '_> {
     fn ty(&self, t: &TypeExpr) -> Ty {
+        let env: Scope = self
+            .active_type_params
+            .iter()
+            .map(|p| (p.clone(), Ty::Param(p.clone())))
+            .collect();
+        self.subst(t, &env)
+    }
+    fn sig_ty(&self, t: &TypeExpr) -> Ty {
         self.subst(t, &Scope::new())
+    }
+    fn enter_type_params(&mut self, params: &[String], sp: Span) -> Checked<()> {
+        self.active_type_params.clear();
+        for p in params {
+            if !self.active_type_params.insert(p.clone()) {
+                return Err(LangError::refusal(
+                    "duplicate-type-param",
+                    sp,
+                    format!("duplicate type parameter `{p}`"),
+                ));
+            }
+        }
+        Ok(())
     }
     fn subst(&self, t: &TypeExpr, vars: &Scope) -> Ty {
         use TypeExpr as T;
@@ -959,14 +1014,14 @@ impl<'a> TypeChecker<'a, '_> {
         let empty = Scope::new();
         match item {
             TopItem::Struct(s) => {
-                self.active_type_params = s.type_params.iter().cloned().collect();
+                self.enter_type_params(&s.type_params, s.span)?;
                 for f in &s.fields {
                     self.validate_type_expr(&f.ty, f.span)?;
                 }
                 self.active_type_params.clear();
             }
             TopItem::Enum(e) => {
-                self.active_type_params = e.type_params.iter().cloned().collect();
+                self.enter_type_params(&e.type_params, e.span)?;
                 for v in &e.variants {
                     match &v.kind {
                         VariantKind::Unit => {}
@@ -1002,7 +1057,7 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             TopItem::Fn(f) => {
-                self.active_type_params = f.type_params.iter().cloned().collect();
+                self.enter_type_params(&f.type_params, f.span)?;
                 for p in &f.params {
                     self.validate_type_expr(&p.ty, p.span)?;
                 }
@@ -1136,24 +1191,30 @@ impl<'a> TypeChecker<'a, '_> {
                         "scanner token types disagree",
                     ));
                 }
-                let mut tok_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
-                let mut visiting: std::collections::BTreeSet<&'a str> =
-                    std::collections::BTreeSet::new();
-                self.collect_token_group_types(&g.source, &mut visiting, &mut tok_types);
-                let mut nt_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
-                let mut nt_params: BTreeMap<&'a str, Vec<Ty>> = BTreeMap::new();
-                self.collect_grammar_sig(&g.items, &mut tok_types, &mut nt_types, &mut nt_params);
-                let root_ty = self.named_grammar_ty(&g.ast_ty);
-                let gctx = GrammarTypeCtx {
-                    tok_types,
-                    nt_types,
-                    nt_params,
-                };
-                self.grammar(&g.items, &empty, &gctx, &root_ty)?;
+                self.check_grammar_decl_body(g, &empty)?;
             }
             TopItem::Import { .. } => {}
         }
         Ok(())
+    }
+    fn check_grammar_decl_body(
+        &mut self,
+        g: &'a super::ast::GrammarDeclBlock,
+        empty: &Scope,
+    ) -> Checked<()> {
+        let mut tok_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
+        let mut visiting: std::collections::BTreeSet<&'a str> = std::collections::BTreeSet::new();
+        self.collect_token_group_types(&g.source, &mut visiting, &mut tok_types);
+        let mut nt_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
+        let mut nt_params: BTreeMap<&'a str, Vec<Ty>> = BTreeMap::new();
+        self.collect_grammar_sig(&g.items, &mut tok_types, &mut nt_types, &mut nt_params);
+        let root_ty = self.named_grammar_ty(&g.ast_ty);
+        let gctx = GrammarTypeCtx {
+            tok_types,
+            nt_types,
+            nt_params,
+        };
+        self.grammar(&g.items, empty, &gctx, &root_ty)
     }
     fn validate_token_value_type(ty: &TypeExpr, span: Span) -> Checked<()> {
         match ty {
@@ -1176,7 +1237,7 @@ impl<'a> TypeChecker<'a, '_> {
             )),
         }
     }
-    fn named_grammar_ty(&self, name: &str) -> Ty {
+    fn named_grammar_ty(&mut self, name: &str) -> Ty {
         match name {
             "Unit" => Ty::Unit,
             "Bool" => Ty::Bool,
@@ -1191,6 +1252,7 @@ impl<'a> TypeChecker<'a, '_> {
             "U256" => Ty::Int(W::U256),
             "F32" => Ty::Float(super::core_ir::FloatWidth::F32),
             "F64" => Ty::Float(super::core_ir::FloatWidth::F64),
+            _ if self.d.params.contains_key(name) => self.owner(name).0,
             _ => self.ty(&TypeExpr::Named(name.to_owned(), Vec::new())),
         }
     }
@@ -1224,7 +1286,7 @@ impl<'a> TypeChecker<'a, '_> {
         }
     }
     fn collect_grammar_sig(
-        &self,
+        &mut self,
         items: &'a [super::ast::GrammarItemDecl],
         tok_types: &mut BTreeMap<&'a str, Ty>,
         nt_types: &mut BTreeMap<&'a str, Ty>,
@@ -1260,48 +1322,6 @@ impl<'a> TypeChecker<'a, '_> {
             }
         }
     }
-    fn check_core_grammars(
-        &mut self,
-        grammars: &'a [super::stage::StageGrammar],
-    ) -> Checked<()> {
-        for g in grammars {
-            let mut tok_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
-            for t in &g.tokens {
-                let ty = if t.ty == TypeExpr::Unit {
-                    Ty::Str
-                } else {
-                    self.ty(&t.ty)
-                };
-                tok_types.insert(&t.name, ty);
-            }
-            let mut nt_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
-            let mut nt_params: BTreeMap<&'a str, Vec<Ty>> = BTreeMap::new();
-            for nt in &g.nonterms {
-                nt_types.insert(&nt.name, self.named_grammar_ty(&nt.ast_ty));
-                nt_params.insert(&nt.name, nt.params.iter().map(|p| self.ty(&p.ty)).collect());
-            }
-            let gctx = GrammarTypeCtx {
-                tok_types,
-                nt_types,
-                nt_params,
-            };
-            for nt in &g.nonterms {
-                let scope = self.params(&nt.params);
-                let cur_nt_ty = self.named_grammar_ty(&nt.ast_ty);
-                for rule in &nt.rules {
-                    self.grammar_rule(
-                        &rule.items,
-                        rule.guard.as_ref(),
-                        scope.clone(),
-                        &gctx,
-                        &cur_nt_ty,
-                        Span::default(),
-                    )?;
-                }
-            }
-        }
-        Ok(())
-    }
     fn grammar(
         &mut self,
         items: &'a [super::ast::GrammarItemDecl],
@@ -1329,7 +1349,14 @@ impl<'a> TypeChecker<'a, '_> {
                 GrammarItemDecl::Rule {
                     items, guard, span, ..
                 } => {
-                    self.grammar_rule(items, guard.as_deref(), scope, gctx, cur_nt_ty, *span)?;
+                    let _ = self.grammar_rule(
+                        items,
+                        guard.as_deref(),
+                        scope,
+                        gctx,
+                        cur_nt_ty,
+                        *span,
+                    )?;
                 }
                 GrammarItemDecl::InlineToken(td) => {
                     if let Some(ty) = &td.ty {
@@ -1342,6 +1369,50 @@ impl<'a> TypeChecker<'a, '_> {
         }
         Ok(())
     }
+    fn grammar_typed_nonterm(
+        &mut self,
+        nonterm: &str,
+        args: &'a [Expr],
+        repeat: &super::ast::GrammarRepeat,
+        scope: &Scope,
+        gctx: &GrammarTypeCtx<'a>,
+        sp: Span,
+    ) -> Checked<Ty> {
+        use super::ast::GrammarRepeat;
+        if let Some(param_tys) = gctx.nt_params.get(nonterm) {
+            let err_sp = args.first().map_or(sp, Expr::span);
+            arity(param_tys.len(), args.len(), err_sp, "ctor-arity-mismatch")?;
+            for (x, pty) in args.iter().zip(param_tys) {
+                self.expr(x, scope, Some(pty.clone()))?;
+            }
+        } else {
+            for x in args {
+                self.expr(x, scope, None)?;
+            }
+        }
+        let base_ty = gctx
+            .nt_types
+            .get(nonterm)
+            .cloned()
+            .or_else(|| gctx.tok_types.get(nonterm).cloned())
+            .or_else(|| {
+                self.d
+                    .generated
+                    .get(&format!("{nonterm}_encode"))
+                    .map(|(dst, _)| self.ty(dst))
+            })
+            .unwrap_or_else(|| self.u.fresh());
+        Ok(match repeat {
+            GrammarRepeat::One => base_ty,
+            GrammarRepeat::Opt => opt(base_ty),
+            GrammarRepeat::Many0
+            | GrammarRepeat::Many1
+            | GrammarRepeat::Sep0(_)
+            | GrammarRepeat::Sep1(_)
+            | GrammarRepeat::Sep0Trailing(_)
+            | GrammarRepeat::Sep1Trailing(_) => list(base_ty),
+        })
+    }
     fn grammar_rule(
         &mut self,
         items: &'a [super::ast::GrammarItem],
@@ -1350,8 +1421,8 @@ impl<'a> TypeChecker<'a, '_> {
         gctx: &GrammarTypeCtx<'a>,
         cur_nt_ty: &Ty,
         sp: Span,
-    ) -> Checked<()> {
-        use super::ast::{ByteReadKind, GrammarItem, GrammarRepeat};
+    ) -> Checked<Scope> {
+        use super::ast::{ByteReadKind, GrammarItem};
         for sym in items {
             match sym {
                 GrammarItem::ByteRead {
@@ -1377,39 +1448,8 @@ impl<'a> TypeChecker<'a, '_> {
                     args,
                     repeat,
                 } => {
-                    if let Some(param_tys) = gctx.nt_params.get(nonterm.as_str()) {
-                        let err_sp = args.first().map_or(sp, Expr::span);
-                        arity(param_tys.len(), args.len(), err_sp, "ctor-arity-mismatch")?;
-                        for (x, pty) in args.iter().zip(param_tys) {
-                            self.expr(x, &scope, Some(pty.clone()))?;
-                        }
-                    } else {
-                        for x in args {
-                            self.expr(x, &scope, None)?;
-                        }
-                    }
-                    let base_ty = gctx
-                        .nt_types
-                        .get(nonterm.as_str())
-                        .cloned()
-                        .or_else(|| gctx.tok_types.get(nonterm.as_str()).cloned())
-                        .or_else(|| {
-                            self.d
-                                .generated
-                                .get(&format!("{nonterm}_encode"))
-                                .map(|(dst, _)| self.ty(dst))
-                        })
-                        .unwrap_or_else(|| self.u.fresh());
-                    let bound_ty = match repeat {
-                        GrammarRepeat::One => base_ty,
-                        GrammarRepeat::Opt => opt(base_ty),
-                        GrammarRepeat::Many0
-                        | GrammarRepeat::Many1
-                        | GrammarRepeat::Sep0(_)
-                        | GrammarRepeat::Sep1(_)
-                        | GrammarRepeat::Sep0Trailing(_)
-                        | GrammarRepeat::Sep1Trailing(_) => list(base_ty),
-                    };
+                    let bound_ty =
+                        self.grammar_typed_nonterm(nonterm, args, repeat, &scope, gctx, sp)?;
                     scope.insert(var.clone(), bound_ty);
                 }
                 GrammarItem::NonTerm(n) => {
@@ -1429,8 +1469,15 @@ impl<'a> TypeChecker<'a, '_> {
                     vars,
                 } => {
                     let field_tys: Option<Vec<Ty>> = match self.d.variant(enum_name, variant) {
-                        Some(super::ast::VariantKind::Tuple(ts)) if ts.len() == vars.len() => {
-                            Some(ts.iter().map(|t| self.ty(t)).collect())
+                        Some(VariantKind::Tuple(ts))
+                            if ts.len() == vars.len()
+                                && self
+                                    .d
+                                    .params
+                                    .get(enum_name.as_str())
+                                    .is_none_or(|ps| ps.is_empty()) =>
+                        {
+                            Some(ts.iter().map(|t| self.sig_ty(t)).collect())
                         }
                         _ => None,
                     };
@@ -1447,6 +1494,72 @@ impl<'a> TypeChecker<'a, '_> {
         }
         if let Some(x) = guard {
             self.expr(x, &scope, Some(Ty::Bool))?;
+        }
+        Ok(scope)
+    }
+    /// Type every sealed production of `g` against its token decoder types, nonterminal AST types
+    /// and the constructor it builds.
+    fn sealed_grammar(&mut self, g: &'a super::stage::StageGrammar) -> Checked<()> {
+        use super::ast::GrammarRhs;
+        let mut tok_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
+        for t in &g.tokens {
+            let ty = if t.ty == TypeExpr::Unit {
+                Ty::Str
+            } else {
+                self.sig_ty(&t.ty)
+            };
+            tok_types.insert(&t.name, ty);
+        }
+        let mut nt_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
+        let mut nt_params: BTreeMap<&'a str, Vec<Ty>> = BTreeMap::new();
+        for nt in &g.nonterms {
+            nt_types.insert(&nt.name, self.named_grammar_ty(&nt.ast_ty));
+            nt_params.insert(&nt.name, nt.params.iter().map(|p| self.ty(&p.ty)).collect());
+        }
+        let gctx = GrammarTypeCtx {
+            tok_types,
+            nt_types,
+            nt_params,
+        };
+        for nt in &g.nonterms {
+            let cur_nt_ty = self.named_grammar_ty(&nt.ast_ty);
+            let params = self.params(&nt.params);
+            for rule in &nt.rules {
+                let sp = rule.guard.as_ref().map(Expr::span).unwrap_or_default();
+                let scope = self.grammar_rule(
+                    &rule.items,
+                    rule.guard.as_ref(),
+                    params.clone(),
+                    &gctx,
+                    &cur_nt_ty,
+                    sp,
+                )?;
+                match &rule.rhs {
+                    GrammarRhs::Ctor {
+                        enum_name,
+                        variant,
+                        args,
+                    } => {
+                        if let Some(VariantKind::Tuple(ts)) = self.d.variant(enum_name, variant) {
+                            arity(ts.len(), args.len(), sp, "ctor-arity-mismatch")?;
+                            let (_, vars) = self.owner(enum_name);
+                            for (a, t) in args.iter().zip(ts) {
+                                if let Some(have) = scope.get(a).cloned() {
+                                    let want = self.subst(t, &vars);
+                                    self.u.unify(have, want, sp, "type-mismatch")?;
+                                }
+                            }
+                        }
+                    }
+                    GrammarRhs::BracketVar(v) => {
+                        if let Some(have) = scope.get(v).cloned() {
+                            let want = self.named_grammar_ty(&nt.ast_ty);
+                            self.u.unify(have, want, sp, "type-mismatch")?;
+                        }
+                    }
+                    GrammarRhs::UnitCtor { .. } => {}
+                }
+            }
         }
         Ok(())
     }
@@ -2053,7 +2166,13 @@ impl<'a> TypeChecker<'a, '_> {
             Ty::Trace(m) if matches!(n, "first" | "last") => Ty::Step(m),
             Ty::List(x) if matches!(n, "first" | "last") => *x,
             Ty::Step(m) if n == "tapes" => Ty::Tapes(m),
-            Ty::Step(m) if n == "state" => Ty::Enum(m, vec![]),
+            Ty::Step(m) if n == "state" => {
+                if self.d.variants.get(m.as_str()).is_none_or(|vs| vs.is_empty()) {
+                    Ty::Unit
+                } else {
+                    Ty::Enum(m, vec![])
+                }
+            }
             Ty::Step(m) if n == "event" => {
                 opt(self.declared(self.d.events.get(m.as_str()).copied()))
             }
@@ -2187,12 +2306,12 @@ impl<'a> TypeChecker<'a, '_> {
         }
         if let Some(q) = self.d.queries.get(n) {
             return Some(fun(
-                q.params.iter().map(|p| self.ty(&p.ty)).collect(),
-                self.ty(&q.ret_ty),
+                q.params.iter().map(|p| self.sig_ty(&p.ty)).collect(),
+                self.sig_ty(&q.ret_ty),
             ));
         }
         if let Some((input, output)) = self.d.generated.get(n) {
-            return Some(fun(vec![self.ty(input)], self.ty(output)));
+            return Some(fun(vec![self.sig_ty(input)], self.sig_ty(output)));
         }
         if n == resolve::SPAN_OF {
             return Some(fun(vec![self.u.fresh()], Ty::Struct("Span".into(), vec![])));
@@ -2290,6 +2409,88 @@ impl<'a> TypeChecker<'a, '_> {
     // Check every sibling branch against the shared type.
     fn sibling(&mut self, e: &'a Expr, scope: &Scope, prior: Option<Ty>) -> Checked<Ty> {
         self.expr(e, scope, prior)
+    }
+    /// Check a `?` operand of type `t` against the enclosing `fn`, `query` or rule target and
+    /// return the unwrapped success type.
+    fn try_target(&mut self, t: Ty, let_else_top: bool, sp: Span) -> Checked<Ty> {
+        let t = self.u.resolve(t);
+        if self.in_rule {
+            if let (true, Ty::Result(ok, _)) = (let_else_top, &t) {
+                let ok = (**ok).clone();
+                return Ok(self.u.resolve(ok));
+            }
+            if matches!(t, Ty::Result(..)) {
+                return Err(LangError::refusal(
+                    "result-try-in-rule",
+                    sp,
+                    "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
+                ));
+            }
+            let ok = self.u.fresh();
+            self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
+            return Ok(self.u.resolve(ok));
+        }
+        let Some(ret_ty) = self.current_ret_ty.clone() else {
+            return match t {
+                Ty::Result(t, _) | Ty::Option(t) => Ok(*t),
+                Ty::Var(_) => Ok(self.u.fresh()),
+                _ => Err(mismatch(sp, "expected Option or Result")),
+            };
+        };
+        let ret_ty = self.u.resolve(ret_ty);
+        match (t, ret_ty) {
+            (Ty::Option(ok), Ty::Option(_)) => Ok(*ok),
+            (Ty::Result(ok, err), Ty::Result(_, ret_err)) => {
+                self.u.unify(*err, *ret_err, sp, "type-mismatch")?;
+                Ok(*ok)
+            }
+            (t @ Ty::Var(_), Ty::Option(_)) => {
+                let ok = self.u.fresh();
+                self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
+                Ok(self.u.resolve(ok))
+            }
+            (t @ Ty::Var(_), Ty::Result(_, ret_err)) => {
+                let ok = self.u.fresh();
+                self.u.unify(t, res(ok.clone(), *ret_err), sp, "type-mismatch")?;
+                Ok(self.u.resolve(ok))
+            }
+            (Ty::Option(_) | Ty::Result(..), _) => Err(mismatch(
+                sp,
+                "`?` requires enclosing function to return matching Option or Result",
+            )),
+            _ => Err(mismatch(sp, "expected Option or Result")),
+        }
+    }
+    /// Check the `?` sites of a lambda or fold callback body whose result type is `ret`: the
+    /// callback must itself return the matching `Option` or `Result`, and the enclosing target
+    /// must accept the residual.
+    fn closure_try_targets(&mut self, tries: Vec<(Span, Ty)>, ret: &Ty) -> Checked<()> {
+        for (sp, t) in tries {
+            let t = self.u.resolve(t);
+            match (t.clone(), self.u.resolve(ret.clone())) {
+                (Ty::Option(_), Ty::Option(_)) => {}
+                (Ty::Result(_, err), Ty::Result(_, ret_err)) => {
+                    self.u.unify(*err, *ret_err, sp, "type-mismatch")?;
+                }
+                (Ty::Option(_), r @ Ty::Var(_)) => {
+                    let ok = self.u.fresh();
+                    self.u.unify(r, opt(ok), sp, "type-mismatch")?;
+                }
+                (Ty::Result(_, err), r @ Ty::Var(_)) => {
+                    let ok = self.u.fresh();
+                    self.u.unify(r, res(ok, *err), sp, "type-mismatch")?;
+                }
+                _ => {
+                    return Err(LangError::refusal(
+                        "try-without-target",
+                        sp,
+                        "`?` inside a closure requires the closure to return the matching Option or Result",
+                    ));
+                }
+            }
+            self.try_target(t, false, sp)?;
+        }
+        Ok(())
     }
     fn expr(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
         let expected = expected.map(|t| self.u.resolve(t));
@@ -2446,8 +2647,12 @@ impl<'a> TypeChecker<'a, '_> {
                 self.table.callbacks.insert(expr_id(e), callback.clone());
                 // A polymorphic numeric seed can acquire a concrete width from
                 // the callback, even if arithmetic first defaulted it to Int.
-                let step = self.expr(body, &inner, Some(*result.clone()))?;
-                self.u.unify(*ret, step, sp, "type-mismatch")?
+                let outer = self.closure_tries.replace(Vec::new());
+                let step = self.expr(body, &inner, Some(*result.clone()));
+                let tries = std::mem::replace(&mut self.closure_tries, outer);
+                let step = self.u.unify(*ret, step?, sp, "type-mismatch")?;
+                self.closure_try_targets(tries.unwrap_or_default(), &step)?;
+                step
             }
             Expr::Lambda { params, body, .. } => {
                 let (ts, r) = if let Some(Ty::Fn(ts, r)) = expected {
@@ -2460,7 +2665,12 @@ impl<'a> TypeChecker<'a, '_> {
                 for (p, t) in params.iter().zip(&ts) {
                     self.bind(p, t.clone(), &mut inner)?;
                 }
-                fun(ts, self.expr(body, &inner, r)?)
+                let outer = self.closure_tries.replace(Vec::new());
+                let out = self.expr(body, &inner, r);
+                let tries = std::mem::replace(&mut self.closure_tries, outer);
+                let out = out?;
+                self.closure_try_targets(tries.unwrap_or_default(), &out)?;
+                fun(ts, out)
             }
             Expr::QualCall { ns, op, args, .. } => {
                 let es = args.as_deref().unwrap_or_default();
@@ -2526,10 +2736,17 @@ impl<'a> TypeChecker<'a, '_> {
             }
             Expr::Field { base, field, .. } => {
                 let t = self.expr(base, scope, None)?;
+                let b = self.u.default_trace(t);
+                if self.in_rule
+                    && let Ty::Machine(m) = &b
                 {
-                    let b = self.u.default_trace(t);
-                    self.field(b, field, sp)?
+                    return Err(LangError::refusal(
+                        "private-submachine-tape",
+                        sp,
+                        format!("cannot access private tape `.{field}` of sub-machine `{m}`"),
+                    ));
                 }
+                self.field(b, field, sp)?
             }
             Expr::Let {
                 pat,
@@ -2583,55 +2800,18 @@ impl<'a> TypeChecker<'a, '_> {
                 let let_else_top = std::mem::take(&mut self.let_else_top_try);
                 let raw_t = self.expr(x, scope, None)?;
                 let t = self.u.resolve(raw_t);
-                if self.in_rule {
-                    if let (true, Ty::Result(ok, _)) = (let_else_top, &t) {
-                        let ok = (**ok).clone();
-                        self.u.resolve(ok)
-                    } else {
-                        if matches!(t, Ty::Result(..)) {
-                            return Err(LangError::refusal(
-                                "result-try-in-rule",
-                                sp,
-                                "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
-                            ));
-                        }
-                        let ok = self.u.fresh();
-                        self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
-                        self.u.resolve(ok)
-                    }
-                } else if let Some(ret_ty) = self.current_ret_ty.clone() {
-                    let ret_ty = self.u.resolve(ret_ty);
-                    match (t, ret_ty) {
-                        (Ty::Option(ok), Ty::Option(_)) => *ok,
-                        (Ty::Result(ok, err), Ty::Result(_, ret_err)) => {
-                            self.u.unify(*err, *ret_err, sp, "type-mismatch")?;
-                            *ok
-                        }
-                        (t @ Ty::Var(_), Ty::Option(_)) => {
-                            let ok = self.u.fresh();
-                            self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
-                            self.u.resolve(ok)
-                        }
-                        (t @ Ty::Var(_), Ty::Result(_, ret_err)) => {
-                            let ok = self.u.fresh();
-                            self.u.unify(t, res(ok.clone(), *ret_err), sp, "type-mismatch")?;
-                            self.u.resolve(ok)
-                        }
-                        (Ty::Option(_) | Ty::Result(..), _) => {
-                            return Err(mismatch(
-                                sp,
-                                "`?` requires enclosing function to return matching Option or Result",
-                            ));
-                        }
-                        _ => return Err(mismatch(sp, "expected Option or Result")),
-                    }
-                } else {
-                    match t {
-                        Ty::Result(t, _) | Ty::Option(t) => *t,
-                        Ty::Var(_) => self.u.fresh(),
-                        _ => return Err(mismatch(sp, "expected Option or Result")),
-                    }
+                if self.closure_tries.is_none() {
+                    return self.try_target(t, let_else_top, sp);
                 }
+                let ok = match &t {
+                    Ty::Option(ok) | Ty::Result(ok, _) => (**ok).clone(),
+                    _ => self.try_target(t.clone(), let_else_top, sp)?,
+                };
+                let t = self.u.resolve(t);
+                if let Some(tries) = &mut self.closure_tries {
+                    tries.push((sp, t));
+                }
+                ok
             }
             Expr::Assert { cond, rest, .. } => {
                 self.expr(cond, scope, Some(Ty::Bool))?;
@@ -2759,8 +2939,21 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 if let Expr::MachineRun { handle_arms, .. } = e {
                     for arm in handle_arms {
-                        let mut inner = scope.clone();
+                        let state = super::check::state_pat_name(&arm.state_pat);
+                        if self.d.variant(machine, state).is_none() {
+                            return Err(LangError::refusal(
+                                "unknown-machine-state",
+                                arm.span,
+                                format!("handle arm matches undeclared state `{state}` of `{machine}`"),
+                            ));
+                        }
+                        let mut inner = Scope::new();
                         self.state_pat(machine, &arm.state_pat, &mut inner, sp)?;
+                        let inner = {
+                            let mut s = scope.clone();
+                            s.extend(inner);
+                            s
+                        };
                         let Some(rule) = self.d.rules.get(&(machine.as_str(), arm.rule_name.as_str()))
                         else {
                             return Err(LangError::refusal(
@@ -2806,7 +2999,11 @@ impl<'a> TypeChecker<'a, '_> {
             } => {
                 let t = self.expr(base, scope, None)?;
                 let base = self.u.default_trace(t);
-                let params = if let Ty::Machine(m) | Ty::Trace(m) = &base {
+                let trace_builtin_resume =
+                    matches!(&base, Ty::Trace(_)) && method == "resume" && args.is_empty();
+                let params = if trace_builtin_resume {
+                    None
+                } else if let Ty::Machine(m) | Ty::Trace(m) = &base {
                     self.d
                         .rules
                         .get(&(m.as_str(), method))
@@ -3061,6 +3258,47 @@ mod refinement_tests {
             ),
             Some("bits-width-mismatch")
         );
+    }
+
+    #[test]
+    fn removed_rule_is_not_callable_on_the_refinement() {
+        let callable = "machine B { tapes { done: Bool }
+            rule finish() { done: false => true, }
+            rule extra() { done: true => false, } }
+            machine D refines B { remove rule extra; }\n";
+        assert_eq!(
+            refused(&format!(
+                "{callable}test t {{ let d = D::init({{ done: false }}).finish(); d.last.tapes.done }}"
+            )),
+            None
+        );
+        assert_eq!(
+            refused(&format!(
+                "{callable}test t {{ let d = D::init({{ done: true }}).extra(); d.last.tapes.done }}"
+            )),
+            Some("type-mismatch")
+        );
+    }
+
+    #[test]
+    fn type_params_shadow_declared_types() {
+        assert_eq!(
+            refused("struct Foo { a: Int } fn forge<Foo>(x: Foo) -> Int { x.a }"),
+            Some("unknown-struct-field")
+        );
+        assert_eq!(refused("struct Foo { a: Int } fn get(x: Foo) -> Int { x.a }"), None);
+    }
+
+    #[test]
+    fn duplicate_type_params_are_refused() {
+        for src in [
+            "fn f<T, T>(x: T) -> T { x }",
+            "struct P<A, A> { x: A }",
+            "enum Q<A, A> { V(A) }",
+        ] {
+            assert_eq!(refused(src), Some("duplicate-type-param"), "{src}");
+        }
+        assert_eq!(refused("fn f<T, U>(x: T, y: U) -> T { x }"), None);
     }
 
     #[test]

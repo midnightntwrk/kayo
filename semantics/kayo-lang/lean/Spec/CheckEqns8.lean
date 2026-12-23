@@ -142,92 +142,92 @@ theorem infer_simple_expr_type_request_run (__k : Nat) (e : KExpr) (env : CheckE
   cases __kayo_fn_infer_simple_expr_type_fuel __k e env var_tys cur_tapes <;> rfl
 
 
-theorem conflicting_type_zero (t : KType) :
-    __kayo_fn_conflicting_type_fuel 0 t = .timeout := rfl
+theorem builtin_drops_linear_zero (n : String) (op : String) (args : (List KExpr)) (locals : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_builtin_drops_linear_fuel 0 n op args locals env = .timeout := rfl
 
-theorem conflicting_type_raw_succ (__k : Nat) (t : KType) :
-    runFuel kayo_conflicting_type_step (__k + 1) (.call_conflicting_type t) =
-      tagOutcome kayo_conflicting_typeOut.ret_conflicting_type (KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) kayo_conflicting_typeOut.ret_conflicting_type
+theorem builtin_drops_linear_raw_succ (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (locals : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_builtin_drops_linear_step (__k + 1) (.call_builtin_drops_linear n op args locals env) =
+      tagOutcome kayo_builtin_drops_linearOut.ret_builtin_drops_linear (KayoProg.run (__kayo_body_builtin_drops_linear n op args locals env) (runFuel kayo_builtin_drops_linear_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_builtin_drops_linear n op args locals env) (runFuel kayo_builtin_drops_linear_step __k) kayo_builtin_drops_linearOut.ret_builtin_drops_linear
 
-theorem conflicting_type_succ (__k : Nat) (t : KType) :
-    __kayo_fn_conflicting_type_fuel (__k + 1) t = KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) := by
-  unfold __kayo_fn_conflicting_type_fuel
-  rw [conflicting_type_raw_succ]
-  cases KayoProg.run (__kayo_body_conflicting_type t) (runFuel kayo_conflicting_type_step __k) <;> rfl
+theorem builtin_drops_linear_succ (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (locals : (KayoMap String KType)) (env : CheckEnv) :
+    __kayo_fn_builtin_drops_linear_fuel (__k + 1) n op args locals env = KayoProg.run (__kayo_body_builtin_drops_linear n op args locals env) (runFuel kayo_builtin_drops_linear_step __k) := by
+  unfold __kayo_fn_builtin_drops_linear_fuel
+  rw [builtin_drops_linear_raw_succ]
+  cases KayoProg.run (__kayo_body_builtin_drops_linear n op args locals env) (runFuel kayo_builtin_drops_linear_step __k) <;> rfl
 
-theorem conflicting_type_dispatch (__k : Nat) (t : KType) :
-    runFuel kayo_conflicting_type_step __k (.call_conflicting_type t) = tagOutcome kayo_conflicting_typeOut.ret_conflicting_type (__kayo_fn_conflicting_type_fuel __k t) := by
+theorem builtin_drops_linear_dispatch (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (locals : (KayoMap String KType)) (env : CheckEnv) :
+    runFuel kayo_builtin_drops_linear_step __k (.call_builtin_drops_linear n op args locals env) = tagOutcome kayo_builtin_drops_linearOut.ret_builtin_drops_linear (__kayo_fn_builtin_drops_linear_fuel __k n op args locals env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [conflicting_type_raw_succ, conflicting_type_succ]
+  | succ k => rw [builtin_drops_linear_raw_succ, builtin_drops_linear_succ]
 
-theorem conflicting_type_return_tag (__k : Nat) (t : KType) (__out : kayo_conflicting_typeOut)
-    (__h : runFuel kayo_conflicting_type_step __k (.call_conflicting_type t) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_conflicting_type __v ∧ __kayo_fn_conflicting_type_fuel __k t = .ok __v := by
-  rw [conflicting_type_dispatch] at __h
-  cases __r : __kayo_fn_conflicting_type_fuel __k t <;> rw [__r] at __h <;> cases __h
+theorem builtin_drops_linear_return_tag (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (locals : (KayoMap String KType)) (env : CheckEnv) (__out : kayo_builtin_drops_linearOut)
+    (__h : runFuel kayo_builtin_drops_linear_step __k (.call_builtin_drops_linear n op args locals env) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_builtin_drops_linear __v ∧ __kayo_fn_builtin_drops_linear_fuel __k n op args locals env = .ok __v := by
+  rw [builtin_drops_linear_dispatch] at __h
+  cases __r : __kayo_fn_builtin_drops_linear_fuel __k n op args locals env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem conflicting_type_request_eval {ε : Type} (__k : Nat) (t : KType) :
-    KayoProg.eval (__kayo_req_conflicting_type (ε := ε) t) (runFuel kayo_conflicting_type_step __k) =
-      match __kayo_fn_conflicting_type_fuel __k t with
+theorem builtin_drops_linear_request_eval {ε : Type} (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (locals : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_builtin_drops_linear (ε := ε) n op args locals env) (runFuel kayo_builtin_drops_linear_step __k) =
+      match __kayo_fn_builtin_drops_linear_fuel __k n op args locals env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_conflicting_type KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, conflicting_type_dispatch]
-  cases __kayo_fn_conflicting_type_fuel __k t <;> rfl
+  unfold __kayo_req_builtin_drops_linear KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, builtin_drops_linear_dispatch]
+  cases __kayo_fn_builtin_drops_linear_fuel __k n op args locals env <;> rfl
 
-theorem conflicting_type_request_run (__k : Nat) (t : KType) :
-    KayoProg.run (__kayo_req_conflicting_type (ε := Empty) t) (runFuel kayo_conflicting_type_step __k) = __kayo_fn_conflicting_type_fuel __k t := by
+theorem builtin_drops_linear_request_run (__k : Nat) (n : String) (op : String) (args : (List KExpr)) (locals : (KayoMap String KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_builtin_drops_linear (ε := Empty) n op args locals env) (runFuel kayo_builtin_drops_linear_step __k) = __kayo_fn_builtin_drops_linear_fuel __k n op args locals env := by
   unfold KayoProg.run
-  rw [conflicting_type_request_eval]
-  cases __kayo_fn_conflicting_type_fuel __k t <;> rfl
+  rw [builtin_drops_linear_request_eval]
+  cases __kayo_fn_builtin_drops_linear_fuel __k n op args locals env <;> rfl
 
 
-theorem effective_emits_zero (m : String) (env : CheckEnv) (fuel : UInt64) :
-    __kayo_fn_effective_emits_fuel 0 m env fuel = .timeout := rfl
+theorem calls_reach_zero (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) :
+    __kayo_fn_calls_reach_fuel 0 graph todo target seen = .timeout := rfl
 
-theorem effective_emits_raw_succ (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
-    runFuel kayo_effective_emits_step (__k + 1) (.call_effective_emits m env fuel) =
-      tagOutcome kayo_effective_emitsOut.ret_effective_emits (KayoProg.run (__kayo_body_effective_emits m env fuel) (runFuel kayo_effective_emits_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_effective_emits m env fuel) (runFuel kayo_effective_emits_step __k) kayo_effective_emitsOut.ret_effective_emits
+theorem calls_reach_raw_succ (__k : Nat) (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) :
+    runFuel kayo_calls_reach_step (__k + 1) (.call_calls_reach graph todo target seen) =
+      tagOutcome kayo_calls_reachOut.ret_calls_reach (KayoProg.run (__kayo_body_calls_reach graph todo target seen) (runFuel kayo_calls_reach_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_calls_reach graph todo target seen) (runFuel kayo_calls_reach_step __k) kayo_calls_reachOut.ret_calls_reach
 
-theorem effective_emits_succ (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
-    __kayo_fn_effective_emits_fuel (__k + 1) m env fuel = KayoProg.run (__kayo_body_effective_emits m env fuel) (runFuel kayo_effective_emits_step __k) := by
-  unfold __kayo_fn_effective_emits_fuel
-  rw [effective_emits_raw_succ]
-  cases KayoProg.run (__kayo_body_effective_emits m env fuel) (runFuel kayo_effective_emits_step __k) <;> rfl
+theorem calls_reach_succ (__k : Nat) (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) :
+    __kayo_fn_calls_reach_fuel (__k + 1) graph todo target seen = KayoProg.run (__kayo_body_calls_reach graph todo target seen) (runFuel kayo_calls_reach_step __k) := by
+  unfold __kayo_fn_calls_reach_fuel
+  rw [calls_reach_raw_succ]
+  cases KayoProg.run (__kayo_body_calls_reach graph todo target seen) (runFuel kayo_calls_reach_step __k) <;> rfl
 
-theorem effective_emits_dispatch (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
-    runFuel kayo_effective_emits_step __k (.call_effective_emits m env fuel) = tagOutcome kayo_effective_emitsOut.ret_effective_emits (__kayo_fn_effective_emits_fuel __k m env fuel) := by
+theorem calls_reach_dispatch (__k : Nat) (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) :
+    runFuel kayo_calls_reach_step __k (.call_calls_reach graph todo target seen) = tagOutcome kayo_calls_reachOut.ret_calls_reach (__kayo_fn_calls_reach_fuel __k graph todo target seen) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [effective_emits_raw_succ, effective_emits_succ]
+  | succ k => rw [calls_reach_raw_succ, calls_reach_succ]
 
-theorem effective_emits_return_tag (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) (__out : kayo_effective_emitsOut)
-    (__h : runFuel kayo_effective_emits_step __k (.call_effective_emits m env fuel) = .ok __out) :
-    ∃ __v : (Option String), __out = .ret_effective_emits __v ∧ __kayo_fn_effective_emits_fuel __k m env fuel = .ok __v := by
-  rw [effective_emits_dispatch] at __h
-  cases __r : __kayo_fn_effective_emits_fuel __k m env fuel <;> rw [__r] at __h <;> cases __h
+theorem calls_reach_return_tag (__k : Nat) (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) (__out : kayo_calls_reachOut)
+    (__h : runFuel kayo_calls_reach_step __k (.call_calls_reach graph todo target seen) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_calls_reach __v ∧ __kayo_fn_calls_reach_fuel __k graph todo target seen = .ok __v := by
+  rw [calls_reach_dispatch] at __h
+  cases __r : __kayo_fn_calls_reach_fuel __k graph todo target seen <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem effective_emits_request_eval {ε : Type} (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
-    KayoProg.eval (__kayo_req_effective_emits (ε := ε) m env fuel) (runFuel kayo_effective_emits_step __k) =
-      match __kayo_fn_effective_emits_fuel __k m env fuel with
+theorem calls_reach_request_eval {ε : Type} (__k : Nat) (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) :
+    KayoProg.eval (__kayo_req_calls_reach (ε := ε) graph todo target seen) (runFuel kayo_calls_reach_step __k) =
+      match __kayo_fn_calls_reach_fuel __k graph todo target seen with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_effective_emits KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, effective_emits_dispatch]
-  cases __kayo_fn_effective_emits_fuel __k m env fuel <;> rfl
+  unfold __kayo_req_calls_reach KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, calls_reach_dispatch]
+  cases __kayo_fn_calls_reach_fuel __k graph todo target seen <;> rfl
 
-theorem effective_emits_request_run (__k : Nat) (m : String) (env : CheckEnv) (fuel : UInt64) :
-    KayoProg.run (__kayo_req_effective_emits (ε := Empty) m env fuel) (runFuel kayo_effective_emits_step __k) = __kayo_fn_effective_emits_fuel __k m env fuel := by
+theorem calls_reach_request_run (__k : Nat) (graph : (KayoMap String (List String))) (todo : (List String)) (target : String) (seen : (List String)) :
+    KayoProg.run (__kayo_req_calls_reach (ε := Empty) graph todo target seen) (runFuel kayo_calls_reach_step __k) = __kayo_fn_calls_reach_fuel __k graph todo target seen := by
   unfold KayoProg.run
-  rw [effective_emits_request_eval]
-  cases __kayo_fn_effective_emits_fuel __k m env fuel <;> rfl
+  rw [calls_reach_request_eval]
+  cases __kayo_fn_calls_reach_fuel __k graph todo target seen <;> rfl
 
 
 end KayoSpec

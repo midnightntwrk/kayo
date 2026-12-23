@@ -18,13 +18,18 @@ use crate::lang::core_ir::{Assoc, CoreFormatSpec, CoreGrammar};
 use crate::lang::cst::GrammarProdMeta;
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
 #[cfg(test)]
+use crate::lang::cst_runtime::build_chain_class_terms;
+#[cfg(test)]
 use crate::lang::grammar_lr::compile_token_dfa;
 use crate::lang::grammar_lr::{
     CfgAction, CfgGrammar, CfgNonTerm, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable,
     ResolvedConflictCell, ResolvedConflictKind, TokenDfa, TokenDfaState,
 };
 
-const MAGIC: &[u8; 4] = b"KLT3";
+/// Current format: `KLT3` plus a trailing per-state chain-class section (`FMT-32`).
+const MAGIC: &[u8; 4] = b"KLT4";
+/// Previous format without chain classes; decoding recomputes them from the action table.
+const MAGIC_KLT3: &[u8; 4] = b"KLT3";
 
 /// Embedded precompiled binary tables generated directly from `semantics/kayo-lang/spec/syntax.kayo`.
 pub(crate) static KAYO_LANG_TABLES_BIN: &[u8] = include_bytes!("kayo_lang_tables.bin");
@@ -65,14 +70,14 @@ pub(crate) fn kayo_lang_engine() -> &'static KayoLangEngine {
     })
 }
 
-// Compile-time validation of the embedded `KLT3` binary header layout (zero runtime cost).
+// Compile-time validation of the embedded `KLT3`/`KLT4` binary header layout (zero runtime cost).
 const _: () = {
     assert!(KAYO_LANG_TABLES_BIN.len() >= 38);
     assert!(
         KAYO_LANG_TABLES_BIN[0] == MAGIC[0]
             && KAYO_LANG_TABLES_BIN[1] == MAGIC[1]
             && KAYO_LANG_TABLES_BIN[2] == MAGIC[2]
-            && KAYO_LANG_TABLES_BIN[3] == MAGIC[3]
+            && (KAYO_LANG_TABLES_BIN[3] == MAGIC[3] || KAYO_LANG_TABLES_BIN[3] == MAGIC_KLT3[3])
     );
     let policy_len =
         u16::from_le_bytes([KAYO_LANG_TABLES_BIN[36], KAYO_LANG_TABLES_BIN[37]]) as usize;
@@ -111,16 +116,23 @@ pub fn grammar_tables_digest(g: &CoreGrammar) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-/// Encodes `g` (compiled from `syntax.kayo`) into the compact deterministic `KLT1` binary format.
+/// Encodes `g` (compiled from `syntax.kayo`) into the compact deterministic `KLT4` binary format.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
+    encode_kayo_lang_tables_as(g, *MAGIC)
+}
+
+/// Encodes `g` as `magic` (`KLT4`, or the legacy `KLT3` layout without section 14).
 #[cfg(test)]
 #[must_use]
 #[expect(clippy::too_many_lines, reason = "compact self-contained binary encoder")]
-pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
+fn encode_kayo_lang_tables_as(g: &CoreGrammar, magic: [u8; 4]) -> Vec<u8> {
     let rt = g.runtime_cache.runtime(g);
     let table = &rt.table;
     let mut out = Vec::with_capacity(40_960);
 
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&magic);
     out.extend_from_slice(&grammar_tables_digest(g));
     write_str(&mut out, &g.fmt_policy_blake3());
 
@@ -322,10 +334,40 @@ pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
         out.push(cell.kind.to_u8());
     }
 
+    // 14. Per-state chain-class terminal sets (`KLT4`, row-deduplicated, delta-packed tids)
+    if magic == *MAGIC {
+        let chain_terms = build_chain_class_terms(table);
+        let mut unique_sets: Vec<&Vec<u16>> = Vec::new();
+        let mut set_ids: BTreeMap<&Vec<u16>, u32> = BTreeMap::new();
+        let mut state_set_ids = Vec::with_capacity(chain_terms.len());
+        for set in &chain_terms {
+            let id = *set_ids.entry(set).or_insert_with(|| {
+                unique_sets.push(set);
+                u32::try_from(unique_sets.len() - 1).unwrap_or(u32::MAX)
+            });
+            state_set_ids.push(id);
+        }
+        write_u32(&mut out, state_set_ids.len());
+        for id in state_set_ids {
+            write_varu32(&mut out, id);
+        }
+        write_u32(&mut out, unique_sets.len());
+        for set in unique_sets {
+            write_varu32(&mut out, u32::try_from(set.len()).unwrap_or(0));
+            let mut prev = 0u32;
+            for &tid in set {
+                write_varu32(&mut out, u32::from(tid) - prev);
+                prev = u32::from(tid);
+            }
+        }
+    }
+
     out
 }
 
-/// Decodes `KLT3` binary tables back into a ready-to-run [`KayoLangEngine`].
+/// Decodes `KLT4` (or legacy `KLT3`) binary tables back into a ready-to-run [`KayoLangEngine`].
+///
+/// `KLT3` carries no chain classes; they are recomputed from the decoded action table.
 ///
 /// # Errors
 /// Returns an error description if the embedded binary is corrupt or truncated.
@@ -333,9 +375,13 @@ pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
 pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, String> {
     let mut r = Reader::new(bytes);
     let magic = r.take(4)?;
-    if magic != MAGIC {
+    let has_chain_classes = if magic == MAGIC {
+        true
+    } else if magic == MAGIC_KLT3 {
+        false
+    } else {
         return Err("invalid kayo_lang_tables.bin magic header".to_owned());
-    }
+    };
     let mut syntax_digest = [0u8; 32];
     syntax_digest.copy_from_slice(r.take(32)?);
     let fmt_policy_blake3 = r.read_str()?;
@@ -539,6 +585,49 @@ pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, St
         });
     }
 
+    // 14. Per-state chain-class terminal sets (`KLT4`)
+    let chain_terms = if has_chain_classes {
+        let n_states = r.read_u32()?;
+        if n_states != state_cnt {
+            return Err(format!(
+                "chain-class state count {n_states} != action state count {state_cnt}"
+            ));
+        }
+        let mut state_set_ids = Vec::with_capacity(n_states);
+        for _ in 0..n_states {
+            state_set_ids.push(r.read_varu32()? as usize);
+        }
+        let set_cnt = r.read_u32()?;
+        let mut sets: Vec<Vec<u16>> = Vec::with_capacity(set_cnt.min(state_cnt));
+        for _ in 0..set_cnt {
+            let len = r.read_varu32()? as usize;
+            let mut set = Vec::with_capacity(len.min(term_cnt));
+            let mut tid = 0u32;
+            for _ in 0..len {
+                tid = tid
+                    .checked_add(r.read_varu32()?)
+                    .ok_or_else(|| "chain-class tid overflow".to_owned())?;
+                let t = u16::try_from(tid)
+                    .ok()
+                    .filter(|&t| usize::from(t) < term_cnt)
+                    .ok_or_else(|| format!("chain-class tid {tid} out of range"))?;
+                set.push(t);
+            }
+            sets.push(set);
+        }
+        let per_state = state_set_ids
+            .into_iter()
+            .map(|id| {
+                sets.get(id)
+                    .cloned()
+                    .ok_or_else(|| format!("invalid chain-class set id {id}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Some(per_state)
+    } else {
+        None
+    };
+
     let lr_table = Arc::new(LrTable {
         cfg: CfgGrammar {
             nonterms,
@@ -566,6 +655,7 @@ pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, St
         active_tok_dfas,
         prod_meta,
         merge_hazards,
+        chain_terms,
     );
     let policy = Arc::new(CompiledFormatPolicy::from_spec_and_runtime(
         format_spec.as_ref(),
@@ -744,9 +834,16 @@ mod tests {
             return;
         }
 
+        // A committed legacy `KLT3` blob stays valid until regenerated: it must equal the `KLT3`
+        // layout of the same grammar, and its decode recomputes chain classes from the table.
+        let committed_expected = if KAYO_LANG_TABLES_BIN.starts_with(MAGIC_KLT3) {
+            encode_kayo_lang_tables_as(kayo_lang, *MAGIC_KLT3)
+        } else {
+            encoded.clone()
+        };
         assert_eq!(
             KAYO_LANG_TABLES_BIN,
-            encoded.as_slice(),
+            committed_expected.as_slice(),
             "kayo_lang_tables.bin is stale relative to semantics/kayo-lang/spec/syntax.kayo! \
              Regenerate with: UPDATE_KAYO_TABLES=1 cargo test -p kayo-lang-core --lib kayo_lang_static_tables_are_fresh_and_match_syntax_kayo"
         );
@@ -795,5 +892,32 @@ mod tests {
             decoded.runtime.prod_meta.len(),
             decoded.runtime.table.state_count
         );
+    }
+
+    #[test]
+    fn klt3_and_klt4_decode_to_identical_chain_classes() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");
+        let core = crate::lang::elaborate_project_or_path(&spec_path)
+            .expect("elaborate self-hosted kayo-lang spec");
+        let kayo_lang = core
+            .grammars
+            .iter()
+            .find(|g| g.name == "KayoLang")
+            .expect("KayoLang grammar");
+        let v4 = decode_kayo_lang_tables(&encode_kayo_lang_tables(kayo_lang)).expect("KLT4");
+        let v3 = decode_kayo_lang_tables(&encode_kayo_lang_tables_as(kayo_lang, *MAGIC_KLT3))
+            .expect("KLT3");
+        let embedded = decode_kayo_lang_tables(KAYO_LANG_TABLES_BIN).expect("embedded");
+        let fresh = kayo_lang.runtime_cache.runtime(kayo_lang);
+        for rt in [&v4.runtime, &v3.runtime, &embedded.runtime] {
+            assert_eq!(rt.lex_class, fresh.lex_class);
+            assert_eq!(rt.chain_class, fresh.chain_class);
+            assert_eq!(rt.chain_widens, fresh.chain_widens);
+            assert_eq!(rt.universal_class, fresh.universal_class);
+        }
+        let mut truncated = encode_kayo_lang_tables(kayo_lang);
+        truncated.truncate(truncated.len() - 1);
+        assert!(decode_kayo_lang_tables(&truncated).is_err());
     }
 }

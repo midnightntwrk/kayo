@@ -1,0 +1,9 @@
+#run M #explicit () {
+  o{}(\dv{F{}}("1.0"))
+}
+[]
+module M
+  hooked-sort F{} [hook{}("FLOAT.Float")]
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-symbol o{}(F{}) : N{} [function{}(), functional{}(), total{}(), hook{}("FLOAT.exponent")]
+endmodule []

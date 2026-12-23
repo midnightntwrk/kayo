@@ -19,7 +19,7 @@ instance : KayoCanon CoreFlow := ⟨__kayo_canon_CoreFlow⟩
 instance : Repr CoreFlow where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Env (x : Env) : String :=
   match x with
-  | .mk a0 a1 => "struct(Env{" ++ String.intercalate ", " [("locals: " ++ (KayoCanon.kCanon a0)), ("measure: " ++ (KayoCanon.kCanon a1))] ++ "})"
+  | .mk a0 a1 a2 => "struct(Env{" ++ String.intercalate ", " [("depth: " ++ (KayoCanon.kCanon a2)), ("locals: " ++ (KayoCanon.kCanon a0)), ("measure: " ++ (KayoCanon.kCanon a1))] ++ "})"
 instance : KayoCanon Env := ⟨__kayo_canon_Env⟩
 instance : Repr Env where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_EvalHookEntry (x : EvalHookEntry) : String :=

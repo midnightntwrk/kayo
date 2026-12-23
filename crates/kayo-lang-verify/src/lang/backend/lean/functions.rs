@@ -63,6 +63,7 @@ impl TypeCtx {
             );
             if let Some(Expr::Var(n, _)) = &f.decreases
                 && let Some(i) = f.params.iter().position(|p| p.id == n.id)
+                && !all_self_calls_fix_all_params(f)
             {
                 measured.insert(f.name.clone(), i);
             }
@@ -757,6 +758,34 @@ pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &
     }
 }
 
+fn all_self_calls_fix_all_params(f: &FnDecl) -> bool {
+    fn visit(e: &Expr, f: &FnDecl, saw_call: &mut bool, all_fixed: &mut bool) {
+        if !*all_fixed {
+            return;
+        }
+        if let Expr::Call { callee, args, .. } = e
+            && callee == &f.name
+        {
+            *saw_call = true;
+            let fixed = args.len() == f.params.len()
+                && args.iter().zip(&f.params).all(|(a, p)| {
+                    matches!(a, Expr::Var(v, _) if v.id == p.id)
+                });
+            if !fixed {
+                *all_fixed = false;
+                return;
+            }
+        }
+        crate::lang::core_ir::for_each_child(e, &mut |child| {
+            visit(child, f, saw_call, all_fixed);
+        });
+    }
+    let mut saw_call = false;
+    let mut all_fixed = true;
+    visit(&f.body, f, &mut saw_call, &mut all_fixed);
+    saw_call && all_fixed
+}
+
 fn emit_function(out: &mut String, core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) {
     let name = &f.name;
     let (ps, _) = signature(f, t);
@@ -1150,18 +1179,24 @@ theorem eval_match_arms_eff_miss (k : Nat) (p : KPat) (wh : Option KBlock)
     KayoBody.lift, KayoProg.run_lift, eval_match_arms_eff_request_run]
 "#;
 
-const MACHINE_EQNS: &str = r#"
+const MACHINE_EQNS: &str = r"
 theorem ordinary_dispatcher_budget : defaultFuel = 4096 := by decide
 theorem machine_dispatcher_budget : irMachineDispatcherFuel = 10001 := by decide
+theorem machine_step_limit : __kayo_fn_machine_steps_limit = 200000 := rfl
 
 theorem machine_zero_dispatcher (m : CoreMachine) (remaining : Int) (tr : List CoreStep)
     (s : CoreStep) (w : World) :
     __kayo_fn_run_machine_loop_fuel 0 m remaining tr s w = .timeout :=
   run_machine_loop_zero m remaining tr s w
 
-theorem machine_zero_counter (k : Nat) (m : CoreMachine) (tr : List CoreStep) (s : CoreStep) (w : World) :
-    __kayo_fn_run_machine_loop_fuel (k + 1) m 0 tr s w = .ok (.error "machine-step-limit") := by
+theorem machine_zero_counter (k : Nat) (m : CoreMachine) (tr : List CoreStep) (s : CoreStep) (w : World)
+    {next : CoreStep} (ht : __kayo_fn_is_terminal_state m s.cur_state = .ok false)
+    (hf : __kayo_fn_try_auto_rules m m.rules s w = .ok (.Fired next)) :
+    __kayo_fn_run_machine_loop_fuel (k + 1) m 0 tr s w =
+      .ok (.error __kayo_fn_incomplete_fuel_exhausted) := by
   rw [run_machine_loop_succ]
+  simp only [__kayo_body_run_machine_loop, ht, hf, KayoProg.run_bind, KayoProg.run_kLift,
+    KayoBody.lift, KayoProg.run_lift, Bool.false_eq_true, ↓reduceIte]
   rfl
 
 def AlwaysFires (m : CoreMachine) (w : World) : Prop :=
@@ -1190,9 +1225,11 @@ theorem machine_firing_step (m : CoreMachine) (w : World) (fires : AlwaysFires m
 theorem machine_limit_exact (m : CoreMachine) (w : World) (fires : AlwaysFires m w)
     (n : Nat) (tr : List CoreStep) (s : CoreStep) :
     __kayo_fn_run_machine_loop_fuel (n + 1) m (Int.ofNat n) tr s w =
-      .ok (.error "machine-step-limit") := by
+      .ok (.error __kayo_fn_incomplete_fuel_exhausted) := by
   induction n generalizing tr s with
-  | zero => exact machine_zero_counter 0 m tr s w
+  | zero =>
+    obtain ⟨ht, next, hf⟩ := fires s
+    exact machine_zero_counter 0 m tr s w ht hf
   | succ n ih =>
     obtain ⟨next, h⟩ := machine_firing_step m w fires n (n + 1) tr s
     exact h.trans (ih _ _)
@@ -1205,4 +1242,4 @@ theorem machine_limit_one_short (m : CoreMachine) (w : World) (fires : AlwaysFir
   | succ n ih =>
     obtain ⟨next, h⟩ := machine_firing_step m w fires n n tr s
     exact h.trans (ih _ _)
-"#;
+";

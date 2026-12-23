@@ -10,6 +10,7 @@ description = "Pure, Z3-free, hook-free kayo-lang frontend, sealed Core-IR, CST/
 [dependencies]
 annotate-snippets = { workspace = true }
 blake3 = { workspace = true }
+kayo-budget = { workspace = true }
 kayo-cas-core = { workspace = true }
 kayo-native-rt = { workspace = true }
 kayo-par = { workspace = true }

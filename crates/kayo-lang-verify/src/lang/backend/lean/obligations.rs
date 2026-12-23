@@ -114,10 +114,11 @@ impl Inputs {
             .join(", ");
 
         let init = if any_init_event {
+            let owner = m.state_enum(&core.machines);
             let init_st = m
                 .states
                 .first()
-                .map_or_else(|| "()".to_owned(), |s| format!("{machine}State.{}", s.name));
+                .map_or_else(|| "()".to_owned(), |s| format!("{owner}State.{}", s.name));
             let ev_ty = m.emits.clone().unwrap_or(TypeExpr::Unit);
             let ev0 = self.add(&TypeExpr::Option(Box::new(ev_ty)));
             format!("[{{ tapes := {{ {fields} }}, state := {init_st}, event := {ev0} }}]")
@@ -162,7 +163,7 @@ impl Inputs {
                 .map(|(_, t)| self.add(t))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let rn = format!("{}_{idx}", lean_ident(&r.name));
+            let rn = format!("{}_{idx}", r.name);
             let label = if args.is_empty() {
                 format!(".input_{rn}")
             } else {
@@ -191,7 +192,7 @@ impl Inputs {
 }
 
 fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -> String {
-    let n = lean_ident(&law.name);
+    let n = &law.name;
     let call = format!("__kayo_law_{n} __KayoHooks.empty");
     let mut inputs = Inputs::default();
     let body = match &law.body {
@@ -412,7 +413,7 @@ fn generators(core: &CoreProgram, mut needed: BTreeSet<String>) -> String {
 #[doc(hidden)]
 #[must_use]
 pub fn statement(_core: &CoreProgram, law: &LawDecl) -> String {
-    let name = lean_ident(&law.name);
+    let name = &law.name;
     format!("def {name}_stmt : Prop := KayoSpec.law_{name}")
 }
 
@@ -424,7 +425,7 @@ fn statements(core: &CoreProgram, report: &ProveReport) -> String {
         if entry.status != LawProofStatus::Unknown {
             continue;
         }
-        let n = lean_ident(&law.name);
+        let n = &law.name;
         let label = lean_str_lit(&law.name);
         let stmt = statement(core, law);
         let pred = predicate(core, law, &mut needed);
@@ -478,7 +479,7 @@ fn obligations_cache_key(
     plausible_dir: &Path,
 ) -> Result<String, LangError> {
     let mut h = blake3::Hasher::new();
-    kayo_cas_core::update_len_prefixed(&mut h, b"kayo-obligations-v2");
+    kayo_cas_core::update_len_prefixed(&mut h, b"kayo-obligations-v3");
     kayo_cas_core::update_len_prefixed(&mut h, super::TOOLCHAIN.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut h, core.semantic_digest.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut h, &(expected.len() as u64).to_le_bytes());
@@ -496,6 +497,34 @@ fn obligations_cache_key(
     Ok(h.finalize().to_hex().to_string())
 }
 
+/// Library paths substituted into a templated package, paired with their placeholders.
+fn library_slots(prelude: &Path, plausible: &Path) -> [(String, &'static str); 2] {
+    [
+        (prelude.to_string_lossy().into_owned(), super::audit::PRELUDE_SLOT),
+        (plausible.to_string_lossy().into_owned(), super::audit::PLAUSIBLE_SLOT),
+    ]
+}
+
+/// The package with every placeholder in `lakefile.lean` replaced by its checkout path.
+fn instantiate(
+    mut package: super::BackendOutput,
+    prelude: &Path,
+    plausible: &Path,
+) -> super::BackendOutput {
+    for file in &mut package.files {
+        if file.path == "lakefile.lean" {
+            for (path, slot) in library_slots(prelude, plausible) {
+                file.contents = file
+                    .contents
+                    .replace(&lean_str_lit(slot), &lean_str_lit(&path));
+            }
+        }
+    }
+    package
+}
+
+/// The obligations package with its `lakefile.lean` templated over `{{KAYO_PRELUDE}}` and
+/// `{{KAYO_PLAUSIBLE}}`; [`instantiate`] substitutes the checkout paths at materialisation.
 fn build_package(
     core: &CoreProgram,
     report: &ProveReport,
@@ -510,7 +539,7 @@ fn build_package(
         .join("kayo-plausible")
         .canonicalize()
         .map_err(|e| backend_error(&e))?;
-    let path = lean_str_lit(&plausible.to_string_lossy());
+    let path = lean_str_lit(super::audit::PLAUSIBLE_SLOT);
     if core.smt.laws.len() != report.laws.len()
         || core
             .laws
@@ -523,8 +552,12 @@ fn build_package(
     // Proved and refuted laws may still be executable dependencies of pending checks.
     let world = core.with_tests(Vec::new())?;
     let mut package = LeanBackend::emit_modular(&world, &prelude)?;
+    let prelude_lit = lean_str_lit(&prelude.to_string_lossy());
     for file in &mut package.files {
         if file.path == "lakefile.lean" {
+            file.contents = file
+                .contents
+                .replace(&prelude_lit, &lean_str_lit(super::audit::PRELUDE_SLOT));
             let _ = writeln!(
                 file.contents,
                 r"
@@ -552,8 +585,8 @@ require «kayo-plausible» from {path}
 /// # Errors
 /// Returns generation or filesystem errors.
 pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(), LangError> {
-    let (package, _, _) = build_package(core, report)?;
-    LeanBackend::write_project(package, dir)?;
+    let (package, prelude, plausible) = build_package(core, report)?;
+    LeanBackend::write_project(instantiate(package, &prelude, &plausible), dir)?;
     Ok(())
 }
 
@@ -667,6 +700,7 @@ pub fn run_cached(
         .collect();
     let (package, prelude, plausible) = build_package(core, report)?;
     let key = obligations_cache_key(core, &expected, &package.files, &prelude, &plausible)?;
+    let package = instantiate(package, &prelude, &plausible);
     cached_checks(cache, &key, &expected, || run_package(package, &key, &expected))
 }
 
@@ -943,6 +977,55 @@ mod tests {
         ]);
         assert!(is_cacheable(&both, &expected));
         assert!(!is_cacheable(&both, &["a"]));
+    }
+
+    #[test]
+    fn obligations_key_is_independent_of_the_checkout_location()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+
+        let core = crate::lang::elaborate_spec("law identity: forall n: Int. n == n;")?;
+        let template = format!(
+            "require «kayo-prelude» from {}\nrequire «kayo-plausible» from {}\n",
+            lean_str_lit(super::super::audit::PRELUDE_SLOT),
+            lean_str_lit(super::super::audit::PLAUSIBLE_SLOT)
+        );
+        let files = [EmittedFile {
+            path: "lakefile.lean".into(),
+            contents: template.clone(),
+        }];
+        let mut keys = Vec::new();
+        for checkout in ["a", "elsewhere/b"] {
+            let tmp = tempfile::tempdir()?;
+            let base = tmp.path().join(checkout);
+            let prelude = base.join("kayo-prelude");
+            let plausible = base.join("kayo-plausible");
+            let helper = base.join("helper");
+            for dir in [&prelude, &plausible, &helper] {
+                fs::create_dir_all(dir)?;
+                fs::write(dir.join("Proof.lean"), "def n := 0")?;
+            }
+            fs::write(
+                plausible.join("lakefile.toml"),
+                "[[require]]\nname='helper'\npath='../helper'",
+            )?;
+            let (prelude, plausible) = (prelude.canonicalize()?, plausible.canonicalize()?);
+            keys.push(obligations_cache_key(&core, &["identity"], &files, &prelude, &plausible)?);
+
+            let package = instantiate(
+                crate::lang::backend::BackendOutput {
+                    files: files.to_vec(),
+                },
+                &prelude,
+                &plausible,
+            );
+            let lakefile = &package.files[0].contents;
+            assert!(lakefile.contains(&lean_str_lit(&prelude.to_string_lossy())), "{lakefile}");
+            assert!(lakefile.contains(&lean_str_lit(&plausible.to_string_lossy())), "{lakefile}");
+            assert!(!lakefile.contains("{{KAYO_"), "{lakefile}");
+        }
+        assert_eq!(keys[0], keys[1]);
+        Ok(())
     }
 
     #[test]

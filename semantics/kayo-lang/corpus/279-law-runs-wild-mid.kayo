@@ -1,0 +1,21 @@
+// 279: A `runs` law with a wildcard middle is checked, not passed vacuously.
+machine Cnt {
+    tapes {
+        n: U8,
+    }
+
+    rule tick {
+        n: v => v + 1,
+    } where {
+        requires v < 3;
+    }
+}
+
+law never_moves:
+    forall [first, .., last] in Cnt::runs.
+        last.tapes.n == first.tapes.n;
+
+test law_runs_wild_mid {
+    let t = Cnt::run({ n: 0 });
+    assert(never_moves(t))
+}

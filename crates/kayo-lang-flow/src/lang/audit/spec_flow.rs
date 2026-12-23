@@ -37,6 +37,9 @@ use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::hillclimb::{MutationKillReport, mutate_program};
 use crate::lang::project::KayoManifest;
 use crate::lang::prove::z3_available;
+use kayo_verify::{
+    Evidence, NotRunCause, ObligationLedger, Requirement, SealedLedger, ToolErrorKind, VerdictKind,
+};
 
 fn record_refusal(
     outcome: &str,
@@ -114,11 +117,28 @@ pub(super) fn run_kayo_corpus_audit(
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut fired_rule_names: BTreeSet<String> = BTreeSet::new();
 
+    // Every corpus file that `compiler_cases` does not pin is a hard obligation declared before
+    // any case runs; a file that never produces a graded row seals as `ToolError(Unrecorded)`.
+    let pinned_files =
+        super::compiler_cases::pinned_files(target, &flow_meta.audit.compiler_cases);
+    let is_pinned = |path: &Path| {
+        pinned_files.contains(&super::compiler_cases::canonical_or_joined(path))
+    };
+    let mut case_ledger: ObligationLedger<VerdictKind> = ObligationLedger::new();
+    let mut ledger_misuse = Vec::new();
+    for (id, abs_path, _) in &raw_cases {
+        if !is_pinned(abs_path.as_path()) && !case_ledger.declare(id.clone()) {
+            ledger_misuse.push(format!("Corpus case id `{id}` is declared more than once"));
+        }
+    }
+
     let mut case_entries = Vec::with_capacity(raw_cases.len());
     let mut corpus_rich = crate::lang::coverage::RichCaseCoverage::default();
     let mut corpus_per_case_rich: BTreeMap<String, crate::lang::coverage::RichCaseCoverage> =
         BTreeMap::new();
     for (id, abs_path, src) in &raw_cases {
+        let entries_start = case_entries.len();
+        let mut load_failure: Option<ToolErrorKind> = None;
         let loaded = crate::lang::load_program_with_imports(abs_path);
         let killed_start = mutations.killed_tags.len();
         let survived_start = mutations.survived.len();
@@ -215,13 +235,26 @@ pub(super) fn run_kayo_corpus_audit(
                 (Some(core), outcomes)
             }
             Err(e) => {
-                let refusal = lang_error_to_outcome(e);
-                if entry.extension().is_none_or(|ext| ext != "toml") {
-                    if let CanonicalOutcome::Refused { code, .. } = refusal {
+                if is_pinned(abs_path.as_path()) {
+                    if let CanonicalOutcome::Refused { code, .. } = lang_error_to_outcome(e) {
                         static_refusals.entry(code).or_default().push(id.clone());
                     }
                     continue;
                 }
+                if matches!(e, LangError::Refusal { .. })
+                    && entry.extension().is_none_or(|ext| ext != "toml")
+                {
+                    if let CanonicalOutcome::Refused { code, .. } = lang_error_to_outcome(e) {
+                        static_refusals.entry(code).or_default().push(id.clone());
+                    }
+                    if case_ledger.is_declared(id) {
+                        let _ = case_ledger
+                            .record(id, Evidence::NotRun(NotRunCause::UnsupportedByLeg));
+                    }
+                    continue;
+                }
+                load_failure = load_error_kind(&e);
+                let refusal = lang_error_to_outcome(e);
                 no_tests = false;
                 let row = legs
                     .iter()
@@ -391,6 +424,12 @@ pub(super) fn run_kayo_corpus_audit(
                 source: src.clone(),
             });
         }
+        if case_ledger.is_declared(id) {
+            let evidence = case_evidence(load_failure, &case_entries[entries_start..]);
+            if let Err(err) = case_ledger.record(id, evidence) {
+                ledger_misuse.push(format!("Corpus case ledger: {err}"));
+            }
+        }
     }
 
     let projection_label = format_projection_label(flow_meta, "CanonicalOutput");
@@ -482,7 +521,7 @@ pub(super) fn run_kayo_corpus_audit(
         cache,
     );
     clock.record(|t| &mut t.proofs_ms);
-    Ok(finalize_audit_report(
+    let mut report = finalize_audit_report(
         title,
         target_rel,
         rel_display(ledger_path, repo_root),
@@ -501,7 +540,77 @@ pub(super) fn run_kayo_corpus_audit(
         properties,
         properties_checked,
         proofs,
-    ))
+    );
+    apply_corpus_ledger(&mut report, &case_ledger.seal(), ledger_misuse);
+    Ok(report)
+}
+
+/// Classifies a corpus load failure: a checker refusal is a graded outcome (`None`), every other
+/// error is a tool error of the matching kind.
+fn load_error_kind(err: &LangError) -> Option<ToolErrorKind> {
+    match err {
+        LangError::Refusal { .. } => None,
+        LangError::Parse { .. } => Some(ToolErrorKind::Parse(err.to_string())),
+        LangError::Io { .. } => Some(ToolErrorKind::Io(err.to_string())),
+        LangError::Backend { .. } => Some(ToolErrorKind::Crash(err.to_string())),
+    }
+}
+
+/// Evidence for one declared corpus case from its load failure and the rows it produced.
+///
+/// A load failure is a tool error even though its row is reported; a loaded file without tests
+/// is outside every leg's domain; otherwise the case holds only when every row holds.
+fn case_evidence(
+    load_failure: Option<ToolErrorKind>,
+    rows: &[CaseAuditEntry],
+) -> Evidence<VerdictKind> {
+    if let Some(kind) = load_failure {
+        return Evidence::ToolError(kind);
+    }
+    if rows.is_empty() {
+        return Evidence::NotRun(NotRunCause::UnsupportedByLeg);
+    }
+    Evidence::Ran(if rows.iter().all(|row| row.parity_ok) {
+        VerdictKind::Pass
+    } else {
+        VerdictKind::Fail
+    })
+}
+
+/// Turns every declared corpus case without a graded row, and every ledger misuse, into a
+/// soundness and gate failure. A `Ran` case is already graded by the case tally.
+fn apply_corpus_ledger(
+    report: &mut AuditReport,
+    sealed: &SealedLedger<VerdictKind>,
+    misuse: Vec<String>,
+) {
+    let failures = corpus_ledger_failures(sealed, misuse);
+    if failures.is_empty() {
+        return;
+    }
+    report.soundness_ok = false;
+    report.gate_ok = false;
+    report.soundness_failures.extend(failures.iter().cloned());
+    report.gate_failures.extend(failures);
+}
+
+fn corpus_ledger_failures(sealed: &SealedLedger<VerdictKind>, misuse: Vec<String>) -> Vec<String> {
+    let mut failures = misuse;
+    for (id, entry) in sealed.iter() {
+        if entry.requirement != Requirement::Hard || entry.evidence.verdict().satisfies_gate() {
+            continue;
+        }
+        match &entry.evidence {
+            Evidence::ToolError(kind) => {
+                failures.push(format!("Corpus case `{id}` has no graded result: {kind}"));
+            }
+            Evidence::NotRun(cause) => {
+                failures.push(format!("Corpus case `{id}` was not run: {cause}"));
+            }
+            Evidence::Ran(_) => {}
+        }
+    }
+    failures
 }
 
 struct PreparedDriver<'a> {
@@ -1587,7 +1696,7 @@ fn collect_fmt_pattern_hits(
     }
     let any_include_spec = flow_meta.fmt_pattern.iter().any(|p| p.include_spec);
     let spec_sources = if any_include_spec {
-        spec_kayo_sources(spec_root)
+        spec_kayo_sources(spec_root)?
     } else {
         Vec::new()
     };
@@ -1706,30 +1815,44 @@ fn prune_unreachable_rule_windows(
 }
 
 /// Non-empty `.kayo` files directly under `spec_root`, sorted by path and labelled `spec:<name>`.
-fn spec_kayo_sources(spec_root: &Path) -> Vec<(String, String)> {
-    let mut spec_sources: Vec<(String, String)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(spec_root) {
-        let mut files: Vec<std::path::PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("kayo"))
-            .collect();
-        files.sort();
-        for file in files {
-            if let Ok(src) = std::fs::read_to_string(&file)
-                && !src.trim().is_empty()
-            {
-                let label = format!(
-                    "spec:{}",
-                    file.file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("spec.kayo")
-                );
-                spec_sources.push((label, src));
-            }
+fn spec_kayo_sources(spec_root: &Path) -> Result<Vec<(String, String)>, LangError> {
+    Ok(read_spec_kayo_files(spec_root)?
+        .into_iter()
+        .filter(|(_, src)| !src.trim().is_empty())
+        .map(|(file, src)| {
+            let label = format!(
+                "spec:{}",
+                file.file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("spec.kayo")
+            );
+            (label, src)
+        })
+        .collect())
+}
+
+/// Every `.kayo` file directly under `spec_root` with its contents, sorted by path. Any
+/// directory, entry, or read error is returned instead of shrinking the set.
+fn read_spec_kayo_files(spec_root: &Path) -> Result<Vec<(std::path::PathBuf, String)>, LangError> {
+    let io_err = |path: &Path, err: std::io::Error| LangError::Io {
+        context: format!("reading [spec] source `{}`", path.display()),
+        detail: err.to_string(),
+    };
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(spec_root).map_err(|e| io_err(spec_root, e))? {
+        let path = entry.map_err(|e| io_err(spec_root, e))?.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("kayo") {
+            files.push(path);
         }
     }
-    spec_sources
+    files.sort();
+    files
+        .into_iter()
+        .map(|file| {
+            let src = std::fs::read_to_string(&file).map_err(|e| io_err(&file, e))?;
+            Ok((file, src))
+        })
+        .collect()
 }
 
 /// Inputs shared by the report-level axes of a spec-driven audit.
@@ -3021,27 +3144,36 @@ fn audit_core_transforms(
             body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
         },
     );
-    let with_w2 = base_core
-        .with_tests(tests_w2)
-        .unwrap_or_else(|_| base_core.clone());
-    if with_w2.digest_table() == base_table {
-        passed += 1;
-    } else {
-        failures.push(
+    match base_core.with_tests(tests_w2) {
+        Ok(with_w2) if crate::lang::core_hash::compute_digest_table(&with_w2) == base_table => {
+            passed += 1;
+        }
+        Ok(_) => failures.push(
             "world2-isolation: inserting a World-2 test changed World-1 digests".to_owned(),
-        );
+        ),
+        Err(err) => failures.push(format!(
+            "world2-isolation: inserting a World-2 test was rejected: {err}"
+        )),
     }
 
     // 3. Reversing top-level `fns` order leaves every DefDigest and world1_digest invariant.
-    let reversed = base_core
-        .try_reseal(|draft| draft.fns.reverse())
-        .unwrap_or_else(|_| base_core.clone());
-    if reversed.digest_table() == base_table {
-        passed += 1;
+    // With fewer than two fns the reversal is the identity and proves nothing.
+    if base_core.fns.len() < 2 {
+        total -= 1;
     } else {
-        failures.push(
-            "decl-order-invariance: reordering CoreProgram::fns changed digests".to_owned(),
-        );
+        match base_core.try_reseal(|draft| draft.fns.reverse()) {
+            Ok(reversed)
+                if crate::lang::core_hash::compute_digest_table(&reversed) == base_table =>
+            {
+                passed += 1;
+            }
+            Ok(_) => failures.push(
+                "decl-order-invariance: reordering CoreProgram::fns changed digests".to_owned(),
+            ),
+            Err(err) => failures.push(format!(
+                "decl-order-invariance: resealing reordered CoreProgram::fns failed: {err}"
+            )),
+        }
     }
 
     // 4. Appending an isolated function has zero blast-radius leak onto pre-existing defs.
@@ -3058,50 +3190,53 @@ fn audit_core_transforms(
                 ret_ty: crate::lang::core_ir::TypeExpr::Unit,
                 body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
             });
-        })
-        .unwrap_or_else(|_| base_core.clone());
-    let report =
-        crate::lang::transform::measure_blast_radius(&base_table, &appended.digest_table());
-    if report.unchanged.len() == base_table.defs.len() {
-        passed += 1;
-    } else {
-        failures.push(format!(
-            "blast-radius-leak: appending an isolated fn perturbed {} pre-existing defs",
-            base_table.defs.len().saturating_sub(report.unchanged.len())
-        ));
+        });
+    match appended {
+        Ok(appended) => {
+            let report = crate::lang::transform::measure_blast_radius(
+                &base_table,
+                &crate::lang::core_hash::compute_digest_table(&appended),
+            );
+            if report.unchanged.len() == base_table.defs.len() {
+                passed += 1;
+            } else {
+                failures.push(format!(
+                    "blast-radius-leak: appending an isolated fn perturbed {} pre-existing defs",
+                    base_table.defs.len().saturating_sub(report.unchanged.len())
+                ));
+            }
+        }
+        Err(err) => failures.push(format!(
+            "blast-radius-leak: resealing with an appended isolated fn failed: {err}"
+        )),
     }
 
     // 5..7. Source-level whitespace, comment & `kayo fmt` invariance checks over `[spec]` files.
-    let mut spec_kayo_files = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(spec_root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("kayo") {
-                spec_kayo_files.push(path);
-            }
+    let spec_kayo_files = match read_spec_kayo_files(spec_root) {
+        Ok(files) => files,
+        Err(err) => {
+            total += 1;
+            failures.push(format!("spec-source-read: {err}"));
+            Vec::new()
         }
-    }
-    spec_kayo_files.sort();
+    };
     if !spec_kayo_files.is_empty() {
         // 5. `prepend_comment` leaves `canon_surface` bit-for-bit invariant.
         total += 1;
         let mut comment_inv_ok = true;
-        for file in &spec_kayo_files {
-            if let Ok(src) = std::fs::read_to_string(file) {
-                let commented =
-                    crate::lang::transform::prepend_comment(&src, "ca-transform-probe");
-                match (
-                    crate::lang::hash::canon_surface_source(&src),
-                    crate::lang::hash::canon_surface_source(&commented),
-                ) {
-                    (Ok(a), Ok(b)) if a == b => {}
-                    _ => {
-                        comment_inv_ok = false;
-                        failures.push(format!(
-                            "comment-invariance: prepending a comment altered canon_surface of `{}`",
-                            file.display()
-                        ));
-                    }
+        for (file, src) in &spec_kayo_files {
+            let commented = crate::lang::transform::prepend_comment(src, "ca-transform-probe");
+            match (
+                crate::lang::hash::canon_surface_source(src),
+                crate::lang::hash::canon_surface_source(&commented),
+            ) {
+                (Ok(a), Ok(b)) if a == b => {}
+                _ => {
+                    comment_inv_ok = false;
+                    failures.push(format!(
+                        "comment-invariance: prepending a comment altered canon_surface of `{}`",
+                        file.display()
+                    ));
                 }
             }
         }
@@ -3113,24 +3248,22 @@ fn audit_core_transforms(
         // point when `[hillclimb] require_fmt = true`).
         total += 1;
         let mut fmt_spec_ok = true;
-        for file in &spec_kayo_files {
-            if let Ok(src) = std::fs::read_to_string(file) {
-                match crate::lang::fmt::format_source_with_lints(&src) {
-                    Ok(det) if !require_fmt_fixed_point || det.unchanged => {}
-                    Ok(_) => {
-                        fmt_spec_ok = false;
-                        failures.push(format!(
-                            "spec-fmt-fixed-point: `{}` is not formatted canonically (run `kayo fmt`)",
-                            file.display()
-                        ));
-                    }
-                    Err(err) => {
-                        fmt_spec_ok = false;
-                        failures.push(format!(
-                            "spec-fmt-invariant: `{}` failed CST formatter oracle: {err}",
-                            file.display()
-                        ));
-                    }
+        for (file, src) in &spec_kayo_files {
+            match crate::lang::fmt::format_source_with_lints(src) {
+                Ok(det) if !require_fmt_fixed_point || det.unchanged => {}
+                Ok(_) => {
+                    fmt_spec_ok = false;
+                    failures.push(format!(
+                        "spec-fmt-fixed-point: `{}` is not formatted canonically (run `kayo fmt`)",
+                        file.display()
+                    ));
+                }
+                Err(err) => {
+                    fmt_spec_ok = false;
+                    failures.push(format!(
+                        "spec-fmt-invariant: `{}` failed CST formatter oracle: {err}",
+                        file.display()
+                    ));
                 }
             }
         }
@@ -3144,51 +3277,49 @@ fn audit_core_transforms(
         // same `blake3(fmt(src))` (`FMT-2` Axis 5).
         total += 1;
         let mut ws_meta_ok = true;
-        for file in &spec_kayo_files {
-            if let Ok(src) = std::fs::read_to_string(file) {
-                let perturbed = perturb_safe_whitespace(&src);
-                match (
-                    crate::lang::fmt::format_source(&src),
-                    crate::lang::fmt::format_source(&perturbed),
-                    crate::lang::hash::canon_surface_source(&src),
-                    crate::lang::hash::canon_surface_source(&perturbed),
-                ) {
-                    (Ok(fa), Ok(fb), Ok(ha), Ok(hb)) if fa == fb && ha == hb => {}
-                    (Ok(fa), Ok(fb), _, _) if fa != fb => {
-                        ws_meta_ok = false;
-                        failures.push(format!(
-                            "whitespace-convergence: perturbed spec `{}` did not converge to identical formatted bytes",
-                            file.display()
-                        ));
-                    }
-                    _ => {
-                        ws_meta_ok = false;
-                        failures.push(format!(
-                            "whitespace-invariance: perturbed spec `{}` drifted in canon_surface or parse",
-                            file.display()
-                        ));
-                    }
-                }
-                let commented = format!("// kayo-perturb-comment\n{src}");
-                if let (Ok(ha), Ok(hc), Ok(fc)) = (
-                    crate::lang::hash::canon_surface_source(&src),
-                    crate::lang::hash::canon_surface_source(&commented),
-                    crate::lang::fmt::format_source(&commented),
-                ) {
-                    if ha != hc || !fc.contains("// kayo-perturb-comment") {
-                        ws_meta_ok = false;
-                        failures.push(format!(
-                            "comment-perturbation: `{}` drifted under leading comment injection",
-                            file.display()
-                        ));
-                    }
-                } else {
+        for (file, src) in &spec_kayo_files {
+            let perturbed = perturb_safe_whitespace(src);
+            match (
+                crate::lang::fmt::format_source(src),
+                crate::lang::fmt::format_source(&perturbed),
+                crate::lang::hash::canon_surface_source(src),
+                crate::lang::hash::canon_surface_source(&perturbed),
+            ) {
+                (Ok(fa), Ok(fb), Ok(ha), Ok(hb)) if fa == fb && ha == hb => {}
+                (Ok(fa), Ok(fb), _, _) if fa != fb => {
                     ws_meta_ok = false;
                     failures.push(format!(
-                        "comment-perturbation: `{}` failed parse/fmt under comment injection",
+                        "whitespace-convergence: perturbed spec `{}` did not converge to identical formatted bytes",
                         file.display()
                     ));
                 }
+                _ => {
+                    ws_meta_ok = false;
+                    failures.push(format!(
+                        "whitespace-invariance: perturbed spec `{}` drifted in canon_surface or parse",
+                        file.display()
+                    ));
+                }
+            }
+            let commented = format!("// kayo-perturb-comment\n{src}");
+            if let (Ok(ha), Ok(hc), Ok(fc)) = (
+                crate::lang::hash::canon_surface_source(src),
+                crate::lang::hash::canon_surface_source(&commented),
+                crate::lang::fmt::format_source(&commented),
+            ) {
+                if ha != hc || !fc.contains("// kayo-perturb-comment") {
+                    ws_meta_ok = false;
+                    failures.push(format!(
+                        "comment-perturbation: `{}` drifted under leading comment injection",
+                        file.display()
+                    ));
+                }
+            } else {
+                ws_meta_ok = false;
+                failures.push(format!(
+                    "comment-perturbation: `{}` failed parse/fmt under comment injection",
+                    file.display()
+                ));
             }
         }
         for (cid, src) in valid_corpus_sources {
@@ -3252,22 +3383,19 @@ fn audit_core_transforms(
         // `format_range`) invariants (`FMT-16`, zero checked-in CRLF files in git).
         total += 1;
         let mut cleanup_crlf_ok = true;
-        for file in &spec_kayo_files {
-            if let Ok(src) = std::fs::read_to_string(file) {
-                let crlf = crate::lang::fmt::synthesize_crlf(&src);
-                match (
-                    crate::lang::fmt::format_source(&src),
-                    crate::lang::fmt::format_source(&crlf),
-                ) {
-                    (Ok(lf_out), Ok(crlf_out))
-                        if lf_out == crlf_out && !crlf_out.contains('\r') => {}
-                    _ => {
-                        cleanup_crlf_ok = false;
-                        failures.push(format!(
-                            "crlf-invariance: `{}` diverged between LF and synthesized CRLF",
-                            file.display()
-                        ));
-                    }
+        for (file, src) in &spec_kayo_files {
+            let crlf = crate::lang::fmt::synthesize_crlf(src);
+            match (
+                crate::lang::fmt::format_source(src),
+                crate::lang::fmt::format_source(&crlf),
+            ) {
+                (Ok(lf_out), Ok(crlf_out)) if lf_out == crlf_out && !crlf_out.contains('\r') => {}
+                _ => {
+                    cleanup_crlf_ok = false;
+                    failures.push(format!(
+                        "crlf-invariance: `{}` diverged between LF and synthesized CRLF",
+                        file.display()
+                    ));
                 }
             }
         }
@@ -3328,10 +3456,8 @@ fn audit_core_transforms(
                 );
             }
             let mut parity_sources: Vec<(String, String)> = Vec::new();
-            for file in &spec_kayo_files {
-                if let Ok(src) = std::fs::read_to_string(file) {
-                    parity_sources.push((file.display().to_string(), src));
-                }
+            for (file, src) in &spec_kayo_files {
+                parity_sources.push((file.display().to_string(), src.clone()));
             }
             for (cid, src) in valid_corpus_sources {
                 parity_sources.push((cid.clone(), src.clone()));
@@ -3951,6 +4077,33 @@ fn self_test_batches(
     .collect()
 }
 
+/// Whether `outcome` is a passing self-test result.
+///
+/// Self-tests may finish with any observation (`unit` after `assert`, or a canonical tuple), so
+/// `bool(false)` is the only finished value that states a failure.
+fn self_test_passes(outcome: &CanonicalOutcome) -> bool {
+    matches!(outcome, CanonicalOutcome::Finished { value } if value != "bool(false)")
+}
+
+/// Judges one self-test leg: agreement with `reference` holds only for a passing outcome.
+fn judge_self_test(
+    leg: CompareLeg,
+    reference: &CanonicalOutcome,
+    actual: &CanonicalOutcome,
+) -> LegVerdict {
+    match judge_leg(leg, reference, actual) {
+        LegVerdict::Agree | LegVerdict::StaticRefusalAgree if !self_test_passes(actual) => {
+            LegVerdict::Disagree {
+                expected: CanonicalOutcome::Finished {
+                    value: "bool(true)".to_owned(),
+                },
+                actual: actual.clone(),
+            }
+        }
+        verdict => verdict,
+    }
+}
+
 fn spec_self_tests(
     prepared: &PreparedDriver<'_>,
     ledger: &ReviewLedger,
@@ -3982,7 +4135,7 @@ fn spec_self_tests(
                 .iter()
                 .map(|(&leg, batch)| {
                     let out = &batch[idx];
-                    let verdict = judge_leg(leg, reference, out);
+                    let verdict = judge_self_test(leg, reference, out);
                     let output = describe_canonical_outcome(out).1;
                     (
                         leg.as_str().to_owned(),
@@ -4337,7 +4490,116 @@ fn parse_syntax_path_id(id: &str) -> Option<(&str, &str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::super::PhaseClock;
+    use super::super::review::{CaseReviewInfo, CaseReviewStatus};
     use super::*;
+
+    fn graded_row(parity_ok: bool) -> CaseAuditEntry {
+        CaseAuditEntry {
+            id: "c".to_owned(),
+            path: "c.kayo".to_owned(),
+            group_key: "corpus".to_owned(),
+            group_label: "Corpus".to_owned(),
+            description: String::new(),
+            outcome_kind: "finished".to_owned(),
+            outcome_summary: "1".to_owned(),
+            legs: BTreeMap::new(),
+            parity_ok,
+            mutants_killed: Vec::new(),
+            mutants_survived: Vec::new(),
+            rule_hits: BTreeMap::new(),
+            review: CaseReviewInfo {
+                blake3: String::new(),
+                short_hash: String::new(),
+                status: CaseReviewStatus::Approved,
+                approved_commit: None,
+                reviewer: None,
+                reason: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff: None,
+                outcome_drifted: false,
+            },
+            source: String::new(),
+        }
+    }
+
+    #[test]
+    fn corpus_load_errors_are_tool_errors_but_refusals_are_graded() {
+        let span = crate::lang::span::Span::default();
+        assert_eq!(load_error_kind(&LangError::refusal("code", span, "m")), None);
+        let parse = LangError::parse(span, "m");
+        assert!(matches!(load_error_kind(&parse), Some(ToolErrorKind::Parse(_))));
+        let io = LangError::Io {
+            context: "c".to_owned(),
+            detail: "d".to_owned(),
+        };
+        assert!(matches!(load_error_kind(&io), Some(ToolErrorKind::Io(_))));
+        let backend = LangError::Backend {
+            backend: "b",
+            detail: "d".to_owned(),
+        };
+        assert!(matches!(load_error_kind(&backend), Some(ToolErrorKind::Crash(_))));
+    }
+
+    #[test]
+    fn corpus_case_evidence_is_fail_closed() {
+        let failure = Some(ToolErrorKind::Parse("bad".to_owned()));
+        assert_eq!(
+            case_evidence(failure, &[graded_row(true)]).verdict(),
+            VerdictKind::ToolError
+        );
+        assert_eq!(case_evidence(None, &[]).verdict(), VerdictKind::Waived);
+        assert_eq!(
+            case_evidence(None, &[graded_row(true), graded_row(true)]).verdict(),
+            VerdictKind::Pass
+        );
+        assert_eq!(
+            case_evidence(None, &[graded_row(true), graded_row(false)]).verdict(),
+            VerdictKind::Fail
+        );
+    }
+
+    #[test]
+    fn unrecorded_and_errored_corpus_cases_fail_the_gate() {
+        let mut ledger: ObligationLedger<VerdictKind> = ObligationLedger::new();
+        for id in ["ok", "bad-parse", "silent", "failing"] {
+            assert!(ledger.declare(id));
+        }
+        ledger.record("ok", Evidence::Ran(VerdictKind::Pass)).expect("record");
+        ledger
+            .record("bad-parse", Evidence::ToolError(ToolErrorKind::Parse("x".to_owned())))
+            .expect("record");
+        ledger.record("failing", Evidence::Ran(VerdictKind::Fail)).expect("record");
+        let failures = corpus_ledger_failures(&ledger.seal(), vec!["misuse".to_owned()]);
+        assert_eq!(failures.len(), 3, "{failures:?}");
+        assert_eq!(failures[0], "misuse");
+        assert!(failures.iter().any(|f| f.contains("`bad-parse`")));
+        assert!(failures.iter().any(|f| f.contains("`silent`")));
+        assert!(!failures.iter().any(|f| f.contains("`ok`") || f.contains("`failing`")));
+    }
+
+    #[test]
+    fn spec_sources_propagate_read_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing");
+        assert!(matches!(
+            read_spec_kayo_files(&missing),
+            Err(LangError::Io { .. })
+        ));
+        assert!(spec_kayo_sources(&missing).is_err());
+        std::fs::write(dir.path().join("a.kayo"), "test t { 1 }").expect("write");
+        std::fs::write(dir.path().join("empty.kayo"), "  ").expect("write");
+        std::fs::write(dir.path().join("notes.txt"), "x").expect("write");
+        std::fs::create_dir(dir.path().join("dir.kayo")).expect("mkdir");
+        assert!(
+            read_spec_kayo_files(dir.path()).is_err(),
+            "an unreadable `.kayo` entry must not be skipped"
+        );
+        std::fs::remove_dir(dir.path().join("dir.kayo")).expect("rmdir");
+        let sources = spec_kayo_sources(dir.path()).expect("sources");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].0, "spec:a.kayo");
+    }
 
     #[test]
     fn refusal_obligations_use_clean_codes_for_both_phases() {
@@ -4443,6 +4705,124 @@ refusals=["code"]"#,
             (disabled.hits.load(Relaxed), disabled.misses.load(Relaxed)),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn self_test_verdict_requires_a_passing_outcome() {
+        let finished = |value: &str| CanonicalOutcome::Finished {
+            value: value.to_owned(),
+        };
+        let refused = |phase| CanonicalOutcome::Refused {
+            code: "assertion-failed".to_owned(),
+            phase,
+        };
+        let same = |out: &CanonicalOutcome| judge_self_test(CompareLeg::Native, out, out);
+        for value in ["bool(true)", "unit", "int(0)", "tuple(bool(false), unit)"] {
+            assert_eq!(same(&finished(value)), LegVerdict::Agree, "{value}");
+        }
+        for out in [
+            finished("bool(false)"),
+            refused(RefusalPhase::Runtime),
+            refused(RefusalPhase::Static),
+        ] {
+            let verdict = same(&out);
+            assert!(
+                matches!(&verdict, LegVerdict::Disagree { actual, .. } if *actual == out),
+                "{verdict:?}"
+            );
+        }
+        let incomplete = CanonicalOutcome::Incomplete {
+            reason: "fuel-exhausted:1".to_owned(),
+        };
+        assert!(matches!(
+            same(&incomplete),
+            LegVerdict::Incomplete { .. }
+        ));
+        assert!(matches!(
+            judge_self_test(
+                CompareLeg::Native,
+                &finished("bool(false)"),
+                &finished("bool(true)")
+            ),
+            LegVerdict::Disagree { .. }
+        ));
+    }
+
+    #[test]
+    fn failing_self_tests_fail_the_gate_when_every_leg_agrees() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit = |tests: &str| {
+            std::fs::write(
+                dir.path().join("spec.kayo"),
+                format!("fn eval_src(s: Str) -> Int {{ 1 }}\n{tests}\n"),
+            )
+            .expect("write spec");
+            std::fs::write(dir.path().join("a.txt"), "a").expect("write case");
+            std::fs::write(
+                dir.path().join("hillclimb.toml"),
+                r#"
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "a"
+file = "a.txt"
+expect = "ok:int(1)"
+"#,
+            )
+            .expect("write manifest");
+            let opts = AuditOptions {
+                legs: vec![CompareLeg::CoreEval],
+                run_mutations: false,
+                run_prove: false,
+                run_fuzz: false,
+                ..AuditOptions::default()
+            };
+            super::super::run_audit(&dir.path().join("hillclimb.toml"), &opts).expect("audit")
+        };
+
+        let good = audit("test holds { 1 == 1 }\ntest asserts { assert(1 == 1) }");
+        assert!(good.soundness_ok, "{:?}", good.soundness_failures);
+
+        let bad = audit("test is_false { 1 == 2 }\ntest asserts { assert(1 == 2); true }");
+        assert!(!bad.soundness_ok && !bad.gate_ok);
+        for id in ["spec::is_false", "spec::asserts"] {
+            let case = bad.cases.iter().find(|c| c.id == id).expect("self-test");
+            assert!(!case.parity_ok, "{id}");
+            for leg in ["core-eval", "native"] {
+                let cell = &case.legs[leg];
+                assert_eq!(cell.status, LegCellStatus::Disagree, "{id} {leg}: {cell:?}");
+                let failure = format!("Self-test `{id}` failed on `{leg}`");
+                assert!(
+                    bad.gate_failures.contains(&failure),
+                    "{:?}",
+                    bad.gate_failures
+                );
+            }
+        }
+        assert_eq!(
+            bad.cases
+                .iter()
+                .find(|c| c.id == "spec::is_false")
+                .expect("self-test")
+                .legs["native"]
+                .output
+                .as_deref(),
+            Some("bool(false)")
+        );
+        let axis = bad
+            .axes
+            .iter()
+            .find(|a| a.key == "spec-self-tests")
+            .expect("self-test axis");
+        assert_eq!(axis.passed, 0, "{axis:?}");
+        assert!(axis.failed >= 4, "{axis:?}");
     }
 
     #[cfg(feature = "wasm-hooks")]

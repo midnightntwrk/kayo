@@ -1,0 +1,9 @@
+#run M #explicit () {
+  o{}(\dv{T{}}("abc"), \dv{T{}}("c"), \dv{N{}}("5"))
+}
+[]
+module M
+  hooked-sort T{} [hook{}("STRING.String")]
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-symbol o{}(T{}, T{}, N{}) : N{} [function{}(), hook{}("STRING.rfind")]
+endmodule []

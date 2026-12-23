@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use kayo_dsl::lang::audit::{AuditOptions, run_audit};
 use kayo_dsl::lang::compare::CompareLeg;
 use kayo_dsl::lang::diagnostics::{
-    DIAGNOSTIC_CATALOG, DiagnosticPhase, lookup_diagnostic, static_refusal_codes,
-    suggest_similar_codes,
+    DIAGNOSTIC_CATALOG, DiagnosticPhase, lookup_diagnostic, lookup_diagnostic_family,
+    static_refusal_codes, suggest_similar_codes,
 };
 use kayo_dsl::lang::{LangError, Span, compile_path, elaborate_spec};
 
@@ -52,8 +52,16 @@ fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
 
     let mut codes = BTreeSet::new();
     for path in files {
-        let text = std::fs::read_to_string(&path)
+        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if fname == "diagnostics.rs" || fname == "tests.rs" || fname.ends_with("_tests.rs") {
+            continue;
+        }
+        let full_text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        let text = full_text
+            .split("\n#[cfg(test)]")
+            .next()
+            .unwrap_or(full_text.as_str());
         let bytes = text.as_bytes();
         let needle = b"LangError::refusal(";
         let mut i = 0;
@@ -113,7 +121,10 @@ fn diagnostic_catalog_is_complete_unique_and_non_empty() {
             "empty how_to_fix for `{}`",
             doc.code
         );
-        assert_eq!(lookup_diagnostic(doc.code), Some(doc));
+        assert_eq!(lookup_diagnostic_family(doc.code), Some(doc));
+        if doc.parameter().is_none() {
+            assert_eq!(lookup_diagnostic(doc.code), Some(doc));
+        }
     }
 
     let emitted = collect_all_emitted_static_refusal_codes();

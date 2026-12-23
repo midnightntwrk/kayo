@@ -34,6 +34,12 @@ Spec/CheckEqns3.lean
 Spec/CheckEqns30.lean
 Spec/CheckEqns31.lean
 Spec/CheckEqns32.lean
+Spec/CheckEqns33.lean
+Spec/CheckEqns34.lean
+Spec/CheckEqns35.lean
+Spec/CheckEqns36.lean
+Spec/CheckEqns37.lean
+Spec/CheckEqns38.lean
 Spec/CheckEqns4.lean
 Spec/CheckEqns5.lean
 Spec/CheckEqns6.lean
@@ -78,6 +84,11 @@ Spec/HelpersEqns3.lean
 Spec/HelpersEqns4.lean
 Spec/HelpersEqns5.lean
 Spec/HelpersEqns6.lean
+Spec/HelpersEqns7.lean
+Spec/Limits.lean
+Spec/LimitsCanon.lean
+Spec/LimitsCmp.lean
+Spec/LimitsDecls.lean
 Spec/LowerToCore.lean
 Spec/LowerToCoreCanon.lean
 Spec/LowerToCoreCmp.lean

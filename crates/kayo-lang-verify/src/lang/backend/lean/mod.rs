@@ -112,20 +112,33 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     let mut planned = types.clone();
     planned.plan_entry_fuel(core, &order);
     let types = &planned;
-    if !types.timeout.is_empty() {
+    let query_needs_err_try = core
+        .queries
+        .iter()
+        .any(|q| matches!(q.ret_ty, TypeExpr::Result(..)) && expr_contains_try(&q.body));
+    let query_needs_opt_try = core
+        .queries
+        .iter()
+        .any(|q| matches!(q.ret_ty, TypeExpr::Option(_)) && expr_contains_try(&q.body));
+    if !types.timeout.is_empty() || query_needs_err_try {
         project.shared.push_str(include_str!("Fuel.lean"));
         project.shared.push_str(functions::FUEL_API);
     }
     let deferred = emit_data_decls_topo(project, core);
     project.flush_shared_types();
     let early_types = !deferred.is_empty();
-    if !core.machines.is_empty() {
+    if !core.machines.is_empty() || query_needs_opt_try {
         project.shared.push_str(include_str!("Rule.lean"));
     }
     emit_lean_tape_groups(&mut project.shared, core);
     if early_types {
         for m in topo_sort_machines(&core.machines) {
-            machine::emit_machine_types(&mut project.shared, m, &core.tape_groups);
+            machine::emit_machine_types(
+                &mut project.shared,
+                m,
+                m.state_enum(&core.machines),
+                &core.tape_groups,
+            );
         }
         let items = data_items(core);
         for (scc, recursive) in deferred {
@@ -741,28 +754,70 @@ fn visit_const_topo<'a>(
     }
 }
 
+fn expr_contains_try(e: &crate::lang::core_ir::Expr) -> bool {
+    if matches!(e, crate::lang::core_ir::Expr::Try(..)) {
+        return true;
+    }
+    let mut found = false;
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        if !found && expr_contains_try(child) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn wrap_query_body(monad: LeanMonad, ret_ty: &TypeExpr, body: String) -> String {
+    let ty = lean_type(ret_ty);
+    match monad {
+        LeanMonad::Res => body,
+        LeanMonad::Opt => format!(
+            "match ({body} : KayoRule {ty}) with | .ok v => .ok v | .propNone => .ok none | .refused c => .refused c | .timeout => .timeout"
+        ),
+        LeanMonad::Err => {
+            let err = if let TypeExpr::Result(_, e) = ret_ty {
+                lean_type(e)
+            } else {
+                "Unit".to_owned()
+            };
+            format!(
+                "(KayoBody.finish ({body} : KayoBody Unit Unit {err} {ty}) Except.error).run (fun _ => .timeout)"
+            )
+        }
+    }
+}
+
 fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &QueryDecl) {
-    let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
+    let monad = if expr_contains_try(&q.body) {
+        match &q.ret_ty {
+            TypeExpr::Option(_) => LeanMonad::Opt,
+            TypeExpr::Result(..) => LeanMonad::Err,
+            _ => LeanMonad::Res,
+        }
+    } else {
+        LeanMonad::Res
+    };
+    let mut ectx = LeanEmitCtx::new(core, types, monad);
     let mut params = vec!["(__kayo_hooks : __KayoHooks)".to_owned()];
     for p in &q.params {
         ectx.locals.insert(p.name.clone(), p.ty.clone());
         params.push(format!("({} : {})", lean_ident(&p.name), lean_type(&p.ty)));
     }
-    let body = ectx.emit_expr(&q.body, Some(&q.ret_ty));
+    let body = wrap_query_body(monad, &q.ret_ty, ectx.emit_expr(&q.body, Some(&q.ret_ty)));
     let _ = writeln!(
         out,
         "def __kayo_query_{} {} : Outcome {} :=\n  {body}\n",
-        lean_ident(&q.name),
+        q.name,
         params.join(" "),
         lean_type(&q.ret_ty)
     );
     if types.world_fuel.contains(&q.name) {
         ectx.law_fuel_param = true;
-        let body = ectx.emit_expr(&q.body, Some(&q.ret_ty));
+        let body = wrap_query_body(monad, &q.ret_ty, ectx.emit_expr(&q.body, Some(&q.ret_ty)));
         let _ = writeln!(
             out,
             "def __kayo_query_{}_fuel (__kayo_fuel : Nat) {} : Outcome {} :=\n  {body}\n",
-            lean_ident(&q.name),
+            q.name,
             params.join(" "),
             lean_type(&q.ret_ty)
         );
@@ -774,7 +829,7 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
     reason = "emits Expr, ForallVal (with WF & fuel-free statements), Steps, and Runs laws"
 )]
 fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &LawDecl) {
-    let lname = lean_ident(&law.name);
+    let lname = &law.name;
     let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
     match &law.body {
         LawBody::Expr(e) => {
@@ -1098,7 +1153,11 @@ pub(super) fn lean_ident(raw: &str) -> String {
         | "deriving" | "macro" | "macro_rules" | "syntax" | "notation" | "set_option"
         | "private" | "protected" | "noncomputable" | "local" | "scoped" | "meta" | "attribute"
         | "mut" | "nomatch" | "nofun" | "rec" | "cond" | "elab" | "elab_rules" | "simproc"
-        | "unif_hint" => {
+        | "unif_hint" | "ensures" | "requires" | "given" | "throws" | "invariant"
+        | "decreasing" | "termination_by" | "decreasing_by" | "forall" | "exists" | "Type"
+        | "Prop" | "Sort" | "initialize" | "public" | "nonrec" | "extends" | "using"
+        | "generalizing" | "matches" | "coinductive" | "include" | "omit" | "renaming"
+        | "hiding" | "bif" | "haveI" | "letI" | "seal" | "unseal" | "recall" => {
             format!("«{raw}»")
         }
         _ => raw.to_owned(),
@@ -1152,6 +1211,36 @@ mod correspondence {
             "{stdout}\nexpected {expected}"
         );
         assert_eq!(actual, expected, "CoreEval disagrees with the Lean result");
+    }
+
+    #[test]
+    fn contextual_keywords_are_escaped() {
+        for word in [
+            "ensures",
+            "requires",
+            "given",
+            "throws",
+            "termination_by",
+            "exists",
+            "end",
+        ] {
+            assert_eq!(lean_ident(word), format!("«{word}»"));
+        }
+        for word in ["decreases", "ensures_all", "acc"] {
+            assert_eq!(lean_ident(word), word);
+        }
+    }
+
+    #[test]
+    fn keyword_named_params_and_declarations_elaborate() {
+        parity(
+            r"
+fn both(ensures: Bool, throws: Bool) -> Bool { ensures && throws }
+law given: both(true, true);
+test t { both(true, true) }
+",
+            "finished:bool(true)",
+        );
     }
 
     #[test]

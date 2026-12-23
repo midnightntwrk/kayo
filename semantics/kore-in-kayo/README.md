@@ -6,8 +6,8 @@ It holds one bidirectional `LR(1)` grammar, the static validity checks (P1), the
 Its corpus is derived from the 5,769 cases of [`semantics/kore/`](../kore/): 2,849 `FLOW` cases, the same 2,849 cases in explicit mode (`FLOW-EXPLICIT`), and 71 `LEGACY` definitions kompiled by K 7.1.337.
 
 The specification is incomplete.
-It gives the expected end on 3,129 of the 5,769 cases (54.2%).
-It answers a ticket on 2,201 cases and a wrong end on 439 cases.
+It gives the expected end on 4,409 of the 5,769 cases (76.4%).
+It answers a ticket on 1,234 cases and a wrong end on 126 cases.
 See [Full corpus audit](#full-corpus-audit).
 
 ## Architecture
@@ -18,17 +18,17 @@ They read TOML metadata and treat each `.kore` file as opaque bytes.
 
 | Path | Role |
 |---|---|
-| `spec/kayo.toml` | Package manifest: 90 types and 1,867 functions. |
+| `spec/kayo.toml` | Package manifest: 116 types and 2,532 functions. |
 | `spec/ast.kayo`, `spec/syntax.kayo` | Syntax tree, and `grammar Kore : KoreLex <-> KoreDoc`. A document is a KORE definition, or a request `#run MOD #default\|#explicit (...) { start }` followed by a definition. |
 | `spec/pretty.kayo`, `spec/helpers.kayo` | Canonical printer, and string and list helpers. |
 | `spec/faults.kayo`, `spec/normalize.kayo`, `spec/signature.kayo`, `spec/domain.kayo`, `spec/priority.kayo`, `spec/validate.kayo` | P1: literal faults (`t492` outranks `t807`), associativity chains (`t691`), module scopes, domains, priorities, and the refusals in normative order. |
 | `spec/readings.kayo`, `spec/readings_data.kayo` | The open-point parameters and their readings in `#default` and `#explicit` mode. `readings_data.kayo` is generated. |
 | `spec/theory.kayo`, `spec/matching.kayo`, `spec/values.kayo`, `spec/eval.kayo`, `spec/conditional.kayo` | P2: rule and equation index, matching, value identity, rewriting, and conditional ends. |
 | `spec/hooks.kayo`, `spec/hook_views.kayo`, `spec/builtins_*.kayo`, `spec/mint_width.kayo` | Hooks of the namespaces `BOOL`, `INT`, `KEQUAL`, `STRING`, `BUFFER` (string buffers), `BYTES`, `LIST`, `SET`, `MAP`, `RANGEMAP`, `JSON`, `MINT`, `FLOAT`, `SUBSTITUTION`, `IO` and `FFI`. |
-| `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
-| `spec/main.kayo` | Entrypoints `eval_kore_source`, `check_kore_source`, `parse_kore_ok`, `parse_kore_result` and `canon_end_source`, 37 of the 64 laws, and 30 self-tests. |
-| `hillclimb.toml` | Gate manifest: 506 programs, 84 obligations (68 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 27 properties. |
-| `MUTATIONS.toml` | 144 misreadings of KORE. The gate programs must kill each of them. |
+| `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo`, `spec/refute_ground.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
+| `spec/main.kayo` | Entrypoints `eval_kore_source`, `check_kore_source`, `parse_kore_ok`, `parse_kore_result` and `canon_end_source`, 37 of the 87 laws, and 30 self-tests. |
+| `hillclimb.toml` | Gate manifest: 542 programs, 93 obligations (77 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 27 properties. |
+| `MUTATIONS.toml` | 208 misreadings of KORE. The gate programs must kill each of them. |
 | `corpus/index.json` | Index of the 5,769 cases. Generated. |
 | `corpus/smoke.toml`, `corpus/smoke/` | Programs of the gate. See [Gate corpus](#gate-corpus). |
 | `tools/` | `gen_registry.py`, `bootstrap_corpus.py` and `native_batch.py`. |
@@ -45,8 +45,8 @@ It has no oracle: its result states that two legs agree, not that the answer is 
 - `authored` lists the files that are written by hand. The tool must keep them.
 - The tool deletes each `.kore` file that is in neither list.
 
-The gate has 360 rendered and 146 authored programs.
-A rendered case is added to the gate only when the specification already gives the expected end of the corpus.
+The gate has 381 rendered and 161 authored programs.
+A rendered case is added to the gate only when the specification already gives the expected end of the corpus, or when its name pins a ticket.
 The gate therefore detects regressions and kills mutants, and does not measure agreement with the corpus.
 Only the full audit measures it.
 A program whose name starts with `unsupported-` pins a ticket, which is a limit of the specification and not a claim about KORE.
@@ -65,8 +65,8 @@ Run each command from the root of the `kayo` repository.
 ```sh
 ./target/release/kayo dsl run semantics/kore-in-kayo/spec/kayo.toml
 ```
-Run this command after each change of a self-test.
-The gate compares the outcomes of the legs, so it accepts a self-test that fails in the same way on every leg.
+Run this command for a quick local self-test check.
+The gate also rejects any self-test that returns `bool(false)` or refuses, even when every leg produces the same failure.
 `dsl run` exits with status 1 when a self-test fails.
 
 ### Gate
@@ -76,6 +76,19 @@ The gate compares the outcomes of the legs, so it accepts a self-test that fails
 `--legs core-eval,native` selects the legs of the programs.
 The self-tests run on each leg that is built.
 The number of automatic mutants is set by `--per-spec-mutants` (default 8) and has no key in the manifest.
+
+The gate keeps one elaborated program per mutation in memory.
+With the allocator of glibc the 208 mutations need more than 8 GiB.
+Under a limit of 8,192 MiB, put `jemalloc` before the command:
+```sh
+env LD_PRELOAD="/usr/lib/libstdc++.so.6 /usr/lib/libjemalloc.so.2" \
+  MALLOC_CONF=narenas:8,dirty_decay_ms:0,muzzy_decay_ms:0,thp:never \
+  ./target/release/kayo hillclimb semantics/kore-in-kayo --legs core-eval,native --jobs 8 --gate --next
+```
+`libstdc++` must stand in `LD_PRELOAD`.
+Without it `lean` does not start, and the gate counts its 30 self-tests as not run.
+`jobs = 6` in the `[oracle]` table of `hillclimb.toml` bounds the mutations that are elaborated at the same time.
+With `jobs = 16` the gate exceeds the same limit.
 
 ### Full corpus audit
 ```sh
@@ -108,55 +121,51 @@ python3 semantics/kore-in-kayo/tools/bootstrap_corpus.py smoke
 
 ## Verified results
 
-The results were measured on 2026-12-22 with `kayo` built at `09d0f833`.
-`semantics/kore-in-kayo/` was not committed at that time, so the commit does not identify the measured specification.
+The results were measured on 2026-12-23 on top of commit `d353cced`.
+The measured state of `semantics/kore-in-kayo/` was not committed at that time, so the commit does not identify the measured specification.
 
 ### Gate
 
-`soundness=OK | gate=PASS`, 262 s wall time and 5.4 GiB peak RSS.
+`soundness=OK | gate=PASS`, with `--legs core-eval,native` and all mutations.
+The run took 94 s and 7.4 GiB of memory with the results of the self-tests in the cache.
+A run without mutations and without these results took 244 s and 1.0 GiB.
 
 | Check | Holds / total | Share |
 |---|---|---|
-| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 506 / 506 | 100% |
+| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 542 / 542 | 100% |
 | Canonical Kayo Legs (5) | 2 / 5 | 40.0% |
-| fmt:grammar:Kore | 505 / 505 | 100% |
-| static-check:core-eval | 506 / 506 | 100% |
-| static-check:native | 506 / 506 | 100% |
+| fmt:grammar:Kore | 541 / 541 | 100% |
+| static-check:core-eval | 542 / 542 | 100% |
+| static-check:native | 542 / 542 | 100% |
 | static-check:oracle:expected | 0 / 0 | not run |
-| Specification self-tests by leg | 120 / 150 | 80.0% |
-| Rule & Step Obligations (dynamic hits) | 1,808 / 1,867 | 96.8% |
+| Specification self-tests by leg | 150 / 150 | 100% |
+| Rule & Step Obligations (dynamic hits) | 2,354 / 2,532 | 92.9% |
 | Grammar Productions (dynamic hits) | 47 / 47 | 100% |
-| Declared Obligations (hillclimb.toml) | 84 / 84 | 100% |
-| Spec Misunderstandings (MUTATIONS.toml) | 144 / 144 | 100% |
+| Declared Obligations (hillclimb.toml) | 93 / 93 | 100% |
+| Spec Misunderstandings (MUTATIONS.toml) | 208 / 208 | 100% |
 | Mutant Kills (surface/core=4, grammar=4) | 8 / 8 | 100% |
 | Declared Properties (hillclimb.toml) | 27 / 27 | 100% |
-| Explicit Laws [Z3] | 64 / 64 | 100% |
-| Fuel Monotonicity [Lean 4] | 0 / 265 | 0.0% |
-| Arithmetic Bounds [Z3, advisory] | 8 / 8 | 100% |
+| Explicit Laws [Z3] | 87 / 87 | 100% |
+| Fuel Monotonicity [Lean 4] | 0 / 419 | 0.0% |
+| Arithmetic Bounds [Z3, advisory] | 14 / 14 | 100% |
 | Grammar Unambiguity [LL(1) / LR(1)] | 1 / 1 | 100% |
-| Human Sign-Off (REVIEW.toml) | 0 / 536 | 0.0% |
+| Human Sign-Off (REVIEW.toml) | 0 / 572 | 0.0% |
 | Spec Property Assertions | 2 / 2 | 100% |
-| Semantic Coverage (depth=1) | 8,475 / 11,115 | 76.2% |
+| Semantic Coverage (depth=1) | 11,186 / 15,333 | 72.9% |
 | Grammar Tooling [TextMate / Tree-sitter] | 1 / 1 | 100% |
 | Grammar Cross-Leg Parity (Kore) | 256 / 256 | 100% |
 | Digest & Blast-Radius Invariants | 11 / 11 | 100% |
-| Formatter & Lint Completeness (grammar:Kore) | 266 / 267 | 99.6% |
-| Formatter 2D (grammar:Kore) | 19 / 19 | 100% |
+| Formatter & Lint Completeness (grammar:Kore) | 285 / 285 | 100% |
+| Formatter 2D (grammar:Kore) | 31 / 31 | 100% |
 | Universal Metamorphic Formatter Operators (grammar:Kore) | 9 / 9 | 100% |
 
-The JSON report also counts four depth-2 grammar families, which the text output does not print.
-
-| Depth-2 grammar family | Holds / total | Share |
-|---|---|---|
-| `syntax_paths` | 562 / 562 | 100% |
-| `grammar_slots` | 270 / 270 | 100% |
-| `grammar_negatives` | 17 / 17 | 100% |
-| `lexer_boundaries` | 2 / 2 | 100% |
-
-- **Self-tests.** The 30 self-tests on five legs are 150 checks. The legs `core-eval`, `native`, `symbolic` and `lean` ran and give 120 of 120. The leg `kore-lean` was not built, so its 30 checks did not run.
-- **Programs.** The 506 programs ran on two legs, `core-eval` and `native`. No program is checked against Lean.
-- **Formatter.** One Kore formatter mutant survives: `generic-fmt-mut::drop-maximal-munch-guard`. No program detects the removal of the guard that separates two tokens which would merge.
-- **Automatic mutants.** 8 mutants are a small sample. They do not show that the semantics is covered.
+- **Self-tests.** The 30 self-tests on the five legs `core-eval`, `native`, `symbolic`, `lean` and `kore-lean` are 150 checks.
+- **Work bound.** `kore-lean` evaluates a self-test under a fixed work allowance and answers `unsupported:search-bound` past it. A self-test must not evaluate a request in explicit mode, which probes each open point. Such a request belongs in the gate corpus.
+- **Call fuel.** The gate stops a program after 100,000 calls with `incomplete:call-fuel-exhausted`, and both legs then agree on that outcome. No program reaches this limit, so the gate checks each expected end. The largest program takes 98,516 calls. A change that adds calls to it can bring the outcome back.
+- **Programs.** The 542 programs ran on two legs, `core-eval` and `native`. No program is checked against Lean.
+- **Misreadings.** The gate kills all 208 mutations of `MUTATIONS.toml`. None survives and none is refused statically. The automatic mutants are a sample of 8, and another sample can hold a survivor.
+- **Format block.** No mutation edits the `format` block of `spec/syntax.kayo`. The mutation check runs `eval_kore_source` and `check_kore_source`, which do not use the formatter, so such a mutation always survives. The three formatter checks of the table cover this block.
+- **Depth-2 coverage.** The syntax paths, grammar slots, grammar negatives and lexer boundaries of `Kore` have no gap, and no law has a non-vacuity gap.
 
 ### Full corpus audit
 
@@ -170,32 +179,33 @@ Its verdict is one of the following.
 | `wrong-ticket` | The corpus expects a ticket and the specification answers a different ticket. |
 | `wrong` | The specification gives an end that the corpus does not expect. |
 
-*Before* is the report `m6c-final-audit.json`, made before the review.
-*After* is the report of this state.
+The numbers are from the report `v2-p4-audit.json` of this state.
+The verdict of each case is the same as in the earlier report `v2-p3-audit.json`.
 
 | Expected end | Cases | `agree` | `gap` | `wrong-ticket` | `wrong` |
 |---|---|---|---|---|---|
-| `finals` | 3,915 | 2,188 → **2,352** | 1,263 → **1,395** | 0 | 464 → **168** |
-| `open` | 899 | 107 → **175** | 544 → **598** | 0 | 248 → **126** |
-| `nomodel` | 656 | 335 → **354** | 148 → **170** | 0 | 173 → **132** |
+| `finals` | 3,915 | 3,104 | 769 | 0 | 42 |
+| `open` | 899 | 450 | 373 | 0 | 76 |
+| `nomodel` | 656 | 583 | 66 | 0 | 7 |
 | `refused` | 129 | 129 | 0 | 0 | 0 |
 | `unwritable` | 29 | 29 | 0 | 0 | 0 |
-| `undetermined` | 90 | 48 | 22 → **30** | 0 | 20 → **12** |
-| `unsupported` | 51 | 38 → **42** | 0 | 12 → **8** | 1 |
-| **All** | 5,769 | 2,874 → **3,129** | 1,977 → **2,193** | 12 → **8** | 906 → **439** |
+| `undetermined` | 90 | 63 | 26 | 0 | 1 |
+| `unsupported` | 51 | 51 | 0 | 0 | 0 |
+| **All** | 5,769 | **4,409** | 1,234 | 0 | 126 |
 
 | Suite | Cases | `agree` | `gap` | `wrong-ticket` | `wrong` |
 |---|---|---|---|---|---|
-| `FLOW` | 2,849 | 1,687 → **1,774** | 808 → **909** | 6 → **4** | 348 → **162** |
-| `FLOW-EXPLICIT` | 2,849 | 1,116 → **1,284** | 1,169 → **1,284** | 6 → **4** | 558 → **277** |
+| `FLOW` | 2,849 | 2,391 | 438 | 0 | 20 |
+| `FLOW-EXPLICIT` | 2,849 | 1,947 | 796 | 0 | 106 |
 | `LEGACY` | 71 | 71 | 0 | 0 | 0 |
 
-- `wrong` falls by 467. `agree` rises by 255 and the number of tickets rises by 212: part of the reduction of `wrong` is a refusal to answer and not a correct answer.
-- The weakest kind is `open`: 19% of its rows agree. No `undetermined` end agrees in explicit mode.
-- 58 cases are `waived`: `semantics/kore/FLOW.toml` waives their expectation for `kore.k`. The audit judges them like every other case and counts them again under `waived`. Their verdicts are 7 `agree`, 43 `gap` and 8 `wrong`.
+- No case improved and no case got worse.
+- 58 cases are `waived`: `semantics/kore/FLOW.toml` waives their expectation for `kore.k`. The audit judges them like every other case and counts them again under `waived`. Their verdicts are 15 `agree`, 39 `gap` and 4 `wrong`.
 - Expected and computed finals are compared after `canon_end_source`, which is part of the specification. A fault that maps two different patterns to one text is not detected by the audit.
 
-The audit evaluates all cases in 42 s with 12 threads.
+The audit evaluates all cases in 18 s with 12 threads.
+The project notes record a 4.4× speedup of the audit, to about 4 s, from the borrow optimizations of the native leg.
+This state was not measured against the native leg before that change, so the factor is not confirmed here.
 
 ### Time against `kore.k`
 

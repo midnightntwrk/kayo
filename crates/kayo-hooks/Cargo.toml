@@ -21,6 +21,7 @@ num-bigint = { workspace = true }
 num-traits = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+wasmparser = { workspace = true }
 wasmtime = { workspace = true, optional = true, features = ["component-model", "cranelift", "gc", "gc-drc", "runtime"] }
 wast = { workspace = true, optional = true }
 wit-component = { workspace = true, optional = true }
@@ -28,6 +29,9 @@ wit-parser = { workspace = true, optional = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasmtime = { workspace = true, optional = true, features = ["pulley", "custom-virtual-memory"] }
+
+[dev-dependencies]
+wast = { workspace = true }
 
 [lints]
 workspace = true

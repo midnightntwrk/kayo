@@ -1,6 +1,7 @@
 //! Corpus `<answer>` and `finals` shape validation (`SCHEMA.md` 2.3).
 
-use kayo_kore::ast::{Pattern, Sort, Variable};
+use kayo_check::{AnswerShapeCheck, AnswerTerm};
+use kayo_kore::ast::{Identifier, Pattern, Sort, Variable};
 use kayo_kore::kast_bridge::{KastTerm, kast_to_pattern};
 use kayo_kore::string::unquote_strict;
 use kayo_kore::tools::{decode_kore_label, free_variables};
@@ -612,6 +613,69 @@ pub fn end_shape_violation_kore(answer: &Pattern) -> Option<String> {
     }
 }
 
+/// The flow gate's KORE `<answer>` shape validator ([`end_shape_violation_kore`]), installed by
+/// [`crate::load_kore_flow`] and its siblings.
+pub const KORE_ANSWER_SHAPE: AnswerShapeCheck =
+    AnswerShapeCheck::new("kore-end-shape", kore_answer_shape_violation);
+
+/// Runs [`end_shape_violation_kore`] on a gate `<answer>` term.
+///
+/// An answer whose set elements do not decode to KORE patterns is itself a violation.
+#[must_use]
+pub fn kore_answer_shape_violation(answer: &AnswerTerm) -> Option<String> {
+    match answer_to_kore(answer) {
+        Ok(pattern) => end_shape_violation_kore(&pattern),
+        Err(reason) => Some(reason),
+    }
+}
+
+fn answer_to_kore(answer: &AnswerTerm) -> Result<Pattern, String> {
+    let AnswerTerm::Apply { label, args } = answer else {
+        return Err("answer must be an Answer constructor application".to_owned());
+    };
+    let args = args
+        .iter()
+        .map(answer_arg_to_kore)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(kore_application(&format!("Lbl{label}"), args))
+}
+
+fn answer_arg_to_kore(arg: &AnswerTerm) -> Result<Pattern, String> {
+    match arg {
+        AnswerTerm::Set(items) => {
+            let mut set: Option<Pattern> = None;
+            for item in items {
+                let pattern = match item {
+                    AnswerTerm::String(text) => Pattern::StringLiteral(text.clone()),
+                    _ => item.to_kore_pattern().ok_or_else(|| {
+                        format!("set element `{}` is not a KORE pattern", item.to_expect_cell())
+                    })?,
+                };
+                let element = kore_application("LblSetItem", vec![pattern]);
+                set = Some(match set {
+                    None => element,
+                    Some(rest) => kore_application("Lbl'Unds'Set'Unds'", vec![rest, element]),
+                });
+            }
+            Ok(set.unwrap_or_else(|| kore_application("Lbl'Stop'Set", Vec::new())))
+        }
+        AnswerTerm::String(text) => Ok(Pattern::StringLiteral(text.clone())),
+        AnswerTerm::Apply { .. } | AnswerTerm::Token { .. } => {
+            arg.to_kore_pattern().ok_or_else(|| {
+                format!("answer argument `{}` is not a KORE pattern", arg.to_expect_cell())
+            })
+        }
+    }
+}
+
+fn kore_application(symbol: &str, args: Vec<Pattern>) -> Pattern {
+    Pattern::Application {
+        symbol: Identifier::new(symbol),
+        sort_args: Box::default(),
+        args: args.into_boxed_slice(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -924,5 +988,53 @@ mod tests {
             }
             let _ = stated_fact_axioms(&def, None);
         }
+    }
+
+    const SORT_S: &str = r#"`kore'Sort'App`(#token("SortS","KoreId"),`.List{"kore'Sorts"}`(.KList))"#;
+    const CONSTANT_A: &str = r#"`kore'App`(#token("Lbla","KoreId"),`.List{"kore'Sorts"}`(.KList),`.List{"kore'Patterns"}`(.KList))"#;
+
+    fn gate_answer(text: &str) -> AnswerTerm {
+        kayo_check::parse_ground_answer(text).expect("ground answer")
+    }
+
+    #[test]
+    fn kore_answer_shape_accepts_well_shaped_answers() {
+        let well_shaped = [
+            format!("done(`SetItem`({CONSTANT_A}))"),
+            r#"nomodel(`SetItem`(#token("\"kk:t836-written-facts-no-denotation\"","String")))"#
+                .to_owned(),
+            r#"unsupported(#token("\"SPEC-X\"","String"))"#.to_owned(),
+        ];
+        for text in &well_shaped {
+            assert_eq!(kore_answer_shape_violation(&gate_answer(text)), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn kore_answer_shape_rejects_malformed_finals_a_wildcard_end_admits() {
+        let wildcard = kayo_check::Ruling {
+            ends: vec![kayo_check::RulingEnd {
+                cells: std::collections::BTreeMap::from([(
+                    "answer".to_owned(),
+                    kayo_check::parse_ruling_pattern("done(_)").expect("done(_)"),
+                )]),
+                requires: None,
+            }],
+        };
+        let malformed = [
+            (format!("done({CONSTANT_A})"), "Set"),
+            (format!("done(`SetItem`(`kore'Bottom`({SORT_S})))"), "final 0"),
+        ];
+        for (text, needle) in &malformed {
+            let answer = gate_answer(text);
+            assert!(
+                kayo_check::answer_matches_ruling(&answer, &wildcard),
+                "the P3 wildcard end admits {text}"
+            );
+            let violation = kore_answer_shape_violation(&answer).expect("shape violation");
+            assert!(violation.contains(needle), "{text}: {violation}");
+        }
+        assert_eq!(KORE_ANSWER_SHAPE.name(), "kore-end-shape");
+        assert!(KORE_ANSWER_SHAPE.violation(&gate_answer(&malformed[1].0)).is_some());
     }
 }

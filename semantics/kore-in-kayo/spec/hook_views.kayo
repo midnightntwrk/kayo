@@ -1,5 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
-import signature::{has_attr, simplification_attr};
+import signature::{bare, has_attr, simplification_attr};
 import domain::{has_domain_values, hook_name, hook_strings};
 import pretty::{lit_codes, print_sort};
 
@@ -59,13 +59,6 @@ pub fn world_key(key: Str) -> Bool {
 
 pub fn jw_key(key: Str) -> Bool {
     json_key(key) || subst_key(key) || world_key(key)
-}
-
-pub fn bare(attrs: List<KoreApp>, key: Str) -> Bool {
-    List::fold(attrs, false, |acc, a| acc || match a {
-        KoreApp::App(n, [], []) => n == key,
-        _ => false,
-    })
 }
 
 pub fn marked(attrs: List<KoreApp>) -> Bool {
@@ -226,7 +219,7 @@ fn injects_decl(ds: List<Decl>) -> Bool {
     })
 }
 
-fn has_unit(attrs: List<KoreApp>) -> Bool {
+pub fn has_unit(attrs: List<KoreApp>) -> Bool {
     List::fold(attrs, false, |acc, a| acc || match a {
         KoreApp::App(n, [], [KorePattern::App(KoreApp::App(_, [], []))]) => n == "unit",
         _ => false,
@@ -239,7 +232,12 @@ fn law_form(attrs: List<KoreApp>) -> Bool {
 
 fn cast_of(params: List<Str>, p: KorePattern, attrs: List<KoreApp>) -> Option<Str> {
     match (params, p) {
-        ([r], KorePattern::Exists(KoreSort::Var(t), KoreElemVar::ElemVar(xn, xt), KorePattern::Equals(s, KoreSort::Var(u), KorePattern::ElemVar(KoreElemVar::ElemVar(vn, vt)), KorePattern::App(KoreApp::App(h, [a, b], [KorePattern::ElemVar(KoreElemVar::ElemVar(yn, yt))]))))) => if !simplification_attr(attrs) && r == t && r == u && xn == vn && xt == vt && (xn != yn || xt != yt) && xt == b && yt == a && s == b && h == "inj" && ground(a) && ground(b) {
+        ([r], KorePattern::Exists(KoreSort::Var(t), KoreElemVar::ElemVar(xn, xt), KorePattern::Equals(
+            s,
+            KoreSort::Var(u),
+            KorePattern::ElemVar(KoreElemVar::ElemVar(vn, vt)),
+            KorePattern::App(KoreApp::App(h, [a, b], [KorePattern::ElemVar(KoreElemVar::ElemVar(yn, yt))])),
+        ))) => if !simplification_attr(attrs) && r == t && r == u && xn == vn && xt == vt && (xn != yn || xt != yt) && xt == b && yt == a && s == b && h == "inj" && ground(a) && ground(b) {
             Option::Some(print_sort(a) ++ "|" ++ print_sort(b))
         } else {
             Option::None

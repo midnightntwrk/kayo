@@ -111,16 +111,16 @@ id = "decreases-allows-equal"
 misunderstanding = "`#[decreases(expr)]` allows non-decreasing recursive call (`m >= prev`)"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "Option::Some(prev) => if m >= prev {"
-  replace = "Option::Some(prev) => if m > prev {"
+  find = "Option::Some((caller_n, prev)) => if caller_n == sf.name && m >= prev {"
+  replace = "Option::Some((caller_n, prev)) => if caller_n == sf.name && m > prev {"
 
 [[mutation]]
 id = "fn-requires-ignored"
 misunderstanding = "`fn ... requires cond` ignores false precondition instead of refusing `fn-requires-failed`"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "if !req_ok {\n                EvalFlow::Refused(\"fn-requires-failed\")"
-  replace = "if false && !req_ok {\n                EvalFlow::Refused(\"fn-requires-failed\")"
+  find = "EvalFlow::Ok(KVal::Bool(false)) => Option::Some(EvalFlow::Refused(\"fn-requires-failed\")),"
+  replace = "EvalFlow::Ok(KVal::Bool(false)) => Option::None,"
 
 [[mutation]]
 id = "override-rule-ignored"
@@ -155,8 +155,8 @@ id = "temporal-where-requires-ignored"
 misunderstanding = "temporal `match` `where { requires ... }` ignores false requirements"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "KStmt::Requires(e) => match eval_expr(e, w, env) {\n                EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),\n                EvalFlow::Refused(code) => Result::Err(code),\n                _ => Result::Ok(Option::None),"
-  replace = "KStmt::Requires(e) => match eval_expr(e, w, env) {\n                EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),\n                EvalFlow::Refused(code) => Result::Err(code),\n                _ => eval_where_guard(rest, w, env),"
+  find = "KStmt::Requires(e) => match eval_expr(e, w, env) {\n                EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),\n                EvalFlow::Refused(code) => Result::Err(code),\n                EvalFlow::Incomplete(r) => Result::Err(incomplete_code(r)),\n                _ => Result::Ok(Option::None),"
+  replace = "KStmt::Requires(e) => match eval_expr(e, w, env) {\n                EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),\n                EvalFlow::Refused(code) => Result::Err(code),\n                EvalFlow::Incomplete(r) => Result::Err(incomplete_code(r)),\n                _ => eval_where_guard(rest, w, env),"
 
 [[mutation]]
 id = "readonly-tape-mutation-allowed"
@@ -623,8 +623,8 @@ id = "handle-arm-drops-outer-env"
 misunderstanding = "`handle` arms cannot see outer bindings"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.name, cur_st, env) {"
-  replace = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.name, cur_st, Map::empty()) {"
+  find = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.state_owner, cur_st, env) {"
+  replace = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.state_owner, cur_st, Map::empty()) {"
 
 [[mutation]]
 id = "handle-arity-unchecked"
@@ -761,3 +761,179 @@ misunderstanding = "`Bytes::take(len)` accepts non-integer length arguments"
   file = "check.kayo"
   find = "Option::Some(t) => if is_int_like(t) {\n                    Result::Ok(())\n                } else {\n                    Result::Err(\"type-mismatch\")\n                },"
   replace = "Option::Some(_) => Result::Ok(()),"
+
+[[mutation]]
+id = "sh-run-fuel-500"
+misunderstanding = "machine runs stop after 500 steps"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "machine_run_loop(sm, [init_step], init_step, handle_arms, w, env, w.limits.machine_steps)"
+  replace = "machine_run_loop(sm, [init_step], init_step, handle_arms, w, env, 500)"
+
+[[mutation]]
+id = "sh-trace-rule-runs-autos"
+misunderstanding = "calling an input rule on a trace also runs automatic rules"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "RuleFireResult::Fired(ns, _) => EvalFlow::Ok(KVal::List(List::push(steps, ns))),"
+  replace = "RuleFireResult::Fired(ns, _) => machine_run_loop(sm, List::push(steps, ns), ns, [], w, Map::empty(), w.limits.machine_steps),"
+
+[[mutation]]
+id = "sh-trace-resume-missing"
+misunderstanding = "`trace.resume()` is not a built-in"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if mname == \"resume\" && List::len(args) == 0 {"
+  replace = "if mname == \"resume\" && false {"
+
+[[mutation]]
+id = "sh-decreases-before-requires"
+misunderstanding = "the measure is checked before the precondition"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "    match check_fn_requires(sf, entry, fenv) {\n        Option::Some(stop) => stop,\n        Option::None => match enter_fn_measure(sf, caller_m, entry, fenv) {\n            Result::Err(stop) => stop,\n            Result::Ok(w2) => match run_fn_body(sf, w2, fenv) {\n                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, entry),\n                other => other,\n            },\n        },\n    }"
+  replace = "    match enter_fn_measure(sf, caller_m, entry, fenv) {\n        Result::Err(stop) => stop,\n        Result::Ok(w2) => match check_fn_requires(sf, entry, fenv) {\n            Option::Some(stop) => stop,\n            Option::None => match run_fn_body(sf, w2, fenv) {\n                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, entry),\n                other => other,\n            },\n        },\n    }"
+
+[[mutation]]
+id = "sh-requires-refusal-rewritten"
+misunderstanding = "a refusal raised inside `requires` becomes `fn-requires-failed`"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "            EvalFlow::Ok(_) => Option::Some(EvalFlow::Refused(\"requires-non-bool\")),\n            EvalFlow::Refused(c) => Option::Some(EvalFlow::Refused(c)),"
+  replace = "            EvalFlow::Ok(_) => Option::Some(EvalFlow::Refused(\"requires-non-bool\")),\n            EvalFlow::Refused(_) => Option::Some(EvalFlow::Refused(\"fn-requires-failed\")),"
+
+[[mutation]]
+id = "sh-enum-keys-kind-first"
+misunderstanding = "record variants sort after unit and tuple variants"
+  [[mutation.edit]]
+  file = "helpers.kayo"
+  find = "    let r1 = variant_rank(ord, e1, v1);\n    let r2 = variant_rank(ord, e2, v2);"
+  replace = "    let r1 = (match a { KVal::CtorStruct(_, _, _) => 1000, _ => 0 }) + variant_rank(ord, e1, v1);\n    let r2 = (match b { KVal::CtorStruct(_, _, _) => 1000, _ => 0 }) + variant_rank(ord, e2, v2);"
+
+[[mutation]]
+id = "sh-struct-keys-alphabetical"
+misunderstanding = "struct keys compare fields alphabetically"
+  [[mutation.edit]]
+  file = "helpers.kayo"
+  find = "keys_before(ord, decl_field_vals(ord, s, xs), decl_field_vals(ord, s, ys))"
+  replace = "keys_before(ord, List::map(Map::entries(xs), |p| p.1), List::map(Map::entries(ys), |p| p.1))"
+
+[[mutation]]
+id = "sh-bool-keys-true-first"
+misunderstanding = "`true` sorts before `false`"
+  [[mutation.edit]]
+  file = "helpers.kayo"
+  find = "(KVal::Bool(x), KVal::Bool(y)) => !x && y,"
+  replace = "(KVal::Bool(x), KVal::Bool(y)) => x && !y,"
+
+[[mutation]]
+id = "sh-stateless-machine-running"
+misunderstanding = "a machine without states starts in a synthetic `Running` state"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "fn stateless_machine_state() -> KVal {\n    KVal::Unit\n}"
+  replace = "fn stateless_machine_state() -> KVal {\n    KVal::Ctor(\"Machine\", \"Running\", [])\n}"
+
+[[mutation]]
+id = "sh-law-runs-wild-mid-vacuous"
+misunderstanding = "a `runs` law without a mid binder holds vacuously"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "KListPatElem::RestWild, KListPatElem::Elem(KPat::Var(last_n))] => eval_expr(pred, w, Map::insert(Map::insert(Map::empty(), first_n, f), last_n, l)),"
+  replace = "KListPatElem::RestWild, KListPatElem::Elem(KPat::Var(last_n))] => EvalFlow::Ok(KVal::Bool(true)),"
+
+[[mutation]]
+id = "sh-law-traces-vacuous"
+misunderstanding = "a `traces` law holds vacuously"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "(KLawBody::ForallSlice(es_l, _, \"traces\", pred), [KVal::List(steps)]) => eval_law_runs(es_l, steps, pred, w),"
+  replace = "(KLawBody::ForallSlice(es_l, _, \"traces\", pred), [KVal::List(steps)]) => EvalFlow::Ok(KVal::Bool(true)),"
+
+[[mutation]]
+id = "sh-law-steps-first-window-only"
+misunderstanding = "a `steps` law checks only the first transition"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "EvalFlow::Ok(KVal::Bool(true)) => eval_law_steps_pairs(List::concat([b], rest), s1n, s2n, pred, w),"
+  replace = "EvalFlow::Ok(KVal::Bool(true)) => EvalFlow::Ok(KVal::Bool(true)),"
+
+[[mutation]]
+id = "sh-check-try-unchecked"
+misunderstanding = "`?` is allowed without a propagation target"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        KExpr::Try(a) => t && try_ok_expr(a, t),"
+  replace = "        KExpr::Try(a) => try_ok_expr(a, t),"
+
+[[mutation]]
+id = "sh-check-duplicate-type-param-allowed"
+misunderstanding = "a type parameter list may repeat a name"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        [x, rest @ ..] => list_contains_str(rest, x) || has_duplicate_name(rest),"
+  replace = "        [x, rest @ ..] => has_duplicate_name(rest),"
+
+[[mutation]]
+id = "sh-check-mutual-recursion-measure-allowed"
+misunderstanding = "a `#[decreases]` measure may sit on a mutually recursive cycle"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "    if measured_fn_in_cycle(graph, nodes) {"
+  replace = "    if false && measured_fn_in_cycle(graph, nodes) {"
+
+[[mutation]]
+id = "sh-check-override-signature-unchecked"
+misunderstanding = "an `override rule` may change the base rule's parameters or transition"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        Option::Some(b) => b.param_tys != cr.param_tys || b.ret_ty != cr.ret_ty || (same_state_owner && (b.from_state != cr.from_state || b.to_states != cr.to_states)),"
+  replace = "        Option::Some(b) => false,"
+
+[[mutation]]
+id = "sh-check-multiple-emits-allowed"
+misunderstanding = "a rule may emit several events per step"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "                    let _ = (if block_emit_count(opt_wh) > 1 {"
+  replace = "                    let _ = (if false && block_emit_count(opt_wh) > 1 {"
+
+[[mutation]]
+id = "sh-check-guarded-owned-input-allowed"
+misunderstanding = "a guarded rule may take an owned resource input"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "                    let _ = (if has_resources(env) && is_guarded && params_hold_resource(ps_vec, env) {"
+  replace = "                    let _ = (if false && has_resources(env) && is_guarded && params_hold_resource(ps_vec, env) {"
+
+[[mutation]]
+id = "sh-check-pool-member-resource-allowed"
+misunderstanding = "a `Pool<M>` member may hold a resource"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "            [KType::Named(m)] => machine_holds_resource(m, env),"
+  replace = "            [KType::Named(m)] => false,"
+
+[[mutation]]
+id = "sh-check-len-consumes"
+misunderstanding = "`List::len` consumes a linear list"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        (\"List\", \"len\") | (\"Pool\", \"len\") | (\"Map\", \"contains\") | (\"Set\", \"contains\") => true,"
+  replace = "        (\"Pool\", \"len\") | (\"Map\", \"contains\") | (\"Set\", \"contains\") => true,"
+
+[[mutation]]
+id = "sh-check-lossy-builtin-drops-linear"
+misunderstanding = "a lossy builtin may drop `linear` keys or values"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "    if builtin_drops_linear(n, op, args, locals, env) {"
+  replace = "    if false && builtin_drops_linear(n, op, args, locals, env) {"
+
+[[mutation]]
+id = "sh-check-lent-callback-element-consumable"
+misunderstanding = "a `List::filter` predicate may consume the element the filter keeps"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "                if builtin_lends_elements(n, op) && lent_binding_moved(pats, types, body, env) {"
+  replace = "                if false && builtin_lends_elements(n, op) && lent_binding_moved(pats, types, body, env) {"

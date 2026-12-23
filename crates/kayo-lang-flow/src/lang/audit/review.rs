@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,8 +20,6 @@ use crate::lang::hash::canon_surface_source;
 
 /// Current `REVIEW.toml` schema version (raw + semantic + outcome binding).
 pub const REVIEW_SCHEMA_VERSION: u32 = 2;
-
-static ATOMIC_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Recorded decision for a single corpus entry in `REVIEW.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,7 +320,8 @@ pub fn ensure_confined(base: &Path, path: &Path) -> Result<(), LangError> {
 /// Searches `entry_file` first, then the other `.kayo` files beside it in sorted order.
 ///
 /// # Errors
-/// Returns [`LangError::Io`] when no readable file declares the test.
+/// Returns [`LangError::Io`] when the directory or a candidate file cannot be read, or when no
+/// file declares the test.
 pub fn kayo_test_case_source(
     entry_file: &Path,
     test_name: &str,
@@ -333,20 +331,21 @@ pub fn kayo_test_case_source(
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    if let Ok(read) = std::fs::read_dir(dir) {
-        let mut others: Vec<PathBuf> = read
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
-            .filter(|p| p.file_name() != entry_file.file_name())
-            .collect();
-        others.sort();
-        candidates.extend(others);
+    let list_err = |e: std::io::Error| io_err(format!("list {}", dir.display()), e.to_string());
+    let mut others = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(list_err)? {
+        let path = entry.map_err(list_err)?.path();
+        if path.extension().is_some_and(|e| e == "kayo")
+            && path.file_name() != entry_file.file_name()
+        {
+            others.push(path);
+        }
     }
+    others.sort();
+    candidates.extend(others);
     for path in candidates {
-        let Ok(source) = std::fs::read_to_string(&path) else {
-            continue;
-        };
+        let source = std::fs::read_to_string(&path)
+            .map_err(|e| io_err(format!("read {}", path.display()), e.to_string()))?;
         if let Some(text) = test_span_text(&source, test_name) {
             return Ok((path, text));
         }
@@ -393,11 +392,11 @@ fn io_err(context: impl Into<String>, detail: impl Into<String>) -> LangError {
 /// # Errors
 /// Returns [`LangError::Io`] if reading or parsing an existing `REVIEW.toml` fails.
 pub fn load_review_ledger(path: &Path) -> Result<ReviewLedger, LangError> {
-    if !path.exists() {
-        return Ok(ReviewLedger::default());
-    }
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| io_err(format!("read {}", path.display()), e.to_string()))?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ReviewLedger::default()),
+        Err(e) => return Err(io_err(format!("read {}", path.display()), e.to_string())),
+    };
     let ledger = toml::from_str::<ReviewLedger>(&text)
         .map_err(|e| io_err(format!("parse {}", path.display()), e.to_string()))?;
     if ledger.schema != REVIEW_SCHEMA_VERSION {
@@ -412,7 +411,9 @@ pub fn load_review_ledger(path: &Path) -> Result<ReviewLedger, LangError> {
     Ok(ledger)
 }
 
-/// Persist `REVIEW.toml` atomically (write temp file + rename) in deterministic TOML order.
+/// Persist `REVIEW.toml` durably and atomically through
+/// [`kayo_cas_core::fs::atomic_replace`] in deterministic TOML order. A symlink or non-regular
+/// file at `path` is refused rather than followed.
 ///
 /// # Errors
 /// Returns [`LangError::Io`] if serialization or atomic persistence fails.
@@ -424,29 +425,28 @@ pub fn save_review_ledger(path: &Path, ledger: &ReviewLedger) -> Result<(), Lang
     let body = toml::to_string_pretty(&normalized)
         .map_err(|e| io_err(format!("serialize {}", path.display()), e.to_string()))?;
     let payload = format!("{header}{body}");
+    write_ledger_bytes(path, payload.as_bytes())
+}
 
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() && !parent.exists() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| io_err(format!("mkdir {}", parent.display()), e.to_string()))?;
-    }
-    let seq = ATOMIC_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("REVIEW.toml");
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+#[cfg(not(target_arch = "wasm32"))]
+fn write_ledger_bytes(path: &Path, bytes: &[u8]) -> Result<(), LangError> {
+    use kayo_cas_core::fs::{Durability, Perms, ReplaceSpec, atomic_replace};
+    atomic_replace(
+        ReplaceSpec::new(path)
+            .with_perms(Perms::Default)
+            .with_durability(Durability::Durable),
+        bytes,
+    )
+    .map(drop)
+    .map_err(|e| io_err(format!("write {}", path.display()), e.to_string()))
+}
 
-    std::fs::write(&tmp_path, payload.as_bytes())
-        .map_err(|e| io_err(format!("write {}", tmp_path.display()), e.to_string()))?;
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(io_err(
-            format!("rename {} -> {}", tmp_path.display(), path.display()),
-            err.to_string(),
-        ));
-    }
-    Ok(())
+#[cfg(target_arch = "wasm32")]
+fn write_ledger_bytes(path: &Path, _bytes: &[u8]) -> Result<(), LangError> {
+    Err(io_err(
+        format!("write {}", path.display()),
+        "atomic REVIEW.toml writes are unsupported on wasm32",
+    ))
 }
 
 /// Reconcile a single corpus case against the loaded [`ReviewLedger`] without outcome binding.
@@ -607,7 +607,15 @@ pub fn approve_entries_with_outcomes(
         {
             continue;
         }
-        let outcome_blake3 = outcomes.get(id).map(|out| canonical_outcome_digest(out));
+        let outcome_blake3 = outcomes
+            .get(id)
+            .map(|out| canonical_outcome_digest(out))
+            .or_else(|| {
+                ledger
+                    .cases
+                    .get(id)
+                    .and_then(|prev| prev.outcome_blake3.clone())
+            });
         ledger.cases.insert(
             id.clone(),
             ReviewEntry {
@@ -1281,5 +1289,75 @@ status = "approved"
         assert!(load_review_ledger(&path).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ledger_io_is_fail_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("REVIEW.toml");
+        assert_eq!(
+            load_review_ledger(&missing).expect("absent ledger").cases,
+            ReviewLedger::default().cases
+        );
+
+        let unreadable = dir.path().join("dir-ledger");
+        std::fs::create_dir(&unreadable).expect("mkdir");
+        assert!(load_review_ledger(&unreadable).is_err());
+        assert!(save_review_ledger(&unreadable, &ReviewLedger::default()).is_err());
+
+        let nested = dir.path().join("a/b/REVIEW.toml");
+        save_review_ledger(&nested, &ReviewLedger::default()).expect("creates parents");
+        assert!(load_review_ledger(&nested).is_ok());
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target.toml");
+            std::fs::write(&target, "keep").expect("write");
+            let link = dir.path().join("link.toml");
+            std::os::unix::fs::symlink(&target, &link).expect("symlink");
+            assert!(save_review_ledger(&link, &ReviewLedger::default()).is_err());
+            assert_eq!(std::fs::read_to_string(&target).expect("read"), "keep");
+        }
+    }
+
+    #[test]
+    fn reapproval_without_an_observed_outcome_keeps_the_outcome_binding() {
+        let mut ledger = ReviewLedger::default();
+        let cases = vec![(
+            "c1".to_owned(),
+            PathBuf::from("c1.kayo"),
+            "test t { 1 }\n".to_owned(),
+        )];
+        let outcomes = BTreeMap::from([("c1".to_owned(), "finished:int(1)".to_owned())]);
+        approve_entries_with_outcomes(&mut ledger, &cases, &outcomes, None, None, None, None);
+        let bound = ledger.cases["c1"].outcome_blake3.clone();
+        assert!(bound.is_some());
+        approve_entries_with_outcomes(
+            &mut ledger,
+            &cases,
+            &BTreeMap::new(),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(ledger.cases["c1"].outcome_blake3, bound);
+    }
+
+    #[test]
+    fn kayo_test_case_source_propagates_read_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let entry = dir.path().join("a.kayo");
+        std::fs::write(&entry, "test a { 1 }\n").expect("write");
+        assert!(kayo_test_case_source(&entry, "a").is_ok());
+        std::fs::create_dir(dir.path().join("b.kayo")).expect("mkdir");
+        assert!(matches!(
+            kayo_test_case_source(&entry, "missing"),
+            Err(LangError::Io { context, .. }) if context.starts_with("read ")
+        ));
+        assert!(matches!(
+            kayo_test_case_source(&dir.path().join("gone.kayo"), "a"),
+            Err(LangError::Io { .. })
+        ));
     }
 }

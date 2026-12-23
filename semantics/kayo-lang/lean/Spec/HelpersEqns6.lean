@@ -10,356 +10,136 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem format_val_list_zero (xs : (List KVal)) :
-    __kayo_fn_format_val_list_fuel 0 xs = .timeout := rfl
+theorem escape_canon_str_loop_zero (s : String) (start : UInt64) (idx : UInt64) :
+    __kayo_fn_escape_canon_str_loop_fuel 0 s start idx = .timeout := rfl
 
-theorem format_val_list_raw_succ (__k : Nat) (xs : (List KVal)) :
-    runFuel kayo_format_val_list_step (__k + 1) (.call_format_val_list xs) =
-      tagOutcome kayo_format_val_listOut.ret_format_val_list (KayoProg.run (__kayo_body_format_val_list xs) (runFuel kayo_format_val_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_val_list xs) (runFuel kayo_format_val_list_step __k) kayo_format_val_listOut.ret_format_val_list
+theorem escape_canon_str_loop_raw_succ (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    runFuel kayo_escape_canon_str_loop_step (__k + 1) (.call_escape_canon_str_loop s start idx) =
+      tagOutcome kayo_escape_canon_str_loopOut.ret_escape_canon_str_loop (KayoProg.run (__kayo_body_escape_canon_str_loop s start idx) (runFuel kayo_escape_canon_str_loop_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_escape_canon_str_loop s start idx) (runFuel kayo_escape_canon_str_loop_step __k) kayo_escape_canon_str_loopOut.ret_escape_canon_str_loop
 
-theorem format_val_list_succ (__k : Nat) (xs : (List KVal)) :
-    __kayo_fn_format_val_list_fuel (__k + 1) xs = KayoProg.run (__kayo_body_format_val_list xs) (runFuel kayo_format_val_list_step __k) := by
-  unfold __kayo_fn_format_val_list_fuel
-  rw [format_val_list_raw_succ]
-  cases KayoProg.run (__kayo_body_format_val_list xs) (runFuel kayo_format_val_list_step __k) <;> rfl
+theorem escape_canon_str_loop_succ (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    __kayo_fn_escape_canon_str_loop_fuel (__k + 1) s start idx = KayoProg.run (__kayo_body_escape_canon_str_loop s start idx) (runFuel kayo_escape_canon_str_loop_step __k) := by
+  unfold __kayo_fn_escape_canon_str_loop_fuel
+  rw [escape_canon_str_loop_raw_succ]
+  cases KayoProg.run (__kayo_body_escape_canon_str_loop s start idx) (runFuel kayo_escape_canon_str_loop_step __k) <;> rfl
 
-theorem format_val_list_dispatch (__k : Nat) (xs : (List KVal)) :
-    runFuel kayo_format_val_list_step __k (.call_format_val_list xs) = tagOutcome kayo_format_val_listOut.ret_format_val_list (__kayo_fn_format_val_list_fuel __k xs) := by
+theorem escape_canon_str_loop_dispatch (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    runFuel kayo_escape_canon_str_loop_step __k (.call_escape_canon_str_loop s start idx) = tagOutcome kayo_escape_canon_str_loopOut.ret_escape_canon_str_loop (__kayo_fn_escape_canon_str_loop_fuel __k s start idx) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [format_val_list_raw_succ, format_val_list_succ]
+  | succ k => rw [escape_canon_str_loop_raw_succ, escape_canon_str_loop_succ]
 
-theorem format_val_list_return_tag (__k : Nat) (xs : (List KVal)) (__out : kayo_format_val_listOut)
-    (__h : runFuel kayo_format_val_list_step __k (.call_format_val_list xs) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_val_list __v ∧ __kayo_fn_format_val_list_fuel __k xs = .ok __v := by
-  rw [format_val_list_dispatch] at __h
-  cases __r : __kayo_fn_format_val_list_fuel __k xs <;> rw [__r] at __h <;> cases __h
+theorem escape_canon_str_loop_return_tag (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) (__out : kayo_escape_canon_str_loopOut)
+    (__h : runFuel kayo_escape_canon_str_loop_step __k (.call_escape_canon_str_loop s start idx) = .ok __out) :
+    ∃ __v : String, __out = .ret_escape_canon_str_loop __v ∧ __kayo_fn_escape_canon_str_loop_fuel __k s start idx = .ok __v := by
+  rw [escape_canon_str_loop_dispatch] at __h
+  cases __r : __kayo_fn_escape_canon_str_loop_fuel __k s start idx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem format_val_list_request_eval {ε : Type} (__k : Nat) (xs : (List KVal)) :
-    KayoProg.eval (__kayo_req_format_val_list (ε := ε) xs) (runFuel kayo_format_val_list_step __k) =
-      match __kayo_fn_format_val_list_fuel __k xs with
+theorem escape_canon_str_loop_request_eval {ε : Type} (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    KayoProg.eval (__kayo_req_escape_canon_str_loop (ε := ε) s start idx) (runFuel kayo_escape_canon_str_loop_step __k) =
+      match __kayo_fn_escape_canon_str_loop_fuel __k s start idx with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_format_val_list KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_val_list_dispatch]
-  cases __kayo_fn_format_val_list_fuel __k xs <;> rfl
+  unfold __kayo_req_escape_canon_str_loop KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, escape_canon_str_loop_dispatch]
+  cases __kayo_fn_escape_canon_str_loop_fuel __k s start idx <;> rfl
 
-theorem format_val_list_request_run (__k : Nat) (xs : (List KVal)) :
-    KayoProg.run (__kayo_req_format_val_list (ε := Empty) xs) (runFuel kayo_format_val_list_step __k) = __kayo_fn_format_val_list_fuel __k xs := by
+theorem escape_canon_str_loop_request_run (__k : Nat) (s : String) (start : UInt64) (idx : UInt64) :
+    KayoProg.run (__kayo_req_escape_canon_str_loop (ε := Empty) s start idx) (runFuel kayo_escape_canon_str_loop_step __k) = __kayo_fn_escape_canon_str_loop_fuel __k s start idx := by
   unfold KayoProg.run
-  rw [format_val_list_request_eval]
-  cases __kayo_fn_format_val_list_fuel __k xs <;> rfl
+  rw [escape_canon_str_loop_request_eval]
+  cases __kayo_fn_escape_canon_str_loop_fuel __k s start idx <;> rfl
 
 
-theorem format_set_entries_zero (entries : (List (KVal × Bool))) :
-    __kayo_fn_format_set_entries_fuel 0 entries = .timeout := rfl
+theorem format_bytes_dec_zero (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) :
+    __kayo_fn_format_bytes_dec_fuel 0 bs idx len acc = .timeout := rfl
 
-theorem format_set_entries_raw_succ (__k : Nat) (entries : (List (KVal × Bool))) :
-    runFuel kayo_format_val_list_step (__k + 1) (.call_format_set_entries entries) =
-      tagOutcome kayo_format_val_listOut.ret_format_set_entries (KayoProg.run (__kayo_body_format_set_entries entries) (runFuel kayo_format_val_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_set_entries entries) (runFuel kayo_format_val_list_step __k) kayo_format_val_listOut.ret_format_set_entries
+theorem format_bytes_dec_raw_succ (__k : Nat) (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) :
+    runFuel kayo_format_bytes_dec_step (__k + 1) (.call_format_bytes_dec bs idx len acc) =
+      tagOutcome kayo_format_bytes_decOut.ret_format_bytes_dec (KayoProg.run (__kayo_body_format_bytes_dec bs idx len acc) (runFuel kayo_format_bytes_dec_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_format_bytes_dec bs idx len acc) (runFuel kayo_format_bytes_dec_step __k) kayo_format_bytes_decOut.ret_format_bytes_dec
 
-theorem format_set_entries_succ (__k : Nat) (entries : (List (KVal × Bool))) :
-    __kayo_fn_format_set_entries_fuel (__k + 1) entries = KayoProg.run (__kayo_body_format_set_entries entries) (runFuel kayo_format_val_list_step __k) := by
-  unfold __kayo_fn_format_set_entries_fuel
-  rw [format_set_entries_raw_succ]
-  cases KayoProg.run (__kayo_body_format_set_entries entries) (runFuel kayo_format_val_list_step __k) <;> rfl
+theorem format_bytes_dec_succ (__k : Nat) (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) :
+    __kayo_fn_format_bytes_dec_fuel (__k + 1) bs idx len acc = KayoProg.run (__kayo_body_format_bytes_dec bs idx len acc) (runFuel kayo_format_bytes_dec_step __k) := by
+  unfold __kayo_fn_format_bytes_dec_fuel
+  rw [format_bytes_dec_raw_succ]
+  cases KayoProg.run (__kayo_body_format_bytes_dec bs idx len acc) (runFuel kayo_format_bytes_dec_step __k) <;> rfl
 
-theorem format_set_entries_dispatch (__k : Nat) (entries : (List (KVal × Bool))) :
-    runFuel kayo_format_val_list_step __k (.call_format_set_entries entries) = tagOutcome kayo_format_val_listOut.ret_format_set_entries (__kayo_fn_format_set_entries_fuel __k entries) := by
+theorem format_bytes_dec_dispatch (__k : Nat) (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) :
+    runFuel kayo_format_bytes_dec_step __k (.call_format_bytes_dec bs idx len acc) = tagOutcome kayo_format_bytes_decOut.ret_format_bytes_dec (__kayo_fn_format_bytes_dec_fuel __k bs idx len acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [format_set_entries_raw_succ, format_set_entries_succ]
+  | succ k => rw [format_bytes_dec_raw_succ, format_bytes_dec_succ]
 
-theorem format_set_entries_return_tag (__k : Nat) (entries : (List (KVal × Bool))) (__out : kayo_format_val_listOut)
-    (__h : runFuel kayo_format_val_list_step __k (.call_format_set_entries entries) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_set_entries __v ∧ __kayo_fn_format_set_entries_fuel __k entries = .ok __v := by
-  rw [format_set_entries_dispatch] at __h
-  cases __r : __kayo_fn_format_set_entries_fuel __k entries <;> rw [__r] at __h <;> cases __h
+theorem format_bytes_dec_return_tag (__k : Nat) (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) (__out : kayo_format_bytes_decOut)
+    (__h : runFuel kayo_format_bytes_dec_step __k (.call_format_bytes_dec bs idx len acc) = .ok __out) :
+    ∃ __v : String, __out = .ret_format_bytes_dec __v ∧ __kayo_fn_format_bytes_dec_fuel __k bs idx len acc = .ok __v := by
+  rw [format_bytes_dec_dispatch] at __h
+  cases __r : __kayo_fn_format_bytes_dec_fuel __k bs idx len acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem format_set_entries_request_eval {ε : Type} (__k : Nat) (entries : (List (KVal × Bool))) :
-    KayoProg.eval (__kayo_req_format_set_entries (ε := ε) entries) (runFuel kayo_format_val_list_step __k) =
-      match __kayo_fn_format_set_entries_fuel __k entries with
+theorem format_bytes_dec_request_eval {ε : Type} (__k : Nat) (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) :
+    KayoProg.eval (__kayo_req_format_bytes_dec (ε := ε) bs idx len acc) (runFuel kayo_format_bytes_dec_step __k) =
+      match __kayo_fn_format_bytes_dec_fuel __k bs idx len acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_format_set_entries KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_set_entries_dispatch]
-  cases __kayo_fn_format_set_entries_fuel __k entries <;> rfl
+  unfold __kayo_req_format_bytes_dec KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, format_bytes_dec_dispatch]
+  cases __kayo_fn_format_bytes_dec_fuel __k bs idx len acc <;> rfl
 
-theorem format_set_entries_request_run (__k : Nat) (entries : (List (KVal × Bool))) :
-    KayoProg.run (__kayo_req_format_set_entries (ε := Empty) entries) (runFuel kayo_format_val_list_step __k) = __kayo_fn_format_set_entries_fuel __k entries := by
+theorem format_bytes_dec_request_run (__k : Nat) (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) :
+    KayoProg.run (__kayo_req_format_bytes_dec (ε := Empty) bs idx len acc) (runFuel kayo_format_bytes_dec_step __k) = __kayo_fn_format_bytes_dec_fuel __k bs idx len acc := by
   unfold KayoProg.run
-  rw [format_set_entries_request_eval]
-  cases __kayo_fn_format_set_entries_fuel __k entries <;> rfl
+  rw [format_bytes_dec_request_eval]
+  cases __kayo_fn_format_bytes_dec_fuel __k bs idx len acc <;> rfl
 
 
-theorem format_struct_fields_zero (entries : (List (String × KVal))) :
-    __kayo_fn_format_struct_fields_fuel 0 entries = .timeout := rfl
+theorem hex_fixed_lower_zero (n : Int) (digits : Int) :
+    __kayo_fn_hex_fixed_lower_fuel 0 n digits = .timeout := rfl
 
-theorem format_struct_fields_raw_succ (__k : Nat) (entries : (List (String × KVal))) :
-    runFuel kayo_format_val_list_step (__k + 1) (.call_format_struct_fields entries) =
-      tagOutcome kayo_format_val_listOut.ret_format_struct_fields (KayoProg.run (__kayo_body_format_struct_fields entries) (runFuel kayo_format_val_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_struct_fields entries) (runFuel kayo_format_val_list_step __k) kayo_format_val_listOut.ret_format_struct_fields
+theorem hex_fixed_lower_raw_succ (__k : Nat) (n : Int) (digits : Int) :
+    runFuel kayo_hex_fixed_lower_step (__k + 1) (.call_hex_fixed_lower n digits) =
+      tagOutcome kayo_hex_fixed_lowerOut.ret_hex_fixed_lower (KayoProg.run (__kayo_body_hex_fixed_lower n digits) (runFuel kayo_hex_fixed_lower_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_hex_fixed_lower n digits) (runFuel kayo_hex_fixed_lower_step __k) kayo_hex_fixed_lowerOut.ret_hex_fixed_lower
 
-theorem format_struct_fields_succ (__k : Nat) (entries : (List (String × KVal))) :
-    __kayo_fn_format_struct_fields_fuel (__k + 1) entries = KayoProg.run (__kayo_body_format_struct_fields entries) (runFuel kayo_format_val_list_step __k) := by
-  unfold __kayo_fn_format_struct_fields_fuel
-  rw [format_struct_fields_raw_succ]
-  cases KayoProg.run (__kayo_body_format_struct_fields entries) (runFuel kayo_format_val_list_step __k) <;> rfl
+theorem hex_fixed_lower_succ (__k : Nat) (n : Int) (digits : Int) :
+    __kayo_fn_hex_fixed_lower_fuel (__k + 1) n digits = KayoProg.run (__kayo_body_hex_fixed_lower n digits) (runFuel kayo_hex_fixed_lower_step __k) := by
+  unfold __kayo_fn_hex_fixed_lower_fuel
+  rw [hex_fixed_lower_raw_succ]
+  cases KayoProg.run (__kayo_body_hex_fixed_lower n digits) (runFuel kayo_hex_fixed_lower_step __k) <;> rfl
 
-theorem format_struct_fields_dispatch (__k : Nat) (entries : (List (String × KVal))) :
-    runFuel kayo_format_val_list_step __k (.call_format_struct_fields entries) = tagOutcome kayo_format_val_listOut.ret_format_struct_fields (__kayo_fn_format_struct_fields_fuel __k entries) := by
+theorem hex_fixed_lower_dispatch (__k : Nat) (n : Int) (digits : Int) :
+    runFuel kayo_hex_fixed_lower_step __k (.call_hex_fixed_lower n digits) = tagOutcome kayo_hex_fixed_lowerOut.ret_hex_fixed_lower (__kayo_fn_hex_fixed_lower_fuel __k n digits) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [format_struct_fields_raw_succ, format_struct_fields_succ]
+  | succ k => rw [hex_fixed_lower_raw_succ, hex_fixed_lower_succ]
 
-theorem format_struct_fields_return_tag (__k : Nat) (entries : (List (String × KVal))) (__out : kayo_format_val_listOut)
-    (__h : runFuel kayo_format_val_list_step __k (.call_format_struct_fields entries) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_struct_fields __v ∧ __kayo_fn_format_struct_fields_fuel __k entries = .ok __v := by
-  rw [format_struct_fields_dispatch] at __h
-  cases __r : __kayo_fn_format_struct_fields_fuel __k entries <;> rw [__r] at __h <;> cases __h
+theorem hex_fixed_lower_return_tag (__k : Nat) (n : Int) (digits : Int) (__out : kayo_hex_fixed_lowerOut)
+    (__h : runFuel kayo_hex_fixed_lower_step __k (.call_hex_fixed_lower n digits) = .ok __out) :
+    ∃ __v : String, __out = .ret_hex_fixed_lower __v ∧ __kayo_fn_hex_fixed_lower_fuel __k n digits = .ok __v := by
+  rw [hex_fixed_lower_dispatch] at __h
+  cases __r : __kayo_fn_hex_fixed_lower_fuel __k n digits <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem format_struct_fields_request_eval {ε : Type} (__k : Nat) (entries : (List (String × KVal))) :
-    KayoProg.eval (__kayo_req_format_struct_fields (ε := ε) entries) (runFuel kayo_format_val_list_step __k) =
-      match __kayo_fn_format_struct_fields_fuel __k entries with
+theorem hex_fixed_lower_request_eval {ε : Type} (__k : Nat) (n : Int) (digits : Int) :
+    KayoProg.eval (__kayo_req_hex_fixed_lower (ε := ε) n digits) (runFuel kayo_hex_fixed_lower_step __k) =
+      match __kayo_fn_hex_fixed_lower_fuel __k n digits with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_format_struct_fields KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_struct_fields_dispatch]
-  cases __kayo_fn_format_struct_fields_fuel __k entries <;> rfl
+  unfold __kayo_req_hex_fixed_lower KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, hex_fixed_lower_dispatch]
+  cases __kayo_fn_hex_fixed_lower_fuel __k n digits <;> rfl
 
-theorem format_struct_fields_request_run (__k : Nat) (entries : (List (String × KVal))) :
-    KayoProg.run (__kayo_req_format_struct_fields (ε := Empty) entries) (runFuel kayo_format_val_list_step __k) = __kayo_fn_format_struct_fields_fuel __k entries := by
+theorem hex_fixed_lower_request_run (__k : Nat) (n : Int) (digits : Int) :
+    KayoProg.run (__kayo_req_hex_fixed_lower (ε := Empty) n digits) (runFuel kayo_hex_fixed_lower_step __k) = __kayo_fn_hex_fixed_lower_fuel __k n digits := by
   unfold KayoProg.run
-  rw [format_struct_fields_request_eval]
-  cases __kayo_fn_format_struct_fields_fuel __k entries <;> rfl
-
-
-theorem format_pool_item_zero (v : KVal) :
-    __kayo_fn_format_pool_item_fuel 0 v = .timeout := rfl
-
-theorem format_pool_item_raw_succ (__k : Nat) (v : KVal) :
-    runFuel kayo_format_val_list_step (__k + 1) (.call_format_pool_item v) =
-      tagOutcome kayo_format_val_listOut.ret_format_pool_item (KayoProg.run (__kayo_body_format_pool_item v) (runFuel kayo_format_val_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_pool_item v) (runFuel kayo_format_val_list_step __k) kayo_format_val_listOut.ret_format_pool_item
-
-theorem format_pool_item_succ (__k : Nat) (v : KVal) :
-    __kayo_fn_format_pool_item_fuel (__k + 1) v = KayoProg.run (__kayo_body_format_pool_item v) (runFuel kayo_format_val_list_step __k) := by
-  unfold __kayo_fn_format_pool_item_fuel
-  rw [format_pool_item_raw_succ]
-  cases KayoProg.run (__kayo_body_format_pool_item v) (runFuel kayo_format_val_list_step __k) <;> rfl
-
-theorem format_pool_item_dispatch (__k : Nat) (v : KVal) :
-    runFuel kayo_format_val_list_step __k (.call_format_pool_item v) = tagOutcome kayo_format_val_listOut.ret_format_pool_item (__kayo_fn_format_pool_item_fuel __k v) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [format_pool_item_raw_succ, format_pool_item_succ]
-
-theorem format_pool_item_return_tag (__k : Nat) (v : KVal) (__out : kayo_format_val_listOut)
-    (__h : runFuel kayo_format_val_list_step __k (.call_format_pool_item v) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_pool_item __v ∧ __kayo_fn_format_pool_item_fuel __k v = .ok __v := by
-  rw [format_pool_item_dispatch] at __h
-  cases __r : __kayo_fn_format_pool_item_fuel __k v <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem format_pool_item_request_eval {ε : Type} (__k : Nat) (v : KVal) :
-    KayoProg.eval (__kayo_req_format_pool_item (ε := ε) v) (runFuel kayo_format_val_list_step __k) =
-      match __kayo_fn_format_pool_item_fuel __k v with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_format_pool_item KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_pool_item_dispatch]
-  cases __kayo_fn_format_pool_item_fuel __k v <;> rfl
-
-theorem format_pool_item_request_run (__k : Nat) (v : KVal) :
-    KayoProg.run (__kayo_req_format_pool_item (ε := Empty) v) (runFuel kayo_format_val_list_step __k) = __kayo_fn_format_pool_item_fuel __k v := by
-  unfold KayoProg.run
-  rw [format_pool_item_request_eval]
-  cases __kayo_fn_format_pool_item_fuel __k v <;> rfl
-
-
-theorem format_pool_entries_zero (entries : (List (Int × KVal))) :
-    __kayo_fn_format_pool_entries_fuel 0 entries = .timeout := rfl
-
-theorem format_pool_entries_raw_succ (__k : Nat) (entries : (List (Int × KVal))) :
-    runFuel kayo_format_val_list_step (__k + 1) (.call_format_pool_entries entries) =
-      tagOutcome kayo_format_val_listOut.ret_format_pool_entries (KayoProg.run (__kayo_body_format_pool_entries entries) (runFuel kayo_format_val_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_pool_entries entries) (runFuel kayo_format_val_list_step __k) kayo_format_val_listOut.ret_format_pool_entries
-
-theorem format_pool_entries_succ (__k : Nat) (entries : (List (Int × KVal))) :
-    __kayo_fn_format_pool_entries_fuel (__k + 1) entries = KayoProg.run (__kayo_body_format_pool_entries entries) (runFuel kayo_format_val_list_step __k) := by
-  unfold __kayo_fn_format_pool_entries_fuel
-  rw [format_pool_entries_raw_succ]
-  cases KayoProg.run (__kayo_body_format_pool_entries entries) (runFuel kayo_format_val_list_step __k) <;> rfl
-
-theorem format_pool_entries_dispatch (__k : Nat) (entries : (List (Int × KVal))) :
-    runFuel kayo_format_val_list_step __k (.call_format_pool_entries entries) = tagOutcome kayo_format_val_listOut.ret_format_pool_entries (__kayo_fn_format_pool_entries_fuel __k entries) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [format_pool_entries_raw_succ, format_pool_entries_succ]
-
-theorem format_pool_entries_return_tag (__k : Nat) (entries : (List (Int × KVal))) (__out : kayo_format_val_listOut)
-    (__h : runFuel kayo_format_val_list_step __k (.call_format_pool_entries entries) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_pool_entries __v ∧ __kayo_fn_format_pool_entries_fuel __k entries = .ok __v := by
-  rw [format_pool_entries_dispatch] at __h
-  cases __r : __kayo_fn_format_pool_entries_fuel __k entries <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem format_pool_entries_request_eval {ε : Type} (__k : Nat) (entries : (List (Int × KVal))) :
-    KayoProg.eval (__kayo_req_format_pool_entries (ε := ε) entries) (runFuel kayo_format_val_list_step __k) =
-      match __kayo_fn_format_pool_entries_fuel __k entries with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_format_pool_entries KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_pool_entries_dispatch]
-  cases __kayo_fn_format_pool_entries_fuel __k entries <;> rfl
-
-theorem format_pool_entries_request_run (__k : Nat) (entries : (List (Int × KVal))) :
-    KayoProg.run (__kayo_req_format_pool_entries (ε := Empty) entries) (runFuel kayo_format_val_list_step __k) = __kayo_fn_format_pool_entries_fuel __k entries := by
-  unfold KayoProg.run
-  rw [format_pool_entries_request_eval]
-  cases __kayo_fn_format_pool_entries_fuel __k entries <;> rfl
-
-
-theorem format_ntuple_zero (xs : (List KVal)) :
-    __kayo_fn_format_ntuple_fuel 0 xs = .timeout := rfl
-
-theorem format_ntuple_raw_succ (__k : Nat) (xs : (List KVal)) :
-    runFuel kayo_format_val_list_step (__k + 1) (.call_format_ntuple xs) =
-      tagOutcome kayo_format_val_listOut.ret_format_ntuple (KayoProg.run (__kayo_body_format_ntuple xs) (runFuel kayo_format_val_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_ntuple xs) (runFuel kayo_format_val_list_step __k) kayo_format_val_listOut.ret_format_ntuple
-
-theorem format_ntuple_succ (__k : Nat) (xs : (List KVal)) :
-    __kayo_fn_format_ntuple_fuel (__k + 1) xs = KayoProg.run (__kayo_body_format_ntuple xs) (runFuel kayo_format_val_list_step __k) := by
-  unfold __kayo_fn_format_ntuple_fuel
-  rw [format_ntuple_raw_succ]
-  cases KayoProg.run (__kayo_body_format_ntuple xs) (runFuel kayo_format_val_list_step __k) <;> rfl
-
-theorem format_ntuple_dispatch (__k : Nat) (xs : (List KVal)) :
-    runFuel kayo_format_val_list_step __k (.call_format_ntuple xs) = tagOutcome kayo_format_val_listOut.ret_format_ntuple (__kayo_fn_format_ntuple_fuel __k xs) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [format_ntuple_raw_succ, format_ntuple_succ]
-
-theorem format_ntuple_return_tag (__k : Nat) (xs : (List KVal)) (__out : kayo_format_val_listOut)
-    (__h : runFuel kayo_format_val_list_step __k (.call_format_ntuple xs) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_ntuple __v ∧ __kayo_fn_format_ntuple_fuel __k xs = .ok __v := by
-  rw [format_ntuple_dispatch] at __h
-  cases __r : __kayo_fn_format_ntuple_fuel __k xs <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem format_ntuple_request_eval {ε : Type} (__k : Nat) (xs : (List KVal)) :
-    KayoProg.eval (__kayo_req_format_ntuple (ε := ε) xs) (runFuel kayo_format_val_list_step __k) =
-      match __kayo_fn_format_ntuple_fuel __k xs with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_format_ntuple KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_ntuple_dispatch]
-  cases __kayo_fn_format_ntuple_fuel __k xs <;> rfl
-
-theorem format_ntuple_request_run (__k : Nat) (xs : (List KVal)) :
-    KayoProg.run (__kayo_req_format_ntuple (ε := Empty) xs) (runFuel kayo_format_val_list_step __k) = __kayo_fn_format_ntuple_fuel __k xs := by
-  unfold KayoProg.run
-  rw [format_ntuple_request_eval]
-  cases __kayo_fn_format_ntuple_fuel __k xs <;> rfl
-
-
-theorem format_map_entries_zero (entries : (List (KVal × KVal))) :
-    __kayo_fn_format_map_entries_fuel 0 entries = .timeout := rfl
-
-theorem format_map_entries_raw_succ (__k : Nat) (entries : (List (KVal × KVal))) :
-    runFuel kayo_format_val_list_step (__k + 1) (.call_format_map_entries entries) =
-      tagOutcome kayo_format_val_listOut.ret_format_map_entries (KayoProg.run (__kayo_body_format_map_entries entries) (runFuel kayo_format_val_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_map_entries entries) (runFuel kayo_format_val_list_step __k) kayo_format_val_listOut.ret_format_map_entries
-
-theorem format_map_entries_succ (__k : Nat) (entries : (List (KVal × KVal))) :
-    __kayo_fn_format_map_entries_fuel (__k + 1) entries = KayoProg.run (__kayo_body_format_map_entries entries) (runFuel kayo_format_val_list_step __k) := by
-  unfold __kayo_fn_format_map_entries_fuel
-  rw [format_map_entries_raw_succ]
-  cases KayoProg.run (__kayo_body_format_map_entries entries) (runFuel kayo_format_val_list_step __k) <;> rfl
-
-theorem format_map_entries_dispatch (__k : Nat) (entries : (List (KVal × KVal))) :
-    runFuel kayo_format_val_list_step __k (.call_format_map_entries entries) = tagOutcome kayo_format_val_listOut.ret_format_map_entries (__kayo_fn_format_map_entries_fuel __k entries) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [format_map_entries_raw_succ, format_map_entries_succ]
-
-theorem format_map_entries_return_tag (__k : Nat) (entries : (List (KVal × KVal))) (__out : kayo_format_val_listOut)
-    (__h : runFuel kayo_format_val_list_step __k (.call_format_map_entries entries) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_map_entries __v ∧ __kayo_fn_format_map_entries_fuel __k entries = .ok __v := by
-  rw [format_map_entries_dispatch] at __h
-  cases __r : __kayo_fn_format_map_entries_fuel __k entries <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem format_map_entries_request_eval {ε : Type} (__k : Nat) (entries : (List (KVal × KVal))) :
-    KayoProg.eval (__kayo_req_format_map_entries (ε := ε) entries) (runFuel kayo_format_val_list_step __k) =
-      match __kayo_fn_format_map_entries_fuel __k entries with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_format_map_entries KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_map_entries_dispatch]
-  cases __kayo_fn_format_map_entries_fuel __k entries <;> rfl
-
-theorem format_map_entries_request_run (__k : Nat) (entries : (List (KVal × KVal))) :
-    KayoProg.run (__kayo_req_format_map_entries (ε := Empty) entries) (runFuel kayo_format_val_list_step __k) = __kayo_fn_format_map_entries_fuel __k entries := by
-  unfold KayoProg.run
-  rw [format_map_entries_request_eval]
-  cases __kayo_fn_format_map_entries_fuel __k entries <;> rfl
-
-
-theorem format_val_zero (v : KVal) :
-    __kayo_fn_format_val_fuel 0 v = .timeout := rfl
-
-theorem format_val_raw_succ (__k : Nat) (v : KVal) :
-    runFuel kayo_format_val_list_step (__k + 1) (.call_format_val v) =
-      tagOutcome kayo_format_val_listOut.ret_format_val (KayoProg.run (__kayo_body_format_val v) (runFuel kayo_format_val_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_format_val v) (runFuel kayo_format_val_list_step __k) kayo_format_val_listOut.ret_format_val
-
-theorem format_val_succ (__k : Nat) (v : KVal) :
-    __kayo_fn_format_val_fuel (__k + 1) v = KayoProg.run (__kayo_body_format_val v) (runFuel kayo_format_val_list_step __k) := by
-  unfold __kayo_fn_format_val_fuel
-  rw [format_val_raw_succ]
-  cases KayoProg.run (__kayo_body_format_val v) (runFuel kayo_format_val_list_step __k) <;> rfl
-
-theorem format_val_dispatch (__k : Nat) (v : KVal) :
-    runFuel kayo_format_val_list_step __k (.call_format_val v) = tagOutcome kayo_format_val_listOut.ret_format_val (__kayo_fn_format_val_fuel __k v) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [format_val_raw_succ, format_val_succ]
-
-theorem format_val_return_tag (__k : Nat) (v : KVal) (__out : kayo_format_val_listOut)
-    (__h : runFuel kayo_format_val_list_step __k (.call_format_val v) = .ok __out) :
-    ∃ __v : String, __out = .ret_format_val __v ∧ __kayo_fn_format_val_fuel __k v = .ok __v := by
-  rw [format_val_dispatch] at __h
-  cases __r : __kayo_fn_format_val_fuel __k v <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem format_val_request_eval {ε : Type} (__k : Nat) (v : KVal) :
-    KayoProg.eval (__kayo_req_format_val (ε := ε) v) (runFuel kayo_format_val_list_step __k) =
-      match __kayo_fn_format_val_fuel __k v with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_format_val KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, format_val_dispatch]
-  cases __kayo_fn_format_val_fuel __k v <;> rfl
-
-theorem format_val_request_run (__k : Nat) (v : KVal) :
-    KayoProg.run (__kayo_req_format_val (ε := Empty) v) (runFuel kayo_format_val_list_step __k) = __kayo_fn_format_val_fuel __k v := by
-  unfold KayoProg.run
-  rw [format_val_request_eval]
-  cases __kayo_fn_format_val_fuel __k v <;> rfl
+  rw [hex_fixed_lower_request_eval]
+  cases __kayo_fn_hex_fixed_lower_fuel __k n digits <;> rfl
 
 
 end KayoSpec

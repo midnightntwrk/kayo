@@ -21,7 +21,7 @@ pub(super) fn emit_lean_machine(
     types_emitted: bool,
 ) {
     if !types_emitted {
-        emit_machine_types(out, m, &core.tape_groups);
+        emit_machine_types(out, m, m.state_enum(&core.machines), &core.tape_groups);
     }
     let has_inst = core
         .structs
@@ -274,6 +274,7 @@ theorem {n}__step_once_sound (hooks : __KayoHooks) (i i' : {n}__Inst)
 pub(super) fn emit_machine_types(
     out: &mut String,
     m: &CoreMachine,
+    state_owner: &str,
     tape_groups: &BTreeMap<String, Vec<CoreTape>>,
 ) {
     let mn = &m.name;
@@ -349,7 +350,9 @@ pub(super) fn emit_machine_types(
         }
     }
 
-    if m.states.is_empty() {
+    if state_owner != mn.as_str() {
+        let _ = writeln!(out, "abbrev {mn}State := {state_owner}State\n");
+    } else if m.states.is_empty() {
         let _ = writeln!(out, "abbrev {mn}State := Unit\n");
     } else {
         let _ = writeln!(out, "inductive {mn}State where");
@@ -1092,10 +1095,11 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
         .emits
         .as_ref()
         .map_or_else(|| "Unit".to_owned(), lean_type);
+    let owner = m.state_enum(&core.machines);
     let init_st = m
         .states
         .first()
-        .map_or_else(|| "()".to_owned(), |s| format!("{mn}State.{}", s.name));
+        .map_or_else(|| "()".to_owned(), |s| format!("{owner}State.{}", s.name));
     let _ = writeln!(
         out,
         "def {mn}_init_trace (tapes : {mn}Tapes) : List {mn}StepRec :=\n  [{{ tapes := tapes, state := {init_st}, event := Option.none }}]\n"
@@ -1112,7 +1116,7 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
             continue;
         }
         let rn = rule_fn_name(r, idx);
-        let rmethod = lean_ident(&r.name);
+        let rmethod = &r.name;
         let mut param_sigs = String::new();
         let mut param_args = String::new();
         if let Some((pname, pty)) = &r.input {
@@ -1196,10 +1200,13 @@ theorem {mn}_run_with_sound (hooks : __KayoHooks) (tapes : {mn}Tapes)
             .iter()
             .map(|t| format!("{} := s.tapes.{}", lean_ident(&t.name), lean_ident(&t.name)))
             .collect();
-        let base_st = base_m.states.first().map_or_else(
-            || "()".to_owned(),
-            |s| format!("{base_name}State.{}", s.name),
-        );
+        // A stateful base cannot redeclare `states`, so the refinement shares the base's state
+        // inductive (`{mn}State` abbreviates it); a stateless base projects every state to `()`.
+        let base_st = if base_m.states.is_empty() {
+            "()"
+        } else {
+            "s.state"
+        };
         let ev_proj = if m.emits == base_m.emits {
             "s.event"
         } else {
@@ -1214,5 +1221,5 @@ theorem {mn}_run_with_sound (hooks : __KayoHooks) (tapes : {mn}Tapes)
 }
 
 fn rule_fn_name(r: &RuleDecl, idx: usize) -> String {
-    format!("{}_{idx}", lean_ident(&r.name))
+    format!("{}_{idx}", r.name)
 }

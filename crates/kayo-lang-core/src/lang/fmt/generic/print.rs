@@ -740,9 +740,12 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             .tokens_merge_under_lexer(prev.text, next_text, next2)
     }
 
-    /// `true` when `prev` and `next_text` are two `>` tokens that `prev`'s own LR state lexes
-    /// separately (closing nested generics such as `List<Option<Int>>`), independent of whether
-    /// the input wrote `>>` or `> >`.
+    /// `true` when `prev` and `next_text` are two `>` tokens that every state on `prev`'s
+    /// pre-shift reduce chain lexes separately (closing nested generics such as
+    /// `List<Option<Int>>`), independent of whether the input wrote `>>` or `> >`.
+    ///
+    /// A token whose chain switched lex readings carries [`ARENA_NO_LR_STATE`] and never takes
+    /// the exemption.
     #[inline]
     fn is_closing_angle_pair(&self, prev: PrevToken<'a>, next_text: &str) -> bool {
         prev.text == ">"
@@ -750,7 +753,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             && prev.lr_state != ARENA_NO_LR_STATE
             && !self
                 .rt
-                .tokens_merge_in_state(prev.lr_state, prev.tid, prev.text, next_text, None)
+                .tokens_merge_in_chain(prev.lr_state, prev.tid, prev.text, next_text, None)
     }
 
     /// Resolves exact asymmetric spacing between `prev` and `(next_tid, next_text, next_left)`

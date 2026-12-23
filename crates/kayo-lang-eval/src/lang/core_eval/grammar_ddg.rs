@@ -28,9 +28,7 @@ use crate::lang::val::ListVal;
 pub(super) fn run_world1_scanner(mname: &str, src: &str, w: &World<'_>) -> Option<Vec<Val>> {
     let m = *w.machines.get(mname)?;
     let (mut cur_tapes, mut cur_st) = init_scanner_step(m, src, w);
-    let max_steps = 100_000usize;
-
-    for _ in 0..max_steps {
+    for _ in 0..=w.limits.machine_steps {
         let state_variant = match &cur_st {
             Val::Ctor(_, v, _) | Val::CtorStruct(_, v, _) => Some(v.as_str()),
             _ => None,
@@ -85,7 +83,7 @@ fn init_scanner_step(m: &CoreMachine, src: &str, w: &World<'_>) -> (BTreeMap<Str
         };
         tapes.insert(t.name.clone(), val);
     }
-    (tapes, init_machine_state(m))
+    (tapes, init_machine_state(m, &w.program.machines))
 }
 
 fn default_tape_val(ty: &TypeExpr) -> Val {

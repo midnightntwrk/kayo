@@ -1658,9 +1658,141 @@ enum CpctOp {
     Delete,
 }
 
+/// Maximum reduce steps one inserted terminal may trigger before it must shift.
+const CPCT_INSERT_REDUCE_BUDGET: usize = 32;
+/// Maximum CPCT+ repairs applied per parse; later errors fall through to sync recovery.
+const MAX_CPCT_REPAIRS_PER_PARSE: usize = 64;
+
+/// LR state stack operations shared by the CPCT+ search and the CST applier, so both execute an
+/// insertion with exactly the driver's reduce-then-shift semantics.
+trait LrStack {
+    fn top(&self) -> usize;
+    /// State exposed after popping `n` states, or `None` if fewer than `n + 1` remain.
+    fn state_below(&self, n: usize) -> Option<usize>;
+    /// Reduces by production `prod_idx` (`pop_n` RHS symbols) and pushes `goto_state`.
+    fn reduce(&mut self, prod_idx: usize, pop_n: usize, goto_state: usize);
+    /// Pushes the state reached by shifting the inserted terminal.
+    fn shift(&mut self, state: usize);
+}
+
+/// Runs the reduce chain for lookahead `tid` and shifts it, exactly as the driver would.
+///
+/// Returns `false` (not insertable) on `Error`, `Accept`, a missing goto, stack underflow, or after
+/// `budget` reduces without a shift. A reduce is only applied once its goto is known to exist.
+fn apply_insert(rt: &CompiledGrammarRuntime, st: &mut impl LrStack, tid: usize, budget: usize) -> bool {
+    for _ in 0..budget {
+        match rt.action(st.top(), tid) {
+            PackedAction::Shift(ns) => {
+                st.shift(ns as usize);
+                return true;
+            }
+            PackedAction::Reduce(p) => {
+                let prod_idx = p as usize;
+                let prod = &rt.table.cfg.prods[prod_idx];
+                if matches!(prod.action, CfgAction::Accept) {
+                    return false;
+                }
+                let pop_n = prod.rhs.len();
+                let Some(below) = st.state_below(pop_n) else {
+                    return false;
+                };
+                let Some(ns) = rt.goto(below, prod.lhs) else {
+                    return false;
+                };
+                st.reduce(prod_idx, pop_n, ns);
+            }
+            PackedAction::Accept | PackedAction::Error => return false,
+        }
+    }
+    false
+}
+
+/// End offset of the next deletable unit at or after `pos`: the token scanned in `state`, or a
+/// single scalar when nothing scans there (so unscannable bytes are deletable at cost 1).
+fn delete_extent(rt: &CompiledGrammarRuntime, state: usize, src: &str, pos: usize) -> Option<usize> {
+    let start = rt.skip_trivia_fast(src, pos);
+    match rt.scan_token_at(state, src, start) {
+        Some((_, end)) if end > start => Some(end),
+        _ if start < src.len() => Some(next_char_boundary(src, start)),
+        _ => None,
+    }
+}
+
+const CACTUS_NIL: u32 = u32::MAX;
+
+/// Persistent parse stack shared by every CPCT+ search node: an immutable `base` (the driver's
+/// stack) plus an arena of pushed states with parent links. A node's stack is an 8-byte
+/// [`CactusRef`], so cloning is `O(1)` and popping is `O(|rhs|)`.
+struct Cactus<'b> {
+    base: &'b [usize],
+    nodes: Vec<(usize, u32)>,
+}
+
+#[derive(Clone, Copy)]
+struct CactusRef {
+    base_len: u32,
+    top: u32,
+}
+
+impl Cactus<'_> {
+    fn top(&self, at: CactusRef) -> Option<usize> {
+        if at.top == CACTUS_NIL {
+            (at.base_len > 0).then(|| self.base[at.base_len as usize - 1])
+        } else {
+            Some(self.nodes[at.top as usize].0)
+        }
+    }
+
+    fn pop(&self, mut at: CactusRef, n: usize) -> Option<CactusRef> {
+        for _ in 0..n {
+            if at.top == CACTUS_NIL {
+                at.base_len = at.base_len.checked_sub(1)?;
+            } else {
+                at.top = self.nodes[at.top as usize].1;
+            }
+        }
+        Some(at)
+    }
+
+    fn push(&mut self, at: CactusRef, state: usize) -> CactusRef {
+        let idx = u32::try_from(self.nodes.len()).unwrap_or(CACTUS_NIL);
+        self.nodes.push((state, at.top));
+        CactusRef {
+            base_len: at.base_len,
+            top: idx,
+        }
+    }
+}
+
+struct CactusCursor<'a, 'b> {
+    cactus: &'a mut Cactus<'b>,
+    at: CactusRef,
+}
+
+impl LrStack for CactusCursor<'_, '_> {
+    fn top(&self) -> usize {
+        self.cactus.top(self.at).unwrap_or(0)
+    }
+
+    fn state_below(&self, n: usize) -> Option<usize> {
+        let below = self.cactus.pop(self.at, n)?;
+        self.cactus.top(below)
+    }
+
+    fn reduce(&mut self, _prod_idx: usize, pop_n: usize, goto_state: usize) {
+        if let Some(below) = self.cactus.pop(self.at, pop_n) {
+            self.at = self.cactus.push(below, goto_state);
+        }
+    }
+
+    fn shift(&mut self, state: usize) {
+        self.at = self.cactus.push(self.at, state);
+    }
+}
+
 /// Bounded Diekmann & Tratt CPCT+ minimal-cost repair search over `(state_stack, byte_pos)` pairs
-/// using the compiled dense runtime (cost <= 3, expanded nodes <= 500).
-#[expect(clippy::too_many_lines, reason = "bounded BFS CPCT+ repair search over LR states")]
+/// using the compiled dense runtime (cost <= 3, expanded nodes <= 500, cactus arena <= 64k).
+#[expect(clippy::too_many_lines, reason = "bounded BFS CPCT+ repair search over insert/delete/shift")]
 fn find_cpct_repair(
     rt: &CompiledGrammarRuntime,
     state_stack: &[usize],
@@ -1669,11 +1801,12 @@ fn find_cpct_repair(
 ) -> Option<CpctOp> {
     const MAX_COST: usize = 3;
     const MAX_NODES: usize = 500;
+    const MAX_ARENA: usize = 1 << 16;
     const VALIDATE_SHIFTS: usize = 3;
 
     #[derive(Clone)]
     struct SearchNode {
-        stack: Vec<usize>,
+        stack: CactusRef,
         pos: usize,
         cost: usize,
         first_op: Option<CpctOp>,
@@ -1681,43 +1814,42 @@ fn find_cpct_repair(
 
     fn can_shift_n(
         rt: &CompiledGrammarRuntime,
-        mut stack: Vec<usize>,
+        cactus: &mut Cactus<'_>,
+        stack: CactusRef,
         src: &str,
         mut pos: usize,
         shifts_needed: usize,
     ) -> bool {
+        let mut cur = CactusCursor { cactus, at: stack };
         let mut shifts = 0usize;
         let mut steps = 0usize;
         while shifts < shifts_needed && steps < 64 {
             steps += 1;
-            let Some(&state) = stack.last() else {
-                return false;
-            };
+            let state = cur.top();
             let Some((tid, _, next_pos)) = rt.scan_next_token_fast(state, src, pos) else {
                 return false;
             };
             match rt.action(state, tid) {
                 PackedAction::Accept => return true,
-                PackedAction::Shift(ns) => {
-                    stack.push(ns as usize);
-                    pos = next_pos;
-                    shifts += 1;
-                }
                 PackedAction::Reduce(pidx) => {
-                    let prod = &rt.table.cfg.prods[pidx as usize];
+                    let prod_idx = pidx as usize;
+                    let prod = &rt.table.cfg.prods[prod_idx];
                     let pop_n = prod.rhs.len();
-                    if stack.len() <= pop_n {
+                    let Some(below) = cur.state_below(pop_n) else {
                         return false;
-                    }
-                    stack.truncate(stack.len() - pop_n);
-                    let top = *stack.last().unwrap_or(&0);
+                    };
                     if matches!(prod.action, CfgAction::Accept) {
                         return true;
                     }
-                    let Some(ns) = rt.goto(top, prod.lhs) else {
+                    let Some(ns) = rt.goto(below, prod.lhs) else {
                         return false;
                     };
-                    stack.push(ns);
+                    cur.reduce(prod_idx, pop_n, ns);
+                }
+                PackedAction::Shift(ns) => {
+                    cur.shift(ns as usize);
+                    pos = next_pos;
+                    shifts += 1;
                 }
                 PackedAction::Error => return false,
             }
@@ -1725,9 +1857,17 @@ fn find_cpct_repair(
         shifts >= shifts_needed
     }
 
+    let mut cactus = Cactus {
+        base: state_stack,
+        nodes: Vec::new(),
+    };
+    let root = CactusRef {
+        base_len: u32::try_from(state_stack.len()).ok()?,
+        top: CACTUS_NIL,
+    };
     let mut queue = VecDeque::new();
     queue.push_back(SearchNode {
-        stack: state_stack.to_vec(),
+        stack: root,
         pos: byte_pos,
         cost: 0,
         first_op: None,
@@ -1735,54 +1875,35 @@ fn find_cpct_repair(
     let mut expanded = 0usize;
 
     while let Some(node) = queue.pop_front() {
-        if expanded >= MAX_NODES {
+        if expanded >= MAX_NODES || cactus.nodes.len() >= MAX_ARENA {
             break;
         }
         expanded += 1;
         if node.cost > 0
-            && can_shift_n(rt, node.stack.clone(), src, node.pos, VALIDATE_SHIFTS)
+            && can_shift_n(rt, &mut cactus, node.stack, src, node.pos, VALIDATE_SHIFTS)
         {
             return node.first_op;
         }
         if node.cost >= MAX_COST {
             continue;
         }
-        let Some(&state) = node.stack.last() else {
+        let Some(state) = cactus.top(node.stack) else {
             continue;
         };
 
-        // 1. Try inserting any valid terminal accepted in `state`.
-        for (&tid, &action) in &rt.table.actions[state] {
+        // 1. Insert any terminal with an action in `state` (reduce chain + shift, as the driver).
+        for &tid in rt.table.actions[state].keys() {
             if matches!(rt.table.cfg.terms[tid], CfgTerm::Eof) {
                 continue;
             }
-            let mut next_stack = node.stack.clone();
-            let ok = match action {
-                LrAction::Shift(ns) => {
-                    next_stack.push(ns);
-                    true
-                }
-                LrAction::Reduce(pidx) => {
-                    let prod = &rt.table.cfg.prods[pidx];
-                    let pop_n = prod.rhs.len();
-                    if next_stack.len() > pop_n {
-                        next_stack.truncate(next_stack.len() - pop_n);
-                        let top = *next_stack.last().unwrap_or(&0);
-                        if let Some(ns) = rt.goto(top, prod.lhs) {
-                            next_stack.push(ns);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                }
-                LrAction::Accept | LrAction::NonAssocError => false,
+            let mut cur = CactusCursor {
+                cactus: &mut cactus,
+                at: node.stack,
             };
-            if ok {
+            if apply_insert(rt, &mut cur, tid, CPCT_INSERT_REDUCE_BUDGET) {
+                let stack = cur.at;
                 queue.push_back(SearchNode {
-                    stack: next_stack,
+                    stack,
                     pos: node.pos,
                     cost: node.cost + 1,
                     first_op: node.first_op.clone().or(Some(CpctOp::Insert(tid))),
@@ -1790,12 +1911,10 @@ fn find_cpct_repair(
             }
         }
 
-        // 2. Try deleting the next token/character at `node.pos`.
-        if let Some((_, _, next_pos)) = rt.scan_next_token_fast(state, src, node.pos)
-            && next_pos > node.pos
-        {
+        // 2. Delete the next token, or one unscannable scalar, at `node.pos`.
+        if let Some(next_pos) = delete_extent(rt, state, src, node.pos) {
             queue.push_back(SearchNode {
-                stack: node.stack.clone(),
+                stack: node.stack,
                 pos: next_pos,
                 cost: node.cost + 1,
                 first_op: node.first_op.clone().or(Some(CpctOp::Delete)),
@@ -1803,6 +1922,53 @@ fn find_cpct_repair(
         }
     }
     None
+}
+
+/// [`LrStack`] over the driver's `(state_stack, child_stack, arena)`, building one CST node per
+/// reduction and an empty error node for the inserted terminal.
+struct ArenaInsertStack<'a> {
+    state_stack: &'a mut Vec<usize>,
+    child_stack: &'a mut Vec<ArenaChild>,
+    extras: &'a mut Vec<(usize, ArenaChild)>,
+    reduce_buf: &'a mut Vec<ArenaChild>,
+    arena: &'a mut SyntaxArena,
+    at: usize,
+}
+
+impl LrStack for ArenaInsertStack<'_> {
+    fn top(&self) -> usize {
+        *self.state_stack.last().unwrap_or(&0)
+    }
+
+    fn state_below(&self, n: usize) -> Option<usize> {
+        let len = self.state_stack.len();
+        (len > n && self.child_stack.len() >= n).then(|| self.state_stack[len - 1 - n])
+    }
+
+    fn reduce(&mut self, prod_idx: usize, pop_n: usize, goto_state: usize) {
+        let start_idx = self.child_stack.len() - pop_n;
+        self.state_stack.truncate(self.state_stack.len() - pop_n);
+        let prod_kind =
+            SyntaxKind(GRAMMAR_NT_BASE.saturating_add(u16::try_from(prod_idx).unwrap_or(0)));
+        let node_id = if self.extras.is_empty() {
+            let nid = self
+                .arena
+                .push_node(prod_kind, &self.child_stack[start_idx..], self.at, false);
+            self.child_stack.truncate(start_idx);
+            nid
+        } else {
+            drain_arena_interleaved(self.child_stack, self.extras, start_idx, pop_n, self.reduce_buf);
+            self.arena.push_node(prod_kind, self.reduce_buf.as_slice(), self.at, false)
+        };
+        self.state_stack.push(goto_state);
+        self.child_stack.push(ArenaChild::node(node_id));
+    }
+
+    fn shift(&mut self, state: usize) {
+        let ghost = self.arena.push_node(GRAMMAR_ERROR_KIND, &[], self.at, true);
+        self.child_stack.push(ArenaChild::node(ghost));
+        self.state_stack.push(state);
+    }
 }
 
 fn reduce_cfg_action_val(action: &CfgAction, children: Vec<Val>) -> Option<Val> {
@@ -2218,6 +2384,10 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
     let mut pending_leading =
         rt.push_leading_trivia_arena(src, 0, tok_start, lead_non_ws, &mut arena.trivia);
     let mut cached_la: Option<(u32, Option<(usize, usize)>)> = None;
+    // `true` once a class change along the current lookahead's reduce chain re-scanned a
+    // different `(tid, end)`; the shifted token then records no LR state (`FMT-32`).
+    let mut lex_switched = false;
+    let mut cpct_repairs = 0usize;
     let mut steps = 0usize;
     let max_steps = src.len().saturating_mul(16).max(256);
 
@@ -2229,8 +2399,11 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
         let cur_cls = rt.lex_class[state];
         let tok_res = match cached_la {
             Some((cls, res)) if cls == cur_cls => res,
-            _ => {
+            prior => {
                 let res = rt.scan_token_at(state, src, tok_start);
+                if prior.is_some_and(|(_, prev_res)| prev_res != res) {
+                    lex_switched = true;
+                }
                 cached_la = Some((cur_cls, res));
                 res
             }
@@ -2302,7 +2475,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                     &mut arena,
                     GRAMMAR_TOKEN_KIND,
                     u16::try_from(tid).unwrap_or(u16::MAX),
-                    arena_lr_state(state),
+                    arena_shift_lr_state(state, lex_switched),
                     pending_leading,
                     tok_start,
                     next_pos,
@@ -2313,6 +2486,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                 child_stack.push(ArenaChild::token(tok_id));
                 state_stack.push(next_state as usize);
                 cached_la = None;
+                lex_switched = false;
             }
             (_, PackedAction::Reduce(prod_idx_u32)) => {
                 let prod_idx = prod_idx_u32 as usize;
@@ -2454,89 +2628,42 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                     ),
                 };
 
-                if let Some(op) = find_cpct_repair(rt, &state_stack, src, tok_start) {
+                let repair = if cpct_repairs < MAX_CPCT_REPAIRS_PER_PARSE {
+                    find_cpct_repair(rt, &state_stack, src, tok_start)
+                } else {
+                    None
+                };
+                if let Some(op) = repair {
+                    cpct_repairs += 1;
                     match op {
                         CpctOp::Insert(tid) => {
-                            let repair_label =
-                                format!("insert {}", rt.table.cfg.terms[tid].display());
-                            diagnostics.push(GrammarParseDiagnostic {
-                                span: err_span,
-                                message: format!(
-                                    "unexpected {found_desc}; expected one of {}",
-                                    expected.join(", ")
-                                ),
-                                repair: repair_label,
-                            });
-                            let mut inserted = false;
-                            for _ in 0..32 {
-                                let cur_st = *state_stack.last().unwrap_or(&0);
-                                match rt.action(cur_st, tid) {
-                                    PackedAction::Shift(ns) => {
-                                        let ghost = arena.push_node(
-                                            GRAMMAR_ERROR_KIND,
-                                            &[],
-                                            tok_start,
-                                            true,
-                                        );
-                                        child_stack.push(ArenaChild::node(ghost));
-                                        state_stack.push(ns as usize);
-                                        inserted = true;
-                                        break;
-                                    }
-                                    PackedAction::Reduce(pidx_u32) => {
-                                        let prod_idx = pidx_u32 as usize;
-                                        let prod = &rt.table.cfg.prods[prod_idx];
-                                        let pop_n = prod.rhs.len();
-                                        if state_stack.len() <= pop_n || child_stack.len() < pop_n {
-                                            break;
-                                        }
-                                        let start_idx = child_stack.len() - pop_n;
-                                        state_stack.truncate(state_stack.len() - pop_n);
-                                        let prod_kind = SyntaxKind(
-                                            GRAMMAR_NT_BASE.saturating_add(
-                                                u16::try_from(prod_idx).unwrap_or(0),
-                                            ),
-                                        );
-                                        let node_id = if extras.is_empty() {
-                                            let nid = arena.push_node(
-                                                prod_kind,
-                                                &child_stack[start_idx..],
-                                                tok_start,
-                                                false,
-                                            );
-                                            child_stack.truncate(start_idx);
-                                            nid
-                                        } else {
-                                            drain_arena_interleaved(
-                                                &mut child_stack,
-                                                &mut extras,
-                                                start_idx,
-                                                pop_n,
-                                                &mut reduce_buf,
-                                            );
-                                            arena.push_node(prod_kind, &reduce_buf, tok_start, false)
-                                        };
-                                        let top = *state_stack.last().unwrap_or(&0);
-                                        let Some(ns) = rt.goto(top, prod.lhs) else {
-                                            child_stack.push(ArenaChild::node(node_id));
-                                            break;
-                                        };
-                                        state_stack.push(ns);
-                                        child_stack.push(ArenaChild::node(node_id));
-                                    }
-                                    PackedAction::Accept | PackedAction::Error => break,
-                                }
-                            }
-                            if inserted {
+                            let mut st = ArenaInsertStack {
+                                state_stack: &mut state_stack,
+                                child_stack: &mut child_stack,
+                                extras: &mut extras,
+                                reduce_buf: &mut reduce_buf,
+                                arena: &mut arena,
+                                at: tok_start,
+                            };
+                            if apply_insert(rt, &mut st, tid, CPCT_INSERT_REDUCE_BUDGET) {
+                                diagnostics.push(GrammarParseDiagnostic {
+                                    span: err_span,
+                                    message: format!(
+                                        "unexpected {found_desc}; expected one of {}",
+                                        expected.join(", ")
+                                    ),
+                                    repair: format!(
+                                        "insert {}",
+                                        rt.table.cfg.terms[tid].display()
+                                    ),
+                                });
                                 cached_la = None;
                                 continue;
                             }
                         }
                         CpctOp::Delete => {
-                            let del_end = scanned_opt
-                                .map(|(_, end)| end)
-                                .filter(|&end| end > tok_start)
-                                .unwrap_or_else(|| next_char_boundary(src, tok_start));
+                            let del_end = delete_extent(rt, state, src, tok_start)
+                                .unwrap_or(tok_start);
                             if del_end > tok_start {
                                 let txt = src.get(tok_start..del_end).unwrap_or("");
                                 diagnostics.push(GrammarParseDiagnostic {
@@ -2576,6 +2703,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                                 pending_leading = next_lead;
                                 tok_start = after_gap;
                                 cached_la = None;
+                                lex_switched = false;
                                 continue;
                             }
                         }
@@ -2641,6 +2769,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                     );
                     tok_start = cand_pos;
                     cached_la = None;
+                    lex_switched = false;
                     continue;
                 }
 
@@ -2718,6 +2847,18 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
 #[inline]
 fn arena_lr_state(state: usize) -> u16 {
     u16::try_from(state).unwrap_or(ARENA_NO_LR_STATE)
+}
+
+/// LR state recorded on a shifted token: [`ARENA_NO_LR_STATE`] when its reduce chain switched
+/// lex readings (`LEX_SWITCHED`, `FMT-32`), since no single state then reproduces its lexing
+/// context and every consumer must take the state-independent path or a full reparse.
+#[inline]
+fn arena_shift_lr_state(state: usize, lex_switched: bool) -> u16 {
+    if lex_switched {
+        ARENA_NO_LR_STATE
+    } else {
+        arena_lr_state(state)
+    }
 }
 
 /// Builds a parse diagnostic for an internal LR driver stop at `pos` that would otherwise leave
@@ -2815,12 +2956,16 @@ fn push_eof_arena_token(
 /// Rebuilds the CST of `formatted` from the error-free parse `before` without running the LR
 /// driver, for outputs that differ from `before`'s source only inside trivia gaps.
 ///
-/// Each token is re-scanned at its new offset in its recorded [`ArenaToken::lr_state`] and must
-/// reproduce the same terminal with the same extent, which rejects maximal-munch merges and
-/// splits under that state's context-aware lexer. Each gap is re-skipped and re-partitioned by the
-/// parser's own trivia skipper and Roslyn ownership rules, so token flags (`HAS_TRAIL_NL`, comment
-/// and blank-line bits), the optional EOF token, and every node span and propagated flag are
-/// recomputed from the emitted gaps.
+/// Each token is re-scanned at its new offset in its recorded [`ArenaToken::lr_state`] and, when
+/// that state's `chain_class` is wider, in the union class of every state on its pre-shift reduce
+/// chain; both scans must reproduce the same terminal with the same extent. Since the scanner's
+/// tie-break order is fixed, this proves every chain state lexes the output exactly as it lexed
+/// the input, so the LR parse of `formatted` is action-for-action identical (`FMT-32`). Tokens
+/// whose chain switched lex readings record no LR state and always force a reparse.
+///
+/// Each gap is re-skipped and re-partitioned by the parser's own trivia skipper and Roslyn
+/// ownership rules, so token flags (`HAS_TRAIL_NL`, comment and blank-line bits), the optional EOF
+/// token, and every node span and propagated flag are recomputed from the emitted gaps.
 ///
 /// Returns `None`, and the caller must reparse, when `before` has diagnostics or error nodes, when
 /// a token lacks a recorded LR state, when a synthetic token appears anywhere but the final EOF
@@ -2880,8 +3025,11 @@ pub(crate) fn rebuild_cst_for_trivia_rewrite(
         }
         let text = old.token_text(TokenId(u32::try_from(i).ok()?));
         let end = pos + text.len();
+        let expect = Some((usize::from(bt.term_id), end));
         if formatted.get(pos..end) != Some(text)
-            || rt.scan_token_at(state, formatted, pos) != Some((usize::from(bt.term_id), end))
+            || rt.scan_token_at(state, formatted, pos) != expect
+            || (rt.chain_widens[state]
+                && rt.scan_token_in_class(rt.chain_class[state], formatted, pos) != expect)
         {
             return None;
         }
@@ -3188,6 +3336,154 @@ grammar MiniML: MlLex <-> MlMod {
     }
 }
 "##;
+
+    const FMT32_SPEC: &str = r#"
+enum Ty { Name(Str), App(Str, Ty), Shr(Str, Str) }
+tokens Lex { #[skip] Ws = "[ \t\r\n]+", Ident: Str = "[A-Za-z]+", }
+grammar G: Lex <-> Ty {
+    Ident(n) <-> Ty::Name(n);
+    Ident(n) "<" t ">" <-> Ty::App(n, t);
+    Ident(a) ">>" Ident(b) <-> Ty::Shr(a, b);
+}
+"#;
+
+    #[test]
+    fn fmt32_chain_class_covers_reduce_chain_predecessors() {
+        let g = first_grammar(FMT32_SPEC);
+        let rt = g.runtime_cache.runtime(&g);
+        assert!(rt.chain_widens.iter().any(|&w| w), "S_close must inherit S_id's class");
+        let src = "A<B<C> >\n";
+        let parsed = parse_grammar_cst_with_runtime(&rt, src, false);
+        assert!(parsed.is_ok(), "{:?}", parsed.diagnostics);
+        let mut closers = 0;
+        for (i, t) in parsed.arena.tokens.iter().enumerate() {
+            let id = TokenId(u32::try_from(i).expect("token index"));
+            if parsed.arena.token_text(id) != ">" {
+                continue;
+            }
+            closers += 1;
+            assert_ne!(t.lr_state, ARENA_NO_LR_STATE);
+            let st = usize::from(t.lr_state);
+            assert_eq!(rt.scan_token_at(st, ">>", 0), Some((usize::from(t.term_id), 1)));
+            assert!(
+                rt.tokens_merge_in_chain(t.lr_state, t.term_id, ">", ">", None),
+                "chain class of the `>`-shifting state must contain `>>`"
+            );
+        }
+        assert_eq!(closers, 2);
+    }
+
+    #[test]
+    fn fmt32_formatter_keeps_space_between_closing_angles_and_output_reparses() {
+        let g = first_grammar(FMT32_SPEC);
+        let rt = g.runtime_cache.runtime(&g);
+        let out = format_grammar_source(&g, "A<B<C> >\n").expect("format");
+        assert!(out.contains("> >"), "closing angles must stay split: {out:?}");
+        assert!(parse_grammar_cst_with_runtime(&rt, &out, false).is_ok(), "{out:?}");
+    }
+
+    #[test]
+    fn fmt32_trivia_rebuild_refuses_glued_closing_angles() {
+        let g = first_grammar(FMT32_SPEC);
+        let rt = g.runtime_cache.runtime(&g);
+        let before = parse_grammar_cst_with_runtime(&rt, "A<B<C> >\n", false);
+        assert!(before.is_ok());
+        assert!(rebuild_cst_for_trivia_rewrite(&rt, &before, "A<B<C>>\n").is_none());
+        assert!(!parse_grammar_cst_with_runtime(&rt, "A<B<C>>\n", false).is_ok());
+        let respaced = rebuild_cst_for_trivia_rewrite(&rt, &before, "A < B < C > >\n")
+            .expect("pure trivia rewrite keeps every chain scan");
+        assert_eq!(
+            respaced.arena,
+            parse_grammar_cst_with_runtime(&rt, "A < B < C > >\n", false).arena
+        );
+    }
+
+    #[test]
+    fn cactus_stack_shares_base_and_pops_through_it() {
+        let base = [0usize, 4, 7];
+        let mut c = Cactus {
+            base: &base,
+            nodes: Vec::new(),
+        };
+        let root = CactusRef {
+            base_len: 3,
+            top: CACTUS_NIL,
+        };
+        assert_eq!(c.top(root), Some(7));
+        let a = c.push(root, 9);
+        let b = c.push(a, 11);
+        assert_eq!(c.top(b), Some(11));
+        assert_eq!(c.top(a), Some(9));
+        let popped = c.pop(b, 3).expect("pop into base");
+        assert_eq!(c.top(popped), Some(4));
+        assert!(c.pop(b, 6).is_none());
+        let sibling = c.push(popped, 5);
+        assert_eq!(c.top(sibling), Some(5));
+        assert_eq!(c.top(b), Some(11), "sibling push never mutates an existing stack");
+    }
+
+    #[test]
+    fn cpct_insert_repairs_always_shift_a_ghost_token() {
+        let g = sample_arith_grammar();
+        for src in ["(1 + 2\n", "1 +\n", "(1 * (2 + 3)\n"] {
+            let rec = parse_grammar_cst_resilient(&g, src);
+            assert_eq!(rec.arena.full_text(), src);
+            let inserts = rec
+                .diagnostics
+                .iter()
+                .filter(|d| d.repair.starts_with("insert "))
+                .count();
+            let ghosts = rec
+                .arena
+                .nodes
+                .iter()
+                .filter(|n| n.kind == GRAMMAR_ERROR_KIND && n.child_len == 0)
+                .count();
+            assert!(ghosts >= inserts, "{src:?}: {inserts} inserts but {ghosts} ghosts");
+        }
+    }
+
+    #[test]
+    fn cpct_deletes_unscannable_bytes() {
+        let g = sample_arith_grammar();
+        let rec = parse_grammar_cst_resilient(&g, "1 + @ 2\n");
+        assert_eq!(rec.arena.full_text(), "1 + @ 2\n");
+        assert!(
+            rec.diagnostics.iter().any(|d| d.repair == "delete `@`"),
+            "{:?}",
+            rec.diagnostics
+        );
+        let rt = g.runtime_cache.runtime(&g);
+        assert_eq!(delete_extent(&rt, 0, "@ 2", 0), Some(1));
+        assert_eq!(delete_extent(&rt, 0, "  ", 0), None);
+    }
+
+    #[test]
+    fn lex_switched_token_records_no_lr_state() {
+        assert_eq!(arena_shift_lr_state(7, false), 7);
+        assert_eq!(arena_shift_lr_state(7, true), ARENA_NO_LR_STATE);
+        assert_eq!(arena_shift_lr_state(usize::from(u16::MAX) + 1, false), ARENA_NO_LR_STATE);
+    }
+
+    #[test]
+    fn universal_class_catches_partial_overlap_merges() {
+        let g = first_grammar(
+            r#"
+enum E { Lt(Int, Int), Cmp(Int, Int), Ge(Int, Int) }
+tokens Lex { #[skip] Ws = "[ \t\r\n]+", Num: Int = "[0-9]+", }
+grammar G: Lex <-> E {
+    Num(a) "<" Num(b) <-> E::Lt(a, b);
+    Num(a) "<=>" Num(b) <-> E::Cmp(a, b);
+    Num(a) "=>=" Num(b) <-> E::Ge(a, b);
+}
+"#,
+        );
+        let rt = g.runtime_cache.runtime(&g);
+        assert!(rt.tokens_merge_under_lexer("<", "=>=", None), "`<=>=` scans `<=>`");
+        assert!(!rt.tokens_merge_under_lexer("<", "1", None));
+        assert!(rt.tokens_merge_under_lexer("1", "2", None));
+        assert_eq!(rt.scan_token_in_class(rt.universal_class, "<=>=", 0).map(|(_, e)| e), Some(3));
+    }
 
     fn first_grammar(spec: &str) -> CoreGrammar {
         elaborate_spec(spec)

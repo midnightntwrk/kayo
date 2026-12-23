@@ -218,52 +218,10 @@ pub(super) fn finalize_audit_report(
         .map(|law| format!("{}::{}", law.case_id, law.law_name))
         .collect();
     if !self_tests.is_empty() {
-        let mut passed = 0;
-        let mut failed = 0;
-        let mut incomplete = 0;
-        for case in self_tests {
-            for (name, cell) in &case.legs {
-                let severity = match cell.status {
-                    LegCellStatus::Disagree | LegCellStatus::Error => {
-                        failed += 1;
-                        soundness_failures
-                            .push(format!("Self-test `{}` failed on `{name}`", case.id));
-                        GapSeverity::Soundness
-                    }
-                    LegCellStatus::Incomplete | LegCellStatus::NotRun => {
-                        incomplete += 1;
-                        GapSeverity::Hygiene
-                    }
-                    LegCellStatus::Agree | LegCellStatus::StaticRefusalAgree => {
-                        passed += 1;
-                        continue;
-                    }
-                    LegCellStatus::NotApplicable => continue,
-                };
-                gaps.push(GapItem {
-                    axis: "spec-self-tests".into(),
-                    severity,
-                    id: format!("{}::{name}", case.id),
-                    file: Some(case.path.clone()),
-                    summary: format!(
-                        "{name} {:?} — {}",
-                        cell.status,
-                        cell.detail.as_deref().unwrap_or_default()
-                    ),
-                    action: format!("Check `{name}` on `{}`", case.id),
-                });
-            }
-        }
-        axes.push(AxisScore::build(
-            "checks",
-            "spec-self-tests",
-            "Specification self-tests by leg",
-            false,
-            passed,
-            failed,
-            0,
-            incomplete,
-            "all-cases",
+        axes.push(self_test_axis(
+            self_tests,
+            &mut soundness_failures,
+            &mut gaps,
         ));
     }
 
@@ -500,10 +458,35 @@ pub(super) fn finalize_audit_report(
             .iter()
             .filter(|e| !e.holds && e.status != "survived")
             .count();
+        let refused: Vec<_> = cur
+            .entries
+            .iter()
+            .filter(|e| e.holds && e.status == "static_refused")
+            .collect();
+        let mut cur_label = "Spec Misunderstandings (MUTATIONS.toml)".to_owned();
+        if !refused.is_empty() {
+            cur_label = format!("{cur_label}: {} statically refused", refused.len());
+        }
+        for row in refused {
+            gaps.push(GapItem {
+                severity: GapSeverity::Hygiene,
+                axis: "curated-mutations".to_owned(),
+                id: row.id.clone(),
+                file: Some(cur.path.clone()),
+                summary: format!(
+                    "Mutation `{}` was refused by the checker, so no corpus case tested it",
+                    row.id
+                ),
+                action: format!(
+                    "Make the edit of `{}` typecheck so that a corpus case kills it",
+                    row.id
+                ),
+            });
+        }
         axes.push(AxisScore::build(
             "coverage",
             "curated-mutations",
-            "Spec Misunderstandings (MUTATIONS.toml)",
+            cur_label,
             false,
             cur_passed,
             cur_failed,
@@ -514,7 +497,17 @@ pub(super) fn finalize_audit_report(
         for row in cur
             .entries
             .iter()
-            .filter(|r| matches!(r.status.as_str(), "incomplete" | "error" | "not_run"))
+            .filter(|r| {
+                matches!(
+                    r.status.as_str(),
+                    "incomplete"
+                        | "error"
+                        | "not_run"
+                        | "budget_exceeded"
+                        | "non_viable"
+                        | "static_refused_unpinned"
+                )
+            })
         {
             gaps.push(GapItem {
                 severity: GapSeverity::Mutation,
@@ -1121,6 +1114,61 @@ pub(super) fn finalize_audit_report(
     }
 }
 
+/// Scores specification self-tests by leg. Every leg that ran without passing is a soundness
+/// failure, including an `Incomplete` leg.
+fn self_test_axis(
+    self_tests: &[CaseAuditEntry],
+    soundness_failures: &mut Vec<String>,
+    gaps: &mut Vec<GapItem>,
+) -> AxisScore {
+    let mut passed = 0;
+    let mut failed = 0;
+    let mut not_run = 0;
+    for case in self_tests {
+        for (name, cell) in &case.legs {
+            let severity = match cell.status {
+                LegCellStatus::Disagree | LegCellStatus::Error | LegCellStatus::Incomplete => {
+                    failed += 1;
+                    soundness_failures.push(format!("Self-test `{}` failed on `{name}`", case.id));
+                    GapSeverity::Soundness
+                }
+                LegCellStatus::NotRun => {
+                    not_run += 1;
+                    GapSeverity::Hygiene
+                }
+                LegCellStatus::Agree | LegCellStatus::StaticRefusalAgree => {
+                    passed += 1;
+                    continue;
+                }
+                LegCellStatus::NotApplicable => continue,
+            };
+            gaps.push(GapItem {
+                axis: "spec-self-tests".into(),
+                severity,
+                id: format!("{}::{name}", case.id),
+                file: Some(case.path.clone()),
+                summary: format!(
+                    "{name} {:?} — {}",
+                    cell.status,
+                    cell.detail.as_deref().unwrap_or_default()
+                ),
+                action: format!("Check `{name}` on `{}`", case.id),
+            });
+        }
+    }
+    AxisScore::build(
+        "checks",
+        "spec-self-tests",
+        "Specification self-tests by leg",
+        false,
+        passed,
+        failed,
+        0,
+        not_run,
+        "all-cases",
+    )
+}
+
 fn canonical_summary(
     subjects: &[SubjectRow],
     axes: &mut Vec<AxisScore>,
@@ -1179,9 +1227,9 @@ fn canonical_summary(
 
 #[cfg(test)]
 mod tests {
-    use super::{CaseDetermination, CaseTally};
+    use super::{CaseDetermination, CaseTally, self_test_axis};
     use crate::lang::audit::review::{ReviewLedger, reconcile_case};
-    use crate::lang::audit::{CaseAuditEntry, LegCell, LegCellStatus};
+    use crate::lang::audit::{AxisStatus, CaseAuditEntry, GapSeverity, LegCell, LegCellStatus};
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -1219,6 +1267,40 @@ mod tests {
             review: reconcile_case(id, Path::new(id), "", &ReviewLedger::default(), None),
             source: String::new(),
         }
+    }
+
+    #[test]
+    fn self_test_axis_fails_soundness_unless_the_leg_passes_or_did_not_run() {
+        let cases = [case(
+            "spec::t",
+            "finished",
+            false,
+            &[
+                ("core-eval", LegCellStatus::Agree),
+                ("kore-lean", LegCellStatus::NotRun),
+                ("lean", LegCellStatus::Incomplete),
+                ("native", LegCellStatus::Disagree),
+                ("symbolic", LegCellStatus::Error),
+            ],
+        )];
+        let mut failures = Vec::new();
+        let mut gaps = Vec::new();
+        let axis = self_test_axis(&cases, &mut failures, &mut gaps);
+        assert_eq!((axis.passed, axis.failed, axis.uncovered), (1, 3, 1));
+        assert_eq!(axis.status, AxisStatus::Fail);
+        assert_eq!(
+            failures,
+            [
+                "Self-test `spec::t` failed on `lean`",
+                "Self-test `spec::t` failed on `native`",
+                "Self-test `spec::t` failed on `symbolic`",
+            ]
+        );
+        let soundness = gaps
+            .iter()
+            .filter(|g| g.severity == GapSeverity::Soundness)
+            .count();
+        assert_eq!((soundness, gaps.len()), (3, 4));
     }
 
     #[test]

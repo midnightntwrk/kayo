@@ -1397,6 +1397,20 @@ fn lr_table_cache_key(grammar: &CoreGrammar) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
+/// Formatter-policy digest (v2) of a user grammar: the v1 [`CoreGrammar::fmt_policy_blake3`]
+/// digest plus the capture-name-aware [`LrTable`] cache key, so grammars that differ only in
+/// capture names (and therefore in `GrammarRhs` bindings) never share `kayo fmt` clean-index
+/// entries.
+#[must_use]
+pub fn grammar_fmt_policy_blake3(grammar: &CoreGrammar) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"kayo-grammar-fmt-policy:v2\0");
+    h.update(grammar.fmt_policy_blake3().as_bytes());
+    h.update(b"\0lr=");
+    h.update(&lr_table_cache_key(grammar));
+    h.finalize().to_hex().to_string()
+}
+
 /// Build or fetch a cached `LALR(1)` parse table for `grammar` keyed by its span-free
 /// [`GrammarDigest`] plus concrete capture variable names.
 ///
@@ -2675,9 +2689,14 @@ pub fn build_slr1_table(grammar: &CoreGrammar) -> Slr1Verdict {
                 }
             }
         }
-        for (la, r_prods) in reduces {
+        for (la, mut r_prods) in reduces {
+            r_prods.sort_unstable();
+            r_prods.dedup();
             if r_prods.contains(&0) && la == 0 {
-                continue; // Accept
+                if let Some(msg) = accept_reduce_conflict(&cfg, &r_prods) {
+                    push(msg);
+                }
+                continue;
             }
             if r_prods.len() > 1 {
                 let names: Vec<&str> = r_prods
@@ -2697,17 +2716,17 @@ pub fn build_slr1_table(grammar: &CoreGrammar) -> Slr1Verdict {
             for &rp in &r_prods {
                 let p = &cfg.prods[rp];
                 let resolved = p.level > 0
-                    && shift_prec
-                        .is_some_and(|(s_lvl, s_assoc)| p.level != s_lvl || p.assoc == s_assoc);
+                    && shift_prec.is_some_and(|s| {
+                        s.scope == p.lhs && (p.level != s.level || p.assoc == s.assoc)
+                    });
                 if !resolved {
-                    push(format!(
-                        "shift/reduce on {} against rule `{}` (missing precedence)",
-                        cfg.terms[la].display(),
-                        p.label
-                    ));
+                    push(shift_reduce_conflict_message(&cfg, la, p, shift_prec));
                 }
             }
         }
+    }
+    for msg in grammar_sealing_conflicts(&cfg) {
+        push(msg);
     }
 
     Slr1Verdict {
@@ -2921,6 +2940,11 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
             r_prods.sort_unstable();
             r_prods.dedup();
             if r_prods.contains(&0) && la == 0 {
+                if let Some(msg) = accept_reduce_conflict(&cfg, &r_prods)
+                    && seen_conflicts.insert(msg.clone())
+                {
+                    conflicts.push(msg);
+                }
                 actions[sid].insert(0, LrAction::Accept);
                 continue;
             }
@@ -2945,14 +2969,18 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
                     let r_lvl = cfg.prods[rp].level;
                     let r_assoc = cfg.prods[rp].assoc;
                     if r_lvl > 0
-                        && let Some((s_lvl, s_assoc)) = shift_prec
+                        && let Some(ShiftPrec {
+                            scope: s_scope,
+                            level: s_lvl,
+                            assoc: s_assoc,
+                        }) = shift_prec
+                        && s_scope == cfg.prods[rp].lhs
                         && (r_lvl != s_lvl || r_assoc == s_assoc)
                     {
                         let load_bearing = nt_level_ranks
-                            .get(&cfg.prods[rp].lhs)
+                            .get(&s_scope)
                             .and_then(|ranks| Some(ranks.get(&r_lvl)?.abs_diff(*ranks.get(&s_lvl)?)))
-                            .unwrap_or_else(|| r_lvl.abs_diff(s_lvl))
-                            <= 1;
+                            .is_some_and(|gap| gap <= 1);
                         match r_lvl.cmp(&s_lvl) {
                             std::cmp::Ordering::Less => {
                                 // Tighter reduce level wins
@@ -3012,11 +3040,8 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
                             }
                         }
                     } else {
-                        let msg = format!(
-                            "shift/reduce on {} against rule `{}` (missing precedence)",
-                            cfg.terms[la].display(),
-                            cfg.prods[rp].label
-                        );
+                        let msg =
+                            shift_reduce_conflict_message(&cfg, la, &cfg.prods[rp], shift_prec);
                         if seen_conflicts.insert(msg.clone()) {
                             conflicts.push(msg);
                         }
@@ -3025,6 +3050,11 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
             } else if let Some(&first_rp) = r_prods.first() {
                 actions[sid].insert(la, LrAction::Reduce(first_rp));
             }
+        }
+    }
+    for msg in grammar_sealing_conflicts(&cfg) {
+        if seen_conflicts.insert(msg.clone()) {
+            conflicts.push(msg);
         }
     }
 
@@ -3085,26 +3115,189 @@ fn check_state_lexical_determinism(
     clashes
 }
 
+/// Precedence of a shift: levels come from one nonterminal's `precedence { ... }` block, so they
+/// are only comparable with a reduce production of the same `scope` (its LHS nonterminal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShiftPrec {
+    scope: usize,
+    level: usize,
+    assoc: Assoc,
+}
+
+/// Returns the precedence every item shifting `term_idx` in `state` agrees on, or `None` when
+/// any such item is unranked or two items disagree on `(scope, level, assoc)`.
 fn compute_state_shift_precedence(
     state: &[Lr0Item],
     term_idx: usize,
     prods: &[CfgProd],
-) -> Option<(usize, Assoc)> {
-    let mut prec: Option<(usize, Assoc)> = None;
+) -> Option<ShiftPrec> {
+    let mut prec: Option<ShiftPrec> = None;
     for &it in state {
         let p = &prods[it.prod_idx];
         if p.rhs.get(it.dot) == Some(&CfgSym::Term(term_idx)) {
             if p.level == 0 {
                 return None;
             }
+            let this = ShiftPrec {
+                scope: p.lhs,
+                level: p.level,
+                assoc: p.assoc,
+            };
             match prec {
-                None => prec = Some((p.level, p.assoc)),
-                Some(existing) if existing == (p.level, p.assoc) => {}
+                None => prec = Some(this),
+                Some(existing) if existing == this => {}
                 Some(_) => return None,
             }
         }
     }
     prec
+}
+
+fn shift_reduce_conflict_message(
+    cfg: &CfgGrammar,
+    la: usize,
+    reduce: &CfgProd,
+    shift_prec: Option<ShiftPrec>,
+) -> String {
+    match shift_prec {
+        Some(s) if reduce.level > 0 && s.scope != reduce.lhs => format!(
+            "shift/reduce on {} against rule `{}` (precedence across nonterminals `{}`/`{}`)",
+            cfg.terms[la].display(),
+            reduce.label,
+            cfg.nonterms[reduce.lhs].name,
+            cfg.nonterms[s.scope].name
+        ),
+        _ => format!(
+            "shift/reduce on {} against rule `{}` (missing precedence)",
+            cfg.terms[la].display(),
+            reduce.label
+        ),
+    }
+}
+
+/// Reports an EOF cell where `Accept` would mask a reduction by another production.
+fn accept_reduce_conflict(cfg: &CfgGrammar, r_prods: &[usize]) -> Option<String> {
+    let others: Vec<&str> = r_prods
+        .iter()
+        .filter(|&&i| i != 0)
+        .map(|&i| cfg.prods[i].label.as_str())
+        .collect();
+    (!others.is_empty()).then(|| format!("reduce/reduce on $: accept vs {}", others.join(" vs ")))
+}
+
+/// Table-independent sealing refusals: unit-derivation cycles and precedence on terminal-free
+/// rules. Both are reported as conflicts so no table built from such a grammar is certified.
+#[must_use]
+pub fn grammar_sealing_conflicts(cfg: &CfgGrammar) -> Vec<String> {
+    let mut out = Vec::new();
+    for cycle in unit_derivation_cycles(cfg) {
+        let names: Vec<&str> = cycle.iter().map(|&nt| cfg.nonterms[nt].name.as_str()).collect();
+        out.push(format!(
+            "grammar-derivation-cycle: `{}` derive themselves through nullable-context unit productions",
+            names.join("`, `")
+        ));
+    }
+    for p in &cfg.prods {
+        if p.level > 0 && !p.rhs.iter().any(|s| matches!(s, CfgSym::Term(_))) {
+            out.push(format!(
+                "precedence-on-terminal-free-rule: rule `{}` has a precedence level but no terminal",
+                p.label
+            ));
+        }
+    }
+    out
+}
+
+/// Nonterminal sets that can derive themselves (`A ⇒+ A`).
+///
+/// Builds the unit-derivation graph, with an edge `A -> B` for every production `A -> α B β`
+/// whose `α` and `β` are nullable, and returns each strongly connected component (Tarjan) that
+/// has more than one nonterminal or a self-loop, as ascending nonterminal indices.
+#[must_use]
+pub fn unit_derivation_cycles(cfg: &CfgGrammar) -> Vec<Vec<usize>> {
+    const UNVISITED: usize = usize::MAX;
+    let n = cfg.nonterms.len();
+    let nullable_sym =
+        |s: &CfgSym| matches!(*s, CfgSym::NonTerm(nt) if cfg.nullable.get(nt).copied().unwrap_or(false));
+    let mut adj_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for p in &cfg.prods {
+        if p.lhs >= n {
+            continue;
+        }
+        let prefix_nullable: Vec<bool> = std::iter::once(true)
+            .chain(p.rhs.iter().scan(true, |acc, s| {
+                *acc = *acc && nullable_sym(s);
+                Some(*acc)
+            }))
+            .collect();
+        let mut suffix_nullable = true;
+        for i in (0..p.rhs.len()).rev() {
+            if let CfgSym::NonTerm(b) = p.rhs[i]
+                && b < n
+                && prefix_nullable[i]
+                && suffix_nullable
+            {
+                adj_sets[p.lhs].insert(b);
+            }
+            suffix_nullable = suffix_nullable && nullable_sym(&p.rhs[i]);
+        }
+    }
+    let adj: Vec<Vec<usize>> = adj_sets.into_iter().map(|s| s.into_iter().collect()).collect();
+
+    let mut index = vec![UNVISITED; n];
+    let mut low = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next_index = 0usize;
+    let mut out = Vec::new();
+    for root in 0..n {
+        if index[root] != UNVISITED {
+            continue;
+        }
+        index[root] = next_index;
+        low[root] = next_index;
+        next_index += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        let mut call: Vec<(usize, usize)> = vec![(root, 0)];
+        while let Some(frame) = call.last_mut() {
+            let v = frame.0;
+            if let Some(&w) = adj[v].get(frame.1) {
+                frame.1 += 1;
+                if index[w] == UNVISITED {
+                    index[w] = next_index;
+                    low[w] = next_index;
+                    next_index += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    call.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            call.pop();
+            if let Some(&(parent, _)) = call.last() {
+                low[parent] = low[parent].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let mut comp = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                if comp.len() > 1 || adj[v].contains(&v) {
+                    comp.sort_unstable();
+                    out.push(comp);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 type DerivedTable = Vec<Vec<BTreeMap<Vec<String>, BTreeSet<(usize, usize)>>>>;
@@ -3511,12 +3704,6 @@ pub fn try_skip_grammar_trivia(src: &str, mut pos: usize) -> Result<usize, Trivi
     Ok(pos)
 }
 
-/// Advance `pos` past leading ASCII whitespace and `//` / `/* ... */` comments.
-#[must_use]
-pub fn skip_grammar_trivia(src: &str, pos: usize) -> usize {
-    try_skip_grammar_trivia(src, pos).unwrap_or(src.len())
-}
-
 /// Match the longest prefix of `rest` accepted by `spec.pattern` using a compiled deterministic
 /// [`TokenDfa`], returning its byte length.
 #[must_use]
@@ -3732,6 +3919,221 @@ mod tests {
     use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreNonTerm, CoreTokenSpec, GrammarSourceKind};
 
     use crate::lang::elaborate_spec;
+
+    fn num_tok() -> GrammarItem {
+        GrammarItem::TokCap {
+            tok_name: "Num".to_owned(),
+            var: "n".to_owned(),
+        }
+    }
+
+    fn rule(level: usize, items: Vec<GrammarItem>) -> CoreGrammarRule {
+        CoreGrammarRule {
+            bindings: std::collections::BTreeMap::default(),
+            level,
+            assoc: Assoc::Left,
+            items,
+            rhs: GrammarRhs::UnitCtor {
+                enum_name: "Ast".to_owned(),
+                variant: "Unit".to_owned(),
+            },
+            guard: None,
+        }
+    }
+
+    fn manual_grammar(nonterms: Vec<(&str, Vec<CoreGrammarRule>)>) -> CoreGrammar {
+        CoreGrammar {
+            name: "Sealing".to_owned(),
+            source_kind: GrammarSourceKind::Str,
+            ast_ty: "Ast".to_owned(),
+            tokens: vec![CoreTokenSpec {
+                name: "Num".to_owned(),
+                ty: TypeExpr::Int,
+                pattern: "[0-9]+".to_owned(),
+                scope: "number".to_owned(),
+                is_skip: false,
+            }],
+            nonterms: nonterms
+                .into_iter()
+                .map(|(name, rules)| CoreNonTerm {
+                    name: name.to_owned(),
+                    params: Vec::new(),
+                    ast_ty: "Ast".to_owned(),
+                    rules,
+                })
+                .collect(),
+            token_dfas: std::collections::BTreeMap::new(),
+            lr_table: None,
+            format: None,
+            runtime_cache: crate::lang::cst_runtime::CoreGrammarCache::default(),
+        }
+    }
+
+    fn cfg_from(nt_count: usize, prods: Vec<(usize, Vec<super::CfgSym>, usize)>) -> super::CfgGrammar {
+        let prods: Vec<super::CfgProd> = prods
+            .into_iter()
+            .map(|(lhs, rhs, level)| super::CfgProd {
+                lhs,
+                rhs,
+                level,
+                assoc: Assoc::Left,
+                label: format!("p{lhs}"),
+                action: super::CfgAction::PassThrough,
+            })
+            .collect();
+        let (nullable, first) = super::compute_nullable_and_first(nt_count, &prods);
+        super::CfgGrammar {
+            nonterms: (0..nt_count)
+                .map(|i| super::CfgNonTerm {
+                    name: format!("N{i}"),
+                    ast_ty: String::new(),
+                    ebnf_kind: super::EbnfNtKind::User,
+                    trailing_sep: false,
+                })
+                .collect(),
+            terms: vec![super::CfgTerm::Eof, super::CfgTerm::Lit("x".to_owned())],
+            lit_to_term: std::collections::BTreeMap::new(),
+            tok_to_term: std::collections::BTreeMap::new(),
+            prods,
+            nullable,
+            first,
+            follow: vec![std::collections::BTreeSet::new(); nt_count],
+        }
+    }
+
+    #[test]
+    fn eof_accept_never_masks_a_reduce_reduce_conflict() {
+        let g = manual_grammar(vec![(
+            "E",
+            vec![rule(0, vec![num_tok()]), rule(0, vec![GrammarItem::NonTerm("x".to_owned())])],
+        )]);
+        let table = super::build_lalr1_table(&g);
+        assert!(
+            table.conflicts.iter().any(|c| c.starts_with("reduce/reduce on $: accept vs")),
+            "{:?}",
+            table.conflicts
+        );
+        assert!(
+            table.conflicts.iter().any(|c| c.starts_with("grammar-derivation-cycle")),
+            "{:?}",
+            table.conflicts
+        );
+        let slr = super::build_slr1_table(&g);
+        assert!(slr.conflicts.iter().any(|c| c.starts_with("reduce/reduce on $: accept vs")));
+    }
+
+    #[test]
+    fn unit_derivation_cycles_follow_nullable_context() {
+        use super::CfgSym::{NonTerm, Term};
+        // N1 -> N2 ; N2 -> N3 N4 ; N3 -> N1 | x ; N4 -> ε | x  =>  {N1, N2, N3} cycle.
+        let cfg = cfg_from(
+            5,
+            vec![
+                (0, vec![NonTerm(1)], 0),
+                (1, vec![NonTerm(2)], 0),
+                (2, vec![NonTerm(3), NonTerm(4)], 0),
+                (3, vec![NonTerm(1)], 0),
+                (3, vec![Term(1)], 0),
+                (4, vec![], 0),
+                (4, vec![Term(1)], 0),
+            ],
+        );
+        assert_eq!(super::unit_derivation_cycles(&cfg), vec![vec![1, 2, 3]]);
+        // A terminal in the context breaks the cycle.
+        let acyclic = cfg_from(
+            3,
+            vec![
+                (0, vec![NonTerm(1)], 0),
+                (1, vec![Term(1), NonTerm(2)], 0),
+                (2, vec![NonTerm(1)], 0),
+                (2, vec![Term(1)], 0),
+            ],
+        );
+        assert!(super::unit_derivation_cycles(&acyclic).is_empty());
+        let self_loop = cfg_from(
+            2,
+            vec![(0, vec![NonTerm(1)], 0), (1, vec![NonTerm(1)], 0), (1, vec![Term(1)], 0)],
+        );
+        assert_eq!(super::unit_derivation_cycles(&self_loop), vec![vec![1]]);
+    }
+
+    #[test]
+    fn precedence_on_terminal_free_rule_is_refused() {
+        use super::CfgSym::{NonTerm, Term};
+        let cfg = cfg_from(
+            2,
+            vec![
+                (0, vec![NonTerm(1)], 0),
+                (1, vec![NonTerm(1), NonTerm(1)], 1),
+                (1, vec![Term(1)], 0),
+            ],
+        );
+        let refusals = super::grammar_sealing_conflicts(&cfg);
+        assert!(
+            refusals.iter().any(|c| c.starts_with("precedence-on-terminal-free-rule")),
+            "{refusals:?}"
+        );
+    }
+
+    fn typed_nonterm(var: &str, nonterm: &str) -> GrammarItem {
+        GrammarItem::TypedNonTerm {
+            var: var.to_owned(),
+            nonterm: nonterm.to_owned(),
+            args: Vec::new(),
+            repeat: crate::lang::core_ir::GrammarRepeat::One,
+        }
+    }
+
+    #[test]
+    fn fmt_policy_v2_distinguishes_capture_names() {
+        let with_var = |var: &str| {
+            manual_grammar(vec![(
+                "S",
+                vec![rule(
+                    0,
+                    vec![GrammarItem::TokCap {
+                        tok_name: "Num".to_owned(),
+                        var: var.to_owned(),
+                    }],
+                )],
+            )])
+        };
+        let (a, b) = (with_var("n"), with_var("m"));
+        assert_eq!(super::grammar_fmt_policy_blake3(&a), super::grammar_fmt_policy_blake3(&with_var("n")));
+        assert_ne!(super::grammar_fmt_policy_blake3(&a), super::grammar_fmt_policy_blake3(&b));
+        assert_ne!(super::grammar_fmt_policy_blake3(&a), a.fmt_policy_blake3());
+    }
+
+    #[test]
+    fn precedence_levels_never_compare_across_nonterminals() {
+        // `S -> Y "!" Num | X ; Y -> Num (level 1) ; X -> Num "!" (level 1)`: after `Num`, the
+        // reduce `Y -> Num` and the shift `X -> Num · "!"` carry equal levels from different
+        // nonterminals' precedence blocks, which must not resolve the conflict.
+        let g = manual_grammar(vec![
+            (
+                "S",
+                vec![
+                    rule(
+                        0,
+                        vec![typed_nonterm("y", "Y"), GrammarItem::Lit("!".to_owned()), num_tok()],
+                    ),
+                    rule(0, vec![typed_nonterm("x", "X")]),
+                ],
+            ),
+            ("Y", vec![rule(1, vec![num_tok()])]),
+            ("X", vec![rule(1, vec![num_tok(), GrammarItem::Lit("!".to_owned())])]),
+        ]);
+        let table = super::build_lalr1_table(&g);
+        assert!(
+            table
+                .conflicts
+                .iter()
+                .any(|c| c.contains("precedence across nonterminals")),
+            "{:?}",
+            table.conflicts
+        );
+        assert!(table.resolved_conflicts.is_empty());
+    }
 
     #[test]
     fn numeric_token_unparsing_requires_a_full_pattern_match() {

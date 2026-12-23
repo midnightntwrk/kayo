@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 //! Compositional expression and labeled-block pattern compiler for `NativeLayer` (`A3`).
 
-use super::super::collect_pat_vars;
+use crate::lang::backend::native::places::{LastUses, param_var, place, simple_pattern, var_code};
 use crate::lang::backend::native::types::{
-    TypeCtx, bare_ident, prefixed_ident, rust_int_lit, rust_type,
+    TypeCtx, bare_ident, prefixed_ident, rust_int_lit, rust_type, var_ident,
 };
 use crate::lang::core_ir::state_pat_name;
 use crate::lang::core_ir::{
-    BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, TypeExpr, UnOp,
+    BinOp, BitField, Expr, FieldPat, FnDecl, HandleArm, HookBind, Pat, QueryClause, TypeExpr, UnOp,
+    VarId,
 };
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +17,9 @@ use std::fmt::Write as _;
 /// How `?` behaves in the current compilation scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TryMode {
-    /// Inside a non-Option/non-Result function or `test` block.
+    /// At a boundary without a propagation target (`test`, `law`, contract, const, handle arm),
+    /// or a `fn`/`query` whose return type cannot carry the failure: a failing `?` refuses with
+    /// `try-without-target`.
     None,
     /// Inside a `fn` returning `Option<T>`: `None` early-returns `Ok(None)`.
     OptionFn,
@@ -26,11 +29,43 @@ pub enum TryMode {
     RuleWhere(usize),
 }
 
+impl TryMode {
+    /// The `?` mode of a body at `boundary` returning `ret`, per [`crate::lang::boundary::absorb`].
+    #[must_use]
+    pub fn for_boundary(boundary: crate::lang::boundary::Boundary, ret: &TypeExpr) -> Self {
+        use crate::lang::boundary::{Abrupt, PropTarget, absorb};
+        match (absorb(boundary), ret) {
+            (Abrupt::Propagate(PropTarget::FnReturn | PropTarget::QueryReturn), TypeExpr::Option(_)) => {
+                Self::OptionFn
+            }
+            (
+                Abrupt::Propagate(PropTarget::FnReturn | PropTarget::QueryReturn),
+                TypeExpr::Result(..),
+            ) => Self::ResultFn,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Self tail-call target of the function being compiled.
+#[derive(Debug, Clone)]
+pub struct TailSelf {
+    /// Source name of the function.
+    pub fn_name: String,
+    /// Rust spellings of its parameters, in order.
+    pub params: Vec<String>,
+    /// Whether a self tail call was emitted (parameters must then be `mut`).
+    pub used: bool,
+}
+
+/// Label of the self tail-call loop wrapping a function body.
+pub const TAIL_LABEL: &str = "'__kayo_tail";
+
 /// Mutable state threaded through expression & pattern lowering.
 pub struct EmitCtx<'a> {
     /// Program type lookup table.
     pub types: &'a TypeCtx,
-    /// Current local variable types.
+    /// Current local variable types, keyed by hygienic Rust spelling ([`var_ident`]).
     pub locals: BTreeMap<String, TypeExpr>,
     /// Current `?` propagation mode.
     pub try_mode: TryMode,
@@ -40,6 +75,14 @@ pub struct EmitCtx<'a> {
     pub hook_ctx_var: Option<String>,
     /// Fresh identifier counter.
     pub next_id: usize,
+    /// Self tail-call target when compiling a function body.
+    pub tail_self: Option<TailSelf>,
+    /// Whether the expression about to be emitted is in tail position of `tail_self`.
+    pub in_tail: bool,
+    /// Locals bound to `&T` instead of `T`.
+    ref_vars: BTreeSet<VarId>,
+    /// Final reads of owned locals, emitted as moves.
+    moves: BTreeSet<*const Expr>,
 }
 
 fn wide_literal(n: &str, ty: Option<&TypeExpr>) -> String {
@@ -65,19 +108,90 @@ impl<'a> EmitCtx<'a> {
             self_decreases: None,
             hook_ctx_var: None,
             next_id: 0,
+            tail_self: None,
+            in_tail: false,
+            ref_vars: BTreeSet::new(),
+            moves: BTreeSet::new(),
         }
     }
 
-    /// Generate a fresh hygiene identifier with `prefix`.
+    /// Generate a fresh emitter temporary `__t{n}_{prefix}`, disjoint from every [`var_ident`].
     pub fn fresh(&mut self, prefix: &str) -> String {
         let id = self.next_id;
         self.next_id += 1;
-        format!("__{prefix}_{id}")
+        format!("__t{id}_{prefix}")
+    }
+
+    fn is_moved(&self, expr: &Expr) -> bool {
+        self.moves.contains(&std::ptr::from_ref(expr))
+    }
+
+    fn mark_last_uses(&mut self, var: &VarId, body: &Expr) {
+        self.moves.extend(LastUses::find(var, body, self.types));
+    }
+
+    /// Bind the parameters of `f` as `__kayo_fn_<name>` declares them.
+    pub(super) fn bind_params(&mut self, f: &FnDecl) {
+        for (i, p) in f.params.iter().enumerate() {
+            let var = param_var(p);
+            self.locals.insert(var_ident(&var), p.ty.clone());
+            if self.types.param_by_ref(&f.name, i) {
+                self.ref_vars.insert(var);
+            } else {
+                self.mark_last_uses(&var, &f.body);
+            }
+        }
+    }
+
+    /// Emit `expr` for a position that only reads it: a place without a clone when `expr` is a
+    /// projection of a local, otherwise a parenthesized owned temporary.
+    fn emit_operand(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
+        if let Some(p) = place(expr, &self.ref_vars) {
+            return p.code;
+        }
+        format!("({})", self.emit_expr(expr, expected))
+    }
+
+    /// Emit `expr` as a shared reference without cloning locals or their fields.
+    fn emit_expr_borrow(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
+        format!("&{}", self.emit_operand(expr, expected))
+    }
+
+    fn emit_key(&mut self, key: &Expr, expected: Option<&TypeExpr>) -> String {
+        if matches!(expected, Some(TypeExpr::Trace(_))) {
+            format!("({})", self.emit_numeric_arg(key, expected))
+        } else {
+            self.emit_operand(key, expected)
+        }
+    }
+
+    /// Bind a pattern subject to a fresh variable, by reference when it is a projection of a
+    /// local. Returns the `let` statement and the place that patterns inspect.
+    pub(super) fn emit_subject(
+        &mut self,
+        subject: &Expr,
+        ty: Option<&TypeExpr>,
+        prefix: &str,
+    ) -> (String, String) {
+        let source = place(subject, &self.ref_vars);
+        let by_ref = source.is_some();
+        let value = source.map_or_else(|| self.emit_expr(subject, ty), |p| format!("&{}", p.code));
+        let var = self.fresh(prefix);
+        let ann = ty.map_or_else(String::new, |t| {
+            format!(": {}{}", if by_ref { "&" } else { "" }, rust_type(t))
+        });
+        let access = if by_ref {
+            format!("(*{var})")
+        } else {
+            var.clone()
+        };
+        (format!("let {var}{ann} = {value};"), access)
     }
 
     /// Emit a Rust expression evaluating `expr` with optional expected type `expected`.
     #[expect(clippy::too_many_lines, reason = "exhaustive core expression dispatch")]
     pub fn emit_expr(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
+        let tail = std::mem::take(&mut self.in_tail);
         match expr {
             Expr::Unconstrained(ty) => {
                 let result = ty
@@ -97,8 +211,9 @@ impl<'a> EmitCtx<'a> {
             }
             Expr::Bool(b, _) => b.to_string(),
             Expr::Str(s, _) => format!("String::from({s:?})"),
-            Expr::Var(x, _) => format!("({}).clone()", bare_ident(x)),
-            Expr::Const(x, _) => self.emit_var(x),
+            Expr::Var(x, _) if self.is_moved(expr) => var_ident(x),
+            Expr::Var(x, _) => format!("({}).clone()", var_code(x, &self.ref_vars)),
+            Expr::Const(x, _) => self.emit_const(x),
             Expr::Some(e, _) => {
                 let inner = match expected {
                     Some(TypeExpr::Option(t)) => Some(t.as_ref()),
@@ -138,7 +253,7 @@ impl<'a> EmitCtx<'a> {
             Expr::ListCons { head, tail, .. } => self.emit_list_cons(head, tail, expected),
             Expr::Unary { op, expr, .. } => self.emit_unary(*op, expr, expected),
             Expr::Binary { op, lhs, rhs, .. } => self.emit_binary(*op, lhs, rhs, expected),
-            Expr::Field { base, field, .. } => self.emit_field(base, field),
+            Expr::Field { base, field, .. } => self.emit_field(expr, base, field),
             Expr::Try(e, _, _) => self.emit_try(e),
             Expr::Let {
                 pat,
@@ -146,16 +261,16 @@ impl<'a> EmitCtx<'a> {
                 value,
                 body,
                 ..
-            } => self.emit_let(pat, ty.as_deref(), value, body, expected),
+            } => self.emit_let(pat, ty.as_deref(), value, body, expected, tail),
             Expr::If {
                 cond,
                 then_br,
                 else_br,
                 ..
-            } => self.emit_if(expr, cond, then_br, else_br, expected),
+            } => self.emit_if(expr, cond, then_br, else_br, expected, tail),
             Expr::Match {
                 scrutinee, arms, ..
-            } => self.emit_match(expr, scrutinee, arms, expected),
+            } => self.emit_match(expr, scrutinee, arms, expected, tail),
             Expr::IsPat { expr, pat, .. } => self.emit_is_pat(expr, pat),
             Expr::Assert { cond, rest, .. } => self.emit_assert(cond, rest.as_deref(), expected),
             Expr::StructLit {
@@ -192,6 +307,19 @@ impl<'a> EmitCtx<'a> {
                 args,
                 ..
             } => self.emit_qual_call(ns, op, *builtin, args.as_deref(), expected),
+            Expr::Call {
+                callee,
+                target: crate::lang::core_ir::CalleeTarget::Fn(_),
+                args,
+                ..
+            } if tail
+                && self
+                    .tail_self
+                    .as_ref()
+                    .is_some_and(|t| t.fn_name == *callee && t.params.len() == args.len()) =>
+            {
+                self.emit_self_tail_call(callee, args)
+            }
             Expr::Call {
                 callee,
                 target,
@@ -250,14 +378,58 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
-    fn emit_var(&self, name: &str) -> String {
-        if !self.locals.contains_key(name) && self.types.consts.contains_key(name) {
+    fn emit_const(&self, name: &str) -> String {
+        if self.types.consts.contains_key(name) {
             if self.types.lazy.contains(name) {
                 return format!("__kayo_lazy_{name}(__kayo_hooks)?");
             }
             return format!("(__kayo_const_{name}).clone()");
         }
         format!("({}).clone()", bare_ident(name))
+    }
+
+    /// Rust expression reading the list a quantifier ranges over: the local `list_id` when bound,
+    /// else the top-level constant of that name (the same resolution as the evaluator).
+    fn emit_quantified_list(&self, list_id: &VarId) -> (String, Option<TypeExpr>) {
+        let local = var_ident(list_id);
+        if let Some(ty) = self.locals.get(&local) {
+            return (format!("({}).clone()", var_code(list_id, &self.ref_vars)), Some(ty.clone()));
+        }
+        if let Some(ty) = self.types.consts.get(&list_id.name_hint) {
+            return (self.emit_const(&list_id.name_hint), Some(ty.clone()));
+        }
+        (format!("({}).clone()", var_code(list_id, &self.ref_vars)), None)
+    }
+
+    /// `f(args)` in tail position of `f` itself: evaluate every argument (left to right, into
+    /// temporaries), rebind the parameters, and restart the body loop without growing the stack.
+    fn emit_self_tail_call(&mut self, callee: &str, args: &[Expr]) -> String {
+        let ptys = self
+            .types
+            .fns
+            .get(callee)
+            .map(|(ptys, _, _)| ptys.clone())
+            .unwrap_or_default();
+        let mut code = String::from("{ ");
+        let mut temps = Vec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            let v = self.emit_arg(a, ptys.get(i));
+            let t = self.fresh("tail");
+            let _ = write!(code, "let {t} = {v}; ");
+            temps.push(t);
+        }
+        let tail = self.tail_self.as_mut().expect("checked by caller");
+        tail.used = true;
+        for (p, t) in tail.params.iter().zip(&temps) {
+            let _ = write!(code, "{p} = {t}; ");
+        }
+        if let Some((ref self_fn, ref mvar)) = self.self_decreases
+            && self_fn == callee
+        {
+            let _ = write!(code, "__kayo_prev_dec = Some({mvar}.clone()); ");
+        }
+        let _ = write!(code, "continue {TAIL_LABEL}; }}");
+        code
     }
 
     fn emit_if(
@@ -267,6 +439,7 @@ impl<'a> EmitCtx<'a> {
         then_br: &Expr,
         else_br: &Expr,
         expected: Option<&TypeExpr>,
+        tail: bool,
     ) -> String {
         let br_ty = expected
             .cloned()
@@ -274,7 +447,9 @@ impl<'a> EmitCtx<'a> {
             .or_else(|| else_br.ty().repr().filter(|t| *t != TypeExpr::Int));
         let eff = br_ty.as_ref().or(expected);
         let c = self.emit_expr(cond, Some(&TypeExpr::Bool));
+        self.in_tail = tail;
         let t = self.emit_expr(then_br, eff);
+        self.in_tail = tail;
         let e = self.emit_expr(else_br, eff);
         if let Some(slots) = &self.types.coverage
             && let Some((a, b)) = slots.schema.if_site(site.cov_site())
@@ -316,8 +491,9 @@ impl<'a> EmitCtx<'a> {
         };
         let h = self.emit_expr(head, inferred_elem.as_ref());
         let t = self.emit_expr(tail, expected);
+        let hv = self.fresh("head");
         let v = self.fresh("cons");
-        format!("{{ let mut {v} = {t}; {v}.insert(0, {h}); {v} }}")
+        format!("{{ let {hv} = {h}; let mut {v} = {t}; {v}.insert(0, {hv}); {v} }}")
     }
 
     fn emit_unary(&mut self, op: UnOp, expr: &Expr, expected: Option<&TypeExpr>) -> String {
@@ -466,16 +642,23 @@ impl<'a> EmitCtx<'a> {
             (None, r) => r,
         };
         (
-            self.emit_expr(lhs, ty.as_ref()),
-            self.emit_expr(rhs, ty.as_ref()),
+            self.emit_operand(lhs, ty.as_ref()),
+            self.emit_operand(rhs, ty.as_ref()),
         )
     }
 
-    fn emit_field(&mut self, base: &Expr, field: &str) -> String {
+    fn emit_field(&mut self, expr: &Expr, base: &Expr, field: &str) -> String {
+        if let Some(p) = place(expr, &self.ref_vars) {
+            return if self.is_moved(expr) {
+                p.code
+            } else {
+                format!("{}.clone()", p.code)
+            };
+        }
         let bt = base.ty().repr();
         let b = self.emit_expr(base, None);
         if matches!(field, "0" | "1") {
-            return format!("({b}).{field}.clone()");
+            return format!("({b}).{field}");
         }
         if matches!(bt, Some(TypeExpr::Trace(_))) {
             return match field {
@@ -494,11 +677,16 @@ impl<'a> EmitCtx<'a> {
         if matches!(base.ty(), crate::lang::core_ir::CoreTy::Tapes(_)) {
             return format!("(*({b}).{}).clone()", bare_ident(field));
         }
-        format!("({b}).{}.clone()", bare_ident(field))
+        format!("({b}).{}", bare_ident(field))
     }
 
     fn emit_try(&mut self, e: &Expr) -> String {
         let inner = self.emit_expr(e, None);
+        if self.try_mode == TryMode::None && matches!(e.ty().repr(), Some(TypeExpr::Result(..))) {
+            return format!(
+                "match ({inner}) {{ Ok(__v) => __v, Err(_) => return Err(\"try-without-target\") }}"
+            );
+        }
         match self.try_mode {
             TryMode::OptionFn => {
                 format!("match ({inner}) {{ Some(__v) => __v, None => return Ok(None) }}")
@@ -510,7 +698,9 @@ impl<'a> EmitCtx<'a> {
                 format!("match ({inner}) {{ Some(__v) => __v, None => break '__rule_{lbl} }}")
             }
             TryMode::None => {
-                format!("match ({inner}) {{ Some(__v) => __v, None => return Err(\"try-none\") }}")
+                format!(
+                    "match ({inner}) {{ Some(__v) => __v, None => return Err(\"try-without-target\") }}"
+                )
             }
         }
     }
@@ -522,34 +712,86 @@ impl<'a> EmitCtx<'a> {
         value: &Expr,
         body: &Expr,
         expected: Option<&TypeExpr>,
+        tail: bool,
     ) -> String {
+        if let Some(code) = self.emit_simple_let(pat, ann_ty, value, body, expected, tail) {
+            return code;
+        }
         let vt = ann_ty.cloned().or_else(|| value.ty().repr());
-        let v_expr = self.emit_expr(value, ann_ty);
-        let v_var = self.fresh("letv");
+        let (bind, access) = self.emit_subject(value, ann_ty, "letv");
         let saved_locals = self.locals.clone();
         if let Some(ref ty) = vt {
-            self.types.bind_pat_types(pat, ty, &mut self.locals);
+            self.types.bind_pat_idents(pat, ty, &mut self.locals);
         }
         let mut pat_code = String::new();
         let mut bound = BTreeSet::new();
         self.emit_pat_check(
             &mut pat_code,
-            &v_var,
+            &access,
             pat,
             vt.as_ref(),
             &mut bound,
             "return Err(\"let-pattern-mismatch\")",
         );
+        self.in_tail = tail;
         let b_expr = self.emit_expr(body, expected);
         self.locals = saved_locals;
-        if let Some(t) = ann_ty {
+        format!("{{ {bind} {pat_code} {b_expr} }}")
+    }
+
+    /// Emit a `let` whose pattern only names tuple components as a native Rust pattern, so an
+    /// owned value is taken apart by move and a borrowed one by reference. Returns `None` when
+    /// the value is an owned local that is read again later.
+    fn emit_simple_let(
+        &mut self,
+        pat: &Pat,
+        ann_ty: Option<&TypeExpr>,
+        value: &Expr,
+        body: &Expr,
+        expected: Option<&TypeExpr>,
+        tail: bool,
+    ) -> Option<String> {
+        let mut vars = Vec::new();
+        let pattern = simple_pattern(pat, &mut vars)?;
+        let source = place(value, &self.ref_vars);
+        let borrowed = source
+            .as_ref()
+            .filter(|p| self.ref_vars.contains(p.root))
+            .map(|p| format!("&{}", p.code));
+        if source.is_some()
+            && borrowed.is_none()
+            && !matches!(pat, Pat::Bind(_))
+            && !self.is_moved(value)
+        {
+            return None;
+        }
+        let ann = ann_ty.map_or_else(String::new, |t| {
             format!(
-                "{{ let {v_var}: {} = {v_expr}; {pat_code} {b_expr} }}",
+                ": {}{}",
+                if borrowed.is_some() { "&" } else { "" },
                 rust_type(t)
             )
-        } else {
-            format!("{{ let {v_var} = {v_expr}; {pat_code} {b_expr} }}")
+        });
+        let by_ref = borrowed.is_some();
+        let rhs = borrowed.unwrap_or_else(|| self.emit_expr(value, ann_ty));
+        let saved_locals = self.locals.clone();
+        if let Some(ty) = ann_ty.cloned().or_else(|| value.ty().repr()) {
+            self.types.bind_pat_idents(pat, &ty, &mut self.locals);
         }
+        for &var in &vars {
+            if by_ref {
+                self.ref_vars.insert(var.clone());
+            } else {
+                self.mark_last_uses(var, body);
+            }
+        }
+        self.in_tail = tail;
+        let b_expr = self.emit_expr(body, expected);
+        for &var in &vars {
+            self.ref_vars.remove(var);
+        }
+        self.locals = saved_locals;
+        Some(format!("{{ let {pattern}{ann} = {rhs}; {b_expr} }}"))
     }
 
     fn emit_match(
@@ -558,6 +800,7 @@ impl<'a> EmitCtx<'a> {
         scrutinee: &Expr,
         arms: &[(Pat, Expr)],
         expected: Option<&TypeExpr>,
+        tail: bool,
     ) -> String {
         let st = scrutinee.ty().repr();
         let arm_ty = expected.cloned().or_else(|| {
@@ -565,26 +808,26 @@ impl<'a> EmitCtx<'a> {
                 .find_map(|(_, body)| body.ty().repr().filter(|t| *t != TypeExpr::Int))
         });
         let eff = arm_ty.as_ref().or(expected);
-        let s_expr = self.emit_expr(scrutinee, None);
-        let s_var = self.fresh("scrut");
+        let (bind, access) = self.emit_subject(scrutinee, None, "scrut");
         let m_lbl = self.fresh("match");
-        let mut out = format!("'{m_lbl}: {{ let {s_var} = {s_expr}; ");
+        let mut out = format!("'{m_lbl}: {{ {bind} ");
         for (i, (pat, body)) in arms.iter().enumerate() {
             let a_lbl = format!("{m_lbl}_a{i}");
             let saved = self.locals.clone();
             if let Some(ref ty) = st {
-                self.types.bind_pat_types(pat, ty, &mut self.locals);
+                self.types.bind_pat_idents(pat, ty, &mut self.locals);
             }
             let mut pat_code = String::new();
             let mut bound = BTreeSet::new();
             self.emit_pat_check(
                 &mut pat_code,
-                &s_var,
+                &access,
                 pat,
                 st.as_ref(),
                 &mut bound,
                 &format!("break '{a_lbl}"),
             );
+            self.in_tail = tail;
             if let Some(slots) = &self.types.coverage {
                 let (branch, bits) = slots.schema.match_site(site.cov_site(), i);
                 if let Some(id) = branch {
@@ -607,20 +850,19 @@ impl<'a> EmitCtx<'a> {
 
     fn emit_is_pat(&mut self, expr: &Expr, pat: &Pat) -> String {
         let ty = expr.ty().repr();
-        let e = self.emit_expr(expr, None);
-        let v = self.fresh("isv");
+        let (bind, access) = self.emit_subject(expr, None, "isv");
         let lbl = self.fresh("is");
         let mut pat_code = String::new();
         let mut bound = BTreeSet::new();
         self.emit_pat_check(
             &mut pat_code,
-            &v,
+            &access,
             pat,
             ty.as_ref(),
             &mut bound,
             &format!("break '{lbl} false"),
         );
-        format!("'{lbl}: {{ let {v} = {e}; {pat_code} true }}")
+        format!("'{lbl}: {{ {bind} {pat_code} true }}")
     }
 
     fn emit_assert(
@@ -640,16 +882,54 @@ impl<'a> EmitCtx<'a> {
         base: Option<&Expr>,
         fields: &[(String, Expr)],
     ) -> String {
+        let Some(b) = base else {
+            let mut parts = Vec::new();
+            for (fname, fexpr) in fields {
+                let val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
+                parts.push(format!("{}: {val}", bare_ident(fname)));
+            }
+            return format!("{name} {{ {} }}", parts.join(", "));
+        };
+        if let Some(p) = place(b, &self.ref_vars) {
+            let mut code = "{ ".to_owned();
+            let mut parts = Vec::new();
+            for (fname, fexpr) in fields {
+                let val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
+                let fv = self.fresh("field");
+                let _ = write!(code, "let {fv} = {val}; ");
+                parts.push(format!("{}: {fv}", bare_ident(fname)));
+            }
+            if self.is_moved(b) {
+                parts.push(format!("..{}", p.code));
+            } else {
+                match self.types.structs.get(name).filter(|_| p.plain) {
+                    Some(decl) => parts.extend(
+                        decl.keys()
+                            .filter(|f| !fields.iter().any(|(given, _)| given == *f))
+                            .map(|f| {
+                                let id = bare_ident(f);
+                                format!("{id}: {}.{id}.clone()", p.code)
+                            }),
+                    ),
+                    None => parts.push(format!("..{}.clone()", p.code)),
+                }
+            }
+            let _ = write!(code, "{name} {{ {} }} }}", parts.join(", "));
+            return code;
+        }
+        let b_expr = self.emit_expr(b, b.ty().repr().as_ref());
+        let bv = self.fresh("base");
+        let mut code = format!("{{ let {bv} = {b_expr}; ");
         let mut parts = Vec::new();
         for (fname, fexpr) in fields {
             let val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
-            parts.push(format!("{}: {val}", bare_ident(fname)));
+            let fv = self.fresh("field");
+            let _ = write!(code, "let {fv} = {val}; ");
+            parts.push(format!("{}: {fv}", bare_ident(fname)));
         }
-        if let Some(b) = base {
-            let b_expr = self.emit_expr(b, b.ty().repr().as_ref());
-            parts.push(format!("..({b_expr})"));
-        }
-        format!("{name} {{ {} }}", parts.join(", "))
+        parts.push(format!("..{bv}"));
+        let _ = write!(code, "{name} {{ {} }} }}", parts.join(", "));
+        code
     }
 
     fn emit_ctor_struct(
@@ -852,9 +1132,9 @@ impl<'a> EmitCtx<'a> {
                 format!("__kayo_map_insert({m}, {k}, {v})")
             }
             B::MapEntries => {
-                let m = self.emit_expr(&as_[0], None);
+                let m = self.emit_expr_borrow(&as_[0], None);
                 format!(
-                    "__kayo_map_entries(&({m})).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()"
+                    "__kayo_map_entries({m}).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()"
                 )
             }
             B::MapGet | B::MapRemove | B::MapContains => {
@@ -863,13 +1143,16 @@ impl<'a> EmitCtx<'a> {
                     Some(TypeExpr::Map(k, _)) => Some(k.as_ref()),
                     _ => None,
                 };
-                let m_exp = if op == B::MapRemove { expected } else { None };
-                let m = self.emit_expr(&as_[0], m_exp);
-                let k = self.emit_numeric_arg(&as_[1], kt);
+                let m = if op == B::MapRemove {
+                    self.emit_expr(&as_[0], expected)
+                } else {
+                    self.emit_operand(&as_[0], None)
+                };
+                let k = self.emit_key(&as_[1], kt);
                 match op {
-                    B::MapGet => format!("__kayo_map_get(&({m}), &({k}))"),
-                    B::MapRemove => format!("__kayo_map_remove({m}, &({k}))"),
-                    _ => format!("({m}).contains_key(&({k}))"),
+                    B::MapGet => format!("__kayo_map_get(&{m}, &{k})"),
+                    B::MapRemove => format!("__kayo_map_remove({m}, &{k})"),
+                    _ => format!("{m}.contains_key(&{k})"),
                 }
             }
             B::MapGetOr => {
@@ -878,10 +1161,10 @@ impl<'a> EmitCtx<'a> {
                     Some(TypeExpr::Map(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
                     _ => (None, expected),
                 };
-                let m = self.emit_expr(&as_[0], None);
-                let k = self.emit_numeric_arg(&as_[1], kt);
+                let m = self.emit_expr_borrow(&as_[0], None);
+                let k = self.emit_key(&as_[1], kt);
                 let def = self.emit_expr(&as_[2], vt.or(expected));
-                format!("__kayo_map_get_or(&({m}), &({k}), {def})")
+                format!("__kayo_map_get_or({m}, &{k}, {def})")
             }
             B::SetEmpty => match expected {
                 Some(TypeExpr::Set(t)) => format!("BTreeSet::<{}>::new()", rust_type(t)),
@@ -905,9 +1188,9 @@ impl<'a> EmitCtx<'a> {
                     _ => None,
                 };
                 format!(
-                    "({}).contains(&({}))",
-                    self.emit_expr(&as_[0], None),
-                    self.emit_expr(&as_[1], et)
+                    "{}.contains({})",
+                    self.emit_operand(&as_[0], None),
+                    self.emit_expr_borrow(&as_[1], et)
                 )
             }
             _ => return None,
@@ -923,7 +1206,7 @@ impl<'a> EmitCtx<'a> {
     ) -> Option<String> {
         let out = match op {
             B::ListLen | B::StrLen => {
-                format!("(({}).len() as u64)", self.emit_expr(&as_[0], None))
+                format!("({}.len() as u64)", self.emit_operand(&as_[0], None))
             }
             B::ListPush => {
                 let et = match expected {
@@ -937,9 +1220,9 @@ impl<'a> EmitCtx<'a> {
                 )
             }
             B::ListGet => {
-                let l = self.emit_expr(&as_[0], None);
+                let l = self.emit_expr_borrow(&as_[0], None);
                 let idx = self.emit_expr(&as_[1], Some(&TypeExpr::U64));
-                format!("__kayo_list_get(&({l}), {idx})")
+                format!("__kayo_list_get({l}, {idx})")
             }
             B::ListGetOr => {
                 let lty = as_[0].ty().repr();
@@ -947,10 +1230,10 @@ impl<'a> EmitCtx<'a> {
                     Some(TypeExpr::List(t)) => Some(t.as_ref()),
                     _ => expected,
                 };
-                let l = self.emit_expr(&as_[0], None);
+                let l = self.emit_expr_borrow(&as_[0], None);
                 let idx = self.emit_expr(&as_[1], Some(&TypeExpr::U64));
                 let def = self.emit_expr(&as_[2], et.or(expected));
-                format!("__kayo_list_get_or(&({l}), {idx}, {def})")
+                format!("__kayo_list_get_or({l}, {idx}, {def})")
             }
             B::ListSet => {
                 let lty = expected.cloned().or_else(|| as_[0].ty().repr());
@@ -983,39 +1266,39 @@ impl<'a> EmitCtx<'a> {
                 self.emit_expr(&as_[1], Some(&TypeExpr::Str))
             ),
             B::StrStartsWith => format!(
-                "__kayo_str_starts_with(&({}), &({}))",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Str)),
-                self.emit_expr(&as_[1], Some(&TypeExpr::Str))
+                "__kayo_str_starts_with({}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Str)),
+                self.emit_expr_borrow(&as_[1], Some(&TypeExpr::Str))
             ),
             B::StrEndsWith => format!(
-                "__kayo_str_ends_with(&({}), &({}))",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Str)),
-                self.emit_expr(&as_[1], Some(&TypeExpr::Str))
+                "__kayo_str_ends_with({}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Str)),
+                self.emit_expr_borrow(&as_[1], Some(&TypeExpr::Str))
             ),
             B::StrStripPrefix => format!(
-                "__kayo_str_strip_prefix(&({}), &({}))",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Str)),
-                self.emit_expr(&as_[1], Some(&TypeExpr::Str))
+                "__kayo_str_strip_prefix({}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Str)),
+                self.emit_expr_borrow(&as_[1], Some(&TypeExpr::Str))
             ),
             B::StrStripSuffix => format!(
-                "__kayo_str_strip_suffix(&({}), &({}))",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Str)),
-                self.emit_expr(&as_[1], Some(&TypeExpr::Str))
+                "__kayo_str_strip_suffix({}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Str)),
+                self.emit_expr_borrow(&as_[1], Some(&TypeExpr::Str))
             ),
             B::StrSlice => format!(
-                "__kayo_str_slice(&({}), {}, {})",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Str)),
+                "__kayo_str_slice({}, {}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Str)),
                 self.emit_expr(&as_[1], Some(&TypeExpr::U64)),
                 self.emit_expr(&as_[2], Some(&TypeExpr::U64))
             ),
             B::StrByteAt => format!(
-                "__kayo_str_byte_at(&({}), {})",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Str)),
+                "__kayo_str_byte_at({}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Str)),
                 self.emit_expr(&as_[1], Some(&TypeExpr::U64))
             ),
             B::StrUnescapeLit => format!(
-                "__kayo_str_unescape_lit(&({}))",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Str))
+                "__kayo_str_unescape_lit({})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Str))
             ),
             _ => return None,
         };
@@ -1043,24 +1326,24 @@ impl<'a> EmitCtx<'a> {
             }
             B::BytesLen => {
                 format!(
-                    "(({}).0.len() as u64)",
-                    self.emit_expr(&as_[0], Some(&TypeExpr::Bytes))
+                    "({}.0.len() as u64)",
+                    self.emit_operand(&as_[0], Some(&TypeExpr::Bytes))
                 )
             }
             B::BytesGet => format!(
-                "__kayo_bytes_get(&({}), {})",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Bytes)),
+                "__kayo_bytes_get({}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Bytes)),
                 self.emit_expr(&as_[1], Some(&TypeExpr::U64))
             ),
             B::BytesGetOr => format!(
-                "__kayo_bytes_get_or(&({}), {}, {})",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Bytes)),
+                "__kayo_bytes_get_or({}, {}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Bytes)),
                 self.emit_expr(&as_[1], Some(&TypeExpr::U64)),
                 self.emit_expr(&as_[2], Some(&TypeExpr::U8))
             ),
             B::BytesSlice => format!(
-                "__kayo_bytes_slice(&({}), {}, {})",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Bytes)),
+                "__kayo_bytes_slice({}, {}, {})",
+                self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Bytes)),
                 self.emit_expr(&as_[1], Some(&TypeExpr::U64)),
                 self.emit_expr(&as_[2], Some(&TypeExpr::U64))
             ),
@@ -1070,8 +1353,8 @@ impl<'a> EmitCtx<'a> {
                 self.emit_expr(&as_[1], Some(&TypeExpr::Bytes))
             ),
             B::BytesToU256Be => format!(
-                "KayoU256::from_be_bytes(&({}).0)",
-                self.emit_expr(&as_[0], Some(&TypeExpr::Bytes))
+                "KayoU256::from_be_bytes(&{}.0)",
+                self.emit_operand(&as_[0], Some(&TypeExpr::Bytes))
             ),
             B::BytesFromU256Be => format!(
                 "KayoBytes(({}).to_be_bytes())",
@@ -1183,8 +1466,8 @@ impl<'a> EmitCtx<'a> {
         }
         match op {
             B::U256FromHex => Some(format!(
-                "KayoU256::from_hex_str(&({}))",
-                self.emit_expr(&as_[0], Some(&T::Str))
+                "KayoU256::from_hex_str({})",
+                self.emit_expr_borrow(&as_[0], Some(&T::Str))
             )),
             B::U256ToHex => Some(format!(
                 "({}).to_hex_string()",
@@ -1263,7 +1546,13 @@ impl<'a> EmitCtx<'a> {
                     let mut rendered: Vec<String> = args
                         .iter()
                         .enumerate()
-                        .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
+                        .map(|(i, a)| {
+                            if self.types.call_borrows_arg(callee, target, i) {
+                                self.emit_arg_borrow(a, ptys.get(i))
+                            } else {
+                                self.emit_arg(a, ptys.get(i))
+                            }
+                        })
                         .collect();
                     rendered.push("__kayo_hooks".to_owned());
                     if has_dec {
@@ -1342,16 +1631,36 @@ impl<'a> EmitCtx<'a> {
     }
 
     fn emit_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
+        let steps = self.refinement_steps(arg, expected);
+        let mut code = self.emit_expr(arg, expected);
+        for _ in 0..steps {
+            code = format!("({code}).into_base()");
+        }
+        code
+    }
+
+    fn emit_arg_borrow(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
+        if self.refinement_steps(arg, expected) == 0 {
+            self.emit_expr_borrow(arg, expected)
+        } else {
+            format!("&({})", self.emit_arg(arg, expected))
+        }
+    }
+
+    /// Projections from the machine trace `arg` to the base trace `expected`, including
+    /// multi-level refinements; zero when `arg` already has the expected type.
+    fn refinement_steps(&self, arg: &Expr, expected: Option<&TypeExpr>) -> usize {
         let actual_ty = match arg {
             Expr::Var(v, _) => self
                 .locals
-                .get(&v.name_hint)
+                .get(&var_ident(v))
                 .cloned()
                 .or_else(|| arg.ty().repr()),
+            Expr::MachineInit { machine, .. } | Expr::MachineRun { machine, .. } => Some(
+                TypeExpr::Trace(Box::new(TypeExpr::Named(machine.clone(), Vec::new()))),
+            ),
             _ => arg.ty().repr(),
         };
-        let rendered = self.emit_expr(arg, expected);
-        // Project a refined machine trace (including multi-level refinements) to its base trace.
         if let (Some(TypeExpr::Trace(exp_m)), Some(TypeExpr::Trace(act_m))) = (expected, &actual_ty)
             && let (TypeExpr::Named(base_name, _), TypeExpr::Named(child_name, _)) =
                 (exp_m.as_ref(), act_m.as_ref())
@@ -1373,25 +1682,28 @@ impl<'a> EmitCtx<'a> {
                 steps += 1;
                 cur = parent;
             }
-            if cur == base_name.as_str() && steps > 0 {
-                let mut expr = rendered;
-                for _ in 0..steps {
-                    expr = format!("({expr}).into_base()");
-                }
-                return expr;
+            if cur == base_name.as_str() {
+                return steps;
             }
         }
-        rendered
+        0
     }
 
     fn emit_quantifier(
         &mut self,
         is_forall: bool,
-        var: &str,
-        list_id: &str,
+        var: &VarId,
+        list_id: &VarId,
         pred: &Expr,
     ) -> String {
-        let elem_ty = match self.locals.get(list_id).cloned() {
+        let local_key = var_ident(list_id);
+        let (local_place, list_expr, list_ty) = if let Some(ty) = self.locals.get(&local_key).cloned() {
+            (Some(var_code(list_id, &self.ref_vars)), String::new(), Some(ty))
+        } else {
+            let (expr, ty) = self.emit_quantified_list(list_id);
+            (None, expr, ty)
+        };
+        let elem_ty = match list_ty.clone() {
             Some(TypeExpr::List(t)) => Some(*t),
             Some(TypeExpr::Trace(m)) => match *m {
                 TypeExpr::Named(mn, _) => Some(TypeExpr::Named(format!("{mn}__Step"), Vec::new())),
@@ -1399,33 +1711,45 @@ impl<'a> EmitCtx<'a> {
             },
             _ => None,
         };
+        let rv = var_ident(var);
         let saved = self.locals.clone();
         if let Some(et) = elem_ty {
-            self.locals.insert(var.to_owned(), et);
+            self.locals.insert(rv.clone(), et);
         }
+        self.ref_vars.insert(var.clone());
         let p_expr = self.emit_expr(pred, Some(&TypeExpr::Bool));
+        self.ref_vars.remove(var);
         self.locals = saved;
         let lbl = self.fresh("quant");
-        let list_ref = if matches!(self.locals.get(list_id), Some(TypeExpr::Trace(_))) {
-            format!("({}).steps()", bare_ident(list_id))
-        } else {
-            format!("&({})", bare_ident(list_id))
-        };
         let stop_val = !is_forall;
-        format!(
-            "'{lbl}: {{ for {} in {list_ref} {{ let {} = ({}).clone(); if ({p_expr}) == {stop_val} {{ break '{lbl} {stop_val}; }} }} {is_forall} }}",
-            bare_ident(var),
-            bare_ident(var),
-            bare_ident(var),
-        )
+        if let Some(list) = local_place {
+            let list_ref = if matches!(list_ty, Some(TypeExpr::Trace(_))) {
+                format!("{list}.steps()")
+            } else {
+                format!("&{list}")
+            };
+            format!(
+                "'{lbl}: {{ for {rv} in {list_ref} {{ if ({p_expr}) == {stop_val} {{ break '{lbl} {stop_val}; }} }} {is_forall} }}"
+            )
+        } else {
+            let lv = self.fresh("quant_list");
+            let list_ref = if matches!(list_ty, Some(TypeExpr::Trace(_))) {
+                format!("{lv}.steps()")
+            } else {
+                format!("&{lv}")
+            };
+            format!(
+                "'{lbl}: {{ let {lv} = {list_expr}; for {rv} in {list_ref} {{ if ({p_expr}) == {stop_val} {{ break '{lbl} {stop_val}; }} }} {is_forall} }}"
+            )
+        }
     }
 
     fn emit_list_fold(
         &mut self,
         list: &Expr,
         init: &Expr,
-        acc_var: &str,
-        elem_var: &str,
+        acc_var: &VarId,
+        elem_var: &VarId,
         body: &Expr,
         expected: Option<&TypeExpr>,
     ) -> String {
@@ -1438,27 +1762,39 @@ impl<'a> EmitCtx<'a> {
             },
             _ => None,
         };
-        let l_expr = self.emit_expr(list, None);
+        let is_trace = matches!(lty, Some(TypeExpr::Trace(_)));
+        let source = place(list, &self.ref_vars)
+            .filter(|_| is_trace || matches!(lty, Some(TypeExpr::List(_))));
+        let by_ref = source.is_some();
+        let iter_src = match source {
+            Some(p) if is_trace => format!("{}.steps()", p.code),
+            Some(p) => format!("{}.iter()", p.code),
+            None if is_trace => format!("({}).steps().to_vec()", self.emit_expr(list, None)),
+            None => self.emit_expr(list, None),
+        };
         let init_ty = expected.cloned().or_else(|| init.ty().repr());
         let i_expr = self.emit_expr(init, init_ty.as_ref());
+        let acc_id = var_ident(acc_var);
+        let el_id = var_ident(elem_var);
         let saved = self.locals.clone();
         if let Some(at) = init_ty {
-            self.locals.insert(acc_var.to_owned(), at);
+            self.locals.insert(acc_id.clone(), at);
         }
         if let Some(et) = elem_ty {
-            self.locals.insert(elem_var.to_owned(), et);
+            self.locals.insert(el_id.clone(), et);
+        }
+        self.mark_last_uses(acc_var, body);
+        if by_ref {
+            self.ref_vars.insert(elem_var.clone());
+        } else {
+            self.mark_last_uses(elem_var, body);
         }
         let b_expr = self.emit_expr(body, expected);
+        self.ref_vars.remove(elem_var);
         self.locals = saved;
-        let iter_src = if matches!(lty, Some(TypeExpr::Trace(_))) {
-            format!("({l_expr}).steps().to_vec()")
-        } else {
-            l_expr
-        };
-        let acc_id = bare_ident(acc_var);
-        let el_id = bare_ident(elem_var);
+        let items = self.fresh("items");
         format!(
-            "{{ let mut {acc_id} = {i_expr}; for {el_id} in {iter_src} {{ {acc_id} = {b_expr}; }} {acc_id} }}"
+            "{{ let {items} = {iter_src}; let mut {acc_id} = {i_expr}; for {el_id} in {items} {{ {acc_id} = {b_expr}; }} {acc_id} }}"
         )
     }
 
@@ -1466,14 +1802,15 @@ impl<'a> EmitCtx<'a> {
     fn emit_temporal_match(
         &mut self,
         trace: &Expr,
-        s1: &str,
-        mid: &str,
-        s2: &str,
+        s1: &crate::lang::core_ir::VarId,
+        mid: &crate::lang::core_ir::VarId,
+        s2: &crate::lang::core_ir::VarId,
         clauses: &[QueryClause],
         then_br: &Expr,
         else_br: &Expr,
         expected: Option<&TypeExpr>,
     ) -> String {
+        let (s1, mid, s2) = (var_ident(s1), var_ident(mid), var_ident(s2));
         let t_ty = trace.ty().repr();
         let step_ty = match &t_ty {
             Some(TypeExpr::Trace(m)) => match m.as_ref() {
@@ -1483,15 +1820,21 @@ impl<'a> EmitCtx<'a> {
             Some(TypeExpr::List(t)) => Some(t.as_ref().clone()),
             _ => None,
         };
-        let t_expr = self.emit_expr(trace, None);
+        let is_trace = matches!(t_ty, Some(TypeExpr::Trace(_)));
+        let steps_init = match place(trace, &self.ref_vars) {
+            Some(p) if is_trace => format!("{}.steps()", p.code),
+            Some(p) => format!("&{}", p.code),
+            None if is_trace => format!("({}).steps().to_vec()", self.emit_expr(trace, None)),
+            None => self.emit_expr(trace, None),
+        };
         let steps_var = self.fresh("steps");
         let lbl = self.fresh("tmatch");
         let saved = self.locals.clone();
         if let Some(ref st) = step_ty {
-            self.locals.insert(s1.to_owned(), st.clone());
-            self.locals.insert(s2.to_owned(), st.clone());
+            self.locals.insert(s1.clone(), st.clone());
+            self.locals.insert(s2.clone(), st.clone());
             self.locals
-                .insert(mid.to_owned(), TypeExpr::List(Box::new(st.clone())));
+                .insert(mid.clone(), TypeExpr::List(Box::new(st.clone())));
         }
         let mut clause_code = String::new();
         for c in clauses {
@@ -1508,31 +1851,22 @@ impl<'a> EmitCtx<'a> {
                 }
                 QueryClause::Let(p, e) => {
                     let vt = e.ty().repr();
-                    let ve = self.emit_expr(e, None);
-                    let lv = self.fresh("qlet");
+                    let (bind, access) = self.emit_subject(e, None, "qlet");
                     if let Some(ref ty) = vt {
-                        self.types.bind_pat_types(p, ty, &mut self.locals);
+                        self.types.bind_pat_idents(p, ty, &mut self.locals);
                     }
                     let mut pc = String::new();
                     let mut bound = BTreeSet::new();
-                    self.emit_pat_check(&mut pc, &lv, p, vt.as_ref(), &mut bound, "continue");
-                    let _ = write!(clause_code, "let {lv} = {ve}; {pc} ");
+                    self.emit_pat_check(&mut pc, &access, p, vt.as_ref(), &mut bound, "continue");
+                    let _ = write!(clause_code, "{bind} {pc} ");
                 }
             }
         }
         let then_e = self.emit_expr(then_br, expected);
         self.locals = saved;
         let else_e = self.emit_expr(else_br, expected);
-        let steps_init = if matches!(t_ty, Some(TypeExpr::Trace(_))) {
-            format!("({t_expr}).steps().to_vec()")
-        } else {
-            t_expr
-        };
         format!(
-            "'{lbl}: {{ let {steps_var} = {steps_init}; for __i in 0..{steps_var}.len() {{ for __j in (__i + 1)..{steps_var}.len() {{ let {} = {steps_var}[__i].clone(); let {} = {steps_var}[(__i + 1)..__j].to_vec(); let {} = {steps_var}[__j].clone(); {clause_code} break '{lbl} ({then_e}); }} }} {else_e} }}",
-            bare_ident(s1),
-            bare_ident(mid),
-            bare_ident(s2),
+            "'{lbl}: {{ let {steps_var} = {steps_init}; for __i in 0..{steps_var}.len() {{ for __j in (__i + 1)..{steps_var}.len() {{ let {s1} = {steps_var}[__i].clone(); let {mid} = {steps_var}[(__i + 1)..__j].to_vec(); let {s2} = {steps_var}[__j].clone(); {clause_code} break '{lbl} ({then_e}); }} }} {else_e} }}"
         )
     }
 
@@ -1572,7 +1906,7 @@ impl<'a> EmitCtx<'a> {
             let state_pat = state_pat_to_pat(machine, &arm.state_pat);
             let st_ty = TypeExpr::Named(format!("{machine}State"), Vec::new());
             self.types
-                .bind_pat_types(&state_pat, &st_ty, &mut self.locals);
+                .bind_pat_idents(&state_pat, &st_ty, &mut self.locals);
             // Also bind state struct fields from `m.states`
             if let Some(sv) = m.states.iter().find(|s| s.name == sname)
                 && let crate::lang::core_ir::VariantKind::Struct(fs) = &sv.kind
@@ -1584,12 +1918,12 @@ impl<'a> EmitCtx<'a> {
                         match fp {
                             FieldPat::Shorthand(f) => {
                                 if let Some(ft) = fm.get(&f.name_hint) {
-                                    self.locals.insert(f.name_hint.clone(), ft.clone());
+                                    self.locals.insert(var_ident(f), ft.clone());
                                 }
                             }
                             FieldPat::Named(f, p) => {
                                 if let Some(ft) = fm.get(f) {
-                                    self.types.bind_pat_types(p, ft, &mut self.locals);
+                                    self.types.bind_pat_idents(p, ft, &mut self.locals);
                                 }
                             }
                             FieldPat::Rest => {}
@@ -1627,20 +1961,27 @@ impl<'a> EmitCtx<'a> {
         let Some(m) = self.types.machines.get(machine).cloned() else {
             return format!("{machine}Tapes {{}}");
         };
+        let mut code = String::from("{ ");
+        let mut temps: BTreeMap<&str, String> = BTreeMap::new();
+        for (name, expr) in fields {
+            let Some(t) = m.tapes.iter().find(|t| &t.name == name) else {
+                continue;
+            };
+            let val = self.emit_expr(expr, Some(&t.ty));
+            let tv = self.fresh("tape");
+            let _ = write!(code, "let {tv} = {val}; ");
+            temps.insert(name.as_str(), tv);
+        }
         let mut parts = Vec::new();
         for t in &m.tapes {
-            if let Some((_, expr)) = fields.iter().find(|(k, _)| k == &t.name) {
-                let val = self.emit_expr(expr, Some(&t.ty));
-                parts.push(format!("{}: alloc::sync::Arc::new({val})", bare_ident(&t.name)));
-            } else {
-                parts.push(format!(
-                    "{}: alloc::sync::Arc::new({})",
-                    bare_ident(&t.name),
-                    default_for_type(&t.ty)
-                ));
-            }
+            let val = temps
+                .get(t.name.as_str())
+                .cloned()
+                .unwrap_or_else(|| default_for_type(&t.ty));
+            parts.push(format!("{}: alloc::sync::Arc::new({val})", bare_ident(&t.name)));
         }
-        format!("{machine}Tapes {{ {} }}", parts.join(", "))
+        let _ = write!(code, "{machine}Tapes {{ {} }} }}", parts.join(", "));
+        code
     }
 
     fn emit_hook_binds_struct(&mut self, _machine: &str, hook_binds: &[HookBind]) -> String {
@@ -1718,7 +2059,7 @@ impl<'a> EmitCtx<'a> {
             .collect();
         format!(
             "({b}).{}({})?",
-            bare_ident(method),
+            prefixed_ident("__kayo_rule_", method),
             rendered_args.join(", ")
         )
     }
@@ -1769,21 +2110,22 @@ impl<'a> EmitCtx<'a> {
                 let _ = write!(out, "if ({val_var}).as_str() != {s:?} {{ {fail_stmt}; }} ");
             }
             Pat::Bind(x) | Pat::EqVar(x) => {
-                let rx = bare_ident(x);
                 if matches!(pat, Pat::EqVar(_)) {
+                    let rx = var_code(x, &self.ref_vars);
                     let _ = write!(out, "if ({val_var}) != {rx} {{ {fail_stmt}; }} ");
                 } else {
-                    bound.insert(x.name_hint.clone());
+                    let rx = var_ident(x);
                     let _ = write!(out, "let {rx} = ({val_var}).clone(); ");
+                    bound.insert(rx);
                 }
             }
             Pat::At(x, inner) => {
-                let rx = bare_ident(x);
-                if bound.contains(&x.name_hint) {
+                let rx = var_ident(x);
+                if bound.contains(&rx) {
                     let _ = write!(out, "if ({val_var}) != {rx} {{ {fail_stmt}; }} ");
                 } else {
-                    bound.insert(x.name_hint.clone());
                     let _ = write!(out, "let {rx} = ({val_var}).clone(); ");
+                    bound.insert(rx);
                 }
                 self.emit_pat_check(out, val_var, inner, ty, bound, fail_stmt);
             }
@@ -1861,8 +2203,8 @@ impl<'a> EmitCtx<'a> {
         let l2 = self.fresh("or2");
         let mut v1 = BTreeSet::new();
         let mut v2 = BTreeSet::new();
-        collect_pat_vars(p1, &mut v1);
-        collect_pat_vars(p2, &mut v2);
+        collect_pat_idents(p1, &mut v1);
+        collect_pat_idents(p2, &mut v2);
         let new_vars: Vec<String> = v1
             .intersection(&v2)
             .filter(|v| !bound.contains(*v))
@@ -1906,8 +2248,7 @@ impl<'a> EmitCtx<'a> {
                 &mut b2,
                 &format!("break '{l2} None"),
             );
-            let rnames: Vec<String> = new_vars.iter().map(|v| bare_ident(v)).collect();
-            let tup = format!("({},)", rnames.join(", "));
+            let tup = format!("({},)", new_vars.join(", "));
             let ov = self.fresh("orv");
             let _ = write!(
                 out,
@@ -2076,7 +2417,7 @@ impl<'a> EmitCtx<'a> {
         fail_stmt: &str,
     ) {
         let owner = if self.types.machines.contains_key(enum_name) {
-            format!("{enum_name}State")
+            format!("{}State", self.types.state_owner(enum_name))
         } else {
             enum_name.to_owned()
         };
@@ -2231,12 +2572,12 @@ impl<'a> EmitCtx<'a> {
                         W::Int => ("KayoInt", format!("KayoInt::from_words({bits}.0)")),
                     };
                     let _ = write!(out, "let {ext}: {rty} = {conv}; ");
-                    let rn = bare_ident(name);
-                    if bound.contains(&name.name_hint) {
+                    let rn = var_ident(name);
+                    if bound.contains(&rn) {
                         let _ = write!(out, "if {ext} != {rn} {{ {fail_stmt}; }} ");
                     } else {
-                        bound.insert(name.name_hint.clone());
                         let _ = write!(out, "let {rn}: {rty} = {ext}; ");
+                        bound.insert(rn);
                     }
                 }
             }
@@ -2255,6 +2596,54 @@ impl<'a> EmitCtx<'a> {
         } else {
             None
         }
+    }
+}
+
+/// Hygienic spellings ([`var_ident`]) of every variable `pat` binds.
+pub fn collect_pat_idents(pat: &Pat, out: &mut BTreeSet<String>) {
+    match pat {
+        Pat::Bind(x) | Pat::EqVar(x) => {
+            out.insert(var_ident(x));
+        }
+        Pat::At(x, inner) => {
+            out.insert(var_ident(x));
+            collect_pat_idents(inner, out);
+        }
+        Pat::Or(a, b) | Pat::Tuple(a, b) => {
+            collect_pat_idents(a, out);
+            collect_pat_idents(b, out);
+        }
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => {
+            collect_pat_idents(p, out);
+        }
+        Pat::ListCons { head, tail, .. } => {
+            collect_pat_idents(head, out);
+            collect_pat_idents(tail, out);
+        }
+        Pat::Bits(bfs) => {
+            for bf in bfs {
+                if let BitField::Var { name, .. } = bf {
+                    out.insert(var_ident(name));
+                }
+            }
+        }
+        Pat::Ctor { args, .. } => {
+            for a in args {
+                collect_pat_idents(a, out);
+            }
+        }
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            for fp in fields {
+                match fp {
+                    FieldPat::Shorthand(f) => {
+                        out.insert(var_ident(f));
+                    }
+                    FieldPat::Named(_, p) => collect_pat_idents(p, out),
+                    FieldPat::Rest => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 

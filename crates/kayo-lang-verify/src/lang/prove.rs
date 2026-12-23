@@ -187,6 +187,10 @@ pub struct ProveReport {
     /// Checked fixed-width arithmetic sites where Z3 found a reachable overflow/underflow.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bounds_warnings: Vec<BoundsWarning>,
+    /// Declarations with checked arithmetic that SMT lowering cannot express, so no bounds
+    /// obligation was checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_bounds: Vec<String>,
 }
 
 impl ProveReport {
@@ -229,9 +233,13 @@ impl ProveReport {
     #[must_use]
     pub fn render_text(&self) -> String {
         let mut out = String::new();
+        let unlowered = match self.unsupported_bounds.len() {
+            0 => String::new(),
+            n => format!(", {n} unlowered"),
+        };
         let _ = writeln!(
             out,
-            "dsl prove (Z3): {} laws ({} proved, {} refuted, {} unknown, {} tool_err) | {} overlaps ({} z3-disjoint) | bounds ({} safe, {} possible-overflow)",
+            "dsl prove (Z3): {} laws ({} proved, {} refuted, {} unknown, {} tool_err) | {} overlaps ({} z3-disjoint) | bounds ({} safe, {} possible-overflow{unlowered})",
             self.total,
             self.proved,
             self.refuted,
@@ -277,6 +285,9 @@ impl ProveReport {
                 w.location, w.op, w.counterexample
             );
         }
+        for location in &self.unsupported_bounds {
+            let _ = writeln!(out, "  [bounds unlowered] {location}");
+        }
         out
     }
 }
@@ -309,8 +320,10 @@ pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangEr
 ///
 /// Never caches `Unknown` or `ToolError` results. Cache keys bind `toolchain` (with `z3_version`
 /// folded in), the resolved `z3` path and version, `Z3_ENC_VERSION`, `Z3_DEFAULT_RLIMIT`, the
-/// schema version, and the exact SMT scripts issued (for laws also the Merkle-SCC transitive
-/// digest and the intermediate-safety and premises-only scripts).
+/// schema version, and the exact SMT scripts issued.
+/// Overlap and bounds outcomes key the script as `(prefix_digest, goal_digest, framing_tag)`;
+/// laws also bind the Merkle-SCC transitive digest
+/// and the intermediate-safety and premises-only scripts.
 ///
 /// # Errors
 ///
@@ -379,6 +392,7 @@ fn prove_with_session(
         overlaps: vec![],
         bounds_safe: 0,
         bounds_warnings: vec![],
+        unsupported_bounds: core.smt.unsupported_bounds.clone(),
     };
 
     for law in &core.smt.laws {
@@ -494,13 +508,44 @@ impl CachedZ3Outcome {
     }
 }
 
+/// Framing tag of [`query_frame`]: `(reset)`, the whole deterministic script, `(check-sat)`.
+/// An incremental `push`/`pop` submission must use a different tag.
+const Z3_RESET_FRAMING: &[u8] = b"kayo-z3-frame:reset-script-check-sat:v1";
+
+/// Splits `script` before its final top-level `(assert`, the goal checked under the prefix.
+/// A script without one is all prefix.
+/// `prefix ‖ goal == script` always holds.
+fn split_goal(script: &str) -> (&str, &str) {
+    let mut goal_at = None;
+    let mut offset = 0;
+    for line in script.split_inclusive('\n') {
+        if line.starts_with("(assert") {
+            goal_at = Some(offset);
+        }
+        offset += line.len();
+    }
+    goal_at.map_or((script, ""), |at| script.split_at(at))
+}
+
+/// Length-framed BLAKE3 digest of one SMT script part under a domain tag.
+fn smt_part_digest(domain: &[u8], text: &str) -> kayo_kore::ContentDigest {
+    let mut h = blake3::Hasher::new();
+    h.update(domain);
+    h.update(&(text.len() as u64).to_le_bytes());
+    h.update(text.as_bytes());
+    kayo_kore::ContentDigest::from_bytes(*h.finalize().as_bytes())
+}
+
 fn z3_query_cache_key(ctx: &ProveCache<'_>, class: Z3ObligationClass, script: &str) -> CacheKey {
+    let (prefix, goal) = split_goal(script);
     Z3QueryOutcomeKey {
         class,
         encoding_version: Z3_ENC_VERSION,
         resource_limit: Z3_DEFAULT_RLIMIT,
         z3_identity: &ctx.z3_identity,
-        script,
+        prefix_digest: smt_part_digest(b"kayo-z3-prefix\0", prefix),
+        goal_digest: smt_part_digest(b"kayo-z3-goal\0", goal),
+        framing_tag: Z3_RESET_FRAMING,
     }
     .to_cache_key(ctx.toolchain.clone())
 }
@@ -1746,11 +1791,13 @@ mod tests {
     use std::borrow::Cow;
 
     use super::{
-        LawProofEntry, LawProofStatus, ProveCache, Z3_DEFAULT_RLIMIT, Z3Outcome, Z3Session,
-        cached_query, deterministic_script, lookup_cached_law_verdict, lookup_cached_outcome,
+        LawProofEntry, LawProofStatus, ProveCache, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION,
+        Z3_RESET_FRAMING, Z3Outcome, Z3QueryOutcomeKey, Z3Session, cached_query,
+        deterministic_script, lookup_cached_law_verdict, lookup_cached_outcome,
         prove_core_laws_with_z3, prove_core_laws_with_z3_cached, query_frame, run_z3,
-        store_cached_law_verdict, store_cached_outcome, z3_available, z3_law_cache_key,
-        z3_query_cache_key, z3_spawns_on_this_thread, z3_version,
+        smt_part_digest, split_goal, store_cached_law_verdict, store_cached_outcome,
+        z3_available, z3_law_cache_key, z3_query_cache_key, z3_spawns_on_this_thread,
+        z3_version,
     };
     use crate::lang::cache::{MemoryCache, ToolchainId, Z3ObligationClass};
     use crate::lang::core_ir::CoreProgram;
@@ -1810,6 +1857,53 @@ mod tests {
             table: elaborate_spec("law t: true;").expect("fixture").digest_table(),
             z3_identity: b"z3:test".to_vec(),
         }
+    }
+
+    #[test]
+    fn query_key_binds_prefix_goal_and_reset_framing() {
+        let prefix = "(set-logic ALL)\n(declare-const x Int)\n(assert (> x 0))\n";
+        let goal = "(assert (not (< x 5)))\n";
+        let script = format!("{prefix}{goal}");
+        assert_eq!(split_goal(&script), (prefix, goal));
+        assert_eq!(split_goal("(set-logic ALL)\n"), ("(set-logic ALL)\n", ""));
+        // A nested `(assert` text is not a top-level goal command.
+        assert_eq!(split_goal("  (assert true)\n"), ("  (assert true)\n", ""));
+
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::ephemeral();
+        let ctx = test_ctx(&cache, &tc);
+        let key = |s: &str| z3_query_cache_key(&ctx, Z3ObligationClass::Bound, s).digest();
+        // Sibling bounds goals share the prefix yet never share a key.
+        let sibling = format!("{prefix}(assert (not (> x (- 5))))\n");
+        assert_ne!(key(&script), key(&sibling));
+        // The same goal under a different solver context is a different obligation.
+        let other_ctx = format!("(set-logic ALL)\n(declare-const x Int)\n{goal}");
+        assert_ne!(key(&script), key(&other_ctx));
+        // Moving a command across the prefix/goal boundary changes the key.
+        let merged = format!("{prefix}(assert (and (not (< x 5)) true))\n");
+        assert_ne!(key(&script), key(&merged));
+        assert_eq!(key(&script), key(&format!("{prefix}{goal}")));
+
+        let (p, g) = split_goal(&script);
+        let base = Z3QueryOutcomeKey {
+            class: Z3ObligationClass::Bound,
+            encoding_version: Z3_ENC_VERSION,
+            resource_limit: Z3_DEFAULT_RLIMIT,
+            z3_identity: &ctx.z3_identity,
+            prefix_digest: smt_part_digest(b"kayo-z3-prefix\0", p),
+            goal_digest: smt_part_digest(b"kayo-z3-goal\0", g),
+            framing_tag: Z3_RESET_FRAMING,
+        };
+        assert_eq!(base.to_cache_key(tc.clone()).digest(), key(&script));
+        let incremental = Z3QueryOutcomeKey {
+            framing_tag: b"kayo-z3-frame:push-pop:v1",
+            ..base
+        };
+        assert_ne!(
+            incremental.to_cache_key(tc.clone()).digest(),
+            key(&script),
+            "a verdict must not cross framings"
+        );
     }
 
     #[test]
@@ -2020,6 +2114,43 @@ mod tests {
         }
         assert_eq!(report.bounds_warnings.len(), 2);
         assert_eq!(report.bounds_safe, 0);
+    }
+
+    #[test]
+    fn unlowered_bounds_are_reported_only_when_present() {
+        let core = elaborate_spec("test t { true }").expect("fixture");
+        let mut report = prove_core_laws_with_z3(&core).expect("empty plan");
+        assert!(report.unsupported_bounds.is_empty());
+        let text = report.render_text();
+        assert!(
+            text.contains("bounds (0 safe, 0 possible-overflow)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("unlowered"), "{text}");
+
+        report.unsupported_bounds = vec!["fn wrap".into(), "const LIMIT".into()];
+        let text = report.render_text();
+        assert!(
+            text.contains("bounds (0 safe, 0 possible-overflow, 2 unlowered)\n"),
+            "{text}"
+        );
+        assert!(text.contains("  [bounds unlowered] fn wrap\n"), "{text}");
+        assert!(text.contains("  [bounds unlowered] const LIMIT\n"), "{text}");
+        assert!(report.is_clean());
+    }
+
+    #[test]
+    fn unlowered_function_reaches_the_prove_report() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(
+            "fn total(xs: List<Int>, d: U64) -> U64 { List::len(xs) / d }\ntest t { total([1], 1) }",
+        )
+        .expect("fixture");
+        let report = prove_core_laws_with_z3(&core).expect("prove");
+        assert_eq!(report.unsupported_bounds, core.smt.unsupported_bounds);
+        assert_eq!(report.unsupported_bounds, ["fn total"]);
     }
 
     fn law_status(src: &str) -> LawProofStatus {

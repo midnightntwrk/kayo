@@ -17,6 +17,7 @@ authored = [
   "finals-bool-even-apart-cycle.kore",
   "nomodel-total-list-make-negative.kore",
   "finals-hook-equation-later-priority-unused.kore",
+  "open-t410-constructors-explicit.kore",
   "hook-float-float2int-nearest.kore",
   "refuse-def-t691-alias-left-side.kore",
   "def-all-sentences.kore",
@@ -149,6 +150,20 @@ authored = [
   "finals-s3-one-value-diagonal.kore",
   "fmt-canonical-comments-definition.kore",
   "fmt-canonical-comments-request.kore",
+  "hook-bytes-codec-several-units.kore",
+  "hook-bytes-decode-overlong-has-no-value.kore",
+  "open-t541-decode-overlong-explicit.kore",
+  "open-t410-owise-reading-given-explicit.kore",
+  "run-default-t409-two-unranked-same-result.kore",
+  "unsupported-functional-mark-is-total-explicit.kore",
+  "finals-equation-descent.kore",
+  "open-t799-fill-negative-length-explicit.kore",
+  "open-t143-round-negative-zero-explicit.kore",
+  "open-t245-rfind-past-explicit.kore",
+  "open-t728-exponent-explicit.kore",
+  "hook-keq-ite-both-branches-explicit.kore",
+  "run-default-start-variable-beside-literal.kore",
+  "unsupported-start-set-variable.kore",
 ]
 
 [[smoke]]
@@ -368,10 +383,6 @@ name = "finals-rule-countdown"
 case = "controls/c9452-finite-rule-countdown/kore-k.toml"
 
 [[smoke]]
-name = "finals-equation-countdown"
-case = "controls/c9453-finite-equation-countdown/kore-k.toml"
-
-[[smoke]]
 name = "finals-duplicate-rules-twice"
 case = "controls/c9451-duplicate-rules-twice/kore-k.toml"
 
@@ -492,10 +503,6 @@ case = "controls/c9541-equation-concrete-owise-pair-taken/kore-k.toml"
 [[smoke]]
 name = "m4d-keq-t764-rest-pair"
 case = "controls/c1250-kdt764val-t764-rest-pair/kore-k.toml"
-
-[[smoke]]
-name = "m4d-keq-t764-explicit-open"
-case = "controls/c1250-kdt764val-t764-rest-pair/kore-k.toml[explicit]"
 
 [[smoke]]
 name = "m4d-inj-source-below-choice"
@@ -746,40 +753,12 @@ name = "open-c52-h2-int-pow-negative-explicit"
 case = "controls/c52-h2-int-pow-negative/kore-k.toml[explicit]"
 
 [[smoke]]
-name = "open-c263-strslice-t172-rfind-past-explicit"
-case = "controls/c263-strslice-t172-rfind-past/kore-k.toml[explicit]"
-
-[[smoke]]
-name = "open-c2523-floatzero-t143-round-zero-explicit"
-case = "controls/c2523-floatzero-t143-round-zero/kore-k.toml[explicit]"
-
-[[smoke]]
 name = "open-c3972-smalli2-t495-i2b-order-agree-explicit"
 case = "controls/c3972-smalli2-t495-i2b-order-agree/kore-k.toml[explicit]"
 
 [[smoke]]
-name = "open-c4093-floatfmtk-p53x12-past-ten-400-explicit"
-case = "controls/c4093-floatfmtk-p53x12-past-ten-400/kore-k.toml[explicit]"
-
-[[smoke]]
-name = "open-c9-t425-two-priorities-explicit"
-case = "controls/c9-t425-two-priorities/kore-k.toml[explicit]"
-
-[[smoke]]
-name = "open-c122-kdefaults-t425-above-200-explicit"
-case = "controls/c122-kdefaults-t425-above-200/kore-k.toml[explicit]"
-
-[[smoke]]
 name = "open-c1020-listoff-t356-make-explicit"
 case = "controls/c1020-listoff-t356-make/kore-k.toml[explicit]"
-
-[[smoke]]
-name = "open-c1610-t799-fill-negative-length-explicit"
-case = "controls/c1610-t799-fill-negative-length/kore-k.toml[explicit]"
-
-[[smoke]]
-name = "open-c1263-kdt764fix-t764-evaluated-update-explicit"
-case = "controls/c1263-kdt764fix-t764-evaluated-update/kore-k.toml[explicit]"
 
 [[smoke]]
 name = "finals-t423-unstated-fact-conditional-end"
@@ -1210,10 +1189,6 @@ name = "hook-float-c1001-float-integral-max-min-root"
 case = "controls/c1001-float-integral-max-min-root/kore-k.toml"
 
 [[smoke]]
-name = "run-explicit-c9856-held-class-terminating-first"
-case = "controls/c9856-held-class-terminating-first/kore-k.toml[explicit]"
-
-[[smoke]]
 name = "hook-float-c1003-float-atan2-order"
 case = "controls/c1003-float-atan2-order/kore-k.toml"
 
@@ -1268,10 +1243,6 @@ case = "controls/c1242-kdlist-t456-get-off-list/kore-k.toml"
 [[smoke]]
 name = "hook-map-c4860-kundech-map-inclusion-updateall"
 case = "controls/c4860-kundech-map-inclusion-updateall/kore-k.toml"
-
-[[smoke]]
-name = "hook-keq-c1283-iteinst-kequal-equations-at-instance-explicit"
-case = "controls/c1283-iteinst-kequal-equations-at-instance/kore-k.toml[explicit]"
 
 [[smoke]]
 name = "hook-float-c9768-hostsize3-float-overflow-thin-format"
@@ -1538,10 +1509,6 @@ name = "hook-float-c1786-kdfollowd-t143-neg-nan-compare"
 case = "controls/c1786-kdfollowd-t143-neg-nan-compare/kore-k.toml"
 
 [[smoke]]
-name = "hook-rangemap-c1406-rangebuf-t565-update"
-case = "controls/c1406-rangebuf-t565-update/kore-k.toml[explicit]"
-
-[[smoke]]
 name = "hook-rangemap-c1412-range4-rangemap-two-maps"
 case = "controls/c1412-range4-rangemap-two-maps/kore-k.toml"
 
@@ -1574,10 +1541,6 @@ name = "run-explicit-c9483-rewrite-result-false-ensures-last"
 case = "controls/c9483-rewrite-result-false-ensures-last/kore-k.toml[explicit]"
 
 [[smoke]]
-name = "run-explicit-c1900-kdcoll-t38-elem-beside-frame"
-case = "controls/c1900-kdcoll-t38-elem-beside-frame/kore-k.toml[explicit]"
-
-[[smoke]]
 name = "run-default-c1731-kdv4-t409-plus-numeral"
 case = "controls/c1731-kdv4-t409-plus-numeral/kore-k.toml"
 
@@ -1596,3 +1559,139 @@ case = "controls/c172-nomodel-t409-pair/kore-k.toml[explicit]"
 [[smoke]]
 name = "hook-json-c4175-kdjsonk-t838-fraction-exponent"
 case = "controls/c4175-kdjsonk-t838-fraction-exponent/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c4949-ovlfix-generalunstated-least-members"
+case = "controls/c4949-ovlfix-generalunstated-least-members/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c640-ovl-not-meet-closed"
+case = "controls/c640-ovl-not-meet-closed/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c4691-nextkill-t836-next-into-empty-no-rule"
+case = "controls/c4691-nextkill-t836-next-into-empty-no-rule/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c2193-fincount-mint1-three-nullary-nomodel"
+case = "controls/c2193-fincount-mint1-three-nullary-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5006-krustport-comm-attr-ctor-written-noconf-nomodel"
+case = "controls/c5006-krustport-comm-attr-ctor-written-noconf-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5003-krustport-written-idem-meets-apart-nomodel"
+case = "controls/c5003-krustport-written-idem-meets-apart-nomodel/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c102-kerr-t35-implies-kept"
+case = "controls/c102-kerr-t35-implies-kept/kore-k.toml"
+
+[[smoke]]
+name = "nomodel-c5374-wtonto2-ctor-omitted-unvalued-apart-nomodel-explicit"
+case = "controls/c5374-wtonto2-ctor-omitted-unvalued-apart-nomodel/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-default-c5780-p3cut5-subsort-bound-decides"
+case = "controls/c5780-p3cut5-subsort-bound-decides/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c5670-p3cut4-gen-self-in-exists"
+case = "controls/c5670-p3cut4-gen-self-in-exists/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c6904-eqprio-cc-priority-withdrawn"
+case = "controls/c6904-eqprio-cc-priority-withdrawn/kore-k.toml"
+
+[[smoke]]
+name = "open-c80-h1-unhooked-sortint-explicit"
+case = "controls/c80-h1-unhooked-sortint/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c1755-kdt396-t801-function-unit-explicit"
+case = "controls/c1755-kdt396-t801-function-unit/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "open-c6961-defdrop-ite-held-dv-not-taken-explicit"
+case = "controls/c6961-defdrop-ite-held-dv-not-taken/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-default-c8055-ctlland-unstg7-meet-pair-whole-unnamed"
+case = "controls/c8055-ctlland-unstg7-meet-pair-whole-unnamed/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c6701-corpusctl-drop-kept-then-dropped"
+case = "controls/c6701-corpusctl-drop-kept-then-dropped/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9207-r13sound-constructor-image"
+case = "controls/c9207-r13sound-constructor-image/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c7870-collwrite4-range-concat-other-sort"
+case = "controls/c7870-collwrite4-range-concat-other-sort/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c12510-list-unit-writers-several-hooks-least-name"
+case = "controls/c12510-list-unit-writers-several-hooks-least-name/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c12973-kore-lean-supersort-collapse-satisfiable-fn"
+case = "controls/c12973-kore-lean-supersort-collapse-satisfiable-fn/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c758-kdbytes6-t539-utf8-surrogate"
+case = "controls/c758-kdbytes6-t539-utf8-surrogate/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c308-bytesslice-t477-bytes2hex-host"
+case = "controls/c308-bytesslice-t477-bytes2hex-host/kore-k.toml"
+
+[[smoke]]
+name = "hook-bytes-c309-bytesslice-t477-bytes2hex-letter"
+case = "controls/c309-bytesslice-t477-bytes2hex-letter/kore-k.toml"
+
+[[smoke]]
+name = "hook-string-c1261-str2tok-t529-hooked-values"
+case = "controls/c1261-str2tok-t529-hooked-values/kore-k.toml"
+
+[[smoke]]
+name = "hook-buffer-c1513-buffer-between-steps"
+case = "controls/c1513-buffer-between-steps/kore-k.toml"
+
+[[smoke]]
+name = "hook-rat-c11202-keq-foreign-rat-pair"
+case = "controls/c11202-keq-foreign-rat-pair/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c9550-rule-as-ethereum-cell-joined-account-key"
+case = "controls/c9550-rule-as-ethereum-cell-joined-account-key/kore-k.toml"
+
+[[smoke]]
+name = "hook-json-c12750-unused-declarations-json-rest-dropped"
+case = "controls/c12750-unused-declarations-json-rest-dropped/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c8841-normread2-unranked"
+case = "controls/c8841-normread2-unranked/kore-k.toml"
+
+[[smoke]]
+name = "open-c2125-kdnomutstruct-t764-maps-array-text-explicit"
+case = "controls/c2125-kdnomutstruct-t764-maps-array-text/kore-k.toml[explicit]"
+
+[[smoke]]
+name = "run-default-c2125-kdnomutstruct-t764-maps-array-text"
+case = "controls/c2125-kdnomutstruct-t764-maps-array-text/kore-k.toml"
+
+[[smoke]]
+name = "hook-rangemap-c1406-rangebuf-t565-update"
+case = "controls/c1406-rangebuf-t565-update/kore-k.toml"
+
+[[smoke]]
+name = "run-default-c1900-kdcoll-t38-elem-beside-frame"
+case = "controls/c1900-kdcoll-t38-elem-beside-frame/kore-k.toml"
+
+[[smoke]]
+name = "unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start"
+case = "controls/c1286-kreadctor4-t12-ctor-equation-decides-start/kore-k.toml"

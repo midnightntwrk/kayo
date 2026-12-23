@@ -1,0 +1,8 @@
+// 258 (Refusal): a `requires` contract has no `?` propagation target.
+fn f(o: Option<U8>) -> Option<U8> requires o? > 0 {
+    o
+}
+
+test refuse_try_in_requires {
+    f(Option::Some(1))
+}

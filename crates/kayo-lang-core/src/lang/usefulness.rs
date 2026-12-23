@@ -36,7 +36,16 @@ pub struct MatchCoverage {
     pub guarded_arms: Vec<usize>,
     /// `!exhaustive || !guarded_arms.is_empty()`: a lowering needs a runtime fallback arm.
     pub needs_fallback: bool,
+    /// The arms split into more than [`MAX_OR_ALTERNATIVES`] `|`-free rows, so the analysis
+    /// stopped before expanding them and reports the match as not exhaustive.
+    pub or_budget_exceeded: bool,
 }
+
+/// Largest number of `|`-free rows one `match` may split into before analysis fails closed.
+///
+/// Splitting nested or-patterns multiplies alternatives (`(a | b, c | d, ..)` grows as `2^n`),
+/// so the count is computed without materialising any row and checked against this bound first.
+pub const MAX_OR_ALTERNATIVES: usize = 4096;
 
 #[derive(Debug, Clone)]
 struct Row {
@@ -94,7 +103,23 @@ pub(crate) fn analyze_typed_pats(
         Some(Ty::Enum(n, _)) => Some(Family::Enum(n.clone())),
         _ => None,
     };
+    let alternatives = pats.iter().fold(0_usize, |total, p| {
+        total.saturating_add(or_alternatives(p, MAX_OR_ALTERNATIVES))
+    });
+    if alternatives > MAX_OR_ALTERNATIVES {
+        return MatchCoverage {
+            exhaustive: false,
+            witness: Some(format!(
+                "_ (or-patterns split into more than {MAX_OR_ALTERNATIVES} alternatives)"
+            )),
+            redundant_arms: Vec::new(),
+            guarded_arms: (0..pats.len()).collect(),
+            needs_fallback: true,
+            or_budget_exceeded: true,
+        };
+    }
     let mut rows: Vec<Row> = Vec::new();
+    let mut unguarded: Vec<Row> = Vec::new();
     let mut redundant_arms = Vec::new();
     let mut guarded_arms = Vec::new();
     for (i, p) in pats.iter().enumerate() {
@@ -106,11 +131,13 @@ pub(crate) fn analyze_typed_pats(
                 pats: vec![normalize_pat(alt)],
                 guarded: row_is_guarded(alt),
             };
-            let prior: Vec<Row> = rows.iter().filter(|r| !r.guarded).cloned().collect();
-            if match_useful(&prior, &row.pats, enums).is_some() {
+            if match_useful(&unguarded, &row.pats, enums).is_some() {
                 arm_useful = true;
             }
             arm_guarded |= row.guarded;
+            if !row.guarded {
+                unguarded.push(row.clone());
+            }
             rows.push(row);
         }
         if !arm_useful {
@@ -130,6 +157,52 @@ pub(crate) fn analyze_typed_pats(
         redundant_arms,
         guarded_arms,
         needs_fallback,
+        or_budget_exceeded: false,
+    }
+}
+
+/// Number of `|`-free patterns [`expand_or`] produces for `p`, saturating at `cap + 1`.
+///
+/// Allocation-free, so an exponential split is detected before any alternative is built.
+fn or_alternatives(p: &Pat, cap: usize) -> usize {
+    fn product(counts: impl Iterator<Item = usize>, limit: usize) -> usize {
+        counts.fold(1, |acc, n| acc.saturating_mul(n).min(limit))
+    }
+    let limit = cap.saturating_add(1);
+    match p {
+        Pat::Or(a, b, _) => or_alternatives(a, cap)
+            .saturating_add(or_alternatives(b, cap))
+            .min(limit),
+        Pat::At(_, inner, _)
+        | Pat::Some(inner, _)
+        | Pat::Ok(inner, _)
+        | Pat::Err(inner, _)
+        | Pat::Neg(inner, _)
+        | Pat::ListSingle(inner, _) => or_alternatives(inner, cap),
+        Pat::Tuple(a, b, _, _)
+        | Pat::ListCons {
+            head: a, tail: b, ..
+        } => product([a, b].into_iter().map(|q| or_alternatives(q, cap)), limit),
+        Pat::TupleList(ps, _) | Pat::Ctor { args: ps, .. } => {
+            product(ps.iter().map(|q| or_alternatives(q, cap)), limit)
+        }
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => product(
+            fields.iter().map(|fp| match fp {
+                FieldPat::Named(_, q) => or_alternatives(q, cap),
+                FieldPat::Shorthand(_) | FieldPat::Rest => 1,
+            }),
+            limit,
+        ),
+        Pat::Wild(_)
+        | Pat::Int(_, _)
+        | Pat::BigInt(_, _)
+        | Pat::Float(_, _)
+        | Pat::Bool(_, _)
+        | Pat::Str(_, _)
+        | Pat::Var(_, _)
+        | Pat::None(_)
+        | Pat::Bits(_, _)
+        | Pat::ListEmpty(_) => 1,
     }
 }
 
@@ -1039,6 +1112,47 @@ mod tests {
             assert_eq!(cov.witness.as_deref(), want, "{src}");
             assert_eq!(cov.exhaustive, want.is_none(), "{src}");
         }
+    }
+
+    /// One arm `(true | false, ..)` over a `width`-tuple of `Bool`: `2^width` alternatives.
+    fn bool_tuple_match(width: usize) -> String {
+        let tys = vec!["Bool"; width].join(", ");
+        let pats = vec!["true | false"; width].join(", ");
+        format!("fn f(t: ({tys})) -> U8 {{ match t {{ ({pats}) => 0 }} }}")
+    }
+
+    #[test]
+    fn or_pattern_splits_beyond_the_budget_fail_closed() {
+        for width in [13, 80] {
+            let cov = coverage(&bool_tuple_match(width));
+            assert!(cov.or_budget_exceeded, "width {width}");
+            assert!(!cov.exhaustive && cov.needs_fallback, "width {width}");
+            assert_eq!(cov.guarded_arms, vec![0]);
+        }
+    }
+
+    #[test]
+    fn or_pattern_splits_within_the_budget_are_analysed() {
+        let cov = coverage(&bool_tuple_match(8));
+        assert!(!cov.or_budget_exceeded);
+        assert!(cov.exhaustive);
+        assert!(cov.redundant_arms.is_empty());
+        assert!(!cov.needs_fallback);
+    }
+
+    #[test]
+    fn or_alternative_counts_match_the_expansion() {
+        let prog = parse_program(&bool_tuple_match(5)).expect("parse");
+        let TopItem::Fn(f) = &prog.items[0] else {
+            panic!("expected a fn");
+        };
+        let Expr::Match { arms, .. } = &f.body else {
+            panic!("expected a match body");
+        };
+        let pat = &arms[0].0;
+        assert_eq!(super::or_alternatives(pat, super::MAX_OR_ALTERNATIVES), 32);
+        assert_eq!(super::expand_or(pat).len(), 32);
+        assert_eq!(super::or_alternatives(pat, 7), 8);
     }
 
     #[test]

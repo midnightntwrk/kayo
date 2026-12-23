@@ -6,7 +6,7 @@ legs = ["core-eval", "native"]
 
 [oracle]
 kind = "expected"
-jobs = 16
+jobs = 6
 kore_lean_timeout_secs = 120
 
 [budget]
@@ -114,11 +114,6 @@ expect = "ok:finals:[Lblb{}()]"
 id = "finals-duplicate-rules-twice"
 file = "corpus/smoke/finals-duplicate-rules-twice.kore"
 expect = "ok:finals:[c{}(a{}(),a{}())]"
-
-[[program]]
-id = "finals-equation-countdown"
-file = "corpus/smoke/finals-equation-countdown.kore"
-expect = "ok:finals:[a{}()]"
 
 [[program]]
 id = "finals-inj-closure-pair"
@@ -546,11 +541,6 @@ file = "corpus/smoke/m4d-json-trailing-comma.kore"
 expect = "ok:finals:[Lbld{}()]"
 
 [[program]]
-id = "m4d-keq-t764-explicit-open"
-file = "corpus/smoke/m4d-keq-t764-explicit-open.kore"
-expect = "ok:open:[kk:t764-array-sort]"
-
-[[program]]
 id = "m4d-keq-t764-rest-pair"
 file = "corpus/smoke/m4d-keq-t764-rest-pair.kore"
 expect = "ok:finals:[Lblc{}(Lbleqk{}(kseq{}(inj{SortArray{},SortKItem{}}(Lblarr{}(Lblnil{}(),\\dv{SortN{}}(\"2\"),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")))),dotk{}()),kseq{}(inj{SortArray{},SortKItem{}}(Lblarr{}(Lblel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\"))),\\dv{SortN{}}(\"2\"),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")))),dotk{}())),\\dv{SortB{}}(\"false\"))]"
@@ -891,39 +881,14 @@ file = "corpus/smoke/open-c1203-kdparam-t207-free-other-sig-explicit.kore"
 expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t207-hook-result-sort]"
 
 [[program]]
-id = "open-c122-kdefaults-t425-above-200-explicit"
-file = "corpus/smoke/open-c122-kdefaults-t425-above-200-explicit.kore"
-expect = "ok:open:[kk:t425-eq-owise-beside-another-priority]"
-
-[[program]]
-id = "open-c1263-kdt764fix-t764-evaluated-update-explicit"
-file = "corpus/smoke/open-c1263-kdt764fix-t764-evaluated-update-explicit.kore"
-expect = "ok:open:[kk:t764-array-sort]"
-
-[[program]]
 id = "open-c1470-kdgaps-t733-count-overlap-explicit"
 file = "corpus/smoke/open-c1470-kdgaps-t733-count-overlap-explicit.kore"
 expect = "ok:open:[kk:t733-string-count-overlap]"
 
 [[program]]
-id = "open-c1610-t799-fill-negative-length-explicit"
-file = "corpus/smoke/open-c1610-t799-fill-negative-length-explicit.kore"
-expect = "ok:open:[kk:t799-list-fill-negative-length]"
-
-[[program]]
 id = "open-c185-t409-rule-orders-differ-explicit"
 file = "corpus/smoke/open-c185-t409-rule-orders-differ-explicit.kore"
 expect = "ok:open:[kk:t409-priority-not-numeral]"
-
-[[program]]
-id = "open-c2523-floatzero-t143-round-zero-explicit"
-file = "corpus/smoke/open-c2523-floatzero-t143-round-zero-explicit.kore"
-expect = "ok:open:[kk:t143-float-special-operands, kk:t290-float-literal-neg-zero]"
-
-[[program]]
-id = "open-c263-strslice-t172-rfind-past-explicit"
-file = "corpus/smoke/open-c263-strslice-t172-rfind-past-explicit.kore"
-expect = "ok:open:[kk:t245-rfind-direction]"
 
 [[program]]
 id = "open-c38-t424-ends-differ-explicit"
@@ -936,11 +901,6 @@ file = "corpus/smoke/open-c3972-smalli2-t495-i2b-order-agree-explicit.kore"
 expect = "ok:open:[kk:t495-bytes-foreign-enum-value, kk:t790-hook-constant-recognition]"
 
 [[program]]
-id = "open-c4093-floatfmtk-p53x12-past-ten-400-explicit"
-file = "corpus/smoke/open-c4093-floatfmtk-p53x12-past-ten-400-explicit.kore"
-expect = "ok:open:[kk:t728-float-exponent]"
-
-[[program]]
 id = "open-c421-nd-t206-choice-empty-explicit"
 file = "corpus/smoke/open-c421-nd-t206-choice-empty-explicit.kore"
 expect = "ok:open:[kk:t206-collection-order-choice]"
@@ -949,11 +909,6 @@ expect = "ok:open:[kk:t206-collection-order-choice]"
 id = "open-c52-h2-int-pow-negative-explicit"
 file = "corpus/smoke/open-c52-h2-int-pow-negative-explicit.kore"
 expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t202-int-pow-negative]"
-
-[[program]]
-id = "open-c9-t425-two-priorities-explicit"
-file = "corpus/smoke/open-c9-t425-two-priorities-explicit.kore"
-expect = "ok:open:[kk:t410-two-priority-attributes]"
 
 [[program]]
 id = "open-c9316-r13det-divide-fixed-explicit"
@@ -1213,6 +1168,11 @@ expect = "ok:finals:[\\dv{D{}}(\"1\")]"
 [[program]]
 id = "run-explicit-texts-t410"
 file = "corpus/smoke/run-explicit-texts-t410.kore"
+expect = "ok:open:[kk:t410-two-priority-attributes]"
+
+[[program]]
+id = "open-t410-constructors-explicit"
+file = "corpus/smoke/open-t410-constructors-explicit.kore"
 expect = "ok:open:[kk:t410-two-priority-attributes]"
 
 [[program]]
@@ -1494,11 +1454,6 @@ expect = "ok:finals:[Lblc{}(Lbllg{}(\\dv{SortString{}}(\"hello\")))]"
 id = "hook-io-c4582-njcount-io-no-error-form"
 file = "corpus/smoke/hook-io-c4582-njcount-io-no-error-form.kore"
 expect = "ok:finals:[Lbld{}()]"
-
-[[program]]
-id = "hook-keq-c1283-iteinst-kequal-equations-at-instance-explicit"
-file = "corpus/smoke/hook-keq-c1283-iteinst-kequal-equations-at-instance-explicit.kore"
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"))]"
 
 [[program]]
 id = "hook-keq-c1290-kdeqoff-hook-eq-false-unapplied"
@@ -2203,7 +2158,7 @@ expect = "ok:finals:[Lbltwo{}()]"
 [[program]]
 id = "run-default-c12306-step-function-variable-unstated-meet"
 file = "corpus/smoke/run-default-c12306-step-function-variable-unstated-meet.kore"
-expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lblb{}()),\\exists{SortT{}}(X:SortS{},Lblst{}(Lblf{}(X:SortS{})))))), \\and{SortT{}}(Lblst{}(Lblb{}()),\\not{SortT{}}(\\exists{SortT{}}(X:SortS{},Lblst{}(Lblf{}(X:SortS{})))))]"
+expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lblb{}()),\\exists{SortT{}}(VarAlpha0:SortS{},Lblst{}(Lblf{}(VarAlpha0:SortS{})))))), \\and{SortT{}}(Lblst{}(Lblb{}()),\\not{SortT{}}(\\exists{SortT{}}(VarAlpha0:SortS{},Lblst{}(Lblf{}(VarAlpha0:SortS{})))))]"
 
 [[program]]
 id = "run-default-c12406-attr-form-rule-marks-twin"
@@ -2376,11 +2331,6 @@ file = "corpus/smoke/run-default-c9858-held-value-over-premise-stop-a.kore"
 expect = "ok:finals:[b{}()]"
 
 [[program]]
-id = "run-explicit-c9856-held-class-terminating-first"
-file = "corpus/smoke/run-explicit-c9856-held-class-terminating-first.kore"
-expect = "ok:finals:[c{}(a{}(),a{}())]"
-
-[[program]]
 id = "undetermined-c10151-t31-div-zero-absent-sentence-held-applied"
 file = "corpus/smoke/undetermined-c10151-t31-div-zero-absent-sentence-held-applied.kore"
 expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)"
@@ -2516,11 +2466,6 @@ file = "corpus/smoke/hook-float-c1786-kdfollowd-t143-neg-nan-compare.kore"
 expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"false\"))]"
 
 [[program]]
-id = "hook-rangemap-c1406-rangebuf-t565-update"
-file = "corpus/smoke/hook-rangemap-c1406-rangebuf-t565-update.kore"
-expect = "ok:finals:[Lblr{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\"))))]"
-
-[[program]]
 id = "hook-rangemap-c1412-range4-rangemap-two-maps"
 file = "corpus/smoke/hook-rangemap-c1412-range4-rangemap-two-maps.kore"
 expect = "ok:finals:[Lblt{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"9\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"9\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"))]"
@@ -2561,11 +2506,6 @@ file = "corpus/smoke/run-explicit-c9483-rewrite-result-false-ensures-last.kore"
 expect = "ok:finals:[]"
 
 [[program]]
-id = "run-explicit-c1900-kdcoll-t38-elem-beside-frame"
-file = "corpus/smoke/run-explicit-c1900-kdcoll-t38-elem-beside-frame.kore"
-expect = "ok:finals:[Lblb{}(\\dv{SortKItem{}}(\"1\"),Lblelem{}(\\dv{SortKItem{}}(\"3\"),\\dv{SortKItem{}}(\"4\"))), Lblb{}(\\dv{SortKItem{}}(\"3\"),Lblelem{}(\\dv{SortKItem{}}(\"1\"),\\dv{SortKItem{}}(\"2\")))]"
-
-[[program]]
 id = "run-default-c1731-kdv4-t409-plus-numeral"
 file = "corpus/smoke/run-default-c1731-kdv4-t409-plus-numeral.kore"
 expect = "ok:finals:[Lblb{}()]"
@@ -2589,6 +2529,246 @@ expect = "ok:open:[kk:t396-ctor-attribute-alone]"
 id = "hook-json-c4175-kdjsonk-t838-fraction-exponent"
 file = "corpus/smoke/hook-json-c4175-kdjsonk-t838-fraction-exponent.kore"
 expect = "ok:finals:[Lblc{}(Lbls2j{}(\\dv{SortString{}}(\"-1.25E+3\"))), Lbld{}()]"
+
+[[program]]
+id = "run-default-c4949-ovlfix-generalunstated-least-members"
+file = "corpus/smoke/run-default-c4949-ovlfix-generalunstated-least-members.kore"
+expect = "ok:finals:[top{}(s{}(key{}()))]"
+
+[[program]]
+id = "run-default-c640-ovl-not-meet-closed"
+file = "corpus/smoke/run-default-c640-ovl-not-meet-closed.kore"
+expect = "ok:finals:[\\and{SortE{}}(LblQ{}(Lbla{}(),Lbla{}()),\\not{SortE{}}(\\exists{SortE{}}(VarAlpha0:SortV{},\\exists{SortE{}}(VarAlpha1:SortE{},LblL{}(VarAlpha0:SortV{},VarAlpha1:SortE{}))))), \\and{SortE{}}(Lblc{}(),\\and{SortE{}}(\\not{SortE{}}(\\exists{SortE{}}(VarAlpha0:SortV{},\\exists{SortE{}}(VarAlpha1:SortE{},LblL{}(VarAlpha0:SortV{},VarAlpha1:SortE{})))),\\ceil{SortE{},SortE{}}(\\and{SortE{}}(LblQ{}(Lbla{}(),Lbla{}()),\\exists{SortE{}}(VarAlpha0:SortV{},\\exists{SortE{}}(VarAlpha1:SortE{},LblL{}(VarAlpha0:SortV{},VarAlpha1:SortE{})))))))]"
+
+[[program]]
+id = "nomodel-c4691-nextkill-t836-next-into-empty-no-rule"
+file = "corpus/smoke/nomodel-c4691-nextkill-t836-next-into-empty-no-rule.kore"
+expect = "ok:nomodel:[kk:t02-step-successors, kk:t421-next-control, kk:t836-written-facts-no-denotation]"
+
+[[program]]
+id = "nomodel-c2193-fincount-mint1-three-nullary-nomodel"
+file = "corpus/smoke/nomodel-c2193-fincount-mint1-three-nullary-nomodel.kore"
+expect = "ok:nomodel:[kk:t810-mint-carrier]"
+
+[[program]]
+id = "nomodel-c5006-krustport-comm-attr-ctor-written-noconf-nomodel"
+file = "corpus/smoke/nomodel-c5006-krustport-comm-attr-ctor-written-noconf-nomodel.kore"
+expect = "ok:nomodel:[kk:t406-ctor-algebraic-attribute, kk:t836-written-facts-no-denotation]"
+
+[[program]]
+id = "nomodel-c5003-krustport-written-idem-meets-apart-nomodel"
+file = "corpus/smoke/nomodel-c5003-krustport-written-idem-meets-apart-nomodel.kore"
+expect = "ok:nomodel:[kk:t406-ctor-algebraic-attribute, kk:t836-written-facts-no-denotation]"
+
+[[program]]
+id = "nomodel-c102-kerr-t35-implies-kept"
+file = "corpus/smoke/nomodel-c102-kerr-t35-implies-kept.kore"
+expect = "ok:nomodel:[kk:t35-set-concat-overlap]"
+
+[[program]]
+id = "nomodel-c5374-wtonto2-ctor-omitted-unvalued-apart-nomodel-explicit"
+file = "corpus/smoke/nomodel-c5374-wtonto2-ctor-omitted-unvalued-apart-nomodel-explicit.kore"
+expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t836-written-facts-no-denotation]"
+
+[[program]]
+id = "run-default-c5780-p3cut5-subsort-bound-decides"
+file = "corpus/smoke/run-default-c5780-p3cut5-subsort-bound-decides.kore"
+expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\not{SortT{}}(Lblst{}(Lblb{}())))]"
+
+[[program]]
+id = "run-default-c5670-p3cut4-gen-self-in-exists"
+file = "corpus/smoke/run-default-c5670-p3cut4-gen-self-in-exists.kore"
+expect = "ok:finals:[Lbla{}()]"
+
+[[program]]
+id = "run-default-c6904-eqprio-cc-priority-withdrawn"
+file = "corpus/smoke/run-default-c6904-eqprio-cc-priority-withdrawn.kore"
+expect = "ok:finals:[\\and{SortS{}}(Lblb{}(),\\not{SortS{}}(Lbla{}())), \\and{SortS{}}(Lblc{}(),\\ceil{SortS{},SortS{}}(\\and{SortS{}}(Lbla{}(),Lblb{}())))]"
+
+[[program]]
+id = "open-c80-h1-unhooked-sortint-explicit"
+file = "corpus/smoke/open-c80-h1-unhooked-sortint-explicit.kore"
+expect = "ok:open:[kk:t815-dv-outside-domain]"
+
+[[program]]
+id = "open-c1755-kdt396-t801-function-unit-explicit"
+file = "corpus/smoke/open-c1755-kdt396-t801-function-unit-explicit.kore"
+expect = "ok:open:[kk:t801-injective-function-symbol]"
+
+[[program]]
+id = "open-c6961-defdrop-ite-held-dv-not-taken-explicit"
+file = "corpus/smoke/open-c6961-defdrop-ite-held-dv-not-taken-explicit.kore"
+expect = "ok:open:[kk:t03-applied-rule-blocks]"
+
+[[program]]
+id = "run-default-c8055-ctlland-unstg7-meet-pair-whole-unnamed"
+file = "corpus/smoke/run-default-c8055-ctlland-unstg7-meet-pair-whole-unnamed.kore"
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(\\dv{SortB{}}(\"false\")),\\not{SortS{}}(\\ceil{SortKItem{},SortS{}}(\\and{SortKItem{}}(Lblk{}(Lblu{}(),Lblv{}()),Lblk{}(Lblx{}(),Lbly{}()))))), \\and{SortS{}}(Lblc{}(\\dv{SortB{}}(\"true\")),\\ceil{SortKItem{},SortS{}}(\\and{SortKItem{}}(Lblk{}(Lblu{}(),Lblv{}()),Lblk{}(Lblx{}(),Lbly{}()))))]"
+
+[[program]]
+id = "run-default-c6701-corpusctl-drop-kept-then-dropped"
+file = "corpus/smoke/run-default-c6701-corpusctl-drop-kept-then-dropped.kore"
+expect = "ok:finals:[Lblk{}(Lblf{}(Lblc{}())), \\and{SortS{}}(Lblg{}(),\\ceil{SortS{},SortS{}}(Lblf{}(Lblc{}()))), \\and{SortS{}}(Lblh{}(),\\ceil{SortS{},SortS{}}(Lblf{}(Lblc{}())))]"
+
+[[program]]
+id = "run-default-c9207-r13sound-constructor-image"
+file = "corpus/smoke/run-default-c9207-r13sound-constructor-image.kore"
+expect = "ok:finals:[\\exists{S{}}(VarAlpha0:D{},out{}(VarAlpha0:D{}))]"
+
+[[program]]
+id = "run-default-c7870-collwrite4-range-concat-other-sort"
+file = "corpus/smoke/run-default-c7870-collwrite4-range-concat-other-sort.kore"
+expect = "ok:finals:[ea{}(k{}())]"
+
+[[program]]
+id = "run-default-c12510-list-unit-writers-several-hooks-least-name"
+file = "corpus/smoke/run-default-c12510-list-unit-writers-several-hooks-least-name.kore"
+expect = "ok:finals:[Lbld{}(Lblc{}(Lblnil{}()))]"
+
+[[program]]
+id = "run-default-c12973-kore-lean-supersort-collapse-satisfiable-fn"
+file = "corpus/smoke/run-default-c12973-kore-lean-supersort-collapse-satisfiable-fn.kore"
+expect = "ok:finals:[Lbla{}()]"
+
+[[program]]
+id = "hook-bytes-codec-several-units"
+file = "corpus/smoke/hook-bytes-codec-several-units.kore"
+expect = "ok:finals:[c{}(\\dv{B{}}(\"\\xc3\\xa9\\xe2\\x82\\xac\\xf0\\x9f\\x98\\x80\"),\\dv{B{}}(\"\\xd8=\\xde\\x00\"),\\dv{T{}}(\"\\xe9\\U0001f600\"),\\dv{T{}}(\"\\U0001f600\"))]"
+
+[[program]]
+id = "hook-bytes-decode-overlong-has-no-value"
+file = "corpus/smoke/hook-bytes-decode-overlong-has-no-value.kore"
+expect = "ok:finals:[]"
+
+[[program]]
+id = "open-t541-decode-overlong-explicit"
+file = "corpus/smoke/open-t541-decode-overlong-explicit.kore"
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t541-decodebytes-ill-formed]"
+
+[[program]]
+id = "hook-bytes-c758-kdbytes6-t539-utf8-surrogate"
+file = "corpus/smoke/hook-bytes-c758-kdbytes6-t539-utf8-surrogate.kore"
+expect = "ok:finals:[]"
+
+[[program]]
+id = "hook-bytes-c308-bytesslice-t477-bytes2hex-host"
+file = "corpus/smoke/hook-bytes-c308-bytesslice-t477-bytes2hex-host.kore"
+expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"1234\"))]"
+
+[[program]]
+id = "hook-bytes-c309-bytesslice-t477-bytes2hex-letter"
+file = "corpus/smoke/hook-bytes-c309-bytesslice-t477-bytes2hex-letter.kore"
+expect = "ok:finals:[Lblc{}(Lblbh{}(\\dv{SortB{}}(\"\\xab\")))]"
+
+[[program]]
+id = "hook-string-c1261-str2tok-t529-hooked-values"
+file = "corpus/smoke/hook-string-c1261-str2tok-t529-hooked-values.kore"
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"7\"),\\dv{SortN{}}(\"7\"),Lbls2n{}(\\dv{SortT{}}(\"abc\")),\\dv{SortB{}}(\"true\"),Lbls2b{}(\\dv{SortT{}}(\"maybe\")),\\dv{SortV{}}(\"x1\"),Lbls2v{}(\\dv{SortT{}}(\"1x\")))]"
+
+[[program]]
+id = "hook-buffer-c1513-buffer-between-steps"
+file = "corpus/smoke/hook-buffer-c1513-buffer-between-steps.kore"
+expect = "ok:finals:[Lblout{}(\\dv{SortString{}}(\"ab\"))]"
+
+[[program]]
+id = "hook-rat-c11202-keq-foreign-rat-pair"
+file = "corpus/smoke/hook-rat-c11202-keq-foreign-rat-pair.kore"
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(\\dv{SortB{}}(\"false\")),\\not{SortS{}}(\\ceil{SortRat{},SortS{}}(\\and{SortRat{}}(Lbladd{}(Lbla{}(),Lblb{}()),Lblmul{}(Lbla{}(),Lblb{}()))))), \\and{SortS{}}(Lblc{}(\\dv{SortB{}}(\"true\")),\\ceil{SortRat{},SortS{}}(\\and{SortRat{}}(Lbladd{}(Lbla{}(),Lblb{}()),Lblmul{}(Lbla{}(),Lblb{}()))))]"
+
+[[program]]
+id = "run-default-c9550-rule-as-ethereum-cell-joined-account-key"
+file = "corpus/smoke/run-default-c9550-rule-as-ethereum-cell-joined-account-key.kore"
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lblpush{}(\\dv{SortInt{}}(\"20\"))),Lbl'-LT-'ethereum'-GT-'{}(Lbl'-LT-'accounts'-GT-'{}(Lbl'Unds'AccountCellMap'Unds'{}(LblAccountCellMapItem{}(Lbl'-LT-'acctID'-GT-'{}(\\dv{SortInt{}}(\"1\")),Lbl'-LT-'account'-GT-'{}(Lbl'-LT-'acctID'-GT-'{}(\\dv{SortInt{}}(\"1\")),Lbl'-LT-'balance'-GT-'{}(\\dv{SortInt{}}(\"10\")))),LblAccountCellMapItem{}(Lbl'-LT-'acctID'-GT-'{}(\\dv{SortInt{}}(\"2\")),Lbl'-LT-'account'-GT-'{}(Lbl'-LT-'acctID'-GT-'{}(\\dv{SortInt{}}(\"2\")),Lbl'-LT-'balance'-GT-'{}(\\dv{SortInt{}}(\"20\"))))))))]"
+
+[[program]]
+id = "hook-json-c12750-unused-declarations-json-rest-dropped"
+file = "corpus/smoke/hook-json-c12750-unused-declarations-json-rest-dropped.kore"
+expect = "ok:finals:[Lbld{}()]"
+
+[[program]]
+id = "run-default-c8841-normread2-unranked"
+file = "corpus/smoke/run-default-c8841-normread2-unranked.kore"
+expect = "ok:finals:[\\dv{SortN{}}(\"1\")]"
+
+[[program]]
+id = "open-t410-owise-reading-given-explicit"
+file = "corpus/smoke/open-t410-owise-reading-given-explicit.kore"
+expect = "ok:open:[kk:t410-two-priority-attributes]"
+
+[[program]]
+id = "run-default-t409-two-unranked-same-result"
+file = "corpus/smoke/run-default-t409-two-unranked-same-result.kore"
+expect = "ok:finals:[b{}()]"
+
+[[program]]
+id = "unsupported-functional-mark-is-total-explicit"
+file = "corpus/smoke/unsupported-functional-mark-is-total-explicit.kore"
+expect = "ok:unsupported:hook-claimed-value"
+
+[[program]]
+id = "finals-equation-descent"
+file = "corpus/smoke/finals-equation-descent.kore"
+expect = "ok:finals:[a{}()]"
+
+[[program]]
+id = "open-c2125-kdnomutstruct-t764-maps-array-text-explicit"
+file = "corpus/smoke/open-c2125-kdnomutstruct-t764-maps-array-text-explicit.kore"
+expect = "ok:open:[kk:t764-array-sort]"
+
+[[program]]
+id = "run-default-c2125-kdnomutstruct-t764-maps-array-text"
+file = "corpus/smoke/run-default-c2125-kdnomutstruct-t764-maps-array-text.kore"
+expect = "ok:finals:[Lbldone{}()]"
+
+[[program]]
+id = "open-t799-fill-negative-length-explicit"
+file = "corpus/smoke/open-t799-fill-negative-length-explicit.kore"
+expect = "ok:open:[kk:t799-list-fill-negative-length]"
+
+[[program]]
+id = "open-t143-round-negative-zero-explicit"
+file = "corpus/smoke/open-t143-round-negative-zero-explicit.kore"
+expect = "ok:open:[kk:t143-float-special-operands, kk:t290-float-literal-neg-zero]"
+
+[[program]]
+id = "open-t245-rfind-past-explicit"
+file = "corpus/smoke/open-t245-rfind-past-explicit.kore"
+expect = "ok:open:[kk:t245-rfind-direction]"
+
+[[program]]
+id = "open-t728-exponent-explicit"
+file = "corpus/smoke/open-t728-exponent-explicit.kore"
+expect = "ok:open:[kk:t728-float-exponent]"
+
+[[program]]
+id = "hook-keq-ite-both-branches-explicit"
+file = "corpus/smoke/hook-keq-ite-both-branches-explicit.kore"
+expect = "ok:finals:[c{}(\\dv{N{}}(\"1\"),\\dv{N{}}(\"2\"))]"
+
+[[program]]
+id = "hook-rangemap-c1406-rangebuf-t565-update"
+file = "corpus/smoke/hook-rangemap-c1406-rangebuf-t565-update.kore"
+expect = "ok:finals:[Lblr{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\"))))]"
+
+[[program]]
+id = "run-default-c1900-kdcoll-t38-elem-beside-frame"
+file = "corpus/smoke/run-default-c1900-kdcoll-t38-elem-beside-frame.kore"
+expect = "ok:finals:[Lblb{}(\\dv{SortKItem{}}(\"1\"),Lblelem{}(\\dv{SortKItem{}}(\"3\"),\\dv{SortKItem{}}(\"4\"))), Lblb{}(\\dv{SortKItem{}}(\"3\"),Lblelem{}(\\dv{SortKItem{}}(\"1\"),\\dv{SortKItem{}}(\"2\")))]"
+
+[[program]]
+id = "run-default-start-variable-beside-literal"
+file = "corpus/smoke/run-default-start-variable-beside-literal.kore"
+expect = "ok:finals:[box{}(Y:S{},\\dv{N{}}(\"1\"))]"
+
+[[program]]
+id = "unsupported-start-set-variable"
+file = "corpus/smoke/unsupported-start-set-variable.kore"
+expect = "ok:unsupported:symbolic"
+
+[[program]]
+id = "unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start"
+file = "corpus/smoke/unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start.kore"
+expect = "ok:unsupported:undecided-match"
 
 [[group]]
 key = "malformed"
@@ -2768,14 +2948,14 @@ rules = ["fn::accepts_readings", "fn::keys_unique"]
 id = "p2:priority"
 category = "P2 Rewriting"
 description = "Priority numerals, ties, two-priority attributes and `owise` order rewrite rules and equations"
-cases = ["finals-t420-priority-numerals", "finals-priority-empty", "finals-prio-pair-branching", "finals-priority-escape-orders-rules", "run-default-owise-below-default", "finals-t424-texts-default", "finals-t425-texts-default", "finals-t426-owise-numbered-sibling", "run-default-fn-priority", "finals-owise-unvalued"]
+cases = ["finals-t420-priority-numerals", "finals-priority-empty", "finals-prio-pair-branching", "finals-priority-escape-orders-rules", "run-default-owise-below-default", "finals-t424-texts-default", "finals-t425-texts-default", "finals-t426-owise-numbered-sibling", "run-default-fn-priority", "finals-owise-unvalued", "run-default-t409-two-unranked-same-result"]
 rules = ["fn::resolve_priority", "fn::choose", "fn::outcome", "fn::apply_function"]
 
 [[obligation]]
 id = "p2:open-points"
 category = "P2 Rewriting"
 description = "Explicit mode leaves the priority and blocking open points open (`t03`, `t409`, `t410`, `t424`, `t425`)"
-cases = ["open-t03-explicit", "open-t409-explicit", "run-explicit-texts-t410", "open-t424-texts-explicit", "open-t425-texts-explicit"]
+cases = ["open-t03-explicit", "open-t409-explicit", "run-explicit-texts-t410", "open-t410-constructors-explicit", "open-t424-texts-explicit", "open-t425-texts-explicit"]
 
 [[obligation]]
 id = "p2:default-explicit-parting"
@@ -2794,7 +2974,7 @@ rules = ["fn::match_pat", "fn::holds_all", "fn::explore"]
 id = "p2:functions"
 category = "P2 Rewriting"
 description = "Function equations, recursion under functions, countdowns and `t13` residuals"
-cases = ["finals-equation-countdown", "finals-recursion-depth-eight", "run-default-fn-under-ctor", "finals-t13-residual", "finals-rule-countdown", "finals-duplicate-rules-twice"]
+cases = ["finals-equation-descent", "finals-recursion-depth-eight", "run-default-fn-under-ctor", "finals-t13-residual", "finals-rule-countdown", "finals-duplicate-rules-twice"]
 rules = ["fn::norm", "fn::try_eqn", "fn::finals_end"]
 
 [[obligation]]
@@ -2835,13 +3015,13 @@ rules = ["fn::priority_off_form", "fn::off_form"]
 id = "p2:hook-open-points"
 category = "P2 Rewriting"
 description = "Explicit mode leaves hook-level open points open (`t143`, `t202`, `t206`, `t245`, `t356`, `t495`, `t728`, `t733`, `t764`, `t799`)"
-cases = ["open-c2523-floatzero-t143-round-zero-explicit", "open-c52-h2-int-pow-negative-explicit", "open-c421-nd-t206-choice-empty-explicit", "open-c263-strslice-t172-rfind-past-explicit", "open-c1020-listoff-t356-make-explicit", "open-c3972-smalli2-t495-i2b-order-agree-explicit", "open-c4093-floatfmtk-p53x12-past-ten-400-explicit", "open-c1470-kdgaps-t733-count-overlap-explicit", "open-c1263-kdt764fix-t764-evaluated-update-explicit", "open-c1610-t799-fill-negative-length-explicit"]
+cases = ["open-t143-round-negative-zero-explicit", "open-c52-h2-int-pow-negative-explicit", "open-c421-nd-t206-choice-empty-explicit", "open-t245-rfind-past-explicit", "open-c1020-listoff-t356-make-explicit", "open-c3972-smalli2-t495-i2b-order-agree-explicit", "open-t728-exponent-explicit", "open-c1470-kdgaps-t733-count-overlap-explicit", "open-c2125-kdnomutstruct-t764-maps-array-text-explicit", "open-t799-fill-negative-length-explicit"]
 
 [[obligation]]
 id = "p2:hook-parting"
 category = "P2 Rewriting"
 description = "Hook-level open points end as finals in default mode and stay open in explicit mode"
-cases = ["run-default-c52-h2-int-pow-negative", "open-c52-h2-int-pow-negative-explicit", "run-default-c1020-listoff-t356-make", "open-c1020-listoff-t356-make-explicit", "run-default-c421-nd-t206-choice-empty", "open-c421-nd-t206-choice-empty-explicit", "run-default-c1263-kdt764fix-t764-evaluated-update", "open-c1263-kdt764fix-t764-evaluated-update-explicit"]
+cases = ["run-default-c52-h2-int-pow-negative", "open-c52-h2-int-pow-negative-explicit", "run-default-c1020-listoff-t356-make", "open-c1020-listoff-t356-make-explicit", "run-default-c421-nd-t206-choice-empty", "open-c421-nd-t206-choice-empty-explicit", "run-default-c2125-kdnomutstruct-t764-maps-array-text", "open-c2125-kdnomutstruct-t764-maps-array-text-explicit"]
 
 [[obligation]]
 id = "end:finals"
@@ -2880,7 +3060,7 @@ rules = ["fn::hk_unwritable"]
 id = "end:unsupported"
 category = "End Kinds"
 description = "Requests outside the implemented fragment end in a named `unsupported:<ticket>`"
-cases = ["unsupported-c12474-float-exp-beyond-transcendental-box", "unsupported-c11900-t454-plain-bitwidth-two-suffix-explicit", "unsupported-c12882-owise-on-implies-top-left", "unsupported-c79-dd-t03-inadmissible-readings"]
+cases = ["unsupported-c12474-float-exp-beyond-transcendental-box", "unsupported-c11900-t454-plain-bitwidth-two-suffix-explicit", "unsupported-c12882-owise-on-implies-top-left", "unsupported-c79-dd-t03-inadmissible-readings", "unsupported-functional-mark-is-total-explicit", "unsupported-start-set-variable", "unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start"]
 rules = ["fn::unsupported"]
 
 [[obligation]]
@@ -2988,13 +3168,13 @@ id = "hook:rangemap"
 category = "Builtin Hooks"
 description = "`RANGEMAP` `lookup`, `find_range`, `in_keys`, `keys_list` and their `t355`, `t359`, `t469`, `t717` points"
 cases = ["hook-rangemap-c1400-rangebuf-rangemap-in-keys-or-default", "hook-rangemap-c1401-rangebuf-rangemap-lookup-find-range", "hook-rangemap-c1413-range5-rangemap-keys-lists", "m4d-rangemap-t355-concat-overlap", "m4d-rangemap-t359-remove", "m4d-rangemap-t469-merged-find-range", "m4d-rangemap-t717-remove-improper"]
-rules = ["fn::range_hook", "fn::span_apart", "fn::cut_low", "fn::cut_high"]
+rules = ["fn::range_hook", "fn::span_apart", "fn::int_min", "fn::int_max"]
 
 [[obligation]]
 id = "hook:json"
 category = "Builtin Hooks"
 description = "`JSON` sorts, `JSON2String`, `String2JSON` and the `t838` trailing comma"
-cases = ["hook-json-c1320-sort-json-conversions", "hook-json-c1321-json-string-conversions", "m4d-json-trailing-comma", "hook-json-c4177-kdjsonk-t838-escapes"]
+cases = ["hook-json-c1320-sort-json-conversions", "hook-json-c1321-json-string-conversions", "m4d-json-trailing-comma", "hook-json-c4177-kdjsonk-t838-escapes", "hook-json-c12750-unused-declarations-json-rest-dropped"]
 rules = ["fn::json_hook", "fn::valid_json", "fn::class_join"]
 
 [[obligation]]
@@ -3022,7 +3202,7 @@ rules = ["fn::world_hook", "fn::one_valued"]
 id = "hook:array"
 category = "Builtin Hooks"
 description = "Array sorts (`t764`) decompose in default mode and stay open in explicit mode"
-cases = ["m4d-keq-t764-rest-pair", "m4d-keq-t764-explicit-open", "run-default-c1263-kdt764fix-t764-evaluated-update"]
+cases = ["m4d-keq-t764-rest-pair", "open-c2125-kdnomutstruct-t764-maps-array-text-explicit", "run-default-c1263-kdt764fix-t764-evaluated-update"]
 rules = ["fn::holds_array", "fn::array_ctor"]
 
 [[obligation]]
@@ -3072,13 +3252,13 @@ id = "match:list-frames"
 category = "Matching"
 description = "A list pattern with frames matches in every split"
 cases = ["run-default-c1909-kdlistpat-t38-list-two-frames", "run-default-c1904-kdlistpat-t38-list-head-beside-frame", "run-default-c1905-kdlistpat-t38-list-tail-beside-frame", "run-default-c1906-kdlistpat-t38-list-empty-frame"]
-rules = ["fn::match_seq", "fn::seq_splits", "fn::is_frame"]
+rules = ["fn::match_seq", "fn::seq_splits", "fn::is_elem_var"]
 
 [[obligation]]
 id = "match:bag-frames"
 category = "Matching"
 description = "A map or set pattern with a frame assigns the remaining elements to the frame"
-cases = ["run-default-c11733-premise-collection-frame-below-one-way", "run-default-c1983-kdcollset-t38-set-two-frames"]
+cases = ["run-default-c11733-premise-collection-frame-below-one-way", "run-default-c1983-kdcollset-t38-set-two-frames", "run-default-c9550-rule-as-ethereum-cell-joined-account-key"]
 rules = ["fn::match_bag", "fn::assign_frames"]
 
 [[obligation]]
@@ -3100,6 +3280,60 @@ id = "soundness:p3-linear-recognizers"
 category = "No-Model Ends"
 description = "Apartness, injectivity and one-value sentences over repeated or unrelated variables state no fact about every argument, so satisfiable texts keep their finals"
 cases = ["finals-s1-apart-same-argument", "finals-s2-injectivity-tautology", "finals-s3-one-value-diagonal"]
+
+[[obligation]]
+id = "p2:overload-families"
+category = "P2 Rewriting"
+description = "Overload axioms relate the members of a family, cite the common parent and part sorts without a common subsort"
+cases = ["run-default-c4949-ovlfix-generalunstated-least-members", "run-default-c640-ovl-not-meet-closed"]
+
+[[obligation]]
+id = "p2:ground-refutation"
+category = "P2 Rewriting"
+description = "Finite covers, algebraic laws, machine-integer carrier bounds and `\\next(\\bottom)` refute a definition and cite each point they rest on"
+cases = ["nomodel-c4691-nextkill-t836-next-into-empty-no-rule", "nomodel-c2193-fincount-mint1-three-nullary-nomodel", "nomodel-c5006-krustport-comm-attr-ctor-written-noconf-nomodel", "nomodel-c5003-krustport-written-idem-meets-apart-nomodel", "nomodel-c102-kerr-t35-implies-kept", "nomodel-c5374-wtonto2-ctor-omitted-unvalued-apart-nomodel-explicit"]
+
+[[obligation]]
+id = "p2:ground-facts"
+category = "P2 Rewriting"
+description = "Ground facts decide a condition by congruence, injectivity, subsort images, case split and equation priority"
+cases = ["run-default-c5780-p3cut5-subsort-bound-decides", "run-default-c5670-p3cut4-gen-self-in-exists", "run-default-c6904-eqprio-cc-priority-withdrawn"]
+
+[[obligation]]
+id = "p2:explicit-probing"
+category = "P2 Rewriting"
+description = "Explicit mode names the least set of open points on which the end rests"
+cases = ["open-c80-h1-unhooked-sortint-explicit", "open-c1755-kdt396-t801-function-unit-explicit", "open-c6961-defdrop-ite-held-dv-not-taken-explicit", "open-t410-owise-reading-given-explicit"]
+
+[[obligation]]
+id = "p2:end-form"
+category = "P2 Rewriting"
+description = "Finals print their conjuncts in canonical order and drop the definedness of their own parts"
+cases = ["run-default-c8055-ctlland-unstg7-meet-pair-whole-unnamed", "run-default-c6701-corpusctl-drop-kept-then-dropped"]
+
+[[obligation]]
+id = "p2:fresh-variables"
+category = "P2 Rewriting"
+description = "A variable that a rule leaves unbound is closed by `\\exists` in the final, and a variable of the start stays free"
+cases = ["run-default-c9207-r13sound-constructor-image", "run-default-start-variable-beside-literal"]
+
+[[obligation]]
+id = "p2:unwritten-collections"
+category = "P2 Rewriting"
+description = "An unwritten collection that a function discards or collapses leaves no trace in the final"
+cases = ["run-default-c7870-collwrite4-range-concat-other-sort", "run-default-c12510-list-unit-writers-several-hooks-least-name", "run-default-c12973-kore-lean-supersort-collapse-satisfiable-fn"]
+
+[[obligation]]
+id = "hook:token"
+category = "Builtin Hooks"
+description = "`BYTES.decodeBytes`, `BYTES.encodeBytes`, `BYTES.bytes2hex`, `STRING.string2token` and `BUFFER` values"
+cases = ["hook-bytes-codec-several-units", "hook-bytes-decode-overlong-has-no-value", "open-t541-decode-overlong-explicit", "hook-bytes-c758-kdbytes6-t539-utf8-surrogate", "hook-bytes-c308-bytesslice-t477-bytes2hex-host", "hook-bytes-c309-bytesslice-t477-bytes2hex-letter", "hook-string-c1261-str2tok-t529-hooked-values", "hook-buffer-c1513-buffer-between-steps"]
+
+[[obligation]]
+id = "hook:foreign-rat"
+category = "Builtin Hooks"
+description = "`RAT.add` and `RAT.mul` at elements outside their library stay applied, and `KEQUAL.eq` over them ends in conditional finals"
+cases = ["hook-rat-c11202-keq-foreign-rat-pair"]
 
 [[property]]
 name = "t424-default-explicit-parting"
@@ -3124,17 +3358,17 @@ cases = ["run-default-c52-h2-int-pow-negative", "open-c52-h2-int-pow-negative-ex
 
 [[property]]
 name = "t764-default-explicit-parting"
-description = "An evaluated array update decomposes in default mode and stays open in explicit mode"
+description = "An equation between array maps decomposes in default mode and stays open in explicit mode"
 projection = "result"
 relation = "distinct_outputs"
-cases = ["run-default-c1263-kdt764fix-t764-evaluated-update", "open-c1263-kdt764fix-t764-evaluated-update-explicit"]
+cases = ["run-default-c2125-kdnomutstruct-t764-maps-array-text", "open-c2125-kdnomutstruct-t764-maps-array-text-explicit"]
 
 [[property]]
 name = "open-points-are-distinct"
 description = "Explicit-mode requests resting on different open points name different open points"
 projection = "result"
 relation = "distinct_outputs"
-cases = ["open-t03-explicit", "open-t409-explicit", "open-t424-texts-explicit", "open-t425-texts-explicit", "run-explicit-texts-t410", "open-c1020-listoff-t356-make-explicit", "open-c1263-kdt764fix-t764-evaluated-update-explicit", "open-c421-nd-t206-choice-empty-explicit"]
+cases = ["open-t03-explicit", "open-t409-explicit", "open-t424-texts-explicit", "open-t425-texts-explicit", "run-explicit-texts-t410", "open-c1020-listoff-t356-make-explicit", "open-c2125-kdnomutstruct-t764-maps-array-text-explicit", "open-c421-nd-t206-choice-empty-explicit"]
 
 [[property]]
 name = "right-assoc-equals-expanded-tree"

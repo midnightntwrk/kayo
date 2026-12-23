@@ -1,0 +1,14 @@
+// 308 (Refusal): a `#[decreases]` measure is checked only on self calls, so it cannot sit on a mutually recursive cycle.
+#[decreases(n)]
+fn even(n: U64) -> Bool {
+    if n == 0 { true } else { odd(n - 1) }
+}
+
+#[decreases(n)]
+fn odd(n: U64) -> Bool {
+    if n == 0 { false } else { even(n - 1) }
+}
+
+test refuse_mutual_recursion_measure {
+    even(4)
+}

@@ -1,0 +1,8 @@
+// 250: A fold callback binder named like the folded list shadows it only inside the callback.
+fn f(acc: List<U8>) -> List<U8> {
+    List::fold(acc, [], |acc, x| List::push(acc, x + 1))
+}
+
+test native_fold_acc_shadows_list {
+    f([1, 2, 3])
+}

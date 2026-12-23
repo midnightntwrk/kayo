@@ -609,7 +609,7 @@ impl Lowerer<'_> {
     }
 
     fn state_expr(&mut self, m: &CoreMachine, se: &Expr, cx: &Cx) -> String {
-        let ml = lit_str(&m.name);
+        let ml = lit_str(self.ctor_enum(&m.name));
         match se {
             Expr::QualCall {
                 op: s, args: None, ..
@@ -835,7 +835,11 @@ impl Lowerer<'_> {
         }
         let entries: Vec<(String, String)> = keyed.into_iter().collect();
         let init_state = match m.states.first() {
-            Some(v) => format!("VCtor({}, {}, LNil())", lit_str(&m.name), lit_str(&v.name)),
+            Some(v) => format!(
+                "VCtor({}, {}, LNil())",
+                lit_str(self.ctor_enum(&m.name)),
+                lit_str(&v.name)
+            ),
             None => "VUnit()".to_owned(),
         };
         let body = then(&chain(&entries), &init_state);

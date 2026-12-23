@@ -1,9 +1,8 @@
-import signature::{SortInfo, SymInfo};
-import ast::{KoreApp, KoreDoc, KoreElemVar, KoreHead, KoreMode, KoreModule, KorePattern, KoreReading, KoreSentence, KoreSetVar, KoreSort};
 import signature::{
     Sig,
+    SortInfo,
+    SymInfo,
     annotated,
-    axioms,
     children,
     decl_sorts,
     has,
@@ -14,8 +13,6 @@ import signature::{
     module_sentences,
     params_ok,
     profile,
-    profile_in,
-    result_in,
     result_of,
     scope_sentences,
     scopes,
@@ -29,8 +26,9 @@ import signature::{
     subst_sort,
     symbol_arity,
     theory_axioms,
-    unique,
+    unique
 };
+import ast::{KoreApp, KoreDoc, KoreElemVar, KoreHead, KoreMode, KoreModule, KorePattern, KoreReading, KoreSentence, KoreSetVar, KoreSort};
 import normalize::{T691, definition_empty_chain, norm_modules, norm_pat};
 import faults::{definition_fault, fault_code, pat_fault};
 import priority::{resolve_priority, unstated};
@@ -740,25 +738,46 @@ pub fn request_checks(mods: List<KoreModule>, root: Str, mode: KoreMode, rs: Lis
     }
 }
 
+const MAX_NESTING: Int = 128;
+
+const NESTING: Str = "unsupported:nesting";
+
+partial fn nested_past(p: KorePattern, room: Int) -> Bool {
+    room <= 0 || List::fold(children(p), false, |acc, x| acc || nested_past(x, room - 1))
+}
+
+fn sentence_nested_past(s: KoreSentence, room: Int) -> Bool {
+    match s {
+        KoreSentence::AliasDecl(_, _, _, _, p, _) => nested_past(p, room),
+        KoreSentence::Axiom(_, p, _) => nested_past(p, room),
+        KoreSentence::Claim(_, p, _) => nested_past(p, room),
+        _ => false,
+    }
+}
+
 pub fn check_definition(attrs: List<KoreApp>, mods: List<KoreModule>) -> Result<List<KoreModule>, P1Outcome> {
-    match fault_code(definition_fault(attrs, mods)) {
-        Option::Some(code) => Result::Err(P1Outcome::Refuse(code)),
-        Option::None => match check_surface(mods) {
-            Option::Some(stop) => Result::Err(stop),
-            Option::None => if definition_empty_chain(attrs, mods) {
-                Result::Err(P1Outcome::Refuse(T691))
-            } else {
-                let nmods = norm_modules(mods);
-                match definition_checks(nmods) {
-                    Option::Some(code) => Result::Err(P1Outcome::Refuse(code)),
-                    Option::None => if !List::fold(all_sentences(mods), true, |acc, s| acc && alias_args_written(s)) {
-                        Result::Err(P1Outcome::Refuse(T419))
-                    } else {
-                        Result::Ok(nmods)
-                    },
-                }
+    if List::fold(all_sentences(mods), false, |acc, s| acc || sentence_nested_past(s, MAX_NESTING)) {
+        Result::Err(P1Outcome::Unsupported(NESTING))
+    } else {
+        match fault_code(definition_fault(attrs, mods)) {
+            Option::Some(code) => Result::Err(P1Outcome::Refuse(code)),
+            Option::None => match check_surface(mods) {
+                Option::Some(stop) => Result::Err(stop),
+                Option::None => if definition_empty_chain(mods) {
+                    Result::Err(P1Outcome::Refuse(T691))
+                } else {
+                    let nmods = norm_modules(mods);
+                    match definition_checks(nmods) {
+                        Option::Some(code) => Result::Err(P1Outcome::Refuse(code)),
+                        Option::None => if !List::fold(all_sentences(mods), true, |acc, s| acc && alias_args_written(s)) {
+                            Result::Err(P1Outcome::Refuse(T419))
+                        } else {
+                            Result::Ok(nmods)
+                        },
+                    }
+                },
             },
-        },
+        }
     }
 }
 
@@ -786,7 +805,11 @@ pub enum Admitted {
 
 pub fn admit_request(root: Str, mode: KoreMode, raw: List<KoreReading>, start: KorePattern, attrs: List<KoreApp>, mods: List<KoreModule>) -> Result<Admitted, P1Outcome> {
     let rs = written_readings(raw);
-    match check_definition(attrs, mods) {
+    match (if nested_past(start, MAX_NESTING) {
+        Result::Err(P1Outcome::Unsupported(NESTING))
+    } else {
+        check_definition(attrs, mods)
+    }) {
         Result::Err(stop) => Result::Err(stop),
         Result::Ok(nmods) => match before_start(nmods, root) {
             Option::Some(code) => Result::Err(P1Outcome::Refuse(code)),

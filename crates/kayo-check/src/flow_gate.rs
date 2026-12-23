@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kayo_cas_core::fs::CacheMode;
 use kayo_hooks::{FloatLiteral, MIntValue, SmallInt};
 use kayo_kore::{
     ALL_KORE_SYNTAX_SYMBOLS, ContentDigest, Definition, KastBridgeError, KastTerm, LiteralEncoding,
@@ -2019,7 +2020,9 @@ pub fn judge_answer_against_ruling_with_hooks(
         };
     }
 
-    // No ruling declared -> any declared end holds.
+    // No ruling: reachable only for programs that opted out of an oracle (`unruled = true`,
+    // `files` globs, inline programs without `expect`); the loader rejects a case document that
+    // lost its ruling (`unruled_case_error`).
     let Some(ruling) = ruling else {
         return RulingJudgment {
             determination: Determination::Holds,
@@ -2064,7 +2067,7 @@ pub fn judge_answer_against_ruling_with_hooks(
         let reaches_ok = w
             .reaches
             .as_ref()
-            .is_none_or(|reaches| answer_matches_ruling_with_hooks(ans, reaches, sort_hooks));
+            .is_some_and(|reaches| answer_matches_ruling_with_hooks(ans, reaches, sort_hooks));
         if reaches_ok {
             return RulingJudgment {
                 determination: Determination::Holds,
@@ -2300,6 +2303,74 @@ pub struct FlowConfig {
     pub same_theory: Vec<SameTheoryPair>,
     /// Execution mode flags (`[run]`).
     pub run: FlowRunConfig,
+    /// Corpus `<answer>` shape validator applied to every finished `done(_)` answer.
+    #[serde(skip)]
+    pub answer_shape: Option<AnswerShapeCheck>,
+}
+
+/// Corpus-specific `<answer>` shape validator, installed by the corpus loader.
+///
+/// The gate applies it to every finished `done(_)` answer, baseline and mutant alike. A violation
+/// is `DoesNotHold` whatever the ruling says: a ruling constrains values, not shape, so a wildcard
+/// end such as `done(_)` never vouches for a malformed set.
+#[derive(Clone, Copy)]
+pub struct AnswerShapeCheck {
+    name: &'static str,
+    violation: fn(&AnswerTerm) -> Option<String>,
+}
+
+impl AnswerShapeCheck {
+    /// Names `violation` (which returns `Some(reason)` for a malformed answer) as `name`.
+    #[must_use]
+    pub const fn new(name: &'static str, violation: fn(&AnswerTerm) -> Option<String>) -> Self {
+        Self { name, violation }
+    }
+
+    /// Stable name of this validator; validators compare equal by name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Returns the shape violation of `answer`, if any.
+    #[must_use]
+    pub fn violation(&self, answer: &AnswerTerm) -> Option<String> {
+        (self.violation)(answer)
+    }
+}
+
+impl PartialEq for AnswerShapeCheck {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for AnswerShapeCheck {}
+
+impl std::fmt::Debug for AnswerShapeCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("AnswerShapeCheck").field(&self.name).finish()
+    }
+}
+
+/// The finished-answer shape violation `check` reports, as a structural difference.
+fn answer_shape_difference(
+    check: Option<AnswerShapeCheck>,
+    stop: StopReason,
+    answer: Option<&AnswerTerm>,
+) -> Option<StructuralDiff> {
+    let check = check?;
+    let answer = answer?;
+    if stop != StopReason::Finished || answer.answer_kind() != AnswerKind::Finals {
+        return None;
+    }
+    let reason = check.violation(answer)?;
+    Some(StructuralDiff {
+        path: vec!["answer".to_owned()],
+        expected: "a well-shaped `done(Set)` answer".to_owned(),
+        actual: answer.to_expect_cell(),
+        reason: format!("{}: {reason}", check.name()),
+    })
 }
 
 /// Parameters for deriving corpus boundary, owed, and ruled ledgers via [`FlowDerivationProvider`].
@@ -2386,17 +2457,12 @@ impl FlowConfig {
         Self::load_with_provider(manifest_path, None, None)
     }
 
-    /// Loads and resolves a flow manifest from disk, supplying an optional CAS directory for
-    /// in-memory derived boundary/owed/ruled evaluation (`[boundary] derived = true`).
-    ///
-    /// # Errors
-    /// Returns [`CheckError`] on I/O, TOML decode, or malformed ruling/ledger errors.
-    pub fn load_with_cas(manifest_path: &Path, cas_dir: Option<&Path>) -> Result<Self, CheckError> {
-        Self::load_with_provider(manifest_path, cas_dir, None)
-    }
-
     /// Loads and resolves a flow manifest from disk with an optional CAS directory and
     /// corpus-specific [`FlowDerivationProvider`].
+    ///
+    /// `cas_dir = None` keeps the manifest default (`[boundary] cas_dir`, else an existing
+    /// `<manifest>/.kayo`); use [`Self::load_with_cache`] with [`CacheMode::Disabled`] to forbid
+    /// every persistent cache.
     ///
     /// # Errors
     /// Returns [`CheckError`] on I/O, TOML decode, or malformed ruling/ledger errors.
@@ -2405,11 +2471,35 @@ impl FlowConfig {
         cas_dir: Option<&Path>,
         provider: Option<&dyn FlowDerivationProvider>,
     ) -> Result<Self, CheckError> {
+        let cache = cas_dir.map(|dir| CacheMode::Dir(dir.to_path_buf()));
+        Self::load_resolved(manifest_path, cache.as_ref(), provider)
+    }
+
+    /// Loads and resolves a flow manifest from disk under an explicit cache decision.
+    ///
+    /// [`CacheMode::Disabled`] (`--no-cache`) never reads or writes a CAS: neither the
+    /// manifest's `[boundary] cas_dir` nor a repository-relative `.kayo/` is consulted.
+    ///
+    /// # Errors
+    /// Returns [`CheckError`] on I/O, TOML decode, or malformed ruling/ledger errors.
+    pub fn load_with_cache(
+        manifest_path: &Path,
+        cache: &CacheMode,
+        provider: Option<&dyn FlowDerivationProvider>,
+    ) -> Result<Self, CheckError> {
+        Self::load_resolved(manifest_path, Some(cache), provider)
+    }
+
+    fn load_resolved(
+        manifest_path: &Path,
+        cache: Option<&CacheMode>,
+        provider: Option<&dyn FlowDerivationProvider>,
+    ) -> Result<Self, CheckError> {
         let content = fs::read_to_string(manifest_path)?;
         let manifest_dir = manifest_path
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        Self::from_toml_str_with_provider(&content, &manifest_dir, cas_dir, provider)
+        Self::from_toml_str_resolved(&content, &manifest_dir, cache, provider)
     }
 
     /// Parses a flow manifest string using `manifest_dir` as the base for relative paths.
@@ -2420,32 +2510,45 @@ impl FlowConfig {
         Self::from_toml_str_with_provider(content, manifest_dir, None, None)
     }
 
-    /// Parses a flow manifest string using `manifest_dir` as the base for relative paths and an
-    /// optional CAS directory for derived boundary/owed/ruled computation.
-    ///
-    /// # Errors
-    /// Returns [`CheckError`] on TOML decode, case loading, or ledger parsing errors.
-    pub fn from_toml_str_with_cas(
-        content: &str,
-        manifest_dir: &Path,
-        cas_dir: Option<&Path>,
-    ) -> Result<Self, CheckError> {
-        Self::from_toml_str_with_provider(content, manifest_dir, cas_dir, None)
-    }
-
     /// Parses a flow manifest string using `manifest_dir` as the base for relative paths, an
     /// optional CAS directory, and an optional corpus-specific [`FlowDerivationProvider`].
     ///
+    /// `cas_dir = None` keeps the manifest default; see [`Self::load_with_provider`].
+    ///
     /// # Errors
     /// Returns [`CheckError`] on TOML decode, case loading, or ledger parsing errors.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "parses all top-level FLOW.toml / LEGACY-FLOW.toml / kayo.toml sections cohesively"
-    )]
     pub fn from_toml_str_with_provider(
         content: &str,
         manifest_dir: &Path,
         cas_dir: Option<&Path>,
+        provider: Option<&dyn FlowDerivationProvider>,
+    ) -> Result<Self, CheckError> {
+        let cache = cas_dir.map(|dir| CacheMode::Dir(dir.to_path_buf()));
+        Self::from_toml_str_resolved(content, manifest_dir, cache.as_ref(), provider)
+    }
+
+    /// Parses a flow manifest string under an explicit cache decision; see
+    /// [`Self::load_with_cache`].
+    ///
+    /// # Errors
+    /// Returns [`CheckError`] on TOML decode, case loading, or ledger parsing errors.
+    pub fn from_toml_str_with_cache(
+        content: &str,
+        manifest_dir: &Path,
+        cache: &CacheMode,
+        provider: Option<&dyn FlowDerivationProvider>,
+    ) -> Result<Self, CheckError> {
+        Self::from_toml_str_resolved(content, manifest_dir, Some(cache), provider)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "parses all top-level FLOW.toml / LEGACY-FLOW.toml / kayo.toml sections cohesively"
+    )]
+    fn from_toml_str_resolved(
+        content: &str,
+        manifest_dir: &Path,
+        cache: Option<&CacheMode>,
         provider: Option<&dyn FlowDerivationProvider>,
     ) -> Result<Self, CheckError> {
         let raw: RawFlowManifest = toml::from_str(content)
@@ -2548,6 +2651,11 @@ impl FlowConfig {
                 .as_deref()
                 .or(w.mutation.as_deref())
                 .unwrap_or("waiver");
+            if kind == WaiverKind::Expectation && w.reaches.is_none() {
+                return Err(CheckError::Serialization(format!(
+                    "expectation waiver `{waiver_ctx}` has no `reaches`: an expectation waiver must name the end it settles at"
+                )));
+            }
             let reaches = w
                 .reaches
                 .map(|r| parse_raw_ruling_for(&format!("waiver `{waiver_ctx}`"), r))
@@ -2586,13 +2694,11 @@ impl FlowConfig {
                     "flow manifest requests derived boundary/owed/ruled ledgers, which requires a corpus derivation provider".to_owned(),
                 ));
             };
-            let resolved_cas = cas_dir
-                .map(Path::to_path_buf)
-                .or_else(|| boundary_sec.and_then(|b| b.cas_dir.as_ref().map(|d| manifest_dir.join(d))))
-                .or_else(|| {
-                    let dot_kayo = manifest_dir.join(".kayo");
-                    dot_kayo.is_dir().then_some(dot_kayo)
-                });
+            let resolved_cas = resolve_boundary_cas(
+                cache,
+                boundary_sec.and_then(|b| b.cas_dir.as_deref()),
+                manifest_dir,
+            );
             let request = FlowBoundaryRequest {
                 inadmissible_ticket: inadmissible_ticket.clone(),
                 exclude_texts: boundary_sec
@@ -2649,29 +2755,12 @@ impl FlowConfig {
             }
         };
 
-        let mut same_theory = Vec::new();
-        for st in raw.same_theory {
-            let same_kind = st.same_kind;
-            let same_spelling = st.same_spelling;
-            if let (Some(left), Some(right)) = (st.program.or(st.left), st.same_theory_as.or(st.right))
-            {
-                same_theory.push(SameTheoryPair {
-                    left,
-                    right,
-                    relation: st.relation.unwrap_or_else(|| "same_theory".to_owned()),
-                    same_kind,
-                    same_spelling,
-                });
-            } else if st.programs.len() == 2 {
-                same_theory.push(SameTheoryPair {
-                    left: st.programs[0].clone(),
-                    right: st.programs[1].clone(),
-                    relation: st.relation.unwrap_or_else(|| "same_theory".to_owned()),
-                    same_kind,
-                    same_spelling,
-                });
-            }
-        }
+        let same_theory = raw
+            .same_theory
+            .into_iter()
+            .enumerate()
+            .map(|(row, st)| same_theory_pair(row, st))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let run = raw.run.map_or_else(FlowRunConfig::default, |r| FlowRunConfig {
             determinacy: r.determinacy,
@@ -2703,7 +2792,15 @@ impl FlowConfig {
             boundary,
             same_theory,
             run,
+            answer_shape: None,
         })
+    }
+
+    /// Installs the corpus `<answer>` shape validator.
+    #[must_use]
+    pub fn with_answer_shape(mut self, check: AnswerShapeCheck) -> Self {
+        self.answer_shape = Some(check);
+        self
     }
 
     /// Looks up the `BOUNDARY.toml` status for a case identifier (checking exact ID and parent dir).
@@ -2914,6 +3011,11 @@ struct RawProgramEntry {
     start_sort: Option<String>,
     #[serde(default)]
     expect: Option<RawExpectSection>,
+    /// Explicit opt-in for `cases` documents that carry no ruling: without it, a case document
+    /// with no `[expect]` and no sibling `end.toml`/`entry.toml` fails to load (it would hold
+    /// vacuously).
+    #[serde(default)]
+    unruled: bool,
 }
 
 #[derive(Deserialize)]
@@ -2960,6 +3062,67 @@ struct RawSameTheoryEntry {
     same_kind: bool,
     #[serde(default)]
     same_spelling: bool,
+}
+
+/// Chooses the CAS for derived boundary ledgers.
+///
+/// An explicit caller decision is final: [`CacheMode::Disabled`] yields `None` and
+/// [`CacheMode::Dir`] its directory. Only a caller with no decision (`None`) falls back to the
+/// manifest's `[boundary] cas_dir`, then to an existing `<manifest>/.kayo`.
+fn resolve_boundary_cas(
+    cache: Option<&CacheMode>,
+    declared: Option<&Path>,
+    manifest_dir: &Path,
+) -> Option<PathBuf> {
+    match cache {
+        Some(mode) => mode.dir().map(Path::to_path_buf),
+        None => declared.map(|dir| manifest_dir.join(dir)).or_else(|| {
+            let dot_kayo = manifest_dir.join(".kayo");
+            dot_kayo.is_dir().then_some(dot_kayo)
+        }),
+    }
+}
+
+fn same_theory_pair(row: usize, st: RawSameTheoryEntry) -> Result<SameTheoryPair, CheckError> {
+    let malformed = |why: &str| {
+        CheckError::Serialization(format!(
+            "[[same_theory]] row {}: {why}; write either `program`/`same_theory_as` (or `left`/`right`) or `programs = [a, b]`",
+            row + 1
+        ))
+    };
+    if st.program.is_some() && st.left.is_some() {
+        return Err(malformed("both `program` and `left` name the left case"));
+    }
+    if st.same_theory_as.is_some() && st.right.is_some() {
+        return Err(malformed("both `same_theory_as` and `right` name the right case"));
+    }
+    let left = st.program.or(st.left);
+    let right = st.same_theory_as.or(st.right);
+    let (left, right) = match (left, right, st.programs.as_slice()) {
+        (Some(left), Some(right), []) => (left, right),
+        (None, None, [left, right]) => (left.clone(), right.clone()),
+        (None, None, []) => return Err(malformed("no cases named")),
+        (None, None, programs) => {
+            return Err(malformed(&format!(
+                "`programs` lists {} case(s), not exactly 2",
+                programs.len()
+            )));
+        }
+        (Some(_), Some(_), _) => return Err(malformed("mixes a named pair with `programs`")),
+        (Some(_), None, _) | (None, Some(_), _) => {
+            return Err(malformed("names only one side of the pair"));
+        }
+    };
+    if left == right {
+        return Err(malformed(&format!("pairs case `{left}` with itself")));
+    }
+    Ok(SameTheoryPair {
+        left,
+        right,
+        relation: st.relation.unwrap_or_else(|| "same_theory".to_owned()),
+        same_kind: st.same_kind,
+        same_spelling: st.same_spelling,
+    })
 }
 
 #[derive(Deserialize)]
@@ -3069,6 +3232,11 @@ fn load_case_document(corpus_root: &Path, path: &Path) -> Result<FlowCase, Check
     })
 }
 
+fn unruled_case_error(case_id: &str) -> CheckError {
+    CheckError::Serialization(format!(
+        "case `{case_id}` has no `[expect]` and no sibling `end.toml`/`entry.toml`, so it has no ruling and would hold vacuously; add an oracle or set `unruled = true` on its `[[program]]` entry"
+    ))
+}
 
 fn dir_has_kore_k_toml(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -3193,6 +3361,9 @@ fn discover_flow_cases(
                             }
                             case.ruling = derived_case.ruling;
                         }
+                    }
+                    if case.ruling.is_none() && !entry.unruled {
+                        return Err(unruled_case_error(&case.id));
                     }
                     by_id.entry(case.id.clone()).or_insert(case);
                 }
@@ -4089,6 +4260,23 @@ fn flow_engine_identity_for(exe_digest: Option<&str>) -> Option<String> {
     exe_digest.map(|exe| format!("v{FLOW_CACHE_SCHEMA_VERSION}:{}:{exe}", env!("CARGO_PKG_VERSION")))
 }
 
+/// Whether a run that stopped for `stop` may be replayed from CAS.
+///
+/// Host limits, timeouts, and host refusals depend on the machine. `OpenReading` and `PollLimit`
+/// can be the downstream effect of a solver failure the decider mapped to `unknown`, so they are
+/// re-executed rather than frozen as a cached outcome.
+const fn is_persistable_stop(stop: StopReason) -> bool {
+    !matches!(
+        stop,
+        StopReason::DeadlineExceeded
+            | StopReason::MemoryLimit
+            | StopReason::HostRefused
+            | StopReason::Incomplete
+            | StopReason::OpenReading
+            | StopReason::PollLimit
+    )
+}
+
 fn persist_flow_gate_runs(
     store: &CasStore,
     executed_misses: &[(usize, ContentDigest, CachedCaseRun, bool)],
@@ -4101,13 +4289,7 @@ fn persist_flow_gate_runs(
         if *nondeterministic_smt {
             continue;
         }
-        if matches!(
-            run.stop_reason,
-            StopReason::DeadlineExceeded
-                | StopReason::MemoryLimit
-                | StopReason::HostRefused
-                | StopReason::Incomplete
-        ) {
+        if !is_persistable_stop(run.stop_reason) {
             continue;
         }
         let bytes = postcard::to_allocvec(run)
@@ -4427,6 +4609,18 @@ impl FlowGateReport {
                 )),
             });
         }
+        let lapsed = self.lapsed_waivers();
+        if !lapsed.is_empty() {
+            obligations.push(ObligationOutcome {
+                name: "waiver-lapsed".to_owned(),
+                determination: Determination::DoesNotHold,
+                detail: Some(format!(
+                    "{} expectation waiver(s) lapsed (the spec now meets the ruling; retire the waiver): {}",
+                    lapsed.len(),
+                    lapsed.join(", ")
+                )),
+            });
+        }
         VerifyLedger::from_counts(
             "kore-flow",
             self.holds + self.waived,
@@ -4437,8 +4631,18 @@ impl FlowGateReport {
         )
     }
 
+    /// Case identifiers whose expectation waiver lapsed, in report order.
+    #[must_use]
+    pub fn lapsed_waivers(&self) -> Vec<&str> {
+        self.cases
+            .iter()
+            .filter(|case| case.waiver_lapsed)
+            .map(|case| case.id.as_str())
+            .collect()
+    }
+
     /// Returns `true` ONLY when at least one obligation was checked, zero cases failed, zero were
-    /// inconclusive, and zero determinacy findings exist.
+    /// inconclusive, zero determinacy findings exist, and no expectation waiver lapsed.
     #[must_use]
     pub fn passed(&self) -> bool {
         self.verify_ledger().is_clean()
@@ -4608,12 +4812,16 @@ impl FlowSmtBackend {
 /// A wall-clock timeout, cancellation, unexplained `unknown`, or solver failure depends on host
 /// load rather than on the query, so a run that observed one must never be persisted to CAS:
 /// replaying it from cache would freeze a load-dependent `OpenReading` forever.
-struct NondeterminismProbe {
-    inner: SubprocessSmtFactory,
+///
+/// Every session method is observed: an `Err` from `push`, `pop`, `assert_formula`, or
+/// `check_sat` (a dead or killed subprocess, a broken pipe) trips the probe, as does a
+/// `check_sat` answer that is not a pure function of the query and `rlimit`.
+struct NondeterminismProbe<F> {
+    inner: F,
     tripped: Arc<AtomicBool>,
 }
 
-impl SmtSolverFactory for NondeterminismProbe {
+impl<F: SmtSolverFactory> SmtSolverFactory for NondeterminismProbe<F> {
     fn is_enabled(&self) -> bool {
         self.inner.is_enabled()
     }
@@ -4640,28 +4848,43 @@ struct ProbedSmtSession {
     tripped: Arc<AtomicBool>,
 }
 
+impl ProbedSmtSession {
+    fn observe<T>(
+        &self,
+        result: Result<T, kayo_symbolic::SymbolicError>,
+    ) -> Result<T, kayo_symbolic::SymbolicError> {
+        if result.is_err() {
+            self.tripped.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+}
+
 impl SmtSolverSession for ProbedSmtSession {
     fn push(&mut self) -> Result<(), kayo_symbolic::SymbolicError> {
-        self.inner.push()
+        let result = self.inner.push();
+        self.observe(result)
     }
 
     fn pop(&mut self) -> Result<(), kayo_symbolic::SymbolicError> {
-        self.inner.pop()
+        let result = self.inner.pop();
+        self.observe(result)
     }
 
     fn assert_formula(
         &mut self,
         formula: &kayo_symbolic::native::Predicate,
     ) -> Result<(), kayo_symbolic::SymbolicError> {
-        self.inner.assert_formula(formula)
+        let result = self.inner.assert_formula(formula);
+        self.observe(result)
     }
 
     fn check_sat(&mut self) -> Result<SmtSatResult, kayo_symbolic::SymbolicError> {
         let result = self.inner.check_sat();
-        if !result.as_ref().is_ok_and(|r| r.is_cacheable()) {
+        if result.as_ref().is_ok_and(|r| !r.is_cacheable()) {
             self.tripped.store(true, Ordering::Relaxed);
         }
-        result
+        self.observe(result)
     }
 }
 
@@ -4992,7 +5215,7 @@ fn run_flow_gate_with_identity(
         };
         let boundary = flow.boundary_status(&case.id);
         let active_waiver = flow.expectation_waiver(&case.id);
-        let judgment = judge_answer_against_ruling_with_hooks(
+        let mut judgment = judge_answer_against_ruling_with_hooks(
             run.answer.as_ref(),
             run.k_cell_empty,
             run.stop_reason,
@@ -5001,6 +5224,14 @@ fn run_flow_gate_with_identity(
             active_waiver,
             &case_hooks,
         );
+        if let Some(diff) =
+            answer_shape_difference(flow.answer_shape, run.stop_reason, run.answer.as_ref())
+        {
+            judgment.determination = Determination::DoesNotHold;
+            judgment.waived = false;
+            judgment.waiver_lapsed = false;
+            judgment.difference = Some(diff);
+        }
         sort_hooks_by_id.insert(case.id.as_str(), case_hooks);
 
         match (judgment.determination, judgment.waived) {
@@ -5426,6 +5657,10 @@ pub struct MutantKillContext<'a> {
 pub fn classify_mutant_kill_with_context(ctx: &MutantKillContext<'_>) -> KillClass {
     let baseline_inconclusive = ctx.baseline_determination == Determination::Inconclusive
         || ctx.baseline_stop != StopReason::Finished;
+    // Waived or unwaived, the baseline's answer was accepted by the case's end. Every kill below
+    // step 2 requires it: a mutant that diverges from a rejected baseline proves nothing.
+    let baseline_accepted =
+        !baseline_inconclusive && ctx.baseline_determination == Determination::Holds;
 
     // 1. Non-terminating mutant (`PollLimit` / `StepLimit` / `DeadlineExceeded` / `OpenReading`):
     //    At an Inside, owed control whose baseline finished and held unwaived, exhausting the
@@ -5473,6 +5708,10 @@ pub fn classify_mutant_kill_with_context(ctx: &MutantKillContext<'_>) -> KillCla
         return classify_value_or_conditioned_kill(None, m_ans);
     }
 
+    if !baseline_accepted {
+        return KillClass::Survived;
+    }
+
     // 3. Stuck leaf: mutant halted with work remaining in <k> and missing/non-answer <answer>.
     let mutant_kind = ctx
         .mutant_answer
@@ -5504,9 +5743,6 @@ pub fn classify_mutant_kill_with_context(ctx: &MutantKillContext<'_>) -> KillCla
     // 4. Unified control-end grading when a ruling is present: a mutant is killed iff the
     //    control's end rejects its answer while the baseline's answer was accepted.
     if let Some(r) = ctx.ruling {
-        if ctx.baseline_determination == Determination::DoesNotHold {
-            return KillClass::Survived;
-        }
         // Promote `RuledWhy::TicketValue` without explicit boundary metadata to `Outside` so
         // boundary ticket admission is preserved for callers without full boundary maps.
         let effective_boundary = if ctx.boundary.is_none()
@@ -6158,6 +6394,10 @@ pub struct MutationGateReport {
     /// Separate summary of cases whose baseline was [`Determination::Inconclusive`].
     #[serde(default, skip_serializing_if = "InconclusiveBaselineSummary::is_empty")]
     pub inconclusive_baselines: InconclusiveBaselineSummary,
+    /// Sorted ids of flow cases absent from the baseline report; no mutant ran on them, so an
+    /// `expect = "survive"` certification over a partial baseline is `Inconclusive`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases_missing_baseline: Vec<String>,
     /// Per-mutant outcomes in catalog order.
     pub mutants: Vec<MutantGateOutcome>,
 }
@@ -6260,6 +6500,7 @@ pub fn run_flow_mutations(
         .iter()
         .map(|c| (c.id.as_str(), c))
         .collect();
+    let cases_missing_baseline = cases_missing_from_baseline(flow, &baseline_by_id);
 
     // Calibrated poll floor for small baseline cases (`max(work_factor * baseline_polls, floor)`).
     let poll_floor = options.poll_floor.unwrap_or(50_000);
@@ -6613,7 +6854,7 @@ pub fn run_flow_mutations(
                                 StopReason::StepLimit => true,
                                 _ => false,
                             };
-                            let kc = classify_mutant_kill_with_context(&MutantKillContext {
+                            let mut kc = classify_mutant_kill_with_context(&MutantKillContext {
                                 case_id,
                                 baseline_answer: base.answer.as_ref(),
                                 baseline_kind: base.answer_kind,
@@ -6632,6 +6873,17 @@ pub fn run_flow_mutations(
                                 ruled: &flow.ruled,
                                 sort_hooks: &preparsed.sort_hooks,
                             });
+                            if kc == KillClass::Survived
+                                && base.determination == Determination::Holds
+                                && answer_shape_difference(
+                                    flow.answer_shape,
+                                    m_run.stop_reason,
+                                    m_run.answer.as_ref(),
+                                )
+                                .is_some()
+                            {
+                                kc = KillClass::ValueDiff;
+                            }
                             if kc.is_kill() && !options.full {
                                 earliest_kill_idx.fetch_min(idx, Ordering::AcqRel);
                             }
@@ -6854,8 +7106,8 @@ pub fn run_flow_mutations(
 
         let is_waived = flow.mutation_waiver(&spec.id).is_some() || spec.waived.is_some();
         let expectation = spec.effective_expectation();
-        let survived_without_evidence =
-            expectation == MutationExpectation::Survive && mutant_runs.is_empty();
+        let survived_without_evidence = expectation == MutationExpectation::Survive
+            && (mutant_runs.is_empty() || !cases_missing_baseline.is_empty());
         let (determination, used_waiver) = match (expectation, primary_class.is_kill()) {
             (MutationExpectation::Kill, true) => {
                 killed += 1;
@@ -6906,8 +7158,24 @@ pub fn run_flow_mutations(
         inconclusive,
         by_kill_class,
         inconclusive_baselines,
+        cases_missing_baseline,
         mutants: mutants_out,
     })
+}
+
+/// Flow case ids the baseline report does not cover, sorted.
+fn cases_missing_from_baseline(
+    flow: &FlowConfig,
+    baseline_by_id: &FxHashMap<&str, &CaseGateOutcome>,
+) -> Vec<String> {
+    let mut missing: Vec<String> = flow
+        .cases
+        .iter()
+        .filter(|c| !baseline_by_id.contains_key(c.id.as_str()))
+        .map(|c| c.id.clone())
+        .collect();
+    missing.sort();
+    missing
 }
 
 fn build_killer_first_schedule<'a>(
@@ -7185,6 +7453,22 @@ mod tests {
         );
         assert_eq!(waived_judgment.determination, Determination::Holds);
         assert!(waived_judgment.waived);
+
+        // A waiver that names no `reaches` never waives (fail closed).
+        let unanchored = Waiver {
+            reaches: None,
+            ..waiver.clone()
+        };
+        let unanchored_judgment = judge_answer_against_ruling(
+            Some(&ticket),
+            true,
+            StopReason::Finished,
+            Some(&finals_ruling),
+            Some(BoundaryStatus::Inside),
+            Some(&unanchored),
+        );
+        assert_eq!(unanchored_judgment.determination, Determination::DoesNotHold);
+        assert!(!unanchored_judgment.waived);
 
         // Budget exhaustion is always Inconclusive.
         let inc = judge_answer_against_ruling(
@@ -8141,10 +8425,12 @@ misunderstanding = "produces bad instead of good"
             inconclusive: 0,
             by_kill_class: BTreeMap::new(),
             inconclusive_baselines: InconclusiveBaselineSummary::default(),
+            cases_missing_baseline: Vec::new(),
             mutants: Vec::new(),
         };
         let empty_json = serde_json::to_string(&empty_report).expect("serialize empty");
         assert!(!empty_json.contains("inconclusive_baselines"));
+        assert!(!empty_json.contains("cases_missing_baseline"));
     }
 
     #[test]
@@ -9044,6 +9330,7 @@ syntax_module = "KDV-SYNTAX"
 
 [[program]]
 cases = "cases/*/kore-k.toml"
+unruled = true
 
 [[same_theory]]
 program = "cases/case-spelling-a/kore-k.toml"
@@ -9636,6 +9923,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
             boundary: BTreeMap::new(),
             owed: BTreeSet::new(),
             ruled: BTreeMap::new(),
+            answer_shape: None,
         };
 
         assert_eq!(
@@ -10475,5 +10763,468 @@ endmodule
             assert_eq!(w.answer, c.answer);
             assert_eq!(w.determination, c.determination);
         }
+    }
+
+    fn plain_outcome(id: &str, waiver_lapsed: bool) -> CaseGateOutcome {
+        CaseGateOutcome {
+            id: id.to_owned(),
+            subject: Subject::Specification,
+            determination: Determination::Holds,
+            waived: false,
+            waiver_lapsed,
+            answer_kind: AnswerKind::Finals,
+            answer: None,
+            answer_kore: None,
+            answer_expect: None,
+            k_cell_empty: true,
+            steps: 1,
+            polls: 1,
+            stop_reason: StopReason::Finished,
+            stop_detail: None,
+            hit_rules: Vec::new(),
+            consulted_buckets: Vec::new(),
+            poll_profile: None,
+            difference: None,
+            cached: false,
+        }
+    }
+
+    const UNRULED_CASE_FLOW: &str = r#"
+[spec]
+entry = "spec.k"
+main_module = "M"
+
+[[program]]
+cases = "cases/*/kore-k.toml"
+"#;
+
+    #[test]
+    fn case_document_without_ruling_fails_to_load_unless_opted_out() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("cases/c1")).expect("mkdir c1");
+        fs::write(root.join("cases/c1/kore-k.toml"), "[inputs]\nPGM = \"p1\"\n")
+            .expect("write c1");
+
+        let flow_path = root.join("FLOW.toml");
+        fs::write(&flow_path, UNRULED_CASE_FLOW).expect("write flow");
+        let err = FlowConfig::load(&flow_path).expect_err("an unruled case document must not load");
+        let text = err.to_string();
+        assert!(text.contains("cases/c1/kore-k.toml"), "unexpected error: {text}");
+        assert!(text.contains("hold vacuously"), "unexpected error: {text}");
+
+        fs::write(&flow_path, format!("{UNRULED_CASE_FLOW}unruled = true\n"))
+            .expect("write opted-out flow");
+        let flow = FlowConfig::load(&flow_path).expect("explicit `unruled = true` loads");
+        assert_eq!(flow.cases.len(), 1);
+        assert!(flow.cases[0].ruling.is_none());
+    }
+
+    #[derive(Clone, Copy)]
+    struct ScriptedSmt {
+        fail_assert: bool,
+        answer: SmtSatResult,
+    }
+
+    impl SmtSolverSession for ScriptedSmt {
+        fn push(&mut self) -> Result<(), kayo_symbolic::SymbolicError> {
+            Ok(())
+        }
+
+        fn pop(&mut self) -> Result<(), kayo_symbolic::SymbolicError> {
+            Ok(())
+        }
+
+        fn assert_formula(
+            &mut self,
+            _formula: &kayo_symbolic::native::Predicate,
+        ) -> Result<(), kayo_symbolic::SymbolicError> {
+            if self.fail_assert {
+                Err(kayo_symbolic::SymbolicError::Engine("broken pipe".to_owned()))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn check_sat(&mut self) -> Result<SmtSatResult, kayo_symbolic::SymbolicError> {
+            Ok(self.answer)
+        }
+    }
+
+    impl SmtSolverFactory for ScriptedSmt {
+        fn new_scoped_session(
+            &self,
+            _rlimit: u32,
+        ) -> Result<Box<dyn SmtSolverSession>, kayo_symbolic::SymbolicError> {
+            Ok(Box::new(*self))
+        }
+    }
+
+    fn probe_trips(script: ScriptedSmt) -> bool {
+        let tripped = Arc::new(AtomicBool::new(false));
+        let probe = NondeterminismProbe {
+            inner: script,
+            tripped: Arc::clone(&tripped),
+        };
+        let mut session = probe.new_scoped_session(1).expect("session");
+        session.push().expect("push");
+        let _ = session.assert_formula(&kayo_symbolic::native::Predicate::truth());
+        let _ = session.check_sat();
+        session.pop().expect("pop");
+        tripped.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn nondeterminism_probe_trips_on_any_session_error_and_load_dependent_answers() {
+        use kayo_symbolic::native::smt::UnknownReason;
+        let ok = |answer| ScriptedSmt {
+            fail_assert: false,
+            answer,
+        };
+        assert!(!probe_trips(ok(SmtSatResult::Sat)));
+        assert!(!probe_trips(ok(SmtSatResult::Unsat)));
+        assert!(!probe_trips(ok(SmtSatResult::Unknown(UnknownReason::ResourceLimit))));
+        assert!(probe_trips(ok(SmtSatResult::Unknown(UnknownReason::Timeout))));
+        assert!(probe_trips(ok(SmtSatResult::Unknown(UnknownReason::Unspecified))));
+        assert!(probe_trips(ScriptedSmt {
+            fail_assert: true,
+            answer: SmtSatResult::Sat,
+        }));
+    }
+
+    #[test]
+    fn only_host_independent_stops_are_persisted() {
+        let table = [
+            (StopReason::Finished, true),
+            (StopReason::StepLimit, true),
+            (StopReason::PollLimit, false),
+            (StopReason::DeadlineExceeded, false),
+            (StopReason::OpenReading, false),
+            (StopReason::HostRefused, false),
+            (StopReason::MemoryLimit, false),
+            (StopReason::Incomplete, false),
+        ];
+        for (stop, persist) in table {
+            assert_eq!(is_persistable_stop(stop), persist, "{stop:?}");
+        }
+    }
+
+    #[test]
+    fn rejected_baseline_never_licenses_a_kill() {
+        let owed = BTreeSet::new();
+        let ruled = BTreeMap::new();
+        let hooks = SortHookMap::empty();
+        let ruling = Ruling {
+            ends: vec![RulingEnd {
+                cells: BTreeMap::from([(
+                    "answer".to_owned(),
+                    parse_ruling_pattern("done(good())").expect("ruling"),
+                )]),
+                requires: None,
+            }],
+        };
+        let good = parse_ground_answer("done(good())").expect("good");
+        let bad = parse_ground_answer("done(bad())").expect("bad");
+        let other = parse_ground_answer("done(other())").expect("other");
+        let classify = |baseline: &AnswerTerm,
+                        determination: Determination,
+                        mutant: &AnswerTerm,
+                        mutant_k_empty: bool| {
+            classify_mutant_kill_with_context(&MutantKillContext {
+                case_id: "case",
+                baseline_answer: Some(baseline),
+                baseline_kind: baseline.answer_kind(),
+                baseline_stop: StopReason::Finished,
+                baseline_determination: determination,
+                baseline_holds_unwaived: determination == Determination::Holds,
+                mutant_answer: Some(mutant),
+                mutant_k_empty,
+                mutant_stop: StopReason::Finished,
+                mutant_hit_ruled_bound: false,
+                ruling: Some(&ruling),
+                boundary: Some(BoundaryStatus::Inside),
+                waiver: None,
+                owed: &owed,
+                ruled: &ruled,
+                sort_hooks: &hooks,
+            })
+        };
+
+        assert_eq!(
+            classify(&bad, Determination::DoesNotHold, &other, true),
+            KillClass::Survived
+        );
+        assert_eq!(
+            classify(&bad, Determination::DoesNotHold, &other, false),
+            KillClass::Survived,
+            "a stuck mutant against a rejected baseline proves nothing"
+        );
+        assert_eq!(
+            classify(&bad, Determination::DoesNotHold, &good, true),
+            KillClass::Survived
+        );
+        assert!(classify(&good, Determination::Holds, &other, true).is_kill());
+    }
+
+    #[test]
+    fn cases_missing_from_baseline_lists_unjudged_cases_sorted() {
+        let dir = tempdir().expect("tempdir");
+        let program = |id: &str| {
+            format!(
+                "[[program]]\nid = \"{id}\"\ntext = \"start\"\nexpect = {{ ends = [{{ cells = {{ answer = \"done(good())\" }} }}] }}\n"
+            )
+        };
+        let manifest = format!(
+            "[spec]\nentry = \"spec.k\"\nmain_module = \"M\"\n\n{}\n{}\n{}",
+            program("case-b"),
+            program("case-c"),
+            program("case-a")
+        );
+        let flow = FlowConfig::from_toml_str(&manifest, dir.path()).expect("parse flow");
+        let judged = plain_outcome("case-b", false);
+        let partial: FxHashMap<&str, &CaseGateOutcome> =
+            std::iter::once(("case-b", &judged)).collect();
+        assert_eq!(
+            cases_missing_from_baseline(&flow, &partial),
+            vec!["case-a".to_owned(), "case-c".to_owned()]
+        );
+
+        let all = [
+            plain_outcome("case-a", false),
+            plain_outcome("case-b", false),
+            plain_outcome("case-c", false),
+        ];
+        let complete: FxHashMap<&str, &CaseGateOutcome> =
+            all.iter().map(|case| (case.id.as_str(), case)).collect();
+        assert!(cases_missing_from_baseline(&flow, &complete).is_empty());
+    }
+
+    #[test]
+    fn expectation_waiver_without_reaches_is_rejected() {
+        let dir = tempdir().expect("tempdir");
+        let manifest = r#"
+[spec]
+entry = "spec.k"
+main_module = "M"
+
+[[waiver]]
+check = "expectation"
+program = "cases/c1/kore-k.toml"
+cites = "example:ruling-1"
+ticket = "SPEC-X"
+reason = "no reaches"
+"#;
+        let err = FlowConfig::from_toml_str(manifest, dir.path())
+            .expect_err("expectation waiver without reaches");
+        assert!(err.to_string().contains("no `reaches`"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn malformed_same_theory_rows_are_rejected() {
+        let dir = tempdir().expect("tempdir");
+        let rows = [
+            ("program = \"a\"\n", "only one side"),
+            ("same_theory_as = \"b\"\n", "only one side"),
+            ("programs = [\"a\"]\n", "not exactly 2"),
+            ("programs = [\"a\", \"b\", \"c\"]\n", "not exactly 2"),
+            ("relation = \"reorder\"\n", "no cases named"),
+            (
+                "program = \"a\"\nsame_theory_as = \"b\"\nprograms = [\"a\", \"b\"]\n",
+                "mixes",
+            ),
+            ("program = \"a\"\nleft = \"a\"\nright = \"b\"\n", "both `program` and `left`"),
+            ("left = \"a\"\nright = \"a\"\n", "with itself"),
+        ];
+        for (row, needle) in rows {
+            let manifest =
+                format!("[spec]\nentry = \"spec.k\"\nmain_module = \"M\"\n\n[[same_theory]]\n{row}");
+            let err = FlowConfig::from_toml_str(&manifest, dir.path())
+                .expect_err("malformed same_theory row");
+            let text = err.to_string();
+            assert!(text.contains("row 1"), "{row:?}: {text}");
+            assert!(text.contains(needle), "{row:?}: {text}");
+        }
+    }
+
+    fn reject_every_answer(answer: &AnswerTerm) -> Option<String> {
+        (answer.answer_kind() == AnswerKind::Finals).then(|| "malformed".to_owned())
+    }
+
+    #[test]
+    fn answer_shape_difference_applies_only_to_finished_finals() {
+        let check = AnswerShapeCheck::new("test-shape", reject_every_answer);
+        let done = parse_ground_answer("done(good())").expect("done");
+        let ticket =
+            parse_ground_answer(r#"unsupported(#token("\"T\"","String"))"#).expect("ticket");
+        assert_eq!(answer_shape_difference(None, StopReason::Finished, Some(&done)), None);
+        assert_eq!(
+            answer_shape_difference(Some(check), StopReason::PollLimit, Some(&done)),
+            None
+        );
+        assert_eq!(
+            answer_shape_difference(Some(check), StopReason::Finished, Some(&ticket)),
+            None
+        );
+        assert_eq!(answer_shape_difference(Some(check), StopReason::Finished, None), None);
+        let diff = answer_shape_difference(Some(check), StopReason::Finished, Some(&done))
+            .expect("shape difference");
+        assert_eq!(diff.reason, "test-shape: malformed");
+        assert_eq!(diff.actual, done.to_expect_cell());
+        assert_eq!(check, AnswerShapeCheck::new("test-shape", |_| None));
+        assert_ne!(check, AnswerShapeCheck::new("other-shape", reject_every_answer));
+    }
+
+    #[test]
+    fn gate_fails_a_wildcard_end_whose_answer_violates_the_shape_check() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::write(
+            root.join("spec.k"),
+            r#"
+module SPEC-SYNTAX
+  syntax KoreDefinition ::= "def" [symbol(def)]
+  syntax KorePattern ::= "start" [symbol(start)]
+                       | "good" [symbol(good)]
+  syntax KoreId ::= "M" [symbol(M)]
+  syntax Answer ::= done(KorePattern) [symbol(done)]
+endmodule
+
+module SPEC
+  imports SPEC-SYNTAX
+  configuration <T> <k> $PGM:KorePattern </k> <answer> .K </answer> </T>
+  rule [step-good]: <k> start => .K </k> <answer> _ => done(good) </answer>
+endmodule
+"#,
+        )
+        .expect("write spec.k");
+        let flow_toml = r#"
+[spec]
+entry = "spec.k"
+main_module = "SPEC"
+syntax_module = "SPEC-SYNTAX"
+
+[budget]
+baseline_max_polls = 10000
+
+[[program]]
+id = "case-wildcard"
+text = "start"
+expect = { ends = [{ cells = { answer = "done(_)" } }] }
+"#;
+        let flow = FlowConfig::from_toml_str(flow_toml, root).expect("parse flow");
+        let compiled = CompiledFlowSpec::compile(&flow, &NULL_TELEMETRY).expect("compile");
+        let options = FlowGateOptions {
+            max_workers: Some(1),
+            ..FlowGateOptions::default()
+        };
+
+        let unchecked = run_flow_gate(&flow, &compiled, None, &options).expect("unchecked run");
+        assert_eq!((unchecked.holds, unchecked.does_not_hold), (1, 0));
+
+        let checked_flow =
+            flow.with_answer_shape(AnswerShapeCheck::new("test-shape", reject_every_answer));
+        let checked =
+            run_flow_gate(&checked_flow, &compiled, None, &options).expect("checked run");
+        assert_eq!((checked.holds, checked.does_not_hold), (0, 1));
+        assert_eq!(
+            checked.cases[0].difference.as_ref().map(|d| d.reason.as_str()),
+            Some("test-shape: malformed")
+        );
+        assert!(!checked.passed());
+    }
+
+    #[derive(Default)]
+    struct CasRecorder(Mutex<Vec<Option<PathBuf>>>);
+
+    impl FlowDerivationProvider for CasRecorder {
+        fn derive_boundary_ledger(
+            &self,
+            _corpus_root: &Path,
+            request: &FlowBoundaryRequest,
+        ) -> Result<DerivedBoundaryLedger, CheckError> {
+            self.0.lock().expect("recorder").push(request.cas_dir.clone());
+            Ok(DerivedBoundaryLedger {
+                entries: BTreeMap::new(),
+                owed: BTreeSet::new(),
+                ruled: BTreeMap::new(),
+            })
+        }
+
+        fn prepare_end_deriver(
+            &self,
+            _corpus_root: &Path,
+            _boundary: &BTreeMap<String, BoundaryStatus>,
+            _inadmissible_ticket: Option<&str>,
+        ) -> Result<Box<dyn EndSourceDeriver>, CheckError> {
+            Err(CheckError::Serialization("no end sources in this fixture".to_owned()))
+        }
+    }
+
+    #[test]
+    fn disabled_cache_never_falls_back_to_a_repository_cas() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join(".kayo")).expect("mkdir .kayo");
+        let declared = "[spec]\nentry = \"spec.k\"\nmain_module = \"M\"\n\n[boundary]\nderived = true\ncas_dir = \"declared\"\n";
+        let undeclared = "[spec]\nentry = \"spec.k\"\nmain_module = \"M\"\n\n[boundary]\nderived = true\n";
+        let explicit = root.join("explicit");
+
+        let recorded = |manifest: &str, cache: Option<&CacheMode>| {
+            let recorder = CasRecorder::default();
+            let loaded = match cache {
+                Some(mode) => {
+                    FlowConfig::from_toml_str_with_cache(manifest, root, mode, Some(&recorder))
+                }
+                None => {
+                    FlowConfig::from_toml_str_with_provider(manifest, root, None, Some(&recorder))
+                }
+            };
+            loaded.expect("load flow");
+            let mut seen = recorder.0.into_inner().expect("recorder");
+            assert_eq!(seen.len(), 1);
+            seen.pop().expect("one request")
+        };
+
+        assert_eq!(recorded(declared, Some(&CacheMode::Disabled)), None);
+        assert_eq!(recorded(undeclared, Some(&CacheMode::Disabled)), None);
+        assert_eq!(
+            recorded(declared, Some(&CacheMode::Dir(explicit.clone()))),
+            Some(explicit.clone())
+        );
+        assert_eq!(recorded(declared, None), Some(root.join("declared")));
+        assert_eq!(recorded(undeclared, None), Some(root.join(".kayo")));
+    }
+
+    #[test]
+    fn lapsed_expectation_waiver_fails_the_ledger() {
+        let report = |cases: Vec<CaseGateOutcome>| FlowGateReport {
+            spec_digest: digest_bytes(b"spec"),
+            workers_used: 1,
+            total: cases.len(),
+            holds: cases.len(),
+            waived: 0,
+            does_not_hold: 0,
+            inconclusive: 0,
+            cache_hits: 0,
+            cache_misses: cases.len(),
+            cache_bypass: None,
+            cases,
+            same_theory_findings: Vec::new(),
+        };
+        let clean = report(vec![plain_outcome("c1", false), plain_outcome("c2", false)]);
+        assert!(clean.lapsed_waivers().is_empty());
+        assert!(clean.passed());
+
+        let lapsed = report(vec![plain_outcome("c1", false), plain_outcome("c2", true)]);
+        assert_eq!(lapsed.lapsed_waivers(), vec!["c2"]);
+        assert!(!lapsed.passed());
+        let ledger = lapsed.verify_ledger();
+        let obligation = ledger
+            .obligations
+            .iter()
+            .find(|o| o.name == "waiver-lapsed")
+            .expect("waiver-lapsed obligation");
+        assert_eq!(obligation.determination, Determination::DoesNotHold);
+        assert!(obligation.detail.as_deref().is_some_and(|d| d.contains("c2")));
     }
 }

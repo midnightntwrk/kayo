@@ -2,7 +2,10 @@
 //! Anti-shortcut metamorphic properties, Core-IR semantic mutation killing, and differential
 //! program mutation checks for hill-climbing `kayo-lang` backends without overfitting.
 
-use crate::lang::ast::{BinOp, Expr, MachineItem, Program, StateExpr, TopItem, WhereClause};
+use crate::lang::ast::{
+    BinOp, DeclKey, DeclNamespace, Expr, MachineDecl, MachineItem, Program, RuleDecl, StateExpr, TopItem,
+    WhereClause,
+};
 use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::LeanBackend;
 use crate::lang::backend::native::NativeBackend;
@@ -13,9 +16,10 @@ use crate::lang::compare::{
     evaluate_leg, judge_leg,
 };
 use crate::lang::core_eval::{EvalOutcome, eval_program};
-use crate::lang::core_ir::CoreProgram;
+use crate::lang::core_ir::{CoreProgram, CoreProgramData};
 use crate::lang::parser::parse_program;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -571,7 +575,7 @@ pub fn mutate_program(
         return;
     }
     let baseline = crate::lang::core_eval::eval_program_all_tests(core);
-    let mutants = generate_surface_mutants(prog, per_spec_cap);
+    let mutants = generate_surface_mutants(prog, per_spec_cap, &BTreeSet::new());
     for (label, mutated) in mutants {
         report.total += 1;
         let got = crate::lang::core_eval::eval_program_all_tests(&mutated);
@@ -625,261 +629,386 @@ fn distinguish_mutants(mutants: &mut [(String, CoreProgram)]) {
     }
 }
 
-fn push_surface_mut(
-    out: &mut Vec<(String, CoreProgram)>,
-    cap: usize,
-    label: String,
-    cand: &Program,
-) {
-    if out.len() < cap
-        && let Ok(core) = check_and_elaborate(cand)
-    {
-        out.push((label, core));
+/// Declaration that supplies mutants, expanded in growing prefixes so that only drawn declarations
+/// pay for edit generation.
+struct MutationSite<S, E> {
+    site: S,
+    drawn: usize,
+    ready: VecDeque<(String, E)>,
+    exhausted: bool,
+}
+
+impl<S, E> MutationSite<S, E> {
+    const fn new(site: S) -> Self {
+        Self {
+            site,
+            drawn: 0,
+            ready: VecDeque::new(),
+            exhausted: false,
+        }
+    }
+
+    /// `expand(site, limit)` must return a prefix of one fixed edit sequence, with at least `limit`
+    /// edits whenever the sequence is that long.
+    fn draw(&mut self, expand: &impl Fn(&S, usize) -> Vec<(String, E)>) -> Option<(String, E)> {
+        if self.ready.is_empty() && !self.exhausted {
+            let limit = (self.drawn * 2).max(4);
+            let mut edits = expand(&self.site, limit);
+            self.exhausted = edits.len() < limit;
+            edits.truncate(limit);
+            self.ready = edits.into_iter().skip(self.drawn).collect();
+        }
+        let edit = self.ready.pop_front()?;
+        self.drawn += 1;
+        Some(edit)
     }
 }
 
-/// Generate up to `cap` semantic mutants at the surface AST level and re-elaborate each into a
-/// sealed [`CoreProgram`] (general to any Kayo spec, including `compose` sub-machines & SOACs).
-#[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "surface AST semantic mutation catalog"
-)]
-pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, CoreProgram)> {
-    let desugared = super::desugar::desugar_program(prog).unwrap_or_else(|_| prog.clone());
-    let prog = &desugared;
-    let mut out = Vec::new();
+/// Moves `budget` evenly spaced items to the front, keeping the source order within both parts.
+///
+/// The order is unchanged when `budget >= items.len()`.
+fn spread<T>(items: Vec<T>, budget: usize) -> VecDeque<T> {
+    let total = items.len();
+    let picks = budget.min(total);
+    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    let mut out = VecDeque::with_capacity(total);
+    for i in 0..picks {
+        out.extend(slots[(2 * i + 1) * total / (2 * picks)].take());
+    }
+    out.extend(slots.into_iter().flatten());
+    out
+}
 
-    for (idx, item) in prog.items.iter().enumerate() {
-        if out.len() >= cap {
-            break;
+/// Draws up to `cap` accepted mutants round-robin: one per module per round, and within a module
+/// one per declaration before any declaration supplies a second.
+///
+/// `sites` pairs each declaration with its owning module, in source order.
+fn sample_stratified<S, E>(
+    sites: Vec<(String, S)>,
+    cap: usize,
+    expand: impl Fn(&S, usize) -> Vec<(String, E)>,
+    accept: impl Fn(&S, E) -> Option<CoreProgram>,
+) -> Vec<(String, CoreProgram)> {
+    let mut modules: Vec<(String, Vec<S>)> = Vec::new();
+    for (module, site) in sites {
+        if let Some((_, members)) = modules.iter_mut().find(|(name, _)| *name == module) {
+            members.push(site);
+        } else {
+            modules.push((module, vec![site]));
         }
+    }
+    let share = cap.div_ceil(modules.len().max(1));
+    let mut queues: Vec<VecDeque<MutationSite<S, E>>> = spread(modules, cap)
+        .into_iter()
+        .map(|(_, members)| {
+            spread(members, share)
+                .into_iter()
+                .map(MutationSite::new)
+                .collect()
+        })
+        .collect();
+    let mut out = Vec::new();
+    loop {
+        let before = out.len();
+        for queue in &mut queues {
+            if out.len() >= cap {
+                return out;
+            }
+            while let Some(mut site) = queue.pop_front() {
+                let Some((label, edit)) = site.draw(&expand) else {
+                    continue;
+                };
+                if let Some(core) = accept(&site.site, edit) {
+                    out.push((label, core));
+                    queue.push_back(site);
+                    break;
+                }
+                queue.push_front(site);
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
+fn surface_rule_edits(mach: &MachineDecl, mi: usize) -> Vec<(String, TopItem)> {
+    let MachineItem::Rule(rule) = &mach.items[mi] else {
+        return Vec::new();
+    };
+    let edited = |edit: &dyn Fn(&mut RuleDecl)| {
+        let mut m = mach.clone();
+        if let MachineItem::Rule(r) = &mut m.items[mi] {
+            edit(r);
+        }
+        TopItem::Machine(m)
+    };
+    let prefix = format!("machine.{}.rule.{}", mach.name, rule.name);
+    let mut out = Vec::new();
+    for (wi, wc) in rule.where_clauses.iter().enumerate() {
+        if matches!(wc, WhereClause::Requires(_, _)) {
+            out.push((
+                format!("{prefix}.drop-requires-{wi}"),
+                edited(&|r| {
+                    r.where_clauses.remove(wi);
+                }),
+            ));
+        }
+    }
+    if let Some(st) = &rule.state_trans
+        && let StateExpr::If {
+            cond,
+            then_st,
+            else_st,
+        } = &st.to
+    {
+        out.push((
+            format!("{prefix}.swap-state-if"),
+            edited(&|r| {
+                if let Some(mst) = &mut r.state_trans {
+                    mst.to = StateExpr::If {
+                        cond: cond.clone(),
+                        then_st: else_st.clone(),
+                        else_st: then_st.clone(),
+                    };
+                }
+            }),
+        ));
+    }
+    for (di, diff) in rule.diffs.iter().enumerate() {
+        if let Some(after) = &diff.after {
+            let mut expr_muts = Vec::new();
+            collect_expr_mutations(after, &mut expr_muts, 2);
+            for (tag, new_after) in expr_muts {
+                out.push((
+                    format!("{prefix}.tape.{}.{tag}", diff.tape),
+                    edited(&|r| r.diffs[di].after = Some(new_after.clone())),
+                ));
+            }
+        }
+    }
+    if let Some(re) = &rule.ret_expr {
+        let mut expr_muts = Vec::new();
+        collect_expr_mutations(re, &mut expr_muts, 1);
+        for (tag, new_re) in expr_muts {
+            out.push((
+                format!("{prefix}.ret.{tag}"),
+                edited(&|r| r.ret_expr = Some(new_re.clone())),
+            ));
+        }
+    }
+    out
+}
+
+/// Position of a mutable surface declaration: the item index, and the rule index for a machine.
+type SurfaceSite = (usize, Option<usize>);
+
+fn surface_sites(prog: &Program, excluded: &BTreeSet<DeclKey>) -> Vec<(String, SurfaceSite)> {
+    let module_of = |ns, name: &str| {
+        (!excluded.contains(&(ns, name.to_owned())))
+            .then(|| prog.decl_modules.get(ns, name).cloned().unwrap_or_default())
+    };
+    let mut sites = Vec::new();
+    for (idx, item) in prog.items.iter().enumerate() {
         match item {
             TopItem::Const {
                 name,
-                ty,
-                value: Expr::Int(n, sp),
-                span,
-            } => {
-                let mut m = prog.clone();
-                m.items[idx] = TopItem::Const {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    value: Expr::Int(n.saturating_add(1), *sp),
-                    span: *span,
-                };
-                push_surface_mut(&mut out, cap, format!("const.{name}.bump"), &m);
-            }
-            TopItem::Fn(f) => {
-                let mut expr_muts = Vec::new();
-                collect_expr_mutations(
-                    &f.body,
-                    &mut expr_muts,
-                    cap.saturating_sub(out.len()).min(3),
-                );
-                for (tag, new_body) in expr_muts {
-                    let mut m = prog.clone();
-                    if let TopItem::Fn(mf) = &mut m.items[idx] {
-                        mf.body = new_body;
-                    }
-                    push_surface_mut(&mut out, cap, format!("fn.{}.{tag}", f.name), &m);
-                }
-            }
+                value: Expr::Int(..),
+                ..
+            } => sites.extend(
+                module_of(DeclNamespace::Constant, name).map(|module| (module, (idx, None))),
+            ),
+            TopItem::Fn(f) => sites.extend(
+                module_of(DeclNamespace::Value, &f.name).map(|module| (module, (idx, None))),
+            ),
             TopItem::Machine(mach) => {
+                let Some(module) = module_of(DeclNamespace::Machine, &mach.name) else {
+                    continue;
+                };
                 for (mi, mitem) in mach.items.iter().enumerate() {
-                    if out.len() >= cap {
-                        break;
-                    }
-                    let MachineItem::Rule(rule) = mitem else {
-                        continue;
-                    };
-                    for (wi, wc) in rule.where_clauses.iter().enumerate() {
-                        if matches!(wc, WhereClause::Requires(_, _)) {
-                            let mut m = prog.clone();
-                            if let TopItem::Machine(mm) = &mut m.items[idx]
-                                && let MachineItem::Rule(mr) = &mut mm.items[mi]
-                            {
-                                mr.where_clauses.remove(wi);
-                            }
-                            push_surface_mut(
-                                &mut out,
-                                cap,
-                                format!(
-                                    "machine.{}.rule.{}.drop-requires-{wi}",
-                                    mach.name, rule.name
-                                ),
-                                &m,
-                            );
-                        }
-                    }
-                    if let Some(st) = &rule.state_trans
-                        && let StateExpr::If {
-                            cond,
-                            then_st,
-                            else_st,
-                        } = &st.to
-                    {
-                        let mut m = prog.clone();
-                        if let TopItem::Machine(mm) = &mut m.items[idx]
-                            && let MachineItem::Rule(mr) = &mut mm.items[mi]
-                            && let Some(mst) = &mut mr.state_trans
-                        {
-                            mst.to = StateExpr::If {
-                                cond: cond.clone(),
-                                then_st: else_st.clone(),
-                                else_st: then_st.clone(),
-                            };
-                        }
-                        push_surface_mut(
-                            &mut out,
-                            cap,
-                            format!("machine.{}.rule.{}.swap-state-if", mach.name, rule.name),
-                            &m,
-                        );
-                    }
-                    for (di, diff) in rule.diffs.iter().enumerate() {
-                        if let Some(after) = &diff.after {
-                            let mut expr_muts = Vec::new();
-                            collect_expr_mutations(after, &mut expr_muts, 2);
-                            for (tag, new_after) in expr_muts {
-                                let mut m = prog.clone();
-                                if let TopItem::Machine(mm) = &mut m.items[idx]
-                                    && let MachineItem::Rule(mr) = &mut mm.items[mi]
-                                {
-                                    mr.diffs[di].after = Some(new_after);
-                                }
-                                push_surface_mut(
-                                    &mut out,
-                                    cap,
-                                    format!(
-                                        "machine.{}.rule.{}.tape.{}.{tag}",
-                                        mach.name, rule.name, diff.tape
-                                    ),
-                                    &m,
-                                );
-                            }
-                        }
-                    }
-                    if let Some(re) = &rule.ret_expr {
-                        let mut expr_muts = Vec::new();
-                        collect_expr_mutations(re, &mut expr_muts, 1);
-                        for (tag, new_re) in expr_muts {
-                            let mut m = prog.clone();
-                            if let TopItem::Machine(mm) = &mut m.items[idx]
-                                && let MachineItem::Rule(mr) = &mut mm.items[mi]
-                            {
-                                mr.ret_expr = Some(new_re);
-                            }
-                            push_surface_mut(
-                                &mut out,
-                                cap,
-                                format!("machine.{}.rule.{}.ret.{tag}", mach.name, rule.name),
-                                &m,
-                            );
-                        }
+                    if matches!(mitem, MachineItem::Rule(_)) {
+                        sites.push((module.clone(), (idx, Some(mi))));
                     }
                 }
             }
             _ => {}
         }
     }
+    sites
+}
+
+fn surface_edits(
+    prog: &Program,
+    (idx, rule): SurfaceSite,
+    limit: usize,
+) -> Vec<(String, TopItem)> {
+    match &prog.items[idx] {
+        TopItem::Const {
+            name,
+            ty,
+            value: Expr::Int(n, sp),
+            span,
+        } => vec![(
+            format!("const.{name}.bump"),
+            TopItem::Const {
+                name: name.clone(),
+                ty: ty.clone(),
+                value: Expr::Int(n.saturating_add(1), *sp),
+                span: *span,
+            },
+        )],
+        TopItem::Fn(f) => {
+            let mut expr_muts = Vec::new();
+            collect_expr_mutations(&f.body, &mut expr_muts, limit.min(3));
+            expr_muts
+                .into_iter()
+                .map(|(tag, body)| {
+                    let mut mf = f.clone();
+                    mf.body = body;
+                    (format!("fn.{}.{tag}", f.name), TopItem::Fn(mf))
+                })
+                .collect()
+        }
+        TopItem::Machine(mach) => {
+            rule.map_or_else(Vec::new, |mi| surface_rule_edits(mach, mi))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Generate up to `cap` semantic mutants at the surface AST level and re-elaborate each into a
+/// sealed [`CoreProgram`] (general to any Kayo spec, including `compose` sub-machines & SOACs).
+///
+/// Mutants are sampled round-robin across source modules, and across declarations within a module.
+/// Declarations in `excluded` are never mutated.
+#[must_use]
+pub fn generate_surface_mutants(
+    prog: &Program,
+    cap: usize,
+    excluded: &BTreeSet<DeclKey>,
+) -> Vec<(String, CoreProgram)> {
+    let desugared = super::desugar::desugar_program(prog).unwrap_or_else(|_| prog.clone());
+    let prog = &desugared;
+    let mut out = sample_stratified(
+        surface_sites(prog, excluded),
+        cap,
+        |&site, limit| surface_edits(prog, site, limit),
+        |&(idx, _), item| {
+            let mut m = prog.clone();
+            m.items[idx] = item;
+            check_and_elaborate(&m).ok()
+        },
+    );
     distinguish_mutants(&mut out);
     out
 }
 
 /// Generate up to `cap` semantic Core-IR mutants for `core` (consts, functions, machines).
 ///
+/// Mutants are sampled round-robin across source modules, and across declarations within a module.
+/// Declarations in `excluded` are never mutated.
 /// Grammar auto-mutants are produced only by [`generate_grammar_auto_mutants_standalone`].
 #[must_use]
-pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
-    let mut out = core_mutants(core, cap);
+pub fn generate_core_mutants(
+    core: &CoreProgram,
+    cap: usize,
+    excluded: &BTreeSet<DeclKey>,
+) -> Vec<(String, CoreProgram)> {
+    let mut out = sample_stratified(
+        core_sites(core, excluded),
+        cap,
+        |&site, limit| core_edits(core, site, limit),
+        |_, edit| core.try_reseal(edit).ok(),
+    );
     distinguish_mutants(&mut out);
     out
 }
 
-fn core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
-    use super::core_ir::{Expr, WhereClause};
-    let mut out = Vec::new();
+type CoreEdit = Box<dyn FnOnce(&mut CoreProgramData)>;
 
-    // 1. Const initializer mutations
+#[derive(Clone, Copy)]
+enum CoreSite {
+    Const(usize),
+    Fn(usize),
+    Rule(usize, usize),
+}
+
+fn core_sites(core: &CoreProgram, excluded: &BTreeSet<DeclKey>) -> Vec<(String, CoreSite)> {
+    let module_of = |ns, name: &str| {
+        (!excluded.contains(&(ns, name.to_owned())))
+            .then(|| core.decl_modules.get(ns, name).cloned().unwrap_or_default())
+    };
+    let mut sites = Vec::new();
     for (idx, c) in core.consts.iter().enumerate() {
-        if out.len() >= cap {
-            return out;
-        }
-        if let Expr::Int(n, sp) = &c.value
-            && let Ok(m) = core.try_reseal(|draft| {
-                draft.consts[idx].value = Expr::Int(n.saturating_add(1), sp.clone());
-            })
-        {
-            out.push((format!("const.{}.bump", c.name), m));
-        }
+        sites.extend(
+            module_of(DeclNamespace::Constant, &c.name).map(|m| (m, CoreSite::Const(idx))),
+        );
     }
-
-    // 2. Function body mutations (skipping compiler-synthesized helpers)
     for (idx, f) in core.fns.iter().enumerate() {
-        if out.len() >= cap {
-            return out;
+        if f.origin != crate::lang::core_ir::FnOrigin::Synthesized {
+            sites.extend(module_of(DeclNamespace::Value, &f.name).map(|m| (m, CoreSite::Fn(idx))));
         }
-        if f.origin == crate::lang::core_ir::FnOrigin::Synthesized {
-            continue;
-        }
-        let mut expr_muts = Vec::new();
-        collect_core_mutations(&f.body, &mut expr_muts, cap.saturating_sub(out.len()));
-        for (tag, new_body) in expr_muts {
-            if out.len() >= cap {
-                return out;
-            }
-            if let Ok(m) = core.try_reseal(|draft| {
-                draft.fns[idx].body = new_body;
-            }) {
-                out.push((format!("fn.{}.{tag}", f.name), m));
+    }
+    for (mi, mach) in core.machines.iter().enumerate() {
+        if let Some(module) = module_of(DeclNamespace::Machine, &mach.name) {
+            for ri in 0..mach.rules.len() {
+                sites.push((module.clone(), CoreSite::Rule(mi, ri)));
             }
         }
     }
+    sites
+}
 
-    // 3. Machine rule `where requires` drop + tape diff RHS mutations
-    for (mi, mach) in core.machines.iter().enumerate() {
-        for (ri, rule) in mach.rules.iter().enumerate() {
+fn core_edits(core: &CoreProgram, site: CoreSite, limit: usize) -> Vec<(String, CoreEdit)> {
+    use super::core_ir::{Expr, WhereClause};
+    let mut out: Vec<(String, CoreEdit)> = Vec::new();
+    match site {
+        CoreSite::Const(idx) => {
+            let c = &core.consts[idx];
+            if let Expr::Int(n, sp) = &c.value {
+                let value = Expr::Int(n.saturating_add(1), sp.clone());
+                out.push((
+                    format!("const.{}.bump", c.name),
+                    Box::new(move |draft| draft.consts[idx].value = value),
+                ));
+            }
+        }
+        CoreSite::Fn(idx) => {
+            let f = &core.fns[idx];
+            let mut expr_muts = Vec::new();
+            collect_core_mutations(&f.body, &mut expr_muts, limit);
+            for (tag, body) in expr_muts {
+                out.push((
+                    format!("fn.{}.{tag}", f.name),
+                    Box::new(move |draft| draft.fns[idx].body = body),
+                ));
+            }
+        }
+        CoreSite::Rule(mi, ri) => {
+            let mach = &core.machines[mi];
+            let rule = &mach.rules[ri];
+            let prefix = format!("machine.{}.rule.{}", mach.name, rule.name);
             for (wi, wc) in rule.where_clauses.iter().enumerate() {
-                if out.len() >= cap {
-                    return out;
-                }
-                if matches!(wc, WhereClause::Requires(_))
-                    && let Ok(m) = core.try_reseal(|draft| {
-                        draft.machines[mi].rules[ri].where_clauses.remove(wi);
-                    })
-                {
+                if matches!(wc, WhereClause::Requires(_)) {
                     out.push((
-                        format!(
-                            "machine.{}.rule.{}.drop-requires-{wi}",
-                            mach.name, rule.name
-                        ),
-                        m,
+                        format!("{prefix}.drop-requires-{wi}"),
+                        Box::new(move |draft| {
+                            draft.machines[mi].rules[ri].where_clauses.remove(wi);
+                        }),
                     ));
                 }
             }
             for (di, diff) in rule.diffs.iter().enumerate() {
-                if out.len() >= cap {
-                    return out;
-                }
                 if let Some(after) = &diff.after {
                     let mut expr_muts = Vec::new();
                     collect_core_mutations(after, &mut expr_muts, 2);
                     for (tag, new_after) in expr_muts {
-                        if out.len() >= cap {
-                            return out;
-                        }
-                        if let Ok(m) = core.try_reseal(|draft| {
-                            draft.machines[mi].rules[ri].diffs[di].after = Some(new_after);
-                        }) {
-                            out.push((
-                                format!(
-                                    "machine.{}.rule.{}.tape.{}.{tag}",
-                                    mach.name, rule.name, diff.tape
-                                ),
-                                m,
-                            ));
-                        }
+                        out.push((
+                            format!("{prefix}.tape.{}.{tag}", diff.tape),
+                            Box::new(move |draft| {
+                                draft.machines[mi].rules[ri].diffs[di].after = Some(new_after);
+                            }),
+                        ));
                     }
                 }
             }
@@ -1904,7 +2033,7 @@ grammar ExprG: Lex <-> Expr {
 "#;
         let core = crate::lang::elaborate_spec(src).expect("elaborate ExprG");
         assert!(
-            generate_core_mutants(&core, 12)
+            generate_core_mutants(&core, 12, &BTreeSet::new())
                 .iter()
                 .all(|(tag, _)| !tag.starts_with("grammar.")),
             "Core-IR mutants must not duplicate grammar auto-mutants"
@@ -1981,6 +2110,93 @@ grammar OptG: OptLex <-> OptWrap {
             "Opt -> One must never be emitted as an auto-mutant: {:?}",
             opt_muts.iter().map(|(t, _)| t).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn spread_keeps_order_within_budget_and_spaces_picks_beyond_it() {
+        assert_eq!(spread(vec![0, 1, 2], 3), [0, 1, 2]);
+        assert_eq!(spread(vec![0, 1, 2], 9), [0, 1, 2]);
+        assert_eq!(spread(vec![0, 1, 2], 0), [0, 1, 2]);
+        assert_eq!(spread((0..8).collect(), 2), [2, 6, 0, 1, 3, 4, 5, 7]);
+        assert!(spread(Vec::<u8>::new(), 4).is_empty());
+    }
+
+    #[test]
+    fn mutants_are_sampled_round_robin_across_modules_and_functions() {
+        type Generate<'a> = &'a dyn Fn(usize, &BTreeSet<DeclKey>) -> Vec<(String, CoreProgram)>;
+
+        fn owners(mutants: &[(String, CoreProgram)]) -> Vec<&str> {
+            mutants
+                .iter()
+                .map(|(tag, _)| tag.split('.').nth(1).expect("declaration"))
+                .collect()
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "kayo-stratified-mutants-{}-{}",
+            std::process::id(),
+            NEG_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+        for (file, src) in [
+            (
+                "helpers.kayo",
+                "pub fn h0(x: Int) -> Int { x + 1 - 2 }\npub fn h1(x: Int) -> Int { x + 2 - 3 }\n",
+            ),
+            (
+                "theory.kayo",
+                "pub fn t0(x: Int) -> Int { x + 3 - 4 }\npub fn t1(x: Int) -> Int { x + 4 - 5 }\n",
+            ),
+            (
+                "main.kayo",
+                "import helpers::{h0, h1};\nimport theory::{t0, t1};\nfn m0(x: Int) -> Int { h0(x) + h1(x) - t0(x) - t1(x) }\ntest t { m0(1) }\n",
+            ),
+        ] {
+            fs::write(dir.join(file), src).expect("write module");
+        }
+        let prog = crate::lang::load_program_with_imports(&dir.join("main.kayo")).expect("load");
+        let core = check_and_elaborate(&prog).expect("elaborate");
+        let generators: [Generate<'_>; 2] = [
+            &|cap, excluded| generate_surface_mutants(&prog, cap, excluded),
+            &|cap, excluded| generate_core_mutants(&core, cap, excluded),
+        ];
+        for generator in generators {
+            let excluded = ["t0", "t1", "h0"]
+                .map(|name| (DeclNamespace::Value, name.to_owned()))
+                .into();
+            let scoped = generator(1000, &excluded);
+            let mut functions = owners(&scoped);
+            functions.dedup();
+            functions.sort_unstable();
+            functions.dedup();
+            assert_eq!(functions, ["h1", "m0"]);
+
+            let generate = |cap| generator(cap, &BTreeSet::new());
+            let round = generate(3);
+            let mut modules: Vec<char> = owners(&round)
+                .iter()
+                .filter_map(|name| name.chars().next())
+                .collect();
+            modules.sort_unstable();
+            assert_eq!(modules, ['h', 'm', 't'], "{:?}", owners(&round));
+
+            let wide = generate(6);
+            let mut functions = owners(&wide);
+            functions.sort_unstable();
+            functions.dedup();
+            assert_eq!(functions, ["h0", "h1", "m0", "t0", "t1"]);
+
+            let tags = |mutants: Vec<(String, CoreProgram)>| -> Vec<String> {
+                mutants.into_iter().map(|(tag, _)| tag).collect()
+            };
+            assert_eq!(tags(generate(6)), tags(wide));
+            let all = tags(generate(1000));
+            let distinct: std::collections::BTreeSet<&String> = all.iter().collect();
+            assert_eq!(distinct.len(), all.len());
+            assert!(all.len() > 6 && all.len() < 1000, "{all:?}");
+            assert!(generate(0).is_empty());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

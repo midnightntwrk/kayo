@@ -4,7 +4,7 @@
 use std::ops::ControlFlow;
 
 use kayo_kore::Span;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -270,14 +270,15 @@ pub fn disambiguate_forest<S: SpanTracker>(
             root_span.start,
             root_span.end
         ))),
-        [only] => Ok(ParseTree {
+        [only] if only.readings <= 1 => Ok(ParseTree {
             nodes: disamb.tree_nodes,
             root: only.tree_id,
         }),
         many => Err(FrontendError::Parse(format!(
             "ambiguous parse for sort `{}`: {} readings survive at bytes {}..{}",
             grammar.sort_dag.name(start_sort),
-            many.len(),
+            many.iter()
+                .fold(0_u32, |acc, cand| acc.saturating_add(cand.readings)),
             root_span.start,
             root_span.end
         ))),
@@ -867,6 +868,51 @@ struct ResolvedNode {
     tree_id: TreeNodeId,
     effective_prod: Option<ProductionId>,
     pref_rank: i8,
+    readings: u32,
+}
+
+impl ResolvedNode {
+    const fn class_key(self) -> (Option<ProductionId>, i8) {
+        (self.effective_prod, self.pref_rank)
+    }
+}
+
+fn merge_equivalence_classes(candidates: Vec<ResolvedNode>) -> Vec<ResolvedNode> {
+    let mut merged: Vec<ResolvedNode> = Vec::with_capacity(candidates.len());
+    let mut slot_by_key: FxHashMap<(Option<ProductionId>, i8), usize> = FxHashMap::default();
+    for cand in candidates {
+        if let Some(&slot) = slot_by_key.get(&cand.class_key()) {
+            let kept = &mut merged[slot];
+            kept.readings = kept.readings.saturating_add(cand.readings);
+        } else {
+            slot_by_key.insert(cand.class_key(), merged.len());
+            merged.push(cand);
+        }
+    }
+    merged
+}
+
+fn plain_token_sort(grammar: &Grammar, cand: &ResolvedNode) -> Option<SortId> {
+    let prod = cand.effective_prod?;
+    let def = &grammar.productions[prod.index()];
+    let is_plain_token = def.flags.is_token()
+        && !def
+            .label
+            .as_deref()
+            .is_some_and(|lbl| lbl.starts_with("$kvar"));
+    is_plain_token.then_some(def.lhs)
+}
+
+fn dedup_plain_tokens_by_sort(grammar: &Grammar, candidates: &mut Vec<ResolvedNode>) {
+    let mut seen_sorts: SmallVec<[SortId; 4]> = SmallVec::new();
+    candidates.retain(|cand| match plain_token_sort(grammar, cand) {
+        Some(sort) if seen_sorts.contains(&sort) => false,
+        Some(sort) => {
+            seen_sorts.push(sort);
+            true
+        }
+        None => true,
+    });
 }
 
 struct Disambiguator<'a, S: SpanTracker> {
@@ -935,6 +981,7 @@ impl<'a, S: SpanTracker> Disambiguator<'a, S> {
                         tree_id,
                         effective_prod: None,
                         pref_rank: 0,
+                        readings: 1,
                     }],
                     u32::MAX,
                 )
@@ -974,7 +1021,7 @@ impl<'a, S: SpanTracker> Disambiguator<'a, S> {
     ) -> (Vec<ResolvedNode>, u32) {
         let grammar = self.grammar;
         let mut candidates: Vec<ResolvedNode> = Vec::new();
-        let mut seen: Vec<(ProductionId, SmallVec<[TreeNodeId; 4]>)> = Vec::new();
+        let mut seen: FxHashSet<(ProductionId, SmallVec<[TreeNodeId; 4]>)> = FxHashSet::default();
         let mut min_cycle = u32::MAX;
 
         for deriv in derivations {
@@ -1029,26 +1076,9 @@ impl<'a, S: SpanTracker> Disambiguator<'a, S> {
             candidates.retain(|c| c.pref_rank == best_rank);
         }
         if candidates.len() > 1 {
-            let mut seen_plain_token = false;
-            candidates.retain(|c| {
-                let is_plain_token = c.effective_prod.is_some_and(|p| {
-                    let def = &self.grammar.productions[p.index()];
-                    def.flags.is_token()
-                        && !def
-                            .label
-                            .as_deref()
-                            .is_some_and(|lbl| lbl.starts_with("$kvar"))
-                });
-                if is_plain_token {
-                    if seen_plain_token {
-                        return false;
-                    }
-                    seen_plain_token = true;
-                }
-                true
-            });
+            dedup_plain_tokens_by_sort(grammar, &mut candidates);
         }
-        (candidates, min_cycle)
+        (merge_equivalence_classes(candidates), min_cycle)
     }
 
     fn push_resolved_candidate(
@@ -1057,14 +1087,16 @@ impl<'a, S: SpanTracker> Disambiguator<'a, S> {
         span: S,
         prod: ProductionId,
         combo: &[ResolvedNode],
-        seen: &mut Vec<(ProductionId, SmallVec<[TreeNodeId; 4]>)>,
+        seen: &mut FxHashSet<(ProductionId, SmallVec<[TreeNodeId; 4]>)>,
         candidates: &mut Vec<ResolvedNode>,
     ) {
         let child_ids: SmallVec<[TreeNodeId; 4]> = combo.iter().map(|c| c.tree_id).collect();
-        if seen.iter().any(|(p, c)| *p == prod && *c == child_ids) {
+        if !seen.insert((prod, child_ids.clone())) {
             return;
         }
-        seen.push((prod, child_ids.clone()));
+        let readings = combo
+            .iter()
+            .fold(1_u32, |acc, child| acc.saturating_mul(child.readings));
 
         let prod_def = &self.grammar.productions[prod.index()];
         let is_subsort = prod_def.flags.is_subsort_injection() && combo.len() == 1;
@@ -1098,6 +1130,7 @@ impl<'a, S: SpanTracker> Disambiguator<'a, S> {
             tree_id,
             effective_prod,
             pref_rank,
+            readings,
         });
     }
 
@@ -1443,5 +1476,57 @@ endmodule
             .expect("kore definition parses cleanly");
         assert!(!tree.nodes.is_empty());
         assert!(tree.node(tree.root).span.as_span().is_some());
+    }
+
+    fn build_single_module(src: &str, module: &str) -> (Grammar, Lexer) {
+        let file = parse_outer_file(src).expect("outer parses");
+        let grammar = Grammar::from_outer_modules(&file.modules, module).expect("grammar builds");
+        let lexer = Lexer::from_grammar(&grammar).expect("lexer builds");
+        (grammar, lexer)
+    }
+
+    #[test]
+    fn catalan_ambiguity_is_reported_without_enumerating_every_tree() {
+        let (grammar, lexer) = build_single_module(
+            r#"
+            module CATALAN
+              syntax E ::= "a" [klabel(leaf)]
+                         | E E [klabel(cat)]
+            endmodule
+            "#,
+            "CATALAN",
+        );
+        let mut cache = lexer.create_cache();
+        let sort_e = grammar.sort_dag.get("E").expect("E");
+        parse_str::<NoSpan>(&grammar, &lexer, &mut cache, "a", sort_e).expect("single leaf parses");
+        parse_str::<NoSpan>(&grammar, &lexer, &mut cache, "a a", sort_e).expect("one split parses");
+        let input = vec!["a"; 40].join(" ");
+        let err = parse_str::<NoSpan>(&grammar, &lexer, &mut cache, &input, sort_e)
+            .expect_err("exponentially many readings must be reported as ambiguity");
+        assert!(err.to_string().contains("ambiguous parse"), "{err}");
+    }
+
+    #[test]
+    fn plain_tokens_are_deduplicated_per_sort_only() {
+        let (grammar, lexer) = build_single_module(
+            r#"
+            module TOKEN-SORTS
+              syntax Lo ::= r"[a-z]+" [token]
+              syntax Hi ::= r"[a-z]+" [token]
+              syntax Top ::= Lo | Hi
+              syntax Name ::= r"[a-z]+" [token]
+                            | r"[a-z][a-z]*" [token]
+            endmodule
+            "#,
+            "TOKEN-SORTS",
+        );
+        let mut cache = lexer.create_cache();
+        let name = grammar.sort_dag.get("Name").expect("Name");
+        parse_str::<NoSpan>(&grammar, &lexer, &mut cache, "abc", name)
+            .expect("one lexeme of one token sort is a single reading");
+        let top = grammar.sort_dag.get("Top").expect("Top");
+        let err = parse_str::<NoSpan>(&grammar, &lexer, &mut cache, "abc", top)
+            .expect_err("the same lexeme at two distinct token sorts stays ambiguous");
+        assert!(err.to_string().contains("ambiguous parse"), "{err}");
     }
 }

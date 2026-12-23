@@ -1,0 +1,19 @@
+[package]
+name = "kayo-budget"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Dependency-free, wasm32-safe normative cross-leg limits and leg-local host resource budgets"
+build = false
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+[lints]
+workspace = true

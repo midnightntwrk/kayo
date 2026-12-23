@@ -528,6 +528,32 @@ impl CoreGrammar {
         self.nonterms.iter().flat_map(|nt| nt.rules.iter())
     }
 
+    /// Construct a `CoreGrammar` with an empty lazy runtime cache (primarily for tests/builders).
+    #[must_use]
+    #[expect(clippy::too_many_arguments, reason = "full CoreGrammar test constructor")]
+    pub fn with_fresh_cache(
+        name: String,
+        source_kind: GrammarSourceKind,
+        ast_ty: String,
+        tokens: Vec<CoreTokenSpec>,
+        nonterms: Vec<CoreNonTerm>,
+        token_dfas: BTreeMap<String, crate::lang::grammar_lr::TokenDfa>,
+        lr_table: Option<Arc<crate::lang::grammar_lr::LrTable>>,
+        format: Option<CoreFormatSpec>,
+    ) -> Self {
+        Self {
+            name,
+            source_kind,
+            ast_ty,
+            tokens,
+            nonterms,
+            token_dfas,
+            lr_table,
+            format,
+            runtime_cache: crate::lang::cst_runtime::CoreGrammarCache::default(),
+        }
+    }
+
     /// Total number of sealed productions across all nonterminals.
     #[must_use]
     pub fn rule_count(&self) -> usize {
@@ -1154,6 +1180,28 @@ impl CoreProgram {
 }
 
 impl CoreMachine {
+    /// Name of the machine that owns this machine's state enum: the farthest `refines` ancestor
+    /// in `machines` whose `states` block this machine inherits unchanged, or the machine itself.
+    /// A stateless machine owns its (empty) state enum.
+    #[must_use]
+    pub fn state_enum<'a>(&'a self, machines: &'a [Self]) -> &'a str {
+        let mut owner = self;
+        for _ in 0..machines.len() {
+            let Some(base) = owner
+                .refines
+                .as_deref()
+                .and_then(|b| machines.iter().find(|m| m.name == b))
+            else {
+                break;
+            };
+            if self.states.is_empty() || base.states != self.states {
+                break;
+            }
+            owner = base;
+        }
+        &owner.name
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn state_tuple(&self, state: &str) -> &[TypeExpr] {

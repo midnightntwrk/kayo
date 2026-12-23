@@ -1,6 +1,6 @@
 //! Only the mutation driver supplies alternatives. All calls, including recursion,
 //! dispatch in the same worker-local campaign.
-use super::{CoreProgram, FnDecl, TypeCtx, emit_lib_rs_world1, export_constants};
+use super::{CoreProgram, FnDecl, TypeCtx, emit_lib_rs_world1, export_constants, native_types};
 use crate::lang::core_ir::{CoreGrammar, RuleDecl};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -239,7 +239,7 @@ pub(crate) fn emit(
     if id == 0 {
         return None;
     }
-    let mut ctx = TypeCtx::from_core(base);
+    let mut ctx = native_types(base);
     ctx.alternatives = Some(Box::new(alts));
     let mut out = String::new();
     emit_lib_rs_world1(&mut out, base, &ctx, "pub ");

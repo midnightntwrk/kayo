@@ -13,7 +13,7 @@
 //!   (no user-defined `opaque`, `partial`, `unsafe`, or `KoreLean` imports in user proof packages).
 
 mod inputs;
-pub use inputs::package_digest;
+pub use inputs::{PLAUSIBLE_SLOT, PRELUDE_SLOT, package_digest, template_paths};
 
 use super::TOOLCHAIN;
 use crate::lang::cache::{
@@ -1302,13 +1302,35 @@ fn file_digest(domain: &[u8], path: &Path) -> io::Result<blake3::Hash> {
     Ok(hasher.finalize())
 }
 
-/// Digest of an executable, memoized under its path, size and modification time.
+/// Identity of a file's current contents for memoisation: device, inode, size, mtime and ctime
+/// (a rewrite in place within one mtime tick still moves ctime).
+type FileStat = (u64, u64, u64, Option<std::time::SystemTime>, i64, i64);
+
+#[cfg(unix)]
+fn file_stat(meta: &fs::Metadata) -> FileStat {
+    use std::os::unix::fs::MetadataExt as _;
+    (
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.modified().ok(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    )
+}
+
+#[cfg(not(unix))]
+fn file_stat(meta: &fs::Metadata) -> FileStat {
+    (0, 0, meta.len(), meta.modified().ok(), 0, 0)
+}
+
+/// Digest of an executable, memoized under its path and full [`FileStat`].
 fn executable_digest(path: &Path) -> io::Result<String> {
-    type Stat = (u64, Option<std::time::SystemTime>);
+    type Stat = FileStat;
     static MEMO: Mutex<BTreeMap<PathBuf, (Stat, String)>> = Mutex::new(BTreeMap::new());
 
     let meta = fs::metadata(path)?;
-    let stat: Stat = (meta.len(), meta.modified().ok());
+    let stat: Stat = file_stat(&meta);
     let known = MEMO
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1349,6 +1371,36 @@ fn replay_tools(
         add("bwrap", &sandbox.bwrap)?;
     }
     Ok(tools)
+}
+
+/// The trust base of a package audit under `(sandboxed, paranoid)`: the executable digest of
+/// `lake`, `leanchecker`, every bundled kernel when paranoid, and `bwrap` plus `env` when
+/// sandboxed, folded into one digest. Memoised per process on each executable's [`FileStat`].
+///
+/// # Errors
+/// Returns an error when the pinned toolchain or a sandbox executable cannot be resolved or read.
+pub fn trust_base_digest(sandboxed: bool, paranoid: bool) -> io::Result<kayo_kore::ContentDigest> {
+    let sandbox = sandboxed.then(Sandbox::resolve).transpose()?;
+    let policy = ReplayPolicy {
+        sandboxed,
+        paranoid,
+    };
+    let mut tools = replay_tools(policy, &toolchain_bin()?, sandbox.as_ref())?;
+    if let Some(sandbox) = &sandbox {
+        tools.insert("env".to_owned(), executable_digest(&sandbox.env)?);
+    }
+    Ok(fold_trust_base(&tools))
+}
+
+fn fold_trust_base(tools: &BTreeMap<String, String>) -> kayo_kore::ContentDigest {
+    let mut h = blake3::Hasher::new();
+    kayo_cas_core::update_len_prefixed(&mut h, b"kayo-lang-verify:v1:lean-trust-base");
+    h.update(&(tools.len() as u64).to_le_bytes());
+    for (name, digest) in tools {
+        kayo_cas_core::update_len_prefixed(&mut h, name.as_bytes());
+        kayo_cas_core::update_len_prefixed(&mut h, digest.as_bytes());
+    }
+    kayo_kore::ContentDigest::from_bytes(*h.finalize().as_bytes())
 }
 
 /// Inputs shared by every checker that replays one export.

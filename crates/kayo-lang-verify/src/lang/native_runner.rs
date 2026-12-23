@@ -2,7 +2,9 @@
 //! `[entry, arg, ...]` or a batch of such arrays. Pairs and lists are arrays,
 //! integers are decimal strings (including unbounded values).
 
-use super::backend::native::{emit_coverage_lib, emit_runner_lib, types::prefixed_ident};
+use super::backend::native::{
+    emit_coverage_lib, emit_runner_lib, native_types, pass_owned_args, types::prefixed_ident,
+};
 use super::compare::{CanonicalOutcome, validate_native_lib};
 use super::core_ir::{CalleeTarget, CoreProgram, Expr, FnDecl, IntWidth, TestDecl, TypeExpr};
 use super::coverage::RichCaseCoverage;
@@ -57,8 +59,6 @@ const PROFILE: &[&str] = &[
     "overflow-checks=off",
     "-C",
     "debug-assertions=off",
-    "-D",
-    "warnings",
     "-F",
     "unsafe-code",
 ];
@@ -141,6 +141,7 @@ fn driver(core: &CoreProgram) -> String {
 }
 
 fn driver_source(core: &CoreProgram, response: &str) -> String {
+    let types = native_types(core);
     let mut src = DRIVER.to_owned();
     src.push_str(response);
     src.push_str("\nfn dispatch(name: &str, args: &[Arg]) -> Option<Result<String, &'static str>> {\nuse spec::KayoCanon;\nmatch (name, args) {\n");
@@ -150,6 +151,7 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
             .iter()
             .map(|a| format!("Decode::decode({a})?"))
             .collect();
+        pass_owned_args(&types, &f.name, &mut args);
         args.push("&spec::__KayoHooks::__evaluation()".into());
         if f.decreases.is_some() {
             args.push("None".into());
@@ -307,6 +309,7 @@ fn compile_with_runtime_root(
         let path = dir.join(name);
         fs::write(&path, src).map_err(|e| e.to_string())?;
         let out = ProcessSpec::new(&rustc.path)
+            .timeout(std::time::Duration::from_secs(300))
             .args(resolve_flags(LINK_FLAGS, runtime_dir))
             .args(PROFILE)
             .args(resolve_flags(flags, dir))

@@ -90,10 +90,21 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
     .expect("compiler_cases check");
     covered.extend(cc_hits.into_keys());
     // 4. Dedicated compiler-refusals directory
-    for (code, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
+    let expected_by_file: std::collections::BTreeMap<&std::path::Path, &str> = audit_meta
+        .audit
+        .compiler_cases
+        .iter()
+        .map(|c| (c.file(), c.expect()))
+        .collect();
+    for (stem, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
     {
-        assert_refused(&code, &src, &code);
-        covered.insert(code);
+        let rel = std::path::PathBuf::from(format!("compiler-refusals/{stem}.kayo"));
+        let expected = expected_by_file
+            .get(rel.as_path())
+            .copied()
+            .unwrap_or(stem.as_str());
+        assert_refused(&stem, &src, expected);
+        covered.insert(expected.to_owned());
     }
 
     let missing: Vec<&String> = required.difference(&covered).collect();
@@ -132,7 +143,7 @@ fn corpus_64_to_79_deep_surface_mutation_kill_rate_exceeds_85_percent() {
             "[{file}] expected Finished baseline, got {baseline:?}"
         );
 
-        let mutants = generate_surface_mutants(&prog, 16);
+        let mutants = generate_surface_mutants(&prog, 16, &BTreeSet::new());
         assert!(
             !mutants.is_empty(),
             "[{file}] expected at least 1 surface mutant"

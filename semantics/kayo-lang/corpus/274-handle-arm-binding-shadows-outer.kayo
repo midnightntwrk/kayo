@@ -1,0 +1,28 @@
+// 274: A `handle` arm's state-pattern binder shadows an outer variable of the same name inside the arm only.
+machine W {
+    tapes {
+        a: U8,
+    }
+
+    states {
+        Run,
+        Wait { k: U8 },
+        terminal Done,
+    }
+
+    rule ask: Run -> Wait { k: 3 } {
+        a: av => av,
+    }
+
+    rule feed(x: U8): Wait { k } -> Done {
+        a: av => av + x,
+    }
+}
+
+test handle_arm_binding_shadows_outer {
+    let k: U8 = 100;
+    let t = W::run({ a: 1 }) handle {
+        Wait { k } => feed(k),
+    };
+    (t.last.tapes.a, k)
+}

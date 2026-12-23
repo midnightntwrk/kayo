@@ -6173,16 +6173,21 @@ fn verify_stamps_impl(
                         message: format!("{dep}: no such file under repo root"),
                     });
                     ok = false;
-                } else if let Ok(src) = fs::read_to_string(&full_file)
-                    && !src.contains(needle)
-                {
-                    out.violations.push(CitationViolation {
-                        kind: CitationViolationKind::StampViolation,
-                        path: rel_path.clone(),
-                        location: loc.clone(),
-                        message: format!("{dep}: does not contain {needle:?}"),
-                    });
-                    ok = false;
+                } else {
+                    let missing = match fs::read_to_string(&full_file) {
+                        Ok(src) if src.contains(needle) => None,
+                        Ok(_) => Some(format!("{dep}: does not contain {needle:?}")),
+                        Err(err) => Some(format!("{dep}: cannot be read as UTF-8 text: {err}")),
+                    };
+                    if let Some(message) = missing {
+                        out.violations.push(CitationViolation {
+                            kind: CitationViolationKind::StampViolation,
+                            path: rel_path.clone(),
+                            location: loc.clone(),
+                            message,
+                        });
+                        ok = false;
+                    }
                 }
             }
         } else if tbl.contains_key("item") {
@@ -6284,6 +6289,9 @@ pub struct RulingSnapshotEntry {
     pub narrow_sha256: String,
     /// Narrow meaning-bearing BLAKE3 digest.
     pub narrow_blake3: String,
+    /// Direct `rests_on` ruling IDs, the edges [`detect_stale_evidence`] follows transitively.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rests_on: Vec<String>,
 }
 
 /// Serializable snapshot mapping every ruling ID in a catalogue to its full and narrow digests.
@@ -6306,6 +6314,7 @@ impl RulingDigestSnapshot {
                         full_sha256: digest.full_sha256.clone(),
                         narrow_sha256: digest.narrow_sha256.clone(),
                         narrow_blake3: digest.narrow_blake3.clone(),
+                        rests_on: entry.rests_on.clone(),
                     },
                 );
             }
@@ -6364,27 +6373,87 @@ pub struct ChangedRuling {
     pub current_narrow_blake3: Option<String>,
 }
 
+/// A ruling whose own digest is unchanged but that rests, through a `rests_on` chain, on a
+/// changed or removed ruling.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct DependentRuling {
+    /// Canonical full ruling ID of the dependent.
+    pub ruling_id: String,
+    /// The changed or removed ruling the chain reaches first (breadth-first, then ID order).
+    pub rests_on_changed: String,
+}
+
 /// Exact report of rulings whose meaning changed or were removed and every citing artefact
 /// requiring review.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaleEvidenceReport {
     /// Rulings whose narrow digest changed or that were removed, sorted by `ruling_id`.
     pub changed_rulings: Vec<ChangedRuling>,
-    /// Exact sorted, deduplicated list of citing artefacts that need review.
+    /// Rulings that rest transitively on a changed ruling, sorted by `ruling_id`.
+    #[serde(default)]
+    pub dependent_rulings: Vec<DependentRuling>,
+    /// Exact sorted, deduplicated list of citing artefacts that need review: the sites of every
+    /// changed ruling and of every dependent ruling.
     pub stale_sites: Vec<CitationSite>,
 }
 
 impl StaleEvidenceReport {
-    /// Returns `true` when zero citing artefacts are stale and zero rulings changed meaning.
+    /// Returns `true` when zero citing artefacts are stale and zero rulings changed meaning,
+    /// directly or through `rests_on`.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.changed_rulings.is_empty() && self.stale_sites.is_empty()
+        self.changed_rulings.is_empty()
+            && self.dependent_rulings.is_empty()
+            && self.stale_sites.is_empty()
     }
 }
 
+/// Rulings reached by following `rests_on` edges backwards from `changed`, with the changed
+/// ruling each was first reached from. The edges are the union of both snapshots, so a removed
+/// ruling's dependents are found through the previous snapshot.
+fn dependents_of_changed(
+    previous: &RulingDigestSnapshot,
+    current: &RulingDigestSnapshot,
+    changed: &BTreeSet<&str>,
+) -> Vec<DependentRuling> {
+    let mut rested_on_by: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for snapshot in [previous, current] {
+        for (id, entry) in &snapshot.rulings {
+            for base in &entry.rests_on {
+                rested_on_by
+                    .entry(base.as_str())
+                    .or_default()
+                    .insert(id.as_str());
+            }
+        }
+    }
+    let mut origin: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut queue: std::collections::VecDeque<(&str, &str)> =
+        changed.iter().map(|&id| (id, id)).collect();
+    while let Some((id, root)) = queue.pop_front() {
+        let Some(dependents) = rested_on_by.get(id) else {
+            continue;
+        };
+        for &dependent in dependents {
+            if changed.contains(dependent) || origin.contains_key(dependent) {
+                continue;
+            }
+            origin.insert(dependent, root);
+            queue.push_back((dependent, root));
+        }
+    }
+    origin
+        .into_iter()
+        .map(|(ruling_id, root)| DependentRuling {
+            ruling_id: ruling_id.to_owned(),
+            rests_on_changed: root.to_owned(),
+        })
+        .collect()
+}
+
 /// Compares `previous` and `current` [`RulingDigestSnapshot`]s against a [`CitationIndex`]
-/// without git trailers, returning every changed or removed ruling and the exact sorted list
-/// of citing artefacts requiring review.
+/// without git trailers, returning every changed or removed ruling, every ruling that rests on
+/// one through a `rests_on` chain, and the exact sorted list of citing artefacts requiring review.
 #[must_use]
 pub fn detect_stale_evidence(
     previous: &RulingDigestSnapshot,
@@ -6422,11 +6491,21 @@ pub fn detect_stale_evidence(
         }
     }
 
+    let changed_ids: BTreeSet<&str> = changed_rulings
+        .iter()
+        .map(|c: &ChangedRuling| c.ruling_id.as_str())
+        .collect();
+    let dependent_rulings = dependents_of_changed(previous, current, &changed_ids);
+    for dependent in &dependent_rulings {
+        stale_sites.extend(index.sites_for(&dependent.ruling_id).iter().cloned());
+    }
+
     changed_rulings.sort();
     stale_sites.sort();
     stale_sites.dedup();
     StaleEvidenceReport {
         changed_rulings,
+        dependent_rulings,
         stale_sites,
     }
 }
@@ -6935,7 +7014,7 @@ fn display_rel_path(path: &Path, root: Option<&Path>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Instant;
@@ -6944,8 +7023,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        CitationCheckInputs, CitationSiteKind, CitationViolationKind, RulingChangeKind,
-        RulingDigestSnapshot, RulingIndexError, RulingIndexOptions, SpecCompileTarget,
+        CitationCheckInputs, CitationIndex, CitationSite, CitationSiteKind, CitationViolationKind,
+        DependentRuling, RulingCatalogue, RulingChangeKind, RulingDigestSnapshot,
+        RulingIndexError, RulingIndexOptions, RulingSnapshotEntry, SpecCompileTarget,
         canonical_json_from_toml, check_citations, compute_ruling_digest,
         compute_ruling_digest_from_file, compute_ruling_digest_from_toml_str,
         detect_stale_evidence, load_and_validate_catalogue, sha256_hex,
@@ -7487,6 +7567,133 @@ source = "manual"
             .stale_sites
             .iter()
             .any(|s| s.kind == CitationSiteKind::DefaultRow));
+    }
+
+    fn chain_snapshot(base_narrow: &str) -> RulingDigestSnapshot {
+        let entry = |narrow: &str, rests: &[&str]| RulingSnapshotEntry {
+            full_sha256: "f".repeat(64),
+            narrow_sha256: narrow.to_owned(),
+            narrow_blake3: narrow.to_owned(),
+            rests_on: rests.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        RulingDigestSnapshot {
+            rulings: BTreeMap::from([
+                ("kk:t01-base".to_owned(), entry(base_narrow, &[])),
+                ("kk:t02-mid".to_owned(), entry("mid", &["kk:t01-base"])),
+                ("kk:t03-top".to_owned(), entry("top", &["kk:t02-mid"])),
+                ("kk:t04-apart".to_owned(), entry("apart", &[])),
+            ]),
+        }
+    }
+
+    fn chain_index() -> CitationIndex {
+        let mut index = CitationIndex::default();
+        for id in ["kk:t01-base", "kk:t03-top", "kk:t04-apart"] {
+            index.by_ruling.insert(
+                id.to_owned(),
+                vec![CitationSite {
+                    kind: CitationSiteKind::RuleSource,
+                    path: PathBuf::from("kore-main.k"),
+                    location: format!("cites {id}"),
+                    ruling_id: id.to_owned(),
+                    cited_token: id.to_owned(),
+                }],
+            );
+        }
+        index
+    }
+
+    #[test]
+    fn stale_evidence_follows_rests_on_transitively() {
+        let index = chain_index();
+        let report = detect_stale_evidence(&chain_snapshot("b1"), &chain_snapshot("b2"), &index);
+        let changed: Vec<&str> = report
+            .changed_rulings
+            .iter()
+            .map(|c| c.ruling_id.as_str())
+            .collect();
+        assert_eq!(changed, ["kk:t01-base"]);
+        assert_eq!(
+            report.dependent_rulings,
+            vec![
+                DependentRuling {
+                    ruling_id: "kk:t02-mid".to_owned(),
+                    rests_on_changed: "kk:t01-base".to_owned(),
+                },
+                DependentRuling {
+                    ruling_id: "kk:t03-top".to_owned(),
+                    rests_on_changed: "kk:t01-base".to_owned(),
+                },
+            ]
+        );
+        let cited: BTreeSet<&str> = report
+            .stale_sites
+            .iter()
+            .map(|s| s.ruling_id.as_str())
+            .collect();
+        assert_eq!(cited, BTreeSet::from(["kk:t01-base", "kk:t03-top"]));
+        assert!(!report.is_clean());
+
+        assert!(detect_stale_evidence(&chain_snapshot("b1"), &chain_snapshot("b1"), &index).is_clean());
+
+        let mut removed = chain_snapshot("b1");
+        removed.rulings.remove("kk:t01-base");
+        let after_removal = detect_stale_evidence(&chain_snapshot("b1"), &removed, &index);
+        assert_eq!(after_removal.changed_rulings[0].change, RulingChangeKind::Removed);
+        assert_eq!(after_removal.dependent_rulings.len(), 2);
+    }
+
+    #[test]
+    fn snapshot_without_rests_on_still_deserializes() {
+        let json = r#"{"rulings":{"kk:t01-base":{"full_sha256":"a","narrow_sha256":"b","narrow_blake3":"c"}}}"#;
+        let snapshot = RulingDigestSnapshot::from_json_str(json).expect("v1 snapshot parses");
+        assert!(snapshot.rulings["kk:t01-base"].rests_on.is_empty());
+    }
+
+    #[test]
+    fn rust_stamp_with_unreadable_dependent_is_a_violation() {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("binary.rs"), [0xff_u8, 0xfe, 0x00]).expect("write non-UTF-8 file");
+        write_file(&root.join("text.rs"), "fn wanted_item() {}\n");
+        let narrow = "0".repeat(64);
+        let row = |dependent: &str| {
+            format!(
+                "[[stamp]]\nentry = \"kk:t01-x\"\nnarrow = \"{narrow}\"\nkind = \"rust\"\ndependent = \"{dependent}\"\nitem = \"wanted_item\"\nencodes = \"e\"\n\n"
+            )
+        };
+        write_file(
+            &root.join("STAMPS.toml"),
+            &format!("{}{}", row("binary.rs"), row("text.rs")),
+        );
+        let opts = RulingIndexOptions {
+            citation_prefix: "kk:".to_owned(),
+            repo_root: Some(root.to_path_buf()),
+            ..RulingIndexOptions::default()
+        };
+        let report = verify_stamps_against_catalogue(
+            &root.join("STAMPS.toml"),
+            &RulingCatalogue::default(),
+            &opts,
+            None,
+            None,
+        )
+        .expect("stamps parse");
+        let messages: Vec<&str> = report
+            .violations
+            .iter()
+            .map(|v| v.message.as_str())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.starts_with("binary.rs: cannot be read")),
+            "{messages:?}"
+        );
+        assert!(
+            !messages.iter().any(|m| m.starts_with("text.rs:")),
+            "{messages:?}"
+        );
     }
 
     #[test]

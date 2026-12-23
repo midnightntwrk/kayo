@@ -5,6 +5,7 @@ public import IrSpec.EvalFullCanon
 public import IrSpec.Types
 public import IrSpec.CoreAst
 public import IrSpec.EvalCore
+public import IrSpec.Limits
 
 public section
 set_option autoImplicit false
@@ -74,7 +75,7 @@ abbrev __kayo_req_run_machine_loop {ε : Type} (m : CoreMachine) (fuel : Int) (t
     | .ret_run_machine_loop v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_run_machine_loop (m : CoreMachine) (fuel : Int) (trace : (List CoreStep)) (cur : CoreStep) (w : World) : KayoBody kayo_run_machine_loopIn kayo_run_machine_loopOut Empty (Except String (List CoreStep)) :=
-  (if (decide (fuel <= (0 : Int))) then (pure (Except.error "machine-step-limit")) else (do let __k_if_0 ← (KayoLift.kLift (__kayo_fn_is_terminal_state m (cur).cur_state)); if __k_if_0 then (pure (Except.ok trace)) else (do let __k_scrut_1 ← (KayoBody.lift (__kayo_fn_try_auto_rules m (m).rules cur w)); (match __k_scrut_1 with | (FireOutcome.NotEnabled ) => (pure (Except.ok trace)) | (FireOutcome.Refused code) => (pure (Except.error code)) | (FireOutcome.Fired nxt) => (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kSub fuel (1 : Int))); (__kayo_req_run_machine_loop m __k_arg_2 (trace ++ [nxt]) nxt w))))))
+  (do let __k_if_0 ← (KayoLift.kLift (__kayo_fn_is_terminal_state m (cur).cur_state)); if __k_if_0 then (pure (Except.ok trace)) else (do let __k_scrut_1 ← (KayoBody.lift (__kayo_fn_try_auto_rules m (m).rules cur w)); (match __k_scrut_1 with | (FireOutcome.NotEnabled ) => (pure (Except.ok trace)) | (FireOutcome.Refused code) => (pure (Except.error code)) | (FireOutcome.Fired nxt) => (if (decide (fuel <= (0 : Int))) then (pure (Except.error (__kayo_fn_incomplete_fuel_exhausted ))) else (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kSub fuel (1 : Int))); (__kayo_req_run_machine_loop m __k_arg_2 (trace ++ [nxt]) nxt w))))))
 def kayo_run_machine_loop_body : kayo_run_machine_loopIn → KayoBody kayo_run_machine_loopIn kayo_run_machine_loopOut Empty kayo_run_machine_loopOut
   | .call_run_machine_loop m fuel trace cur w => do let v ← __kayo_body_run_machine_loop m fuel trace cur w; pure (.ret_run_machine_loop v)
 def kayo_run_machine_loop_step (r : kayo_run_machine_loopIn → Outcome kayo_run_machine_loopOut) (s : kayo_run_machine_loopIn) := (kayo_run_machine_loop_body s).run r
@@ -88,6 +89,6 @@ abbrev __kayo_worker_run_machine_loop := @__kayo_fn_run_machine_loop_fuel
 def __kayo_fn_run_machine_loop (m : CoreMachine) (fuel : Int) (trace : (List CoreStep)) (cur : CoreStep) (w : World) : Outcome (Except String (List CoreStep)) := __kayo_fn_run_machine_loop_fuel defaultFuel m fuel trace cur w
 end
 @[expose] def __kayo_fn_run_core_machine (m : CoreMachine) (init_tapes : (KayoMap String CoreVal)) (w : World) : Outcome (Except String (List CoreStep)) :=
-  ((do let __k_lv_1 ← (do let __k_sf_0 ← (KayoLift.kLift (__kayo_fn_init_state m)); pure ({ machine_name := (m).name, tape_vals := init_tapes, cur_state := __k_sf_0, event := Option.none } : CoreStep)); (let s0 := __k_lv_1; (KayoBody.lift (__kayo_fn_run_machine_loop_fuel irMachineDispatcherFuel m (10000 : Int) [s0] s0 w)))) : KayoBody Unit Unit Empty (Except String (List CoreStep))).run (fun _ => .timeout)
+  ((do let __k_lv_1 ← (do let __k_sf_0 ← (KayoLift.kLift (__kayo_fn_init_state m)); pure ({ machine_name := (m).name, tape_vals := init_tapes, cur_state := __k_sf_0, event := Option.none } : CoreStep)); (let s0 := __k_lv_1; (KayoBody.lift (__kayo_fn_run_machine_loop_fuel irMachineDispatcherFuel m (__kayo_fn_machine_steps_limit ) [s0] s0 w)))) : KayoBody Unit Unit Empty (Except String (List CoreStep))).run (fun _ => .timeout)
 
 end KayoSpec.IrSpec

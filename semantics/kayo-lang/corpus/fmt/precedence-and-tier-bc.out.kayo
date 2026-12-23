@@ -108,7 +108,7 @@ grammar TagG: TagLex <-> TagNode {
     }
 
     TagRest(n: U64) -> TagNode {
-        a:Id b:Id <-> TagNode::Pair(a, b) where { requires n > 0; };
+        a:Id b:Id <-> TagNode::Pair(a, b) where { let ok: Bool = n > 0; requires ok; };
     }
 }
 

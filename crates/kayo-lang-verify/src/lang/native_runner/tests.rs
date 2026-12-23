@@ -439,7 +439,7 @@ fn nested_trace_input_rule_preserves_enclosing_run_handled_rule_windows() {
                         spec::M2Tapes { y: std::sync::Arc::new(spec::KayoInt::from(5i128)) },
                         h.clone(),
                     )
-                    .go()
+                    .__kayo_rule_go()
                     .unwrap();
                     let d = (*m2.steps().last().unwrap().tapes.y).clone();
                     spec::__kayo_input_M1_step(t, st, d, h)
@@ -817,9 +817,8 @@ fn native_call_fuel_stops_before_lazy_initializer_and_resets_per_case() {
         test fresh { run(1) }";
     let core = elaborate_spec(src).expect("binary recursion");
     let rows = native_parity(&core);
-    let exhausted = CanonicalOutcome::Refused {
-        phase: RefusalPhase::Runtime,
-        code: "call-fuel-exhausted".into(),
+    let exhausted = CanonicalOutcome::Incomplete {
+        reason: "call-fuel-exhausted".into(),
     };
     assert_eq!(rows[0].0, exhausted);
     assert!(!rows[0].1.fn_hits.contains_key("initialize"));

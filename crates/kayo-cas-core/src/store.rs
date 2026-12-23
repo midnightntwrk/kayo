@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::fs::{Durability, ReplaceSpec, TempPlacement, decode_bounded};
 use crate::{
     ArtifactCache, ArtifactKind, CAS_BLOB_SCHEMA_VERSION, CAS_REF_SCHEMA_VERSION, CacheBlob,
     CacheError, CacheKey, CacheLeaseGuard, ContentDigest, compute_blob_digest_with_refs,
@@ -35,9 +36,14 @@ const REFS_DIR_NAME: &str = "refs";
 const GC_ROOTS_DIR_NAME: &str = "gcroots";
 const LEASES_DIR_NAME: &str = "leases";
 const CORRUPT_DIR_NAME: &str = "corrupt";
+const TMP_DIR_NAME: &str = "tmp";
 const QUARANTINE_EXTENSION: &str = "quarantined";
 const STALE_CORRUPT_LEASE_SECS: u64 = 24 * 60 * 60;
+const ORPHAN_TEMP_AGE_SECS: u64 = 60 * 60;
 const ZSTD_COMPRESSION_LEVEL: i32 = 1;
+
+/// Upper bound on the decoded size of one stored blob envelope (1 GiB).
+pub const MAX_DECODED_BLOB_BYTES: usize = 1 << 30;
 
 /// Errors returned by [`CasStore`].
 #[derive(Debug, Error)]
@@ -112,14 +118,6 @@ fn decode_hex_nibble(byte: u8) -> Result<u8, StoreError> {
             "invalid hex character byte 0x{byte:02x} in digest"
         ))),
     }
-}
-
-fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    crate::atomic_replace(dest, bytes).map_err(StoreError::Io)
-}
-
-fn atomic_write_cached(dest: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    crate::atomic_replace_cached(dest, bytes).map_err(StoreError::Io)
 }
 
 #[derive(Debug)]
@@ -402,6 +400,58 @@ impl CasStore {
         self.root.join(LOCK_FILE_NAME)
     }
 
+    /// Returns the directory holding in-flight temporary files (`tmp/`); garbage collection
+    /// sweeps entries older than one hour.
+    #[must_use]
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.root.join(TMP_DIR_NAME)
+    }
+
+    fn write_file(
+        &self,
+        dest: &Path,
+        bytes: &[u8],
+        durability: Durability,
+    ) -> Result<(), StoreError> {
+        let tmp = self.tmp_dir();
+        let spec = ReplaceSpec::new(dest)
+            .with_durability(durability)
+            .with_temp(TempPlacement::Dir(&tmp));
+        crate::fs::atomic_replace(spec, bytes)
+            .map(drop)
+            .map_err(StoreError::Io)
+    }
+
+    /// Removes regular files under `tmp/` older than [`ORPHAN_TEMP_AGE_SECS`]. Called under the
+    /// exclusive lock, where no store writer is active.
+    fn sweep_orphan_temps_unlocked(&self) -> Result<u64, StoreError> {
+        let entries = match fs::read_dir(self.tmp_dir()) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(StoreError::Io(err)),
+        };
+        let now = unix_now_secs();
+        let mut removed = 0_u64;
+        for entry in entries {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |dur| dur.as_secs());
+            if now.saturating_sub(mtime) >= ORPHAN_TEMP_AGE_SECS
+                && remove_file_if_present(&entry.path())?
+            {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Returns the sharded filesystem path (`blobs/<2-hex>/<64-hex>.zst`) for `digest`.
     #[must_use]
     pub fn blob_path(&self, digest: &ContentDigest) -> PathBuf {
@@ -464,7 +514,7 @@ impl CasStore {
             owner: owner.to_owned(),
         };
         let bytes = encode_signed_record(&record)?;
-        self.with_shared_lock(|| atomic_write(&path, &bytes))?;
+        self.with_shared_lock(|| self.write_file(&path, &bytes, Durability::Durable))?;
         Ok(CasLease { path })
     }
 
@@ -628,7 +678,7 @@ impl CasStore {
             updated_unix_secs: unix_now_secs(),
         };
         let bytes = encode_signed_record(&record)?;
-        self.with_shared_lock(|| atomic_write_cached(&path, &bytes))
+        self.with_shared_lock(|| self.write_file(&path, &bytes, Durability::Cached))
     }
 
     /// Stores a batch of `(key, target)` entries in named ref table `namespace` under one lock.
@@ -654,7 +704,7 @@ impl CasStore {
                         updated_unix_secs: now,
                     };
                     let bytes = encode_signed_record(&record)?;
-                    atomic_write_cached(&path, &bytes)?;
+                    self.write_file(&path, &bytes, Durability::Cached)?;
                 }
                 Ok::<(), StoreError>(())
             });
@@ -838,7 +888,7 @@ impl CasStore {
                 updated_unix_secs: unix_now_secs(),
             };
             let bytes = encode_signed_record(&record)?;
-            atomic_write_cached(&path, &bytes)?;
+            self.write_file(&path, &bytes, Durability::Cached)?;
             Ok(digest)
         })
     }
@@ -894,7 +944,7 @@ impl CasStore {
             updated_unix_secs: unix_now_secs(),
         };
         let bytes = encode_signed_record(&record)?;
-        self.with_shared_lock(|| atomic_write(&path, &bytes))
+        self.with_shared_lock(|| self.write_file(&path, &bytes, Durability::Durable))
     }
 
     /// Removes a previously registered GC root pin, returning whether it existed.
@@ -1164,6 +1214,9 @@ impl CasStore {
             } else {
                 None
             };
+            if !options.dry_run {
+                self.sweep_orphan_temps_unlocked()?;
+            }
 
             let blobs = self.scan_blobs_unlocked(options.dry_run, &mut quarantined)?;
             let total_before = u64::try_from(blobs.len()).unwrap_or(u64::MAX);
@@ -1274,7 +1327,7 @@ impl CasStore {
         let encoded = postcard::to_allocvec(&envelope)
             .map_err(|err| StoreError::Serialization(format!("blob postcard encode: {err}")))?;
         let compressed = zstd::encode_all(encoded.as_slice(), ZSTD_COMPRESSION_LEVEL)?;
-        atomic_write_cached(&blob_path, &compressed)?;
+        self.write_file(&blob_path, &compressed, Durability::Cached)?;
         Ok(digest)
     }
 
@@ -1353,11 +1406,12 @@ impl CasStore {
             Err(err) => return Err(StoreError::Io(err)),
         };
 
-        let decoded_bytes = zstd::decode_all(compressed.as_slice()).map_err(|err| {
-            StoreError::Integrity(format!(
-                "zstd decompression failed for blob {digest}: {err}"
-            ))
-        })?;
+        let decoded_bytes =
+            decode_bounded(&compressed, MAX_DECODED_BLOB_BYTES).map_err(|err| {
+                StoreError::Integrity(format!(
+                    "zstd decompression failed for blob {digest}: {err}"
+                ))
+            })?;
         let envelope: BlobEnvelope = postcard::from_bytes(&decoded_bytes).map_err(|err| {
             StoreError::Integrity(format!("postcard decode failed for blob {digest}: {err}"))
         })?;
@@ -2211,6 +2265,37 @@ mod tests {
             None
         );
         assert_eq!(quarantined(&store), 1);
+    }
+
+    #[test]
+    fn writes_stage_in_tmp_and_gc_sweeps_only_old_orphans() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let digest = store
+            .put_blob(ArtifactKind::OutcomeRecord, b"staged")
+            .expect("put blob");
+        let tmp = store.tmp_dir();
+        assert!(tmp.is_dir(), "blob writes stage temporaries in tmp/");
+        assert_eq!(fs::read_dir(&tmp).expect("read tmp").count(), 0);
+
+        let old = tmp.join(".orphan.kayo-tmp.old");
+        let fresh = tmp.join(".orphan.kayo-tmp.fresh");
+        fs::write(&old, b"o").expect("plant old orphan");
+        fs::write(&fresh, b"f").expect("plant fresh orphan");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&old)
+            .expect("open old orphan")
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000))
+            .expect("age old orphan");
+
+        let roots = [ActiveKeySource::Digests(BTreeSet::from([digest]))];
+        store.gc_with_options(&roots, true).expect("dry-run gc");
+        assert!(old.exists(), "dry run never deletes");
+        store.gc(&roots).expect("gc");
+        assert!(!old.exists(), "orphan older than an hour is swept");
+        assert!(fresh.exists(), "recent temporaries are kept");
+        assert!(store.get_blob(&digest).expect("read").is_some());
     }
 
     fn hex_toolchain() -> ToolchainId {

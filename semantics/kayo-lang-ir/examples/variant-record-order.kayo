@@ -1,0 +1,12 @@
+struct Tag { n: Int }
+enum Other { Point { a: Int, z: Int } }
+enum Shape { Dot, Line { a: Int, z: Int }, Point { z: Int, a: Int } }
+test variant_record_order {
+    let p = Shape::Point { z: 1, a: 9 };
+    let q = Shape::Point { z: 2, a: 3 };
+    let l = Shape::Line { a: 1, z: 9 };
+    let m = Shape::Line { a: 2, z: 3 };
+    let shapes = Set::insert(Set::insert(Set::insert(Set::insert(Set::empty(), q), p), m), l);
+    let others = Set::insert(Set::insert(Set::empty(), Other::Point { a: 2, z: 3 }), Other::Point { a: 1, z: 9 });
+    (shapes, others)
+}

@@ -9,10 +9,10 @@
 
 import ast::{KProgram};
 import syntax::{KayoLang};
-import helpers::{KVal, KWidth, format_val};
+import helpers::{KVal, KWidth, empty_decl_order, format_val};
 import check::{check_program, check_program_typed, check_module_imports};
 import eval_base::{checked_int, euclid_mod, clamp_int, eval_fixed_width_qual};
-import eval::{eval_program_ast};
+import eval::{eval_program_ast_ord};
 import lower_to_core::{lower_program_to_core_dump};
 
 pub fn parse_kayo_ok(src: Str) -> Bool {
@@ -37,8 +37,8 @@ pub fn eval_kayo_source(src: Str) -> Result<Str, Str> {
         Option::None => Result::Err("parse-error"),
         Option::Some(prog) => {
             let checked = check_program(prog)?;
-            let val = eval_program_ast(checked)?;
-            Result::Ok(format_val(val))
+            let (val, ord) = eval_program_ast_ord(checked)?;
+            Result::Ok(format_val(ord, val))
         },
     }
 }
@@ -71,7 +71,7 @@ fn probe_arg(w: KWidth, n: Int) -> KVal {
 pub fn eval_fixed_width_probe(w: Str, op: Str, args: List<Int>) -> Str {
     let kw = probe_width(w);
     match eval_fixed_width_qual(kw, op, List::map(args, |n| probe_arg(kw, n))) {
-        Option::Some(Result::Ok(v)) => format_val(v),
+        Option::Some(Result::Ok(v)) => format_val(empty_decl_order(), v),
         Option::Some(Result::Err(code)) => "refused:" ++ code,
         Option::None => "unsupported",
     }

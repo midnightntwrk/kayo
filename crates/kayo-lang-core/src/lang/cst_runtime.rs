@@ -12,7 +12,7 @@
 //! - Structural `is_recursive_list` & `default_sep` on [`GrammarProdMeta`], and
 //! - FIRST-set `sync_terms` for declaration-level resilient recovery fallback.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -378,6 +378,13 @@ pub(crate) struct CompiledGrammarRuntime {
     pub(crate) lex_classes: Vec<LexClassTable>,
     pub(crate) tok_dfas: Vec<CompiledTokDfa>,
     pub(crate) lex_class: Vec<u32>,
+    /// Per state `f`: interned class of every terminal valid in any state that can precede `f`
+    /// in a non-consuming reduce chain (`Pred*(f)`, including `f`), indexing `lex_classes`.
+    pub(crate) chain_class: Vec<u32>,
+    /// Per state: `chain_class[f] != lex_class[f]`.
+    pub(crate) chain_widens: Vec<bool>,
+    /// Interned class of every non-empty literal and every lexical token in the grammar.
+    pub(crate) universal_class: u32,
     pub(crate) has_implicit_ws_skip: bool,
     pub(crate) has_ws_skip: bool,
     pub(crate) ws_skips: Vec<FastDfa>,
@@ -429,8 +436,13 @@ impl CompiledGrammarRuntime {
         let (has_implicit_ws_skip, has_ws_skip, ws_skips, comment_skips, comment_start_bytes) =
             build_skip_classifiers(g);
         let tok_dfas = build_active_tok_dfas(g, &table);
-        let (lex_classes, lex_class) =
-            build_per_state_lex_tables(&table, &tok_dfas, num_states);
+        let LexTables {
+            lex_classes,
+            lex_class,
+            chain_class,
+            chain_widens,
+            universal_class,
+        } = build_per_state_lex_tables(&table, &tok_dfas, num_states, None);
         let token_val_kinds = build_token_val_kinds(g, &table);
         let prod_meta = Arc::new(build_prod_meta(g, &table));
         let merge_hazards = build_merge_hazards(g, &table);
@@ -466,6 +478,9 @@ impl CompiledGrammarRuntime {
             lex_classes,
             tok_dfas,
             lex_class,
+            chain_class,
+            chain_widens,
+            universal_class,
             has_implicit_ws_skip,
             has_ws_skip,
             ws_skips,
@@ -490,13 +505,18 @@ impl CompiledGrammarRuntime {
 
     /// Reconstructs a [`CompiledGrammarRuntime`] directly from precompiled AOT static parts
     /// (zero elaboration and zero LALR(1) table construction at startup — `FMT-21`).
+    ///
+    /// `chain_terms` carries the serialized per-state chain terminal sets (`KLT4`); `None`
+    /// (`KLT3`) recomputes them from `table` with [`build_chain_class_terms`].
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "rebuilds dense LR runtime tables and caches from static KLT4 parts")]
     pub(crate) fn from_static_parts(
         table: Arc<LrTable>,
         skip_dfas: Vec<(TokenDfa, String, String, bool)>,
         active_tok_dfas: Vec<(u16, TokenDfa)>,
         prod_meta: Vec<GrammarProdMeta>,
         merge_hazards: BTreeSet<String>,
+        chain_terms: Option<Vec<Vec<u16>>>,
     ) -> Arc<Self> {
         let num_states = table.actions.len();
         let num_terms = table.cfg.terms.len();
@@ -546,8 +566,13 @@ impl CompiledGrammarRuntime {
                 dfa: FastDfa::from_token_dfa(&dfa),
             })
             .collect();
-        let (lex_classes, lex_class) =
-            build_per_state_lex_tables(&table, &tok_dfas, num_states);
+        let LexTables {
+            lex_classes,
+            lex_class,
+            chain_class,
+            chain_widens,
+            universal_class,
+        } = build_per_state_lex_tables(&table, &tok_dfas, num_states, chain_terms);
         let token_val_kinds = table
             .cfg
             .terms
@@ -580,6 +605,9 @@ impl CompiledGrammarRuntime {
             lex_classes,
             tok_dfas,
             lex_class,
+            chain_class,
+            chain_widens,
+            universal_class,
             has_implicit_ws_skip,
             has_ws_skip,
             ws_skips,
@@ -859,7 +887,38 @@ impl CompiledGrammarRuntime {
                 }
             }
         }
+
+        // 4. Context-free maximal munch over every literal and token of the grammar: any
+        //    candidate that extends `prev` into `next` (including partial overlaps such as `<` +
+        //    `=>=` scanning `<=>`) is a merge. Only the length is compared, so a keyword/`Ident`
+        //    tie at `prev`'s own extent is not a merge.
+        if check_hazard || check_tok {
+            return self.universal_scan_extends(prev, next, next2);
+        }
         false
+    }
+
+    /// Returns `true` when scanning `prev ++ next (++ next2)` in [`Self::universal_class`] yields
+    /// a token whose extent differs from `prev.len()`.
+    fn universal_scan_extends(&self, prev: &str, next: &str, next2: Option<&str>) -> bool {
+        let third = next2.filter(|s| !s.is_empty()).unwrap_or("");
+        let total = prev.len() + next.len() + third.len();
+        let mut stack = [0u8; 96];
+        let joined_owned: String;
+        let joined: &str = if total <= stack.len() {
+            stack[..prev.len()].copy_from_slice(prev.as_bytes());
+            stack[prev.len()..prev.len() + next.len()].copy_from_slice(next.as_bytes());
+            stack[prev.len() + next.len()..total].copy_from_slice(third.as_bytes());
+            let Ok(s) = std::str::from_utf8(&stack[..total]) else {
+                return true;
+            };
+            s
+        } else {
+            joined_owned = format!("{prev}{next}{third}");
+            joined_owned.as_str()
+        };
+        self.scan_token_in_class(self.universal_class, joined, 0)
+            .is_some_and(|(_, end)| end != prev.len())
     }
 
     /// Returns `true` when gluing `p_bytes ++ n_bytes` (and optionally `++ third`) makes a
@@ -891,23 +950,28 @@ impl CompiledGrammarRuntime {
         opens(&buf[..total2]) || (third.is_some() && opens(&buf[..total3]))
     }
 
-    /// Exact LR-state-aware maximal-munch merge oracle.
+    /// Exact chain-aware maximal-munch merge oracle (`FMT-32`).
     ///
-    /// `prev` was lexed as terminal `prev_tid` while LR state `prev_state` was on top of the parse
-    /// stack. Gluing `prev ++ next (++ next2)` merges iff:
+    /// `prev` was shifted as terminal `prev_tid` in LR state `prev_state`, but before the shift it
+    /// may have been scanned in any state of its non-consuming reduce chain. Gluing
+    /// `prev ++ next (++ next2)` merges iff:
     /// - the two boundary characters are both word characters, or
     /// - a `#[skip]` comment opens at `prev`'s first byte, or
-    /// - the per-state context-aware scanner no longer returns exactly `(prev_tid, prev.len())`
+    /// - scanning in `chain_class[prev_state]` no longer returns exactly `(prev_tid, prev.len())`
     ///   at `prev`'s first byte.
     ///
+    /// `chain_class[prev_state]` is a superset of the class of every state on any chain ending in
+    /// `prev_state`, and the scanner's tie-break order is a fixed total order, so a `false` result
+    /// means every chain state re-lexes the glued output identically.
+    ///
     /// The result depends only on `(prev_state, prev_tid, prev, next, next2)` and never on the
-    /// input spacing, so `List<Option<Int> >` and `List<Option<Int>>` decide identically, and a
-    /// tuple index `t.0.1` whose `0` is lexed in a state without float literals stays glued.
+    /// input spacing, so `List<Option<Int> >` and `List<Option<Int>>` decide identically.
     ///
     /// Falls back to the state-independent [`Self::tokens_merge_under_lexer`] when the state is
-    /// unknown ([`ARENA_NO_LR_STATE`]) or `prev` has no real terminal.
+    /// unknown ([`ARENA_NO_LR_STATE`], including lex-switched tokens) or `prev` has no real
+    /// terminal.
     #[must_use]
-    pub(crate) fn tokens_merge_in_state(
+    pub(crate) fn tokens_merge_in_chain(
         &self,
         prev_state: u16,
         prev_tid: u16,
@@ -916,11 +980,21 @@ impl CompiledGrammarRuntime {
         next2: Option<&str>,
     ) -> bool {
         let state = usize::from(prev_state);
-        if prev_state == ARENA_NO_LR_STATE
-            || prev_tid == u16::MAX
-            || state >= self.lex_class.len()
-            || usize::from(prev_tid) >= self.num_terms
-        {
+        if prev_state == ARENA_NO_LR_STATE || state >= self.chain_class.len() {
+            return self.tokens_merge_under_lexer(prev, next, next2);
+        }
+        self.tokens_merge_in_class(self.chain_class[state], prev_tid, prev, next, next2)
+    }
+
+    fn tokens_merge_in_class(
+        &self,
+        class: u32,
+        prev_tid: u16,
+        prev: &str,
+        next: &str,
+        next2: Option<&str>,
+    ) -> bool {
+        if prev_tid == u16::MAX || usize::from(prev_tid) >= self.num_terms {
             return self.tokens_merge_under_lexer(prev, next, next2);
         }
         let (Some(pc), Some(nc)) = (prev.chars().last(), next.chars().next()) else {
@@ -954,7 +1028,7 @@ impl CompiledGrammarRuntime {
             joined_owned = format!("{prev}{next}{}", third.unwrap_or(""));
             joined_owned.as_str()
         };
-        self.scan_token_at(state, joined, 0) != Some((usize::from(prev_tid), prev.len()))
+        self.scan_token_in_class(class, joined, 0) != Some((usize::from(prev_tid), prev.len()))
     }
 
     /// Returns the resolved precedence/associativity conflict key triggered by `(state, tid)`, if any.
@@ -1072,13 +1146,25 @@ impl CompiledGrammarRuntime {
         src: &str,
         tok_start: usize,
     ) -> Option<(usize, usize)> {
+        self.scan_token_in_class(self.lex_class[state], src, tok_start)
+    }
+
+    /// Scans the next token at `tok_start` in interned lex class `class` (an index into
+    /// `lex_classes`, such as `lex_class[s]`, `chain_class[s]`, or `universal_class`).
+    #[inline]
+    pub(crate) fn scan_token_in_class(
+        &self,
+        class: u32,
+        src: &str,
+        tok_start: usize,
+    ) -> Option<(usize, usize)> {
         if tok_start >= src.len() {
             return Some((0usize, tok_start));
         }
         let rest_bytes = &src.as_bytes()[tok_start..];
         let first = rest_bytes[0];
 
-        let cls_tbl = &self.lex_classes[self.lex_class[state] as usize];
+        let cls_tbl = &self.lex_classes[class as usize];
 
         // 1. Longest valid active literal starting with `first` (`O(1)` first-byte bucket!).
         let mut best_lit: Option<(usize, usize)> = None;
@@ -2093,114 +2179,266 @@ fn build_active_tok_dfas(g: &CoreGrammar, table: &LrTable) -> Vec<CompiledTokDfa
     out
 }
 
-fn build_per_state_lex_tables(
-    table: &LrTable,
-    tok_dfas: &[CompiledTokDfa],
-    num_states: usize,
-) -> (Vec<LexClassTable>, Vec<u32>) {
-    let mut lex_classes: Vec<LexClassTable> = Vec::new();
-    let mut lex_class = Vec::with_capacity(num_states);
-    let mut class_map: BTreeMap<(Vec<u16>, Vec<u16>), u32> = BTreeMap::new();
+/// Interned per-state, per-chain, and universal lexing classes of one runtime.
+struct LexTables {
+    lex_classes: Vec<LexClassTable>,
+    lex_class: Vec<u32>,
+    chain_class: Vec<u32>,
+    chain_widens: Vec<bool>,
+    universal_class: u32,
+}
 
-    for row in &table.actions {
+/// Computes, for every LR state `f`, the sorted terminal IDs valid in any state of `Pred*(f)`:
+/// the states that can be on top of the stack while the lookahead that is eventually shifted
+/// in `f` is scanned (`FMT-32`).
+///
+/// An edge `p -> f` exists when some state `q` has `goto(q, A) = f` and walking a production
+/// `A -> α` from `q` through the action/goto tables reaches `p` with `Reduce(A -> α)` in
+/// `actions[p]`. The union is a monotone fixpoint, so reduce cycles terminate.
+#[must_use]
+pub(crate) fn build_chain_class_terms(table: &LrTable) -> Vec<Vec<u16>> {
+    let n = table.actions.len();
+    let num_terms = table.cfg.terms.len();
+    let words = num_terms.div_ceil(64).max(1);
+    let mut prods_by_lhs: Vec<Vec<usize>> = vec![Vec::new(); table.cfg.nonterms.len()];
+    for (pi, p) in table.cfg.prods.iter().enumerate() {
+        if let Some(v) = prods_by_lhs.get_mut(p.lhs) {
+            v.push(pi);
+        }
+    }
+    let walk = |q: usize, rhs: &[CfgSym]| -> Option<usize> {
+        let mut cur = q;
+        for sym in rhs {
+            cur = match *sym {
+                CfgSym::Term(t) => match table.actions.get(cur)?.get(&t)? {
+                    LrAction::Shift(ns) => *ns,
+                    _ => return None,
+                },
+                CfgSym::NonTerm(nt) => *table.gotos.get(cur)?.get(&nt)?,
+            };
+        }
+        Some(cur)
+    };
+    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (q, row) in table.gotos.iter().enumerate() {
+        for (&nt, &f) in row {
+            if f >= n {
+                continue;
+            }
+            for &pi in prods_by_lhs.get(nt).map_or(&[][..], Vec::as_slice) {
+                let Some(p) = walk(q, &table.cfg.prods[pi].rhs) else {
+                    continue;
+                };
+                if p < n
+                    && table.actions[p].values().any(|a| *a == LrAction::Reduce(pi))
+                    && !succ[p].contains(&f)
+                {
+                    succ[p].push(f);
+                }
+            }
+        }
+    }
+    let mut sets: Vec<Vec<u64>> = table
+        .actions
+        .iter()
+        .map(|row| {
+            let mut bits = vec![0u64; words];
+            for &tid in row.keys() {
+                if tid < num_terms {
+                    bits[tid / 64] |= 1u64 << (tid % 64);
+                }
+            }
+            bits
+        })
+        .collect();
+    let mut work: VecDeque<usize> = (0..n).collect();
+    let mut queued = vec![true; n];
+    while let Some(p) = work.pop_front() {
+        queued[p] = false;
+        for &f in &succ[p] {
+            if f == p {
+                continue;
+            }
+            let mut changed = false;
+            for w in 0..words {
+                let merged = sets[f][w] | sets[p][w];
+                if merged != sets[f][w] {
+                    sets[f][w] = merged;
+                    changed = true;
+                }
+            }
+            if changed && !queued[f] {
+                queued[f] = true;
+                work.push_back(f);
+            }
+        }
+    }
+    sets.into_iter()
+        .map(|bits| {
+            (0..num_terms)
+                .filter(|&t| bits[t / 64] & (1u64 << (t % 64)) != 0)
+                .map(|t| u16::try_from(t).unwrap_or(u16::MAX))
+                .collect()
+        })
+        .collect()
+}
+
+/// Deduplicating builder of [`LexClassTable`]s keyed by `(literal tids, tok_dfa indices)`.
+struct LexClassInterner<'a> {
+    table: &'a LrTable,
+    tok_dfas: &'a [CompiledTokDfa],
+    classes: Vec<LexClassTable>,
+    map: BTreeMap<(Vec<u16>, Vec<u16>), u32>,
+}
+
+impl LexClassInterner<'_> {
+    /// Interns the class of the terminals `term_ids` (ascending; `Eof` and empty literals are
+    /// ignored).
+    fn intern(&mut self, term_ids: impl IntoIterator<Item = usize>) -> u32 {
+        let mut present = vec![false; self.table.cfg.terms.len()];
         let mut lit_ids = Vec::new();
-        for &tid in row.keys() {
-            if let CfgTerm::Lit(lit) = &table.cfg.terms[tid]
+        for tid in term_ids {
+            if tid >= present.len() {
+                continue;
+            }
+            present[tid] = true;
+            if let CfgTerm::Lit(lit) = &self.table.cfg.terms[tid]
                 && !lit.is_empty()
             {
                 lit_ids.push(u16::try_from(tid).unwrap_or(0));
             }
         }
         let mut toks = Vec::new();
-        for (idx, td) in tok_dfas.iter().enumerate() {
-            if row.contains_key(&usize::from(td.tid)) {
+        for (idx, td) in self.tok_dfas.iter().enumerate() {
+            if present.get(usize::from(td.tid)).copied().unwrap_or(false) {
                 toks.push(u16::try_from(idx).unwrap_or(0));
             }
         }
-
         let key = (lit_ids, toks);
-        if let Some(&existing) = class_map.get(&key) {
-            lex_class.push(existing);
-            continue;
+        if let Some(&existing) = self.map.get(&key) {
+            return existing;
         }
-        let cls_id = u32::try_from(lex_classes.len()).unwrap_or(0);
+        let cls_id = u32::try_from(self.classes.len()).unwrap_or(0);
+        self.classes.push(build_lex_class_table(self.table, self.tok_dfas, &key));
+        self.map.insert(key, cls_id);
+        cls_id
+    }
+}
 
-        let mut raw_lits: Vec<(u8, InlineLit)> = Vec::with_capacity(key.0.len());
-        for &tid16 in &key.0 {
-            if let CfgTerm::Lit(lit) = &table.cfg.terms[usize::from(tid16)] {
-                let lb = lit.as_bytes();
-                let first_byte = lb[0];
-                let ends_word = lb
-                    .last()
-                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
-                let mut bytes = [0u8; 16];
-                let overflow = if lb.len() <= 16 {
-                    bytes[..lb.len()].copy_from_slice(lb);
-                    None
-                } else {
-                    Some(lit.clone().into_boxed_str())
-                };
-                raw_lits.push((
-                    first_byte,
-                    InlineLit {
-                        bytes,
-                        len: u8::try_from(lb.len().min(16)).unwrap_or(16),
-                        ends_word,
-                        tid: tid16,
-                        overflow,
-                    },
-                ));
-            }
-        }
-        // Sort by `(first_byte ASC, len DESC, tid ASC)` so each ASCII bucket is contiguous & longest-first!
-        raw_lits.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| b.1.as_bytes().len().cmp(&a.1.as_bytes().len()))
-                .then_with(|| a.1.tid.cmp(&b.1.tid))
-        });
+fn build_per_state_lex_tables(
+    table: &LrTable,
+    tok_dfas: &[CompiledTokDfa],
+    num_states: usize,
+    chain_terms: Option<Vec<Vec<u16>>>,
+) -> LexTables {
+    let mut interner = LexClassInterner {
+        table,
+        tok_dfas,
+        classes: Vec::new(),
+        map: BTreeMap::new(),
+    };
+    let mut lex_class = Vec::with_capacity(num_states);
+    for row in &table.actions {
+        lex_class.push(interner.intern(row.keys().copied()));
+    }
+    let chain_terms = chain_terms
+        .filter(|c| c.len() == table.actions.len())
+        .unwrap_or_else(|| build_chain_class_terms(table));
+    let chain_class: Vec<u32> = chain_terms
+        .iter()
+        .map(|terms| interner.intern(terms.iter().map(|&t| usize::from(t))))
+        .collect();
+    let chain_widens = chain_class
+        .iter()
+        .zip(&lex_class)
+        .map(|(c, l)| c != l)
+        .collect();
+    let universal_class = interner.intern(0..table.cfg.terms.len());
+    LexTables {
+        lex_classes: interner.classes,
+        lex_class,
+        chain_class,
+        chain_widens,
+        universal_class,
+    }
+}
 
-        let mut lit_buckets = [(0u16, 0u16); 128];
-        let mut lits = Vec::with_capacity(raw_lits.len());
-        for (fb, il) in raw_lits {
-            let idx = u16::try_from(lits.len()).unwrap_or(u16::MAX);
-            lits.push(il);
-            if fb < 128 {
-                let entry = &mut lit_buckets[usize::from(fb)];
-                if entry.1 == 0 {
-                    entry.0 = idx;
-                }
-                entry.1 += 1;
-            }
-        }
-
-        let mut tok_mask_by_byte = [0u32; 256];
-        let mut extra_toks = Vec::new();
-        for &tok_idx in &key.1 {
-            let idx = usize::from(tok_idx);
-            if idx < 32 {
-                let bit = 1u32 << idx;
-                let starts = &tok_dfas[idx].dfa.start_bytes;
-                for b in 0..256 {
-                    if starts[b] {
-                        tok_mask_by_byte[b] |= bit;
-                    }
-                }
+fn build_lex_class_table(
+    table: &LrTable,
+    tok_dfas: &[CompiledTokDfa],
+    key: &(Vec<u16>, Vec<u16>),
+) -> LexClassTable {
+    let mut raw_lits: Vec<(u8, InlineLit)> = Vec::with_capacity(key.0.len());
+    for &tid16 in &key.0 {
+        if let CfgTerm::Lit(lit) = &table.cfg.terms[usize::from(tid16)] {
+            let lb = lit.as_bytes();
+            let first_byte = lb[0];
+            let ends_word = lb
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+            let mut bytes = [0u8; 16];
+            let overflow = if lb.len() <= 16 {
+                bytes[..lb.len()].copy_from_slice(lb);
+                None
             } else {
-                extra_toks.push(tok_idx);
-            }
+                Some(lit.clone().into_boxed_str())
+            };
+            raw_lits.push((
+                first_byte,
+                InlineLit {
+                    bytes,
+                    len: u8::try_from(lb.len().min(16)).unwrap_or(16),
+                    ends_word,
+                    tid: tid16,
+                    overflow,
+                },
+            ));
         }
+    }
+    // Sort by `(first_byte ASC, len DESC, tid ASC)` so each ASCII bucket is contiguous & longest-first!
+    raw_lits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.as_bytes().len().cmp(&a.1.as_bytes().len()))
+            .then_with(|| a.1.tid.cmp(&b.1.tid))
+    });
 
-        lex_classes.push(LexClassTable {
-            lit_buckets,
-            lits,
-            tok_mask_by_byte,
-            extra_toks,
-        });
-        class_map.insert(key, cls_id);
-        lex_class.push(cls_id);
+    let mut lit_buckets = [(0u16, 0u16); 128];
+    let mut lits = Vec::with_capacity(raw_lits.len());
+    for (fb, il) in raw_lits {
+        let idx = u16::try_from(lits.len()).unwrap_or(u16::MAX);
+        lits.push(il);
+        if fb < 128 {
+            let entry = &mut lit_buckets[usize::from(fb)];
+            if entry.1 == 0 {
+                entry.0 = idx;
+            }
+            entry.1 += 1;
+        }
     }
 
-    (lex_classes, lex_class)
+    let mut tok_mask_by_byte = [0u32; 256];
+    let mut extra_toks = Vec::new();
+    for &tok_idx in &key.1 {
+        let idx = usize::from(tok_idx);
+        if idx < 32 {
+            let bit = 1u32 << idx;
+            let starts = &tok_dfas[idx].dfa.start_bytes;
+            for b in 0..256 {
+                if starts[b] {
+                    tok_mask_by_byte[b] |= bit;
+                }
+            }
+        } else {
+            extra_toks.push(tok_idx);
+        }
+    }
+
+    LexClassTable {
+        lit_buckets,
+        lits,
+        tok_mask_by_byte,
+        extra_toks,
+    }
 }
 
 fn build_token_val_kinds(g: &CoreGrammar, table: &LrTable) -> Vec<TokenValKind> {

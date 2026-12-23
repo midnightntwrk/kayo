@@ -141,7 +141,7 @@ theorem dispatch_choice {result} {effs : Bindings} (regular : __kayo_fn_is_tempo
     (choice : Choice k p v w e wh result) :
     __kayo_fn_eval_match_arms_eff_fuel (k + 1) (.Arm p wh rhs :: arms) v w e effs =
       match result with
-      | .error code => .ok (.Refused code, effs)
+      | .error code => .ok (__kayo_fn_code_flow code, effs)
       | .ok none => __kayo_fn_eval_match_arms_eff_fuel k arms v w e effs
       | .ok (some locals) => __kayo_fn_eval_expr_eff_fuel k rhs w locals effs := by
   cases choice with
@@ -164,7 +164,7 @@ def GuardRefused (fuel : Nat) (arms : List KMatchArm) (v : KVal) (w : EvalWorld)
 def Dispatched (fuel : Nat) (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e effs : Bindings)
     (result : Outcome (EvalFlow × Bindings)) :=
   Selected fuel arms v w e effs result ∨
-    ∃ code, GuardRefused fuel arms v w e code ∧ result = .ok (.Refused code, effs)
+    ∃ code, GuardRefused fuel arms v w e code ∧ result = .ok (__kayo_fn_code_flow code, effs)
 
 theorem dispatch_available {effs : Bindings} (core : CoreArms env v t arms) (avail : Available arms v)
     (fuel : arms.length ≤ k) (guards : GuardsReady k arms v w e) :
@@ -237,7 +237,8 @@ theorem exhaustive_check_never_non_exhaustive {effs effs' : Bindings}
     exact bodies pre q g b tail out effs' eq c
   · rw [h]
     intro eq
-    cases eq
+    dsimp only [__kayo_fn_code_flow] at eq
+    split at eq <;> cases eq
     exact safe refused
 
 def boolArms := [arm .BoolTrue, arm .BoolFalse]
