@@ -54,6 +54,94 @@ theorem check_grammar_rhs_types_request_run (__k : Nat) (rhs : KGrammarRhs) (cap
   cases __kayo_fn_check_grammar_rhs_types_fuel __k rhs caps env <;> rfl
 
 
+theorem v2_eval_nat_list_zero (ts : KTypeList) :
+    __kayo_fn_v2_eval_nat_list_fuel 0 ts = .timeout := rfl
+
+theorem v2_eval_nat_list_raw_succ (__k : Nat) (ts : KTypeList) :
+    runFuel kayo_v2_eval_nat_list_step (__k + 1) (.call_v2_eval_nat_list ts) =
+      tagOutcome kayo_v2_eval_nat_listOut.ret_v2_eval_nat_list (KayoProg.run (__kayo_body_v2_eval_nat_list ts) (runFuel kayo_v2_eval_nat_list_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_eval_nat_list ts) (runFuel kayo_v2_eval_nat_list_step __k) kayo_v2_eval_nat_listOut.ret_v2_eval_nat_list
+
+theorem v2_eval_nat_list_succ (__k : Nat) (ts : KTypeList) :
+    __kayo_fn_v2_eval_nat_list_fuel (__k + 1) ts = KayoProg.run (__kayo_body_v2_eval_nat_list ts) (runFuel kayo_v2_eval_nat_list_step __k) := by
+  unfold __kayo_fn_v2_eval_nat_list_fuel
+  rw [v2_eval_nat_list_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_eval_nat_list ts) (runFuel kayo_v2_eval_nat_list_step __k) <;> rfl
+
+theorem v2_eval_nat_list_dispatch (__k : Nat) (ts : KTypeList) :
+    runFuel kayo_v2_eval_nat_list_step __k (.call_v2_eval_nat_list ts) = tagOutcome kayo_v2_eval_nat_listOut.ret_v2_eval_nat_list (__kayo_fn_v2_eval_nat_list_fuel __k ts) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [v2_eval_nat_list_raw_succ, v2_eval_nat_list_succ]
+
+theorem v2_eval_nat_list_return_tag (__k : Nat) (ts : KTypeList) (__out : kayo_v2_eval_nat_listOut)
+    (__h : runFuel kayo_v2_eval_nat_list_step __k (.call_v2_eval_nat_list ts) = .ok __out) :
+    ∃ __v : KTypeList, __out = .ret_v2_eval_nat_list __v ∧ __kayo_fn_v2_eval_nat_list_fuel __k ts = .ok __v := by
+  rw [v2_eval_nat_list_dispatch] at __h
+  cases __r : __kayo_fn_v2_eval_nat_list_fuel __k ts <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem v2_eval_nat_list_request_eval {ε : Type} (__k : Nat) (ts : KTypeList) :
+    KayoProg.eval (__kayo_req_v2_eval_nat_list (ε := ε) ts) (runFuel kayo_v2_eval_nat_list_step __k) =
+      match __kayo_fn_v2_eval_nat_list_fuel __k ts with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_v2_eval_nat_list KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_eval_nat_list_dispatch]
+  cases __kayo_fn_v2_eval_nat_list_fuel __k ts <;> rfl
+
+theorem v2_eval_nat_list_request_run (__k : Nat) (ts : KTypeList) :
+    KayoProg.run (__kayo_req_v2_eval_nat_list (ε := Empty) ts) (runFuel kayo_v2_eval_nat_list_step __k) = __kayo_fn_v2_eval_nat_list_fuel __k ts := by
+  unfold KayoProg.run
+  rw [v2_eval_nat_list_request_eval]
+  cases __kayo_fn_v2_eval_nat_list_fuel __k ts <;> rfl
+
+
+theorem v2_eval_nats_zero (t : KType) :
+    __kayo_fn_v2_eval_nats_fuel 0 t = .timeout := rfl
+
+theorem v2_eval_nats_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_v2_eval_nat_list_step (__k + 1) (.call_v2_eval_nats t) =
+      tagOutcome kayo_v2_eval_nat_listOut.ret_v2_eval_nats (KayoProg.run (__kayo_body_v2_eval_nats t) (runFuel kayo_v2_eval_nat_list_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_eval_nats t) (runFuel kayo_v2_eval_nat_list_step __k) kayo_v2_eval_nat_listOut.ret_v2_eval_nats
+
+theorem v2_eval_nats_succ (__k : Nat) (t : KType) :
+    __kayo_fn_v2_eval_nats_fuel (__k + 1) t = KayoProg.run (__kayo_body_v2_eval_nats t) (runFuel kayo_v2_eval_nat_list_step __k) := by
+  unfold __kayo_fn_v2_eval_nats_fuel
+  rw [v2_eval_nats_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_eval_nats t) (runFuel kayo_v2_eval_nat_list_step __k) <;> rfl
+
+theorem v2_eval_nats_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_v2_eval_nat_list_step __k (.call_v2_eval_nats t) = tagOutcome kayo_v2_eval_nat_listOut.ret_v2_eval_nats (__kayo_fn_v2_eval_nats_fuel __k t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [v2_eval_nats_raw_succ, v2_eval_nats_succ]
+
+theorem v2_eval_nats_return_tag (__k : Nat) (t : KType) (__out : kayo_v2_eval_nat_listOut)
+    (__h : runFuel kayo_v2_eval_nat_list_step __k (.call_v2_eval_nats t) = .ok __out) :
+    ∃ __v : KType, __out = .ret_v2_eval_nats __v ∧ __kayo_fn_v2_eval_nats_fuel __k t = .ok __v := by
+  rw [v2_eval_nats_dispatch] at __h
+  cases __r : __kayo_fn_v2_eval_nats_fuel __k t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem v2_eval_nats_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_v2_eval_nats (ε := ε) t) (runFuel kayo_v2_eval_nat_list_step __k) =
+      match __kayo_fn_v2_eval_nats_fuel __k t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_v2_eval_nats KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_eval_nats_dispatch]
+  cases __kayo_fn_v2_eval_nats_fuel __k t <;> rfl
+
+theorem v2_eval_nats_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_v2_eval_nats (ε := Empty) t) (runFuel kayo_v2_eval_nat_list_step __k) = __kayo_fn_v2_eval_nats_fuel __k t := by
+  unfold KayoProg.run
+  rw [v2_eval_nats_request_eval]
+  cases __kayo_fn_v2_eval_nats_fuel __k t <;> rfl
+
+
 theorem find_variant_tuple_types_zero (vs : (List KVariantDecl)) (vn : String) :
     __kayo_fn_find_variant_tuple_types_fuel 0 vs vn = .timeout := rfl
 

@@ -1,0 +1,6 @@
+machine Holder<T> {
+    tapes { value: Option<T>, n: U8 }
+    rule step() { n: x => x }
+}
+struct Wrapper<T> { inner: Holder<T> }
+relation observed(h: Holder<U8>);

@@ -1,0 +1,6 @@
+machine Counter<const N: Nat> {
+    tapes { n: U8 }
+    rule step() { n: x => x }
+}
+struct Counter__2 { n: U8 }
+relation observed(c: Counter<2>);

@@ -197,8 +197,50 @@ pub(crate) fn unknown_type() -> TypeExpr {
     TypeExpr::Named(String::new(), vec![])
 }
 
+/// A const-`Nat` argument whose value is negative or whose linear form exceeds `i64`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
-pub fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
+pub struct ConstNatOutOfRange(String);
+
+impl std::fmt::Display for ConstNatOutOfRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "const `Nat` argument {} is outside `0..={}`",
+            self.0,
+            i64::MAX
+        )
+    }
+}
+
+impl ConstNatOutOfRange {
+    /// The `const-nat-out-of-range` refusal of the declaration at `span`.
+    #[must_use]
+    pub fn at(&self, span: Span) -> LangError {
+        LangError::refusal("const-nat-out-of-range", span, self.to_string())
+    }
+}
+
+/// Refuses a closed const-`Nat` argument with a negative value.
+pub(crate) fn check_closed_nat(expr: &ConstNatExpr) -> Result<(), ConstNatOutOfRange> {
+    if expr.is_closed() && expr.is_lit().is_none() {
+        return Err(ConstNatOutOfRange(format!("`{expr}`")));
+    }
+    Ok(())
+}
+
+/// Replaces the generic parameters `params` in `t` by `args`.
+///
+/// # Errors
+///
+/// Returns the first const-`Nat` argument of the result that has no value in range. That argument
+/// keeps its unsubstituted form; the rest of `t` is substituted.
+#[doc(hidden)]
+pub fn substitute(
+    t: &mut TypeExpr,
+    params: &[String],
+    args: &[TypeExpr],
+) -> Result<(), ConstNatOutOfRange> {
     match t {
         TypeExpr::Named(n, ts) => {
             if ts.is_empty()
@@ -206,19 +248,20 @@ pub fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
             {
                 *t = args.get(i).cloned().unwrap_or_else(unknown_type);
             } else {
-                for ty in ts {
-                    substitute(ty, params, args);
-                }
+                return ts
+                    .iter_mut()
+                    .map(|ty| substitute(ty, params, args))
+                    .fold(Ok(()), Result::and);
             }
         }
         TypeExpr::Option(x)
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => substitute(x, params, args),
+        | TypeExpr::Trace(x) => return substitute(x, params, args),
         TypeExpr::Result(x, y) | TypeExpr::Map(x, y) | TypeExpr::Tuple(x, y, ..) => {
-            substitute(x, params, args);
-            substitute(y, params, args);
+            let first = substitute(x, params, args);
+            return first.and(substitute(y, params, args));
         }
         TypeExpr::ConstNat(expr) => {
             let substituted = expr.subst(|name| {
@@ -229,7 +272,25 @@ pub fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
                     _ => None,
                 }
             });
-            *t = substituted.map_or_else(unknown_type, TypeExpr::ConstNat);
+            match substituted {
+                Some(e) if check_closed_nat(&e).is_ok() => *expr = e,
+                _ => {
+                    let env: Vec<String> = params
+                        .iter()
+                        .zip(args)
+                        .filter(|(p, _)| expr.vars().any(|v| v == p.as_str()))
+                        .filter_map(|(p, a)| match a {
+                            TypeExpr::ConstNat(a) => Some(format!("`{p} = {a}`")),
+                            _ => None,
+                        })
+                        .collect();
+                    return Err(ConstNatOutOfRange(if env.is_empty() {
+                        format!("`{expr}`")
+                    } else {
+                        format!("`{expr}` with {}", env.join(", "))
+                    }));
+                }
+            }
         }
         TypeExpr::Bool
         | TypeExpr::U8
@@ -245,6 +306,20 @@ pub fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
         | TypeExpr::Str
         | TypeExpr::Bytes => {}
     }
+    Ok(())
+}
+
+/// Type of the member declared as `declared` in a `struct` or `enum` applied to `args`, for
+/// consumers that ignore indices (linearity, layout, reachability).
+///
+/// A const-`Nat` argument without a value in range keeps its declared form; the checker refuses
+/// every closed one with `const-nat-out-of-range`.
+#[doc(hidden)]
+#[must_use]
+pub fn member_type(declared: &TypeExpr, params: &[String], args: &[TypeExpr]) -> TypeExpr {
+    let mut t = declared.clone();
+    let _: Result<(), ConstNatOutOfRange> = substitute(&mut t, params, args);
+    t
 }
 
 impl<'a> Declarations<'a> {
@@ -455,14 +530,13 @@ impl<'a> Declarations<'a> {
     }
 
     pub(crate) fn member_type(&self, owner: Option<&TypeExpr>, member: &TypeExpr) -> TypeExpr {
-        let mut t = member.clone();
         if let Some(TypeExpr::Named(n, args)) = owner
             && let Some(params) = self.params.get(n.as_str())
-            && !params.is_empty()
         {
-            substitute(&mut t, params, args);
+            member_type(member, params, args)
+        } else {
+            member.clone()
         }
-        t
     }
 }
 

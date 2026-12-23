@@ -1,0 +1,4 @@
+// `Nest` is refused by itself: the visibility of an import is decided before any declaration.
+struct Nest<T> { next: Option<Nest<List<T>>> }
+pub fn foo() -> U8 { 1 }
+fn hidden() -> U8 { 2 }

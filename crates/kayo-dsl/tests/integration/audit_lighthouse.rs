@@ -468,6 +468,23 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     );
     assert_eq!(gram_cov.status, AxisStatus::Pass);
 
+    let diagnostics = report
+        .axes
+        .iter()
+        .find(|a| a.key == "compiler-diagnostics")
+        .expect("compiler-diagnostics axis");
+    let uncovered: Vec<&str> = report
+        .gaps
+        .iter()
+        .filter(|g| g.axis == "compiler-diagnostics")
+        .map(|g| g.id.as_str())
+        .collect();
+    assert_eq!(
+        diagnostics.passed, diagnostics.total,
+        "every static refusal code must have a refusing corpus case; uncovered={uncovered:?}"
+    );
+    assert_eq!(diagnostics.status, AxisStatus::Pass);
+
     // Every declared hillclimb obligation must be reached.
     let decl_ob = report
         .axes

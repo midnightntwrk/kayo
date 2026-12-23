@@ -244,6 +244,8 @@ pub struct TypedProgram<'a> {
     pub(crate) resources: BTreeMap<String, super::ast::Linearity>,
     pub(crate) decls: Declarations<'a>,
     pub(crate) matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
+    /// The first closed const-`Nat` argument without a value in range.
+    pub(crate) out_of_range: Option<LangError>,
 }
 impl TypedProgram<'_> {
     /// Expression, pattern and binding types.

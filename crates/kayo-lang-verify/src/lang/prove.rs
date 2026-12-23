@@ -528,7 +528,8 @@ fn abi_laws(program: &CoreProgram) -> Result<Vec<LawDecl>, LangError> {
             hoisted.name = abi_law_name(abi, &m.name, &law.name);
             if let LawBody::ForallVal { params: ps, .. } = &mut hoisted.body {
                 for p in ps {
-                    super::resolve::substitute(&mut p.ty, &params, args);
+                    super::resolve::substitute(&mut p.ty, &params, args)
+                        .map_err(|e| e.at(crate::lang::span::Span::default()))?;
                 }
             }
             out.push(hoisted);

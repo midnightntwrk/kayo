@@ -32,6 +32,7 @@ structure CheckedMachine where
 structure CheckEnv where
   pending : (KayoMap String Bool)
   recovering : Bool
+  any_nat : Bool
   private_items : (KayoMap String Bool)
   type_params : (KayoMap String (List String))
   active_type_params : (KayoSet String)

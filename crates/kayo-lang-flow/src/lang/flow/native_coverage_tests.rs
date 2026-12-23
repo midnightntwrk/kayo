@@ -3,13 +3,16 @@ use crate::lang::compare::{evaluate_core_leg_batch_with_hooks, evaluate_native_c
 use crate::lang::core_eval::eval_test_with_shared_schema;
 use crate::lang::coverage::CoverageSchema;
 
-fn parity(root: &Path, count: usize, supported: bool) {
+fn parity(root: &Path, supported: bool) {
     let (manifest, loaded) =
         prepare_kayo_flow(&root.join("hillclimb.toml"), None).expect("load corpus");
     let core = check_and_elaborate(&loaded.base_program).expect("elaborate spec");
     let schema = Arc::new(CoverageSchema::from_program(&core));
     let vectors: Vec<_> = loaded.vectors.iter().flat_map(|(_, vs)| vs).collect();
-    assert_eq!(vectors.len(), count, "vector count in {}", root.display());
+    assert!(!vectors.is_empty(), "no vectors in {}", root.display());
+    for (entry, vs) in &loaded.vectors {
+        assert!(!vs.is_empty(), "case `{}` has no vector", entry.id);
+    }
     let tests: Vec<_> = vectors
         .iter()
         .map(|v| resolve_vector_test(&loaded, &core, v).expect("resolve vector"))
@@ -47,12 +50,14 @@ fn parity(root: &Path, count: usize, supported: bool) {
         }
     }
     if projections.len() > 1 {
+        let modules = manifest.cases.iter().filter(|c| c.modules()).count();
+        let single = manifest.cases.len() - modules;
         assert_eq!(
             projections,
             BTreeMap::from([
-                ("result", 421),
-                ("static-check", 421),
-                ("modules-check", 54),
+                ("result", single),
+                ("static-check", single),
+                ("modules-check", modules),
             ])
         );
     }
@@ -61,9 +66,9 @@ fn parity(root: &Path, count: usize, supported: bool) {
 #[test]
 fn native_coverage_full_corpora() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
-    parity(&root.join("kayo-regex"), 33, true);
-    parity(&root.join("kayo-lang-ir"), 122, true);
-    parity(&root.join("kayo-lang"), 896, true);
+    parity(&root.join("kayo-regex"), true);
+    parity(&root.join("kayo-lang-ir"), true);
+    parity(&root.join("kayo-lang"), true);
 }
 
 #[test]
@@ -71,8 +76,8 @@ fn native_coverage_scanner_and_data_dependent_fallback() {
     let Some(root) = std::env::var_os("KAYO_EXTERNAL_SEMANTICS_DIR") else {
         return;
     };
-    parity(&Path::new(&root).join("mini-python"), 8, false);
-    parity(&Path::new(&root).join("wire-and-ddg"), 9, false);
+    parity(&Path::new(&root).join("mini-python"), false);
+    parity(&Path::new(&root).join("wire-and-ddg"), false);
 }
 
 #[test]

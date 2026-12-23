@@ -216,7 +216,8 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     super::ast::check_ast_depth(program, max_ast_depth)?;
     super::boundary::check_program(program)?;
     let pre = collect_prepass(program);
-    let (typed, unresolved) = super::typecheck::check_recovering(program)?;
+    let (mut typed, unresolved) = super::typecheck::check_recovering(program)?;
+    let out_of_range = typed.out_of_range.take();
     let decls = &typed.decls;
     if unresolved.is_none() {
         v2::check(program, decls)?;
@@ -655,6 +656,10 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     };
     let core = CoreProgram::seal_with_options(draft, build_smt_plan)?;
     super::variant_cover::enforce_opted_in(program, &core)?;
+    if let Some(error) = out_of_range {
+        return Err(error);
+    }
+    v2::check_const_nat_ranges(program)?;
     Ok(core)
 }
 
@@ -2554,7 +2559,10 @@ mod v2 {
         Expr, FnDecl, GenericParam, GrammarItemDecl, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
         RefinementDecl, TapeDecl, TopItem, TypeExpr, UseLawGroupDecl, UsingLawGroup,
     };
-    use crate::lang::resolve::{Declarations, ResolvedTarget, qualified_module_id, substitute};
+    use crate::lang::instantiate::is_closed;
+    use crate::lang::resolve::{
+        Declarations, ResolvedTarget, check_closed_nat, qualified_module_id, substitute,
+    };
     use crate::lang::span::{LangError, Span};
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -2797,32 +2805,21 @@ mod v2 {
         }
         let inst = |t: &TypeExpr| {
             let mut t = t.clone();
-            substitute(&mut t, &params, &args);
-            t
+            substitute(&mut t, &params, &args).map(|()| t)
         };
         let members = abi
             .rules
             .iter()
             .map(|r| {
-                (
-                    "rule",
-                    r.name.as_str(),
-                    r.params.iter().map(|p| inst(&p.ty)).collect::<Vec<_>>(),
-                    inst(&unit_if_none(r.ret_ty.as_ref())),
-                    r.span,
-                )
+                let params = r.params.iter().map(|p| &p.ty).collect::<Vec<_>>();
+                ("rule", &r.name, params, unit_if_none(r.ret_ty.as_ref()))
             })
             .chain(abi.fns.iter().map(|f| {
-                (
-                    "fn",
-                    f.name.as_str(),
-                    f.params.iter().map(|p| inst(&p.ty)).collect(),
-                    inst(&f.ret_ty),
-                    f.span,
-                )
+                let params = f.params.iter().map(|p| &p.ty).collect();
+                ("fn", &f.name, params, f.ret_ty.clone())
             }));
-        for (kind, name, want_params, want_ret, _) in members {
-            let Some(rule) = decls.rules.get(&(m.name.as_str(), name)) else {
+        for (kind, name, params, ret) in members {
+            let Some(rule) = decls.rules.get(&(m.name.as_str(), name.as_str())) else {
                 return Err(refuse(
                     "abi-missing-member",
                     m.span,
@@ -2849,15 +2846,24 @@ mod v2 {
                     ),
                 ));
             }
-            if got_params != want_params || got_ret != want_ret {
-                return Err(refuse(
+            let mismatch = |requires: String| {
+                refuse(
                     "abi-signature-mismatch",
                     rule.span,
                     format!(
-                        "rule `{}::{name}` has signature ({got_params:?}) -> {got_ret:?}, but `abi {}` {kind} `{name}` requires ({want_params:?}) -> {want_ret:?}",
+                        "rule `{}::{name}` has signature ({got_params:?}) -> {got_ret:?}, but `abi {}` {kind} `{name}` requires {requires}",
                         m.name, abi.name
                     ),
-                ));
+                )
+            };
+            let want_params: Vec<_> = params
+                .into_iter()
+                .map(inst)
+                .collect::<Result<_, _>>()
+                .map_err(|e| mismatch(e.to_string()))?;
+            let want_ret = inst(&ret).map_err(|e| mismatch(e.to_string()))?;
+            if got_params != want_params || got_ret != want_ret {
+                return Err(mismatch(format!("({want_params:?}) -> {want_ret:?}")));
             }
         }
         Ok(())
@@ -2935,12 +2941,99 @@ mod v2 {
         }
     }
 
+    /// What a declaration shows to its importers.
+    struct Interface<'p> {
+        ns: Ns,
+        name: &'p str,
+        span: Span,
+        generics: Vec<&'p str>,
+        /// Declarations named without a type expression.
+        named: Vec<&'p str>,
+        types: Vec<&'p TypeExpr>,
+    }
+
+    /// The interface of `item`; `None` for a kind of item that shows no type.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn interface<'p>(item: &'p TopItem, groups: &TapeGroups<'p>) -> Option<Interface<'p>> {
+        let mut generics: Vec<&str> = Vec::new();
+        let mut named: Vec<&str> = Vec::new();
+        let (ns, name, span, types): (Ns, &str, Span, Vec<&TypeExpr>) = match item {
+            TopItem::Struct(d) => {
+                generics.extend(d.type_params.iter().map(String::as_str));
+                let types = d.fields.iter().map(|f| &f.ty).collect();
+                (Ns::Type, d.name.as_str(), d.span, types)
+            }
+            TopItem::Enum(d) => {
+                generics.extend(d.type_params.iter().map(String::as_str));
+                (Ns::Type, d.name.as_str(), d.span, variant_types(&d.variants))
+            }
+            TopItem::Fn(d) => {
+                generics.extend(d.type_params.iter().map(String::as_str));
+                let types = d.params.iter().map(|p| &p.ty).chain([&d.ret_ty]).collect();
+                (Ns::Value, d.name.as_str(), d.span, types)
+            }
+            TopItem::Query(d) => {
+                let types = d.params.iter().map(|p| &p.ty).chain([&d.ret_ty]).collect();
+                (Ns::Query, d.name.as_str(), d.span, types)
+            }
+            TopItem::Const { name, ty, span, .. } => (Ns::Constant, name.as_str(), *span, vec![ty]),
+            TopItem::Relation(d) => {
+                let types = d.params.iter().map(|p| &p.ty).collect();
+                (Ns::Relation, d.name.as_str(), d.span, types)
+            }
+            TopItem::Machine(d) => {
+                generics.extend(d.generic_params.iter().map(GenericParam::name));
+                (Ns::Machine, d.name.as_str(), d.span, machine_types(d, groups))
+            }
+            TopItem::Mapping(d) => (Ns::Mapping, d.name.as_str(), d.span, vec![&d.src_ty, &d.dst_ty]),
+            TopItem::Grammar(g) => {
+                named.extend([g.ast_ty.as_str(), g.source.as_str()]);
+                let tokens = g.items.iter().filter_map(|i| match i {
+                    GrammarItemDecl::InlineToken(t) => t.ty.as_ref(),
+                    GrammarItemDecl::Precedence { .. }
+                    | GrammarItemDecl::Format { .. }
+                    | GrammarItemDecl::Rule { .. }
+                    | GrammarItemDecl::NonTermBlock { .. } => None,
+                });
+                (Ns::Grammar, g.name.as_str(), g.span, tokens.collect())
+            }
+            TopItem::Abi(d) | TopItem::Effect(d) => {
+                generics.extend(d.generic_params.iter().map(GenericParam::name));
+                let ns = if matches!(item, TopItem::Abi(_)) {
+                    Ns::Abi
+                } else {
+                    Ns::Effect
+                };
+                let fns = d
+                    .fns
+                    .iter()
+                    .flat_map(|f| f.params.iter().map(|p| &p.ty).chain([&f.ret_ty]));
+                let rules = d
+                    .rules
+                    .iter()
+                    .flat_map(|r| r.params.iter().map(|p| &p.ty).chain(&r.ret_ty));
+                (ns, d.name.as_str(), d.span, fns.chain(rules).collect())
+            }
+            TopItem::Import { .. }
+            | TopItem::TapesGroup { .. }
+            | TopItem::Law(_)
+            | TopItem::LawGroup(_)
+            | TopItem::UseLawGroup(_)
+            | TopItem::Refinement(_)
+            | TopItem::TokensGroup { .. } => return None,
+        };
+        Some(Interface {
+            ns,
+            name,
+            span,
+            generics,
+            named,
+            types,
+        })
+    }
+
     /// Refuses a `pub` signature that names a declaration its importers cannot see.
     #[deny(clippy::wildcard_enum_match_arm)]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one explicit arm per top-level item kind so a new kind cannot fail open"
-    )]
     fn check_public_interfaces(program: &Program) -> Result<(), LangError> {
         let private: BTreeSet<&str> = program
             .items
@@ -2973,80 +3066,24 @@ mod v2 {
         }
         let groups = tape_groups(program);
         for item in &program.items {
-            let mut generics: BTreeSet<&str> = BTreeSet::new();
-            let mut named: Vec<&str> = Vec::new();
-            let (ns, name, span, types): (Ns, &String, Span, Vec<&TypeExpr>) = match item {
-                TopItem::Struct(d) => {
-                    generics.extend(d.type_params.iter().map(String::as_str));
-                    let types = d.fields.iter().map(|f| &f.ty).collect();
-                    (Ns::Type, &d.name, d.span, types)
-                }
-                TopItem::Enum(d) => {
-                    generics.extend(d.type_params.iter().map(String::as_str));
-                    (Ns::Type, &d.name, d.span, variant_types(&d.variants))
-                }
-                TopItem::Fn(d) => {
-                    generics.extend(d.type_params.iter().map(String::as_str));
-                    let types = d.params.iter().map(|p| &p.ty).chain([&d.ret_ty]).collect();
-                    (Ns::Value, &d.name, d.span, types)
-                }
-                TopItem::Query(d) => {
-                    let types = d.params.iter().map(|p| &p.ty).chain([&d.ret_ty]).collect();
-                    (Ns::Query, &d.name, d.span, types)
-                }
-                TopItem::Const { name, ty, span, .. } => (Ns::Constant, name, *span, vec![ty]),
-                TopItem::Relation(d) => {
-                    let types = d.params.iter().map(|p| &p.ty).collect();
-                    (Ns::Relation, &d.name, d.span, types)
-                }
-                TopItem::Machine(d) => {
-                    generics.extend(d.generic_params.iter().map(GenericParam::name));
-                    (Ns::Machine, &d.name, d.span, machine_types(d, &groups))
-                }
-                TopItem::Mapping(d) => (Ns::Mapping, &d.name, d.span, vec![&d.src_ty, &d.dst_ty]),
-                TopItem::Grammar(g) => {
-                    named.extend([g.ast_ty.as_str(), g.source.as_str()]);
-                    let tokens = g.items.iter().filter_map(|i| match i {
-                        GrammarItemDecl::InlineToken(t) => t.ty.as_ref(),
-                        GrammarItemDecl::Precedence { .. }
-                        | GrammarItemDecl::Format { .. }
-                        | GrammarItemDecl::Rule { .. }
-                        | GrammarItemDecl::NonTermBlock { .. } => None,
-                    });
-                    (Ns::Grammar, &g.name, g.span, tokens.collect())
-                }
-                TopItem::Abi(d) | TopItem::Effect(d) => {
-                    generics.extend(d.generic_params.iter().map(GenericParam::name));
-                    let ns = if matches!(item, TopItem::Abi(_)) {
-                        Ns::Abi
-                    } else {
-                        Ns::Effect
-                    };
-                    let fns = d
-                        .fns
-                        .iter()
-                        .flat_map(|f| f.params.iter().map(|p| &p.ty).chain([&f.ret_ty]));
-                    let rules = d
-                        .rules
-                        .iter()
-                        .flat_map(|r| r.params.iter().map(|p| &p.ty).chain(&r.ret_ty));
-                    (ns, &d.name, d.span, fns.chain(rules).collect())
-                }
-                TopItem::Import { .. }
-                | TopItem::TapesGroup { .. }
-                | TopItem::Law(_)
-                | TopItem::LawGroup(_)
-                | TopItem::UseLawGroup(_)
-                | TopItem::Refinement(_)
-                | TopItem::TokensGroup { .. } => continue,
+            let Some(Interface {
+                ns,
+                name,
+                span,
+                generics,
+                named,
+                types,
+            }) = interface(item, &groups)
+            else {
+                continue;
             };
-            if !program.pub_decls.contains(&(ns, name.clone())) {
+            if !program.pub_decls.contains(&(ns, name.to_owned())) {
                 continue;
             }
             let mut leaked = named.into_iter().find(|n| private.contains(n));
             for t in types {
                 visit_named(t, &mut |n, _| {
-                    if private.contains(n) && !generics.contains(n) {
+                    if private.contains(n) && !generics.contains(&n) {
                         leaked.get_or_insert(n);
                     }
                 });
@@ -3099,7 +3136,7 @@ mod v2 {
                 let lone_param = e.constant() == 0
                     && e.terms().len() == 1
                     && e.terms().values().all(|&c| c == 1);
-                e.is_lit().is_some() || (root && lone_param)
+                e.is_closed() || (root && lone_param)
             }
             TypeExpr::Named(n, args) if args.is_empty() => root || !params.contains(&n.as_str()),
             TypeExpr::Named(_, args) => args.iter().all(|a| closed_or_lone(a, params, false)),
@@ -3270,6 +3307,75 @@ mod v2 {
                         ),
                     ));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a closed const-`Nat` argument without a value in range, written in a declaration or
+    /// reached by instantiating the declarations it applies.
+    ///
+    /// [`check_const_recursion`] makes the set of reachable instances finite, but its size can be
+    /// exponential in the program, so the walk is charged to the const-step budget.
+    /// This is the last check, so a program with any other error is refused for that error.
+    pub(super) fn check_const_nat_ranges(program: &Program) -> Result<(), LangError> {
+        fn push_closed(
+            t: &TypeExpr,
+            params: &[String],
+            span: Span,
+            todo: &mut Vec<(String, Vec<TypeExpr>, Span)>,
+        ) {
+            visit_named(t, &mut |n, args| {
+                if !args.is_empty() && args.iter().all(|a| is_closed(a, params)) {
+                    todo.push((n.to_owned(), args.to_vec(), span));
+                }
+            });
+        }
+        let groups = tape_groups(program);
+        let mut templates: BTreeMap<&str, (Vec<String>, Vec<&TypeExpr>)> = BTreeMap::new();
+        let mut todo = Vec::new();
+        for item in &program.items {
+            let (params, span, types) = if let TopItem::Refinement(r) = item {
+                let params = r.generic_params.iter().map(|p| p.name().to_owned()).collect();
+                (params, r.span, vec![&r.impl_ty, &r.spec_ty])
+            } else if let Some(i) = interface(item, &groups) {
+                let params: Vec<String> = i.generics.iter().map(|&p| p.to_owned()).collect();
+                if matches!(i.ns, Ns::Type | Ns::Machine) && !params.is_empty() {
+                    templates.insert(i.name, (params.clone(), i.types.clone()));
+                }
+                (params, i.span, i.types)
+            } else {
+                continue;
+            };
+            for t in types {
+                push_closed(t, &params, span, &mut todo);
+            }
+        }
+        let budget = kayo_budget::Budget::static_only(kayo_budget::HostBudgetLimits::default());
+        let mut seen = std::collections::HashSet::new();
+        while let Some((name, args, span)) = todo.pop() {
+            budget.charge_const_steps(1).map_err(|e| {
+                refuse(
+                    "const-instance-limit",
+                    span,
+                    format!("the declarations apply too many generic instances: {e}"),
+                )
+            })?;
+            for a in &args {
+                if let TypeExpr::ConstNat(e) = a {
+                    check_closed_nat(e).map_err(|e| e.at(span))?;
+                }
+            }
+            let Some((params, types)) = templates.get(name.as_str()) else {
+                continue;
+            };
+            if !seen.insert((name, args.clone())) {
+                continue;
+            }
+            for t in types {
+                let mut t = (*t).clone();
+                substitute(&mut t, params, &args).map_err(|e| e.at(span))?;
+                push_closed(&t, &[], span, &mut todo);
             }
         }
         Ok(())
@@ -4121,35 +4227,110 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
     }
 
     #[test]
-    fn instantiate_refuses_malformed_specs() {
+    fn instantiate_rejects_malformed_specs() {
         let core = elaborate(VIGNETTE_B).expect("vignette B elaborates");
-        for (bad, code) in [
+        for (bad, detail) in [
             (
                 InstantiationSpec::machine("ZkBatchedGb", vec![]),
-                "instantiate-arity-mismatch",
+                "expects 1 generic argument(s), found 0",
             ),
             (
                 InstantiationSpec::machine("ZkBatchedGb", vec![TypeExpr::U8]),
-                "instantiate-arity-mismatch",
+                "cannot take argument",
             ),
             (
                 InstantiationSpec::machine("HardwareGb", vec![nat(1)]),
-                "instantiate-unknown-decl",
+                "no generic Machine template `HardwareGb`",
             ),
             (
                 InstantiationSpec::machine(
                     "ZkBatchedGb",
                     vec![TypeExpr::ConstNat(ConstNatExpr::var("K".into()))],
                 ),
-                "instantiate-open-argument",
+                "is not closed",
             ),
         ] {
-            assert_eq!(
-                refusal(core.instantiate(std::slice::from_ref(&bad))),
-                code,
-                "{bad:?}"
+            let err = core
+                .instantiate(std::slice::from_ref(&bad))
+                .expect_err(detail);
+            assert!(
+                matches!(&err, LangError::Backend { backend: "monomorphize", detail: d } if d.contains(detail)),
+                "{bad:?}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn checker_refuses_every_malformed_instantiation_in_source() {
+        let machine =
+            "machine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\nmachine S { tapes { w: U8 } rule step() { w: x => x } }\n";
+        for (args, code) in [
+            ("1", None),
+            ("U8", Some("type-mismatch")),
+            ("1, 2", Some("type-mismatch")),
+            ("2 - 5", Some("const-nat-out-of-range")),
+        ] {
+            for decl in [
+                "struct H { m: M<ARGS> }",
+                "enum E { A(Option<M<ARGS>>) }",
+                "fn f(m: M<ARGS>) -> Bool { true }",
+                "query q(m: M<ARGS>) -> Bool { true }",
+                "law l: forall m: M<ARGS>. true;",
+                "relation r(a: M<ARGS>);",
+                "abi A { rule step(p: M<ARGS>); }",
+                "effect H { fn g(p: M<ARGS>) -> U8; }",
+                "machine P<const K: Nat> { tapes { p: M<ARGS>, w: U8 } rule step() { w: x => x } }",
+            ] {
+                let source = format!("{machine}{}\n", decl.replace("ARGS", args));
+                let got = elaborate(&source).err();
+                assert_eq!(got.as_ref().and_then(LangError::refusal_code), code, "{source}: {got:?}");
+            }
+            let source = format!("{machine}refinement R: M<{args}> => S {{ }}\n");
+            let code = if args == "1, 2" { Some("refinement-invalid-subject") } else { code };
+            let got = elaborate(&source).err();
+            assert_eq!(got.as_ref().and_then(LangError::refusal_code), code, "{source}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn checker_refuses_const_nats_out_of_range_after_instantiation() {
+        let template = "struct V<N> { x: U8 }\n\
+            machine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\n\
+            struct W<N> { v: Option<V<ARG>> }\n\
+            machine P<const N: Nat> { tapes { m: Option<M<ARG>>, w: Option<W<N>> } rule step() { w: x => x } }\n\
+            relation o(p: P<3>);\n";
+        for (arg, ok) in [
+            ("N - 3", true),
+            ("N - 4", false),
+            ("3074457345618258602 * N", true),
+            ("3074457345618258603 * N", false),
+            ("9223372036854775807 * N - 9223372036854775807 * N", true),
+        ] {
+            let result = elaborate(&template.replace("ARG", arg));
+            match result {
+                Ok(core) => {
+                    assert!(ok, "{arg}");
+                    core.instantiate(&InstantiationSpec::closed_uses(&core))
+                        .unwrap_or_else(|e| panic!("{arg}: {e}"));
+                }
+                Err(e) => {
+                    assert!(!ok, "{arg}: {e}");
+                    assert_eq!(e.refusal_code(), Some("const-nat-out-of-range"), "{arg}: {e}");
+                }
+            }
+        }
+        let wide: Vec<_> = (0..5000).map(|i| format!("struct S{i} {{ v: V<{i}> }}\n")).collect();
+        elaborate(&format!("struct V<N> {{ x: U8 }}\n{}", wide.concat())).expect("many instances");
+        let doubling: Vec<_> = (0..40)
+            .map(|i| {
+                let next = i + 1;
+                format!("struct D{i}<N> {{ a: Option<D{next}<2 * N>>, b: Option<D{next}<2 * N + 1>> }}\n")
+            })
+            .collect();
+        let doubling = format!("{}struct D40<N> {{ x: U8 }}\nstruct R {{ r: D0<1> }}\n", doubling.concat());
+        assert_eq!(refusal(elaborate(&doubling)), "const-instance-limit");
+        // A template that no declaration instantiates keeps its open arguments.
+        elaborate(&template.replace("ARG", "N - 9").replace("P<3>", "U8")).expect("open template");
     }
 
     #[test]

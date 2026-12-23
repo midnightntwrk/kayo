@@ -1,0 +1,8 @@
+import outer::{foo, S};
+import facade::{twice};
+
+fn total(s: S) -> U8 { s.n + foo() + twice() }
+
+test reexport_facade_project {
+    total(new S { n: 4 })
+}

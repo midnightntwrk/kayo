@@ -107,6 +107,8 @@ pub struct CheckedMachine {
 pub struct CheckEnv {
     pending: Map<Str, Bool>,
     recovering: Bool,
+    // Accept const `Nat` arguments out of range, to find whether the program has another error.
+    any_nat: Bool,
     private_items: Map<Str, Bool>,
     type_params: Map<Str, List<Str>>,
     active_type_params: Set<Str>,
@@ -156,6 +158,7 @@ fn empty_check_env() -> CheckEnv {
     new CheckEnv {
         pending: Map::empty(),
         recovering: false,
+        any_nat: false,
         private_items: Map::empty(),
         type_params: Map::empty(),
         active_type_params: Set::empty(),
@@ -1818,10 +1821,12 @@ partial fn visible_args(n: Str, params: List<Str>, args: List<KType>, env: Check
         ([p, ps @ ..], [a, rest @ ..]) => {
             let key = n ++ "." ++ p;
             let _ = (if v2_is_nat_form(a, env.nat_params) {
-                if !Set::contains(env.type_kinds, key) && v2_is_nat_arg(a, env.nat_params) {
+                if Set::contains(env.type_kinds, key) || !v2_is_nat_arg(a, env.active_type_params) {
+                    Result::Err("type-mismatch")
+                } else if env.any_nat {
                     Result::Ok(())
                 } else {
-                    Result::Err("type-mismatch")
+                    v2_check_nats([a])
                 }
             } else if Set::contains(env.nat_kinds, key) {
                 Result::Err("type-mismatch")
@@ -6629,8 +6634,35 @@ fn check_scope_slots(name: Str, items: List<KTopItem>, mods: List<(Str, KProgram
     Result::Ok(())
 }
 
+// `it` of a module whose qualified name starts with `prefix` (`dep::` in package `dep`, empty in the
+// root package), with every module it names qualified in the same way.
+partial fn qualify_import(prefix: Str, it: KTopItem) -> KTopItem {
+    match it {
+        KTopItem::Import(m, ids) => KTopItem::Import(prefix ++ m, ids),
+        KTopItem::ImportPkg(p, m, ids) => KTopItem::Import(p ++ "::" ++ m, ids),
+        KTopItem::UseLawGroup([m, g], v) => KTopItem::UseLawGroup([prefix ++ m, g], v),
+        KTopItem::Pub(inner) => KTopItem::Pub(qualify_import(prefix, inner)),
+        _ => it,
+    }
+}
+
+// Module `m` of package `dep` is named `dep::m`; a module of the root package has no prefix.
+fn qualify_module(m: (Str, KProgram)) -> (Str, KProgram) {
+    let (name, prog) = m;
+    let package = ctor_enum_name(name, 0, Str::len(name));
+    let prefix = if package == "" {
+        ""
+    } else {
+        package ++ "::"
+    };
+    match prog {
+        KProgram::Program(items, tests) => (name, KProgram::Program(List::map(items, |it| qualify_import(prefix, it)), tests)),
+    }
+}
+
 // Imports and re-exports name exported items; re-exports are then resolved to the declaring module.
-pub fn check_module_imports(srcs: List<(Str, KProgram)>) -> Result<Unit, Str> {
+pub fn check_module_imports(unqualified: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    let srcs = List::map(unqualified, |m| qualify_module(m));
     let _ = List::fold(srcs, Result::Ok(()), |prev, m| {
         let _ = prev?;
         check_imports_visible(program_items(m.1), srcs)
@@ -6652,7 +6684,8 @@ fn check_resolved_modules(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
         let _ = prev?;
         check_v2_module(m.0, m.1, items, mods)
     })?;
-    check_module_imports_from(mods, mods)
+    let _ = check_module_imports_from(mods, mods)?;
+    v2_check_nat_ranges(decls)
 }
 
 fn collect_imported_seen(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
@@ -6891,8 +6924,14 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
             let shadowed = v2_shadowed_decls(name, own, decls);
             let base = with_kinds(shadowed, collect_decls(shadowed, others));
             let shared = with_kinds(own, collect_decls(own, with_kinds(imported, collect_decls(imported, base))));
-            let _ = check_in_scope(prog, new CheckEnv { ..shared, private_items: private })?;
-            check_module_imports_from(rest, mods)
+            match check_in_scope(prog, new CheckEnv { ..shared, private_items: private }) {
+                Result::Err("const-nat-out-of-range") => {
+                    let _ = check_module_imports_from(rest, mods)?;
+                    Result::Err("const-nat-out-of-range")
+                },
+                Result::Err(code) => Result::Err(code),
+                Result::Ok(_) => check_module_imports_from(rest, mods),
+            }
         },
     }
 }
@@ -6903,7 +6942,9 @@ pub fn check_program_typed(prog: KProgram) -> Result<KChecked, Str> {
     let _ = check_callable_names(items)?;
     let _ = v2_check_recursion([("", items)])?;
     let _ = check_v2_module("", prog, items, [])?;
-    check_in_scope(prog, empty_check_env())
+    let checked = check_in_scope(prog, empty_check_env())?;
+    let _ = v2_check_nat_ranges([("", items)])?;
+    Result::Ok(checked)
 }
 
 pub fn check_program(prog: KProgram) -> Result<KProgram, Str> {
@@ -7446,7 +7487,7 @@ fn v2_check_member(mitems: List<KMachineItem>, n: Str, want_ps: List<KType>, wan
     match v2_find_rule(mitems, n) {
         Option::None => Result::Err("abi-missing-member"),
         Option::Some(KRuleDecl::Rule(_, Option::None, _, _, _)) => Result::Err("abi-signature-mismatch"),
-        Option::Some(KRuleDecl::Rule(_, ops, oret, _, _)) => if all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret {
+        Option::Some(KRuleDecl::Rule(_, ops, oret, _, _)) => if all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret && v2_check_nats(List::push(want_ps, want_ret)) == Result::Ok(()) {
             Result::Ok(())
         } else {
             Result::Err("abi-signature-mismatch")
@@ -8008,6 +8049,144 @@ fn v2_check_recursion(mods: List<(Str, List<KTopItem>)>) -> Result<Unit, Str> {
             Result::Ok(())
         }
     })
+}
+
+// Coefficient in `t` of every const parameter it names, and the constant of `t` under the empty name;
+// `None` for a type or a product of two parameters.
+partial fn v2_nat_terms(t: KType) -> Option<Map<Str, Int>> {
+    match t {
+        KType::NatLit(n) => Option::Some(Map::insert(Map::empty(), "", n)),
+        KType::Named(x) => Option::Some(Map::insert(Map::empty(), x, 1)),
+        KType::NatAdd(a, b) => Option::Some(v2_nat_plus(v2_nat_terms(a)?, v2_nat_terms(b)?, 1)),
+        KType::NatSub(a, b) => Option::Some(v2_nat_plus(v2_nat_terms(a)?, v2_nat_terms(b)?, 0 - 1)),
+        KType::NatMul(a, b) => {
+            let l = v2_nat_terms(a)?;
+            let r = v2_nat_terms(b)?;
+            match (v2_nat_constant(l), v2_nat_constant(r)) {
+                (Option::Some(k), _) => Option::Some(v2_nat_plus(Map::empty(), r, k)),
+                (_, Option::Some(k)) => Option::Some(v2_nat_plus(Map::empty(), l, k)),
+                _ => Option::None,
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+// `a + k * b`.
+fn v2_nat_plus(a: Map<Str, Int>, b: Map<Str, Int>, k: Int) -> Map<Str, Int> {
+    List::fold(Map::entries(b), a, |acc, e| Map::insert(acc, e.0, Map::get_or(acc, e.0, 0) + k * e.1))
+}
+
+fn v2_nat_constant(terms: Map<Str, Int>) -> Option<Int> {
+    if List::fold(Map::entries(terms), true, |closed, e| closed && (e.0 == "" || e.1 == 0)) {
+        Option::Some(Map::get_or(terms, "", 0))
+    } else {
+        Option::None
+    }
+}
+
+// `t` and its operands are linear, with every constant and coefficient a signed 64-bit integer.
+partial fn v2_nat_fits(t: KType) -> Bool {
+    let operands = match t {
+        KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_nat_fits(a) && v2_nat_fits(b),
+        _ => true,
+    };
+    operands && (match v2_nat_terms(t) {
+        Option::Some(terms) => List::fold(Map::entries(terms), true, |fits, e| fits && 0 - 9223372036854775808 <= e.1 && e.1 <= 9223372036854775807),
+        Option::None => false,
+    })
+}
+
+// Value of a const `Nat` argument; `None` for a type or an argument that depends on a parameter.
+fn v2_nat_value(t: KType) -> Option<Int> {
+    v2_nat_constant(v2_nat_terms(t)?)
+}
+
+// Every const `Nat` argument in `ts` that mentions no parameter has a value in `0..=i64::MAX`.
+partial fn v2_check_nats(ts: List<KType>) -> Result<Unit, Str> {
+    List::fold(ts, Result::Ok(()), |prev, t| {
+        let _ = prev?;
+        match t {
+            KType::Generic(_, args) => v2_check_nats(type_list_vec(args)),
+            KType::Tuple(a, rest) => v2_check_nats(List::push(type_list_vec(rest), a)),
+            _ => match v2_nat_value(t) {
+                Option::Some(n) => if n < 0 || n > 9223372036854775807 {
+                    Result::Err("const-nat-out-of-range")
+                } else {
+                    Result::Ok(())
+                },
+                Option::None => Result::Ok(()),
+            },
+        }
+    })
+}
+
+// `t` with every const `Nat` argument that mentions no parameter replaced by its value.
+partial fn v2_eval_nats(t: KType) -> KType {
+    match t {
+        KType::Generic(n, args) => KType::Generic(n, v2_eval_nat_list(args)),
+        KType::Tuple(a, rest) => KType::Tuple(v2_eval_nats(a), v2_eval_nat_list(rest)),
+        _ => match v2_nat_value(t) {
+            Option::Some(n) => KType::NatLit(n),
+            Option::None => t,
+        },
+    }
+}
+
+partial fn v2_eval_nat_list(ts: KTypeList) -> KTypeList {
+    match ts {
+        KTypeList::Nil => KTypeList::Nil,
+        KTypeList::Single(a) => KTypeList::Single(v2_eval_nats(a)),
+        KTypeList::Cons(a, rest) => KTypeList::Cons(v2_eval_nats(a), v2_eval_nat_list(rest)),
+    }
+}
+
+// The applications in `apps` whose arguments mention none of `params`, with evaluated arguments;
+// an application of no declared type matters only for the const `Nat` arguments it is given.
+fn v2_closed_apps(apps: List<(Str, List<KType>)>, params: List<Str>) -> List<(Str, List<KType>)> {
+    List::filter_map(apps, |e| {
+        let args = List::map(e.1, |t| v2_eval_nats(t));
+        let open = List::fold(args, false, |found, t| found || v2_mentions(t, params));
+        if open || (e.0 == "" && !List::fold(args, false, |found, t| found || v2_is_nat_form(t, Set::empty()))) {
+            Option::None
+        } else {
+            Option::Some((e.0, args))
+        }
+    })
+}
+
+partial fn v2_walk_instances(todo: List<(Str, List<KType>)>, g: Map<Str, (Bool, List<Str>, List<(Str, List<KType>)>)>, seen: List<(Str, List<KType>)>) -> Result<Unit, Str> {
+    match todo {
+        [] => Result::Ok(()),
+        [app, rest @ ..] => if List::fold(seen, false, |found, x| found || x == app) {
+            v2_walk_instances(rest, g, seen)
+        } else {
+            let _ = v2_check_nats(app.1)?;
+            let (_, params, edges) = Map::get_or(g, app.0, (false, [], []));
+            let m = v2_bind(params, app.1, Map::empty());
+            let next = List::map(edges, |e| (e.0, List::map(e.1, |t| v2_subst(t, m))));
+            v2_walk_instances(List::concat(v2_closed_apps(next, []), rest), g, List::push(seen, app))
+        },
+    }
+}
+
+// Every closed const `Nat` argument, written in a declaration or reached by instantiating the
+// declarations it applies, has a value in range. `v2_check_recursion` makes the walk finite.
+fn v2_check_nat_ranges(mods: List<(Str, List<KTopItem>)>) -> Result<Unit, Str> {
+    let g = v2_inst_graph(mods);
+    let roots = List::fold(mods, [], |acc0, m| {
+        let (name, items) = m;
+        let groups = v2_tape_groups(List::concat(v2_imported(items, mods), items));
+        List::fold(items, acc0, |acc, it| {
+            let (params, types) = match it {
+                KTopItem::Refinement(_, gs, imp, spec, _, _) => (List::map(v2_generic_params(gs), |p| v2_param_name(p)), [imp, spec]),
+                _ => v2_interface(it, groups),
+            };
+            let apps = List::map(List::fold(types, [], |a, t| v2_type_apps(t, a)), |e| (v2_node_key(name, items, e.0, mods), e.1));
+            List::concat(acc, v2_closed_apps(apps, params))
+        })
+    });
+    v2_walk_instances(roots, g, [])
 }
 
 // Every module's declarations, `pub` markers stripped.
@@ -8943,15 +9122,26 @@ partial fn check_mutual_recursion_measures(prog: KProgram) -> Result<Unit, Str> 
     }
 }
 
+fn check_recovering(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
+    match check_items(prog, initial) {
+        Result::Err("unsupported-operation") => {
+            let _ = check_items(prog, new CheckEnv { ..initial, recovering: true, any_nat: true })?;
+            Result::Err("type-mismatch")
+        },
+        other => other,
+    }
+}
+
+// `const-nat-out-of-range` is refused last: a program with any other error is refused for that error.
 fn check_in_scope(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
     let prog = desugar_program_pipes(prog)?;
     let _ = check_type_params_unique(prog)?;
     let _ = check_try_targets(prog)?;
     let _ = check_mutual_recursion_measures(prog)?;
-    match check_items(prog, initial) {
-        Result::Err("unsupported-operation") => {
-            let _ = check_items(prog, new CheckEnv { ..initial, recovering: true })?;
-            Result::Err("type-mismatch")
+    match check_recovering(prog, initial) {
+        Result::Err("const-nat-out-of-range") => {
+            let _ = check_recovering(prog, new CheckEnv { ..initial, any_nat: true })?;
+            Result::Err("const-nat-out-of-range")
         },
         other => other,
     }
@@ -9816,6 +10006,11 @@ partial fn check_builtin_type_arities(ts: List<KType>) -> Result<Unit, Str> {
                     }
                 },
                 KType::Tuple(a, args) => check_builtin_type_arities(List::concat([a], type_list_vec(args))),
+                KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => if v2_nat_fits(t) {
+                    Result::Ok(())
+                } else {
+                    Result::Err("parse-error")
+                },
                 _ => Result::Ok(()),
             })?;
             check_builtin_type_arities(rest)
@@ -10296,6 +10491,18 @@ fn check_tests_parity(tests: List<KTestDecl>) -> Result<Unit, Str> {
     }
 }
 
+// The laws of every `law_group` and `abi`. Parameters of the `abi` are not in scope.
+fn check_member_laws(items: List<KTopItem>, env: CheckEnv) -> Result<Unit, Str> {
+    let laws = v2_all_laws(List::filter(items, |it| match it {
+        KTopItem::LawGroup(_, _, _) | KTopItem::Abi(_, _, _) => true,
+        _ => false,
+    }));
+    List::fold(laws, Result::Ok(()), |prev, l| {
+        let _ = prev?;
+        check_law_decl(l, env)
+    })
+}
+
 fn check_items(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
     match prog {
         KProgram::Program(pub_items, tests) => {
@@ -10313,6 +10520,7 @@ fn check_items(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
             });
             let pending = List::fold(observers, Map::empty(), |acc, entry| Map::insert(acc, entry.0, true));
             let _ = check_world2(observers, new CheckEnv { ..env1, pending: pending })?;
+            let _ = check_member_laws(items, env1)?;
             let _ = check_tests_static(tests, env1)?;
             let _ = check_structural_items(items, env1, initial.seen_tapes_groups, initial.seen_tokens_groups)?;
             Result::Ok(new KChecked { prog: resolve_program_literals(items, tests, env1), env: env1 })

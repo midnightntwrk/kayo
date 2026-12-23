@@ -30,6 +30,12 @@ fn load(path: &Path) -> Result<Program, LangError> {
     }
 }
 
+/// Whether the name of a corpus file or project declares that it is refused.
+fn expects_refusal(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().contains("-refuse-"))
+}
+
 fn targets() -> Vec<PathBuf> {
     let root = repo_root();
     let mut out = vec![
@@ -49,19 +55,16 @@ fn targets() -> Vec<PathBuf> {
         .expect("read corpus dir")
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| {
-            p.extension().is_some_and(|e| e == "kayo")
-                && !p
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().contains("-refuse-"))
-        })
+        .filter(|p| p.extension().is_some_and(|e| e == "kayo") && !expects_refusal(p))
         .collect();
     cases.sort();
     out.extend(cases);
     let mut projects: Vec<PathBuf> = fs::read_dir(corpus.join("projects"))
         .expect("read corpus projects")
         .filter_map(Result::ok)
-        .map(|e| e.path().join("kayo.toml"))
+        .map(|e| e.path())
+        .filter(|p| !expects_refusal(p))
+        .map(|p| p.join("kayo.toml"))
         .filter(|p| p.is_file())
         .collect();
     projects.sort();

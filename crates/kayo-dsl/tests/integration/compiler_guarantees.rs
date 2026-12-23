@@ -1,12 +1,11 @@
-//! Compiler refusal inventory and surface mutation coverage.
+//! Compiler refusal fixtures and surface mutation coverage.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kayo_dsl::lang::check::check_and_elaborate;
-use kayo_dsl::lang::compare::load_kayo_cases;
-use kayo_dsl::lang::core_eval::{eval_program, EvalOutcome};
-use kayo_dsl::lang::diagnostics;
+use kayo_dsl::lang::core_eval::{EvalOutcome, eval_program};
+use kayo_dsl::lang::flow::source_corpus_files;
 use kayo_dsl::lang::hillclimb::generate_surface_mutants;
 use kayo_dsl::lang::parser::parse_program;
 
@@ -23,130 +22,91 @@ fn corpus_dir() -> PathBuf {
     repo_root().join("semantics/kayo-lang/corpus")
 }
 
-fn eval_outcome(src: &str) -> Result<EvalOutcome, kayo_dsl::lang::LangError> {
-    let prog = parse_program(src)?;
-    let core = check_and_elaborate(&prog)?;
-    Ok(eval_program(&core))
-}
+/// Corpus files that a named test consumes instead of the manifest, relative to `semantics/`.
+const CONSUMED_BY_TEST: [(&str, &str); 8] = [
+    (
+        "kayo-lang/corpus/grammar-tiers/t08-cst.kayo",
+        "kayo-dsl/tests/integration/audit_lighthouse.rs",
+    ),
+    (
+        "kayo-lang/corpus/grammar-tiers/tier-a-unparse-and-fmt-edges.kayo",
+        "kayo-dsl/tests/integration/audit_lighthouse.rs",
+    ),
+    (
+        "kayo-lang/corpus/grammar-tiers/tier-a.kayo",
+        "kayo-dsl/tests/integration/audit_lighthouse.rs",
+    ),
+    (
+        "kayo-lang/corpus/grammar-tiers/tier-b-modes.kayo",
+        "kayo-dsl/tests/integration/audit_lighthouse.rs",
+    ),
+    (
+        "kayo-lang/corpus/grammar-tiers/tier-b.kayo",
+        "kayo-dsl/tests/integration/audit_lighthouse.rs",
+    ),
+    (
+        "kayo-lang/corpus/grammar-tiers/tier-c-str-guards-and-bijective.kayo",
+        "kayo-lang-eval/src/lang/core_eval/grammar_codec.rs",
+    ),
+    (
+        "kayo-lang/corpus/grammar-tiers/tier-c.kayo",
+        "kayo-dsl/tests/integration/audit_lighthouse.rs",
+    ),
+    (
+        "kayo-lang/corpus/refusal-matrix.toml",
+        "kayo-dsl/tests/integration/redteam_fixes_sym_lang.rs",
+    ),
+];
 
-fn assert_refused(label: &str, src: &str, expected_code: &str) {
-    let err = eval_outcome(src)
-        .expect_err(&format!("[{label}] expected static refusal `{expected_code}`, but succeeded"));
-    assert_eq!(
-        err.refusal_code(),
-        Some(expected_code),
-        "[{label}] expected refusal code `{expected_code}`, got: {err}"
-    );
-}
-
-fn monomorphization_refusals() -> Vec<String> {
-    use kayo_dsl::lang::ast::{ConstNatExpr, TypeExpr};
-    use kayo_dsl::lang::instantiate::InstantiationSpec;
-
-    let nat = |n| TypeExpr::ConstNat(ConstNatExpr::lit(n).expect("literal"));
-    let open = TypeExpr::ConstNat(ConstNatExpr::var("K".to_owned()));
-    let generic = "machine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\n";
-    let bodies = [
-        (String::new(), InstantiationSpec::machine("Absent", vec![nat(1)])),
-        (String::new(), InstantiationSpec::machine("M", vec![])),
-        (String::new(), InstantiationSpec::machine("M", vec![open])),
-        ("struct M__1 { x: U8 }\n".to_owned(), InstantiationSpec::machine("M", vec![nat(1)])),
-    ];
-    bodies
-        .into_iter()
-        .map(|(extra, spec)| {
-            let program = parse_program(&format!("{generic}{extra}")).expect("parse");
-            let core = check_and_elaborate(&program).expect("elaborate");
-            core.instantiate(&[spec])
-                .expect_err("the request is refused")
-                .refusal_code()
-                .expect("refusal code")
-                .to_owned()
-        })
-        .collect()
-}
-
-/// Drive static refusal coverage directly from the authoritative `diagnostics.rs` registry.
-fn collect_compiler_refusal_codes() -> BTreeSet<String> {
-    diagnostics::static_refusal_codes()
-        .map(str::to_owned)
-        .collect()
+fn files_under(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.expect("directory entry").path();
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.insert(path.canonicalize().expect("canonical path"));
+        }
+    }
 }
 
 #[test]
-fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
-    let required = collect_compiler_refusal_codes();
-    assert!(
-        required.len() >= 50,
-        "expected at least 50 static refusal codes in diagnostics.rs, found {}",
-        required.len()
-    );
-
-    let lang = repo_root().join("semantics/kayo-lang");
-    let manifest = lang.join("hillclimb.toml");
-    let mut covered = BTreeSet::new();
-
-    // 1. Single-file corpus entries in hillclimb.toml
-    for (_, _, src) in load_kayo_cases(&manifest).expect("flow corpus") {
-        if let Ok(prog) = parse_program(&src)
-            && let Err(err) = check_and_elaborate(&prog)
-            && let Some(code) = err.refusal_code()
-        {
-            covered.insert(code.to_owned());
+fn every_corpus_file_is_run_by_its_manifest_or_a_named_test() {
+    let semantics = repo_root().join("semantics").canonicalize().expect("root");
+    let mut unreferenced = BTreeSet::new();
+    for (lang, dirs) in [
+        ("kayo-lang", ["corpus", "compiler-refusals"].as_slice()),
+        ("kayo-lang-ir", &["corpus", "syntax-refusals"]),
+        ("kayo-regex", &["corpus"]),
+    ] {
+        let lang = semantics.join(lang);
+        let referenced: BTreeSet<PathBuf> = source_corpus_files(&lang)
+            .expect("corpus files")
+            .iter()
+            .map(|p| p.canonicalize().expect("referenced file"))
+            .collect();
+        let packages: BTreeSet<&Path> = referenced.iter().filter_map(|p| p.parent()).collect();
+        let mut present = BTreeSet::new();
+        for dir in dirs {
+            files_under(&lang.join(dir), &mut present);
         }
+        unreferenced.extend(present.into_iter().filter(|p| {
+            let package = p.file_name().is_some_and(|n| n == "kayo.toml")
+                && p.parent().is_some_and(|dir| packages.contains(dir));
+            !(package || referenced.contains(p))
+        }));
     }
-    // 2. Multi-file project entries in hillclimb.toml (e.g. private-import, duplicate-declaration)
-    let flow_meta = kayo_dsl::lang::flow::KayoFlowManifest::load(&manifest).expect("load flow meta");
-    for proj in &flow_meta.cases {
-        if proj.files.len() > 1 {
-            let entry = lang.join(proj.files.last().expect("entry"));
-            if let Err(err) = kayo_dsl::lang::elaborate_project_or_path(&entry)
-                && let Some(code) = err.refusal_code()
-            {
-                covered.insert(code.to_owned());
-            }
-        }
-    }
-    // 3. Dedicated compiler_cases fixtures in hillclimb.toml
-    let audit_meta = kayo_dsl::lang::audit::load_flow_audit_metadata(&manifest)
-        .expect("load flow audit metadata");
-    let cc_hits = kayo_dsl::lang::audit::compiler_cases::check(
-        &manifest,
-        &audit_meta.audit.compiler_cases,
-    )
-    .expect("compiler_cases check");
-    covered.extend(cc_hits.into_keys());
-    // 4. Dedicated compiler-refusals directory
-    let expected_by_file: std::collections::BTreeMap<&std::path::Path, &str> = audit_meta
-        .audit
-        .compiler_cases
+    let exempt: BTreeSet<PathBuf> = CONSUMED_BY_TEST
         .iter()
-        .map(|c| (c.file(), c.expect()))
+        .map(|(file, test)| {
+            let source = std::fs::read_to_string(repo_root().join("crates").join(test))
+                .unwrap_or_else(|e| panic!("{test}: {e}"));
+            assert!(source.contains(file), "`{test}` does not read `{file}`");
+            semantics.join(file)
+        })
         .collect();
-    for (stem, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
-    {
-        let rel = std::path::PathBuf::from(format!("compiler-refusals/{stem}.kayo"));
-        let expected = if let Some(expected) = expected_by_file.get(rel.as_path()).copied() {
-            expected
-        } else {
-            assert!(
-                required.contains(&stem),
-                "compiler-refusals/{stem}.kayo is not named after a static code of DIAGNOSTIC_CATALOG \
-                 and has no explicit `expect` in compiler_cases; move it to corpus/compiler with an \
-                 explicit `expect`"
-            );
-            stem.as_str()
-        };
-        assert_refused(&stem, &src, expected);
-        covered.insert(expected.to_owned());
-    }
-    // 5. Refusals of the monomorphization API, which no source file can trigger
-    covered.extend(monomorphization_refusals());
-
-    let missing: Vec<&String> = required.difference(&covered).collect();
-    assert!(
-        missing.is_empty(),
-        "static refusal codes in diagnostics.rs missing from hillclimb.toml / compiler_cases / compiler-refusals: {missing:?}"
+    assert_eq!(
+        unreferenced, exempt,
+        "left: files no `[[case]]` or `compiler_cases` entry runs; right: files a test consumes"
     );
 }
 

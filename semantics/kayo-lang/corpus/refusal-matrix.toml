@@ -2021,3 +2021,131 @@ source = "struct Box { v: U8 } fn g(b: Box) -> Bool { b.w }"
 [[case]]
 expect = "ok"
 source = "struct Box { v: U8 } fn g(b: Box) -> U8 { b.v }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Batch<N> { w: Word<N - 5> }\nrefinement R : Impl => Spec { }\nmachine Impl { tapes { b: Batch<4> } rule step() { b: x => x } }\nmachine Spec { tapes { b: U8 } rule step() { b: x => x } }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "machine Impl<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } }\nmachine Spec { tapes { n: U8 } rule step() { n: x => x } }\nrefinement R : Impl<2 - 5> => Spec { }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<N> { bits: List<Bool> }\nstruct Batch<N> { w: Word<N - 5> }\nmachine Impl { tapes { b: Batch<5> } rule step() { b: x => x } }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<N> { bits: U8 }\nmachine Row<const N: Nat> { tapes { word: Option<Word<N - 5 + 4>>, top: Option<Word<9223372036854775807 * N>>, n: U8 } rule step() { n: a => a } }\nrelation edges(r: Row<1>, w: Word<2 - 5 + 4>);"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct Word<N> { bits: U8 }\nmachine Row<const N: Nat> { tapes { word: Option<Word<N - 5 + 4>>, n: U8 } rule step() { n: a => a } }\nrelation edges(r: Row<0>);"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct W<N> { b: U8 }\nlaw_group g@\"1.0.0\" { law l: forall b: W<2 - 5>. true; }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat> { law l: forall b: W<2 - 5>. true; }"
+
+[[case]]
+expect = "type-mismatch"
+source = "law_group g@\"1.0.0\" { law l: forall b: Nope. true; }"
+
+[[case]]
+expect = "type-mismatch"
+source = "abi A<const X: Nat> { law l: forall b: Nope. true; }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat> { law l: forall b: W<X>. true; }"
+
+[[case]]
+expect = "ok"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat> { law l: forall b: W<3>. b.b == b.b; }"
+
+[[case]]
+expect = "ok"
+source = "query q(a: U8) -> Bool { a == a }\nlaw_group g@\"1.0.0\" { law l: forall b: U8. q(b); }"
+
+[[case]]
+expect = "type-mismatch"
+source = "law_group g@\"1.0.0\" { law l: forall b: U8. b; }"
+
+[[case]]
+expect = "unresolved-name"
+source = "law_group g@\"1.0.0\" { law l: forall b: U8. c == b; }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct L { v: U8 }\nlaw_group g@\"1.0.0\" { law l: forall b: L. true; }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "abi A<const X: Nat> { law l: forall b: Bool. match b { true => true }; }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "struct W<N> { b: U8 }\nmachine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\nmachine P<const N: Nat> { tapes { m: Option<M<N - 1>>, w: U8 } rule step() { w: x => x } }\nrelation o(p: P<0>);\nfn g(l: Bool) -> U8 { match l { true => 1 } }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "struct W<N> { b: U8 }\nmachine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\nmachine P<const N: Nat> { tapes { m: Option<M<N - 1>>, w: U8 } rule step() { w: x => x } }\nrelation o(p: P<0>);\nlinear struct L { v: U8 }\nfn h(l: L) -> U8 { 1 }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct L { v: U8 }\nstruct W<N> { b: U8 }\nmachine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\nmachine P<const N: Nat> { tapes { m: Option<M<N - 1>>, w: U8 } rule step() { w: x => x } }\nrelation o(p: P<0>);\ntest t { let l = new L { v: 1 }; 1 }"
+
+[[case]]
+expect = "refinement-invalid-subject"
+source = "struct W<N> { b: U8 }\nmachine M<const N: Nat> { tapes { w: U8 } rule step() { w: x => x } }\nmachine P<const N: Nat> { tapes { m: Option<M<N - 1>>, w: U8 } rule step() { w: x => x } }\nrelation o(p: P<0>);\nrefinement R : M<1> => M { }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "struct W<N> { b: U8 }\nstruct S { w: W<2 - 5> }\nfn g(l: Bool) -> U8 { match l { true => 1 } }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct L { v: U8 }\nfn h(l: L) -> U8 { 1 }\nstruct W<N> { b: U8 }\nstruct S { w: W<2 - 5> }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "fn g(l: Bool) -> U8 { match l { true => 1 } }\nstruct W<N> { b: U8 }\nlaw_group g@\"1.0.0\" { law l: forall b: W<2 - 5>. true; }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct W<N> { b: U8 }\nfn z(a: U8) -> Bool { let x: Option<W<2 - 5>> = Option::None; List::flat_map([a], |q| [q]) == [a] }"
+
+[[case]]
+expect = "abi-missing-member"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat> { rule step(); rule load(w: W<X - 5>); }\nmachine I : A<2> { tapes { w: U8 } rule load(v: W<2>) { w: x => x } }"
+
+[[case]]
+expect = "abi-signature-mismatch"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat> { rule step(); rule load(w: W<X - 5>); }\nmachine I : A<2> { tapes { w: U8 } rule step() { w: x => x } rule load(v: W<2>) { w: x => x } }"
+
+[[case]]
+expect = "abi-signature-mismatch"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat> { rule load(w: W<X - 5>); }\nmachine I : A<2> { tapes { w: U8 } rule load(v: W<2 - 5>) { w: x => x } }"
+
+[[case]]
+expect = "abi-signature-mismatch"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat, const Y: Nat> { rule load(w: W<9223372036854775807 * X + Y>); }\nmachine I<const N: Nat> : A<3, N> { tapes { w: U8 } rule load(v: W<N>) { w: x => x } }"
+
+[[case]]
+expect = "abi-missing-member"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat> { rule step(); }\nmachine I : A<2 - 5> { tapes { w: U8 } rule go() { w: x => x } }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct W<N> { b: U8 }\nabi A<const X: Nat> { rule step(); }\nmachine I : A<2 - 5> { tapes { w: U8 } rule step() { w: x => x } }"
+
+[[case]]
+expect = "ok"
+source = "struct W<N> { b: U8 }\nstruct S<N> { w: W<3 * N - 2 * N - N + 4> }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct W<N> { b: U8 }\nstruct S<N> { w: W<N - N - 1> }"

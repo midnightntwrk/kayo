@@ -1,0 +1,5 @@
+pub fn seven() -> U8 { 7 }
+
+pub law_group doubling@"1.0.0" {
+    law twice: forall n: Int. n + n == 2 * n;
+}

@@ -1,0 +1,2 @@
+import dep::codec::{hidden};
+test t { hidden() }

@@ -1,6 +1,7 @@
 //! Exercise compiler diagnostics that do not have a source evaluator outcome.
 use crate::lang::{
     LangError,
+    backend::native::native_program,
     check::check_and_elaborate,
     core_ir::{CoreTy, Expr},
     load_program_with_imports,
@@ -43,6 +44,8 @@ enum Action {
     #[default]
     Elaborate,
     StrictCompile,
+    /// Elaborate, then monomorphize as the Native backend does. The fixture MUST elaborate.
+    Monomorphize,
     RenameMissing,
     DuplicateFunction,
     MistypeInteger,
@@ -70,9 +73,12 @@ fn exercise(path: &Path, action: Action) -> Result<(), LangError> {
             })?;
             return alpha_rename_fn_locals(&src, "__missing", "_renamed").map(|_| ());
         }
-        Action::DuplicateFunction | Action::MistypeInteger => elaborate()
+        Action::Monomorphize | Action::DuplicateFunction | Action::MistypeInteger => elaborate()
             .map_err(|e| error(format!("invalid verifier fixture {}: {e}", path.display())))?,
     };
+    if action == Action::Monomorphize {
+        return native_program(&core).map(|_| ());
+    }
     let mut draft = core.into_data();
     let f = draft
         .fns

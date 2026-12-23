@@ -1,0 +1,8 @@
+import util::{seven};
+use law_group util::doubling@"1.0.0";
+
+pub struct Code { n: U8 }
+
+pub fn encode() -> U8 { seven() }
+
+law four: forall n: Int. n + n + n + n == 4 * n using doubling@"1.0.0";

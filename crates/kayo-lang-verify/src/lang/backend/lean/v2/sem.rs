@@ -236,23 +236,28 @@ fn abi_rows(core: &CoreProgram, abi: &TypeExpr) -> Result<Vec<Row>, LangError> {
     }
     let subst = |t: &TypeExpr| {
         let mut t = t.clone();
-        crate::lang::resolve::substitute(&mut t, &params, args);
-        t
+        crate::lang::resolve::substitute(&mut t, &params, args)
+            .map_err(|e| e.at(crate::lang::span::Span::default()))?;
+        Ok::<_, LangError>(t)
     };
     let mut rows: Vec<Row> = iface
         .fns
         .iter()
-        .map(|f| Row {
-            name: f.name.clone(),
-            params: f.params.iter().map(|p| subst(&p.ty)).collect(),
-            ret: subst(&f.ret_ty),
+        .map(|f| {
+            Ok::<_, LangError>(Row {
+                name: f.name.clone(),
+                params: f.params.iter().map(|p| subst(&p.ty)).collect::<Result<_, _>>()?,
+                ret: subst(&f.ret_ty)?,
+            })
         })
-        .collect();
-    rows.extend(iface.rules.iter().map(|r| Row {
-        name: r.name.clone(),
-        params: r.params.iter().map(|p| subst(&p.ty)).collect(),
-        ret: r.ret_ty.as_ref().map_or(TypeExpr::Unit, subst),
-    }));
+        .collect::<Result<_, _>>()?;
+    for r in &iface.rules {
+        rows.push(Row {
+            name: r.name.clone(),
+            params: r.params.iter().map(|p| subst(&p.ty)).collect::<Result<_, _>>()?,
+            ret: r.ret_ty.as_ref().map_or(Ok(TypeExpr::Unit), subst)?,
+        });
+    }
     Ok(rows)
 }
 
@@ -684,10 +689,7 @@ impl<'a> Wf<'a> {
     fn data(&self, name: &str, args: &[TypeExpr]) -> Option<Variants> {
         let fields = |params: &[String], fs: Vec<(String, TypeExpr)>| {
             fs.into_iter()
-                .map(|(n, mut t)| {
-                    crate::lang::resolve::substitute(&mut t, params, args);
-                    (n, t)
-                })
+                .map(|(n, t)| (n, crate::lang::resolve::member_type(&t, params, args)))
                 .collect::<Vec<_>>()
         };
         if let Some(s) = self.core.structs.iter().find(|s| s.name == name) {

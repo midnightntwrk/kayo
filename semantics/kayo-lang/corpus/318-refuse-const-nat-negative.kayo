@@ -1,0 +1,6 @@
+// 318: a const `Nat` argument without parameters has a value in `0..=i64::MAX`; `2 - 5` is negative.
+struct Word<N> { bits: U8 }
+
+fn f(w: Word<2 - 5>) -> U8 { w.bits }
+
+test t { 1 }

@@ -6,6 +6,7 @@ use super::{
     load_program_with_overrides, parse_program, query_timeout,
 };
 use crate::lang::audit::review::{ensure_confined, resolve_confined_path};
+use crate::lang::manifest::KayoWorkspace;
 use std::collections::BTreeSet;
 
 /// Input shape that a domain predicate selects.
@@ -105,7 +106,52 @@ pub(crate) struct ReviewInput {
     pub members: BTreeMap<PathBuf, String>,
 }
 
+/// Module directory and package identifier of every transitive dependency of `root`.
+///
+/// # Errors
+/// Fails when the dependency graph does not resolve, or when a dependency key is not the
+/// identifier of its package: a module graph names a module by its package, never by an alias.
+fn dependency_dirs(root: KayoManifest) -> Result<BTreeMap<PathBuf, String>, LangError> {
+    let workspace =
+        KayoWorkspace::load(root).map_err(|e| e.into_lang_error(crate::lang::Span::default()))?;
+    let mut dirs = BTreeMap::new();
+    for (id, package) in &workspace.packages {
+        if let Some((alias, target)) = package.dependencies.iter().find(|(a, p)| a != p) {
+            return Err(error(format!(
+                "package `{id}` renames its dependency `{target}` to `{alias}`"
+            )));
+        }
+        if *id != workspace.root {
+            dirs.insert(package.manifest.module_dir(), id.clone());
+        }
+    }
+    Ok(dirs)
+}
+
 impl KayoFlowCaseEntry {
+    /// Names of the module graph's files: `dep::m` for module `m` of the dependency `dep`, else
+    /// the file stem.
+    fn module_names(
+        &self,
+        base: &Path,
+        files: &BTreeMap<PathBuf, String>,
+    ) -> Result<Vec<String>, LangError> {
+        let packages = match &self.project {
+            Some(p) => dependency_dirs(KayoManifest::load(&resolve_confined_path(base, p)?)?)?,
+            None => BTreeMap::new(),
+        };
+        Ok(files
+            .keys()
+            .map(|file| {
+                let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+                match file.parent().and_then(|dir| packages.get(dir)) {
+                    Some(package) => format!("{package}::{stem}"),
+                    None => stem.into_owned(),
+                }
+            })
+            .collect())
+    }
+
     /// Whether the input is a module graph.
     #[must_use]
     pub fn modules(&self) -> bool {
@@ -125,16 +171,21 @@ impl KayoFlowCaseEntry {
         }
         if let Some(project) = &self.project {
             let pkg = KayoManifest::load(&resolve_confined_path(base, project)?)?;
+            let entry = pkg.entry_path();
+            let mut dirs = vec![pkg.root_dir.clone()];
+            dirs.extend(dependency_dirs(pkg)?.into_keys());
             let mut paths = Vec::new();
-            for item in fs::read_dir(&pkg.root_dir).map_err(|e| error(e.to_string()))? {
-                let path = item.map_err(|e| error(e.to_string()))?.path();
-                if path.extension().is_some_and(|e| e == "kayo") {
-                    ensure_confined(base, &path)?;
-                    paths.push(path);
+            for dir in dirs {
+                for item in fs::read_dir(&dir).map_err(|e| error(e.to_string()))? {
+                    let path = item.map_err(|e| error(e.to_string()))?.path();
+                    if path.extension().is_some_and(|e| e == "kayo") {
+                        ensure_confined(base, &path)?;
+                        paths.push(path);
+                    }
                 }
             }
             paths.sort();
-            return Ok((pkg.entry_path(), paths));
+            return Ok((entry, paths));
         }
         if self.files.is_empty() {
             let p = resolve_confined_path(base, &self.file)?;
@@ -286,11 +337,10 @@ pub(super) fn prepare(
     let src = &sources[&root];
     let arg = if entry.modules() {
         let mut modules = Vec::new();
-        for (file, text) in &sources {
-            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+        for (name, text) in entry.module_names(base, &sources)?.iter().zip(sources.values()) {
             modules.push(format!(
                 "({}, {})",
-                escape_kayo_str_lit(&name),
+                escape_kayo_str_lit(name),
                 escape_kayo_str_lit(text)
             ));
         }

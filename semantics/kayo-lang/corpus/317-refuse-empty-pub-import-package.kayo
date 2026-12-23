@@ -1,0 +1,2 @@
+// 317: the package form `pub import p::m` with an empty list also names nothing to re-export.
+pub import my_lib::facade::{};

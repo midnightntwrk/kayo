@@ -1,0 +1,7 @@
+// 319: `Batch<2>` instantiates `Word<N - 5>` at `N = 2`, whose value is negative.
+struct Word<N> { bits: U8 }
+struct Batch<N> { word: Option<Word<N - 5>> }
+
+fn f(b: Batch<2>) -> Bool { true }
+
+test t { 1 }

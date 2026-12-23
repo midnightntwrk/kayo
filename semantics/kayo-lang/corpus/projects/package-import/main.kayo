@@ -1,0 +1,12 @@
+import dep::codec::{Code};
+import facade::{encode};
+import util::{eight};
+use law_group dep::util::doubling@"1.0.0";
+
+fn total(c: Code) -> U8 { c.n + encode() + eight() }
+
+law six: forall n: Int. n + n == 2 * n using doubling@"1.0.0";
+
+test package_import_project {
+    total(new Code { n: 1 })
+}

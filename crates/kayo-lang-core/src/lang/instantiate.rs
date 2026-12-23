@@ -159,9 +159,9 @@ fn wrap<'t>(head: &str, args: impl IntoIterator<Item = &'t TypeExpr>, out: &mut 
 }
 
 /// `true` when `t` mentions no const-`Nat` variable and none of the type parameters `params`.
-fn is_closed(t: &TypeExpr, params: &[String]) -> bool {
+pub(super) fn is_closed(t: &TypeExpr, params: &[String]) -> bool {
     match t {
-        TypeExpr::ConstNat(e) => e.is_lit().is_some(),
+        TypeExpr::ConstNat(e) => e.is_closed(),
         TypeExpr::Named(n, args) => {
             !params.contains(n) && args.iter().all(|a| is_closed(a, params))
         }
@@ -237,39 +237,30 @@ impl Subst {
         args: &[TypeExpr],
     ) -> Result<Self, LangError> {
         if params.len() != args.len() {
-            return Err(LangError::refusal(
-                "instantiate-arity-mismatch",
-                Span::default(),
-                format!(
-                    "`{template}` expects {} generic argument(s), found {}",
-                    params.len(),
-                    args.len()
-                ),
-            ));
+            return Err(malformed(format!(
+                "`{template}` expects {} generic argument(s), found {}",
+                params.len(),
+                args.len()
+            )));
         }
         let mut nats = BTreeMap::new();
         for (p, a) in params.iter().zip(args) {
             match (p, a) {
                 (CoreGenericParam::ConstNat { name }, TypeExpr::ConstNat(e)) => {
+                    super::resolve::check_closed_nat(e).map_err(|x| x.at(Span::default()))?;
                     let n = e.is_lit().ok_or_else(|| {
-                        LangError::refusal(
-                            "instantiate-open-argument",
-                            Span::default(),
-                            format!("`{template}` const argument `{name}` = `{e}` is not closed"),
-                        )
+                        malformed(format!(
+                            "`{template}` const argument `{name}` = `{e}` is not closed"
+                        ))
                     })?;
                     nats.insert(name.clone(), n);
                 }
                 (CoreGenericParam::Type { .. }, a) if !matches!(a, TypeExpr::ConstNat(_)) => {}
                 (p, a) => {
-                    return Err(LangError::refusal(
-                        "instantiate-arity-mismatch",
-                        Span::default(),
-                        format!(
-                            "`{template}` parameter `{}` cannot take argument `{a:?}`",
-                            p.name()
-                        ),
-                    ));
+                    return Err(malformed(format!(
+                        "`{template}` parameter `{}` cannot take argument `{a:?}`",
+                        p.name()
+                    )));
                 }
             }
         }
@@ -280,8 +271,8 @@ impl Subst {
         })
     }
 
-    fn ty(&self, t: &mut TypeExpr) {
-        super::resolve::substitute(t, &self.names, &self.args);
+    fn ty(&self, t: &mut TypeExpr) -> Result<(), LangError> {
+        super::resolve::substitute(t, &self.names, &self.args).map_err(|e| e.at(Span::default()))
     }
 
     /// Instantiated spelling of a rigid const-`Nat` index rendered as `CoreTy::TypeParam`.
@@ -675,7 +666,7 @@ fn instantiate_machine(
     let mut forms = BTreeMap::new();
     for t in machine_types_mut(&mut m) {
         nat_forms(t, &mut forms);
-        subst.ty(t);
+        subst.ty(t)?;
     }
     let rewriter = Rewriter {
         rename: Some((template.name.as_str(), mangled.as_str())),
@@ -716,16 +707,12 @@ fn instantiate_fn(
         })
         .collect();
     if template.type_params.len() != spec.args.len() {
-        return Err(LangError::refusal(
-            "instantiate-arity-mismatch",
-            Span::default(),
-            format!(
-                "`fn {}` expects {} generic argument(s), found {}",
-                template.name,
-                template.type_params.len(),
-                spec.args.len()
-            ),
-        ));
+        return Err(malformed(format!(
+            "`fn {}` expects {} generic argument(s), found {}",
+            template.name,
+            template.type_params.len(),
+            spec.args.len()
+        )));
     }
     let subst = Subst::new(&template.name, &params, &spec.args)?;
     let mut f = template.clone();
@@ -737,7 +724,7 @@ fn instantiate_fn(
         .chain([&mut f.ret_ty])
     {
         nat_forms(t, &mut forms);
-        subst.ty(t);
+        subst.ty(t)?;
     }
     let rewriter = Rewriter {
         rename: None,
@@ -780,11 +767,16 @@ impl CoreProgram {
     ///
     /// # Errors
     ///
-    /// Returns a refusal for an unknown or non-generic template (`instantiate-unknown-decl`), an
-    /// argument count or kind mismatch (`instantiate-arity-mismatch`), an open const argument
-    /// (`instantiate-open-argument`), more than [`MAX_INSTANCES`] machine instances
-    /// (`polymorphic-const-recursion`), an instance name that is already declared
-    /// (`instantiate-name-collision`), or any Core-IR invariant violated by the result.
+    /// Returns [`LangError::Backend`] for a malformed request: an unknown or non-generic template,
+    /// an argument count or kind mismatch, or an open const argument. In source, the checker
+    /// refuses the count and kind mismatches with `type-mismatch`.
+    ///
+    /// Returns a refusal for a const argument without a value in range (`const-nat-out-of-range`,
+    /// which the checker also refuses in declaration interfaces), for more than [`MAX_INSTANCES`]
+    /// machine instances (`polymorphic-const-recursion`), an instance name that is already declared
+    /// (`instantiate-name-collision`), a declaration outside the templates that names an instance
+    /// with open arguments (`instantiate-open-argument`), or any Core-IR invariant violated by the
+    /// result.
     pub fn instantiate(&self, insts: &[InstantiationSpec]) -> Result<Self, LangError> {
         let data: &CoreProgramData = self;
         let generic: BTreeSet<String> = data
@@ -1297,14 +1289,17 @@ fn collision(name: &str) -> LangError {
 }
 
 fn unknown(spec: &InstantiationSpec) -> LangError {
-    LangError::refusal(
-        "instantiate-unknown-decl",
-        Span::default(),
-        format!(
-            "no generic {:?} template `{}` to instantiate",
-            spec.ns, spec.name
-        ),
-    )
+    malformed(format!(
+        "no generic {:?} template `{}` to instantiate",
+        spec.ns, spec.name
+    ))
+}
+
+fn malformed(detail: String) -> LangError {
+    LangError::Backend {
+        backend: "monomorphize",
+        detail,
+    }
 }
 
 #[cfg(test)]

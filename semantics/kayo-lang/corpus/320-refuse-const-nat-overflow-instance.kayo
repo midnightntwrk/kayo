@@ -1,0 +1,14 @@
+// 320: `P<3>` instantiates `M<9223372036854775807 * K>` at `K = 3`, beyond `i64::MAX`.
+machine M<const N: Nat> {
+    tapes { w: U8 }
+    rule step() { w: x => x }
+}
+
+machine P<const K: Nat> {
+    tapes { p: Option<M<9223372036854775807 * K>>, w: U8 }
+    rule step() { w: x => x }
+}
+
+relation o(p: P<3>);
+
+test t { 1 }

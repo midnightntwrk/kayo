@@ -1,0 +1,2 @@
+import facade::{foo};
+test t { foo() }

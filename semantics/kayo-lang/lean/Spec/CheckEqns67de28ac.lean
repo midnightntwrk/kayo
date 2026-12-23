@@ -98,4 +98,48 @@ theorem bind_sub_pat_request_run (__k : Nat) (pat : KPat) (shape : SubValShape) 
   cases __kayo_fn_bind_sub_pat_fuel __k pat shape vars <;> rfl
 
 
+theorem v2_walk_instances_zero (todo : (List (String × (List KType)))) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (List (String × (List KType)))) :
+    __kayo_fn_v2_walk_instances_fuel 0 todo g seen = .timeout := rfl
+
+theorem v2_walk_instances_raw_succ (__k : Nat) (todo : (List (String × (List KType)))) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (List (String × (List KType)))) :
+    runFuel kayo_v2_walk_instances_step (__k + 1) (.call_v2_walk_instances todo g seen) =
+      tagOutcome kayo_v2_walk_instancesOut.ret_v2_walk_instances (KayoProg.run (__kayo_body_v2_walk_instances todo g seen) (runFuel kayo_v2_walk_instances_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_walk_instances todo g seen) (runFuel kayo_v2_walk_instances_step __k) kayo_v2_walk_instancesOut.ret_v2_walk_instances
+
+theorem v2_walk_instances_succ (__k : Nat) (todo : (List (String × (List KType)))) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (List (String × (List KType)))) :
+    __kayo_fn_v2_walk_instances_fuel (__k + 1) todo g seen = KayoProg.run (__kayo_body_v2_walk_instances todo g seen) (runFuel kayo_v2_walk_instances_step __k) := by
+  unfold __kayo_fn_v2_walk_instances_fuel
+  rw [v2_walk_instances_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_walk_instances todo g seen) (runFuel kayo_v2_walk_instances_step __k) <;> rfl
+
+theorem v2_walk_instances_dispatch (__k : Nat) (todo : (List (String × (List KType)))) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (List (String × (List KType)))) :
+    runFuel kayo_v2_walk_instances_step __k (.call_v2_walk_instances todo g seen) = tagOutcome kayo_v2_walk_instancesOut.ret_v2_walk_instances (__kayo_fn_v2_walk_instances_fuel __k todo g seen) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [v2_walk_instances_raw_succ, v2_walk_instances_succ]
+
+theorem v2_walk_instances_return_tag (__k : Nat) (todo : (List (String × (List KType)))) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (List (String × (List KType)))) (__out : kayo_v2_walk_instancesOut)
+    (__h : runFuel kayo_v2_walk_instances_step __k (.call_v2_walk_instances todo g seen) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_v2_walk_instances __v ∧ __kayo_fn_v2_walk_instances_fuel __k todo g seen = .ok __v := by
+  rw [v2_walk_instances_dispatch] at __h
+  cases __r : __kayo_fn_v2_walk_instances_fuel __k todo g seen <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem v2_walk_instances_request_eval {ε : Type} (__k : Nat) (todo : (List (String × (List KType)))) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (List (String × (List KType)))) :
+    KayoProg.eval (__kayo_req_v2_walk_instances (ε := ε) todo g seen) (runFuel kayo_v2_walk_instances_step __k) =
+      match __kayo_fn_v2_walk_instances_fuel __k todo g seen with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_v2_walk_instances KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_walk_instances_dispatch]
+  cases __kayo_fn_v2_walk_instances_fuel __k todo g seen <;> rfl
+
+theorem v2_walk_instances_request_run (__k : Nat) (todo : (List (String × (List KType)))) (g : (KayoMap String (Bool × ((List String) × (List (String × (List KType))))))) (seen : (List (String × (List KType)))) :
+    KayoProg.run (__kayo_req_v2_walk_instances (ε := Empty) todo g seen) (runFuel kayo_v2_walk_instances_step __k) = __kayo_fn_v2_walk_instances_fuel __k todo g seen := by
+  unfold KayoProg.run
+  rw [v2_walk_instances_request_eval]
+  cases __kayo_fn_v2_walk_instances_fuel __k todo g seen <;> rfl
+
+
 end KayoSpec

@@ -1,0 +1,2 @@
+pub import sub::{foo, S};
+pub fn twice() -> U8 { foo() + foo() }

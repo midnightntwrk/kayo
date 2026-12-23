@@ -257,13 +257,13 @@ impl TypeCtx {
     }
 
     pub(crate) fn member_type(&self, owner: Option<&TypeExpr>, declared: &TypeExpr) -> TypeExpr {
-        let mut ty = declared.clone();
         if let Some(TypeExpr::Named(name, args)) = owner
             && let Some(params) = self.data_params.get(name)
         {
-            crate::lang::resolve::substitute(&mut ty, params, args);
+            crate::lang::resolve::member_type(declared, params, args)
+        } else {
+            declared.clone()
         }
-        ty
     }
 
     pub(crate) fn struct_field_type(

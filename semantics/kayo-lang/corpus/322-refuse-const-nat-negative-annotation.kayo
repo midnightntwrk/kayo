@@ -1,0 +1,9 @@
+// 322: a type written in a body follows the same range rule as a declared one.
+struct Word<N> { bits: U8 }
+
+fn f() -> U8 {
+    let w: Word<2 - 5> = new Word { bits: 1 };
+    w.bits
+}
+
+test t { 1 }

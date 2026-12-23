@@ -1,0 +1,2 @@
+import facade::{one};
+test t { one() }

@@ -615,8 +615,8 @@ id = "abi-signature-unchecked"
 misunderstanding = "an implementing rule may change the parameter or return types of its `abi` row"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret {"
-  replace = "if true || (all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret) {"
+  find = "if all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret && v2_check_nats(List::push(want_ps, want_ret)) == Result::Ok(()) {"
+  replace = "if true || (all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret && v2_check_nats(List::push(want_ps, want_ret)) == Result::Ok(())) {"
 
 [[mutation]]
 id = "unknown-abi-accepted"

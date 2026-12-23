@@ -1672,6 +1672,41 @@ file = "corpus/315-machine-rule-mutual-recursion.kayo"
 expect = "ok:int(12)"
 
 [[case]]
+id = "316-refuse-empty-pub-import"
+file = "corpus/316-refuse-empty-pub-import.kayo"
+expect = "refused:empty-pub-import"
+
+[[case]]
+id = "317-refuse-empty-pub-import-package"
+file = "corpus/317-refuse-empty-pub-import-package.kayo"
+expect = "refused:empty-pub-import"
+
+[[case]]
+id = "318-refuse-const-nat-negative"
+file = "corpus/318-refuse-const-nat-negative.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "319-refuse-const-nat-negative-instance"
+file = "corpus/319-refuse-const-nat-negative-instance.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "320-refuse-const-nat-overflow-instance"
+file = "corpus/320-refuse-const-nat-overflow-instance.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "321-refuse-const-nat-negative-abi-header"
+file = "corpus/321-refuse-const-nat-negative-abi-header.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "322-refuse-const-nat-negative-annotation"
+file = "corpus/322-refuse-const-nat-negative-annotation.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -2020,6 +2055,33 @@ expect = "ok:ok"
 id = "diamond-import"
 project = "corpus/projects/diamond-import"
 expect = "ok:ok"
+
+[[case]]
+id = "visibility-reexport-facade"
+project = "corpus/projects/reexport-facade"
+expect = "ok:ok"
+
+[[case]]
+id = "visibility-reexport-private"
+files = ["corpus/projects/reexport-refuse-private/sub.kayo", "corpus/projects/reexport-refuse-private/facade.kayo", "corpus/projects/reexport-refuse-private/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[case]]
+id = "visibility-reexport-plain"
+files = ["corpus/projects/reexport-refuse-plain/sub.kayo", "corpus/projects/reexport-refuse-plain/facade.kayo", "corpus/projects/reexport-refuse-plain/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[case]]
+id = "visibility-package-import"
+project = "corpus/projects/package-import"
+expect = "ok:ok"
+
+[[case]]
+id = "visibility-package-import-private"
+project = "corpus/projects/package-refuse-private-import"
+expect = "refused:private-import"
 
 # --- Part VIII: CST Formatter Dual Corpus (Messy -> Canonical Convergence & Fixed Points) ---
 
@@ -2679,6 +2741,7 @@ compiler_cases = [
     { file = "compiler-refusals/unhandled-variant.kayo", expect = "unhandled-variant" },
     { file = "compiler-refusals/unknown-law-group-member.kayo", expect = "unknown-law-group-member" },
     { file = "compiler-refusals/ast-depth-limit.kayo", expect = "ast-depth-limit" },
+    { file = "compiler-refusals/const-instance-limit.kayo", expect = "const-instance-limit" },
     { file = "compiler-refusals/try-without-target.kayo", expect = "try-without-target" },
     { file = "compiler-refusals/duplicate-type-param.kayo", expect = "duplicate-type-param" },
     { file = "compiler-refusals/mutual-recursion-measure.kayo", expect = "mutual-recursion-measure" },
@@ -2697,6 +2760,8 @@ compiler_cases = [
     { file = "corpus/compiler/verifier.kayo", action = "rename_missing", expect = "transform-unknown-fn" },
     { file = "corpus/compiler/verifier.kayo", action = "duplicate_function", expect = "duplicate-core-function" },
     { file = "corpus/compiler/verifier.kayo", action = "mistype_integer", expect = "invalid-core" },
+    { file = "corpus/compiler/instantiate-refuse-name-collision.kayo", action = "monomorphize", expect = "instantiate-name-collision" },
+    { file = "corpus/compiler/instantiate-refuse-open-argument.kayo", action = "monomorphize", expect = "instantiate-open-argument" },
     { file = "corpus/compiler/cyclic-const.kayo", expect = "cyclic-const" },
     { file = "corpus/compiler/const-eval-refused.kayo", expect = "const-eval-refused" },
     { file = "corpus/compiler/non-terminating-recursion.kayo", expect = "non-terminating-recursion" },
@@ -3640,6 +3705,34 @@ refusals = ["unknown-struct-pattern"]
 id = "refusal:tuple-arity-mismatch"
 category = "Static Refusals"
 refusals = ["tuple-arity-mismatch"]
+
+[[obligation]]
+id = "refusal:const-nat-out-of-range"
+category = "Static Refusals"
+description = "Every const `Nat` argument without parameters, written or reached by instantiation, has a value in `0..=i64::MAX`"
+cases = ["318-refuse-const-nat-negative", "319-refuse-const-nat-negative-instance", "320-refuse-const-nat-overflow-instance", "321-refuse-const-nat-negative-abi-header", "322-refuse-const-nat-negative-annotation"]
+refusals = ["const-nat-out-of-range"]
+rules = ["fn::v2_nat_value", "fn::v2_check_nats", "fn::v2_walk_instances", "fn::v2_check_nat_ranges"]
+
+[[obligation]]
+id = "refusal:empty-pub-import"
+category = "Static Refusals"
+cases = ["316-refuse-empty-pub-import", "317-refuse-empty-pub-import-package"]
+refusals = ["empty-pub-import"]
+
+[[obligation]]
+id = "modules:pub-import-reexport"
+category = "Differential regression"
+description = "`pub import` re-exports named exported items through a chain of facades; a private item is not re-exportable, and a plain `import` re-exports nothing"
+cases = ["visibility-reexport-facade", "visibility-reexport-private", "visibility-reexport-plain"]
+rules = ["fn::reexported_names", "fn::reexport_source", "fn::export_origin", "fn::resolve_import"]
+
+[[obligation]]
+id = "modules:package-import"
+category = "Differential regression"
+description = "`import dep::m` names module `m` of package `dep`, never a module `m` of the importing package"
+cases = ["visibility-package-import", "visibility-package-import-private"]
+rules = ["fn::qualify_import", "fn::qualify_module"]
 
 [[obligation]]
 id = "regression:modules"

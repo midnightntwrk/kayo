@@ -1,0 +1,11 @@
+// 321: the `abi` header argument `2 - 5` is negative, although no row of `RowAbi` uses `W`.
+abi RowAbi<const W: Nat> {
+    rule load(w: U8);
+}
+
+machine Row : RowAbi<2 - 5> {
+    tapes { n: U8 }
+    rule load(w: U8) { n: a => a }
+}
+
+test t { 1 }

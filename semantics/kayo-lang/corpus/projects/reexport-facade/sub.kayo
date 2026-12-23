@@ -1,0 +1,3 @@
+pub struct S { n: U8 }
+pub fn foo() -> U8 { 1 }
+fn hidden() -> U8 { 2 }

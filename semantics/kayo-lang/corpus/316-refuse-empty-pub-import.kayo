@@ -1,0 +1,2 @@
+// 316: `pub import` re-exports named items only; a bare module names nothing to re-export.
+pub import facade;

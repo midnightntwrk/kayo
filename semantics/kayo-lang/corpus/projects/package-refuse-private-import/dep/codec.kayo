@@ -1,0 +1,2 @@
+pub fn encode() -> U8 { 7 }
+fn hidden() -> U8 { 2 }

@@ -1,0 +1,22 @@
+struct D0<N> { a: Option<D1<2 * N>>, b: Option<D1<2 * N + 1>> }
+struct D1<N> { a: Option<D2<2 * N>>, b: Option<D2<2 * N + 1>> }
+struct D2<N> { a: Option<D3<2 * N>>, b: Option<D3<2 * N + 1>> }
+struct D3<N> { a: Option<D4<2 * N>>, b: Option<D4<2 * N + 1>> }
+struct D4<N> { a: Option<D5<2 * N>>, b: Option<D5<2 * N + 1>> }
+struct D5<N> { a: Option<D6<2 * N>>, b: Option<D6<2 * N + 1>> }
+struct D6<N> { a: Option<D7<2 * N>>, b: Option<D7<2 * N + 1>> }
+struct D7<N> { a: Option<D8<2 * N>>, b: Option<D8<2 * N + 1>> }
+struct D8<N> { a: Option<D9<2 * N>>, b: Option<D9<2 * N + 1>> }
+struct D9<N> { a: Option<D10<2 * N>>, b: Option<D10<2 * N + 1>> }
+struct D10<N> { a: Option<D11<2 * N>>, b: Option<D11<2 * N + 1>> }
+struct D11<N> { a: Option<D12<2 * N>>, b: Option<D12<2 * N + 1>> }
+struct D12<N> { a: Option<D13<2 * N>>, b: Option<D13<2 * N + 1>> }
+struct D13<N> { a: Option<D14<2 * N>>, b: Option<D14<2 * N + 1>> }
+struct D14<N> { a: Option<D15<2 * N>>, b: Option<D15<2 * N + 1>> }
+struct D15<N> { a: Option<D16<2 * N>>, b: Option<D16<2 * N + 1>> }
+struct D16<N> { a: Option<D17<2 * N>>, b: Option<D17<2 * N + 1>> }
+struct D17<N> { a: Option<D18<2 * N>>, b: Option<D18<2 * N + 1>> }
+struct D18<N> { a: Option<D19<2 * N>>, b: Option<D19<2 * N + 1>> }
+struct D19<N> { a: Option<D20<2 * N>>, b: Option<D20<2 * N + 1>> }
+struct D20<N> { x: U8 }
+struct R { r: D0<1> }

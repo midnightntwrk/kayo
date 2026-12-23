@@ -408,11 +408,8 @@ impl Unifier {
 /// # Errors
 /// Returns the first visibility or typing diagnostic.
 pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
-    let (typed, error) = check_recovering(program)?;
-    if let Some(error) = error {
-        return Err(error);
-    }
-    Ok(typed)
+    let (mut typed, error) = check_recovering(program)?;
+    error.or(typed.out_of_range.take()).map_or(Ok(typed), Err)
 }
 
 pub(super) fn check_recovering(
@@ -464,7 +461,7 @@ pub(super) fn check_with_grammars<'a>(
     let make_checker = || TypeChecker::new(&resources, &decls, &kinds, &relational_laws);
 
     #[cfg(not(target_arch = "wasm32"))]
-    let (table, unresolved, matches) = if program.items.len() >= 64 {
+    let (table, unresolved, out_of_range, matches) = if program.items.len() >= 64 {
         let (parts, tail_res) = kayo_par::join(
             || {
                 kayo_par::map_chunks(&program.items, 64, 4, |chunk| {
@@ -492,20 +489,19 @@ pub(super) fn check_with_grammars<'a>(
             },
         );
         let mut table = TypeTable::default();
-        let mut unresolved = None;
+        let (mut unresolved, mut out_of_range) = (None, None);
         let mut matches = Vec::new();
         for part in parts.into_iter().chain(std::iter::once(tail_res)) {
-            let (t, u_err, m) = part?;
+            let (t, u_err, range, m) = part?;
             table.expressions.extend(t.expressions);
             table.callbacks.extend(t.callbacks);
             table.patterns.extend(t.patterns);
             table.bindings.extend(t.bindings);
-            if unresolved.is_none() {
-                unresolved = u_err;
-            }
+            unresolved = unresolved.or(u_err);
+            out_of_range = out_of_range.or(range);
             matches.extend(m);
         }
-        (table, unresolved, matches)
+        (table, unresolved, out_of_range, matches)
     } else {
         let mut cx = make_checker();
         for item in &program.items {
@@ -521,7 +517,7 @@ pub(super) fn check_with_grammars<'a>(
         finish_typechecker(cx)?
     };
     #[cfg(target_arch = "wasm32")]
-    let (table, unresolved, matches) = {
+    let (table, unresolved, out_of_range, matches) = {
         let mut cx = make_checker();
         for item in &program.items {
             cx.item(item)?;
@@ -544,6 +540,7 @@ pub(super) fn check_with_grammars<'a>(
             resources,
             decls,
             matches,
+            out_of_range,
         },
         unresolved,
     ))
@@ -553,7 +550,7 @@ type MatchList<'a> = Vec<(Span, &'a Expr, Vec<&'a Pat>)>;
 
 fn finish_typechecker<'a>(
     cx: TypeChecker<'a, '_>,
-) -> Checked<(TypeTable, Option<LangError>, MatchList<'a>)> {
+) -> Checked<(TypeTable, Option<LangError>, Option<LangError>, MatchList<'a>)> {
     let TypeChecker {
         mut table,
         numeric_exprs,
@@ -561,6 +558,7 @@ fn finish_typechecker<'a>(
         concat_exprs,
         mut u,
         unresolved,
+        out_of_range,
         matches,
         ..
     } = cx;
@@ -612,7 +610,7 @@ fn finish_typechecker<'a>(
         u.normalize(t);
     }
     resolve_numeric_types(&mut u, numeric_patterns, numeric_exprs)?;
-    Ok((table, unresolved, matches))
+    Ok((table, unresolved, out_of_range.into_inner(), matches))
 }
 
 fn resolve_numeric_types(
@@ -737,6 +735,8 @@ struct TypeChecker<'a, 'd> {
     concat_exprs: Vec<(Span, Ty)>,
     matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
     unresolved: Option<LangError>,
+    /// The first closed const-`Nat` argument without a value in range.
+    out_of_range: std::cell::OnceCell<LangError>,
     effect_scope: Option<&'a str>,
     active_type_params: std::collections::BTreeSet<String>,
     current_ret_ty: Option<Ty>,
@@ -772,6 +772,7 @@ impl<'a, 'd> TypeChecker<'a, 'd> {
             concat_exprs: vec![],
             matches: vec![],
             unresolved: None,
+            out_of_range: std::cell::OnceCell::new(),
             effect_scope: None,
             active_type_params: std::collections::BTreeSet::new(),
             current_ret_ty: None,
@@ -1030,6 +1031,9 @@ impl<'a> TypeChecker<'a, '_> {
                     sp,
                     format!("generic argument {} of `{n}` is a type, found const `Nat` `{expr}`", i + 1),
                 ));
+            }
+            if let Err(e) = super::resolve::check_closed_nat(expr) {
+                self.out_of_range.get_or_init(|| e.at(sp));
             }
             return Ok(());
         }

@@ -1,0 +1,2 @@
+import sub::{foo};
+pub fn one() -> U8 { foo() }

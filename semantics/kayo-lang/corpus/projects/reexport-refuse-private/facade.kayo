@@ -1,0 +1,2 @@
+pub import sub::{hidden};
+pub fn one() -> U8 { 1 }

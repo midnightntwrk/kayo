@@ -2,6 +2,7 @@
 //! Surface AST matching finalized `kayo-lang` (`docs/dsl-design.md` & `semantics/kayo-lang/spec/`).
 
 use crate::lang::span::{LangError, Span};
+use kayo_native_rt::KayoInt;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -434,18 +435,36 @@ impl ConstNatExpr {
 
     /// Substitutes const parameters by linear expressions: every term `coeff·name` for which
     /// `lookup(name)` returns `Some(e)` is replaced by `coeff·e`; other terms are kept.
-    /// `None` on `i64` overflow.
+    /// `None` when a constant or coefficient of the result does not fit `i64`; the order of the
+    /// terms never matters.
     #[must_use]
     pub fn subst(&self, mut lookup: impl FnMut(&str) -> Option<Self>) -> Option<Self> {
-        let mut out = Self {
-            constant: self.constant,
-            terms: BTreeMap::new(),
+        let int = |n: i64| KayoInt::from_i128(n.into());
+        let narrow = |n: KayoInt| match n {
+            KayoInt::Small(n) => i64::try_from(n).ok(),
+            KayoInt::Big(_) => None,
         };
+        let mut constant = int(self.constant);
+        let mut terms: BTreeMap<String, KayoInt> = BTreeMap::new();
         for (name, coeff) in &self.terms {
             let replacement = lookup(name).unwrap_or_else(|| Self::var(name.clone()));
-            out = out.add(&replacement.scale(*coeff)?)?;
+            constant = constant + int(*coeff) * int(replacement.constant);
+            for (v, c) in replacement.terms {
+                let slot = terms.entry(v).or_default();
+                *slot = std::mem::take(slot) + int(*coeff) * int(c);
+            }
         }
-        Some(out)
+        let terms = terms
+            .into_iter()
+            .map(|(v, c)| Some((v, narrow(c)?)))
+            .collect::<Option<_>>()?;
+        Some(Self::from_parts(narrow(constant)?, terms))
+    }
+
+    /// `true` when the expression mentions no const parameter.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.terms.is_empty()
     }
 
     /// Renames const parameters via `rename`, merging terms that map to the same name.
@@ -3689,6 +3708,23 @@ mod const_nat_tests {
         let n1 = var("N").add(&lit(1)).expect("ok");
         let m_1 = var("M").sub(&lit(1)).expect("ok");
         assert_eq!(n1.subst(|_| Some(m_1.clone())).expect("ok"), var("M"));
+        // Only the result has to fit: `MAX * A - MAX * B + 2` at `A = B = 3` is `2`.
+        let max = var("A")
+            .sub(&var("B"))
+            .and_then(|d| d.scale(i64::MAX))
+            .and_then(|d| d.add(&lit(2)))
+            .expect("ok");
+        assert_eq!(max.subst(|_| Some(lit(3))), Some(lit(2)));
+        assert_eq!(max.subst(|v| (v == "A").then(|| lit(3))), None);
+        // Three products of about `2^126` exceed `i128` before the two negative ones cancel them.
+        let sum = ConstNatExpr::from_parts(
+            7,
+            [("A", 1), ("B", 1), ("C", 1), ("D", -1), ("E", -1), ("F", -1)]
+                .map(|(v, sign)| (v.to_owned(), sign * i64::MAX))
+                .into(),
+        );
+        assert_eq!(sum.subst(|_| Some(lit(i64::MAX.unsigned_abs()))), Some(lit(7)));
+        assert_eq!(sum.subst(|_| Some(var("X").scale(i64::MAX).expect("ok"))), Some(lit(7)));
     }
 
     #[test]
