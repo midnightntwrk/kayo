@@ -91,9 +91,15 @@ impl Inputs {
         let name = format!("x{}", self.args.len());
         self.args.push(format!("({name} : {})", lean_type(ty)));
         if matches!(ty, TypeExpr::Int) {
-            self.guards
-                .push(format!("(-(2^127) ≤ {name} ∧ {name} < 2^127)"));
+            self.guards.push(int_range(&name));
         }
+        name
+    }
+
+    fn add_steps(&mut self, tys: &[String]) -> String {
+        let name = format!("x{}", self.args.len());
+        self.args
+            .push(format!("({name} : List ({}))", tys.join(" × ")));
         name
     }
 
@@ -142,7 +148,10 @@ impl Inputs {
             let _ = writeln!(self.setup, "    let {tr} := {init}");
             return tr;
         }
-        let choices = self.add(&TypeExpr::List(Box::new(TypeExpr::U64)));
+        let mut tys = vec!["UInt64".to_owned()];
+        let mut binds = vec!["action".to_owned()];
+        let mut bounded = vec!["_".to_owned()];
+        let mut ranges = Vec::new();
         let mut actions = Vec::new();
         if m.rules
             .iter()
@@ -156,39 +165,64 @@ impl Inputs {
             .enumerate()
             .filter(|(_, r)| r.input.is_some() || r.has_input_parens)
         {
-            let args = r
-                .input
-                .iter()
-                .chain(&r.extra_inputs)
-                .map(|(_, t)| self.add(t))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let rn = format!("{}_{idx}", r.name);
-            let label = if args.is_empty() {
-                format!(".input_{rn}")
-            } else {
-                format!("(.input_{rn} {args})")
-            };
-            actions.push(format!("{machine}_eval_label __KayoHooks.empty cur {label}"));
+            let mut label = format!(".input_{}_{idx}", r.name);
+            for (_, t) in r.input.iter().chain(&r.extra_inputs) {
+                collect_named_types(t, &mut self.needed);
+                let arg = format!("a{}", binds.len());
+                if matches!(t, TypeExpr::Int) {
+                    ranges.push(int_range(&arg));
+                    bounded.push(arg.clone());
+                } else {
+                    bounded.push("_".to_owned());
+                }
+                tys.push(format!("({})", lean_type(t)));
+                let _ = write!(label, " {arg}");
+                binds.push(arg);
+            }
+            actions.push(format!(
+                "{machine}_eval_label __KayoHooks.empty cur ({label})"
+            ));
         }
         let count = actions.len();
         let mut dispatch = String::new();
         for (i, action) in actions.iter().enumerate() {
-            let _ = writeln!(dispatch, "        | {i} => {}", action.trim_end());
+            let _ = writeln!(dispatch, "        | {i} => {action}");
         }
+        let steps = self.add_steps(&tys);
+        let pattern = binds.join(", ");
+        let steps = if ranges.is_empty() {
+            steps
+        } else {
+            format!(
+                "({steps}.filter fun ({}) => decide ({}))",
+                bounded.join(", "),
+                ranges.join(" ∧ ")
+            )
+        };
+        // A refused or inapplicable input leaves the configuration unchanged.
+        // A timeout or an unbound hook leaves the next configuration unknown.
         let _ = writeln!(
             self.setup,
-            r"    let mut {tr} := {init}
-    for action in {choices} do
+            r#"    let mut {tr} := {init}
+    for ({pattern}) in {steps} do
       let some last := {tr}.getLast? | return none
       let cur : {machine}Cfg := {{ tapes := last.tapes, state := last.state }}
       let step := match action.toNat % {count} with
 {dispatch}        | _ => .propNone
-      if let .ok (next, ev) := step then
-        {tr} := {tr} ++ [{{ tapes := next.tapes, state := next.state, event := ev }}]"
+      match step with
+      | .ok (next, ev) =>
+        {tr} := {tr} ++ [{{ tapes := next.tapes, state := next.state, event := ev }}]
+      | .propNone => pure ()
+      | .refused "hook-unbound" => return none
+      | .refused _ => pure ()
+      | .timeout => return none"#
         );
         tr
     }
+}
+
+fn int_range(name: &str) -> String {
+    format!("(-(2^127) ≤ {name} ∧ {name} < 2^127)")
 }
 
 fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -> String {
@@ -847,6 +881,52 @@ mod tests {
             bounds_warnings: Vec::new(),
             unsupported_bounds: Vec::new(),
             non_vacuous: BTreeMap::new(),
+        }
+    }
+
+    const BANK: &str = "machine Bank {
+ tapes { balance: Int }
+ rule deposit(amount: Int) { balance: b => b + amount }
+ rule withdraw(amount: U8, fee: U8) { balance: b => b - 1 }
+ rule settle() { balance: b => b }
+}
+law bank_trace: forall t: Trace<Bank>. t == t;";
+
+    #[test]
+    fn trace_draws_fresh_rule_arguments_on_every_step() {
+        let core = crate::lang::elaborate_spec(BANK).expect("fixture");
+        let law = core.laws.iter().find(|l| l.name == "bank_trace").expect("law");
+        let sample = predicate(&core, law, &mut BTreeSet::new());
+        let (params, body) = sample.split_once("=>").expect("parameters");
+        assert_eq!(
+            params.matches(" : ").count(),
+            2,
+            "rule arguments must not be parameters of the sample: {params}"
+        );
+        assert!(params.contains("(x1 : List (UInt64 × (Int) × (UInt8) × (UInt8)))"), "{params}");
+        let (_, in_loop) = body
+            .split_once("for (action, a1, a2, a3) in (x1.filter fun (_, a1, _, _) =>")
+            .expect("step loop binds the arguments of every rule");
+        assert!(in_loop.contains("(.input_deposit_0 a1)"), "{in_loop}");
+        assert!(in_loop.contains("(.input_withdraw_1 a2 a3)"), "{in_loop}");
+        assert!(in_loop.contains("(.input_settle_2)"), "{in_loop}");
+        assert!(in_loop.contains("decide ((-(2^127) ≤ a1 ∧ a1 < 2^127))"), "{sample}");
+    }
+
+    #[test]
+    fn trace_grades_every_step_result() {
+        let core = crate::lang::elaborate_spec(BANK).expect("fixture");
+        let law = core.laws.iter().find(|l| l.name == "bank_trace").expect("law");
+        let sample = predicate(&core, law, &mut BTreeSet::new());
+        assert!(!sample.contains("if let .ok"), "{sample}");
+        for arm in [
+            "| .ok (next, ev) =>",
+            "| .propNone => pure ()",
+            "| .refused \"hook-unbound\" => return none",
+            "| .refused _ => pure ()",
+            "| .timeout => return none",
+        ] {
+            assert!(sample.contains(arm), "missing `{arm}` in {sample}");
         }
     }
 

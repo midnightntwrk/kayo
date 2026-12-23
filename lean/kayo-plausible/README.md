@@ -25,7 +25,8 @@ open KayoPlausible
 #eval falsify { seed := 42 } (fun n : Int => n.tmod 256 ≥ 0)
 ```
 
-A pass counts successful trials and gives no proof of the law.
+A pass counts at least one successful trial and gives no proof of the law.
+A run with no successful trial gives up, including a run configured with `tests := 0`.
 A false guard discards the trial.
 Replay a failure with the same configuration and generator definitions.
 The shrinker accepts the first failing candidate at each step and stops at a local minimum or the configured limit.
@@ -53,15 +54,17 @@ import KayoPlausible
 open KayoPlausible
 
 def tick (s : Nat) : Option Nat := some (s + 1)
-def counter : StepGen Nat tick := ⟨pure 0, fun _ => []⟩
+def counter : StepGen Nat tick := ⟨pure (some 0), fun _ => []⟩
 
 #eval falsifyLaw "counter bound" {}
   (counter.invariant (· < 4) (fun s t => s!"{s} → {t}"))
 ```
 
 `StepGen` draws an initial state and a depth between zero and the current size.
+An initial-state generator returns `none` when it cannot produce a state, and the trial is discarded.
 `onReachable` compares the initial state with the endpoint, stopping at a terminal state.
 `onStep` and `invariant` use the adjacent pair at that depth or the last available edge.
 A terminal initial state has no edge and is discarded.
 Each shrink replays the machine with a smaller depth or a smaller initial state.
 Use `ArbitrarySuchThat` to generate and shrink initial states with a proof of a precondition, as in `KayoPlausible/Examples.lean`.
+Its generator returns `none` when it cannot satisfy the precondition.
