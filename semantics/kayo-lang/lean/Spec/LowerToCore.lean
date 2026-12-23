@@ -194,117 +194,162 @@ def __kayo_fn_variant_field_decls (en : String) (vn : String) (env : CheckEnv) :
 def __kayo_fn_variant_tuple_types (en : String) (vn : String) (env : CheckEnv) : (List KType) :=
   Id.run ((let __k_scrut_0 := (__kayo_fn_variant_decl en vn env); (match __k_scrut_0 with | (Option.some (KVariantDecl.Tuple _ ts)) | (Option.some (KVariantDecl.TermTuple _ ts)) => (pure (__kayo_fn_type_list_vec ts)) | _ => (pure ([] : List KType)))) : Id (List KType))
 @[expose] section
-inductive kayo_lower_pat_wrapIn where
-  | call_lower_pat_wrap (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope)
-  | call_lower_pat_tuple (items : (List KPat)) (tys : (List KType)) (ps : PatScope)
-  | call_lower_pat_seq (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String))
-  | call_lower_pat_list (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope)
+inductive kayo_lower_field_pat_seqIn where
   | call_lower_field_pat_seq (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String))
   | call_lower_field_pats (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope)
   | call_lower_pat_in (p : KPat) (hint : (Option KType)) (ps : PatScope)
-inductive kayo_lower_pat_wrapOut where
-  | ret_lower_pat_wrap : (Except String (String × PatScope)) → kayo_lower_pat_wrapOut
-  | ret_lower_pat_tuple : (Except String (String × PatScope)) → kayo_lower_pat_wrapOut
-  | ret_lower_pat_seq : (Except String ((List String) × PatScope)) → kayo_lower_pat_wrapOut
-  | ret_lower_pat_list : (Except String (String × PatScope)) → kayo_lower_pat_wrapOut
-  | ret_lower_field_pat_seq : (Except String ((List String) × PatScope)) → kayo_lower_pat_wrapOut
-  | ret_lower_field_pats : (Except String ((List String) × PatScope)) → kayo_lower_pat_wrapOut
-  | ret_lower_pat_in : (Except String (String × PatScope)) → kayo_lower_pat_wrapOut
-abbrev __kayo_req_lower_pat_wrap {ε : Type} (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut ε (Except String (String × PatScope)) :=
-  KayoBody.bind (KayoBody.request (.call_lower_pat_wrap tag items inner ps)) fun
-    | .ret_lower_pat_wrap v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_pat_tuple {ε : Type} (items : (List KPat)) (tys : (List KType)) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut ε (Except String (String × PatScope)) :=
-  KayoBody.bind (KayoBody.request (.call_lower_pat_tuple items tys ps)) fun
-    | .ret_lower_pat_tuple v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_pat_seq {ε : Type} (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut ε (Except String ((List String) × PatScope)) :=
-  KayoBody.bind (KayoBody.request (.call_lower_pat_seq items tys ps acc)) fun
-    | .ret_lower_pat_seq v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_pat_list {ε : Type} (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut ε (Except String (String × PatScope)) :=
-  KayoBody.bind (KayoBody.request (.call_lower_pat_list elems elem whole ps)) fun
-    | .ret_lower_pat_list v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_field_pat_seq {ε : Type} (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut ε (Except String ((List String) × PatScope)) :=
+  | call_lower_pat_list (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope)
+  | call_lower_pat_seq (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String))
+  | call_lower_pat_tuple (items : (List KPat)) (tys : (List KType)) (ps : PatScope)
+  | call_lower_pat_wrap (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope)
+inductive kayo_lower_field_pat_seqOut where
+  | ret_lower_field_pat_seq : (Except String ((List String) × PatScope)) → kayo_lower_field_pat_seqOut
+  | ret_lower_field_pats : (Except String ((List String) × PatScope)) → kayo_lower_field_pat_seqOut
+  | ret_lower_pat_in : (Except String (String × PatScope)) → kayo_lower_field_pat_seqOut
+  | ret_lower_pat_list : (Except String (String × PatScope)) → kayo_lower_field_pat_seqOut
+  | ret_lower_pat_seq : (Except String ((List String) × PatScope)) → kayo_lower_field_pat_seqOut
+  | ret_lower_pat_tuple : (Except String (String × PatScope)) → kayo_lower_field_pat_seqOut
+  | ret_lower_pat_wrap : (Except String (String × PatScope)) → kayo_lower_field_pat_seqOut
+abbrev __kayo_req_lower_field_pat_seq {ε : Type} (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut ε (Except String ((List String) × PatScope)) :=
   KayoBody.bind (KayoBody.request (.call_lower_field_pat_seq fs decls ps acc)) fun
     | .ret_lower_field_pat_seq v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_field_pats {ε : Type} (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut ε (Except String ((List String) × PatScope)) :=
+abbrev __kayo_req_lower_field_pats {ε : Type} (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut ε (Except String ((List String) × PatScope)) :=
   KayoBody.bind (KayoBody.request (.call_lower_field_pats fps decls ps)) fun
     | .ret_lower_field_pats v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_pat_in {ε : Type} (p : KPat) (hint : (Option KType)) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut ε (Except String (String × PatScope)) :=
+abbrev __kayo_req_lower_pat_in {ε : Type} (p : KPat) (hint : (Option KType)) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut ε (Except String (String × PatScope)) :=
   KayoBody.bind (KayoBody.request (.call_lower_pat_in p hint ps)) fun
     | .ret_lower_pat_in v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_lower_pat_wrap (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut Empty (Except String (String × PatScope)) :=
-  KayoBody.finish ((match items with | [x] => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_pat_in x (__kayo_fn_known inner) ps)); KayoBody.err __k_tr_0); (let __k_p1_2 := (__k_lv_1).1; let __k_p2_3 := (__k_lv_1).2; (let s := __k_p1_2; (let ps1 := __k_p2_3; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" tag) " ") s) ")"), ps1))))))) | _ => (pure (Except.error (KayoConcat.kConcat (KayoConcat.kConcat "invalid-" tag) "-pattern-arity")))) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut String (Except String (String × PatScope))) Except.error
-def __kayo_body_lower_pat_tuple (items : (List KPat)) (tys : (List KType)) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut Empty (Except String (String × PatScope)) :=
-  KayoBody.finish ((match items with | [] => (pure (Except.ok ("(wild)", ps))) | [x] => (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); (__kayo_req_lower_pat_in x __k_arg_0 ps)) | (x :: rest) => (do let __k_lv_3 ← (do let __k_tr_1 ← (do let __k_arg_2 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); (__kayo_req_lower_pat_in x __k_arg_2 ps)); KayoBody.err __k_tr_1); (let __k_p1_9 := (__k_lv_3).1; let __k_p2_10 := (__k_lv_3).2; (let a := __k_p1_9; (let ps1 := __k_p2_10; (do let __k_lv_6 ← (do let __k_tr_4 ← (do let __k_arg_5 ← (KayoLift.kLift (__kayo_fn_tail_tys tys)); (__kayo_req_lower_pat_tuple rest __k_arg_5 ps1)); KayoBody.err __k_tr_4); (let __k_p1_7 := (__k_lv_6).1; let __k_p2_8 := (__k_lv_6).2; (let b := __k_p1_7; (let ps2 := __k_p2_8; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(pair " a) " ") b) ")"), ps2)))))))))))) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut String (Except String (String × PatScope))) Except.error
-def __kayo_body_lower_pat_seq (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut Empty (Except String ((List String) × PatScope)) :=
-  KayoBody.finish ((match items with | [] => (pure (Except.ok (acc, ps))) | (x :: rest) => (do let __k_lv_2 ← (do let __k_tr_0 ← (do let __k_arg_1 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); (__kayo_req_lower_pat_in x __k_arg_1 ps)); KayoBody.err __k_tr_0); (let __k_p1_4 := (__k_lv_2).1; let __k_p2_5 := (__k_lv_2).2; (let s := __k_p1_4; (let ps1 := __k_p2_5; (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_tail_tys tys)); (__kayo_req_lower_pat_seq rest __k_arg_3 ps1 (acc ++ [s])))))))) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut String (Except String ((List String) × PatScope))) Except.error
-def __kayo_body_lower_pat_list (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut Empty (Except String (String × PatScope)) :=
-  KayoBody.finish ((match elems with | [] => (pure (Except.ok ("(nil)", ps))) | [(KListPatElem.RestWild )] => (pure (Except.ok ("(wild)", ps))) | [(KListPatElem.RestBind n)] => ((__kayo_req_lower_pat_in (KPat.Var n) whole ps)) | [(KListPatElem.Elem x)] => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_pat_in x elem ps)); KayoBody.err __k_tr_0); (let __k_p1_2 := (__k_lv_1).1; let __k_p2_3 := (__k_lv_1).2; (let s := __k_p1_2; (let ps1 := __k_p2_3; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat "(single " s) ")"), ps1))))))) | ((KListPatElem.Elem x) :: rest) => (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_pat_in x elem ps)); KayoBody.err __k_tr_4); (let __k_p1_10 := (__k_lv_5).1; let __k_p2_11 := (__k_lv_5).2; (let h := __k_p1_10; (let ps1 := __k_p2_11; (do let __k_lv_7 ← (do let __k_tr_6 ← ((__kayo_req_lower_pat_list rest elem whole ps1)); KayoBody.err __k_tr_6); (let __k_p1_8 := (__k_lv_7).1; let __k_p2_9 := (__k_lv_7).2; (let t := __k_p1_8; (let ps2 := __k_p2_9; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(cons " h) " ") t) ")"), ps2))))))))))) | _ => (pure (Except.error "unsupported:list-pattern-inner-rest"))) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut String (Except String (String × PatScope))) Except.error
-def __kayo_body_lower_field_pat_seq (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut Empty (Except String ((List String) × PatScope)) :=
-  KayoBody.finish ((match fs with | [] => (pure (Except.ok (acc, ps))) | ((KFieldPat.Shorthand f) :: rest) => (do let __k_lv_2 ← (do let __k_tr_0 ← (do let __k_arg_1 ← (KayoLift.kLift (__kayo_fn_field_type decls f)); (__kayo_req_lower_pat_in (KPat.Var f) __k_arg_1 ps)); KayoBody.err __k_tr_0); (let __k_p1_3 := (__k_lv_2).1; let __k_p2_4 := (__k_lv_2).2; (let s := __k_p1_3; (let ps1 := __k_p2_4; ((__kayo_req_lower_field_pat_seq rest decls ps1 (acc ++ [(KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" f) " ") s) ")")]))))))) | ((KFieldPat.Field f x) :: rest) => (do let __k_lv_7 ← (do let __k_tr_5 ← (do let __k_arg_6 ← (KayoLift.kLift (__kayo_fn_field_type decls f)); (__kayo_req_lower_pat_in x __k_arg_6 ps)); KayoBody.err __k_tr_5); (let __k_p1_8 := (__k_lv_7).1; let __k_p2_9 := (__k_lv_7).2; (let s := __k_p1_8; (let ps1 := __k_p2_9; ((__kayo_req_lower_field_pat_seq rest decls ps1 (acc ++ [(KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" f) " ") s) ")")])))))))) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut String (Except String ((List String) × PatScope))) Except.error
-def __kayo_body_lower_field_pats (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut Empty (Except String ((List String) × PatScope)) :=
-  KayoBody.finish ((do let __k_lv_0 ← (pure (__kayo_fn_field_pat_list_unpack fps)); (let __k_p1_7 := (__k_lv_0).1; let __k_p2_8 := (__k_lv_0).2; (let fields := __k_p1_7; (let rest := __k_p2_8; (do let __k_lv_2 ← (do let __k_tr_1 ← ((__kayo_req_lower_field_pat_seq fields decls ps ([] : List String))); KayoBody.err __k_tr_1); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let parts := __k_p1_5; (let ps1 := __k_p2_6; (do let __k_arg_4 ← (do let __k_t1_3 ← (if rest then (pure (parts ++ [".."])) else (pure parts)); pure (__k_t1_3, ps1)); pure (Except.ok __k_arg_4)))))))))) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut String (Except String ((List String) × PatScope))) Except.error
-def __kayo_body_lower_pat_in (p : KPat) (hint : (Option KType)) (ps : PatScope) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut Empty (Except String (String × PatScope)) :=
-  KayoBody.finish ((match p with | (KPat.Wild ) | (KPat.Unit ) => (pure (Except.ok ("(wild)", ps))) | (KPat.Var name) => (do let __k_lv_0 ← (KayoLift.kLift (__kayo_checked_pat_binder name ps)); (let __k_p1_5 := (__k_lv_0).1; let __k_p2_6 := (__k_lv_0).2; (let seen := __k_p1_5; (let __k_p1_7 := (__k_p2_6).1; let __k_p2_8 := (__k_p2_6).2; (let id := __k_p1_7; (let ps1 := __k_p2_8; (do let __k_arg_4 ← (do let __k_t1_3 ← (do let __k_a_2 ← (do let __k_a_1 ← (if seen then (pure "(eqvar ") else (pure "(bind ")); pure (KayoConcat.kConcat __k_a_1 (toString (id : Int)))); pure (KayoConcat.kConcat __k_a_2 ")")); pure (__k_t1_3, ps1)); pure (Except.ok __k_arg_4)))))))) | (KPat.IntLit n) | (KPat.DecLit n) => (do let __k_arg_12 ← (do let __k_t1_11 ← (do let __k_a_10 ← (do let __k_b_9 ← (KayoLift.kLift (__kayo_checked_lower_signed n)); pure (KayoConcat.kConcat "(num " __k_b_9)); pure (KayoConcat.kConcat __k_a_10 ")")); pure (__k_t1_11, ps)); pure (Except.ok __k_arg_12)) | (KPat.HexLit h) => (do let __k_arg_17 ← (do let __k_t1_16 ← (do let __k_a_15 ← (do let __k_b_14 ← (do let __k_arg_13 ← (KayoBody.lift (__kayo_fn_hex_integer h)); KayoLift.kLift (__kayo_checked_lower_signed __k_arg_13)); pure (KayoConcat.kConcat "(num " __k_b_14)); pure (KayoConcat.kConcat __k_a_15 ")")); pure (__k_t1_16, ps)); pure (Except.ok __k_arg_17)) | (KPat.FloatLit s) => (do let __k_arg_21 ← (do let __k_t1_20 ← (do let __k_a_19 ← (do let __k_b_18 ← (KayoBody.lift (__kayo_fn_float_bits s hint)); pure (KayoConcat.kConcat "(float " __k_b_18)); pure (KayoConcat.kConcat __k_a_19 ")")); pure (__k_t1_20, ps)); pure (Except.ok __k_arg_21)) | (KPat.BoolTrue ) => (pure (Except.ok ("(true)", ps))) | (KPat.BoolFalse ) => (pure (Except.ok ("(false)", ps))) | (KPat.StrLit s) => (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat "(str " s) ")"), ps))) | (KPat.Tuple first rest) => ((__kayo_req_lower_pat_tuple (KayoConcat.kConcat [first] (__kayo_fn_pat_list_vec rest)) (__kayo_fn_tuple_parts hint) ps)) | (KPat.List elems) => ((__kayo_req_lower_pat_list (__kayo_fn_list_pat_elem_list_vec elems) (__kayo_fn_known (__kayo_fn_type_arg hint (0 : UInt64))) hint ps)) | (KPat.CtorUnit en vn) => (do let __k_if_22 ← (if (en == "Option") then (pure (vn == "None")) else pure false); if __k_if_22 then (pure (Except.ok ("(none)", ps))) else (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(ctor " en) " ") vn) ")"), ps)))) | (KPat.CtorTuple en vn items_l) => (let items := (__kayo_fn_pat_list_vec items_l); (do let __k_if_24 ← (if (en == "Option") then (pure (vn == "Some")) else pure false); if __k_if_24 then ((__kayo_req_lower_pat_wrap "some" items (__kayo_fn_type_arg hint (0 : UInt64)) ps)) else (do let __k_if_25 ← (if (en == "Result") then (pure (vn == "Ok")) else pure false); if __k_if_25 then ((__kayo_req_lower_pat_wrap "ok" items (__kayo_fn_type_arg hint (0 : UInt64)) ps)) else (do let __k_if_26 ← (if (en == "Result") then (pure (vn == "Err")) else pure false); if __k_if_26 then ((__kayo_req_lower_pat_wrap "err" items (__kayo_fn_type_arg hint (1 : UInt64)) ps)) else (do let __k_lv_28 ← (do let __k_tr_27 ← ((__kayo_req_lower_pat_seq items (__kayo_fn_variant_tuple_types en vn ((ps).outer).env) ps ([] : List String))); KayoBody.err __k_tr_27); (let __k_p1_29 := (__k_lv_28).1; let __k_p2_30 := (__k_lv_28).2; (let parts := __k_p1_29; (let ps1 := __k_p2_30; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(ctor " en) " ") vn) (__kayo_fn_spaced parts)) ")"), ps1))))))))))) | (KPat.CtorStruct en vn fps) => (do let __k_lv_32 ← (do let __k_tr_31 ← ((__kayo_req_lower_field_pats fps (__kayo_fn_variant_field_decls en vn ((ps).outer).env) ps)); KayoBody.err __k_tr_31); (let __k_p1_33 := (__k_lv_32).1; let __k_p2_34 := (__k_lv_32).2; (let parts := __k_p1_33; (let ps1 := __k_p2_34; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(variant " en) " ") vn) (__kayo_fn_spaced parts)) ")"), ps1))))))) | (KPat.Struct sn fps) => (do let __k_lv_36 ← (do let __k_tr_35 ← ((__kayo_req_lower_field_pats fps (KayoMap.getOr (((ps).outer).env).struct_fields sn ([] : List KFieldDecl)) ps)); KayoBody.err __k_tr_35); (let __k_p1_37 := (__k_lv_36).1; let __k_p2_38 := (__k_lv_36).2; (let parts := __k_p1_37; (let ps1 := __k_p2_38; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(record " sn) (__kayo_fn_spaced parts)) ")"), ps1))))))) | (KPat.AnonStruct fps) => (do let __k_lv_40 ← (do let __k_tr_39 ← ((__kayo_req_lower_field_pats fps (__kayo_fn_hint_struct_fields hint ((ps).outer).env) ps)); KayoBody.err __k_tr_39); (let __k_p1_41 := (__k_lv_40).1; let __k_p2_42 := (__k_lv_40).2; (let parts := __k_p1_41; (let ps1 := __k_p2_42; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat "(record _" (__kayo_fn_spaced parts)) ")"), ps1))))))) | (KPat.Bits bfs) => (do let __k_lv_44 ← (do let __k_tr_43 ← (KayoBody.lift (__kayo_fn_lower_bit_parts bfs ps ([] : List String))); KayoBody.err __k_tr_43); (let __k_p1_45 := (__k_lv_44).1; let __k_p2_46 := (__k_lv_44).2; (let parts := __k_p1_45; (let ps1 := __k_p2_46; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat "(bits" (__kayo_fn_spaced parts)) ")"), ps1))))))) | (KPat.At name inner) => (do let __k_lv_47 ← (KayoLift.kLift (__kayo_checked_pat_binder name ps)); (let __k_p1_52 := (__k_lv_47).1; let __k_p2_53 := (__k_lv_47).2; (let seen := __k_p1_52; (let __k_p1_54 := (__k_p2_53).1; let __k_p2_55 := (__k_p2_53).2; (let id := __k_p1_54; (let ps1 := __k_p2_55; (if seen then (pure (Except.error "unsupported:repeated-at-binder")) else (do let __k_lv_49 ← (do let __k_tr_48 ← ((__kayo_req_lower_pat_in inner hint ps1)); KayoBody.err __k_tr_48); (let __k_p1_50 := (__k_lv_49).1; let __k_p2_51 := (__k_lv_49).2; (let ip := __k_p1_50; (let ps2 := __k_p2_51; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(at " (toString (id : Int))) " ") ip) ")"), ps2)))))))))))))) | (KPat.Or a b) => (do let __k_lv_57 ← (do let __k_tr_56 ← ((__kayo_req_lower_pat_in a hint ps)); KayoBody.err __k_tr_56); (let __k_p1_68 := (__k_lv_57).1; let __k_p2_69 := (__k_lv_57).2; (let sa := __k_p1_68; (let psa := __k_p2_69; (do let __k_lv_60 ← (do let __k_fl_58 ← (pure ((psa).binders).entries); let __k_fi_59 ← (pure (ps).seed); __k_fl_58.foldlM (fun m kv => (if (KayoMap.contains (ps).binders (kv).fst) then (pure m) else (pure (KayoMap.insert m (kv).fst (kv).snd)))) __k_fi_59); (let seed := __k_lv_60; (do let __k_lv_62 ← (do let __k_tr_61 ← ((__kayo_req_lower_pat_in b hint ({ outer := (psa).outer, binders := (ps).binders, seed := seed } : PatScope))); KayoBody.err __k_tr_61); (let __k_p1_66 := (__k_lv_62).1; let __k_p2_67 := (__k_lv_62).2; (let sb := __k_p1_66; (let psb := __k_p2_67; (do let __k_lv_65 ← (do let __k_fl_63 ← (pure ((psb).binders).entries); let __k_fi_64 ← (pure (psa).binders); __k_fl_63.foldlM (fun m kv => (pure (KayoMap.insert m (kv).fst (kv).snd))) __k_fi_64); (let joined := __k_lv_65; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(or " sa) " ") sb) ")"), ({ outer := (psb).outer, binders := joined, seed := (ps).seed } : PatScope))))))))))))))))) : KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut String (Except String (String × PatScope))) Except.error
-def kayo_lower_pat_wrap_body : kayo_lower_pat_wrapIn → KayoBody kayo_lower_pat_wrapIn kayo_lower_pat_wrapOut Empty kayo_lower_pat_wrapOut
-  | .call_lower_pat_wrap tag items inner ps => do let v ← __kayo_body_lower_pat_wrap tag items inner ps; pure (.ret_lower_pat_wrap v)
-  | .call_lower_pat_tuple items tys ps => do let v ← __kayo_body_lower_pat_tuple items tys ps; pure (.ret_lower_pat_tuple v)
-  | .call_lower_pat_seq items tys ps acc => do let v ← __kayo_body_lower_pat_seq items tys ps acc; pure (.ret_lower_pat_seq v)
-  | .call_lower_pat_list elems elem whole ps => do let v ← __kayo_body_lower_pat_list elems elem whole ps; pure (.ret_lower_pat_list v)
+abbrev __kayo_req_lower_pat_list {ε : Type} (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut ε (Except String (String × PatScope)) :=
+  KayoBody.bind (KayoBody.request (.call_lower_pat_list elems elem whole ps)) fun
+    | .ret_lower_pat_list v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_pat_seq {ε : Type} (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut ε (Except String ((List String) × PatScope)) :=
+  KayoBody.bind (KayoBody.request (.call_lower_pat_seq items tys ps acc)) fun
+    | .ret_lower_pat_seq v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_pat_tuple {ε : Type} (items : (List KPat)) (tys : (List KType)) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut ε (Except String (String × PatScope)) :=
+  KayoBody.bind (KayoBody.request (.call_lower_pat_tuple items tys ps)) fun
+    | .ret_lower_pat_tuple v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_pat_wrap {ε : Type} (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut ε (Except String (String × PatScope)) :=
+  KayoBody.bind (KayoBody.request (.call_lower_pat_wrap tag items inner ps)) fun
+    | .ret_lower_pat_wrap v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_lower_field_pat_seq (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut Empty (Except String ((List String) × PatScope)) :=
+  KayoBody.finish ((match fs with | [] => (pure (Except.ok (acc, ps))) | ((KFieldPat.Shorthand f) :: rest) => (do let __k_lv_2 ← (do let __k_tr_0 ← (do let __k_arg_1 ← (KayoLift.kLift (__kayo_fn_field_type decls f)); (__kayo_req_lower_pat_in (KPat.Var f) __k_arg_1 ps)); KayoBody.err __k_tr_0); (let __k_p1_3 := (__k_lv_2).1; let __k_p2_4 := (__k_lv_2).2; (let s := __k_p1_3; (let ps1 := __k_p2_4; ((__kayo_req_lower_field_pat_seq rest decls ps1 (acc ++ [(KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" f) " ") s) ")")]))))))) | ((KFieldPat.Field f x) :: rest) => (do let __k_lv_7 ← (do let __k_tr_5 ← (do let __k_arg_6 ← (KayoLift.kLift (__kayo_fn_field_type decls f)); (__kayo_req_lower_pat_in x __k_arg_6 ps)); KayoBody.err __k_tr_5); (let __k_p1_8 := (__k_lv_7).1; let __k_p2_9 := (__k_lv_7).2; (let s := __k_p1_8; (let ps1 := __k_p2_9; ((__kayo_req_lower_field_pat_seq rest decls ps1 (acc ++ [(KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" f) " ") s) ")")])))))))) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut String (Except String ((List String) × PatScope))) Except.error
+def __kayo_body_lower_field_pats (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut Empty (Except String ((List String) × PatScope)) :=
+  KayoBody.finish ((do let __k_lv_0 ← (pure (__kayo_fn_field_pat_list_unpack fps)); (let __k_p1_7 := (__k_lv_0).1; let __k_p2_8 := (__k_lv_0).2; (let fields := __k_p1_7; (let rest := __k_p2_8; (do let __k_lv_2 ← (do let __k_tr_1 ← ((__kayo_req_lower_field_pat_seq fields decls ps ([] : List String))); KayoBody.err __k_tr_1); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let parts := __k_p1_5; (let ps1 := __k_p2_6; (do let __k_arg_4 ← (do let __k_t1_3 ← (if rest then (pure (parts ++ [".."])) else (pure parts)); pure (__k_t1_3, ps1)); pure (Except.ok __k_arg_4)))))))))) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut String (Except String ((List String) × PatScope))) Except.error
+def __kayo_body_lower_pat_in (p : KPat) (hint : (Option KType)) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut Empty (Except String (String × PatScope)) :=
+  KayoBody.finish ((match p with | (KPat.Wild ) | (KPat.Unit ) => (pure (Except.ok ("(wild)", ps))) | (KPat.Var name) => (do let __k_lv_0 ← (KayoLift.kLift (__kayo_checked_pat_binder name ps)); (let __k_p1_5 := (__k_lv_0).1; let __k_p2_6 := (__k_lv_0).2; (let seen := __k_p1_5; (let __k_p1_7 := (__k_p2_6).1; let __k_p2_8 := (__k_p2_6).2; (let id := __k_p1_7; (let ps1 := __k_p2_8; (do let __k_arg_4 ← (do let __k_t1_3 ← (do let __k_a_2 ← (do let __k_a_1 ← (if seen then (pure "(eqvar ") else (pure "(bind ")); pure (KayoConcat.kConcat __k_a_1 (toString (id : Int)))); pure (KayoConcat.kConcat __k_a_2 ")")); pure (__k_t1_3, ps1)); pure (Except.ok __k_arg_4)))))))) | (KPat.IntLit n) | (KPat.DecLit n) => (do let __k_arg_12 ← (do let __k_t1_11 ← (do let __k_a_10 ← (do let __k_b_9 ← (KayoLift.kLift (__kayo_checked_lower_signed n)); pure (KayoConcat.kConcat "(num " __k_b_9)); pure (KayoConcat.kConcat __k_a_10 ")")); pure (__k_t1_11, ps)); pure (Except.ok __k_arg_12)) | (KPat.HexLit h) => (do let __k_arg_17 ← (do let __k_t1_16 ← (do let __k_a_15 ← (do let __k_b_14 ← (do let __k_arg_13 ← (KayoBody.lift (__kayo_fn_hex_integer h)); KayoLift.kLift (__kayo_checked_lower_signed __k_arg_13)); pure (KayoConcat.kConcat "(num " __k_b_14)); pure (KayoConcat.kConcat __k_a_15 ")")); pure (__k_t1_16, ps)); pure (Except.ok __k_arg_17)) | (KPat.FloatLit s) => (do let __k_arg_21 ← (do let __k_t1_20 ← (do let __k_a_19 ← (do let __k_b_18 ← (KayoBody.lift (__kayo_fn_float_bits s hint)); pure (KayoConcat.kConcat "(float " __k_b_18)); pure (KayoConcat.kConcat __k_a_19 ")")); pure (__k_t1_20, ps)); pure (Except.ok __k_arg_21)) | (KPat.BoolTrue ) => (pure (Except.ok ("(true)", ps))) | (KPat.BoolFalse ) => (pure (Except.ok ("(false)", ps))) | (KPat.StrLit s) => (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat "(str " s) ")"), ps))) | (KPat.Tuple first rest) => ((__kayo_req_lower_pat_tuple (KayoConcat.kConcat [first] (__kayo_fn_pat_list_vec rest)) (__kayo_fn_tuple_parts hint) ps)) | (KPat.List elems) => ((__kayo_req_lower_pat_list (__kayo_fn_list_pat_elem_list_vec elems) (__kayo_fn_known (__kayo_fn_type_arg hint (0 : UInt64))) hint ps)) | (KPat.CtorUnit en vn) => (do let __k_if_22 ← (if (en == "Option") then (pure (vn == "None")) else pure false); if __k_if_22 then (pure (Except.ok ("(none)", ps))) else (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(ctor " en) " ") vn) ")"), ps)))) | (KPat.CtorTuple en vn items_l) => (let items := (__kayo_fn_pat_list_vec items_l); (do let __k_if_24 ← (if (en == "Option") then (pure (vn == "Some")) else pure false); if __k_if_24 then ((__kayo_req_lower_pat_wrap "some" items (__kayo_fn_type_arg hint (0 : UInt64)) ps)) else (do let __k_if_25 ← (if (en == "Result") then (pure (vn == "Ok")) else pure false); if __k_if_25 then ((__kayo_req_lower_pat_wrap "ok" items (__kayo_fn_type_arg hint (0 : UInt64)) ps)) else (do let __k_if_26 ← (if (en == "Result") then (pure (vn == "Err")) else pure false); if __k_if_26 then ((__kayo_req_lower_pat_wrap "err" items (__kayo_fn_type_arg hint (1 : UInt64)) ps)) else (do let __k_lv_28 ← (do let __k_tr_27 ← ((__kayo_req_lower_pat_seq items (__kayo_fn_variant_tuple_types en vn ((ps).outer).env) ps ([] : List String))); KayoBody.err __k_tr_27); (let __k_p1_29 := (__k_lv_28).1; let __k_p2_30 := (__k_lv_28).2; (let parts := __k_p1_29; (let ps1 := __k_p2_30; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(ctor " en) " ") vn) (__kayo_fn_spaced parts)) ")"), ps1))))))))))) | (KPat.CtorStruct en vn fps) => (do let __k_lv_32 ← (do let __k_tr_31 ← ((__kayo_req_lower_field_pats fps (__kayo_fn_variant_field_decls en vn ((ps).outer).env) ps)); KayoBody.err __k_tr_31); (let __k_p1_33 := (__k_lv_32).1; let __k_p2_34 := (__k_lv_32).2; (let parts := __k_p1_33; (let ps1 := __k_p2_34; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(variant " en) " ") vn) (__kayo_fn_spaced parts)) ")"), ps1))))))) | (KPat.Struct sn fps) => (do let __k_lv_36 ← (do let __k_tr_35 ← ((__kayo_req_lower_field_pats fps (KayoMap.getOr (((ps).outer).env).struct_fields sn ([] : List KFieldDecl)) ps)); KayoBody.err __k_tr_35); (let __k_p1_37 := (__k_lv_36).1; let __k_p2_38 := (__k_lv_36).2; (let parts := __k_p1_37; (let ps1 := __k_p2_38; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(record " sn) (__kayo_fn_spaced parts)) ")"), ps1))))))) | (KPat.AnonStruct fps) => (do let __k_lv_40 ← (do let __k_tr_39 ← ((__kayo_req_lower_field_pats fps (__kayo_fn_hint_struct_fields hint ((ps).outer).env) ps)); KayoBody.err __k_tr_39); (let __k_p1_41 := (__k_lv_40).1; let __k_p2_42 := (__k_lv_40).2; (let parts := __k_p1_41; (let ps1 := __k_p2_42; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat "(record _" (__kayo_fn_spaced parts)) ")"), ps1))))))) | (KPat.Bits bfs) => (do let __k_lv_44 ← (do let __k_tr_43 ← (KayoBody.lift (__kayo_fn_lower_bit_parts bfs ps ([] : List String))); KayoBody.err __k_tr_43); (let __k_p1_45 := (__k_lv_44).1; let __k_p2_46 := (__k_lv_44).2; (let parts := __k_p1_45; (let ps1 := __k_p2_46; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat "(bits" (__kayo_fn_spaced parts)) ")"), ps1))))))) | (KPat.At name inner) => (do let __k_lv_47 ← (KayoLift.kLift (__kayo_checked_pat_binder name ps)); (let __k_p1_52 := (__k_lv_47).1; let __k_p2_53 := (__k_lv_47).2; (let seen := __k_p1_52; (let __k_p1_54 := (__k_p2_53).1; let __k_p2_55 := (__k_p2_53).2; (let id := __k_p1_54; (let ps1 := __k_p2_55; (if seen then (pure (Except.error "unsupported:repeated-at-binder")) else (do let __k_lv_49 ← (do let __k_tr_48 ← ((__kayo_req_lower_pat_in inner hint ps1)); KayoBody.err __k_tr_48); (let __k_p1_50 := (__k_lv_49).1; let __k_p2_51 := (__k_lv_49).2; (let ip := __k_p1_50; (let ps2 := __k_p2_51; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(at " (toString (id : Int))) " ") ip) ")"), ps2)))))))))))))) | (KPat.Or a b) => (do let __k_lv_57 ← (do let __k_tr_56 ← ((__kayo_req_lower_pat_in a hint ps)); KayoBody.err __k_tr_56); (let __k_p1_68 := (__k_lv_57).1; let __k_p2_69 := (__k_lv_57).2; (let sa := __k_p1_68; (let psa := __k_p2_69; (do let __k_lv_60 ← (do let __k_fl_58 ← (pure ((psa).binders).entries); let __k_fi_59 ← (pure (ps).seed); __k_fl_58.foldlM (fun m kv => (if (KayoMap.contains (ps).binders (kv).fst) then (pure m) else (pure (KayoMap.insert m (kv).fst (kv).snd)))) __k_fi_59); (let seed := __k_lv_60; (do let __k_lv_62 ← (do let __k_tr_61 ← ((__kayo_req_lower_pat_in b hint ({ outer := (psa).outer, binders := (ps).binders, seed := seed } : PatScope))); KayoBody.err __k_tr_61); (let __k_p1_66 := (__k_lv_62).1; let __k_p2_67 := (__k_lv_62).2; (let sb := __k_p1_66; (let psb := __k_p2_67; (do let __k_lv_65 ← (do let __k_fl_63 ← (pure ((psb).binders).entries); let __k_fi_64 ← (pure (psa).binders); __k_fl_63.foldlM (fun m kv => (pure (KayoMap.insert m (kv).fst (kv).snd))) __k_fi_64); (let joined := __k_lv_65; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(or " sa) " ") sb) ")"), ({ outer := (psb).outer, binders := joined, seed := (ps).seed } : PatScope))))))))))))))))) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut String (Except String (String × PatScope))) Except.error
+def __kayo_body_lower_pat_list (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut Empty (Except String (String × PatScope)) :=
+  KayoBody.finish ((match elems with | [] => (pure (Except.ok ("(nil)", ps))) | [(KListPatElem.RestWild )] => (pure (Except.ok ("(wild)", ps))) | [(KListPatElem.RestBind n)] => ((__kayo_req_lower_pat_in (KPat.Var n) whole ps)) | [(KListPatElem.Elem x)] => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_pat_in x elem ps)); KayoBody.err __k_tr_0); (let __k_p1_2 := (__k_lv_1).1; let __k_p2_3 := (__k_lv_1).2; (let s := __k_p1_2; (let ps1 := __k_p2_3; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat "(single " s) ")"), ps1))))))) | ((KListPatElem.Elem x) :: rest) => (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_pat_in x elem ps)); KayoBody.err __k_tr_4); (let __k_p1_10 := (__k_lv_5).1; let __k_p2_11 := (__k_lv_5).2; (let h := __k_p1_10; (let ps1 := __k_p2_11; (do let __k_lv_7 ← (do let __k_tr_6 ← ((__kayo_req_lower_pat_list rest elem whole ps1)); KayoBody.err __k_tr_6); (let __k_p1_8 := (__k_lv_7).1; let __k_p2_9 := (__k_lv_7).2; (let t := __k_p1_8; (let ps2 := __k_p2_9; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(cons " h) " ") t) ")"), ps2))))))))))) | _ => (pure (Except.error "unsupported:list-pattern-inner-rest"))) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut String (Except String (String × PatScope))) Except.error
+def __kayo_body_lower_pat_seq (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut Empty (Except String ((List String) × PatScope)) :=
+  KayoBody.finish ((match items with | [] => (pure (Except.ok (acc, ps))) | (x :: rest) => (do let __k_lv_2 ← (do let __k_tr_0 ← (do let __k_arg_1 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); (__kayo_req_lower_pat_in x __k_arg_1 ps)); KayoBody.err __k_tr_0); (let __k_p1_4 := (__k_lv_2).1; let __k_p2_5 := (__k_lv_2).2; (let s := __k_p1_4; (let ps1 := __k_p2_5; (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_tail_tys tys)); (__kayo_req_lower_pat_seq rest __k_arg_3 ps1 (acc ++ [s])))))))) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut String (Except String ((List String) × PatScope))) Except.error
+def __kayo_body_lower_pat_tuple (items : (List KPat)) (tys : (List KType)) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut Empty (Except String (String × PatScope)) :=
+  KayoBody.finish ((match items with | [] => (pure (Except.ok ("(wild)", ps))) | [x] => (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); (__kayo_req_lower_pat_in x __k_arg_0 ps)) | (x :: rest) => (do let __k_lv_3 ← (do let __k_tr_1 ← (do let __k_arg_2 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); (__kayo_req_lower_pat_in x __k_arg_2 ps)); KayoBody.err __k_tr_1); (let __k_p1_9 := (__k_lv_3).1; let __k_p2_10 := (__k_lv_3).2; (let a := __k_p1_9; (let ps1 := __k_p2_10; (do let __k_lv_6 ← (do let __k_tr_4 ← (do let __k_arg_5 ← (KayoLift.kLift (__kayo_fn_tail_tys tys)); (__kayo_req_lower_pat_tuple rest __k_arg_5 ps1)); KayoBody.err __k_tr_4); (let __k_p1_7 := (__k_lv_6).1; let __k_p2_8 := (__k_lv_6).2; (let b := __k_p1_7; (let ps2 := __k_p2_8; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(pair " a) " ") b) ")"), ps2)))))))))))) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut String (Except String (String × PatScope))) Except.error
+def __kayo_body_lower_pat_wrap (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut Empty (Except String (String × PatScope)) :=
+  KayoBody.finish ((match items with | [x] => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_pat_in x (__kayo_fn_known inner) ps)); KayoBody.err __k_tr_0); (let __k_p1_2 := (__k_lv_1).1; let __k_p2_3 := (__k_lv_1).2; (let s := __k_p1_2; (let ps1 := __k_p2_3; (pure (Except.ok ((KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" tag) " ") s) ")"), ps1))))))) | _ => (pure (Except.error (KayoConcat.kConcat (KayoConcat.kConcat "invalid-" tag) "-pattern-arity")))) : KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut String (Except String (String × PatScope))) Except.error
+def kayo_lower_field_pat_seq_body : kayo_lower_field_pat_seqIn → KayoBody kayo_lower_field_pat_seqIn kayo_lower_field_pat_seqOut Empty kayo_lower_field_pat_seqOut
   | .call_lower_field_pat_seq fs decls ps acc => do let v ← __kayo_body_lower_field_pat_seq fs decls ps acc; pure (.ret_lower_field_pat_seq v)
   | .call_lower_field_pats fps decls ps => do let v ← __kayo_body_lower_field_pats fps decls ps; pure (.ret_lower_field_pats v)
   | .call_lower_pat_in p hint ps => do let v ← __kayo_body_lower_pat_in p hint ps; pure (.ret_lower_pat_in v)
-def kayo_lower_pat_wrap_step (r : kayo_lower_pat_wrapIn → Outcome kayo_lower_pat_wrapOut) (s : kayo_lower_pat_wrapIn) := (kayo_lower_pat_wrap_body s).run r
-theorem kayo_lower_pat_wrap_fuel_mono : FuelMono (runFuel kayo_lower_pat_wrap_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_lower_pat_wrap_body)
-def __kayo_fn_lower_pat_wrap_fuel (fuel : Nat) (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) : Outcome (Except String (String × PatScope)) := do
-  match ← runFuel kayo_lower_pat_wrap_step fuel (.call_lower_pat_wrap tag items inner ps) with
-  | .ret_lower_pat_wrap v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_pat_wrap := @__kayo_fn_lower_pat_wrap_fuel
-def __kayo_fn_lower_pat_wrap (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) : Outcome (Except String (String × PatScope)) := __kayo_fn_lower_pat_wrap_fuel defaultFuel tag items inner ps
-def __kayo_fn_lower_pat_tuple_fuel (fuel : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := do
-  match ← runFuel kayo_lower_pat_wrap_step fuel (.call_lower_pat_tuple items tys ps) with
-  | .ret_lower_pat_tuple v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_pat_tuple := @__kayo_fn_lower_pat_tuple_fuel
-def __kayo_fn_lower_pat_tuple (items : (List KPat)) (tys : (List KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := __kayo_fn_lower_pat_tuple_fuel defaultFuel items tys ps
-def __kayo_fn_lower_pat_seq_fuel (fuel : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) : Outcome (Except String ((List String) × PatScope)) := do
-  match ← runFuel kayo_lower_pat_wrap_step fuel (.call_lower_pat_seq items tys ps acc) with
-  | .ret_lower_pat_seq v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_pat_seq := @__kayo_fn_lower_pat_seq_fuel
-def __kayo_fn_lower_pat_seq (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) : Outcome (Except String ((List String) × PatScope)) := __kayo_fn_lower_pat_seq_fuel defaultFuel items tys ps acc
-def __kayo_fn_lower_pat_list_fuel (fuel : Nat) (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := do
-  match ← runFuel kayo_lower_pat_wrap_step fuel (.call_lower_pat_list elems elem whole ps) with
-  | .ret_lower_pat_list v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_pat_list := @__kayo_fn_lower_pat_list_fuel
-def __kayo_fn_lower_pat_list (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := __kayo_fn_lower_pat_list_fuel defaultFuel elems elem whole ps
+  | .call_lower_pat_list elems elem whole ps => do let v ← __kayo_body_lower_pat_list elems elem whole ps; pure (.ret_lower_pat_list v)
+  | .call_lower_pat_seq items tys ps acc => do let v ← __kayo_body_lower_pat_seq items tys ps acc; pure (.ret_lower_pat_seq v)
+  | .call_lower_pat_tuple items tys ps => do let v ← __kayo_body_lower_pat_tuple items tys ps; pure (.ret_lower_pat_tuple v)
+  | .call_lower_pat_wrap tag items inner ps => do let v ← __kayo_body_lower_pat_wrap tag items inner ps; pure (.ret_lower_pat_wrap v)
+def kayo_lower_field_pat_seq_step (r : kayo_lower_field_pat_seqIn → Outcome kayo_lower_field_pat_seqOut) (s : kayo_lower_field_pat_seqIn) := (kayo_lower_field_pat_seq_body s).run r
+theorem kayo_lower_field_pat_seq_fuel_mono : FuelMono (runFuel kayo_lower_field_pat_seq_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_lower_field_pat_seq_body)
+theorem kayo_lower_field_pat_seq_step_eq (__r : kayo_lower_field_pat_seqIn → Outcome kayo_lower_field_pat_seqOut) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) :
+    kayo_lower_field_pat_seq_step __r (.call_lower_field_pat_seq fs decls ps acc) =
+      KayoProg.run (do let v ← __kayo_body_lower_field_pat_seq fs decls ps acc; pure (.ret_lower_field_pat_seq v)) __r := rfl
+abbrev kayo_lower_field_patsIn := kayo_lower_field_pat_seqIn
+abbrev kayo_lower_field_patsOut := kayo_lower_field_pat_seqOut
+abbrev kayo_lower_field_pats_step := kayo_lower_field_pat_seq_step
+theorem kayo_lower_field_pats_fuel_mono : FuelMono (runFuel kayo_lower_field_pats_step) := kayo_lower_field_pat_seq_fuel_mono
+theorem kayo_lower_field_pats_step_eq (__r : kayo_lower_field_pat_seqIn → Outcome kayo_lower_field_pat_seqOut) (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope) :
+    kayo_lower_field_pats_step __r (.call_lower_field_pats fps decls ps) =
+      KayoProg.run (do let v ← __kayo_body_lower_field_pats fps decls ps; pure (.ret_lower_field_pats v)) __r := rfl
+abbrev kayo_lower_pat_inIn := kayo_lower_field_pat_seqIn
+abbrev kayo_lower_pat_inOut := kayo_lower_field_pat_seqOut
+abbrev kayo_lower_pat_in_step := kayo_lower_field_pat_seq_step
+theorem kayo_lower_pat_in_fuel_mono : FuelMono (runFuel kayo_lower_pat_in_step) := kayo_lower_field_pat_seq_fuel_mono
+theorem kayo_lower_pat_in_step_eq (__r : kayo_lower_field_pat_seqIn → Outcome kayo_lower_field_pat_seqOut) (p : KPat) (hint : (Option KType)) (ps : PatScope) :
+    kayo_lower_pat_in_step __r (.call_lower_pat_in p hint ps) =
+      KayoProg.run (do let v ← __kayo_body_lower_pat_in p hint ps; pure (.ret_lower_pat_in v)) __r := rfl
+abbrev kayo_lower_pat_listIn := kayo_lower_field_pat_seqIn
+abbrev kayo_lower_pat_listOut := kayo_lower_field_pat_seqOut
+abbrev kayo_lower_pat_list_step := kayo_lower_field_pat_seq_step
+theorem kayo_lower_pat_list_fuel_mono : FuelMono (runFuel kayo_lower_pat_list_step) := kayo_lower_field_pat_seq_fuel_mono
+theorem kayo_lower_pat_list_step_eq (__r : kayo_lower_field_pat_seqIn → Outcome kayo_lower_field_pat_seqOut) (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) :
+    kayo_lower_pat_list_step __r (.call_lower_pat_list elems elem whole ps) =
+      KayoProg.run (do let v ← __kayo_body_lower_pat_list elems elem whole ps; pure (.ret_lower_pat_list v)) __r := rfl
+abbrev kayo_lower_pat_seqIn := kayo_lower_field_pat_seqIn
+abbrev kayo_lower_pat_seqOut := kayo_lower_field_pat_seqOut
+abbrev kayo_lower_pat_seq_step := kayo_lower_field_pat_seq_step
+theorem kayo_lower_pat_seq_fuel_mono : FuelMono (runFuel kayo_lower_pat_seq_step) := kayo_lower_field_pat_seq_fuel_mono
+theorem kayo_lower_pat_seq_step_eq (__r : kayo_lower_field_pat_seqIn → Outcome kayo_lower_field_pat_seqOut) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) :
+    kayo_lower_pat_seq_step __r (.call_lower_pat_seq items tys ps acc) =
+      KayoProg.run (do let v ← __kayo_body_lower_pat_seq items tys ps acc; pure (.ret_lower_pat_seq v)) __r := rfl
+abbrev kayo_lower_pat_tupleIn := kayo_lower_field_pat_seqIn
+abbrev kayo_lower_pat_tupleOut := kayo_lower_field_pat_seqOut
+abbrev kayo_lower_pat_tuple_step := kayo_lower_field_pat_seq_step
+theorem kayo_lower_pat_tuple_fuel_mono : FuelMono (runFuel kayo_lower_pat_tuple_step) := kayo_lower_field_pat_seq_fuel_mono
+theorem kayo_lower_pat_tuple_step_eq (__r : kayo_lower_field_pat_seqIn → Outcome kayo_lower_field_pat_seqOut) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) :
+    kayo_lower_pat_tuple_step __r (.call_lower_pat_tuple items tys ps) =
+      KayoProg.run (do let v ← __kayo_body_lower_pat_tuple items tys ps; pure (.ret_lower_pat_tuple v)) __r := rfl
+abbrev kayo_lower_pat_wrapIn := kayo_lower_field_pat_seqIn
+abbrev kayo_lower_pat_wrapOut := kayo_lower_field_pat_seqOut
+abbrev kayo_lower_pat_wrap_step := kayo_lower_field_pat_seq_step
+theorem kayo_lower_pat_wrap_fuel_mono : FuelMono (runFuel kayo_lower_pat_wrap_step) := kayo_lower_field_pat_seq_fuel_mono
+theorem kayo_lower_pat_wrap_step_eq (__r : kayo_lower_field_pat_seqIn → Outcome kayo_lower_field_pat_seqOut) (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) :
+    kayo_lower_pat_wrap_step __r (.call_lower_pat_wrap tag items inner ps) =
+      KayoProg.run (do let v ← __kayo_body_lower_pat_wrap tag items inner ps; pure (.ret_lower_pat_wrap v)) __r := rfl
 def __kayo_fn_lower_field_pat_seq_fuel (fuel : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) : Outcome (Except String ((List String) × PatScope)) := do
-  match ← runFuel kayo_lower_pat_wrap_step fuel (.call_lower_field_pat_seq fs decls ps acc) with
+  match ← runFuel kayo_lower_field_pat_seq_step fuel (.call_lower_field_pat_seq fs decls ps acc) with
   | .ret_lower_field_pat_seq v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_lower_field_pat_seq := @__kayo_fn_lower_field_pat_seq_fuel
 def __kayo_fn_lower_field_pat_seq (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) : Outcome (Except String ((List String) × PatScope)) := __kayo_fn_lower_field_pat_seq_fuel defaultFuel fs decls ps acc
 def __kayo_fn_lower_field_pats_fuel (fuel : Nat) (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope) : Outcome (Except String ((List String) × PatScope)) := do
-  match ← runFuel kayo_lower_pat_wrap_step fuel (.call_lower_field_pats fps decls ps) with
+  match ← runFuel kayo_lower_field_pat_seq_step fuel (.call_lower_field_pats fps decls ps) with
   | .ret_lower_field_pats v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_lower_field_pats := @__kayo_fn_lower_field_pats_fuel
 def __kayo_fn_lower_field_pats (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope) : Outcome (Except String ((List String) × PatScope)) := __kayo_fn_lower_field_pats_fuel defaultFuel fps decls ps
 def __kayo_fn_lower_pat_in_fuel (fuel : Nat) (p : KPat) (hint : (Option KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := do
-  match ← runFuel kayo_lower_pat_wrap_step fuel (.call_lower_pat_in p hint ps) with
+  match ← runFuel kayo_lower_field_pat_seq_step fuel (.call_lower_pat_in p hint ps) with
   | .ret_lower_pat_in v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_lower_pat_in := @__kayo_fn_lower_pat_in_fuel
 def __kayo_fn_lower_pat_in (p : KPat) (hint : (Option KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := __kayo_fn_lower_pat_in_fuel defaultFuel p hint ps
+def __kayo_fn_lower_pat_list_fuel (fuel : Nat) (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := do
+  match ← runFuel kayo_lower_field_pat_seq_step fuel (.call_lower_pat_list elems elem whole ps) with
+  | .ret_lower_pat_list v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_pat_list := @__kayo_fn_lower_pat_list_fuel
+def __kayo_fn_lower_pat_list (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := __kayo_fn_lower_pat_list_fuel defaultFuel elems elem whole ps
+def __kayo_fn_lower_pat_seq_fuel (fuel : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) : Outcome (Except String ((List String) × PatScope)) := do
+  match ← runFuel kayo_lower_field_pat_seq_step fuel (.call_lower_pat_seq items tys ps acc) with
+  | .ret_lower_pat_seq v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_pat_seq := @__kayo_fn_lower_pat_seq_fuel
+def __kayo_fn_lower_pat_seq (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) : Outcome (Except String ((List String) × PatScope)) := __kayo_fn_lower_pat_seq_fuel defaultFuel items tys ps acc
+def __kayo_fn_lower_pat_tuple_fuel (fuel : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := do
+  match ← runFuel kayo_lower_field_pat_seq_step fuel (.call_lower_pat_tuple items tys ps) with
+  | .ret_lower_pat_tuple v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_pat_tuple := @__kayo_fn_lower_pat_tuple_fuel
+def __kayo_fn_lower_pat_tuple (items : (List KPat)) (tys : (List KType)) (ps : PatScope) : Outcome (Except String (String × PatScope)) := __kayo_fn_lower_pat_tuple_fuel defaultFuel items tys ps
+def __kayo_fn_lower_pat_wrap_fuel (fuel : Nat) (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) : Outcome (Except String (String × PatScope)) := do
+  match ← runFuel kayo_lower_field_pat_seq_step fuel (.call_lower_pat_wrap tag items inner ps) with
+  | .ret_lower_pat_wrap v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_pat_wrap := @__kayo_fn_lower_pat_wrap_fuel
+def __kayo_fn_lower_pat_wrap (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) : Outcome (Except String (String × PatScope)) := __kayo_fn_lower_pat_wrap_fuel defaultFuel tag items inner ps
 end
 @[expose] section
 inductive kayo_lower_patternIn where
@@ -365,387 +410,558 @@ def __kayo_fn_num_node (t : KType) (n : Int) : String :=
 def __kayo_checked_num_node (t : KType) (n : Int) : KayoRes String :=
   (do let __k_lv_1 ← (let __k_scrut_0 := (__kayo_fn_width_name t); (match __k_scrut_0 with | (Option.some x) => (pure x) | Option.none => (pure "Int"))); (let w := __k_lv_1; (do let __k_a_3 ← (do let __k_b_2 ← (KayoLift.kLift (__kayo_checked_lower_signed n)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" w) " num ") __k_b_2)); pure (KayoConcat.kConcat __k_a_3 ")"))))
 @[expose] section
-inductive kayo_lower_tuple_exprIn where
-  | call_lower_tuple_expr (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx)
-  | call_lower_try (inner : KExpr) (ctx : LowerCtx)
-  | call_lower_quant (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx)
-  | call_lower_wrap (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx)
-  | call_lower_fold (args : (List KExpr)) (ctx : LowerCtx)
-  | call_lower_qual_call (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx)
-  | call_lower_where (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx)
-  | call_lower_guarded (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx)
-  | call_lower_arms (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx)
-  | call_lower_match (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx)
-  | call_lower_logical (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx)
-  | call_lower_list_spread (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx)
-  | call_lower_list (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx)
-  | call_lower_index (base : KExpr) (idx : Int) (ctx : LowerCtx)
-  | call_lower_if (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx)
-  | call_lower_field_inits (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String))
-  | call_lower_concat (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx)
-  | call_lower_compare (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx)
-  | call_lower_args (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx)
-  | call_lower_call (name : String) (args : (List KExpr)) (ctx : LowerCtx)
-  | call_lower_let_head (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx)
-  | call_lower_block (b : KBlock) (ctx : LowerCtx)
-  | call_lower_arith (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx)
-  | call_lower_expr (e : KExpr) (ctx : LowerCtx)
+inductive kayo_lower_allIn where
   | call_lower_all (xs : (List KExpr)) (ctx : LowerCtx)
-inductive kayo_lower_tuple_exprOut where
-  | ret_lower_tuple_expr : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_try : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_quant : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_wrap : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_fold : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_qual_call : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_where : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_guarded : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_arms : (Except String (List String)) → kayo_lower_tuple_exprOut
-  | ret_lower_match : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_logical : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_list_spread : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_list : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_index : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_if : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_field_inits : (Except String (String × (List String))) → kayo_lower_tuple_exprOut
-  | ret_lower_concat : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_compare : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_args : (Except String (List String)) → kayo_lower_tuple_exprOut
-  | ret_lower_call : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_let_head : (Except String (String × (String × (String × LowerCtx)))) → kayo_lower_tuple_exprOut
-  | ret_lower_block : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_arith : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_expr : (Except String String) → kayo_lower_tuple_exprOut
-  | ret_lower_all : (Except String (List String)) → kayo_lower_tuple_exprOut
-abbrev __kayo_req_lower_tuple_expr {ε : Type} (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_tuple_expr xs tys ctx)) fun
-    | .ret_lower_tuple_expr v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_try {ε : Type} (inner : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_try inner ctx)) fun
-    | .ret_lower_try v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_quant {ε : Type} (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_quant universal v xs body ctx)) fun
-    | .ret_lower_quant v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_wrap {ε : Type} (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_wrap tag args inner ctx)) fun
-    | .ret_lower_wrap v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_fold {ε : Type} (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_fold args ctx)) fun
-    | .ret_lower_fold v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_qual_call {ε : Type} (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_qual_call ns op args ctx)) fun
-    | .ret_lower_qual_call v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_where {ε : Type} (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_where b body fall t ctx)) fun
-    | .ret_lower_where v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_guarded {ε : Type} (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_guarded arms sref sty t ctx)) fun
-    | .ret_lower_guarded v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_arms {ε : Type} (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String (List String)) :=
-  KayoBody.bind (KayoBody.request (.call_lower_arms arms sty ctx)) fun
-    | .ret_lower_arms v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_match {ε : Type} (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_match e scrut arms ctx)) fun
-    | .ret_lower_match v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_logical {ε : Type} (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_logical op a b ctx)) fun
-    | .ret_lower_logical v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_list_spread {ε : Type} (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_list_spread items whole elem)) fun
-    | .ret_lower_list_spread v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_list {ε : Type} (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_list e items ctx)) fun
-    | .ret_lower_list v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_index {ε : Type} (base : KExpr) (idx : Int) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_index base idx ctx)) fun
-    | .ret_lower_index v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_if {ε : Type} (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_if e «cond» then_b else_opt ctx)) fun
-    | .ret_lower_if v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_field_inits {ε : Type} (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String (String × (List String))) :=
-  KayoBody.bind (KayoBody.request (.call_lower_field_inits fs decls ctx base acc)) fun
-    | .ret_lower_field_inits v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_concat {ε : Type} (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_concat e a b ctx)) fun
-    | .ret_lower_concat v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_compare {ε : Type} (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_compare op a b ctx)) fun
-    | .ret_lower_compare v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_args {ε : Type} (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String (List String)) :=
-  KayoBody.bind (KayoBody.request (.call_lower_args xs tys ctx)) fun
-    | .ret_lower_args v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_call {ε : Type} (name : String) (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_call name args ctx)) fun
-    | .ret_lower_call v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_let_head {ε : Type} (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String (String × (String × (String × LowerCtx)))) :=
-  KayoBody.bind (KayoBody.request (.call_lower_let_head p ann rhs ctx)) fun
-    | .ret_lower_let_head v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_block {ε : Type} (b : KBlock) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_block b ctx)) fun
-    | .ret_lower_block v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_arith {ε : Type} (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_arith op a b ctx)) fun
-    | .ret_lower_arith v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_expr {ε : Type} (e : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String String) :=
-  KayoBody.bind (KayoBody.request (.call_lower_expr e ctx)) fun
-    | .ret_lower_expr v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_lower_all {ε : Type} (xs : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut ε (Except String (List String)) :=
+  | call_lower_args (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx)
+  | call_lower_arith (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx)
+  | call_lower_arms (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx)
+  | call_lower_block (b : KBlock) (ctx : LowerCtx)
+  | call_lower_call (name : String) (args : (List KExpr)) (ctx : LowerCtx)
+  | call_lower_compare (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx)
+  | call_lower_concat (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx)
+  | call_lower_expr (e : KExpr) (ctx : LowerCtx)
+  | call_lower_field_inits (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String))
+  | call_lower_fold (args : (List KExpr)) (ctx : LowerCtx)
+  | call_lower_guarded (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx)
+  | call_lower_if (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx)
+  | call_lower_index (base : KExpr) (idx : Int) (ctx : LowerCtx)
+  | call_lower_let_head (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx)
+  | call_lower_list (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx)
+  | call_lower_list_spread (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx)
+  | call_lower_logical (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx)
+  | call_lower_match (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx)
+  | call_lower_qual_call (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx)
+  | call_lower_quant (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx)
+  | call_lower_try (inner : KExpr) (ctx : LowerCtx)
+  | call_lower_tuple_expr (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx)
+  | call_lower_where (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx)
+  | call_lower_wrap (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx)
+inductive kayo_lower_allOut where
+  | ret_lower_all : (Except String (List String)) → kayo_lower_allOut
+  | ret_lower_args : (Except String (List String)) → kayo_lower_allOut
+  | ret_lower_arith : (Except String String) → kayo_lower_allOut
+  | ret_lower_arms : (Except String (List String)) → kayo_lower_allOut
+  | ret_lower_block : (Except String String) → kayo_lower_allOut
+  | ret_lower_call : (Except String String) → kayo_lower_allOut
+  | ret_lower_compare : (Except String String) → kayo_lower_allOut
+  | ret_lower_concat : (Except String String) → kayo_lower_allOut
+  | ret_lower_expr : (Except String String) → kayo_lower_allOut
+  | ret_lower_field_inits : (Except String (String × (List String))) → kayo_lower_allOut
+  | ret_lower_fold : (Except String String) → kayo_lower_allOut
+  | ret_lower_guarded : (Except String String) → kayo_lower_allOut
+  | ret_lower_if : (Except String String) → kayo_lower_allOut
+  | ret_lower_index : (Except String String) → kayo_lower_allOut
+  | ret_lower_let_head : (Except String (String × (String × (String × LowerCtx)))) → kayo_lower_allOut
+  | ret_lower_list : (Except String String) → kayo_lower_allOut
+  | ret_lower_list_spread : (Except String String) → kayo_lower_allOut
+  | ret_lower_logical : (Except String String) → kayo_lower_allOut
+  | ret_lower_match : (Except String String) → kayo_lower_allOut
+  | ret_lower_qual_call : (Except String String) → kayo_lower_allOut
+  | ret_lower_quant : (Except String String) → kayo_lower_allOut
+  | ret_lower_try : (Except String String) → kayo_lower_allOut
+  | ret_lower_tuple_expr : (Except String String) → kayo_lower_allOut
+  | ret_lower_where : (Except String String) → kayo_lower_allOut
+  | ret_lower_wrap : (Except String String) → kayo_lower_allOut
+abbrev __kayo_req_lower_all {ε : Type} (xs : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String (List String)) :=
   KayoBody.bind (KayoBody.request (.call_lower_all xs ctx)) fun
     | .ret_lower_all v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_lower_tuple_expr (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((match xs with | [] => (pure (Except.ok "(Unit unit)")) | [x] => (do let __k_arg_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); pure (__kayo_fn_expecting ctx __k_arg_0)); (__kayo_req_lower_expr x __k_arg_1)) | (x :: rest) => (do let __k_lv_5 ← (do let __k_tr_2 ← (do let __k_arg_4 ← (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); pure (__kayo_fn_expecting ctx __k_arg_3)); (__kayo_req_lower_expr x __k_arg_4)); KayoBody.err __k_tr_2); (let a := __k_lv_5; (do let __k_lv_8 ← (do let __k_tr_6 ← (do let __k_arg_7 ← (KayoLift.kLift (__kayo_fn_tail_tys tys)); (__kayo_req_lower_tuple_expr rest __k_arg_7 ctx)); KayoBody.err __k_tr_6); (let b := __k_lv_8; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Unknown pair " a) " ") b) ")")))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_try (inner : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_infer inner ctx)); (let it := __k_lv_0; (do let __k_lv_1 ← (match it with | (Option.some (KType.Generic "Option" _)) => (pure "Option") | (Option.some (KType.Generic "Result" _)) => (pure "Result") | _ => (pure "")); (let kind := __k_lv_1; (if (kind == "") then (pure (Except.error "untyped-try-operand")) else (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr inner (__kayo_fn_expecting ctx it))); KayoBody.err __k_tr_2); (let li := __k_lv_3; (do let __k_arg_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_a_5 ← (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_expr_ty (__kayo_fn_known (__kayo_fn_type_arg it (0 : UInt64))) ctx)); pure (KayoConcat.kConcat "(" __k_b_4)); pure (KayoConcat.kConcat __k_a_5 " try ")); pure (KayoConcat.kConcat __k_a_6 kind)); pure (KayoConcat.kConcat __k_a_7 " ")); pure (KayoConcat.kConcat __k_a_8 li)); pure (KayoConcat.kConcat __k_a_9 ")")); pure (Except.ok __k_arg_10))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_quant (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((let __k_scrut_0 := (KayoMap.get (ctx).vars xs); (match __k_scrut_0 with | (Option.some lid) => (do let __k_lv_1 ← (KayoLift.kLift (__kayo_checked_bind_fresh ctx v (__kayo_fn_known (__kayo_fn_type_arg (KayoMap.get (ctx).types xs) (0 : UInt64))))); (let __k_p1_13 := (__k_lv_1).1; let __k_p2_14 := (__k_lv_1).2; (let vid := __k_p1_13; (let c1 := __k_p2_14; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr body (__kayo_fn_expecting_ty c1 KType.Bool))); KayoBody.err __k_tr_2); (let lb := __k_lv_3; (do let __k_arg_12 ← (do let __k_a_11 ← (do let __k_a_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_a_5 ← (do let __k_b_4 ← (if universal then (pure "true") else (pure "false")); pure (KayoConcat.kConcat "(Bool quant " __k_b_4)); pure (KayoConcat.kConcat __k_a_5 " ")); pure (KayoConcat.kConcat __k_a_6 (toString (vid : Int)))); pure (KayoConcat.kConcat __k_a_7 " ")); pure (KayoConcat.kConcat __k_a_8 (toString (lid : Int)))); pure (KayoConcat.kConcat __k_a_9 " ")); pure (KayoConcat.kConcat __k_a_10 lb)); pure (KayoConcat.kConcat __k_a_11 ")")); pure (Except.ok __k_arg_12)))))))) | Option.none => (pure (Except.error (KayoConcat.kConcat "unsupported:quantifier-domain:" xs))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_wrap (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((match args with | [x] => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr x (__kayo_fn_expecting ctx (__kayo_fn_known inner)))); KayoBody.err __k_tr_0); (let lx := __k_lv_1; (do let __k_arg_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_a_5 ← (do let __k_a_4 ← (do let __k_a_3 ← (do let __k_b_2 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 " ")); pure (KayoConcat.kConcat __k_a_4 tag)); pure (KayoConcat.kConcat __k_a_5 " ")); pure (KayoConcat.kConcat __k_a_6 lx)); pure (KayoConcat.kConcat __k_a_7 ")")); pure (Except.ok __k_arg_8)))) | _ => (pure (Except.error (KayoConcat.kConcat (KayoConcat.kConcat "invalid-" tag) "-arity")))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_fold (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((match args with | (xs :: (z :: [(KExpr.Lambda ps_l body)])) => (let __k_scrut_0 := (__kayo_fn_pat_list_vec ps_l); (match __k_scrut_0 with | ((KPat.Var a) :: [(KPat.Var v)]) => (do let __k_lv_2 ← (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_infer_call "List" "fold" args (ctx).env (ctx).types (KayoMap.empty : KayoMap String (Bool × KType)))); KayoBody.lift (__kayo_fn_pick (ctx).expected __k_arg_1)); (let acc_ty := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_expr xs (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_3); (let lxs := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_lower_expr z (__kayo_fn_expecting ctx acc_ty))); KayoBody.err __k_tr_5); (let lz := __k_lv_6; (do let __k_lv_7 ← (KayoLift.kLift (__kayo_checked_bind_fresh ctx a acc_ty)); (let __k_p1_29 := (__k_lv_7).1; let __k_p2_30 := (__k_lv_7).2; (let aid := __k_p1_29; (let c1 := __k_p2_30; (do let __k_lv_11 ← (do let __k_arg_10 ← (do let __k_arg_9 ← (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_infer xs ctx)); pure (__kayo_fn_type_arg __k_arg_8 (0 : UInt64))); pure (__kayo_fn_known __k_arg_9)); KayoLift.kLift (__kayo_checked_bind_fresh c1 v __k_arg_10)); (let __k_p1_27 := (__k_lv_11).1; let __k_p2_28 := (__k_lv_11).2; (let vid := __k_p1_27; (let c2 := __k_p2_28; (do let __k_lv_13 ← (do let __k_tr_12 ← ((__kayo_req_lower_expr body (__kayo_fn_expecting c2 acc_ty))); KayoBody.err __k_tr_12); (let lb := __k_lv_13; (do let __k_arg_26 ← (do let __k_a_25 ← (do let __k_a_24 ← (do let __k_a_23 ← (do let __k_a_22 ← (do let __k_a_21 ← (do let __k_a_20 ← (do let __k_a_19 ← (do let __k_a_18 ← (do let __k_a_17 ← (do let __k_a_16 ← (do let __k_a_15 ← (do let __k_b_14 ← (KayoBody.lift (__kayo_fn_expr_ty acc_ty ctx)); pure (KayoConcat.kConcat "(" __k_b_14)); pure (KayoConcat.kConcat __k_a_15 " fold ")); pure (KayoConcat.kConcat __k_a_16 lxs)); pure (KayoConcat.kConcat __k_a_17 " ")); pure (KayoConcat.kConcat __k_a_18 lz)); pure (KayoConcat.kConcat __k_a_19 " ")); pure (KayoConcat.kConcat __k_a_20 (toString (aid : Int)))); pure (KayoConcat.kConcat __k_a_21 " ")); pure (KayoConcat.kConcat __k_a_22 (toString (vid : Int)))); pure (KayoConcat.kConcat __k_a_23 " ")); pure (KayoConcat.kConcat __k_a_24 lb)); pure (KayoConcat.kConcat __k_a_25 ")")); pure (Except.ok __k_arg_26)))))))))))))))))) | _ => (pure (Except.error "unsupported:fold-lambda-pattern")))) | _ => (pure (Except.error "unsupported:fold-arguments"))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_qual_call (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_if_0 ← (if (ns == "Option") then (pure (op == "Some")) else pure false); if __k_if_0 then ((__kayo_req_lower_wrap "some" args (__kayo_fn_type_arg (ctx).expected (0 : UInt64)) ctx)) else (do let __k_if_1 ← (if (ns == "Result") then (pure (op == "Ok")) else pure false); if __k_if_1 then ((__kayo_req_lower_wrap "ok" args (__kayo_fn_type_arg (ctx).expected (0 : UInt64)) ctx)) else (do let __k_if_2 ← (if (ns == "Result") then (pure (op == "Err")) else pure false); if __k_if_2 then ((__kayo_req_lower_wrap "err" args (__kayo_fn_type_arg (ctx).expected (1 : UInt64)) ctx)) else (do let __k_if_3 ← (if (ns == "List") then (pure (op == "fold")) else pure false); if __k_if_3 then ((__kayo_req_lower_fold args ctx)) else (if (KayoMap.contains ((ctx).env).variants ns) then (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_args args (__kayo_fn_variant_tuple_types ns op (ctx).env) ctx)); KayoBody.err __k_tr_4); (let ls := __k_lv_5; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" (__kayo_fn_data_ty ns ([] : List String) ctx)) " ctor ") ns) " ") op) (__kayo_fn_spaced ls)) ")"))))) else (do let __k_if_6 ← (if (KayoSet.contains ((ctx).env).hooks ns) then pure true else (pure (KayoMap.contains ((ctx).env).effect_ops ns))); if __k_if_6 then (pure (Except.error "unsupported:hook-call")) else (let __k_scrut_7 := (__kayo_fn_qual_builtin ns op); (match __k_scrut_7 with | (Option.some bop) => (do let __k_lv_10 ← (do let __k_tr_8 ← (do let __k_arg_9 ← (KayoBody.lift (__kayo_fn_builtin_arg_types ns op args ctx)); (__kayo_req_lower_args args __k_arg_9 ctx)); KayoBody.err __k_tr_8); (let ls := __k_lv_10; (do let __k_lv_12 ← (do let __k_arg_11 ← (KayoBody.lift (__kayo_fn_infer_call ns op args (ctx).env (ctx).types (KayoMap.empty : KayoMap String (Bool × KType)))); KayoBody.lift (__kayo_fn_expr_ty __k_arg_11 ctx)); (let ty := __k_lv_12; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" ty) " builtin ") bop) (__kayo_fn_spaced ls)) ")"))))))) | Option.none => (pure (Except.error (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "unsupported:qualcall:" ns) "::") op))))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_where (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((match b with | (KBlock.Empty ) => ((__kayo_req_lower_expr body ctx)) | (KBlock.Tail e) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr e (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_0); (let le := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr body ctx)); KayoBody.err __k_tr_2); (let lb := __k_lv_3; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " let (wild) Unknown ") le) " ") lb) ")"))))))) | (KBlock.ExprSeq e rest) | (KBlock.StmtSeq (KStmt.Expr e) rest) | (KBlock.StmtSeq (KStmt.Discard e) rest) => (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_expr e (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_4); (let le := __k_lv_5; (do let __k_lv_7 ← (do let __k_tr_6 ← ((__kayo_req_lower_where rest body fall t ctx)); KayoBody.err __k_tr_6); (let lr := __k_lv_7; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " let (wild) Unknown ") le) " ") lr) ")"))))))) | (KBlock.StmtSeq (KStmt.Requires c) rest) => (do let __k_lv_9 ← (do let __k_tr_8 ← ((__kayo_req_lower_expr c (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_8); (let lc := __k_lv_9; (do let __k_lv_11 ← (do let __k_tr_10 ← ((__kayo_req_lower_where rest body fall t ctx)); KayoBody.err __k_tr_10); (let lr := __k_lv_11; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " if ") lc) " ") lr) " ") fall) ")"))))))) | (KBlock.StmtSeq (KStmt.Let p Option.none rhs) rest) => (do let __k_lv_13 ← (do let __k_tr_12 ← ((__kayo_req_lower_let_head p Option.none rhs ctx)); KayoBody.err __k_tr_12); (let __k_p1_16 := (__k_lv_13).1; let __k_p2_17 := (__k_lv_13).2; (let lp := __k_p1_16; (let __k_p1_18 := (__k_p2_17).1; let __k_p2_19 := (__k_p2_17).2; (let __k_p1_20 := (__k_p2_19).1; let __k_p2_21 := (__k_p2_19).2; (let lrhs := __k_p1_20; (let c1 := __k_p2_21; (do let __k_lv_15 ← (do let __k_tr_14 ← ((__kayo_req_lower_where rest body fall t c1)); KayoBody.err __k_tr_14); (let lr := __k_lv_15; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " match ") lrhs) " ") lp) " ") lr) " (wild) ") fall) ")")))))))))))) | (KBlock.StmtSeq (KStmt.Let p ann rhs) rest) => (let sid := (ctx).next_id; (do let __k_lv_26 ← (do let __k_tr_23 ← (do let __k_arg_25 ← (do let __k_sf_24 ← (KayoLift.kLift (KayoInt.kAdd sid (1 : Int))); pure ({ ctx with next_id := __k_sf_24 } : LowerCtx)); (__kayo_req_lower_let_head p ann rhs __k_arg_25)); KayoBody.err __k_tr_23); (let __k_p1_34 := (__k_lv_26).1; let __k_p2_35 := (__k_lv_26).2; (let lp := __k_p1_34; (let __k_p1_36 := (__k_p2_35).1; let __k_p2_37 := (__k_p2_35).2; (let ty_s := __k_p1_36; (let __k_p1_38 := (__k_p2_37).1; let __k_p2_39 := (__k_p2_37).2; (let lrhs := __k_p1_38; (let c1 := __k_p2_39; (do let __k_lv_28 ← (do let __k_tr_27 ← ((__kayo_req_lower_where rest body fall t c1)); KayoBody.err __k_tr_27); (let lr := __k_lv_28; (do let __k_lv_33 ← (do let __k_a_32 ← (do let __k_a_31 ← (do let __k_a_30 ← (do let __k_b_29 ← (KayoBody.lift (__kayo_fn_expr_ty ann ctx)); pure (KayoConcat.kConcat "(" __k_b_29)); pure (KayoConcat.kConcat __k_a_30 " var ")); pure (KayoConcat.kConcat __k_a_31 (toString (sid : Int)))); pure (KayoConcat.kConcat __k_a_32 ")")); (let sref := __k_lv_33; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " let (bind ") (toString (sid : Int))) ") ") ty_s) " ") lrhs) " (") t) " match ") sref) " ") lp) " ") lr) " (wild) ") fall) "))")))))))))))))))) | (KBlock.StmtSeq (KStmt.Emit _) _) => (pure (Except.error "unsupported:emit"))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_guarded (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_split_unguarded arms ([] : List KMatchArm))); (let __k_p1_12 := (__k_lv_0).1; let __k_p2_13 := (__k_lv_0).2; (let plain := __k_p1_12; (let rest := __k_p2_13; (do let __k_lv_2 ← (do let __k_tr_1 ← ((__kayo_req_lower_arms plain sty ctx)); KayoBody.err __k_tr_1); (let la := __k_lv_2; (match rest with | [] => (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " match ") sref) (__kayo_fn_spaced la)) ")"))) | ((KMatchArm.Arm p guard body) :: more) => (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_guarded more sref sty t ctx)); KayoBody.err __k_tr_3); (let fall := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← (KayoBody.lift (__kayo_fn_lower_pattern p sty ctx)); KayoBody.err __k_tr_5); (let __k_p1_10 := (__k_lv_6).1; let __k_p2_11 := (__k_lv_6).2; (let lp := __k_p1_10; (let c1 := __k_p2_11; (do let __k_lv_9 ← (match guard with | (Option.some g) => (do let __k_tr_7 ← ((__kayo_req_lower_where g body fall t c1)); KayoBody.err __k_tr_7) | Option.none => (do let __k_tr_8 ← ((__kayo_req_lower_expr body c1)); KayoBody.err __k_tr_8)); (let lb := __k_lv_9; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " match ") sref) (__kayo_fn_spaced (KayoConcat.kConcat la [(KayoConcat.kConcat (KayoConcat.kConcat lp " ") lb), (KayoConcat.kConcat "(wild) " fall)]))) ")")))))))))))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_arms (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String (List String)) :=
-  KayoBody.finish ((match arms with | [] => (pure (Except.ok ([] : List String))) | ((KMatchArm.Arm p _ body) :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_lower_pattern p sty ctx)); KayoBody.err __k_tr_0); (let __k_p1_6 := (__k_lv_1).1; let __k_p2_7 := (__k_lv_1).2; (let lp := __k_p1_6; (let c1 := __k_p2_7; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr body c1)); KayoBody.err __k_tr_2); (let lb := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_arms rest sty ctx)); KayoBody.err __k_tr_4); (let tail := __k_lv_5; (pure (Except.ok (KayoConcat.kConcat [(KayoConcat.kConcat (KayoConcat.kConcat lp " ") lb)] tail)))))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String (List String))) Except.error
-def __kayo_body_lower_match (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_expecting ctx __k_arg_0)); (let c := __k_lv_1; (do let __k_lv_2 ← (KayoBody.lift (__kayo_fn_infer scrut c)); (let sty := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_expr scrut (__kayo_fn_expecting c sty))); KayoBody.err __k_tr_3); (let ls := __k_lv_4; (do let __k_lv_5 ← (KayoBody.lift (__kayo_fn_expr_ty (c).expected c)); (let t := __k_lv_5; (do let __k_if_6 ← (KayoLift.kLift (__kayo_fn_has_guard arms)); if __k_if_6 then (let sid := (c).next_id; (do let __k_lv_9 ← (do let __k_sf_8 ← (KayoLift.kLift (KayoInt.kAdd sid (1 : Int))); pure ({ c with next_id := __k_sf_8 } : LowerCtx)); (let c1 := __k_lv_9; (do let __k_lv_14 ← (do let __k_a_13 ← (do let __k_a_12 ← (do let __k_a_11 ← (do let __k_b_10 ← (KayoBody.lift (__kayo_fn_expr_ty sty c)); pure (KayoConcat.kConcat "(" __k_b_10)); pure (KayoConcat.kConcat __k_a_11 " var ")); pure (KayoConcat.kConcat __k_a_12 (toString (sid : Int)))); pure (KayoConcat.kConcat __k_a_13 ")")); (let sref := __k_lv_14; (do let __k_lv_16 ← (do let __k_tr_15 ← ((__kayo_req_lower_guarded arms sref sty t c1)); KayoBody.err __k_tr_15); (let body := __k_lv_16; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " let (bind ") (toString (sid : Int))) ") Unknown ") ls) " ") body) ")")))))))))) else (do let __k_lv_18 ← (do let __k_tr_17 ← ((__kayo_req_lower_arms arms sty c)); KayoBody.err __k_tr_17); (let la := __k_lv_18; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " match ") ls) (__kayo_fn_spaced la)) ")")))))))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_logical (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr a (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_0); (let la := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr b (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_2); (let lb := __k_lv_3; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Bool binary " op) " Logical ") la) " ") lb) ")"))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_list_spread (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((match items with | [] => (do let __k_arg_2 ← (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_expr_ty (whole).expected whole)); pure (KayoConcat.kConcat "(" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 " list)")); pure (Except.ok __k_arg_2)) | [(KListElem.Spread x)] => ((__kayo_req_lower_expr x whole)) | ((KListElem.Spread x) :: rest) => (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_expr x whole)); KayoBody.err __k_tr_3); (let lx := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_lower_list_spread rest whole elem)); KayoBody.err __k_tr_5); (let lr := __k_lv_6; (do let __k_arg_13 ← (do let __k_a_12 ← (do let __k_a_11 ← (do let __k_a_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_b_7 ← (KayoBody.lift (__kayo_fn_expr_ty (whole).expected whole)); pure (KayoConcat.kConcat "(" __k_b_7)); pure (KayoConcat.kConcat __k_a_8 " binary Concat Concat ")); pure (KayoConcat.kConcat __k_a_9 lx)); pure (KayoConcat.kConcat __k_a_10 " ")); pure (KayoConcat.kConcat __k_a_11 lr)); pure (KayoConcat.kConcat __k_a_12 ")")); pure (Except.ok __k_arg_13)))))) | ((KListElem.Expr x) :: rest) => (do let __k_lv_15 ← (do let __k_tr_14 ← ((__kayo_req_lower_expr x elem)); KayoBody.err __k_tr_14); (let lx := __k_lv_15; (do let __k_lv_17 ← (do let __k_tr_16 ← ((__kayo_req_lower_list_spread rest whole elem)); KayoBody.err __k_tr_16); (let lr := __k_lv_17; (do let __k_arg_24 ← (do let __k_a_23 ← (do let __k_a_22 ← (do let __k_a_21 ← (do let __k_a_20 ← (do let __k_a_19 ← (do let __k_b_18 ← (KayoBody.lift (__kayo_fn_expr_ty (whole).expected whole)); pure (KayoConcat.kConcat "(" __k_b_18)); pure (KayoConcat.kConcat __k_a_19 " cons ")); pure (KayoConcat.kConcat __k_a_20 lx)); pure (KayoConcat.kConcat __k_a_21 " ")); pure (KayoConcat.kConcat __k_a_22 lr)); pure (KayoConcat.kConcat __k_a_23 ")")); pure (Except.ok __k_arg_24))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_list (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_expecting ctx __k_arg_0)); (let whole := __k_lv_1; (let elem := (__kayo_fn_expecting ctx (__kayo_fn_known (__kayo_fn_type_arg (whole).expected (0 : UInt64)))); (if (__kayo_fn_has_spread items) then ((__kayo_req_lower_list_spread items whole elem)) else (do let __k_lv_9 ← (do let __k_tr_3 ← (do let __k_arg_8 ← (do let __k_fl_4 ← (pure items); let __k_fi_5 ← (pure ([] : List KExpr)); __k_fl_4.foldlM (fun __fold_acc_0 __fold_el_1 => (let el := __fold_el_1; (do let __k_e_7 ← (match el with | (KListElem.Expr x) | (KListElem.Spread x) => (pure x)); pure (__fold_acc_0 ++ [__k_e_7])))) __k_fi_5); (__kayo_req_lower_all __k_arg_8 elem)); KayoBody.err __k_tr_3); (let ls := __k_lv_9; (do let __k_arg_14 ← (do let __k_a_13 ← (do let __k_a_12 ← (do let __k_a_11 ← (do let __k_b_10 ← (KayoBody.lift (__kayo_fn_expr_ty (whole).expected whole)); pure (KayoConcat.kConcat "(" __k_b_10)); pure (KayoConcat.kConcat __k_a_11 " list")); pure (KayoConcat.kConcat __k_a_12 (__kayo_fn_spaced ls))); pure (KayoConcat.kConcat __k_a_13 ")")); pure (Except.ok __k_arg_14)))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_index (base : KExpr) (idx : Int) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr base (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_0); (let lb := __k_lv_1; (do let __k_lv_3 ← (do let __k_scrut_2 ← (KayoBody.lift (__kayo_fn_infer base ctx)); (match __k_scrut_2 with | (Option.some (KType.Tuple _ rest)) => (KayoLift.kLift (KayoInt.kAdd (1 : Int) (Int.ofNat (UInt64.ofNat ((__kayo_fn_type_list_vec rest)).length).toNat))) | _ => (pure (0 : Int)))); (let arity := __k_lv_3; (if (idx == (0 : Int)) then (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat "(Unknown field \"0\" " lb) ")"))) else (if (arity == (0 : Int)) then (pure (Except.error "untyped-tuple-index")) else (if (decide (idx >= arity)) then (pure (Except.error "tuple-index-out-of-range")) else (do let __k_if_5 ← (do let __k_cmp_4 ← (KayoLift.kLift (KayoInt.kSub arity (1 : Int))); pure (idx == __k_cmp_4)); if __k_if_5 then (do let __k_arg_6 ← (KayoBody.lift (__kayo_fn_ones idx lb)); pure (Except.ok __k_arg_6)) else (do let __k_arg_9 ← (do let __k_a_8 ← (do let __k_b_7 ← (KayoBody.lift (__kayo_fn_ones idx lb)); pure (KayoConcat.kConcat "(Unknown field \"0\" " __k_b_7)); pure (KayoConcat.kConcat __k_a_8 ")")); pure (Except.ok __k_arg_9)))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_if (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_expecting ctx __k_arg_0)); (let c := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr «cond» (__kayo_fn_expecting_ty c KType.Bool))); KayoBody.err __k_tr_2); (let lc := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_block then_b c)); KayoBody.err __k_tr_4); (let lt := __k_lv_5; (do let __k_lv_7 ← (match else_opt with | (Option.some x) => (do let __k_tr_6 ← ((__kayo_req_lower_expr x c)); KayoBody.err __k_tr_6) | Option.none => (pure "(Unit unit)")); (let le := __k_lv_7; (do let __k_arg_16 ← (do let __k_a_15 ← (do let __k_a_14 ← (do let __k_a_13 ← (do let __k_a_12 ← (do let __k_a_11 ← (do let __k_a_10 ← (do let __k_a_9 ← (do let __k_b_8 ← (KayoBody.lift (__kayo_fn_expr_ty (c).expected c)); pure (KayoConcat.kConcat "(" __k_b_8)); pure (KayoConcat.kConcat __k_a_9 " if ")); pure (KayoConcat.kConcat __k_a_10 lc)); pure (KayoConcat.kConcat __k_a_11 " ")); pure (KayoConcat.kConcat __k_a_12 lt)); pure (KayoConcat.kConcat __k_a_13 " ")); pure (KayoConcat.kConcat __k_a_14 le)); pure (KayoConcat.kConcat __k_a_15 ")")); pure (Except.ok __k_arg_16)))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_field_inits (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String (String × (List String))) :=
-  KayoBody.finish ((match fs with | [] => (pure (Except.ok (base, acc))) | ((KFieldInit.Spread x) :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr x (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_0); (let b := __k_lv_1; ((__kayo_req_lower_field_inits rest decls ctx b acc)))) | ((KFieldInit.Shorthand n) :: rest) => (do let __k_lv_5 ← (do let __k_tr_2 ← (do let __k_arg_4 ← (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_field_type decls n)); pure (__kayo_fn_expecting ctx __k_arg_3)); (__kayo_req_lower_expr (KExpr.Var n) __k_arg_4)); KayoBody.err __k_tr_2); (let v := __k_lv_5; ((__kayo_req_lower_field_inits rest decls ctx base (acc ++ [(KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" n) " ") v) ")")]))))) | ((KFieldInit.Init n x) :: rest) => (do let __k_lv_9 ← (do let __k_tr_6 ← (do let __k_arg_8 ← (do let __k_arg_7 ← (KayoLift.kLift (__kayo_fn_field_type decls n)); pure (__kayo_fn_expecting ctx __k_arg_7)); (__kayo_req_lower_expr x __k_arg_8)); KayoBody.err __k_tr_6); (let v := __k_lv_9; ((__kayo_req_lower_field_inits rest decls ctx base (acc ++ [(KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" n) " ") v) ")")])))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String (String × (List String)))) Except.error
-def __kayo_body_lower_concat (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_expecting ctx __k_arg_0)); (let c := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr a c)); KayoBody.err __k_tr_2); (let la := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_expr b c)); KayoBody.err __k_tr_4); (let lb := __k_lv_5; (do let __k_arg_12 ← (do let __k_a_11 ← (do let __k_a_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_b_6 ← (KayoBody.lift (__kayo_fn_expr_ty (c).expected c)); pure (KayoConcat.kConcat "(" __k_b_6)); pure (KayoConcat.kConcat __k_a_7 " binary Concat Concat ")); pure (KayoConcat.kConcat __k_a_8 la)); pure (KayoConcat.kConcat __k_a_9 " ")); pure (KayoConcat.kConcat __k_a_10 lb)); pure (KayoConcat.kConcat __k_a_11 ")")); pure (Except.ok __k_arg_12)))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_compare (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_operand_ty a b Option.none ctx)); (let w := __k_lv_0; (do let __k_lv_2 ← (do let __k_tr_1 ← ((__kayo_req_lower_expr a (__kayo_fn_expecting ctx w))); KayoBody.err __k_tr_1); (let la := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_expr b (__kayo_fn_expecting ctx w))); KayoBody.err __k_tr_3); (let lb := __k_lv_4; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Bool binary " op) " Comparison ") la) " ") lb) ")"))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_args (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String (List String)) :=
-  KayoBody.finish ((match xs with | [] => (pure (Except.ok ([] : List String))) | (x :: rest) => (do let __k_lv_3 ← (do let __k_tr_0 ← (do let __k_arg_2 ← (do let __k_arg_1 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); pure (__kayo_fn_expecting ctx __k_arg_1)); (__kayo_req_lower_expr x __k_arg_2)); KayoBody.err __k_tr_0); (let s := __k_lv_3; (do let __k_lv_6 ← (do let __k_tr_4 ← (do let __k_arg_5 ← (KayoLift.kLift (__kayo_fn_tail_tys tys)); (__kayo_req_lower_args rest __k_arg_5 ctx)); KayoBody.err __k_tr_4); (let tail := __k_lv_6; (pure (Except.ok (KayoConcat.kConcat [s] tail)))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String (List String))) Except.error
-def __kayo_body_lower_call (name : String) (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((if (name == "assert") then (match args with | [c] => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr c (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_0); (let lc := __k_lv_1; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat "(Unit assert " lc) " _)"))))) | _ => (pure (Except.error "invalid-assert-arity"))) else (if (name == "undef") then (pure (Except.error "non-pure expression")) else (do let __k_lv_4 ← (do let __k_tr_2 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_call_arg_types name args (ctx).env (ctx).types)); (__kayo_req_lower_args args __k_arg_3 ctx)); KayoBody.err __k_tr_2); (let ls := __k_lv_4; (do let __k_arg_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_b_5 ← (KayoBody.lift (__kayo_fn_expr_ty (KayoMap.get ((ctx).env).fns_ret name) ctx)); pure (KayoConcat.kConcat "(" __k_b_5)); pure (KayoConcat.kConcat __k_a_6 " call ")); pure (KayoConcat.kConcat __k_a_7 name)); pure (KayoConcat.kConcat __k_a_8 (__kayo_fn_spaced ls))); pure (KayoConcat.kConcat __k_a_9 ")")); pure (Except.ok __k_arg_10)))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_let_head (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String (String × (String × (String × LowerCtx)))) :=
-  KayoBody.finish ((do let __k_lv_0 ← (match ann with | (Option.some t) => (pure (Option.some t)) | Option.none => (KayoBody.lift (__kayo_fn_infer rhs ctx))); (let rhs_ty := __k_lv_0; (do let __k_lv_2 ← (do let __k_tr_1 ← ((__kayo_req_lower_expr rhs (__kayo_fn_expecting ctx rhs_ty))); KayoBody.err __k_tr_1); (let lrhs := __k_lv_2; (do let __k_lv_3 ← (match ann with | (Option.some t) => (KayoBody.lift (__kayo_fn_sig_ty t)) | Option.none => (pure "Unknown")); (let ty_s := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_lower_pattern p rhs_ty ctx)); KayoBody.err __k_tr_4); (let __k_p1_6 := (__k_lv_5).1; let __k_p2_7 := (__k_lv_5).2; (let lp := __k_p1_6; (let c1 := __k_p2_7; (pure (Except.ok (lp, (ty_s, (lrhs, c1))))))))))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String (String × (String × (String × LowerCtx))))) Except.error
-def __kayo_body_lower_block (b : KBlock) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((match b with | (KBlock.Empty ) => (pure (Except.ok "(Unit unit)")) | (KBlock.Tail e) => ((__kayo_req_lower_expr e ctx)) | (KBlock.ExprSeq e rest) | (KBlock.StmtSeq (KStmt.Expr e) rest) | (KBlock.StmtSeq (KStmt.Discard e) rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr e (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_0); (let le := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_block rest ctx)); KayoBody.err __k_tr_2); (let lr := __k_lv_3; (do let __k_arg_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_a_5 ← (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_4)); pure (KayoConcat.kConcat __k_a_5 " let (wild) Unknown ")); pure (KayoConcat.kConcat __k_a_6 le)); pure (KayoConcat.kConcat __k_a_7 " ")); pure (KayoConcat.kConcat __k_a_8 lr)); pure (KayoConcat.kConcat __k_a_9 ")")); pure (Except.ok __k_arg_10)))))) | (KBlock.StmtSeq (KStmt.Let p ann rhs) rest) => (do let __k_lv_12 ← (do let __k_tr_11 ← ((__kayo_req_lower_let_head p ann rhs ctx)); KayoBody.err __k_tr_11); (let __k_p1_26 := (__k_lv_12).1; let __k_p2_27 := (__k_lv_12).2; (let lp := __k_p1_26; (let __k_p1_28 := (__k_p2_27).1; let __k_p2_29 := (__k_p2_27).2; (let ty_s := __k_p1_28; (let __k_p1_30 := (__k_p2_29).1; let __k_p2_31 := (__k_p2_29).2; (let lrhs := __k_p1_30; (let c1 := __k_p2_31; (do let __k_lv_14 ← (do let __k_tr_13 ← ((__kayo_req_lower_block rest c1)); KayoBody.err __k_tr_13); (let lr := __k_lv_14; (do let __k_arg_25 ← (do let __k_a_24 ← (do let __k_a_23 ← (do let __k_a_22 ← (do let __k_a_21 ← (do let __k_a_20 ← (do let __k_a_19 ← (do let __k_a_18 ← (do let __k_a_17 ← (do let __k_a_16 ← (do let __k_b_15 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_15)); pure (KayoConcat.kConcat __k_a_16 " let ")); pure (KayoConcat.kConcat __k_a_17 lp)); pure (KayoConcat.kConcat __k_a_18 " ")); pure (KayoConcat.kConcat __k_a_19 ty_s)); pure (KayoConcat.kConcat __k_a_20 " ")); pure (KayoConcat.kConcat __k_a_21 lrhs)); pure (KayoConcat.kConcat __k_a_22 " ")); pure (KayoConcat.kConcat __k_a_23 lr)); pure (KayoConcat.kConcat __k_a_24 ")")); pure (Except.ok __k_arg_25)))))))))))) | (KBlock.StmtSeq (KStmt.Requires c) rest) => (do let __k_lv_33 ← (do let __k_tr_32 ← ((__kayo_req_lower_expr c (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_32); (let lc := __k_lv_33; (do let __k_lv_35 ← (do let __k_tr_34 ← ((__kayo_req_lower_block rest ctx)); KayoBody.err __k_tr_34); (let lr := __k_lv_35; (do let __k_arg_42 ← (do let __k_a_41 ← (do let __k_a_40 ← (do let __k_a_39 ← (do let __k_a_38 ← (do let __k_a_37 ← (do let __k_b_36 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_36)); pure (KayoConcat.kConcat __k_a_37 " assert ")); pure (KayoConcat.kConcat __k_a_38 lc)); pure (KayoConcat.kConcat __k_a_39 " ")); pure (KayoConcat.kConcat __k_a_40 lr)); pure (KayoConcat.kConcat __k_a_41 ")")); pure (Except.ok __k_arg_42)))))) | (KBlock.StmtSeq (KStmt.Emit _) _) => (pure (Except.error "unsupported:emit"))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_arith (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_operand_ty a b (ctx).expected ctx)); (match __k_scrut_0 with | (Option.some w) => (let __k_scrut_1 := (__kayo_fn_width_name w); (match __k_scrut_1 with | (Option.some mode) => (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr a (__kayo_fn_expecting_ty ctx w))); KayoBody.err __k_tr_2); (let la := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_expr b (__kayo_fn_expecting_ty ctx w))); KayoBody.err __k_tr_4); (let lb := __k_lv_5; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" mode) " binary ") op) " ") mode) " ") la) " ") lb) ")"))))))) | Option.none => (pure (Except.error "untyped-binary-operand")))) | Option.none => (pure (Except.error "untyped-binary-operand")))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_expr (e : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String String) :=
-  KayoBody.finish ((match e with | (KExpr.Unconstrained t) => (do let __k_arg_2 ← (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_expr_ty (Option.some t) ctx)); pure (KayoConcat.kConcat "(" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 " unconstrained)")); pure (Except.ok __k_arg_2)) | (KExpr.Unit ) => (pure (Except.ok "(Unit unit)")) | (KExpr.IntLit n) => (do let __k_arg_3 ← (KayoLift.kLift (__kayo_checked_num_node (__kayo_fn_literal_ty (ctx).expected) n)); pure (Except.ok __k_arg_3)) | (KExpr.FixedLit t n) => (do let __k_arg_4 ← (KayoLift.kLift (__kayo_checked_num_node t n)); pure (Except.ok __k_arg_4)) | (KExpr.HexLit h) => (do let __k_arg_6 ← (do let __k_arg_5 ← (KayoBody.lift (__kayo_fn_hex_integer h)); KayoLift.kLift (__kayo_checked_num_node (__kayo_fn_literal_ty (ctx).expected) __k_arg_5)); pure (Except.ok __k_arg_6)) | (KExpr.FloatLit s) => (do let __k_arg_7 ← (KayoBody.lift (__kayo_fn_float_node s (ctx).expected)); pure (Except.ok __k_arg_7)) | (KExpr.BoolTrue ) => (pure (Except.ok "(Bool true)")) | (KExpr.BoolFalse ) => (pure (Except.ok "(Bool false)")) | (KExpr.StrLit s) => (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat "(Str str " s) ")"))) | (KExpr.Var name) => (KayoBody.lift (__kayo_fn_lower_var name ctx)) | (KExpr.Block b) => ((__kayo_req_lower_block b ctx)) | (KExpr.Tuple first rest) => (do let __k_arg_9 ← (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_tuple_parts __k_arg_8)); (__kayo_req_lower_tuple_expr (KayoConcat.kConcat [first] rest) __k_arg_9 ctx)) | (KExpr.List elems) => ((__kayo_req_lower_list e elems ctx)) | (KExpr.StructLit sn fs) => (do let __k_lv_11 ← (do let __k_tr_10 ← ((__kayo_req_lower_field_inits fs (KayoMap.getOr ((ctx).env).struct_fields sn ([] : List KFieldDecl)) ctx "_" ([] : List String))); KayoBody.err __k_tr_10); (let __k_p1_12 := (__k_lv_11).1; let __k_p2_13 := (__k_lv_11).2; (let base := __k_p1_12; (let fields := __k_p2_13; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" (__kayo_fn_data_ty sn ([] : List String) ctx)) " record ") sn) " ") base) (__kayo_fn_spaced fields)) ")"))))))) | (KExpr.Call name args) => ((__kayo_req_lower_call name args ctx)) | (KExpr.QualPath en vn) => (do let __k_if_14 ← (if (en == "Option") then (pure (vn == "None")) else pure false); if __k_if_14 then (do let __k_arg_17 ← (do let __k_a_16 ← (do let __k_b_15 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_15)); pure (KayoConcat.kConcat __k_a_16 " none)")); pure (Except.ok __k_arg_17)) else (if (KayoMap.contains ((ctx).env).variants en) then (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" (__kayo_fn_data_ty en ([] : List String) ctx)) " ctor ") en) " ") vn) ")"))) else (pure (Except.error (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "unsupported:qualpath:" en) "::") vn))))) | (KExpr.QualCall ns op args) => ((__kayo_req_lower_qual_call ns op args ctx)) | (KExpr.QualStruct en vn fs) => (do let __k_lv_19 ← (do let __k_tr_18 ← ((__kayo_req_lower_field_inits fs (__kayo_fn_variant_field_decls en vn (ctx).env) ctx "_" ([] : List String))); KayoBody.err __k_tr_18); (let __k_p1_20 := (__k_lv_19).1; let __k_p2_21 := (__k_lv_19).2; (let base := __k_p1_20; (let fields := __k_p2_21; (if (base != "_") then (pure (Except.error "unsupported:variant-spread")) else (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" (__kayo_fn_data_ty en ([] : List String) ctx)) " variant ") en) " ") vn) (__kayo_fn_spaced fields)) ")")))))))) | (KExpr.Field base f) => (do let __k_lv_23 ← (do let __k_tr_22 ← ((__kayo_req_lower_expr base (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_22); (let lb := __k_lv_23; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Unknown field \"" f) "\" ") lb) ")"))))) | (KExpr.Index base idx) => ((__kayo_req_lower_index base idx ctx)) | (KExpr.Try inner) => ((__kayo_req_lower_try inner ctx)) | (KExpr.IsPat base pat) => (do let __k_lv_24 ← (KayoBody.lift (__kayo_fn_infer base ctx)); (let sty := __k_lv_24; (do let __k_lv_26 ← (do let __k_tr_25 ← ((__kayo_req_lower_expr base (__kayo_fn_expecting ctx sty))); KayoBody.err __k_tr_25); (let lb := __k_lv_26; (do let __k_lv_28 ← (do let __k_tr_27 ← (KayoBody.lift (__kayo_fn_lower_pattern pat sty ctx)); KayoBody.err __k_tr_27); (let __k_p1_29 := (__k_lv_28).1; let __k_p2_30 := (__k_lv_28).2; (let lp := __k_p1_29; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Bool is " lb) " ") lp) ")")))))))))) | (KExpr.Neg (KExpr.IntLit n)) => (do let __k_arg_32 ← (do let __k_arg_31 ← (KayoLift.kLift (KayoInt.kSub (0 : Int) n)); KayoLift.kLift (__kayo_checked_num_node (__kayo_fn_literal_ty (ctx).expected) __k_arg_31)); pure (Except.ok __k_arg_32)) | (KExpr.Neg x) => (do let __k_lv_34 ← (do let __k_tr_33 ← ((__kayo_req_lower_expr x ctx)); KayoBody.err __k_tr_33); (let lx := __k_lv_34; (do let __k_arg_40 ← (do let __k_a_39 ← (do let __k_a_38 ← (do let __k_a_37 ← (do let __k_b_36 ← (do let __k_arg_35 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); KayoBody.lift (__kayo_fn_expr_ty __k_arg_35 ctx)); pure (KayoConcat.kConcat "(" __k_b_36)); pure (KayoConcat.kConcat __k_a_37 " unary Neg ")); pure (KayoConcat.kConcat __k_a_38 lx)); pure (KayoConcat.kConcat __k_a_39 ")")); pure (Except.ok __k_arg_40)))) | (KExpr.Not x) => (do let __k_lv_42 ← (do let __k_tr_41 ← ((__kayo_req_lower_expr x (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_41); (let lx := __k_lv_42; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat "(Bool unary Not " lx) ")"))))) | (KExpr.Add a b) => ((__kayo_req_lower_arith "Add" a b ctx)) | (KExpr.Sub a b) => ((__kayo_req_lower_arith "Sub" a b ctx)) | (KExpr.Mul a b) => ((__kayo_req_lower_arith "Mul" a b ctx)) | (KExpr.Div a b) => ((__kayo_req_lower_arith "Div" a b ctx)) | (KExpr.Rem a b) => ((__kayo_req_lower_arith "Rem" a b ctx)) | (KExpr.Shl a b) => ((__kayo_req_lower_arith "Shl" a b ctx)) | (KExpr.Shr a b) => ((__kayo_req_lower_arith "Shr" a b ctx)) | (KExpr.BitAnd a b) => ((__kayo_req_lower_arith "BitAnd" a b ctx)) | (KExpr.BitXor a b) => ((__kayo_req_lower_arith "BitXor" a b ctx)) | (KExpr.BitOr a b) => ((__kayo_req_lower_arith "BitOr" a b ctx)) | (KExpr.Concat a b) => ((__kayo_req_lower_concat e a b ctx)) | (KExpr.Eq a b) => ((__kayo_req_lower_compare "Eq" a b ctx)) | (KExpr.Ne a b) => ((__kayo_req_lower_compare "Ne" a b ctx)) | (KExpr.Lt a b) => ((__kayo_req_lower_compare "Lt" a b ctx)) | (KExpr.Le a b) => ((__kayo_req_lower_compare "Le" a b ctx)) | (KExpr.Gt a b) => ((__kayo_req_lower_compare "Gt" a b ctx)) | (KExpr.Ge a b) => ((__kayo_req_lower_compare "Ge" a b ctx)) | (KExpr.And a b) => ((__kayo_req_lower_logical "And" a b ctx)) | (KExpr.Or a b) => ((__kayo_req_lower_logical "Or" a b ctx)) | (KExpr.Implies a b) => ((__kayo_req_lower_logical "Implies" a b ctx)) | (KExpr.Pipe a (KExpr.QualCall ns op args)) => ((__kayo_req_lower_qual_call ns op (KayoConcat.kConcat [a] args) ctx)) | (KExpr.Pipe a (KExpr.Call name args)) => ((__kayo_req_lower_call name (KayoConcat.kConcat [a] args) ctx)) | (KExpr.Pipe a (KExpr.Var name)) => ((__kayo_req_lower_call name [a] ctx)) | (KExpr.Pipe a (KExpr.QualPath ns op)) => ((__kayo_req_lower_qual_call ns op [a] ctx)) | (KExpr.Pipe _ _) => (pure (Except.error "unsupported:pipe-target")) | (KExpr.If (KCondExpr.Wrap «cond») then_b else_opt) => ((__kayo_req_lower_if e «cond» then_b else_opt ctx)) | (KExpr.Match (KCondExpr.Wrap scrut) arms) => ((__kayo_req_lower_match e scrut arms ctx)) | (KExpr.Let p ann rhs body) => (do let __k_lv_44 ← (do let __k_tr_43 ← ((__kayo_req_lower_let_head p ann rhs ctx)); KayoBody.err __k_tr_43); (let __k_p1_58 := (__k_lv_44).1; let __k_p2_59 := (__k_lv_44).2; (let lp := __k_p1_58; (let __k_p1_60 := (__k_p2_59).1; let __k_p2_61 := (__k_p2_59).2; (let ty_s := __k_p1_60; (let __k_p1_62 := (__k_p2_61).1; let __k_p2_63 := (__k_p2_61).2; (let lrhs := __k_p1_62; (let c1 := __k_p2_63; (do let __k_lv_46 ← (do let __k_tr_45 ← ((__kayo_req_lower_expr body c1)); KayoBody.err __k_tr_45); (let lb := __k_lv_46; (do let __k_arg_57 ← (do let __k_a_56 ← (do let __k_a_55 ← (do let __k_a_54 ← (do let __k_a_53 ← (do let __k_a_52 ← (do let __k_a_51 ← (do let __k_a_50 ← (do let __k_a_49 ← (do let __k_a_48 ← (do let __k_b_47 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_47)); pure (KayoConcat.kConcat __k_a_48 " let ")); pure (KayoConcat.kConcat __k_a_49 lp)); pure (KayoConcat.kConcat __k_a_50 " ")); pure (KayoConcat.kConcat __k_a_51 ty_s)); pure (KayoConcat.kConcat __k_a_52 " ")); pure (KayoConcat.kConcat __k_a_53 lrhs)); pure (KayoConcat.kConcat __k_a_54 " ")); pure (KayoConcat.kConcat __k_a_55 lb)); pure (KayoConcat.kConcat __k_a_56 ")")); pure (Except.ok __k_arg_57)))))))))))) | (KExpr.Forall v xs body) => ((__kayo_req_lower_quant true v xs body ctx)) | (KExpr.Exists v xs body) => ((__kayo_req_lower_quant false v xs body ctx)) | (KExpr.Lambda _ _) => (pure (Except.error "unsupported:lambda")) | (KExpr.MachineInit _ _) | (KExpr.MachineRun _ _) | (KExpr.MethodCall _ _ _) => (pure (Except.error "unsupported:machine-expr")) | (KExpr.Handle _ _) | (KExpr.HandleEffect _ _) => (pure (Except.error "unsupported:effect-handler"))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String String)) Except.error
-def __kayo_body_lower_all (xs : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty (Except String (List String)) :=
-  KayoBody.finish ((match xs with | [] => (pure (Except.ok ([] : List String))) | (x :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr x ctx)); KayoBody.err __k_tr_0); (let s := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_all rest ctx)); KayoBody.err __k_tr_2); (let tail := __k_lv_3; (pure (Except.ok (KayoConcat.kConcat [s] tail)))))))) : KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut String (Except String (List String))) Except.error
-def kayo_lower_tuple_expr_body : kayo_lower_tuple_exprIn → KayoBody kayo_lower_tuple_exprIn kayo_lower_tuple_exprOut Empty kayo_lower_tuple_exprOut
-  | .call_lower_tuple_expr xs tys ctx => do let v ← __kayo_body_lower_tuple_expr xs tys ctx; pure (.ret_lower_tuple_expr v)
-  | .call_lower_try inner ctx => do let v ← __kayo_body_lower_try inner ctx; pure (.ret_lower_try v)
-  | .call_lower_quant universal v xs body ctx => do let v ← __kayo_body_lower_quant universal v xs body ctx; pure (.ret_lower_quant v)
-  | .call_lower_wrap tag args inner ctx => do let v ← __kayo_body_lower_wrap tag args inner ctx; pure (.ret_lower_wrap v)
-  | .call_lower_fold args ctx => do let v ← __kayo_body_lower_fold args ctx; pure (.ret_lower_fold v)
-  | .call_lower_qual_call ns op args ctx => do let v ← __kayo_body_lower_qual_call ns op args ctx; pure (.ret_lower_qual_call v)
-  | .call_lower_where b body fall t ctx => do let v ← __kayo_body_lower_where b body fall t ctx; pure (.ret_lower_where v)
-  | .call_lower_guarded arms sref sty t ctx => do let v ← __kayo_body_lower_guarded arms sref sty t ctx; pure (.ret_lower_guarded v)
-  | .call_lower_arms arms sty ctx => do let v ← __kayo_body_lower_arms arms sty ctx; pure (.ret_lower_arms v)
-  | .call_lower_match e scrut arms ctx => do let v ← __kayo_body_lower_match e scrut arms ctx; pure (.ret_lower_match v)
-  | .call_lower_logical op a b ctx => do let v ← __kayo_body_lower_logical op a b ctx; pure (.ret_lower_logical v)
-  | .call_lower_list_spread items whole elem => do let v ← __kayo_body_lower_list_spread items whole elem; pure (.ret_lower_list_spread v)
-  | .call_lower_list e items ctx => do let v ← __kayo_body_lower_list e items ctx; pure (.ret_lower_list v)
-  | .call_lower_index base idx ctx => do let v ← __kayo_body_lower_index base idx ctx; pure (.ret_lower_index v)
-  | .call_lower_if e «cond» then_b else_opt ctx => do let v ← __kayo_body_lower_if e «cond» then_b else_opt ctx; pure (.ret_lower_if v)
-  | .call_lower_field_inits fs decls ctx base acc => do let v ← __kayo_body_lower_field_inits fs decls ctx base acc; pure (.ret_lower_field_inits v)
-  | .call_lower_concat e a b ctx => do let v ← __kayo_body_lower_concat e a b ctx; pure (.ret_lower_concat v)
-  | .call_lower_compare op a b ctx => do let v ← __kayo_body_lower_compare op a b ctx; pure (.ret_lower_compare v)
-  | .call_lower_args xs tys ctx => do let v ← __kayo_body_lower_args xs tys ctx; pure (.ret_lower_args v)
-  | .call_lower_call name args ctx => do let v ← __kayo_body_lower_call name args ctx; pure (.ret_lower_call v)
-  | .call_lower_let_head p ann rhs ctx => do let v ← __kayo_body_lower_let_head p ann rhs ctx; pure (.ret_lower_let_head v)
-  | .call_lower_block b ctx => do let v ← __kayo_body_lower_block b ctx; pure (.ret_lower_block v)
-  | .call_lower_arith op a b ctx => do let v ← __kayo_body_lower_arith op a b ctx; pure (.ret_lower_arith v)
-  | .call_lower_expr e ctx => do let v ← __kayo_body_lower_expr e ctx; pure (.ret_lower_expr v)
+abbrev __kayo_req_lower_args {ε : Type} (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String (List String)) :=
+  KayoBody.bind (KayoBody.request (.call_lower_args xs tys ctx)) fun
+    | .ret_lower_args v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_arith {ε : Type} (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_arith op a b ctx)) fun
+    | .ret_lower_arith v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_arms {ε : Type} (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String (List String)) :=
+  KayoBody.bind (KayoBody.request (.call_lower_arms arms sty ctx)) fun
+    | .ret_lower_arms v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_block {ε : Type} (b : KBlock) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_block b ctx)) fun
+    | .ret_lower_block v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_call {ε : Type} (name : String) (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_call name args ctx)) fun
+    | .ret_lower_call v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_compare {ε : Type} (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_compare op a b ctx)) fun
+    | .ret_lower_compare v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_concat {ε : Type} (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_concat e a b ctx)) fun
+    | .ret_lower_concat v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_expr {ε : Type} (e : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_expr e ctx)) fun
+    | .ret_lower_expr v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_field_inits {ε : Type} (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String (String × (List String))) :=
+  KayoBody.bind (KayoBody.request (.call_lower_field_inits fs decls ctx base acc)) fun
+    | .ret_lower_field_inits v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_fold {ε : Type} (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_fold args ctx)) fun
+    | .ret_lower_fold v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_guarded {ε : Type} (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_guarded arms sref sty t ctx)) fun
+    | .ret_lower_guarded v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_if {ε : Type} (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_if e «cond» then_b else_opt ctx)) fun
+    | .ret_lower_if v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_index {ε : Type} (base : KExpr) (idx : Int) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_index base idx ctx)) fun
+    | .ret_lower_index v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_let_head {ε : Type} (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String (String × (String × (String × LowerCtx)))) :=
+  KayoBody.bind (KayoBody.request (.call_lower_let_head p ann rhs ctx)) fun
+    | .ret_lower_let_head v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_list {ε : Type} (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_list e items ctx)) fun
+    | .ret_lower_list v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_list_spread {ε : Type} (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_list_spread items whole elem)) fun
+    | .ret_lower_list_spread v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_logical {ε : Type} (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_logical op a b ctx)) fun
+    | .ret_lower_logical v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_match {ε : Type} (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_match e scrut arms ctx)) fun
+    | .ret_lower_match v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_qual_call {ε : Type} (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_qual_call ns op args ctx)) fun
+    | .ret_lower_qual_call v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_quant {ε : Type} (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_quant universal v xs body ctx)) fun
+    | .ret_lower_quant v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_try {ε : Type} (inner : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_try inner ctx)) fun
+    | .ret_lower_try v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_tuple_expr {ε : Type} (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_tuple_expr xs tys ctx)) fun
+    | .ret_lower_tuple_expr v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_where {ε : Type} (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_where b body fall t ctx)) fun
+    | .ret_lower_where v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_lower_wrap {ε : Type} (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut ε (Except String String) :=
+  KayoBody.bind (KayoBody.request (.call_lower_wrap tag args inner ctx)) fun
+    | .ret_lower_wrap v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_lower_all (xs : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String (List String)) :=
+  KayoBody.finish ((match xs with | [] => (pure (Except.ok ([] : List String))) | (x :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr x ctx)); KayoBody.err __k_tr_0); (let s := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_all rest ctx)); KayoBody.err __k_tr_2); (let tail := __k_lv_3; (pure (Except.ok (KayoConcat.kConcat [s] tail)))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String (List String))) Except.error
+def __kayo_body_lower_args (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String (List String)) :=
+  KayoBody.finish ((match xs with | [] => (pure (Except.ok ([] : List String))) | (x :: rest) => (do let __k_lv_3 ← (do let __k_tr_0 ← (do let __k_arg_2 ← (do let __k_arg_1 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); pure (__kayo_fn_expecting ctx __k_arg_1)); (__kayo_req_lower_expr x __k_arg_2)); KayoBody.err __k_tr_0); (let s := __k_lv_3; (do let __k_lv_6 ← (do let __k_tr_4 ← (do let __k_arg_5 ← (KayoLift.kLift (__kayo_fn_tail_tys tys)); (__kayo_req_lower_args rest __k_arg_5 ctx)); KayoBody.err __k_tr_4); (let tail := __k_lv_6; (pure (Except.ok (KayoConcat.kConcat [s] tail)))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String (List String))) Except.error
+def __kayo_body_lower_arith (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_operand_ty a b (ctx).expected ctx)); (match __k_scrut_0 with | (Option.some w) => (let __k_scrut_1 := (__kayo_fn_width_name w); (match __k_scrut_1 with | (Option.some mode) => (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr a (__kayo_fn_expecting_ty ctx w))); KayoBody.err __k_tr_2); (let la := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_expr b (__kayo_fn_expecting_ty ctx w))); KayoBody.err __k_tr_4); (let lb := __k_lv_5; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" mode) " binary ") op) " ") mode) " ") la) " ") lb) ")"))))))) | Option.none => (pure (Except.error "untyped-binary-operand")))) | Option.none => (pure (Except.error "untyped-binary-operand")))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_arms (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String (List String)) :=
+  KayoBody.finish ((match arms with | [] => (pure (Except.ok ([] : List String))) | ((KMatchArm.Arm p _ body) :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_lower_pattern p sty ctx)); KayoBody.err __k_tr_0); (let __k_p1_6 := (__k_lv_1).1; let __k_p2_7 := (__k_lv_1).2; (let lp := __k_p1_6; (let c1 := __k_p2_7; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr body c1)); KayoBody.err __k_tr_2); (let lb := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_arms rest sty ctx)); KayoBody.err __k_tr_4); (let tail := __k_lv_5; (pure (Except.ok (KayoConcat.kConcat [(KayoConcat.kConcat (KayoConcat.kConcat lp " ") lb)] tail)))))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String (List String))) Except.error
+def __kayo_body_lower_block (b : KBlock) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((match b with | (KBlock.Empty ) => (pure (Except.ok "(Unit unit)")) | (KBlock.Tail e) => ((__kayo_req_lower_expr e ctx)) | (KBlock.ExprSeq e rest) | (KBlock.StmtSeq (KStmt.Expr e) rest) | (KBlock.StmtSeq (KStmt.Discard e) rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr e (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_0); (let le := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_block rest ctx)); KayoBody.err __k_tr_2); (let lr := __k_lv_3; (do let __k_arg_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_a_5 ← (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_4)); pure (KayoConcat.kConcat __k_a_5 " let (wild) Unknown ")); pure (KayoConcat.kConcat __k_a_6 le)); pure (KayoConcat.kConcat __k_a_7 " ")); pure (KayoConcat.kConcat __k_a_8 lr)); pure (KayoConcat.kConcat __k_a_9 ")")); pure (Except.ok __k_arg_10)))))) | (KBlock.StmtSeq (KStmt.Let p ann rhs) rest) => (do let __k_lv_12 ← (do let __k_tr_11 ← ((__kayo_req_lower_let_head p ann rhs ctx)); KayoBody.err __k_tr_11); (let __k_p1_26 := (__k_lv_12).1; let __k_p2_27 := (__k_lv_12).2; (let lp := __k_p1_26; (let __k_p1_28 := (__k_p2_27).1; let __k_p2_29 := (__k_p2_27).2; (let ty_s := __k_p1_28; (let __k_p1_30 := (__k_p2_29).1; let __k_p2_31 := (__k_p2_29).2; (let lrhs := __k_p1_30; (let c1 := __k_p2_31; (do let __k_lv_14 ← (do let __k_tr_13 ← ((__kayo_req_lower_block rest c1)); KayoBody.err __k_tr_13); (let lr := __k_lv_14; (do let __k_arg_25 ← (do let __k_a_24 ← (do let __k_a_23 ← (do let __k_a_22 ← (do let __k_a_21 ← (do let __k_a_20 ← (do let __k_a_19 ← (do let __k_a_18 ← (do let __k_a_17 ← (do let __k_a_16 ← (do let __k_b_15 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_15)); pure (KayoConcat.kConcat __k_a_16 " let ")); pure (KayoConcat.kConcat __k_a_17 lp)); pure (KayoConcat.kConcat __k_a_18 " ")); pure (KayoConcat.kConcat __k_a_19 ty_s)); pure (KayoConcat.kConcat __k_a_20 " ")); pure (KayoConcat.kConcat __k_a_21 lrhs)); pure (KayoConcat.kConcat __k_a_22 " ")); pure (KayoConcat.kConcat __k_a_23 lr)); pure (KayoConcat.kConcat __k_a_24 ")")); pure (Except.ok __k_arg_25)))))))))))) | (KBlock.StmtSeq (KStmt.Requires c) rest) => (do let __k_lv_33 ← (do let __k_tr_32 ← ((__kayo_req_lower_expr c (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_32); (let lc := __k_lv_33; (do let __k_lv_35 ← (do let __k_tr_34 ← ((__kayo_req_lower_block rest ctx)); KayoBody.err __k_tr_34); (let lr := __k_lv_35; (do let __k_arg_42 ← (do let __k_a_41 ← (do let __k_a_40 ← (do let __k_a_39 ← (do let __k_a_38 ← (do let __k_a_37 ← (do let __k_b_36 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_36)); pure (KayoConcat.kConcat __k_a_37 " assert ")); pure (KayoConcat.kConcat __k_a_38 lc)); pure (KayoConcat.kConcat __k_a_39 " ")); pure (KayoConcat.kConcat __k_a_40 lr)); pure (KayoConcat.kConcat __k_a_41 ")")); pure (Except.ok __k_arg_42)))))) | (KBlock.StmtSeq (KStmt.Emit _) _) => (pure (Except.error "unsupported:emit"))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_call (name : String) (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((if (name == "assert") then (match args with | [c] => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr c (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_0); (let lc := __k_lv_1; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat "(Unit assert " lc) " _)"))))) | _ => (pure (Except.error "invalid-assert-arity"))) else (if (name == "undef") then (pure (Except.error "non-pure expression")) else (do let __k_lv_4 ← (do let __k_tr_2 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_call_arg_types name args (ctx).env (ctx).types)); (__kayo_req_lower_args args __k_arg_3 ctx)); KayoBody.err __k_tr_2); (let ls := __k_lv_4; (do let __k_arg_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_b_5 ← (KayoBody.lift (__kayo_fn_expr_ty (KayoMap.get ((ctx).env).fns_ret name) ctx)); pure (KayoConcat.kConcat "(" __k_b_5)); pure (KayoConcat.kConcat __k_a_6 " call ")); pure (KayoConcat.kConcat __k_a_7 name)); pure (KayoConcat.kConcat __k_a_8 (__kayo_fn_spaced ls))); pure (KayoConcat.kConcat __k_a_9 ")")); pure (Except.ok __k_arg_10)))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_compare (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_operand_ty a b Option.none ctx)); (let w := __k_lv_0; (do let __k_lv_2 ← (do let __k_tr_1 ← ((__kayo_req_lower_expr a (__kayo_fn_expecting ctx w))); KayoBody.err __k_tr_1); (let la := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_expr b (__kayo_fn_expecting ctx w))); KayoBody.err __k_tr_3); (let lb := __k_lv_4; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Bool binary " op) " Comparison ") la) " ") lb) ")"))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_concat (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_expecting ctx __k_arg_0)); (let c := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr a c)); KayoBody.err __k_tr_2); (let la := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_expr b c)); KayoBody.err __k_tr_4); (let lb := __k_lv_5; (do let __k_arg_12 ← (do let __k_a_11 ← (do let __k_a_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_b_6 ← (KayoBody.lift (__kayo_fn_expr_ty (c).expected c)); pure (KayoConcat.kConcat "(" __k_b_6)); pure (KayoConcat.kConcat __k_a_7 " binary Concat Concat ")); pure (KayoConcat.kConcat __k_a_8 la)); pure (KayoConcat.kConcat __k_a_9 " ")); pure (KayoConcat.kConcat __k_a_10 lb)); pure (KayoConcat.kConcat __k_a_11 ")")); pure (Except.ok __k_arg_12)))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_expr (e : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((match e with | (KExpr.Unconstrained t) => (do let __k_arg_2 ← (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_expr_ty (Option.some t) ctx)); pure (KayoConcat.kConcat "(" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 " unconstrained)")); pure (Except.ok __k_arg_2)) | (KExpr.Unit ) => (pure (Except.ok "(Unit unit)")) | (KExpr.IntLit n) => (do let __k_arg_3 ← (KayoLift.kLift (__kayo_checked_num_node (__kayo_fn_literal_ty (ctx).expected) n)); pure (Except.ok __k_arg_3)) | (KExpr.FixedLit t n) => (do let __k_arg_4 ← (KayoLift.kLift (__kayo_checked_num_node t n)); pure (Except.ok __k_arg_4)) | (KExpr.HexLit h) => (do let __k_arg_6 ← (do let __k_arg_5 ← (KayoBody.lift (__kayo_fn_hex_integer h)); KayoLift.kLift (__kayo_checked_num_node (__kayo_fn_literal_ty (ctx).expected) __k_arg_5)); pure (Except.ok __k_arg_6)) | (KExpr.FloatLit s) => (do let __k_arg_7 ← (KayoBody.lift (__kayo_fn_float_node s (ctx).expected)); pure (Except.ok __k_arg_7)) | (KExpr.BoolTrue ) => (pure (Except.ok "(Bool true)")) | (KExpr.BoolFalse ) => (pure (Except.ok "(Bool false)")) | (KExpr.StrLit s) => (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat "(Str str " s) ")"))) | (KExpr.Var name) => (KayoBody.lift (__kayo_fn_lower_var name ctx)) | (KExpr.Block b) => ((__kayo_req_lower_block b ctx)) | (KExpr.Tuple first rest) => (do let __k_arg_9 ← (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_tuple_parts __k_arg_8)); (__kayo_req_lower_tuple_expr (KayoConcat.kConcat [first] rest) __k_arg_9 ctx)) | (KExpr.List elems) => ((__kayo_req_lower_list e elems ctx)) | (KExpr.StructLit sn fs) => (do let __k_lv_11 ← (do let __k_tr_10 ← ((__kayo_req_lower_field_inits fs (KayoMap.getOr ((ctx).env).struct_fields sn ([] : List KFieldDecl)) ctx "_" ([] : List String))); KayoBody.err __k_tr_10); (let __k_p1_12 := (__k_lv_11).1; let __k_p2_13 := (__k_lv_11).2; (let base := __k_p1_12; (let fields := __k_p2_13; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" (__kayo_fn_data_ty sn ([] : List String) ctx)) " record ") sn) " ") base) (__kayo_fn_spaced fields)) ")"))))))) | (KExpr.Call name args) => ((__kayo_req_lower_call name args ctx)) | (KExpr.QualPath en vn) => (do let __k_if_14 ← (if (en == "Option") then (pure (vn == "None")) else pure false); if __k_if_14 then (do let __k_arg_17 ← (do let __k_a_16 ← (do let __k_b_15 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_15)); pure (KayoConcat.kConcat __k_a_16 " none)")); pure (Except.ok __k_arg_17)) else (if (KayoMap.contains ((ctx).env).variants en) then (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" (__kayo_fn_data_ty en ([] : List String) ctx)) " ctor ") en) " ") vn) ")"))) else (pure (Except.error (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "unsupported:qualpath:" en) "::") vn))))) | (KExpr.QualCall ns op args) => ((__kayo_req_lower_qual_call ns op args ctx)) | (KExpr.QualStruct en vn fs) => (do let __k_lv_19 ← (do let __k_tr_18 ← ((__kayo_req_lower_field_inits fs (__kayo_fn_variant_field_decls en vn (ctx).env) ctx "_" ([] : List String))); KayoBody.err __k_tr_18); (let __k_p1_20 := (__k_lv_19).1; let __k_p2_21 := (__k_lv_19).2; (let base := __k_p1_20; (let fields := __k_p2_21; (if (base != "_") then (pure (Except.error "unsupported:variant-spread")) else (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" (__kayo_fn_data_ty en ([] : List String) ctx)) " variant ") en) " ") vn) (__kayo_fn_spaced fields)) ")")))))))) | (KExpr.Field base f) => (do let __k_lv_23 ← (do let __k_tr_22 ← ((__kayo_req_lower_expr base (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_22); (let lb := __k_lv_23; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Unknown field \"" f) "\" ") lb) ")"))))) | (KExpr.Index base idx) => ((__kayo_req_lower_index base idx ctx)) | (KExpr.Try inner) => ((__kayo_req_lower_try inner ctx)) | (KExpr.IsPat base pat) => (do let __k_lv_24 ← (KayoBody.lift (__kayo_fn_infer base ctx)); (let sty := __k_lv_24; (do let __k_lv_26 ← (do let __k_tr_25 ← ((__kayo_req_lower_expr base (__kayo_fn_expecting ctx sty))); KayoBody.err __k_tr_25); (let lb := __k_lv_26; (do let __k_lv_28 ← (do let __k_tr_27 ← (KayoBody.lift (__kayo_fn_lower_pattern pat sty ctx)); KayoBody.err __k_tr_27); (let __k_p1_29 := (__k_lv_28).1; let __k_p2_30 := (__k_lv_28).2; (let lp := __k_p1_29; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Bool is " lb) " ") lp) ")")))))))))) | (KExpr.Neg (KExpr.IntLit n)) => (do let __k_arg_32 ← (do let __k_arg_31 ← (KayoLift.kLift (KayoInt.kSub (0 : Int) n)); KayoLift.kLift (__kayo_checked_num_node (__kayo_fn_literal_ty (ctx).expected) __k_arg_31)); pure (Except.ok __k_arg_32)) | (KExpr.Neg x) => (do let __k_lv_34 ← (do let __k_tr_33 ← ((__kayo_req_lower_expr x ctx)); KayoBody.err __k_tr_33); (let lx := __k_lv_34; (do let __k_arg_40 ← (do let __k_a_39 ← (do let __k_a_38 ← (do let __k_a_37 ← (do let __k_b_36 ← (do let __k_arg_35 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); KayoBody.lift (__kayo_fn_expr_ty __k_arg_35 ctx)); pure (KayoConcat.kConcat "(" __k_b_36)); pure (KayoConcat.kConcat __k_a_37 " unary Neg ")); pure (KayoConcat.kConcat __k_a_38 lx)); pure (KayoConcat.kConcat __k_a_39 ")")); pure (Except.ok __k_arg_40)))) | (KExpr.Not x) => (do let __k_lv_42 ← (do let __k_tr_41 ← ((__kayo_req_lower_expr x (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_41); (let lx := __k_lv_42; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat "(Bool unary Not " lx) ")"))))) | (KExpr.Add a b) => ((__kayo_req_lower_arith "Add" a b ctx)) | (KExpr.Sub a b) => ((__kayo_req_lower_arith "Sub" a b ctx)) | (KExpr.Mul a b) => ((__kayo_req_lower_arith "Mul" a b ctx)) | (KExpr.Div a b) => ((__kayo_req_lower_arith "Div" a b ctx)) | (KExpr.Rem a b) => ((__kayo_req_lower_arith "Rem" a b ctx)) | (KExpr.Shl a b) => ((__kayo_req_lower_arith "Shl" a b ctx)) | (KExpr.Shr a b) => ((__kayo_req_lower_arith "Shr" a b ctx)) | (KExpr.BitAnd a b) => ((__kayo_req_lower_arith "BitAnd" a b ctx)) | (KExpr.BitXor a b) => ((__kayo_req_lower_arith "BitXor" a b ctx)) | (KExpr.BitOr a b) => ((__kayo_req_lower_arith "BitOr" a b ctx)) | (KExpr.Concat a b) => ((__kayo_req_lower_concat e a b ctx)) | (KExpr.Eq a b) => ((__kayo_req_lower_compare "Eq" a b ctx)) | (KExpr.Ne a b) => ((__kayo_req_lower_compare "Ne" a b ctx)) | (KExpr.Lt a b) => ((__kayo_req_lower_compare "Lt" a b ctx)) | (KExpr.Le a b) => ((__kayo_req_lower_compare "Le" a b ctx)) | (KExpr.Gt a b) => ((__kayo_req_lower_compare "Gt" a b ctx)) | (KExpr.Ge a b) => ((__kayo_req_lower_compare "Ge" a b ctx)) | (KExpr.And a b) => ((__kayo_req_lower_logical "And" a b ctx)) | (KExpr.Or a b) => ((__kayo_req_lower_logical "Or" a b ctx)) | (KExpr.Implies a b) => ((__kayo_req_lower_logical "Implies" a b ctx)) | (KExpr.Pipe a (KExpr.QualCall ns op args)) => ((__kayo_req_lower_qual_call ns op (KayoConcat.kConcat [a] args) ctx)) | (KExpr.Pipe a (KExpr.Call name args)) => ((__kayo_req_lower_call name (KayoConcat.kConcat [a] args) ctx)) | (KExpr.Pipe a (KExpr.Var name)) => ((__kayo_req_lower_call name [a] ctx)) | (KExpr.Pipe a (KExpr.QualPath ns op)) => ((__kayo_req_lower_qual_call ns op [a] ctx)) | (KExpr.Pipe _ _) => (pure (Except.error "unsupported:pipe-target")) | (KExpr.If (KCondExpr.Wrap «cond») then_b else_opt) => ((__kayo_req_lower_if e «cond» then_b else_opt ctx)) | (KExpr.Match (KCondExpr.Wrap scrut) arms) => ((__kayo_req_lower_match e scrut arms ctx)) | (KExpr.Let p ann rhs body) => (do let __k_lv_44 ← (do let __k_tr_43 ← ((__kayo_req_lower_let_head p ann rhs ctx)); KayoBody.err __k_tr_43); (let __k_p1_58 := (__k_lv_44).1; let __k_p2_59 := (__k_lv_44).2; (let lp := __k_p1_58; (let __k_p1_60 := (__k_p2_59).1; let __k_p2_61 := (__k_p2_59).2; (let ty_s := __k_p1_60; (let __k_p1_62 := (__k_p2_61).1; let __k_p2_63 := (__k_p2_61).2; (let lrhs := __k_p1_62; (let c1 := __k_p2_63; (do let __k_lv_46 ← (do let __k_tr_45 ← ((__kayo_req_lower_expr body c1)); KayoBody.err __k_tr_45); (let lb := __k_lv_46; (do let __k_arg_57 ← (do let __k_a_56 ← (do let __k_a_55 ← (do let __k_a_54 ← (do let __k_a_53 ← (do let __k_a_52 ← (do let __k_a_51 ← (do let __k_a_50 ← (do let __k_a_49 ← (do let __k_a_48 ← (do let __k_b_47 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_47)); pure (KayoConcat.kConcat __k_a_48 " let ")); pure (KayoConcat.kConcat __k_a_49 lp)); pure (KayoConcat.kConcat __k_a_50 " ")); pure (KayoConcat.kConcat __k_a_51 ty_s)); pure (KayoConcat.kConcat __k_a_52 " ")); pure (KayoConcat.kConcat __k_a_53 lrhs)); pure (KayoConcat.kConcat __k_a_54 " ")); pure (KayoConcat.kConcat __k_a_55 lb)); pure (KayoConcat.kConcat __k_a_56 ")")); pure (Except.ok __k_arg_57)))))))))))) | (KExpr.Forall v xs body) => ((__kayo_req_lower_quant true v xs body ctx)) | (KExpr.Exists v xs body) => ((__kayo_req_lower_quant false v xs body ctx)) | (KExpr.Lambda _ _) => (pure (Except.error "unsupported:lambda")) | (KExpr.MachineInit _ _) | (KExpr.MachineRun _ _) | (KExpr.MethodCall _ _ _) => (pure (Except.error "unsupported:machine-expr")) | (KExpr.Handle _ _) | (KExpr.HandleEffect _ _) => (pure (Except.error "unsupported:effect-handler"))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_field_inits (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String (String × (List String))) :=
+  KayoBody.finish ((match fs with | [] => (pure (Except.ok (base, acc))) | ((KFieldInit.Spread x) :: rest) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr x (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_0); (let b := __k_lv_1; ((__kayo_req_lower_field_inits rest decls ctx b acc)))) | ((KFieldInit.Shorthand n) :: rest) => (do let __k_lv_5 ← (do let __k_tr_2 ← (do let __k_arg_4 ← (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_field_type decls n)); pure (__kayo_fn_expecting ctx __k_arg_3)); (__kayo_req_lower_expr (KExpr.Var n) __k_arg_4)); KayoBody.err __k_tr_2); (let v := __k_lv_5; ((__kayo_req_lower_field_inits rest decls ctx base (acc ++ [(KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" n) " ") v) ")")]))))) | ((KFieldInit.Init n x) :: rest) => (do let __k_lv_9 ← (do let __k_tr_6 ← (do let __k_arg_8 ← (do let __k_arg_7 ← (KayoLift.kLift (__kayo_fn_field_type decls n)); pure (__kayo_fn_expecting ctx __k_arg_7)); (__kayo_req_lower_expr x __k_arg_8)); KayoBody.err __k_tr_6); (let v := __k_lv_9; ((__kayo_req_lower_field_inits rest decls ctx base (acc ++ [(KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" n) " ") v) ")")])))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String (String × (List String)))) Except.error
+def __kayo_body_lower_fold (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((match args with | (xs :: (z :: [(KExpr.Lambda ps_l body)])) => (let __k_scrut_0 := (__kayo_fn_pat_list_vec ps_l); (match __k_scrut_0 with | ((KPat.Var a) :: [(KPat.Var v)]) => (do let __k_lv_2 ← (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_infer_call "List" "fold" args (ctx).env (ctx).types (KayoMap.empty : KayoMap String (Bool × KType)))); KayoBody.lift (__kayo_fn_pick (ctx).expected __k_arg_1)); (let acc_ty := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_expr xs (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_3); (let lxs := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_lower_expr z (__kayo_fn_expecting ctx acc_ty))); KayoBody.err __k_tr_5); (let lz := __k_lv_6; (do let __k_lv_7 ← (KayoLift.kLift (__kayo_checked_bind_fresh ctx a acc_ty)); (let __k_p1_29 := (__k_lv_7).1; let __k_p2_30 := (__k_lv_7).2; (let aid := __k_p1_29; (let c1 := __k_p2_30; (do let __k_lv_11 ← (do let __k_arg_10 ← (do let __k_arg_9 ← (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_infer xs ctx)); pure (__kayo_fn_type_arg __k_arg_8 (0 : UInt64))); pure (__kayo_fn_known __k_arg_9)); KayoLift.kLift (__kayo_checked_bind_fresh c1 v __k_arg_10)); (let __k_p1_27 := (__k_lv_11).1; let __k_p2_28 := (__k_lv_11).2; (let vid := __k_p1_27; (let c2 := __k_p2_28; (do let __k_lv_13 ← (do let __k_tr_12 ← ((__kayo_req_lower_expr body (__kayo_fn_expecting c2 acc_ty))); KayoBody.err __k_tr_12); (let lb := __k_lv_13; (do let __k_arg_26 ← (do let __k_a_25 ← (do let __k_a_24 ← (do let __k_a_23 ← (do let __k_a_22 ← (do let __k_a_21 ← (do let __k_a_20 ← (do let __k_a_19 ← (do let __k_a_18 ← (do let __k_a_17 ← (do let __k_a_16 ← (do let __k_a_15 ← (do let __k_b_14 ← (KayoBody.lift (__kayo_fn_expr_ty acc_ty ctx)); pure (KayoConcat.kConcat "(" __k_b_14)); pure (KayoConcat.kConcat __k_a_15 " fold ")); pure (KayoConcat.kConcat __k_a_16 lxs)); pure (KayoConcat.kConcat __k_a_17 " ")); pure (KayoConcat.kConcat __k_a_18 lz)); pure (KayoConcat.kConcat __k_a_19 " ")); pure (KayoConcat.kConcat __k_a_20 (toString (aid : Int)))); pure (KayoConcat.kConcat __k_a_21 " ")); pure (KayoConcat.kConcat __k_a_22 (toString (vid : Int)))); pure (KayoConcat.kConcat __k_a_23 " ")); pure (KayoConcat.kConcat __k_a_24 lb)); pure (KayoConcat.kConcat __k_a_25 ")")); pure (Except.ok __k_arg_26)))))))))))))))))) | _ => (pure (Except.error "unsupported:fold-lambda-pattern")))) | _ => (pure (Except.error "unsupported:fold-arguments"))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_guarded (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_split_unguarded arms ([] : List KMatchArm))); (let __k_p1_12 := (__k_lv_0).1; let __k_p2_13 := (__k_lv_0).2; (let plain := __k_p1_12; (let rest := __k_p2_13; (do let __k_lv_2 ← (do let __k_tr_1 ← ((__kayo_req_lower_arms plain sty ctx)); KayoBody.err __k_tr_1); (let la := __k_lv_2; (match rest with | [] => (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " match ") sref) (__kayo_fn_spaced la)) ")"))) | ((KMatchArm.Arm p guard body) :: more) => (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_guarded more sref sty t ctx)); KayoBody.err __k_tr_3); (let fall := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← (KayoBody.lift (__kayo_fn_lower_pattern p sty ctx)); KayoBody.err __k_tr_5); (let __k_p1_10 := (__k_lv_6).1; let __k_p2_11 := (__k_lv_6).2; (let lp := __k_p1_10; (let c1 := __k_p2_11; (do let __k_lv_9 ← (match guard with | (Option.some g) => (do let __k_tr_7 ← ((__kayo_req_lower_where g body fall t c1)); KayoBody.err __k_tr_7) | Option.none => (do let __k_tr_8 ← ((__kayo_req_lower_expr body c1)); KayoBody.err __k_tr_8)); (let lb := __k_lv_9; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " match ") sref) (__kayo_fn_spaced (KayoConcat.kConcat la [(KayoConcat.kConcat (KayoConcat.kConcat lp " ") lb), (KayoConcat.kConcat "(wild) " fall)]))) ")")))))))))))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_if (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_expecting ctx __k_arg_0)); (let c := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr «cond» (__kayo_fn_expecting_ty c KType.Bool))); KayoBody.err __k_tr_2); (let lc := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_block then_b c)); KayoBody.err __k_tr_4); (let lt := __k_lv_5; (do let __k_lv_7 ← (match else_opt with | (Option.some x) => (do let __k_tr_6 ← ((__kayo_req_lower_expr x c)); KayoBody.err __k_tr_6) | Option.none => (pure "(Unit unit)")); (let le := __k_lv_7; (do let __k_arg_16 ← (do let __k_a_15 ← (do let __k_a_14 ← (do let __k_a_13 ← (do let __k_a_12 ← (do let __k_a_11 ← (do let __k_a_10 ← (do let __k_a_9 ← (do let __k_b_8 ← (KayoBody.lift (__kayo_fn_expr_ty (c).expected c)); pure (KayoConcat.kConcat "(" __k_b_8)); pure (KayoConcat.kConcat __k_a_9 " if ")); pure (KayoConcat.kConcat __k_a_10 lc)); pure (KayoConcat.kConcat __k_a_11 " ")); pure (KayoConcat.kConcat __k_a_12 lt)); pure (KayoConcat.kConcat __k_a_13 " ")); pure (KayoConcat.kConcat __k_a_14 le)); pure (KayoConcat.kConcat __k_a_15 ")")); pure (Except.ok __k_arg_16)))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_index (base : KExpr) (idx : Int) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr base (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_0); (let lb := __k_lv_1; (do let __k_lv_3 ← (do let __k_scrut_2 ← (KayoBody.lift (__kayo_fn_infer base ctx)); (match __k_scrut_2 with | (Option.some (KType.Tuple _ rest)) => (KayoLift.kLift (KayoInt.kAdd (1 : Int) (Int.ofNat (UInt64.ofNat ((__kayo_fn_type_list_vec rest)).length).toNat))) | _ => (pure (0 : Int)))); (let arity := __k_lv_3; (if (idx == (0 : Int)) then (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat "(Unknown field \"0\" " lb) ")"))) else (if (arity == (0 : Int)) then (pure (Except.error "untyped-tuple-index")) else (if (decide (idx >= arity)) then (pure (Except.error "tuple-index-out-of-range")) else (do let __k_if_5 ← (do let __k_cmp_4 ← (KayoLift.kLift (KayoInt.kSub arity (1 : Int))); pure (idx == __k_cmp_4)); if __k_if_5 then (do let __k_arg_6 ← (KayoBody.lift (__kayo_fn_ones idx lb)); pure (Except.ok __k_arg_6)) else (do let __k_arg_9 ← (do let __k_a_8 ← (do let __k_b_7 ← (KayoBody.lift (__kayo_fn_ones idx lb)); pure (KayoConcat.kConcat "(Unknown field \"0\" " __k_b_7)); pure (KayoConcat.kConcat __k_a_8 ")")); pure (Except.ok __k_arg_9)))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_let_head (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String (String × (String × (String × LowerCtx)))) :=
+  KayoBody.finish ((do let __k_lv_0 ← (match ann with | (Option.some t) => (pure (Option.some t)) | Option.none => (KayoBody.lift (__kayo_fn_infer rhs ctx))); (let rhs_ty := __k_lv_0; (do let __k_lv_2 ← (do let __k_tr_1 ← ((__kayo_req_lower_expr rhs (__kayo_fn_expecting ctx rhs_ty))); KayoBody.err __k_tr_1); (let lrhs := __k_lv_2; (do let __k_lv_3 ← (match ann with | (Option.some t) => (KayoBody.lift (__kayo_fn_sig_ty t)) | Option.none => (pure "Unknown")); (let ty_s := __k_lv_3; (do let __k_lv_5 ← (do let __k_tr_4 ← (KayoBody.lift (__kayo_fn_lower_pattern p rhs_ty ctx)); KayoBody.err __k_tr_4); (let __k_p1_6 := (__k_lv_5).1; let __k_p2_7 := (__k_lv_5).2; (let lp := __k_p1_6; (let c1 := __k_p2_7; (pure (Except.ok (lp, (ty_s, (lrhs, c1))))))))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String (String × (String × (String × LowerCtx))))) Except.error
+def __kayo_body_lower_list (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_expecting ctx __k_arg_0)); (let whole := __k_lv_1; (let elem := (__kayo_fn_expecting ctx (__kayo_fn_known (__kayo_fn_type_arg (whole).expected (0 : UInt64)))); (if (__kayo_fn_has_spread items) then ((__kayo_req_lower_list_spread items whole elem)) else (do let __k_lv_9 ← (do let __k_tr_3 ← (do let __k_arg_8 ← (do let __k_fl_4 ← (pure items); let __k_fi_5 ← (pure ([] : List KExpr)); __k_fl_4.foldlM (fun __fold_acc_0 __fold_el_1 => (let el := __fold_el_1; (do let __k_e_7 ← (match el with | (KListElem.Expr x) | (KListElem.Spread x) => (pure x)); pure (__fold_acc_0 ++ [__k_e_7])))) __k_fi_5); (__kayo_req_lower_all __k_arg_8 elem)); KayoBody.err __k_tr_3); (let ls := __k_lv_9; (do let __k_arg_14 ← (do let __k_a_13 ← (do let __k_a_12 ← (do let __k_a_11 ← (do let __k_b_10 ← (KayoBody.lift (__kayo_fn_expr_ty (whole).expected whole)); pure (KayoConcat.kConcat "(" __k_b_10)); pure (KayoConcat.kConcat __k_a_11 " list")); pure (KayoConcat.kConcat __k_a_12 (__kayo_fn_spaced ls))); pure (KayoConcat.kConcat __k_a_13 ")")); pure (Except.ok __k_arg_14)))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_list_spread (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((match items with | [] => (do let __k_arg_2 ← (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_expr_ty (whole).expected whole)); pure (KayoConcat.kConcat "(" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 " list)")); pure (Except.ok __k_arg_2)) | [(KListElem.Spread x)] => ((__kayo_req_lower_expr x whole)) | ((KListElem.Spread x) :: rest) => (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_expr x whole)); KayoBody.err __k_tr_3); (let lx := __k_lv_4; (do let __k_lv_6 ← (do let __k_tr_5 ← ((__kayo_req_lower_list_spread rest whole elem)); KayoBody.err __k_tr_5); (let lr := __k_lv_6; (do let __k_arg_13 ← (do let __k_a_12 ← (do let __k_a_11 ← (do let __k_a_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_b_7 ← (KayoBody.lift (__kayo_fn_expr_ty (whole).expected whole)); pure (KayoConcat.kConcat "(" __k_b_7)); pure (KayoConcat.kConcat __k_a_8 " binary Concat Concat ")); pure (KayoConcat.kConcat __k_a_9 lx)); pure (KayoConcat.kConcat __k_a_10 " ")); pure (KayoConcat.kConcat __k_a_11 lr)); pure (KayoConcat.kConcat __k_a_12 ")")); pure (Except.ok __k_arg_13)))))) | ((KListElem.Expr x) :: rest) => (do let __k_lv_15 ← (do let __k_tr_14 ← ((__kayo_req_lower_expr x elem)); KayoBody.err __k_tr_14); (let lx := __k_lv_15; (do let __k_lv_17 ← (do let __k_tr_16 ← ((__kayo_req_lower_list_spread rest whole elem)); KayoBody.err __k_tr_16); (let lr := __k_lv_17; (do let __k_arg_24 ← (do let __k_a_23 ← (do let __k_a_22 ← (do let __k_a_21 ← (do let __k_a_20 ← (do let __k_a_19 ← (do let __k_b_18 ← (KayoBody.lift (__kayo_fn_expr_ty (whole).expected whole)); pure (KayoConcat.kConcat "(" __k_b_18)); pure (KayoConcat.kConcat __k_a_19 " cons ")); pure (KayoConcat.kConcat __k_a_20 lx)); pure (KayoConcat.kConcat __k_a_21 " ")); pure (KayoConcat.kConcat __k_a_22 lr)); pure (KayoConcat.kConcat __k_a_23 ")")); pure (Except.ok __k_arg_24))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_logical (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr a (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_0); (let la := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr b (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_2); (let lb := __k_lv_3; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Bool binary " op) " Logical ") la) " ") lb) ")"))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_match (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_expected_or_inferred e ctx)); pure (__kayo_fn_expecting ctx __k_arg_0)); (let c := __k_lv_1; (do let __k_lv_2 ← (KayoBody.lift (__kayo_fn_infer scrut c)); (let sty := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← ((__kayo_req_lower_expr scrut (__kayo_fn_expecting c sty))); KayoBody.err __k_tr_3); (let ls := __k_lv_4; (do let __k_lv_5 ← (KayoBody.lift (__kayo_fn_expr_ty (c).expected c)); (let t := __k_lv_5; (do let __k_if_6 ← (KayoLift.kLift (__kayo_fn_has_guard arms)); if __k_if_6 then (let sid := (c).next_id; (do let __k_lv_9 ← (do let __k_sf_8 ← (KayoLift.kLift (KayoInt.kAdd sid (1 : Int))); pure ({ c with next_id := __k_sf_8 } : LowerCtx)); (let c1 := __k_lv_9; (do let __k_lv_14 ← (do let __k_a_13 ← (do let __k_a_12 ← (do let __k_a_11 ← (do let __k_b_10 ← (KayoBody.lift (__kayo_fn_expr_ty sty c)); pure (KayoConcat.kConcat "(" __k_b_10)); pure (KayoConcat.kConcat __k_a_11 " var ")); pure (KayoConcat.kConcat __k_a_12 (toString (sid : Int)))); pure (KayoConcat.kConcat __k_a_13 ")")); (let sref := __k_lv_14; (do let __k_lv_16 ← (do let __k_tr_15 ← ((__kayo_req_lower_guarded arms sref sty t c1)); KayoBody.err __k_tr_15); (let body := __k_lv_16; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " let (bind ") (toString (sid : Int))) ") Unknown ") ls) " ") body) ")")))))))))) else (do let __k_lv_18 ← (do let __k_tr_17 ← ((__kayo_req_lower_arms arms sty c)); KayoBody.err __k_tr_17); (let la := __k_lv_18; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " match ") ls) (__kayo_fn_spaced la)) ")")))))))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_qual_call (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_if_0 ← (if (ns == "Option") then (pure (op == "Some")) else pure false); if __k_if_0 then ((__kayo_req_lower_wrap "some" args (__kayo_fn_type_arg (ctx).expected (0 : UInt64)) ctx)) else (do let __k_if_1 ← (if (ns == "Result") then (pure (op == "Ok")) else pure false); if __k_if_1 then ((__kayo_req_lower_wrap "ok" args (__kayo_fn_type_arg (ctx).expected (0 : UInt64)) ctx)) else (do let __k_if_2 ← (if (ns == "Result") then (pure (op == "Err")) else pure false); if __k_if_2 then ((__kayo_req_lower_wrap "err" args (__kayo_fn_type_arg (ctx).expected (1 : UInt64)) ctx)) else (do let __k_if_3 ← (if (ns == "List") then (pure (op == "fold")) else pure false); if __k_if_3 then ((__kayo_req_lower_fold args ctx)) else (if (KayoMap.contains ((ctx).env).variants ns) then (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_args args (__kayo_fn_variant_tuple_types ns op (ctx).env) ctx)); KayoBody.err __k_tr_4); (let ls := __k_lv_5; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" (__kayo_fn_data_ty ns ([] : List String) ctx)) " ctor ") ns) " ") op) (__kayo_fn_spaced ls)) ")"))))) else (do let __k_if_6 ← (if (KayoSet.contains ((ctx).env).hooks ns) then pure true else (pure (KayoMap.contains ((ctx).env).effect_ops ns))); if __k_if_6 then (pure (Except.error "unsupported:hook-call")) else (let __k_scrut_7 := (__kayo_fn_qual_builtin ns op); (match __k_scrut_7 with | (Option.some bop) => (do let __k_lv_10 ← (do let __k_tr_8 ← (do let __k_arg_9 ← (KayoBody.lift (__kayo_fn_builtin_arg_types ns op args ctx)); (__kayo_req_lower_args args __k_arg_9 ctx)); KayoBody.err __k_tr_8); (let ls := __k_lv_10; (do let __k_lv_12 ← (do let __k_arg_11 ← (KayoBody.lift (__kayo_fn_infer_call ns op args (ctx).env (ctx).types (KayoMap.empty : KayoMap String (Bool × KType)))); KayoBody.lift (__kayo_fn_expr_ty __k_arg_11 ctx)); (let ty := __k_lv_12; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" ty) " builtin ") bop) (__kayo_fn_spaced ls)) ")"))))))) | Option.none => (pure (Except.error (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "unsupported:qualcall:" ns) "::") op))))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_quant (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((let __k_scrut_0 := (KayoMap.get (ctx).vars xs); (match __k_scrut_0 with | (Option.some lid) => (do let __k_lv_1 ← (KayoLift.kLift (__kayo_checked_bind_fresh ctx v (__kayo_fn_known (__kayo_fn_type_arg (KayoMap.get (ctx).types xs) (0 : UInt64))))); (let __k_p1_13 := (__k_lv_1).1; let __k_p2_14 := (__k_lv_1).2; (let vid := __k_p1_13; (let c1 := __k_p2_14; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr body (__kayo_fn_expecting_ty c1 KType.Bool))); KayoBody.err __k_tr_2); (let lb := __k_lv_3; (do let __k_arg_12 ← (do let __k_a_11 ← (do let __k_a_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_a_5 ← (do let __k_b_4 ← (if universal then (pure "true") else (pure "false")); pure (KayoConcat.kConcat "(Bool quant " __k_b_4)); pure (KayoConcat.kConcat __k_a_5 " ")); pure (KayoConcat.kConcat __k_a_6 (toString (vid : Int)))); pure (KayoConcat.kConcat __k_a_7 " ")); pure (KayoConcat.kConcat __k_a_8 (toString (lid : Int)))); pure (KayoConcat.kConcat __k_a_9 " ")); pure (KayoConcat.kConcat __k_a_10 lb)); pure (KayoConcat.kConcat __k_a_11 ")")); pure (Except.ok __k_arg_12)))))))) | Option.none => (pure (Except.error (KayoConcat.kConcat "unsupported:quantifier-domain:" xs))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_try (inner : KExpr) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_infer inner ctx)); (let it := __k_lv_0; (do let __k_lv_1 ← (match it with | (Option.some (KType.Generic "Option" _)) => (pure "Option") | (Option.some (KType.Generic "Result" _)) => (pure "Result") | _ => (pure "")); (let kind := __k_lv_1; (if (kind == "") then (pure (Except.error "untyped-try-operand")) else (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr inner (__kayo_fn_expecting ctx it))); KayoBody.err __k_tr_2); (let li := __k_lv_3; (do let __k_arg_10 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_a_5 ← (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_expr_ty (__kayo_fn_known (__kayo_fn_type_arg it (0 : UInt64))) ctx)); pure (KayoConcat.kConcat "(" __k_b_4)); pure (KayoConcat.kConcat __k_a_5 " try ")); pure (KayoConcat.kConcat __k_a_6 kind)); pure (KayoConcat.kConcat __k_a_7 " ")); pure (KayoConcat.kConcat __k_a_8 li)); pure (KayoConcat.kConcat __k_a_9 ")")); pure (Except.ok __k_arg_10))))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_tuple_expr (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((match xs with | [] => (pure (Except.ok "(Unit unit)")) | [x] => (do let __k_arg_1 ← (do let __k_arg_0 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); pure (__kayo_fn_expecting ctx __k_arg_0)); (__kayo_req_lower_expr x __k_arg_1)) | (x :: rest) => (do let __k_lv_5 ← (do let __k_tr_2 ← (do let __k_arg_4 ← (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_head_ty tys)); pure (__kayo_fn_expecting ctx __k_arg_3)); (__kayo_req_lower_expr x __k_arg_4)); KayoBody.err __k_tr_2); (let a := __k_lv_5; (do let __k_lv_8 ← (do let __k_tr_6 ← (do let __k_arg_7 ← (KayoLift.kLift (__kayo_fn_tail_tys tys)); (__kayo_req_lower_tuple_expr rest __k_arg_7 ctx)); KayoBody.err __k_tr_6); (let b := __k_lv_8; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(Unknown pair " a) " ") b) ")")))))))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_where (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((match b with | (KBlock.Empty ) => ((__kayo_req_lower_expr body ctx)) | (KBlock.Tail e) => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr e (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_0); (let le := __k_lv_1; (do let __k_lv_3 ← (do let __k_tr_2 ← ((__kayo_req_lower_expr body ctx)); KayoBody.err __k_tr_2); (let lb := __k_lv_3; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " let (wild) Unknown ") le) " ") lb) ")"))))))) | (KBlock.ExprSeq e rest) | (KBlock.StmtSeq (KStmt.Expr e) rest) | (KBlock.StmtSeq (KStmt.Discard e) rest) => (do let __k_lv_5 ← (do let __k_tr_4 ← ((__kayo_req_lower_expr e (__kayo_fn_expecting ctx Option.none))); KayoBody.err __k_tr_4); (let le := __k_lv_5; (do let __k_lv_7 ← (do let __k_tr_6 ← ((__kayo_req_lower_where rest body fall t ctx)); KayoBody.err __k_tr_6); (let lr := __k_lv_7; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " let (wild) Unknown ") le) " ") lr) ")"))))))) | (KBlock.StmtSeq (KStmt.Requires c) rest) => (do let __k_lv_9 ← (do let __k_tr_8 ← ((__kayo_req_lower_expr c (__kayo_fn_expecting_ty ctx KType.Bool))); KayoBody.err __k_tr_8); (let lc := __k_lv_9; (do let __k_lv_11 ← (do let __k_tr_10 ← ((__kayo_req_lower_where rest body fall t ctx)); KayoBody.err __k_tr_10); (let lr := __k_lv_11; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " if ") lc) " ") lr) " ") fall) ")"))))))) | (KBlock.StmtSeq (KStmt.Let p Option.none rhs) rest) => (do let __k_lv_13 ← (do let __k_tr_12 ← ((__kayo_req_lower_let_head p Option.none rhs ctx)); KayoBody.err __k_tr_12); (let __k_p1_16 := (__k_lv_13).1; let __k_p2_17 := (__k_lv_13).2; (let lp := __k_p1_16; (let __k_p1_18 := (__k_p2_17).1; let __k_p2_19 := (__k_p2_17).2; (let __k_p1_20 := (__k_p2_19).1; let __k_p2_21 := (__k_p2_19).2; (let lrhs := __k_p1_20; (let c1 := __k_p2_21; (do let __k_lv_15 ← (do let __k_tr_14 ← ((__kayo_req_lower_where rest body fall t c1)); KayoBody.err __k_tr_14); (let lr := __k_lv_15; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " match ") lrhs) " ") lp) " ") lr) " (wild) ") fall) ")")))))))))))) | (KBlock.StmtSeq (KStmt.Let p ann rhs) rest) => (let sid := (ctx).next_id; (do let __k_lv_26 ← (do let __k_tr_23 ← (do let __k_arg_25 ← (do let __k_sf_24 ← (KayoLift.kLift (KayoInt.kAdd sid (1 : Int))); pure ({ ctx with next_id := __k_sf_24 } : LowerCtx)); (__kayo_req_lower_let_head p ann rhs __k_arg_25)); KayoBody.err __k_tr_23); (let __k_p1_34 := (__k_lv_26).1; let __k_p2_35 := (__k_lv_26).2; (let lp := __k_p1_34; (let __k_p1_36 := (__k_p2_35).1; let __k_p2_37 := (__k_p2_35).2; (let ty_s := __k_p1_36; (let __k_p1_38 := (__k_p2_37).1; let __k_p2_39 := (__k_p2_37).2; (let lrhs := __k_p1_38; (let c1 := __k_p2_39; (do let __k_lv_28 ← (do let __k_tr_27 ← ((__kayo_req_lower_where rest body fall t c1)); KayoBody.err __k_tr_27); (let lr := __k_lv_28; (do let __k_lv_33 ← (do let __k_a_32 ← (do let __k_a_31 ← (do let __k_a_30 ← (do let __k_b_29 ← (KayoBody.lift (__kayo_fn_expr_ty ann ctx)); pure (KayoConcat.kConcat "(" __k_b_29)); pure (KayoConcat.kConcat __k_a_30 " var ")); pure (KayoConcat.kConcat __k_a_31 (toString (sid : Int)))); pure (KayoConcat.kConcat __k_a_32 ")")); (let sref := __k_lv_33; (pure (Except.ok (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "(" t) " let (bind ") (toString (sid : Int))) ") ") ty_s) " ") lrhs) " (") t) " match ") sref) " ") lp) " ") lr) " (wild) ") fall) "))")))))))))))))))) | (KBlock.StmtSeq (KStmt.Emit _) _) => (pure (Except.error "unsupported:emit"))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def __kayo_body_lower_wrap (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) : KayoBody kayo_lower_allIn kayo_lower_allOut Empty (Except String String) :=
+  KayoBody.finish ((match args with | [x] => (do let __k_lv_1 ← (do let __k_tr_0 ← ((__kayo_req_lower_expr x (__kayo_fn_expecting ctx (__kayo_fn_known inner)))); KayoBody.err __k_tr_0); (let lx := __k_lv_1; (do let __k_arg_8 ← (do let __k_a_7 ← (do let __k_a_6 ← (do let __k_a_5 ← (do let __k_a_4 ← (do let __k_a_3 ← (do let __k_b_2 ← (KayoBody.lift (__kayo_fn_expr_ty (ctx).expected ctx)); pure (KayoConcat.kConcat "(" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 " ")); pure (KayoConcat.kConcat __k_a_4 tag)); pure (KayoConcat.kConcat __k_a_5 " ")); pure (KayoConcat.kConcat __k_a_6 lx)); pure (KayoConcat.kConcat __k_a_7 ")")); pure (Except.ok __k_arg_8)))) | _ => (pure (Except.error (KayoConcat.kConcat (KayoConcat.kConcat "invalid-" tag) "-arity")))) : KayoBody kayo_lower_allIn kayo_lower_allOut String (Except String String)) Except.error
+def kayo_lower_all_body : kayo_lower_allIn → KayoBody kayo_lower_allIn kayo_lower_allOut Empty kayo_lower_allOut
   | .call_lower_all xs ctx => do let v ← __kayo_body_lower_all xs ctx; pure (.ret_lower_all v)
-def kayo_lower_tuple_expr_step (r : kayo_lower_tuple_exprIn → Outcome kayo_lower_tuple_exprOut) (s : kayo_lower_tuple_exprIn) := (kayo_lower_tuple_expr_body s).run r
-theorem kayo_lower_tuple_expr_fuel_mono : FuelMono (runFuel kayo_lower_tuple_expr_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_lower_tuple_expr_body)
-def __kayo_fn_lower_tuple_expr_fuel (fuel : Nat) (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_tuple_expr xs tys ctx) with
-  | .ret_lower_tuple_expr v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_tuple_expr := @__kayo_fn_lower_tuple_expr_fuel
-def __kayo_fn_lower_tuple_expr (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_tuple_expr_fuel defaultFuel xs tys ctx
-def __kayo_fn_lower_try_fuel (fuel : Nat) (inner : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_try inner ctx) with
-  | .ret_lower_try v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_try := @__kayo_fn_lower_try_fuel
-def __kayo_fn_lower_try (inner : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_try_fuel defaultFuel inner ctx
-def __kayo_fn_lower_quant_fuel (fuel : Nat) (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_quant universal v xs body ctx) with
-  | .ret_lower_quant v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_quant := @__kayo_fn_lower_quant_fuel
-def __kayo_fn_lower_quant (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_quant_fuel defaultFuel universal v xs body ctx
-def __kayo_fn_lower_wrap_fuel (fuel : Nat) (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_wrap tag args inner ctx) with
-  | .ret_lower_wrap v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_wrap := @__kayo_fn_lower_wrap_fuel
-def __kayo_fn_lower_wrap (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_wrap_fuel defaultFuel tag args inner ctx
-def __kayo_fn_lower_fold_fuel (fuel : Nat) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_fold args ctx) with
-  | .ret_lower_fold v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_fold := @__kayo_fn_lower_fold_fuel
-def __kayo_fn_lower_fold (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_fold_fuel defaultFuel args ctx
-def __kayo_fn_lower_qual_call_fuel (fuel : Nat) (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_qual_call ns op args ctx) with
-  | .ret_lower_qual_call v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_qual_call := @__kayo_fn_lower_qual_call_fuel
-def __kayo_fn_lower_qual_call (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_qual_call_fuel defaultFuel ns op args ctx
-def __kayo_fn_lower_where_fuel (fuel : Nat) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_where b body fall t ctx) with
-  | .ret_lower_where v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_where := @__kayo_fn_lower_where_fuel
-def __kayo_fn_lower_where (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_where_fuel defaultFuel b body fall t ctx
-def __kayo_fn_lower_guarded_fuel (fuel : Nat) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_guarded arms sref sty t ctx) with
-  | .ret_lower_guarded v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_guarded := @__kayo_fn_lower_guarded_fuel
-def __kayo_fn_lower_guarded (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_guarded_fuel defaultFuel arms sref sty t ctx
-def __kayo_fn_lower_arms_fuel (fuel : Nat) (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) : Outcome (Except String (List String)) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_arms arms sty ctx) with
-  | .ret_lower_arms v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_arms := @__kayo_fn_lower_arms_fuel
-def __kayo_fn_lower_arms (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) : Outcome (Except String (List String)) := __kayo_fn_lower_arms_fuel defaultFuel arms sty ctx
-def __kayo_fn_lower_match_fuel (fuel : Nat) (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_match e scrut arms ctx) with
-  | .ret_lower_match v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_match := @__kayo_fn_lower_match_fuel
-def __kayo_fn_lower_match (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_match_fuel defaultFuel e scrut arms ctx
-def __kayo_fn_lower_logical_fuel (fuel : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_logical op a b ctx) with
-  | .ret_lower_logical v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_logical := @__kayo_fn_lower_logical_fuel
-def __kayo_fn_lower_logical (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_logical_fuel defaultFuel op a b ctx
-def __kayo_fn_lower_list_spread_fuel (fuel : Nat) (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_list_spread items whole elem) with
-  | .ret_lower_list_spread v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_list_spread := @__kayo_fn_lower_list_spread_fuel
-def __kayo_fn_lower_list_spread (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_list_spread_fuel defaultFuel items whole elem
-def __kayo_fn_lower_list_fuel (fuel : Nat) (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_list e items ctx) with
-  | .ret_lower_list v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_list := @__kayo_fn_lower_list_fuel
-def __kayo_fn_lower_list (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_list_fuel defaultFuel e items ctx
-def __kayo_fn_lower_index_fuel (fuel : Nat) (base : KExpr) (idx : Int) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_index base idx ctx) with
-  | .ret_lower_index v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_index := @__kayo_fn_lower_index_fuel
-def __kayo_fn_lower_index (base : KExpr) (idx : Int) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_index_fuel defaultFuel base idx ctx
-def __kayo_fn_lower_if_fuel (fuel : Nat) (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_if e «cond» then_b else_opt ctx) with
-  | .ret_lower_if v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_if := @__kayo_fn_lower_if_fuel
-def __kayo_fn_lower_if (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_if_fuel defaultFuel e «cond» then_b else_opt ctx
-def __kayo_fn_lower_field_inits_fuel (fuel : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) : Outcome (Except String (String × (List String))) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_field_inits fs decls ctx base acc) with
-  | .ret_lower_field_inits v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_field_inits := @__kayo_fn_lower_field_inits_fuel
-def __kayo_fn_lower_field_inits (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) : Outcome (Except String (String × (List String))) := __kayo_fn_lower_field_inits_fuel defaultFuel fs decls ctx base acc
-def __kayo_fn_lower_concat_fuel (fuel : Nat) (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_concat e a b ctx) with
-  | .ret_lower_concat v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_concat := @__kayo_fn_lower_concat_fuel
-def __kayo_fn_lower_concat (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_concat_fuel defaultFuel e a b ctx
-def __kayo_fn_lower_compare_fuel (fuel : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_compare op a b ctx) with
-  | .ret_lower_compare v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_compare := @__kayo_fn_lower_compare_fuel
-def __kayo_fn_lower_compare (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_compare_fuel defaultFuel op a b ctx
-def __kayo_fn_lower_args_fuel (fuel : Nat) (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : Outcome (Except String (List String)) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_args xs tys ctx) with
-  | .ret_lower_args v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_args := @__kayo_fn_lower_args_fuel
-def __kayo_fn_lower_args (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : Outcome (Except String (List String)) := __kayo_fn_lower_args_fuel defaultFuel xs tys ctx
-def __kayo_fn_lower_call_fuel (fuel : Nat) (name : String) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_call name args ctx) with
-  | .ret_lower_call v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_call := @__kayo_fn_lower_call_fuel
-def __kayo_fn_lower_call (name : String) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_call_fuel defaultFuel name args ctx
-def __kayo_fn_lower_let_head_fuel (fuel : Nat) (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) : Outcome (Except String (String × (String × (String × LowerCtx)))) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_let_head p ann rhs ctx) with
-  | .ret_lower_let_head v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_let_head := @__kayo_fn_lower_let_head_fuel
-def __kayo_fn_lower_let_head (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) : Outcome (Except String (String × (String × (String × LowerCtx)))) := __kayo_fn_lower_let_head_fuel defaultFuel p ann rhs ctx
-def __kayo_fn_lower_block_fuel (fuel : Nat) (b : KBlock) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_block b ctx) with
-  | .ret_lower_block v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_block := @__kayo_fn_lower_block_fuel
-def __kayo_fn_lower_block (b : KBlock) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_block_fuel defaultFuel b ctx
-def __kayo_fn_lower_arith_fuel (fuel : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_arith op a b ctx) with
-  | .ret_lower_arith v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_arith := @__kayo_fn_lower_arith_fuel
-def __kayo_fn_lower_arith (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_arith_fuel defaultFuel op a b ctx
-def __kayo_fn_lower_expr_fuel (fuel : Nat) (e : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_expr e ctx) with
-  | .ret_lower_expr v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_lower_expr := @__kayo_fn_lower_expr_fuel
-def __kayo_fn_lower_expr (e : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_expr_fuel defaultFuel e ctx
+  | .call_lower_args xs tys ctx => do let v ← __kayo_body_lower_args xs tys ctx; pure (.ret_lower_args v)
+  | .call_lower_arith op a b ctx => do let v ← __kayo_body_lower_arith op a b ctx; pure (.ret_lower_arith v)
+  | .call_lower_arms arms sty ctx => do let v ← __kayo_body_lower_arms arms sty ctx; pure (.ret_lower_arms v)
+  | .call_lower_block b ctx => do let v ← __kayo_body_lower_block b ctx; pure (.ret_lower_block v)
+  | .call_lower_call name args ctx => do let v ← __kayo_body_lower_call name args ctx; pure (.ret_lower_call v)
+  | .call_lower_compare op a b ctx => do let v ← __kayo_body_lower_compare op a b ctx; pure (.ret_lower_compare v)
+  | .call_lower_concat e a b ctx => do let v ← __kayo_body_lower_concat e a b ctx; pure (.ret_lower_concat v)
+  | .call_lower_expr e ctx => do let v ← __kayo_body_lower_expr e ctx; pure (.ret_lower_expr v)
+  | .call_lower_field_inits fs decls ctx base acc => do let v ← __kayo_body_lower_field_inits fs decls ctx base acc; pure (.ret_lower_field_inits v)
+  | .call_lower_fold args ctx => do let v ← __kayo_body_lower_fold args ctx; pure (.ret_lower_fold v)
+  | .call_lower_guarded arms sref sty t ctx => do let v ← __kayo_body_lower_guarded arms sref sty t ctx; pure (.ret_lower_guarded v)
+  | .call_lower_if e «cond» then_b else_opt ctx => do let v ← __kayo_body_lower_if e «cond» then_b else_opt ctx; pure (.ret_lower_if v)
+  | .call_lower_index base idx ctx => do let v ← __kayo_body_lower_index base idx ctx; pure (.ret_lower_index v)
+  | .call_lower_let_head p ann rhs ctx => do let v ← __kayo_body_lower_let_head p ann rhs ctx; pure (.ret_lower_let_head v)
+  | .call_lower_list e items ctx => do let v ← __kayo_body_lower_list e items ctx; pure (.ret_lower_list v)
+  | .call_lower_list_spread items whole elem => do let v ← __kayo_body_lower_list_spread items whole elem; pure (.ret_lower_list_spread v)
+  | .call_lower_logical op a b ctx => do let v ← __kayo_body_lower_logical op a b ctx; pure (.ret_lower_logical v)
+  | .call_lower_match e scrut arms ctx => do let v ← __kayo_body_lower_match e scrut arms ctx; pure (.ret_lower_match v)
+  | .call_lower_qual_call ns op args ctx => do let v ← __kayo_body_lower_qual_call ns op args ctx; pure (.ret_lower_qual_call v)
+  | .call_lower_quant universal v xs body ctx => do let v ← __kayo_body_lower_quant universal v xs body ctx; pure (.ret_lower_quant v)
+  | .call_lower_try inner ctx => do let v ← __kayo_body_lower_try inner ctx; pure (.ret_lower_try v)
+  | .call_lower_tuple_expr xs tys ctx => do let v ← __kayo_body_lower_tuple_expr xs tys ctx; pure (.ret_lower_tuple_expr v)
+  | .call_lower_where b body fall t ctx => do let v ← __kayo_body_lower_where b body fall t ctx; pure (.ret_lower_where v)
+  | .call_lower_wrap tag args inner ctx => do let v ← __kayo_body_lower_wrap tag args inner ctx; pure (.ret_lower_wrap v)
+def kayo_lower_all_step (r : kayo_lower_allIn → Outcome kayo_lower_allOut) (s : kayo_lower_allIn) := (kayo_lower_all_body s).run r
+theorem kayo_lower_all_fuel_mono : FuelMono (runFuel kayo_lower_all_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_lower_all_body)
+theorem kayo_lower_all_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (xs : (List KExpr)) (ctx : LowerCtx) :
+    kayo_lower_all_step __r (.call_lower_all xs ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_all xs ctx; pure (.ret_lower_all v)) __r := rfl
+abbrev kayo_lower_argsIn := kayo_lower_allIn
+abbrev kayo_lower_argsOut := kayo_lower_allOut
+abbrev kayo_lower_args_step := kayo_lower_all_step
+theorem kayo_lower_args_fuel_mono : FuelMono (runFuel kayo_lower_args_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_args_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) :
+    kayo_lower_args_step __r (.call_lower_args xs tys ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_args xs tys ctx; pure (.ret_lower_args v)) __r := rfl
+abbrev kayo_lower_arithIn := kayo_lower_allIn
+abbrev kayo_lower_arithOut := kayo_lower_allOut
+abbrev kayo_lower_arith_step := kayo_lower_all_step
+theorem kayo_lower_arith_fuel_mono : FuelMono (runFuel kayo_lower_arith_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_arith_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) :
+    kayo_lower_arith_step __r (.call_lower_arith op a b ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_arith op a b ctx; pure (.ret_lower_arith v)) __r := rfl
+abbrev kayo_lower_armsIn := kayo_lower_allIn
+abbrev kayo_lower_armsOut := kayo_lower_allOut
+abbrev kayo_lower_arms_step := kayo_lower_all_step
+theorem kayo_lower_arms_fuel_mono : FuelMono (runFuel kayo_lower_arms_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_arms_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) :
+    kayo_lower_arms_step __r (.call_lower_arms arms sty ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_arms arms sty ctx; pure (.ret_lower_arms v)) __r := rfl
+abbrev kayo_lower_blockIn := kayo_lower_allIn
+abbrev kayo_lower_blockOut := kayo_lower_allOut
+abbrev kayo_lower_block_step := kayo_lower_all_step
+theorem kayo_lower_block_fuel_mono : FuelMono (runFuel kayo_lower_block_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_block_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (b : KBlock) (ctx : LowerCtx) :
+    kayo_lower_block_step __r (.call_lower_block b ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_block b ctx; pure (.ret_lower_block v)) __r := rfl
+abbrev kayo_lower_callIn := kayo_lower_allIn
+abbrev kayo_lower_callOut := kayo_lower_allOut
+abbrev kayo_lower_call_step := kayo_lower_all_step
+theorem kayo_lower_call_fuel_mono : FuelMono (runFuel kayo_lower_call_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_call_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (name : String) (args : (List KExpr)) (ctx : LowerCtx) :
+    kayo_lower_call_step __r (.call_lower_call name args ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_call name args ctx; pure (.ret_lower_call v)) __r := rfl
+abbrev kayo_lower_compareIn := kayo_lower_allIn
+abbrev kayo_lower_compareOut := kayo_lower_allOut
+abbrev kayo_lower_compare_step := kayo_lower_all_step
+theorem kayo_lower_compare_fuel_mono : FuelMono (runFuel kayo_lower_compare_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_compare_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) :
+    kayo_lower_compare_step __r (.call_lower_compare op a b ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_compare op a b ctx; pure (.ret_lower_compare v)) __r := rfl
+abbrev kayo_lower_concatIn := kayo_lower_allIn
+abbrev kayo_lower_concatOut := kayo_lower_allOut
+abbrev kayo_lower_concat_step := kayo_lower_all_step
+theorem kayo_lower_concat_fuel_mono : FuelMono (runFuel kayo_lower_concat_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_concat_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) :
+    kayo_lower_concat_step __r (.call_lower_concat e a b ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_concat e a b ctx; pure (.ret_lower_concat v)) __r := rfl
+abbrev kayo_lower_exprIn := kayo_lower_allIn
+abbrev kayo_lower_exprOut := kayo_lower_allOut
+abbrev kayo_lower_expr_step := kayo_lower_all_step
+theorem kayo_lower_expr_fuel_mono : FuelMono (runFuel kayo_lower_expr_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_expr_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (e : KExpr) (ctx : LowerCtx) :
+    kayo_lower_expr_step __r (.call_lower_expr e ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_expr e ctx; pure (.ret_lower_expr v)) __r := rfl
+abbrev kayo_lower_field_initsIn := kayo_lower_allIn
+abbrev kayo_lower_field_initsOut := kayo_lower_allOut
+abbrev kayo_lower_field_inits_step := kayo_lower_all_step
+theorem kayo_lower_field_inits_fuel_mono : FuelMono (runFuel kayo_lower_field_inits_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_field_inits_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) :
+    kayo_lower_field_inits_step __r (.call_lower_field_inits fs decls ctx base acc) =
+      KayoProg.run (do let v ← __kayo_body_lower_field_inits fs decls ctx base acc; pure (.ret_lower_field_inits v)) __r := rfl
+abbrev kayo_lower_foldIn := kayo_lower_allIn
+abbrev kayo_lower_foldOut := kayo_lower_allOut
+abbrev kayo_lower_fold_step := kayo_lower_all_step
+theorem kayo_lower_fold_fuel_mono : FuelMono (runFuel kayo_lower_fold_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_fold_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (args : (List KExpr)) (ctx : LowerCtx) :
+    kayo_lower_fold_step __r (.call_lower_fold args ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_fold args ctx; pure (.ret_lower_fold v)) __r := rfl
+abbrev kayo_lower_guardedIn := kayo_lower_allIn
+abbrev kayo_lower_guardedOut := kayo_lower_allOut
+abbrev kayo_lower_guarded_step := kayo_lower_all_step
+theorem kayo_lower_guarded_fuel_mono : FuelMono (runFuel kayo_lower_guarded_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_guarded_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) :
+    kayo_lower_guarded_step __r (.call_lower_guarded arms sref sty t ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_guarded arms sref sty t ctx; pure (.ret_lower_guarded v)) __r := rfl
+abbrev kayo_lower_ifIn := kayo_lower_allIn
+abbrev kayo_lower_ifOut := kayo_lower_allOut
+abbrev kayo_lower_if_step := kayo_lower_all_step
+theorem kayo_lower_if_fuel_mono : FuelMono (runFuel kayo_lower_if_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_if_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) :
+    kayo_lower_if_step __r (.call_lower_if e «cond» then_b else_opt ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_if e «cond» then_b else_opt ctx; pure (.ret_lower_if v)) __r := rfl
+abbrev kayo_lower_indexIn := kayo_lower_allIn
+abbrev kayo_lower_indexOut := kayo_lower_allOut
+abbrev kayo_lower_index_step := kayo_lower_all_step
+theorem kayo_lower_index_fuel_mono : FuelMono (runFuel kayo_lower_index_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_index_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (base : KExpr) (idx : Int) (ctx : LowerCtx) :
+    kayo_lower_index_step __r (.call_lower_index base idx ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_index base idx ctx; pure (.ret_lower_index v)) __r := rfl
+abbrev kayo_lower_let_headIn := kayo_lower_allIn
+abbrev kayo_lower_let_headOut := kayo_lower_allOut
+abbrev kayo_lower_let_head_step := kayo_lower_all_step
+theorem kayo_lower_let_head_fuel_mono : FuelMono (runFuel kayo_lower_let_head_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_let_head_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) :
+    kayo_lower_let_head_step __r (.call_lower_let_head p ann rhs ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_let_head p ann rhs ctx; pure (.ret_lower_let_head v)) __r := rfl
+abbrev kayo_lower_listIn := kayo_lower_allIn
+abbrev kayo_lower_listOut := kayo_lower_allOut
+abbrev kayo_lower_list_step := kayo_lower_all_step
+theorem kayo_lower_list_fuel_mono : FuelMono (runFuel kayo_lower_list_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_list_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) :
+    kayo_lower_list_step __r (.call_lower_list e items ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_list e items ctx; pure (.ret_lower_list v)) __r := rfl
+abbrev kayo_lower_list_spreadIn := kayo_lower_allIn
+abbrev kayo_lower_list_spreadOut := kayo_lower_allOut
+abbrev kayo_lower_list_spread_step := kayo_lower_all_step
+theorem kayo_lower_list_spread_fuel_mono : FuelMono (runFuel kayo_lower_list_spread_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_list_spread_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) :
+    kayo_lower_list_spread_step __r (.call_lower_list_spread items whole elem) =
+      KayoProg.run (do let v ← __kayo_body_lower_list_spread items whole elem; pure (.ret_lower_list_spread v)) __r := rfl
+abbrev kayo_lower_logicalIn := kayo_lower_allIn
+abbrev kayo_lower_logicalOut := kayo_lower_allOut
+abbrev kayo_lower_logical_step := kayo_lower_all_step
+theorem kayo_lower_logical_fuel_mono : FuelMono (runFuel kayo_lower_logical_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_logical_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) :
+    kayo_lower_logical_step __r (.call_lower_logical op a b ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_logical op a b ctx; pure (.ret_lower_logical v)) __r := rfl
+abbrev kayo_lower_matchIn := kayo_lower_allIn
+abbrev kayo_lower_matchOut := kayo_lower_allOut
+abbrev kayo_lower_match_step := kayo_lower_all_step
+theorem kayo_lower_match_fuel_mono : FuelMono (runFuel kayo_lower_match_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_match_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) :
+    kayo_lower_match_step __r (.call_lower_match e scrut arms ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_match e scrut arms ctx; pure (.ret_lower_match v)) __r := rfl
+abbrev kayo_lower_qual_callIn := kayo_lower_allIn
+abbrev kayo_lower_qual_callOut := kayo_lower_allOut
+abbrev kayo_lower_qual_call_step := kayo_lower_all_step
+theorem kayo_lower_qual_call_fuel_mono : FuelMono (runFuel kayo_lower_qual_call_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_qual_call_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) :
+    kayo_lower_qual_call_step __r (.call_lower_qual_call ns op args ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_qual_call ns op args ctx; pure (.ret_lower_qual_call v)) __r := rfl
+abbrev kayo_lower_quantIn := kayo_lower_allIn
+abbrev kayo_lower_quantOut := kayo_lower_allOut
+abbrev kayo_lower_quant_step := kayo_lower_all_step
+theorem kayo_lower_quant_fuel_mono : FuelMono (runFuel kayo_lower_quant_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_quant_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) :
+    kayo_lower_quant_step __r (.call_lower_quant universal v xs body ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_quant universal v xs body ctx; pure (.ret_lower_quant v)) __r := rfl
+abbrev kayo_lower_tryIn := kayo_lower_allIn
+abbrev kayo_lower_tryOut := kayo_lower_allOut
+abbrev kayo_lower_try_step := kayo_lower_all_step
+theorem kayo_lower_try_fuel_mono : FuelMono (runFuel kayo_lower_try_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_try_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (inner : KExpr) (ctx : LowerCtx) :
+    kayo_lower_try_step __r (.call_lower_try inner ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_try inner ctx; pure (.ret_lower_try v)) __r := rfl
+abbrev kayo_lower_tuple_exprIn := kayo_lower_allIn
+abbrev kayo_lower_tuple_exprOut := kayo_lower_allOut
+abbrev kayo_lower_tuple_expr_step := kayo_lower_all_step
+theorem kayo_lower_tuple_expr_fuel_mono : FuelMono (runFuel kayo_lower_tuple_expr_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_tuple_expr_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) :
+    kayo_lower_tuple_expr_step __r (.call_lower_tuple_expr xs tys ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_tuple_expr xs tys ctx; pure (.ret_lower_tuple_expr v)) __r := rfl
+abbrev kayo_lower_whereIn := kayo_lower_allIn
+abbrev kayo_lower_whereOut := kayo_lower_allOut
+abbrev kayo_lower_where_step := kayo_lower_all_step
+theorem kayo_lower_where_fuel_mono : FuelMono (runFuel kayo_lower_where_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_where_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) :
+    kayo_lower_where_step __r (.call_lower_where b body fall t ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_where b body fall t ctx; pure (.ret_lower_where v)) __r := rfl
+abbrev kayo_lower_wrapIn := kayo_lower_allIn
+abbrev kayo_lower_wrapOut := kayo_lower_allOut
+abbrev kayo_lower_wrap_step := kayo_lower_all_step
+theorem kayo_lower_wrap_fuel_mono : FuelMono (runFuel kayo_lower_wrap_step) := kayo_lower_all_fuel_mono
+theorem kayo_lower_wrap_step_eq (__r : kayo_lower_allIn → Outcome kayo_lower_allOut) (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) :
+    kayo_lower_wrap_step __r (.call_lower_wrap tag args inner ctx) =
+      KayoProg.run (do let v ← __kayo_body_lower_wrap tag args inner ctx; pure (.ret_lower_wrap v)) __r := rfl
 def __kayo_fn_lower_all_fuel (fuel : Nat) (xs : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String (List String)) := do
-  match ← runFuel kayo_lower_tuple_expr_step fuel (.call_lower_all xs ctx) with
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_all xs ctx) with
   | .ret_lower_all v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_lower_all := @__kayo_fn_lower_all_fuel
 def __kayo_fn_lower_all (xs : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String (List String)) := __kayo_fn_lower_all_fuel defaultFuel xs ctx
+def __kayo_fn_lower_args_fuel (fuel : Nat) (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : Outcome (Except String (List String)) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_args xs tys ctx) with
+  | .ret_lower_args v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_args := @__kayo_fn_lower_args_fuel
+def __kayo_fn_lower_args (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : Outcome (Except String (List String)) := __kayo_fn_lower_args_fuel defaultFuel xs tys ctx
+def __kayo_fn_lower_arith_fuel (fuel : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_arith op a b ctx) with
+  | .ret_lower_arith v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_arith := @__kayo_fn_lower_arith_fuel
+def __kayo_fn_lower_arith (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_arith_fuel defaultFuel op a b ctx
+def __kayo_fn_lower_arms_fuel (fuel : Nat) (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) : Outcome (Except String (List String)) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_arms arms sty ctx) with
+  | .ret_lower_arms v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_arms := @__kayo_fn_lower_arms_fuel
+def __kayo_fn_lower_arms (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) : Outcome (Except String (List String)) := __kayo_fn_lower_arms_fuel defaultFuel arms sty ctx
+def __kayo_fn_lower_block_fuel (fuel : Nat) (b : KBlock) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_block b ctx) with
+  | .ret_lower_block v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_block := @__kayo_fn_lower_block_fuel
+def __kayo_fn_lower_block (b : KBlock) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_block_fuel defaultFuel b ctx
+def __kayo_fn_lower_call_fuel (fuel : Nat) (name : String) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_call name args ctx) with
+  | .ret_lower_call v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_call := @__kayo_fn_lower_call_fuel
+def __kayo_fn_lower_call (name : String) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_call_fuel defaultFuel name args ctx
+def __kayo_fn_lower_compare_fuel (fuel : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_compare op a b ctx) with
+  | .ret_lower_compare v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_compare := @__kayo_fn_lower_compare_fuel
+def __kayo_fn_lower_compare (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_compare_fuel defaultFuel op a b ctx
+def __kayo_fn_lower_concat_fuel (fuel : Nat) (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_concat e a b ctx) with
+  | .ret_lower_concat v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_concat := @__kayo_fn_lower_concat_fuel
+def __kayo_fn_lower_concat (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_concat_fuel defaultFuel e a b ctx
+def __kayo_fn_lower_expr_fuel (fuel : Nat) (e : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_expr e ctx) with
+  | .ret_lower_expr v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_expr := @__kayo_fn_lower_expr_fuel
+def __kayo_fn_lower_expr (e : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_expr_fuel defaultFuel e ctx
+def __kayo_fn_lower_field_inits_fuel (fuel : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) : Outcome (Except String (String × (List String))) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_field_inits fs decls ctx base acc) with
+  | .ret_lower_field_inits v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_field_inits := @__kayo_fn_lower_field_inits_fuel
+def __kayo_fn_lower_field_inits (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) : Outcome (Except String (String × (List String))) := __kayo_fn_lower_field_inits_fuel defaultFuel fs decls ctx base acc
+def __kayo_fn_lower_fold_fuel (fuel : Nat) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_fold args ctx) with
+  | .ret_lower_fold v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_fold := @__kayo_fn_lower_fold_fuel
+def __kayo_fn_lower_fold (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_fold_fuel defaultFuel args ctx
+def __kayo_fn_lower_guarded_fuel (fuel : Nat) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_guarded arms sref sty t ctx) with
+  | .ret_lower_guarded v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_guarded := @__kayo_fn_lower_guarded_fuel
+def __kayo_fn_lower_guarded (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_guarded_fuel defaultFuel arms sref sty t ctx
+def __kayo_fn_lower_if_fuel (fuel : Nat) (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_if e «cond» then_b else_opt ctx) with
+  | .ret_lower_if v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_if := @__kayo_fn_lower_if_fuel
+def __kayo_fn_lower_if (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_if_fuel defaultFuel e «cond» then_b else_opt ctx
+def __kayo_fn_lower_index_fuel (fuel : Nat) (base : KExpr) (idx : Int) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_index base idx ctx) with
+  | .ret_lower_index v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_index := @__kayo_fn_lower_index_fuel
+def __kayo_fn_lower_index (base : KExpr) (idx : Int) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_index_fuel defaultFuel base idx ctx
+def __kayo_fn_lower_let_head_fuel (fuel : Nat) (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) : Outcome (Except String (String × (String × (String × LowerCtx)))) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_let_head p ann rhs ctx) with
+  | .ret_lower_let_head v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_let_head := @__kayo_fn_lower_let_head_fuel
+def __kayo_fn_lower_let_head (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) : Outcome (Except String (String × (String × (String × LowerCtx)))) := __kayo_fn_lower_let_head_fuel defaultFuel p ann rhs ctx
+def __kayo_fn_lower_list_fuel (fuel : Nat) (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_list e items ctx) with
+  | .ret_lower_list v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_list := @__kayo_fn_lower_list_fuel
+def __kayo_fn_lower_list (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_list_fuel defaultFuel e items ctx
+def __kayo_fn_lower_list_spread_fuel (fuel : Nat) (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_list_spread items whole elem) with
+  | .ret_lower_list_spread v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_list_spread := @__kayo_fn_lower_list_spread_fuel
+def __kayo_fn_lower_list_spread (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_list_spread_fuel defaultFuel items whole elem
+def __kayo_fn_lower_logical_fuel (fuel : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_logical op a b ctx) with
+  | .ret_lower_logical v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_logical := @__kayo_fn_lower_logical_fuel
+def __kayo_fn_lower_logical (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_logical_fuel defaultFuel op a b ctx
+def __kayo_fn_lower_match_fuel (fuel : Nat) (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_match e scrut arms ctx) with
+  | .ret_lower_match v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_match := @__kayo_fn_lower_match_fuel
+def __kayo_fn_lower_match (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_match_fuel defaultFuel e scrut arms ctx
+def __kayo_fn_lower_qual_call_fuel (fuel : Nat) (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_qual_call ns op args ctx) with
+  | .ret_lower_qual_call v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_qual_call := @__kayo_fn_lower_qual_call_fuel
+def __kayo_fn_lower_qual_call (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_qual_call_fuel defaultFuel ns op args ctx
+def __kayo_fn_lower_quant_fuel (fuel : Nat) (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_quant universal v xs body ctx) with
+  | .ret_lower_quant v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_quant := @__kayo_fn_lower_quant_fuel
+def __kayo_fn_lower_quant (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_quant_fuel defaultFuel universal v xs body ctx
+def __kayo_fn_lower_try_fuel (fuel : Nat) (inner : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_try inner ctx) with
+  | .ret_lower_try v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_try := @__kayo_fn_lower_try_fuel
+def __kayo_fn_lower_try (inner : KExpr) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_try_fuel defaultFuel inner ctx
+def __kayo_fn_lower_tuple_expr_fuel (fuel : Nat) (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_tuple_expr xs tys ctx) with
+  | .ret_lower_tuple_expr v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_tuple_expr := @__kayo_fn_lower_tuple_expr_fuel
+def __kayo_fn_lower_tuple_expr (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_tuple_expr_fuel defaultFuel xs tys ctx
+def __kayo_fn_lower_where_fuel (fuel : Nat) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_where b body fall t ctx) with
+  | .ret_lower_where v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_where := @__kayo_fn_lower_where_fuel
+def __kayo_fn_lower_where (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_where_fuel defaultFuel b body fall t ctx
+def __kayo_fn_lower_wrap_fuel (fuel : Nat) (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) : Outcome (Except String String) := do
+  match ← runFuel kayo_lower_all_step fuel (.call_lower_wrap tag args inner ctx) with
+  | .ret_lower_wrap v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_lower_wrap := @__kayo_fn_lower_wrap_fuel
+def __kayo_fn_lower_wrap (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) : Outcome (Except String String) := __kayo_fn_lower_wrap_fuel defaultFuel tag args inner ctx
 end
 @[expose] section
 inductive kayo_lower_fn_paramsIn where

@@ -489,7 +489,13 @@ impl Rewriter<'_> {
                 enum_name, owner, ..
             } => self.owner_name(*owner, enum_name),
             Expr::Match { arms, .. } => arms.iter_mut().for_each(|(p, _)| self.pat(p)),
-            Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => self.pat(pat),
+            Expr::Let { pat, ty, .. } => {
+                self.pat(pat);
+                if let Some(t) = ty {
+                    erase_type(t, &self.kept);
+                }
+            }
+            Expr::IsPat { pat, .. } => self.pat(pat),
             _ => {}
         }
         super::core_ir::for_each_child_mut(e, &mut |c| self.expr(c));

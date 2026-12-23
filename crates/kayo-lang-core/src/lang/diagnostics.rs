@@ -804,7 +804,7 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,
         summary: "A const `Nat` argument is negative or too large",
-        explanation: "A const `Nat` argument without parameters must have a value in `0..=9223372036854775807`. This holds for a written argument, as in `M<2 - 5>`, and for each argument that instantiation produces: with `struct W<N> { m: M<N - 5> }`, the type `W<2>` needs `M<2 - 5>`.",
+        explanation: "A const `Nat` argument must have a non-negative value in `0..=9223372036854775807` at every intermediate subtraction and in its final form. This holds for closed arguments such as `M<2 - 5>`, for open subtractions that can go negative such as `Word<N - 1 + 1>`, and for every argument that instantiation produces.",
         how_to_fix: "Change the argument, or the arithmetic of the declaration that passes it on, so that every instance has a value in range.",
     },
     DiagnosticDoc {

@@ -1,0 +1,5 @@
+// 328: Bug 8 — generic ABI bounds on machine declarations must name a defined abi.
+machine Host<S: Nope> {
+    tapes { x: U8 }
+    rule step() { x: a => a }
+}

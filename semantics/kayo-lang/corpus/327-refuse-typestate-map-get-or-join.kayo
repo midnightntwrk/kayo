@@ -1,0 +1,18 @@
+// 327: Joining an untracked Map::get_or machine value with an Open submachine must widen, not stay Open.
+machine Conn {
+    states { Init, Open, Closed }
+    tapes { x: U8 }
+    rule open(): Init -> Open { x: a => a }
+    rule send(): Open -> Closed { x: a => a }
+}
+
+machine Host {
+    states { A, B }
+    tapes { c: Conn, m: Map<U64, Conn> }
+    rule r1(k: Bool): A -> B {
+        c: x => if k { Map::get_or(m, 1, x) } else { x.open() }
+    }
+    rule r2(): B -> B {
+        c: x => x.send()
+    }
+}

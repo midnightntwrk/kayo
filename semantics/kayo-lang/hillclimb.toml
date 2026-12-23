@@ -1707,6 +1707,36 @@ file = "corpus/322-refuse-const-nat-negative-annotation.kayo"
 expect = "refused:const-nat-out-of-range"
 
 [[case]]
+id = "323-refuse-const-nat-var-capture"
+file = "corpus/323-refuse-const-nat-var-capture.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "324-refuse-const-nat-sub-underflow"
+file = "corpus/324-refuse-const-nat-sub-underflow.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "325-refuse-duplicate-machine-type-param"
+file = "corpus/325-refuse-duplicate-machine-type-param.kayo"
+expect = "refused:duplicate-type-param"
+
+[[case]]
+id = "326-refuse-typestate-rule-order"
+file = "corpus/326-refuse-typestate-rule-order.kayo"
+expect = "refused:wrong-submachine-state"
+
+[[case]]
+id = "327-refuse-typestate-map-get-or-join"
+file = "corpus/327-refuse-typestate-map-get-or-join.kayo"
+expect = "refused:wrong-submachine-state"
+
+[[case]]
+id = "328-refuse-unknown-abi-bound"
+file = "corpus/328-refuse-unknown-abi-bound.kayo"
+expect = "refused:unknown-abi"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"

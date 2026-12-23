@@ -2031,11 +2031,11 @@ expect = "const-nat-out-of-range"
 source = "machine Impl<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } }\nmachine Spec { tapes { n: U8 } rule step() { n: x => x } }\nrefinement R : Impl<2 - 5> => Spec { }"
 
 [[case]]
-expect = "ok"
+expect = "const-nat-out-of-range"
 source = "struct Word<N> { bits: List<Bool> }\nstruct Batch<N> { w: Word<N - 5> }\nmachine Impl { tapes { b: Batch<5> } rule step() { b: x => x } }"
 
 [[case]]
-expect = "ok"
+expect = "const-nat-out-of-range"
 source = "struct Word<N> { bits: U8 }\nmachine Row<const N: Nat> { tapes { word: Option<Word<N - 5 + 4>>, top: Option<Word<9223372036854775807 * N>>, n: U8 } rule step() { n: a => a } }\nrelation edges(r: Row<1>, w: Word<2 - 5 + 4>);"
 
 [[case]]
@@ -2149,3 +2149,31 @@ source = "struct W<N> { b: U8 }\nstruct S<N> { w: W<3 * N - 2 * N - N + 4> }"
 [[case]]
 expect = "const-nat-out-of-range"
 source = "struct W<N> { b: U8 }\nstruct S<N> { w: W<N - N - 1> }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<N> { bits: List<Bool> }\nfn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: x.bits ++ y.bits } }\nfn comm<C, D>(x: Word<C>, y: Word<D>) -> Word<D + C> { concat(x, y) }\nfn seven(a: Word<3>, b: Word<2 + 2>) -> Word<7> { comm(a, b) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<N> { bits: List<Bool> }\nfn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> { new Word { bits: x.bits ++ y.bits } }\nfn bad<A, B>(y: Word<B>) -> Word<A + B> { concat(y, y) }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct Word<N> { bits: List<Bool> }\nfn bad<N>(w: Word<N>) -> Word<N - 1 + 1> { w }"
+
+[[case]]
+expect = "unknown-abi"
+source = "machine Host<S: Nope> { tapes { x: U8 } rule step() { x: a => a } }"
+
+[[case]]
+expect = "duplicate-type-param"
+source = "machine Dup<T, T> { tapes { x: U8 } rule step() { x: a => a } }"
+
+[[case]]
+expect = "duplicate-type-param"
+source = "abi Dup<T, T> { fn f(x: T) -> T; }"
+
+[[case]]
+expect = "duplicate-type-param"
+source = "transparent fn dup<T, T>(x: T) -> T { x }"

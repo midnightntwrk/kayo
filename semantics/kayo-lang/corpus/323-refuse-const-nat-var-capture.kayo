@@ -1,0 +1,10 @@
+// 323: Bug 1 — `concat(y, y)` at `Word<A + B>` must be refused without variable capture.
+pub struct Word<N> { bits: List<Bool> }
+
+fn concat<A, B>(x: Word<A>, y: Word<B>) -> Word<A + B> {
+    new Word { bits: x.bits ++ y.bits }
+}
+
+fn bad<A, B>(y: Word<B>) -> Word<A + B> {
+    concat(y, y)
+}

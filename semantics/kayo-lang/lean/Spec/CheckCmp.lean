@@ -77,24 +77,32 @@ end
 instance : KayoCmp MPat := ⟨__kayo_cmp_MPat⟩
 instance : BEq MPat := ⟨fun x y => __kayo_cmp_MPat x y == .eq⟩
 instance : KayoKeyOrd MPat := ⟨fun x y => __kayo_cmp_MPat x y == .lt⟩
+def __kayo_cmp_NatForm (x y : NatForm) : Ordering :=
+  match x with
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp NatForm := ⟨__kayo_cmp_NatForm⟩
+instance : BEq NatForm := ⟨fun x y => __kayo_cmp_NatForm x y == .eq⟩
+instance : KayoKeyOrd NatForm := ⟨fun x y => __kayo_cmp_NatForm x y == .lt⟩
 def __kayo_tag_SubValShape : SubValShape → Nat
   | .Plain => 0
-  | .Sub _ _ => 1
-  | .OptSub _ _ => 2
-  | .Tuple _ => 3
-  | .OptTuple _ => 4
-  | .MapOf _ => 5
-  | .PoolOf _ => 6
+  | .Absent => 1
+  | .Sub _ _ => 2
+  | .OptSub _ _ => 3
+  | .Tuple _ => 4
+  | .OptTuple _ => 5
+  | .MapOf _ => 6
+  | .PoolOf _ => 7
 mutual
 def __kayo_cmp_SubValShape (x y : SubValShape) : Ordering :=
   match x with
   | .Plain => match y with | .Plain => Ordering.eq | _ => compare 0 (__kayo_tag_SubValShape y)
-  | .Sub a0 a1 => match y with | .Sub b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_SubValShape y)
-  | .OptSub a0 a1 => match y with | .OptSub b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 2 (__kayo_tag_SubValShape y)
-  | .Tuple a0 => match y with | .Tuple b0 => (__kayo_cmp_SubValShape_nested0 a0 b0) | _ => compare 3 (__kayo_tag_SubValShape y)
-  | .OptTuple a0 => match y with | .OptTuple b0 => (__kayo_cmp_SubValShape_nested0 a0 b0) | _ => compare 4 (__kayo_tag_SubValShape y)
-  | .MapOf a0 => match y with | .MapOf b0 => (KayoCmp.kCmp a0 b0) | _ => compare 5 (__kayo_tag_SubValShape y)
-  | .PoolOf a0 => match y with | .PoolOf b0 => (KayoCmp.kCmp a0 b0) | _ => compare 6 (__kayo_tag_SubValShape y)
+  | .Absent => match y with | .Absent => Ordering.eq | _ => compare 1 (__kayo_tag_SubValShape y)
+  | .Sub a0 a1 => match y with | .Sub b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 2 (__kayo_tag_SubValShape y)
+  | .OptSub a0 a1 => match y with | .OptSub b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 3 (__kayo_tag_SubValShape y)
+  | .Tuple a0 => match y with | .Tuple b0 => (__kayo_cmp_SubValShape_nested0 a0 b0) | _ => compare 4 (__kayo_tag_SubValShape y)
+  | .OptTuple a0 => match y with | .OptTuple b0 => (__kayo_cmp_SubValShape_nested0 a0 b0) | _ => compare 5 (__kayo_tag_SubValShape y)
+  | .MapOf a0 => match y with | .MapOf b0 => (KayoCmp.kCmp a0 b0) | _ => compare 6 (__kayo_tag_SubValShape y)
+  | .PoolOf a0 => match y with | .PoolOf b0 => (KayoCmp.kCmp a0 b0) | _ => compare 7 (__kayo_tag_SubValShape y)
 termination_by structural x
 def __kayo_cmp_SubValShape_nested0 (x y : (List SubValShape)) : Ordering :=
   match x, y with

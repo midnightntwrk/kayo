@@ -63,10 +63,16 @@ termination_by structural x
 end
 instance : KayoCanon MPat := ⟨__kayo_canon_MPat⟩
 instance : Repr MPat where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_NatForm (x : NatForm) : String :=
+  match x with
+  | .mk a0 a1 => "struct(NatForm{" ++ String.intercalate ", " [("constant: " ++ (KayoCanon.kCanon a0)), ("terms: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon NatForm := ⟨__kayo_canon_NatForm⟩
+instance : Repr NatForm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual
 def __kayo_canon_SubValShape (x : SubValShape) : String :=
   match x with
   | .Plain => "ctor(SubValShape::Plain" ++ String.intercalate ", " [] ++ ")"
+  | .Absent => "ctor(SubValShape::Absent" ++ String.intercalate ", " [] ++ ")"
   | .Sub a0 a1 => "ctor(SubValShape::Sub(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .OptSub a0 a1 => "ctor(SubValShape::OptSub(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Tuple a0 => "ctor(SubValShape::Tuple(" ++ String.intercalate ", " [("list([" ++ String.intercalate ", " (__kayo_canon_SubValShape_nested0 a0) ++ "])" )] ++ "))"

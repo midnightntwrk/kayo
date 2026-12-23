@@ -1,11 +1,11 @@
-// 314: `+` and `-` associate to the left in const-`Nat` type arguments, so `5 - (2 + 1)` != `5 - 2 + 1`.
+// 314: `+` and `-` associate to the left in const-`Nat` type arguments, so `5 - 2 + 1` (4) != `2` (`5 - (2 + 1)`).
 pub struct Word<N> { bits: List<Bool> }
 
 abi RightSub<const W: Nat> {
-    rule load(w: Word<5 - W>);
+    rule load(w: Word<W>);
 }
 
-machine BadDiff : RightSub<2 + 1> {
+machine BadDiff : RightSub<5 - 2 + 1> {
     tapes { n: U8 }
-    rule load(w: Word<5 - 2 + 1>) { n: a => a }
+    rule load(w: Word<2>) { n: a => a }
 }

@@ -77,8 +77,12 @@ inductive MPat where
   | Wild : MPat
   | Ctor : String → (List MPat) → MPat
   | Rec : String → (List (String × MPat)) → MPat
+structure NatForm where
+  constant : Int
+  terms : (List (String × Int))
 inductive SubValShape where
   | Plain : SubValShape
+  | Absent : SubValShape
   | Sub : String → (List String) → SubValShape
   | OptSub : String → (List String) → SubValShape
   | Tuple : (List SubValShape) → SubValShape

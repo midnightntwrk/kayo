@@ -1,0 +1,5 @@
+// 325: Duplicate generic parameters on machine headers must be refused.
+machine Dup<T, T> {
+    tapes { n: U8 }
+    rule step() { n: a => a }
+}

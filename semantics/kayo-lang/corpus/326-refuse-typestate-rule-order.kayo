@@ -1,0 +1,26 @@
+// 326: Multi-tape submachine typestate must iterate to a least fixpoint regardless of rule order.
+machine Leaf {
+    states { S0, S1 }
+    tapes { x: U8 }
+    rule nop(): S0 -> S0 { x: a => a }
+    rule adv(): S0 -> S1 { x: a => a }
+}
+
+machine Host {
+    states { Init, Loop }
+    tapes {
+        t1: Leaf,
+        t2: Leaf,
+        t3: Leaf,
+        t4: Leaf,
+        t5: Leaf,
+        t6: Leaf,
+    }
+    rule use1(): Loop -> Loop { t1: a => a.nop() }
+    rule sh1(): Loop -> Loop { t1: _ => t2 }
+    rule sh2(): Loop -> Loop { t2: _ => t3 }
+    rule sh3(): Loop -> Loop { t3: _ => t4 }
+    rule sh4(): Loop -> Loop { t4: _ => t5 }
+    rule sh5(): Loop -> Loop { t5: _ => t6 }
+    rule go(): Init -> Loop { t6: a => a.adv() }
+}
