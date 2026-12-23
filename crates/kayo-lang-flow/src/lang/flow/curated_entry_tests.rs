@@ -85,8 +85,9 @@ impl Fixture {
     ) -> Run {
         let table = self.core.digest_table();
         let mut campaign = schemata::Campaign::prepare(&self.core, &self.loaded, edits, 2, entries);
+        let guide = CandidateGuide::new(&self.loaded, None);
         if hunt {
-            campaign.hunt(&self.core, &self.loaded, &self.baseline, edits, None);
+            campaign.hunt(&self.core, &self.loaded, &self.baseline, edits, &guide);
         }
         let cache = entries.map(|e| e.cache);
         let report = grade_curated(
@@ -97,7 +98,7 @@ impl Fixture {
             CompareLeg::CoreEval,
             false,
             Some(&table),
-            None,
+            &guide,
             cache,
             cache.map(|_| &self.toolchain),
             &campaign,
@@ -302,7 +303,8 @@ fn reused_mutants_keep_the_campaign_hunt_receipt() {
     };
     let mut cold = campaign();
     assert!(cold.needs_matrix_hunt(e.cache, e.toolchain, e.baseline_world1, e.corpus_digest));
-    cold.hunt(&fx.core, &fx.loaded, &fx.baseline, &edits, None);
+    let guide = CandidateGuide::new(&fx.loaded, None);
+    cold.hunt(&fx.core, &fx.loaded, &fx.baseline, &edits, &guide);
     let table = fx.core.digest_table();
     grade_curated(
         &fx.manifest,
@@ -312,7 +314,7 @@ fn reused_mutants_keep_the_campaign_hunt_receipt() {
         CompareLeg::CoreEval,
         false,
         Some(&table),
-        None,
+        &guide,
         Some(e.cache),
         Some(e.toolchain),
         &cold,

@@ -795,6 +795,27 @@ impl KayoFlowManifest {
         Ok(())
     }
 
+    /// IDs of the cases in the domain `name`: `"all"`, a corpus, or a `[domain.<name>]`.
+    ///
+    /// # Errors
+    /// Fails when no such domain is declared or its regex cannot be evaluated.
+    pub(crate) fn domain_cases(&self, name: &str) -> Result<BTreeSet<String>, String> {
+        let resolver = DomainResolver::new(
+            self.corpus.iter().map(|c| c.name.clone()).collect(),
+            &self.domain,
+            self.cases.iter().map(|c| c.id.clone()).collect(),
+        )?;
+        let cases: Vec<ExpandedCase<'_>> = self.cases.iter().map(ExpandedCase::from).collect();
+        let hits = resolver.select(&DomainExpr::Named(name.to_owned()), &cases)?;
+        Ok(self
+            .cases
+            .iter()
+            .zip(hits)
+            .filter(|(_, hit)| *hit)
+            .map(|(entry, _)| entry.id.clone())
+            .collect())
+    }
+
     fn check_budgets(&self) -> Result<(), String> {
         check_call_depth(self.budget.as_ref().and_then(|b| b.call_depth))
             .map_err(|e| format!("[budget]: {e}"))?;

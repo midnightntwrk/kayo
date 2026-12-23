@@ -1,4 +1,4 @@
-//! CLI implementation for `kayo hillclimb` (Lighthouse scorecard, `--next`, `--gate`, `--html`,
+//! CLI implementation for `kayo hillclimb` (Lighthouse scorecard, `--next`, `--prune`, `--gate`, `--html`,
 //! `--serve`) and `kayo review` (`REVIEW.toml` content-hashed sign-off ledger).
 
 use std::collections::BTreeMap;
@@ -16,7 +16,8 @@ use kayo_dsl::lang::audit::review::{
     revoke_entries, save_review_ledger, validate_case_id, waive_entry,
 };
 use kayo_dsl::lang::audit::{
-    AuditOptions, LegsSource, ObjectOptions, render_next_text, render_summary_text,
+    AuditOptions, LegsSource, ObjectOptions, render_next_text, render_prune_text,
+    render_summary_text,
     run_audit_with_objects,
 };
 use kayo_dsl::lang::compare::{CompareLeg, load_kayo_cases};
@@ -86,6 +87,10 @@ pub struct AuditCmdParams<'a> {
     pub next: bool,
     /// Maximum gaps displayed by `--next`.
     pub next_limit: usize,
+    /// Emit the corpus-pruning report (`--prune`).
+    pub prune: bool,
+    /// Domain of the corpus-pruning report; implies `prune`.
+    pub prune_domain: Option<&'a str>,
     /// Fail on soundness violations or unmet gate requirements.
     pub gate: bool,
     /// Skip surface AST + Core-IR mutation testing.
@@ -170,6 +175,8 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         next_limit: p.next_limit,
         gate: p.gate,
         paranoid: p.paranoid,
+        prune: p.prune,
+        prune_domain: p.prune_domain.map(str::to_owned),
     };
 
     let object_legs = match p.object_legs {
@@ -216,7 +223,13 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
     } else {
         report.soundness_ok
     };
-    let rendered = if p.json_output {
+    let rendered = if let Some(prune) = &report.prune {
+        if p.json_output {
+            serde_json::to_string_pretty(prune)?
+        } else {
+            render_prune_text(prune)
+        }
+    } else if p.json_output {
         serde_json::to_string_pretty(&report)?
     } else if p.next {
         render_next_text(&report, p.next_limit)

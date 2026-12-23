@@ -2180,6 +2180,7 @@ fn corpus_minimization_set_cover_unique_witnesses_and_property_protection() {
         &props,
         &static_refusals,
         &BTreeMap::new(),
+        &BTreeMap::new(),
     );
 
     assert_eq!(cm.total_holding_cases, 6);
@@ -3184,6 +3185,7 @@ test c_tf { guarded(1, 0) }
         &[],
         &BTreeMap::new(),
         &BTreeMap::new(),
+        &BTreeMap::new(),
     );
     assert!(
         min.zero_marginal_cases.is_empty(),
@@ -4129,6 +4131,7 @@ grammar G: Lex <-> Root {
         &props,
         &BTreeMap::new(),
         &BTreeMap::new(),
+        &BTreeMap::new(),
     );
     assert!(
         min.zero_marginal_cases.is_empty() && min.minimal_spanning_cases.len() == 4,
@@ -4767,6 +4770,7 @@ law other_m_law: forall x: Int . { x == x };
         &mix_obls,
         &[],
         &BTreeMap::from([("E1".to_owned(), vec!["r1".to_owned()])]),
+        &BTreeMap::new(),
         &BTreeMap::new(),
     );
     assert!(

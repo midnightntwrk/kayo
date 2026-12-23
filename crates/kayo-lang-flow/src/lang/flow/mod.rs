@@ -1649,8 +1649,9 @@ pub fn run_kayo_flow_mutations_cached(
         manifest.worker_jobs().unwrap_or(1),
         entries,
     );
+    let guide = CandidateGuide::new(loaded, case_dep_sets);
     if !full && mut_leg == CompareLeg::CoreEval {
-        campaign.hunt(base, loaded, baseline, mutations, case_dep_sets);
+        campaign.hunt(base, loaded, baseline, mutations, &guide);
     }
     let mut report = grade_curated(
         manifest,
@@ -1660,7 +1661,7 @@ pub fn run_kayo_flow_mutations_cached(
         mut_leg,
         full,
         base_table,
-        case_dep_sets,
+        &guide,
         cache,
         toolchain,
         &campaign,
@@ -1681,7 +1682,7 @@ pub(crate) fn grade_curated(
     mut_leg: CompareLeg,
     full: bool,
     base_table: Option<&CoreDigestTable>,
-    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    guide: &CandidateGuide<'_>,
     cache: Option<&dyn ArtifactCache>,
     toolchain: Option<&ToolchainId>,
     campaign: &schemata::Campaign<'_>,
@@ -1722,7 +1723,7 @@ pub(crate) fn grade_curated(
                 mut_leg,
                 full,
                 base_table,
-                case_dep_sets,
+                guide,
                 cache,
                 toolchain,
                 &patched_core,
@@ -1788,12 +1789,60 @@ fn kills_on(baseline: &KayoFlowCaseReport, leg: CompareLeg) -> bool {
         )
 }
 
+/// Case selection and ordering of a mutation hunt.
+///
+/// `deps` restricts candidates to the cone of the mutant.
+/// `spanning` only orders them, so it never changes which mutants are killed.
+pub(crate) struct CandidateGuide<'a> {
+    deps: Option<&'a BTreeMap<String, CaseDepSet>>,
+    spanning: std::collections::BTreeSet<&'a str>,
+}
+
+impl<'a> CandidateGuide<'a> {
+    /// Derives the spanning set from the declarations that each mutation-grading case executed.
+    pub(crate) fn new(
+        loaded: &LoadedFlowSpec,
+        deps: Option<&'a BTreeMap<String, CaseDepSet>>,
+    ) -> Self {
+        let grading: std::collections::BTreeSet<&str> = loaded
+            .vectors
+            .iter()
+            .filter(|(entry, _)| entry.grades_mutants())
+            .flat_map(|(_, vs)| vs)
+            .map(|v| v.id.as_str())
+            .collect();
+        let mut keys: BTreeMap<&DeclKey, usize> = BTreeMap::new();
+        let (ids, footprints): (Vec<&str>, Vec<Vec<usize>>) = deps
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| grading.contains(id.as_str()))
+            .map(|(id, set)| {
+                let footprint = set
+                    .semantic_deps
+                    .keys()
+                    .map(|key| {
+                        let next = keys.len();
+                        *keys.entry(key).or_insert(next)
+                    })
+                    .collect();
+                (id.as_str(), footprint)
+            })
+            .unzip();
+        let picks =
+            crate::lang::audit::patterns::greedy_set_cover(&footprints, &[], keys.len());
+        Self {
+            deps,
+            spanning: picks.into_iter().map(|i| ids[i]).collect(),
+        }
+    }
+}
+
 fn curated_candidates(
     m: &KayoFlowMutationInput,
     loaded: &LoadedFlowSpec,
     baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
     mut_leg: CompareLeg,
-    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    guide: &CandidateGuide<'_>,
     fingerprint: &MutantFingerprint,
 ) -> Vec<(usize, usize, usize)> {
     // Deterministic candidate ordering: never sort by wall-clock `wall_ms` so killer
@@ -1822,13 +1871,14 @@ fn curated_candidates(
             // Conic mutation filter: skip cases provably outside the mutant's reverse
             // dependency cone when `CaseDepSet`s are available on `CoreEval`.
             if mut_leg == CompareLeg::CoreEval
-                && let Some(dep_set) = case_dep_sets.and_then(|deps| deps.get(&v.id))
+                && let Some(dep_set) = guide.deps.and_then(|deps| deps.get(&v.id))
                 && !dep_set.is_affected_by_fingerprint(fingerprint)
             {
                 continue;
             }
             let affinity = mutation_priority(m, entry, v);
-            candidates.push((affinity * 2 + prio, vi, si));
+            let redundant = usize::from(!guide.spanning.contains(v.id.as_str()));
+            candidates.push(((affinity * 2 + prio) * 2 + redundant, vi, si));
         }
     }
     candidates.sort_unstable();
@@ -2329,7 +2379,7 @@ fn eval_single_mutation(
     mut_leg: CompareLeg,
     full: bool,
     base_table: Option<&CoreDigestTable>,
-    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    guide: &CandidateGuide<'_>,
     cache: Option<&dyn ArtifactCache>,
     toolchain: Option<&ToolchainId>,
     patched_core: &CoreProgram,
@@ -2424,7 +2474,7 @@ fn eval_single_mutation(
         loaded,
         baseline_by_id,
         mut_leg,
-        case_dep_sets,
+        guide,
         fingerprint,
     );
     if let Some((si, vi)) = suggested
@@ -3908,13 +3958,8 @@ pub fn run_spec_ast_mutations_against_flow_with_coverage(
 ) -> MutationKillReport {
     let mut campaign = schemata::Campaign::prepare(base_core, loaded, &[], 1, None);
     campaign.add_auto(loaded, cap);
-    campaign.hunt(
-        base_core,
-        loaded,
-        baseline,
-        &[],
-        spec_cov.map(|c| &c.case_dep_sets),
-    );
+    let guide = CandidateGuide::new(loaded, spec_cov.map(|c| &c.case_dep_sets));
+    campaign.hunt(base_core, loaded, baseline, &[], &guide);
     grade_auto(loaded, baseline, spec_cov, &campaign, None)
 }
 
