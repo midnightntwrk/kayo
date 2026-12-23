@@ -47,11 +47,9 @@ kayo-symbolic = { workspace = true }
 kayo-verify-kore = { workspace = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

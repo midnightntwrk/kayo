@@ -1,9 +1,12 @@
 //! `kayo revoke`: permanently revoke a v2 certificate or verdict.
 //!
 //! The revocation is written to `<crdt-dir>/revocations/<blake3>.toml` and appended to the
-//! transparency log (after merging the CRDT directory into it) under the same exclusive lock as
-//! `kayo sign-off`, so a later sign-off of the certificate, or of any certificate of a revoked
-//! verdict, fails closed even if the CRDT file is deleted.
+//! transparency log (after merging the CRDT directory's revocations into it; unsigned
+//! `signoffs/*.toml` files are never merged) under the same exclusive lock as `kayo sign-off`.
+//! The log is opened anchored to `<crdt-dir>/checkpoint.toml` when it exists, and the checkpoint
+//! is then advanced to the new log head, so a later sign-off of the certificate, or of any
+//! certificate of a revoked verdict, fails closed even if the CRDT file is deleted or `--log`
+//! names a fresh log.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -17,7 +20,7 @@ use kayo_cas_core::v2::{
 use serde::Serialize;
 
 use crate::CliError;
-use crate::tlog_cmd::{WriteLock, checkpoint_pin, log_err, log_path, open_log};
+use crate::tlog_cmd::{WriteLock, advance_checkpoint, log_err, log_path, log_pins, open_log};
 
 /// What a digest names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -141,10 +144,11 @@ pub fn build(args: &RevokeArgs) -> Result<RevokeReport, CliError> {
     let superseded_by = args.superseded_by.as_deref().map(parse_digest).transpose()?;
     let path = log_path(&args.crdt_dir, args.log.as_deref());
     let _lock = WriteLock::acquire(&path)?;
-    let log = open_log(&path, None)?;
+    let log = open_log(&path, &log_pins(&args.crdt_dir, None)?)?;
     let snapshot = read_crdt_dir(&args.crdt_dir)
         .map_err(|e| CliError::PolicyViolation(format!("CRDT directory: {e}")))?;
-    log.merge_crdt(&snapshot).map_err(|e| log_err(&e))?;
+    log.merge_revocations_crdt(&snapshot)
+        .map_err(|e| log_err(&e))?;
     let mut revoked = Vec::new();
     for scope in scopes(&log, digest, args.scope)? {
         let record = RevocationRecord {
@@ -172,7 +176,7 @@ pub fn build(args: &RevokeArgs) -> Result<RevokeReport, CliError> {
     Ok(RevokeReport {
         schema: "kayo-v2-revoke",
         revoked,
-        checkpoint: checkpoint_pin(&log)?,
+        checkpoint: advance_checkpoint(&args.crdt_dir, &log)?,
     })
 }
 

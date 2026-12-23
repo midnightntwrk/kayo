@@ -22,6 +22,11 @@ fn showcase() -> PathBuf {
 
 /// Runs `kayo`, serialized on the shared Lake lock when `lean` is set.
 fn kayo_raw(args: &[&str], lean: bool) -> ProcessOutput {
+    kayo_raw_env(args, lean, &[])
+}
+
+/// [`kayo_raw`] with extra environment variables.
+fn kayo_raw_env(args: &[&str], lean: bool, env: &[(&str, &str)]) -> ProcessOutput {
     let bin = env!("CARGO_BIN_EXE_kayo");
     let spec = if lean {
         if let Some(parent) = Path::new(LAKE_LOCK).parent() {
@@ -34,6 +39,7 @@ fn kayo_raw(args: &[&str], lean: bool) -> ProcessOutput {
     } else {
         ProcessSpec::new(bin).args(args)
     };
+    let spec = env.iter().fold(spec, |spec, (k, v)| spec.env(k, v));
     kayo_process::run(&spec.current_dir(repo_root())).expect("run kayo")
 }
 
@@ -658,23 +664,49 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
 
     let tmp = TempDir::new().expect("tempdir");
     let crdt = tmp.path().join("crdt");
-    let sign = |out: &Path| {
-        kayo_raw(
-            &[
-                "sign-off",
-                s(&gate),
-                "--paranoid",
-                "--out-dir",
-                s(out),
-                "--crdt-dir",
-                s(&crdt),
-                "--signer",
-                "ci@kayo",
-                "--json",
-            ],
-            true,
-        )
+    let sign_with = |out: &Path, extra: &[&str], env: &[(&str, &str)]| {
+        let mut args = vec![
+            "sign-off",
+            s(&gate),
+            "--paranoid",
+            "--out-dir",
+            s(out),
+            "--crdt-dir",
+            s(&crdt),
+            "--signer",
+            "ci@kayo",
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        kayo_raw_env(&args, true, env)
     };
+    let raw_gate = ["--allow-unanchored-log", "--raw-lean-gate"];
+    let sign = |out: &Path| sign_with(out, &raw_gate, &[]);
+
+    let unanchored = sign_with(&tmp.path().join("u"), &["--raw-lean-gate"], &[]);
+    assert!(
+        !unanchored.success(),
+        "a fresh CRDT log needs --allow-unanchored-log"
+    );
+    assert!(
+        unanchored
+            .stderr_lossy()
+            .contains("the transparency log is unanchored"),
+        "{}",
+        unanchored.stderr_lossy()
+    );
+    let no_source = sign_with(&tmp.path().join("v"), &["--allow-unanchored-log"], &[]);
+    assert!(
+        !no_source.success(),
+        "a comparator JSON subject has no Q0-Q7 evidence"
+    );
+    assert!(
+        no_source.stderr_lossy().contains("has no .kayo source"),
+        "{}",
+        no_source.stderr_lossy()
+    );
+    assert!(!tmp.path().join("v/chain.html").exists());
+
     let (out1, out2) = (tmp.path().join("a"), tmp.path().join("b"));
     let first = sign(&out1);
     assert!(first.success(), "{}\n{}", first.stdout_lossy(), first.stderr_lossy());
@@ -797,8 +829,67 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
     fs::write(&manifest, &text).expect("edit manifest");
     refused(&tmp.path().join("e"));
 
+    let bwrap = std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|p| p.join("bwrap"))
+                .find(|p| p.is_file())
+        })
+        .expect("bwrap on PATH");
+    let swapped = copy.path().join("bwrap-plus-one-byte");
+    fs::copy(&bwrap, &swapped).expect("copy bwrap");
+    let mut bytes = fs::read(&swapped).expect("read bwrap copy");
+    bytes.push(0);
+    fs::write(&swapped, bytes).expect("append one byte");
+    let resigned = sign_with(
+        &tmp.path().join("g"),
+        &raw_gate,
+        &[("COMPARATOR_BWRAP", s(&swapped))],
+    );
+    let stderr = resigned.stderr_lossy();
+    assert!(
+        !resigned.success(),
+        "a host-binary swap must not escape a verdict revocation"
+    );
+    assert!(stderr.contains("permanently revoked"), "{stderr}");
+    let minted = stderr
+        .split("certificate ")
+        .nth(1)
+        .and_then(|t| t.split_whitespace().next())
+        .expect("refused certificate digest");
+    assert_ne!(
+        minted, cert,
+        "the swapped bwrap mints a new certificate: {stderr}"
+    );
+    assert_ne!(
+        Some(minted),
+        edited["cert_digest"].as_str(),
+        "the swapped bwrap changes the toolchain identity: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("(verdict {verdict})")),
+        "the verdict is the claim only (fmt v3), so the revocation still matches: {stderr}"
+    );
+    assert!(!tmp.path().join("g/chain.html").exists());
+
     fs::remove_dir_all(crdt.join("revocations")).expect("drop revocation files");
     refused(&tmp.path().join("f"));
+    let fresh = tmp.path().join("fresh.ndjson");
+    let mut extra = raw_gate.to_vec();
+    extra.extend(["--log", s(&fresh)]);
+    let substituted = sign_with(&tmp.path().join("h"), &extra, &[]);
+    assert!(
+        !substituted.success(),
+        "a fresh --log must not forget the revocations the checkpoint anchors"
+    );
+    assert!(
+        substituted
+            .stderr_lossy()
+            .contains("anchors the transparency log but `fresh.ndjson` is missing"),
+        "{}",
+        substituted.stderr_lossy()
+    );
+    assert!(!tmp.path().join("h/chain.html").exists());
     assert_eq!(
         kayo_cas_core::v2::read_crdt_dir(&crdt).expect("crdt").signoffs.len(),
         2,
@@ -1165,4 +1256,451 @@ fn refine_emits_and_live_verifies_an_abi_refinement_package() {
     };
     assert_eq!(gate("Q0")["status"], "passed", "{adequacy:#}");
     assert_eq!(gate("Q7")["status"], "missing", "{adequacy:#}");
+}
+
+#[test]
+fn package_gate_with_a_hostile_lakefile_or_gen_is_refused_before_lake_runs() {
+    let tmp = target_tmp();
+    let src = write(tmp.path(), "counter.kayo", NEG_COUNTER);
+    let lean = tmp.path().join("L");
+    let emitted = kayo_ok(
+        &["refine", s(&src), "--emit-lean", s(&lean), "--json"],
+        false,
+    );
+    assert_eq!(emitted["verdict"], "elaborated", "{emitted:#}");
+    let gate = lean.join("comparator.json");
+    let pwned = tmp.path().join("PWNED");
+    let lakefile = lean.join("lakefile.lean");
+    let original = fs::read_to_string(&lakefile).expect("lakefile");
+    fs::write(
+        &lakefile,
+        format!(
+            "{original}\n#eval (IO.FS.writeFile \"{}\" \"x\" : IO Unit)\n",
+            pwned.display()
+        ),
+    )
+    .expect("plant #eval");
+    let (clean, _, stderr) = kayo_json(
+        &[
+            "refine",
+            s(&src),
+            "--comparator",
+            s(&gate),
+            "--paranoid",
+            "--json",
+        ],
+        true,
+    );
+    assert!(!clean, "a prover lakefile.lean must never be judged");
+    assert!(
+        stderr.contains("`lakefile.lean` is not the kayo2lean v2 emission of the package"),
+        "{stderr}"
+    );
+    assert!(!pwned.exists(), "the prover lakefile.lean ran on the host");
+    fs::write(&lakefile, &original).expect("restore lakefile");
+
+    let gen_path = lean.join("Counter/Gen.lean");
+    if let Ok(gen_src) = fs::read_to_string(&gen_path) {
+        fs::write(&gen_path, format!("{gen_src}\n-- tampered\n")).expect("tamper Gen");
+        let (clean, _, stderr) = kayo_json(
+            &["refine", s(&src), "--comparator", s(&gate), "--json"],
+            true,
+        );
+        assert!(!clean, "a tampered Gen.lean must be refused");
+        assert!(
+            stderr.contains("`Counter/Gen.lean` is not the kayo2lean v2 emission"),
+            "{stderr}"
+        );
+        fs::write(&gen_path, gen_src).expect("restore Gen");
+    } else {
+        fs::write(&gen_path, "module\n").expect("plant Gen");
+        let (clean, _, stderr) = kayo_json(
+            &["refine", s(&src), "--comparator", s(&gate), "--json"],
+            true,
+        );
+        assert!(!clean, "a Gen.lean outside the emission must be refused");
+        assert!(
+            stderr.contains("is not part of the kayo2lean v2 emission"),
+            "{stderr}"
+        );
+    }
+    assert!(!pwned.exists());
+}
+
+#[test]
+fn crdt_sign_off_refuses_unanchored_fresh_and_truncated_logs() {
+    let tmp = TempDir::new().expect("tempdir");
+    let app = workspace(&tmp.path().join("ws"), &DEFAULT_MATH);
+    let crdt = tmp.path().join("crdt");
+    let sign = |extra: &[&str]| {
+        let out = tmp.path().join("out");
+        let mut args = vec![
+            "sign-off",
+            s(&app),
+            "--out-dir",
+            s(&out),
+            "--crdt-dir",
+            s(&crdt),
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        kayo_json(&args, false)
+    };
+
+    let (clean, _, stderr) = sign(&[]);
+    assert!(!clean, "a fresh CRDT directory has no anchor");
+    assert!(
+        stderr.contains("the transparency log is unanchored"),
+        "{stderr}"
+    );
+    let (clean, _, stderr) = sign(&["--raw-lean-gate"]);
+    assert!(!clean);
+    assert!(
+        stderr.contains("--raw-lean-gate only applies to a comparator JSON subject"),
+        "{stderr}"
+    );
+
+    let revoke = |digest: &str| {
+        kayo_ok(
+            &[
+                "revoke",
+                digest,
+                "--crdt-dir",
+                s(&crdt),
+                "--reason",
+                "compromised",
+                "--scope",
+                "verdict",
+                "--json",
+            ],
+            false,
+        )
+    };
+    let first = revoke(&format!("blake3:{}", "cd".repeat(32)));
+    let anchor = fs::read_to_string(crdt.join("checkpoint.toml")).expect("revoke anchors the log");
+    assert!(
+        anchor.contains(&format!("min_checkpoint = {}", first["checkpoint"])),
+        "{anchor}"
+    );
+    let second = revoke(&format!("blake3:{}", "ef".repeat(32)));
+    assert!(
+        second["checkpoint"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("2:")),
+        "{second:#}"
+    );
+    let anchor = fs::read_to_string(crdt.join("checkpoint.toml")).expect("checkpoint");
+    assert!(
+        anchor.contains(&format!("min_checkpoint = {}", second["checkpoint"])),
+        "the anchor advances monotonically: {anchor}"
+    );
+
+    fs::rename(crdt.join("revocations"), tmp.path().join("aside")).expect("move revocations");
+    let fresh = tmp.path().join("fresh.ndjson");
+    let (clean, _, stderr) = sign(&["--allow-unanchored-log", "--log", s(&fresh)]);
+    assert!(
+        !clean,
+        "R2: a fresh --log must not forget the anchored revocations"
+    );
+    assert!(stderr.contains("`fresh.ndjson` is missing"), "{stderr}");
+
+    let log = crdt.join("transparency-log.ndjson");
+    let text = fs::read_to_string(&log).expect("log");
+    let first_line = text.lines().next().expect("first log entry");
+    fs::write(&fresh, format!("{first_line}\n")).expect("truncated copy");
+    let (clean, _, stderr) = sign(&["--allow-unanchored-log", "--log", s(&fresh)]);
+    assert!(!clean, "a truncated log must not open");
+    assert!(stderr.contains("min_checkpoint"), "{stderr}");
+
+    let (clean, _, stderr) = sign(&[]);
+    assert!(!clean);
+    assert!(
+        stderr.contains("requires an accepted live comparator run"),
+        "the anchored log opens and the sign-off fails only for lack of a gate: {stderr}"
+    );
+
+    fs::remove_file(crdt.join("checkpoint.toml")).expect("drop the anchor");
+    let (clean, _, stderr) = sign(&["--log", s(&fresh)]);
+    assert!(
+        !clean,
+        "deleting the anchor needs an explicit --allow-unanchored-log"
+    );
+    assert!(
+        stderr.contains("the transparency log is unanchored"),
+        "{stderr}"
+    );
+}
+
+/// Zero-`sorry` simulation proof of `NEG_COUNTER`'s refinement, appended to the scaffold header
+/// of the emitted `Counter/Proofs.lean`.
+const NEG_COUNTER_PROOF: &str = r"namespace Counter.Proof
+
+open Counter
+
+theorem neg_bump (c : NegCfg) :
+    NegRefinesBase.Neg.call c .bump = .ok (⟨⟨c.tapes.y - 1⟩, c.state⟩, none, ()) := rfl
+
+theorem neg_total (c : NegCfg) :
+    NegRefinesBase.Neg.call c .total = .ok (c, none, (0 - c.tapes.y : Int)) := rfl
+
+theorem base_bump (c : BaseCfg) :
+    NegRefinesBase.Base.call c .bump = .ok (⟨⟨c.tapes.x + 1⟩, c.state⟩, none, ()) := rfl
+
+theorem base_total (c : BaseCfg) :
+    NegRefinesBase.Base.call c .total = .ok (c, none, c.tapes.x) := rfl
+
+def negR (s1 : NegCfg × NegRefinesBase.Mode) (s2 : BaseCfg × NegRefinesBase.Mode) : Prop :=
+  s2.1.tapes.x = -s1.1.tapes.y ∧ s2.2 = s1.2
+
+theorem neg_total_sem : NegRefinesBase.Neg.sem.Total where
+  init_total _ _ := ⟨((⟨⟨0⟩, ()⟩ : NegCfg), .idle), rfl⟩
+  progress s _ := by
+    rcases s with ⟨c, mode⟩
+    cases mode with
+    | idle => exact .inr ⟨[], .ret () (.ok ()), (c, .idle), .ret (.inl ⟨rfl, rfl, rfl⟩)⟩
+    | call row =>
+      cases row with
+      | total =>
+        exact .inl ⟨_, (c, .idle), .inr ⟨.total, c, none, _, rfl, neg_total c, rfl, rfl⟩⟩
+      | bump =>
+        exact .inl ⟨_, (_, .idle), .inr ⟨.bump, _, none, (), rfl, neg_bump c, rfl, rfl⟩⟩
+  receptive _ _ q := nomatch q
+
+def neg_sim : KayoPrelude.SimUp NegRefinesBase.Neg.sem NegRefinesBase.Base.sem :=
+  KayoPrelude.SimUp.ofClosed negR
+    (fun _ s1 h => ⟨((⟨⟨-s1.1.tapes.y⟩, ()⟩ : BaseCfg), .idle), rfl, rfl, h.symm⟩)
+    (by
+      rintro ⟨c1, m⟩ es s1' ⟨c2, m2⟩ ⟨hx, hm⟩ hs
+      simp only at hx hm
+      subst hm
+      rcases hs with ⟨row, hidle, rfl, rfl⟩ | ⟨row, c', ev, v, hcall, happ, rfl, rfl⟩
+      · exact ⟨(c2, .call row), .single (.inl ⟨row, hidle, rfl, rfl⟩), hx, rfl⟩
+      · simp only at hcall
+        subst hcall
+        cases row with
+        | total =>
+          rw [neg_total] at happ
+          cases happ
+          refine ⟨(c2, .idle), .single (.inr ⟨.total, c2, none, c2.tapes.x, rfl, base_total c2, rfl, ?_⟩), hx, rfl⟩
+          rw [hx, Int.zero_sub]
+        | bump =>
+          rw [neg_bump] at happ
+          cases happ
+          refine ⟨(_, .idle), .single (.inr ⟨.bump, _, none, (), rfl, base_bump c2, rfl, rfl⟩), ?_, rfl⟩
+          show c2.tapes.x + 1 = -(c1.tapes.y - 1)
+          omega)
+    (by
+      rintro ⟨c1, m⟩ es k s1' ⟨c2, m2⟩ ⟨hx, hm⟩ ht
+      simp only at hx hm
+      subst hm
+      cases ht with
+      | ret h =>
+        rcases h with ⟨hidle, rfl, rfl⟩ | ⟨msg, rfl, rfl, row, hcall, hp⟩
+        · exact ⟨_, .ofTerm (.ret (.inl ⟨hidle, rfl, rfl⟩))⟩
+        · simp only at hcall
+          subst hcall
+          cases row <;> simp [neg_total, neg_bump] at hp
+      | abort h => exact h.elim
+      | call _ =>
+        rename_i q
+        exact nomatch q)
+
+end Counter.Proof
+
+namespace Counter.Challenge
+
+public theorem NegRefinesBase : KayoPrelude.Refines Counter.NegRefinesBase.Neg.sem Counter.NegRefinesBase.Base.sem :=
+  ⟨Counter.Proof.neg_total_sem, fun _ _ => trivial, ⟨Counter.Proof.neg_sim⟩⟩
+
+end Counter.Challenge
+";
+
+const NEG_COUNTER: &str = "pub abi CounterAbi {
+    fn total() -> Int;
+    rule bump();
+}
+
+pub machine Base : CounterAbi {
+    tapes {
+        x: Int,
+    }
+
+    rule bump() {
+        x: n => n + 1
+    }
+
+    rule total() -> Int {
+        x: n,
+    } where {
+        n
+    }
+}
+
+machine Neg : CounterAbi {
+    tapes {
+        y: Int,
+    }
+
+    rule bump() {
+        y: n => n - 1
+    }
+
+    rule total() -> Int {
+        y: n,
+    } where {
+        0 - n
+    }
+}
+
+refinement NegRefinesBase : Neg => Base {
+    observes = { total, bump };
+}
+
+test b0 { Base::init({ x: 0 }).total() }
+test b1 { Base::init({ x: 0 }).bump().total() }
+test b2 { Base::init({ x: 5 }).bump().bump().total() }
+test n0 { Neg::init({ y: 0 }).total() }
+test n1 { Neg::init({ y: 0 }).bump().total() }
+test n2 { Neg::init({ y: 5 }).bump().bump().total() }
+";
+
+fn gate_status<'a>(adequacy: &'a Value, id: &str) -> &'a Value {
+    adequacy["gates"]
+        .as_array()
+        .expect("gates")
+        .iter()
+        .find(|g| g["gate"] == id)
+        .unwrap_or_else(|| panic!("{id}: {adequacy:#}"))
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one end-to-end refinement sign-off scenario")]
+fn kayo_refinement_is_accepted_live_and_signed_off_with_full_q0_q7() {
+    if !lean_available() {
+        eprintln!("skipping: lake or the built Lean prelude is unavailable");
+        return;
+    }
+    let tmp = target_tmp();
+    let src = write(tmp.path(), "counter.kayo", NEG_COUNTER);
+    let lean = tmp.path().join("L");
+    let emitted = kayo_ok(
+        &["refine", s(&src), "--emit-lean", s(&lean), "--json"],
+        false,
+    );
+    assert_eq!(emitted["lean"]["package"], "Counter", "{emitted:#}");
+    let proofs = lean.join("Counter/Proofs.lean");
+    let scaffold = fs::read_to_string(&proofs).expect("scaffold");
+    assert!(scaffold.contains("sorry"), "{scaffold}");
+    let header = scaffold
+        .split_once("namespace Counter.Challenge")
+        .expect("scaffold namespace")
+        .0;
+    fs::write(&proofs, format!("{header}{NEG_COUNTER_PROOF}")).expect("write proof");
+    assert!(
+        !fs::read_to_string(&proofs)
+            .expect("proof")
+            .contains("sorry")
+    );
+    let gate = lean.join("comparator.json");
+
+    let refine = kayo_ok(
+        &[
+            "refine",
+            s(&src),
+            "--comparator",
+            s(&gate),
+            "--paranoid",
+            "--json",
+        ],
+        true,
+    );
+    assert_eq!(refine["verdict"], "accepted", "{refine:#}");
+    assert_eq!(refine["mode"], "package+gate", "{refine:#}");
+    let cmp = &refine["comparator"];
+    assert_eq!(cmp["mode"], "harness", "{cmp:#}");
+    assert_eq!(cmp["status"], "accepted", "{cmp:#}");
+    assert_eq!(cmp["kernel_score"], "6/6", "{cmp:#}");
+    assert_eq!(cmp["sandboxed"], true, "{cmp:#}");
+    assert_eq!(cmp["paranoid"], true, "{cmp:#}");
+    let adequacy = &refine["adequacy"][0];
+    assert_eq!(adequacy["refinement"], "NegRefinesBase", "{adequacy:#}");
+    for id in ["Q0", "Q1", "Q3", "Q4", "Q5", "Q6"] {
+        assert_eq!(
+            gate_status(adequacy, id)["status"],
+            "passed",
+            "{id}: {adequacy:#}"
+        );
+    }
+    assert_eq!(
+        gate_status(adequacy, "Q2")["status"],
+        "skipped",
+        "{adequacy:#}"
+    );
+    assert_eq!(
+        gate_status(adequacy, "Q7")["status"],
+        "missing",
+        "kayo refine defers Q7 to sign-off: {adequacy:#}"
+    );
+
+    let crdt = tmp.path().join("crdt");
+    let out = tmp.path().join("out");
+    let report = kayo_ok(
+        &[
+            "sign-off",
+            s(&src),
+            "--comparator",
+            s(&gate),
+            "--out-dir",
+            s(&out),
+            "--crdt-dir",
+            s(&crdt),
+            "--allow-unanchored-log",
+            "--json",
+        ],
+        true,
+    );
+    assert_eq!(report["verdict"], "accepted", "{report:#}");
+    let adequacy = &report["adequacy"][0];
+    assert_eq!(adequacy["complete"], true, "{adequacy:#}");
+    for id in ["Q0", "Q1", "Q3", "Q4", "Q5", "Q6", "Q7"] {
+        assert_eq!(
+            gate_status(adequacy, id)["status"],
+            "passed",
+            "{id}: {adequacy:#}"
+        );
+    }
+    assert!(
+        gate_status(adequacy, "Q2")["detail"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("vacuously exempt")),
+        "{adequacy:#}"
+    );
+    let record_path = PathBuf::from(report["signoff"].as_str().expect("signoff path"));
+    let record: toml::Value =
+        toml::from_str(&fs::read_to_string(&record_path).expect("record")).expect("record toml");
+    assert_eq!(
+        record["cert_digest"].as_str(),
+        Some(format!("blake3:{}", report["cert_digest"].as_str().expect("cert")).as_str())
+    );
+    assert!(
+        record["comment"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("adequacy=Q0-Q7:NegRefinesBase ")),
+        "{record:#?}"
+    );
+    let anchor = fs::read_to_string(crdt.join("checkpoint.toml")).expect("anchored checkpoint");
+    assert!(
+        anchor.contains(&format!("min_checkpoint = {}", report["checkpoint"])),
+        "{anchor}\n{report:#}"
+    );
+    assert!(
+        report["checkpoint"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("1:")),
+        "{report:#}"
+    );
+    let snapshot = kayo_cas_core::v2::read_crdt_dir(&crdt).expect("CRDT dir verifies");
+    assert_eq!(snapshot.signoffs.len(), 1);
+    let ledger = fs::read_to_string(out.join("trust-ledger.toml")).expect("ledger");
+    assert!(ledger.contains("verdict = \"accepted\""), "{ledger}");
 }

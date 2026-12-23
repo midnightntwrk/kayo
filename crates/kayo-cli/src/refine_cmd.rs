@@ -21,7 +21,7 @@ use kayo_dsl::lang::slice::SliceProfile;
 use serde::Serialize;
 
 use crate::CliError;
-use crate::adequacy_cmd::{AdequacyView, run_adequacy};
+use crate::adequacy_cmd::{AdequacyView, Q7Source, harness_q7, run_adequacy};
 use crate::chain_html::ChainGraph;
 use crate::comparator_gate::{
     ComparatorRun, RECEIPT_STATUS, SixView, read_v2_manifest, run_gate, sandbox_problem,
@@ -108,9 +108,13 @@ pub struct TiedObligation {
     pub theorem: String,
 }
 
-/// Proof that a comparator gate is the `kayo2lean v2` emission of the package: its frozen
-/// `kayo-v2.toml`, `comparator.json`, `lean-toolchain`, `Spec`, `Impl`, and `Challenge` are
-/// byte-identical to a fresh emission of the package's Lean slice.
+/// Proof that a comparator gate is the `kayo2lean v2` emission of the package: every file of a
+/// fresh emission of the package's Lean slice except the prover-owned `Pkg/Proofs.lean`
+/// (`lean-toolchain`, `lakefile.lean`, `kayo-v2.toml`, `comparator.json`, `Spec`, `Impl`,
+/// `Challenge`, and `Gen` when emitted) is byte-identical in the gate directory, and the gate has
+/// no `Gen.lean` the emission lacks. The trusted harness never reads the gate's `lakefile.lean`,
+/// `lake-manifest.json`, `Gen.lean`, or `.lake`; it regenerates its Lake configuration in
+/// staging.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageTie {
     /// Lean package root.
@@ -119,6 +123,8 @@ pub struct PackageTie {
     pub obligations: Vec<TiedObligation>,
     /// `kayo2lean v2` premise key (`name` or `group.name`) to its frozen sidecar theorem.
     pub sidecars: BTreeMap<String, String>,
+    /// Fresh emission the gate is tied to: relative path to contents.
+    pub emission: BTreeMap<String, String>,
 }
 
 /// Lean roots that a package may not use: they collide with Lean, Lake, the standard library,
@@ -159,7 +165,9 @@ pub fn check_lean_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn is_gate(path: &Path) -> bool {
+/// Whether `path` names a comparator JSON subject.
+#[must_use]
+pub fn is_gate(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
 }
 
@@ -222,6 +230,53 @@ fn lean_v2_package(
     Ok(V2Package::from_core(&lean_slice, name)?)
 }
 
+/// Why the gate directory `dir` of Lean package `name` is not byte-identical to `emission`
+/// outside the prover-owned `Pkg/Proofs.lean`, if it is not.
+fn check_emission(
+    dir: &Path,
+    name: &str,
+    emission: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let proofs = format!("{name}/Proofs.lean");
+    let first = [
+        "lean-toolchain".to_owned(),
+        "lakefile.lean".to_owned(),
+        "kayo-v2.toml".to_owned(),
+        "comparator.json".to_owned(),
+        format!("{name}/Spec.lean"),
+        format!("{name}/Impl.lean"),
+        format!("{name}/Challenge.lean"),
+    ];
+    let ordered = first
+        .iter()
+        .chain(emission.keys().filter(|k| !first.contains(k)))
+        .filter(|rel| **rel != proofs);
+    for rel in ordered {
+        let want = emission
+            .get(rel)
+            .ok_or_else(|| format!("the emission lacks `{rel}`"))?;
+        let path = dir.join(rel);
+        let regular = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+        let have = if regular {
+            std::fs::read(&path).ok()
+        } else {
+            None
+        };
+        if have.as_deref() != Some(want.as_bytes()) {
+            return Err(format!(
+                "`{rel}` is not the kayo2lean v2 emission of the package"
+            ));
+        }
+    }
+    let gen_rel = format!("{name}/Gen.lean");
+    if !emission.contains_key(&gen_rel) && std::fs::symlink_metadata(dir.join(&gen_rel)).is_ok() {
+        return Err(format!(
+            "`{gen_rel}` is not part of the kayo2lean v2 emission of the package"
+        ));
+    }
+    Ok(())
+}
+
 /// Binds the gate at `gate` to the package before any Lean runs: the gate must be the
 /// `comparator.json` of a `kayo2lean v2` package whose frozen files are byte-identical to a fresh
 /// emission of the package, and every `--discharge PREMISE=THEOREM` must name the frozen sidecar
@@ -252,26 +307,12 @@ fn tie_gate(
     add_sidecars(&mut v2, manifest.sidecar_theorems.values().cloned());
     let output = emit_v2_package(&v2, &v2_options()?)?;
     let name = &manifest.package;
-    for rel in [
-        "lean-toolchain".to_owned(),
-        "kayo-v2.toml".to_owned(),
-        "comparator.json".to_owned(),
-        format!("{name}/Spec.lean"),
-        format!("{name}/Impl.lean"),
-        format!("{name}/Challenge.lean"),
-    ] {
-        let want = output
-            .files
-            .iter()
-            .find(|f| f.path == rel)
-            .ok_or_else(|| refuse(format!("the emission lacks `{rel}`")))?;
-        let have = std::fs::read(dir.join(&rel)).ok();
-        if have.as_deref() != Some(want.contents.as_bytes()) {
-            return Err(refuse(format!(
-                "`{rel}` is not the kayo2lean v2 emission of the package"
-            )));
-        }
-    }
+    let emission: BTreeMap<String, String> = output
+        .files
+        .iter()
+        .map(|f| (f.path.clone(), f.contents.clone()))
+        .collect();
+    check_emission(dir, name, &emission).map_err(refuse)?;
     let challenge = format!("{name}.Challenge");
     let names: Vec<String> = v2
         .challenge_theorems()?
@@ -323,6 +364,7 @@ fn tie_gate(
             })
             .collect(),
         sidecars,
+        emission,
     })
 }
 
@@ -346,12 +388,38 @@ fn obligation_of(pkg: &LoadedPackage, roots: &[DeclKey]) -> ObligationKey {
     ObligationKey::PerInstance(kayo_cas_core::ContentDigest::from_bytes(*h.finalize().as_bytes()))
 }
 
-/// Evaluates the subject; `default_paranoid` applies when `--paranoid` is absent.
+/// How [`evaluate_with`] evaluates a subject.
+#[derive(Clone, Copy, Debug)]
+pub struct EvaluateOptions {
+    /// Applies when `--paranoid` is absent.
+    pub default_paranoid: bool,
+    /// Recompute `Q7` with a second paranoid trusted-harness run of an accepted package gate
+    /// (`kayo sign-off --crdt-dir`).
+    pub harness_q7: bool,
+}
+
+/// Evaluates the subject; `default_paranoid` applies when `--paranoid` is absent. `Q7` is not
+/// recomputed.
+///
+/// # Errors
+/// Returns the errors of [`evaluate_with`].
+pub fn evaluate(args: &SubjectArgs, default_paranoid: bool) -> Result<Subject, CliError> {
+    evaluate_with(
+        args,
+        EvaluateOptions {
+            default_paranoid,
+            harness_q7: false,
+        },
+    )
+}
+
+/// Evaluates the subject under `opts`.
 ///
 /// # Errors
 /// Returns [`CliError`] for elaboration failures, malformed `--discharge` values, an unreadable
 /// gate, or a gate that is not the package's own `kayo2lean v2` emission.
-pub fn evaluate(args: &SubjectArgs, default_paranoid: bool) -> Result<Subject, CliError> {
+pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subject, CliError> {
+    let default_paranoid = opts.default_paranoid;
     let paranoid = args.paranoid.unwrap_or(default_paranoid);
     let mut discharges = BTreeMap::new();
     for d in &args.discharge {
@@ -404,7 +472,24 @@ pub fn evaluate(args: &SubjectArgs, default_paranoid: bool) -> Result<Subject, C
         .filter(|k| k.0 == DeclNamespace::Refinement)
         .map(|k| k.1.clone())
         .collect();
-    let adequacy = run_adequacy(&package.core, &refinements);
+    let q7 = match (&args.comparator, comparator.as_deref(), &tie) {
+        (Some(gate), Some(run), Some(tie)) if opts.harness_q7 => {
+            let dir = gate.parent().unwrap_or_else(|| Path::new("."));
+            let dir = if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir
+            };
+            Some(harness_q7(dir, run, tie))
+        }
+        _ => None,
+    };
+    let source = match (&q7, &comparator) {
+        (Some(e), _) => Q7Source::Harness(e),
+        (None, Some(_)) => Q7Source::Deferred,
+        (None, None) => Q7Source::NoGate,
+    };
+    let adequacy = run_adequacy(&package, &roots, &refinements, &source);
     let obligation = obligation_of(&package, &roots);
     Ok(Subject {
         package: Some(package),

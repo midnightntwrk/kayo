@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use kayo_dsl::lang::backend::lean::audit::{
     KAYO_LEAN_NO_SANDBOX_ENV, PARANOID_CHECKERS, PERMITTED_AXIOMS, PremiseStatus,
-    compute_six_tuple, sandbox_required, verify_refine_challenge,
+    compute_six_tuple, export_chain_gate_digests, sandbox_required, verify_refine_challenge,
 };
 use kayo_dsl::lang::backend::lean::v2::V2Manifest;
 use kayo_dsl::lang::backend::lean::{ExportIndex, compute_export_digests};
@@ -708,22 +708,6 @@ fn finish(run: &mut ComparatorRun) {
     };
 }
 
-fn leanexport(dir: &Path, module: &str, names: &[String]) -> Result<String, CliError> {
-    let out = lake(dir)
-        .args(["env", "leanexport", module, "--"])
-        .args(names)
-        .run()
-        .map_err(|e| other(format!("leanexport {module}: {e}")))?;
-    if !out.success() {
-        return Err(other(format!(
-            "leanexport {module} failed ({}): {}",
-            out.status,
-            out.stderr_lossy()
-        )));
-    }
-    String::from_utf8(out.stdout).map_err(|e| other(format!("leanexport {module}: {e}")))
-}
-
 /// Manifest of a chain gate: `subject_bound(Spec)` covers the theorems of the stage-0 root
 /// namespace and `subject_bound(Impl)` every other theorem (both fall back to all theorems when
 /// the chain does not split them).
@@ -764,7 +748,9 @@ struct ChainSix {
 /// Canonical 6-tuple of a chain gate ([`compute_six_tuple`]) plus the per-theorem statement
 /// digests of the solution and of the frozen challenge, and the sidecar discharges whose
 /// statements check: the discharge theorem and the premise's `proof` theorem are accepted with
-/// their frozen statements, and the statement cone of `proof` is exactly the premise's cone.
+/// their frozen statements, and the exported type of `proof` is structurally the premise
+/// ([`premise_statement_problem`]). Both statement exports run through the read-only `bwrap`
+/// profile of [`export_chain_gate_digests`].
 fn chain_six_tuple(dir: &Path, run: &ComparatorRun) -> Result<ChainSix, CliError> {
     let lang = |e: kayo_dsl::lang::LangError| other(e.to_string());
     let manifest = chain_manifest(run);
@@ -777,21 +763,30 @@ fn chain_six_tuple(dir: &Path, run: &ComparatorRun) -> Result<ChainSix, CliError
         .collect();
     let mut roots = theorems.clone();
     roots.extend(premises.iter().cloned());
-    let solution = leanexport(dir, &run.solution_module, &roots)?;
+    let exports = export_chain_gate_digests(
+        dir,
+        &run.solution_module,
+        &roots,
+        &run.challenge_module,
+        theorems,
+    )
+    .map_err(|e| other(format!("sandboxed leanexport: {e}")))?;
+    if let Some(p) = sandbox_problem(exports.sandboxed) {
+        return Err(other(format!("chain-gate statement export: {p}")));
+    }
+    let solution = exports.solution;
     let six = compute_six_tuple(dir, &manifest, &solution, run.paranoid).map_err(lang)?;
     let index = ExportIndex::parse(&solution).map_err(lang)?;
     let sol = index.digests(theorems, &[]).map_err(lang)?;
-    let cone = |names: &[String]| index.digests(names, &[]).map(|d| d.stmt_cone);
     let mut discharges = BTreeSet::new();
     let mut problems = Vec::new();
-    let challenge = leanexport(dir, &run.challenge_module, theorems)?;
-    let chal = compute_export_digests(&challenge, theorems, &[]).map_err(lang)?;
-    drop(challenge);
+    let chal = compute_export_digests(&exports.challenge, theorems, &[]).map_err(lang)?;
     if chal.stmt_digest != six.stmt_digest || chal.stmt_digest != sol.stmt_digest {
         return Err(other(
             "challenge and solution statement digests differ (statement drift)",
         ));
     }
+    let types = ExportTypes::parse(&solution);
     for sidecar in &run.chain.sidecar {
         let theorem = ChainSpec::discharge_theorem(sidecar);
         let premise = &sidecar.discharges;
@@ -816,19 +811,17 @@ fn chain_six_tuple(dir: &Path, run: &ComparatorRun) -> Result<ChainSix, CliError
             ));
             continue;
         }
-        let exact = match (cone(std::slice::from_ref(&proof)), cone(std::slice::from_ref(premise))) {
-            (Ok(mut of_proof), Ok(of_premise)) => {
-                of_proof.remove(&proof);
-                of_proof == of_premise
-            }
-            _ => false,
+        let problem = match &types {
+            Ok(types) => premise_statement_problem(types, &proof, premise),
+            Err(e) => Some(e.clone()),
         };
-        if exact {
-            discharges.insert(premise.clone());
-        } else {
-            problems.push(format!(
-                "sidecar discharge of `{premise}`: the statement of `{proof}` is not the premise"
-            ));
+        match problem {
+            None => {
+                discharges.insert(premise.clone());
+            }
+            Some(why) => problems.push(format!(
+                "sidecar discharge of `{premise}`: the statement of `{proof}` is not the premise ({why})"
+            )),
         }
     }
     let render = |m: &BTreeMap<String, kayo_cas_core::ContentDigest>| {
@@ -841,6 +834,344 @@ fn chain_six_tuple(dir: &Path, run: &ComparatorRun) -> Result<ChainSix, CliError
         discharges,
         problems,
     })
+}
+
+/// Component of a structural Lean name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum NamePart {
+    Str(String),
+    Num(u64),
+}
+
+type LeanName = Vec<NamePart>;
+
+/// Structural name of the dotted rendering `text` (`«…»` is one string component and an
+/// all-digit component is numeric), as `leanexport` names are rendered.
+fn parse_lean_name(text: &str) -> LeanName {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (part, tail) = if let Some(after) = rest.strip_prefix('«') {
+            match after.find('»') {
+                Some(end) => (
+                    NamePart::Str(after[..end].to_owned()),
+                    &after[end + '»'.len_utf8()..],
+                ),
+                None => (NamePart::Str(rest.to_owned()), ""),
+            }
+        } else {
+            let end = rest.find('.').unwrap_or(rest.len());
+            let seg = &rest[..end];
+            let part = if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+                seg.parse::<u64>()
+                    .map_or_else(|_| NamePart::Str(seg.to_owned()), NamePart::Num)
+            } else {
+                NamePart::Str(seg.to_owned())
+            };
+            (part, &rest[end..])
+        };
+        parts.push(part);
+        rest = tail.strip_prefix('.').unwrap_or(tail);
+    }
+    parts
+}
+
+/// Names, levels, expressions, and constant types of one `leanexport` NDJSON stream, enough to
+/// compare statements structurally (binder names, binder info, and `mdata` are ignored).
+struct ExportTypes {
+    names: BTreeMap<u64, LeanName>,
+    levels: BTreeMap<u64, Value>,
+    exprs: BTreeMap<u64, Value>,
+    /// Constant name to `(type expression, universe parameter count)`.
+    consts: BTreeMap<LeanName, (u64, usize)>,
+}
+
+const DECL_KEYS: [&str; 6] = ["def", "thm", "opaque", "axiom", "quot", "inductive"];
+
+fn u64_field(v: &Value, key: &str) -> Result<u64, String> {
+    v.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("leanexport record lacks numeric `{key}`"))
+}
+
+impl ExportTypes {
+    fn parse(ndjson: &str) -> Result<Self, String> {
+        let mut out = Self {
+            names: BTreeMap::from([(0, Vec::new())]),
+            levels: BTreeMap::new(),
+            exprs: BTreeMap::new(),
+            consts: BTreeMap::new(),
+        };
+        for line in ndjson.lines().filter(|l| !l.trim().is_empty()) {
+            let v: Value = serde_json::from_str(line).map_err(|e| format!("leanexport: {e}"))?;
+            if let Some(id) = v.get("in").and_then(Value::as_u64) {
+                let (pre, part) = if let Some(s) = v.get("str") {
+                    let seg = s
+                        .get("str")
+                        .and_then(Value::as_str)
+                        .ok_or("malformed name record")?;
+                    (u64_field(s, "pre")?, NamePart::Str(seg.to_owned()))
+                } else if let Some(n) = v.get("num") {
+                    (u64_field(n, "pre")?, NamePart::Num(u64_field(n, "i")?))
+                } else {
+                    return Err("malformed name record".to_owned());
+                };
+                let mut name = out.names.get(&pre).cloned().ok_or("unknown name prefix")?;
+                name.push(part);
+                out.names.insert(id, name);
+            } else if let Some(id) = v.get("il").and_then(Value::as_u64) {
+                out.levels.insert(id, v);
+            } else if let Some(id) = v.get("ie").and_then(Value::as_u64) {
+                out.exprs.insert(id, v);
+            } else if let Some(key) = DECL_KEYS.iter().find(|k| v.get(**k).is_some()) {
+                let body = &v[*key];
+                let items: Vec<&Value> = if *key == "inductive" {
+                    ["types", "ctors", "recs"]
+                        .iter()
+                        .flat_map(|f| body.get(*f).and_then(Value::as_array).into_iter().flatten())
+                        .collect()
+                } else {
+                    vec![body]
+                };
+                let params = body
+                    .get("levelParams")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                for item in items {
+                    let name = out
+                        .names
+                        .get(&u64_field(item, "name")?)
+                        .cloned()
+                        .ok_or("declaration with unknown name")?;
+                    let ty = u64_field(item, "type")?;
+                    if out.consts.insert(name, (ty, params)).is_some() {
+                        return Err("leanexport declares a constant more than once".to_owned());
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Expression `id` with `mdata` wrappers removed.
+    fn expr(&self, mut id: u64) -> Result<&Value, String> {
+        loop {
+            let v = self
+                .exprs
+                .get(&id)
+                .ok_or_else(|| format!("unknown expression {id}"))?;
+            match v.get("mdata") {
+                Some(m) => id = u64_field(m, "expr")?,
+                None => return Ok(v),
+            }
+        }
+    }
+
+    fn level_eq(&self, lhs: u64, rhs: u64) -> Result<bool, String> {
+        if lhs == rhs {
+            return Ok(true);
+        }
+        let (Some(left), Some(right)) = (self.levels.get(&lhs), self.levels.get(&rhs)) else {
+            return Ok(false);
+        };
+        let shape = |v: &Value| -> Option<Vec<u64>> {
+            if let Some(p) = v.get("succ").and_then(Value::as_u64) {
+                return Some(vec![0, p]);
+            }
+            for (tag, key) in [(1, "max"), (2, "imax")] {
+                if let Some(arr) = v.get(key).and_then(Value::as_array) {
+                    let mut out = vec![tag];
+                    out.extend(arr.iter().filter_map(Value::as_u64));
+                    return Some(out);
+                }
+            }
+            None
+        };
+        let param = |v: &Value| v.get("param").and_then(Value::as_u64);
+        if let (Some(lp), Some(rp)) = (param(left), param(right)) {
+            return Ok(self.names.contains_key(&lp) && self.names.get(&lp) == self.names.get(&rp));
+        }
+        match (shape(left), shape(right)) {
+            (Some(ls), Some(rs)) if ls.len() == rs.len() && ls.first() == rs.first() => {
+                for (li, ri) in ls.iter().zip(&rs).skip(1) {
+                    if !self.level_eq(*li, *ri)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn name_of(&self, id: &Value) -> Option<&LeanName> {
+        id.as_u64().and_then(|i| self.names.get(&i))
+    }
+
+    fn consts_eq(&self, left: &Value, right: &Value) -> Result<bool, String> {
+        let (Some(ln), Some(rn)) = (
+            left.get("name").and_then(|n| self.name_of(n)),
+            right.get("name").and_then(|n| self.name_of(n)),
+        ) else {
+            return Ok(false);
+        };
+        let us = |c: &Value| {
+            c.get("us")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let (lus, rus) = (us(left), us(right));
+        if ln != rn || lus.len() != rus.len() {
+            return Ok(false);
+        }
+        for (lu, ru) in lus.iter().zip(&rus) {
+            match (lu.as_u64(), ru.as_u64()) {
+                (Some(lu), Some(ru)) if self.level_eq(lu, ru)? => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Structural equality of expressions `lhs` and `rhs`.
+    fn expr_eq(&self, lhs: u64, rhs: u64) -> Result<bool, String> {
+        let (left, right) = (self.expr(lhs)?, self.expr(rhs)?);
+        let sub =
+            |v: &Value, k: &str, f: &str| v.get(k).and_then(|o| o.get(f)).and_then(Value::as_u64);
+        for k in ["bvar", "sort", "natVal", "strVal"] {
+            if let Some(lv) = left.get(k) {
+                return Ok(match (k, right.get(k)) {
+                    ("sort", Some(rv)) => match (lv.as_u64(), rv.as_u64()) {
+                        (Some(ll), Some(rl)) => self.level_eq(ll, rl)?,
+                        _ => false,
+                    },
+                    (_, Some(rv)) => lv == rv,
+                    _ => false,
+                });
+            }
+        }
+        if let Some(lc) = left.get("const") {
+            return match right.get("const") {
+                Some(rc) => self.consts_eq(lc, rc),
+                None => Ok(false),
+            };
+        }
+        for (k, fields) in [
+            ("app", &["fn", "arg"][..]),
+            ("lam", &["type", "body"][..]),
+            ("forallE", &["type", "body"][..]),
+            ("letE", &["type", "value", "body"][..]),
+            ("proj", &["struct"][..]),
+        ] {
+            if left.get(k).is_none() {
+                continue;
+            }
+            if right.get(k).is_none() {
+                return Ok(false);
+            }
+            if k == "proj" {
+                let tn = |v: &Value| {
+                    v.get("proj")
+                        .and_then(|p| p.get("typeName"))
+                        .and_then(|n| self.name_of(n))
+                        .cloned()
+                };
+                if tn(left).is_none()
+                    || tn(left) != tn(right)
+                    || sub(left, k, "idx") != sub(right, k, "idx")
+                {
+                    return Ok(false);
+                }
+            }
+            for f in fields {
+                match (sub(left, k, f), sub(right, k, f)) {
+                    (Some(le), Some(re)) if self.expr_eq(le, re)? => {}
+                    _ => return Ok(false),
+                }
+            }
+            return Ok(true);
+        }
+        Err(format!("unsupported leanexport expression {left}"))
+    }
+
+    /// `(binder types, body)` of the leading `forallE` telescope of expression `id`.
+    fn telescope(&self, mut id: u64, max: usize) -> Result<(Vec<u64>, u64), String> {
+        let mut binders = Vec::new();
+        while binders.len() < max {
+            let v = self.expr(id)?;
+            let Some(pi) = v.get("forallE") else { break };
+            binders.push(u64_field(pi, "type")?);
+            id = u64_field(pi, "body")?;
+        }
+        Ok((binders, id))
+    }
+}
+
+/// Why the exported type of theorem `proof` is not structurally the premise `premise`, if it is
+/// not. The premise must be a non-universe-polymorphic `Prop`-valued constant
+/// `P : ∀ (x₁ : A₁) … (xₙ : Aₙ), Prop`, and the type of `proof` must be exactly
+/// `∀ (x₁ : A₁) … (xₙ : Aₙ), P x₁ … xₙ` with the same binder types and no further hypothesis, so
+/// `P → P`, `∀ _ : P, P`, or any other statement that merely mentions `P` is rejected.
+fn premise_statement_problem(types: &ExportTypes, proof: &str, premise: &str) -> Option<String> {
+    let check = || -> Result<Option<String>, String> {
+        let premise_name = parse_lean_name(premise);
+        let Some(&(p_ty, p_params)) = types.consts.get(&premise_name) else {
+            return Ok(Some(format!("the export lacks premise `{premise}`")));
+        };
+        let Some(&(t_ty, _)) = types.consts.get(&parse_lean_name(proof)) else {
+            return Ok(Some(format!("the export lacks theorem `{proof}`")));
+        };
+        if p_params != 0 {
+            return Ok(Some(format!("premise `{premise}` is universe-polymorphic")));
+        }
+        let (binders, sort) = types.telescope(p_ty, usize::MAX)?;
+        let is_prop = types.expr(sort)?.get("sort").and_then(Value::as_u64) == Some(0);
+        if !is_prop {
+            return Ok(Some(format!("premise `{premise}` is not a `Prop`")));
+        }
+        let (proof_binders, mut head) = types.telescope(t_ty, binders.len())?;
+        if proof_binders.len() != binders.len() {
+            return Ok(Some(format!(
+                "`{proof}` has {} of the {} binders of `{premise}`",
+                proof_binders.len(),
+                binders.len()
+            )));
+        }
+        for (i, (a, b)) in binders.iter().zip(&proof_binders).enumerate() {
+            if !types.expr_eq(*a, *b)? {
+                return Ok(Some(format!(
+                    "binder {i} of `{proof}` differs from `{premise}`"
+                )));
+            }
+        }
+        for i in 0..binders.len() {
+            let v = types.expr(head)?;
+            let Some(app) = v.get("app") else {
+                return Ok(Some(format!(
+                    "`{proof}` does not conclude `{premise}` applied to its binders"
+                )));
+            };
+            let arg = types.expr(u64_field(app, "arg")?)?;
+            if arg.get("bvar").and_then(Value::as_u64) != Some(i as u64) {
+                return Ok(Some(format!(
+                    "argument {i} of `{premise}` in `{proof}` is not its binder"
+                )));
+            }
+            head = u64_field(app, "fn")?;
+        }
+        let v = types.expr(head)?;
+        let is_premise = v.get("const").is_some_and(|c| {
+            c.get("name").and_then(|n| types.name_of(n)) == Some(&premise_name)
+                && c.get("us")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+        });
+        Ok((!is_premise).then(|| {
+            format!("the conclusion of `{proof}` is not exactly the constant `{premise}`")
+        }))
+    };
+    check().unwrap_or_else(Some)
 }
 
 #[cfg(test)]
@@ -923,6 +1254,92 @@ mod tests {
         assert!(run.problems.iter().any(|p| p.contains("compare_statements")));
         assert!(run.problems.iter().any(|p| p.contains("check_axioms")));
         assert!(run.problems.iter().any(|p| p.contains("paranoid kernel `nanoda`")));
+    }
+
+    /// Export with `P : Nat → Prop`, `Q : Prop`, and theorems `t_<i>` of the given types
+    /// (expression ids: 0 `Prop`, 1 `Nat`, 2 `P`, 3 `Q`, 4 `Nat → Prop`, 5 `#0`, 6 `P #0`,
+    /// 7 `∀ n : Nat, P n`, 8 `Q → Q`, 9 `#1`, 10 `P #1`, 11 `P #0 → P #1`,
+    /// 12 `∀ n, P n → P n`, 13 `mdata Q`).
+    fn premise_export(theorems: &[u64]) -> String {
+        let mut lines = vec![
+            r#"{"in":1,"str":{"pre":0,"str":"P"}}"#.to_owned(),
+            r#"{"in":2,"str":{"pre":0,"str":"Q"}}"#.to_owned(),
+            r#"{"in":3,"str":{"pre":0,"str":"Nat"}}"#.to_owned(),
+            r#"{"in":4,"str":{"pre":0,"str":"n"}}"#.to_owned(),
+            r#"{"ie":0,"sort":0}"#.to_owned(),
+            r#"{"const":{"name":3,"us":[]},"ie":1}"#.to_owned(),
+            r#"{"const":{"name":1,"us":[]},"ie":2}"#.to_owned(),
+            r#"{"const":{"name":2,"us":[]},"ie":3}"#.to_owned(),
+            r#"{"forallE":{"binderInfo":"default","body":0,"name":4,"type":1},"ie":4}"#.to_owned(),
+            r#"{"bvar":0,"ie":5}"#.to_owned(),
+            r#"{"app":{"arg":5,"fn":2},"ie":6}"#.to_owned(),
+            r#"{"forallE":{"binderInfo":"default","body":6,"name":4,"type":1},"ie":7}"#.to_owned(),
+            r#"{"forallE":{"binderInfo":"default","body":3,"name":4,"type":3},"ie":8}"#.to_owned(),
+            r#"{"bvar":1,"ie":9}"#.to_owned(),
+            r#"{"app":{"arg":9,"fn":2},"ie":10}"#.to_owned(),
+            r#"{"forallE":{"binderInfo":"default","body":10,"name":4,"type":6},"ie":11}"#
+                .to_owned(),
+            r#"{"forallE":{"binderInfo":"default","body":11,"name":4,"type":1},"ie":12}"#
+                .to_owned(),
+            r#"{"mdata":{"data":{},"expr":3},"ie":13}"#.to_owned(),
+            r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":4}}"#.to_owned(),
+            r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}"#.to_owned(),
+        ];
+        for (i, ty) in theorems.iter().enumerate() {
+            let id = 10 + i;
+            lines.push(format!(r#"{{"in":{id},"str":{{"pre":0,"str":"t_{i}"}}}}"#));
+            lines.push(format!(
+                r#"{{"thm":{{"all":[{id}],"levelParams":[],"name":{id},"type":{ty},"value":0}}}}"#
+            ));
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn sidecar_proof_of_p_implies_p_is_not_the_premise() {
+        let text = premise_export(&[3, 8, 13, 7, 12, 2]);
+        let types = ExportTypes::parse(&text).expect("parses");
+        assert_eq!(
+            premise_statement_problem(&types, "t_0", "Q"),
+            None,
+            "`Q` is exactly `Q`"
+        );
+        let implies = premise_statement_problem(&types, "t_1", "Q").expect("`Q → Q` is rejected");
+        assert!(
+            implies.contains("not exactly the constant `Q`"),
+            "{implies}"
+        );
+        assert_eq!(
+            premise_statement_problem(&types, "t_2", "Q"),
+            None,
+            "mdata around `Q` is transparent"
+        );
+        assert_eq!(
+            premise_statement_problem(&types, "t_3", "P"),
+            None,
+            "`∀ n : Nat, P n` is exactly the premise `P : Nat → Prop`"
+        );
+        let hyp =
+            premise_statement_problem(&types, "t_4", "P").expect("`∀ n, P n → P n` is rejected");
+        assert!(hyp.contains("does not conclude"), "{hyp}");
+        assert!(
+            premise_statement_problem(&types, "t_5", "P").is_some(),
+            "`P` itself is not `∀ n, P n`"
+        );
+        assert!(premise_statement_problem(&types, "t_0", "P").is_some());
+        assert!(premise_statement_problem(&types, "missing", "Q").is_some());
+    }
+
+    #[test]
+    fn lean_names_parse_structurally() {
+        assert_eq!(
+            parse_lean_name("ZkAirPkg.«Fri.Folding».3"),
+            vec![
+                NamePart::Str("ZkAirPkg".to_owned()),
+                NamePart::Str("Fri.Folding".to_owned()),
+                NamePart::Num(3),
+            ]
+        );
     }
 
     #[test]
