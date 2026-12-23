@@ -14,6 +14,7 @@ use super::wasm_component::{
     split_top_level_commas_aware, wast_val_to_cabi,
 };
 use kayo_lang_core::lang::span::LangError;
+use kayo_lang_flow::lang::core_eval::NormativeLimits;
 use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
 use kayo_hooks::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
@@ -2422,6 +2423,7 @@ pub fn prepare_wast_vectors(
                 oracle_phase: None,
                 pinned_expect,
                 projection: VectorProjection::Driver("wasm"),
+                limits: NormativeLimits::DEFAULT,
             });
             *batch_idx += 1;
             batch_actions.clear();
@@ -2441,6 +2443,7 @@ pub fn prepare_wast_vectors(
                     oracle_phase: None,
                     pinned_expect: pins.get(&oidx).cloned(),
                     projection: VectorProjection::Driver("wasm"),
+                    limits: NormativeLimits::DEFAULT,
                 });
             }
         }

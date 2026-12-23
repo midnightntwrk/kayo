@@ -317,6 +317,16 @@ pub fn eval_program_all_tests_with_grammar_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> EvalAllCoverageResult {
+    eval_all_tests_with_coverage_and_limits(program, wasm_hooks, NormativeLimits::DEFAULT)
+}
+
+/// Evaluate every test independently under `limits` and aggregate the hit counts.
+#[must_use]
+pub fn eval_all_tests_with_coverage_and_limits(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> EvalAllCoverageResult {
     let mut rules = BTreeMap::new();
     let mut functions = BTreeMap::new();
     let mut grammars = BTreeMap::new();
@@ -325,7 +335,7 @@ pub fn eval_program_all_tests_with_grammar_coverage(
         outcomes.push((String::new(), EvalOutcome::Finished(Val::Unit)));
     }
     for test in &program.tests {
-        let mut world = function_world(program, wasm_hooks);
+        let mut world = function_world_with_limits(program, wasm_hooks, limits);
         let outcome = eval_test_in_world(test, &mut world);
         outcomes.push((test.name.clone(), outcome));
         for (total, hits) in [
@@ -398,8 +408,31 @@ pub fn eval_tests_batch_with_wasm_hooks(
 ) -> Vec<EvalOutcome> {
     tests
         .iter()
-        .map(|test| eval_test_in_world(test, &mut function_world(program, wasm_hooks)))
+        .map(|test| eval_test_with_limits(program, test, wasm_hooks, NormativeLimits::DEFAULT))
         .collect()
+}
+
+/// Evaluate one test in a fresh world of `program` under explicit normative `limits`.
+#[must_use]
+pub fn eval_test_with_limits(
+    program: &CoreProgram,
+    test: &crate::lang::core_ir::TestDecl,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> EvalOutcome {
+    eval_test_in_world(test, &mut function_world_with_limits(program, wasm_hooks, limits))
+}
+
+/// Evaluate the first `test` block in a sealed [`CoreProgram`] under explicit normative `limits`.
+#[must_use]
+pub fn eval_program_with_limits(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> EvalOutcome {
+    program.tests.first().map_or(EvalOutcome::Finished(Val::Unit), |test| {
+        eval_test_with_limits(program, test, wasm_hooks, limits)
+    })
 }
 
 fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'_>) -> EvalOutcome {
@@ -619,6 +652,24 @@ pub fn eval_test_with_shared_schema(
     schema: &Arc<crate::lang::coverage::CoverageSchema>,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
+    eval_test_with_schema_and_limits(
+        base_program,
+        test,
+        schema,
+        wasm_hooks,
+        NormativeLimits::DEFAULT,
+    )
+}
+
+/// Like [`eval_test_with_shared_schema`], under explicit normative `limits`.
+#[must_use]
+pub fn eval_test_with_schema_and_limits(
+    base_program: &CoreProgram,
+    test: &crate::lang::core_ir::TestDecl,
+    schema: &Arc<crate::lang::coverage::CoverageSchema>,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
     let schema = if schema.matches_program(base_program) {
         Arc::clone(schema)
     } else {
@@ -627,7 +678,7 @@ pub fn eval_test_with_shared_schema(
     let collector = Rc::new(RefCell::new(
         crate::lang::coverage::RichCoverageCollector::from_shared(schema),
     ));
-    let mut world = function_world(base_program, wasm_hooks);
+    let mut world = function_world_with_limits(base_program, wasm_hooks, limits);
     world.rich_cov = Some(Rc::clone(&collector));
     let outcome = eval_test_in_world(test, &mut world);
     let mut cov = collector.borrow().into_summary();

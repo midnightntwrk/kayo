@@ -9,7 +9,7 @@
 use crate::lang::core_ir::{TestDecl, TypeExpr};
 use crate::lang::backend::lean::{LeanBackend, batch_source};
 use crate::lang::backend::native::{
-    NativeBackend, NativeEmitReport, check_native_idents, emit_batch_native_lib,
+    NativeBackend, NativeEmitReport, check_native_idents, emit_batch_native_lib_with_limits,
 };
 use crate::lang::backend::symbolic::decode::{Decoded, decode_final};
 use crate::lang::backend::symbolic::{KoreProfile, SymbolicBackend, emit_validated_kore};
@@ -17,7 +17,7 @@ use crate::lang::backend::tooling::ToolingBackend;
 use crate::lang::backend::Backend as _;
 use crate::lang::check::check_and_elaborate;
 use crate::lang::core_eval::{
-    EvalOutcome, Val, eval_program_with_wasm_hooks, eval_tests_batch_with_wasm_hooks,
+    EvalOutcome, NormativeLimits, Val, eval_program_with_limits, eval_test_with_limits,
     eval_wasm_hook_runtime,
 };
 use crate::lang::core_ir::{CoreProgram, CoreTy, IntWidth};
@@ -987,7 +987,10 @@ pub fn check_canonical_output_against_ty(canon: &str, ty: &CoreTy) -> Result<(),
     check_canon_val_against_ty(&parsed, ty)
 }
 
-pub use super::native_runner::{MutantSchemata, evaluate_native_coverage, supports_native_request};
+pub use super::native_runner::{
+    MutantSchemata, evaluate_native_coverage, evaluate_native_coverage_with_limits,
+    supports_native_request,
+};
 
 pub(super) fn validate_leg_outcome(
     leg: CompareLeg,
@@ -1059,7 +1062,49 @@ pub fn evaluate_core_leg_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
-    evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None)
+    evaluate_core_leg_with_limits(leg, core, wasm_hooks, NormativeLimits::DEFAULT)
+}
+
+/// Evaluate a sealed [`CoreProgram`] on a single [`CompareLeg`] under explicit normative
+/// `limits`. A leg that cannot enforce `limits` reports [`UNSUPPORTED_LIMITS_REASON`].
+#[must_use]
+pub fn evaluate_core_leg_with_limits(
+    leg: CompareLeg,
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> CanonicalOutcome {
+    evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None, limits)
+}
+
+/// Incomplete reason of a leg that cannot enforce the requested [`NormativeLimits`].
+pub const UNSUPPORTED_LIMITS_REASON: &str = "normative-limits-unsupported-on-leg";
+
+/// Whether `leg` can evaluate under `limits`.
+///
+/// Lean and the KORE legs fix the default call depth and machine steps in their emitted
+/// definitions and never report exhausted call fuel. They accept a raised `call_fuel`, which can
+/// only admit more finished runs, and reject a lowered one.
+#[must_use]
+pub const fn leg_supports_limits(leg: CompareLeg, limits: NormativeLimits) -> bool {
+    match leg {
+        CompareLeg::CoreEval | CompareLeg::Native | CompareLeg::Tooling => true,
+        CompareLeg::Lean | CompareLeg::Symbolic | CompareLeg::KoreLean => {
+            limits.call_depth == NormativeLimits::DEFAULT_CALL_DEPTH
+                && limits.machine_steps == NormativeLimits::DEFAULT_MACHINE_STEPS
+                && limits.call_fuel >= NormativeLimits::DEFAULT_CALL_FUEL
+        }
+    }
+}
+
+fn unsupported_limits() -> CanonicalOutcome {
+    CanonicalOutcome::Incomplete {
+        reason: UNSUPPORTED_LIMITS_REASON.to_owned(),
+    }
+}
+
+pub(super) fn limits_length_error(tests: usize, limits: usize) -> String {
+    format!("normative limits length mismatch: {limits} limits for {tests} tests")
 }
 
 fn evaluate_core_leg_with_timeout(
@@ -1067,9 +1112,13 @@ fn evaluate_core_leg_with_timeout(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     kore_timeout: Option<std::time::Duration>,
+    limits: NormativeLimits,
 ) -> CanonicalOutcome {
     if let Some(reason) = unavailable_reason(leg) {
         return CanonicalOutcome::NotRun { reason };
+    }
+    if !leg_supports_limits(leg, limits) {
+        return unsupported_limits();
     }
     let executable = if matches!(leg, CompareLeg::CoreEval | CompareLeg::Tooling) {
         None
@@ -1081,14 +1130,28 @@ fn evaluate_core_leg_with_timeout(
     };
     let core = executable.as_ref().unwrap_or(core);
     let outcome = match leg {
-        CompareLeg::CoreEval => eval_core_program_with_hooks(core, wasm_hooks),
+        CompareLeg::CoreEval => core_outcome(
+            core,
+            core.tests.first(),
+            eval_program_with_limits(core, wasm_hooks, limits),
+        ),
         CompareLeg::Symbolic => eval_core_symbolic_with_hooks(core, wasm_hooks),
-        CompareLeg::Native => eval_core_native_with_hooks(core, wasm_hooks),
+        CompareLeg::Native => match core.tests.first() {
+            Some(test) if limits != NormativeLimits::DEFAULT => {
+                eval_core_native_batch_with_hooks(core, &[test], wasm_hooks, &[limits])
+                    .pop()
+                    .unwrap_or_else(|| CanonicalOutcome::Error {
+                        message: "native batch returned no outcome".to_owned(),
+                    })
+            }
+            _ => eval_core_native_with_hooks(core, wasm_hooks),
+        },
         CompareLeg::Lean => eval_core_lean(core),
         CompareLeg::Tooling => eval_core_tooling(core),
         CompareLeg::KoreLean => eval_core_kore_lean(
             core,
             kore_timeout.unwrap_or_else(|| kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS)),
+            limits.call_fuel,
         ),
     };
     validate_leg_outcome(leg, outcome, core.tests.first())
@@ -1193,27 +1256,33 @@ fn core_batch(
     core: &CoreProgram,
     tests: &[&TestDecl],
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: &[NormativeLimits],
 ) -> Vec<EvalOutcome> {
-    core_batch_with_jobs(core, tests, hooks, batch_jobs())
+    core_batch_with_jobs(core, tests, hooks, limits, batch_jobs())
 }
 
 fn core_batch_with_jobs(
     core: &CoreProgram,
     tests: &[&TestDecl],
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: &[NormativeLimits],
     jobs: usize,
 ) -> Vec<EvalOutcome> {
+    let run = |tests: &[&TestDecl], limits: &[NormativeLimits]| -> Vec<EvalOutcome> {
+        tests
+            .iter()
+            .zip(limits)
+            .map(|(test, &limits)| eval_test_with_limits(core, test, hooks, limits))
+            .collect()
+    };
     if !hooks.is_empty() || tests.len() < 2 {
-        return eval_tests_batch_with_wasm_hooks(core, tests, hooks);
+        return run(tests, limits);
     }
     let size = tests.len().div_ceil(jobs * 4);
     ordered_workers(tests.len().div_ceil(size), jobs, |i| {
         let start = i * size;
-        eval_tests_batch_with_wasm_hooks(
-            core,
-            &tests[start..(start + size).min(tests.len())],
-            hooks,
-        )
+        let end = (start + size).min(tests.len());
+        run(&tests[start..end], &limits[start..end])
     })
     .into_iter()
     .flatten()
@@ -1229,8 +1298,49 @@ pub fn evaluate_batch_with_timeout(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     kore_timeout: std::time::Duration,
 ) -> Vec<CanonicalOutcome> {
+    let limits = vec![NormativeLimits::DEFAULT; tests.len()];
+    evaluate_batch_with_limits(leg, base_core, tests, wasm_hooks, kore_timeout, &limits)
+}
+
+/// Evaluate a batch in which `tests[i]` runs under the normative limits `limits[i]`.
+///
+/// Tests whose limits `leg` cannot enforce report [`UNSUPPORTED_LIMITS_REASON`]; the others still
+/// share one batch. Every row is an error unless `limits` has one entry per test.
+#[must_use]
+pub fn evaluate_batch_with_limits(
+    leg: CompareLeg,
+    base_core: &CoreProgram,
+    tests: &[&TestDecl],
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    kore_timeout: std::time::Duration,
+    limits: &[NormativeLimits],
+) -> Vec<CanonicalOutcome> {
+    if limits.len() != tests.len() {
+        let message = limits_length_error(tests.len(), limits.len());
+        return vec![CanonicalOutcome::Error { message }; tests.len()];
+    }
     if tests.is_empty() {
         return Vec::new();
+    }
+    if unavailable_reason(leg).is_none()
+        && limits.iter().any(|&l| !leg_supports_limits(leg, l))
+    {
+        let supported: Vec<usize> = (0..tests.len())
+            .filter(|&i| leg_supports_limits(leg, limits[i]))
+            .collect();
+        let rows = evaluate_batch_with_limits(
+            leg,
+            base_core,
+            &supported.iter().map(|&i| tests[i]).collect::<Vec<_>>(),
+            wasm_hooks,
+            kore_timeout,
+            &supported.iter().map(|&i| limits[i]).collect::<Vec<_>>(),
+        );
+        let mut out = vec![unsupported_limits(); tests.len()];
+        for (i, row) in supported.into_iter().zip(rows) {
+            out[i] = row;
+        }
+        return out;
     }
     if tests.len() == 1 && leg != CompareLeg::KoreLean {
         let single = match base_core.with_tests(vec![tests[0].clone()]) {
@@ -1242,21 +1352,25 @@ pub fn evaluate_batch_with_timeout(
             }
         };
         if leg != CompareLeg::Native || !wasm_hooks.is_empty() {
-            return vec![evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)];
+            return vec![evaluate_core_leg_with_limits(leg, &single, wasm_hooks, limits[0])];
         }
     }
     if let Some(reason) = unavailable_reason(leg) {
         return vec![CanonicalOutcome::NotRun { reason }; tests.len()];
     }
     let outcomes = match leg {
-        CompareLeg::CoreEval => core_batch(base_core, tests, wasm_hooks)
+        CompareLeg::CoreEval => core_batch(base_core, tests, wasm_hooks, limits)
             .into_iter()
             .zip(tests.iter())
             .map(|(out, test)| core_outcome(base_core, Some(test), out))
             .collect(),
-        CompareLeg::Native => eval_core_native_batch_with_hooks(base_core, tests, wasm_hooks),
+        CompareLeg::Native => {
+            eval_core_native_batch_with_hooks(base_core, tests, wasm_hooks, limits)
+        }
         CompareLeg::Lean => eval_core_lean_batch(base_core, tests),
-        CompareLeg::KoreLean => eval_core_kore_lean_batch(base_core, tests, kore_timeout),
+        CompareLeg::KoreLean => {
+            eval_core_kore_lean_batch(base_core, tests, kore_timeout, limits)
+        }
         CompareLeg::Symbolic if wasm_hooks.is_empty() => symbolic_batch(base_core, tests),
         CompareLeg::Tooling => {
             // `ToolingBackend::emit` + `verify_tooling_with_purdom` depend solely on
@@ -1266,8 +1380,9 @@ pub fn evaluate_batch_with_timeout(
         }
         CompareLeg::Symbolic => tests
             .iter()
-            .map(|t| match base_core.with_tests(vec![(*t).clone()]) {
-                Ok(single) => evaluate_core_leg_with_hooks(leg, &single, wasm_hooks),
+            .zip(limits)
+            .map(|(t, &limits)| match base_core.with_tests(vec![(*t).clone()]) {
+                Ok(single) => evaluate_core_leg_with_limits(leg, &single, wasm_hooks, limits),
                 Err(e) => CanonicalOutcome::Error {
                     message: e.to_string(),
                 },
@@ -1345,31 +1460,27 @@ pub fn evaluate_core_test(
     test: &TestDecl,
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Result<CanonicalOutcome, LangError> {
+    evaluate_core_test_with_limits(program, test, hooks, NormativeLimits::DEFAULT)
+}
+
+/// Like [`evaluate_core_test`], under explicit normative `limits`.
+///
+/// # Errors
+/// Returns a verification error if the replacement program is invalid.
+pub fn evaluate_core_test_with_limits(
+    program: &CoreProgram,
+    test: &TestDecl,
+    hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> Result<CanonicalOutcome, LangError> {
     crate::lang::lower::verify_core_with_tests(program, std::slice::from_ref(test))?;
-    let mut results = eval_tests_batch_with_wasm_hooks(program, &[test], hooks);
-    let Some(result) = results.pop() else {
-        return Err(LangError::Backend {
-            backend: "core-eval",
-            detail: "missing test outcome".to_owned(),
-        });
-    };
+    let result = eval_test_with_limits(program, test, hooks, limits);
     let outcome = core_outcome(program, Some(test), result);
     Ok(validate_leg_outcome(
         CompareLeg::CoreEval,
         outcome,
         Some(test),
     ))
-}
-
-fn eval_core_program_with_hooks(
-    program: &CoreProgram,
-    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-) -> CanonicalOutcome {
-    core_outcome(
-        program,
-        program.tests.first(),
-        eval_program_with_wasm_hooks(program, wasm_hooks),
-    )
 }
 
 fn core_outcome(
@@ -1609,7 +1720,8 @@ pub const KORE_LEAN_READINGS: [&str; 3] = [
     "base2string-letter-case=lowercase",
 ];
 
-/// Reachability budget passed to `kore-lean --budget=`.
+/// Reachability budget passed to `kore-lean --budget=` under the default normative limits; a
+/// raised `call_fuel` replaces it.
 pub const KORE_LEAN_BUDGET: u64 = 100_000;
 
 /// Resolve the `kore-lean` binary: `$KAYO_KORE_LEAN`, else `<repo>/kore-in-lean/.lake/build/bin/kore-lean`.
@@ -1645,6 +1757,7 @@ fn run_kore_lean(
     start: &str,
     dir: &Path,
     timeout: std::time::Duration,
+    budget: u64,
 ) -> CanonicalOutcome {
     let start_path = dir.join(format!("start-{}.kore", TMP_SEQ.fetch_add(1, Ordering::Relaxed)));
     if let Err(e) = fs::write(&start_path, start) {
@@ -1659,7 +1772,7 @@ fn run_kore_lean(
         .arg("--eval-mode=cbv")
         .arg("--verify")
         .arg("--json")
-        .arg(format!("--budget={KORE_LEAN_BUDGET}"))
+        .arg(format!("--budget={budget}"))
         .args(KORE_LEAN_READINGS)
         .timeout(timeout)
         .run();
@@ -1770,24 +1883,34 @@ pub fn evaluate_object_kore(
     timeout: std::time::Duration,
 ) -> CanonicalOutcome {
     if configured {
-        eval_core_kore_lean(core, timeout)
+        eval_core_kore_lean(core, timeout, KORE_LEAN_BUDGET)
     } else {
-        evaluate_core_leg_with_timeout(CompareLeg::KoreLean, core, &BTreeMap::new(), Some(timeout))
+        evaluate_core_leg_with_timeout(
+            CompareLeg::KoreLean,
+            core,
+            &BTreeMap::new(),
+            Some(timeout),
+            NormativeLimits::DEFAULT,
+        )
     }
 }
 
 #[doc(hidden)]
 #[must_use]
 pub fn eval_kore_timeout(core: &CoreProgram, seconds: u64) -> CanonicalOutcome {
-    eval_core_kore_lean(core, kore_lean_timeout(seconds))
+    eval_core_kore_lean(core, kore_lean_timeout(seconds), KORE_LEAN_BUDGET)
 }
 
-fn eval_core_kore_lean(core: &CoreProgram, timeout: std::time::Duration) -> CanonicalOutcome {
+fn eval_core_kore_lean(
+    core: &CoreProgram,
+    timeout: std::time::Duration,
+    budget: u64,
+) -> CanonicalOutcome {
     let (bin, def, dir) = match kore_lean_session(core) {
         Ok(s) => s,
         Err(o) => return o,
     };
-    let out = run_kore_lean(&bin, &def, "LblTestMain{}()", &dir, timeout);
+    let out = run_kore_lean(&bin, &def, "LblTestMain{}()", &dir, timeout, budget);
     let _ = fs::remove_dir_all(&dir);
     out
 }
@@ -1796,6 +1919,7 @@ fn eval_core_kore_lean_batch(
     base_core: &CoreProgram,
     tests: &[&TestDecl],
     timeout: std::time::Duration,
+    limits: &[NormativeLimits],
 ) -> Vec<CanonicalOutcome> {
     let core = match base_core.with_tests(tests.iter().map(|t| (*t).clone()).collect()) {
         Ok(c) => c,
@@ -1817,7 +1941,10 @@ fn eval_core_kore_lean_batch(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .clamp(1, 8);
-    let run = |i| run_kore_lean(&bin, &def, &format!("LblTest{i}{{}}()"), &dir, timeout);
+    let run = |i: usize| {
+        let start = format!("LblTest{i}{{}}()");
+        run_kore_lean(&bin, &def, &start, &dir, timeout, limits[i].call_fuel)
+    };
     // Large source literals dominate verified CBV runs. Start those first and
     // restore the original order without changing any entry, budget or replay.
     let mut order: Vec<_> = (0..tests.len()).collect();
@@ -2231,6 +2358,7 @@ fn eval_core_native_batch_with_hooks(
     base_core: &CoreProgram,
     tests: &[&TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: &[NormativeLimits],
 ) -> Vec<CanonicalOutcome> {
     let executable = match comparison_program(base_core, Some(tests)) {
         Ok(core) => core,
@@ -2256,12 +2384,13 @@ fn eval_core_native_batch_with_hooks(
         None => (base_core, tests),
     };
     if wasm_hooks.is_empty()
-        && let Some(results) = super::native_runner::evaluate(base_core, tests)
+        && let Some(results) = super::native_runner::evaluate(base_core, tests, limits)
     {
         return results;
     }
     let count = tests.len();
-    let lib_src = emit_batch_native_lib(base_core, tests);
+    let cases: Vec<_> = tests.iter().copied().zip(limits.iter().copied()).collect();
+    let lib_src = emit_batch_native_lib_with_limits(base_core, &cases);
     if let Err(outcome) = validate_native_lib(base_core, &lib_src) {
         return vec![outcome; count];
     }
@@ -3789,7 +3918,8 @@ fn core_batch_fuel_is_independent_of_chunk_boundaries() {
     .expect("fuel boundary");
     let mut tests = vec![&core.tests[0]; 8];
     tests[1] = &core.tests[1];
-    let run = |jobs| core_batch_with_jobs(&core, &tests, &BTreeMap::new(), jobs);
+    let limits = vec![NormativeLimits::DEFAULT; tests.len()];
+    let run = |jobs| core_batch_with_jobs(&core, &tests, &BTreeMap::new(), &limits, jobs);
     let one = run(1);
     assert_eq!(one, run(4));
     assert_eq!(

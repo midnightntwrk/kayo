@@ -2,6 +2,7 @@
 
 use super::{CacheKey, ToolchainId, update_len_prefixed};
 use crate::lang::compare::CompareLeg;
+use crate::lang::core_eval::NormativeLimits;
 use kayo_kore::ContentDigest;
 use std::collections::BTreeMap;
 
@@ -175,12 +176,14 @@ pub struct SpecOutcomeKey<'a> {
     pub timeout_secs: u64,
     /// KORE evaluation budget.
     pub budget: u64,
+    /// Normative limits of each selected vector in execution order.
+    pub limits: &'a [NormativeLimits],
     /// Selected vector sources in execution order.
     pub sources: &'a [&'a str],
 }
 
 impl SpecOutcomeKey<'_> {
-    namespace!("hillclimb-spec", 3);
+    namespace!("hillclimb-spec", 4);
 
     /// Encode the batch, keeping each source a separate part.
     #[must_use]
@@ -188,6 +191,11 @@ impl SpecOutcomeKey<'_> {
         let oracle = self.oracle_timeout_secs.to_le_bytes();
         let timeout = self.timeout_secs.to_le_bytes();
         let budget = self.budget.to_le_bytes();
+        let limits: Vec<u8> = self
+            .limits
+            .iter()
+            .flat_map(NormativeLimits::canonical_bytes)
+            .collect();
         let mut parts: Vec<&[u8]> = vec![
             self.leg.as_str().as_bytes(),
             self.base_digest.as_bytes(),
@@ -197,6 +205,7 @@ impl SpecOutcomeKey<'_> {
             &oracle,
             &timeout,
             &budget,
+            &limits,
         ];
         parts.extend(self.sources.iter().map(|s| s.as_bytes()));
         CacheKey::from_parts(
@@ -782,12 +791,13 @@ pub struct MutantKillWitnessKey<'a> {
     pub mutant_world2: ContentDigest,
     /// Witness leg identifier.
     pub leg: &'a str,
-    /// Content digest of the `Holds` baseline corpus (isolates corpus edits/reverts in CAS).
+    /// Content digest of the `Holds` baseline corpus, including the normative limits of each vector
+    /// (isolates corpus edits/reverts in CAS).
     pub corpus_digest: ContentDigest,
 }
 
 impl MutantKillWitnessKey<'_> {
-    namespace!("mutant-kill-witness", 4);
+    namespace!("mutant-kill-witness", 5);
 
     /// Encode the ordered baseline, mutant (World-1 + World-2), leg, and corpus digest.
     #[must_use]
@@ -815,7 +825,7 @@ impl MutantKillWitnessKey<'_> {
 pub struct SchemataHuntReceiptKey {
     /// Original World-1 digest.
     pub baseline_world1: ContentDigest,
-    /// Content digest of the `Holds` baseline corpus.
+    /// Content digest of the `Holds` baseline corpus, including the normative limits of each vector.
     pub corpus_digest: ContentDigest,
     /// Ordered content digest of the campaign's mutant World-1 and World-2 digests.
     pub campaign_digest: ContentDigest,
@@ -824,7 +834,7 @@ pub struct SchemataHuntReceiptKey {
 }
 
 impl SchemataHuntReceiptKey {
-    namespace!("schemata-hunt-receipt", 1);
+    namespace!("schemata-hunt-receipt", 2);
 
     /// Encode the hunt receipt identity.
     #[must_use]
@@ -851,10 +861,12 @@ const DOMAIN_CASE_ID: &[u8] = b"kayo-dsl:v1:case-id\0";
 pub struct CaseOutcomeWitnessKey<'a> {
     /// Stable corpus case ID.
     pub case_id: &'a str,
+    /// Normative limits the case ran under.
+    pub limits: NormativeLimits,
 }
 
 impl CaseOutcomeWitnessKey<'_> {
-    namespace!("case-outcome-witness", 2);
+    namespace!("case-outcome-witness", 3);
 
     /// Locate the outcome and its dependency set.
     #[must_use]
@@ -863,7 +875,11 @@ impl CaseOutcomeWitnessKey<'_> {
             Self::DOMAIN,
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
-            &[DOMAIN_CASE_ID, self.case_id.as_bytes()],
+            &[
+                DOMAIN_CASE_ID,
+                self.case_id.as_bytes(),
+                &self.limits.canonical_bytes(),
+            ],
         )
     }
 }
@@ -876,10 +892,12 @@ pub struct CaseRichCoverageKey<'a> {
     /// Dense counter layout digest of the program's coverage schema; the postcard payload is
     /// positional over this layout.
     pub schema_dense_digest: [u8; 32],
+    /// Normative limits the case ran under.
+    pub limits: NormativeLimits,
 }
 
 impl CaseRichCoverageKey<'_> {
-    namespace!("case-rich-coverage", 8);
+    namespace!("case-rich-coverage", 9);
 
     /// Locate the coverage and its dependency set under one dense counter layout.
     #[must_use]
@@ -892,6 +910,7 @@ impl CaseRichCoverageKey<'_> {
                 DOMAIN_CASE_ID,
                 self.case_id.as_bytes(),
                 &self.schema_dense_digest,
+                &self.limits.canonical_bytes(),
             ],
         )
     }

@@ -1,7 +1,7 @@
 //! Source projection inputs and independent Rust oracles.
 use super::{
-    BTreeMap, Deserialize, KayoFlowManifest, KayoFlowProgramEntry, KayoManifest, LangError, Path,
-    PathBuf, PreparedVector, RefusalPhase, VectorProjection, check_and_elaborate,
+    BTreeMap, Deserialize, KayoFlowManifest, KayoFlowProgramEntry, KayoManifest, LangError, NormativeLimits,
+    Path, PathBuf, PreparedVector, RefusalPhase, VectorProjection, check_and_elaborate,
     escape_kayo_str_lit, eval_kayo_dsl_oracle, fs, invoke_external_jsonl_oracle,
     load_program_with_overrides, parse_program,
 };
@@ -349,6 +349,7 @@ pub(super) fn prepare(
             oracle_phase,
             pinned_expect: pin,
             projection: VectorProjection::Named(i),
+            limits: NormativeLimits::DEFAULT,
         });
     }
     if out.is_empty() {

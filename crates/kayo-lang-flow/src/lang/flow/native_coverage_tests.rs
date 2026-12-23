@@ -1,5 +1,5 @@
 use super::*;
-use crate::lang::compare::evaluate_native_coverage;
+use crate::lang::compare::{evaluate_core_leg_batch_with_hooks, evaluate_native_coverage};
 use crate::lang::core_eval::eval_test_with_shared_schema;
 use crate::lang::coverage::CoverageSchema;
 
@@ -98,6 +98,7 @@ fn mixed_batch_preserves_order_and_reuses_cached_witnesses() {
         &core,
         &tests,
         &hooks,
+        &vec![NormativeLimits::DEFAULT; tests.len()],
         |idx| tests[idx].name.clone(),
         &mut native,
     )
@@ -112,7 +113,7 @@ fn mixed_batch_preserves_order_and_reuses_cached_witnesses() {
     let tc = ToolchainId::ephemeral();
     let cases: Vec<_> = tests
         .iter()
-        .map(|&t| (t.name.as_str(), t.name.as_str(), t))
+        .map(|&t| (t.name.as_str(), t.name.as_str(), t, NormativeLimits::DEFAULT))
         .collect();
     let collect =
         |hits| collect_case_witnesses(&core, &cases, &hooks, Some(&cache), Some(&tc), hits);
@@ -455,7 +456,7 @@ fn missing_native_hit_cannot_prune_tuple_key_killer() {
     let collect = |native| {
         collect_case_witnesses(
             &core,
-            &[("t", "case", test)],
+            &[("t", "case", test, NormativeLimits::DEFAULT)],
             &hooks,
             Some(&cache),
             Some(&tc),
@@ -608,6 +609,7 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
         oracle_phase: None,
         pinned_expect: None,
         projection: VectorProjection::Raw,
+        limits: NormativeLimits::DEFAULT,
     };
     let grade = |out| {
         grade_vector_leg_outcomes(
@@ -678,6 +680,7 @@ fn budget_exhaustion_is_never_a_kill() {
         oracle_phase: None,
         pinned_expect: None,
         projection: VectorProjection::Raw,
+        limits: NormativeLimits::DEFAULT,
     };
     let grade = |out| {
         grade_vector_leg_outcomes(
@@ -802,6 +805,7 @@ fn leg_judgments_never_count_tool_errors_or_skips_as_kills() {
         oracle_phase: None,
         pinned_expect: None,
         projection: VectorProjection::Raw,
+        limits: NormativeLimits::DEFAULT,
     };
     let grade = |out| {
         grade_vector_leg_outcomes(
@@ -1262,4 +1266,118 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         !surv_camp.needs_matrix_hunt(&store, &tc, base_v1.world1_digest, cd_v1),
         "hunt receipt must stop warm-cache re-hunting even when a campaign has surviving mutants"
     );
+}
+
+const COUNT_SPEC: &str = "partial fn count(n: Int) -> Int { if n == 0 { 0 } else { count(n - 1) } }
+    partial fn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }
+    test long { count(150000) }
+    test nested { deep(20) }
+    test inline { count(150000) + 1 }";
+
+fn budget_flow(root: &Path, budget: &str, nested: &str) -> PathBuf {
+    let path = named_flow(root, COUNT_SPEC, &["long", "inline", "nested"]);
+    let manifest = fs::read_to_string(&path).expect("manifest");
+    fs::write(&path, format!("{manifest}{nested}\n{budget}")).expect("budget");
+    path
+}
+
+#[test]
+fn manifest_budget_resolves_entry_over_section_over_default() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let limits = |budget: &str, nested: &str| {
+        let path = budget_flow(dir.path(), budget, nested);
+        let (_, loaded) = prepare_kayo_flow(&path, None).expect("load");
+        loaded
+            .vectors
+            .iter()
+            .flat_map(|(_, vs)| vs)
+            .map(|v| (v.id.clone(), v.limits))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let legacy = limits("[budget]\ntime_ms = 1\nmax_depth = 7\nwork_factor = 4", "");
+    assert!(legacy.values().all(|&l| l == NormativeLimits::DEFAULT));
+    let got = limits(
+        "[budget]\ncall_fuel = 500000\ncall_depth = 64\nmemory_mb = 1\njobs = 2",
+        "budget = { call_depth = 16, machine_steps = 5 }",
+    );
+    let section = NormativeLimits {
+        call_fuel: 500_000,
+        call_depth: 64,
+        ..NormativeLimits::DEFAULT
+    };
+    assert_eq!(got["long"], section);
+    assert_eq!(
+        got["nested"],
+        NormativeLimits {
+            call_depth: 16,
+            machine_steps: 5,
+            ..section
+        }
+    );
+    let path = budget_flow(dir.path(), "", "budget = { time_ms = 1 }");
+    assert!(prepare_kayo_flow(&path, None).is_err(), "host keys are section-only");
+}
+
+#[test]
+fn flow_limits_reach_every_leg_and_isolate_cached_outcomes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = crate::lang::cache::MemoryCache::new();
+    let outcomes = artifacts::Outcomes::new(Some(&cache));
+    let legs = [CompareLeg::CoreEval, CompareLeg::Native];
+    let run = |budget: &str, nested: &str, joint: bool| {
+        let path = budget_flow(dir.path(), budget, nested);
+        let mut native = NativeBatch::default();
+        let (manifest, loaded, report) = run_cached(
+            &path,
+            Some(&legs),
+            None,
+            &outcomes,
+            joint.then_some(&mut native),
+        )
+        .expect("flow");
+        let rows: BTreeMap<String, String> = report
+            .cases
+            .iter()
+            .map(|c| {
+                assert_eq!(c.legs["core-eval"], c.legs["native"], "{}", c.id);
+                (c.id.clone(), c.legs["native"].clone())
+            })
+            .collect();
+        (manifest, loaded, report, rows)
+    };
+    let raised = "[budget]\ncall_fuel = 500000";
+    for joint in [true, false] {
+        let (.., rows) = run(raised, "", joint);
+        assert_eq!(rows["long"], "finished:int(0)");
+        assert_eq!(rows["inline"], "finished:int(1)");
+        assert_eq!(rows["nested"], "finished:int(20)");
+        let (.., rows) = run("", "budget = { call_depth = 16 }", joint);
+        assert_eq!(rows["long"], "incomplete:call-fuel-exhausted");
+        assert_eq!(rows["inline"], "incomplete:call-fuel-exhausted");
+        assert_eq!(rows["nested"], "incomplete:call-depth-limit:16");
+    }
+    let digest = |budget: &str| {
+        let (manifest, loaded, report, _) = run(budget, "", false);
+        let rows = report.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+        baseline_corpus_digest(&loaded, None, Some(&manifest), &rows, CompareLeg::CoreEval)
+    };
+    assert_eq!(digest(raised), digest(raised));
+    assert_ne!(digest(raised), digest("[budget]\ncall_fuel = 500001"));
+}
+
+#[test]
+fn mutant_schemata_hunt_uses_vector_limits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = budget_flow(dir.path(), "[budget]\ncall_fuel = 500000", "");
+    let legs = [CompareLeg::CoreEval];
+    let (_, loaded, baseline) = run_kayo_flow(&path, Some(&legs), None).expect("flow");
+    assert!(baseline.is_clean(), "{}", baseline.render_text());
+    let base = check_and_elaborate(&loaded.base_program).expect("base");
+    let mutated = COUNT_SPEC.replacen("{ 0 }", "{ 9 }", 1);
+    let mutant = crate::lang::elaborate_spec(&mutated).expect("mutant");
+    let mut campaign =
+        schemata::Campaign::prepare(Some(&base), &loaded, &[], 1, vec![("m".into(), mutant)]);
+    campaign.hunt(&base, &loaded, &baseline, &[], None);
+    assert!(campaign.hunt_succeeded);
+    assert_eq!(campaign.killers, [Some((0, 0))]);
 }

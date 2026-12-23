@@ -1,6 +1,11 @@
 use super::*;
 use std::{fs, path::Path};
 
+const RAISED: NormativeLimits = NormativeLimits {
+    call_fuel: 500_000,
+    ..NormativeLimits::DEFAULT
+};
+
 // Struct literals make a newly required field demand a sensitivity check.
 macro_rules! sensitive {
     ($ty:ident { $($field:ident: $value:expr => $changed:expr),+ $(,)? }) => {{
@@ -72,6 +77,7 @@ fn spec_binds_vector_order_budget_and_effective_timeout() {
         oracle_timeout_secs: 30 => 31,
         timeout_secs: 180 => 181,
         budget: 100_000 => 100_001,
+        limits: &[NormativeLimits::DEFAULT, RAISED] => &[RAISED, NormativeLimits::DEFAULT],
         sources: &["a", "bc"] => &["bc", "a"],
     });
     let key = input.to_cache_key(ToolchainId::ephemeral());
@@ -406,6 +412,7 @@ fn spec_on(leg: CompareLeg) -> SpecOutcomeKey<'static> {
         oracle_timeout_secs: 0,
         timeout_secs: 180,
         budget: 100_000,
+        limits: &[NormativeLimits::DEFAULT],
         sources: &["a"],
     }
 }
@@ -513,12 +520,17 @@ fn lean_bump_keeps_core_eval_and_native_keys() {
     let keys: [(&str, KeyFor<'_>); 8] = [
         ("transform probe", &|tc| TransformProbeKey.to_cache_key(tc)),
         ("case outcome", &|tc| {
-            CaseOutcomeWitnessKey { case_id: "a" }.to_cache_key(tc)
+            let key = CaseOutcomeWitnessKey {
+                case_id: "a",
+                limits: NormativeLimits::DEFAULT,
+            };
+            key.to_cache_key(tc)
         }),
         ("case coverage", &|tc| {
             let key = CaseRichCoverageKey {
                 case_id: "a",
                 schema_dense_digest: [9; 32],
+                limits: NormativeLimits::DEFAULT,
             };
             key.to_cache_key(tc)
         }),
@@ -719,7 +731,7 @@ fn killer_hint_keeps_ordered_world_digests_and_leg() {
         input.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "mutant-kill-witness",
-            4,
+            5,
             &[
                 b"kayo-dsl:v3:mutant-kill-key\0",
                 &[1; 32],
@@ -744,7 +756,7 @@ fn schemata_hunt_receipt_key_tracks_all_fields() {
         input.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "schemata-hunt-receipt",
-            1,
+            2,
             &[
                 b"kayo-dsl:v1:schemata-hunt-receipt\0",
                 &[1; 32],
@@ -758,31 +770,36 @@ fn schemata_hunt_receipt_key_tracks_all_fields() {
 
 #[test]
 fn case_witnesses_share_case_tag_but_use_separate_namespaces() {
-    let outcome = sensitive!(CaseOutcomeWitnessKey { case_id: "a" => "b" });
+    let outcome = sensitive!(CaseOutcomeWitnessKey {
+        case_id: "a" => "b",
+        limits: NormativeLimits::DEFAULT => RAISED,
+    });
     let coverage = sensitive!(CaseRichCoverageKey {
         case_id: "a" => "b",
         schema_dense_digest: [9; 32] => [8; 32],
+        limits: NormativeLimits::DEFAULT => RAISED,
     });
-    let parts: &[&[u8]] = &[b"kayo-dsl:v1:case-id\0", b"a"];
+    let limits = NormativeLimits::DEFAULT.canonical_bytes();
+    let parts: &[&[u8]] = &[b"kayo-dsl:v1:case-id\0", b"a", &limits];
     assert_eq!(
         outcome.to_cache_key(ToolchainId::ephemeral()),
-        legacy("case-outcome-witness", 2, parts)
+        legacy("case-outcome-witness", 3, parts)
     );
     let coverage_key = coverage.to_cache_key(ToolchainId::ephemeral());
     assert_eq!(
         coverage_key,
         legacy(
             "case-rich-coverage",
-            8,
-            &[b"kayo-dsl:v1:case-id\0", b"a", &[9; 32]]
+            9,
+            &[b"kayo-dsl:v1:case-id\0", b"a", &[9; 32], &limits]
         )
     );
     upgraded(
         &coverage_key,
         &legacy(
             "case-rich-coverage",
-            7,
-            &[b"kayo-dsl:v1:case-id\0", b"a", &[7; 32]],
+            8,
+            &[b"kayo-dsl:v1:case-id\0", b"a", &[9; 32]],
         ),
     );
 }

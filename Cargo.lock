@@ -167,6 +167,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -661,6 +671,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "globset"
+version = "0.4.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07c34a9410465b45bd9787443bc7370f37735bad04b0f0cd57ff1a3186c98988"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "hash32"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -976,6 +999,7 @@ version = "0.1.0"
 dependencies = [
  "annotate-snippets",
  "blake3",
+ "globset",
  "kayo-budget",
  "kayo-cas-core",
  "kayo-native-rt",
@@ -1003,6 +1027,7 @@ name = "kayo-lang-flow"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "globset",
  "kayo-cas-core",
  "kayo-hooks",
  "kayo-lang-core",

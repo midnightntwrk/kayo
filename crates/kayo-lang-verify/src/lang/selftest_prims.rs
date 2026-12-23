@@ -8,7 +8,7 @@
 //! an enabled leg that cannot run, errors, or exhausts a resource fails the selftest closed.
 
 use super::compare::CanonicalOutcome;
-use super::core_eval::{EvalOutcome, eval_fn_with_coverage};
+use super::core_eval::{EvalOutcome, NormativeLimits, eval_fn_with_coverage};
 use super::core_ir::{BuiltinOp, CoreProgram, Expr, IntWidth, TestDecl};
 use super::smt_ir::prims as smt;
 use super::u256::KayoU256;
@@ -762,7 +762,7 @@ fn native_leg(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let refs: Vec<&TestDecl> = tests.iter().collect();
-    let outs = super::native_runner::evaluate(core, &refs)
+    let outs = super::native_runner::evaluate(core, &refs, &vec![NormativeLimits::DEFAULT; refs.len()])
         .ok_or("native runner rejected the literal calls")?;
     if outs.len() != cases.len() {
         return Err(format!("native runner returned {} outcomes", outs.len()));

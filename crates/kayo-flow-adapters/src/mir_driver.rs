@@ -10,6 +10,7 @@
 
 use super::wasm_component::emit_kayo_str;
 use kayo_lang_core::lang::span::LangError;
+use kayo_lang_flow::lang::core_eval::NormativeLimits;
 use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
 use serde::Deserialize;
@@ -1219,6 +1220,7 @@ pub fn prepare_mir_vectors(
         oracle_phase: None,
         pinned_expect: None,
         projection: VectorProjection::Driver("mir"),
+        limits: NormativeLimits::DEFAULT,
     }])
 }
 

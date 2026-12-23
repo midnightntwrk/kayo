@@ -612,14 +612,10 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     } else {
         String::new()
     };
-    let limit = crate::lang::core_eval::MAX_MACHINE_STEPS;
-    let exhausted = format!(
-        "__kayo_incomplete:{}",
-        crate::lang::core_eval::NormativeLimits::DEFAULT.fuel_exhausted_reason()
-    );
+    let exhausted = super::MACHINE_STEPS_SENTINEL;
     let _ = writeln!(
         out,
-        "    pub fn __kayo_resume(mut self) -> Result<Self, &'static str> {{\n        {run}let mut __taken: u64 = 0;\n        loop {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some(_) if __taken == {limit}u64 => return Err({exhausted:?}),\n                Some((tapes, state, event)) => {{ __taken += 1; self.steps.push({mn}Step {{ tapes, state, event }}); }}\n                None => return Ok(self),\n            }}\n        }}\n    }}"
+        "    pub fn __kayo_resume(mut self) -> Result<Self, &'static str> {{\n        {run}let mut __taken: u64 = 0;\n        loop {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some(_) if __taken == self.hooks.__machine_steps() => return Err({exhausted:?}),\n                Some((tapes, state, event)) => {{ __taken += 1; self.steps.push({mn}Step {{ tapes, state, event }}); }}\n                None => return Ok(self),\n            }}\n        }}\n    }}"
     );
     let _ = writeln!(
         out,
@@ -631,7 +627,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     );
     let _ = writeln!(
         out,
-        "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        {run}let mut __taken: u64 = 0;\n        loop {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            let next = match __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                Some(step) => Some(step),\n                None => handler(&last.tapes, &last.state, &tr.hooks)?,\n            }};\n            match next {{\n                Some(_) if __taken == {limit}u64 => return Err({exhausted:?}),\n                Some((tapes, state, event)) => {{ __taken += 1; tr.steps.push({mn}Step {{ tapes, state, event }}); }}\n                None => return Ok(tr),\n            }}\n        }}\n    }}"
+        "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        {run}let mut __taken: u64 = 0;\n        loop {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            let next = match __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                Some(step) => Some(step),\n                None => handler(&last.tapes, &last.state, &tr.hooks)?,\n            }};\n            match next {{\n                Some(_) if __taken == tr.hooks.__machine_steps() => return Err({exhausted:?}),\n                Some((tapes, state, event)) => {{ __taken += 1; tr.steps.push({mn}Step {{ tapes, state, event }}); }}\n                None => return Ok(tr),\n            }}\n        }}\n    }}"
     );
     for rule in &m.rules {
         if !rule.has_input_parens && rule.input.is_none() {
@@ -725,9 +721,8 @@ fn emit_typestate_handles(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         };
         let _ = writeln!(
             out,
-            "    pub fn resume(self) -> {mn}Yield {{\n        {run}let mut cur_tapes = self.tapes;\n        let mut cur_state = {mn}State::{};\n        let hooks = __KayoHooks::default();\n        for _ in 0..{}u64 {{\n            match __kayo_step_{mn}(&cur_tapes, &cur_state, &hooks) {{\n                Ok(Some((nt, ns, _))) => {{ cur_tapes = nt; cur_state = ns; }}\n                _ => break,\n            }}\n        }}\n        match cur_state {{",
-            first.name,
-            crate::lang::core_eval::MAX_MACHINE_STEPS
+            "    pub fn resume(self) -> {mn}Yield {{\n        {run}let mut cur_tapes = self.tapes;\n        let mut cur_state = {mn}State::{};\n        let hooks = __KayoHooks::default();\n        for _ in 0..hooks.__machine_steps() {{\n            match __kayo_step_{mn}(&cur_tapes, &cur_state, &hooks) {{\n                Ok(Some((nt, ns, _))) => {{ cur_tapes = nt; cur_state = ns; }}\n                _ => break,\n            }}\n        }}\n        match cur_state {{",
+            first.name
         );
         for s in &m.states {
             let hname = typestate_handle_name(mn, &s.name);
