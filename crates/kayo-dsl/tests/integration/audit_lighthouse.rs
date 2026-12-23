@@ -374,6 +374,8 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         next_limit: 10,
         gate: false,
         paranoid: false,
+        prune: false,
+        prune_domain: None,
     };
     let report = {
         let flow = flow.clone();
@@ -759,6 +761,8 @@ id = "div-zero-returns-zero"
         next_limit: 10,
         gate: false,
         paranoid: false,
+        prune: false,
+        prune_domain: None,
     };
     let report = run_audit(&tmp.join("FLOW.toml"), &opts).expect("run spec-flow audit");
     let override_opts = AuditOptions {

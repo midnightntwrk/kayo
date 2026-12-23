@@ -33,6 +33,8 @@ pub use patterns::{
     UniqueWitnessRow, WaiverAuditRow, WaiverScope, WaiverSpec, WaiverStanding,
 };
 mod proofs;
+mod prune;
+pub use prune::{CorpusPruneReport, PruneCandidate, render_prune_text};
 mod properties;
 pub use properties::*;
 pub mod review;
@@ -348,9 +350,19 @@ pub struct AuditOptions {
     /// Replay Lean proof packages through every bundled external kernel checker
     /// (`lake check --paranoid`, `lake comparator --paranoid`).
     pub paranoid: bool,
+    /// Attach a [`CorpusPruneReport`] to the audit report.
+    pub prune: bool,
+    /// Domain of the pruning report (defaults to `[coverage].domain`); implies `prune`.
+    pub prune_domain: Option<String>,
 }
 
 impl AuditOptions {
+    /// Whether the audit builds a [`CorpusPruneReport`].
+    #[must_use]
+    pub const fn reports_pruning(&self) -> bool {
+        self.prune || self.prune_domain.is_some()
+    }
+
     /// Lowers these options and the object-leg override into an unresolved [`PlanRequest`].
     #[must_use]
     pub fn plan_request(&self, object_legs: Option<&[CompareLeg]>) -> PlanRequest {
@@ -395,6 +407,8 @@ impl Default for AuditOptions {
             next_limit: 15,
             gate: false,
             paranoid: false,
+            prune: false,
+            prune_domain: None,
         }
     }
 }
@@ -1170,6 +1184,9 @@ pub struct AuditReport {
     /// Deterministic seeded generated differential fuzzing summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuzz: Option<FuzzAuditSummary>,
+    /// Corpus-pruning report requested by [`AuditOptions::prune`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune: Option<Box<CorpusPruneReport>>,
 }
 
 impl AuditReport {

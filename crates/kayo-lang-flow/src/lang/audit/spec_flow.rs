@@ -34,6 +34,7 @@ use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_with_native,
     find_sibling_mutations_toml, grade_auto, grade_curated, load_mutations_toml, prepare_kayo_flow,
     resolve_spec_root_dir, run_prepared,
+    CandidateGuide,
     schemata::{Campaign, CuratedEntries},
 };
 use crate::lang::grammar_lr::cached_lalr1_table;
@@ -86,6 +87,7 @@ pub(super) fn run_kayo_corpus_audit(
     opts: &AuditOptions,
     cache: Option<&dyn crate::lang::cache::ArtifactCache>,
 ) -> Result<AuditReport, LangError> {
+    let prune_scope = super::prune::PruneScope::whole_corpus(opts)?;
     let mut assertions = Assertions::with_paranoid(opts.paranoid);
     let entry = if target.join("kayo.toml").is_file() {
         KayoManifest::load(target)?.entry_path()
@@ -492,7 +494,12 @@ pub(super) fn run_kayo_corpus_audit(
         &flow_meta.property,
         &static_refusals,
         &runtime_refusals,
+        &BTreeMap::new(),
     );
+    let prune = prune_scope.map(|scope| {
+        let summary = corpus_minimization.clone();
+        Box::new(scope.report(summary, &case_entries, &BTreeSet::new(), &plan))
+    });
     let coverage = SpecCoverageReport {
         rules: rule_rows,
         grammar_productions: grammar_prod_rows,
@@ -553,6 +560,7 @@ pub(super) fn run_kayo_corpus_audit(
         properties_checked,
         proofs,
     );
+    report.prune = prune;
     apply_corpus_ledger(&mut report, &case_ledger.seal(), ledger_misuse);
     Ok(report)
 }
@@ -740,6 +748,7 @@ fn audit_prepared_driver<'scope>(
         base_core,
     } = prepared;
     let flow_meta: &FlowAuditMetadata = &manifest.meta;
+    let prune_scope = super::prune::PruneScope::resolve(manifest, opts)?;
     let started = std::time::Instant::now();
     let spec_legs = manifest.spec_legs();
     let oracle_legs = Some(manifest.object_legs())
@@ -1167,14 +1176,9 @@ fn audit_prepared_driver<'scope>(
         && entries.is_none_or(|e| {
             campaign.needs_matrix_hunt(e.cache, e.toolchain, e.baseline_world1, e.corpus_digest)
         });
+    let guide = CandidateGuide::new(loaded, Some(&spec_cov.case_dep_sets));
     if need_hunt {
-        campaign.hunt(
-            base_core,
-            loaded,
-            &flow_report,
-            &mut_inputs,
-            Some(&spec_cov.case_dep_sets),
-        );
+        campaign.hunt(base_core, loaded, &flow_report, &mut_inputs, &guide);
     }
     let timer = crate::lang::Profile::start("mutation.curated");
     if let Some(mut_path) = catalog {
@@ -1191,7 +1195,7 @@ fn audit_prepared_driver<'scope>(
             CompareLeg::CoreEval,
             false,
             Some(&base_table),
-            Some(&spec_cov.case_dep_sets),
+            &guide,
             objects.cache,
             Some(&toolchain),
             &campaign,
@@ -1581,14 +1585,28 @@ fn audit_prepared_driver<'scope>(
             .into_iter()
             .chain(auto_kills(&mutations)),
     );
-    let corpus_minimization = super::patterns::compute_corpus_minimization(
-        &coverage_cases(&case_entries, &outside_coverage),
-        &spec_cov.per_case_rich,
-        &obligations,
-        &flow_meta.property,
-        &static_refusals,
-        &runtime_refusals,
-    );
+    let object_proofs = super::object::pinned_proofs(manifest);
+    let minimize = |outside: &BTreeSet<String>| {
+        super::patterns::compute_corpus_minimization(
+            &coverage_cases(&case_entries, outside),
+            &spec_cov.per_case_rich,
+            &obligations,
+            &flow_meta.property,
+            &static_refusals,
+            &runtime_refusals,
+            &object_proofs,
+        )
+    };
+    let corpus_minimization = minimize(&outside_coverage);
+    let prune = prune_scope.map(|scope| {
+        let excluded = scope.excluded(&case_entries, &outside_coverage);
+        let summary = if excluded == outside_coverage {
+            corpus_minimization.clone()
+        } else {
+            minimize(&excluded)
+        };
+        Box::new(scope.report(summary, &case_entries, &outside_coverage, &plan))
+    });
     let coverage = SpecCoverageReport {
         rules: rule_rows,
         grammar_productions: grammar_prod_rows,
@@ -1638,6 +1656,7 @@ fn audit_prepared_driver<'scope>(
         properties_checked,
         proofs,
     );
+    report.prune = prune;
     report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
     report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
 

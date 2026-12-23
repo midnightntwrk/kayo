@@ -231,7 +231,7 @@ fn warm_native_batch_replays_witness_without_deferred_search() {
                 CompareLeg::CoreEval,
                 false,
                 Some(&base),
-                Some(&coverage.case_dep_sets),
+                &CandidateGuide::new(&loaded, Some(&coverage.case_dep_sets)),
                 Some(&store),
                 Some(&tc),
                 &campaign,
@@ -541,7 +541,7 @@ fn inconclusive_mutants_never_earn_a_kill_or_survival() {
                 CompareLeg::CoreEval,
                 false,
                 None,
-                None,
+                &CandidateGuide::new(&loaded, None),
                 None,
                 None,
                 &campaign,
@@ -1027,7 +1027,7 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         &loaded_v1,
         &baseline_v1,
         std::slice::from_ref(&edit_v1),
-        Some(&cov_v1.case_dep_sets),
+        &CandidateGuide::new(&loaded_v1, Some(&cov_v1.case_dep_sets)),
     );
     assert!(campaign_v1.matrix_complete[0]);
 
@@ -1040,7 +1040,7 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         CompareLeg::CoreEval,
         false,
         Some(&base_v1),
-        Some(&cov_v1.case_dep_sets),
+        &CandidateGuide::new(&loaded_v1, Some(&cov_v1.case_dep_sets)),
         Some(&store),
         Some(&tc),
         &campaign_v1,
@@ -1067,7 +1067,7 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         CompareLeg::CoreEval,
         false,
         Some(&base_v1),
-        Some(&cov_v1.case_dep_sets),
+        &CandidateGuide::new(&loaded_v1, Some(&cov_v1.case_dep_sets)),
         Some(&store),
         Some(&tc),
         &warm_campaign,
@@ -1127,7 +1127,7 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         CompareLeg::CoreEval,
         false,
         Some(&base_v2),
-        Some(&cov_v2.case_dep_sets),
+        &CandidateGuide::new(&loaded_v2, Some(&cov_v2.case_dep_sets)),
         Some(&store),
         Some(&tc),
         &campaign_v2,
@@ -1150,7 +1150,7 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         CompareLeg::CoreEval,
         false,
         Some(&base_v1),
-        Some(&cov_v1.case_dep_sets),
+        &CandidateGuide::new(&loaded_v1, Some(&cov_v1.case_dep_sets)),
         Some(&store),
         Some(&tc),
         &warm_campaign,
@@ -1172,7 +1172,7 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         &loaded_v2,
         &baseline_v2,
         std::slice::from_ref(&edit_v2),
-        Some(&cov_v2.case_dep_sets),
+        &CandidateGuide::new(&loaded_v2, Some(&cov_v2.case_dep_sets)),
     );
     let upgraded_v2 = grade_curated(
         &manifest_v2,
@@ -1182,7 +1182,7 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         CompareLeg::CoreEval,
         false,
         Some(&base_v2),
-        Some(&cov_v2.case_dep_sets),
+        &CandidateGuide::new(&loaded_v2, Some(&cov_v2.case_dep_sets)),
         Some(&store),
         Some(&tc),
         &upgrade_campaign_v2,
@@ -1256,7 +1256,8 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
     let mut surv_camp = schemata::Campaign::prepare(&core_v1, &loaded_v1, &[], 1, None);
     surv_camp.add_sealed(&loaded_v1, "noop-survivor", survivor_core);
     assert!(surv_camp.needs_matrix_hunt(&store, &tc, base_v1.world1_digest, cd_v1));
-    surv_camp.hunt(&core_v1, &loaded_v1, &baseline_v1, &[], Some(&cov_v1.case_dep_sets));
+    let guide_v1 = CandidateGuide::new(&loaded_v1, Some(&cov_v1.case_dep_sets));
+    surv_camp.hunt(&core_v1, &loaded_v1, &baseline_v1, &[], &guide_v1);
     surv_camp.record_hunt_receipt(&store, &tc, base_v1.world1_digest, cd_v1);
     assert!(
         !surv_camp.needs_matrix_hunt(&store, &tc, base_v1.world1_digest, cd_v1),
@@ -1378,7 +1379,83 @@ fn mutant_schemata_hunt_uses_vector_limits() {
     };
     let mut campaign =
         schemata::Campaign::prepare(&base, &loaded, std::slice::from_ref(&edit), 1, None);
-    campaign.hunt(&base, &loaded, &baseline, std::slice::from_ref(&edit), None);
+    let guide = CandidateGuide::new(&loaded, None);
+    campaign.hunt(&base, &loaded, &baseline, std::slice::from_ref(&edit), &guide);
     assert!(campaign.hunt_succeeded);
     assert_eq!(campaign.killers, [Some((0, 0))]);
+}
+
+/// `narrow` precedes `wide` in the corpus, but only `wide` spans both functions.
+#[test]
+fn spanning_cases_hunt_first_without_changing_which_mutants_die() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "fn f(x: Int) -> Int { x + 1 } fn g(x: Int) -> Int { f(x) + 3 } fn dead() -> Int { 5 }
+        test narrow { f(1) } test wide { g(2) }";
+    let path = named_flow(dir.path(), src, &["narrow", "wide"]);
+    let (manifest, loaded, baseline) =
+        run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None).expect("flow");
+    let core = check_and_elaborate(&loaded.base_program).expect("core");
+    let coverage = collect_flow_spec_coverage(&core, &loaded);
+    let deps = Some(&coverage.case_dep_sets);
+    let guided = CandidateGuide::new(&loaded, deps);
+    assert_eq!(guided.spanning, ["wide"].into());
+    let unranked = CandidateGuide {
+        deps,
+        spanning: std::collections::BTreeSet::new(),
+    };
+    let edits: Vec<_> = [("f", "x + 1", "x + 9"), ("g", "+ 3", "+ 4"), ("dead", "{ 5 }", "{ 6 }")]
+        .map(|(id, find, replace)| KayoFlowMutationInput {
+            id: id.into(),
+            misunderstanding: String::new(),
+            expect_survive: id == "dead",
+            overrides: BTreeMap::from([(loaded.entry_path.clone(), src.replace(find, replace))]),
+        })
+        .into();
+    let rows: BTreeMap<_, _> = baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let order = |guide: &CandidateGuide<'_>| -> Vec<&str> {
+        let mutant = elaborate_mutant(&loaded, &edits[0].overrides).expect("mutant");
+        let fingerprint = MutantFingerprint::from_program(&mutant);
+        curated_candidates(&edits[0], &loaded, &rows, CompareLeg::CoreEval, guide, &fingerprint)
+            .into_iter()
+            .map(|(_, vi, si)| loaded.vectors[si].1[vi].id.as_str())
+            .collect()
+    };
+    assert_eq!(order(&unranked), ["narrow", "wide"]);
+    assert_eq!(order(&guided), ["wide", "narrow"]);
+
+    let grade = |guide: &CandidateGuide<'_>, hunt: bool| {
+        let mut campaign = schemata::Campaign::prepare(&core, &loaded, &edits, 2, None);
+        if hunt {
+            campaign.hunt(&core, &loaded, &baseline, &edits, guide);
+            assert!(campaign.hunt_succeeded);
+        }
+        grade_curated(
+            &manifest,
+            &loaded,
+            &baseline,
+            &edits,
+            CompareLeg::CoreEval,
+            false,
+            None,
+            guide,
+            None,
+            None,
+            &campaign,
+        )
+        .entries
+        .into_iter()
+        .map(|e| (e.id, e.status, e.holds, e.killer_case))
+        .collect::<Vec<_>>()
+    };
+    let verdicts = |rows: &[(String, String, bool, Option<String>)]| -> Vec<_> {
+        rows.iter().map(|(id, status, holds, _)| (id.clone(), status.clone(), *holds)).collect()
+    };
+    let first = grade(&guided, true);
+    assert_eq!(first, grade(&guided, true));
+    assert_eq!(first, grade(&guided, false));
+    assert_eq!(first[0].3.as_deref(), Some("wide"));
+    assert_eq!(first[2].1, "survived");
+    let baseline_order = grade(&unranked, true);
+    assert_eq!(baseline_order[0].3.as_deref(), Some("narrow"));
+    assert_eq!(verdicts(&first), verdicts(&baseline_order));
 }

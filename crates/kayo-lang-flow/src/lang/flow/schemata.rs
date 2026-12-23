@@ -4,7 +4,7 @@
 //! A campaign retains digests, changed declarations and edits, never a mutant's `CoreProgram`:
 //! each worker elaborates one mutant, extracts what it needs, and drops the program.
 use super::{
-    BTreeMap, CanonicalOutcome, CaseDepSet, CasePins, CompareLeg, CoreProgram,
+    BTreeMap, CandidateGuide, CanonicalOutcome, CasePins, CompareLeg, CoreProgram,
     KayoFlowMutationInput, KayoFlowReport, LangError, LoadedFlowSpec, curated_candidates,
     elaborate_mutant, generate_auto, grade_vector_leg_outcomes, kills_on, resolve_vector_test,
 };
@@ -497,7 +497,8 @@ impl<'a> Campaign<'a> {
                 Some((v.id.clone(), deps))
             })
             .collect();
-        self.hunt(base, loaded, baseline, edits, Some(&deps));
+        let guide = CandidateGuide::new(loaded, Some(&deps));
+        self.hunt(base, loaded, baseline, edits, &guide);
     }
 
     #[expect(
@@ -510,7 +511,7 @@ impl<'a> Campaign<'a> {
         loaded: &LoadedFlowSpec,
         baseline: &KayoFlowReport,
         edits: &[KayoFlowMutationInput],
-        deps: Option<&BTreeMap<String, CaseDepSet>>,
+        guide: &CandidateGuide<'_>,
     ) {
         type MutantWork = (usize, usize, bool, std::vec::IntoIter<(usize, usize)>);
 
@@ -559,7 +560,7 @@ impl<'a> Campaign<'a> {
             let (index, fingerprint) = targets[slot];
             let id = runner.id(index)?;
             let candidates: Vec<_> = if let Some(edit) = edits.get(index) {
-                curated_candidates(edit, loaded, &rows, CompareLeg::CoreEval, deps, fingerprint)
+                curated_candidates(edit, loaded, &rows, CompareLeg::CoreEval, guide, fingerprint)
                     .into_iter()
                     .map(|(_, vi, si)| (si, vi))
                     .collect()
@@ -571,7 +572,7 @@ impl<'a> Campaign<'a> {
                     .copied()
                     .filter(|&(si, vi)| {
                         let v = &loaded.vectors[si].1[vi];
-                        deps.and_then(|d| d.get(&v.id))
+                        guide.deps.and_then(|d| d.get(&v.id))
                             .is_none_or(|set| set.is_affected_by_fingerprint(fingerprint))
                     })
                     .collect()
@@ -773,7 +774,11 @@ mod tests {
                     assert!(failing.is_empty(), "{spec} baseline does not hold: {failing:?}");
                     let base = check_and_elaborate(&loaded.base_program).expect("base");
                     let coverage = collect_flow_spec_coverage(&base, &loaded);
-                    let deps = Some(&coverage.case_dep_sets);
+                    let guide = CandidateGuide::new(&loaded, Some(&coverage.case_dep_sets));
+                    let unpruned = CandidateGuide {
+                        deps: None,
+                        spanning: guide.spanning.clone(),
+                    };
                     let edits = load_mutations_toml(
                         &dir.join("MUTATIONS.toml"),
                         &resolve_spec_root_dir(&path, &manifest),
@@ -798,7 +803,7 @@ mod tests {
                                 CompareLeg::CoreEval,
                                 false,
                                 None,
-                                if optimized { deps } else { None },
+                                if optimized { &guide } else { &unpruned },
                                 None,
                                 None,
                                 c,
@@ -822,7 +827,7 @@ mod tests {
                         bad.is_empty(),
                         "{spec} unexpected curated mutant statuses: {bad:?}"
                     );
-                    campaign.hunt(&base, &loaded, &baseline, &edits, deps);
+                    campaign.hunt(&base, &loaded, &baseline, &edits, &guide);
                     let native_ids: Vec<_> = campaign
                         .killers
                         .iter()

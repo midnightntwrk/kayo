@@ -11,7 +11,7 @@ use crate::lang::prove::{
     prove_core_laws_with_z3_cached,
 };
 use crate::lang::{LangError, elaborate_spec};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Per-invocation overrides of the object driver.
 #[derive(Default)]
@@ -47,6 +47,35 @@ fn overlap_status_label(status: &OverlapZ3Status) -> &'static str {
         OverlapZ3Status::Overlapping => "overlapping",
         OverlapZ3Status::Unknown => "unknown",
     }
+}
+
+/// `object_proof::*` obligations that each case pins, by case ID.
+///
+/// An empty pin asserts that the program has no such result, so it is an obligation as well.
+pub(super) fn pinned_proofs(manifest: &KayoFlowManifest) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in manifest.cases.iter().filter(|e| e.pins_proofs()) {
+        let keys_of = |pins: &Option<BTreeMap<String, String>>| {
+            pins.as_ref().map(|p| p.keys().cloned().collect::<Vec<_>>())
+        };
+        let tags = out.entry(entry.id.clone()).or_default();
+        for (kind, names) in [
+            ("law", keys_of(&entry.expected_laws)),
+            ("overlap", keys_of(&entry.expected_overlaps)),
+            ("bound", entry.expected_bounds.clone()),
+        ] {
+            match names {
+                Some(names) if names.is_empty() => {
+                    tags.insert(format!("object_proof::{kind}::<none>"));
+                }
+                Some(names) => {
+                    tags.extend(names.iter().map(|n| format!("object_proof::{kind}::{n}")));
+                }
+                None => {}
+            }
+        }
+    }
+    out
 }
 
 fn proof_cell(entry: &KayoFlowCaseEntry, report: &ProveReport) -> LegCell {
