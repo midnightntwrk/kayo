@@ -1,0 +1,9 @@
+#run HOSTSIZE2 #default () {
+bits{}(\dv{SortN{}}("-1"), \dv{SortN{}}("0"), \dv{SortN{}}("16777217"))
+
+}
+[]
+module HOSTSIZE2
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-symbol bits{}(SortN{}, SortN{}, SortN{}) : SortN{} [function{}(), hook{}("INT.bitRange")]
+endmodule []

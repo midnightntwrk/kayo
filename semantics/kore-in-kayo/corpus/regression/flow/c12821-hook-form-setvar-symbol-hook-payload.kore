@@ -1,0 +1,16 @@
+#run C12821-HOOK-FORM-SETVAR-SYMBOL-HOOK-PAYLOAD #default () {
+Lbla{}(Lblz{}())
+
+}
+[]
+module C12821-HOOK-FORM-SETVAR-SYMBOL-HOOK-PAYLOAD
+  sort SortS{} []
+  // the head hook with an argument that is no string, a form other than hook{}("NAME"), which states nothing
+  symbol Lblz{}() : SortS{} [hook{}(inert{}())]
+  symbol Lbla{}(SortS{}) : SortS{} []
+  symbol Lblb{}(SortS{}) : SortS{} []
+  // z denotes exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblz{}())) []
+  // r: a(@X) => b(@X), t411's form, the set variable @X free in both sides
+  axiom{} \rewrites{SortS{}} (Lbla{}(@X:SortS{}), Lblb{}(@X:SortS{})) []
+endmodule []

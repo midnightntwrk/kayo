@@ -1,0 +1,22 @@
+#run C10658-T423-TDIV-HELD-DV-BESIDE-KEPT-SENTENCE #default () {
+Lblgo{}()
+
+}
+[]
+module C10658-T423-TDIV-HELD-DV-BESIDE-KEPT-SENTENCE
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblquot{}(SortN{}, SortN{}) : SortN{} [function{}(), hook{}("INT.tdiv")]
+  hooked-symbol Lbltimes{}(SortN{}, SortN{}) : SortN{} [function{}(), total{}(), hook{}("INT.mul"), functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) [functional{}()]
+  // quot(X * 2, 2) = X: true at every integer, and no polynomial sentence
+  axiom{R} \implies{R} (\top{R}(), \equals{SortN{}, R} (Lblquot{}(Lbltimes{}(X:SortN{}, \dv{SortN{}}("2")), \dv{SortN{}}("2")), X:SortN{})) []
+  // the run applies quot at the held \dv "7.0", which no sentence names
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblquot{}(\dv{SortN{}}("7.0"), \dv{SortN{}}("2")))) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(Y0:SortN{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortN{}, Lblc{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+endmodule []

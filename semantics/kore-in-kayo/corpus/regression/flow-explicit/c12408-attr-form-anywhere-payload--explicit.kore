@@ -1,0 +1,17 @@
+#run M #explicit () {
+top{}(a{}())
+
+}
+[]
+module M
+  sort SortS{} []
+  sort SortTop{} []
+  symbol a{}() : SortS{} [constructor{}(), functional{}()]
+  symbol top{}(SortS{}) : SortTop{} [constructor{}(), functional{}()]
+  symbol fin{}() : SortTop{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, a{}())) []
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, fin{}())) []
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, top{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortTop{}}(\and{SortTop{}}(top{}(X0:SortS{}), fin{}())) [constructor{}()]
+  axiom{} \rewrites{SortTop{}}(top{}(a{}()), fin{}()) [anywhere{}("note")]
+endmodule []

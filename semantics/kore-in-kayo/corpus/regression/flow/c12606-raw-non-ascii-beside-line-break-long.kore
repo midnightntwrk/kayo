@@ -1,0 +1,10 @@
+#run C12606-RAW-NON-ASCII-BESIDE-LINE-BREAK-LONG #default () {
+Lbla{}()
+
+}
+[]
+module C12606-RAW-NON-ASCII-BESIDE-LINE-BREAK-LONG
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [note{}("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+café")]
+endmodule []

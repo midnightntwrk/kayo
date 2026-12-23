@@ -1,0 +1,23 @@
+#run M #explicit () {
+wrap{}(inj{SortA{}, SortB{}}(a{}()))
+
+}
+[]
+module M
+  sort SortA{} []
+  sort SortB{} []
+  sort SortTop{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol cast{From, To}(From) : To [sortInjection{}("note")]
+  symbol a{}() : SortA{} [constructor{}(), functional{}()]
+  symbol cb{}() : SortB{} [constructor{}(), functional{}()]
+  symbol wrap{}(SortB{}) : SortTop{} [constructor{}(), functional{}()]
+  symbol fin{}() : SortTop{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, a{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, cb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, fin{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, wrap{}(K0:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, inj{SortA{}, SortB{}}(From:SortA{}))) [subsort{SortA{}, SortB{}}()]
+  axiom{} \not{SortTop{}}(\and{SortTop{}}(wrap{}(X0:SortB{}), fin{}())) [constructor{}()]
+  axiom{} \rewrites{SortTop{}}(wrap{}(cb{}()), fin{}()) []
+endmodule []

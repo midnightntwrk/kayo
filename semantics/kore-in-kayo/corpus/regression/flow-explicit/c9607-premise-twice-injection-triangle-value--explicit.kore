@@ -1,0 +1,29 @@
+#run M #explicit () {
+Lblg{}(inj{SortD{}, SortS{}}(Lbld{}()), inj{SortD{}, SortT{}}(Lbld{}()))
+
+}
+[]
+module M
+  // D < A < S and A < T by subsort attributes alone; one injection symbol
+  sort SortD{} []
+  sort SortA{} []
+  sort SortS{} []
+  sort SortT{} []
+  sort SortC{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol Lbld{}() : SortD{} [functional{}()]
+  symbol Lbldone{}() : SortC{} [constructor{}(), functional{}()]
+  symbol Lblother{}() : SortC{} [constructor{}(), functional{}()]
+  symbol Lblg{}(SortS{}, SortT{}) : SortC{} [function{}(), functional{}()]
+  axiom{} \top{SortA{}}() [subsort{SortD{}, SortA{}}()]
+  axiom{} \top{SortS{}}() [subsort{SortA{}, SortS{}}()]
+  axiom{} \top{SortT{}}() [subsort{SortA{}, SortT{}}()]
+  // inj{D, S} and inj{D, T} have one value at every argument; inj{D, A} is one element nowhere
+  axiom{R} \exists{R}(W:SortS{}, \equals{SortS{}, R}(W:SortS{}, inj{SortD{}, SortS{}}(Y:SortD{}))) []
+  axiom{R} \exists{R}(W:SortT{}, \equals{SortT{}, R}(W:SortT{}, inj{SortD{}, SortT{}}(Y:SortD{}))) []
+  axiom{} \not{SortA{}}(\equals{SortA{}, SortA{}}(X:SortA{}, inj{SortD{}, SortA{}}(Y:SortD{}))) []
+  axiom{} \not{SortC{}}(\and{SortC{}}(Lbldone{}(), Lblother{}())) []
+  // g(X0, X1) = done where X0 in inj{A, S}(X) and X1 in inj{A, T}(X), one X; g = other otherwise
+  axiom{R} \implies{R}(\and{R}(\in{SortS{}, R}(X0:SortS{}, inj{SortA{}, SortS{}}(X:SortA{})), \and{R}(\in{SortT{}, R}(X1:SortT{}, inj{SortA{}, SortT{}}(X:SortA{})), \top{R}())), \equals{SortC{}, R}(Lblg{}(X0:SortS{}, X1:SortT{}), \and{SortC{}}(Lbldone{}(), \top{SortC{}}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{SortC{}, R}(Lblg{}(Z0:SortS{}, Z1:SortT{}), \and{SortC{}}(Lblother{}(), \top{SortC{}}()))) [owise{}()]
+endmodule []

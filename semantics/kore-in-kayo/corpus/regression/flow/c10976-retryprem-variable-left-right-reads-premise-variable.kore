@@ -1,0 +1,24 @@
+#run C10976-RETRYPREM-VARIABLE-LEFT-RIGHT-READS-PREMISE-VARIABLE #default () {
+Lblf{}(Lblb{}())
+
+}
+[]
+module C10976-RETRYPREM-VARIABLE-LEFT-RIGHT-READS-PREMISE-VARIABLE
+  // Lane RETRYPREM: an equation with a variable argument pattern whose right side reads a variable
+  // that only the premise's \in conjunct binds
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  axiom{R} \implies{R} (\and{R} (\in{SortS{}, R} (X:SortS{}, Lblb{}()), \in{SortS{}, R} (X0:SortS{}, Lblc{}())), \equals{SortS{}, R} (Lblf{}(X:SortS{}), X0:SortS{})) [priority{}("40")]
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Y:SortS{}), Lbla{}())) [priority{}("50")]
+endmodule []

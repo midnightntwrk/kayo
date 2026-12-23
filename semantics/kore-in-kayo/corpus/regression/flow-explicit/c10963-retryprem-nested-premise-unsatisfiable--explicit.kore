@@ -1,0 +1,28 @@
+#run C10963-RETRYPREM-NESTED-PREMISE-UNSATISFIABLE #explicit () {
+Lblf{}(Lblb{}())
+
+}
+[]
+module C10963-RETRYPREM-NESTED-PREMISE-UNSATISFIABLE
+  sort SortS{} []
+  // a, b and c: constants with constructor{}(), functional{}() and injective{}()
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // f, a total function with no hook
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  // a, b, c and every f-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  // a, b and c pairwise share no element, and they are S's only elements
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  // where X0 is a: f(X0) = b, and, where X0 is also b, f(b) = c
+  axiom{R} \implies{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \and{R} (\equals{SortS{}, R} (Lblf{}(X0:SortS{}), Lblb{}()), \implies{R} (\in{SortS{}, R} (X0:SortS{}, Lblb{}()), \equals{SortS{}, R} (Lblf{}(Lblb{}()), Lblc{}())))) []
+  // f(b) = a
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Lblb{}()), Lbla{}())) []
+endmodule []

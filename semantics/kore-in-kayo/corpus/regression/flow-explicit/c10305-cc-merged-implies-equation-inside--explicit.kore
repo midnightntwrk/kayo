@@ -1,0 +1,23 @@
+#run C10305-CC-MERGED-IMPLIES-EQUATION-INSIDE #explicit () {
+Lblk{}(Lblb{}())
+
+}
+[]
+module C10305-CC-MERGED-IMPLIES-EQUATION-INSIDE
+  // A and T, sorts of the text's own; a, b and done constructors, k an anywhere symbol of A
+  sort SortA{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortA{}) : SortT{} [anywhere{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblk{}(K0:SortA{}))) [functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblk{}(X0:SortA{}))) [constructor{}()]
+  // k(a) = k(b), the anywhere equation as kompile spells a rule's sentence, \implies(\top, ..)
+  axiom{R} \implies{R}(\top{R}(), \equals{SortT{}, R}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}()))) [anywhere{}()]
+  axiom{} \rewrites{SortT{}}(Lblk{}(Lbla{}()), Lbldone{}()) []
+endmodule []

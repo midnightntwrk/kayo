@@ -1,0 +1,42 @@
+#run C10402-C10READS2-ONEPOINT-BELOW-CEIL #default () {
+g{}(k{}(Lbla{}(), Lblb{}()), k{}(Lblb{}(), Lbla{}()))
+
+}
+[]
+module C10402-C10READS2-ONEPOINT-BELOW-CEIL
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \or{SortS{}}(Lbla{}(), Lblb{}(), \bottom{SortS{}}()) [constructor{}()]
+  sort SortT{} []
+  symbol Lblg{}(SortS{}, SortS{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblg{}(K0:SortS{}, K1:SortS{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbld{}())) [functional{}()]
+  axiom{} \implies{SortT{}}(\and{SortT{}}(Lblg{}(X0:SortS{}, X1:SortS{}), Lblg{}(Y0:SortS{}, Y1:SortS{})), Lblg{}(\and{SortS{}}(X0:SortS{}, Y0:SortS{}), \and{SortS{}}(X1:SortS{}, Y1:SortS{}))) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lblg{}(X0:SortS{}, X1:SortS{}), Lbld{}())) [constructor{}()]
+  axiom{} \or{SortT{}}(\exists{SortT{}}(X0:SortS{}, \exists{SortT{}}(X1:SortS{}, Lblg{}(X0:SortS{}, X1:SortS{}))), Lbld{}(), \bottom{SortT{}}()) [constructor{}()]
+  sort U{} []
+  sort V{} []
+  symbol k{}(SortS{}, SortS{}) : U{} [function{}(), comm{}()]
+  symbol g{}(U{},U{}) : V{} [constructor{}(),functional{}(),injective{}()]
+  symbol d{}() : V{} [constructor{}(),functional{}()]
+  axiom{R} \exists{R}(Val:U{}, \equals{U{}, R}(Val:U{}, k{}(K0:SortS{}, K1:SortS{}))) []
+  axiom{R} \exists{R}(Val:V{}, \equals{V{}, R}(Val:V{}, g{}(X:U{}, Y:U{}))) []
+  axiom{R} \exists{R}(Val:V{}, \equals{V{}, R}(Val:V{}, d{}())) []
+  axiom{} \not{V{}}(\and{V{}}(g{}(X:U{},Y:U{}), d{}())) []
+  axiom{} \rewrites{V{}}(g{}(X:U{}, X:U{}), d{}()) []
+  // c10402's text with the owise premise's one-point membership written \in(Y, X0), the bound
+  // variable first (review r17 blind1-step5b, S5B-03; lane PREMBIND)
+  sort W{} []
+  symbol Lblw1{}() : W{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblw2{}() : W{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortS{}) : W{} [function{}()]
+  axiom{R} \exists{R}(Val:W{}, \equals{W{}, R}(Val:W{}, Lblw1{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:W{}, \equals{W{}, R}(Val:W{}, Lblw2{}())) [functional{}()]
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \top{R} ())), \equals{W{}, R} (Lblf{}(X0:SortS{}), \and{W{}} (Lblw1{}(), \top{W{}} ()))) [priority{}("250")]
+  axiom{R} \implies{R} (\and{R} (\not{R} (\or{R} (\exists{R} (Y:SortS{}, \and{R} (\top{R} (), \and{R} (\ceil{SortS{}, R} (Y:SortS{}), \and{R} (\in{SortS{}, R} (Y:SortS{}, X0:SortS{}), \and{R} (\in{SortS{}, R} (Y:SortS{}, Lbla{}()), \top{R} ()))))), \bottom{R} ())), \and{R} (\top{R} (), \in{SortS{}, R} (X0:SortS{}, Z:SortS{}))), \equals{W{}, R} (Lblf{}(X0:SortS{}), \and{W{}} (Lblw2{}(), \top{W{}} ()))) [owise{}()]
+endmodule []

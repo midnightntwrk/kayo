@@ -1,0 +1,33 @@
+#run C11404-LIST-MAKE-SIZE-PAST-HOST-SIZE-BOUND #explicit () {
+Lblc{}(Lbllmake{}(\dv{SortN{}}("2147483648"), Lbla{}()))
+
+}
+[]
+module C11404-LIST-MAKE-SIZE-PAST-HOST-SIZE-BOUND
+  sort SortS{} []
+  sort SortKItem{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortL{} [concat{}(Lbllcat{}()), element{}(Lblli{}()), hook{}("LIST.List"), unit{}(Lbllu{}())]
+  symbol Lblc{}(SortL{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}(SortKItem{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lble{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbllu{}() : SortL{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol Lblli{}(SortKItem{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lbllcat{}(SortL{}, SortL{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  hooked-symbol Lbllsize{}(SortL{}) : SortN{} [function{}(), functional{}(), hook{}("LIST.size"), total{}()]
+  hooked-symbol Lbllmake{}(SortN{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.make")]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortL{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbld{}(K0:SortKItem{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lble{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lbla{}())) [functional{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortL{}), Lblc{}(Y0:SortL{})), Lblc{}(\and{SortL{}}(X0:SortL{}, Y0:SortL{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lbld{}(X0:SortKItem{}), Lbld{}(Y0:SortKItem{})), Lbld{}(\and{SortKItem{}}(X0:SortKItem{}, Y0:SortKItem{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lble{}(X0:SortN{}), Lble{}(Y0:SortN{})), Lble{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortL{}), Lbld{}(Y0:SortKItem{}))) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortL{}), Lble{}(Y0:SortN{}))) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lbld{}(X0:SortKItem{}), Lble{}(Y0:SortN{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(\exists{SortS{}}(X0:SortL{}, Lblc{}(X0:SortL{})), \exists{SortS{}}(X0:SortKItem{}, Lbld{}(X0:SortKItem{})), \exists{SortS{}}(X0:SortN{}, Lble{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{} \or{SortKItem{}}(Lbla{}(), \bottom{SortKItem{}}()) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(Lblc{}(L:SortL{}), Lble{}(Lbllsize{}(L:SortL{}))) []
+endmodule []

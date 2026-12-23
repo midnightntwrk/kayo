@@ -1,0 +1,23 @@
+#run C10941-T405-UNIT-HOOK-BESIDE-FOREIGN-MAKE-EMPTY #explicit () {
+Lblgo{}()
+
+}
+[]
+module C10941-T405-UNIT-HOOK-BESIDE-FOREIGN-MAKE-EMPTY
+  sort SortS{} []
+  // the list's items are Ints: the item sort carries INT.Int's sort hook
+  hooked-sort SortKItem{} [hook{}("INT.Int")]
+  hooked-sort SortL{} [element{}(Lblel{}()), hook{}("LIST.List")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblq{}(SortL{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblel{}(SortKItem{}) : SortL{} [function{}(), hook{}("LIST.element")]
+  // nil is LIST.unit's operation; the second hook string names no hook of K's library
+  hooked-symbol Lblnil{}() : SortL{} [function{}(), hook{}("LIST.unit"), hook{}("NOSUCH.hook")]
+  hooked-symbol Lblmk{}(SortKItem{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.make")]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblq{}(K0:SortL{}))) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblq{}(Y0:SortL{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblq{}(X0:SortL{}), Lblq{}(Y0:SortL{})), Lblq{}(\and{SortL{}}(X0:SortL{}, Y0:SortL{}))) [constructor{}()]
+  // go steps to q of the list of 0 copies of 1
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblq{}(Lblmk{}(\dv{SortKItem{}}("0"), \dv{SortKItem{}}("1")))) []
+endmodule []

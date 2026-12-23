@@ -1,0 +1,12 @@
+#run C12471-FLOAT-ROOT-FIFTH-OF-TEN #explicit ("float-root-inexact-rounding" = "unnamed-or-none") {
+Lblroot{}(\dv{SortF{}}("10.0"), \dv{SortN{}}("5"))
+
+}
+[]
+module C12471-FLOAT-ROOT-FIFTH-OF-TEN
+  // F is Float's domain and N Int's, by their sort hooks; their names say nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  // rootFloat, by its hook attribute, a function not total, as K's text declares it (domains.md:1607)
+  hooked-symbol Lblroot{}(SortF{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.root")]
+endmodule []

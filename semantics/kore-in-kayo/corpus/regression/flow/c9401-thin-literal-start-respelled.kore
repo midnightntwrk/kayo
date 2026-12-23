@@ -1,0 +1,10 @@
+#run MAIN #default () {
+Lblk{}(\dv{SortF{}}("10.0e-1P1X8"))
+
+}
+[]
+module MAIN
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  symbol Lblk{}(SortF{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+endmodule []

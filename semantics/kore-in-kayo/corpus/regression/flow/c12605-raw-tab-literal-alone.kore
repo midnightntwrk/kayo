@@ -1,0 +1,9 @@
+#run C12605-RAW-TAB-LITERAL-ALONE #default () {
+Lbla{}()
+
+}
+[]
+module C12605-RAW-TAB-LITERAL-ALONE
+  sort SortS{} [note{}("a	b")]
+  symbol Lbla{}() : SortS{} [note{}("a")]
+endmodule []

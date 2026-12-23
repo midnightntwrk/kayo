@@ -1,0 +1,26 @@
+#run M #default () {
+Lblf{}(inj{SortD{}, SortS{}}(Lbld{}()))
+
+}
+[]
+module M
+  // D < A < S by subsort attributes alone; one injection symbol
+  sort SortD{} []
+  sort SortA{} []
+  sort SortS{} []
+  sort SortC{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol Lbld{}() : SortD{} [functional{}()]
+  symbol Lbldone{}() : SortC{} [constructor{}(), functional{}()]
+  symbol Lblother{}() : SortC{} [constructor{}(), functional{}()]
+  symbol Lblf{}(SortS{}) : SortC{} [function{}(), functional{}()]
+  axiom{} \top{SortA{}}() [subsort{SortD{}, SortA{}}()]
+  axiom{} \top{SortS{}}() [subsort{SortA{}, SortS{}}()]
+  // inj{D, S} has one value at every argument; inj{D, A} is one element nowhere
+  axiom{R} \exists{R}(W:SortS{}, \equals{SortS{}, R}(W:SortS{}, inj{SortD{}, SortS{}}(Y:SortD{}))) []
+  axiom{} \not{SortA{}}(\equals{SortA{}, SortA{}}(X:SortA{}, inj{SortD{}, SortA{}}(Y:SortD{}))) []
+  axiom{} \not{SortC{}}(\and{SortC{}}(Lbldone{}(), Lblother{}())) []
+  // f(X0) = done where X = inj{D, A}(d) and X0 in inj{A, S}(X); f(Z) = other otherwise
+  axiom{R} \implies{R}(\and{R}(\equals{SortA{}, R}(X:SortA{}, inj{SortD{}, SortA{}}(Lbld{}())), \and{R}(\in{SortS{}, R}(X0:SortS{}, inj{SortA{}, SortS{}}(X:SortA{})), \top{R}())), \equals{SortC{}, R}(Lblf{}(X0:SortS{}), \and{SortC{}}(Lbldone{}(), \top{SortC{}}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{SortC{}, R}(Lblf{}(Z:SortS{}), \and{SortC{}}(Lblother{}(), \top{SortC{}}()))) [owise{}()]
+endmodule []

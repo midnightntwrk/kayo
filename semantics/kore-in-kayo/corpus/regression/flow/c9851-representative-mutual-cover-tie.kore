@@ -1,0 +1,12 @@
+#run REP-MUTUAL-TIE #default () {
+Lblf{}(Lbla{}())
+
+}
+[]
+module REP-MUTUAL-TIE
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [functional{}()]
+  symbol Lblh{}(SortS{}) : SortS{} [functional{}()]
+  axiom{R} \equals{SortS{}, R} (Lblf{}(X:SortS{}), Lblh{}(X:SortS{})) []
+endmodule []

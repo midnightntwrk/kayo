@@ -1,0 +1,19 @@
+#run C10855-CONJREAD-CTOR-PART-DECIDES-LEFT #explicit () {
+Lble{}()
+
+}
+[]
+module C10855-CONJREAD-CTOR-PART-DECIDES-LEFT
+  // controls/c1287-kreadctor4-t423-ctor-equation-decides-left's text with its equation written as
+  // the conclusion \and of k(a) = e and e = k(a), one sentence under the premise \top
+  sort SortS{} []
+  // no symbol carries an attribute
+  symbol Lbla{}() : SortS{} []
+  symbol Lblc{}() : SortS{} []
+  symbol Lble{}() : SortS{} []
+  symbol Lblk{}(SortS{}) : SortS{} []
+  // the only sentence besides the rule: k(a) is e, written twice as the two conjuncts of one conclusion
+  axiom{R} \implies{R} (\top{R}(), \and{R} (\equals{SortS{}, R} (Lblk{}(Lbla{}()), Lble{}()), \equals{SortS{}, R} (Lble{}(), Lblk{}(Lbla{}())))) []
+  // k(a) steps to c; the start is e
+  axiom{} \rewrites{SortS{}} (Lblk{}(Lbla{}()), Lblc{}()) []
+endmodule []

@@ -1,0 +1,33 @@
+#run C12719-PLAIN-MEET-RHS #explicit () {
+Lblgo{}()
+
+}
+[]
+module C12719-PLAIN-MEET-RHS
+  // lane THEORY3 (review r18 theory3-review, probe e1): c4042-kdside6-t05-ensures-dead's text with a
+  // constructor c and the rule a(X) => c(X) at priority 60 added, and r3's right side written
+  // \or(\and(b(X), \equals(gt(X, 0), true)), \bottom), no ensures as t05 writes one
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblgo{}() : SortS{} []
+  symbol Lbla{}(SortN{}) : SortS{} []
+  symbol Lblb{}(SortN{}) : SortS{} []
+  symbol Lblc{}(SortN{}) : SortS{} []
+  hooked-symbol Lblgt{}(SortN{}, SortN{}) : SortB{} [function{}(), total{}(), hook{}("INT.gt")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}(K0:SortN{}))) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}(K0:SortN{}))) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lbla{}(X0:SortN{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblb{}(X0:SortN{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortN{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(X0:SortN{}), Lblb{}(Y0:SortN{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(X0:SortN{}), Lblc{}(Y0:SortN{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(X0:SortN{}), Lblc{}(Y0:SortN{}))) []
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lbla{}(X0:SortN{}), Lbla{}(Y0:SortN{})), Lbla{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lbla{}(\dv{SortN{}}("1"))) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lbla{}(\dv{SortN{}}("0"))) []
+  axiom{} \rewrites{SortS{}} (Lbla{}(X:SortN{}), \or{SortS{}} (\and{SortS{}} (Lblb{}(X:SortN{}), \equals{SortB{}, SortS{}} (Lblgt{}(X:SortN{}, \dv{SortN{}}("0")), \dv{SortB{}}("true"))), \bottom{SortS{}} ())) []
+  axiom{} \rewrites{SortS{}} (Lbla{}(X:SortN{}), Lblc{}(X:SortN{})) [priority{}("60")]
+endmodule []

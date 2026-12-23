@@ -1,0 +1,15 @@
+#run P72-TWO-STRING-HOOK-FN-EQUATION #explicit () {
+Lblr{}(Lblf{}(\dv{SortN{}}("1")))
+
+}
+[]
+module P72-TWO-STRING-HOOK-FN-EQUATION
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbladd{}(SortN{}, SortN{}) : SortN{} [function{}(), functional{}(), hook{}("INT.add"), total{}()]
+  symbol Lblf{}(SortN{}) : SortN{} [function{}(), functional{}(), hook{}("INT.sub", "x"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblf{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \implies{R}(\and{R}(\top{R}(), \and{R}(\in{SortN{}, R}(X0:SortN{}, X:SortN{}), \top{R}())), \equals{SortN{}, R}(Lblf{}(X0:SortN{}), \and{SortN{}}(Lbladd{}(X:SortN{}, \dv{SortN{}}("1")), \top{SortN{}}()))) []
+endmodule []

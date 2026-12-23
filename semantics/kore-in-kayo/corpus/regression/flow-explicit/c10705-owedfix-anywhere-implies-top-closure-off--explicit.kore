@@ -1,0 +1,33 @@
+#run C10705-OWEDFIX-ANYWHERE-IMPLIES-TOP-CLOSURE-OFF #explicit () {
+Lblk{}(Lblb{}())
+
+}
+[]
+module C10705-OWEDFIX-ANYWHERE-IMPLIES-TOP-CLOSURE-OFF
+  // c10701's text with one more constructor h at (A) : T, its one-value, no-confusion and injectivity
+  // axioms, and h in T's no-junk sentence: h is one way, so the ground congruence closure reads none
+  // of the sentences that meet the fact's set, and the written equality alone decides
+  sort SortA{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblh{}(SortA{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortA{}) : SortT{} [anywhere{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblh{}(K0:SortA{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblk{}(K0:SortA{}))) [functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblh{}(X0:SortA{}))) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblk{}(X0:SortA{}))) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lblh{}(X0:SortA{}), Lblk{}(Y0:SortA{}))) [constructor{}()]
+  axiom{} \implies{SortT{}}(\and{SortT{}}(Lblh{}(X0:SortA{}), Lblh{}(Y0:SortA{})), Lblh{}(\and{SortA{}}(X0:SortA{}, Y0:SortA{}))) [constructor{}()]
+  axiom{} \or{SortA{}}(Lbla{}(), Lblb{}(), \bottom{SortA{}}()) [constructor{}()]
+  axiom{} \or{SortT{}}(Lbldone{}(), \exists{SortT{}}(X0:SortA{}, Lblh{}(X0:SortA{})), \exists{SortT{}}(X0:SortA{}, Lblk{}(X0:SortA{})), \bottom{SortT{}}()) [constructor{}()]
+  // the anywhere rule k(a) => k(b)
+  axiom{R} \implies{R}(\top{R}(), \equals{SortT{}, R}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}()))) [anywhere{}()]
+  // one rewrite axiom, k(a) => done; the start is k(b)
+  axiom{} \rewrites{SortT{}}(Lblk{}(Lbla{}()), Lbldone{}()) []
+endmodule []

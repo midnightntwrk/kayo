@@ -1,0 +1,17 @@
+#run C12914-MACRO-FORM-PAYLOAD-ONE-VALUE #default () {
+Lblgo{}()
+
+}
+[]
+module C12914-MACRO-FORM-PAYLOAD-ONE-VALUE
+  sort SortS{} []
+  // d carries macro{}("x"), the head macro in another form than macro{}(); go carries no attribute
+  symbol Lblgo{}() : SortS{} []
+  symbol Lbld{}() : SortS{} [macro{}("x")]
+  // go denotes exactly one element; no written sentence states how many elements d denotes
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) []
+  // no element is both go and d
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lbld{}())) []
+  // go steps to d
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lbld{}()) []
+endmodule []

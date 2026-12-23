@@ -1,0 +1,26 @@
+#run C11401-LIST-MAKE-PAST-HOST-SIZE-RULE #default () {
+Lblgo{}()
+
+}
+[]
+module C11401-LIST-MAKE-PAST-HOST-SIZE-RULE
+  sort SortS{} []
+  sort SortKItem{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortL{} [concat{}(Lbllcat{}()), element{}(Lblli{}()), hook{}("LIST.List"), unit{}(Lbllu{}())]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortL{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbllu{}() : SortL{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol Lblli{}(SortKItem{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lbllcat{}(SortL{}, SortL{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  hooked-symbol Lbllmake{}(SortN{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.make")]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortL{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lbla{}())) [functional{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortL{}), Lblc{}(Y0:SortL{})), Lblc{}(\and{SortL{}}(X0:SortL{}, Y0:SortL{}))) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(X0:SortL{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortL{}, Lblc{}(X0:SortL{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{} \or{SortKItem{}}(Lbla{}(), \bottom{SortKItem{}}()) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(Lbllmake{}(\dv{SortN{}}("2147483648"), Lbla{}()))) []
+endmodule []

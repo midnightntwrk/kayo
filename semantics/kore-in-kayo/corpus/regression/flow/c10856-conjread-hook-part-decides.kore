@@ -1,0 +1,26 @@
+#run C10856-CONJREAD-HOOK-PART-DECIDES #default () {
+Lblst{}(Lbla{}())
+
+}
+[]
+module C10856-CONJREAD-HOOK-PART-DECIDES
+  // controls/c5784-readhook-element-equal-decides's text with its equation written as the conclusion
+  // \and of el(a) = el(b) and el(b) = el(a), one sentence under the premise \top
+  sort SortT{} []
+  sort SortE{} []
+  hooked-sort SortL{} [concat{}(Lblcat{}()), element{}(Lblel{}()), hook{}("LIST.List"), unit{}(Lblunit{}())]
+  symbol Lbla{}() : SortE{} []
+  symbol Lblb{}() : SortE{} []
+  symbol Lblst{}(SortE{}) : SortT{} []
+  symbol Lbldone{}() : SortT{} []
+  hooked-symbol Lblunit{}() : SortL{} [function{}(), hook{}("LIST.unit")]
+  hooked-symbol Lblel{}(SortE{}) : SortL{} [function{}(), hook{}("LIST.element")]
+  hooked-symbol Lblcat{}(SortL{}, SortL{}) : SortL{} [function{}(), hook{}("LIST.concat")]
+  axiom{R} \exists{R} (Val:SortE{}, \equals{SortE{}, R} (Val:SortE{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortE{}, \equals{SortE{}, R} (Val:SortE{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblst{}(K0:SortE{}))) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) []
+  // el(a) is el(b), written twice as the two conjuncts of one conclusion
+  axiom{R} \implies{R} (\top{R}(), \and{R} (\equals{SortL{}, R} (Lblel{}(Lbla{}()), Lblel{}(Lblb{}())), \equals{SortL{}, R} (Lblel{}(Lblb{}()), Lblel{}(Lbla{}())))) []
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lblb{}()), Lbldone{}()) []
+endmodule []

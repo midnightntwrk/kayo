@@ -1,0 +1,19 @@
+#run P #default () {
+Lblgo{}()
+
+}
+[]
+module P
+  sort SortS{} []
+  hooked-sort SortB{} [hook{}("BYTES.Bytes")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblc{}(SortN{}) : SortS{} []
+  hooked-symbol Lblemp{}() : SortB{} [function{}(), total{}(), hook{}("BYTES.empty")]
+  hooked-symbol Lbllen{}(SortB{}) : SortN{} [function{}(), total{}(), hook{}("BYTES.length")]
+  hooked-symbol Lblpr{}(SortB{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.padRight")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortN{}))) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lbllen{}(Lblpr{}(Lblemp{}(), \dv{SortN{}}("2000"), \dv{SortN{}}("0"))))) []
+endmodule []

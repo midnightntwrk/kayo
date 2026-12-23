@@ -1,0 +1,16 @@
+#run MAIN #default () {
+g{}(c{}())
+
+}
+[]
+module MAIN
+  sort S{} []
+  symbol b{}() : S{} [constructor{}(), functional{}()]
+  symbol z{}() : S{} [constructor{}(), functional{}()]
+  symbol c{}() : S{} [functional{}()]
+  symbol m{}() : S{} [functional{}()]
+  symbol e{}() : S{} [functional{}()]
+  symbol g{}(S{}) : S{} [functional{}()]
+  axiom{R} \equals{S{}, R}(g{}(c{}()), e{}()) []
+  axiom{R} \equals{S{}, R}(g{}(c{}()), m{}()) []
+endmodule []

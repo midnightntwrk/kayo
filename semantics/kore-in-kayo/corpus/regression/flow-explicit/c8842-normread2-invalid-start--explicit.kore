@@ -1,0 +1,9 @@
+#run MAIN #explicit () {
+\nu{}(@Z:SortS{}, \and{SortS{}}(@Z:SortS{}, \top{SortT{}}()))
+
+}
+[]
+module MAIN
+  sort SortS{} []
+  sort SortT{} []
+endmodule []

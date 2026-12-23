@@ -1,0 +1,18 @@
+#run H-CTOR-INERT #explicit () {
+Lblgo{}()
+
+}
+[]
+module H-CTOR-INERT
+  sort SortS{} []
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // a carries the head hook with an argument that is no string: it names no hook
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}(), hook{}(inert{}())]
+  // go and a each denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  // no element is both go and a
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lbla{}())) []
+  // go steps to a
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lbla{}()) []
+endmodule []

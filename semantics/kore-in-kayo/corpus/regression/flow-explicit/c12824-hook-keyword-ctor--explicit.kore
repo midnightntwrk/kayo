@@ -1,0 +1,11 @@
+#run K8 #explicit () {
+Lblr{}(\dv{SortN{}}("1"))
+
+}
+[]
+module K8
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+endmodule []

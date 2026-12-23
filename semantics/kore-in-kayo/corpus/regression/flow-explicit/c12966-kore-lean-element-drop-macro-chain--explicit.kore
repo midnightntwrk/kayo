@@ -1,0 +1,20 @@
+#run C12966-KORE-LEAN-ELEMENT-DROP-MACRO-CHAIN #explicit () {
+cut{}(\top{SortS{}}())
+
+}
+[]
+module C12966-KORE-LEAN-ELEMENT-DROP-MACRO-CHAIN
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lblb{}() : SortS{} []
+  alias fwd{A}(A, A) : A where fwd{A}(X:A, Y:A) := \rewrites{A} (X:A, Y:A) []
+  alias back{B}(B, B) : B where back{B}(X:B, Y:B) := fwd{B}(Y:B, X:B) []
+  alias id{A}(A) : A where id{A}(@X:A) := @X:A []
+  // drop discards its element formal X; cut passes \not(@X), which at \top is \bottom
+  alias drop{}(SortS{}) : SortS{} where drop{}(X:SortS{}) := Lbla{}() []
+  alias cut{}(SortS{}) : SortS{} where cut{}(@X:SortS{}) := drop{}(\not{SortS{}}(@X:SortS{})) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} back{SortS{}}(Lblb{}(), Lbla{}()) []
+endmodule []

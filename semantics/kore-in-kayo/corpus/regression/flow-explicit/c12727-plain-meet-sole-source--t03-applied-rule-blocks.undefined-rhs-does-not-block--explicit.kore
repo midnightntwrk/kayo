@@ -1,0 +1,20 @@
+#run M #explicit ("rule-blocks-with-undefined-result" = "undefined-rhs-does-not-block") {
+Lblgo{}()
+
+}
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbls{}(SortS{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol LblisGo{}(SortS{}) : SortB{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbls{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortB{}, \equals{SortB{}, R} (Val:SortB{}, LblisGo{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lbls{}(X0:SortS{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lbls{}(X0:SortS{}), Lbls{}(Y0:SortS{})), Lbls{}(\and{SortS{}}(X0:SortS{}, Y0:SortS{}))) [constructor{}()]
+  axiom{R} \implies{R} (\top{R}(), \equals{SortB{}, R} (LblisGo{}(Lblgo{}()), \dv{SortB{}}("true"))) []
+  axiom{R} \implies{R} (\top{R}(), \equals{SortB{}, R} (LblisGo{}(Lbls{}(X0:SortS{})), \dv{SortB{}}("false"))) []
+  axiom{} \rewrites{SortS{}} (X:SortS{}, \or{SortS{}} (\and{SortS{}} (Lbls{}(X:SortS{}), \equals{SortB{}, SortS{}} (LblisGo{}(X:SortS{}), \dv{SortB{}}("true"))), \bottom{SortS{}} ())) []
+endmodule []

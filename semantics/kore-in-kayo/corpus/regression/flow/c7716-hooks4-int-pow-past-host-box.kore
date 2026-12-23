@@ -1,0 +1,10 @@
+#run C-HOOKS4 #default () {
+pow{}(\dv{SortN{}}("2"), \dv{SortN{}}("100000000"))
+
+}
+[]
+module C-HOOKS4
+  // N is Int's domain, by its sort hook
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-symbol pow{}(SortN{}, SortN{}) : SortN{} [function{}(), hook{}("INT.pow")]
+endmodule []

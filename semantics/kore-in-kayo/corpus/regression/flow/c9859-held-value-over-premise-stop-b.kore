@@ -1,0 +1,15 @@
+#run MAIN #default () {
+k{}(w{}())
+
+}
+[]
+module MAIN
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}()]
+  symbol c0{}() : S{} [constructor{}(), functional{}()]
+  symbol w{}() : S{} [functional{}()]
+  symbol k{}(S{}) : S{} [functional{}()]
+  axiom{R} \forall{R}(X:S{}, \implies{R}(\equals{S{}, R}(X:S{}, c0{}()), \equals{S{}, R}(k{}(X:S{}), a{}()))) []
+  axiom{R} \equals{S{}, R}(k{}(w{}()), b{}()) []
+endmodule []

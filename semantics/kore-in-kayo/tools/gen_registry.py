@@ -16,10 +16,12 @@ Usage:
 import argparse
 import json
 import sys
+import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
-from common import KORE_ROOT, PROJECT, open_points, quote_plain as lit, write_if_changed
-
+PROJECT = Path(__file__).resolve().parent.parent
+KORE_ROOT = PROJECT.parent / "kore"
 OUT = PROJECT / "spec" / "readings_data.kayo"
 CHUNK = 12
 
@@ -32,6 +34,23 @@ EXECUTABLE_POLICIES = [
     "per-case",
     "unsigned-index-else-none",
 ]
+
+
+def load_toml(path: Path) -> dict:
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def open_points(kore_root: Path) -> Iterator[tuple[dict, dict]]:
+    """Yield each `[[parameter]]` of the open-point registry with the `entry.toml` it cites."""
+    for p in load_toml(kore_root / "open-points.toml")["parameter"]:
+        yield p, load_toml(kore_root / "texts" / p["entry"].removeprefix("kk:") / "entry.toml")
+
+
+def lit(text: str) -> str:
+    """Quote metadata text that reads the same in a Kayo string literal; refuse text that needs escaping."""
+    if any(ord(ch) < 32 or ord(ch) > 126 or ch in '"\\' for ch in text):
+        raise ValueError(f"{text!r} needs escaping")
+    return f'"{text}"'
 
 
 def alternatives(entry_toml: dict, point) -> list:
@@ -137,7 +156,9 @@ def main() -> int:
             print(f"{OUT} is stale", file=sys.stderr)
             return 1
         return 0
-    changed = write_if_changed(OUT, text)
+    changed = not OUT.exists() or OUT.read_bytes() != text
+    if changed:
+        OUT.write_bytes(text)
     policies = sum(1 for r in rows if r["decision"]["kind"] == "policy")
     print(f"{'wrote' if changed else 'unchanged'} {OUT} with {len(rows)} parameters ({policies} policies)")
     return 0

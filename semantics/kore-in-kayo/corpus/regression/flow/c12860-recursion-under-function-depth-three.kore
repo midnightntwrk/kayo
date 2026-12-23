@@ -1,0 +1,21 @@
+#run MAIN #default () {
+d{}(s{}(s{}(s{}(z{}()))))
+
+}
+[]
+module MAIN
+  sort S{} []
+  symbol z{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol s{}(S{}) : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol g{}(S{}) : S{} [function{}(), functional{}(), total{}()]
+  symbol d{}(S{}) : S{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R} (Val:S{}, \equals{S{}, R} (Val:S{}, z{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:S{}, \equals{S{}, R} (Val:S{}, s{}(K0:S{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:S{}, \equals{S{}, R} (Val:S{}, g{}(K0:S{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:S{}, \equals{S{}, R} (Val:S{}, d{}(K0:S{}))) [functional{}()]
+  axiom{} \not{S{}} (\and{S{}} (z{}(), s{}(X0:S{}))) [constructor{}()]
+  axiom{} \implies{S{}} (\and{S{}} (s{}(X0:S{}), s{}(Y0:S{})), s{}(\and{S{}} (X0:S{}, Y0:S{}))) [constructor{}()]
+  axiom{R} \implies{R} (\top{R}(), \equals{S{}, R} (g{}(X0:S{}), X0:S{})) []
+  axiom{R} \implies{R} (\in{S{}, R} (X0:S{}, z{}()), \equals{S{}, R} (d{}(X0:S{}), z{}())) []
+  axiom{R} \implies{R} (\in{S{}, R} (X0:S{}, s{}(N:S{})), \equals{S{}, R} (d{}(X0:S{}), g{}(d{}(N:S{})))) []
+endmodule []

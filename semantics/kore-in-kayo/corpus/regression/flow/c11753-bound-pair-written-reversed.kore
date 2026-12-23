@@ -1,0 +1,32 @@
+#run C10751-PIGEONHOLE-FUNCTION-CONSTANTS #default () {
+Lblpair{}(Lble{}(), Lblb{}())
+
+}
+[]
+module C10751-PIGEONHOLE-FUNCTION-CONSTANTS
+  sort SortS{} []
+  sort SortT{} []
+  // a, b and e are function constants of S
+  symbol Lbla{}() : SortS{} [function{}()]
+  symbol Lblb{}() : SortS{} [function{}()]
+  symbol Lble{}() : SortS{} [function{}()]
+  // pair and done are T's constructors: one value each, pair injective, apart, and T's only elements
+  symbol Lblpair{}(SortS{}, SortS{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblpair{}(K0:SortS{}, K1:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{} \implies{SortT{}} (\and{SortT{}} (Lblpair{}(X0:SortS{}, X1:SortS{}), Lblpair{}(Y0:SortS{}, Y1:SortS{})), Lblpair{}(\and{SortS{}} (X0:SortS{}, Y0:SortS{}), \and{SortS{}} (X1:SortS{}, Y1:SortS{}))) [constructor{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblpair{}(Y0:SortS{}, Y1:SortS{}))) [constructor{}()]
+  axiom{} \or{SortT{}} (Lbldone{}(), \exists{SortT{}} (X0:SortS{}, \exists{SortT{}} (X1:SortS{}, Lblpair{}(X0:SortS{}, X1:SortS{}))), \bottom{SortT{}}()) [constructor{}()]
+  // a, b and e denote exactly one element each
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lble{}())) []
+  // a is apart from b and from e; no sentence names b against e
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lble{}())) []
+  // S has at most two elements
+  axiom{R} \forall{R} (X:SortS{}, \forall{R} (Y:SortS{}, \forall{R} (Z:SortS{}, \or{R} (\equals{SortS{}, R} (X:SortS{}, Y:SortS{}), \equals{SortS{}, R} (Z:SortS{}, Y:SortS{}), \equals{SortS{}, R} (X:SortS{}, Z:SortS{}))))) []
+  // a pair of one element twice steps to done; the start is pair(e, b)
+  axiom{} \rewrites{SortT{}} (Lblpair{}(X:SortS{}, X:SortS{}), Lbldone{}()) []
+endmodule []

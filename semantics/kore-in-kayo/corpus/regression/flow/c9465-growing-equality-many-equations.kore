@@ -1,0 +1,33 @@
+#run MAIN #default () {
+f{}(a{}())
+
+}
+[]
+module MAIN
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol s{}(S{}) : S{} [constructor{}(), functional{}()]
+  symbol f{}(S{}) : S{} [function{}()]
+  axiom{R} \equals{S{},R}(f{}(s{}(X:S{})), f{}(s{}(s{}(s{}(X:S{}))))) []
+  axiom{R} \equals{S{},R}(f{}(a{}()), f{}(s{}(a{}()))) []
+  symbol q1{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q1{}()), a{}()) []
+  symbol q2{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q2{}()), a{}()) []
+  symbol q3{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q3{}()), a{}()) []
+  symbol q4{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q4{}()), a{}()) []
+  symbol q5{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q5{}()), a{}()) []
+  symbol q6{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q6{}()), a{}()) []
+  symbol q7{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q7{}()), a{}()) []
+  symbol q8{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q8{}()), a{}()) []
+  symbol q9{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q9{}()), a{}()) []
+  symbol q10{}() : S{} [constructor{}(), functional{}()]
+  axiom{R} \equals{S{},R}(f{}(q10{}()), a{}()) []
+endmodule []

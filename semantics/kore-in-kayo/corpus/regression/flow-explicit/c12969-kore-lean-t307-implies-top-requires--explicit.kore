@@ -1,0 +1,22 @@
+#run C12969-KORE-LEAN-T307-IMPLIES-TOP-REQUIRES #explicit () {
+Lblgo{}(\dv{SortN{}}("1"))
+
+}
+[]
+module C12969-KORE-LEAN-T307-IMPLIES-TOP-REQUIRES
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblgo{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(X0:SortN{}), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(X0:SortN{}), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  // unkeyed \implies(\top, \equals(\top{SortB}, true)) canonicalizes to \equals(\top{SortB}, true)
+  axiom{} \rewrites{SortS{}} (\and{SortS{}} (Lblgo{}(X:SortN{}), \implies{SortS{}} (\top{SortS{}}(), \equals{SortB{}, SortS{}} (\top{SortB{}}(), \dv{SortB{}}("true")))), Lblb{}()) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(X:SortN{}), Lblc{}()) [priority{}("60")]
+endmodule []

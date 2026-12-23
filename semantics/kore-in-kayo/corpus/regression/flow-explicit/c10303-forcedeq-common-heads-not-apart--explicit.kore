@@ -1,0 +1,26 @@
+#run C10303-FORCEDEQ-COMMON-HEADS-NOT-APART #explicit () {
+Lble{}()
+
+}
+[]
+module C10303-FORCEDEQ-COMMON-HEADS-NOT-APART
+  sort SortD{} []
+  symbol Lbla{}() : SortD{} []
+  symbol Lblb{}() : SortD{} []
+  symbol Lbld{}() : SortD{} []
+  symbol Lble{}() : SortD{} []
+  // each constant denotes exactly one element
+  axiom{R} \exists{R} (Val:SortD{}, \equals{SortD{}, R} (Val:SortD{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortD{}, \equals{SortD{}, R} (Val:SortD{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortD{}, \equals{SortD{}, R} (Val:SortD{}, Lbld{}())) []
+  axiom{R} \exists{R} (Val:SortD{}, \equals{SortD{}, R} (Val:SortD{}, Lble{}())) []
+  // a and b are each apart from d and from e; no sentence keeps a apart from b, or d apart from e
+  axiom{} \not{SortD{}} (\and{SortD{}} (Lbla{}(), Lbld{}())) []
+  axiom{} \not{SortD{}} (\and{SortD{}} (Lbla{}(), Lble{}())) []
+  axiom{} \not{SortD{}} (\and{SortD{}} (Lblb{}(), Lbld{}())) []
+  axiom{} \not{SortD{}} (\and{SortD{}} (Lblb{}(), Lble{}())) []
+  // D has at most three elements
+  axiom{R} \forall{R} (X:SortD{}, \forall{R} (Y:SortD{}, \forall{R} (Z:SortD{}, \forall{R} (W:SortD{}, \or{R} (\equals{SortD{}, R} (X:SortD{}, Y:SortD{}), \equals{SortD{}, R} (X:SortD{}, Z:SortD{}), \equals{SortD{}, R} (X:SortD{}, W:SortD{}), \equals{SortD{}, R} (Y:SortD{}, Z:SortD{}), \equals{SortD{}, R} (Y:SortD{}, W:SortD{}), \equals{SortD{}, R} (Z:SortD{}, W:SortD{})))))) []
+  // d steps to a
+  axiom{} \rewrites{SortD{}} (Lbld{}(), Lbla{}()) []
+endmodule []

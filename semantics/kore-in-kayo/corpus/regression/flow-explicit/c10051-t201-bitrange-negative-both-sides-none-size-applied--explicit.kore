@@ -1,0 +1,40 @@
+#run C10051-T201-BITRANGE-NEGATIVE-BOTH-SIDES-NONE-SIZE-APPLIED #explicit () {
+Lblgo{}()
+
+}
+[]
+module C10051-T201-BITRANGE-NEGATIVE-BOTH-SIDES-NONE-SIZE-APPLIED
+  sort SortS{} []
+  // KItem, the sort kk:t405-hook-attribute [ruling.kore] (2) names at a collection's elements, is
+  // Int's domain here by its sort hook
+  hooked-sort SortKItem{} [hook{}("INT.Int")]
+  // N is Int's domain by its sort hook, the sort of a list's size
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  // T is List's domain by its sort hook, its element symbol declared at (KItem)
+  hooked-sort SortT{} [concat{}(Lblconcat{}()), element{}(Lblelem{}()), hook{}("LIST.List"), unit{}(Lblunit{}())]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblunit{}() : SortT{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol Lblelem{}(SortKItem{}) : SortT{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lblconcat{}(SortT{}, SortT{}) : SortT{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  hooked-symbol Lblsize{}(SortT{}) : SortN{} [function{}(), functional{}(), hook{}("LIST.size"), total{}()]
+  // bits is INT.bitRange, a partial hook: function{}() alone, and no one-value sentence of it is written
+  hooked-symbol Lblbits{}(SortKItem{}, SortKItem{}, SortKItem{}) : SortKItem{} [function{}(), hook{}("INT.bitRange")]
+  // go and every c-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) [functional{}()]
+  // c(X) and c(Y) are one element only where X and Y are one integer
+  axiom{} \implies{SortS{}} (\and{SortS{}} (Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}} (X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  // no element is both go and a c-term
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortN{}))) [constructor{}()]
+  // every element of S is go or a c-term
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortN{}, Lblc{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblunit{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblelem{}(K0:SortKItem{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblconcat{}(K0:SortT{}, K1:SortT{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblsize{}(K0:SortT{}))) [functional{}()]
+  // a ground sentence, true: both sides apply size to a list built at a bit range from a negative index, so neither denotes an element
+  axiom{R} \equals{SortN{}, R} (Lblsize{}(Lblelem{}(Lblbits{}(\dv{SortKItem{}}("5"), \dv{SortKItem{}}("-1"), \dv{SortKItem{}}("2")))), Lblsize{}(Lblelem{}(Lblbits{}(\dv{SortKItem{}}("6"), \dv{SortKItem{}}("-1"), \dv{SortKItem{}}("2"))))) []
+  // go steps to c of the size of the list 5
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblsize{}(Lblelem{}(\dv{SortKItem{}}("5"))))) []
+endmodule []

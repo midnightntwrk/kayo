@@ -1,0 +1,22 @@
+#run M #default () {
+top{}(c{}(a{}(), b{}()))
+
+}
+[]
+module M
+  sort SortS{} []
+  sort SortTop{} []
+  symbol a{}() : SortS{} [constructor{}(), functional{}()]
+  symbol b{}() : SortS{} [constructor{}(), functional{}()]
+  symbol c{}(SortS{}, SortS{}) : SortS{} [constructor{}(), functional{}(), comm{}("x")]
+  symbol top{}(SortS{}) : SortTop{} [constructor{}(), functional{}()]
+  symbol fin{}() : SortTop{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, a{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, b{}())) []
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, fin{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, c{}(K0:SortS{}, K1:SortS{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, top{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(a{}(), b{}())) [constructor{}()]
+  axiom{} \not{SortTop{}}(\and{SortTop{}}(top{}(X0:SortS{}), fin{}())) [constructor{}()]
+  axiom{} \rewrites{SortTop{}}(top{}(c{}(X:SortS{}, a{}())), fin{}()) []
+endmodule []

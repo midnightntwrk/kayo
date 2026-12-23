@@ -1,0 +1,12 @@
+#run M #default () {
+top{}(\dv{SortTok{}}("b"))
+
+}
+[]
+module M
+  sort SortTok{} [hasDomainValues{SortTop{}}()]
+  sort SortTop{} []
+  symbol top{}(SortTok{}) : SortTop{} [constructor{}(), functional{}()]
+  symbol fin{}() : SortTop{} [constructor{}(), functional{}()]
+  axiom{} \rewrites{SortTop{}}(top{}(\dv{SortTok{}}("a")), fin{}()) []
+endmodule []

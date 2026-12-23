@@ -1,0 +1,37 @@
+#run C10707-OWEDFIX-CLOSURE-CONGRUENCE-BESIDE-NOJUNK #default () {
+Lblc{}()
+
+}
+[]
+module C10707-OWEDFIX-CLOSURE-CONGRUENCE-BESIDE-NOJUNK
+  // the killer of owedfix-a1-unread-blocks-merged: m(k(b)), the rule's left side, is written in no
+  // equation; it is c's element only by congruence from k(a) = k(b) and m(k(a)) = c, beside the
+  // written no-junk sentences of A, B and T
+  sort SortA{} []
+  sort SortB{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortA{}) : SortB{} [anywhere{}(), functional{}(), injective{}()]
+  symbol Lblm{}(SortB{}) : SortT{} [anywhere{}(), functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lblk{}(K0:SortA{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblm{}(K0:SortB{}))) [functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblm{}(X0:SortB{}))) [constructor{}()]
+  axiom{} \or{SortA{}}(Lbla{}(), Lblb{}(), \bottom{SortA{}}()) [constructor{}()]
+  axiom{} \or{SortB{}}(\exists{SortB{}}(X0:SortA{}, Lblk{}(X0:SortA{})), \bottom{SortB{}}()) [constructor{}()]
+  axiom{} \or{SortT{}}(Lbldone{}(), Lblc{}(), \exists{SortT{}}(X0:SortB{}, Lblm{}(X0:SortB{})), \bottom{SortT{}}()) [constructor{}()]
+  // the anywhere rule k(a) => k(b)
+  axiom{R} \implies{R}(\top{R}(), \equals{SortB{}, R}(\and{SortB{}}(Lblk{}(Lbla{}()), \top{SortB{}}()), Lblk{}(Lblb{}()))) [anywhere{}()]
+  // the anywhere rule m(k(a)) => c
+  axiom{R} \implies{R}(\top{R}(), \equals{SortT{}, R}(\and{SortT{}}(Lblm{}(Lblk{}(Lbla{}())), \top{SortT{}}()), Lblc{}())) [anywhere{}()]
+  // one rewrite axiom, m(k(b)) => done; the start is c
+  axiom{} \rewrites{SortT{}}(Lblm{}(Lblk{}(Lblb{}())), Lbldone{}()) []
+endmodule []

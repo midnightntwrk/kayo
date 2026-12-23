@@ -1,0 +1,25 @@
+#run M #explicit () {
+top{}(inj{SortA{}, SortS{}}(a{}()))
+
+}
+[]
+module M
+  sort SortA{} []
+  sort SortS{} []
+  sort SortTop{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol a{}() : SortA{} [constructor{}(), functional{}()]
+  symbol q{}() : SortS{} [constructor{}(), functional{}()]
+  symbol g{}(SortS{}, SortS{}) : SortS{} [functional{}(), anywhere{}()]
+  symbol top{}(SortS{}) : SortTop{} [constructor{}(), functional{}()]
+  symbol fin{}() : SortTop{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, a{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, q{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, g{}(K0:SortS{}, K1:SortS{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, fin{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, top{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, inj{SortA{}, SortS{}}(From:SortA{}))) [subsort{SortA{}, SortS{}}()]
+  axiom{R} \equals{SortS{}, R}(inj{SortA{}, SortS{}}(X:SortA{}), g{}(inj{SortA{}, SortS{}}(X:SortA{}), Y:SortS{})) []
+  axiom{} \not{SortTop{}}(\and{SortTop{}}(top{}(X0:SortS{}), fin{}())) [constructor{}()]
+  axiom{} \rewrites{SortTop{}}(top{}(g{}(inj{SortA{}, SortS{}}(a{}()), q{}())), fin{}()) []
+endmodule []

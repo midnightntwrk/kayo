@@ -1,0 +1,39 @@
+#run C133-KD400-PRIO-PAIR #explicit () {
+Lbla{}()
+
+}
+[]
+module C133-KD400-PRIO-PAIR
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lble{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // each constant denotes exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbld{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lble{}())) [functional{}()]
+  // no two constants denote one element
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lbld{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lble{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lbld{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lble{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblc{}(), Lbld{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblc{}(), Lble{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbld{}(), Lble{}())) [constructor{}()]
+  // r0: a => b with priority{}("40"); r1: a => c with priority{}("40") and priority{}("040"), one
+  // number, 40, so r0 and r1 tie at a
+  axiom{} \rewrites{SortS{}} (Lbla{}(), Lblb{}()) [priority{}("40")]
+  axiom{} \rewrites{SortS{}} (Lbla{}(), Lblc{}()) [priority{}("40"), priority{}("040")]
+  // r2: b => d with priority{}("100") and priority{}("120"); r3: b => e with priority{}("110")
+  // and priority{}("130"): each of t410's form, each interval holding a candidate of the other
+  axiom{} \rewrites{SortS{}} (Lblb{}(), Lbld{}()) [priority{}("100"), priority{}("120")]
+  axiom{} \rewrites{SortS{}} (Lblb{}(), Lble{}()) [priority{}("110"), priority{}("130")]
+  axiom{} \or{SortS{}}(Lbla{}(), Lblb{}(), Lblc{}(), Lbld{}(), Lble{}(), \bottom{SortS{}}()) [constructor{}()]
+endmodule []

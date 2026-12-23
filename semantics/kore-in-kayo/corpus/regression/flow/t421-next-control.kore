@@ -1,0 +1,16 @@
+#run T421-NEXT-CONTROL #default () {
+Lbla{}()
+
+}
+[]
+module T421-NEXT-CONTROL
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lblb{}() : SortS{} []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{} \implies{SortS{}} (Lbla{}(), \next{SortS{}} (Lblb{}())) []
+  // the rewrite axiom of a to b, and the sentence that a and b share no element
+  axiom{} \rewrites{SortS{}} (Lbla{}(), Lblb{}()) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+endmodule []

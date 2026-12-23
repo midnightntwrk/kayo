@@ -1,0 +1,26 @@
+#run C10979-RETRYPREM-GUARDED-TERM-PREMISE-SHUT-VARIABLE #default () {
+Lblf{}(Lblb{}())
+
+}
+[]
+module C10979-RETRYPREM-GUARDED-TERM-PREMISE-SHUT-VARIABLE
+  // Lane RETRYPREM, from the pre-land review's probe s03: a premise variable free in a predicate
+  // that guards a term, so that a subpattern conjunction judges it unvalued
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  // e1, 40: f(b) = a where b guarded by (X0 in a) and (X0 not in b) is empty.
+  // The guard holds exactly at X0 = a, so the premise holds at X0 = b and X0 = c: e1 applies, f(b) = a.
+  axiom{R} \implies{R} (\equals{SortS{}, R} (\and{SortS{}} (Lblb{}(), \in{SortS{}, SortS{}} (X0:SortS{}, Lbla{}()), \not{SortS{}} (\in{SortS{}, SortS{}} (X0:SortS{}, Lblb{}()))), \bottom{SortS{}} ()), \equals{SortS{}, R} (Lblf{}(Lblb{}()), Lbla{}())) [priority{}("40")]
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Y:SortS{}), Lblc{}())) [priority{}("50")]
+endmodule []

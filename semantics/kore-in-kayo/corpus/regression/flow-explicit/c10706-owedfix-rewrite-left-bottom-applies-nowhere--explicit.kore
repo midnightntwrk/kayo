@@ -1,0 +1,15 @@
+#run C10706-OWEDFIX-REWRITE-LEFT-BOTTOM-APPLIES-NOWHERE #explicit () {
+Lbla{}()
+
+}
+[]
+module C10706-OWEDFIX-REWRITE-LEFT-BOTTOM-APPLIES-NOWHERE
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbldone{}())) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lbla{}(), Lbldone{}())) [constructor{}()]
+  axiom{} \or{SortS{}}(Lbla{}(), Lbldone{}(), \bottom{SortS{}}()) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(\and{SortS{}}(Lbla{}(), \bottom{SortS{}}()), Lbldone{}()) []
+endmodule []

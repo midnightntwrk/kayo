@@ -1,0 +1,23 @@
+#run C10881-LHS-FUNCTION-STATED-EQUATION-VALUE-APART #explicit () {
+Lblst{}(Lbld{}())
+
+}
+[]
+module C10881-LHS-FUNCTION-STATED-EQUATION-VALUE-APART
+  sort SortS{} []
+  sort SortT{} []
+  // c and d are constants of S, apart (written)
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}()]
+  // b is a function constant whose one equation gives it c's value
+  symbol Lblb{}() : SortS{} [function{}()]
+  symbol Lblst{}(SortS{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblc{}(), Lbld{}())) []
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblst{}(Y0:SortS{}))) []
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblb{}(), Lblc{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  // st(b) steps to done: the left side applies b, which has an equation
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lblb{}()), Lbldone{}()) []
+endmodule []

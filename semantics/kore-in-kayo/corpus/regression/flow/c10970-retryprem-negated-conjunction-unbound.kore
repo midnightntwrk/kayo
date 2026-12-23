@@ -1,0 +1,28 @@
+#run C10970-RETRYPREM-NEGATED-CONJUNCTION-UNBOUND #default () {
+Lblf{}(Lblb{}())
+
+}
+[]
+module C10970-RETRYPREM-NEGATED-CONJUNCTION-UNBOUND
+  sort SortS{} []
+  // a, b and c: constants with constructor{}(), functional{}() and injective{}()
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // f, a total function with no hook
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  // a, b, c and every f-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  // a, b and c pairwise share no element, and they are S's only elements
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  // e1, priority 40: f(b) = a where it is not so that X0 is a and X0 is not b
+  axiom{R} \implies{R} (\not{R} (\and{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \not{R} (\in{SortS{}, R} (X0:SortS{}, Lblb{}())))), \equals{SortS{}, R} (Lblf{}(Lblb{}()), Lbla{}())) [priority{}("40")]
+  // e2, priority 50: f(Y) = c
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Y:SortS{}), Lblc{}())) [priority{}("50")]
+endmodule []

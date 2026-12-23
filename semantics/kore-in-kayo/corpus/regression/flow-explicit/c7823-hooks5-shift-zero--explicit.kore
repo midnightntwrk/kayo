@@ -1,0 +1,10 @@
+#run C-HOOKS4 #explicit () {
+shl{}(\dv{SortN{}}("0"),\dv{SortN{}}("16777216"))
+
+}
+[]
+module C-HOOKS4
+  // N is Int's domain, by its sort hook
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-symbol shl{}(SortN{}, SortN{}) : SortN{} [function{}(), hook{}("INT.shl")]
+endmodule []

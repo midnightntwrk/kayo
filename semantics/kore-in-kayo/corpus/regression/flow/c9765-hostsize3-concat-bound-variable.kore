@@ -1,0 +1,25 @@
+#run C-HOSTSIZE3 #default () {
+g{}(cat{}(i2b{}(\dv{SortN{}}("2097153"), \dv{SortN{}}("0"), LblbigEndianBytes{}()), \dv{SortB{}}("a")))
+
+}
+[]
+module C-HOSTSIZE3
+  // N is Int's domain and B Bytes', by their sort hooks; E holds the two endianness constants
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BYTES.Bytes")]
+  sort SortE{} []
+  sort SortS{} []
+  symbol LblbigEndianBytes{}() : SortE{} [constructor{}(), symbol'Kywd'{}("bigEndianBytes")]
+  symbol LbllittleEndianBytes{}() : SortE{} [constructor{}(), symbol'Kywd'{}("littleEndianBytes")]
+  axiom{R} \exists{R}(V:SortE{}, \equals{SortE{}, R}(V:SortE{}, LblbigEndianBytes{}())) []
+  axiom{R} \exists{R}(V:SortE{}, \equals{SortE{}, R}(V:SortE{}, LbllittleEndianBytes{}())) []
+  hooked-symbol i2b{}(SortN{}, SortN{}, SortE{}) : SortB{} [function{}(), total{}(), hook{}("BYTES.int2bytes")]
+  hooked-symbol cat{}(SortB{}, SortB{}) : SortB{} [function{}(), hook{}("BYTES.concat")]
+  // g and h are constructors of S, with their one-value facts, as kompile writes them
+  symbol g{}(SortB{}) : SortS{} [constructor{}(), functional{}()]
+  symbol h{}(SortB{}) : SortS{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, g{}(X:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, h{}(X:SortB{}))) [functional{}()]
+  // g(X) => h(X): X binds the argument's one element, whatever it is
+  axiom{} \rewrites{SortS{}}(g{}(X:SortB{}), h{}(X:SortB{})) []
+endmodule []

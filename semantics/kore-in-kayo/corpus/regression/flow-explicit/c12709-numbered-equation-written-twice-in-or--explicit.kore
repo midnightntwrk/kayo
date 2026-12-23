@@ -1,0 +1,18 @@
+#run M #explicit () {
+Lblf{}()
+
+}
+[]
+module M
+  // lane THEORY3 (invariance triage r18, probe p1; a8's ruling FORM-BEFORE-IDEM): f's number-40 sentence
+  // written as the \or of two copies of an equation axiom, beside a number-50 equation axiom
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lblb{}() : SortS{} []
+  symbol Lblf{}() : SortS{} [function{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblb{}())) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lbla{}(), Lblb{}())) []
+  axiom{R} \or{R}(\implies{R}(\top{R}(), \equals{SortS{}, R}(Lblf{}(), Lbla{}())), \implies{R}(\top{R}(), \equals{SortS{}, R}(Lblf{}(), Lbla{}()))) [priority{}("40")]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortS{}, R}(Lblf{}(), Lblb{}())) [priority{}("50")]
+endmodule []

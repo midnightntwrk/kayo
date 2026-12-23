@@ -1,0 +1,19 @@
+#run C10801-MUL-ZERO-HELD-START #default () {
+Lbls{}(Lblmul{}(\dv{SortN{}}("x"), \dv{SortN{}}("0")))
+
+}
+[]
+module C10801-MUL-ZERO-HELD-START
+  // c10802's text, started at s(mul(D, 0)): the held \dv under a context constant at every integer, at zero steps
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lbls{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblmul{}(SortN{}, SortN{}) : SortN{} [function{}(), functional{}(), hook{}("INT.mul"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbls{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lbls{}(X0:SortN{}), Lbls{}(Y0:SortN{})), Lbls{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lbls{}(Y0:SortN{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortN{}, Lbls{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lbls{}(Lblmul{}(\dv{SortN{}}("x"), \dv{SortN{}}("0")))) []
+endmodule []

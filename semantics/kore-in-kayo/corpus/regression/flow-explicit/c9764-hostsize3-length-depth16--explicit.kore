@@ -1,0 +1,19 @@
+#run C-HOSTSIZE3 #explicit () {
+len{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(i2b{}(\dv{SortN{}}("2097153"), \dv{SortN{}}("0"), LblbigEndianBytes{}()), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")))
+
+}
+[]
+module C-HOSTSIZE3
+  // N is Int's domain and B Bytes', by their sort hooks; E holds the two endianness constants
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BYTES.Bytes")]
+  sort SortE{} []
+  symbol LblbigEndianBytes{}() : SortE{} [constructor{}(), symbol'Kywd'{}("bigEndianBytes")]
+  symbol LbllittleEndianBytes{}() : SortE{} [constructor{}(), symbol'Kywd'{}("littleEndianBytes")]
+  axiom{R} \exists{R}(V:SortE{}, \equals{SortE{}, R}(V:SortE{}, LblbigEndianBytes{}())) []
+  axiom{R} \exists{R}(V:SortE{}, \equals{SortE{}, R}(V:SortE{}, LbllittleEndianBytes{}())) []
+  hooked-symbol i2b{}(SortN{}, SortN{}, SortE{}) : SortB{} [function{}(), total{}(), hook{}("BYTES.int2bytes")]
+  hooked-symbol len{}(SortB{}) : SortN{} [function{}(), total{}(), hook{}("BYTES.length")]
+  hooked-symbol cat{}(SortB{}, SortB{}) : SortB{} [function{}(), hook{}("BYTES.concat")]
+  hooked-symbol padl{}(SortB{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.padLeft")]
+endmodule []

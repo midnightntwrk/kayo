@@ -1,0 +1,18 @@
+#run C10709-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-NOMODEL #default () {
+Lblf{}()
+
+}
+[]
+module C10709-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-NOMODEL
+  // the pre-land review's probe g1: as written, f() = a is a plain sentence (its left side is no
+  // application) and the owise axiom f() = b is f's one equation axiom, so a and b share an element
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}() : SortS{} [function{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortS{}, R}(\implies{SortS{}}(\top{SortS{}}(), Lblf{}()), Lbla{}())) []
+  axiom{R} \implies{R}(\top{R}(), \equals{SortS{}, R}(Lblf{}(), Lblb{}())) [owise{}()]
+endmodule []

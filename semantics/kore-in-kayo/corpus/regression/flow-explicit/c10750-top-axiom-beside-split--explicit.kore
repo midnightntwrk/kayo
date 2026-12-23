@@ -1,0 +1,26 @@
+#run C10750-TOP-AXIOM-BESIDE-SPLIT #explicit () {
+Lblc{}(Lblx{}())
+
+}
+[]
+module C10750-TOP-AXIOM-BESIDE-SPLIT
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblc{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblx{}() : SortN{} []
+  symbol Lblz{}() : SortN{} []
+  // c and done are S's constructors: one value each, c injective, apart, and S's only elements
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbldone{}())) [functional{}()]
+  axiom{} \implies{SortS{}} (\and{SortS{}} (Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}} (X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbldone{}(), Lblc{}(Y0:SortN{}))) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbldone{}(), \exists{SortS{}} (X0:SortN{}, Lblc{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  // x and z denote one integer each; no sentence says whether it is one integer
+  axiom{R} \exists{R} (Val:SortN{}, \equals{SortN{}, R} (Val:SortN{}, Lblx{}())) []
+  axiom{R} \exists{R} (Val:SortN{}, \equals{SortN{}, R} (Val:SortN{}, Lblz{}())) []
+  // an axiom that states nothing, written at N, the sort of the fact the step splits on
+  axiom{} \top{SortN{}}() []
+  // c(z) steps to done; the start is c(x)
+  axiom{} \rewrites{SortS{}} (Lblc{}(Lblz{}()), Lbldone{}()) []
+endmodule []

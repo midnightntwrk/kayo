@@ -1,0 +1,26 @@
+#run CTOR-PREMISE-BOTH-BOUND #default () {
+Lblk{}(Lbla{}())
+
+}
+[]
+module CTOR-PREMISE-BOTH-BOUND
+  sort SortA{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortA{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  // k: functional alone, no constructor{}(), no function{}()
+  symbol Lblk{}(SortA{}) : SortT{} [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblc{}(K0:SortA{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblk{}(K0:SortA{}))) [functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblc{}(X0:SortA{}))) [constructor{}()]
+  axiom{} \implies{SortT{}}(\and{SortT{}}(Lblc{}(X0:SortA{}), Lblc{}(Y0:SortA{})), Lblc{}(\and{SortA{}}(X0:SortA{}, Y0:SortA{}))) [constructor{}()]
+  // the premise binds X, an argument of both sides
+  axiom{R} \forall{R}(X:SortA{}, \implies{R}(\equals{SortA{}, R}(X:SortA{}, Lbla{}()), \equals{SortT{}, R}(Lblk{}(X:SortA{}), Lblc{}(X:SortA{})))) []
+  axiom{} \rewrites{SortT{}}(Lblc{}(Lbla{}()), Lbldone{}()) []
+endmodule []

@@ -1,0 +1,22 @@
+#run P #default () {
+Lblk{}(Lblc{}(), \dv{SortInt{}}("1"))
+
+}
+[]
+module P
+  sort SortA{} []
+  sort SortT{} []
+  hooked-sort SortInt{} [hook{}("INT.Int"), hasDomainValues{}()]
+  symbol Lbla{}() : SortA{} []
+  symbol Lblc{}() : SortA{} []
+  symbol Lblk{}(SortA{}, SortInt{}) : SortT{} []
+  symbol Lbldone{}() : SortT{} []
+  hooked-symbol Lblplus{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), total{}(), hook{}("INT.add"), functional{}()]
+  axiom{R} \exists{R} (Val:SortA{}, \equals{SortA{}, R} (Val:SortA{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortA{}, \equals{SortA{}, R} (Val:SortA{}, Lblc{}())) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblk{}(K0:SortA{}, K1:SortInt{}))) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) []
+  axiom{R} \exists{R} (Val:SortInt{}, \equals{SortInt{}, R} (Val:SortInt{}, Lblplus{}(K0:SortInt{}, K1:SortInt{}))) []
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lblk{}(X0:SortA{}, X1:SortInt{}), Lbldone{}())) []
+  axiom{} \rewrites{SortT{}} (Lblk{}(Lbla{}(), \dv{SortInt{}}("1")), Lbldone{}()) []
+endmodule []

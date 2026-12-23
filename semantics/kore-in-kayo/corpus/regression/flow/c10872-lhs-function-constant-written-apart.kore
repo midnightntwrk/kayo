@@ -1,0 +1,32 @@
+#run C10872-LHS-FUNCTION-CONSTANT-WRITTEN-APART #default () {
+Lblst{}(Lbla{}())
+
+}
+[]
+module C10872-LHS-FUNCTION-CONSTANT-WRITTEN-APART
+  sort SortS{} []
+  sort SortT{} []
+  // a, b and e are function constants of S
+  symbol Lbla{}() : SortS{} [function{}()]
+  symbol Lblb{}() : SortS{} [function{}()]
+  symbol Lble{}() : SortS{} [function{}()]
+  // st and done are T's constructors: one value each, st injective, apart, and T's only elements
+  symbol Lblst{}(SortS{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblst{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{} \implies{SortT{}} (\and{SortT{}} (Lblst{}(X0:SortS{}), Lblst{}(Y0:SortS{})), Lblst{}(\and{SortS{}} (X0:SortS{}, Y0:SortS{}))) [constructor{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblst{}(Y0:SortS{}))) [constructor{}()]
+  axiom{} \or{SortT{}} (Lbldone{}(), \exists{SortT{}} (X0:SortS{}, Lblst{}(X0:SortS{})), \bottom{SortT{}}()) [constructor{}()]
+  // a, b and e denote exactly one element each
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lble{}())) []
+  // a is apart from b and from e; no sentence names b against e
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lble{}())) []
+  // S has at most two elements
+  axiom{R} \forall{R} (X:SortS{}, \forall{R} (Y:SortS{}, \forall{R} (Z:SortS{}, \or{R} (\equals{SortS{}, R} (X:SortS{}, Y:SortS{}), \equals{SortS{}, R} (Y:SortS{}, Z:SortS{}), \equals{SortS{}, R} (X:SortS{}, Z:SortS{}))))) []
+  // st(b) steps to done: the left side applies the function constant b
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lblb{}()), Lbldone{}()) []
+endmodule []

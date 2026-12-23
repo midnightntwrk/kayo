@@ -1,0 +1,15 @@
+#run C12419-ATTR-FORM-WIDTH-RULE-SIMPLIFICATION-SORT-PARAMETER #default () {
+Lblgo{}()
+
+}
+[]
+module C12419-ATTR-FORM-WIDTH-RULE-SIMPLIFICATION-SORT-PARAMETER
+  sort SortS{} []
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  sort SortW{} []
+  hooked-sort SortMInt{W} [hasDomainValues{}(), hook{}("MINT.MInt")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortMInt{SortW{}}) : SortS{} [constructor{}(), functional{}()]
+  hooked-symbol LblInt2MInt{W}(SortInt{}) : SortMInt{W} [hook{}("MINT.integer")]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(LblInt2MInt{SortW{}}(\dv{SortInt{}}("5")))) [simplification{SortS{}}()]
+endmodule []

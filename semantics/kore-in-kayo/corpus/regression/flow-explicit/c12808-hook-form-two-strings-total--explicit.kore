@@ -1,0 +1,12 @@
+#run P61-HOOK-TWO-STRINGS #explicit () {
+Lblr{}(Lbladd{}(\dv{SortN{}}("1"), \dv{SortN{}}("1")))
+
+}
+[]
+module P61-HOOK-TWO-STRINGS
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbladd{}(SortN{}, SortN{}) : SortN{} [function{}(), functional{}(), hook{}("INT.add", "x"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+endmodule []

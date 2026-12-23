@@ -1,0 +1,13 @@
+#run M #explicit () {
+c{}(s{}(s{}(a{}())), s{}(s{}(s{}(a{}()))))
+
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol s{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol c{}(S{}, S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(c{}(s{}(X:S{}), Y:S{}), c{}(X:S{}, Y:S{})) []
+  axiom{} \rewrites{S{}}(c{}(X:S{}, s{}(Y:S{})), c{}(X:S{}, Y:S{})) []
+endmodule []

@@ -1,0 +1,30 @@
+#run C12610-ALIAS-SIBLINGS-OVER-RECURSIVE-EIGHTEEN #explicit () {
+A18{}(Lbla{}())
+
+}
+[]
+module C12610-ALIAS-SIBLINGS-OVER-RECURSIVE-EIGHTEEN
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [functional{}(), constructor{}()]
+  symbol Lblb{}() : SortS{} [functional{}(), constructor{}()]
+  alias R{}(SortS{}) : SortS{} where R{}(X:SortS{}) := R{}(X:SortS{}) []
+  alias A1{}(SortS{}) : SortS{} where A1{}(X:SortS{}) := R{}(X:SortS{}) []
+  alias A2{}(SortS{}) : SortS{} where A2{}(X:SortS{}) := \and{SortS{}}(A1{}(X:SortS{}), A1{}(X:SortS{})) []
+  alias A3{}(SortS{}) : SortS{} where A3{}(X:SortS{}) := \and{SortS{}}(A2{}(X:SortS{}), A2{}(X:SortS{})) []
+  alias A4{}(SortS{}) : SortS{} where A4{}(X:SortS{}) := \and{SortS{}}(A3{}(X:SortS{}), A3{}(X:SortS{})) []
+  alias A5{}(SortS{}) : SortS{} where A5{}(X:SortS{}) := \and{SortS{}}(A4{}(X:SortS{}), A4{}(X:SortS{})) []
+  alias A6{}(SortS{}) : SortS{} where A6{}(X:SortS{}) := \and{SortS{}}(A5{}(X:SortS{}), A5{}(X:SortS{})) []
+  alias A7{}(SortS{}) : SortS{} where A7{}(X:SortS{}) := \and{SortS{}}(A6{}(X:SortS{}), A6{}(X:SortS{})) []
+  alias A8{}(SortS{}) : SortS{} where A8{}(X:SortS{}) := \and{SortS{}}(A7{}(X:SortS{}), A7{}(X:SortS{})) []
+  alias A9{}(SortS{}) : SortS{} where A9{}(X:SortS{}) := \and{SortS{}}(A8{}(X:SortS{}), A8{}(X:SortS{})) []
+  alias A10{}(SortS{}) : SortS{} where A10{}(X:SortS{}) := \and{SortS{}}(A9{}(X:SortS{}), A9{}(X:SortS{})) []
+  alias A11{}(SortS{}) : SortS{} where A11{}(X:SortS{}) := \and{SortS{}}(A10{}(X:SortS{}), A10{}(X:SortS{})) []
+  alias A12{}(SortS{}) : SortS{} where A12{}(X:SortS{}) := \and{SortS{}}(A11{}(X:SortS{}), A11{}(X:SortS{})) []
+  alias A13{}(SortS{}) : SortS{} where A13{}(X:SortS{}) := \and{SortS{}}(A12{}(X:SortS{}), A12{}(X:SortS{})) []
+  alias A14{}(SortS{}) : SortS{} where A14{}(X:SortS{}) := \and{SortS{}}(A13{}(X:SortS{}), A13{}(X:SortS{})) []
+  alias A15{}(SortS{}) : SortS{} where A15{}(X:SortS{}) := \and{SortS{}}(A14{}(X:SortS{}), A14{}(X:SortS{})) []
+  alias A16{}(SortS{}) : SortS{} where A16{}(X:SortS{}) := \and{SortS{}}(A15{}(X:SortS{}), A15{}(X:SortS{})) []
+  alias A17{}(SortS{}) : SortS{} where A17{}(X:SortS{}) := \and{SortS{}}(A16{}(X:SortS{}), A16{}(X:SortS{})) []
+  alias A18{}(SortS{}) : SortS{} where A18{}(X:SortS{}) := \and{SortS{}}(A17{}(X:SortS{}), A17{}(X:SortS{})) []
+  axiom{} \rewrites{SortS{}} (Lbla{}(), Lblb{}()) []
+endmodule []

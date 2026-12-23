@@ -1,0 +1,11 @@
+#run C12467-FLOAT-REMAINDER-QUOTIENT-PAST-FIFTY-THREE-BITS #explicit () {
+Lblrem{}(\dv{SortF{}}("100000000000000000000.0"), \dv{SortF{}}("3.0"))
+
+}
+[]
+module C12467-FLOAT-REMAINDER-QUOTIENT-PAST-FIFTY-THREE-BITS
+  // F is Float's domain by its sort hook; its name says nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  // %Float, by its hook attribute, a function not total, as K's text declares it (domains.md:1567)
+  hooked-symbol Lblrem{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.rem")]
+endmodule []

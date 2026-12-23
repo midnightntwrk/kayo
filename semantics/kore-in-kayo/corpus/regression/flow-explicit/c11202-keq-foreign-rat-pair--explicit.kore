@@ -1,0 +1,42 @@
+#run C11202-KEQ-FOREIGN-RAT-PAIR #explicit () {
+Lblgo{}()
+
+}
+[]
+module C11202-KEQ-FOREIGN-RAT-PAIR
+  sort SortS{} []
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  // Rat has no sort hook, no sort below it, and is no sort K's text names by its KORE name
+  sort SortRat{} []
+  sort SortKItem{} []
+  sort SortK{} []
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortB{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortRat{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortRat{} [constructor{}(), functional{}(), injective{}()]
+  // RAT.add and RAT.mul at (Rat, Rat): their library graphs state nothing at these foreign elements
+  hooked-symbol Lbladd{}(SortRat{}, SortRat{}) : SortRat{} [function{}(), functional{}(), hook{}("RAT.add"), total{}()]
+  hooked-symbol Lblmul{}(SortRat{}, SortRat{}) : SortRat{} [function{}(), functional{}(), hook{}("RAT.mul"), total{}()]
+  symbol Lblk{}(SortRat{}) : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  symbol dotk{}() : SortK{} [constructor{}(), functional{}(), injective{}()]
+  symbol kseq{}(SortKItem{}, SortK{}) : SortK{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbleqk{}(SortK{}, SortK{}) : SortB{} [function{}(), functional{}(), hook{}("KEQUAL.eq"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortB{}))) [functional{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortB{}), Lblc{}(Y0:SortB{})), Lblc{}(\and{SortB{}}(X0:SortB{}, Y0:SortB{}))) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(Y0:SortB{}))) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lblb{}())) [functional{}()]
+  axiom{} \not{SortRat{}}(\and{SortRat{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lbladd{}(K0:SortRat{}, K1:SortRat{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lblmul{}(K0:SortRat{}, K1:SortRat{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lblk{}(K0:SortRat{}))) [functional{}()]
+  axiom{} \implies{SortKItem{}}(\and{SortKItem{}}(Lblk{}(X0:SortRat{}), Lblk{}(Y0:SortRat{})), Lblk{}(\and{SortRat{}}(X0:SortRat{}, Y0:SortRat{}))) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortK{}, \equals{SortK{}, R}(Val:SortK{}, dotk{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortK{}, \equals{SortK{}, R}(Val:SortK{}, kseq{}(K0:SortKItem{}, K1:SortK{}))) [functional{}()]
+  axiom{} \implies{SortK{}}(\and{SortK{}}(kseq{}(X0:SortKItem{}, X1:SortK{}), kseq{}(Y0:SortKItem{}, Y1:SortK{})), kseq{}(\and{SortKItem{}}(X0:SortKItem{}, Y0:SortKItem{}), \and{SortK{}}(X1:SortK{}, Y1:SortK{}))) [constructor{}()]
+  axiom{} \not{SortK{}}(\and{SortK{}}(dotk{}(), kseq{}(Y0:SortKItem{}, Y1:SortK{}))) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lbleqk{}(K0:SortK{}, K1:SortK{}))) [functional{}()]
+  // go steps to c(k(add(a, b)) ~> . ==K k(mul(a, b)) ~> .)
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(Lbleqk{}(kseq{}(Lblk{}(Lbladd{}(Lbla{}(), Lblb{}())), dotk{}()), kseq{}(Lblk{}(Lblmul{}(Lbla{}(), Lblb{}())), dotk{}())))) []
+endmodule []

@@ -1,0 +1,36 @@
+#run C10302-T409-EMPTY-FUNCTIONAL-BESIDE-CYCLE-TICKET #default () {
+Lbld{}()
+
+}
+[]
+module C10302-T409-EMPTY-FUNCTIONAL-BESIDE-CYCLE-TICKET
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}()]
+  // each constant denotes exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbld{}())) [functional{}()]
+  // no two constants denote one element
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lbld{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lbld{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblc{}(), Lbld{}())) [constructor{}()]
+  // e1: f(c) denotes nothing, with priority{}("-1"), a priority attribute that is no non-negative numeral
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lblc{}()), \top{R} ())), \equals{SortS{}, R} (Lblf{}(X0:SortS{}), \bottom{SortS{}} ())) [priority{}("-1")]
+  // e3: f(c) = b with no priority mark (50), its premise e1's
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lblc{}()), \top{R} ())), \equals{SortS{}, R} (Lblf{}(X0:SortS{}), \and{SortS{}} (Lblb{}(), \top{SortS{}} ()))) []
+  // e2: f(a) = b with no priority mark (50)
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \top{R} ())), \equals{SortS{}, R} (Lblf{}(X0:SortS{}), \and{SortS{}} (Lblb{}(), \top{SortS{}} ()))) []
+  // q: where f(c) and f(a) are d, f is d at every argument; no equation axiom (f's application is the second operand)
+  axiom{R} \implies{R} (\and{R} (\equals{SortS{}, R} (Lblf{}(Lblc{}()), Lbld{}()), \equals{SortS{}, R} (Lblf{}(Lbla{}()), Lbld{}())), \equals{SortS{}, R} (Lbld{}(), Lblf{}(X0:SortS{}))) []
+  // d steps to f(a)
+  axiom{} \rewrites{SortS{}} (Lbld{}(), Lblf{}(Lbla{}())) []
+  axiom{} \or{SortS{}}(Lbla{}(), Lblb{}(), Lblc{}(), Lbld{}(), \bottom{SortS{}}()) [constructor{}()]
+endmodule []

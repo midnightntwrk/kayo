@@ -1,0 +1,33 @@
+#run C10807-HELD-DV-SIBLING-CONSTANT-ARGUMENT #explicit () {
+Lblgo{}()
+}
+[]
+module C10807-HELD-DV-SIBLING-CONSTANT-ARGUMENT
+  // native/controls/c10450-held-dv-sibling-after-step's text with D under emod(D, 1), 0 at every integer
+  sort SortS{} []
+  sort SortKItem{} []
+  // N is Int's domain by its sort hook; L is List's domain by its sort hook, its element el at KItem.
+  // No symbol of the text is hooked LIST.unit or LIST.concat: the empty list has no writing in the text's symbols
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortL{} [element{}(Lblel{}()), hook{}("LIST.List")]
+  // go, r and k are constructors; r takes a list and an Int
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblr{}(SortL{}, SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortN{}) : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  // el and mk are LIST.element and LIST.make by their hooks; mk is declared function and not total;
+  // emod is INT.emod by its hook
+  hooked-symbol Lblel{}(SortKItem{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lblmk{}(SortN{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.make")]
+  hooked-symbol Lblemod{}(SortN{}, SortN{}) : SortN{} [function{}(), hook{}("INT.emod")]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortL{}, K1:SortN{}))) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblr{}(Y0:SortL{}, Y1:SortN{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblr{}(X0:SortL{}, X1:SortN{}), Lblr{}(Y0:SortL{}, Y1:SortN{})), Lblr{}(\and{SortL{}}(X0:SortL{}, Y0:SortL{}), \and{SortN{}}(X1:SortN{}, Y1:SortN{}))) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lblk{}(K0:SortN{}))) [functional{}()]
+  axiom{} \implies{SortKItem{}}(\and{SortKItem{}}(Lblk{}(X0:SortN{}), Lblk{}(Y0:SortN{})), Lblk{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortL{}, \equals{SortL{}, R}(Val:SortL{}, Lblel{}(K0:SortKItem{}))) [functional{}()]
+  axiom{} \or{SortKItem{}}(\exists{SortKItem{}}(X0:SortN{}, Lblk{}(X0:SortN{})), \bottom{SortKItem{}}()) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortL{}, \exists{SortS{}}(X1:SortN{}, Lblr{}(X0:SortL{}, X1:SortN{}))), \bottom{SortS{}}()) [constructor{}()]
+  // go steps to r(makeList(0, k(0)), emod(D, 1)), D a \dv of N that holds no Int literal
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblr{}(Lblmk{}(\dv{SortN{}}("0"), Lblk{}(\dv{SortN{}}("0"))), Lblemod{}(\dv{SortN{}}("x"), \dv{SortN{}}("1")))) []
+endmodule []

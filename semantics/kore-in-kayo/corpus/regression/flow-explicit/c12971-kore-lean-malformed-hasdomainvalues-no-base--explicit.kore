@@ -1,0 +1,12 @@
+#run C12971-KORE-LEAN-MALFORMED-HASDOMAINVALUES-NO-BASE #explicit () {
+Lblgo{}()
+
+}
+[]
+module C12971-KORE-LEAN-MALFORMED-HASDOMAINVALUES-NO-BASE
+  // Malformed hasDomainValues{}("x") is inert (kore-theory.k:453-465); T remains a plain sort with no base
+  sort SortT{} [hasDomainValues{}("x")]
+  sort SortP{} []
+  symbol Lbls{}(SortT{}) : SortT{} [constructor{}()]
+  symbol Lblgo{}() : SortP{} [constructor{}()]
+endmodule []

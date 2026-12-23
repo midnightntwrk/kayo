@@ -1,0 +1,23 @@
+#run MAIN #explicit () {
+Lbld{}()
+
+}
+[]
+module MAIN
+  sort SortS{} []
+  hooked-sort SortString{} [hook{}("STRING.String")]
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortString{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortS{}) : SortString{} [function{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbld{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblk{}(K0:SortString{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lbld{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblk{}(X0:SortString{}))) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbld{}(), Lblk{}(X0:SortString{}))) [constructor{}()]
+  axiom{} \implies{SortS{}} (\and{SortS{}} (Lblk{}(X0:SortString{}), Lblk{}(Y0:SortString{})), Lblk{}(\and{SortString{}} (X0:SortString{}, Y0:SortString{}))) [constructor{}()]
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \top{R} ())), \equals{SortString{}, R} (Lblf{}(X0:SortS{}), \and{SortString{}} (\dv{SortString{}}("A"), \top{SortString{}} ()))) []
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \top{R} ())), \equals{SortString{}, R} (Lblf{}(X0:SortS{}), \and{SortString{}} (\dv{SortString{}}("\x41"), \top{SortString{}} ()))) []
+  axiom{} \rewrites{SortS{}} (Lbld{}(), Lblk{}(Lblf{}(Lbla{}()))) []
+endmodule []

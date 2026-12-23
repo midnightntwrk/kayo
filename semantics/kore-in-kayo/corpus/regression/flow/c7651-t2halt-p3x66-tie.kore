@@ -1,0 +1,9 @@
+#run C-T2HALT #default () {
+\dv{SortF{}}("1.125p3x66")
+
+}
+[]
+module C-T2HALT
+  // F is Float's domain, by its sort hook; its name says nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+endmodule []

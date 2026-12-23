@@ -1,0 +1,30 @@
+#run M #explicit () {
+Lblf{}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("20")), Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("30")), Lblelem{}(\dv{SortKItem{}}("3"), \dv{SortKItem{}}("40"))))), Lbls{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("30")), Lblelem{}(\dv{SortKItem{}}("3"), \dv{SortKItem{}}("40"))))), Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("5"), \dv{SortKItem{}}("6")), Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("7"), \dv{SortKItem{}}("8")), Lblelem{}(\dv{SortKItem{}}("9"), \dv{SortKItem{}}("10")))))
+
+}
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortKItem{} [hook{}("INT.Int")]
+  hooked-sort SortM{} [concat{}(Lblconcat{}()), element{}(Lblelem{}()), hook{}("MAP.Map"), unit{}(Lblunit{}())]
+  symbol Lblone{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbltwo{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblk{}(SortM{}) : SortS{} [functional{}()]
+  symbol Lbls{}(SortM{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblunit{}() : SortM{} [function{}(), functional{}(), hook{}("MAP.unit"), total{}()]
+  hooked-symbol Lblelem{}(SortKItem{}, SortKItem{}) : SortM{} [function{}(), functional{}(), hook{}("MAP.element"), total{}()]
+  hooked-symbol Lblconcat{}(SortM{}, SortM{}) : SortM{} [function{}(), hook{}("MAP.concat")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblone{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbltwo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblk{}(K0:SortM{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbls{}(K0:SortM{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblone{}(), Lbltwo{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblone{}(), Lbls{}(K0:SortM{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbltwo{}(), Lbls{}(K0:SortM{}))) []
+  axiom{}\implies{SortS{}} (\and{SortS{}} (Lbls{}(X0:SortM{}), Lbls{}(Y0:SortM{})), Lbls{}(\and{SortM{}} (X0:SortM{}, Y0:SortM{}))) [constructor{}()]
+  axiom{R} \exists{R} (Val:SortM{}, \equals{SortM{}, R} (Val:SortM{}, Lblunit{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortM{}, \equals{SortM{}, R} (Val:SortM{}, Lblelem{}(K0:SortKItem{}, K1:SortKItem{}))) [functional{}()]
+  symbol Lblf{}(SortS{}, SortS{}, SortM{}) : SortS{} [function{}()]
+  axiom{R} \implies{R} (\and{R} (\in{SortS{}, R} (Z:SortS{}, Lblk{}(B:SortM{})), \in{SortM{}, R} (B:SortM{}, Lblconcat{}(Lblelem{}(G0:SortKItem{}, G2:SortKItem{}), G1:SortM{})), \in{SortS{}, R} (C:SortS{}, Lbls{}(B:SortM{})), \in{SortM{}, R} (E:SortM{}, Lblconcat{}(Lblelem{}(H0:SortKItem{}, H2:SortKItem{}), H1:SortM{})), \equals{SortKItem{}, R} (G2:SortKItem{}, \dv{SortKItem{}}("20"))), \equals{SortS{}, R} (Lblf{}(Z:SortS{}, C:SortS{}, E:SortM{}), Lblone{}())) []
+  axiom{R} \implies{R} (\top{R} (), \equals{SortS{}, R} (Lblf{}(X0:SortS{}, X1:SortS{}, X2:SortM{}), Lbltwo{}())) [priority{}("60")]
+endmodule []

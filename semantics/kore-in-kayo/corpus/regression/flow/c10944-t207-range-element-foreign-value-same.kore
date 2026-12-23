@@ -1,0 +1,37 @@
+#run C10944-T207-RANGE-ELEMENT-FOREIGN-VALUE-SAME #default () {
+Lblg{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblv{}()), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblv{}()))
+
+}
+[]
+module C10944-T207-RANGE-ELEMENT-FOREIGN-VALUE-SAME
+  sort SortS{} []
+  sort SortKItem{} []
+  // V is below no sort: its elements are no KItems
+  sort SortV{} []
+  // Range by its KORE name (kk:t798); its constructor carries both marks of K's RangeMap:Range
+  sort SortRange{} []
+  // N is Int's domain by its sort hook; R is RangeMap's by its sort hook
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortR{} [concat{}(Lblrcat{}()), element{}(Lblelem{}()), hook{}("RANGEMAP.RangeMap"), unit{}(Lblrunit{}())]
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol LblRangeMap'Coln'Range{}(SortKItem{}, SortKItem{}) : SortRange{} [constructor{}(), functional{}(), injective{}(), symbol'Kywd'{}("RangeMap:Range")]
+  // g, b and v are constructors
+  symbol Lblg{}(SortR{}, SortR{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblv{}() : SortV{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblrcat{}(SortR{}, SortR{}) : SortR{} [function{}(), hook{}("RANGEMAP.concat")]
+  // elem's value argument is at V, which is not below KItem; elem is total, with no injective{}()
+  hooked-symbol Lblelem{}(SortRange{}, SortV{}) : SortR{} [function{}(), functional{}(), hook{}("RANGEMAP.elementRng"), total{}()]
+  hooked-symbol Lblrunit{}() : SortR{} [function{}(), functional{}(), hook{}("RANGEMAP.unit"), total{}()]
+  // the one subsort pair N < KItem; no sort is below N
+  axiom{R} \exists{R} (Val:SortKItem{}, \equals{SortKItem{}, R} (Val:SortKItem{}, inj{SortN{}, SortKItem{}} (From:SortN{}))) [subsort{SortN{}, SortKItem{}}()]
+  // b, v, every g-term and every elem application denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblg{}(K0:SortR{}, K1:SortR{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortV{}, \equals{SortV{}, R} (Val:SortV{}, Lblv{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortR{}, \equals{SortR{}, R} (Val:SortR{}, Lblelem{}(K0:SortRange{}, K1:SortV{}))) [functional{}()]
+  // no element is both b and a g-term
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblg{}(X0:SortR{}, X1:SortR{}))) [constructor{}()]
+  // g(X, X) steps to b: X met twice, a non-linear left side
+  axiom{} \rewrites{SortS{}} (Lblg{}(X:SortR{}, X:SortR{}), Lblb{}()) []
+endmodule []

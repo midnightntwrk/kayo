@@ -1,0 +1,28 @@
+#run HK #default () {
+Lblgo{}()
+
+}
+[]
+module HK
+  sort SortS{} []
+  hooked-sort SortBool{} [hasDomainValues{}(), hook{}("BOOL.Bool")]
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  hooked-symbol Lblsub{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), functional{}(), hook{}("INT.sub"), total{}()]
+  hooked-symbol Lblediv{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), hook{}("INT.ediv")]
+  hooked-symbol Lblemod{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), hook{}("INT.emod")]
+  hooked-symbol Lblge{}(SortInt{}, SortInt{}) : SortBool{} [function{}(), functional{}(), hook{}("INT.ge"), total{}()]
+  hooked-symbol Lbllt{}(SortInt{}, SortInt{}) : SortBool{} [function{}(), functional{}(), hook{}("INT.lt"), total{}()]
+  hooked-symbol Lblne{}(SortInt{}, SortInt{}) : SortBool{} [function{}(), functional{}(), hook{}("INT.ne"), total{}()]
+  hooked-symbol Lbltdiv{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), hook{}("INT.tdiv")]
+  hooked-symbol Lblmin{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), functional{}(), hook{}("INT.min"), total{}()]
+  hooked-symbol Lblmax{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), functional{}(), hook{}("INT.max"), total{}()]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortInt{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortInt{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortInt{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortInt{}), Lblc{}(Y0:SortInt{})), Lblc{}(\and{SortInt{}}(X0:SortInt{}, Y0:SortInt{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortInt{}, Lblc{}(X0:SortInt{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{R} \implies{R}(\and{R}(\equals{SortBool{}, R}(\dv{SortBool{}}("true"), Lblne{}(VarI2:SortInt{}, \dv{SortInt{}}("0"))), \and{R}(\in{SortInt{}, R}(X0:SortInt{}, VarI1:SortInt{}), \and{R}(\in{SortInt{}, R}(X1:SortInt{}, VarI2:SortInt{}), \top{R}()))), \equals{SortInt{}, R}(Lblediv{}(X0:SortInt{}, X1:SortInt{}), \and{SortInt{}}(Lbltdiv{}(Lblsub{}(VarI1:SortInt{}, Lblemod{}(VarI1:SortInt{}, VarI2:SortInt{})), VarI2:SortInt{}), \top{SortInt{}}()))) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(\dv{SortInt{}}("5"))) []
+endmodule []

@@ -1,0 +1,19 @@
+#run C12975-PRIORITY-EXCLUSION-CROSS-SORT-VAR-CAPTURE #explicit () {
+LblEval{}(LblValInt{}(LblZero{}()))
+
+}
+[]
+module C12975-PRIORITY-EXCLUSION-CROSS-SORT-VAR-CAPTURE
+  sort SortVal{} []
+  sort SortInt{} []
+  symbol LblZero{}() : SortInt{} [constructor{}(), functional{}()]
+  symbol LblWrap{}(SortVal{}) : SortVal{} [constructor{}(), functional{}()]
+  symbol LblValInt{}(SortInt{}) : SortVal{} [constructor{}(), functional{}()]
+  symbol LblEval{}(SortVal{}) : SortVal{} [function{}()]
+  axiom{R} \exists{R}(Z:SortInt{}, \equals{SortInt{}, R}(Z:SortInt{}, LblZero{}())) [functional{}()]
+  axiom{R} \exists{R}(V:SortVal{}, \equals{SortVal{}, R}(V:SortVal{}, LblWrap{}(X:SortVal{}))) [functional{}()]
+  axiom{R} \exists{R}(V:SortVal{}, \equals{SortVal{}, R}(V:SortVal{}, LblValInt{}(I:SortInt{}))) [functional{}()]
+  axiom{} \not{SortVal{}}(\and{SortVal{}}(LblWrap{}(X:SortVal{}), LblValInt{}(I:SortInt{}))) [constructor{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortVal{}, R}(LblEval{}(LblWrap{}(VarA:SortVal{})), \and{SortVal{}}(VarA:SortVal{}, \top{SortVal{}}()))) [priority{}("10")]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortVal{}, R}(LblEval{}(LblValInt{}(VarA:SortInt{})), \and{SortVal{}}(LblValInt{}(VarA:SortInt{}), \top{SortVal{}}()))) [priority{}("50")]
+endmodule []

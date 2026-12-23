@@ -1,0 +1,17 @@
+#run M #default () {
+r{}(s{}(s{}(a{}())), a{}(), s{}(s{}(s{}(a{}()))))
+
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol s{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol r{}(S{}, S{}, S{}) : S{} [function{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(r{}(X:S{}, s{}(Y:S{}), Z:S{}), \and{S{}}(r{}(X:S{}, Y:S{}, Z:S{}), \top{S{}}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(r{}(s{}(X:S{}), a{}(), Z:S{}), \and{S{}}(r{}(X:S{}, Z:S{}, Z:S{}), \top{S{}}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(r{}(a{}(), a{}(), Z:S{}), \and{S{}}(a{}(), \top{S{}}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(r{}(X:S{}, s{}(Y:S{}), Z:S{}), \and{S{}}(\top{S{}}(), r{}(X:S{}, Y:S{}, Z:S{})))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(r{}(s{}(X:S{}), a{}(), Z:S{}), \and{S{}}(\top{S{}}(), r{}(X:S{}, Z:S{}, Z:S{})))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(r{}(a{}(), a{}(), Z:S{}), \and{S{}}(\top{S{}}(), a{}()))) []
+endmodule []

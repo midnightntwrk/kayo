@@ -1,0 +1,15 @@
+#run M #explicit () {
+c{}(a{}(), a{}())
+
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol b{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol s{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol d{}(S{}, S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol c{}(S{}, S{}) : S{} [functional{}()]
+  axiom{R} \equals{S{},R}(c{}(X:S{}, Y:S{}), c{}(Y:S{}, X:S{})) []
+  axiom{R} \equals{S{},R}(c{}(X:S{}, Y:S{}), c{}(d{}(X:S{}, X:S{}), Y:S{})) []
+endmodule []
