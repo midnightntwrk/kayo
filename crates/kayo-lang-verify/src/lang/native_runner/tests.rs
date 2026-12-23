@@ -556,6 +556,53 @@ fn nested_trace_input_rule_preserves_enclosing_run_handled_rule_windows() {
 }
 
 #[test]
+fn streamed_schemata_match_the_batch_build_and_keep_campaign_indices() {
+    let spec = |body: &str| {
+        elaborate_spec(&format!(
+            "fn add(x: Int) -> Int {{ {body} }} test t {{ add(7) }} test z {{ add(0) }}"
+        ))
+        .expect("program")
+    };
+    let base = spec("x + 1");
+    let foreign = elaborate_spec(
+        "struct S { a: Int } fn add(x: Int) -> Int { x + 5 } test t { add(7) } test z { add(0) }",
+    )
+    .expect("incompatible");
+    let mutants = [spec("x + 2"), foreign, spec("x * 3")];
+    let batch = MutantSchemata::build(&base, &mutants.iter().collect::<Vec<_>>())
+        .expect("batch")
+        .expect("compatible");
+    let mut builder = SchemataBuilder::new(&base).expect("builder");
+    for (index, mutant) in mutants.iter().enumerate() {
+        builder.push_mutant(index * 2, mutant).expect("push");
+    }
+    let streamed = builder.finish().expect("stream").expect("compatible");
+    assert_eq!(streamed.path, batch.path);
+    for (index, mutant) in mutants.iter().enumerate() {
+        let id = streamed.id(index * 2);
+        assert_eq!(id, batch.id(index));
+        assert_eq!(id.is_none(), index == 1);
+        let Some(id) = id else { continue };
+        let calls: Vec<_> = base
+            .tests
+            .iter()
+            .map(|t| (id, t, kayo_budget::NormativeLimits::DEFAULT))
+            .collect();
+        let outcomes = streamed.batch(&base, &calls).expect("streamed run");
+        assert_eq!(outcomes, batch.batch(&base, &calls).expect("batch run"));
+        for (outcome, test) in outcomes.iter().zip(&mutant.tests) {
+            let one = mutant.with_tests(vec![test.clone()]).expect("one test");
+            assert_eq!(
+                outcome,
+                &crate::lang::compare::evaluate_core_leg(CompareLeg::CoreEval, &one)
+            );
+        }
+    }
+    assert_eq!(streamed.id(1), None);
+    assert_eq!(streamed.id(99), None);
+}
+
+#[test]
 fn schemata_reuse_only_matching_variants_and_leave_production_clean() {
     use crate::lang::backend::{Backend as _, native::NativeBackend};
 

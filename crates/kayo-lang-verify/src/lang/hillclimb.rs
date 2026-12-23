@@ -24,6 +24,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEG_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -785,7 +786,7 @@ pub fn sample_scoped_mutants(
     let mut out = Vec::new();
     while out.len() < cap && !population.is_empty() {
         let (label, edit) = population.swap_remove(draw(population.len()));
-        if let Ok(mutant) = core.try_reseal(edit) {
+        if let Ok(mutant) = core.try_reseal(|draft| edit(draft)) {
             out.push((label, mutant));
         }
     }
@@ -793,7 +794,7 @@ pub fn sample_scoped_mutants(
     (out, total)
 }
 
-fn distinguish_mutants(mutants: &mut [(String, CoreProgram)]) {
+fn distinguish_mutants<T>(mutants: &mut [(String, T)]) {
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for (label, _) in mutants {
         let count = counts.entry(label.clone()).or_default();
@@ -858,12 +859,12 @@ fn spread<T>(items: Vec<T>, budget: usize) -> VecDeque<T> {
 /// one per declaration before any declaration supplies a second.
 ///
 /// `sites` pairs each declaration with its owning module, in source order.
-fn sample_stratified<S, E>(
+fn sample_stratified<S, E, T>(
     sites: Vec<(String, S)>,
     cap: usize,
     expand: impl Fn(&S, usize) -> Vec<(String, E)>,
-    accept: impl Fn(&S, E) -> Option<CoreProgram>,
-) -> Vec<(String, CoreProgram)> {
+    accept: impl Fn(&S, E) -> Option<T>,
+) -> Vec<(String, T)> {
     let mut modules: Vec<(String, Vec<S>)> = Vec::new();
     for (module, site) in sites {
         if let Some((_, members)) = modules.iter_mut().find(|(name, _)| *name == module) {
@@ -893,8 +894,8 @@ fn sample_stratified<S, E>(
                 let Some((label, edit)) = site.draw(&expand) else {
                     continue;
                 };
-                if let Some(core) = accept(&site.site, edit) {
-                    out.push((label, core));
+                if let Some(accepted) = accept(&site.site, edit) {
+                    out.push((label, accepted));
                     queue.push_back(site);
                     break;
                 }
@@ -1095,16 +1096,90 @@ pub fn generate_surface_mutants(
     cap: usize,
     excluded: &BTreeSet<DeclKey>,
 ) -> Vec<(String, CoreProgram)> {
-    let desugared = super::desugar::desugar_program(prog).unwrap_or_else(|_| prog.clone());
-    let prog = &desugared;
+    without_recipes(surface_mutants_with(prog, cap, excluded, &|core| core))
+}
+
+/// Re-applicable edit behind one automatic mutant, retained in place of its [`CoreProgram`].
+#[derive(Clone)]
+pub struct MutantRecipe(RecipeKind);
+
+#[derive(Clone)]
+enum RecipeKind {
+    Surface {
+        program: Arc<Program>,
+        item: usize,
+        replacement: Box<TopItem>,
+    },
+    Core(CoreEdit),
+    Grammar {
+        grammar: usize,
+        replacement: Box<super::core_ir::CoreGrammar>,
+    },
+}
+
+impl MutantRecipe {
+    /// Rebuilds the mutant; `base` must be the program the recipe was generated from.
+    ///
+    /// # Errors
+    /// Returns the elaboration error of the mutated program.
+    pub fn apply(&self, base: &CoreProgram) -> Result<CoreProgram, crate::lang::LangError> {
+        match &self.0 {
+            RecipeKind::Surface {
+                program,
+                item,
+                replacement,
+            } => elaborate_surface_edit(program, *item, replacement),
+            RecipeKind::Core(edit) => base.try_reseal(|draft| edit(draft)),
+            RecipeKind::Grammar {
+                grammar,
+                replacement,
+            } => base.try_reseal(|draft| draft.grammars[*grammar] = (**replacement).clone()),
+        }
+    }
+}
+
+fn elaborate_surface_edit(
+    program: &Program,
+    item: usize,
+    replacement: &TopItem,
+) -> Result<CoreProgram, crate::lang::LangError> {
+    let mut mutated = program.clone();
+    mutated.items[item] = replacement.clone();
+    check_and_elaborate(&mutated)
+}
+
+/// Labelled mutant recipes, each with the value `inspect` extracted from its program.
+pub type InspectedMutants<T> = Vec<(String, (MutantRecipe, T))>;
+
+fn without_recipes<T>(mutants: InspectedMutants<T>) -> Vec<(String, T)> {
+    mutants
+        .into_iter()
+        .map(|(label, (_, inspected))| (label, inspected))
+        .collect()
+}
+
+/// Same mutants as [`generate_surface_mutants`], handing each program to `inspect` as soon as it
+/// elaborates so that at most one is alive.
+#[must_use]
+pub fn surface_mutants_with<T>(
+    prog: &Program,
+    cap: usize,
+    excluded: &BTreeSet<DeclKey>,
+    inspect: &dyn Fn(CoreProgram) -> T,
+) -> InspectedMutants<T> {
+    let prog = Arc::new(super::desugar::desugar_program(prog).unwrap_or_else(|_| prog.clone()));
     let mut out = sample_stratified(
-        surface_sites(prog, excluded),
+        surface_sites(&prog, excluded),
         cap,
-        |&site, limit| surface_edits(prog, site, limit),
-        |&(idx, _), item| {
-            let mut m = prog.clone();
-            m.items[idx] = item;
-            check_and_elaborate(&m).ok()
+        |&site, limit| surface_edits(&prog, site, limit),
+        |&(item, _), replacement| {
+            let inspected = inspect(elaborate_surface_edit(&prog, item, &replacement).ok()?);
+            let recipe = MutantRecipe(RecipeKind::Surface {
+                program: Arc::clone(&prog),
+                item,
+                replacement: Box::new(replacement),
+            });
+            Some((recipe, inspected))
         },
     );
     distinguish_mutants(&mut out);
@@ -1123,17 +1198,32 @@ pub fn generate_core_mutants(
     cap: usize,
     excluded: &BTreeSet<DeclKey>,
 ) -> Vec<(String, CoreProgram)> {
+    without_recipes(core_mutants_with(core, cap, excluded, &|core| core))
+}
+
+/// Same mutants as [`generate_core_mutants`], handing each program to `inspect` as soon as it
+/// seals so that at most one is alive.
+#[must_use]
+pub fn core_mutants_with<T>(
+    core: &CoreProgram,
+    cap: usize,
+    excluded: &BTreeSet<DeclKey>,
+    inspect: &dyn Fn(CoreProgram) -> T,
+) -> InspectedMutants<T> {
     let mut out = sample_stratified(
         core_sites(core, excluded, SiteOwners::RootPackage),
         cap,
         |&site, limit| core_edits(core, site, limit),
-        |_, edit| core.try_reseal(edit).ok(),
+        |_, edit| {
+            let inspected = inspect(core.try_reseal(|draft| edit(draft)).ok()?);
+            Some((MutantRecipe(RecipeKind::Core(edit)), inspected))
+        },
     );
     distinguish_mutants(&mut out);
     out
 }
 
-type CoreEdit = Box<dyn FnOnce(&mut CoreProgramData)>;
+type CoreEdit = Arc<dyn Fn(&mut CoreProgramData) + Send + Sync>;
 
 #[derive(Clone, Copy)]
 enum CoreSite {
@@ -1180,7 +1270,7 @@ fn core_edits(core: &CoreProgram, site: CoreSite, limit: usize) -> Vec<(String, 
                 let value = Expr::Int(n.saturating_add(1), sp.clone());
                 out.push((
                     format!("const.{}.bump", c.name),
-                    Box::new(move |draft| draft.consts[idx].value = value),
+                    Arc::new(move |draft| draft.consts[idx].value = value.clone()),
                 ));
             }
         }
@@ -1191,7 +1281,7 @@ fn core_edits(core: &CoreProgram, site: CoreSite, limit: usize) -> Vec<(String, 
             for (tag, body) in expr_muts {
                 out.push((
                     format!("fn.{}.{tag}", f.name),
-                    Box::new(move |draft| draft.fns[idx].body = body),
+                    Arc::new(move |draft| draft.fns[idx].body = body.clone()),
                 ));
             }
         }
@@ -1203,7 +1293,7 @@ fn core_edits(core: &CoreProgram, site: CoreSite, limit: usize) -> Vec<(String, 
                 if matches!(wc, WhereClause::Requires(_)) {
                     out.push((
                         format!("{prefix}.drop-requires-{wi}"),
-                        Box::new(move |draft| {
+                        Arc::new(move |draft| {
                             draft.machines[mi].rules[ri].where_clauses.remove(wi);
                         }),
                     ));
@@ -1216,8 +1306,9 @@ fn core_edits(core: &CoreProgram, site: CoreSite, limit: usize) -> Vec<(String, 
                     for (tag, new_after) in expr_muts {
                         out.push((
                             format!("{prefix}.tape.{}.{tag}", diff.tape),
-                            Box::new(move |draft| {
-                                draft.machines[mi].rules[ri].diffs[di].after = Some(new_after);
+                            Arc::new(move |draft| {
+                                draft.machines[mi].rules[ri].diffs[di].after =
+                                    Some(new_after.clone());
                             }),
                         ));
                     }
@@ -1448,9 +1539,20 @@ pub fn generate_grammar_auto_mutants_standalone(
     core: &CoreProgram,
     cap: usize,
 ) -> Vec<(String, CoreProgram)> {
+    without_recipes(grammar_mutants_with(core, cap, &|core| core))
+}
+
+/// Same mutants as [`generate_grammar_auto_mutants_standalone`], handing each program to
+/// `inspect` as soon as it seals so that at most one is alive.
+#[must_use]
+pub fn grammar_mutants_with<T>(
+    core: &CoreProgram,
+    cap: usize,
+    inspect: &dyn Fn(CoreProgram) -> T,
+) -> InspectedMutants<T> {
     let mut out = Vec::new();
     if cap > 0 && !core.grammars.is_empty() {
-        generate_grammar_auto_mutants(core, cap, &mut out);
+        generate_grammar_auto_mutants(core, cap, inspect, &mut out);
         distinguish_mutants(&mut out);
     }
     out
@@ -1460,10 +1562,11 @@ pub fn generate_grammar_auto_mutants_standalone(
     clippy::too_many_lines,
     reason = "generates family-balanced distinguishability-filtered CoreGrammar auto-mutants (prec swap, assoc flip, EBNF flip, rule drop)"
 )]
-fn generate_grammar_auto_mutants(
+fn generate_grammar_auto_mutants<T>(
     core: &CoreProgram,
     cap: usize,
-    out: &mut Vec<(String, CoreProgram)>,
+    inspect: &dyn Fn(CoreProgram) -> T,
+    out: &mut InspectedMutants<T>,
 ) {
     use super::core_ir::{Assoc, CoreGrammar, GrammarItem, GrammarRepeat};
 
@@ -1667,10 +1770,12 @@ fn generate_grammar_auto_mutants(
             }
             for (gi, tag, mut_g) in q.by_ref() {
                 progressed = true;
-                if let Ok(m) = core.try_reseal(|draft| {
-                    draft.grammars[gi] = mut_g;
-                }) {
-                    out.push((tag, m));
+                let recipe = MutantRecipe(RecipeKind::Grammar {
+                    grammar: gi,
+                    replacement: Box::new(mut_g),
+                });
+                if let Ok(m) = recipe.apply(core) {
+                    out.push((tag, (recipe, inspect(m))));
                     break;
                 }
             }

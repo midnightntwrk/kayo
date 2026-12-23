@@ -988,8 +988,8 @@ pub fn check_canonical_output_against_ty(canon: &str, ty: &CoreTy) -> Result<(),
 }
 
 pub use super::native_runner::{
-    MutantSchemata, evaluate_native_coverage, evaluate_native_coverage_with_limits,
-    supports_native_request,
+    LoweredMutant, MutantSchemata, SchemataBuilder, evaluate_native_coverage,
+    evaluate_native_coverage_with_limits, supports_native_request,
 };
 
 pub(super) fn validate_leg_outcome(

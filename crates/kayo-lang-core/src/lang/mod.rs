@@ -34,6 +34,7 @@ pub mod lockfile;
 #[doc(hidden)]
 pub mod lower;
 pub mod manifest;
+pub mod module_sources;
 pub mod parser;
 mod qualify;
 pub mod resolve;
@@ -137,6 +138,7 @@ fn diagnostic_name(program: &Program, source: &str, canonical: &str) -> String {
 /// Source text of one loaded module.
 struct LoadedSource {
     module: String,
+    file: std::path::PathBuf,
     path: String,
     text: String,
 }
@@ -314,6 +316,7 @@ fn load_program_and_sources(
     let root_id = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_owned();
     loaded_sources.push(LoadedSource {
         module: root_id.clone(),
+        file: entry.to_path_buf(),
         path: entry_display.clone(),
         text: src.clone(),
     });
@@ -517,6 +520,7 @@ fn collect_imports(
                 parse_module(preparsed.remove(&canon), &mod_path, &rel_path, overrides)?;
             loaded_sources.push(LoadedSource {
                 module: target_id.clone(),
+                file: mod_path.clone(),
                 path: mod_display.clone(),
                 text: src.clone(),
             });

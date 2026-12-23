@@ -745,6 +745,30 @@ fn killer_hint_keeps_ordered_world_digests_and_leg() {
 }
 
 #[test]
+fn curated_mutant_key_tracks_all_fields() {
+    let input = sensitive!(CuratedMutantCacheKey {
+        sources_digest: digest(1) => digest(9),
+        baseline_world1: digest(2) => digest(9),
+        corpus_digest: digest(3) => digest(9),
+        leg: "core-eval" => "native",
+    });
+    assert_eq!(
+        input.to_cache_key(ToolchainId::ephemeral()),
+        legacy(
+            "curated-mutant-entry",
+            1,
+            &[
+                b"kayo-dsl:v1:curated-mutant-entry\0",
+                &[1; 32],
+                &[2; 32],
+                &[3; 32],
+                b"core-eval",
+            ]
+        )
+    );
+}
+
+#[test]
 fn schemata_hunt_receipt_key_tracks_all_fields() {
     let input = sensitive!(SchemataHuntReceiptKey {
         baseline_world1: digest(1) => digest(9),

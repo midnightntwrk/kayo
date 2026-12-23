@@ -30,8 +30,9 @@ use crate::lang::compare::{
 use crate::lang::flow::artifacts::Outcomes;
 use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_with_native,
-    find_sibling_mutations_toml, generate_auto, grade_auto, grade_curated, load_mutations_toml,
-    prepare_kayo_flow, resolve_legs, resolve_spec_root_dir, run_prepared, schemata::Campaign,
+    find_sibling_mutations_toml, grade_auto, grade_curated, load_mutations_toml, prepare_kayo_flow,
+    resolve_legs, resolve_spec_root_dir, run_prepared,
+    schemata::{Campaign, CuratedEntries},
 };
 use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::hillclimb::{MutationKillReport, mutate_program};
@@ -787,33 +788,6 @@ fn audit_prepared_driver<'scope>(
         spec_self_tests(prepared, ledger, repo_root)
     };
     let self_tests = loaded.wasm_hooks.is_empty().then(|| scope.spawn(run_self));
-    let preparation = std::thread::Builder::new()
-        .stack_size(128 * 1024 * 1024)
-        .spawn_scoped(scope, move || {
-            let _timer = crate::lang::Profile::start("mutation.prepare");
-            let catalog = run_mutations
-                .then(|| find_sibling_mutations_toml(target))
-                .flatten();
-            let mut_inputs = catalog
-                .as_ref()
-                .map(|path| load_mutations_toml(path, &resolve_spec_root_dir(target, manifest)))
-                .transpose()?
-                .unwrap_or_default();
-            let auto = if run_mutations {
-                generate_auto(base_core, loaded, opts.mutation_cap)
-            } else {
-                Vec::new()
-            };
-            let campaign = Campaign::prepare(
-                None,
-                loaded,
-                &mut_inputs,
-                manifest.oracle.jobs.unwrap_or(1),
-                auto,
-            );
-            Ok::<_, LangError>((catalog, mut_inputs, campaign))
-        })
-        .expect("spawn mutation preparation");
     let mut native = crate::lang::flow::NativeBatch::default();
     let timer = crate::lang::Profile::start("flow.spec");
     let flow_report = run_prepared(
@@ -828,6 +802,33 @@ fn audit_prepared_driver<'scope>(
         started,
     )?;
     drop(timer);
+    loaded.seed_base_core(base_core);
+    let toolchain = crate::lang::cache::detect_external_tools();
+    let entries = objects.cache.filter(|_| run_mutations).map(|cache| {
+        let baseline_by_id: BTreeMap<&str, &crate::lang::flow::KayoFlowCaseReport> = flow_report
+            .cases
+            .iter()
+            .map(|c| (c.id.as_str(), c))
+            .collect();
+        CuratedEntries {
+            cache,
+            toolchain: &toolchain,
+            baseline: &flow_report,
+            baseline_world1: base_core.digest_table_cached().map_or_else(
+                || base_core.digest_table().world1_digest,
+                |t| t.world1_digest,
+            ),
+            corpus_digest: crate::lang::flow::baseline_corpus_digest(
+                loaded,
+                Some(base_core),
+                Some(manifest),
+                &baseline_by_id,
+                CompareLeg::CoreEval,
+            ),
+            leg: CompareLeg::CoreEval,
+            reuse: !opts.paranoid,
+        }
+    });
     let oracle_name = format!("oracle:{}", flow_report.oracle);
     let spec_label = loaded
         .entry_path
@@ -992,8 +993,26 @@ fn audit_prepared_driver<'scope>(
         let proposals = std::thread::Builder::new()
             .stack_size(128 * 1024 * 1024)
             .spawn_scoped(jobs, || {
-                let (catalog, edits, mut campaign) =
-                    preparation.join().expect("mutation preparation")?;
+                let timer = crate::lang::Profile::start("mutation.prepare");
+                let catalog = run_mutations
+                    .then(|| find_sibling_mutations_toml(target))
+                    .flatten();
+                let edits = catalog
+                    .as_ref()
+                    .map(|path| load_mutations_toml(path, &resolve_spec_root_dir(target, manifest)))
+                    .transpose()?
+                    .unwrap_or_default();
+                let mut campaign = Campaign::prepare(
+                    base_core,
+                    loaded,
+                    &edits,
+                    manifest.oracle.jobs.unwrap_or(1),
+                    entries,
+                );
+                if run_mutations {
+                    campaign.add_auto(loaded, opts.mutation_cap);
+                }
+                drop(timer);
                 campaign.propose(base_core, loaded, &flow_report, &edits, &native);
                 Ok::<_, LangError>((catalog, edits, campaign))
             })
@@ -1120,34 +1139,12 @@ fn audit_prepared_driver<'scope>(
     }
 
     clock.record(|t| &mut t.coverage_ms);
-    loaded.seed_base_core(base_core);
-    let hunt_ctx = if plan.mutations.value {
-        objects.cache.map(|cache| {
-            let base_table = base_core.digest_table();
-            let toolchain = crate::lang::cache::detect_external_tools();
-            let baseline_by_id: BTreeMap<&str, &crate::lang::flow::KayoFlowCaseReport> =
-                flow_report.cases.iter().map(|c| (c.id.as_str(), c)).collect();
-            let corpus_digest = crate::lang::flow::baseline_corpus_digest(
-                loaded,
-                Some(base_core),
-                Some(manifest),
-                &baseline_by_id,
-                CompareLeg::CoreEval,
-            );
-            (cache, toolchain, base_table.world1_digest, corpus_digest)
-        })
-    } else {
-        None
-    };
-    let need_hunt = if !plan.mutations.value || campaign.hunted {
-        false
-    } else if let Some((cache, toolchain, base_w1, corpus_digest)) = &hunt_ctx {
-        campaign.needs_matrix_hunt(*cache, toolchain, *base_w1, *corpus_digest)
-    } else {
-        true
-    };
+    let need_hunt = run_mutations
+        && !campaign.hunted
+        && entries.is_none_or(|e| {
+            campaign.needs_matrix_hunt(e.cache, e.toolchain, e.baseline_world1, e.corpus_digest)
+        });
     if need_hunt {
-        campaign.compile_if_needed(base_core, loaded);
         campaign.hunt(
             base_core,
             loaded,
@@ -1163,7 +1160,6 @@ fn audit_prepared_driver<'scope>(
             detail: format!("{} has no mutations", mut_path.display()),
         })?;
         let base_table = base_core.digest_table();
-        let toolchain = crate::lang::cache::detect_external_tools();
         let mrep = grade_curated(
             manifest,
             loaded,
@@ -1226,20 +1222,11 @@ fn audit_prepared_driver<'scope>(
     );
     // Commit the schemata hunt receipt ONLY AFTER both `grade_curated` and `grade_auto` have
     // finished persisting their `MutantKillWitness` entries to CAS.
-    if let Some((cache, toolchain, base_w1, corpus_digest)) = &hunt_ctx {
-        campaign.record_hunt_receipt(*cache, toolchain, *base_w1, *corpus_digest);
+    if let Some(e) = entries {
+        campaign.record_hunt_receipt(e.cache, e.toolchain, e.baseline_world1, e.corpus_digest);
     }
+    drop(campaign);
     drop(timer);
-    // The graded reports own their witnesses. Release the independent IR trees
-    // while proofs run, and charge any outstanding wait to the campaign.
-    let cleanup = std::thread::Builder::new()
-        .stack_size(128 * 1024 * 1024)
-        .spawn_scoped(scope, move || {
-            let _timer = crate::lang::Profile::start("mutation.drop");
-            drop(campaign);
-        })
-        .expect("spawn mutation cleanup");
-
     clock.record(|t| &mut t.auto_mutations_ms);
     // Live Lean 4 verification of `[spec]`'s emitted theorems when `Lean` leg is requested
     let timer = crate::lang::Profile::start("proof.live");
@@ -1606,8 +1593,6 @@ fn audit_prepared_driver<'scope>(
         evaluate_flow_properties(&flow_meta.property, &case_entries, &projection_label);
 
     clock.record(|t| &mut t.flow_ms);
-    cleanup.join().expect("mutation cleanup");
-    clock.record(|t| &mut t.auto_mutations_ms);
     let mut report = finalize_audit_report(
         title,
         target_rel,
