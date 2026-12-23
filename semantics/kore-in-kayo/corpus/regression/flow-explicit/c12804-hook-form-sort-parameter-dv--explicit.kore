@@ -1,0 +1,9 @@
+#run H-C80-SORTPARAM #explicit () {
+\dv{SortInt{}}("+007")
+
+}
+[]
+module H-C80-SORTPARAM
+  // SortInt carries the head hook with a sort parameter: not hook's form, so it names no hook
+  sort SortInt{} [hook{SortInt{}}("INT.Int")]
+endmodule []

@@ -1,0 +1,23 @@
+#run M #default () {
+Lblf{}(inj{SortD{}, SortS{}}(Lbld{}()))
+
+}
+[]
+module M
+  // D < A < S by subsort attributes alone; one injection symbol
+  sort SortD{} []
+  sort SortA{} []
+  sort SortS{} []
+  sort SortC{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol Lbld{}() : SortD{} [functional{}()]
+  symbol Lblkeep{}(SortA{}) : SortC{} [constructor{}(), functional{}()]
+  symbol Lblf{}(SortS{}) : SortC{} [function{}(), functional{}()]
+  axiom{} \top{SortA{}}() [subsort{SortD{}, SortA{}}()]
+  axiom{} \top{SortS{}}() [subsort{SortA{}, SortS{}}()]
+  // inj{D, S} has one value at every argument; inj{D, A} is one element nowhere
+  axiom{R} \exists{R}(W:SortS{}, \equals{SortS{}, R}(W:SortS{}, inj{SortD{}, SortS{}}(Y:SortD{}))) []
+  axiom{} \not{SortA{}}(\equals{SortA{}, SortA{}}(X:SortA{}, inj{SortD{}, SortA{}}(Y:SortD{}))) []
+  // f(X0) = keep(X) where X0 in inj{A, S}(X): X is bound by the premise alone
+  axiom{R} \implies{R}(\and{R}(\in{SortS{}, R}(X0:SortS{}, inj{SortA{}, SortS{}}(X:SortA{})), \top{R}()), \equals{SortC{}, R}(Lblf{}(X0:SortS{}), \and{SortC{}}(Lblkeep{}(X:SortA{}), \top{SortC{}}()))) []
+endmodule []

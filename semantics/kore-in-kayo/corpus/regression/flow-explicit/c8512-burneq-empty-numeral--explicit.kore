@@ -1,0 +1,10 @@
+#run NUMERAL #explicit () {
+parse{}(\dv{S{}}(""), \dv{N{}}("bad"))
+
+}
+[]
+module NUMERAL
+  hooked-sort S{} [hook{}("STRING.String")]
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-symbol parse{}(S{}, N{}) : N{} [function{}(), hook{}("STRING.string2base")]
+endmodule []

@@ -1,0 +1,18 @@
+#run C-HOSTSIZE #explicit () {
+g{}(pow{}(\dv{SortN{}}("2"), \dv{SortN{}}("100000000")))
+
+}
+[]
+module C-HOSTSIZE
+  // N is Int's domain, by its sort hook; g and h are constructors of S
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  sort SortS{} []
+  symbol g{}(SortN{}) : SortS{} [constructor{}(), functional{}()]
+  symbol h{}(SortN{}) : SortS{} [constructor{}(), functional{}()]
+  // their one-value facts, as kompile writes them
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, g{}(X:SortN{}))) [functional{}()]
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, h{}(X:SortN{}))) [functional{}()]
+  hooked-symbol pow{}(SortN{}, SortN{}) : SortN{} [function{}(), hook{}("INT.pow")]
+  // g(X) => h(X): X binds the argument's one element, whatever it is
+  axiom{} \rewrites{SortS{}}(g{}(X:SortN{}), h{}(X:SortN{})) []
+endmodule []

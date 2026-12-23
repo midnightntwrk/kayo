@@ -1,0 +1,10 @@
+#run MAIN #explicit () {
+Lblk{}(\dv{SortF{}}("+InfinityP1X8"))
+
+}
+[]
+module MAIN
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  symbol Lblk{}(SortF{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+endmodule []

@@ -1,0 +1,12 @@
+#run P60-HOOK-TWICE-SAME #default () {
+Lblr{}(Lbladd{}(\dv{SortN{}}("1"), \dv{SortN{}}("1")))
+
+}
+[]
+module P60-HOOK-TWICE-SAME
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int"), hook{}("INT.Int")]
+  symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbladd{}(SortN{}, SortN{}) : SortN{} [function{}(), functional{}(), hook{}("INT.add"), hook{}("INT.add"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+endmodule []

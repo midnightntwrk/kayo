@@ -1,0 +1,19 @@
+#run M #default () {
+Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbla{}(\dv{SortInt{}}("5"))))
+
+}
+[]
+module M
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  hooked-sort SortBool{} [hasDomainValues{}(), hook{}("BOOL.Bool")]
+  hooked-symbol Lbl'UndsPlus'Int'Unds'{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), functional{}(), hook{}("INT.add"), smt-hook{}("+"), total{}()]
+  hooked-symbol Lbl'UndsEqlsEqls'Int'Unds'{}(SortInt{}, SortInt{}) : SortBool{} [function{}(), functional{}(), hook{}("INT.eq"), smt-hook{}("="), total{}()]
+  sort SortCmd{} []
+  sort SortGeneratedTopCell{} []
+  sort SortKCell{} []
+  symbol Lbl'-LT-'generatedTop'-GT-'{}(SortKCell{}) : SortGeneratedTopCell{} [cell{}(), constructor{}(), functional{}(), injective{}()]
+  symbol Lbl'-LT-'k'-GT-'{}(SortCmd{}) : SortKCell{} [cell{}(), constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}(SortInt{}) : SortCmd{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}(SortInt{}) : SortCmd{} [constructor{}(), functional{}(), injective{}()]
+  axiom{} \rewrites{SortGeneratedTopCell{}}(\and{SortGeneratedTopCell{}}(Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbla{}(VarX:SortInt{}))), \top{SortGeneratedTopCell{}}()), \exists{SortGeneratedTopCell{}}(Var'Ques'Y:SortInt{}, \and{SortGeneratedTopCell{}}(Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbld{}(Var'Ques'Y:SortInt{}))), \equals{SortBool{}, SortGeneratedTopCell{}}(Lbl'UndsEqlsEqls'Int'Unds'{}(Var'Ques'Y:SortInt{}, Lbl'UndsPlus'Int'Unds'{}(VarX:SortInt{}, \dv{SortInt{}}("1"))), \dv{SortBool{}}("true"))))) []
+endmodule []

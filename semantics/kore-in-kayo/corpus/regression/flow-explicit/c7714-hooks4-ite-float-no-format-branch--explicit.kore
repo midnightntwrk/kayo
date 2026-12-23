@@ -1,0 +1,10 @@
+#run R4-ARITH-01 #explicit () {
+Lblite{SortF{}}(\dv{SortB{}}("true"), \dv{SortF{}}("0.0p2x8"), \dv{SortF{}}("0.0p0x8"))
+
+}
+[]
+module R4-ARITH-01
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-symbol Lblite{SortSort}(SortB{}, SortSort, SortSort) : SortSort [function{}(), total{}(), hook{}("KEQUAL.ite")]
+endmodule []

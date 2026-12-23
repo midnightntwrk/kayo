@@ -1,0 +1,12 @@
+#run C12465-FLOAT-RATIONAL-TIE-PAST-TWO-TO-FIFTY-THREE #explicit () {
+Lblr2f{}(\dv{SortN{}}("27021597764222979"), \dv{SortN{}}("3"), \dv{SortN{}}("53"), \dv{SortN{}}("11"))
+
+}
+[]
+module C12465-FLOAT-RATIONAL-TIE-PAST-TWO-TO-FIFTY-THREE
+  // F is Float's domain and N Int's, by their sort hooks; their names say nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  // #Rat2Float, by its hook attribute, a function not total at (numerator, denominator, precision, exponent bits), as K's text declares it (rat.md:226)
+  hooked-symbol Lblr2f{}(SortN{}, SortN{}, SortN{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.rat2float")]
+endmodule []

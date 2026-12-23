@@ -1,0 +1,25 @@
+#run MAIN #default () {
+k{}(e{}())
+
+}
+[]
+module MAIN
+  sort S{} []
+  symbol b{}() : S{} [constructor{}(), functional{}()]
+  symbol c{}() : S{} [functional{}()]
+  symbol d{}() : S{} [functional{}()]
+  symbol x{}() : S{} [functional{}()]
+  symbol y1{}() : S{} [functional{}()]
+  symbol y2{}() : S{} [functional{}()]
+  symbol y3{}() : S{} [functional{}()]
+  symbol e{}() : S{} [functional{}()]
+  symbol h{}(S{}) : S{} [functional{}()]
+  symbol k{}(S{}) : S{} [function{}()]
+  axiom{R} \equals{S{}, R}(c{}(), d{}()) []
+  axiom{R} \equals{S{}, R}(d{}(), x{}()) []
+  axiom{R} \equals{S{}, R}(y1{}(), y2{}()) []
+  axiom{R} \equals{S{}, R}(y2{}(), y3{}()) []
+  axiom{R} \equals{S{}, R}(d{}(), y1{}()) []
+  axiom{R} \equals{S{}, R}(h{}(y1{}()), e{}()) []
+  axiom{R} \equals{S{}, R}(k{}(h{}(x{}())), b{}()) []
+endmodule []

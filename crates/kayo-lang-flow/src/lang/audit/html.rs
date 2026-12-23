@@ -25,7 +25,7 @@ const FULL_CORPUS_CASES: usize = 500;
 /// Full-card limit of a larger corpus.
 const MAX_FULL_CARDS: usize = 500;
 /// Limit on the rendered bytes of the full cards of a larger corpus.
-const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CARD_BYTES: usize = 3 * 1024 * 1024 / 2;
 /// Length limit of the free text in one compact row.
 const COMPACT_TEXT_CHARS: usize = 120;
 
@@ -707,19 +707,25 @@ fn render_case_row(out: &mut String, c: &CaseAuditEntry) {
         .iter()
         .map(|(label, names)| format!("{}: {label}", esc(&names.join(", "))))
         .collect();
+    let review = if c.review.status == CaseReviewStatus::NotTracked {
+        String::new()
+    } else {
+        format!(
+            "<span class=\"rev-tag {rev_cls}\">{rev_lbl}</span> <small>{}</small>",
+            esc(&c.review.short_hash)
+        )
+    };
     let _ = writeln!(
         out,
-        "<tr class=\"case-row\" data-id=\"{}\" data-group=\"{}\" data-needs-review=\"{}\"><td><code>{}</code> <small>{}</small> {}</td><td{}><code>{}</code></td><td>{}</td><td><span class=\"rev-tag {rev_cls}\">{rev_lbl}</span> <small>{}</small></td></tr>",
-        esc(&c.id),
+        "<tr class=\"case-row\" data-group=\"{}\"{}><td><code>{}</code> <small>{}</small> {}</td><td{}><code>{}</code></td><td>{}</td><td>{review}</td></tr>",
         esc(&c.group_key),
-        u8::from(needs_review(c)),
+        if needs_review(c) { " data-needs-review=\"1\"" } else { "" },
         esc(&c.id),
         esc(&c.path),
         clipped(&c.description),
         if c.parity_ok { "" } else { " class=\"c-fail\"" },
         clipped(&c.outcome_summary),
-        legs.join("; "),
-        esc(&c.review.short_hash)
+        legs.join("; ")
     );
 }
 

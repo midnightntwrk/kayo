@@ -1,0 +1,24 @@
+#run G #default () {
+Lblgo{}()
+
+}
+[]
+module G
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblm{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblm{}())) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblm{}())) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblm{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), Lblm{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  symbol Lblp{}(SortF{}) : SortB{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lblp{}(K0:SortF{}))) [functional{}()]
+  axiom{} \rewrites{SortS{}}(\and{SortS{}}(Lblgo{}(), \equals{SortB{}, SortS{}}(Lblp{}(\dv{SortF{}}("1.0")), \dv{SortB{}}("true"))), Lblm{}()) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}()) [priority{}("200")]
+endmodule []

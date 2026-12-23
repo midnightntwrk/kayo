@@ -1,0 +1,23 @@
+#run C11104-EQUATION-ARGUMENT-DERIVED-VALUE #default () {
+Lblgo{}()
+}
+[]
+module C11104-EQUATION-ARGUMENT-DERIVED-VALUE
+  sort SortS{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortS{} [function{}()]
+  symbol Lblg{}(SortS{}) : SortT{} [function{}()]
+  symbol Lblgo{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblv{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblr{}(SortT{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblv{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblr{}(K0:SortT{}))) [functional{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lblgo{}(), Lblv{}())) [constructor{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lblgo{}(), Lblr{}(Y0:SortT{}))) [constructor{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lblv{}(), Lblr{}(Y0:SortT{}))) [constructor{}()]
+  axiom{} \implies{SortT{}} (\and{SortT{}} (Lblr{}(X0:SortT{}), Lblr{}(Y0:SortT{})), Lblr{}(\and{SortT{}} (X0:SortT{}, Y0:SortT{}))) [constructor{}()]
+  axiom{} \or{SortT{}} (Lblgo{}(), Lblv{}(), \exists{SortT{}} (X0:SortT{}, Lblr{}(X0:SortT{})), \bottom{SortT{}}()) [constructor{}()]
+  axiom{R} \equals{SortT{}, R} (Lblg{}(Lbla{}()), Lblv{}()) []
+  axiom{} \rewrites{SortT{}} (Lblgo{}(), Lblr{}(Lblg{}(Lbla{}()))) []
+endmodule []

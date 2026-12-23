@@ -1,0 +1,9 @@
+#run H-C80-EMPTY #default () {
+\dv{SortInt{}}("+007")
+
+}
+[]
+module H-C80-EMPTY
+  // SortInt carries the head hook with no argument: it names no hook, and the sort's name says nothing
+  sort SortInt{} [hook{}()]
+endmodule []

@@ -1,0 +1,22 @@
+#run P #default () {
+Lblt{}(Lble{}())
+
+}
+[]
+module P
+  sort SortD{} []
+  sort SortT{} []
+  symbol Lblc{}() : SortD{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lble{}() : SortD{} [function{}(), functional{}(), total{}()]
+  symbol Lblt{}(SortD{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblu{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortD{}, \equals{SortD{}, R} (Val:SortD{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortD{}, \equals{SortD{}, R} (Val:SortD{}, Lble{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblt{}(K0:SortD{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblu{}())) [functional{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lblt{}(X0:SortD{}), Lblu{}())) [constructor{}()]
+  axiom{} \implies{SortT{}} (\and{SortT{}} (Lblt{}(X0:SortD{}), Lblt{}(Y0:SortD{})), Lblt{}(\and{SortD{}} (X0:SortD{}, Y0:SortD{}))) [constructor{}()]
+  axiom{} \or{SortD{}} (\exists{SortD{}} (X:SortT{}, Lblc{}()), \bottom{SortD{}}()) [constructor{}()]
+  axiom{} \or{SortT{}} (\exists{SortT{}} (X0:SortD{}, Lblt{}(X0:SortD{})), Lblu{}(), \bottom{SortT{}}()) [constructor{}()]
+  axiom{} \rewrites{SortT{}} (Lblt{}(Lblc{}()), Lblu{}()) []
+endmodule []

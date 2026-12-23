@@ -1,0 +1,33 @@
+#run M #default () {
+d{}()
+
+}
+[]
+module M
+  sort S{} []
+  symbol inj{U,V}(U) : V [sortInjection{}(),functional{}()]
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol d{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol e{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol g{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol f{}(S{}) : S{} [function{}()]
+  axiom{} \rewrites{S{}}(d{}(),e{}(f{}(a{}()))) []
+  axiom{} \rewrites{S{}}(e{}(X:S{}),g{}(a{}())) []
+  axiom{D} \rewrites{S{}}(g{}(X:S{}),g{}(inj{D,S{}}(inj{S{},D}(X:S{})))) []
+  symbol z1{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(z1{}(),a{}()) []
+  symbol z2{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(z2{}(),a{}()) []
+  symbol z3{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(z3{}(),a{}()) []
+  symbol z4{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(z4{}(),a{}()) []
+  symbol z5{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(z5{}(),a{}()) []
+  symbol z6{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(z6{}(),a{}()) []
+  symbol z7{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(z7{}(),a{}()) []
+  symbol z8{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  axiom{} \rewrites{S{}}(z8{}(),a{}()) []
+endmodule []

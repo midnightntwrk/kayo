@@ -1,0 +1,26 @@
+#run C12509-LIST-UPDATEMINT-PLAIN-TWO-SUFFIX #default () {
+Lblcl{}(um{}(cat{}(el{}(k{}()), el{}(k{}())), \dv{SortM{SortX{}}}("1p8"), j{}()), \dv{SortM{SortX{}}}("3p16"))
+
+}
+[]
+module C12509-LIST-UPDATEMINT-PLAIN-TWO-SUFFIX
+  sort SortS{} []
+  sort SortKItem{} []
+  hooked-sort SortL{} [concat{}(cat{}()), element{}(el{}()), hook{}("LIST.List"), unit{}(nil{}())]
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  hooked-sort SortB{} [hook{}("BYTES.Bytes")]
+  sort SortX{} []
+  symbol k{}() : SortKItem{} [constructor{}(), functional{}()]
+  symbol j{}() : SortKItem{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(V:SortKItem{}, \equals{SortKItem{},R}(V:SortKItem{}, k{}())) [functional{}()]
+  axiom{R} \exists{R}(V:SortKItem{}, \equals{SortKItem{},R}(V:SortKItem{}, j{}())) [functional{}()]
+  symbol Lblck{}(SortKItem{}, SortM{SortX{}}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblcl{}(SortL{}, SortM{SortX{}}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblcb{}(SortB{}, SortM{SortX{}}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol cat{}(SortL{}, SortL{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  hooked-symbol el{}(SortKItem{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol nil{}() : SortL{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol gm{}(SortL{}, SortM{SortX{}}) : SortKItem{} [function{}(), hook{}("LIST.getMInt")]
+  hooked-symbol um{}(SortL{}, SortM{SortX{}}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.updateMInt")]
+  hooked-symbol sub{}(SortB{}, SortM{SortX{}}, SortM{SortX{}}) : SortB{} [function{}(), hook{}("BYTES.substrMInt")]
+endmodule []

@@ -1,0 +1,22 @@
+#run G6B #explicit () {
+Lblst{}(Lblb{}())
+
+}
+[]
+module G6B
+  sort SortS{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}()]
+  symbol Lblst{}(SortS{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblst{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblst{}(Y0:SortS{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lblf{}(X:SortS{})), Lbldone{}()) []
+endmodule []

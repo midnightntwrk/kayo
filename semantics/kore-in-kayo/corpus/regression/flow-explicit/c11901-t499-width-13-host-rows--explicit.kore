@@ -1,0 +1,21 @@
+#run C11901-T499-WIDTH-13-HOST-ROWS #explicit () {
+Lblc8{}(Lbladd{}(Lblneg{}(\dv{SortM{Sort13{}}}("1p13")), \dv{SortM{Sort13{}}}("2p13")), Lblneg{}(\dv{SortM{Sort13{}}}("5p13")), Lblnot{}(\dv{SortM{Sort13{}}}("0p13")), Lblsub{}(\dv{SortM{Sort13{}}}("3p13"), \dv{SortM{Sort13{}}}("5p13")), Lblmul{}(\dv{SortM{Sort13{}}}("4095p13"), \dv{SortM{Sort13{}}}("3p13")), Lblshl{}(\dv{SortM{Sort13{}}}("3p13"), \dv{SortM{Sort13{}}}("12p13")), Lblashr{}(Lblnot{}(\dv{SortM{Sort13{}}}("5p13")), \dv{SortM{Sort13{}}}("1p13")), Lbllshr{}(Lblnot{}(\dv{SortM{Sort13{}}}("5p13")), \dv{SortM{Sort13{}}}("1p13")))
+
+}
+[]
+module C11901-T499-WIDTH-13-HOST-ROWS
+  sort SortS{} []
+  // M is MInt by its sort hook, at one parameter; Sort13's name writes 13, and every literal at M{Sort13} has the suffix 13
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort Sort13{} []
+  symbol Lblc8{}(SortM{Sort13{}}, SortM{Sort13{}}, SortM{Sort13{}}, SortM{Sort13{}}, SortM{Sort13{}}, SortM{Sort13{}}, SortM{Sort13{}}, SortM{Sort13{}}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // HOOK's eight at MInt{13}, each declared without sort parameters, function alone
+  hooked-symbol Lbladd{}(SortM{Sort13{}}, SortM{Sort13{}}) : SortM{Sort13{}} [function{}(), hook{}("MINT.add")]
+  hooked-symbol Lblneg{}(SortM{Sort13{}}) : SortM{Sort13{}} [function{}(), hook{}("MINT.neg")]
+  hooked-symbol Lblnot{}(SortM{Sort13{}}) : SortM{Sort13{}} [function{}(), hook{}("MINT.not")]
+  hooked-symbol Lblsub{}(SortM{Sort13{}}, SortM{Sort13{}}) : SortM{Sort13{}} [function{}(), hook{}("MINT.sub")]
+  hooked-symbol Lblmul{}(SortM{Sort13{}}, SortM{Sort13{}}) : SortM{Sort13{}} [function{}(), hook{}("MINT.mul")]
+  hooked-symbol Lblshl{}(SortM{Sort13{}}, SortM{Sort13{}}) : SortM{Sort13{}} [function{}(), hook{}("MINT.shl")]
+  hooked-symbol Lblashr{}(SortM{Sort13{}}, SortM{Sort13{}}) : SortM{Sort13{}} [function{}(), hook{}("MINT.ashr")]
+  hooked-symbol Lbllshr{}(SortM{Sort13{}}, SortM{Sort13{}}) : SortM{Sort13{}} [function{}(), hook{}("MINT.lshr")]
+endmodule []

@@ -1,0 +1,29 @@
+#run C10657-T193-LIST-SIZE-ELEMENT-INT-KEPT-APPLIED #default () {
+Lblgo{}()
+
+}
+[]
+module C10657-T193-LIST-SIZE-ELEMENT-INT-KEPT-APPLIED
+  sort SortS{} []
+  hooked-sort SortKItem{} [hook{}("INT.Int")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortT{} [concat{}(Lblconcat{}()), element{}(Lblelem{}()), hook{}("LIST.List"), unit{}(Lblunit{}())]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblunit{}() : SortT{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol Lblelem{}(SortKItem{}) : SortT{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lblconcat{}(SortT{}, SortT{}) : SortT{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  hooked-symbol Lblsize{}(SortT{}) : SortN{} [function{}(), functional{}(), hook{}("LIST.size"), total{}()]
+  hooked-symbol Lblquot{}(SortKItem{}, SortKItem{}) : SortKItem{} [function{}(), hook{}("INT.tdiv")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) [functional{}()]
+  axiom{} \implies{SortS{}} (\and{SortS{}} (Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}} (X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortN{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortN{}, Lblc{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblunit{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblelem{}(K0:SortKItem{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblconcat{}(K0:SortT{}, K1:SortT{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblsize{}(K0:SortT{}))) [functional{}()]
+  axiom{R} \equals{SortN{}, R} (Lblsize{}(Lblelem{}(X:SortKItem{})), \dv{SortN{}}("1")) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblsize{}(Lblelem{}(\dv{SortKItem{}}("5"))))) []
+endmodule []

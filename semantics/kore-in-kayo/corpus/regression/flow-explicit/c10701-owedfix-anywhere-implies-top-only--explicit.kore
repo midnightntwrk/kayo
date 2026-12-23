@@ -1,0 +1,27 @@
+#run C10701-OWEDFIX-ANYWHERE-IMPLIES-TOP-ONLY #explicit () {
+Lblk{}(Lblb{}())
+
+}
+[]
+module C10701-OWEDFIX-ANYWHERE-IMPLIES-TOP-ONLY
+  // INSIDE403's p7: c10700's text with the anywhere axiom's left side written k(a), so that its one
+  // spelling apart from the bare \equals is the wrapper \implies(\top, ..)
+  sort SortA{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortA{}) : SortT{} [anywhere{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblk{}(K0:SortA{}))) [functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblk{}(X0:SortA{}))) [constructor{}()]
+  axiom{} \or{SortA{}}(Lbla{}(), Lblb{}(), \bottom{SortA{}}()) [constructor{}()]
+  axiom{} \or{SortT{}}(Lbldone{}(), \exists{SortT{}}(X0:SortA{}, Lblk{}(X0:SortA{})), \bottom{SortT{}}()) [constructor{}()]
+  // the anywhere rule k(a) => k(b)
+  axiom{R} \implies{R}(\top{R}(), \equals{SortT{}, R}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}()))) [anywhere{}()]
+  // one rewrite axiom, k(a) => done; the start is k(b)
+  axiom{} \rewrites{SortT{}}(Lblk{}(Lbla{}()), Lbldone{}()) []
+endmodule []

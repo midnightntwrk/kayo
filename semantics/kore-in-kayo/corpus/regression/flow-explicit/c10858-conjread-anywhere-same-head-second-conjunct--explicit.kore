@@ -1,0 +1,26 @@
+#run C10858-CONJREAD-ANYWHERE-SAME-HEAD-SECOND-CONJUNCT #explicit () {
+Lblk{}(Lblb{}())
+
+}
+[]
+module C10858-CONJREAD-ANYWHERE-SAME-HEAD-SECOND-CONJUNCT
+  // KILLERS lane AB4's probe c10155-anywhere-same-head-equation-second-conjunct, as written there
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lblb{}() : SortS{} []
+  // h carries anywhere{}(); k carries injective{}() and anywhere{}(): no constructor{}(), no function{}(), no functional{}()
+  symbol Lblh{}(SortS{}) : SortS{} [anywhere{}()]
+  symbol Lblk{}(SortS{}) : SortS{} [injective{}(), anywhere{}()]
+  // a, b and every h-term and k-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblh{}(K0:SortS{}))) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblk{}(K0:SortS{}))) []
+  // a and b are apart; no sentence states whether k is injective
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  // one anywhere axiom whose conclusion is an \and of two same-head equations, h's first and k's
+  // second: where X0 is a's element, h(X0) = h(a) and k(X0) = k(a)
+  axiom{R} \implies{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \and{R} (\equals{SortS{}, R} (Lblh{}(X0:SortS{}), Lblh{}(Lbla{}())), \equals{SortS{}, R} (Lblk{}(X0:SortS{}), Lblk{}(Lbla{}())))) [anywhere{}()]
+  // k(a) steps to a
+  axiom{} \rewrites{SortS{}} (Lblk{}(Lbla{}()), Lbla{}()) []
+endmodule []

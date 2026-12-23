@@ -1,0 +1,11 @@
+#run HOSTSIZE4 #explicit () {
+keq{}(\dv{SortK{}}("1.0e1000000001p53x11"), \dv{SortK{}}("Infinityp53x11"))
+
+}
+[]
+module HOSTSIZE4
+  // K is Float's domain by its sort hook; keq is ==K, a total function
+  hooked-sort SortK{} [hook{}("FLOAT.Float")]
+  hooked-sort SortBool{} [hook{}("BOOL.Bool")]
+  hooked-symbol keq{}(SortK{}, SortK{}) : SortBool{} [function{}(), total{}(), hook{}("KEQUAL.eq")]
+endmodule []

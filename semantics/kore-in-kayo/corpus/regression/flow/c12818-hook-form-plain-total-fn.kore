@@ -1,0 +1,12 @@
+#run P73-PLAIN-TOTAL-FN-NO-EQUATION #default () {
+Lblr{}(Lbladd{}(\dv{SortN{}}("1"), \dv{SortN{}}("1")))
+
+}
+[]
+module P73-PLAIN-TOTAL-FN-NO-EQUATION
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbladd{}(SortN{}, SortN{}) : SortN{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+endmodule []

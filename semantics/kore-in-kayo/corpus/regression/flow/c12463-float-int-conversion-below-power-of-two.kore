@@ -1,0 +1,12 @@
+#run C12463-FLOAT-INT-CONVERSION-BELOW-POWER-OF-TWO #default () {
+Lbli2f{}(\dv{SortN{}}("4503599627370495"), \dv{SortN{}}("52"), \dv{SortN{}}("11"))
+
+}
+[]
+module C12463-FLOAT-INT-CONVERSION-BELOW-POWER-OF-TWO
+  // F is Float's domain and N Int's, by their sort hooks; their names say nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  // Int2Float, by its hook attribute, a function not total at (integer, precision, exponent bits), as K's text declares it (domains.md:1653)
+  hooked-symbol Lbli2f{}(SortN{}, SortN{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.int2float")]
+endmodule []

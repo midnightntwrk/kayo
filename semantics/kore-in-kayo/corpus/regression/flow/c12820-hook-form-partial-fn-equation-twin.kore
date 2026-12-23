@@ -1,0 +1,16 @@
+#run C12820-HOOK-FORM-PARTIAL-FN-EQUATION-TWIN #default () {
+Lblr{}(Lblf{}(\dv{SortN{}}("1")))
+
+}
+[]
+module C12820-HOOK-FORM-PARTIAL-FN-EQUATION-TWIN
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbladd{}(SortN{}, SortN{}) : SortN{} [function{}(), functional{}(), hook{}("INT.add"), total{}()]
+  // f is a function of the text's own, not declared total, with no hook attribute
+  symbol Lblf{}(SortN{}) : SortN{} [function{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+  // f(X) = X + 1
+  axiom{R} \implies{R}(\and{R}(\top{R}(), \and{R}(\in{SortN{}, R}(X0:SortN{}, X:SortN{}), \top{R}())), \equals{SortN{}, R}(Lblf{}(X0:SortN{}), \and{SortN{}}(Lbladd{}(X:SortN{}, \dv{SortN{}}("1")), \top{SortN{}}()))) []
+endmodule []

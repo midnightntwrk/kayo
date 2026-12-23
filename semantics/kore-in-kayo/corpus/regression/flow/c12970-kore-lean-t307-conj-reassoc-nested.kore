@@ -1,0 +1,22 @@
+#run C12970-KORE-LEAN-T307-CONJ-REASSOC-NESTED #default () {
+Lblgo{}(\dv{SortN{}}("1"))
+
+}
+[]
+module C12970-KORE-LEAN-T307-CONJ-REASSOC-NESTED
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblgo{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(X0:SortN{}), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(X0:SortN{}), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  // ((E /\ P) /\ ((E /\ P) \/ F)): outer E is a t307 requires, nested E inside \/ stays ordinary equality (false)
+  axiom{} \rewrites{SortS{}} (\and{SortS{}} (Lblgo{}(X:SortN{}), \and{SortS{}} (\and{SortS{}} (\equals{SortB{}, SortS{}} (\top{SortB{}}(), \dv{SortB{}}("true")), \equals{SortS{}, SortS{}} (Lblb{}(), Lblb{}())), \or{SortS{}} (\and{SortS{}} (\equals{SortB{}, SortS{}} (\top{SortB{}}(), \dv{SortB{}}("true")), \equals{SortS{}, SortS{}} (Lblb{}(), Lblb{}())), \equals{SortS{}, SortS{}} (Lblb{}(), Lblc{}())))), Lblb{}()) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(X:SortN{}), Lblc{}()) [priority{}("60")]
+endmodule []

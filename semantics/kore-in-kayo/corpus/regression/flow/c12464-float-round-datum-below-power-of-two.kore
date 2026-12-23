@@ -1,0 +1,12 @@
+#run C12464-FLOAT-ROUND-DATUM-BELOW-POWER-OF-TWO #default () {
+Lblround{}(\dv{SortF{}}("4503599627370495.0"), \dv{SortN{}}("52"), \dv{SortN{}}("11"))
+
+}
+[]
+module C12464-FLOAT-ROUND-DATUM-BELOW-POWER-OF-TWO
+  // F is Float's domain and N Int's, by their sort hooks; their names say nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  // roundFloat, by its hook attribute, a function not total at (number, precision, exponent bits), as K's text declares it (domains.md:1579)
+  hooked-symbol Lblround{}(SortF{}, SortN{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.round")]
+endmodule []

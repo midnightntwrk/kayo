@@ -1,0 +1,8 @@
+#run HOSTSIZE2 #explicit () {
+\dv{SortF{}}("10.0e1000000000p53x11")
+
+}
+[]
+module HOSTSIZE2
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+endmodule []

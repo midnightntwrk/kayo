@@ -1,0 +1,19 @@
+#run M #default () {
+Lblf{}(Lblk{}(\dv{SortKItem{}}("1")))
+
+}
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortKItem{} [hook{}("INT.Int")]
+  symbol Lblone{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbltwo{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblk{}(SortKItem{}) : SortS{} [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblone{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbltwo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblk{}(K0:SortKItem{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblone{}(), Lbltwo{}())) []
+  symbol Lblf{}(SortS{}) : SortS{} [function{}()]
+  axiom{R} \implies{R} (\and{R} (\equals{SortKItem{}, R} (Y:SortKItem{}, \dv{SortKItem{}}("1")), \exists{R} (B:SortKItem{}, \and{R} (\equals{SortKItem{}, R} (B:SortKItem{}, Y:SortKItem{}), \equals{SortKItem{}, R} (B:SortKItem{}, \dv{SortKItem{}}("2"))))), \equals{SortS{}, R} (Lblf{}(Lblk{}(Y:SortKItem{})), Lblone{}())) []
+  axiom{R} \implies{R} (\top{R} (), \equals{SortS{}, R} (Lblf{}(X0:SortS{}), Lbltwo{}())) [priority{}("60")]
+endmodule []

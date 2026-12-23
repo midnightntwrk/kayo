@@ -1,0 +1,16 @@
+#run P #explicit () {
+Lblgo{}()
+
+}
+[]
+module P
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortF{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblpow{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.pow")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortF{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortF{}))) [constructor{}()]
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblpow{}(\dv{SortF{}}("-4.0"), \dv{SortF{}}("0.5")))) []
+endmodule []

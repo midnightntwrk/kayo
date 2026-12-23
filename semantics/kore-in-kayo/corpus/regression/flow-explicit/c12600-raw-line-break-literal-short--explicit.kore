@@ -1,0 +1,10 @@
+#run C12600-RAW-LINE-BREAK-LITERAL-SHORT #explicit () {
+Lbla{}()
+
+}
+[]
+module C12600-RAW-LINE-BREAK-LITERAL-SHORT
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [note{}("a
+a")]
+endmodule []

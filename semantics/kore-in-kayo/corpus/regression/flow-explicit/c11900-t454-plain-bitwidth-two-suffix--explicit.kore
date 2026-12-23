@@ -1,0 +1,15 @@
+#run C11900-T454-PLAIN-BITWIDTH-TWO-SUFFIX #explicit () {
+Lblc2{}(Lblbw{}(\dv{SortM{SortX{}}}("1p8")), \dv{SortM{SortX{}}}("3p16"))
+
+}
+[]
+module C11900-T454-PLAIN-BITWIDTH-TWO-SUFFIX
+  sort SortS{} []
+  // M is MInt by its sort hook, at one parameter; X's name writes no width; Int is Int's domain by its sort hook
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  hooked-sort SortInt{} [hook{}("INT.Int")]
+  sort SortX{} []
+  symbol Lblc2{}(SortInt{}, SortM{SortX{}}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // bitwidthMInt's hook declared without sort parameters at M{X}, function alone
+  hooked-symbol Lblbw{}(SortM{SortX{}}) : SortInt{} [function{}(), hook{}("MINT.bitwidth")]
+endmodule []

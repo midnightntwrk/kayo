@@ -1,0 +1,10 @@
+#run MAIN #explicit () {
+\dv{SortM{Sort16{}}}("003P8")
+
+}
+[]
+module MAIN
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort Sort16{} []
+  axiom{R} \rewrites{SortM{R}}(\dv{SortM{R}}("003P8"), \dv{SortM{R}}("4p8")) []
+endmodule []

@@ -1,0 +1,19 @@
+#run C10883-FUNCTION-CONSTRUCTOR-SYMBOL-AGAINST-CONSTRUCTOR #explicit () {
+Lblst{}(Lblb{}())
+
+}
+[]
+module C10883-FUNCTION-CONSTRUCTOR-SYMBOL-AGAINST-CONSTRUCTOR
+  sort SortS{} []
+  sort SortT{} []
+  // c is a constructor constant of S; b carries function{}() and constructor{}() both, with no
+  // equation, and is stated to denote one element; no sentence names b against c
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortS{} [function{}(), constructor{}()]
+  symbol Lblst{}(SortS{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblst{}(Y0:SortS{}))) []
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lblc{}()), Lbldone{}()) []
+endmodule []

@@ -1,0 +1,16 @@
+#run C12608-ALIAS-DOUBLING-FOUR #default () {
+A4{}(Lbla{}())
+
+}
+[]
+module C12608-ALIAS-DOUBLING-FOUR
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [functional{}(), constructor{}()]
+  symbol Lblb{}() : SortS{} [functional{}(), constructor{}()]
+  // A1(X) stands for X; each A(k)(X) for A(k-1)(A(k-1)(X)), so for X at every k
+  alias A1{}(SortS{}) : SortS{} where A1{}(X:SortS{}) := X:SortS{} []
+  alias A2{}(SortS{}) : SortS{} where A2{}(X:SortS{}) := A1{}(A1{}(X:SortS{})) []
+  alias A3{}(SortS{}) : SortS{} where A3{}(X:SortS{}) := A2{}(A2{}(X:SortS{})) []
+  alias A4{}(SortS{}) : SortS{} where A4{}(X:SortS{}) := A3{}(A3{}(X:SortS{})) []
+  axiom{} \rewrites{SortS{}} (Lbla{}(), Lblb{}()) []
+endmodule []

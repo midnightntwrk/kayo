@@ -1,0 +1,29 @@
+#run M #default () {
+go{}()
+
+}
+[]
+module M
+  sort S{} []
+  hooked-sort F{} [hook{}("FLOAT.Float")]
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-sort Str{} [hook{}("STRING.String")]
+  symbol go{}() : S{} [constructor{}(), functional{}()]
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol m{}() : S{} [constructor{}(), functional{}()]
+  symbol y{}() : S{} [constructor{}(), functional{}()]
+  symbol s{}(S{}) : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol w{}(F{}) : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol v{}(S{}) : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol big{}(Str{}) : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol h{}(S{}, S{}, S{}) : S{} [function{}()]
+  hooked-symbol root{}(F{}, N{}) : F{} [function{}(), hook{}("FLOAT.root")]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(h{}(X:S{}, s{}(Y:S{}), Z:S{}), \and{S{}}(h{}(X:S{}, Y:S{}, Z:S{}), \top{S{}}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(h{}(s{}(X:S{}), a{}(), Z:S{}), \and{S{}}(h{}(X:S{}, Z:S{}, Z:S{}), \top{S{}}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(h{}(a{}(), a{}(), Z:S{}), \and{S{}}(a{}(), \top{S{}}()))) []
+  axiom{} \rewrites{S{}} (go{}(), y{}()) []
+  axiom{} \rewrites{S{}} (go{}(), m{}()) []
+  axiom{} \rewrites{S{}} (y{}(), big{}(\dv{Str{}}("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"))) []
+  axiom{} \rewrites{S{}} (m{}(), w{}(root{}(\dv{F{}}("2.0"), \dv{N{}}("2")))) []
+  axiom{} \rewrites{S{}} (w{}(X:F{}), v{}(h{}(s{}(s{}(s{}(a{}()))), s{}(s{}(a{}())), s{}(s{}(s{}(a{}())))))) []
+endmodule []

@@ -1,0 +1,10 @@
+#run MAIN #explicit () {
+s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(a{}()))))))))))))))))))))))))))))))
+
+}
+[]
+module MAIN
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol s{}(S{}) : S{} [constructor{}(), functional{}(), injective{}()]
+endmodule []

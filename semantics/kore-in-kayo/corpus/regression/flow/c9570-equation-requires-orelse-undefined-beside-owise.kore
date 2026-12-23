@@ -1,0 +1,30 @@
+#run BF #default () {
+Lblgo{}()
+
+}
+[]
+module BF
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortN{}) : SortN{} [function{}()]
+  hooked-symbol Lbloelse{}(SortB{}, SortB{}) : SortB{} [function{}(), total{}(), hook{}("BOOL.orElse"), functional{}()]
+  hooked-symbol Lblathen{}(SortB{}, SortB{}) : SortB{} [function{}(), total{}(), hook{}("BOOL.andThen"), functional{}()]
+  hooked-symbol Lblnot{}(SortB{}) : SortB{} [function{}(), total{}(), hook{}("BOOL.not"), functional{}()]
+  hooked-symbol Lbltdiv{}(SortN{}, SortN{}) : SortN{} [function{}(), hook{}("INT.tdiv")]
+  hooked-symbol Lbleq{}(SortN{}, SortN{}) : SortB{} [function{}(), total{}(), hook{}("INT.eq"), functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lbloelse{}(K0:SortB{}, K1:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lblathen{}(K0:SortB{}, K1:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lblnot{}(K0:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lbleq{}(K0:SortN{}, K1:SortN{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(Y0:SortN{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortN{}, Lblc{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{R} \implies{R} (\and{R} (\equals{SortB{}, R} (Lbloelse{}(\dv{SortB{}}("true"), Lbleq{}(Lbltdiv{}(\dv{SortN{}}("1"), X:SortN{}), \dv{SortN{}}("0"))), \dv{SortB{}}("true")), \and{R} (\in{SortN{}, R} (X0:SortN{}, X:SortN{}), \top{R} ())), \equals{SortN{}, R} (Lblf{}(X0:SortN{}), \and{SortN{}} (\dv{SortN{}}("1"), \top{SortN{}} ()))) []
+  axiom{R} \implies{R} (\and{R} (\not{R} (\or{R} (\exists{R} (X:SortN{}, \and{R} (\equals{SortB{}, R} (Lbloelse{}(\dv{SortB{}}("true"), Lbleq{}(Lbltdiv{}(\dv{SortN{}}("1"), X:SortN{}), \dv{SortN{}}("0"))), \dv{SortB{}}("true")), \and{R} (\in{SortN{}, R} (X0:SortN{}, X:SortN{}), \top{R} ()))), \bottom{R} ())), \and{R} (\top{R} (), \in{SortN{}, R} (X0:SortN{}, Z:SortN{}))), \equals{SortN{}, R} (Lblf{}(X0:SortN{}), \and{SortN{}} (\dv{SortN{}}("2"), \top{SortN{}} ()))) [owise{}()]
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblf{}(\dv{SortN{}}("0")))) []
+endmodule []

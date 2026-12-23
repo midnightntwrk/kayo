@@ -1,0 +1,24 @@
+#run C10978-RETRYPREM-NEGATED-EXISTS-WITNESSED #explicit () {
+Lblf{}(Lblb{}())
+
+}
+[]
+module C10978-RETRYPREM-NEGATED-EXISTS-WITNESSED
+  // Lane RETRYPREM: a premise negating an \exists whose body's \in conjunct pins the bound variable,
+  // the body holding there
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  axiom{R} \implies{R} (\and{R} (\not{R} (\exists{R} (Z:SortS{}, \and{R} (\in{SortS{}, R} (Z:SortS{}, Lbla{}()), \not{R} (\in{SortS{}, R} (Z:SortS{}, Lblb{}()))))), \top{R}()), \equals{SortS{}, R} (Lblf{}(Lblb{}()), Lbla{}())) [priority{}("40")]
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Y:SortS{}), Lblc{}())) [priority{}("50")]
+endmodule []

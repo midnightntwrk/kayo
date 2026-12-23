@@ -1,0 +1,13 @@
+#run REP-NEITHER #default () {
+Lblf{}(Lbla{}())
+
+}
+[]
+module REP-NEITHER
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [functional{}()]
+  symbol Lblh{}(SortS{}) : SortS{} [functional{}()]
+  axiom{R} \equals{SortS{}, R} (Lblf{}(X:SortS{}), Lblh{}(Y:SortS{})) []
+endmodule []

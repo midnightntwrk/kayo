@@ -1,0 +1,23 @@
+#run C10451-HELD-DV-FORALL-SORT-INSTANCE-STATED #default () {
+Lblgo{}()
+}
+[]
+module C10451-HELD-DV-FORALL-SORT-INSTANCE-STATED
+  // native/controls/c7125-keeps2-held-dv-sort-instance-stated's text, its sort-parametric equation of the
+  // two \dv written under a \forall of a variable the body does not hold
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblplus{}(SortN{}, SortN{}) : SortN{} [function{}(), total{}(), hook{}("INT.add"), functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortN{}))) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblplus{}(\dv{SortN{}}("1"), \dv{SortN{}}("7.0")))) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(Y0:SortN{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblplus{}(K0:SortN{}, K1:SortN{}))) [functional{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortN{}, Lblc{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  // stated at every sort Z: at Z = SortN{} (a carrier its hook makes non-empty) the held \dv{SortN{}}("7.0") is the integer 1
+  axiom{Z} \forall{Z}(W:Z, \equals{Z, Z}(\dv{Z}("7.0"), \dv{Z}("1"))) []
+endmodule []

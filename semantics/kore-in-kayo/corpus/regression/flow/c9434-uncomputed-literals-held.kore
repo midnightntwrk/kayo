@@ -1,0 +1,9 @@
+#run MAIN #default () {
+Lblt{}(\dv{SortF{}}("15e-1P1X8"), \dv{SortF{}}("4.00p1x2"), \dv{SortF{}}("3e0P1X2"), \dv{SortF{}}("-6e0p1x3"), \dv{SortF{}}("1.0P53X21"))
+}
+[]
+module MAIN
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  symbol Lblt{}(SortF{}, SortF{}, SortF{}, SortF{}, SortF{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+endmodule []

@@ -1,0 +1,45 @@
+#run C10942-T405-UNIT-HOOK-BESIDE-FOREIGN-CTOR-FACTS #default () {
+Lblgo{}()
+
+}
+[]
+module C10942-T405-UNIT-HOOK-BESIDE-FOREIGN-CTOR-FACTS
+  sort SortKItem{} []
+  sort SortT{} []
+  sort SortU{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortL{} [element{}(Lblel{}()), hook{}("LIST.List")]
+  symbol Lblk{}(SortN{}) : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortL{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblg{}(SortT{}) : SortKItem{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblgo{}() : SortU{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}(SortT{}) : SortU{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblel{}(SortKItem{}) : SortL{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lblmk{}(SortN{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.make")]
+  hooked-symbol Lblsize{}(SortL{}) : SortN{} [function{}(), functional{}(), hook{}("LIST.size"), total{}()]
+  // nil is LIST.unit's operation; the second hook string names no hook of K's library
+  hooked-symbol Lblnil{}() : SortL{} [function{}(), hook{}("LIST.unit"), hook{}("NOSUCH.hook")]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lblk{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortL{}, \equals{SortL{}, R}(Val:SortL{}, Lblel{}(K0:SortKItem{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblsize{}(K0:SortL{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblc{}(K0:SortL{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lblg{}(K0:SortT{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortU{}, \equals{SortU{}, R}(Val:SortU{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortU{}, \equals{SortU{}, R}(Val:SortU{}, Lbld{}(K0:SortT{}))) [functional{}()]
+  // the constructors' no-confusion, as kompile writes it
+  axiom{} \implies{SortKItem{}}(\and{SortKItem{}}(Lblk{}(X0:SortN{}), Lblk{}(Y0:SortN{})), Lblk{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{} \implies{SortKItem{}}(\and{SortKItem{}}(Lblg{}(X0:SortT{}), Lblg{}(Y0:SortT{})), Lblg{}(\and{SortT{}}(X0:SortT{}, Y0:SortT{}))) [constructor{}()]
+  axiom{} \not{SortKItem{}}(\and{SortKItem{}}(Lblk{}(X0:SortN{}), Lblg{}(Y0:SortT{}))) [constructor{}()]
+  axiom{} \implies{SortT{}}(\and{SortT{}}(Lblc{}(X0:SortL{}), Lblc{}(Y0:SortL{})), Lblc{}(\and{SortL{}}(X0:SortL{}, Y0:SortL{}))) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lblc{}(X0:SortL{}), Lbla{}())) [constructor{}()]
+  axiom{} \implies{SortU{}}(\and{SortU{}}(Lbld{}(X0:SortT{}), Lbld{}(Y0:SortT{})), Lbld{}(\and{SortT{}}(X0:SortT{}, Y0:SortT{}))) [constructor{}()]
+  axiom{} \not{SortU{}}(\and{SortU{}}(Lblgo{}(), Lbld{}(X0:SortT{}))) [constructor{}()]
+  // no junk at the three plain sorts
+  axiom{} \or{SortKItem{}}(\exists{SortKItem{}}(X0:SortN{}, Lblk{}(X0:SortN{})), \exists{SortKItem{}}(X0:SortT{}, Lblg{}(X0:SortT{})), \bottom{SortKItem{}}()) [constructor{}()]
+  axiom{} \or{SortT{}}(\exists{SortT{}}(X0:SortL{}, Lblc{}(X0:SortL{})), Lbla{}(), \bottom{SortT{}}()) [constructor{}()]
+  axiom{} \or{SortU{}}(Lblgo{}(), \exists{SortU{}}(X0:SortT{}, Lbld{}(X0:SortT{})), \bottom{SortU{}}()) [constructor{}()]
+  // go steps to d(c(the list of 0 copies of k(0)))
+  axiom{} \rewrites{SortU{}}(Lblgo{}(), Lbld{}(Lblc{}(Lblmk{}(\dv{SortN{}}("0"), Lblk{}(\dv{SortN{}}("0")))))) []
+endmodule []

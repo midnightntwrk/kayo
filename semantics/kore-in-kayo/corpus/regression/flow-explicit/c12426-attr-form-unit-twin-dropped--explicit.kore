@@ -1,0 +1,18 @@
+#run C12426-ATTR-FORM-UNIT-TWIN-DROPPED #explicit () {
+Lblf{}(Lbla{}(), Lble{}())
+
+}
+[]
+module C12426-ATTR-FORM-UNIT-TWIN-DROPPED
+  sort SortS{} []
+  symbol Lble{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblf{}(SortS{}, SortS{}) : SortS{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lble{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblb{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblf{}(K0:SortS{}, K1:SortS{}))) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lbla{}(), Lblb{}())) []
+  axiom{} \rewrites{SortS{}}(Lbla{}(), Lblb{}()) []
+endmodule []

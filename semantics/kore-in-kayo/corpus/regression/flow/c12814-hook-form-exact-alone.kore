@@ -1,0 +1,12 @@
+#run P69-HOOK-SYMBOL-KEYWORD #default () {
+Lblr{}(Lbladd{}(\dv{SortN{}}("1"), \dv{SortN{}}("1")))
+
+}
+[]
+module P69-HOOK-SYMBOL-KEYWORD
+  sort SortS{} []
+  sort SortN{} [hook{}("INT.Int")]
+  symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbladd{}(SortN{}, SortN{}) : SortN{} [total{}(), hook{}("INT.add"), functional{}(), function{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+endmodule []

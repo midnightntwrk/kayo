@@ -1,0 +1,12 @@
+#run P #default () {
+Lbli{SortW{}}(\dv{SortI{}}("5"))
+
+}
+[]
+module P
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  hooked-sort SortI{} [hook{}("INT.Int")]
+  sort SortW{} [nat{}("8")]
+  hooked-symbol Lbli{W}(SortI{}) : SortM{W} [function{}(), total{}(), hook{}("MINT.integer")]
+  axiom{W, R} \exists{R}(Val:SortM{W}, \equals{SortM{W}, R}(Val:SortM{W}, Lbli{W}(K0:SortI{}))) [functional{}()]
+endmodule []

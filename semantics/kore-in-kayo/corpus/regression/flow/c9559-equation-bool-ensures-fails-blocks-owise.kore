@@ -1,0 +1,16 @@
+#run M #default () {
+Lblpair{}(Lblf{}(\dv{SortInt{}}("5")), Lblf{}(\dv{SortInt{}}("-1")))
+
+}
+[]
+module M
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  hooked-sort SortBool{} [hasDomainValues{}(), hook{}("BOOL.Bool")]
+  sort SortS{} []
+  symbol Lblpair{}(SortInt{}, SortInt{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblpair{}(K0:SortInt{}, K1:SortInt{}))) [functional{}()]
+  hooked-symbol Lbl'Unds-GT-'Int'Unds'{}(SortInt{}, SortInt{}) : SortBool{} [function{}(), functional{}(), hook{}("INT.gt"), smt-hook{}(">"), total{}()]
+  symbol Lblf{}(SortInt{}) : SortInt{} [function{}()]
+  axiom{R} \implies{R}(\and{R}(\top{R}(), \and{R}(\in{SortInt{}, R}(X0:SortInt{}, VarX:SortInt{}), \top{R}())), \equals{SortInt{}, R}(Lblf{}(X0:SortInt{}), \and{SortInt{}}(VarX:SortInt{}, \equals{SortBool{}, SortInt{}}(Lbl'Unds-GT-'Int'Unds'{}(VarX:SortInt{}, \dv{SortInt{}}("0")), \dv{SortBool{}}("true"))))) []
+  axiom{R} \implies{R}(\and{R}(\not{R}(\or{R}(\exists{R}(VarX:SortInt{}, \and{R}(\top{R}(), \and{R}(\in{SortInt{}, R}(X0:SortInt{}, VarX:SortInt{}), \top{R}()))), \bottom{R}())), \and{R}(\top{R}(), \and{R}(\in{SortInt{}, R}(X0:SortInt{}, Var'Unds'Gen0:SortInt{}), \top{R}()))), \equals{SortInt{}, R}(Lblf{}(X0:SortInt{}), \and{SortInt{}}(\dv{SortInt{}}("0"), \top{SortInt{}}()))) [owise{}()]
+endmodule []

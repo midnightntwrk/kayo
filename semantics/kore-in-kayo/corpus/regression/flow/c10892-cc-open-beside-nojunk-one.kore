@@ -1,0 +1,29 @@
+#run C10892-CC-OPEN-BESIDE-NOJUNK-ONE #default () {
+Lblk{}(Lblc{}())
+
+}
+[]
+module C10892-CC-OPEN-BESIDE-NOJUNK-ONE
+  // c10306's sorts and symbols, with the no-junk sentence kompile writes at A alone
+  sort SortA{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortA{}) : SortT{} [anywhere{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblk{}(K0:SortA{}))) [functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblk{}(X0:SortA{}))) [constructor{}()]
+  // every element of A is a's, b's or c's; no no-junk sentence is written at T
+  axiom{} \or{SortA{}}(Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortA{}}()) [constructor{}()]
+  // k(a) = k(b), anywhere, written bare
+  axiom{R} \equals{SortT{}, R}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}())) [anywhere{}()]
+  axiom{} \rewrites{SortT{}}(Lblk{}(Lbla{}()), Lbldone{}()) []
+endmodule []

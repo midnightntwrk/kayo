@@ -1,0 +1,19 @@
+#run C10876-LHS-FUNCTION-CONSTANT-AGAINST-CONSTRUCTOR #default () {
+Lblst{}(Lblc{}())
+
+}
+[]
+module C10876-LHS-FUNCTION-CONSTANT-AGAINST-CONSTRUCTOR
+  sort SortS{} []
+  sort SortT{} []
+  // c is a constructor constant of S; b a function constant with no equation, stated to denote one element
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortS{} [function{}()]
+  symbol Lblst{}(SortS{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblst{}(Y0:SortS{}))) []
+  // st(b) steps to done; no sentence names b against c
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lblb{}()), Lbldone{}()) []
+endmodule []

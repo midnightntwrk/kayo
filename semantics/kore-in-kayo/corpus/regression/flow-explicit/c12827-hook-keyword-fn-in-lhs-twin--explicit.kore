@@ -1,0 +1,17 @@
+#run L6 #explicit () {
+Lblr{}(Lblf{}(\dv{SortN{}}("1")))
+
+}
+[]
+module L6
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortN{}) : SortN{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbld{}())) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lbld{}(), Lblr{}(Y0:SortN{}))) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblf{}(K0:SortN{}))) [functional{}()]
+  axiom{} \rewrites{SortS{}}(Lblr{}(Lblf{}(\dv{SortN{}}("1"))), Lbld{}()) []
+endmodule []

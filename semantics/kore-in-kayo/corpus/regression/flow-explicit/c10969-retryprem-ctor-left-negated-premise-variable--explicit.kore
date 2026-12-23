@@ -1,0 +1,29 @@
+#run C10969-RETRYPREM-CTOR-LEFT-NEGATED-PREMISE-VARIABLE #explicit () {
+Lblf{}(Lbls{}(Lblb{}()))
+
+}
+[]
+module C10969-RETRYPREM-CTOR-LEFT-NEGATED-PREMISE-VARIABLE
+  sort SortS{} []
+  // a and b: constants, and s of one argument, each with constructor{}(), functional{}() and injective{}()
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbls{}(SortS{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // f, a total function with no hook
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  // a, b, every s-term and every f-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbls{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  // a, b and the s-terms pairwise share no element
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lbls{}(X0:SortS{}))) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lbls{}(X0:SortS{}))) [constructor{}()]
+  // s is one to one
+  axiom{} \implies{SortS{}} (\and{SortS{}} (Lbls{}(X0:SortS{}), Lbls{}(Y0:SortS{})), Lbls{}(\and{SortS{}} (X0:SortS{}, Y0:SortS{}))) [constructor{}()]
+  // e1: f(s(Y)) = a where Y is b and X0 is not a
+  axiom{R} \implies{R} (\and{R} (\in{SortS{}, R} (Y:SortS{}, Lblb{}()), \not{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()))), \equals{SortS{}, R} (Lblf{}(Lbls{}(Y:SortS{})), Lbla{}())) []
+  // e2: f(Z) = b, owise
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Z:SortS{}), Lblb{}())) [owise{}()]
+endmodule []

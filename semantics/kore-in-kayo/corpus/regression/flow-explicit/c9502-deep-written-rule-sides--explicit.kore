@@ -1,0 +1,111 @@
+#run MAIN #explicit () {
+s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(a{}()))))))))))))))))))))))))))))))
+
+}
+[]
+module MAIN
+  sort S{} []
+  symbol a{}() : S{} []
+  symbol b{}() : S{} []
+  symbol s{}(S{}) : S{} []
+  axiom{R} \exists{R}(V:S{}, \equals{S{}, R}(V:S{}, a{}())) [functional{}()]
+  axiom{R} \exists{R}(V:S{}, \equals{S{}, R}(V:S{}, b{}())) [functional{}()]
+  axiom{R} \exists{R}(V:S{}, \equals{S{}, R}(V:S{}, s{}(X:S{}))) [functional{}()]
+  axiom{} \not{S{}}(\and{S{}}(a{}(), b{}())) [constructor{}()]
+  axiom{} \not{S{}}(\and{S{}}(a{}(), s{}(X:S{}))) [constructor{}()]
+  axiom{} \not{S{}}(\and{S{}}(b{}(), s{}(X:S{}))) [constructor{}()]
+  axiom{}
+    \implies{S{}}(\and{S{}}(s{}(X:S{}), s{}(Y:S{})), s{}(\and{S{}}(X:S{}, Y:S{})))
+    [constructor{}()]
+  axiom{} \or{S{}}(a{}(), b{}(), \exists{S{}}(X:S{}, s{}(X:S{})), \bottom{S{}}()) [constructor{}()]
+  axiom{}
+    \rewrites{S{}}(
+      s{}(
+        s{}(
+          s{}(
+            s{}(
+              s{}(
+                s{}(
+                  s{}(
+                    s{}(
+                      s{}(
+                        s{}(
+                          s{}(
+                            s{}(
+                              s{}(
+                                s{}(
+                                  s{}(
+                                    s{}(
+                                      s{}(
+                                        s{}(
+                                          s{}(
+                                            s{}(
+                                              s{}(
+                                                s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(b{}())))))))))
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      ),
+      s{}(
+        s{}(
+          s{}(
+            s{}(
+              s{}(
+                s{}(
+                  s{}(
+                    s{}(
+                      s{}(
+                        s{}(
+                          s{}(
+                            s{}(
+                              s{}(
+                                s{}(
+                                  s{}(
+                                    s{}(
+                                      s{}(
+                                        s{}(
+                                          s{}(
+                                            s{}(
+                                              s{}(
+                                                s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(a{}())))))))))
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+    []
+endmodule []

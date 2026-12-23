@@ -1,0 +1,29 @@
+#run GETMINT-BYTE-TOP-BIT #default () {
+Lblgo{}()
+
+}
+[]
+module GETMINT-BYTE-TOP-BIT
+  sort SortS{} []
+  hooked-sort SortB{} [hook{}("BYTES.Bytes")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  // M is MInt by its sort hook, at one parameter; the names say nothing
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort Sort8{} []
+  sort SortE{} []
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblfound{}() : SortS{} []
+  symbol Lblf{}(SortM{Sort8{}}) : SortS{} [function{}()]
+  symbol LblbigEndianBytes{}() : SortE{} [constructor{}(), symbol'Kywd'{}("bigEndianBytes")]
+  hooked-symbol Lbli2b{}(SortN{}, SortN{}, SortE{}) : SortB{} [function{}(), total{}(), hook{}("BYTES.int2bytes")]
+  hooked-symbol Lblgm{}(SortB{}, SortM{Sort8{}}) : SortM{Sort8{}} [function{}(), hook{}("BYTES.getMInt")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblfound{}())) []
+  axiom{R} \exists{R} (Val:SortE{}, \equals{SortE{}, R} (Val:SortE{}, LblbigEndianBytes{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblfound{}())) []
+  axiom{} \or{SortS{}} (Lblgo{}(), Lblfound{}(), \bottom{SortS{}}()) [constructor{}()]
+  // f's one equation: f(X0) = found where X0 is the machine integer 200p8
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortM{Sort8{}}, R} (X0:SortM{Sort8{}}, \dv{SortM{Sort8{}}}("200p8")), \top{R} ())), \equals{SortS{}, R} (Lblf{}(X0:SortM{Sort8{}}), \and{SortS{}} (Lblfound{}(), \top{SortS{}} ()))) []
+  // getMInt at an 8-bit index 0: the one byte 200, whose top bit at width 8 is 1
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblf{}(Lblgm{}(Lbli2b{}(\dv{SortN{}}("1"), \dv{SortN{}}("200"), LblbigEndianBytes{}()), \dv{SortM{Sort8{}}}("0p8")))) []
+endmodule []

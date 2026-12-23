@@ -1,0 +1,31 @@
+#run BQ #explicit () {
+Lblgo{}()
+
+}
+[]
+module BQ
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbloelse{}(SortB{}, SortB{}) : SortB{} [function{}(), total{}(), hook{}("BOOL.orElse"), functional{}()]
+  hooked-symbol Lblathen{}(SortB{}, SortB{}) : SortB{} [function{}(), total{}(), hook{}("BOOL.andThen"), functional{}()]
+  hooked-symbol Lblnot{}(SortB{}) : SortB{} [function{}(), total{}(), hook{}("BOOL.not"), functional{}()]
+  hooked-symbol Lbltdiv{}(SortN{}, SortN{}) : SortN{} [function{}(), hook{}("INT.tdiv")]
+  hooked-symbol Lbleq{}(SortN{}, SortN{}) : SortB{} [function{}(), total{}(), hook{}("INT.eq"), functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lbloelse{}(K0:SortB{}, K1:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lblathen{}(K0:SortB{}, K1:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lblnot{}(K0:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortB{}, \equals{SortB{}, R}(Val:SortB{}, Lbleq{}(K0:SortN{}, K1:SortN{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  axiom{} \rewrites{SortS{}} (\and{SortS{}} (Lblgo{}(), \equals{SortB{}, SortS{}} (Lblathen{}(\dv{SortB{}}("false"), Lbleq{}(Lbltdiv{}(\dv{SortN{}}("1"), \dv{SortN{}}("0")), \dv{SortN{}}("0"))), \dv{SortB{}}("false"))), Lblb{}()) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}()) [priority{}("60")]
+endmodule []

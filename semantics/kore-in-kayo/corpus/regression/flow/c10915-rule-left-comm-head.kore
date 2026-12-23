@@ -1,0 +1,26 @@
+#run C10915-RULE-LEFT-COMM-HEAD #default () {
+top{}(c{}(a{}(), b{}()))
+
+}
+[]
+module C10915-RULE-LEFT-COMM-HEAD
+  sort SortS{} []
+  sort SortTop{} []
+  symbol a{}() : SortS{} [constructor{}(), functional{}()]
+  symbol b{}() : SortS{} [constructor{}(), functional{}()]
+  // c carries constructor{}() and comm{}(); no commutativity axiom is written
+  symbol c{}(SortS{}, SortS{}) : SortS{} [constructor{}(), functional{}(), comm{}()]
+  symbol top{}(SortS{}) : SortTop{} [constructor{}(), functional{}()]
+  symbol fin{}() : SortTop{} [constructor{}(), functional{}()]
+  // a, b, fin, every c-term and every top-term denote exactly one element
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, a{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, b{}())) []
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, fin{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, c{}(K0:SortS{}, K1:SortS{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, top{}(K0:SortS{}))) [functional{}()]
+  // a and b apart; fin apart from every top-term
+  axiom{} \not{SortS{}}(\and{SortS{}}(a{}(), b{}())) [constructor{}()]
+  axiom{} \not{SortTop{}}(\and{SortTop{}}(top{}(X0:SortS{}), fin{}())) [constructor{}()]
+  // r: top(c(X, a)) => fin
+  axiom{} \rewrites{SortTop{}}(top{}(c{}(X:SortS{}, a{}())), fin{}()) []
+endmodule []

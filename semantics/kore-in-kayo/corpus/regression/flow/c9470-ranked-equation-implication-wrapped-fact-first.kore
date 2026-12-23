@@ -1,0 +1,16 @@
+#run M #default () {
+w{}(f{}(a{}()))
+
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol b{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol c{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol w{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol f{}(S{}) : S{} [function{}()]
+  axiom{R} \and{R}(\implies{R}(\top{R}(), \equals{S{},R}(f{}(X:S{}), \and{S{}}(b{}(), \top{S{}}())))) [priority{}("10")]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(f{}(X:S{}), \and{S{}}(b{}(), \top{S{}}()))) [priority{}("10")]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{},R}(f{}(X:S{}), \and{S{}}(c{}(), \top{S{}}()))) [owise{}()]
+endmodule []

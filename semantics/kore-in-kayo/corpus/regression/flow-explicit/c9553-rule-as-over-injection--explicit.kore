@@ -1,0 +1,20 @@
+#run M #explicit () {
+Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbl'Hash'loadAccount{}(inj{SortInt{}, SortAccount{}}(\dv{SortInt{}}("5")))))
+
+}
+[]
+module M
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  sort SortAccount{} []
+  sort SortCmd{} []
+  sort SortGeneratedTopCell{} []
+  sort SortKCell{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  axiom{R} \exists{R}(Val:SortAccount{}, \equals{SortAccount{}, R}(Val:SortAccount{}, inj{SortInt{}, SortAccount{}}(From:SortInt{}))) [subsort{SortInt{}, SortAccount{}}()]
+  symbol Lbl'Stop'Account'Unds'JSON-ENCODING'Unds'Account{}() : SortAccount{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbl'-LT-'generatedTop'-GT-'{}(SortKCell{}) : SortGeneratedTopCell{} [cell{}(), constructor{}(), functional{}(), injective{}()]
+  symbol Lbl'-LT-'k'-GT-'{}(SortCmd{}) : SortKCell{} [cell{}(), constructor{}(), functional{}(), injective{}()]
+  symbol Lbl'Hash'loadAccount{}(SortAccount{}) : SortCmd{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblloaded{}(SortAccount{}, SortInt{}) : SortCmd{} [constructor{}(), functional{}(), injective{}()]
+  axiom{} \rewrites{SortGeneratedTopCell{}}(\and{SortGeneratedTopCell{}}(Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbl'Hash'loadAccount{}(\and{SortAccount{}}(inj{SortInt{}, SortAccount{}}(VarACCT:SortInt{}), VarA:SortAccount{})))), \top{SortGeneratedTopCell{}}()), \and{SortGeneratedTopCell{}}(Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lblloaded{}(VarA:SortAccount{}, VarACCT:SortInt{}))), \top{SortGeneratedTopCell{}}())) []
+endmodule []

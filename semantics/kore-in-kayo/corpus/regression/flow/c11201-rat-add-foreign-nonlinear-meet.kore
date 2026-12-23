@@ -1,0 +1,26 @@
+#run C11201-RAT-ADD-FOREIGN-NONLINEAR-MEET #default () {
+Lblg{}(Lbladd{}(Lbla{}(), Lblb{}()), Lbladd{}(Lblb{}(), Lbla{}()))
+
+}
+[]
+module C11201-RAT-ADD-FOREIGN-NONLINEAR-MEET
+  sort SortS{} []
+  // Rat has no sort hook, no sort below it, and is no sort K's text names by its KORE name
+  sort SortRat{} []
+  symbol Lblg{}(SortRat{}, SortRat{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortRat{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortRat{} [constructor{}(), functional{}(), injective{}()]
+  // RAT.add at (Rat, Rat): its library graph states nothing at these foreign elements; no comm{}()
+  hooked-symbol Lbladd{}(SortRat{}, SortRat{}) : SortRat{} [function{}(), functional{}(), hook{}("RAT.add"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblg{}(K0:SortRat{}, K1:SortRat{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbld{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lbladd{}(K0:SortRat{}, K1:SortRat{}))) [functional{}()]
+  axiom{} \not{SortRat{}}(\and{SortRat{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblg{}(X0:SortRat{}, X1:SortRat{}), Lbld{}())) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblg{}(X0:SortRat{}, X1:SortRat{}), Lblg{}(Y0:SortRat{}, Y1:SortRat{})), Lblg{}(\and{SortRat{}}(X0:SortRat{}, Y0:SortRat{}), \and{SortRat{}}(X1:SortRat{}, Y1:SortRat{}))) [constructor{}()]
+  // X met twice: g(X, X) steps to d
+  axiom{} \rewrites{SortS{}}(Lblg{}(X:SortRat{}, X:SortRat{}), Lbld{}()) []
+endmodule []

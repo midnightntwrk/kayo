@@ -1,0 +1,11 @@
+#run C12461-FLOAT-EXACT-SUM-BELOW-POWER-OF-TWO #explicit () {
+Lbladd{}(\dv{SortF{}}("3377699720527871.0p52x11"), \dv{SortF{}}("1125899906842624.0p52x11"))
+
+}
+[]
+module C12461-FLOAT-EXACT-SUM-BELOW-POWER-OF-TWO
+  // F is Float's domain by its sort hook; its name says nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  // +Float, by its hook attribute, a function not total, as K's text declares it (domains.md:1563)
+  hooked-symbol Lbladd{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.add")]
+endmodule []

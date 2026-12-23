@@ -1,0 +1,13 @@
+#run MAIN #explicit () {
+Lblgo{}()
+
+}
+[]
+module MAIN
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortF{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblk{}(\dv{SortF{}}("1.0p53x18"))) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblk{}(\dv{SortF{}}("1.0p53x18"))) []
+endmodule []

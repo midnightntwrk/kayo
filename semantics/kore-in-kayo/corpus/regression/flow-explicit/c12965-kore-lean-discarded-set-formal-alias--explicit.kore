@@ -1,0 +1,19 @@
+#run C12965-KORE-LEAN-DISCARDED-SET-FORMAL-ALIAS #explicit () {
+broken{}(\bottom{SortS{}}(), Lbla{}())
+
+}
+[]
+module C12965-KORE-LEAN-DISCARDED-SET-FORMAL-ALIAS
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lblb{}() : SortS{} []
+  alias fwd{A}(A, A) : A where fwd{A}(X:A, Y:A) := \rewrites{A} (X:A, Y:A) []
+  alias back{B}(B, B) : B where back{B}(X:B, Y:B) := fwd{B}(Y:B, X:B) []
+  alias id{A}(A) : A where id{A}(@X:A) := @X:A []
+  // broken drops its set formal @U; under KORE macro semantics broken(\bottom, a) denotes a
+  alias broken{}(SortS{}, SortS{}) : SortS{} where broken{}(@U:SortS{}, Y:SortS{}) := Y:SortS{} []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} back{SortS{}}(Lblb{}(), Lbla{}()) []
+endmodule []

@@ -1,0 +1,38 @@
+#run C10510-LISTHOLE-NOJUNK-SET-CONSTANTS-DECIDE #explicit () {
+Lblst{}(Lbls2{}())
+
+}
+[]
+module C10510-LISTHOLE-NOJUNK-SET-CONSTANTS-DECIDE
+  // a plain sort named KItem, the element sort of the Set below, and a plain sort T of the run
+  sort SortKItem{} []
+  sort SortT{} []
+  hooked-sort SortSet{} [concat{}(Lblcat{}()), element{}(Lblel{}()), hook{}("SET.Set"), unit{}(Lblunit{}())]
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  // a, the one generator of KItem's no-junk sentence; s1 and s2, constants of Set; none carries an attribute
+  symbol Lbla{}() : SortKItem{} []
+  symbol Lbls1{}() : SortSet{} []
+  symbol Lbls2{}() : SortSet{} []
+  // st and done, the run's symbols at T; no attribute
+  symbol Lblst{}(SortSet{}) : SortT{} []
+  symbol Lbldone{}() : SortT{} []
+  // the Set's unit, element and concatenation, as kompile writes them
+  hooked-symbol Lblunit{}() : SortSet{} [function{}(), functional{}(), hook{}("SET.unit"), total{}()]
+  hooked-symbol Lblel{}(SortKItem{}) : SortSet{} [function{}(), functional{}(), hook{}("SET.element"), total{}()]
+  hooked-symbol Lblcat{}(SortSet{}, SortSet{}) : SortSet{} [function{}(), hook{}("SET.concat"), idem{}()]
+  // a, s1, s2, st at every set, and done denote exactly one element each
+  axiom{R} \exists{R} (Val:SortKItem{}, \equals{SortKItem{}, R} (Val:SortKItem{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortSet{}, \equals{SortSet{}, R} (Val:SortSet{}, Lbls1{}())) []
+  axiom{R} \exists{R} (Val:SortSet{}, \equals{SortSet{}, R} (Val:SortSet{}, Lbls2{}())) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblst{}(K0:SortSet{}))) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) []
+  // neither s1 nor s2 is the empty set
+  axiom{} \not{SortSet{}} (\and{SortSet{}} (Lbls1{}(), Lblunit{}())) []
+  axiom{} \not{SortSet{}} (\and{SortSet{}} (Lbls2{}(), Lblunit{}())) []
+  // done is apart from every st-term
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lblst{}(X0:SortSet{}), Lbldone{}())) []
+  // every element of KItem is a's
+  axiom{} \or{SortKItem{}} (Lbla{}(), \bottom{SortKItem{}}()) [constructor{}()]
+  // st at s1 steps to done; the start is st at s2
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lbls1{}()), Lbldone{}()) []
+endmodule []

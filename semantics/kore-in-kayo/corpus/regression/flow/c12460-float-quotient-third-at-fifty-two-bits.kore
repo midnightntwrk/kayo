@@ -1,0 +1,11 @@
+#run C12460-FLOAT-QUOTIENT-THIRD-AT-FIFTY-TWO-BITS #default () {
+Lbldiv{}(\dv{SortF{}}("1.0p52x11"), \dv{SortF{}}("3.0p52x11"))
+
+}
+[]
+module C12460-FLOAT-QUOTIENT-THIRD-AT-FIFTY-TWO-BITS
+  // F is Float's domain by its sort hook; its name says nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  // /Float, by its hook attribute, a function not total, as K's text declares it (domains.md:1563)
+  hooked-symbol Lbldiv{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.div")]
+endmodule []

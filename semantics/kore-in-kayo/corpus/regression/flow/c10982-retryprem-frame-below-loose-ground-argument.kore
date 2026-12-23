@@ -1,0 +1,30 @@
+#run C10982-RETRYPREM-FRAME-BELOW-LOOSE-GROUND-ARGUMENT #default () {
+Lblf{}(Lblone{}())
+
+}
+[]
+module C10982-RETRYPREM-FRAME-BELOW-LOOSE-GROUND-ARGUMENT
+  // Lane RETRYPREM, from the pre-land review's probe fr6: a ground argument, a premise variable bound
+  // from a closed term and a collection frame below the loose k(Y)
+  sort SortS{} []
+  hooked-sort SortKItem{} [hook{}("INT.Int")]
+  hooked-sort SortM{} [concat{}(Lblconcat{}()), element{}(Lblelem{}()), hook{}("MAP.Map"), unit{}(Lblunit{}())]
+  symbol Lblone{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbltwo{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblk{}(SortM{}) : SortS{} [functional{}()]
+  hooked-symbol Lblunit{}() : SortM{} [function{}(), functional{}(), hook{}("MAP.unit"), total{}()]
+  hooked-symbol Lblelem{}(SortKItem{}, SortKItem{}) : SortM{} [function{}(), functional{}(), hook{}("MAP.element"), total{}()]
+  hooked-symbol Lblconcat{}(SortM{}, SortM{}) : SortM{} [function{}(), hook{}("MAP.concat")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblone{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbltwo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblk{}(K0:SortM{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblone{}(), Lbltwo{}())) []
+  axiom{R} \exists{R} (Val:SortM{}, \equals{SortM{}, R} (Val:SortM{}, Lblunit{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortM{}, \equals{SortM{}, R} (Val:SortM{}, Lblelem{}(K0:SortKItem{}, K1:SortKItem{}))) [functional{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [function{}()]
+  // e1: a ground argument pattern; Z0 is in the closed k(1 |-> 10, 2 |-> 20) (rule B's path), then Z0 in k(Y) binds Y
+  // below k, which no fact makes one to one, and the frame test follows. Holds at some valuation exactly where
+  // k(1 |-> 10, 2 |-> 20) is k of a one-entry map: a model's choice of k.
+  axiom{R} \implies{R} (\and{R} (\in{SortS{}, R} (Z0:SortS{}, Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20"))))), \in{SortS{}, R} (Z0:SortS{}, Lblk{}(Y:SortM{})), \in{SortM{}, R} (Y:SortM{}, Lblconcat{}(Lblelem{}(G0:SortKItem{}, G2:SortKItem{}), G1:SortM{})), \equals{SortM{}, R} (G1:SortM{}, Lblunit{}())), \equals{SortS{}, R} (Lblf{}(Lblone{}()), Lblone{}())) []
+  axiom{R} \implies{R} (\top{R} (), \equals{SortS{}, R} (Lblf{}(X0:SortS{}), Lbltwo{}())) [priority{}("60")]
+endmodule []

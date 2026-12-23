@@ -1,0 +1,20 @@
+#run M #explicit () {
+Lblpr{}(Lblf{}(Lbla{}(\dv{SortInt{}}("1"))), Lblf{}(Lblb{}(Lbla{}(\dv{SortInt{}}("1")))))
+
+}
+[]
+module M
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  sort SortExp{} []
+  sort SortS{} []
+  symbol Lbla{}(SortInt{}) : SortExp{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}(SortExp{}) : SortExp{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblpr{}(SortExp{}, SortExp{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortExp{}) : SortExp{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R}(Val:SortExp{}, \equals{SortExp{}, R}(Val:SortExp{}, Lbla{}(K0:SortInt{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortExp{}, \equals{SortExp{}, R}(Val:SortExp{}, Lblb{}(K0:SortExp{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblpr{}(K0:SortExp{}, K1:SortExp{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortExp{}, \equals{SortExp{}, R}(Val:SortExp{}, Lblf{}(K0:SortExp{}))) [functional{}()]
+  axiom{R} \implies{R}(\and{R}(\top{R}(), \and{R}(\in{SortExp{}, R}(X0:SortExp{}, \and{SortExp{}}(Lbla{}(Var'Unds'Gen0:SortInt{}), VarE:SortExp{})), \top{R}())), \equals{SortExp{}, R}(Lblf{}(X0:SortExp{}), \and{SortExp{}}(Lblb{}(VarE:SortExp{}), \top{SortExp{}}()))) []
+  axiom{R} \implies{R}(\and{R}(\not{R}(\or{R}(\exists{R}(Var'Unds'Gen0:SortInt{}, \and{R}(\top{R}(), \and{R}(\in{SortExp{}, R}(X0:SortExp{}, Lbla{}(Var'Unds'Gen0:SortInt{})), \top{R}()))), \bottom{R}())), \and{R}(\top{R}(), \and{R}(\in{SortExp{}, R}(X0:SortExp{}, Var'Unds'Gen1:SortExp{}), \top{R}()))), \equals{SortExp{}, R}(Lblf{}(X0:SortExp{}), \and{SortExp{}}(Lbla{}(\dv{SortInt{}}("0")), \top{SortExp{}}()))) [owise{}()]
+endmodule []

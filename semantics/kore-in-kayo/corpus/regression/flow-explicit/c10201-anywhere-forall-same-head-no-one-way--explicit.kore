@@ -1,0 +1,22 @@
+#run C10201-ANYWHERE-FORALL-SAME-HEAD-NO-ONE-WAY #explicit () {
+Lblk{}(Lblb{}())
+
+}
+[]
+module C10201-ANYWHERE-FORALL-SAME-HEAD-NO-ONE-WAY
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lblb{}() : SortS{} []
+  // k carries injective{}() and anywhere{}(): no constructor{}(), no function{}(), no functional{}()
+  symbol Lblk{}(SortS{}) : SortS{} [injective{}(), anywhere{}()]
+  // a, b and every k-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblk{}(K0:SortS{}))) []
+  // a and b are apart; no sentence states whether k is injective
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  // k's one anywhere equation behind a top-level forall prefix, k heading both sides: k(a) = k(a)
+  axiom{R} \forall{R} (X0:SortS{}, \implies{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \equals{SortS{}, R} (Lblk{}(X0:SortS{}), Lblk{}(Lbla{}())))) [anywhere{}()]
+  // k(a) steps to a
+  axiom{} \rewrites{SortS{}} (Lblk{}(Lbla{}()), Lbla{}()) []
+endmodule []

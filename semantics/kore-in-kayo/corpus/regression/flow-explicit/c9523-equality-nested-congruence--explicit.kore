@@ -1,0 +1,18 @@
+#run MAIN #explicit () {
+k{}(e{}())
+
+}
+[]
+module MAIN
+  sort S{} []
+  symbol b{}() : S{} [constructor{}(), functional{}()]
+  symbol c{}() : S{} [functional{}()]
+  symbol d{}() : S{} [functional{}()]
+  symbol e{}() : S{} [functional{}()]
+  symbol g{}(S{}) : S{} [functional{}()]
+  symbol h{}(S{}) : S{} [functional{}()]
+  symbol k{}(S{}) : S{} [function{}()]
+  axiom{R} \equals{S{}, R}(c{}(), d{}()) []
+  axiom{R} \equals{S{}, R}(g{}(h{}(c{}())), e{}()) []
+  axiom{R} \equals{S{}, R}(k{}(g{}(h{}(d{}()))), b{}()) []
+endmodule []

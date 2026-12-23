@@ -1,0 +1,12 @@
+#run C-HOOKS4 #default () {
+padRight{}(padLeft{}(\dv{SortB{}}("abc"),\dv{SortN{}}("2"),\dv{SortN{}}("255")),\dv{SortN{}}("3"),\dv{SortN{}}("0"))
+
+}
+[]
+module C-HOOKS4
+  // N and B are Int's and Bytes' domains, by their sort hooks
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BYTES.Bytes")]
+  hooked-symbol padRight{}(SortB{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.padRight")]
+  hooked-symbol padLeft{}(SortB{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.padLeft")]
+endmodule []

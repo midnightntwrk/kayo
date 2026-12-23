@@ -1,0 +1,27 @@
+#run C10857-CONJREAD-OTHER-CONJUNCT-UNREAD #explicit () {
+Lblf{}(Lblc{}())
+
+}
+[]
+module C10857-CONJREAD-OTHER-CONJUNCT-UNREAD
+  // one sentence whose conclusion is the \and of an equation and a membership that states f(c)
+  sort SortS{} []
+  // a, b and c are S's constructors: one value each, apart, and S's only elements
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // f is a total function of S to S
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  // where X0 is a's element: f(X0) = b, and f(c) is in b, one sentence
+  axiom{R} \implies{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \and{R} (\equals{SortS{}, R} (Lblf{}(X0:SortS{}), Lblb{}()), \in{SortS{}, R} (Lblf{}(Lblc{}()), Lblb{}()))) []
+  // f(b) = a
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Lblb{}()), Lbla{}())) []
+endmodule []

@@ -1,0 +1,17 @@
+#run C12418-ATTR-FORM-SETVAR-SYMBOL-OVERLOAD-SORT-PARAMETER #default () {
+Lbla{}(Lblz{}())
+
+}
+[]
+module C12418-ATTR-FORM-SETVAR-SYMBOL-OVERLOAD-SORT-PARAMETER
+  sort SortS{} []
+  // symbol-overload with a sort parameter, a form other than its declared symbol-overload{}(app, app),
+  // which states nothing
+  symbol Lblz{}() : SortS{} [symbol-overload{SortS{}}(Lbla{}(), Lblb{}())]
+  symbol Lbla{}(SortS{}) : SortS{} []
+  symbol Lblb{}(SortS{}) : SortS{} []
+  // z denotes exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblz{}())) []
+  // r: a(@X) => b(@X), t411's form, the set variable @X free in both sides
+  axiom{} \rewrites{SortS{}} (Lbla{}(@X:SortS{}), Lblb{}(@X:SortS{})) []
+endmodule []

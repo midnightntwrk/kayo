@@ -1,0 +1,25 @@
+#run C10882-LHS-FUNCTION-CONSTANT-UNNUMBERED-PRIORITY-APART #explicit () {
+Lblst{}(Lbla{}())
+
+}
+[]
+module C10882-LHS-FUNCTION-CONSTANT-UNNUMBERED-PRIORITY-APART
+  sort SortS{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortS{} [function{}()]
+  symbol Lblb{}() : SortS{} [function{}()]
+  symbol Lblst{}(SortS{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblother{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblst{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblother{}())) [functional{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblst{}(Y0:SortS{}))) []
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lblother{}(), Lblst{}(Y0:SortS{}))) []
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblother{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lblb{}()), Lbldone{}()) [priority{}("high")]
+  axiom{} \rewrites{SortT{}} (Lblst{}(X:SortS{}), Lblother{}()) []
+endmodule []

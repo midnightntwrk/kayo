@@ -1,0 +1,12 @@
+#run REP-GROUND #default () {
+Lble{}()
+
+}
+[]
+module REP-GROUND
+  sort SortS{} []
+  symbol Lble{}() : SortS{} []
+  symbol Lblc{}() : SortS{} []
+  symbol Lblg{}(SortS{}) : SortS{} []
+  axiom{R} \equals{SortS{}, R} (Lble{}(), Lblg{}(Lblc{}())) []
+endmodule []

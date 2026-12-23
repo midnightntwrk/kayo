@@ -1,0 +1,23 @@
+#run C12968-KORE-LEAN-T307-MIXED-STRING-TRUE-GUARD #default () {
+Lblgo{}(\dv{SortN{}}("1"))
+
+}
+[]
+module C12968-KORE-LEAN-T307-MIXED-STRING-TRUE-GUARD
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  hooked-sort SortD{} [hasDomainValues{}(), hook{}("STRING.String")]
+  symbol Lblgo{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(X0:SortN{}), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(X0:SortN{}), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  // r1 combines a Bool requires with a false disjunction containing a STRING.String equality spelling "true"
+  axiom{} \rewrites{SortS{}} (\and{SortS{}} (Lblgo{}(X:SortN{}), \and{SortS{}} (\equals{SortB{}, SortS{}} (\top{SortB{}}(), \dv{SortB{}}("true")), \or{SortS{}} (\equals{SortD{}, SortS{}} (\top{SortD{}}(), \dv{SortD{}}("true")), \equals{SortS{}, SortS{}} (Lblb{}(), Lblc{}())))), Lblb{}()) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(X:SortN{}), Lblc{}()) [priority{}("60")]
+endmodule []

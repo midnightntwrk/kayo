@@ -1,0 +1,26 @@
+#run C10917-RULE-LEFT-PLAIN-HEAD-WRITTEN-ORDER #explicit () {
+top{}(p{}(a{}(), b{}()))
+
+}
+[]
+module C10917-RULE-LEFT-PLAIN-HEAD-WRITTEN-ORDER
+  sort SortS{} []
+  sort SortTop{} []
+  symbol a{}() : SortS{} [constructor{}(), functional{}()]
+  symbol b{}() : SortS{} [constructor{}(), functional{}()]
+  // p carries constructor{}() and no comm{}()
+  symbol p{}(SortS{}, SortS{}) : SortS{} [constructor{}(), functional{}()]
+  symbol top{}(SortS{}) : SortTop{} [constructor{}(), functional{}()]
+  symbol fin{}() : SortTop{} [constructor{}(), functional{}()]
+  // a, b, fin, every p-term and every top-term denote exactly one element
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, a{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, b{}())) []
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, fin{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, p{}(K0:SortS{}, K1:SortS{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortTop{}, \equals{SortTop{}, R}(Val:SortTop{}, top{}(K0:SortS{}))) [functional{}()]
+  // a and b apart; fin apart from every top-term
+  axiom{} \not{SortS{}}(\and{SortS{}}(a{}(), b{}())) [constructor{}()]
+  axiom{} \not{SortTop{}}(\and{SortTop{}}(top{}(X0:SortS{}), fin{}())) [constructor{}()]
+  // r: top(p(X, a)) => fin
+  axiom{} \rewrites{SortTop{}}(top{}(p{}(X:SortS{}, a{}())), fin{}()) []
+endmodule []
