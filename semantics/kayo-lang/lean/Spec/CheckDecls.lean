@@ -62,6 +62,7 @@ structure CheckEnv where
   machines : (KayoMap String CheckedMachine)
   fn_calls : (KayoMap String (List String))
   enclosing_fn : String
+  expected_ty : KType
 structure GrammarCheckCtx where
   tok_types : (KayoMap String KType)
   nt_types : (KayoMap String KType)

@@ -3096,8 +3096,9 @@ mod v2 {
         }
     }
 
-    /// First call in `e` to a generic `members` function whose recovered type arguments are
-    /// neither closed nor a lone parameter of the caller (`params`).
+    /// First call in `e` to a generic `members` function with a type argument that is unbound
+    /// after unifying its parameter and return types with the typed call, or is neither closed nor
+    /// a lone parameter of the caller (`params`).
     fn find_growing_call(
         e: &Expr,
         members: &BTreeMap<&str, &FnDecl>,
@@ -3117,7 +3118,13 @@ mod v2 {
                     bind_type_args(&p.ty, &at, &g.type_params, &mut sub);
                 }
             }
-            if sub.values().any(|t| !closed_or_lone(t, params, true)) {
+            if let Some(rt) = decls.types.surface(e) {
+                bind_type_args(&g.ret_ty, &rt, &g.type_params, &mut sub);
+            }
+            let unbound = |t: &TypeExpr| matches!(t, TypeExpr::Named(n, a) if n.is_empty() && a.is_empty());
+            if g.type_params.iter().any(|tp| sub.get(tp).is_none_or(unbound))
+                || sub.values().any(|t| !closed_or_lone(t, params, true))
+            {
                 *bad = Some((callee.clone(), *span));
                 return;
             }
@@ -4464,7 +4471,14 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
         let mutual = "partial fn ping<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { pong(n - 1, Option::Some(x)) } }\n\
                       partial fn pong<U>(n: U8, y: U) -> U8 { ping(n, y) }\n";
         assert_eq!(refusal(elaborate(mutual)), "polymorphic-const-recursion");
+        let ret_only = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<List<T>> = grow(n - 1); [] } }\n\
+                        pub fn top() -> U8 { let z: List<U8> = grow(3); 0 }\ntest t { top() }\n";
+        assert_eq!(refusal(elaborate(ret_only)), "polymorphic-const-recursion");
+        let unbound = "#[decreases(n)]\nfn free<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let _ = free(n - 1); [] } }\n";
+        assert_eq!(refusal(elaborate(unbound)), "polymorphic-const-recursion");
         for src in [
+            "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { same(n - 1) } }\n",
+            "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<T> = same(n - 1); y } }\n",
             "#[decreases(n)]\nfn keep<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { 1 + keep(n - 1, x) } }\n",
             "#[decreases(n)]\nfn closed<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { 1 + closed(n - 1, [true]) } }\n",
             "fn wrap<T>(x: T) -> List<T> { [x] }\nfn twice<T>(x: T) -> List<List<T>> { wrap(wrap(x)) }\n",

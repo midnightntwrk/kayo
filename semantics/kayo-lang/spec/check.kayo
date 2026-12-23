@@ -142,6 +142,8 @@ pub struct CheckEnv {
     // Callees of every top-level `fn` of the module, and the `fn` whose body is being checked.
     fn_calls: Map<Str, List<Str>>,
     enclosing_fn: Str,
+    // Expected type of the expression being checked, `KType::Any` when unknown.
+    expected_ty: KType,
 }
 
 pub struct KChecked {
@@ -185,6 +187,7 @@ fn empty_check_env() -> CheckEnv {
         machines: Map::empty(),
         fn_calls: Map::empty(),
         enclosing_fn: "",
+        expected_ty: KType::Any,
     }
 }
 
@@ -2606,6 +2609,8 @@ fn check_tape_init_loop(fs: List<KFieldInit>, tps: Map<Str, (Bool, KType)>, env:
 }
 
 partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: Bool, has_emits: Bool, allowed_hooks: Set<Str>) -> Result<Unit, Str> {
+    let outer = env;
+    let env = new CheckEnv { ..outer, expected_ty: KType::Any };
     match e {
         KExpr::MachineRun(n, fs) => {
             let _ = visible_item("machine:" ++ n, env)?;
@@ -2646,7 +2651,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                         Option::None => match Map::get(env.generic_fns, f) {
                             Option::Some((names, formals)) => {
                                 let _ = check_arguments(es, instantiate_generic_args(names, formals, es, env, env.local_types), env)?;
-                                check_generic_recursion(f, names, formals, es, env)
+                                check_generic_recursion(f, names, formals, es, outer.expected_ty, env)
                             },
                             Option::None => if Map::contains(env.fns_ret, f) || env.recovering {
                                 Result::Ok(())
@@ -2703,7 +2708,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 }
             }
         },
-        KExpr::Block(b) => check_block_static(b, env, in_world1, in_rule, has_emits, allowed_hooks),
+        KExpr::Block(b) => check_block_static(b, outer, in_world1, in_rule, has_emits, allowed_hooks),
         KExpr::Tuple(a, rest) => {
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_exprs_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
@@ -2845,10 +2850,10 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
         KExpr::If(KCondExpr::Wrap(c), t, el) => {
             let _ = check_expr_static(c, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             let _ = check_expected(c, KType::Bool, env)?;
-            let _ = check_block_static(t, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_block_static(t, outer, in_world1, in_rule, has_emits, allowed_hooks)?;
             match el {
                 Option::Some(ee) => {
-                    let _ = check_expr_static(ee, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+                    let _ = check_expr_static(ee, outer, in_world1, in_rule, has_emits, allowed_hooks)?;
                     let t_ty = component_type(infer_simple_expr_type(KExpr::Block(t), env, env.local_types, Map::empty()));
                     let e_ty = component_type(infer_simple_expr_type(ee, env, env.local_types, Map::empty()));
                     if conflicting_type(merge_components(t_ty, e_ty)) {
@@ -2864,7 +2869,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             let arms = arms_l;
             let _ = check_expr_static(scr, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             let scr_ty = infer_simple_expr_type(scr, env, env.local_types, Map::empty());
-            let _ = check_match_arms_static(arms, scr_ty, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_match_arms_static(arms, scr_ty, outer, in_world1, in_rule, has_emits, allowed_hooks)?;
             let _ = (match infer_simple_expr_type(e, env, env.local_types, Map::empty()) {
                 Option::Some(t) => if conflicting_type(t) {
                     Result::Err("type-mismatch")
@@ -2884,9 +2889,9 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             check_expr_static(body, bind_names([n], env), in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::Let(p, ty, val, body) => {
-            let _ = check_expr_static(resolve_literals(val, ty), env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_expr_static(resolve_literals(val, ty), new CheckEnv { ..env, expected_ty: component_type(ty) }, in_world1, in_rule, has_emits, allowed_hooks)?;
             let scope = let_scope(p, ty, val, env)?;
-            check_expr_static(body, scope, in_world1, in_rule, has_emits, allowed_hooks)
+            check_expr_static(body, new CheckEnv { ..scope, expected_ty: outer.expected_ty }, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::Var(n) => {
             let _ = visible_item("const:" ++ n, env)?;
@@ -2919,7 +2924,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                 }
             }
         },
-        KExpr::Unconstrained(t) => visible_types([t], env),
+        KExpr::Unconstrained(t) => visible_types([t], outer),
         KExpr::FixedLit(t, n) => if literal_fits(n, t) {
             Result::Ok(())
         } else {
@@ -2988,12 +2993,12 @@ partial fn check_match_arms_static(arms: List<KMatchArm>, scr_ty: Option<KType>,
     match arms {
         [] => Result::Ok(()),
         [KMatchArm::Arm(p, wh, rhs), rest @ ..] => {
-            let arm_env = pattern_scope(p, scr_ty, env)?;
+            let arm_env = pattern_scope(p, scr_ty, new CheckEnv { ..env, expected_ty: KType::Any })?;
             let _ = (match wh {
                 Option::Some(b) => check_block_static(b, arm_env, in_world1, in_rule, has_emits, allowed_hooks),
                 Option::None => Result::Ok(()),
             })?;
-            let _ = check_expr_static(rhs, arm_env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_expr_static(rhs, new CheckEnv { ..arm_env, expected_ty: env.expected_ty }, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_match_arms_static(rest, scr_ty, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
     }
@@ -3017,25 +3022,26 @@ partial fn check_block_static_env(b: KBlock, env: CheckEnv, in_world1: Bool, in_
             Result::Ok(env)
         },
         KBlock::ExprSeq(e, rest) => {
-            let _ = check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_expr_static(e, new CheckEnv { ..env, expected_ty: KType::Any }, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_block_static_env(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KBlock::StmtSeq(s, rest) => {
+            let plain = new CheckEnv { ..env, expected_ty: KType::Any };
             let _ = (match s {
-                KStmt::Let(_, ty, val) => check_expr_static(resolve_literals(val, ty), env, in_world1, in_rule, has_emits, allowed_hooks),
+                KStmt::Let(_, ty, val) => check_expr_static(resolve_literals(val, ty), new CheckEnv { ..env, expected_ty: component_type(ty) }, in_world1, in_rule, has_emits, allowed_hooks),
                 KStmt::Requires(val) => {
-                    let _ = check_expr_static(val, env, in_world1, in_rule, has_emits, allowed_hooks)?;
-                    check_expected(val, KType::Bool, env)
+                    let _ = check_expr_static(val, plain, in_world1, in_rule, has_emits, allowed_hooks)?;
+                    check_expected(val, KType::Bool, plain)
                 },
-                KStmt::Discard(val) | KStmt::Expr(val) => check_expr_static(val, env, in_world1, in_rule, has_emits, allowed_hooks),
+                KStmt::Discard(val) | KStmt::Expr(val) => check_expr_static(val, plain, in_world1, in_rule, has_emits, allowed_hooks),
                 KStmt::Emit(val) => if !has_emits {
                     Result::Err("emit-without-event-tape")
                 } else {
-                    check_expr_static(val, env, in_world1, in_rule, has_emits, allowed_hooks)
+                    check_expr_static(val, plain, in_world1, in_rule, has_emits, allowed_hooks)
                 },
             })?;
             let scope = match s {
-                KStmt::Let(p, ty, val) => let_scope(p, ty, val, env)?,
+                KStmt::Let(p, ty, val) => new CheckEnv { ..let_scope(p, ty, val, plain)?, expected_ty: env.expected_ty },
                 _ => env,
             };
             check_block_static_env(rest, scope, in_world1, in_rule, has_emits, allowed_hooks)
@@ -3241,14 +3247,16 @@ fn instantiate_generic_fields(tps: List<Str>, ds: List<KFieldDecl>, fs: List<KFi
 }
 
 // A call to generic `fn f` on a call cycle through the enclosing `fn` passes each type argument,
-// recovered by unifying `formals` with the argument types, closed or as a lone type parameter of
-// the enclosing `fn`, so monomorphization terminates.
-fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, env: CheckEnv) -> Result<Unit, Str> {
+// recovered by unifying `formals` with the argument types and the return type of `f` with the
+// `expected` type of the call, closed or as a lone type parameter of the enclosing `fn`, so
+// monomorphization terminates; a type argument left unrecovered is refused.
+fn check_generic_recursion(f: Str, names: List<Str>, formals: List<KType>, es: List<KExpr>, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
     match Map::get(env.generic_fns, env.enclosing_fn) {
         Option::Some((params, _)) => if calls_reach(env.fn_calls, [f], env.enclosing_fn, []) {
             let actuals = List::map(es, |a| component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty())));
-            let inferred = unify_types(formals, actuals, Map::empty());
+            let inferred = unify_type(Map::get_or(env.fns_ret, f, KType::Any), expected, unify_types(formals, actuals, Map::empty()));
             if List::fold(names, false, |bad, nm| bad || (match Map::get_or(inferred, nm, KType::Any) {
+                KType::Any => true,
                 KType::Named(_) => false,
                 t => v2_mentions(t, params),
             })) {
@@ -4282,7 +4290,7 @@ fn check_fn_decl(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
         Option::None => Result::Ok(()),
     })?;
     let _ = check_attrs_static(attrs, scope)?;
-    let _ = check_block_static(resolve_return(body, ret_ty), scope, true, false, false, Set::empty())?;
+    let _ = check_block_static(resolve_return(body, ret_ty), new CheckEnv { ..scope, expected_ty: ret_ty }, true, false, false, Set::empty())?;
     let guarded = match req {
         Option::Some(r) => KBlock::StmtSeq(KStmt::Requires(r), body),
         Option::None => body,
@@ -6222,10 +6230,10 @@ fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> 
         let _ = prev?;
         match it {
             KTopItem::Import(m, ids) | KTopItem::Pub(KTopItem::Import(m, ids)) => match module_pub_names(m, mods) {
-                Option::Some(pubs) => if all_listed(id_list_vec(ids), pubs) {
-                    Result::Ok(())
-                } else {
+                Option::Some(pubs) => if !all_listed(id_list_vec(ids), pubs) {
                     Result::Err("private-import")
+                } else {
+                    Result::Ok(())
                 },
                 Option::None => Result::Ok(()),
             },

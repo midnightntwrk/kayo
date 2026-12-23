@@ -2242,6 +2242,9 @@ pub fn grade_vector_leg_outcomes(
                     LegVerdict::Agree
                 }
             }
+            CanonicalOutcome::Incomplete { reason } => LegVerdict::Incomplete {
+                reason: reason.clone(),
+            },
             _ => judge_leg(leg, raw, raw),
         };
         if matches!(

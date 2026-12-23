@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use kayo_cas_core::v2::ObligationKey;
 use kayo_dsl::lang::backend::lean::audit::{PARANOID_CHECKERS, verify_refine_challenge};
-pub use kayo_dsl::lang::backend::lean::v2::{RESERVED_LEAN_ROOTS, lean_package_name};
+pub use kayo_dsl::lang::backend::lean::v2::{
+    RESERVED_LEAN_ROOTS, check_lean_root, lean_package_name,
+};
 use kayo_dsl::lang::backend::lean::v2::{
     V2Options, V2Package, emit_v2_package, write_v2_package,
 };
@@ -135,20 +137,8 @@ pub struct PackageTie {
 /// # Errors
 /// Returns [`CliError::InvalidArgument`] for an invalid or reserved root.
 pub fn check_lean_name(name: &str) -> Result<(), CliError> {
-    if name.is_empty()
-        || !name.starts_with(|c: char| c.is_ascii_uppercase())
-        || !name.chars().all(|c| c.is_ascii_alphanumeric())
-    {
-        return Err(CliError::InvalidArgument(format!(
-            "Lean package name `{name}` must be an ASCII CamelCase identifier"
-        )));
-    }
-    if RESERVED_LEAN_ROOTS.contains(&name) {
-        return Err(CliError::InvalidArgument(format!(
-            "Lean package name `{name}` is reserved; pick another --lean-name"
-        )));
-    }
-    Ok(())
+    check_lean_root(name)
+        .map_err(|e| CliError::InvalidArgument(format!("{e}; pick another --lean-name")))
 }
 
 /// Whether `path` names a comparator JSON subject.

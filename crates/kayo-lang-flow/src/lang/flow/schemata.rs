@@ -462,7 +462,7 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(128 * 1024 * 1024)
             .spawn(|| {
-                for (spec, count, supported) in [("kayo-lang-ir", 33, 33), ("kayo-lang", 116, 116)] {
+                for (spec, count, supported) in [("kayo-lang-ir", 33, 33), ("kayo-lang", 118, 118)] {
                     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("../../semantics")
                         .join(spec);
@@ -470,7 +470,13 @@ mod tests {
                     let (manifest, loaded, baseline) =
                         run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None)
                             .expect("baseline");
-                    assert!(baseline.cases.iter().all(|c| c.holds));
+                    let failing: Vec<_> = baseline
+                        .cases
+                        .iter()
+                        .filter(|c| !c.holds)
+                        .map(|c| (&c.id, &c.detail))
+                        .collect();
+                    assert!(failing.is_empty(), "{spec} baseline does not hold: {failing:?}");
                     let base = check_and_elaborate(&loaded.base_program).expect("base");
                     let coverage = collect_flow_spec_coverage(&base, &loaded);
                     let deps = Some(&coverage.case_dep_sets);

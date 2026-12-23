@@ -1637,6 +1637,11 @@ file = "corpus/312-refuse-pool-member-not-copyable.kayo"
 expect = "refused:pool-member-not-copyable"
 
 [[program]]
+id = "313-abi-const-nat-arg-arithmetic"
+file = "corpus/313-abi-const-nat-arg-arithmetic.kayo"
+expect = "ok:int(7)"
+
+[[program]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -2643,7 +2648,6 @@ compiler_cases = [
     { file = "compiler-refusals/stale-stuck-optout.kayo", expect = "stale-stuck-optout" },
     { file = "compiler-refusals/unhandled-variant.kayo", expect = "unhandled-variant" },
     { file = "compiler-refusals/unknown-law-group-member.kayo", expect = "unknown-law-group-member" },
-    { file = "corpus/compiler/unbound-quantifier-list.kayo", expect = "unbound-quantifier-list" },
     { file = "compiler-refusals/ast-depth-limit.kayo", expect = "ast-depth-limit" },
     { file = "compiler-refusals/try-without-target.kayo", expect = "try-without-target" },
     { file = "compiler-refusals/duplicate-type-param.kayo", expect = "duplicate-type-param" },
@@ -3177,7 +3181,7 @@ rules = ["fn::eval_handle_effect_expr"]
 id = "machines:abi-refinement-v2"
 category = "Machines & Effects"
 description = "Security-agnostic `abi` (plain, type-generic, const-`Nat`-generic) implemented by `machine Name : Abi` and `machine Name<const N: Nat> : Abi`, standalone `refinement` with `map` / `observes` / `allow_undef`, abi-bounded and refinement-bounded parameters, `law_group` + `premise`, `use law_group`, `using ... except`, `#[proof_only] relation`, and `pub transparent fn`"
-cases = ["15-abi-refinement-v2", "33-flagship-mini-sm83", "65-compose-foldiboy-refines", "visibility-public-refines", "visibility-ambient-law-group"]
+cases = ["15-abi-refinement-v2", "33-flagship-mini-sm83", "65-compose-foldiboy-refines", "visibility-public-refines", "visibility-ambient-law-group", "313-abi-const-nat-arg-arithmetic"]
 
 [[obligation]]
 id = "compose:ecs-pool-pruning"

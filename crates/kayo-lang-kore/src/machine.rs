@@ -527,7 +527,7 @@ impl Lowerer<'_> {
         );
     }
 
-    /// Where clauses from index `i`, then the target state and `after` updates.
+    /// Where clauses from index `i`, then the target state, `after` updates, and `ret_expr`.
     fn where_chain(&mut self, m: &CoreMachine, r: &RuleDecl, i: usize, cx: &Cx) -> String {
         if i == r.where_clauses.len() {
             return self.rule_finish(m, r, cx);
@@ -720,8 +720,9 @@ impl Lowerer<'_> {
                 afters.push((dff.tape.clone(), v));
             }
         }
+        let ret = r.ret_expr.as_ref().map(|e| self.contextual_operand(e, cx));
         let k = format!("Rf'{}", self.fresh());
-        let n = 1 + afters.len();
+        let n = 1 + afters.len() + usize::from(ret.is_some());
         let mut sig = vec![KSort::Val; n];
         sig.extend([KSort::Val, KSort::Val]);
         self.sym(&k, &sig);
@@ -739,8 +740,10 @@ impl Lowerer<'_> {
             }
             let code = if i == 0 {
                 "state-eval-error"
-            } else {
+            } else if i <= afters.len() {
                 "after-eval-error"
+            } else {
+                "ret-eval-error"
             };
             let base = 10 + 3 * (i % 16);
             for (j, (pat, rhs)) in [
@@ -779,6 +782,7 @@ impl Lowerer<'_> {
         ));
         let mut args = vec![st];
         args.extend(afters.into_iter().map(|(_, v)| v));
+        args.extend(ret);
         format!("{k}({}, {}, {})", args.join(", "), uv(EV), uv(TC))
     }
 

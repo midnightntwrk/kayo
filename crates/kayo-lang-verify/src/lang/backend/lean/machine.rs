@@ -785,8 +785,13 @@ fn build_rule_commit(
             lets.push(format!("let {rv} ← {er}"));
             format!(", {rv}")
         }
+        (Some(e), false) => {
+            let er = ectx.emit_expr(e, r.ret_ty.as_ref());
+            lets.push(format!("let _ ← {er}"));
+            String::new()
+        }
         (None, true) => ", ()".to_owned(),
-        (_, false) => String::new(),
+        (None, false) => String::new(),
     };
     let ret = format!(
         "pure ({{ tapes := {next_tapes}, state := {st_var} }}, {ev_expr}{ret_val})"

@@ -3961,3 +3961,50 @@ fn hook_ipc_escaping() {
     assert_eq!(answer.trim_end(), format!("{:?}", Some(tricky)));
     assert!(child.wait().expect("wait").success());
 }
+
+#[cfg(test)]
+#[test]
+fn rule_ret_expr_refusal_and_stuck_agree_across_legs() {
+    let core = crate::lang::elaborate_spec(
+        "
+        machine M { tapes { x: U8, d: U8, } rule get() -> U8 { x: n, d: k, } where { n + k } }
+        machine P { tapes { x: U8, } rule peek() -> U8 { x: n => n + 1, } where { List::get([n], 1)? } }
+        fn nothing() -> Option<U8> { Option::None }
+        machine Q { tapes { x: U8, } rule miss() -> U8 { x: n => n + 1, } where { nothing()? } }
+        test call_ok { M::init({ x: 1, d: 2 }).get().last.tapes.x }
+        test call_overflow { M::init({ x: 200, d: 100 }).get() }
+        test call_stuck { P::init({ x: 1 }).peek() }
+        test call_none { Q::init({ x: 1 }).miss() }
+    ",
+    )
+    .expect("ret_expr fixture");
+    let legs = [
+        CompareLeg::CoreEval,
+        CompareLeg::Native,
+        CompareLeg::Symbolic,
+        CompareLeg::Lean,
+    ];
+    let refused = |code: &str| CanonicalOutcome::Refused {
+        code: code.to_owned(),
+        phase: RefusalPhase::Runtime,
+    };
+    let expected = [
+        CanonicalOutcome::Finished {
+            value: "int(1)".to_owned(),
+        },
+        refused("int-overflow"),
+        refused("input-rule-not-enabled"),
+        refused("input-rule-not-enabled"),
+    ];
+    let rows = compare_core_all_tests(&core, &legs);
+    assert_eq!(rows.len(), expected.len());
+    for ((name, per_leg), want) in rows.iter().zip(&expected) {
+        for leg in legs {
+            match &per_leg[&leg] {
+                CanonicalOutcome::NotRun { .. }
+                    if matches!(leg, CompareLeg::Native | CompareLeg::Lean) => {}
+                got => assert_eq!(got, want, "{name} on {}", leg.as_str()),
+            }
+        }
+    }
+}

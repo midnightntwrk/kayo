@@ -3195,8 +3195,13 @@ fn audit_core_transforms(
     }
 
     // 4. Appending an isolated function has zero blast-radius leak onto pre-existing defs.
-    let appended = base_core
-        .try_reseal(|draft| {
+    // Module ownership is registered only by the loader, so both sides of the comparison drop
+    // it: every declaration of either program is then owned by the implicit root module.
+    let unowned = |draft: &mut crate::lang::core_ir::CoreProgramData| {
+        draft.decl_modules = crate::lang::ast::DeclModules::default();
+    };
+    let probed = base_core.try_reseal(unowned).and_then(|unowned_base| {
+        let appended = unowned_base.try_reseal(|draft| {
             draft.fns.push(crate::lang::core_ir::FnDecl {
                 name: "__isolated_rule_probe".to_owned(),
                 origin: crate::lang::core_ir::FnOrigin::Source,
@@ -3209,19 +3214,22 @@ fn audit_core_transforms(
                 ret_ty: crate::lang::core_ir::TypeExpr::Unit,
                 body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
             });
-        });
-    match appended {
-        Ok(appended) => {
+        })?;
+        Ok((unowned_base, appended))
+    });
+    match probed {
+        Ok((unowned_base, appended)) => {
+            let before = crate::lang::core_hash::compute_digest_table(&unowned_base);
             let report = crate::lang::transform::measure_blast_radius(
-                &base_table,
+                &before,
                 &crate::lang::core_hash::compute_digest_table(&appended),
             );
-            if report.unchanged.len() == base_table.defs.len() {
+            if report.unchanged.len() == before.defs.len() {
                 passed += 1;
             } else {
                 failures.push(format!(
                     "blast-radius-leak: appending an isolated fn perturbed {} pre-existing defs",
-                    base_table.defs.len().saturating_sub(report.unchanged.len())
+                    before.defs.len().saturating_sub(report.unchanged.len())
                 ));
             }
         }
@@ -4104,12 +4112,18 @@ fn self_test_passes(outcome: &CanonicalOutcome) -> bool {
     matches!(outcome, CanonicalOutcome::Finished { value } if value != "bool(false)")
 }
 
-/// Judges one self-test leg: agreement with `reference` holds only for a passing outcome.
+/// Judges one self-test leg: agreement with `reference` holds only for a passing outcome, and
+/// a leg that ran out of budget is incomplete even when `reference` exhausted the same budget.
 fn judge_self_test(
     leg: CompareLeg,
     reference: &CanonicalOutcome,
     actual: &CanonicalOutcome,
 ) -> LegVerdict {
+    if let CanonicalOutcome::Incomplete { reason } = actual {
+        return LegVerdict::Incomplete {
+            reason: reason.clone(),
+        };
+    }
     match judge_leg(leg, reference, actual) {
         LegVerdict::Agree | LegVerdict::StaticRefusalAgree if !self_test_passes(actual) => {
             LegVerdict::Disagree {

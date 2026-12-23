@@ -25,8 +25,8 @@
 use super::super::TOOLCHAIN;
 use super::super::stmt_digest::ExportIndex;
 use super::super::v2::{
-    V2Manifest, header_imports, lint_v2_prover_source, lint_v2_source, proof_only_mentions,
-    v2_lake_manifest, v2_lakefile,
+    V2Manifest, check_lean_root, header_imports, lint_v2_prover_source, lint_v2_source,
+    proof_only_mentions, v2_lake_manifest, v2_lakefile,
 };
 use super::{
     AuditSummary, BUNDLED_KERNELS, PERMITTED_AXIOMS, ResolvedManifest, Sandbox, check_toolchain,
@@ -90,12 +90,7 @@ fn read_manifest(dir: &Path) -> io::Result<V2Manifest> {
     let manifest: V2Manifest = toml::from_str(&fs::read_to_string(dir.join("kayo-v2.toml"))?)
         .map_err(|e| other(format!("invalid kayo-v2.toml: {e}")))?;
     let pkg = &manifest.package;
-    if pkg.is_empty()
-        || !pkg.starts_with(|c: char| c.is_ascii_uppercase())
-        || !pkg.chars().all(|c| c.is_ascii_alphanumeric())
-    {
-        return Err(other(format!("invalid v2 package name `{pkg}`")));
-    }
+    check_lean_root(pkg).map_err(|e| other(format!("invalid v2 package name: {e}")))?;
     if manifest.challenge_module != format!("{pkg}.Challenge")
         || manifest.solution_module != format!("{pkg}.Proofs")
     {
@@ -1397,6 +1392,31 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     const SIM_R: &str = "namespace Toy\n\ndef simR (a b : Nat) : Prop := a = b\n\nend Toy\n\n";
+
+    #[test]
+    fn manifests_naming_a_core_or_prelude_root_are_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let write = |pkg: &str| {
+            let manifest = V2Manifest {
+                package: pkg.to_owned(),
+                challenge_module: format!("{pkg}.Challenge"),
+                solution_module: format!("{pkg}.Proofs"),
+                theorems: vec![format!("{pkg}.Challenge.t")],
+                ..V2Manifest::default()
+            };
+            fs::write(
+                tmp.path().join("kayo-v2.toml"),
+                toml::to_string(&manifest).expect("toml"),
+            )
+            .expect("write");
+            read_manifest(tmp.path())
+        };
+        assert_eq!(write("Counter").expect("valid root").package, "Counter");
+        for pkg in ["Nat", "Bool", "List", "Option", "KayoPrelude", "Init", "counter"] {
+            let err = write(pkg).err().unwrap_or_else(|| panic!("`{pkg}` accepted"));
+            assert!(err.to_string().contains("invalid v2 package name"), "{pkg}: {err}");
+        }
+    }
 
     const REFINES_PROOF: &str = "by
   apply KayoPrelude.Refines.absorbUB

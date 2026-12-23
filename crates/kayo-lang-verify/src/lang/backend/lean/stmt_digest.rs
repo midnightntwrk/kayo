@@ -12,10 +12,19 @@
 //! fully qualified name. Names are hashed as tagged, length-prefixed component lists, so
 //! `«Pkg.helper»` (one string component) and `Pkg.helper` (two) never collide, and a numeric
 //! component never collides with a string component. Each constant contributes
-//! `name ‖ local digest`; the aggregate digest hashes the sorted cone, so mutually recursive
-//! constants and inductive blocks need no traversal order. An export that declares one name
-//! twice is rejected.
+//! `name ‖ local digest`; the aggregate digest hashes the targets and the cone sorted by their
+//! (root-normalized) name encodings, so mutually recursive constants and inductive blocks need
+//! no traversal order and a root-normalized digest does not depend on where the package root
+//! sorts among other names. An export that declares one name twice is rejected.
+//!
+//! A root-normalized digest requires the package root to be a namespace owned by the package:
+//! it must pass [`check_lean_root`], the export must not declare the bare root as a constant,
+//! and no private declaration of a module outside the root may live in the root namespace.
+//! Otherwise normalization would also rewrite constants of the Lean core library or the Kayo
+//! prelude (for example `Nat.succ` under the root `Nat`) and mint a fresh digest for an
+//! unchanged claim.
 
+use super::v2::check_lean_root;
 use crate::lang::span::LangError;
 use kayo_cas_core::ContentDigest;
 use serde_json::Value;
@@ -153,25 +162,35 @@ impl LeanName {
     /// Feed the name, with every component naming the package `root` (see [`Self::root_slots`])
     /// replaced by a placeholder tag that no string or numeric component can produce.
     fn feed_rooted(&self, hasher: &mut blake3::Hasher, root: Option<&str>) {
+        hasher.update(&self.rooted_key(root));
+    }
+
+    /// Canonical encoding fed by [`Self::feed_rooted`]: tagged, length-prefixed components with
+    /// the package `root` slots replaced by the placeholder tag. It is injective for a fixed
+    /// root, and it is identical for one claim emitted under any two package roots, so it is
+    /// also the sort key of every set of names a digest aggregates.
+    fn rooted_key(&self, root: Option<&str>) -> Vec<u8> {
         let slots = root.map(|r| self.root_slots(r)).unwrap_or_default();
-        feed_len(hasher, self.0.len());
+        let mut out = Vec::new();
+        push_len(&mut out, self.0.len());
         for (i, part) in self.0.iter().enumerate() {
             if slots.contains(&i) {
-                hasher.update(&[2]);
-                feed_str(hasher, PACKAGE_ROOT_PLACEHOLDER);
+                out.push(2);
+                push_str(&mut out, PACKAGE_ROOT_PLACEHOLDER);
                 continue;
             }
             match part {
                 NamePart::Str(s) => {
-                    hasher.update(&[0]);
-                    feed_str(hasher, s);
+                    out.push(0);
+                    push_str(&mut out, s);
                 }
                 NamePart::Num(n) => {
-                    hasher.update(&[1]);
-                    hasher.update(&n.to_le_bytes());
+                    out.push(1);
+                    out.extend_from_slice(&n.to_le_bytes());
                 }
             }
         }
+        out
     }
 }
 
@@ -541,7 +560,39 @@ impl<'a> ExportIndex<'a> {
         subject_roots: &[String],
         root: &str,
     ) -> Result<ExportDigests, LangError> {
+        self.check_package_root(root)?;
         self.digests_in(targets, subject_roots, Some(root))
+    }
+
+    /// Checks that the package `root` is a namespace the package owns (see the module
+    /// documentation), so that normalizing it rewrites only package constants.
+    fn check_package_root(&self, root: &str) -> Result<(), LangError> {
+        check_lean_root(root).map_err(error)?;
+        let bare = LeanName(vec![NamePart::Str(root.to_owned())]);
+        if self.decls.contains_key(&bare) {
+            return Err(error(format!(
+                "the export declares the package root `{root}` as a constant; a package root must be a namespace"
+            )));
+        }
+        let mut foreign: Vec<String> = self
+            .decls
+            .keys()
+            .filter(|name| {
+                let slots = name.root_slots(root);
+                matches!(name.0.first(), Some(NamePart::Str(s)) if s == "_private")
+                    && !slots.is_empty()
+                    && !slots.contains(&1)
+            })
+            .map(ToString::to_string)
+            .collect();
+        if !foreign.is_empty() {
+            foreign.sort_unstable();
+            return Err(error(format!(
+                "modules outside the package root `{root}` declare into its namespace: {}",
+                foreign.join(", ")
+            )));
+        }
+        Ok(())
     }
 
     fn digests_in(
@@ -669,15 +720,23 @@ impl<'a> ExportIndex<'a> {
         bound: bool,
         memo: &mut Memo,
     ) -> Result<ContentDigest, LangError> {
-        let mut hasher = blake3::Hasher::new_derive_key(context);
-        feed_len(&mut hasher, targets.len());
-        for t in targets {
-            memo.feed_name(t, &mut hasher);
-        }
-        feed_len(&mut hasher, cone.len());
+        let mut target_keys: Vec<Vec<u8>> = targets.iter().map(|t| memo.name_key(t)).collect();
+        target_keys.sort_unstable();
+        target_keys.dedup();
+        let mut entries = Vec::with_capacity(cone.len());
         for name in cone {
-            memo.feed_name(name, &mut hasher);
-            hasher.update(&self.decl_digest(name, subjects, bound, memo)?);
+            entries.push((memo.name_key(name), self.decl_digest(name, subjects, bound, memo)?));
+        }
+        entries.sort_unstable();
+        let mut hasher = blake3::Hasher::new_derive_key(context);
+        feed_len(&mut hasher, target_keys.len());
+        for key in &target_keys {
+            hasher.update(key);
+        }
+        feed_len(&mut hasher, entries.len());
+        for (key, digest) in &entries {
+            hasher.update(key);
+            hasher.update(digest);
         }
         Ok(ContentDigest::from_bytes(*hasher.finalize().as_bytes()))
     }
@@ -928,6 +987,10 @@ impl Memo {
     fn feed_name(&self, name: &LeanName, hasher: &mut blake3::Hasher) {
         name.feed_rooted(hasher, self.root.as_deref());
     }
+
+    fn name_key(&self, name: &LeanName) -> Vec<u8> {
+        name.rooted_key(self.root.as_deref())
+    }
 }
 
 fn include_value(
@@ -969,13 +1032,26 @@ fn decl_body(v: &Value, kind: DeclKind) -> Result<&Value, LangError> {
         .ok_or_else(|| error(format!("malformed leanexport `{key}` record")))
 }
 
+fn len_bytes(len: usize) -> [u8; 8] {
+    u64::try_from(len).unwrap_or(u64::MAX).to_le_bytes()
+}
+
 fn feed_len(hasher: &mut blake3::Hasher, len: usize) {
-    hasher.update(&u64::try_from(len).unwrap_or(u64::MAX).to_le_bytes());
+    hasher.update(&len_bytes(len));
 }
 
 fn feed_str(hasher: &mut blake3::Hasher, text: &str) {
     feed_len(hasher, text.len());
     hasher.update(text.as_bytes());
+}
+
+fn push_len(out: &mut Vec<u8>, len: usize) {
+    out.extend_from_slice(&len_bytes(len));
+}
+
+fn push_str(out: &mut Vec<u8>, text: &str) {
+    push_len(out, text.len());
+    out.extend_from_slice(text.as_bytes());
 }
 
 /// Compute the statement digest and the Subject-bound digest of `targets` over one export.
@@ -1102,32 +1178,133 @@ mod tests {
         out
     }
 
+    /// [`rooted`] with the frozen theorem also stating over the prelude constant
+    /// `KayoPrelude.lift`, so `Eq`, `Nat` and a `KayoPrelude` constant all sit in the cone.
+    fn with_prelude(text: &str) -> String {
+        let thm = r#"{"thm":{"all":[4],"levelParams":[],"name":4,"type":11,"value":12}}"#;
+        assert!(text.contains(thm));
+        text.replacen(
+            "\n{\"in\":1,",
+            "\n{\"in\":21,\"str\":{\"pre\":0,\"str\":\"KayoPrelude\"}}\n{\"in\":22,\"str\":{\"pre\":21,\"str\":\"lift\"}}\n{\"in\":1,",
+            1,
+        )
+        .replace(
+            thm,
+            r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":22,"type":1}}
+{"const":{"name":22,"us":[]},"ie":13}
+{"app":{"arg":13,"fn":11},"ie":14}
+{"thm":{"all":[4],"levelParams":[],"name":4,"type":14,"value":12}}"#,
+        )
+    }
+
+    /// Exact and claim digests of the rooted export under `pkg`, plus the verdict digest of a
+    /// certificate over them.
+    fn rooted_claim(body: &str, pkg: &str) -> (ExportDigests, ContentDigest, ContentDigest) {
+        use kayo_cas_core::v2::{JudgeKey, ObligationKey, ToolchainDigest};
+        let text = with_prelude(&rooted(&export(body, "0", "x"), pkg));
+        let targets = [format!("{pkg}.t")];
+        let subjects = [format!("{pkg}.impl")];
+        let exact = compute_export_digests(&text, &targets, &subjects).expect("digests");
+        let claim = compute_claim_digests(&text, &targets, &subjects, pkg).expect("digests");
+        for c in ["Eq", "Nat", "KayoPrelude.lift", &format!("{pkg}.spec")] {
+            assert!(claim.stmt_cone.contains(c), "{c} not in {:?}", claim.stmt_cone);
+        }
+        let claim_d = claim_digest(
+            &claim.stmt_digest,
+            &claim.subject_bound_digest,
+            &claim.subject_bound_digest,
+        );
+        let verdict = JudgeKey {
+            stmt_digest: exact.stmt_digest,
+            subject_bound_impl: exact.subject_bound_digest,
+            subject_bound_spec: exact.subject_bound_digest,
+            claim_digest: claim_d,
+            obligation: ObligationKey::Generic,
+            toolchain_id: ToolchainDigest::from_lean_toolchain(ContentDigest::from_bytes([7; 32])),
+            comparator_cfg_digest: ContentDigest::from_bytes([9; 32]),
+            import_pins: Vec::new(),
+        }
+        .verdict_digest();
+        (claim, claim_d, verdict)
+    }
+
     #[test]
     fn claim_digests_do_not_depend_on_the_package_root_name() {
-        let claim = |body: &str, pkg: &str, normalize: bool| {
-            let text = rooted(&export(body, "0", "x"), pkg);
-            let targets = [format!("{pkg}.t")];
-            let subjects = [format!("{pkg}.impl")];
-            let d = if normalize {
-                compute_claim_digests(&text, &targets, &subjects, pkg)
-            } else {
-                compute_export_digests(&text, &targets, &subjects)
-            }
-            .expect("digests");
-            assert!(d.stmt_cone.contains(&format!("{pkg}.spec")), "{:?}", d.stmt_cone);
-            (d.stmt_digest, d.subject_bound_digest)
+        let roots = ["Counter", "Counter2", "Abc", "Zeta"];
+        let (base, base_claim, base_verdict) = rooted_claim("3", "Counter");
+        for pkg in roots {
+            let (claim, claim_d, verdict) = rooted_claim("3", pkg);
+            assert_eq!(claim.stmt_digest, base.stmt_digest, "{pkg}");
+            assert_eq!(claim.subject_bound_digest, base.subject_bound_digest, "{pkg}");
+            assert_eq!(claim_d, base_claim, "{pkg}");
+            assert_eq!(verdict, base_verdict, "{pkg}");
+        }
+        let exact = |pkg: &str| {
+            let text = with_prelude(&rooted(&export("3", "0", "x"), pkg));
+            compute_export_digests(&text, &[format!("{pkg}.t")], &[format!("{pkg}.impl")])
+                .expect("digests")
+                .stmt_digest
         };
-        assert_ne!(claim("3", "Counter", false), claim("3", "Counter2", false));
-        assert_eq!(claim("3", "Counter", true), claim("3", "Counter2", true));
-        let (stmt, bound) = claim("3", "Counter", true);
-        let (edited_stmt, edited_bound) = claim("5", "Counter2", true);
-        assert_eq!(stmt, edited_stmt);
-        assert_ne!(bound, edited_bound, "a hidden body edit still changes the claim");
+        assert_ne!(exact("Abc"), exact("Zeta"), "exact digests keep the package name");
+        assert_ne!(exact("Counter"), base.stmt_digest);
+        let (edited, edited_claim, edited_verdict) = rooted_claim("5", "Zeta");
+        assert_eq!(edited.stmt_digest, base.stmt_digest);
         assert_ne!(
-            claim_digest(&stmt, &bound, &bound),
-            claim_digest(&edited_stmt, &edited_bound, &edited_bound)
+            edited.subject_bound_digest, base.subject_bound_digest,
+            "a hidden body edit still changes the claim"
         );
-        assert_ne!(claim("3", "Counter", true), claim("3", "Counter", false));
+        assert_ne!(edited_claim, base_claim);
+        assert_ne!(edited_verdict, base_verdict);
+    }
+
+    #[test]
+    fn package_roots_naming_core_namespaces_fail_closed() {
+        let text = with_prelude(&rooted(&export("3", "0", "x"), "Counter"));
+        let targets = ["Counter.t".to_owned()];
+        let subjects = ["Counter.impl".to_owned()];
+        let nat = "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Nat\"}}\n";
+        let succ = text.replacen(
+            nat,
+            &format!("{nat}{{\"in\":23,\"str\":{{\"pre\":1,\"str\":\"succ\"}}}}\n"),
+            1,
+        ) + r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":23,"type":2}}
+"#;
+        let index = ExportIndex::parse(&succ).expect("parse");
+        assert!(index.declares("Nat") && index.declares("Nat.succ"));
+        for root in ["Nat", "Eq", "KayoPrelude", "Function", "counter", ""] {
+            let err = compute_claim_digests(&succ, &targets, &subjects, root)
+                .err()
+                .unwrap_or_else(|| panic!("root `{root}` must fail closed"))
+                .to_string();
+            assert!(err.contains("package name"), "{root}: {err}");
+        }
+        assert!(compute_claim_digests(&succ, &targets, &subjects, "Counter").is_ok());
+
+        let renamed = succ.replace(
+            r#"{"in":1,"str":{"pre":0,"str":"Nat"}}"#,
+            r#"{"in":1,"str":{"pre":0,"str":"Natural"}}"#,
+        );
+        let err = compute_claim_digests(&renamed, &targets, &subjects, "Natural")
+            .expect_err("a root declared as a bare constant fails closed even when unreserved")
+            .to_string();
+        assert!(err.contains("must be a namespace"), "{err}");
+        assert!(compute_claim_digests(&renamed, &targets, &subjects, "Counter").is_ok());
+
+        let private = text.replacen(
+            "\n{\"in\":1,",
+            "\n{\"in\":24,\"str\":{\"pre\":0,\"str\":\"_private\"}}\n{\"in\":25,\"str\":{\"pre\":24,\"str\":\"Init\"}}\n{\"in\":26,\"num\":{\"pre\":25,\"i\":0}}\n{\"in\":27,\"str\":{\"pre\":26,\"str\":\"Counter\"}}\n{\"in\":28,\"str\":{\"pre\":27,\"str\":\"aux\"}}\n{\"in\":1,",
+            1,
+        ) + r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":28,"type":0}}
+"#;
+        let err = compute_claim_digests(&private, &targets, &subjects, "Counter")
+            .expect_err("foreign private declaration")
+            .to_string();
+        assert!(err.contains("_private.Init.0.Counter.aux"), "{err}");
+        let own = private.replace(
+            r#"{"in":25,"str":{"pre":24,"str":"Init"}}"#,
+            r#"{"in":25,"str":{"pre":24,"str":"Counter"}}"#,
+        );
+        assert!(compute_claim_digests(&own, &targets, &subjects, "Counter").is_ok());
     }
 
     #[test]

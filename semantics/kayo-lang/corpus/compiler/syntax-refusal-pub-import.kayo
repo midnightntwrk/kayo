@@ -1,1 +1,1 @@
-pub import foo;
+pub import pkg::module::name;

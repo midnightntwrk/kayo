@@ -714,24 +714,53 @@ pub fn sidecar_theorem(premise: &str) -> String {
 }
 
 /// Lean roots that a package may not use: they collide with Lean, Lake, the standard library,
-/// the Kayo prelude, or the `Main` module of the search path.
-pub const RESERVED_LEAN_ROOTS: [&str; 12] = [
-    "Main",
-    "Init",
-    "Lean",
-    "Lake",
-    "Std",
-    "Mathlib",
-    "Batteries",
-    "Aesop",
-    "Qq",
-    "Plausible",
-    "KayoPrelude",
-    "KayoPlausible",
+/// the Kayo prelude, the `Main` module of the search path, or a root namespace of the Lean core
+/// library. A package root is normalized to [`super::stmt_digest::PACKAGE_ROOT_PLACEHOLDER`] in
+/// claim digests, so a root that names a core namespace would rewrite core constants such as
+/// `Nat.succ` and mint a fresh claim digest for an unchanged claim.
+pub const RESERVED_LEAN_ROOTS: &[&str] = &[
+    "Main", "Init", "Lean", "Lake", "Std", "Mathlib", "Batteries", "Aesop", "Qq", "Plausible",
+    "Kayo", "KayoPrelude", "KayoPlausible", "KayoSpec", "KayoLRAT", "System", "IO", "Classical", "Quot", "Quotient",
+    "Nat", "Int", "Bool", "Char", "String", "Substring", "ByteArray", "FloatArray", "Float",
+    "Float32", "Option", "Except", "ExceptT", "Result", "List", "Array", "Subarray", "Prod",
+    "Sum", "PProd", "PSum", "MProd", "Sigma", "PSigma", "Subtype", "Unit", "PUnit", "Empty",
+    "PEmpty", "True", "False", "Eq", "HEq", "Ne", "And", "Or", "Not", "Iff", "Xor", "Exists",
+    "Decidable", "DecidableEq", "UInt8", "UInt16", "UInt32", "UInt64", "USize", "Int8", "Int16",
+    "Int32", "Int64", "ISize", "BitVec", "Fin", "Ordering", "Function", "Functor", "Monad",
+    "Applicative", "Pure", "Bind", "Seq", "SeqLeft", "SeqRight", "ToString", "Repr", "BEq",
+    "Ord", "Hashable", "Inhabited", "Nonempty", "OfNat", "Add", "Sub", "Mul", "Div", "Mod",
+    "Neg", "Pow", "Dvd", "HAdd", "HSub", "HMul", "HDiv", "HMod", "HPow", "HAnd", "HOr", "HXor",
+    "HShiftLeft", "HShiftRight", "AndOp", "OrOp", "Complement", "ShiftLeft",
+    "ShiftRight", "LT", "LE", "GT", "GE", "Max", "Min", "Append", "HAppend", "GetElem",
+    "Membership", "Coe", "CoeT", "CoeTC", "CoeHTCT", "CoeHead", "CoeTail", "CoeDep",
+    "CoeOut", "CoeFun", "CoeSort", "WellFounded", "WellFoundedRelation", "Acc", "SizeOf",
+    "Id", "StateT", "ReaderT", "Thunk", "Task", "Squash", "Setoid", "PLift", "ULift",
 ];
 
+/// Checks that `name` is a valid, unreserved Lean package root: an ASCII CamelCase identifier
+/// that is not one of [`RESERVED_LEAN_ROOTS`].
+///
+/// # Errors
+/// Returns a description of the violation.
+pub fn check_lean_root(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || !name.starts_with(|c: char| c.is_ascii_uppercase())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Err(format!(
+            "Lean package name `{name}` must be an ASCII CamelCase identifier"
+        ));
+    }
+    if RESERVED_LEAN_ROOTS.contains(&name) {
+        return Err(format!(
+            "Lean package name `{name}` is reserved: it collides with a Lean, standard library or Kayo root namespace"
+        ));
+    }
+    Ok(())
+}
+
 /// CamelCase Lean package (or module component) name of `name`: its ASCII alphanumeric parts
-/// with their first letter upper-cased, prefixed with `Kayo` when empty, digit-led, or one of
+/// with their first letter upper-cased, prefixed with `Kayo` while empty, digit-led, or one of
 /// [`RESERVED_LEAN_ROOTS`].
 #[must_use]
 pub fn lean_package_name(name: &str) -> String {
@@ -746,7 +775,7 @@ pub fn lean_package_name(name: &str) -> String {
             out.extend(chars);
         }
     }
-    if out.chars().next().is_none_or(|c| c.is_ascii_digit())
+    while out.chars().next().is_none_or(|c| c.is_ascii_digit())
         || RESERVED_LEAN_ROOTS.contains(&out.as_str())
     {
         out.insert_str(0, "Kayo");
@@ -1540,12 +1569,7 @@ pub fn comparator_config(pkg: &V2Package) -> Result<serde_json::Value, LangError
 }
 
 fn check_package(pkg: &V2Package) -> Result<(), LangError> {
-    if pkg.name.is_empty()
-        || !pkg.name.starts_with(|c: char| c.is_ascii_uppercase())
-        || !pkg.name.chars().all(|c| c.is_ascii_alphanumeric())
-    {
-        return Err(error(format!("invalid v2 package name `{}`", pkg.name)));
-    }
+    check_lean_root(&pkg.name).map_err(|e| error(format!("invalid v2 package name: {e}")))?;
     let mut seen = BTreeSet::new();
     for (name, _) in pkg.challenge_theorems()? {
         if !seen.insert(name.clone()) {
@@ -2170,6 +2194,24 @@ pub fn refinement_challenge(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn package_roots_never_name_a_core_or_prelude_namespace() {
+        for core in ["Nat", "Bool", "List", "Option", "Eq", "Function", "KayoPrelude", "KayoSpec"] {
+            assert!(check_lean_root(core).is_err(), "{core}");
+            let fresh = lean_package_name(&core.to_ascii_lowercase());
+            assert!(check_lean_root(&fresh).is_ok(), "{core} -> {fresh}");
+        }
+        assert_eq!(lean_package_name("nat"), "KayoNat");
+        assert_eq!(lean_package_name("kayo"), "KayoKayo");
+        assert_eq!(lean_package_name(""), "KayoKayo");
+        assert_eq!(lean_package_name("2fa"), "Kayo2fa");
+        assert!(check_lean_root("Counter").is_ok());
+        assert!(check_lean_root("nat").is_err() && check_lean_root("Na-t").is_err());
+        let unique: BTreeSet<&str> = RESERVED_LEAN_ROOTS.iter().copied().collect();
+        assert_eq!(unique.len(), RESERVED_LEAN_ROOTS.len());
+        assert!(RESERVED_LEAN_ROOTS.iter().all(|r| r.chars().all(|c| c.is_ascii_alphanumeric())));
+    }
 
     fn root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")

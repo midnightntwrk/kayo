@@ -362,8 +362,9 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
     }
 }
 
-/// Binds the next state, then each `after` RHS in `rule.diffs` order, against pre-step bindings;
-/// returns the `(tapes, state, event)` step tuple built from those bindings.
+/// Binds the next state, then each `after` RHS in `rule.diffs` order, then evaluates and discards
+/// `ret_expr`, against pre-step bindings; returns the `(tapes, state, event)` step tuple built from
+/// those bindings.
 fn emit_rule_commit(
     body: &mut String,
     m: &CoreMachine,
@@ -391,6 +392,10 @@ fn emit_rule_commit(
         let diff_v = ectx.fresh("diff");
         let _ = write!(body, "let {diff_v} = {rhs}; ");
         updated.insert(diff.tape.as_str(), diff_v);
+    }
+    if let Some(ret) = &rule.ret_expr {
+        let ret_e = ectx.emit_expr(ret, rule.ret_ty.as_ref());
+        let _ = write!(body, "let _ = {ret_e}; ");
     }
 
     let next_fields: Vec<String> = m

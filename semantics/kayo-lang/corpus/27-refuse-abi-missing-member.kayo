@@ -7,13 +7,13 @@ pub abi CounterAbi {
 
 machine Counter : CounterAbi {
     tapes { x: U64 }
-    rule inc { x: v => v + 1 } where { requires v < 1; }
+    rule inc() { x: v => v + 1 } where { requires v < 1; }
     rule reset() { x: _ => 0 }
 }
 
 machine ZkCounter : CounterAbi {
     tapes { x: U64 }
-    rule inc { x: v => v + 2 } where { requires v < 1; }
+    rule inc() { x: v => v + 2 } where { requires v < 1; }
 }
 
 test refuse_abi_missing_member {
