@@ -7,6 +7,12 @@ fn defaults(count: usize) -> Vec<NormativeLimits> {
     vec![NormativeLimits::DEFAULT; count]
 }
 
+fn finished(value: &str) -> CanonicalOutcome {
+    CanonicalOutcome::Finished {
+        value: value.into(),
+    }
+}
+
 fn scratch() -> tempfile::TempDir {
     let root = cache_dir().expect("cache root");
     fs::create_dir_all(&root).expect("create root");
@@ -138,33 +144,44 @@ fn concurrent_publication_exposes_one_complete_runner() {
     assert_eq!(fs::read_dir(cache.path()).expect("cache").count(), 1);
 }
 
+/// Sends raw lines to a worker and returns its `(id, body)` frames.
+fn raw_frames(runner: &Path, input: &str) -> Vec<(Option<u64>, CanonicalOutcome)> {
+    #[derive(serde::Deserialize)]
+    struct Frame {
+        id: Option<u64>,
+        body: CanonicalOutcome,
+    }
+    let out = ProcessSpec::new(runner)
+        .stdin_bytes(input.as_bytes())
+        .run()
+        .expect("worker");
+    assert!(out.success());
+    out.stdout_lossy()
+        .lines()
+        .map(|s| serde_json::from_str(s).expect("frame"))
+        .map(|f: Frame| (f.id, f.body))
+        .collect()
+}
+
 #[test]
-fn multiple_lines_and_malformed_requests_are_independent() {
+fn frames_carry_ids_and_malformed_requests_are_independent() {
     let core = elaborate_spec("const value: U8 = 17; fn get() -> U8 { value } test t { get() }")
         .expect("zero-argument function");
     let root = scratch();
     compile(root.path(), &emit_runner_lib(&core), &driver(&core)).expect("compile");
-    let out = ProcessSpec::new(root.path().join("runner"))
-        .stdin_bytes(b"[\"get\"]\n[\n[\"unknown\"]\n[[\"get\"],[\"get\"]]\n")
-        .run()
-        .expect("JSONL");
-    assert!(out.success());
-    let rows: Vec<CanonicalOutcome> = out
-        .stdout_lossy()
-        .lines()
-        .map(|s| serde_json::from_str(s).expect("outcome"))
-        .collect();
-    assert_eq!(rows.len(), 5);
-    assert_eq!(
-        rows[0],
-        CanonicalOutcome::Finished {
-            value: "int(17)".into()
-        }
+    let rows = raw_frames(
+        &root.path().join("runner"),
+        "[\"7\",[\"get\"]]\n[\n[\"8\",[\"unknown\"]]\n[\"get\"]\n[\"9\",[\"get\"]]\n",
     );
-    assert!(matches!(rows[1], CanonicalOutcome::Error { .. }));
-    assert!(matches!(rows[2], CanonicalOutcome::Error { .. }));
-    assert_eq!(rows[3], rows[0]);
-    assert_eq!(rows[4], rows[0]);
+    let ids: Vec<_> = rows.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [Some(7), None, Some(8), None, Some(9)]);
+    for (i, (_, outcome)) in rows.iter().enumerate() {
+        if i % 4 == 0 {
+            assert_eq!(*outcome, finished("int(17)"));
+        } else {
+            assert!(matches!(outcome, CanonicalOutcome::Error { .. }));
+        }
+    }
 }
 
 #[test]
@@ -689,35 +706,21 @@ fn jsonl_rejects_signed_escapes_and_non_json_whitespace() {
     let root = scratch();
     compile(root.path(), &emit_runner_lib(&core), &driver(&core)).expect("compile");
     let input = [
-        r#"["echo","\u+031"]"#,
-        "\u{a0}[\"echo\",\"1\"]",
-        "[\"echo\",\u{b}\"1\"]",
-        "[\"echo\",\"1\"]\u{2003}",
-        " \t[\"echo\",\r\"\\u0031\"]\t",
+        r#"["0",["echo",["str","\u+031"]]]"#,
+        "\u{a0}[\"1\",[\"echo\",[\"str\",\"1\"]]]",
+        "[\"2\",[\"echo\",\u{b}[\"str\",\"1\"]]]",
+        "[\"3\",[\"echo\",[\"str\",\"1\"]]]\u{2003}",
+        " \t[\"4\",[\"echo\",[\"str\",\r\"\\u0031\"]]]\t",
     ]
     .join("\n");
-    let out = ProcessSpec::new(root.path().join("runner"))
-        .stdin_bytes(input.as_bytes())
-        .run()
-        .expect("JSONL");
-    assert!(out.success());
-    let rows: Vec<CanonicalOutcome> = out
-        .stdout_lossy()
-        .lines()
-        .map(|s| serde_json::from_str(s).expect("response"))
-        .collect();
+    let rows = raw_frames(&root.path().join("runner"), &input);
     assert_eq!(rows.len(), 5);
     assert!(
         rows[..4]
             .iter()
-            .all(|r| matches!(r, CanonicalOutcome::Error { .. }))
+            .all(|(id, r)| id.is_none() && matches!(r, CanonicalOutcome::Error { .. }))
     );
-    assert_eq!(
-        rows[4],
-        CanonicalOutcome::Finished {
-            value: "str(\"1\")".into()
-        }
-    );
+    assert_eq!(rows[4], (Some(4), finished("str(\"1\")")));
 }
 
 fn native_parity(core: &CoreProgram) -> Vec<(CanonicalOutcome, RichCaseCoverage)> {
@@ -1301,4 +1304,401 @@ fn legs_without_dynamic_limits_fail_closed() {
             .all(|row| matches!(row, CanonicalOutcome::Error { .. })),
         "a length mismatch is an error on every row"
     );
+}
+
+const ISOLATION_SPEC: &str = "
+    fn echo(n: Int) -> Int { n }
+    fn boom(n: Int) -> Int { n }
+    partial fn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }
+    partial fn spin(n: Int) -> Int { spin(n + 1) }
+    test t1 { echo(1) } test t2 { echo(2) } test t3 { boom(3) } test t4 { echo(4) }
+    test t5 { echo(5) } test t6 { spin(6) } test t7 { echo(7) } test t8 { echo(8) }
+    test t9 { echo(9) } test t10 { echo(10) } test overflow { deep(100000000) }
+";
+
+/// A runner whose `boom` calls panic outside generated code.
+fn isolation_runner(core: &CoreProgram, dir: &Path) -> PathBuf {
+    let driver = driver_source(
+        core,
+        r#"
+fn response(call: &Arg) -> String {
+    if let Arg::Array(items) = call
+        && matches!(items.get(4), Some(Arg::Text(name)) if name == "boom")
+    {
+        panic!("boom was called");
+    }
+    evaluate(call)
+}
+"#,
+    );
+    compile(dir, &emit_runner_lib(core), &driver).expect("compile");
+    dir.join("runner")
+}
+
+const UNBOUNDED: NormativeLimits = NormativeLimits {
+    call_fuel: u64::MAX,
+    call_depth: 1 << 40,
+    ..NormativeLimits::DEFAULT
+};
+
+fn error_message(outcome: &CanonicalOutcome) -> &str {
+    match outcome {
+        CanonicalOutcome::Error { message } => message,
+        other => panic!("expected an error: {other:?}"),
+    }
+}
+
+#[test]
+fn a_panic_and_an_endless_loop_fail_only_their_own_cases() {
+    let core = elaborate_spec(ISOLATION_SPEC).expect("spec");
+    let root = scratch();
+    let runner = isolation_runner(&core, root.path());
+    let tests: Vec<_> = core.tests.iter().collect();
+    let calls = limited_requests(&core, &tests, &vec![UNBOUNDED; tests.len()]).expect("calls");
+    let pool = Pool::with_timeout(std::time::Duration::from_secs(3));
+
+    let rows: Vec<CanonicalOutcome> = pool.run(&runner, &calls[..10], None).expect("batch");
+    assert_eq!(rows.len(), 10);
+    for (i, row) in rows.iter().enumerate() {
+        match i + 1 {
+            3 => {
+                let message = error_message(row);
+                assert!(message.contains("crashed"), "{message}");
+                assert!(message.contains("boom was called"), "{message}");
+            }
+            6 => assert!(error_message(row).contains("timed out"), "{row:?}"),
+            n => assert_eq!(*row, finished(&format!("int({n})"))),
+        }
+    }
+
+    let overflow: Vec<CanonicalOutcome> = pool
+        .run(&runner, &[calls[10].clone(), calls[0].clone()], None)
+        .expect("overflow batch");
+    assert!(error_message(&overflow[0]).contains("crashed"), "{overflow:?}");
+    assert_eq!(overflow[1], finished("int(1)"));
+}
+
+#[test]
+fn one_worker_process_serves_consecutive_batches_and_is_replaced_after_a_crash() {
+    let core = elaborate_spec(ISOLATION_SPEC).expect("spec");
+    let root = scratch();
+    let runner = isolation_runner(&core, root.path());
+    let tests: Vec<_> = core.tests.iter().collect();
+    let calls = limited_requests(&core, &tests, &defaults(tests.len())).expect("calls");
+    let pool = Pool::default();
+    let one = |i: usize| -> CanonicalOutcome {
+        pool.run(&runner, std::slice::from_ref(&calls[i]), None)
+            .expect("one case")
+            .remove(0)
+    };
+    assert_eq!(one(0), finished("int(1)"));
+    let first = pool.idle_ids();
+    assert_eq!(first.len(), 1);
+    assert_eq!(one(1), finished("int(2)"));
+    assert_eq!(pool.idle_ids(), first);
+    assert!(error_message(&one(2)).contains("crashed"));
+    assert!(pool.idle_ids().is_empty());
+    assert_eq!(one(3), finished("int(4)"));
+    assert_ne!(pool.idle_ids(), first);
+
+    let missing: Result<Vec<CanonicalOutcome>, _> =
+        Pool::default().run(&root.path().join("absent"), &calls[..1], None);
+    assert!(missing.is_err());
+}
+
+const VALUES_SPEC: &str = r#"
+    struct Point { y: I64, x: U8 }
+    struct Wrap<T> { type: T, items: Map<T, Bool> }
+    enum Tree { Leaf, Node(Tree, Int, Tree), Tagged { name: Str, at: Point } }
+    machine Door {
+        states { Shut, Open(U8), Held { by: Str, n: U16 }, terminal Gone }
+        tapes { count: U64, log: List<Str> }
+        rule leave: Shut -> Gone { count: n => n + 1 }
+    }
+    fn tree(t: Tree) -> Tree { t }
+    fn wrap(w: Wrap<Str>) -> Wrap<Str> { w }
+    fn map(m: Map<Point, List<Int>>) -> Map<Point, List<Int>> { m }
+    fn set(s: Set<(U8, Bool)>) -> Set<(U8, Bool)> { s }
+    fn bytes(b: Bytes) -> Bytes { b }
+    fn f32s(x: F32) -> F32 { x }
+    fn f64s(x: F64) -> F64 { x }
+    fn wide(x: U256) -> U256 { x }
+    fn result(r: Result<Option<Unit>, Str>) -> Result<Option<Unit>, Str> { r }
+    test leaf { tree(Tree::Leaf) }
+    test node { tree(Tree::Node(Tree::Leaf, 123456789012345678901234567890123456789012, Tree::Leaf)) }
+    test tagged { tree(Tree::Tagged { name: "λ\n", at: new Point { x: 3, y: -4 } }) }
+    test generic { wrap(new Wrap { type: "k", items: Map::insert(Map::empty(), "v", true) }) }
+    test map { map(Map::insert(Map::insert(Map::empty(), new Point { x: 2, y: 1 }, [1, 2]), new Point { x: 1, y: 2 }, [])) }
+    test set { set(Set::insert(Set::insert(Set::empty(), (2, true)), (1, false))) }
+    test bytes { bytes(Bytes::from_list([0, 255, 16])) }
+    test nan32 { f32s(F32::from_bits(4290772993)) }
+    test nan64 { f64s(F64::from_bits(9221120237041090561)) }
+    test negative_zero { f64s(F64::from_bits(9223372036854775808)) }
+    test float { f32s(1.5f32) }
+    test wide { wide(115792089237316195423570985008687907853269984665640564039457584007913129639935) }
+    test ok { result(Result::Ok(Option::Some(()))) }
+    test err { result(Result::Err("no")) }
+"#;
+
+#[test]
+fn every_data_shape_round_trips_through_the_worker() {
+    let core = elaborate_spec(VALUES_SPEC).expect("spec");
+    for test in &core.tests {
+        assert!(supports_native_request(&core, test), "{}", test.name);
+    }
+    let rows = native_parity(&core);
+    let nan = |name: &str| {
+        let i = core.tests.iter().position(|t| t.name == name).expect(name);
+        rows[i].0.clone()
+    };
+    assert_eq!(nan("nan32"), finished("f32(0x7fc00000)"));
+    assert_eq!(nan("nan64"), finished("f64(0x7ff8000000000000)"));
+    assert_eq!(nan("negative_zero"), finished("f64(0x8000000000000000)"));
+
+    let computed = elaborate_spec(
+        "fn id(x: Int) -> Int { x } fn len(b: Bytes) -> U64 { Bytes::len(b) }
+         test a { id(id(1)) } test b { len(Bytes::zeros(3)) }",
+    )
+    .expect("computed arguments");
+    for test in &computed.tests {
+        assert!(!supports_native_request(&computed, test), "{}", test.name);
+    }
+}
+
+#[test]
+fn machine_states_tapes_and_steps_decode_exactly() {
+    use crate::lang::core_ir::{IntWidth, TypeExpr};
+    use crate::lang::val::Val;
+
+    let core = elaborate_spec(VALUES_SPEC).expect("spec");
+    let named = |name: &str| TypeExpr::Named(name.into(), Vec::new());
+    let mut decoders = codec::DataTypes::default();
+    assert!(decoders.add(&core, &named("Door__Step")));
+    assert!(!decoders.add(&core, &TypeExpr::Trace(Box::new(named("Door")))));
+    assert!(!decoders.add(&core, &named("Absent")));
+    let response = "
+fn response(call: &Arg) -> String {
+    use spec::KayoCanon;
+    let Arg::Array(items) = call else { return INVALID.into() };
+    let [Arg::Text(kind), value] = items.as_slice() else { return INVALID.into() };
+    let canon = match kind.as_str() {
+        \"state\" => spec::DoorState::decode(value).map(|v| v.kayo_canon()),
+        \"tapes\" => spec::DoorTapes::decode(value).map(|v| v.kayo_canon()),
+        \"step\" => spec::DoorStep::decode(value).map(|v| v.kayo_canon()),
+        _ => None,
+    };
+    canon.map_or(INVALID.into(), |v| format!(\"{{\\\"kind\\\":\\\"finished\\\",\\\"value\\\":{}}}\", quote(&v)))
+}
+";
+    let mut driver = driver_source(&core, response);
+    decoders.emit(&core, &mut driver);
+    let root = scratch();
+    compile(root.path(), &emit_runner_lib(&core), &driver).expect("compile");
+
+    let int = |w, n| Val::Int(w, n);
+    let str = |s: &str| Val::Str(s.into());
+    let state = |name: &str, args| Val::Ctor("Door".into(), name.into(), args);
+    let held = Val::CtorStruct(
+        "Door".into(),
+        "Held".into(),
+        BTreeMap::from([("by".into(), str("me")), ("n".into(), int(IntWidth::U16, 9))]),
+    );
+    let tapes = BTreeMap::from([
+        ("count".to_owned(), int(IntWidth::U64, i128::from(u64::MAX))),
+        ("log".to_owned(), Val::List(vec![str("a"), str("")].into())),
+    ]);
+    let cases = [
+        ("state", state("Shut", vec![])),
+        ("state", state("Open", vec![int(IntWidth::U8, 7)])),
+        ("state", held.clone()),
+        ("tapes", Val::Struct("Tapes".into(), tapes.clone())),
+        (
+            "step",
+            Val::Step {
+                machine: "Door".into(),
+                tapes,
+                state: Box::new(held),
+                event: Box::new(Val::None),
+            },
+        ),
+    ];
+    let mut calls: Vec<_> = cases
+        .iter()
+        .map(|(kind, v)| serde_json::json!([kind, codec::encode(v).expect("encodable")]))
+        .collect();
+    for wrong in [
+        state("Open", vec![int(IntWidth::U16, 7)]),
+        state("Open", vec![]),
+        state("Absent", vec![]),
+        Val::Ctor("Window".into(), "Shut".into(), vec![]),
+    ] {
+        calls.push(serde_json::json!(["state", codec::encode(&wrong).expect("encodable")]));
+    }
+    let rows = run::<CanonicalOutcome>(&root.path().join("runner"), &calls).expect("run");
+    for ((_, value), row) in cases.iter().zip(&rows) {
+        let canon = crate::lang::compare::canonicalize_val_for(value, Some(&core));
+        assert_eq!(*row, finished(&canon));
+    }
+    for row in &rows[cases.len()..] {
+        assert!(matches!(row, CanonicalOutcome::Error { .. }), "{row:?}");
+    }
+}
+
+#[test]
+fn values_nested_beyond_the_worker_limit_are_not_sent() {
+    use crate::lang::val::Val;
+    let nested = |depth: usize| (0..depth).fold(Val::None, |v, _| Val::Some(Box::new(v)));
+    assert!(codec::encode(&nested(1023)).is_some());
+    assert!(codec::encode(&nested(1024)).is_none());
+}
+
+#[test]
+fn unrelated_data_dependent_grammars_keep_native_coverage() {
+    let core = elaborate_spec(
+        r"
+        enum Pkt { Raw(Bytes) }
+        grammar Wire: Bytes <-> Pkt {
+            Pkt { bs:Bytes::take(2) <-> Pkt::Raw(bs); }
+        }
+        fn double(n: Int) -> Int { twice(n) }
+        fn twice(n: Int) -> Int { n + n }
+        fn decode(b: Bytes) -> Option<Pkt> { Wire_parse_bytes(b) }
+        test a { double(21) }
+        test b { decode(Bytes::from_list([1, 2])) }
+    ",
+    )
+    .expect("spec");
+    assert!(core.grammars.iter().any(beyond_tier_a));
+    let [a, b] = [&core.tests[0], &core.tests[1]];
+    assert!(supports_native_request(&core, a));
+    assert!(!supports_native_request(&core, b));
+    let hooks = BTreeMap::new();
+    let rows = evaluate_native_coverage(&core, &[a], &hooks)
+        .expect("runner")
+        .expect("coverage without the grammar");
+    let schema = std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(&core));
+    assert_eq!(
+        rows,
+        [(
+            finished("int(42)"),
+            crate::lang::core_eval::eval_test_with_shared_schema(&core, a, &schema, &hooks).1
+        )]
+    );
+    assert!(evaluate_native_coverage(&core, &[a, b], &hooks).expect("fallback").is_none());
+}
+
+const SENSOR_SPEC: &str = "effect Sensor { fn read(n: Int) -> Int; fn broken(n: Int) -> Int; }
+    fn sample(n: Int) -> Int { if n > 0 { Sensor::read(n) * 2 } else { Sensor::broken(n) } }
+    test good { sample(1) }
+    test bad { sample(-1) }";
+
+#[test]
+fn a_hook_without_a_runtime_refuses_only_its_case() {
+    let core = elaborate_spec(SENSOR_SPEC).expect("spec");
+    let tests: Vec<_> = core.tests.iter().collect();
+    let rows = evaluate_native_coverage(&core, &tests, &BTreeMap::new())
+        .expect("runner")
+        .expect("coverage without runtimes");
+    assert_eq!(rows.len(), 2);
+    for (outcome, _) in rows {
+        assert!(matches!(outcome, CanonicalOutcome::Refused { code, .. } if code == "hook-unbound"));
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
+/// Core-module guest: entry 0 answers `Int(42)` and every other entry an invalid response.
+fn sensor_guest() -> Vec<u8> {
+    let sections: [(u8, &[u8]); 7] = [
+        (1, &[2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7e]),
+        (3, &[2, 0, 1]),
+        (5, &[1, 0, 1]),
+        (6, &[1, 0x7f, 1, 0x41, 0x80, 0x08, 0x0b]),
+        (7, b"\x03\x06memory\x02\x00\x0akayo_alloc\x00\x00\x0ekayo_hook_call\x00\x01"),
+        // kayo_alloc bumps global 0; kayo_hook_call returns `64 << 32 | (1 + 8 * (entry == 0))`.
+        (
+            10,
+            &[
+                2, 15, 1, 1, 0x7f, 0x23, 0, 0x22, 1, 0x20, 0, 0x6a, 0x24, 0, 0x20, 1, 0x0b,
+                17, 0, 0x42, 0x81, 0x80, 0x80, 0x80, 0x80, 0x08, 0x20, 0, 0x45, 0xad, 0x42, 8,
+                0x7e, 0x7c, 0x0b,
+            ],
+        ),
+        (11, &[1, 0, 0x41, 0xc0, 0, 0x0b, 9, 1, 1, 1, 2, 0, 0, 0, b'4', b'2']),
+    ];
+    let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+    for (id, body) in sections {
+        wasm.push(id);
+        wasm.push(u8::try_from(body.len()).expect("short section"));
+        wasm.extend(body);
+    }
+    wasm
+}
+
+#[cfg(feature = "wasm-hooks")]
+#[test]
+fn wasm_hooks_keep_native_coverage_and_core_eval_refusals() {
+    let core = elaborate_spec(SENSOR_SPEC).expect("spec");
+    let runtime = kayo_hooks::WasmHookRuntime::from_wasm_bytes(
+        &sensor_guest(),
+        kayo_hooks::GuestPoolConfig::default(),
+    )
+    .expect("wasm guest");
+    let hooks = BTreeMap::from([("Sensor".to_owned(), std::sync::Arc::new(runtime))]);
+    let tests: Vec<_> = core.tests.iter().collect();
+    let rows = evaluate_native_coverage(&core, &tests, &hooks)
+        .expect("runner")
+        .expect("coverage with hooks");
+    assert_eq!(
+        rows.iter().map(|(o, _)| o.clone()).collect::<Vec<_>>(),
+        evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &hooks)
+    );
+    assert_eq!(rows[0].0, finished("int(84)"));
+    assert_eq!(
+        rows[1].0,
+        CanonicalOutcome::Refused {
+            code: "wasm-hook-bad-abi".into(),
+            phase: RefusalPhase::Runtime
+        }
+    );
+    let schema = std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(&core));
+    for (test, (_, coverage)) in tests.iter().zip(&rows) {
+        let expected =
+            crate::lang::core_eval::eval_test_with_shared_schema(&core, test, &schema, &hooks).1;
+        assert_eq!(*coverage, expected, "{}", test.name);
+    }
+}
+
+#[test]
+fn eviction_removes_least_recently_used_entries_outside_the_grace_period() {
+    let root = tempfile::tempdir().expect("root");
+    let now = SystemTime::now();
+    let publish = |key: &str, age: u64| {
+        cached_locked(root.path(), key, |dir| {
+            fs::write(dir.join("runner"), [0; 100]).map_err(|e| e.to_string())
+        })
+        .expect("publish");
+        fs::File::options()
+            .append(true)
+            .open(lock_path(root.path(), key))
+            .and_then(|f| f.set_modified(now - Duration::from_secs(age)))
+            .expect("age");
+    };
+    publish("old", 9000);
+    publish("reused", 8000);
+    publish("stale", 7000);
+    publish("recent", 10);
+    fs::write(root.path().join("note.txt"), "kept").expect("note");
+    cached_locked(root.path(), "reused", |_| panic!("hit must not build")).expect("hit");
+    let grace = Duration::from_secs(3600);
+    let present = || {
+        ["old", "reused", "stale", "recent"].map(|key| root.path().join(key).join("runner").is_file())
+    };
+    evict(root.path(), 400, grace).expect("within bound");
+    assert_eq!(present(), [true; 4]);
+    evict(root.path(), 300, grace).expect("one over");
+    assert_eq!(present(), [false, true, true, true]);
+    assert!(!lock_path(root.path(), "old").exists());
+    evict(root.path(), 0, grace).expect("all over");
+    assert_eq!(present(), [false, true, false, true], "recent use is protected");
+    assert!(root.path().join("note.txt").is_file());
 }

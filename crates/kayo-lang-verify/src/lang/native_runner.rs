@@ -1,26 +1,37 @@
-//! Compile once per sealed specification. Each JSONL request is an array
-//! `[entry, arg, ...]` or a batch of such arrays. Pairs and lists are arrays,
-//! integers are decimal strings (including unbounded values).
+//! Compile once per sealed specification and run cases on persistent workers ([`pool`]).
+//! A call is `[entry, arg, ...]` with arguments in the tagged encoding of [`codec`].
 //! The envelope `["__limits", call_fuel, call_depth, machine_steps, entry, arg, ...]` evaluates
 //! one call under explicit normative limits; a bare call uses [`NormativeLimits::DEFAULT`].
 
 use super::backend::native::schemata::{AlternativeSet, MutantDelta, mutant_delta};
 use super::backend::native::{
     emit_coverage_lib, emit_runner_lib, native_program, native_types, pass_owned_args,
-    types::prefixed_ident,
+    types::{bare_ident, prefixed_ident},
 };
 use super::compare::{CanonicalOutcome, validate_native_lib};
 use super::core_eval::NormativeLimits;
-use super::core_ir::{CalleeTarget, CoreProgram, Expr, FnDecl, IntWidth, TestDecl, TypeExpr};
+use super::core_ir::{
+    CalleeTarget, CoreGrammar, CoreProgram, DeclKey, DeclNamespace, Expr, FnDecl, TestDecl,
+};
 use super::coverage::RichCaseCoverage;
+use super::slice::SliceProfile;
 use super::span::LangError;
+use codec::DataTypes;
+use hooks::Hooks;
+use kayo_cas_core::v2::EdgeSet;
 use kayo_process::ProcessSpec;
+use pool::{Pool, Reply};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+mod codec;
+mod hooks;
+mod pool;
 
 pub(super) const RUNTIME: &str = include_str!("../../../kayo-native-rt/src/lib.rs");
 pub(super) const FLOAT: &str = include_str!("../../../kayo-native-rt/src/float.rs");
@@ -74,42 +85,59 @@ pub(super) fn rustc_version() -> Option<&'static str> {
     kayo_process::tools::resolved_rustc().map(|rustc| rustc.version_verbose.as_str())
 }
 
-fn supported(ty: &TypeExpr) -> bool {
-    use TypeExpr as T;
-    match ty {
-        T::List(t) => supported(t),
-        T::Tuple(a, b, _) => supported(a) && supported(b),
-        T::Str | T::Bool | T::Int | T::U8 | T::U16 | T::U32 | T::U64 | T::I64 | T::U256 => true,
-        _ => false,
-    }
+fn entry(core: &CoreProgram, f: &FnDecl) -> bool {
+    let mut types = DataTypes::default();
+    f.type_params.is_empty() && f.params.iter().all(|p| types.add(core, &p.ty))
 }
 
-fn entry(f: &FnDecl) -> bool {
-    f.type_params.is_empty() && f.params.iter().all(|p| supported(&p.ty))
-}
-
-fn literal(expr: &Expr, ty: &TypeExpr) -> Option<Value> {
-    use TypeExpr as T;
-    match (expr, ty) {
-        (Expr::Str(s, _), T::Str) => Some(Value::String(s.clone())),
-        (Expr::Bool(b, _), T::Bool) => Some(Value::Bool(*b)),
-        (Expr::Int(n, _), T::U256) => Some(Value::String(
-            super::u256::KayoU256::from_i128_mod(*n).to_string(),
-        )),
-        (Expr::Int(n, _), T::Int | T::U8 | T::U16 | T::U32 | T::U64 | T::I64) => Some(
-            Value::String(super::val::mask_width(IntWidth::from_type(ty), *n).to_string()),
-        ),
-        (Expr::BigInt(n, _), T::Int | T::U256) => Some(Value::String(n.clone())),
-        (Expr::List(xs, _), T::List(t)) => xs
+/// Whether Native cannot compile `g`: Tier B/C, or a token without an explicit DFA.
+fn beyond_tier_a(g: &CoreGrammar) -> bool {
+    g.scanner_machine().is_some()
+        || g.is_data_dependent()
+        || g.tokens
             .iter()
-            .map(|x| literal(x, t))
-            .collect::<Option<_>>()
-            .map(Value::Array),
-        (Expr::Tuple(x, y, _), T::Tuple(a, b, _)) => {
-            Some(Value::Array(vec![literal(x, a)?, literal(y, b)?]))
-        }
-        _ => None,
+            .any(|tok| !g.token_dfas.contains_key(&tok.name))
+}
+
+fn fn_key(name: &str) -> DeclKey {
+    (DeclNamespace::Value, name.to_owned())
+}
+
+/// Whether the declarations kept for `name` include a grammar Native cannot compile.
+fn reaches_unsupported_grammar(core: &CoreProgram, name: &str) -> bool {
+    const KEPT: EdgeSet = EdgeSet::from_bits_truncate(
+        EdgeSet::DEFINED_MASK & !(EdgeSet::TEST.bits() | EdgeSet::IMPORT_ALL.bits()),
+    );
+    let mut unsupported = core.grammars.iter().filter(|g| beyond_tier_a(g)).peekable();
+    if unsupported.peek().is_none() {
+        return false;
     }
+    let table = core
+        .digest_table_cached()
+        .map_or_else(|| Cow::Owned(core.digest_table()), Cow::Borrowed);
+    let reached = table.reach(&[fn_key(name)], KEPT);
+    unsupported.any(|g| reached.contains_key(&(DeclNamespace::Grammar, g.name.clone())))
+}
+
+/// The part of `core` that `tests` run. Grammars Native cannot compile are removed when no call
+/// reaches them. `None` when some test is not a supported literal call of such a program.
+fn runner_program<'a>(
+    core: &'a CoreProgram,
+    tests: &[&TestDecl],
+) -> Result<Option<Cow<'a, CoreProgram>>, LangError> {
+    if !core.grammars.iter().any(beyond_tier_a) {
+        return Ok(Some(Cow::Borrowed(core)));
+    }
+    let mut roots = std::collections::BTreeSet::new();
+    for test in tests {
+        let (Some(_), Expr::Call { callee, .. }) = (request(core, test), &test.body) else {
+            return Ok(None);
+        };
+        roots.insert(fn_key(callee));
+    }
+    let roots: Vec<_> = roots.into_iter().collect();
+    let sliced = core.try_slice(&roots, SliceProfile::Native)?;
+    Ok((!sliced.grammars.iter().any(beyond_tier_a)).then_some(Cow::Owned(sliced)))
 }
 
 fn request(core: &CoreProgram, test: &TestDecl) -> Option<Value> {
@@ -127,12 +155,12 @@ fn request(core: &CoreProgram, test: &TestDecl) -> Option<Value> {
         return None;
     }
     let f = core.fns.iter().find(|f| &f.name == name)?;
-    if !entry(f) || f.params.len() != args.len() {
+    if f.params.len() != args.len() || !entry(core, f) || reaches_unsupported_grammar(core, name) {
         return None;
     }
     let mut call = vec![Value::String(name.clone())];
     for (arg, param) in args.iter().zip(&f.params) {
-        call.push(literal(arg, &param.ty)?);
+        call.push(codec::encode(&codec::literal(core, arg, &param.ty)?)?);
     }
     Some(Value::Array(call))
 }
@@ -165,7 +193,7 @@ fn limited_requests(
         .collect()
 }
 
-/// Whether the JSONL protocol accepts this test as a literal call.
+/// Whether a native worker accepts this test as a literal call.
 #[must_use]
 pub fn supports_native_request(core: &CoreProgram, test: &TestDecl) -> bool {
     request(core, test).is_some()
@@ -179,8 +207,24 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
     let types = native_types(core);
     let mut src = DRIVER.to_owned();
     src.push_str(response);
+    let entries: Vec<_> = core.fns.iter().filter(|f| entry(core, f)).collect();
+    let mut data = DataTypes::default();
+    for param in entries.iter().flat_map(|f| &f.params) {
+        data.add(core, &param.ty);
+    }
+    src.push('\n');
+    data.emit(core, &mut src);
+    src.push_str("fn bind_hooks(hooks: &mut spec::__KayoHooks) {\nlet _ = &hooks;\n");
+    for h in &core.hooks {
+        let _ = writeln!(
+            src,
+            "hooks.{}.__ext_dispatch = spec::KayoExtHookSlot(Some(call_hook));",
+            bare_ident(&h.name.to_ascii_lowercase())
+        );
+    }
+    src.push_str("}\n");
     src.push_str("\nfn dispatch(name: &str, args: &[Arg], hooks: &spec::__KayoHooks) -> Option<Result<String, &'static str>> {\nuse spec::KayoCanon;\nmatch (name, args) {\n");
-    for f in core.fns.iter().filter(|f| entry(f)) {
+    for f in entries {
         let params: Vec<_> = (0..f.params.len()).map(|i| format!("a{i}")).collect();
         let mut args: Vec<_> = params
             .iter()
@@ -218,7 +262,7 @@ fn key_with_flags(
 ) -> String {
     let mut hash = blake3::Hasher::new();
     for field in [
-        "kayo-native-runner/1",
+        "kayo-native-runner/2",
         world,
         version,
         runtime,
@@ -238,13 +282,78 @@ fn key_with_flags(
     hash.finalize().to_hex().to_string()
 }
 
+/// Subdirectory of the runner cache owned by [`evict`]. Nothing outside it is ever removed.
+const CACHE_LAYOUT: &str = "lru-1";
+/// Size the cache is reduced to after each publication.
+const MAX_CACHE_BYTES: u64 = 4 << 30;
+/// Entries used more recently than this are never evicted, because a batch may still start them.
+const EVICTION_GRACE: Duration = Duration::from_secs(3600);
+
+/// Directory of compiled runners. It can be deleted at any time that no runner is in use.
 fn cache_dir() -> Result<PathBuf, String> {
     cache_dir_from(
         std::env::var_os("KAYO_NATIVE_RUNNER_CACHE"),
         std::env::var_os("XDG_CACHE_HOME"),
         std::env::home_dir(),
     )
+    .map(|root| root.join(CACHE_LAYOUT))
     .ok_or_else(|| "no native runner cache directory".to_owned())
+}
+
+fn tree_bytes(dir: &Path) -> u64 {
+    fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|e| match e.metadata() {
+                Ok(m) if m.is_dir() => tree_bytes(&e.path()),
+                Ok(m) => m.len(),
+                Err(_) => 0,
+            })
+            .sum()
+    })
+}
+
+fn lock_path(root: &Path, key: &str) -> PathBuf {
+    root.join(format!("{key}.lock"))
+}
+
+/// Removes the least recently used entries of `root` until the rest fit in `max_bytes`, keeping
+/// entries used within `grace`. The modification time of an entry's lock file is its last use.
+fn evict(root: &Path, max_bytes: u64, grace: Duration) -> std::io::Result<()> {
+    let mut entries = Vec::new();
+    for dir in fs::read_dir(root)?.flatten() {
+        if !dir.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(key) = dir.file_name().into_string() else {
+            continue;
+        };
+        let lock = lock_path(root, &key);
+        let Ok(used) = fs::metadata(&lock)
+            .or_else(|_| dir.metadata())
+            .and_then(|m| m.modified())
+        else {
+            continue;
+        };
+        entries.push((used, dir.path(), lock));
+    }
+    entries.sort();
+    let sizes: Vec<_> = entries.iter().map(|(_, dir, _)| tree_bytes(dir)).collect();
+    let mut total: u64 = sizes.iter().sum();
+    let now = SystemTime::now();
+    for ((used, dir, lock), bytes) in entries.into_iter().zip(sizes) {
+        if total <= max_bytes || now.duration_since(used).is_ok_and(|age| age < grace) {
+            break;
+        }
+        let held = fs::File::options().create(true).append(true).open(&lock)?;
+        if held.try_lock().is_err() {
+            continue;
+        }
+        fs::remove_dir_all(&dir)?;
+        fs::remove_file(&lock)?;
+        total -= bytes;
+    }
+    Ok(())
 }
 
 /// Resolves the runner cache root: a non-empty `KAYO_NATIVE_RUNNER_CACHE` override, else
@@ -395,43 +504,25 @@ fn cached_artifact(
     Ok(output)
 }
 
-fn run<T: serde::de::DeserializeOwned>(path: &Path, calls: &[Value]) -> Result<Vec<T>, String> {
-    let mut input = serde_json::to_vec(calls).map_err(|e| e.to_string())?;
-    input.push(b'\n');
-    let out = ProcessSpec::new(path)
-        .stdin_bytes(input)
-        .run()
-        .map_err(|e| e.to_string())?;
-    if !out.success() {
-        return Err(format!(
-            "native runner {}: {}",
-            out.status,
-            out.stderr_lossy()
-        ));
-    }
-    let stdout = std::str::from_utf8(&out.stdout).map_err(|e| e.to_string())?;
-    let results: Vec<_> = stdout
-        .lines()
-        .map(serde_json::from_str)
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("native runner output: {e}"))?;
-    if results.len() != calls.len() {
-        return Err(format!(
-            "native runner returned {} outcomes for {} calls",
-            results.len(),
-            calls.len()
-        ));
-    }
-    Ok(results)
+fn run<T: Reply>(path: &Path, calls: &[Value]) -> Result<Vec<T>, String> {
+    Pool::default().run(path, calls, None)
 }
 
-/// Evaluates literal calls in one runner invocation, each under its own entry of `limits`.
+/// Evaluates literal calls on the workers of one runner, each under its own entry of `limits`.
 /// `limits` must have one entry per test.
 pub(super) fn evaluate(
     core: &CoreProgram,
     tests: &[&TestDecl],
     limits: &[NormativeLimits],
 ) -> Option<Vec<CanonicalOutcome>> {
+    let program = match runner_program(core, tests) {
+        Ok(program) => program?,
+        Err(e) => {
+            let message = format!("native program: {e}");
+            return Some(vec![CanonicalOutcome::Error { message }; tests.len()]);
+        }
+    };
+    let core = &*program;
     let mono = match super::backend::native::native_batch(core, tests) {
         Ok(mono) => mono,
         Err(e) => {
@@ -460,9 +551,8 @@ pub(super) fn evaluate(
 /// Compiles a runner into its build directory from `(dir, lib, driver)`.
 type Build<'a> = dyn FnMut(&Path, &str, &str) -> Result<(), String> + 'a;
 
-/// Answers literal `calls` from the instrumented coverage runner whenever `core` supports one,
-/// so the Native leg, the coverage witness, and grammar parity probes of one program share a
-/// single compile. Uses the uninstrumented runner when the instrumented library is rejected or
+/// Answers literal `calls` from the instrumented coverage runner, so the Native leg, the coverage
+/// witness, and grammar parity probes of one program share a single compile. Uses the uninstrumented runner when the instrumented library is rejected or
 /// cannot be built or run.
 fn evaluate_calls(
     core: &CoreProgram,
@@ -470,8 +560,7 @@ fn evaluate_calls(
     root: Result<&Path, &str>,
     build: &mut Build<'_>,
 ) -> Option<Vec<CanonicalOutcome>> {
-    if coverage_runner_supported(core)
-        && let Ok(root) = root
+    if let Ok(root) = root
         && let Some(outcomes) = shared_coverage_outcomes(core, calls, root, build)
     {
         return Some(outcomes);
@@ -496,13 +585,6 @@ fn evaluate_calls(
         .and_then(|root| cached_locked(root, &key, |dir| build(dir, &lib, &driver)))
         .and_then(|path| run(&path, calls));
     Some(result.unwrap_or_else(|message| vec![CanonicalOutcome::Error { message }; calls.len()]))
-}
-
-fn coverage_runner_supported(core: &CoreProgram) -> bool {
-    !core
-        .grammars
-        .iter()
-        .any(|g| g.scanner_machine().is_some() || g.is_data_dependent())
 }
 
 fn shared_coverage_outcomes(
@@ -552,6 +634,20 @@ struct Response {
     mcdc: Vec<(usize, u64)>,
 }
 
+impl Reply for Response {
+    fn failed(message: String) -> Self {
+        Self {
+            outcome: CanonicalOutcome::Error { message },
+            hits: Vec::new(),
+            mcdc: Vec::new(),
+        }
+    }
+
+    fn outcome_mut(&mut self) -> &mut CanonicalOutcome {
+        &mut self.outcome
+    }
+}
+
 fn coverage_key(core: &CoreProgram, lib: &str, driver: &str, digest: &str) -> Option<String> {
     let base = key(
         &core.semantic_digest,
@@ -582,24 +678,37 @@ fn cached_locked_artifact(
     build: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
     let output = root.join(key).join(artifact);
+    let lock_path = lock_path(root, key);
     if output.is_file() {
+        let _ = fs::File::options()
+            .append(true)
+            .open(lock_path)
+            .and_then(|lock| lock.set_modified(SystemTime::now()));
         return Ok(output);
     }
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let lock = fs::File::options()
         .create(true)
         .append(true)
-        .open(root.join(format!("{key}.lock")))
+        .open(lock_path)
         .map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
-    cached_artifact(root, key, artifact, build)
+    let published = cached_artifact(root, key, artifact, build)?;
+    if let Err(e) = lock
+        .set_modified(SystemTime::now())
+        .and_then(|()| evict(root, MAX_CACHE_BYTES, EVICTION_GRACE))
+    {
+        eprintln!("native runner cache eviction failed: {e}");
+    }
+    Ok(published)
 }
 
-/// Runs a batch of literal calls with isolated World-1 counters. Returns `None`
-/// for unsupported inputs. Callers can fall back on any build or protocol error.
+/// Runs a batch of literal calls with isolated World-1 counters, answering hook calls from
+/// `wasm_hooks`. Returns `None` when some test is not a supported literal call. A case that
+/// crashes its worker or exceeds the time limit has an `Error` outcome and empty coverage.
 ///
 /// # Errors
-/// Returns diagnostics for failed compilation, execution or invalid coverage data.
+/// Returns diagnostics for failed compilation, worker start or invalid coverage data.
 pub fn evaluate_native_coverage(
     core: &CoreProgram,
     tests: &[&TestDecl],
@@ -622,9 +731,11 @@ pub fn evaluate_native_coverage_with_limits(
     if limits.len() != tests.len() {
         return Err(super::compare::limits_length_error(tests.len(), limits.len()));
     }
-    if !wasm_hooks.is_empty() || !coverage_runner_supported(core) {
+    let Some(program) = runner_program(core, tests).map_err(|e| e.to_string())? else {
+        eprintln!("Native coverage unavailable: a case needs a Tier B/C grammar or is not a call");
         return Ok(None);
-    }
+    };
+    let core = &*program;
     let mono = super::backend::native::native_batch(core, tests).map_err(|e| e.to_string())?;
     let mono_tests: Vec<&TestDecl>;
     let (core, tests) = match &mono {
@@ -645,7 +756,11 @@ pub fn evaluate_native_coverage_with_limits(
     let driver = driver_source(core, COVERAGE_RESPONSE);
     let key = coverage_key(core, &lib, &driver, &slots.digest()).ok_or("rustc unavailable")?;
     let path = cached_locked(&cache_dir()?, &key, |dir| compile(dir, &lib, &driver))?;
-    let rows = run::<Response>(&path, &calls)?;
+    let hooks = Hooks {
+        core,
+        runtimes: wasm_hooks,
+    };
+    let rows = Pool::default().run::<Response>(&path, &calls, Some(hooks))?;
     rows.into_iter()
         .zip(tests)
         .map(|(row, test)| {
@@ -654,8 +769,8 @@ pub fn evaluate_native_coverage_with_limits(
                 row.outcome,
                 Some(test),
             );
-            if let CanonicalOutcome::Error { message } = outcome {
-                return Err(message);
+            if matches!(outcome, CanonicalOutcome::Error { .. }) {
+                return Ok((outcome, RichCaseCoverage::default()));
             }
             let coverage = slots
                 .decode(row.hits, row.mcdc)
@@ -672,6 +787,7 @@ mod tests;
 /// A content-addressed, test-only mutation runner. Index zero selects the baseline.
 pub struct MutantSchemata {
     path: PathBuf,
+    pool: Pool,
     ids: Vec<Option<usize>>,
 }
 
@@ -702,10 +818,7 @@ impl<'a> SchemataBuilder<'a> {
     }
 
     fn from_lowered(base: Cow<'a, CoreProgram>) -> Self {
-        let mergeable = !base
-            .grammars
-            .iter()
-            .any(|g| g.scanner_machine().is_some() || g.is_data_dependent());
+        let mergeable = !base.grammars.iter().any(beyond_tier_a);
         Self {
             base,
             mergeable,
@@ -791,7 +904,11 @@ fn response(request: &Arg) -> String {{
         let path = cached_locked(root, &format!("{hash}-schemata"), |dir| {
             build(dir, &lib, &driver)
         })?;
-        Ok(Some(MutantSchemata { path, ids }))
+        Ok(Some(MutantSchemata {
+            path,
+            pool: Pool::default(),
+            ids,
+        }))
     }
 }
 
@@ -831,10 +948,11 @@ impl MutantSchemata {
     }
 
     /// Run one frontier of a campaign in parallel, each case under its own normative limits,
-    /// preserving input order.
+    /// preserving input order. Workers stay alive for the next frontier. A case that crashes or
+    /// exceeds the time limit has an `Error` outcome.
     ///
     /// # Errors
-    /// Returns a diagnostic for unsupported calls, invalid output or worker failures.
+    /// Returns a diagnostic for unsupported calls or when a worker cannot be started.
     pub fn batch(
         &self,
         base: &CoreProgram,
@@ -847,21 +965,18 @@ impl MutantSchemata {
                 Ok(Value::Array(vec![Value::String(id.to_string()), call]))
             })
             .collect::<Result<Vec<_>, &str>>()?;
-        let outputs = run::<CanonicalOutcome>(&self.path, &calls)?;
-        outputs
+        let outcomes = self.pool.run(&self.path, &calls, None)?;
+        Ok(outcomes
             .into_iter()
             .zip(tests)
-            .map(|(out, (_, t, _))| {
-                match super::compare::validate_leg_outcome(
+            .map(|(outcome, (_, t, _))| {
+                super::compare::validate_leg_outcome(
                     super::compare::CompareLeg::Native,
-                    out,
+                    outcome,
                     Some(t),
-                ) {
-                    CanonicalOutcome::Error { message } => Err(message),
-                    outcome => Ok(outcome),
-                }
+                )
             })
-            .collect()
+            .collect())
     }
 }
 

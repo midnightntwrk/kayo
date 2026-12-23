@@ -1,0 +1,331 @@
+//! Persistent worker processes. Each worker evaluates one case at a time, so a crash or timeout
+//! belongs to exactly one case.
+//!
+//! The host sends `[id, call]` and the worker answers `{"id", "body"}`. While a case runs, the
+//! worker may send `{"id", "hook": [hook, op, arg...]}` and waits for `["ok", value]` or
+//! `["err"]`.
+
+use super::super::compare::{CanonicalOutcome, RefusalPhase};
+use super::super::val::EvalFlow;
+use super::hooks::{Hooks, Reply as HookReply};
+use kayo_process::{ProcessSpec, StreamingChild};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::Path;
+use std::process::ChildStdin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Wall-clock bound of one case. The call fuel, depth and step limits stop ordinary cases long
+/// before it.
+const CASE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_WORKERS: usize = 8;
+const HOOK_UNBOUND: &str = "hook-unbound";
+
+/// Result of one case as answered by a worker.
+pub(super) trait Reply: DeserializeOwned + Send {
+    /// The result of a case that ended without an answer.
+    fn failed(message: String) -> Self;
+    fn outcome_mut(&mut self) -> &mut CanonicalOutcome;
+}
+
+impl Reply for CanonicalOutcome {
+    fn failed(message: String) -> Self {
+        Self::Error { message }
+    }
+
+    fn outcome_mut(&mut self) -> &mut CanonicalOutcome {
+        self
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(bound = "T: DeserializeOwned")]
+struct Frame<T> {
+    id: Option<u64>,
+    body: Option<T>,
+    hook: Option<Vec<String>>,
+}
+
+enum Failure {
+    /// The worker was already gone, so the case never started.
+    NotStarted,
+    /// The case ended the worker or left it unusable.
+    Case(String),
+}
+
+pub(super) struct Worker {
+    child: StreamingChild,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+    next_id: u64,
+}
+
+impl Worker {
+    fn spawn(path: &Path) -> Result<Self, String> {
+        // An idle worker must not hold a global subprocess permit; `MAX_WORKERS` bounds the pool.
+        let spec = ProcessSpec::new(path).without_concurrency_limit();
+        let mut child = StreamingChild::spawn(&spec).map_err(|e| e.to_string())?;
+        let stdin = child.take_stdin().ok_or("native worker has no stdin")?;
+        let stdout = child.take_stdout().ok_or("native worker has no stdout")?;
+        let (send, lines) = channel();
+        std::thread::Builder::new()
+            .name(format!("kayo-native-{}", child.id()))
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(_) if line.ends_with('\n') => {}
+                        _ => break,
+                    }
+                    if send.send(line).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            child,
+            stdin,
+            lines,
+            next_id: 0,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn send(&mut self, frame: &Value) -> std::io::Result<()> {
+        let mut line = serde_json::to_vec(frame)?;
+        line.push(b'\n');
+        self.stdin.write_all(&line)
+    }
+
+    fn crashed(&mut self) -> Failure {
+        let status = self
+            .child
+            .wait()
+            .map_or_else(|e| e.to_string(), |status| status.to_string());
+        let stderr = self.child.stderr_tail();
+        Failure::Case(format!(
+            "native worker crashed ({status}): {}",
+            stderr.trim()
+        ))
+    }
+
+    /// Evaluates one case. After a [`Failure`] the worker must be dropped, which kills it.
+    fn evaluate<T: Reply>(
+        &mut self,
+        call: &Value,
+        hooks: Option<Hooks<'_>>,
+        timeout: Duration,
+    ) -> Result<T, Failure> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!([id.to_string(), call]))
+            .map_err(|_| Failure::NotStarted)?;
+        let start = Instant::now();
+        let mut called_hook = false;
+        let mut hook_failure = None;
+        loop {
+            let line = match self
+                .lines
+                .recv_timeout(timeout.saturating_sub(start.elapsed()))
+            {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(Failure::Case(format!(
+                        "native worker timed out after {timeout:?}"
+                    )));
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(self.crashed()),
+            };
+            let frame: Frame<T> = serde_json::from_str(&line)
+                .map_err(|e| Failure::Case(format!("native worker output: {e}")))?;
+            if frame.id != Some(id) {
+                return Err(Failure::Case(format!(
+                    "native worker answered case {:?} instead of {id}",
+                    frame.id
+                )));
+            }
+            match (frame.body, frame.hook) {
+                (Some(mut body), None) => {
+                    if let Some(hooks) = hooks {
+                        settle_hooks(body.outcome_mut(), hooks, called_hook, hook_failure);
+                    }
+                    return Ok(body);
+                }
+                (None, Some(request)) => {
+                    called_hook = true;
+                    let reply = match hooks.map_or(HookReply::Unbound, |h| h.answer(&request)) {
+                        HookReply::Value(value) => json!(["ok", value]),
+                        HookReply::Unbound => json!(["err"]),
+                        HookReply::Failed(flow) => {
+                            hook_failure = Some(flow);
+                            json!(["err"])
+                        }
+                    };
+                    if self.send(&reply).is_err() {
+                        return Err(self.crashed());
+                    }
+                }
+                _ => {
+                    return Err(Failure::Case(
+                        "native worker sent neither a body nor a hook call".to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Replaces the worker's `hook-unbound` refusal by what the hook call actually did.
+fn settle_hooks(
+    outcome: &mut CanonicalOutcome,
+    hooks: Hooks<'_>,
+    called: bool,
+    failure: Option<EvalFlow>,
+) {
+    if !matches!(outcome, CanonicalOutcome::Refused { code, .. } if code == HOOK_UNBOUND) {
+        return;
+    }
+    match failure {
+        Some(EvalFlow::Refused(code)) => {
+            *outcome = CanonicalOutcome::Refused {
+                code,
+                phase: RefusalPhase::Runtime,
+            };
+        }
+        Some(EvalFlow::Incomplete(reason)) => *outcome = CanonicalOutcome::Incomplete { reason },
+        Some(_) => {
+            *outcome = CanonicalOutcome::Error {
+                message: "hook call returned control flow instead of a value".to_owned(),
+            };
+        }
+        None if !called && !hooks.runtimes.is_empty() => {
+            *outcome = CanonicalOutcome::Error {
+                message: "hook operation has a type native code cannot send to the host".to_owned(),
+            };
+        }
+        None => {}
+    }
+}
+
+/// Workers of one compiled runner, kept alive between batches.
+pub(super) struct Pool {
+    timeout: Duration,
+    idle: Mutex<Vec<Worker>>,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self::with_timeout(CASE_TIMEOUT)
+    }
+}
+
+impl Pool {
+    pub(super) const fn with_timeout(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            idle: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn idle_ids(&self) -> Vec<u32> {
+        let idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        idle.iter().map(Worker::id).collect()
+    }
+
+    fn take(&self) -> Option<Worker> {
+        self.idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+    }
+
+    /// Evaluates `calls` on the runner at `path`, returning one result per call in order.
+    ///
+    /// # Errors
+    /// Returns a diagnostic only when a worker cannot be started. A failing case is reported in
+    /// its own result.
+    pub(super) fn run<T: Reply>(
+        &self,
+        path: &Path,
+        calls: &[Value],
+        hooks: Option<Hooks<'_>>,
+    ) -> Result<Vec<T>, String> {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(MAX_WORKERS)
+            .min(calls.len());
+        let next = AtomicUsize::new(0);
+        let drain = || {
+            let mut done = Vec::new();
+            let mut worker = self.take();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(call) = calls.get(index) else {
+                    break;
+                };
+                let result = self
+                    .evaluate(&mut worker, path, call, hooks)
+                    .inspect_err(|_| next.store(calls.len(), Ordering::Relaxed))?;
+                done.push((index, result));
+            }
+            if let Some(worker) = worker {
+                self.idle
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(worker);
+            }
+            Ok::<_, String>(done)
+        };
+        let mut rows = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers).map(|_| scope.spawn(drain)).collect();
+            let mut rows = Vec::with_capacity(calls.len());
+            for handle in handles {
+                let done = handle
+                    .join()
+                    .map_err(|_| "native host thread panicked".to_owned())??;
+                rows.extend(done);
+            }
+            Ok::<_, String>(rows)
+        })?;
+        rows.sort_unstable_by_key(|(index, _)| *index);
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+
+    fn evaluate<T: Reply>(
+        &self,
+        slot: &mut Option<Worker>,
+        path: &Path,
+        call: &Value,
+        hooks: Option<Hooks<'_>>,
+    ) -> Result<T, String> {
+        loop {
+            let reused = slot.is_some();
+            let mut worker = match slot.take() {
+                Some(worker) => worker,
+                None => Worker::spawn(path)?,
+            };
+            match worker.evaluate(call, hooks, self.timeout) {
+                Ok(result) => {
+                    *slot = Some(worker);
+                    return Ok(result);
+                }
+                Err(Failure::NotStarted) if reused => {}
+                Err(Failure::NotStarted) => {
+                    return Ok(T::failed("native worker exited before the case".to_owned()));
+                }
+                Err(Failure::Case(message)) => return Ok(T::failed(message)),
+            }
+        }
+    }
+}
