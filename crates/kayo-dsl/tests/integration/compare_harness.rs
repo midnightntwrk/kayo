@@ -1,8 +1,8 @@
 //! End-to-end verification of the differential compare & anti-shortcut hill-climb harness.
 
 use kayo_dsl::lang::compare::{
-    AdapterFrameRequest, CompareLeg, KAYO_ADAPTER_PROTOCOL, compare_cases, handle_adapter_request,
-    lean_toolchain_available, load_kayo_cases,
+    AdapterFrameRequest, CompareLeg, CompareReport, KAYO_ADAPTER_PROTOCOL, LegVerdict,
+    compare_cases, handle_adapter_request, lean_toolchain_available, load_kayo_cases,
 };
 use kayo_dsl::lang::hillclimb::{
     run_core_ir_mutations, run_differential_mutants, run_metamorphic_properties,
@@ -27,6 +27,39 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
         .expect("spawn 64 MiB stack thread")
         .join()
         .expect("compare harness thread");
+}
+
+fn assert_executing_legs(report: &CompareReport, runtime: usize, refused: usize) {
+    // Every other runtime case must execute on every leg: only these reference a Tier B/C grammar.
+    let tier_bc = [
+        "guard-eval-and-backtracking",
+        "guard-params-left-rec-and-depth",
+        "guard-ebnf-order-and-skip-parity",
+        "guard-tokens-word-boundary-and-scale",
+    ];
+    for name in ["native", "symbolic"] {
+        let not_applicable: Vec<_> = report
+            .cases
+            .iter()
+            .filter(|c| matches!(c.legs.get(name), Some(LegVerdict::NotApplicable)))
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(not_applicable, tier_bc, "{name}");
+    }
+
+    for (name, not_applicable) in
+        [("core-eval", 0), ("native", tier_bc.len()), ("symbolic", tier_bc.len())]
+    {
+        let counts = &report.summaries[name];
+        assert_eq!(counts.not_applicable, not_applicable, "{name}");
+        assert_eq!(counts.runtime_agree, runtime - not_applicable, "{name}");
+        assert_eq!(counts.runtime_total, runtime - not_applicable, "{name}");
+        assert_eq!(counts.static_refusal_agree, refused);
+        assert_eq!(
+            (counts.incomplete, counts.disagree, counts.error),
+            (0, 0, 0)
+        );
+    }
 }
 
 fn differential_scoreboard_properties_and_mutations_on_flow_corpus_inner() {
@@ -55,16 +88,7 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus_inner() {
     let lean_runs = lean_toolchain_available();
     assert!(report.is_consistent(), "{}", report.render_text());
 
-    for name in ["core-eval", "native", "symbolic"] {
-        let counts = &report.summaries[name];
-        assert_eq!(counts.runtime_agree, runtime);
-        assert_eq!(counts.runtime_total, runtime);
-        assert_eq!(counts.static_refusal_agree, refused);
-        assert_eq!(
-            (counts.incomplete, counts.disagree, counts.error),
-            (0, 0, 0)
-        );
-    }
+    assert_executing_legs(&report, runtime, refused);
     let lean = &report.summaries["lean"];
     if kayo_dsl::lang::compare::kore_lean_binary().is_none() {
         let kore = &report.summaries["kore-lean"];
@@ -133,6 +157,24 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus_inner() {
         "anti-hardcoding differential disagreement: {:?}",
         diff.disagreements
     );
+}
+
+#[test]
+fn record_variant_keys_render_in_declaration_order_on_every_leg() {
+    let example = "semantics/kayo-lang-ir/examples/variant-record-order.kayo";
+    let cases = load_kayo_cases(&repo_root().join(example)).expect("load example");
+    let report = compare_cases(
+        &cases,
+        &[
+            CompareLeg::CoreEval,
+            CompareLeg::Symbolic,
+            CompareLeg::Native,
+            CompareLeg::Lean,
+            CompareLeg::KoreLean,
+        ],
+    );
+    assert!(report.is_consistent(), "{}", report.render_text());
+    assert_eq!(report.summaries["symbolic"].runtime_agree, 1);
 }
 
 #[test]

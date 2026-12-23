@@ -23,7 +23,7 @@ use crate::lang::cache::{
 };
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
-    CanonicalOutcome, CompareLeg, RefusalPhase, canonicalize_val, check_val_against_ty,
+    CanonicalOutcome, CompareLeg, RefusalPhase, canonicalize_val_for, check_val_against_ty,
     evaluate_core_leg_batch_with_hooks,
 };
 use crate::lang::core_eval::{EvalOutcome, eval_program};
@@ -417,7 +417,7 @@ fn eval_rust_core_safe(src: &str) -> Result<(String, Option<RefusalPhase>, Optio
                 {
                     return Err(format!("output-type-mismatch(core-eval): {why}"));
                 }
-                Ok((format!("ok:{}", canonicalize_val(&v)), None, Some(core)))
+                Ok((format!("ok:{}", canonicalize_val_for(&v, Some(&core))), None, Some(core)))
             }
             EvalOutcome::Refused(refusal) => {
                 if is_forbidden_runtime_bug(&refusal) {

@@ -1554,7 +1554,7 @@ fn symbolic_batch(base: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutco
         }
         let budget = symbolic_budget(Some(tests[i]));
         let isolated = engine.isolated(RuntimeConfig::new().with_budget(budget).into_arc());
-        run_symbolic(&isolated, start, budget)
+        run_symbolic(&isolated, base, start, budget)
     })
 }
 
@@ -1631,7 +1631,7 @@ fn eval_core_symbolic_with_hooks(
     if let Some(reg) = ext_registry {
         engine = engine.with_external_hooks(reg);
     }
-    let outcome = run_symbolic(&engine, init_pat, budget);
+    let outcome = run_symbolic(&engine, core, init_pat, budget);
     exhausted
         .get()
         .map_or(outcome, |reason| CanonicalOutcome::Incomplete {
@@ -1653,6 +1653,7 @@ fn symbolic_budget(test: Option<&TestDecl>) -> ExecutionBudget {
 
 fn run_symbolic(
     engine: &NativeSymbolicEngine,
+    core: &CoreProgram,
     init_pat: Pattern,
     budget: ExecutionBudget,
 ) -> CanonicalOutcome {
@@ -1693,14 +1694,14 @@ fn run_symbolic(
             };
         }
     };
-    decoded_outcome("symbolic", final_pat)
+    decoded_outcome("symbolic", final_pat, core)
 }
 
 /// Map a strictly decoded final term to a canonical outcome (`leg` prefixes diagnostics).
-fn decoded_outcome(leg: &str, pat: &Pattern) -> CanonicalOutcome {
+fn decoded_outcome(leg: &str, pat: &Pattern, program: &CoreProgram) -> CanonicalOutcome {
     match decode_final(pat) {
         Decoded::Value(v) => CanonicalOutcome::Finished {
-            value: canonicalize_val(&v),
+            value: canonicalize_val_for(&v, Some(program)),
         },
         Decoded::Refused(code) => CanonicalOutcome::Refused {
             code,
@@ -1755,6 +1756,7 @@ pub fn kore_lean_timeout(default_secs: u64) -> std::time::Duration {
 
 /// Run `kore-lean <def> KAYO-SPEC <start> --eval-mode=cbv --verify --json` and map its answer.
 fn run_kore_lean(
+    program: &CoreProgram,
     bin: &Path,
     def_path: &Path,
     start: &str,
@@ -1816,7 +1818,7 @@ fn run_kore_lean(
                     };
                 };
                 return match parse_pattern(one) {
-                    Ok(p) => decoded_outcome("kore-lean", &p),
+                    Ok(p) => decoded_outcome("kore-lean", &p, program),
                     Err(e) => CanonicalOutcome::Error {
                         message: format!("kore-lean-unparsable-final:{e}"),
                     },
@@ -1913,7 +1915,7 @@ fn eval_core_kore_lean(
         Ok(s) => s,
         Err(o) => return o,
     };
-    let out = run_kore_lean(&bin, &def, "LblTestMain{}()", &dir, timeout, budget);
+    let out = run_kore_lean(core, &bin, &def, "LblTestMain{}()", &dir, timeout, budget);
     let _ = fs::remove_dir_all(&dir);
     out
 }
@@ -1946,7 +1948,7 @@ fn eval_core_kore_lean_batch(
         .clamp(1, 8);
     let run = |i: usize| {
         let start = format!("LblTest{i}{{}}()");
-        run_kore_lean(&bin, &def, &start, &dir, timeout, limits[i].call_fuel)
+        run_kore_lean(&core, &bin, &def, &start, &dir, timeout, limits[i].call_fuel)
     };
     // Large source literals dominate verified CBV runs. Start those first and
     // restore the original order without changing any entry, budget or replay.
@@ -1973,6 +1975,15 @@ fn eval_core_native_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
+    let program = match super::backend::native::native_program(core) {
+        Ok(program) => program,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("NativeBackend::emit failed: {e}"),
+            };
+        }
+    };
+    let core = program.as_ref();
     let output = match NativeBackend.emit(core) {
         Ok(o) => o,
         Err(e) => {
@@ -3469,6 +3480,31 @@ fn is_normative_budget_reason(reason: &str) -> bool {
         || reason == kayo_budget::CALL_FUEL_EXHAUSTED_REASON
 }
 
+/// Whether a backend refused a program because it references a grammar outside the explicit-DFA
+/// Tier A fragment, which only `core-eval` and the tooling leg execute.
+#[must_use]
+pub fn is_unsupported_grammar_error(message: &str) -> bool {
+    message.contains("requires Tier B/C runtime support unsupported by")
+        || message.contains("exceeds explicit DFA state limit")
+}
+
+/// [`judge_leg`] for the corpus scoreboard, where a leg that refuses a Tier B/C grammar does not
+/// apply to the case. Gates that require a leg use [`judge_leg`], which reports an error.
+fn judge_scoreboard_leg(
+    leg: CompareLeg,
+    reference: &CanonicalOutcome,
+    actual: &CanonicalOutcome,
+) -> LegVerdict {
+    match actual {
+        CanonicalOutcome::Error { message }
+            if leg != CompareLeg::CoreEval && is_unsupported_grammar_error(message) =>
+        {
+            LegVerdict::NotApplicable
+        }
+        _ => judge_leg(leg, reference, actual),
+    }
+}
+
 /// Judge a single leg's outcome against the `core-eval` reference outcome.
 #[must_use]
 pub fn judge_leg(
@@ -3584,7 +3620,7 @@ pub fn compare_cases(cases: &[(String, PathBuf, String)], legs: &[CompareLeg]) -
                         let actual = row.get(&leg).cloned().unwrap_or(CanonicalOutcome::Error {
                             message: format!("missing {} outcome", leg.as_str()),
                         });
-                        let verdict = judge_leg(leg, &reference, &actual);
+                        let verdict = judge_scoreboard_leg(leg, &reference, &actual);
                         if let Some(sum) = summaries.get_mut(leg.as_str()) {
                             record_verdict(sum, &verdict, is_runtime_case);
                         }
@@ -3614,7 +3650,7 @@ pub fn compare_cases(cases: &[(String, PathBuf, String)], legs: &[CompareLeg]) -
                     } else {
                         evaluate_core_leg(leg, &core)
                     };
-                    let verdict = judge_leg(leg, &reference, &actual);
+                    let verdict = judge_scoreboard_leg(leg, &reference, &actual);
                     if let Some(sum) = summaries.get_mut(leg.as_str()) {
                         record_verdict(sum, &verdict, is_runtime_case);
                     }
@@ -3641,7 +3677,7 @@ pub fn compare_cases(cases: &[(String, PathBuf, String)], legs: &[CompareLeg]) -
                         || reference.clone(),
                         |reason| CanonicalOutcome::NotRun { reason },
                     );
-                    let verdict = judge_leg(leg, &reference, &actual);
+                    let verdict = judge_scoreboard_leg(leg, &reference, &actual);
                     if let Some(sum) = summaries.get_mut(leg.as_str()) {
                         record_verdict(sum, &verdict, is_runtime_case);
                     }

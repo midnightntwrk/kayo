@@ -1909,7 +1909,7 @@ fn non_vacuity(
     if synthetic.is_empty() {
         return Ok(settled);
     }
-    let program = match reseal_scratch(core, |d| d.laws = synthetic) {
+    let program = match reseal_scratch(core, |d| d.laws.extend(synthetic)) {
         Ok(program) => program,
         Err(e) => {
             for name in counts.into_keys() {
@@ -4031,6 +4031,21 @@ law fine: forall x: U64 . (x > 5 ==> x > 4) && (x < 3 ==> x < 4) && x >= 0;",
         assert_eq!(e.status, LawProofStatus::Proved, "{e:?}");
         assert!(entry_non_vacuous(e));
         assert_eq!(report.non_vacuous.get("honest"), Some(&true));
+    }
+
+    #[test]
+    fn a_law_called_by_a_test_does_not_block_vacuity_witnesses() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(
+            "law guarded: forall x: Int. x >= 1 ==> x >= 0;
+             law called: forall x: Int. x == x;
+             test t { called(1) }",
+        )
+        .expect("spec");
+        let report = prove_core_laws_with_z3(&core).expect("z3");
+        assert_eq!(report.non_vacuous.get("guarded"), Some(&true), "{report:?}");
     }
 
     #[test]

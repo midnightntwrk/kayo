@@ -246,8 +246,7 @@ impl Driver<'_> {
             drop(timer);
             if leg != CompareLeg::CoreEval
                 && let CanonicalOutcome::Error { message } = &actual
-                && (message.contains("requires Tier B/C runtime support unsupported by")
-                    || message.contains("exceeds explicit DFA state limit"))
+                && crate::lang::compare::is_unsupported_grammar_error(message)
             {
                 case.legs.insert(
                     format!("object:{}", leg.as_str()),

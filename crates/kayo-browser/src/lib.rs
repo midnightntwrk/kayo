@@ -11,7 +11,7 @@ use kayo_kore::{
     validate_pattern,
 };
 use kayo_lang_core::lang::backend_api::Backend as _;
-use kayo_lang_core::lang::canonical::canonicalize_val;
+use kayo_lang_core::lang::canonical::canonicalize_val_for;
 use kayo_lang_core::lang::elaborate_spec;
 use kayo_lang_eval::lang::core_eval::{EvalOutcome, eval_program};
 use kayo_lang_kore::SymbolicBackend;
@@ -236,7 +236,7 @@ pub fn run_kayo_snippet_json_with_budget(
     if init_kore.trim().is_empty() {
         let outcome = eval_program(&core);
         let rendered = match outcome {
-            EvalOutcome::Finished(val) => format!("finished:{}", canonicalize_val(&val)),
+            EvalOutcome::Finished(val) => format!("finished:{}", canonicalize_val_for(&val, Some(&core))),
             EvalOutcome::Refused(reason) => format!("refused:{reason}"),
             EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
         };

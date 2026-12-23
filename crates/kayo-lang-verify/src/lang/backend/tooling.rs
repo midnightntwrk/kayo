@@ -1107,10 +1107,11 @@ fn referenced_token_names(g: &CoreGrammar) -> BTreeSet<&str> {
 }
 
 /// Whether `tok` gets a `tok_*` rule in `grammar.js`: tokens used by productions, plus
-/// non-whitespace `#[skip]` tokens (comments) listed in `extras`.
+/// non-whitespace `#[skip]` tokens (comments) listed in `extras`. Every other `#[skip]` token is
+/// inlined into `extras` as a regex.
 fn ts_emits_token_rule(tok: &crate::lang::core_ir::CoreTokenSpec, used: &BTreeSet<&str>) -> bool {
     if tok.is_skip {
-        tok.scope != "whitespace"
+        tok.scope != "whitespace" || used.contains(tok.name.as_str())
     } else {
         used.contains(tok.name.as_str())
     }
@@ -1182,10 +1183,10 @@ fn emit_treesitter_grammar(g: &CoreGrammar, lang_id: &str) -> Result<String, Lan
 
     let mut extras = Vec::new();
     for t in g.tokens.iter().filter(|t| t.is_skip) {
-        if t.scope == "whitespace" {
-            extras.push(js_regex_literal(t)?);
-        } else {
+        if ts_emits_token_rule(t, &used_tokens) {
             extras.push(format!("$.{}", ts_tok_rule_name(&t.name)));
+        } else {
+            extras.push(js_regex_literal(t)?);
         }
     }
     if !extras.is_empty() {

@@ -3104,7 +3104,7 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
                     );
                 }
                 (
-                    format!("ok:{}", crate::lang::compare::canonicalize_val(&v)),
+                    format!("ok:{}", crate::lang::compare::canonicalize_val_for(&v, Some(&core))),
                     None,
                 )
             }
@@ -3130,7 +3130,7 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
                         Some(RefusalPhase::Runtime),
                     );
                 }
-                rendered.push(crate::lang::compare::canonicalize_val(&v));
+                rendered.push(crate::lang::compare::canonicalize_val_for(&v, Some(&core)));
             }
             crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => {
                 return (

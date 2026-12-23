@@ -3,7 +3,7 @@
 use crate::support::seeded;
 
 use kayo_dsl::lang::{
-    compare::{CompareLeg, canonicalize_val},
+    compare::{CompareLeg, canonicalize_val_for},
     core_dump::dump_pure_core,
     core_eval::{EvalOutcome, Val, eval_fn_with_coverage, eval_program},
     core_ir::CoreProgram,
@@ -23,7 +23,7 @@ fn compare(ir: &CoreProgram, surface: &CoreProgram, src: &str) -> String {
     let core = elaborate_spec(src).expect("pure program");
     let dump = dump_pure_core(&core).expect("pure core");
     let expected = EvalOutcome::Finished(match eval_program(&core) {
-        EvalOutcome::Finished(v) => Val::Ok(Box::new(Val::Str(canonicalize_val(&v)))),
+        EvalOutcome::Finished(v) => Val::Ok(Box::new(Val::Str(canonicalize_val_for(&v, Some(&core))))),
         EvalOutcome::Refused(reason) => Val::Err(Box::new(Val::Str(reason))),
         EvalOutcome::Incomplete { reason } => {
             Val::Err(Box::new(Val::Str(format!("incomplete:{reason}"))))
@@ -161,6 +161,15 @@ fn pinned_dumps_are_live() {
 
 #[test]
 fn native_matches_core_and_oracle_on_all_source_projections_and_dumps() {
+    std::thread::Builder::new()
+        .stack_size(128 * 1024 * 1024)
+        .spawn(run_native_matches_core_and_oracle)
+        .expect("spawn oracle worker")
+        .join()
+        .expect("oracle worker");
+}
+
+fn run_native_matches_core_and_oracle() {
     let legs = [CompareLeg::CoreEval, CompareLeg::Native];
     for spec in ["kayo-lang", "kayo-lang-ir"] {
         let path = Path::new(SEMANTICS).join(spec).join("hillclimb.toml");
