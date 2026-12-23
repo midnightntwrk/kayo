@@ -39,6 +39,17 @@ def __kayo_canon_ReParseStep (x : ReParseStep) : String :=
   | .Done a0 => "ctor(ReParseStep::Done(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon ReParseStep := ⟨__kayo_canon_ReParseStep⟩
 instance : Repr ReParseStep where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_RePrefixState (x : RePrefixState) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 => "struct(RePrefixState{" ++ String.intercalate ", " [("best_end: " ++ (KayoCanon.kCanon a4)), ("idx: " ++ (KayoCanon.kCanon a3)), ("prev_non_ascii: " ++ (KayoCanon.kCanon a1)), ("prev_w: " ++ (KayoCanon.kCanon a2)), ("rs: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon RePrefixState := ⟨__kayo_canon_RePrefixState⟩
+instance : Repr RePrefixState where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_RePrefixRes (x : RePrefixRes) : String :=
+  match x with
+  | .More a0 => "ctor(RePrefixRes::More(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Done a0 => "ctor(RePrefixRes::Done(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon RePrefixRes := ⟨__kayo_canon_RePrefixRes⟩
+instance : Repr RePrefixRes where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_ReStepState (x : ReStepState) : String :=
   match x with
   | .mk a0 a1 a2 a3 => "struct(ReStepState{" ++ String.intercalate ", " [("idx: " ++ (KayoCanon.kCanon a3)), ("prev_non_ascii: " ++ (KayoCanon.kCanon a1)), ("prev_w: " ++ (KayoCanon.kCanon a2)), ("rs: " ++ (KayoCanon.kCanon a0))] ++ "})"

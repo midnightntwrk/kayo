@@ -64,7 +64,7 @@ fn native_coverage_full_corpora() {
         .stack_size(128 * 1024 * 1024)
         .spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
-            parity(&root.join("kayo-regex"), 32, true);
+            parity(&root.join("kayo-regex"), 33, true);
             parity(&root.join("kayo-lang-ir"), 122, true);
             parity(&root.join("kayo-lang"), 892, true);
         })

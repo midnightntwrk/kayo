@@ -5,6 +5,7 @@ public import Spec.CheckCanon
 public import Spec.Types
 public import Spec.Ast
 public import Spec.EvalBase
+public import Spec.KayoRegexRegex
 public import Spec.Helpers
 
 public section

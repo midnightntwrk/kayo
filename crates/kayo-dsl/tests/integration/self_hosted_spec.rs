@@ -1015,8 +1015,8 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
     files.sort();
     assert_eq!(
         files.len(),
-        32,
-        "expected full kayo-regex corpus (32 .rxcase files), found {}",
+        33,
+        "expected full kayo-regex corpus (33 .rxcase files), found {}",
         files.len()
     );
 
@@ -1077,16 +1077,87 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
         let mut expected_bits = String::new();
         let mut first_err: Option<String> = None;
         for stmt in stmts {
-            let Val::Ctor(_, _, args) = stmt else {
-                panic!("{name}: expected RegexStmt::Check");
+            let Val::Ctor(_, variant, args) = stmt else {
+                panic!("{name}: expected RegexStmt variant");
             };
             let (Some(Val::Str(pat_lit)), Some(Val::Str(tok_lit))) = (args.first(), args.get(1))
             else {
-                panic!("{name}: expected two string literals in Check");
+                panic!("{name}: expected two string literals in RegexStmt::{variant}");
             };
             let pat = unescape_lit(pat_lit);
             let tok = unescape_lit(tok_lit);
             total_checks += 1;
+
+            if variant == "Prefix" {
+                let (rx_out, _, _) = eval_fn_with_coverage(
+                    &regex_core,
+                    "re_longest_prefix",
+                    vec![Val::Str(pat.clone()), Val::Str(tok.clone())],
+                    &BTreeMap::new(),
+                );
+                let rx_res: Result<u64, String> = match rx_out {
+                    EvalOutcome::Finished(Val::Ok(v)) => match *v {
+                        Val::Int(_, n) => Ok(n.try_into().expect("non-negative prefix len")),
+                        other => panic!("{name}: unexpected kayo-regex prefix Ok({other:?})"),
+                    },
+                    EvalOutcome::Finished(Val::Err(e)) => match *e {
+                        Val::Str(s) => Err(s),
+                        other => panic!("{name}: unexpected kayo-regex prefix Err({other:?})"),
+                    },
+                    other => panic!("{name}: unexpected kayo-regex prefix outcome {other:?}"),
+                };
+                let rust_res: Result<u64, String> =
+                    match kayo_lang_eval::lang::grammar_lr::compile_token_dfa(&pat) {
+                        Ok(dfa) => Ok(dfa.longest_prefix(&tok).unwrap_or(0) as u64),
+                        Err(_) => Err("invalid-regex".to_owned()),
+                    };
+                let (lang_compiled, _, _) = eval_fn_with_coverage(
+                    &lang_core,
+                    "re_compile",
+                    vec![Val::Str(pat.clone())],
+                    &BTreeMap::new(),
+                );
+                let lang_res: Result<u64, String> = match lang_compiled {
+                    EvalOutcome::Finished(Val::None) => Err("invalid-regex".to_owned()),
+                    EvalOutcome::Finished(compiled @ Val::Some(_)) => {
+                        let (m, _, _) = eval_fn_with_coverage(
+                            &lang_core,
+                            "re_longest_prefix_at",
+                            vec![
+                                compiled,
+                                Val::Str(tok.clone()),
+                                Val::Int(kayo_dsl::lang::core_ir::IntWidth::U64, 0),
+                                Val::Int(kayo_dsl::lang::core_ir::IntWidth::U64, tok.len() as i128),
+                            ],
+                            &BTreeMap::new(),
+                        );
+                        match m {
+                            EvalOutcome::Finished(Val::Int(_, n)) => {
+                                Ok(n.try_into().expect("non-negative lang prefix len"))
+                            }
+                            other => panic!("{name}: unexpected kayo-lang prefix {other:?}"),
+                        }
+                    }
+                    other => panic!("{name}: unexpected kayo-lang re_compile {other:?}"),
+                };
+                assert_eq!(
+                    rx_res, rust_res,
+                    "{name}: kayo-regex vs Rust longest_prefix mismatch on pat={pat:?} src={tok:?}"
+                );
+                assert_eq!(
+                    lang_res, rust_res,
+                    "{name}: kayo-lang vs Rust longest_prefix mismatch on pat={pat:?} src={tok:?}"
+                );
+                match &rust_res {
+                    Ok(n) => {
+                        use std::fmt::Write as _;
+                        let _ = write!(expected_bits, "{n};");
+                    }
+                    Err(code) if first_err.is_none() => first_err = Some(code.clone()),
+                    Err(_) => {}
+                }
+                continue;
+            }
 
             // 1. Standalone `semantics/kayo-regex` (`re_parse_and_match`)
             let (rx_out, _, _) = eval_fn_with_coverage(

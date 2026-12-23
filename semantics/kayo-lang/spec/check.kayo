@@ -65,7 +65,8 @@ import ast::{
     KUsingGroup,
     KVariantDecl
 };
-import eval_base::{is_ident_str, re_is_valid_token_regex};
+import eval_base::{is_ident_str};
+import kayo_regex::regex::{re_is_valid_token_regex};
 import helpers::{
     KWidth,
     bit_binder_width,

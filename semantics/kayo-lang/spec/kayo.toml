@@ -2,3 +2,6 @@
 name = "kayo-lang-spec"
 version = "0.1.0"
 entry = "main.kayo"
+
+[dependencies]
+kayo-regex = { path = "../../kayo-regex" }

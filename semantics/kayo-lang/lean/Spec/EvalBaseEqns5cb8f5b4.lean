@@ -142,48 +142,92 @@ theorem vals_eq_request_run (__k : Nat) (a : KVal) (b : KVal) :
   cases __kayo_fn_vals_eq_fuel __k a b <;> rfl
 
 
-theorem re_prefix_drive_zero (has_wb : Bool) (s : String) (start : UInt64) (len : UInt64) (st : RePrefixState) (steps : UInt64) :
-    __kayo_fn_re_prefix_drive_fuel 0 has_wb s start len st steps = .timeout := rfl
+theorem coerce_val_list_zero (ts : (List KType)) (vs : (List KVal)) :
+    __kayo_fn_coerce_val_list_fuel 0 ts vs = .timeout := rfl
 
-theorem re_prefix_drive_raw_succ (__k : Nat) (has_wb : Bool) (s : String) (start : UInt64) (len : UInt64) (st : RePrefixState) (steps : UInt64) :
-    runFuel kayo_re_prefix_drive_step (__k + 1) (.call_re_prefix_drive has_wb s start len st steps) =
-      tagOutcome kayo_re_prefix_driveOut.ret_re_prefix_drive (KayoProg.run (__kayo_body_re_prefix_drive has_wb s start len st steps) (runFuel kayo_re_prefix_drive_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_re_prefix_drive has_wb s start len st steps) (runFuel kayo_re_prefix_drive_step __k) kayo_re_prefix_driveOut.ret_re_prefix_drive
+theorem coerce_val_list_raw_succ (__k : Nat) (ts : (List KType)) (vs : (List KVal)) :
+    runFuel kayo_coerce_val_list_step (__k + 1) (.call_coerce_val_list ts vs) =
+      tagOutcome kayo_coerce_val_listOut.ret_coerce_val_list (KayoProg.run (__kayo_body_coerce_val_list ts vs) (runFuel kayo_coerce_val_list_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_coerce_val_list ts vs) (runFuel kayo_coerce_val_list_step __k) kayo_coerce_val_listOut.ret_coerce_val_list
 
-theorem re_prefix_drive_succ (__k : Nat) (has_wb : Bool) (s : String) (start : UInt64) (len : UInt64) (st : RePrefixState) (steps : UInt64) :
-    __kayo_fn_re_prefix_drive_fuel (__k + 1) has_wb s start len st steps = KayoProg.run (__kayo_body_re_prefix_drive has_wb s start len st steps) (runFuel kayo_re_prefix_drive_step __k) := by
-  unfold __kayo_fn_re_prefix_drive_fuel
-  rw [re_prefix_drive_raw_succ]
-  cases KayoProg.run (__kayo_body_re_prefix_drive has_wb s start len st steps) (runFuel kayo_re_prefix_drive_step __k) <;> rfl
+theorem coerce_val_list_succ (__k : Nat) (ts : (List KType)) (vs : (List KVal)) :
+    __kayo_fn_coerce_val_list_fuel (__k + 1) ts vs = KayoProg.run (__kayo_body_coerce_val_list ts vs) (runFuel kayo_coerce_val_list_step __k) := by
+  unfold __kayo_fn_coerce_val_list_fuel
+  rw [coerce_val_list_raw_succ]
+  cases KayoProg.run (__kayo_body_coerce_val_list ts vs) (runFuel kayo_coerce_val_list_step __k) <;> rfl
 
-theorem re_prefix_drive_dispatch (__k : Nat) (has_wb : Bool) (s : String) (start : UInt64) (len : UInt64) (st : RePrefixState) (steps : UInt64) :
-    runFuel kayo_re_prefix_drive_step __k (.call_re_prefix_drive has_wb s start len st steps) = tagOutcome kayo_re_prefix_driveOut.ret_re_prefix_drive (__kayo_fn_re_prefix_drive_fuel __k has_wb s start len st steps) := by
+theorem coerce_val_list_dispatch (__k : Nat) (ts : (List KType)) (vs : (List KVal)) :
+    runFuel kayo_coerce_val_list_step __k (.call_coerce_val_list ts vs) = tagOutcome kayo_coerce_val_listOut.ret_coerce_val_list (__kayo_fn_coerce_val_list_fuel __k ts vs) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [re_prefix_drive_raw_succ, re_prefix_drive_succ]
+  | succ k => rw [coerce_val_list_raw_succ, coerce_val_list_succ]
 
-theorem re_prefix_drive_return_tag (__k : Nat) (has_wb : Bool) (s : String) (start : UInt64) (len : UInt64) (st : RePrefixState) (steps : UInt64) (__out : kayo_re_prefix_driveOut)
-    (__h : runFuel kayo_re_prefix_drive_step __k (.call_re_prefix_drive has_wb s start len st steps) = .ok __out) :
-    ∃ __v : RePrefixRes, __out = .ret_re_prefix_drive __v ∧ __kayo_fn_re_prefix_drive_fuel __k has_wb s start len st steps = .ok __v := by
-  rw [re_prefix_drive_dispatch] at __h
-  cases __r : __kayo_fn_re_prefix_drive_fuel __k has_wb s start len st steps <;> rw [__r] at __h <;> cases __h
+theorem coerce_val_list_return_tag (__k : Nat) (ts : (List KType)) (vs : (List KVal)) (__out : kayo_coerce_val_listOut)
+    (__h : runFuel kayo_coerce_val_list_step __k (.call_coerce_val_list ts vs) = .ok __out) :
+    ∃ __v : (List KVal), __out = .ret_coerce_val_list __v ∧ __kayo_fn_coerce_val_list_fuel __k ts vs = .ok __v := by
+  rw [coerce_val_list_dispatch] at __h
+  cases __r : __kayo_fn_coerce_val_list_fuel __k ts vs <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem re_prefix_drive_request_eval {ε : Type} (__k : Nat) (has_wb : Bool) (s : String) (start : UInt64) (len : UInt64) (st : RePrefixState) (steps : UInt64) :
-    KayoProg.eval (__kayo_req_re_prefix_drive (ε := ε) has_wb s start len st steps) (runFuel kayo_re_prefix_drive_step __k) =
-      match __kayo_fn_re_prefix_drive_fuel __k has_wb s start len st steps with
+theorem coerce_val_list_request_eval {ε : Type} (__k : Nat) (ts : (List KType)) (vs : (List KVal)) :
+    KayoProg.eval (__kayo_req_coerce_val_list (ε := ε) ts vs) (runFuel kayo_coerce_val_list_step __k) =
+      match __kayo_fn_coerce_val_list_fuel __k ts vs with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_re_prefix_drive KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, re_prefix_drive_dispatch]
-  cases __kayo_fn_re_prefix_drive_fuel __k has_wb s start len st steps <;> rfl
+  unfold __kayo_req_coerce_val_list KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, coerce_val_list_dispatch]
+  cases __kayo_fn_coerce_val_list_fuel __k ts vs <;> rfl
 
-theorem re_prefix_drive_request_run (__k : Nat) (has_wb : Bool) (s : String) (start : UInt64) (len : UInt64) (st : RePrefixState) (steps : UInt64) :
-    KayoProg.run (__kayo_req_re_prefix_drive (ε := Empty) has_wb s start len st steps) (runFuel kayo_re_prefix_drive_step __k) = __kayo_fn_re_prefix_drive_fuel __k has_wb s start len st steps := by
+theorem coerce_val_list_request_run (__k : Nat) (ts : (List KType)) (vs : (List KVal)) :
+    KayoProg.run (__kayo_req_coerce_val_list (ε := Empty) ts vs) (runFuel kayo_coerce_val_list_step __k) = __kayo_fn_coerce_val_list_fuel __k ts vs := by
   unfold KayoProg.run
-  rw [re_prefix_drive_request_eval]
-  cases __kayo_fn_re_prefix_drive_fuel __k has_wb s start len st steps <;> rfl
+  rw [coerce_val_list_request_eval]
+  cases __kayo_fn_coerce_val_list_fuel __k ts vs <;> rfl
+
+
+theorem coerce_val_type_zero (ty : KType) (v : KVal) :
+    __kayo_fn_coerce_val_type_fuel 0 ty v = .timeout := rfl
+
+theorem coerce_val_type_raw_succ (__k : Nat) (ty : KType) (v : KVal) :
+    runFuel kayo_coerce_val_list_step (__k + 1) (.call_coerce_val_type ty v) =
+      tagOutcome kayo_coerce_val_listOut.ret_coerce_val_type (KayoProg.run (__kayo_body_coerce_val_type ty v) (runFuel kayo_coerce_val_list_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_coerce_val_type ty v) (runFuel kayo_coerce_val_list_step __k) kayo_coerce_val_listOut.ret_coerce_val_type
+
+theorem coerce_val_type_succ (__k : Nat) (ty : KType) (v : KVal) :
+    __kayo_fn_coerce_val_type_fuel (__k + 1) ty v = KayoProg.run (__kayo_body_coerce_val_type ty v) (runFuel kayo_coerce_val_list_step __k) := by
+  unfold __kayo_fn_coerce_val_type_fuel
+  rw [coerce_val_type_raw_succ]
+  cases KayoProg.run (__kayo_body_coerce_val_type ty v) (runFuel kayo_coerce_val_list_step __k) <;> rfl
+
+theorem coerce_val_type_dispatch (__k : Nat) (ty : KType) (v : KVal) :
+    runFuel kayo_coerce_val_list_step __k (.call_coerce_val_type ty v) = tagOutcome kayo_coerce_val_listOut.ret_coerce_val_type (__kayo_fn_coerce_val_type_fuel __k ty v) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [coerce_val_type_raw_succ, coerce_val_type_succ]
+
+theorem coerce_val_type_return_tag (__k : Nat) (ty : KType) (v : KVal) (__out : kayo_coerce_val_listOut)
+    (__h : runFuel kayo_coerce_val_list_step __k (.call_coerce_val_type ty v) = .ok __out) :
+    ∃ __v : KVal, __out = .ret_coerce_val_type __v ∧ __kayo_fn_coerce_val_type_fuel __k ty v = .ok __v := by
+  rw [coerce_val_type_dispatch] at __h
+  cases __r : __kayo_fn_coerce_val_type_fuel __k ty v <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem coerce_val_type_request_eval {ε : Type} (__k : Nat) (ty : KType) (v : KVal) :
+    KayoProg.eval (__kayo_req_coerce_val_type (ε := ε) ty v) (runFuel kayo_coerce_val_list_step __k) =
+      match __kayo_fn_coerce_val_type_fuel __k ty v with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_coerce_val_type KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, coerce_val_type_dispatch]
+  cases __kayo_fn_coerce_val_type_fuel __k ty v <;> rfl
+
+theorem coerce_val_type_request_run (__k : Nat) (ty : KType) (v : KVal) :
+    KayoProg.run (__kayo_req_coerce_val_type (ε := Empty) ty v) (runFuel kayo_coerce_val_list_step __k) = __kayo_fn_coerce_val_type_fuel __k ty v := by
+  unfold KayoProg.run
+  rw [coerce_val_type_request_eval]
+  cases __kayo_fn_coerce_val_type_fuel __k ty v <;> rfl
 
 
 end KayoSpec

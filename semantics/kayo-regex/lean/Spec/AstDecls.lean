@@ -29,6 +29,7 @@ inductive Re where
   | Rep : Re → UInt64 → (Option UInt64) → Re
 inductive RegexStmt where
   | Check : String → String → RegexStmt
+  | Prefix : String → String → RegexStmt
 inductive RegexDoc where
   | Doc : (List RegexStmt) → RegexDoc
 

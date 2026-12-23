@@ -1,4 +1,4 @@
-import ast::{Re};
+pub import ast::{Re};
 
 pub fn re_mk_seq(a: Re, b: Re) -> Re {
     match a {
@@ -1306,10 +1306,113 @@ partial fn re_step_drive(has_wb: Bool, s: Str, len: U64, st: ReStepState, steps:
     }
 }
 
-pub fn re_parse_and_match(pat: Str, tok: Str) -> Result<Bool, Str> {
+struct RePrefixState {
+    rs: List<Re>,
+    prev_non_ascii: Bool,
+    prev_w: Bool,
+    idx: U64,
+    best_end: U64,
+}
+
+enum RePrefixRes {
+    More(RePrefixState),
+    Done(U64),
+}
+
+fn re_prefix_step_one(has_wb: Bool, s: Str, start: U64, len: U64, st: RePrefixState) -> RePrefixRes {
+    match st.rs {
+        [] => RePrefixRes::Done(st.best_end),
+        _ => {
+            let best1 = if st.idx > start && re_any_nullable_at(st.rs, false, true, st.prev_non_ascii, false, st.prev_w, false) {
+                st.idx
+            } else {
+                st.best_end
+            };
+            if st.idx >= len {
+                RePrefixRes::Done(best1)
+            } else {
+                match Str::byte_at(s, st.idx) {
+                    Option::Some(b) => if has_wb && b >= 128 {
+                        RePrefixRes::Done(best1)
+                    } else {
+                        let rs2 = re_deriv_set(st.rs, st.idx == start, st.prev_non_ascii, st.prev_w, b, []);
+                        match rs2 {
+                            [] => RePrefixRes::Done(best1),
+                            _ => RePrefixRes::More(new RePrefixState {
+                                rs: rs2,
+                                prev_non_ascii: b >= 128,
+                                prev_w: re_is_word_byte(b),
+                                idx: st.idx + 1,
+                                best_end: best1,
+                            }),
+                        }
+                    },
+                    Option::None => RePrefixRes::Done(best1),
+                }
+            }
+        },
+    }
+}
+
+partial fn re_prefix_drive(has_wb: Bool, s: Str, start: U64, len: U64, st: RePrefixState, steps: U64) -> RePrefixRes {
+    if steps <= 1 {
+        re_prefix_step_one(has_wb, s, start, len, st)
+    } else {
+        let half = steps / 2;
+        match re_prefix_drive(has_wb, s, start, len, st, half) {
+            RePrefixRes::More(st2) => re_prefix_drive(has_wb, s, start, len, st2, steps - half),
+            RePrefixRes::Done(res) => RePrefixRes::Done(res),
+        }
+    }
+}
+
+pub fn re_compile(pat: Str) -> Option<(Re, Bool)> {
     match re_parse(pat) {
+        Option::Some(r) => Option::Some((r, re_has_word_boundary(r))),
+        Option::None => Option::None,
+    }
+}
+
+pub fn re_longest_prefix_at(compiled: Option<(Re, Bool)>, s: Str, start: U64, len: U64) -> U64 {
+    match compiled {
+        Option::Some((r, has_wb)) => {
+            let init = new RePrefixState {
+                rs: [r],
+                prev_non_ascii: false,
+                prev_w: false,
+                idx: start,
+                best_end: start,
+            };
+            let end_pos = match re_prefix_step_one(has_wb, s, start, len, init) {
+                RePrefixRes::Done(e) => e,
+                RePrefixRes::More(st1) => match re_prefix_step_one(has_wb, s, start, len, st1) {
+                    RePrefixRes::Done(e) => e,
+                    RePrefixRes::More(st2) => match re_prefix_drive(has_wb, s, start, len, st2, len - start) {
+                        RePrefixRes::Done(e) => e,
+                        RePrefixRes::More(st3) => st3.best_end,
+                    },
+                },
+            };
+            if end_pos > start {
+                end_pos - start
+            } else {
+                0
+            }
+        },
+        Option::None => 0,
+    }
+}
+
+pub fn re_longest_prefix(pat: Str, s: Str) -> Result<U64, Str> {
+    match re_compile(pat) {
         Option::None => Result::Err("invalid-regex"),
-        Option::Some(r) => {
+        Option::Some(c) => Result::Ok(re_longest_prefix_at(Option::Some(c), s, 0, Str::len(s))),
+    }
+}
+
+pub fn re_matches_compiled(compiled: Option<(Re, Bool)>, tok: Str) -> Bool {
+    match compiled {
+        Option::Some((r, has_wb)) => {
             let len = Str::len(tok);
             let init = new ReStepState {
                 rs: [r],
@@ -1317,17 +1420,22 @@ pub fn re_parse_and_match(pat: Str, tok: Str) -> Result<Bool, Str> {
                 prev_w: false,
                 idx: 0,
             };
-            match re_step_drive(re_has_word_boundary(r), tok, len, init, len + 1) {
-                ReStepRes::Done(b) => Result::Ok(b),
-                ReStepRes::More(_) => Result::Ok(false),
+            match re_step_drive(has_wb, tok, len, init, len + 1) {
+                ReStepRes::Done(b) => b,
+                ReStepRes::More(_) => false,
             }
         },
+        Option::None => false,
+    }
+}
+
+pub fn re_parse_and_match(pat: Str, tok: Str) -> Result<Bool, Str> {
+    match re_compile(pat) {
+        Option::None => Result::Err("invalid-regex"),
+        Option::Some(c) => Result::Ok(re_matches_compiled(Option::Some(c), tok)),
     }
 }
 
 pub fn re_matches_exact(pat: Str, tok: Str) -> Bool {
-    match re_parse_and_match(pat, tok) {
-        Result::Ok(b) => b,
-        Result::Err(_) => false,
-    }
+    re_matches_compiled(re_compile(pat), tok)
 }

@@ -165,3 +165,19 @@ misunderstanding = "Default `.` (without `(?s)`) excludes carriage return (`\\r`
 file = "regex.kayo"
 find = "re_mk_alt(Re::Class(false, [(0, 9), (11, 127)]), re_utf8_multibyte())"
 replace = "re_mk_alt(Re::Class(false, [(0, 9), (11, 12), (14, 127)]), re_utf8_multibyte())"
+
+[[mutation]]
+id = "longest-prefix-stops-at-first-match"
+misunderstanding = "`re_longest_prefix_at` stops after the two-byte fast path instead of driving to maximal munch"
+[[mutation.edit]]
+file = "regex.kayo"
+find = "RePrefixRes::More(st2) => match re_prefix_drive(has_wb, s, start, len, st2, len - start) {"
+replace = "RePrefixRes::More(st2) => match RePrefixRes::Done(st2.best_end) {"
+
+[[mutation]]
+id = "longest-prefix-no-non-ascii-wb-quit"
+misunderstanding = "`re_longest_prefix_at` ignores non-ASCII quit bytes on `\\b`/`\\B` patterns"
+[[mutation.edit]]
+file = "regex.kayo"
+find = "Option::Some(b) => if has_wb && b >= 128 {\n                        RePrefixRes::Done(best1)"
+replace = "Option::Some(b) => if false && has_wb && b >= 128 {\n                        RePrefixRes::Done(best1)"

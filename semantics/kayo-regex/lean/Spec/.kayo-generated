@@ -9,6 +9,7 @@ Spec/RegexCmp.lean
 Spec/RegexDecls.lean
 Spec/RegexEqns.lean
 Spec/RegexEqns5cc49c50.lean
+Spec/RegexEqns87806973.lean
 Spec/RegexEqnsaf485cbc.lean
 Spec/Syntax.lean
 Spec/Types.lean

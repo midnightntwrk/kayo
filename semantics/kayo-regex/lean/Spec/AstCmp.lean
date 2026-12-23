@@ -52,9 +52,13 @@ end
 instance : KayoCmp Re := ⟨__kayo_cmp_Re⟩
 instance : BEq Re := ⟨fun x y => __kayo_cmp_Re x y == .eq⟩
 instance : KayoKeyOrd Re := ⟨fun x y => __kayo_cmp_Re x y == .lt⟩
+def __kayo_tag_RegexStmt : RegexStmt → Nat
+  | .Check _ _ => 0
+  | .Prefix _ _ => 1
 def __kayo_cmp_RegexStmt (x y : RegexStmt) : Ordering :=
   match x with
-  | .Check a0 a1 => match y with | .Check b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+  | .Check a0 a1 => match y with | .Check b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 0 (__kayo_tag_RegexStmt y)
+  | .Prefix a0 a1 => match y with | .Prefix b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_RegexStmt y)
 instance : KayoCmp RegexStmt := ⟨__kayo_cmp_RegexStmt⟩
 instance : BEq RegexStmt := ⟨fun x y => __kayo_cmp_RegexStmt x y == .eq⟩
 instance : KayoKeyOrd RegexStmt := ⟨fun x y => __kayo_cmp_RegexStmt x y == .lt⟩

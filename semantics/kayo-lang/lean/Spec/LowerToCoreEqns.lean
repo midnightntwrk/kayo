@@ -3,6 +3,7 @@ public import Spec.LowerToCore
 public import Spec.CheckEqns
 public import Spec.EvalBaseEqns
 public import Spec.HelpersEqns
+public import Spec.KayoRegexRegexEqns
 public import Spec.LowerToCoreEqns19eed4b1
 public import Spec.LowerToCoreEqns02a9685f
 public import Spec.LowerToCoreEqns746460bc
