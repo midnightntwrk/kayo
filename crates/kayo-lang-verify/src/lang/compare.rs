@@ -1975,8 +1975,11 @@ fn eval_core_native_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
-    let program = match super::backend::native::native_program(core) {
-        Ok(program) => program,
+    let emitted = NativeBackend
+        .emit(core)
+        .and_then(|output| Ok((output, super::backend::native::native_program(core)?)));
+    let (output, program) = match emitted {
+        Ok(emitted) => emitted,
         Err(e) => {
             return CanonicalOutcome::Error {
                 message: format!("NativeBackend::emit failed: {e}"),
@@ -1984,14 +1987,6 @@ fn eval_core_native_with_hooks(
         }
     };
     let core = program.as_ref();
-    let output = match NativeBackend.emit(core) {
-        Ok(o) => o,
-        Err(e) => {
-            return CanonicalOutcome::Error {
-                message: format!("NativeBackend::emit failed: {e}"),
-            };
-        }
-    };
     let Some(lib_rs) = output.files.iter().find(|f| f.path == "src/lib.rs") else {
         return CanonicalOutcome::Error {
             message: "NativeBackend omitted src/lib.rs".to_owned(),

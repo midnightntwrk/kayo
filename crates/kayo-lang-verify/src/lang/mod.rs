@@ -236,7 +236,7 @@ pub fn build_spec_component_bytes(
     let target_core = core.with_tests(tests)?;
 
     let pkg_slug = component_package_slug(package_name)?;
-    let crate_out = backend::native::emit_component_crate(&target_core, Some(&pkg_slug));
+    let crate_out = backend::native::emit_component_crate(&target_core, Some(&pkg_slug))?;
 
     let build_root = kayo_cas_core::fs::CacheRoot::user_default().ok_or_else(|| {
         LangError::Backend {

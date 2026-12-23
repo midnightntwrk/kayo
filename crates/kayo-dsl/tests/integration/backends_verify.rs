@@ -1,6 +1,7 @@
 //! End-to-end verification of all 4 sibling backends (`A2` `SymbolicLayer`, `A3` `NativeLayer`,
 //! `A4` `LeanLayer`, `A5` `ToolingLayer`) across the entire valid `kayo-lang` corpus!
 
+use kayo_dsl::lang::backend::BackendOutput;
 use kayo_dsl::lang::compare::canonicalize_val;
 use kayo_dsl::lang::core_eval::EvalOutcome;
 use kayo_dsl::lang::compile_spec;
@@ -84,7 +85,30 @@ fn all_valid_specs_compile_across_all_4_backends() {
             .find(|f| f.path == "src/lib.rs")
             .expect("src/lib.rs");
         assert!(lib_rs.contents.contains("#![no_std]"));
-        assert!(lib_rs.contents.contains(&compiled.core.semantic_digest));
+        assert!(
+            lib_rs.contents.contains(&format!(
+                "pub const SEMANTIC_DIGEST: &str = \"{}\";",
+                compiled.core.semantic_digest
+            )),
+            "{name}: src/lib.rs must identify the source program"
+        );
+        let manifest_identity = |output: &BackendOutput| {
+            let manifest = output
+                .files
+                .iter()
+                .find(|f| f.path == "manifest.json")
+                .expect("manifest.json");
+            let manifest: serde_json::Value =
+                serde_json::from_str(&manifest.contents).expect("manifest JSON");
+            (
+                manifest["semantic_digest"].clone(),
+                manifest["def_digests"].clone(),
+            )
+        };
+        let identity = manifest_identity(&compiled.symbolic);
+        assert_eq!(identity.0, compiled.core.semantic_digest.as_str(), "{name}");
+        assert_eq!(manifest_identity(&compiled.native), identity, "{name}: native");
+        assert_eq!(manifest_identity(&compiled.lean), identity, "{name}: lean");
         let native_cargo = compiled
             .native
             .files

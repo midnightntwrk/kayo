@@ -91,7 +91,8 @@ pub fn native_batch(
 
 impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
-        let program = native_program(core)?;
+        let source = core;
+        let program = native_program(source)?;
         let core = program.as_ref();
         crate::lang::backend::check_tier_a_explicit_grammars(core, "native", "NativeBackend")?;
         check_native_idents(core).map_err(|detail| LangError::Backend {
@@ -105,8 +106,8 @@ impl Backend for NativeBackend {
         let cargo_toml = format!(
             "[package]\nname = \"kayo-spec-native\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"rlib\"]\n\n[workspace]\n\n[dependencies]\nkayo-native-rt = {{ path = {rt_path:?} }}\n",
         );
-        let lib_rs = emit_lib_rs(core);
-        let manifest = emit_native_manifest_json(core)?;
+        let lib_rs = emit_lib_rs(core, &source.semantic_digest);
+        let manifest = emit_native_manifest_json(source)?;
         Ok(BackendOutput {
             files: vec![
                 EmittedFile {
@@ -158,8 +159,16 @@ fn emit_native_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
 /// and importing every `extern hook` WIT interface declared by `core`.
 ///
 /// Build for `wasm32-unknown-unknown --release` and wrap with `kayo_hooks::componentize_core_module`.
-#[must_use]
-pub fn emit_component_crate(core: &CoreProgram, package_name: Option<&str>) -> BackendOutput {
+///
+/// # Errors
+/// Returns the errors of [`native_program`].
+pub fn emit_component_crate(
+    core: &CoreProgram,
+    package_name: Option<&str>,
+) -> Result<BackendOutput, LangError> {
+    let digest = &core.semantic_digest;
+    let program = native_program(core)?;
+    let core = program.as_ref();
     let pkg_slug = package_name
         .map(kayo_hooks::to_wit_kebab)
         .filter(|s| !s.is_empty())
@@ -167,7 +176,7 @@ pub fn emit_component_crate(core: &CoreProgram, package_name: Option<&str>) -> B
     let pkg_snake = pkg_slug.replace('-', "_");
 
     let wit = crate::lang::backend::tooling::emit_spec_component_wit(core, Some(&pkg_slug));
-    let raw_spec = emit_lib_rs(core);
+    let raw_spec = emit_lib_rs(core, digest);
     let spec_rs = raw_spec
         .strip_prefix("#![no_std]\n")
         .unwrap_or(&raw_spec)
@@ -216,7 +225,7 @@ pub fn emit_component_crate(core: &CoreProgram, package_name: Option<&str>) -> B
         emit_wit_hook_bridge(&mut lib_rs, core, &pkg_snake);
     }
 
-    BackendOutput {
+    Ok(BackendOutput {
         files: vec![
             EmittedFile {
                 path: "Cargo.toml".to_owned(),
@@ -235,7 +244,7 @@ pub fn emit_component_crate(core: &CoreProgram, package_name: Option<&str>) -> B
                 contents: lib_rs,
             },
         ],
-    }
+    })
 }
 
 fn emit_wit_hook_bridge(out: &mut String, core: &CoreProgram, pkg_snake: &str) {
@@ -369,8 +378,14 @@ pub(crate) fn pass_owned_args(types: &TypeCtx, name: &str, args: &mut [String]) 
     }
 }
 
-fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx, visibility: &str) {
-    emit_prelude(out, &core.semantic_digest, !core.consts.is_empty());
+fn emit_lib_rs_world1(
+    out: &mut String,
+    core: &CoreProgram,
+    digest: &str,
+    ctx: &TypeCtx,
+    visibility: &str,
+) {
+    emit_prelude(out, digest, !core.consts.is_empty());
 
     if ctx.alternatives.is_some() {
         out.push_str("extern crate std;
@@ -453,7 +468,7 @@ pub(crate) fn emit_coverage_lib(core: &CoreProgram) -> (String, coverage::Slots)
     let mut ctx = native_types(core);
     ctx.coverage = Some(coverage::Slots::new(core));
     let mut out = String::new();
-    emit_lib_rs_world1(&mut out, core, &ctx, "pub ");
+    emit_lib_rs_world1(&mut out, core, &core.semantic_digest, &ctx, "pub ");
     export_constants(&mut out, core);
     (out, ctx.coverage.expect("instrumented context"))
 }
@@ -461,13 +476,13 @@ pub(crate) fn emit_coverage_lib(core: &CoreProgram) -> (String, coverage::Slots)
 pub(crate) fn emit_runner_lib(core: &CoreProgram) -> String {
     let ctx = native_types(core);
     let mut out = String::new();
-    emit_lib_rs_world1(&mut out, core, &ctx, "pub ");
+    emit_lib_rs_world1(&mut out, core, &core.semantic_digest, &ctx, "pub ");
     export_constants(&mut out, core);
     out
 }
 
-fn emit_with_observers(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
-    emit_lib_rs_world1(out, core, ctx, "");
+fn emit_with_observers(out: &mut String, core: &CoreProgram, digest: &str, ctx: &TypeCtx) {
+    emit_lib_rs_world1(out, core, digest, ctx, "");
     for q in &core.queries {
         emit_query(out, q, ctx);
     }
@@ -476,10 +491,10 @@ fn emit_with_observers(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
     }
 }
 
-fn emit_lib_rs(core: &CoreProgram) -> String {
+fn emit_lib_rs(core: &CoreProgram, digest: &str) -> String {
     let ctx = native_types(core);
     let mut out = String::with_capacity(8192);
-    emit_with_observers(&mut out, core, &ctx);
+    emit_with_observers(&mut out, core, digest, &ctx);
     emit_test_main(&mut out, core, &ctx);
     export_constants(&mut out, core);
     out
@@ -505,7 +520,7 @@ pub fn emit_batch_native_lib_with_limits(
 ) -> String {
     let ctx = native_types(core);
     let mut out = String::with_capacity(16_384);
-    emit_with_observers(&mut out, core, &ctx);
+    emit_with_observers(&mut out, core, &core.semantic_digest, &ctx);
     for (idx, &(test, limits)) in tests.iter().enumerate() {
         emit_single_test_body(&mut out, &format!("__kayo_vec_{idx}"), test, core, &ctx, limits);
     }
@@ -2529,7 +2544,8 @@ mod tests {
     }
 
     fn lib(src: &str) -> String {
-        emit_lib_rs(&crate::lang::elaborate_spec(src).expect("valid spec"))
+        let core = crate::lang::elaborate_spec(src).expect("valid spec");
+        emit_lib_rs(&core, &core.semantic_digest)
     }
 
     fn signature<'a>(out: &'a str, inner_fn: &str) -> &'a str {

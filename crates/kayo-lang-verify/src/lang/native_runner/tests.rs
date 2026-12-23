@@ -944,6 +944,9 @@ fn native_runs_const_nat_generic_machine_instances_like_core_eval() {
     let err = crate::lang::backend::Backend::emit(&crate::lang::backend::native::NativeBackend, &template)
         .expect_err("an uninstantiated template is refused");
     assert!(err.to_string().contains("no closed instance"), "{err}");
+    let err = crate::lang::backend::native::emit_component_crate(&template, None)
+        .expect_err("a component refuses the same template");
+    assert!(err.to_string().contains("no closed instance"), "{err}");
     let tests: Vec<_> = template.tests.iter().collect();
     let native =
         evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &template, &tests, &BTreeMap::new());
@@ -951,6 +954,57 @@ fn native_runs_const_nat_generic_machine_instances_like_core_eval() {
         matches!(&native[0], CanonicalOutcome::Error { message } if message.contains("no closed instance")),
         "{native:?}"
     );
+}
+
+#[test]
+fn native_artifacts_identify_the_source_of_a_generic_machine_program() {
+    use crate::lang::backend::native::{NativeBackend, emit_component_crate, native_program};
+    use crate::lang::backend::{Backend as _, BackendOutput};
+
+    let observed = format!("{LANES}query seen(a: Lanes<8>) -> U8 {{ 0 }}\n");
+    let plain = elaborate_spec(LANES).expect("generic machine");
+    let observed = elaborate_spec(&observed).expect("query over a further instance");
+    assert_eq!(plain.semantic_digest, observed.semantic_digest);
+    assert_ne!(
+        native_program(&plain).expect("instances").semantic_digest,
+        native_program(&observed).expect("instances").semantic_digest,
+        "a World-2 query selects a further instance"
+    );
+
+    let declared = format!(
+        "pub const SEMANTIC_DIGEST: &str = \"{}\";",
+        plain.semantic_digest
+    );
+    let library = |core| NativeBackend.emit(core).expect("native emit");
+    let component = |core| emit_component_crate(core, None).expect("component emit");
+    let emitted = |output: BackendOutput, path: &str| {
+        let file = output.files.into_iter().find(|f| f.path == path);
+        file.expect(path).contents
+    };
+    for lib in [
+        emitted(library(&observed), "src/lib.rs"),
+        emitted(component(&observed), "src/spec.rs"),
+    ] {
+        assert!(lib.contains(&declared));
+    }
+    for lib in [
+        emitted(library(&plain), "src/lib.rs"),
+        emitted(component(&plain), "src/spec.rs"),
+    ] {
+        assert!(lib.contains(&declared));
+        let dir = scratch();
+        let source = dir.path().join("spec.rs");
+        std::fs::write(&source, &lib).expect("write");
+        let built = crate::lang::compare::native_rustc(dir.path())
+            .expect("runtime")
+            .args(["--edition=2024", "--crate-type=lib", "--crate-name=spec", "-o"])
+            .arg(dir.path().join("libspec.rlib"))
+            .arg(&source)
+            .run()
+            .expect("rustc");
+        assert!(built.success(), "{}", built.stderr_lossy());
+        assert!(lib.contains("Lanes__2") && lib.contains("Lanes__4"));
+    }
 }
 
 #[test]

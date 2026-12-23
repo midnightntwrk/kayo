@@ -291,7 +291,7 @@ impl AlternativeSet {
         let mut ctx = native_types(base);
         ctx.alternatives = Some(Box::new(self.alternatives));
         let mut out = String::new();
-        emit_lib_rs_world1(&mut out, base, &ctx, "pub ");
+        emit_lib_rs_world1(&mut out, base, &base.semantic_digest, &ctx, "pub ");
         export_constants(&mut out, base);
         Some((out, self.ids))
     }
