@@ -2532,7 +2532,7 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
 mod v2 {
     use crate::lang::ast::DeclNamespace as Ns;
     use crate::lang::ast::{
-        Expr, GenericParam, GrammarItemDecl, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
+        Expr, FnDecl, GenericParam, GrammarItemDecl, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
         RefinementDecl, TapeDecl, TopItem, TypeExpr, UseLawGroupDecl, UsingLawGroup,
     };
     use crate::lang::resolve::{Declarations, ResolvedTarget, qualified_module_id, substitute};
@@ -2557,7 +2557,7 @@ mod v2 {
     /// Runs every v2 static check over a desugared, resolved and typechecked program.
     pub(super) fn check(program: &Program, decls: &Declarations<'_>) -> Result<(), LangError> {
         check_public_interfaces(program)?;
-        check_const_recursion(program)?;
+        check_const_recursion(program, decls)?;
         let has_v2 = program.items.iter().any(|item| match item {
             TopItem::Abi(_)
             | TopItem::LawGroup(_)
@@ -2820,6 +2820,16 @@ mod v2 {
                 .map(|(_, t)| t.clone())
                 .collect();
             let got_ret = unit_if_none(rule.ret_ty.as_ref());
+            if !(rule.has_input_parens || rule.input.is_some()) {
+                return Err(refuse(
+                    "abi-signature-mismatch",
+                    rule.span,
+                    format!(
+                        "rule `{}::{name}` is automatic, but `abi {}` {kind} `{name}` requires a callable rule `{name}(…)`",
+                        m.name, abi.name
+                    ),
+                ));
+            }
             if got_params != want_params || got_ret != want_ret {
                 return Err(refuse(
                     "abi-signature-mismatch",
@@ -3033,42 +3043,105 @@ mod v2 {
         Ok(())
     }
 
+    /// Binds the generic parameters `vars` of a declared type `pat` against an argument type `got`.
+    fn bind_type_args(
+        pat: &TypeExpr,
+        got: &TypeExpr,
+        vars: &[String],
+        out: &mut BTreeMap<String, TypeExpr>,
+    ) {
+        match (pat, got) {
+            (TypeExpr::Named(n, a), _) if a.is_empty() && vars.contains(n) => {
+                out.entry(n.clone()).or_insert_with(|| got.clone());
+            }
+            (TypeExpr::Named(_, a), TypeExpr::Named(_, b)) if a.len() == b.len() => {
+                for (x, y) in a.iter().zip(b) {
+                    bind_type_args(x, y, vars, out);
+                }
+            }
+            (TypeExpr::Option(x), TypeExpr::Option(y))
+            | (TypeExpr::List(x), TypeExpr::List(y))
+            | (TypeExpr::Set(x), TypeExpr::Set(y))
+            | (TypeExpr::Pool(x), TypeExpr::Pool(y))
+            | (TypeExpr::Trace(x), TypeExpr::Trace(y)) => bind_type_args(x, y, vars, out),
+            (TypeExpr::Result(a, b), TypeExpr::Result(c, d))
+            | (TypeExpr::Map(a, b), TypeExpr::Map(c, d))
+            | (TypeExpr::Tuple(a, b, _), TypeExpr::Tuple(c, d, _)) => {
+                bind_type_args(a, c, vars, out);
+                bind_type_args(b, d, vars, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn closed_or_lone(t: &TypeExpr, params: &[&str], root: bool) -> bool {
+        match t {
+            TypeExpr::ConstNat(e) => {
+                let lone_param = e.constant() == 0
+                    && e.terms().len() == 1
+                    && e.terms().values().all(|&c| c == 1);
+                e.is_lit().is_some() || (root && lone_param)
+            }
+            TypeExpr::Named(n, args) if args.is_empty() => root || !params.contains(&n.as_str()),
+            TypeExpr::Named(_, args) => args.iter().all(|a| closed_or_lone(a, params, false)),
+            TypeExpr::Option(x)
+            | TypeExpr::List(x)
+            | TypeExpr::Set(x)
+            | TypeExpr::Pool(x)
+            | TypeExpr::Trace(x) => closed_or_lone(x, params, false),
+            TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+                closed_or_lone(a, params, false) && closed_or_lone(b, params, false)
+            }
+            _ => true,
+        }
+    }
+
+    /// First call in `e` to a generic `members` function whose recovered type arguments are
+    /// neither closed nor a lone parameter of the caller (`params`).
+    fn find_growing_call(
+        e: &Expr,
+        members: &BTreeMap<&str, &FnDecl>,
+        params: &[&str],
+        decls: &Declarations<'_>,
+        bad: &mut Option<(String, Span)>,
+    ) {
+        if bad.is_some() {
+            return;
+        }
+        if let Expr::Call { callee, args, span } = e
+            && let Some(g) = members.get(callee.as_str())
+        {
+            let mut sub = BTreeMap::new();
+            for (p, a) in g.params.iter().zip(args) {
+                if let Some(at) = decls.types.surface(a) {
+                    bind_type_args(&p.ty, &at, &g.type_params, &mut sub);
+                }
+            }
+            if sub.values().any(|t| !closed_or_lone(t, params, true)) {
+                *bad = Some((callee.clone(), *span));
+                return;
+            }
+        }
+        crate::lang::ast::for_each_expr_child(e, &mut |c| {
+            find_growing_call(c, members, params, decls, bad);
+        });
+    }
+
     /// Refuses polymorphic recursion: on every cycle of the instantiation graph (data-only cycles
     /// included), every generic argument must be closed or a lone parameter of the declaration that
     /// passes it.
+    /// Generic functions are nodes too: on every cycle of the call graph, the type arguments of a
+    /// call to a generic function are recovered by unifying its declared parameter types with the
+    /// typed call arguments.
     /// The arguments reachable from any root are then drawn from a finite set, so
     /// monomorphization terminates.
-    fn check_const_recursion(program: &Program) -> Result<(), LangError> {
+    #[expect(clippy::too_many_lines, reason = "data and call instantiation graphs share one rule")]
+    fn check_const_recursion(program: &Program, decls: &Declarations<'_>) -> Result<(), LangError> {
         type Edge<'p> = (&'p str, &'p [TypeExpr]);
         struct Node<'p> {
             params: Vec<&'p str>,
             span: Span,
             edges: Vec<Edge<'p>>,
-        }
-        fn closed_or_lone(t: &TypeExpr, params: &[&str], root: bool) -> bool {
-            match t {
-                TypeExpr::ConstNat(e) => {
-                    let lone_param = e.constant() == 0
-                        && e.terms().len() == 1
-                        && e.terms().values().all(|&c| c == 1);
-                    e.is_lit().is_some() || (root && lone_param)
-                }
-                TypeExpr::Named(n, args) if args.is_empty() => {
-                    root || !params.contains(&n.as_str())
-                }
-                TypeExpr::Named(_, args) => {
-                    args.iter().all(|a| closed_or_lone(a, params, false))
-                }
-                TypeExpr::Option(x)
-                | TypeExpr::List(x)
-                | TypeExpr::Set(x)
-                | TypeExpr::Pool(x)
-                | TypeExpr::Trace(x) => closed_or_lone(x, params, false),
-                TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
-                    closed_or_lone(a, params, false) && closed_or_lone(b, params, false)
-                }
-                _ => true,
-            }
         }
         let groups = tape_groups(program);
         let mut nodes: BTreeMap<&str, Node<'_>> = BTreeMap::new();
@@ -3133,6 +3206,44 @@ mod v2 {
                         "`{from}` recursively instantiates `{to}` with an argument built from its own parameters; on an instantiation cycle every generic argument must be closed or a lone parameter so monomorphization terminates"
                     ),
                 ));
+            }
+        }
+        let fns: Vec<&FnDecl> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopItem::Fn(f) => Some(f.as_ref()),
+                _ => None,
+            })
+            .collect();
+        for scc in super::fn_call_sccs(&fns) {
+            let members: BTreeMap<&str, &FnDecl> = scc
+                .iter()
+                .filter(|g| !g.type_params.is_empty())
+                .map(|g| (g.name.as_str(), *g))
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            for f in &scc {
+                let params: Vec<&str> = f.type_params.iter().map(String::as_str).collect();
+                let mut bad: Option<(String, Span)> = None;
+                for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
+                    find_growing_call(e, &members, &params, decls, &mut bad);
+                    if bad.is_some() {
+                        break;
+                    }
+                }
+                if let Some((to, span)) = bad {
+                    return Err(refuse(
+                        "polymorphic-const-recursion",
+                        span,
+                        format!(
+                            "`fn {}` recursively calls generic `fn {to}` with a type argument built from its own parameters; on a call cycle every generic argument must be closed or a lone parameter so monomorphization terminates",
+                            f.name
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
@@ -4056,6 +4167,23 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
     }
 
     #[test]
+    fn abi_rule_requires_a_callable_rule() {
+        let machine = |rule: &str| {
+            format!(
+                "pub abi A {{ rule tick(); }}\npub machine M : A {{ tapes {{ n: U8, }} {rule} }}\n"
+            )
+        };
+        elaborate(&machine("rule tick() { n: a => U8::wrapping_add(a, 1) }"))
+            .expect("a callable rule implements an abi rule");
+        assert_eq!(
+            refusal(elaborate(&machine(
+                "rule tick { n: a => U8::wrapping_add(a, 1) }"
+            ))),
+            "abi-signature-mismatch"
+        );
+    }
+
+    #[test]
     fn vignette_b_refinement_refusals() {
         for (from, to, code) in [
             (
@@ -4326,6 +4454,22 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
                 Some("polymorphic-const-recursion"),
                 "lone parameters and literals on a cycle terminate: {e}"
             );
+        }
+    }
+
+    #[test]
+    fn generic_fn_polymorphic_recursion_is_refused() {
+        let depth = "#[decreases(n)]\nfn depth<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { 1 + depth(n - 1, [x]) } }\n";
+        assert_eq!(refusal(elaborate(depth)), "polymorphic-const-recursion");
+        let mutual = "partial fn ping<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { pong(n - 1, Option::Some(x)) } }\n\
+                      partial fn pong<U>(n: U8, y: U) -> U8 { ping(n, y) }\n";
+        assert_eq!(refusal(elaborate(mutual)), "polymorphic-const-recursion");
+        for src in [
+            "#[decreases(n)]\nfn keep<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { 1 + keep(n - 1, x) } }\n",
+            "#[decreases(n)]\nfn closed<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { 1 + closed(n - 1, [true]) } }\n",
+            "fn wrap<T>(x: T) -> List<T> { [x] }\nfn twice<T>(x: T) -> List<List<T>> { wrap(wrap(x)) }\n",
+        ] {
+            elaborate(src).expect(src);
         }
     }
 

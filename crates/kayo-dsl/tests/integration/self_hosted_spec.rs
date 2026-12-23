@@ -1315,6 +1315,32 @@ fn self_hosted_spec_isolates_module_namespaces_like_rust() {
 }
 
 #[test]
+fn self_hosted_spec_keys_imported_types_by_declaring_module_like_rust() {
+    let m = "pub struct Box { v: U8 }\npub fn mk() -> Box { new Box { v: 1 } }\n";
+    let cases: [(&str, Option<&str>); 4] = [
+        (
+            "import m::{mk};\nstruct Box { w: Bool }\nfn g() -> Box { mk() }\n",
+            Some("type-mismatch"),
+        ),
+        (
+            "import m::{mk};\nstruct Box { w: Bool }\nfn g() -> U8 { mk().v }\n",
+            None,
+        ),
+        ("import m::{mk};\nfn g() -> U8 { mk().v }\n", None),
+        ("import m::{Box, mk};\nfn g() -> Box { mk() }\n", None),
+    ];
+    for (main, expected) in cases {
+        let modules: &[(&str, &str)] = &[("m", m), ("main", main)];
+        let expected = expected.map(str::to_owned);
+        assert_eq!(
+            module_refusals(modules),
+            (expected.clone(), expected),
+            "{main}"
+        );
+    }
+}
+
+#[test]
 fn self_hosted_spec_refuses_private_types_and_data_recursion_like_rust() {
     for (src, expected) in [
         (

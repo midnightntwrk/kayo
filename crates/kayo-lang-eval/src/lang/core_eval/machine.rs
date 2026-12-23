@@ -570,6 +570,16 @@ pub(super) fn try_one_rule(
         }
     }
 
+    if let Some(ret) = &rule.ret_expr {
+        match eval_expr(ret, world, &mut env) {
+            EvalFlow::Ok(_) => {}
+            EvalFlow::PropNone => return StepFlow::Stuck,
+            EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
+            EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
+            EvalFlow::PropErr(_) => return StepFlow::Refused("ret-eval-error".to_owned()),
+        }
+    }
+
     *world
         .rule_hits
         .borrow_mut()
@@ -641,6 +651,37 @@ mod tests {
             matches!(&got[1], EvalOutcome::Refused(r) if r.contains("not-enabled")),
             "{:?}",
             got[1]
+        );
+    }
+
+    #[test]
+    fn rule_ret_expr_is_evaluated_and_its_refusal_refuses_the_rule() {
+        let core = crate::lang::elaborate_spec(
+            "machine M {
+                 tapes { x: U8, d: U8, }
+                 rule get() -> U8 { x: n, d: k, } where { n + k }
+                 rule peek() -> U8 { x: n, } where { List::get([n], 1)? }
+             }
+             test ok { M::init({ x: 1, d: 2 }).get().last.tapes.x }
+             test overflow { M::init({ x: 200, d: 100 }).get() }
+             test stuck { M::init({ x: 1, d: 2 }).peek() }",
+        )
+        .expect("valid spec");
+        let got: Vec<_> = eval_program_all_tests(&core)
+            .into_iter()
+            .map(|(_, o)| o)
+            .collect();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], EvalOutcome::Finished(Val::Int(IntWidth::U8, 1)));
+        assert!(
+            matches!(&got[1], EvalOutcome::Refused(r) if r.contains("int-overflow")),
+            "{:?}",
+            got[1]
+        );
+        assert!(
+            matches!(&got[2], EvalOutcome::Refused(r) if r.contains("not-enabled")),
+            "{:?}",
+            got[2]
         );
     }
 }

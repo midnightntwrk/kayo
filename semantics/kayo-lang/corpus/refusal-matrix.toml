@@ -1777,3 +1777,27 @@ source = "enum Ev { Tick }\n            machine M emits Ev { tapes { done: Bool 
 [[case]]
 expect = "ok"
 source = "enum Ev { Tick }\n            machine M emits Ev { tapes { done: Bool } rule finish { done: false => true, } where { emit Ev::Tick; } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn depth<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { 1 + depth(n - 1, [x]) } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn depth<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { 1 + depth(n - 1, x) } }"
+
+[[case]]
+expect = "abi-signature-mismatch"
+source = "pub abi A { rule tick(); }\npub machine M : A { tapes { n: U8, } rule tick { n: a => U8::wrapping_add(a, 1) } }"
+
+[[case]]
+expect = "ok"
+source = "pub abi A { rule tick(); }\npub machine M : A { tapes { n: U8, } rule tick() { n: a => U8::wrapping_add(a, 1) } }"
+
+[[case]]
+expect = "unknown-struct-field"
+source = "struct Box { v: U8 } fn g(b: Box) -> Bool { b.w }"
+
+[[case]]
+expect = "ok"
+source = "struct Box { v: U8 } fn g(b: Box) -> U8 { b.v }"
