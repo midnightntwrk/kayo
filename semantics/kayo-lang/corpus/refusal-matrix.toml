@@ -1607,8 +1607,16 @@ expect = "polymorphic-const-recursion"
 source = "struct Via<T> { m: Option<M<T>> }\nmachine M<T> { tapes { y: Option<Via<(T, T)>> } rule step() { y: x => x } }"
 
 [[case]]
-expect = "ok"
+expect = "polymorphic-const-recursion"
 source = "struct Nest<T> { next: Option<Nest<List<T>>> }\nmachine M<T> { tapes { y: Option<T> } rule step() { y: x => x } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "enum S<T> { Nil, Cons(T, S<List<T>>) }"
+
+[[case]]
+expect = "ok"
+source = "struct Nest<T> { next: Option<Nest<T>> }\nmachine M<T> { tapes { y: Option<T> } rule step() { y: x => x } }"
 
 [[case]]
 expect = "private-in-public"

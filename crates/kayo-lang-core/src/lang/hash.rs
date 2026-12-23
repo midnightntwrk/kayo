@@ -6,6 +6,10 @@
 //! enum match arms (`#[deny(clippy::wildcard_enum_match_arm)]`), while [`Span`] deliberately
 //! does **not** implement [`CanonEncode`] so source locations can never leak into digests.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use kayo_cas_core::ContentDigest;
 
 use crate::lang::ast::{
@@ -30,13 +34,36 @@ const CANON_SURFACE_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-surface\0";
 const CANON_ITEM_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-top-item\0";
 const CANON_EXPR_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-expr\0";
 
-/// Replacement a [`CanonSink`] applies to encoded strings.
-#[derive(Debug, Clone)]
-pub(crate) struct Respelling {
-    pub(crate) from: String,
-    pub(crate) to: String,
-    /// Match the whole string only; otherwise also inside derived names.
-    pub(crate) exact: bool,
+/// Spelling of declaration names in digests, applied by [`CanonSink::write_decl`] only.
+///
+/// The loader may rename a declaration to keep it unique in the merged program. Digests spell a
+/// renamed declaration by its source spelling, or by its structured label when two declarations a
+/// digest names share that spelling. Literals, field names and other strings are never respelled.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DeclSpelling {
+    /// Canonical declaration name -> structured label and generated callable suffixes.
+    pub(crate) labels: BTreeMap<String, (String, &'static [&'static str])>,
+    /// Renamed canonical declaration name -> source spelling and generated callable suffixes.
+    pub(crate) renamed: Arc<BTreeMap<String, (String, &'static [&'static str])>>,
+}
+
+impl DeclSpelling {
+    /// Spelling of the declaration reference `name` (also a generated callable or instance name).
+    pub(crate) fn spell<'t>(&self, name: &'t str) -> Cow<'t, str> {
+        let entry = |base: &str| self.labels.get(base).or_else(|| self.renamed.get(base));
+        if let Some((spelled, _)) = entry(name) {
+            return Cow::Owned(spelled.clone());
+        }
+        for (idx, _) in name.match_indices('_') {
+            let (base, rest) = name.split_at(idx);
+            if let Some((spelled, suffixes)) = entry(base)
+                && (rest.starts_with("__") || suffixes.contains(&rest))
+            {
+                return Cow::Owned(format!("{spelled}{rest}"));
+            }
+        }
+        Cow::Borrowed(name)
+    }
 }
 
 /// Streaming, domain-separated `BLAKE3` sink for canonical AST encoding.
@@ -48,7 +75,7 @@ pub struct CanonSink {
     hasher: blake3::Hasher,
     buf: [u8; 2048],
     pos: usize,
-    respelled: Vec<Respelling>,
+    decls: Option<Arc<DeclSpelling>>,
 }
 
 impl CanonSink {
@@ -65,7 +92,7 @@ impl CanonSink {
             hasher: blake3::Hasher::new(),
             buf: [0u8; 2048],
             pos: 0,
-            respelled: Vec::new(),
+            decls: None,
         };
         sink.write_raw(domain);
         sink.write_raw(&version.to_le_bytes());
@@ -92,10 +119,9 @@ impl CanonSink {
         }
     }
 
-    /// Applies `respelled` to every later string, so encodings do not depend on names assigned
-    /// by the loader. Entries must be ordered longest first.
-    pub(crate) fn respell(&mut self, respelled: Vec<Respelling>) {
-        self.respelled = respelled;
+    /// Spells every later declaration name written by [`Self::write_decl`] with `decls`.
+    pub(crate) fn spell_decls(&mut self, decls: Arc<DeclSpelling>) {
+        self.decls = Some(decls);
     }
 
     /// Writes raw length-prefixed bytes.
@@ -136,25 +162,28 @@ impl CanonSink {
         self.write_raw(&value.to_le_bytes());
     }
 
-    /// Writes a length-prefixed UTF-8 string.
+    /// Writes a length-prefixed UTF-8 string verbatim.
     pub fn write_str(&mut self, text: &str) {
-        if self.respelled.is_empty() {
-            self.write_bytes(text.as_bytes());
-            return;
+        self.write_bytes(text.as_bytes());
+    }
+
+    /// Writes the name of a declared or referenced declaration in its digest spelling.
+    pub fn write_decl(&mut self, name: &str) {
+        match self.decls.clone() {
+            Some(decls) => self.write_bytes(decls.spell(name).as_bytes()),
+            None => self.write_str(name),
         }
-        let mut out = std::borrow::Cow::Borrowed(text);
-        for r in &self.respelled {
-            if r.exact {
-                if text == r.from {
-                    out = std::borrow::Cow::Borrowed(r.to.as_str());
-                    break;
-                }
-            } else if out.contains(r.from.as_str()) {
-                out = std::borrow::Cow::Owned(out.replace(&r.from, &r.to));
+    }
+
+    /// Writes a tagged optional declaration name in its digest spelling.
+    pub fn write_opt_decl(&mut self, name: Option<&str>) {
+        match name {
+            Some(s) => {
+                self.write_tag(1);
+                self.write_decl(s);
             }
+            None => self.write_tag(0),
         }
-        let out = out.into_owned();
-        self.write_bytes(out.as_bytes());
     }
 
     /// Writes a tagged optional length-prefixed UTF-8 string.

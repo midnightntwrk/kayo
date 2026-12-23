@@ -1683,6 +1683,43 @@ mod tests {
     }
 
     #[test]
+    fn literals_equal_to_a_mangled_name_keep_distinct_digests() {
+        let ws = TempWorkspace::new("q-literal");
+        ws.write("lib.kayo", "pub fn helper() -> U8 { 1 }\n");
+        let program = |text: &str| {
+            let entry = ws.write(
+                "main.kayo",
+                &format!(
+                    "import lib::{{}};\nfn helper() -> U8 {{ 2 }}\n\
+                     pub fn a() -> Str {{ \"{text}\" }}\n\
+                     pub transparent fn t() -> Str {{ \"{text}\" }}\n\
+                     pub struct R {{ {text}: U8 }}\n"
+                ),
+            );
+            let core = load(&entry).expect("loads");
+            assert!(
+                core.decl_modules.renamed().contains_key("helper_m3lib"),
+                "lib::helper is renamed"
+            );
+            core.digest_table()
+        };
+        let x = program("helper_m3lib");
+        let y = program("helper");
+        assert_ne!(x.world1_digest, y.world1_digest);
+        for (ns, name) in [(Ns::Value, "a"), (Ns::Value, "t"), (Ns::Type, "R")] {
+            let key = (ns, name.to_owned());
+            let (dx, dy) = (x.defs[&key], y.defs[&key]);
+            assert_ne!(dx.semantic, dy.semantic, "{name} semantic");
+            assert_ne!(dx.transitive, dy.transitive, "{name} transitive");
+            if name != "a" {
+                assert_ne!(dx.interface, dy.interface, "{name} interface");
+            }
+        }
+        let helper = (Ns::Value, "helper".to_owned());
+        assert_eq!(x.defs[&helper], y.defs[&helper]);
+    }
+
+    #[test]
     fn use_law_group_privacy_reads_the_target_module_exports() {
         let ws = TempWorkspace::new("q-exports");
         ws.write(

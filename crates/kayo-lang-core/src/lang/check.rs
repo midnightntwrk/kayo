@@ -2350,7 +2350,7 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
 mod v2 {
     use crate::lang::ast::DeclNamespace as Ns;
     use crate::lang::ast::{
-        Expr, GenericParam, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
+        Expr, GenericParam, GrammarItemDecl, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
         RefinementDecl, TapeDecl, TopItem, TypeExpr, UseLawGroupDecl, UsingLawGroup,
     };
     use crate::lang::resolve::{Declarations, ResolvedTarget, qualified_module_id, substitute};
@@ -2375,6 +2375,7 @@ mod v2 {
     /// Runs every v2 static check over a desugared, resolved and typechecked program.
     pub(super) fn check(program: &Program, decls: &Declarations<'_>) -> Result<(), LangError> {
         check_public_interfaces(program)?;
+        check_const_recursion(program)?;
         let has_v2 = program.items.iter().any(|item| match item {
             TopItem::Abi(_)
             | TopItem::LawGroup(_)
@@ -2407,7 +2408,6 @@ mod v2 {
                 check_abi_conformance(m, abi, decls)?;
             }
         }
-        check_const_recursion(program, &machines)?;
         let scopes = LawGroupScopes::build(program)?;
         for (idx, item) in program.items.iter().enumerate() {
             let module = item_module(program, idx);
@@ -2652,15 +2652,47 @@ mod v2 {
         Ok(())
     }
 
-    /// Every type written in the header, tapes, states and rule signatures of `m`.
-    fn machine_types(m: &MachineDecl) -> Vec<&TypeExpr> {
+    type TapeGroups<'p> = BTreeMap<&'p str, &'p [TapeDecl]>;
+
+    fn tape_groups(program: &Program) -> TapeGroups<'_> {
+        program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopItem::TapesGroup { name, decls, .. } => Some((name.as_str(), decls.as_slice())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every tape type of `ts`, `..Group` spreads expanded transitively.
+    fn tape_types<'p>(
+        ts: &'p [TapeDecl],
+        groups: &TapeGroups<'p>,
+        seen: &mut BTreeSet<&'p str>,
+        out: &mut Vec<&'p TypeExpr>,
+    ) {
+        for t in ts {
+            match t {
+                TapeDecl::Field { ty, .. } => out.push(ty),
+                TapeDecl::Spread { group, .. } => {
+                    if seen.insert(group.as_str())
+                        && let Some(decls) = groups.get(group.as_str())
+                    {
+                        tape_types(decls, groups, seen, out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every type written in the header, tapes (spread groups included), states and rule
+    /// signatures of `m`.
+    fn machine_types<'p>(m: &'p MachineDecl, groups: &TapeGroups<'p>) -> Vec<&'p TypeExpr> {
         let mut out: Vec<&TypeExpr> = m.abi.iter().chain(&m.emits).collect();
         for item in &m.items {
             match item {
-                MachineItem::Tapes(ts, _) => out.extend(ts.iter().filter_map(|t| match t {
-                    TapeDecl::Field { ty, .. } => Some(ty),
-                    TapeDecl::Spread { .. } => None,
-                })),
+                MachineItem::Tapes(ts, _) => tape_types(ts, groups, &mut BTreeSet::new(), &mut out),
                 MachineItem::States(vs, _) => out.extend(variant_types(vs)),
                 MachineItem::Rule(r) => {
                     out.extend(r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t));
@@ -2710,8 +2742,10 @@ mod v2 {
         if private.is_empty() {
             return Ok(());
         }
+        let groups = tape_groups(program);
         for item in &program.items {
             let mut generics: BTreeSet<&str> = BTreeSet::new();
+            let mut named: Vec<&str> = Vec::new();
             let (ns, name, span, types): (Ns, &String, Span, Vec<&TypeExpr>) = match item {
                 TopItem::Struct(d) => {
                     generics.extend(d.type_params.iter().map(String::as_str));
@@ -2738,7 +2772,16 @@ mod v2 {
                 }
                 TopItem::Machine(d) => {
                     generics.extend(d.generic_params.iter().map(GenericParam::name));
-                    (Ns::Machine, &d.name, d.span, machine_types(d))
+                    (Ns::Machine, &d.name, d.span, machine_types(d, &groups))
+                }
+                TopItem::Mapping(d) => (Ns::Mapping, &d.name, d.span, vec![&d.src_ty, &d.dst_ty]),
+                TopItem::Grammar(g) => {
+                    named.extend([g.ast_ty.as_str(), g.source.as_str()]);
+                    let tokens = g.items.iter().filter_map(|i| match i {
+                        GrammarItemDecl::InlineToken(t) => t.ty.as_ref(),
+                        _ => None,
+                    });
+                    (Ns::Grammar, &g.name, g.span, tokens.collect())
                 }
                 TopItem::Abi(d) | TopItem::Effect(d) => {
                     generics.extend(d.generic_params.iter().map(GenericParam::name));
@@ -2762,7 +2805,7 @@ mod v2 {
             if !program.pub_decls.contains(&(ns, name.clone())) {
                 continue;
             }
-            let mut leaked = None;
+            let mut leaked = named.into_iter().find(|n| private.contains(n));
             for t in types {
                 visit_named(t, &mut |n, _| {
                     if private.contains(n) && !generics.contains(n) {
@@ -2781,15 +2824,12 @@ mod v2 {
         Ok(())
     }
 
-    /// Refuses polymorphic recursion: on a cycle of the instantiation graph that passes through a
-    /// machine, every generic argument must be closed or a lone parameter of the declaration that
+    /// Refuses polymorphic recursion: on every cycle of the instantiation graph (data-only cycles
+    /// included), every generic argument must be closed or a lone parameter of the declaration that
     /// passes it.
     /// The arguments reachable from any root are then drawn from a finite set, so
     /// monomorphization terminates.
-    fn check_const_recursion(
-        program: &Program,
-        machines: &BTreeMap<&str, &MachineDecl>,
-    ) -> Result<(), LangError> {
+    fn check_const_recursion(program: &Program) -> Result<(), LangError> {
         type Edge<'p> = (&'p str, &'p [TypeExpr]);
         struct Node<'p> {
             params: Vec<&'p str>,
@@ -2821,9 +2861,7 @@ mod v2 {
                 _ => true,
             }
         }
-        if machines.values().all(|m| m.generic_params.is_empty()) {
-            return Ok(());
-        }
+        let groups = tape_groups(program);
         let mut nodes: BTreeMap<&str, Node<'_>> = BTreeMap::new();
         for item in &program.items {
             let (name, params, span, types) = match item {
@@ -2831,7 +2869,7 @@ mod v2 {
                     m.name.as_str(),
                     m.generic_params.iter().map(GenericParam::name).collect(),
                     m.span,
-                    machine_types(m),
+                    machine_types(m, &groups),
                 ),
                 TopItem::Struct(d) => (
                     d.name.as_str(),
@@ -2869,7 +2907,7 @@ mod v2 {
             nodes.keys().map(|n| (*n, reachable(n))).collect();
         let cyclic = |a: &str, b: &str| reach[a].contains(b) && reach[b].contains(a);
         for (&from, node) in &nodes {
-            if !machines.keys().any(|m| cyclic(from, m)) {
+            if node.params.is_empty() {
                 continue;
             }
             for (to, args) in &node.edges {
@@ -4079,6 +4117,58 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
                 Some("polymorphic-const-recursion"),
                 "lone parameters and literals on a cycle terminate: {e}"
             );
+        }
+    }
+
+    #[test]
+    fn data_only_polymorphic_recursion_is_refused() {
+        for src in [
+            "enum S<T> { Nil, Cons(T, S<List<T>>) }\n",
+            "struct P<T> { a: T, b: Option<Q<Option<T>>> }\nstruct Q<U> { p: Option<P<U>> }\n",
+        ] {
+            assert_eq!(
+                refusal(elaborate(src)),
+                "polymorphic-const-recursion",
+                "{src}"
+            );
+        }
+        for src in [
+            "enum L<T> { Nil, Cons(T, L<T>) }\n",
+            "enum Tree<T> { Leaf(T), Node(List<Tree<T>>) }\nstruct F<T> { t: Option<Tree<U8>>, x: T }\n",
+        ] {
+            elaborate(src).expect(src);
+        }
+    }
+
+    #[test]
+    fn private_types_never_leak_through_mappings_grammars_or_tape_spreads() {
+        let ws = TempWorkspace::new("v2-pip-routes");
+        let cases = [
+            (
+                "enum Hidden { A }\npub mapping wrap : U8 <-> Hidden { 0 <-> Hidden::A }\n",
+                "import lib::{wrap};\npub fn f() -> Bool { true }\n",
+            ),
+            (
+                "enum Hidden { Num(Int) }\n\
+                 pub grammar G : Str <-> Hidden {\n\
+                     token Num : Int = \"[0-9]+\";\n\
+                     Hidden { Num(n) <-> Hidden::Num(n); }\n\
+                 }\n",
+                "import lib::{G};\npub fn f() -> Bool { true }\n",
+            ),
+            (
+                "struct Secret { key: U64 }\n\
+                 tapes Hid { s: Secret }\n\
+                 pub machine M { tapes { ..Hid } rule step() { s: x => x } }\n",
+                "import lib::{M};\npub fn f() -> Bool { true }\n",
+            ),
+        ];
+        for (lib, main) in cases {
+            ws.write("lib.kayo", lib);
+            let entry = ws.write("main.kayo", main);
+            assert_eq!(refusal(load(&entry)), "private-in-public", "{lib}");
+            ws.write("lib.kayo", &format!("pub {lib}"));
+            load(&entry).unwrap_or_else(|e| panic!("{lib}: {e}"));
         }
     }
 

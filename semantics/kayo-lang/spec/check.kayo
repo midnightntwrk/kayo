@@ -1665,7 +1665,7 @@ fn with_kinds(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
         _ => acc,
     });
     let decls = List::filter_map(items, |it| match it {
-        KTopItem::Struct(n, KOptTypeParams::Some(ids), _) | KTopItem::LinearStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::AffineStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::Enum(n, KOptTypeParams::Some(ids), _) => Option::Some((n, id_list_vec(ids), v2_interface(it).1)),
+        KTopItem::Struct(n, KOptTypeParams::Some(ids), _) | KTopItem::LinearStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::AffineStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::Enum(n, KOptTypeParams::Some(ids), _) => Option::Some((n, id_list_vec(ids), v2_interface(it, Map::empty()).1)),
         _ => Option::None,
     });
     new CheckEnv { ..env, type_kinds: infer_kinds(decls, env.type_params, types), nat_kinds: nats }
@@ -5719,9 +5719,60 @@ fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
     }
 }
 
+fn first_stripped(key: Str, prefixes: List<Str>) -> Option<Str> {
+    List::fold(prefixes, Option::None, |found, p| match found {
+        Option::Some(_) => found,
+        Option::None => Str::strip_prefix(key, p),
+    })
+}
+
+// The `class:spelling` slot a declaration key occupies in a module scope: callables share one
+// class, as do types, machines, effects and `abi`s; every other namespace is its own class.
+fn scope_slot(key: Str) -> Str {
+    match first_stripped(key, ["fn:", "query:", "law:", "relation:"]) {
+        Option::Some(n) => "callable:" ++ n,
+        Option::None => match first_stripped(key, ["type:", "machine:", "hook:", "abi:"]) {
+            Option::Some(n) => "type:" ++ n,
+            Option::None => key,
+        },
+    }
+}
+
+// Each slot of module `name` binds one declaration: its own, or the one its imports select.
+// Declarations of other modules never collide with it.
+fn check_scope_slots(name: Str, items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    let own = List::fold(items, Map::empty(), |acc, it| List::fold(private_keys(it), acc, |a, k| Map::insert(a, scope_slot(k), name)));
+    let _ = List::fold(items, Result::Ok(own), |prev, it| {
+        let bound = prev?;
+        match it {
+            KTopItem::Import(m, ids) => List::fold(pub_keys_named(module_items(m, mods), id_list_vec(ids)), Result::Ok(bound), |p, k| {
+                let b = p?;
+                let slot = scope_slot(k);
+                match Map::get(b, slot) {
+                    Option::Some(origin) => if origin == m {
+                        Result::Ok(b)
+                    } else {
+                        Result::Err("duplicate-declaration")
+                    },
+                    Option::None => Result::Ok(Map::insert(b, slot, m)),
+                }
+            }),
+            _ => Result::Ok(bound),
+        }
+    })?;
+    Result::Ok(())
+}
+
+// Names are unique per `(module, class)`: two modules may declare the same name.
 pub fn check_module_imports(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
-    let items = List::fold(mods, [], |acc, m| List::concat(acc, strip_pub(program_items(m.1))));
-    let _ = check_callable_names(items)?;
+    let decls = v2_module_decls(mods);
+    let _ = List::fold(decls, Result::Ok(()), |prev, m| {
+        let _ = prev?;
+        let _ = check_callable_names(m.1)?;
+        check_scope_slots(m.0, m.1, mods)
+    })?;
+    let _ = v2_check_recursion(decls)?;
+    let items = List::fold(decls, [], |acc, m| List::concat(acc, m.1));
     let _ = List::fold(mods, Result::Ok(()), |prev, m| {
         let _ = prev?;
         check_v2_module(m.0, m.1, items, mods)
@@ -5745,17 +5796,18 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
             let items = program_items(prog);
             let _ = check_imports_visible(items, mods)?;
             let private = private_siblings(name, items, mods);
-            let shared = List::fold(mods, empty_check_env(), |acc, m| match m {
-                (other_name, other) => {
+            let others = List::fold(mods, empty_check_env(), |acc, m| match m {
+                (other_name, other) => if other_name == name {
+                    acc
+                } else {
                     let other_items = strip_pub(program_items(other));
-                    let acc1 = with_kinds(other_items, collect_decls(other_items, acc));
-                    if other_name == name {
-                        acc1
-                    } else {
-                        collect_imported_seen(other_items, acc1)
-                    }
+                    collect_imported_seen(other_items, with_kinds(other_items, collect_decls(other_items, acc)))
                 },
             });
+            // Own declarations shadow imported ones, which shadow those of every other module.
+            let imported = v2_imported(items, v2_module_decls(mods));
+            let own = strip_pub(items);
+            let shared = with_kinds(own, collect_decls(own, with_kinds(imported, collect_decls(imported, others))));
             let _ = check_in_scope(prog, new CheckEnv { ..shared, private_items: private })?;
             check_module_imports_from(rest, mods)
         },
@@ -5765,6 +5817,7 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
 pub fn check_program_typed(prog: KProgram) -> Result<KChecked, Str> {
     let items = strip_pub(program_items(prog));
     let _ = check_callable_names(items)?;
+    let _ = v2_check_recursion([("", items)])?;
     let _ = check_v2_module("", prog, items, [])?;
     check_in_scope(prog, empty_check_env())
 }
@@ -6654,18 +6707,38 @@ fn v2_variant_types(vs: List<KVariantDecl>, acc: List<KType>) -> List<KType> {
     })
 }
 
-// Every type written in the header, tapes, states and rule signatures of a machine.
-fn v2_machine_types(md: KMachineDecl) -> List<KType> {
+// Every tape type of `ts`, `..Group` spreads expanded through `groups`; `seen` stops a spread cycle.
+partial fn v2_tape_types(ts: List<KTapeDecl>, groups: Map<Str, List<KTapeDecl>>, seen: Set<Str>, acc: List<KType>) -> List<KType> {
+    match ts {
+        [] => acc,
+        [KTapeDecl::Rw(_, ty), rest @ ..] => v2_tape_types(rest, groups, seen, List::push(acc, ty)),
+        [KTapeDecl::Ro(_, ty), rest @ ..] => v2_tape_types(rest, groups, seen, List::push(acc, ty)),
+        [KTapeDecl::Spread(g), rest @ ..] => if Set::contains(seen, g) {
+            v2_tape_types(rest, groups, seen, acc)
+        } else {
+            v2_tape_types(rest, groups, Set::insert(seen, g), v2_tape_types(Map::get_or(groups, g, []), groups, Set::insert(seen, g), acc))
+        },
+    }
+}
+
+// `tapes` groups of `items`; a later declaration of a name shadows an earlier one.
+fn v2_tape_groups(items: List<KTopItem>) -> Map<Str, List<KTapeDecl>> {
+    List::fold(items, Map::empty(), |g, it| match it {
+        KTopItem::TapesGroup(n, ts) => Map::insert(g, n, ts),
+        _ => g,
+    })
+}
+
+// Every type written in the header, tapes (spread groups included), states and rule signatures
+// of a machine.
+fn v2_machine_types(md: KMachineDecl, groups: Map<Str, List<KTapeDecl>>) -> List<KType> {
     let (event, mitems) = v2_machine_parts(md);
     let a0 = v2_opt_type(v2_machine_sig(md).1, match event {
         Option::Some(e) => [KType::Named(e)],
         Option::None => [],
     });
     List::fold(mitems, a0, |acc, mi| match mi {
-        KMachineItem::Tapes(ts) => List::concat(acc, List::filter_map(ts, |t| match t {
-            KTapeDecl::Rw(_, ty) | KTapeDecl::Ro(_, ty) => Option::Some(ty),
-            KTapeDecl::Spread(_) => Option::None,
-        })),
+        KMachineItem::Tapes(ts) => v2_tape_types(ts, groups, Set::empty(), acc),
         KMachineItem::States(vs) => v2_variant_types(vs, acc),
         KMachineItem::Rule(KRuleDecl::Rule(_, ops, oret, _, _)) => v2_opt_type(oret, v2_param_types(rule_params_vec(ops), acc)),
     })
@@ -6678,8 +6751,9 @@ fn v2_type_param_names(tps: KOptTypeParams) -> List<Str> {
     }
 }
 
-// `(generic parameters, types)` of the interface a declaration shows to its importers.
-fn v2_interface(item: KTopItem) -> (List<Str>, List<KType>) {
+// `(generic parameters, types)` of the interface a declaration shows to its importers; `groups`
+// resolves the `tapes` spreads of a machine.
+fn v2_interface(item: KTopItem, groups: Map<Str, List<KTapeDecl>>) -> (List<Str>, List<KType>) {
     match item {
         KTopItem::Struct(_, tps, fs) | KTopItem::LinearStruct(_, tps, fs) | KTopItem::AffineStruct(_, tps, fs) => (v2_type_param_names(tps), v2_field_types(fs)),
         KTopItem::Enum(_, tps, vs) => (v2_type_param_names(tps), v2_variant_types(vs, [])),
@@ -6687,7 +6761,12 @@ fn v2_interface(item: KTopItem) -> (List<Str>, List<KType>) {
         KTopItem::Query(_, ps, rt, _) => ([], v2_param_types(ps, [rt])),
         KTopItem::Const(_, t, _) => ([], [t]),
         KTopItem::Relation(_, _, ps) => ([], v2_param_types(ps, [])),
-        KTopItem::Machine(md) => (List::map(v2_machine_sig(md).0, |p| v2_param_name(p)), v2_machine_types(md)),
+        KTopItem::Machine(md) => (List::map(v2_machine_sig(md).0, |p| v2_param_name(p)), v2_machine_types(md, groups)),
+        KTopItem::Mapping(_, src, dst, _) => ([], [src, dst]),
+        KTopItem::Grammar(_, src, ty, ds) => ([], List::fold(ds, [KType::Named(ty), KType::Named(src)], |acc, d| match d {
+            KGrammarItemDecl::InlineToken(_, _, Option::Some(t), _) => List::push(acc, t),
+            _ => acc,
+        })),
         KTopItem::Abi(_, g, its) => (List::map(v2_generic_params(g), |p| v2_param_name(p)), List::fold(its, [], |acc, it| match it {
             KAbiItem::FnSig(_, ps, rt) => List::push(v2_param_types(ps, acc), rt),
             KAbiItem::RuleSig(_, ps, ort) => v2_opt_type(ort, v2_param_types(ps, acc)),
@@ -6702,7 +6781,7 @@ fn v2_interface(item: KTopItem) -> (List<Str>, List<KType>) {
 }
 
 // A `pub` signature only names `pub` types, machines and `abi`s.
-fn v2_check_public(pub_items: List<KTopItem>) -> Result<Unit, Str> {
+fn v2_check_public(pub_items: List<KTopItem>, groups: Map<Str, List<KTapeDecl>>) -> Result<Unit, Str> {
     let private = List::filter_map(pub_items, |it| match it {
         KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) | KTopItem::Abi(n, _, _) => Option::Some(n),
         KTopItem::Machine(md) => Option::Some(v2_machine_name(md)),
@@ -6712,7 +6791,7 @@ fn v2_check_public(pub_items: List<KTopItem>) -> Result<Unit, Str> {
         let _ = prev?;
         match it {
             KTopItem::Pub(inner) => {
-                let (generics, types) = v2_interface(inner);
+                let (generics, types) = v2_interface(inner, groups);
                 let named = List::fold(types, Set::empty(), |s, t| v2_type_names(t, s));
                 if List::fold(private, false, |bad, n| bad || (Set::contains(named, n) && !list_contains_str(generics, n))) {
                     Result::Err("private-in-public")
@@ -6734,21 +6813,71 @@ partial fn v2_type_apps(t: KType, acc: List<(Str, List<KType>)>) -> List<(Str, L
     }
 }
 
-// Instantiation graph: declaration -> `(is_machine, generic parameters, applied types)`.
-fn v2_inst_graph(items: List<KTopItem>) -> Map<Str, (Bool, List<Str>, List<(Str, List<KType>)>)> {
-    List::fold(items, Map::empty(), |g, it| {
-        let node = match it {
-            KTopItem::Machine(md) => Option::Some((v2_machine_name(md), true)),
-            KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) => Option::Some((n, false)),
-            _ => Option::None,
-        };
-        match node {
+fn v2_inst_node(it: KTopItem) -> Option<(Str, Bool)> {
+    match it {
+        KTopItem::Machine(md) => Option::Some((v2_machine_name(md), true)),
+        KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) => Option::Some((n, false)),
+        _ => Option::None,
+    }
+}
+
+fn v2_declares_node(items: List<KTopItem>, n: Str) -> Bool {
+    List::fold(items, false, |found, it| found || (match v2_inst_node(it) {
+        Option::Some((m, _)) => m == n,
+        Option::None => false,
+    }))
+}
+
+fn v2_items_of(name: Str, mods: List<(Str, List<KTopItem>)>) -> List<KTopItem> {
+    List::fold(mods, [], |acc, m| if m.0 == name {
+        m.1
+    } else {
+        acc
+    })
+}
+
+// Declarations module `items` imports by name from the modules `mods`.
+fn v2_imported(items: List<KTopItem>, mods: List<(Str, List<KTopItem>)>) -> List<KTopItem> {
+    List::fold(items, [], |acc, it| match it {
+        KTopItem::Import(m, ids) => List::concat(acc, List::filter(v2_items_of(m, mods), |d| match top_item_name(d) {
+            Option::Some(n) => list_contains_str(id_list_vec(ids), n),
+            Option::None => false,
+        })),
+        _ => acc,
+    })
+}
+
+// Key `module::name` of the declaration the type name `n` denotes in module `name`: its own
+// declaration, else the declaration it imports under that name.
+fn v2_node_key(name: Str, items: List<KTopItem>, n: Str, mods: List<(Str, List<KTopItem>)>) -> Str {
+    if v2_declares_node(items, n) {
+        name ++ "::" ++ n
+    } else {
+        List::fold(items, "", |found, it| match it {
+            KTopItem::Import(m, ids) => if found == "" && list_contains_str(id_list_vec(ids), n) && v2_declares_node(v2_items_of(m, mods), n) {
+                m ++ "::" ++ n
+            } else {
+                found
+            },
+            _ => found,
+        })
+    }
+}
+
+// Instantiation graph over the declarations of every module, keyed `module::name`:
+// declaration -> `(is_machine, generic parameters, applied types by declaration key)`.
+fn v2_inst_graph(mods: List<(Str, List<KTopItem>)>) -> Map<Str, (Bool, List<Str>, List<(Str, List<KType>)>)> {
+    List::fold(mods, Map::empty(), |g0, m| {
+        let (name, items) = m;
+        let groups = v2_tape_groups(List::concat(v2_imported(items, mods), items));
+        List::fold(items, g0, |g, it| match v2_inst_node(it) {
             Option::None => g,
             Option::Some((n, is_machine)) => {
-                let (generics, types) = v2_interface(it);
-                Map::insert(g, n, (is_machine, generics, List::fold(types, [], |acc, t| v2_type_apps(t, acc))))
+                let (generics, types) = v2_interface(it, groups);
+                let edges = List::map(List::fold(types, [], |acc, t| v2_type_apps(t, acc)), |e| (v2_node_key(name, items, e.0, mods), e.1));
+                Map::insert(g, name ++ "::" ++ n, (is_machine, generics, edges))
             },
-        }
+        })
     })
 }
 
@@ -6771,49 +6900,41 @@ fn v2_mentions(t: KType, params: List<Str>) -> Bool {
     List::fold(params, false, |found, p| found || Set::contains(names, p))
 }
 
-// On an instantiation cycle through a machine every argument is closed or a lone parameter.
-fn v2_check_recursion(items: List<KTopItem>) -> Result<Unit, Str> {
-    let generic = List::fold(items, false, |found, it| found || (match it {
-        KTopItem::Machine(md) => List::len(v2_machine_sig(md).0) != 0,
-        _ => false,
-    }));
-    if !generic {
-        Result::Ok(())
-    } else {
-        let g = v2_inst_graph(items);
-        let names = List::filter_map(items, |it| match it {
-            KTopItem::Machine(md) => Option::Some(v2_machine_name(md)),
-            KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) => Option::Some(n),
-            _ => Option::None,
-        });
-        let reach = List::fold(names, Map::empty(), |m, n| Map::insert(m, n, v2_reach([n], g, Set::empty())));
-        let cyclic = List::fold(names, Map::empty(), |m, a| Map::insert(m, a, List::fold(names, Set::empty(), |s, b| if Set::contains(Map::get_or(reach, a, Set::empty()), b) && Set::contains(Map::get_or(reach, b, Set::empty()), a) {
-            Set::insert(s, b)
+fn v2_mutual(reach: Map<Str, Set<Str>>, a: Str, b: Str) -> Bool {
+    Set::contains(Map::get_or(reach, a, Set::empty()), b) && Set::contains(Map::get_or(reach, b, Set::empty()), a)
+}
+
+// On every instantiation cycle (data-only cycles included) each argument is closed or a lone
+// parameter, so monomorphization terminates. Declarations are keyed by `(module, name)`.
+fn v2_check_recursion(mods: List<(Str, List<KTopItem>)>) -> Result<Unit, Str> {
+    let g = v2_inst_graph(mods);
+    let names = List::map(Map::entries(g), |e| e.0);
+    let reach = List::fold(names, Map::empty(), |m, n| Map::insert(m, n, v2_reach([n], g, Set::empty())));
+    List::fold(names, Result::Ok(()), |prev, a| {
+        let _ = prev?;
+        let (_, params, edges) = Map::get_or(g, a, (false, [], []));
+        let grows = List::fold(edges, false, |bad, e| bad || (v2_mutual(reach, a, e.0) && List::fold(e.1, false, |b2, arg| b2 || (match arg {
+            KType::Named(_) => false,
+            _ => v2_mentions(arg, params),
+        }))));
+        if grows {
+            Result::Err("polymorphic-const-recursion")
         } else {
-            s
-        })));
-        List::fold(names, Result::Ok(()), |prev, a| {
-            let _ = prev?;
-            let (_, params, edges) = Map::get_or(g, a, (false, [], []));
-            let peers = Map::get_or(cyclic, a, Set::empty());
-            let through_machine = List::fold(names, false, |found, b| found || Set::contains(peers, b) && Map::get_or(g, b, (false, [], [])).0);
-            let grows = List::fold(edges, false, |bad, e| bad || (Set::contains(peers, e.0) && List::fold(e.1, false, |b2, arg| b2 || (match arg {
-                KType::Named(_) => false,
-                _ => v2_mentions(arg, params),
-            }))));
-            if through_machine && grows {
-                Result::Err("polymorphic-const-recursion")
-            } else {
-                Result::Ok(())
-            }
-        })
-    }
+            Result::Ok(())
+        }
+    })
+}
+
+// Every module's declarations, `pub` markers stripped.
+fn v2_module_decls(mods: List<(Str, KProgram)>) -> List<(Str, List<KTopItem>)> {
+    List::map(mods, |m| (m.0, strip_pub(program_items(m.1))))
 }
 
 // v2 checks of module `name`; `all` holds the declarations of every module and `mods` the modules.
 fn check_v2_module(name: Str, prog: KProgram, all: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     let KProgram::Program(pub_items, tests) = prog;
-    let _ = v2_check_public(pub_items)?;
+    let own = strip_pub(pub_items);
+    let _ = v2_check_public(pub_items, v2_tape_groups(List::concat(v2_imported(own, v2_module_decls(mods)), own)))?;
     if !v2_present(all) {
         Result::Ok(())
     } else {
@@ -6832,7 +6953,6 @@ fn check_v2_module(name: Str, prog: KProgram, all: List<KTopItem>, mods: List<(S
                 _ => Result::Ok(()),
             }
         })?;
-        let _ = v2_check_recursion(all)?;
         let scope = v2_law_group_scope(name, pub_items, mods)?;
         List::fold(items, Result::Ok(()), |prev, it| {
             let _ = prev?;

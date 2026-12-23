@@ -887,6 +887,20 @@ impl<'a> Lowerer<'a> {
                 ..
             } => self.if_expr(cond, then_br, else_br, cx),
             Expr::Assert { cond, rest, .. } => self.assert_expr(cond, rest.as_deref(), cx),
+            Expr::QualCall { target, args, .. }
+                if let Some(label) = kayo_lang_core::lang::resolve::undef_label(target) =>
+            {
+                let refusal = rf(&format!(
+                    "{}{label}",
+                    kayo_lang_core::lang::val::UNDEF_REFUSAL_PREFIX
+                ));
+                let items: Vec<String> = args.iter().flatten().map(|a| self.ex(a, cx)).collect();
+                if items.is_empty() {
+                    refusal
+                } else {
+                    format!("Seq({}, {refusal})", wl(&items))
+                }
+            }
             Expr::QualCall {
                 ns,
                 op,

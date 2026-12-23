@@ -337,6 +337,36 @@ test t { pick(false) }"#;
 }
 
 #[test]
+fn undef_refuses_strictly_on_the_symbolic_leg() {
+    use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, RefusalPhase, evaluate_leg};
+
+    for (src, label) in [
+        (
+            r#"fn pick(b: Bool) -> U8 { if b { 7 } else { undef("neg_index") } }
+test t { pick(false) }"#,
+            "neg_index",
+        ),
+        (
+            r#"fn f() -> U8 { let _ = undef("unused"); 1 }
+test t { f() }"#,
+            "unused",
+        ),
+    ] {
+        let expected = CanonicalOutcome::Refused {
+            phase: RefusalPhase::Runtime,
+            code: format!("undef:{label}"),
+        };
+        for leg in [
+            CompareLeg::CoreEval,
+            CompareLeg::Native,
+            CompareLeg::Symbolic,
+        ] {
+            assert_eq!(evaluate_leg(leg, src), expected, "{leg:?}: {src}");
+        }
+    }
+}
+
+#[test]
 fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
     use kayo_dsl::lang::compare::canonicalize_val;
     use kayo_dsl::lang::core_eval::eval_program;
@@ -1104,4 +1134,163 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
         total_checks >= 120,
         "expected broad 3-way coverage, got checks={total_checks}"
     );
+}
+
+fn hosted_spec() -> &'static kayo_dsl::lang::core_ir::CoreProgram {
+    static SPEC: std::sync::OnceLock<kayo_dsl::lang::core_ir::CoreProgram> =
+        std::sync::OnceLock::new();
+    SPEC.get_or_init(|| {
+        let spec = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+        let project = load_project_with_overrides(&spec, &BTreeMap::new()).expect("load spec");
+        check_and_elaborate(&project.program).expect("elaborate spec")
+    })
+}
+
+/// Refusal code (or `None`) of the self-hosted checker on `arg` through `entry`.
+fn spec_refusal(entry: &str, arg: Val) -> Option<String> {
+    match eval_fn_with_coverage(hosted_spec(), entry, vec![arg], &BTreeMap::new()).0 {
+        EvalOutcome::Finished(Val::Ok(_)) => None,
+        EvalOutcome::Finished(Val::Err(code)) => match *code {
+            Val::Str(code) => Some(code),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{entry}: {other:?}"),
+    }
+}
+
+/// Rust and self-hosted refusal codes of a project whose last module `main` is the entry.
+fn module_refusals(modules: &[(&str, &str)]) -> (Option<String>, Option<String>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (name, src) in modules {
+        fs::write(dir.path().join(format!("{name}.kayo")), src).expect("write module");
+    }
+    let rust = kayo_dsl::lang::load_and_elaborate_with_overrides(
+        &dir.path().join("main.kayo"),
+        &BTreeMap::new(),
+    )
+    .err()
+    .map(|e| e.refusal_code().unwrap_or("non-refusal").to_owned());
+    let srcs = modules
+        .iter()
+        .map(|(n, s)| {
+            Val::Tuple(
+                Box::new(Val::Str((*n).to_owned())),
+                Box::new(Val::Str((*s).to_owned())),
+            )
+        })
+        .collect::<Vec<_>>();
+    (
+        rust,
+        spec_refusal("check_kayo_modules", Val::List(srcs.into())),
+    )
+}
+
+#[test]
+fn self_hosted_spec_isolates_module_namespaces_like_rust() {
+    let pa =
+        "pub struct Step { n: U8 }\npub fn pa_run(s: Step) -> U8 { s.n }\npub enum Node { A }\n";
+    let pb = "pub struct Step { m: U64, k: U8 }\nenum Node { B(U8) }\n\
+              pub fn pb_make() -> U8 { let s = new Step { m: 1, k: 2 }; s.k }\n";
+    let cases: [(&[(&str, &str)], Option<&str>); 6] = [
+        (
+            &[
+                (
+                    "lib",
+                    "fn helper() -> U8 { 1 }\npub fn lib_val() -> U8 { helper() }\n",
+                ),
+                (
+                    "main",
+                    "import lib::{lib_val};\nfn helper() -> U8 { 2 }\nfn f() -> U8 { helper() + lib_val() }\n",
+                ),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("pa", pa),
+                ("pb", pb),
+                (
+                    "main",
+                    "import pa::{Step, pa_run};\nimport pb::{pb_make};\n\
+                     fn f() -> U8 { pa_run(new Step { n: 1 }) + pb_make() }\n",
+                ),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("pa", pa),
+                ("pb", pb),
+                ("main", "import pa::{Node};\nfn f(n: Node) -> U8 { 1 }\n"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("pa", pa),
+                ("pb", pb),
+                (
+                    "main",
+                    "import pa::{Step};\nimport pb::{Step};\nfn f() -> U8 { 1 }\n",
+                ),
+            ],
+            Some("duplicate-declaration"),
+        ),
+        (
+            &[
+                ("pa", pa),
+                (
+                    "main",
+                    "import pa::{Step};\nstruct Step { z: U8 }\nfn f() -> U8 { 1 }\n",
+                ),
+            ],
+            Some("duplicate-declaration"),
+        ),
+        (
+            &[("main", "fn helper() -> U8 { 1 }\nfn helper() -> U8 { 2 }\n")],
+            Some("duplicate-declaration"),
+        ),
+    ];
+    for (modules, expected) in cases {
+        let expected = expected.map(str::to_owned);
+        assert_eq!(
+            module_refusals(modules),
+            (expected.clone(), expected),
+            "{modules:?}"
+        );
+    }
+}
+
+#[test]
+fn self_hosted_spec_refuses_private_types_and_data_recursion_like_rust() {
+    for (src, expected) in [
+        (
+            "enum Hidden { A }\npub mapping wrap : U8 <-> Hidden { 0 <-> Hidden::A }\n",
+            Some("private-in-public"),
+        ),
+        (
+            "enum Hidden { Num(Int) }\npub grammar G : Str <-> Hidden {\n    token Num : Int = \"[0-9]+\";\n    Hidden { Num(n) <-> Hidden::Num(n); }\n}\n",
+            Some("private-in-public"),
+        ),
+        (
+            "struct Secret { key: U64 }\ntapes Hid { s: Secret }\npub machine M { tapes { ..Hid } rule step() { s: x => x } }\n",
+            Some("private-in-public"),
+        ),
+        (
+            "pub struct Secret { key: U64 }\ntapes Hid { s: Secret }\npub machine M { tapes { ..Hid } rule step() { s: x => x } }\n",
+            None,
+        ),
+        (
+            "enum S<T> { Nil, Cons(T, S<List<T>>) }\n",
+            Some("polymorphic-const-recursion"),
+        ),
+        ("enum L<T> { Nil, Cons(T, L<T>) }\n", None),
+    ] {
+        let rust = kayo_dsl::lang::elaborate_spec(src)
+            .err()
+            .map(|e| e.refusal_code().unwrap_or("non-refusal").to_owned());
+        let spec = spec_refusal("check_kayo_source", Val::Str(src.to_owned()));
+        let expected = expected.map(str::to_owned);
+        assert_eq!((rust, spec), (expected.clone(), expected), "{src}");
+    }
 }

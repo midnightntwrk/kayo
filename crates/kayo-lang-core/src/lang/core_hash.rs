@@ -25,7 +25,8 @@ use crate::lang::core_ir::{
     QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl, TryKind, TypeExpr,
     VarId, VariantDecl, VariantKind, WhereClause,
 };
-use crate::lang::hash::{CanonEncode as _, CanonSink, Respelling};
+use crate::lang::hash::{CanonEncode as _, CanonSink, DeclSpelling};
+use crate::lang::resolve::{GRAMMAR_SUFFIXES, MAPPING_SUFFIXES};
 
 /// Schema version of canonical Core-IR framing.
 pub const CANON_CORE_VERSION: u32 = 2;
@@ -407,73 +408,101 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
 /// The loader may qualify a declaration name with its owner to keep it unique in the merged
 /// program, which depends on the other loaded modules. Digests encode source spellings and package
 /// identities instead, so a declaration digests identically whether its package is compiled as
-/// the root or as a dependency.
+/// the root or as a dependency. Only declaration and reference sites are respelled
+/// ([`CanonSink::write_decl`]); literals and other strings are encoded verbatim.
 struct DigestNames<'p> {
     program: &'p CoreProgramData,
     keys: BTreeSet<DeclKey>,
+    renamed: std::sync::Arc<BTreeMap<String, (String, &'static [&'static str])>>,
 }
 
 impl<'p> DigestNames<'p> {
     fn new(program: &'p CoreProgramData) -> Self {
+        let keys = known_decl_keys(program);
+        let renamed = program
+            .decl_modules
+            .renamed()
+            .iter()
+            .map(|(canonical, source)| {
+                let generated = |ns| keys.contains(&(ns, canonical.clone()));
+                let suffixes: &'static [&'static str] = if generated(DeclNamespace::Grammar) {
+                    GRAMMAR_SUFFIXES
+                } else if generated(DeclNamespace::Mapping) {
+                    MAPPING_SUFFIXES
+                } else {
+                    &[]
+                };
+                (canonical.clone(), (source.clone(), suffixes))
+            })
+            .collect();
         Self {
             program,
-            keys: known_decl_keys(program),
+            keys,
+            renamed: std::sync::Arc::new(renamed),
         }
     }
 
+    fn spelling(&self) -> DeclSpelling {
+        DeclSpelling {
+            labels: BTreeMap::new(),
+            renamed: std::sync::Arc::clone(&self.renamed),
+        }
+    }
+
+    /// Source spelling of the declaration name `name`.
+    fn source(&self, name: &str) -> String {
+        self.spelling().spell(name).into_owned()
+    }
+
+    /// Structured `(package identity, module, source spelling)` label of `key`:
     /// `name@version::module::spelling` when the owning package is known, otherwise the source
-    /// spelling (module-qualified when several modules declare it).
+    /// spelling (module-qualified when several modules declare it). `@` and `::` never occur in a
+    /// source spelling, so the label is unambiguous.
     fn label(&self, key: &DeclKey) -> String {
-        let modules = &self.program.decl_modules;
-        let source = modules.source_name(&key.1);
+        let source = self.source(&key.1);
         let Some(owner) = owner_of(self.program, key) else {
             return key.1.clone();
         };
         let (pkg, module) = QualKey::split_module_id(owner);
-        match modules.package(pkg) {
+        match self.program.decl_modules.package(pkg) {
             Some(id) => format!("{}@{}::{module}::{source}", id.name, id.version),
             None if source == key.1 => key.1.clone(),
             None => format!("{owner}::{source}"),
         }
     }
 
-    /// Replacements that turn canonical names back into source spellings while encoding `key`.
-    /// Two referenced declarations sharing a source spelling are encoded by their labels.
-    fn respellings(&self, key: &DeclKey, deps: &TypedDeps) -> Vec<Respelling> {
-        let modules = &self.program.decl_modules;
-        if modules.renamed().is_empty() {
-            return Vec::new();
+    /// Spelling of declaration names while encoding `key`: source spellings, except that two
+    /// declarations named by the digest that share a source spelling are encoded by their labels.
+    fn spelling_for(&self, key: &DeclKey, deps: &TypedDeps) -> Option<DeclSpelling> {
+        if self.renamed.is_empty() {
+            return None;
         }
         let mut spelled: BTreeMap<String, BTreeMap<&str, &DeclKey>> = BTreeMap::new();
         for k in deps.keys().chain([key]) {
             spelled
-                .entry(modules.source_name(&k.1).into_owned())
+                .entry(self.source(&k.1))
                 .or_default()
                 .entry(&k.1)
                 .or_insert(k);
         }
-        let mut out: Vec<Respelling> = spelled
+        let mut out = self.spelling();
+        out.labels = spelled
             .values()
             .filter(|names| names.len() > 1)
             .flatten()
-            .map(|(name, k)| Respelling {
-                from: (*name).to_owned(),
-                to: self.label(k),
-                exact: true,
+            .map(|(name, k)| {
+                let suffixes = self.renamed.get(*name).map_or(
+                    match k.0 {
+                        DeclNamespace::Grammar => GRAMMAR_SUFFIXES,
+                        DeclNamespace::Mapping => MAPPING_SUFFIXES,
+                        _ => &[],
+                    },
+                    |(_, suffixes)| *suffixes,
+                );
+                ((*name).to_owned(), (self.label(k), suffixes))
             })
             .collect();
-        let mut renamed: Vec<Respelling> = modules
-            .renamed()
-            .iter()
-            .map(|(canonical, source)| Respelling {
-                from: canonical.clone(),
-                to: source.clone(),
-                exact: false,
-            })
-            .collect();
-        renamed.sort_by_key(|r| std::cmp::Reverse(r.from.len()));
-        out.extend(renamed);
-        out
+        Some(out)
     }
 }
 
@@ -494,13 +523,17 @@ impl<T> DeclHashers<T> {
         (self.deps)(decl, &mut sink);
         let mut deps = sink.out;
         deps.remove(&key);
-        let respelled = known.respellings(&key, &deps);
+        let spelling = known.spelling_for(&key, &deps).map(std::sync::Arc::new);
         let iface = hash_interface(|sink| {
-            sink.respell(respelled.clone());
+            if let Some(spelling) = &spelling {
+                sink.spell_decls(std::sync::Arc::clone(spelling));
+            }
             (self.interface)(sink, decl);
         });
         let sem = hash_semantic(|sink| {
-            sink.respell(respelled);
+            if let Some(spelling) = spelling {
+                sink.spell_decls(spelling);
+            }
             (self.semantic)(sink, decl);
         });
         (key, (iface, sem, deps))
@@ -1028,7 +1061,7 @@ fn finish_digest_table(
 
     let qual_keys = defs
         .keys()
-        .filter_map(|key| Some((key.clone(), qual_key_of(program, key)?)))
+        .filter_map(|key| Some((key.clone(), qual_key_of(names, key)?)))
         .collect();
 
     CoreDigestTable {
@@ -1103,9 +1136,9 @@ pub(crate) fn verify_owned(program: &CoreProgramData) -> Result<(), crate::lang:
 }
 
 /// Provenance of `key`, under its source spelling; `None` when no loaded module owns it.
-fn qual_key_of(program: &CoreProgramData, key: &DeclKey) -> Option<QualKey> {
-    let owner = owner_of(program, key)?;
-    let source = program.decl_modules.source_name(&key.1).into_owned();
+fn qual_key_of(names: &DigestNames<'_>, key: &DeclKey) -> Option<QualKey> {
+    let owner = owner_of(names.program, key)?;
+    let source = names.source(&key.1);
     Some(QualKey::from_module_id(owner, &(key.0, source)))
 }
 
@@ -1773,7 +1806,7 @@ fn encode_type_expr(sink: &mut CanonSink, ty: &TypeExpr, ty_params: &TypeParamRe
                 sink.write_u32(param_idx);
             } else {
                 sink.write_tag(21);
-                sink.write_str(name);
+                sink.write_decl(name);
                 sink.write_usize(args.len());
                 for arg in args {
                     encode_type_expr(sink, arg, ty_params);
@@ -1803,7 +1836,7 @@ fn encode_const_nat_expr(sink: &mut CanonSink, expr: &ConstNatExpr, ty_params: &
             }
             Err(name) => {
                 sink.write_tag(1);
-                sink.write_str(name);
+                sink.write_decl(name);
             }
         }
         sink.write_i128(i128::from(coeff));
@@ -1854,7 +1887,7 @@ fn encode_core_ty(sink: &mut CanonSink, ty: &CoreTy, ty_params: &TypeParamRename
         }
         CoreTy::Struct(name, args) => {
             sink.write_tag(12);
-            sink.write_str(name);
+            sink.write_decl(name);
             sink.write_usize(args.len());
             for arg in args {
                 encode_core_ty(sink, arg, ty_params);
@@ -1862,7 +1895,7 @@ fn encode_core_ty(sink: &mut CanonSink, ty: &CoreTy, ty_params: &TypeParamRename
         }
         CoreTy::Enum(name, args) => {
             sink.write_tag(13);
-            sink.write_str(name);
+            sink.write_decl(name);
             sink.write_usize(args.len());
             for arg in args {
                 encode_core_ty(sink, arg, ty_params);
@@ -1870,19 +1903,19 @@ fn encode_core_ty(sink: &mut CanonSink, ty: &CoreTy, ty_params: &TypeParamRename
         }
         CoreTy::MachineState(name) => {
             sink.write_tag(14);
-            sink.write_str(name);
+            sink.write_decl(name);
         }
         CoreTy::Trace(name) => {
             sink.write_tag(15);
-            sink.write_str(name);
+            sink.write_decl(name);
         }
         CoreTy::Step(name) => {
             sink.write_tag(16);
-            sink.write_str(name);
+            sink.write_decl(name);
         }
         CoreTy::Tapes(name) => {
             sink.write_tag(17);
-            sink.write_str(name);
+            sink.write_decl(name);
         }
         CoreTy::TypeParam(name) => {
             sink.write_tag(18);
@@ -1944,7 +1977,7 @@ fn encode_struct_decl(sink: &mut CanonSink, s: &StructDecl) {
     } = s;
     let ty_params = TypeParamRenamer::from_params(type_params);
     sink.write_tag(1);
-    sink.write_str(name);
+    sink.write_decl(name);
     linearity.canon_encode(sink);
     sink.write_usize(type_params.len());
     sink.write_usize(fields.len());
@@ -1961,7 +1994,7 @@ fn encode_enum_decl(sink: &mut CanonSink, e: &EnumDecl) {
     } = e;
     let ty_params = TypeParamRenamer::from_params(type_params);
     sink.write_tag(2);
-    sink.write_str(name);
+    sink.write_decl(name);
     sink.write_usize(type_params.len());
     sink.write_usize(variants.len());
     for v in variants {
@@ -1973,7 +2006,7 @@ fn encode_const_interface(sink: &mut CanonSink, c: &CoreConst) {
     let CoreConst { name, ty, value: _ } = c;
     let ty_params = TypeParamRenamer::default();
     sink.write_tag(3);
-    sink.write_str(name);
+    sink.write_decl(name);
     encode_type_expr(sink, ty, &ty_params);
 }
 
@@ -2075,7 +2108,7 @@ fn encode_using_law_groups(sink: &mut CanonSink, groups: &[CoreUsingLawGroup]) {
             version,
             except,
         } = g;
-        sink.write_str(group);
+        sink.write_decl(group);
         sink.write_str(version);
         let mut sorted: Vec<&str> = except.iter().map(String::as_str).collect();
         sorted.sort_unstable();
@@ -2087,13 +2120,17 @@ fn encode_using_law_groups(sink: &mut CanonSink, groups: &[CoreUsingLawGroup]) {
     }
 }
 
-fn encode_name_set(sink: &mut CanonSink, names: &[String]) {
+fn encode_name_set(sink: &mut CanonSink, names: &[String], decls: bool) {
     let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
     sorted.sort_unstable();
     sorted.dedup();
     sink.write_usize(sorted.len());
     for n in sorted {
-        sink.write_str(n);
+        if decls {
+            sink.write_decl(n);
+        } else {
+            sink.write_str(n);
+        }
     }
 }
 
@@ -2108,7 +2145,7 @@ fn encode_hook_interface(sink: &mut CanonSink, h: &HookDecl) {
     } = h;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(4);
-    sink.write_str(name);
+    sink.write_decl(name);
     sink.write_usize(fns.len());
     for f in fns {
         encode_hook_fn_sig(sink, f, &ty_params);
@@ -2129,7 +2166,7 @@ fn encode_hook_semantic(sink: &mut CanonSink, h: &HookDecl) {
     encode_hook_interface(sink, h);
     sink.write_usize(h.laws.len());
     for law in &h.laws {
-        encode_law_semantic(sink, law);
+        encode_member_law_semantic(sink, law);
     }
 }
 
@@ -2148,7 +2185,7 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
     } = f;
     let ty_params = TypeParamRenamer::from_params(type_params);
     sink.write_tag(5);
-    sink.write_str(name);
+    sink.write_decl(name);
     sink.write_usize(type_params.len());
     sink.write_bool(*is_partial);
     sink.write_bool(decreases.is_some());
@@ -2207,7 +2244,7 @@ fn encode_mapping_interface(sink: &mut CanonSink, m: &MappingDecl) {
     } = m;
     let ty_params = TypeParamRenamer::default();
     sink.write_tag(6);
-    sink.write_str(name);
+    sink.write_decl(name);
     encode_type_expr(sink, src_ty, &ty_params);
     encode_type_expr(sink, dst_ty, &ty_params);
 }
@@ -2230,11 +2267,11 @@ fn encode_grammar_source_kind(sink: &mut CanonSink, kind: &GrammarSourceKind) {
         GrammarSourceKind::Str => sink.write_tag(1),
         GrammarSourceKind::TokensGroup(name) => {
             sink.write_tag(2);
-            sink.write_str(name);
+            sink.write_decl(name);
         }
         GrammarSourceKind::ScannerMachine(name) => {
             sink.write_tag(3);
-            sink.write_str(name);
+            sink.write_decl(name);
         }
         GrammarSourceKind::Bytes => sink.write_tag(4),
     }
@@ -2271,9 +2308,9 @@ fn encode_grammar_interface(sink: &mut CanonSink, g: &CoreGrammar) {
     } = g;
     let ty_params = TypeParamRenamer::default();
     sink.write_tag(7);
-    sink.write_str(name);
+    sink.write_decl(name);
     encode_grammar_source_kind(sink, source_kind);
-    sink.write_str(ast_ty);
+    sink.write_decl(ast_ty);
     sink.write_usize(tokens.len());
     for tok in tokens {
         encode_token_spec(sink, tok, &ty_params);
@@ -2285,7 +2322,7 @@ fn encode_grammar_interface(sink: &mut CanonSink, g: &CoreGrammar) {
         for p in &nt.params {
             encode_type_expr(sink, &p.ty, &ty_params);
         }
-        sink.write_str(&nt.ast_ty);
+        sink.write_decl(&nt.ast_ty);
     }
 }
 
@@ -2342,7 +2379,7 @@ fn encode_grammar_rule(sink: &mut CanonSink, nt_params: &[Param], rule: &CoreGra
                 vars,
             } => {
                 sink.write_tag(3);
-                sink.write_str(enum_name);
+                sink.write_decl(enum_name);
                 sink.write_str(variant);
                 sink.write_usize(vars.len());
                 for var in vars {
@@ -2379,7 +2416,7 @@ fn encode_grammar_rule(sink: &mut CanonSink, nt_params: &[Param], rule: &CoreGra
                 repeat,
             } => {
                 sink.write_tag(6);
-                sink.write_str(nonterm);
+                sink.write_decl(nonterm);
                 sink.write_usize(args.len());
                 for arg in args {
                     encode_expr(sink, arg, &ty_params, &mut renamer);
@@ -2398,7 +2435,7 @@ fn encode_grammar_rule(sink: &mut CanonSink, nt_params: &[Param], rule: &CoreGra
             args,
         } => {
             sink.write_tag(1);
-            sink.write_str(enum_name);
+            sink.write_decl(enum_name);
             sink.write_str(variant);
             sink.write_usize(args.len());
             for arg in args {
@@ -2413,7 +2450,7 @@ fn encode_grammar_rule(sink: &mut CanonSink, nt_params: &[Param], rule: &CoreGra
         }
         GrammarRhs::UnitCtor { enum_name, variant } => {
             sink.write_tag(2);
-            sink.write_str(enum_name);
+            sink.write_decl(enum_name);
             sink.write_str(variant);
         }
         GrammarRhs::BracketVar(var) => {
@@ -2518,12 +2555,12 @@ fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
     } = m;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(8);
-    sink.write_str(name);
+    sink.write_decl(name);
     let mut sorted_hooks: Vec<&str> = hooks.iter().map(String::as_str).collect();
     sorted_hooks.sort_unstable();
     sink.write_usize(sorted_hooks.len());
     for h in sorted_hooks {
-        sink.write_str(h);
+        sink.write_decl(h);
     }
     match emits {
         Some(ty) => {
@@ -2649,6 +2686,15 @@ fn encode_machine_semantic(sink: &mut CanonSink, m: &CoreMachine) {
 }
 
 fn encode_law_interface(sink: &mut CanonSink, l: &LawDecl) {
+    encode_law_header(sink, l, true);
+}
+
+/// A `law_group` member or `effect` law is named inside its owner and never renamed.
+fn encode_member_law_interface(sink: &mut CanonSink, l: &LawDecl) {
+    encode_law_header(sink, l, false);
+}
+
+fn encode_law_header(sink: &mut CanonSink, l: &LawDecl, declared: bool) {
     let LawDecl {
         name,
         is_premise,
@@ -2657,16 +2703,29 @@ fn encode_law_interface(sink: &mut CanonSink, l: &LawDecl) {
         using_groups: _,
     } = l;
     sink.write_tag(9);
-    sink.write_str(name);
+    if declared {
+        sink.write_decl(name);
+    } else {
+        sink.write_str(name);
+    }
     // Appended only when set so `law` declarations keep their digests.
     if *is_premise {
         sink.write_tag(1);
     }
 }
 
-#[deny(clippy::wildcard_enum_match_arm)]
 fn encode_law_semantic(sink: &mut CanonSink, l: &LawDecl) {
     encode_law_interface(sink, l);
+    encode_law_body(sink, l);
+}
+
+fn encode_member_law_semantic(sink: &mut CanonSink, l: &LawDecl) {
+    encode_member_law_interface(sink, l);
+    encode_law_body(sink, l);
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn encode_law_body(sink: &mut CanonSink, l: &LawDecl) {
     let ty_params = TypeParamRenamer::default();
     let mut renamer = AlphaRenamer::default();
     match &l.body {
@@ -2692,7 +2751,7 @@ fn encode_law_semantic(sink: &mut CanonSink, l: &LawDecl) {
             body,
         } => {
             sink.write_tag(3);
-            sink.write_str(machine);
+            sink.write_decl(machine);
             sink.write_str(kind);
             if let Some(&id1) = l.inputs.get(s1) {
                 let c1 = renamer.bind_id(id1);
@@ -2713,7 +2772,7 @@ fn encode_law_semantic(sink: &mut CanonSink, l: &LawDecl) {
             body,
         } => {
             sink.write_tag(4);
-            sink.write_str(machine);
+            sink.write_decl(machine);
             sink.write_str(kind);
             sink.write_bool(mid.is_some());
             if let Some(&id_first) = l.inputs.get(first) {
@@ -2747,13 +2806,13 @@ fn encode_law_group_interface(sink: &mut CanonSink, g: &CoreLawGroup) {
         laws,
     } = g;
     sink.write_tag(10);
-    sink.write_str(name);
+    sink.write_decl(name);
     sink.write_str(version);
     let mut members: Vec<&LawDecl> = laws.iter().collect();
     members.sort_by(|a, b| a.name.cmp(&b.name));
     sink.write_usize(members.len());
     for l in members {
-        encode_law_interface(sink, l);
+        encode_member_law_interface(sink, l);
     }
 }
 
@@ -2762,7 +2821,7 @@ fn encode_law_group_semantic(sink: &mut CanonSink, g: &CoreLawGroup) {
     let mut members: Vec<&LawDecl> = g.laws.iter().collect();
     members.sort_by(|a, b| a.name.cmp(&b.name));
     for l in members {
-        encode_law_semantic(sink, l);
+        encode_member_law_semantic(sink, l);
     }
 }
 
@@ -2776,7 +2835,7 @@ fn encode_use_law_group(sink: &mut CanonSink, u: &CoreUseLawGroup) {
     sink.write_tag(11);
     sink.write_opt_str(package.as_deref());
     sink.write_str(module);
-    sink.write_str(name);
+    sink.write_decl(name);
     sink.write_str(version);
 }
 
@@ -2788,7 +2847,7 @@ fn encode_relation(sink: &mut CanonSink, r: &CoreRelation) {
     } = r;
     let ty_params = TypeParamRenamer::default();
     sink.write_tag(12);
-    sink.write_str(name);
+    sink.write_decl(name);
     sink.write_usize(params.len());
     for p in params {
         // Parameter names are omitted for alpha-invariance.
@@ -2810,12 +2869,12 @@ fn encode_refinement_interface(sink: &mut CanonSink, r: &CoreRefinement) {
     } = r;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(13);
-    sink.write_str(name);
+    sink.write_decl(name);
     encode_generic_params(sink, generic_params, &ty_params);
     encode_type_expr(sink, impl_ty, &ty_params);
     encode_type_expr(sink, spec_ty, &ty_params);
-    encode_name_set(sink, observes);
-    encode_name_set(sink, allow_undef);
+    encode_name_set(sink, observes, true);
+    encode_name_set(sink, allow_undef, false);
 }
 
 fn encode_refinement_semantic(sink: &mut CanonSink, r: &CoreRefinement) {
@@ -2974,7 +3033,7 @@ fn encode_pat(sink: &mut CanonSink, pat: &Pat, renamer: &mut AlphaRenamer) {
             args,
         } => {
             sink.write_tag(15);
-            sink.write_str(enum_name);
+            sink.write_decl(enum_name);
             encode_ctor_owner(sink, *owner);
             sink.write_str(variant);
             sink.write_usize(args.len());
@@ -2989,14 +3048,14 @@ fn encode_pat(sink: &mut CanonSink, pat: &Pat, renamer: &mut AlphaRenamer) {
             fields,
         } => {
             sink.write_tag(16);
-            sink.write_str(enum_name);
+            sink.write_decl(enum_name);
             encode_ctor_owner(sink, *owner);
             sink.write_str(variant);
             encode_field_pats(sink, fields, renamer);
         }
         Pat::Struct { name, fields } => {
             sink.write_tag(17);
-            sink.write_opt_str(name.as_deref());
+            sink.write_opt_decl(name.as_deref());
             encode_field_pats(sink, fields, renamer);
         }
         Pat::Bits(bits) => {
@@ -3120,7 +3179,7 @@ fn encode_pat_by_name(sink: &mut CanonSink, pat: &Pat, names: &mut NameRenamer) 
             args,
         } => {
             sink.write_tag(15);
-            sink.write_str(enum_name);
+            sink.write_decl(enum_name);
             encode_ctor_owner(sink, *owner);
             sink.write_str(variant);
             sink.write_usize(args.len());
@@ -3135,14 +3194,14 @@ fn encode_pat_by_name(sink: &mut CanonSink, pat: &Pat, names: &mut NameRenamer) 
             fields,
         } => {
             sink.write_tag(16);
-            sink.write_str(enum_name);
+            sink.write_decl(enum_name);
             encode_ctor_owner(sink, *owner);
             sink.write_str(variant);
             encode_field_pats_by_name(sink, fields, names);
         }
         Pat::Struct { name, fields } => {
             sink.write_tag(17);
-            sink.write_opt_str(name.as_deref());
+            sink.write_opt_decl(name.as_deref());
             encode_field_pats_by_name(sink, fields, names);
         }
         Pat::Bits(bits) => {
@@ -3191,7 +3250,7 @@ fn encode_hook_binds(
             args,
             result,
         } = hb;
-        sink.write_str(hook);
+        sink.write_decl(hook);
         sink.write_str(op);
         sink.write_usize(args.len());
         for a in args {
@@ -3307,7 +3366,7 @@ fn encode_expr(
         }
         Expr::Const(name, ty) => {
             sink.write_tag(7);
-            sink.write_str(name);
+            sink.write_decl(name);
             encode_core_ty(sink, ty, ty_params);
         }
         Expr::Coerce {
@@ -3372,7 +3431,7 @@ fn encode_expr(
             result_ty,
         } => {
             sink.write_tag(15);
-            sink.write_str(machine);
+            sink.write_decl(machine);
             sink.write_usize(fields.len());
             for (k, v) in fields {
                 sink.write_str(k);
@@ -3389,7 +3448,7 @@ fn encode_expr(
             result_ty,
         } => {
             sink.write_tag(16);
-            sink.write_str(machine);
+            sink.write_decl(machine);
             sink.write_usize(fields.len());
             for (k, v) in fields {
                 sink.write_str(k);
@@ -3427,7 +3486,7 @@ fn encode_expr(
             result_ty,
         } => {
             sink.write_tag(18);
-            sink.write_str(ns);
+            sink.write_decl(ns);
             match owner {
                 Some(o) => {
                     sink.write_tag(1);
@@ -3463,7 +3522,7 @@ fn encode_expr(
             result_ty,
         } => {
             sink.write_tag(19);
-            sink.write_str(enum_name);
+            sink.write_decl(enum_name);
             encode_ctor_owner(sink, *owner);
             sink.write_str(variant);
             sink.write_usize(fields.len());
@@ -3480,7 +3539,7 @@ fn encode_expr(
             result_ty,
         } => {
             sink.write_tag(20);
-            sink.write_str(name);
+            sink.write_decl(name);
             match base {
                 Some(b) => {
                     sink.write_tag(1);
@@ -3528,7 +3587,7 @@ fn encode_expr(
                 }
                 None => sink.write_tag(0),
             }
-            sink.write_str(callee);
+            sink.write_decl(callee);
             sink.write_usize(args.len());
             for a in args {
                 encode_expr(sink, a, ty_params, renamer);
