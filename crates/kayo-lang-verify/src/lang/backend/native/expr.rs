@@ -7,8 +7,8 @@ use crate::lang::backend::native::types::{
 };
 use crate::lang::core_ir::state_pat_name;
 use crate::lang::core_ir::{
-    BinOp, BitField, Expr, FieldPat, FnDecl, HandleArm, HookBind, Pat, QueryClause, TypeExpr, UnOp,
-    VarId,
+    BinOp, BitField, CoreTy, Expr, FieldPat, FnDecl, HandleArm, HookBind, Pat, QueryClause,
+    TypeExpr, UnOp, VarId,
 };
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +75,48 @@ impl TailSelf {
     }
 }
 
+/// Collect the names of the nullary `Named` types in `ty` at positions a checked type can match
+/// (outside `Trace` and `Pool`): the candidate type variables of a declared signature. A declared
+/// data type among them matches itself.
+fn collect_nullary_named(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+    match ty {
+        TypeExpr::Named(n, ps) if ps.is_empty() => {
+            out.insert(n.clone());
+        }
+        TypeExpr::Named(_, ps) => ps.iter().for_each(|p| collect_nullary_named(p, out)),
+        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) => {
+            collect_nullary_named(t, out);
+        }
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            collect_nullary_named(a, out);
+            collect_nullary_named(b, out);
+        }
+        _ => {}
+    }
+}
+
+/// `ty` with every nullary `Named` bound in `subst` replaced by its binding.
+fn substitute_named(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+    let bx = |t: &TypeExpr| Box::new(substitute_named(t, subst));
+    match ty {
+        TypeExpr::Named(n, ps) if ps.is_empty() => {
+            subst.get(n).cloned().unwrap_or_else(|| ty.clone())
+        }
+        TypeExpr::Named(n, ps) => TypeExpr::Named(
+            n.clone(),
+            ps.iter().map(|p| substitute_named(p, subst)).collect(),
+        ),
+        TypeExpr::Option(t) => TypeExpr::Option(bx(t)),
+        TypeExpr::List(t) => TypeExpr::List(bx(t)),
+        TypeExpr::Set(t) => TypeExpr::Set(bx(t)),
+        TypeExpr::Pool(t) => TypeExpr::Pool(bx(t)),
+        TypeExpr::Result(a, b) => TypeExpr::Result(bx(a), bx(b)),
+        TypeExpr::Map(a, b) => TypeExpr::Map(bx(a), bx(b)),
+        TypeExpr::Tuple(a, b, nested) => TypeExpr::Tuple(bx(a), bx(b), *nested),
+        _ => ty.clone(),
+    }
+}
+
 /// Label of the self tail-call loop wrapping a function body.
 pub const TAIL_LABEL: &str = "'__kayo_tail";
 
@@ -98,6 +140,8 @@ pub struct EmitCtx<'a> {
     pub in_tail: bool,
     /// Locals bound to `&T` instead of `T`.
     ref_vars: BTreeSet<VarId>,
+    /// Type parameters of the function being compiled (in scope in the emitted Rust body).
+    scope_type_params: BTreeSet<String>,
     /// Final reads of owned locals, emitted as moves.
     moves: BTreeSet<*const Expr>,
 }
@@ -128,6 +172,7 @@ impl<'a> EmitCtx<'a> {
             tail_self: None,
             in_tail: false,
             ref_vars: BTreeSet::new(),
+            scope_type_params: BTreeSet::new(),
             moves: BTreeSet::new(),
         }
     }
@@ -149,6 +194,7 @@ impl<'a> EmitCtx<'a> {
 
     /// Bind the parameters of `f` as `__kayo_fn_<name>` declares them.
     pub(super) fn bind_params(&mut self, f: &FnDecl) {
+        self.scope_type_params = f.type_params.iter().cloned().collect();
         for (i, p) in f.params.iter().enumerate() {
             let var = param_var(p);
             self.locals.insert(var_ident(&var), p.ty.clone());
@@ -336,17 +382,19 @@ impl<'a> EmitCtx<'a> {
                 callee,
                 target: crate::lang::core_ir::CalleeTarget::Fn(_),
                 args,
+                result_ty,
                 ..
             } if tail && self.tail_self.as_ref().is_some_and(|t| t.accepts(callee, args)) =>
             {
-                self.emit_self_tail_call(callee, args)
+                self.emit_self_tail_call(callee, args, result_ty)
             }
             Expr::Call {
                 callee,
                 target,
                 args,
+                result_ty,
                 ..
-            } => self.emit_call(callee, target, args),
+            } => self.emit_call(callee, target, args, result_ty),
             Expr::Quantifier {
                 universal: true,
                 var,
@@ -424,17 +472,17 @@ impl<'a> EmitCtx<'a> {
 
     /// `f(args)` in tail position of `f` itself: evaluate every argument (left to right, into
     /// temporaries), rebind the parameters, and restart the body loop without growing the stack.
-    fn emit_self_tail_call(&mut self, callee: &str, args: &[Expr]) -> String {
+    fn emit_self_tail_call(&mut self, callee: &str, args: &[Expr], result_ty: &CoreTy) -> String {
         let ptys = self
             .types
             .fns
             .get(callee)
-            .map(|(ptys, _, _)| ptys.clone())
+            .map(|(ptys, ret, _)| self.instantiate_params(ptys, ret, args, result_ty))
             .unwrap_or_default();
         let mut code = String::from("{ ");
         let mut temps = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
-            let v = self.emit_arg(a, ptys.get(i));
+            let v = self.emit_arg(a, ptys.get(i).and_then(Option::as_ref));
             let t = self.fresh("tail");
             let _ = write!(code, "let {t} = {v}; ");
             temps.push(t);
@@ -1554,24 +1602,114 @@ impl<'a> EmitCtx<'a> {
         format!("{owner}::{op}({})", rendered.join(", "))
     }
 
+    /// Expected type of each argument of a call of `callee` declared `(ptys) -> ret`: the declared
+    /// parameter type with the call's type arguments substituted, or `None` where it still names a
+    /// type parameter of `callee` that the call does not determine.
+    ///
+    /// The type arguments are read off by matching the declared parameter types against the checked
+    /// argument types, and `ret` against the checked call type `result_ty`.
+    fn instantiate_params(
+        &self,
+        ptys: &[TypeExpr],
+        ret: &TypeExpr,
+        args: &[Expr],
+        result_ty: &CoreTy,
+    ) -> Vec<Option<TypeExpr>> {
+        let mut vars = BTreeSet::new();
+        for t in ptys.iter().chain([ret]) {
+            collect_nullary_named(t, &mut vars);
+        }
+        let mut subst = BTreeMap::new();
+        for (p, a) in ptys.iter().zip(args) {
+            self.match_type_args(p, a.ty(), &vars, &mut subst);
+        }
+        self.match_type_args(ret, result_ty, &vars, &mut subst);
+        ptys.iter()
+            .map(|p| {
+                let mut unbound = BTreeSet::new();
+                collect_nullary_named(p, &mut unbound);
+                unbound
+                    .iter()
+                    .all(|v| subst.contains_key(v))
+                    .then(|| substitute_named(p, &subst))
+            })
+            .collect()
+    }
+
+    /// Bind each candidate type variable of `decl` (a nullary `Named` in `vars`) to the matching
+    /// part of the checked type `actual`, keeping the first binding. Parts of `actual` naming a type
+    /// parameter that is not in scope here carry no type argument and bind nothing.
+    fn match_type_args(
+        &self,
+        decl: &TypeExpr,
+        actual: &CoreTy,
+        vars: &BTreeSet<String>,
+        out: &mut BTreeMap<String, TypeExpr>,
+    ) {
+        match (decl, actual) {
+            (TypeExpr::Named(n, ps), _) if ps.is_empty() && vars.contains(n) => {
+                if !out.contains_key(n)
+                    && self.in_scope(actual)
+                    && let Some(t) = actual.repr()
+                {
+                    out.insert(n.clone(), t);
+                }
+            }
+            (TypeExpr::Option(d), CoreTy::Option(a))
+            | (TypeExpr::List(d), CoreTy::List(a))
+            | (TypeExpr::Set(d), CoreTy::Set(a)) => self.match_type_args(d, a, vars, out),
+            (TypeExpr::Result(d1, d2), CoreTy::Result(a1, a2))
+            | (TypeExpr::Map(d1, d2), CoreTy::Map(a1, a2))
+            | (TypeExpr::Tuple(d1, d2, _), CoreTy::Pair(a1, a2)) => {
+                self.match_type_args(d1, a1, vars, out);
+                self.match_type_args(d2, a2, vars, out);
+            }
+            (TypeExpr::Named(n, ds), CoreTy::Struct(m, as_) | CoreTy::Enum(m, as_))
+                if n == m && ds.len() == as_.len() =>
+            {
+                for (d, a) in ds.iter().zip(as_) {
+                    self.match_type_args(d, a, vars, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether every type parameter `ty` names is in scope in the Rust body being emitted.
+    fn in_scope(&self, ty: &CoreTy) -> bool {
+        match ty {
+            CoreTy::TypeParam(n) => self.scope_type_params.contains(n),
+            CoreTy::List(a) | CoreTy::Option(a) | CoreTy::Set(a) => self.in_scope(a),
+            CoreTy::Pair(a, b) | CoreTy::Result(a, b) | CoreTy::Map(a, b) => {
+                self.in_scope(a) && self.in_scope(b)
+            }
+            CoreTy::Struct(_, ts) | CoreTy::Enum(_, ts) => ts.iter().all(|t| self.in_scope(t)),
+            _ => true,
+        }
+    }
+
     fn emit_call(
         &mut self,
         callee: &str,
         target: &crate::lang::core_ir::CalleeTarget,
         args: &[Expr],
+        result_ty: &CoreTy,
     ) -> String {
         use crate::lang::core_ir::{CalleeTarget, GrammarOp};
         match target {
             CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {
-                if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
+                if let Some((ptys, ret, has_dec)) = self.types.fns.get(callee) {
+                    let has_dec = *has_dec;
+                    let ptys = self.instantiate_params(ptys, ret, args, result_ty);
                     let mut rendered: Vec<String> = args
                         .iter()
                         .enumerate()
                         .map(|(i, a)| {
+                            let expected = ptys.get(i).and_then(Option::as_ref);
                             if self.types.call_borrows_arg(callee, target, i) {
-                                self.emit_expr_borrow(a, ptys.get(i))
+                                self.emit_expr_borrow(a, expected)
                             } else {
-                                self.emit_arg(a, ptys.get(i))
+                                self.emit_arg(a, expected)
                             }
                         })
                         .collect();

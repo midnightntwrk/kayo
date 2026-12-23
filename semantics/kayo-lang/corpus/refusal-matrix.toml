@@ -1907,6 +1907,66 @@ expect = "polymorphic-const-recursion"
 source = "fn wrap<U>(x: U) -> Option<U> { Option::Some(x) }\n#[decreases(n)]\nfn free<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let _ = wrap(free(n - 1)); [] } }"
 
 [[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> Result<List<T>, U8> { if (n == 0) { Result::Ok([]) } else { Result::Ok(same(n - 1)?) } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> Result<List<T>, U8> { if (n == 0) { Result::Ok([]) } else { let y: List<T> = same(n - 1)?; Result::Ok(y) } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> Option<List<T>> { if (n == 0) { Option::Some([]) } else { Option::Some(same(n - 1)?) } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let ys: List<T> = []; List::concat(ys, same(n - 1)) } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let ys: List<T> = []; let z = List::concat(ys, same(n - 1)); z } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { List::reverse(same(n - 1)) } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let ys: List<T> = []; if (same(n - 1) == ys) { ys } else { [] } } }"
+
+[[case]]
+expect = "ok"
+source = "#[decreases(n)]\nfn same<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let ys: List<T> = []; if (ys != same(n - 1)) { ys } else { [] } } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> Result<List<T>, U8> { if (n == 0) { Result::Ok([]) } else { let y: Result<List<List<T>>, U8> = Result::Ok(grow(n - 1)?); Result::Ok([]) } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> Result<List<T>, U8> { if (n == 0) { Result::Ok([]) } else { let y: List<List<T>> = grow(n - 1)?; Result::Ok([]) } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> Option<List<T>> { if (n == 0) { Option::Some([]) } else { let y: Option<List<List<T>>> = Option::Some(grow(n - 1)?); Option::Some([]) } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let ys: List<List<T>> = []; let z = List::concat(ys, grow(n - 1)); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let y: List<List<T>> = List::reverse(grow(n - 1)); [] } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let ys: List<List<T>> = []; if (grow(n - 1) == ys) { [] } else { [] } } }"
+
+[[case]]
+expect = "polymorphic-const-recursion"
+source = "#[decreases(n)]\nfn grow<T>(n: U8) -> List<T> { if (n == 0) { [] } else { let ys: List<List<T>> = []; if (ys != grow(n - 1)) { [] } else { [] } } }"
+
+[[case]]
 expect = "abi-signature-mismatch"
 source = "pub abi A { rule tick(); }\npub machine M : A { tapes { n: U8, } rule tick { n: a => U8::wrapping_add(a, 1) } }"
 

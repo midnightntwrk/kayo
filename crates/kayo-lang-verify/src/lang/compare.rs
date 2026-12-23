@@ -4148,9 +4148,26 @@ fn generic_self_tail_calls_agree_across_legs() {
         fn closed<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { closed(n - 1, true) } }
         #[decreases(n)]
         fn same_tail<T>(n: U8, x: T) -> U8 { if (n == 0) { 0 } else { same_tail(n - 1, x) } }
+        #[decreases(n)]
+        fn k_list<T>(n: U8, x: T, xs: List<T>) -> U8 {
+            if (n == 0) { 0 } else { k_list(n - 1, true, []) }
+        }
+        #[decreases(n)]
+        fn k_opt<T>(n: U8, x: T, o: Option<T>) -> U8 {
+            if (n == 0) { 0 } else { k_opt(n - 1, true, Option::None) }
+        }
+        #[decreases(n)]
+        fn k_non_tail<T>(n: U8, x: T, xs: List<T>) -> U8 {
+            if (n == 0) { 0 } else { 1 + k_non_tail(n - 1, true, []) }
+        }
+        fn forward<T>(n: U8, x: T) -> U8 { k_list(n, x, []) }
         pub fn top() -> U8 { closed(3, 7) }
         test closed_type_arg { top() }
         test same_type_arg { same_tail(3, 7) }
+        test tail_empty_list { k_list(3, 7, []) }
+        test tail_none { k_opt(3, 7, Option::None) }
+        test non_tail_empty_list { k_non_tail(3, 7, []) }
+        test generic_caller_empty_list { forward(3, 7) }
     ",
     )
     .expect("generic tail-call fixture");
@@ -4164,18 +4181,22 @@ fn generic_self_tail_calls_agree_across_legs() {
     };
     assert!(body("same_tail").contains("continue '__kayo_tail"));
     assert!(!body("closed").contains("continue '__kayo_tail"));
+    for name in ["k_list", "k_opt", "k_non_tail"] {
+        assert!(!body(name).contains("::<T>"), "{name} leaks its type parameter: {lib}");
+    }
     let legs = [
         CompareLeg::CoreEval,
         CompareLeg::Native,
         CompareLeg::Symbolic,
         CompareLeg::Lean,
     ];
-    let want = CanonicalOutcome::Finished {
-        value: "int(0)".to_owned(),
-    };
     let rows = compare_core_all_tests(&core, &legs);
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 6);
     for (name, per_leg) in &rows {
+        let want = CanonicalOutcome::Finished {
+            value: if name.as_str() == "non_tail_empty_list" { "int(3)" } else { "int(0)" }
+                .to_owned(),
+        };
         for leg in legs {
             match &per_leg[&leg] {
                 CanonicalOutcome::NotRun { .. }

@@ -2794,7 +2794,9 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             if in_rule && is_res {
                 Result::Err("result-try-in-rule")
             } else {
-                check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)
+                let inner = component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty()));
+                let expected = try_operand_expected(outer.expected_ty, inner, Map::get_or(env.fns_ret, env.enclosing_fn, KType::Any));
+                check_expr_static(a, new CheckEnv { ..env, expected_ty: expected }, in_world1, in_rule, has_emits, allowed_hooks)
             }
         },
         KExpr::IsPat(a, pat) => {
@@ -2867,7 +2869,14 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             let _ = check_expr_static(b, ctx, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_binary_types(e, a, b, env)
         },
-        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => {
+        KExpr::Eq(a, b) | KExpr::Ne(a, b) => {
+            let ta = component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty()));
+            let tb = component_type(infer_simple_expr_type(b, env, env.local_types, Map::empty()));
+            let _ = check_expr_static(a, new CheckEnv { ..env, expected_ty: tb }, in_world1, in_rule, has_emits, allowed_hooks)?;
+            let _ = check_expr_static(b, new CheckEnv { ..env, expected_ty: ta }, in_world1, in_rule, has_emits, allowed_hooks)?;
+            check_binary_types(e, a, b, env)
+        },
+        KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) | KExpr::BitAnd(a, b) | KExpr::BitXor(a, b) | KExpr::BitOr(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => {
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             let _ = check_expr_static(b, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_binary_types(e, a, b, env)
@@ -3368,7 +3377,33 @@ fn variant_struct_fields(vs: List<KVariantDecl>, tag: Str) -> List<KFieldDecl> {
     }
 }
 
-// The expected type of each argument of constructor `ns::op` whose own type is `ctx`.
+// `ctx` when it is a `List` type, else `KType::Any`.
+fn list_context(ctx: KType) -> KType {
+    match ctx {
+        KType::Generic("List", _) => ctx,
+        _ => KType::Any,
+    }
+}
+
+// The expected type of the operand of `?` whose own expected type is `expected`: `Option<expected>`
+// when the operand type `inner` (else the enclosing `fn` return type `ret`) is an `Option`, else
+// `Result<expected, E>` with the error type `E` of `inner` (else of `ret`).
+fn try_operand_expected(expected: KType, inner: KType, ret: KType) -> KType {
+    let err = match List::get_or(type_args_of(inner, "Result"), 1, KType::Any) {
+        KType::Any => List::get_or(type_args_of(ret, "Result"), 1, KType::Any),
+        t => t,
+    };
+    match (expected, inner, ret) {
+        (KType::Any, _, _) => KType::Any,
+        (_, KType::Generic("Option", _), _) => container_type("Option", expected),
+        (_, KType::Generic("Result", _), _) => KType::Generic("Result", KTypeList::Cons(expected, KTypeList::Single(err))),
+        (_, _, KType::Generic("Option", _)) => container_type("Option", expected),
+        (_, _, KType::Generic("Result", _)) => KType::Generic("Result", KTypeList::Cons(expected, KTypeList::Single(err))),
+        _ => KType::Any,
+    }
+}
+
+// The expected type of each argument of qualified call `ns::op` whose own type is `ctx`.
 fn qual_expected_args(ns: Str, op: Str, ctx: KType, env: CheckEnv) -> List<KType> {
     if ns == "Option" && op == "Some" {
         [List::get_or(type_args_of(ctx, "Option"), 0, KType::Any)]
@@ -3376,6 +3411,12 @@ fn qual_expected_args(ns: Str, op: Str, ctx: KType, env: CheckEnv) -> List<KType
         [List::get_or(type_args_of(ctx, "Result"), 0, KType::Any)]
     } else if ns == "Result" && op == "Err" {
         [List::get_or(type_args_of(ctx, "Result"), 1, KType::Any)]
+    } else if ns == "List" && op == "concat" {
+        [list_context(ctx), list_context(ctx)]
+    } else if ns == "List" && (op == "reverse" || op == "take" || op == "drop") {
+        [list_context(ctx)]
+    } else if ns == "List" && op == "push" {
+        [list_context(ctx), List::get_or(type_args_of(ctx, "List"), 0, KType::Any)]
     } else if Map::contains(env.enums, ns) {
         let subst = decl_expected_subst(ns, ctx, env);
         match find_variant_decl(Map::get_or(env.variants, ns, []), op) {
