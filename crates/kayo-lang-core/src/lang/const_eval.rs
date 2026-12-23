@@ -3,7 +3,8 @@
 //! inside `kayo-lang-core` without depending on `kayo-lang-eval`, `kayo-hooks`, or `wasmtime`.
 
 use crate::lang::core_ir::{
-    BitField, CoreProgram, Expr, FieldPat, FnDecl, IntWidth, Pat, QualTarget, TypeExpr, UnOp,
+    BitField, CalleeTarget, CoreProgram, Expr, FieldPat, FnDecl, IntWidth, Pat, QualTarget,
+    TypeExpr, UnOp,
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::stdlib_pure::{
@@ -12,6 +13,8 @@ use crate::lang::stdlib_pure::{
 };
 use crate::lang::u256::KayoU256;
 use crate::lang::val::{Env, EvalFlow, Val};
+use kayo_budget::{Budget, HostBudgetLimits};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 const MAX_CONST_CALL_DEPTH: u32 = 256;
@@ -21,23 +24,37 @@ struct ConstWorld<'a> {
     consts: BTreeMap<String, Val>,
     fns: BTreeMap<&'a str, &'a FnDecl>,
     depth: u32,
+    /// `const_steps` fuel of the initializer being evaluated; one step per evaluated node.
+    budget: Budget,
+}
+
+impl<'a> ConstWorld<'a> {
+    fn new(program: &'a CoreProgram) -> Self {
+        Self {
+            program,
+            consts: BTreeMap::new(),
+            fns: program.fns.iter().map(|f| (f.name.as_str(), f)).collect(),
+            depth: 0,
+            budget: Budget::static_only(HostBudgetLimits::default()),
+        }
+    }
 }
 
 /// Evaluate all top-level `const` initializers in dependency order at elaboration time.
 ///
+/// Each initializer runs under a fresh `HostBudgetLimits::default().const_steps` budget,
+/// so a terminating but expensive initializer refuses instead of stalling elaboration.
+///
 /// # Errors
-/// Returns `const-eval-refused` if any constant initializer refuses or propagates `None`/`Err`.
+/// Returns `const-eval-refused` if any constant initializer refuses, propagates `None`/`Err`,
+/// or exhausts its `const_steps` budget.
 pub fn eval_consts_for_elaboration(program: &CoreProgram) -> Result<(), LangError> {
     if program.consts.is_empty() {
         return Ok(());
     }
-    let mut world = ConstWorld {
-        program,
-        consts: BTreeMap::new(),
-        fns: program.fns.iter().map(|f| (f.name.as_str(), f)).collect(),
-        depth: 0,
-    };
+    let mut world = ConstWorld::new(program);
     for c in &program.consts {
+        world.budget = Budget::static_only(HostBudgetLimits::default());
         match eval_const_expr(&c.value, &mut world, &Env::new()) {
             EvalFlow::Ok(v) => {
                 world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
@@ -88,6 +105,9 @@ pub fn check_constants(program: &CoreProgram) -> Result<(), String> {
     reason = "exhaustive pure Core-IR constant evaluator"
 )]
 fn eval_const_expr(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
+    if let Err(err) = w.budget.charge_const_steps(1) {
+        return EvalFlow::Incomplete(err.reason());
+    }
     match expr {
         Expr::Unconstrained(_) => EvalFlow::Refused("unconstrained".into()),
         Expr::Unit(_) => EvalFlow::Ok(Val::Unit),
@@ -385,7 +405,7 @@ fn eval_const_expr(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
                 ),
             }
         }
-        Expr::Call { callee, args, .. } => {
+        Expr::Call { target, args, .. } => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
                 match eval_const_expr(a, w, env) {
@@ -393,8 +413,20 @@ fn eval_const_expr(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
                     other => return other,
                 }
             }
-            let Some(&f) = w.fns.get(callee.as_str()) else {
-                return EvalFlow::Refused(format!("unknown-const-callee:{callee}"));
+            let fn_name: Cow<'_, str> = match target {
+                CalleeTarget::Fn(name) => Cow::Borrowed(name),
+                CalleeTarget::Mapping { mapping, dir } => {
+                    Cow::Owned(format!("{mapping}{}", dir.suffix()))
+                }
+                CalleeTarget::Query(_)
+                | CalleeTarget::Law(_)
+                | CalleeTarget::Grammar { .. }
+                | CalleeTarget::Builtin(_) => {
+                    return EvalFlow::Refused("unsupported-const-callee".into());
+                }
+            };
+            let Some(&f) = w.fns.get(&*fn_name) else {
+                return EvalFlow::Refused(format!("unknown-const-callee:{fn_name}"));
             };
             if w.depth >= MAX_CONST_CALL_DEPTH {
                 return EvalFlow::Incomplete(format!("call-depth-exhausted:{MAX_CONST_CALL_DEPTH}"));
@@ -551,4 +583,97 @@ fn match_fields_pure(fps: &[FieldPat], map: &BTreeMap<String, Val>, env: &Env) -
         }
     }
     Some(cur)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::elaborate_spec;
+
+    /// `const N` folds `levels` nested times over a 50-element list (`50^levels` inner steps).
+    fn nested_fold_spec(levels: usize) -> String {
+        let xs: Vec<String> = (0..50).map(|i| i.to_string()).collect();
+        let sum_xs: Vec<String> = (0..levels).map(|k| format!("x{k}")).collect();
+        let mut body = format!("a{} + {}", levels - 1, sum_xs.join(" + "));
+        for k in (0..levels).rev() {
+            let init = if k == 0 { "0".to_owned() } else { format!("a{}", k - 1) };
+            body = format!("List::fold(L, {init}, |a{k}, x{k}| {body})");
+        }
+        format!(
+            "const L: List<Int> = [{}];\nconst N: Int = {body};\ntest ok {{ true }}\n",
+            xs.join(", ")
+        )
+    }
+
+    fn retarget_calls(e: &mut Expr, edit: &mut dyn FnMut(&mut String, &mut CalleeTarget)) {
+        if let Expr::Call { callee, target, .. } = e {
+            edit(callee, target);
+        }
+        crate::lang::core_ir::for_each_child_mut(e, &mut |c| retarget_calls(c, &mut *edit));
+    }
+
+    fn try_retarget_calls(
+        core: &CoreProgram,
+        edit: &mut dyn FnMut(&mut String, &mut CalleeTarget),
+    ) -> Result<CoreProgram, LangError> {
+        core.reseal_delta(|d| {
+            for c in &mut d.consts {
+                retarget_calls(&mut c.value, edit);
+            }
+        })
+    }
+
+    /// Evaluate an edited copy of the first initializer of a sealed `core` without resealing.
+    fn eval_first_const(
+        core: &CoreProgram,
+        edit: &mut dyn FnMut(&mut String, &mut CalleeTarget),
+    ) -> EvalFlow {
+        let mut value = core.consts[0].value.clone();
+        retarget_calls(&mut value, edit);
+        eval_const_expr(&value, &mut ConstWorld::new(core), &Env::new())
+    }
+
+    #[test]
+    fn const_initializers_within_the_step_budget_evaluate() {
+        let core = elaborate_spec(&nested_fold_spec(2)).expect("2-level fold fits const_steps");
+        eval_consts_for_elaboration(&core).expect("re-evaluation stays within budget");
+    }
+
+    #[test]
+    fn const_initializers_exhausting_the_step_budget_refuse() {
+        let err = elaborate_spec(&nested_fold_spec(3))
+            .expect_err("125k inner fold steps exceed the default const_steps budget");
+        assert_eq!(err.refusal_code(), Some("const-eval-refused"), "{err}");
+        assert!(err.to_string().contains("budget:const-steps"), "{err}");
+    }
+
+    #[test]
+    fn const_calls_dispatch_on_the_resolved_target() {
+        let core = elaborate_spec(
+            "fn dbl(x: Int) -> Int { x + x }\nconst D: Int = dbl(21);\ntest ok { D == 42 }\n",
+        )
+        .expect("valid spec");
+        let err = try_retarget_calls(&core, &mut |callee, _| *callee = "not_a_fn".to_owned())
+            .expect_err("sealing refuses a call whose spelling disagrees with its target");
+        assert_eq!(err.refusal_code(), Some("invalid-core"), "{err}");
+        assert!(err.to_string().contains("resolves to a different target"), "{err}");
+
+        let EvalFlow::Ok(expected) = eval_first_const(&core, &mut |_, _| {}) else {
+            panic!("dbl(21) evaluates");
+        };
+        let EvalFlow::Ok(respelled) =
+            eval_first_const(&core, &mut |callee, _| *callee = "not_a_fn".to_owned())
+        else {
+            panic!("the callee spelling is not used for dispatch");
+        };
+        assert_eq!(respelled, expected);
+
+        let query = eval_first_const(&core, &mut |_, target| {
+            *target = CalleeTarget::Query("dbl".to_owned());
+        });
+        assert!(
+            matches!(&query, EvalFlow::Refused(refusal) if refusal == "unsupported-const-callee"),
+            "a query target is refused even when a fn shares its name"
+        );
+    }
 }

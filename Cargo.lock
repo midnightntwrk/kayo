@@ -770,6 +770,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kayo-budget"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "kayo-bundle"
 version = "0.1.0"
 dependencies = [
@@ -793,6 +800,7 @@ dependencies = [
  "blake3",
  "kayo-par",
  "postcard",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -902,6 +910,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "wasmparser",
  "wasmtime",
  "wast",
  "wit-component",
@@ -946,6 +955,7 @@ name = "kayo-kore-corpus"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "kayo-cas-core",
  "kayo-check",
  "kayo-k-frontend",
  "kayo-kore",
@@ -966,6 +976,7 @@ version = "0.1.0"
 dependencies = [
  "annotate-snippets",
  "blake3",
+ "kayo-budget",
  "kayo-cas-core",
  "kayo-native-rt",
  "kayo-par",
@@ -981,6 +992,7 @@ dependencies = [
 name = "kayo-lang-eval"
 version = "0.1.0"
 dependencies = [
+ "kayo-budget",
  "kayo-hooks",
  "kayo-lang-core",
  "kayo-native-rt",
@@ -1012,9 +1024,9 @@ dependencies = [
 name = "kayo-lang-kore"
 version = "0.1.0"
 dependencies = [
+ "kayo-budget",
  "kayo-kore",
  "kayo-lang-core",
- "kayo-lang-eval",
  "kayo-native-rt",
  "kayo-par",
  "serde_json",
@@ -1025,6 +1037,7 @@ name = "kayo-lang-verify"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "kayo-budget",
  "kayo-cas-core",
  "kayo-hooks",
  "kayo-kore",
@@ -1060,6 +1073,7 @@ name = "kayo-process"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "tempfile",
  "thiserror",
 ]
 

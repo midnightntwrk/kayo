@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{CaseAuditEntry, FlowAuditMetadata, FmtCompletenessSummary, LegCell};
+use crate::lang::LangError;
 use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::compare::{CanonicalOutcome, LegVerdict};
 use crate::lang::core_ir::{CoreGrammar, CoreProgram};
@@ -545,7 +546,8 @@ fn qualify_fmt_rule_for_mode(mode: &str, rule: &str) -> Option<String> {
 /// load-bearing formatter witness.
 ///
 /// # Errors
-/// Returns [`crate::lang::LangError::Io`] if a `kind = "fmt"` projection names an unknown grammar.
+/// Returns [`LangError`] if a `kind = "fmt"` projection names an unknown grammar or cannot read
+/// required kayo-lang formatter inputs.
 #[expect(
     clippy::too_many_lines,
     reason = "groups fmt projections by mode, runs each backend once, and merges per-case and global rules"
@@ -557,7 +559,7 @@ pub(super) fn evaluate_fmt_projections(
     base_core: &CoreProgram,
     case_entries: &mut [CaseAuditEntry],
     cache: Option<&dyn ArtifactCache>,
-) -> Result<(BTreeSet<String>, Option<FmtCompletenessSummary>), crate::lang::LangError> {
+) -> Result<(BTreeSet<String>, Option<FmtCompletenessSummary>), LangError> {
     let mut fmt_fired_rules: BTreeSet<String> = BTreeSet::new();
     let mut fmt_completeness: Option<FmtCompletenessSummary> = None;
     let fmt_property_cases: BTreeSet<String> = flow_meta
@@ -600,7 +602,7 @@ pub(super) fn evaluate_fmt_projections(
                 &mut per_case_rules,
                 cache,
                 &fmt_tc,
-            )
+            )?
         } else {
             let spec_root = resolve_spec_root_dir(target, manifest);
             run_fmt_audit(
@@ -615,7 +617,7 @@ pub(super) fn evaluate_fmt_projections(
                 &mut per_case_rules,
                 cache,
                 &fmt_tc,
-            )
+            )?
         };
         let mode = summary.mode.clone();
         runs.push(FmtModeRun {
@@ -671,6 +673,7 @@ pub(super) fn evaluate_fmt_projections(
 #[expect(
     clippy::too_many_lines,
     clippy::too_many_arguments,
+    clippy::large_stack_frames,
     reason = "single unified fmt audit pipeline for both kayo-lang and user-defined grammars"
 )]
 fn run_fmt_audit(
@@ -683,7 +686,7 @@ fn run_fmt_audit(
     per_case_rules: &mut BTreeMap<String, BTreeSet<String>>,
     cache: Option<&dyn ArtifactCache>,
     fmt_tc: &ToolchainId,
-) -> FmtCompletenessSummary {
+) -> Result<FmtCompletenessSummary, LangError> {
     let mut acc = Fmt2dAccumulator::default();
     let mut mutant_corpus: Vec<(String, String, String)> = Vec::new();
     let mut valid_sources: Vec<String> = Vec::new();
@@ -745,14 +748,9 @@ fn run_fmt_audit(
 
         let mut case_lr_hits = BTreeSet::new();
         let Some(res) = backend.try_format_detailed(&case.source, &mut case_lr_hits) else {
+            let cell = formatter_parse_failure_cell(case, backend.expected_leg_tag());
             for leg_key in &matching_legs {
-                case.legs.insert(
-                    (*leg_key).to_owned(),
-                    LegCell::from_verdict(
-                        &LegVerdict::StaticRefusalAgree,
-                        Some("refused:parse-error".to_owned()),
-                    ),
-                );
+                case.legs.insert((*leg_key).to_owned(), cell.clone());
             }
             continue;
         };
@@ -822,55 +820,58 @@ fn run_fmt_audit(
     // directive, LR conflict, and token-pair coverage (leaving 2D trivia/merge hazards strictly
     // owned by the fmt corpus).
     if let FmtAuditBackend::KayoLang { spec_root } = backend {
-        let mut extra_paths: Vec<std::path::PathBuf> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(spec_root) {
-            extra_paths.extend(entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| {
-                p.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
-            }));
-        }
-        if let Some(projects_root) = spec_root.parent().map(|p| p.join("corpus/projects"))
-            && let Ok(dirs) = std::fs::read_dir(projects_root)
-        {
-            for dir in dirs.filter_map(Result::ok).map(|e| e.path()) {
-                if let Ok(files) = std::fs::read_dir(&dir) {
-                    extra_paths.extend(files.filter_map(Result::ok).map(|e| e.path()).filter(
-                        |p| {
-                            p.extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
-                        },
-                    ));
-                }
+        let mut extra_paths = kayo_files_in(spec_root)?;
+        if let Some(projects_root) = spec_root.parent().map(|p| p.join("corpus/projects")) {
+            for dir in project_dirs(&projects_root)? {
+                extra_paths.extend(kayo_files_in(&dir)?);
             }
         }
         extra_paths.sort();
         for sp in extra_paths {
-            if let Ok(src) = std::fs::read_to_string(&sp) {
-                let src_b3 = super::review::blake3_hex(&src);
-                let cache_id = format!("kayo-fmt-2d-spec::{}", sp.to_string_lossy());
-                if let Some(entry) = cache.and_then(|c| {
-                    Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
-                        .ok()
-                        .flatten()
-                }) {
-                    acc.apply_entry(&entry, prod_prefix, &ctor_map, false, fmt_fired_rules);
-                    continue;
+            let src = std::fs::read_to_string(&sp).map_err(|err| LangError::Io {
+                context: format!("reading fmt-audit source `{}`", sp.display()),
+                detail: err.to_string(),
+            })?;
+            let src_b3 = super::review::blake3_hex(&src);
+            let cache_id = format!("kayo-fmt-2d-spec::{}", sp.to_string_lossy());
+            if let Some(entry) = cache.and_then(|c| {
+                Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
+                    .ok()
+                    .flatten()
+            }) {
+                acc.apply_entry(&entry, prod_prefix, &ctor_map, false, fmt_fired_rules);
+                continue;
+            }
+            let mut sp_lr_hits = BTreeSet::new();
+            let det = match backend.try_format_detailed(&src, &mut sp_lr_hits) {
+                Some(Ok(det)) => det,
+                Some(Err(err)) => {
+                    return Err(LangError::Backend {
+                        backend: "fmt-audit",
+                        detail: format!(
+                            "`{}` failed the kayo-lang formatter oracle: {err}",
+                            sp.display()
+                        ),
+                    });
                 }
-                let mut sp_lr_hits = BTreeSet::new();
-                if let Some(Ok(det)) = backend.try_format_detailed(&src, &mut sp_lr_hits) {
-                    let entry = Fmt2dAccumulator::from_parts(
-                        combined_key,
-                        &det.formatted,
-                        det.unchanged,
-                        &det.coverage,
-                        det.has_lints,
-                        sp_lr_hits,
-                    );
-                    acc.apply_entry(&entry, prod_prefix, &ctor_map, false, fmt_fired_rules);
-                    if let Some(c) = cache {
-                        let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
-                    }
+                None => {
+                    return Err(LangError::Backend {
+                        backend: "fmt-audit",
+                        detail: format!("`{}` does not parse as kayo-lang", sp.display()),
+                    });
                 }
+            };
+            let entry = Fmt2dAccumulator::from_parts(
+                combined_key,
+                &det.formatted,
+                det.unchanged,
+                &det.coverage,
+                det.has_lints,
+                sp_lr_hits,
+            );
+            acc.apply_entry(&entry, prod_prefix, &ctor_map, false, fmt_fired_rules);
+            if let Some(c) = cache {
+                let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
             }
         }
     }
@@ -947,7 +948,7 @@ fn run_fmt_audit(
         .cloned()
         .collect();
     let meta_suite = backend.run_metamorphic_suite(&valid_sources);
-    FmtCompletenessSummary {
+    Ok(FmtCompletenessSummary {
         mode: backend.mode_name(),
         dirty_transform_cases: acc.dirty_transform_cases,
         constructs_hit: all_prods.len().saturating_sub(missing_constructs.len()),
@@ -991,7 +992,74 @@ fn run_fmt_audit(
         metamorphic_passed: meta_suite.passed(),
         metamorphic_total: meta_suite.total(),
         metamorphic_failures: meta_suite.failures(),
+    })
+}
+
+/// Leg cell for a case the formatter could not parse. A case whose subject run finished accepted
+/// its source, so the formatter rejecting it is a disagreement; any other case was refused.
+fn formatter_parse_failure_cell(case: &mut CaseAuditEntry, expected_tag: &str) -> LegCell {
+    if case.outcome_kind == "finished" {
+        case.parity_ok = false;
+        LegCell::from_verdict(
+            &LegVerdict::Disagree {
+                expected: CanonicalOutcome::Finished {
+                    value: expected_tag.to_owned(),
+                },
+                actual: CanonicalOutcome::Finished {
+                    value: "refused:parse-error".to_owned(),
+                },
+            },
+            Some("err:formatter rejected a source the subject accepted".to_owned()),
+        )
+    } else {
+        LegCell::from_verdict(
+            &LegVerdict::StaticRefusalAgree,
+            Some("refused:parse-error".to_owned()),
+        )
     }
+}
+
+fn listing_error(dir: &Path, err: &std::io::Error) -> LangError {
+    LangError::Io {
+        context: format!("listing fmt-audit sources in `{}`", dir.display()),
+        detail: err.to_string(),
+    }
+}
+
+/// `.kayo` files directly under `dir`; every I/O error is returned.
+fn kayo_files_in(dir: &Path) -> Result<Vec<std::path::PathBuf>, LangError> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| listing_error(dir, &e))? {
+        let path = entry.map_err(|e| listing_error(dir, &e))?.path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+        {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+/// Sub-directories of `corpus/projects`; an absent projects root has none, every other I/O error
+/// is returned.
+fn project_dirs(projects_root: &Path) -> Result<Vec<std::path::PathBuf>, LangError> {
+    let entries = match std::fs::read_dir(projects_root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(listing_error(projects_root, &err)),
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| listing_error(projects_root, &e))?.path();
+        if std::fs::metadata(&path)
+            .map_err(|e| listing_error(&path, &e))?
+            .is_dir()
+        {
+            dirs.push(path);
+        }
+    }
+    Ok(dirs)
 }
 
 fn qualify_missing_vec(prefix: &str, items: Vec<String>) -> Vec<String> {
@@ -1205,7 +1273,75 @@ pub(super) fn fmt_obligation_universe_and_hits(
 
 #[cfg(test)]
 mod tests {
+    use super::super::LegCellStatus;
+    use super::super::review::{CaseReviewInfo, CaseReviewStatus};
     use super::*;
+
+    fn case_with_outcome(outcome_kind: &str) -> CaseAuditEntry {
+        CaseAuditEntry {
+            id: "c".to_owned(),
+            path: "c.kayo".to_owned(),
+            group_key: "corpus".to_owned(),
+            group_label: "Corpus".to_owned(),
+            description: String::new(),
+            outcome_kind: outcome_kind.to_owned(),
+            outcome_summary: String::new(),
+            legs: BTreeMap::new(),
+            parity_ok: true,
+            mutants_killed: Vec::new(),
+            mutants_survived: Vec::new(),
+            rule_hits: BTreeMap::new(),
+            review: CaseReviewInfo {
+                blake3: String::new(),
+                short_hash: String::new(),
+                status: CaseReviewStatus::Approved,
+                approved_commit: None,
+                reviewer: None,
+                reason: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff: None,
+                outcome_drifted: false,
+            },
+            source: String::new(),
+        }
+    }
+
+    #[test]
+    fn formatter_parse_failure_on_an_accepted_case_is_a_disagreement() {
+        let mut finished = case_with_outcome("finished");
+        let cell = formatter_parse_failure_cell(&mut finished, "ok:generic-cst-fmt");
+        assert_eq!(cell.status, LegCellStatus::Disagree);
+        assert!(!finished.parity_ok);
+
+        let mut refused = case_with_outcome("refused");
+        let cell = formatter_parse_failure_cell(&mut refused, "ok:generic-cst-fmt");
+        assert_eq!(cell.status, LegCellStatus::StaticRefusalAgree);
+        assert!(refused.parity_ok);
+    }
+
+    #[test]
+    fn fmt_source_listing_propagates_io_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing");
+        assert!(matches!(kayo_files_in(&missing), Err(LangError::Io { .. })));
+        assert!(project_dirs(&missing).expect("absent projects root").is_empty());
+
+        std::fs::write(dir.path().join("a.kayo"), "").expect("write");
+        std::fs::write(dir.path().join("b.txt"), "").expect("write");
+        std::fs::create_dir(dir.path().join("proj")).expect("mkdir");
+        assert_eq!(
+            kayo_files_in(dir.path()).expect("list"),
+            [dir.path().join("a.kayo")]
+        );
+        assert_eq!(
+            project_dirs(dir.path()).expect("dirs"),
+            [dir.path().join("proj")]
+        );
+
+        let file = dir.path().join("a.kayo");
+        assert!(matches!(project_dirs(&file), Err(LangError::Io { .. })));
+    }
 
     fn munch_guard_applies(spec: &str) -> bool {
         let core = crate::lang::elaborate_spec(spec).expect("elaborate grammar");

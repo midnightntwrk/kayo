@@ -16,20 +16,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::ast::ConstNatExpr;
 use crate::lang::core_ir::{
-    BinaryMode, BitField, BuiltinOp, CoreAbiRuleSig, CoreConst, CoreGenericParam, CoreGrammar,
-    CoreGrammarRule, CoreLawGroup, CoreMachine, CoreNonTerm, CoreProgram, CoreProgramData,
-    CoreRefinement, CoreRelation, CoreTape, CoreTokenSpec, CoreTy, CoreUseLawGroup,
-    CoreUsingLawGroup, CtorOwner, DeclKey, DeclNamespace, EnumDecl, Expr, FieldDecl, FieldPat,
-    FnDecl, GrammarItem, GrammarRhs, GrammarSourceKind, HandleArm, HookBind, HookDecl, HookFnSig,
-    IfaceKind, IntWidth, LawBody, LawDecl, MappingArm, MappingDecl, Param, Pat, QueryClause,
-    QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl, TryKind, TypeExpr,
-    VarId, VariantDecl, VariantKind, WhereClause,
+    BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreGenericParam,
+    CoreGrammar, CoreGrammarRule, CoreLawGroup, CoreMachine, CoreNonTerm, CoreProgram,
+    CoreProgramData, CoreRefinement, CoreRelation, CoreTape, CoreTokenSpec, CoreTy,
+    CoreUseLawGroup, CoreUsingLawGroup, CtorOwner, DeclKey, DeclNamespace, EnumDecl, Expr,
+    FieldDecl, FieldPat, FnDecl, FnOrigin, GrammarItem, GrammarRhs, GrammarSourceKind, HandleArm,
+    HookBind, HookDecl, HookFnSig, IfaceKind, IntWidth, LawBody, LawDecl, MappingArm, MappingDecl,
+    Param, Pat, QualTarget, QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl,
+    TapeDiff, TestDecl, TryKind, TypeExpr, VarId, VariantDecl, VariantKind, WhereClause,
 };
 use crate::lang::hash::{CanonEncode as _, CanonSink, DeclSpelling};
 use crate::lang::resolve::{GRAMMAR_SUFFIXES, MAPPING_SUFFIXES};
 
 /// Schema version of canonical Core-IR framing.
-pub const CANON_CORE_VERSION: u32 = 2;
+///
+/// Version 2 hashes resolved `Call`/`QualCall` targets and `FnDecl.origin`, and gives
+/// `CorePat::U256` its own tag; independently, it writes declaration names in their digest
+/// spelling and covers the v2 declarations (`abi`, `refinement`, `law_group`, `relation`).
+/// Version 3 is the union of both version-2 schemas.
+pub const CANON_CORE_VERSION: u32 = 3;
+
+/// `CorePat::U256` tag, distinct from `CorePat::BigZ` (tag 3).
+const PAT_TAG_U256: u8 = 23;
 
 const DOMAIN_DECL_INTERFACE: &[u8] = b"kayo-dsl:v1:core-decl-interface\0";
 const DOMAIN_DECL_SEMANTIC: &[u8] = b"kayo-dsl:v1:core-decl-semantic\0";
@@ -40,6 +48,7 @@ const DOMAIN_CORE_GRAMMAR: &[u8] = b"kayo-dsl:v1:core-grammar\0";
 const DOMAIN_CORE_TEST: &[u8] = b"kayo-dsl:v1:core-test\0";
 const DOMAIN_CORE_QUERY: &[u8] = b"kayo-dsl:v1:core-query\0";
 const DOMAIN_CORE_MODULE: &[u8] = b"kayo-dsl:v1:core-module\0";
+const DOMAIN_HUB_SYNTAX_RULE: &[u8] = b"kayo-dsl:v1:hub-syntax-rule\0";
 
 /// Stratified Merkle-SCC content digests for a single World-1 declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1540,6 +1549,78 @@ fn encode_ctor_owner(sink: &mut CanonSink, owner: CtorOwner) {
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
+fn encode_fn_origin(sink: &mut CanonSink, origin: &FnOrigin) {
+    match origin {
+        FnOrigin::Source => sink.write_tag(1),
+        FnOrigin::Mapping { mapping, dir } => {
+            sink.write_tag(2);
+            sink.write_decl(mapping);
+            sink.write_str(dir.suffix());
+        }
+        FnOrigin::Synthesized => sink.write_tag(3),
+    }
+}
+
+/// Encodes the resolved target of a `Call`; evaluators dispatch on it, not on `callee`.
+#[deny(clippy::wildcard_enum_match_arm)]
+fn encode_callee_target(sink: &mut CanonSink, target: &CalleeTarget) {
+    match target {
+        CalleeTarget::Fn(name) => {
+            sink.write_tag(1);
+            sink.write_decl(name);
+        }
+        CalleeTarget::Query(name) => {
+            sink.write_tag(2);
+            sink.write_decl(name);
+        }
+        CalleeTarget::Law(name) => {
+            sink.write_tag(3);
+            sink.write_decl(name);
+        }
+        CalleeTarget::Grammar { grammar, op } => {
+            sink.write_tag(4);
+            sink.write_decl(grammar);
+            sink.write_str(op.suffix());
+        }
+        CalleeTarget::Mapping { mapping, dir } => {
+            sink.write_tag(5);
+            sink.write_decl(mapping);
+            sink.write_str(dir.suffix());
+        }
+        CalleeTarget::Builtin(op) => {
+            sink.write_tag(6);
+            encode_builtin_op(sink, *op);
+        }
+    }
+}
+
+/// Encodes the resolved target of a `QualCall`; evaluators dispatch on it, not on `ns`/`op`.
+#[deny(clippy::wildcard_enum_match_arm)]
+fn encode_qual_target(sink: &mut CanonSink, target: &QualTarget) {
+    match target {
+        QualTarget::Builtin(op) => {
+            sink.write_tag(1);
+            encode_builtin_op(sink, *op);
+        }
+        QualTarget::Hook { effect, op } => {
+            sink.write_tag(2);
+            sink.write_decl(effect);
+            sink.write_str(op);
+        }
+        QualTarget::Ctor {
+            enum_name,
+            owner,
+            variant,
+        } => {
+            sink.write_tag(3);
+            sink.write_decl(enum_name);
+            encode_ctor_owner(sink, *owner);
+            sink.write_str(variant);
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
 #[expect(
     clippy::too_many_lines,
     reason = "exhaustive BuiltinOp canonical encoder"
@@ -2173,7 +2254,7 @@ fn encode_hook_semantic(sink: &mut CanonSink, h: &HookDecl) {
 fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
     let FnDecl {
         name,
-        origin: _,
+        origin,
         type_params,
         is_transparent,
         is_partial,
@@ -2186,6 +2267,7 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
     let ty_params = TypeParamRenamer::from_params(type_params);
     sink.write_tag(5);
     sink.write_decl(name);
+    encode_fn_origin(sink, origin);
     sink.write_usize(type_params.len());
     sink.write_bool(*is_partial);
     sink.write_bool(decreases.is_some());
@@ -2971,7 +3053,7 @@ fn encode_pat(sink: &mut CanonSink, pat: &Pat, renamer: &mut AlphaRenamer) {
             sink.write_str(&n.to_string());
         }
         Pat::U256(n) => {
-            sink.write_tag(3);
+            sink.write_tag(PAT_TAG_U256);
             sink.write_str(&n.to_dec_string());
         }
         Pat::Float(w, bits) => {
@@ -3117,7 +3199,7 @@ fn encode_pat_by_name(sink: &mut CanonSink, pat: &Pat, names: &mut NameRenamer) 
             sink.write_str(&n.to_string());
         }
         Pat::U256(n) => {
-            sink.write_tag(3);
+            sink.write_tag(PAT_TAG_U256);
             sink.write_str(&n.to_dec_string());
         }
         Pat::Float(w, bits) => {
@@ -3481,7 +3563,7 @@ fn encode_expr(
             owner,
             op,
             builtin,
-            target: _,
+            target,
             args,
             result_ty,
         } => {
@@ -3502,6 +3584,7 @@ fn encode_expr(
                 }
                 None => sink.write_tag(0),
             }
+            encode_qual_target(sink, target);
             match args {
                 Some(xs) => {
                     sink.write_tag(1);
@@ -3574,7 +3657,7 @@ fn encode_expr(
         }
         Expr::Call {
             builtin,
-            target: _,
+            target,
             callee,
             args,
             result_ty,
@@ -3588,6 +3671,7 @@ fn encode_expr(
                 None => sink.write_tag(0),
             }
             sink.write_decl(callee);
+            encode_callee_target(sink, target);
             sink.write_usize(args.len());
             for a in args {
                 encode_expr(sink, a, ty_params, renamer);
@@ -4352,26 +4436,20 @@ fn collect_expr_deps(expr: &Expr, deps: &mut DepSink<'_>) {
             collect_expr_deps(body, deps);
         }
         Expr::QualCall { target, .. } if super::resolve::undef_label(target).is_some() => {}
-        Expr::QualCall {
-            ns,
-            owner,
-            builtin,
-            args,
-            ..
-        } => {
-            if builtin.is_none() {
-                match owner {
-                    Some(CtorOwner::Enum) => {
-                        deps.record(DeclNamespace::Type, ns);
-                    }
-                    Some(CtorOwner::MachineState) => {
-                        deps.record(DeclNamespace::Machine, ns);
-                    }
-                    None => {
-                        deps.record_as(DeclNamespace::Effect, ns, EdgeSet::HOOK_EXEC);
-                        deps.record(DeclNamespace::Type, ns);
-                        deps.record(DeclNamespace::Machine, ns);
-                    }
+        Expr::QualCall { target, args, .. } => {
+            match target {
+                QualTarget::Builtin(_) => {}
+                QualTarget::Hook { effect, .. } => {
+                    deps.record_as(DeclNamespace::Effect, effect, EdgeSet::HOOK_EXEC);
+                }
+                QualTarget::Ctor {
+                    enum_name, owner, ..
+                } => {
+                    let ns = match owner {
+                        CtorOwner::Enum => DeclNamespace::Type,
+                        CtorOwner::MachineState => DeclNamespace::Machine,
+                    };
+                    deps.record(ns, enum_name);
                 }
             }
             if let Some(xs) = args {
@@ -4411,8 +4489,11 @@ fn collect_expr_deps(expr: &Expr, deps: &mut DepSink<'_>) {
                 collect_expr_deps(item, deps);
             }
         }
-        Expr::Call { target, args, .. } => {
-            use crate::lang::core_ir::CalleeTarget;
+        Expr::Call {
+            target,
+            args,
+            ..
+        } => {
             match target {
                 CalleeTarget::Fn(name) => {
                     deps.record(DeclNamespace::Value, name);
@@ -4542,6 +4623,29 @@ pub fn canon_world2_digest(program: &CoreProgram) -> ContentDigest {
     ContentDigest::from_bytes(*h.finalize().as_bytes())
 }
 
+fn hub_update_usize(h: &mut blake3::Hasher, value: usize) {
+    h.update(&u64::try_from(value).unwrap_or(u64::MAX).to_le_bytes());
+}
+
+/// Feeds a length-prefixed `label` followed by a counted list of length-prefixed `parts`.
+fn hub_update_framed(h: &mut blake3::Hasher, label: &[u8], parts: &[&str]) {
+    hub_update_usize(h, label.len());
+    h.update(label);
+    hub_update_usize(h, parts.len());
+    for part in parts {
+        hub_update_usize(h, part.len());
+        h.update(part.as_bytes());
+    }
+}
+
+/// Canonical digest of one production for the `syntax_paths` hub family: its constructor,
+/// items, precedence `level`, `assoc` and `guard`, all of which decide reachable syntax paths.
+fn syntax_rule_digest(nt: &CoreNonTerm, rule: &CoreGrammarRule) -> ContentDigest {
+    let mut sink = CanonSink::with_version(DOMAIN_HUB_SYNTAX_RULE, CANON_CORE_VERSION);
+    encode_grammar_rule(&mut sink, &nt.params, rule);
+    sink.finish()
+}
+
 /// Computes a deterministic 1-hop child-interface BLAKE3 digest for a hub-scoped `[[waiver]]`
 /// (`scope = "hub"`), strictly separated from World-1 [`DefDigest`] so hub-waiver tracking never
 /// perturbs World-1 cache keys (Invariant I-7).
@@ -4552,7 +4656,7 @@ pub fn canon_world2_digest(program: &CoreProgram) -> ContentDigest {
 )]
 pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(b"kayo-hub-interface-digest:v1\0");
+    h.update(b"kayo-hub-interface-digest:v2\0");
     h.update(family.as_bytes());
     h.update(b"\0");
     h.update(target.as_bytes());
@@ -4585,23 +4689,10 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
                     if nt.name != nt_filter && nt.ast_ty != nt_filter {
                         continue;
                     }
-                    h.update(b"nt:");
-                    h.update(g.name.as_bytes());
-                    h.update(b"::");
-                    h.update(nt.name.as_bytes());
-                    h.update(b"\0");
+                    hub_update_framed(&mut h, b"nt", &[g.name.as_str(), nt.name.as_str()]);
+                    hub_update_usize(&mut h, nt.rules.len());
                     for r in &nt.rules {
-                        let key = match &r.rhs {
-                            GrammarRhs::Ctor {
-                                enum_name, variant, ..
-                            }
-                            | GrammarRhs::UnitCtor { enum_name, variant } => {
-                                format!("{enum_name}::{variant}")
-                            }
-                            GrammarRhs::BracketVar(_) => "pass".to_owned(),
-                        };
-                        h.update(key.as_bytes());
-                        h.update(b";");
+                        h.update(syntax_rule_digest(nt, r).as_bytes());
                     }
                 }
                 // Hash every static syntax_path edge touching any matched nonterminal/AST type in
@@ -4617,11 +4708,7 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
                 };
                 for (parent, child) in &schema.static_syntax_paths {
                     if prod_matches(parent) || prod_matches(child) {
-                        h.update(b"edge:");
-                        h.update(parent.as_bytes());
-                        h.update(b"->");
-                        h.update(child.as_bytes());
-                        h.update(b"\0");
+                        hub_update_framed(&mut h, b"edge", &[parent.as_str(), child.as_str()]);
                     }
                 }
             }
@@ -5145,5 +5232,162 @@ law_group arith@"1.0.0" {
         let delta = compute_digest_table_delta(&new, &old_table, &changed).expect("delta");
         assert_eq!(delta, compute_digest_table(&new));
         assert!(delta.edge(&fn_key("caller"), &fn_key("helper")).is_empty());
+    }
+
+    fn digest_with(encode: impl FnOnce(&mut CanonSink)) -> ContentDigest {
+        let mut sink = CanonSink::new(b"kayo-test:core-hash\0");
+        encode(&mut sink);
+        sink.finish()
+    }
+
+    fn fn_semantic(f: &FnDecl) -> ContentDigest {
+        digest_with(|s| encode_fn_semantic(s, f))
+    }
+
+    fn edit_exprs(e: &mut Expr, edit: &mut dyn FnMut(&mut Expr) -> bool) -> usize {
+        let mut n = usize::from(edit(e));
+        crate::lang::core_ir::for_each_child_mut(e, &mut |c| n += edit_exprs(c, &mut *edit));
+        n
+    }
+
+    #[test]
+    fn resolved_call_target_and_fn_origin_are_hashed() {
+        let core = elaborate_spec(
+            r"
+            fn inc(x: Int) -> Int { x + 1 }
+            fn dbl(x: Int) -> Int { x * 2 }
+            fn caller(y: Int) -> Int { inc(y) }
+            test t { caller(1) }
+            ",
+        )
+        .expect("elaborate");
+        let f = core.fns.iter().find(|f| f.name == "caller").expect("caller");
+        let base = fn_semantic(f);
+
+        let mut retargeted = f.clone();
+        let edited = edit_exprs(&mut retargeted.body, &mut |e| {
+            if let Expr::Call { target, .. } = e {
+                *target = CalleeTarget::Fn("dbl".to_owned());
+                true
+            } else {
+                false
+            }
+        });
+        assert_eq!(edited, 1);
+        assert_ne!(fn_semantic(&retargeted), base, "Call.target must be hashed");
+        let known = known_decl_keys(&core);
+        let mut sink = DepSink::new(&known, EdgeSet::SEM);
+        collect_fn_deps(&retargeted, &mut sink);
+        let deps = sink.into_keys();
+        assert!(deps.contains(&fn_key("dbl")), "{deps:?}");
+        assert!(!deps.contains(&fn_key("inc")), "{deps:?}");
+
+        let mut synthesized = f.clone();
+        synthesized.origin = FnOrigin::Synthesized;
+        assert_ne!(fn_semantic(&synthesized), base, "FnDecl.origin must be hashed");
+        assert_ne!(
+            digest_with(|s| encode_fn_interface(s, &synthesized)),
+            digest_with(|s| encode_fn_interface(s, f)),
+        );
+    }
+
+    #[test]
+    fn resolved_qual_call_target_is_hashed_and_drives_deps() {
+        let core = elaborate_spec(
+            r"
+            enum E { A(Int) }
+            enum F { B(Int) }
+            fn mk(x: Int) -> E { E::A(x) }
+            fn mk_f(x: Int) -> F { F::B(x) }
+            ",
+        )
+        .expect("elaborate");
+        let f = core.fns.iter().find(|f| f.name == "mk").expect("mk");
+        let base = fn_semantic(f);
+        let mut retargeted = f.clone();
+        let edited = edit_exprs(&mut retargeted.body, &mut |e| {
+            if let Expr::QualCall { target, .. } = e {
+                *target = QualTarget::Ctor {
+                    enum_name: "F".to_owned(),
+                    owner: CtorOwner::Enum,
+                    variant: "B".to_owned(),
+                };
+                true
+            } else {
+                false
+            }
+        });
+        assert_eq!(edited, 1);
+        assert_ne!(fn_semantic(&retargeted), base, "QualCall.target must be hashed");
+        let known = known_decl_keys(&core);
+        let mut sink = DepSink::new(&known, EdgeSet::SEM);
+        collect_fn_deps(&retargeted, &mut sink);
+        let deps = sink.into_keys();
+        assert!(
+            deps.contains(&(DeclNamespace::Type, "F".to_owned())),
+            "QualCall deps come from the executed target: {deps:?}"
+        );
+    }
+
+    #[test]
+    fn big_int_and_u256_patterns_have_distinct_tags() {
+        let big = Pat::BigZ(kayo_native_rt::KayoInt::from(7_i128));
+        let wide = Pat::U256(crate::lang::u256::KayoU256::from_u64(7));
+        let by_id = |p: &Pat| digest_with(|s| encode_pat(s, p, &mut AlphaRenamer::default()));
+        let by_name =
+            |p: &Pat| digest_with(|s| encode_pat_by_name(s, p, &mut NameRenamer::default()));
+        assert_ne!(by_id(&big), by_id(&wide));
+        assert_ne!(by_name(&big), by_name(&wide));
+    }
+
+    #[test]
+    fn syntax_rule_digest_covers_level_assoc_and_guard() {
+        let core = elaborate_spec(
+            r#"
+enum Expr { Num(Int), Add(Expr, Expr) }
+tokens GLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar G: GLex <-> Expr {
+    Expr {
+        a:Atom <-> a;
+        a:Expr "+" b:Expr <-> Expr::Add(a, b);
+    }
+    Atom -> Expr {
+        Num(n) <-> Expr::Num(n);
+    }
+}
+"#,
+        )
+        .expect("grammar");
+        let g = core.grammars.iter().find(|g| g.name == "G").expect("G");
+        let nt = g.nonterms.iter().find(|nt| nt.name == "Expr").expect("Expr");
+        let rule = nt
+            .rules
+            .iter()
+            .find(|r| r.items.len() == 3)
+            .expect("infix production");
+        let base = syntax_rule_digest(nt, rule);
+        assert_eq!(syntax_rule_digest(nt, rule), base);
+
+        let mut leveled = rule.clone();
+        leveled.level += 1;
+        let mut reassociated = rule.clone();
+        reassociated.assoc = if rule.assoc == crate::lang::ast::Assoc::Left {
+            crate::lang::ast::Assoc::Right
+        } else {
+            crate::lang::ast::Assoc::Left
+        };
+        let mut guarded = rule.clone();
+        guarded.guard = Some(Expr::Bool(true, CoreTy::Bool));
+        for (field, edited) in [
+            ("level", leveled),
+            ("assoc", reassociated),
+            ("guard", guarded),
+        ] {
+            assert_ne!(syntax_rule_digest(nt, &edited), base, "{field}");
+        }
+        assert!(hub_interface_digest(&core, "syntax_paths", "G::Expr").starts_with("blake3:"));
     }
 }

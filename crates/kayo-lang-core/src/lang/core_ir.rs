@@ -530,6 +530,32 @@ impl CoreGrammar {
         self.nonterms.iter().flat_map(|nt| nt.rules.iter())
     }
 
+    /// Construct a `CoreGrammar` with an empty lazy runtime cache (primarily for tests/builders).
+    #[must_use]
+    #[expect(clippy::too_many_arguments, reason = "full CoreGrammar test constructor")]
+    pub fn with_fresh_cache(
+        name: String,
+        source_kind: GrammarSourceKind,
+        ast_ty: String,
+        tokens: Vec<CoreTokenSpec>,
+        nonterms: Vec<CoreNonTerm>,
+        token_dfas: BTreeMap<String, crate::lang::grammar_lr::TokenDfa>,
+        lr_table: Option<Arc<crate::lang::grammar_lr::LrTable>>,
+        format: Option<CoreFormatSpec>,
+    ) -> Self {
+        Self {
+            name,
+            source_kind,
+            ast_ty,
+            tokens,
+            nonterms,
+            token_dfas,
+            lr_table,
+            format,
+            runtime_cache: crate::lang::cst_runtime::CoreGrammarCache::default(),
+        }
+    }
+
     /// Total number of sealed productions across all nonterminals.
     #[must_use]
     pub fn rule_count(&self) -> usize {
@@ -1177,6 +1203,13 @@ impl CoreProgram {
 }
 
 impl CoreMachine {
+    /// Name of the machine that owns this machine's state enum: the machine itself, since every
+    /// machine declares its own `states` block. `machines` is accepted for call-site stability.
+    #[must_use]
+    pub fn state_enum<'a>(&'a self, _machines: &'a [Self]) -> &'a str {
+        &self.name
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn state_tuple(&self, state: &str) -> &[TypeExpr] {

@@ -2,9 +2,12 @@
 //! Ethereum Yellow Paper / Execution-Spec JSON state-test vector driver for `evm.kayo`.
 //!
 //! Reads JSON vectors describing `env`, `pre` accounts (`balance`, `nonce`, `code`, `storage`),
-//! `tx` (`from`, `to`, `value`, `gas_limit`, `data`, `fork`), and `post` expectations (`status`,
-//! `output`, `stack_top`, `storage` slots), lowers them into `Evm::run({ ... })`, and runs them
-//! through `kayo check` with live `evm_crypto_wasm.component.wasm`.
+//! `tx` (`caller`, `to`, `value`, `gas_limit`, `data`, `is_static`), and `post` expectations
+//! (`status`, `output`, `stack_top`, `storage` slots), lowers them into `Evm::run({ ... })`, and
+//! runs them through `kayo check` with live `evm_crypto_wasm.component.wasm`.
+//!
+//! The schema is closed: unknown fields, forks, and status codes are rejected, and every numeric
+//! literal is parsed into a canonical 256-bit value before it reaches the generated source.
 
 use kayo_lang_core::lang::span::LangError;
 use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
@@ -15,10 +18,169 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+/// A 256-bit unsigned integer parsed from a `0x`-prefixed hex or a decimal string; limbs are
+/// most-significant first, so the derived ordering is numeric.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "String")]
+struct U256([u64; 4]);
+
+impl U256 {
+    fn parse(s: &str) -> Result<Self, String> {
+        let t = s.trim();
+        if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+            Self::parse_digits(hex, 16, s)
+        } else {
+            Self::parse_digits(t, 10, s)
+        }
+    }
+
+    fn parse_digits(digits: &str, radix: u32, original: &str) -> Result<Self, String> {
+        if digits.is_empty() {
+            return Err(format!("empty numeric literal `{original}`"));
+        }
+        let mut limbs = [0_u64; 4];
+        for ch in digits.chars() {
+            let d = ch
+                .to_digit(radix)
+                .ok_or_else(|| format!("invalid digit `{ch}` in `{original}`"))?;
+            let mut carry = u128::from(d);
+            for limb in limbs.iter_mut().rev() {
+                let wide = u128::from(*limb) * u128::from(radix) + carry;
+                *limb = u64::try_from(wide & u128::from(u64::MAX)).unwrap_or(u64::MAX);
+                carry = wide >> 64;
+            }
+            if carry != 0 {
+                return Err(format!("`{original}` exceeds 256 bits"));
+            }
+        }
+        Ok(Self(limbs))
+    }
+
+    fn bits(self) -> u32 {
+        self.0
+            .iter()
+            .position(|&limb| limb != 0)
+            .map_or(0, |i| {
+                let rest = u32::try_from(3 - i).unwrap_or(0);
+                64 * rest + (64 - self.0[i].leading_zeros())
+            })
+    }
+
+    fn address(s: &str) -> Result<Self, String> {
+        let v = Self::parse(s)?;
+        if v.bits() > 160 {
+            return Err(format!("address `{s}` exceeds 160 bits"));
+        }
+        Ok(v)
+    }
+
+    /// Canonical `evm.kayo` literal: `0` or minimal lowercase hex.
+    fn to_kayo(self) -> String {
+        let Some(first) = self.0.iter().position(|&limb| limb != 0) else {
+            return "0".to_owned();
+        };
+        let mut out = format!("0x{:x}", self.0[first]);
+        for limb in &self.0[first + 1..] {
+            let _ = write!(out, "{limb:016x}");
+        }
+        out
+    }
+}
+
+impl TryFrom<String> for U256 {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        Self::parse(&s)
+    }
+}
+
+impl std::fmt::Display for U256 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_kayo())
+    }
+}
+
+/// Hard forks defined by `semantics/evm/schedule.kayo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+enum Fork {
+    Frontier,
+    Homestead,
+    TangerineWhistle,
+    SpuriousDragon,
+    Byzantium,
+    Constantinople,
+    Petersburg,
+    Istanbul,
+    Berlin,
+    London,
+    Merge,
+    Shanghai,
+    #[default]
+    Cancun,
+    Prague,
+    Osaka,
+}
+
+impl Fork {
+    const fn kayo_name(self) -> &'static str {
+        match self {
+            Self::Frontier => "Frontier",
+            Self::Homestead => "Homestead",
+            Self::TangerineWhistle => "TangerineWhistle",
+            Self::SpuriousDragon => "SpuriousDragon",
+            Self::Byzantium => "Byzantium",
+            Self::Constantinople => "Constantinople",
+            Self::Petersburg => "Petersburg",
+            Self::Istanbul => "Istanbul",
+            Self::Berlin => "Berlin",
+            Self::London => "London",
+            Self::Merge => "Merge",
+            Self::Shanghai => "Shanghai",
+            Self::Cancun => "Cancun",
+            Self::Prague => "Prague",
+            Self::Osaka => "Osaka",
+        }
+    }
+}
+
+/// Termination status codes defined by `semantics/evm/state.kayo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+enum StatusCode {
+    Success,
+    Revert,
+    OutOfGas,
+    StackUnderflow,
+    StackOverflow,
+    InvalidJumpDest,
+    InvalidInstruction,
+    StaticModeViolation,
+    CallDepthExceeded,
+    InsufficientBalance,
+}
+
+impl StatusCode {
+    const fn kayo_name(self) -> &'static str {
+        match self {
+            Self::Success => "Success",
+            Self::Revert => "Revert",
+            Self::OutOfGas => "OutOfGas",
+            Self::StackUnderflow => "StackUnderflow",
+            Self::StackOverflow => "StackOverflow",
+            Self::InvalidJumpDest => "InvalidJumpDest",
+            Self::InvalidInstruction => "InvalidInstruction",
+            Self::StaticModeViolation => "StaticModeViolation",
+            Self::CallDepthExceeded => "CallDepthExceeded",
+            Self::InsufficientBalance => "InsufficientBalance",
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EvmVectorFile {
-    #[serde(default = "default_fork")]
-    fork: String,
+    #[serde(default)]
+    fork: Fork,
     #[serde(default)]
     env: EvmEnvJson,
     #[serde(default)]
@@ -27,11 +189,8 @@ struct EvmVectorFile {
     post: EvmPostJson,
 }
 
-fn default_fork() -> String {
-    "Cancun".to_owned()
-}
-
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EvmEnvJson {
     #[serde(default = "default_chain_id")]
     chain_id: u64,
@@ -43,30 +202,43 @@ struct EvmEnvJson {
     base_fee: u64,
 }
 
+impl Default for EvmEnvJson {
+    fn default() -> Self {
+        Self {
+            chain_id: default_chain_id(),
+            number: default_number(),
+            timestamp: default_timestamp(),
+            base_fee: default_base_fee(),
+        }
+    }
+}
+
 const fn default_chain_id() -> u64 { 1 }
 const fn default_number() -> u64 { 19_000_000 }
 const fn default_timestamp() -> u64 { 1_710_000_000 }
 const fn default_base_fee() -> u64 { 10 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EvmAccountJson {
     #[serde(default)]
-    balance: String,
+    balance: U256,
     #[serde(default)]
     nonce: u64,
     #[serde(default)]
     code: String,
     #[serde(default)]
-    storage: BTreeMap<String, String>,
+    storage: BTreeMap<String, U256>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EvmTxJson {
     #[serde(default = "default_caller")]
     caller: String,
     to: String,
     #[serde(default)]
-    value: String,
+    value: U256,
     #[serde(default = "default_gas")]
     gas_limit: u64,
     #[serde(default)]
@@ -79,22 +251,31 @@ fn default_caller() -> String { "0x1111".to_owned() }
 const fn default_gas() -> u64 { 200_000 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EvmPostJson {
-    /// Expected `StatusCode` variant name (e.g. `"Success"`, `"Revert"`, `"InvalidJumpDest"`, `"OutOfGas"`).
-    status: String,
+    /// Expected termination status.
+    status: StatusCode,
     /// Optional expected hex output bytes (`"0x..."`).
     #[serde(default)]
     output: Option<String>,
-    /// Optional expected top-of-stack U256 hex/decimal string.
+    /// Optional expected top-of-stack value; requires a non-empty final stack.
     #[serde(default)]
-    stack_top: Option<String>,
+    stack_top: Option<U256>,
     /// Optional expected storage slot values (`addr -> (slot -> value)`).
     #[serde(default)]
-    storage: BTreeMap<String, BTreeMap<String, String>>,
+    storage: BTreeMap<String, BTreeMap<String, U256>>,
+}
+
+fn backend_err(detail: impl Into<String>) -> LangError {
+    LangError::Backend {
+        backend: "evm-driver",
+        detail: detail.into(),
+    }
 }
 
 fn decode_hex_bytes(s: &str) -> Result<Vec<u8>, String> {
-    let hex = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X")).unwrap_or(s.trim());
+    let t = s.trim();
+    let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
     if hex.is_empty() {
         return Ok(Vec::new());
     }
@@ -110,13 +291,21 @@ fn decode_hex_bytes(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn normalize_u256_lit(s: &str) -> String {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        "0".to_owned()
-    } else {
-        trimmed.to_owned()
+/// Re-keys a string-keyed JSON map by canonical value, rejecting keys that collide after
+/// canonicalisation (e.g. `"0x01"` and `"1"`).
+fn canonical_keys<V>(
+    map: BTreeMap<String, V>,
+    parse: fn(&str) -> Result<U256, String>,
+    what: &str,
+) -> Result<BTreeMap<U256, V>, String> {
+    let mut out = BTreeMap::new();
+    for (raw, v) in map {
+        let key = parse(&raw)?;
+        if out.insert(key, v).is_some() {
+            return Err(format!("duplicate {what} `{raw}` (canonical {key})"));
+        }
     }
+    Ok(out)
 }
 
 fn emit_bytes_expr(bytes: &[u8]) -> String {
@@ -127,11 +316,21 @@ fn emit_bytes_expr(bytes: &[u8]) -> String {
     format!("Bytes::from_list([{}])", elems.join(", "))
 }
 
+fn emit_storage_expr(storage: &BTreeMap<U256, U256>) -> String {
+    storage
+        .iter()
+        .fold("Map::empty()".to_owned(), |acc, (slot, val)| {
+            format!("Map::insert({acc}, {slot}, {val})")
+        })
+}
+
 /// Parse an Ethereum JSON vector file and prepare a runnable [`PreparedVector`] for `evm.kayo`.
 ///
 /// # Errors
 ///
-/// Returns [`LangError`] on I/O, JSON parse, or malformed hex data.
+/// Returns [`LangError`] on I/O, JSON schema violations (unknown fields, forks, or status
+/// codes), malformed hex or numeric literals, duplicate canonical keys, or a `tx.to` account
+/// missing from `pre`.
 pub fn prepare_evm_json_vectors(
     base_id: &str,
     json_path: &Path,
@@ -140,51 +339,56 @@ pub fn prepare_evm_json_vectors(
         context: json_path.display().to_string(),
         detail: e.to_string(),
     })?;
-    let vec_file: EvmVectorFile = serde_json::from_str(&raw).map_err(|e| LangError::Backend {
-        backend: "evm-driver",
-        detail: format!("{}: {e}", json_path.display()),
-    })?;
+    let vec_file: EvmVectorFile = serde_json::from_str(&raw)
+        .map_err(|e| backend_err(format!("{}: {e}", json_path.display())))?;
+    let kayo_test_src = build_evm_test(base_id, vec_file)
+        .map_err(|detail| backend_err(format!("{}: {detail}", json_path.display())))?;
+    let tname = evm_test_name(base_id);
+    Ok(vec![PreparedVector {
+        id: base_id.to_owned(),
+        kayo_test_src,
+        test_name: tname,
+        oracle_outcome: Some("pass".to_owned()),
+        oracle_phase: None,
+        pinned_expect: None,
+        projection: VectorProjection::Driver("evm"),
+    }])
+}
 
-    let to_addr = normalize_u256_lit(&vec_file.tx.to);
-    let caller_addr = normalize_u256_lit(&vec_file.tx.caller);
-    let call_val = normalize_u256_lit(&vec_file.tx.value);
-    let calldata_bytes = decode_hex_bytes(&vec_file.tx.data).map_err(|detail| LangError::Backend {
-        backend: "evm-driver",
-        detail,
-    })?;
+fn evm_test_name(base_id: &str) -> String {
+    format!("evm_vec_{}", base_id.replace(['-', '.', '/'], "_"))
+}
 
-    let mut target_code_bytes = Vec::new();
+fn build_evm_test(base_id: &str, vec_file: EvmVectorFile) -> Result<String, String> {
+    let to_addr = U256::address(&vec_file.tx.to)?;
+    let caller_addr = U256::address(&vec_file.tx.caller)?;
+    let call_val = vec_file.tx.value;
+    let calldata_bytes = decode_hex_bytes(&vec_file.tx.data)?;
+    let pre = canonical_keys(vec_file.pre, U256::address, "pre-state address")?;
+
+    let mut target_code_bytes = None;
     let mut s = String::new();
-    let tname = format!("evm_vec_{}", base_id.replace(['-', '.', '/'], "_"));
-    let _ = writeln!(s, "test {tname} {{");
+    let _ = writeln!(s, "test {} {{", evm_test_name(base_id));
     let mut accts_expr = "Map::empty()".to_owned();
-    for (idx, (addr_raw, acct)) in vec_file.pre.iter().enumerate() {
-        let addr = normalize_u256_lit(addr_raw);
-        let code_bs = decode_hex_bytes(&acct.code).map_err(|detail| LangError::Backend {
-            backend: "evm-driver",
-            detail,
-        })?;
-        if addr.eq_ignore_ascii_case(&to_addr) {
-            target_code_bytes.clone_from(&code_bs);
-        }
-        let mut stor_expr = "Map::empty()".to_owned();
-        for (slot, val) in &acct.storage {
-            stor_expr = format!(
-                "Map::insert({stor_expr}, {}, {})",
-                normalize_u256_lit(slot),
-                normalize_u256_lit(val)
-            );
-        }
+    for (idx, (addr, acct)) in pre.into_iter().enumerate() {
+        let code_bs = decode_hex_bytes(&acct.code)?;
+        let storage = canonical_keys(acct.storage, U256::parse, "storage slot")?;
+        let stor_expr = emit_storage_expr(&storage);
         let _ = writeln!(
             s,
             "    let acct_{idx} = new Account {{ balance: {}, nonce: {}, code: {}, code_hash: {}, storage: {stor_expr}, orig_storage: {stor_expr} }};",
-            normalize_u256_lit(&acct.balance),
+            acct.balance,
             acct.nonce,
             emit_bytes_expr(&code_bs),
             idx + 1,
         );
         accts_expr = format!("Map::insert({accts_expr}, {addr}, acct_{idx})");
+        if addr == to_addr {
+            target_code_bytes = Some(code_bs);
+        }
     }
+    let target_code_bytes = target_code_bytes
+        .ok_or_else(|| format!("tx.to {to_addr} has no account in `pre`"))?;
 
     let _ = writeln!(s, "    let entry_code = {};", emit_bytes_expr(&target_code_bytes));
     let _ = writeln!(s, "    let tx_ctx = new TxContext {{ origin: {caller_addr}, gas_price: 1, blob_hashes: [] }};");
@@ -196,7 +400,7 @@ pub fn prepare_evm_json_vectors(
     let _ = writeln!(
         s,
         "    let tr = Evm::run({{ schedule: schedule(Fork::{}), tx: tx_ctx, block: blk_ctx, phase: ExecPhase::Fetch, pc: 0, output: Bytes::empty(), return_data: Bytes::empty(), code: entry_code, jumpdests: compute_jumpdests(entry_code), stack: [], memory: Bytes::empty(), mem_words: 0, calldata: {}, id: {to_addr}, caller: {caller_addr}, call_value: {call_val}, code_addr: {to_addr}, is_static: {}, call_depth: 0, gas: Gas::Finite({}), refund: 0, logs: [], selfdestructs: Set::empty(), accessed_accounts: Set::empty(), accessed_storage: Set::empty(), created_accounts: Set::empty(), accounts: {accts_expr}, transient_storage: Map::empty(), frames: [] }});",
-        vec_file.fork,
+        vec_file.fork.kayo_name(),
         emit_bytes_expr(&calldata_bytes),
         vec_file.tx.is_static,
         vec_file.tx.gas_limit
@@ -204,34 +408,22 @@ pub fn prepare_evm_json_vectors(
     let _ = writeln!(
         s,
         "    let ok_status = tr.last.tapes.phase == ExecPhase::Halted(StatusCode::{});",
-        vec_file.post.status
+        vec_file.post.status.kayo_name()
     );
     let mut checks = vec!["ok_status".to_owned()];
-    append_evm_post_checks(&mut s, &mut checks, &vec_file.post)?;
+    append_evm_post_checks(&mut s, &mut checks, vec_file.post)?;
     let _ = writeln!(s, "    ({})", checks.join(" && "));
     s.push_str("}\n");
-
-    Ok(vec![PreparedVector {
-        id: base_id.to_owned(),
-        kayo_test_src: s,
-        test_name: tname,
-        oracle_outcome: Some("pass".to_owned()),
-        oracle_phase: None,
-        pinned_expect: None,
-        projection: VectorProjection::Driver("evm"),
-    }])
+    Ok(s)
 }
 
 fn append_evm_post_checks(
     s: &mut String,
     checks: &mut Vec<String>,
-    post: &EvmPostJson,
-) -> Result<(), LangError> {
+    post: EvmPostJson,
+) -> Result<(), String> {
     if let Some(exp_out_hex) = &post.output {
-        let exp_bs = decode_hex_bytes(exp_out_hex).map_err(|detail| LangError::Backend {
-            backend: "evm-driver",
-            detail,
-        })?;
+        let exp_bs = decode_hex_bytes(exp_out_hex)?;
         let _ = writeln!(
             s,
             "    let ok_output = tr.last.tapes.output == {};",
@@ -239,23 +431,20 @@ fn append_evm_post_checks(
         );
         checks.push("ok_output".to_owned());
     }
-    if let Some(exp_top) = &post.stack_top {
+    if let Some(exp_top) = post.stack_top {
         let _ = writeln!(
             s,
-            "    let ok_stack = List::get_or(tr.last.tapes.stack, 0, 0) == {};",
-            normalize_u256_lit(exp_top)
+            "    let ok_stack = List::len(tr.last.tapes.stack) > 0 && List::get_or(tr.last.tapes.stack, 0, 0) == {exp_top};"
         );
         checks.push("ok_stack".to_owned());
     }
+    let storage = canonical_keys(post.storage, U256::address, "post-state address")?;
     let mut sidx = 0_usize;
-    for (addr, slots) in &post.storage {
-        for (slot, val) in slots {
+    for (addr, slots) in storage {
+        for (slot, val) in canonical_keys(slots, U256::parse, "storage slot")? {
             let _ = writeln!(
                 s,
-                "    let ok_s_{sidx} = Map::get_or(get_account(tr.last.tapes.accounts, {}).storage, {}, 0) == {};",
-                normalize_u256_lit(addr),
-                normalize_u256_lit(slot),
-                normalize_u256_lit(val)
+                "    let ok_s_{sidx} = Map::get_or(get_account(tr.last.tapes.accounts, {addr}).storage, {slot}, 0) == {val};"
             );
             checks.push(format!("ok_s_{sidx}"));
             sidx += 1;
@@ -276,5 +465,86 @@ pub fn project_evm_outcome(out: &CanonicalOutcome) -> String {
         CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
         CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
         CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r#"{
+        "fork": "Cancun",
+        "pre": { "0x2222": { "balance": "0", "nonce": 1, "code": "0x600160005500" } },
+        "tx": { "caller": "0x1111", "to": "0x2222", "gas_limit": 200000 },
+        "post": { "status": "Success" }
+    }"#;
+
+    fn build(json: &str) -> Result<String, String> {
+        let file: EvmVectorFile = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        build_evm_test("t", file)
+    }
+
+    #[test]
+    fn u256_literals_parse_to_canonical_values() {
+        assert_eq!(U256::parse("0x00ab").expect("hex"), U256::parse("171").expect("dec"));
+        assert_eq!(U256::parse("0").expect("zero"), U256::default());
+        assert_eq!(U256::parse("0x00").expect("zero").to_kayo(), "0");
+        assert_eq!(U256::parse("0xAB").expect("hex").to_kayo(), "0xab");
+        let max = format!("0x{}", "f".repeat(64));
+        assert_eq!(U256::parse(&max).expect("max").to_kayo(), max);
+        assert_eq!(
+            U256::parse("0x10000000000000000").expect("limb").to_kayo(),
+            "0x10000000000000000"
+        );
+        assert!(U256::parse(&format!("0x1{}", "0".repeat(64))).is_err());
+        assert!(U256::parse("").is_err());
+        assert!(U256::parse("1; Evm::bad()").is_err());
+        assert!(U256::parse("0xzz").is_err());
+        assert_eq!(
+            U256::parse("18446744073709551616").expect("2^64"),
+            U256::parse("0x10000000000000000").expect("2^64 hex")
+        );
+    }
+
+    #[test]
+    fn addresses_are_limited_to_160_bits() {
+        assert!(U256::address(&format!("0x{}", "f".repeat(40))).is_ok());
+        assert!(U256::address(&format!("0x1{}", "0".repeat(40))).is_err());
+    }
+
+    #[test]
+    fn unknown_forks_statuses_and_fields_are_rejected() {
+        assert!(build(&BASE.replace("Cancun", "Atlantis")).is_err());
+        assert!(build(&BASE.replace("\"Success\"", "\"Sucess\"")).is_err());
+        assert!(build(&BASE.replace("\"gas_limit\"", "\"gaslimit\"")).is_err());
+        assert!(build(&BASE.replace("\"status\"", "\"status\": \"Success\", \"extra\"")).is_err());
+    }
+
+    #[test]
+    fn tx_to_matches_pre_accounts_by_canonical_value() {
+        let src = build(&BASE.replace("\"to\": \"0x2222\"", "\"to\": \"0x002222\"")).expect("match");
+        assert!(src.contains("let entry_code = Bytes::from_list([0x60, 0x01"), "{src}");
+        let err = build(&BASE.replace("\"to\": \"0x2222\"", "\"to\": \"0x3333\"")).expect_err("missing");
+        assert!(err.contains("no account in `pre`"), "{err}");
+    }
+
+    #[test]
+    fn colliding_canonical_keys_are_rejected() {
+        let json = BASE.replace(
+            r#""pre": { "0x2222": { "balance": "0", "nonce": 1, "code": "0x600160005500" } }"#,
+            r#""pre": { "0x2222": {}, "8738": {} }"#,
+        );
+        let err = build(&json).expect_err("duplicate");
+        assert!(err.contains("duplicate"), "{err}");
+    }
+
+    #[test]
+    fn stack_top_requires_a_non_empty_stack() {
+        let src = build(&BASE.replace(
+            r#""status": "Success""#,
+            r#""status": "Success", "stack_top": "0""#,
+        ))
+        .expect("build");
+        assert!(src.contains("List::len(tr.last.tapes.stack) > 0 && "), "{src}");
     }
 }

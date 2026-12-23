@@ -1,0 +1,18 @@
+// Positive regression: grouped brace quantifier `(?:ab){1,4}` in `kayo-lang` token regex exercises `Re::Rep` end-to-end.
+enum T {
+    Pair(Str),
+}
+
+tokens Lex {
+    Pair: Str = "(?:ab){1,4}",
+}
+
+grammar G: Lex <-> T {
+    T {
+        Pair(s) <-> T::Pair(s);
+    }
+}
+
+test t {
+    (G_parse_str("abab"), G_parse_str("ababababab"))
+}

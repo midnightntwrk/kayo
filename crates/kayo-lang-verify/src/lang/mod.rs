@@ -235,22 +235,27 @@ pub fn build_spec_component_bytes(
     }
     let target_core = core.with_tests(tests)?;
 
-    let pkg_slug = package_name
-        .map(kayo_hooks::to_wit_kebab)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "spec".to_owned());
+    let pkg_slug = component_package_slug(package_name)?;
     let crate_out = backend::native::emit_component_crate(&target_core, Some(&pkg_slug));
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "kayo-comp-build-{}-{}",
-        std::process::id(),
-        pkg_slug
-    ));
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    write_backend_files(&tmp_dir, &crate_out)?;
+    let build_root = kayo_cas_core::fs::CacheRoot::user_default().ok_or_else(|| {
+        LangError::Backend {
+            backend: "native-component",
+            detail: "no per-user cache directory (set XDG_CACHE_HOME or HOME)".to_owned(),
+        }
+    })?;
+    let build_dir = build_root
+        .private_build_dir("comp-build")
+        .map_err(|e| LangError::Io {
+            context: build_root.build().display().to_string(),
+            detail: e.to_string(),
+        })?;
+    let tmp_dir = build_dir.path();
+    write_backend_files(tmp_dir, &crate_out)?;
 
     let status = kayo_process::run(
         &kayo_process::ProcessSpec::new("cargo")
+            .current_dir(tmp_dir)
             .env("RUSTC_WRAPPER", "")
             .args([
                 "build",
@@ -270,7 +275,6 @@ pub fn build_spec_component_bytes(
 
     if !status.success() {
         let stderr = status.stderr_lossy();
-        let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err(LangError::Backend {
             backend: "native-component",
             detail: format!("cargo wasm32 build failed:\n{stderr}"),
@@ -285,12 +289,27 @@ pub fn build_spec_component_bytes(
         context: core_wasm_path.display().to_string(),
         detail: e.to_string(),
     })?;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    drop(build_dir);
 
     kayo_hooks::componentize_core_module(&core_bytes).map_err(|e| LangError::Backend {
         backend: "native-component",
         detail: e.to_string(),
     })
+}
+
+/// WIT package slug of a component built for `package_name`.
+///
+/// `package_name` must be a valid [`kayo_cas_core::fs::PackageName`]; the slug is used only in
+/// identifiers, never in a filesystem path.
+fn component_package_slug(package_name: Option<&str>) -> Result<String, LangError> {
+    let Some(raw) = package_name else {
+        return Ok("spec".to_owned());
+    };
+    let name = kayo_cas_core::fs::PackageName::parse(raw).map_err(|e| LangError::Backend {
+        backend: "native-component",
+        detail: format!("invalid [package] name: {e}"),
+    })?;
+    Ok(kayo_hooks::to_wit_kebab(name.as_str()))
 }
 
 fn finalize_emit_report(
@@ -373,4 +392,21 @@ pub fn write_backend_files(dir: &Path, out: &BackendOutput) -> Result<usize, Lan
         }
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod component_package_tests {
+    use super::component_package_slug;
+
+    #[test]
+    fn package_name_must_be_a_single_safe_component() {
+        assert_eq!(component_package_slug(None).ok().as_deref(), Some("spec"));
+        assert_eq!(
+            component_package_slug(Some("MyPkg_2")).ok().as_deref(),
+            Some("my-pkg-2")
+        );
+        for bad in ["../../etc", "a/b", "..", "", "x y", "/abs", "a\0b"] {
+            assert!(component_package_slug(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
 }

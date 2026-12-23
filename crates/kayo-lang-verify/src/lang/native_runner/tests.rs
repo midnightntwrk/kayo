@@ -439,7 +439,7 @@ fn nested_trace_input_rule_preserves_enclosing_run_handled_rule_windows() {
                         spec::M2Tapes { y: std::sync::Arc::new(spec::KayoInt::from(5i128)) },
                         h.clone(),
                     )
-                    .go()
+                    .__kayo_rule_go()
                     .unwrap();
                     let d = (*m2.steps().last().unwrap().tapes.y).clone();
                     spec::__kayo_input_M1_step(t, st, d, h)

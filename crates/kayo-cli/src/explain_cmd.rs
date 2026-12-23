@@ -8,11 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
-use kayo_dsl::lang::audit::load_flow_audit_metadata;
 use kayo_dsl::lang::compare::parse_refusal;
 use kayo_dsl::lang::diagnostics::{
-    DiagnosticCategory, DiagnosticDoc, DiagnosticPhase, all_diagnostics, lookup_diagnostic,
-    suggest_similar_codes,
+    DiagnosticCategory, DiagnosticDoc, DiagnosticPhase, all_diagnostics,
+    lookup_diagnostic_family, suggest_similar_codes,
 };
 use kayo_dsl::lang::flow::{KayoFlowManifest, resolve_hillclimb_manifest};
 use serde::Serialize;
@@ -98,18 +97,7 @@ pub fn run(args: &ExplainArgs, json_output: bool) -> Result<(bool, String), CliE
 
     let raw_code = args.code.as_deref().unwrap_or_default().trim();
     let code = parse_refusal(raw_code).map_or(raw_code, |(code, _)| code);
-    let doc = lookup_diagnostic(code);
-
-    let (manifest_display, examples, obligation_desc) = match &args.manifest {
-        Some(target) => {
-            let resolved = resolve_hillclimb_manifest(target);
-            let (examples, desc) = load_manifest_examples(&resolved, code)?;
-            (Some(resolved.display().to_string()), examples, desc)
-        }
-        None => (None, Vec::new(), None),
-    };
-
-    if doc.is_none() && examples.is_empty() && obligation_desc.is_none() {
+    let Some(doc) = lookup_diagnostic_family(code) else {
         let suggestions = suggest_similar_codes(code);
         let hint = if suggestions.is_empty() {
             "run `kayo explain --list` to see all registered diagnostic codes".to_owned()
@@ -126,15 +114,24 @@ pub fn run(args: &ExplainArgs, json_output: bool) -> Result<(bool, String), CliE
         return Err(CliError::InvalidArgument(format!(
             "unknown diagnostic code `{code}`; {hint}"
         )));
-    }
+    };
+
+    let (manifest_display, examples) = match &args.manifest {
+        Some(target) => {
+            let resolved = resolve_hillclimb_manifest(target);
+            let examples = load_manifest_examples(&resolved, doc)?;
+            (Some(resolved.display().to_string()), examples)
+        }
+        None => (None, Vec::new()),
+    };
 
     let payload = ExplainPayload {
         code: code.to_owned(),
-        phase: doc.map(|d| d.phase),
-        category: doc.map(|d| d.category),
-        summary: doc.map(|d| d.summary.to_owned()).or(obligation_desc),
-        explanation: doc.map(|d| d.explanation.to_owned()),
-        how_to_fix: doc.map(|d| d.how_to_fix.to_owned()),
+        phase: Some(doc.phase),
+        category: Some(doc.category),
+        summary: Some(doc.summary.to_owned()),
+        explanation: Some(doc.explanation.to_owned()),
+        how_to_fix: Some(doc.how_to_fix.to_owned()),
         manifest: manifest_display,
         examples,
     };
@@ -193,24 +190,17 @@ fn render_list(
 
 fn load_manifest_examples(
     manifest_path: &Path,
-    code: &str,
-) -> Result<(Vec<CorpusExample>, Option<String>), CliError> {
+    doc: &DiagnosticDoc,
+) -> Result<Vec<CorpusExample>, CliError> {
     let manifest = KayoFlowManifest::load(manifest_path)?;
-    let meta = load_flow_audit_metadata(manifest_path)?;
     let base_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let expected_tag = format!("refused:{code}");
-
-    let obligation_desc = meta
-        .obligation
-        .iter()
-        .find(|ob| ob.refusals.iter().any(|r| r == code) && !ob.description.trim().is_empty())
-        .map(|ob| ob.description.clone());
+    let expected_tag = format!("refused:{}", doc.code);
 
     let mut examples = Vec::new();
     for prog in &manifest.program {
         let abs = base_dir.join(&prog.file);
         let matches = if let Some(exp) = prog.expect.as_deref() {
-            parse_refusal(exp).is_some_and(|(c, _)| c == code)
+            parse_refusal(exp).is_some_and(|(c, _)| doc.matches(c))
         } else if abs
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("kayo"))
@@ -219,7 +209,7 @@ fn load_manifest_examples(
             kayo_dsl::lang::load_and_elaborate_with_overrides(&abs, &BTreeMap::new())
                 .err()
                 .and_then(|e| e.refusal_code())
-                == Some(code)
+                .is_some_and(|c| doc.matches(c))
         } else {
             false
         };
@@ -238,7 +228,7 @@ fn load_manifest_examples(
         });
     }
 
-    Ok((examples, obligation_desc))
+    Ok(examples)
 }
 
 fn format_explain_text(p: &ExplainPayload) -> String {

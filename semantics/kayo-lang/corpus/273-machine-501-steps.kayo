@@ -1,0 +1,16 @@
+// 273: `M::run` is not truncated at 500 steps.
+machine Count {
+    tapes {
+        x: U64,
+    }
+
+    rule tick {
+        x: v => v + 1,
+    } where {
+        requires v < 501;
+    }
+}
+
+test machine_501_steps {
+    Count::run({ x: 0 }).last.tapes.x
+}

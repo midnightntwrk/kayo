@@ -1,43 +1,24 @@
 import ast::{KoreApp, KorePattern};
 import signature::{has_attr, lit_body};
+import builtins_int::{unsigned_literal};
 
 pub const DEFAULT_PRIORITY: Int = 50;
 
 pub const OWISE_PRIORITY: Int = 200;
 
-#[decreases(Str::len(s) - i)]
-fn nat_from(s: Str, i: U64, acc: Int) -> Option<Int> {
-    match Str::byte_at(s, i) {
-        Option::None => Option::Some(acc),
-        Option::Some(b) => if b >= 48 && b <= 57 {
-            nat_from(s, i + 1, acc * 10 + U8::to_int(b) - 48)
-        } else {
-            Option::None
-        },
-    }
-}
-
-pub fn parse_nat(s: Str) -> Option<Int> {
-    if Str::len(s) == 0 {
-        Option::None
-    } else {
-        nat_from(s, 0, 0)
-    }
-}
-
 pub fn parse_int(s: Str) -> Option<Int> {
     match Str::strip_prefix(s, "-") {
-        Option::Some(t) => match parse_nat(t) {
+        Option::Some(t) => match unsigned_literal(t) {
             Option::Some(n) => Option::Some(0 - n),
             Option::None => Option::None,
         },
-        Option::None => parse_nat(s),
+        Option::None => unsigned_literal(s),
     }
 }
 
 pub fn parse_signed(s: Str) -> Option<Int> {
     match Str::strip_prefix(s, "+") {
-        Option::Some(t) => parse_nat(t),
+        Option::Some(t) => unsigned_literal(t),
         Option::None => parse_int(s),
     }
 }
@@ -58,6 +39,8 @@ pub fn least_candidate(n: Int) -> Int {
     }
 }
 
+law default_priority_is_a_candidate_of_itself: forall ow: Bool, n: Int. least_candidate(default_priority(ow)) == default_priority(ow) && least_candidate(n) <= default_priority(true) && (n < default_priority(ow) ==> least_candidate(n) == n);
+
 pub fn marks(attrs: List<KoreApp>) -> List<KoreApp> {
     List::filter(attrs, |a| match a {
         KoreApp::App(n, _, _) => n == "priority",
@@ -77,7 +60,7 @@ fn mark_text(a: KoreApp) -> Option<Str> {
 
 pub fn mark_digits(a: KoreApp) -> Option<Int> {
     match mark_text(a) {
-        Option::Some(t) => parse_nat(t),
+        Option::Some(t) => unsigned_literal(t),
         Option::None => Option::None,
     }
 }

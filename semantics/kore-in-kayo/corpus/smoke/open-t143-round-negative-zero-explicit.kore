@@ -1,0 +1,9 @@
+#run M #explicit () {
+  o{}(\dv{F{}}("-0.0"), \dv{N{}}("24"), \dv{N{}}("8"))
+}
+[]
+module M
+  hooked-sort F{} [hook{}("FLOAT.Float")]
+  hooked-sort N{} [hook{}("INT.Int")]
+  hooked-symbol o{}(F{}, N{}, N{}) : F{} [function{}(), hook{}("FLOAT.round")]
+endmodule []

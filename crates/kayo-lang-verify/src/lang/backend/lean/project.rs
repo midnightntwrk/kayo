@@ -1059,7 +1059,7 @@ mod tests {
         assert!(types.contains("def irMachineStepLimit : Nat := 10000"));
         assert!(types.contains("def irMachineDispatcherFuel : Nat := irMachineStepLimit + 1"));
         let body = source("Spec/EvalFull.lean");
-        let entry = "__kayo_fn_run_machine_loop_fuel irMachineDispatcherFuel m (10000 : Int)";
+        let entry = "__kayo_fn_run_machine_loop_fuel irMachineDispatcherFuel m (__kayo_fn_machine_steps_limit )";
         assert!(body.contains(entry));
         for bad in ["4096", "10000"] {
             assert!(!body.replace("irMachineDispatcherFuel", bad).contains(entry));

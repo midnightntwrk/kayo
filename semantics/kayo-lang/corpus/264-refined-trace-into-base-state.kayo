@@ -1,0 +1,38 @@
+// 264: A machine trace keeps every step's own state, read back through `Trace<Sub>` queries.
+machine Sub {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Idle,
+        Busy,
+    }
+
+    rule go: Idle -> Busy {
+        n: x => x + 2,
+    }
+}
+
+query busy(s: Trace<Sub>) -> Bool {
+    match (s.last.state) {
+        Sub::Busy => true,
+        _ => false,
+    }
+}
+
+query idle(s: Trace<Sub>) -> Bool {
+    match (s.last.state) {
+        Sub::Idle => true,
+        _ => false,
+    }
+}
+
+query count(s: Trace<Sub>) -> U8 {
+    s.last.tapes.n
+}
+
+test refined_trace_into_base_state {
+    let s = Sub::run({ n: 0 });
+    ((busy(s), idle(s)), count(s))
+}

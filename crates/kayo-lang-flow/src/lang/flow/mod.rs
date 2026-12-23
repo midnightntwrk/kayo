@@ -517,10 +517,14 @@ pub struct KayoFlowMutationEntry {
     /// Human-readable description of the semantic misunderstanding.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub misunderstanding: String,
-    /// `killed`, `survived`, `static_refused`, `incomplete`, `error`, or `not_run`.
+    /// `killed`, `survived`, `static_refused`, `static_refused_unpinned`, `non_viable`,
+    /// `budget_exceeded`, `incomplete`, `error`, or `not_run`.
     pub status: String,
     /// Whether the observed status matched `expect = "kill"` vs `expect = "survive"`.
     pub holds: bool,
+    /// Unified classification; only `Killed` and a pinned `StaticRefused` are kills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kill_class: Option<kayo_verify::MutantKillClass>,
     /// First vector case that killed the mutant (when killed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub killer_case: Option<String>,
@@ -538,13 +542,20 @@ pub struct KayoFlowMutationEntry {
 /// Full mutation campaign report for a `.kayo` `FLOW.toml` spec.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KayoFlowMutationReport {
-    /// Total mutants evaluated.
+    /// Viable mutants graded (the score denominator); non-viable catalog entries are excluded.
     pub total: usize,
-    /// Mutants killed by vectors or statically refused; `static_refused` counts the latter.
+    /// Mutants killed by vectors or refused with a corpus-pinned static code; `static_refused`
+    /// counts the latter.
     pub killed: usize,
-    /// Subset of `killed` refused statically before any vector executed the mutant.
+    /// Subset of `killed` refused statically, with a pinned code, before any vector ran.
     #[serde(default)]
     pub static_refused: usize,
+    /// Catalog entries whose mutant does not parse (catalog errors, never kills).
+    #[serde(default)]
+    pub non_viable: usize,
+    /// Mutants whose distinguishing run exhausted an evaluation budget (never kills).
+    #[serde(default)]
+    pub budget_exceeded: usize,
     /// Mutants that survived every vector.
     pub survived: usize,
     /// Mutants failing their declared expectation (`holds == false`).
@@ -563,11 +574,13 @@ impl KayoFlowMutationReport {
         let pct = (self.killed * 100).checked_div(self.total).unwrap_or(100);
         let _ = writeln!(
             out,
-            "mutations: {}/{} killed ({pct}%; {} statically refused, not executed), {} survived, {} expectation failures in {} ms",
+            "mutations: {}/{} killed ({pct}%; {} statically refused, not executed), {} survived, {} non-viable, {} budget-exceeded, {} expectation failures in {} ms",
             self.killed,
             self.total,
             self.static_refused,
             self.survived,
+            self.non_viable,
+            self.budget_exceeded,
             self.does_not_hold,
             self.wall_ms
         );
@@ -1184,6 +1197,7 @@ pub(crate) fn grade_curated(
     let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
         baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
     let corpus_digest = baseline_corpus_digest(loaded, None, Some(manifest), &baseline_by_id, mut_leg);
+    let pinned_refusals = corpus_pinned_static_refusals(loaded);
     let results = crate::lang::compare::ordered_workers(
         mutations.len(),
         manifest.oracle.jobs.unwrap_or(1),
@@ -1203,12 +1217,15 @@ pub(crate) fn grade_curated(
                 campaign.killers[i],
                 campaign.all_killers.get(i).map_or(&[], Vec::as_slice),
                 campaign.matrix_complete.get(i).copied().unwrap_or(false),
+                &pinned_refusals,
             )
         },
     );
     let mut entries = Vec::with_capacity(mutations.len());
     let mut killed = 0_usize;
     let mut static_refused = 0_usize;
+    let mut non_viable = 0_usize;
+    let mut budget_exceeded = 0_usize;
     let mut survived = 0_usize;
     let mut does_not_hold = 0_usize;
 
@@ -1219,6 +1236,8 @@ pub(crate) fn grade_curated(
                 killed += 1;
                 static_refused += 1;
             }
+            "non_viable" => non_viable += 1,
+            "budget_exceeded" => budget_exceeded += 1,
             "survived" => survived += 1,
             _ => {}
         }
@@ -1229,9 +1248,11 @@ pub(crate) fn grade_curated(
     }
 
     KayoFlowMutationReport {
-        total: mutations.len(),
+        total: mutations.len() - non_viable,
         killed,
         static_refused,
+        non_viable,
+        budget_exceeded,
         survived,
         does_not_hold,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1341,6 +1362,11 @@ pub(crate) fn mutation_judgment(
     let Some(after) = mutant.legs.get(name) else {
         return unjudged(VerdictKind::ToolError);
     };
+    if mutant_budget_reason(mutant, leg).is_some()
+        && mutant_budget_reason(baseline, leg).is_none()
+    {
+        return unjudged(VerdictKind::Inconclusive);
+    }
     if before == after {
         LegJudgment {
             verdict: VerdictKind::Pass,
@@ -1368,6 +1394,120 @@ fn mutation_changed(
         VerdictKind::Inconclusive => Err("incomplete"),
         VerdictKind::ToolError => Err("error"),
         VerdictKind::NotEvaluated => Err("not_run"),
+    }
+}
+
+/// Static refusal codes the corpus pins as expected outcomes (`expect` or a static oracle).
+fn corpus_pinned_static_refusals(loaded: &LoadedFlowSpec) -> std::collections::BTreeSet<String> {
+    loaded
+        .vectors
+        .iter()
+        .filter(|(entry, _)| entry.waive.is_none())
+        .flat_map(|(_, vecs)| vecs.iter())
+        .flat_map(|v| {
+            [v.pinned_expect.as_deref(), v.oracle_outcome.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(move |outcome| {
+                    let (code, phase) = crate::lang::compare::parse_refusal(outcome)?;
+                    (phase.or(v.oracle_phase) == Some(RefusalPhase::Static))
+                        .then(|| code.to_owned())
+                })
+        })
+        .collect()
+}
+
+/// The budget an outcome exhausted, if it is a fuel or depth limit rather than a semantic result.
+fn budget_reason(outcome: &str) -> Option<&str> {
+    const MARKERS: [&str; 4] = [
+        "call-fuel-exhausted",
+        "fuel-exhausted",
+        "call-depth-limit",
+        "budget:",
+    ];
+    let tail = outcome
+        .strip_prefix("incomplete:")
+        .or_else(|| outcome.strip_prefix("refused:"))
+        .unwrap_or(outcome)
+        .trim();
+    let tail = tail
+        .strip_prefix("runtime:")
+        .or_else(|| tail.strip_prefix("static:"))
+        .unwrap_or(tail);
+    MARKERS
+        .iter()
+        .any(|marker| tail.starts_with(marker))
+        .then_some(tail)
+}
+
+fn mutant_budget_reason(mutant: &KayoFlowCaseReport, leg: CompareLeg) -> Option<String> {
+    let name = leg.as_str();
+    if let Some(LegVerdict::Incomplete { reason }) = mutant.leg_verdicts.get(name)
+        && let Some(reason) = budget_reason(reason)
+    {
+        return Some(reason.to_owned());
+    }
+    // Legacy host `Refused` outcomes carrying a budget marker (before `CanonicalOutcome::Incomplete`
+    // separated host budget stops from object-level `Finished` `incomplete:` projections).
+    mutant
+        .legs
+        .get(name)
+        .filter(|value| value.starts_with("refused:"))
+        .and_then(|value| budget_reason(value))
+        .map(str::to_owned)
+}
+
+/// Grades a mutant that never reached a vector: a parse failure is a non-viable catalog entry,
+/// a checker refusal kills only when the corpus pins its code, and any other error is a tool
+/// error.
+fn classify_unbuilt_mutant(
+    m: &KayoFlowMutationInput,
+    err: &LangError,
+    pinned_refusals: &std::collections::BTreeSet<String>,
+) -> KayoFlowMutationEntry {
+    use kayo_verify::MutantKillClass;
+    let (status, holds, kill_class, detail) = match err {
+        LangError::Parse { .. } => (
+            "non_viable",
+            false,
+            MutantKillClass::NonViable(err.to_string()),
+            format!("mutant does not parse (catalog error): {err}"),
+        ),
+        LangError::Refusal { code, .. } if pinned_refusals.contains(*code) => (
+            "static_refused",
+            !m.expect_survive,
+            MutantKillClass::StaticRefused {
+                code: (*code).to_owned(),
+                pinned: true,
+            },
+            format!("statically refused with corpus-pinned code, no vector executed: {err}"),
+        ),
+        LangError::Refusal { code, .. } => (
+            "static_refused_unpinned",
+            false,
+            MutantKillClass::StaticRefused {
+                code: (*code).to_owned(),
+                pinned: false,
+            },
+            format!("statically refused with code `{code}`, which no corpus case pins: {err}"),
+        ),
+        LangError::Io { .. } | LangError::Backend { .. } => (
+            "error",
+            false,
+            MutantKillClass::Inconclusive(err.to_string()),
+            err.to_string(),
+        ),
+    };
+    KayoFlowMutationEntry {
+        id: m.id.clone(),
+        misunderstanding: m.misunderstanding.clone(),
+        status: status.to_owned(),
+        holds,
+        kill_class: Some(kill_class),
+        killer_case: None,
+        killer_cases: Vec::new(),
+        kill_matrix_complete: status == "static_refused",
+        detail: Some(detail),
     }
 }
 
@@ -1591,34 +1731,25 @@ fn eval_single_mutation(
     suggested: Option<(usize, usize)>,
     suggested_killers: &[(usize, usize)],
     suggested_complete: bool,
+    pinned_refusals: &std::collections::BTreeSet<String>,
 ) -> KayoFlowMutationEntry {
-    let inconclusive = |status: &str, detail: String| KayoFlowMutationEntry {
-        id: m.id.clone(),
-        misunderstanding: m.misunderstanding.clone(),
-        status: status.to_owned(),
-        holds: false,
-        killer_case: None,
-        killer_cases: Vec::new(),
-        kill_matrix_complete: false,
-        detail: Some(detail),
+    use kayo_verify::MutantKillClass;
+    let inconclusive = |status: &str, kill_class: MutantKillClass, detail: String| {
+        KayoFlowMutationEntry {
+            id: m.id.clone(),
+            misunderstanding: m.misunderstanding.clone(),
+            status: status.to_owned(),
+            holds: false,
+            kill_class: Some(kill_class),
+            killer_case: None,
+            killer_cases: Vec::new(),
+            kill_matrix_complete: false,
+            detail: Some(detail),
+        }
     };
     let patched_core = match patched {
         Ok(core) => core,
-        Err(err @ (LangError::Io { .. } | LangError::Backend { .. })) => {
-            return inconclusive("error", err.to_string());
-        }
-        Err(err @ (LangError::Parse { .. } | LangError::Refusal { .. })) => {
-            return KayoFlowMutationEntry {
-                id: m.id.clone(),
-                misunderstanding: m.misunderstanding.clone(),
-                status: "static_refused".to_owned(),
-                holds: !m.expect_survive,
-                killer_case: None,
-                killer_cases: Vec::new(),
-                kill_matrix_complete: true,
-                detail: Some(format!("statically refused, no vector executed: {err}")),
-            };
-        }
+        Err(err) => return classify_unbuilt_mutant(m, err, pinned_refusals),
     };
 
     let patched_table = (cache.is_some() || case_dep_sets.is_some())
@@ -1727,6 +1858,7 @@ fn eval_single_mutation(
                 misunderstanding: m.misunderstanding.clone(),
                 status: "killed".to_owned(),
                 holds: !m.expect_survive,
+                kill_class: Some(MutantKillClass::Killed),
                 killer_case: Some(v.id.clone()),
                 killer_cases: killer_cases.into_iter().collect(),
                 kill_matrix_complete: matrix_complete,
@@ -1779,7 +1911,19 @@ fn eval_single_mutation(
         match mutation_changed(base_case, &res, mut_leg) {
             Err(status) => {
                 issue.get_or_insert_with(|| {
-                    inconclusive(status, format!("{}: {:?}", v.id, res.detail))
+                    let detail = format!("{}: {:?}", v.id, res.detail);
+                    match mutant_budget_reason(&res, mut_leg) {
+                        Some(reason) => inconclusive(
+                            "budget_exceeded",
+                            MutantKillClass::BudgetExceeded(reason),
+                            detail,
+                        ),
+                        None => inconclusive(
+                            status,
+                            MutantKillClass::Inconclusive(status.to_owned()),
+                            detail,
+                        ),
+                    }
                 });
                 continue;
             }
@@ -1856,6 +2000,7 @@ fn eval_single_mutation(
             misunderstanding: m.misunderstanding.clone(),
             status: "killed".to_owned(),
             holds: !m.expect_survive,
+            kill_class: Some(MutantKillClass::Killed),
             killer_case: Some(kcase),
             killer_cases: killer_cases.into_iter().collect(),
             kill_matrix_complete: matrix_complete,
@@ -1869,6 +2014,7 @@ fn eval_single_mutation(
             misunderstanding: m.misunderstanding.clone(),
             status: "survived".to_owned(),
             holds: m.expect_survive,
+            kill_class: Some(MutantKillClass::Survived),
             killer_case: None,
             killer_cases: Vec::new(),
             kill_matrix_complete: true,
@@ -2051,6 +2197,25 @@ pub fn grade_vector_leg_outcomes(
                     LegVerdict::Agree
                 }
             }
+            CanonicalOutcome::Incomplete { .. }
+                if reference
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("incomplete:")) =>
+            {
+                let base = reference.as_deref().unwrap_or("");
+                if leg != CompareLeg::Tooling && base != projected {
+                    LegVerdict::Disagree {
+                        expected: CanonicalOutcome::Finished {
+                            value: base.to_owned(),
+                        },
+                        actual: CanonicalOutcome::Finished {
+                            value: projected.clone(),
+                        },
+                    }
+                } else {
+                    LegVerdict::Agree
+                }
+            }
             _ => judge_leg(leg, raw, raw),
         };
         if matches!(
@@ -2113,7 +2278,13 @@ fn project_source_outcome(out: &CanonicalOutcome) -> String {
             } else if let Some(code) =
                 unwrap_ctor_str(value, "Refused").or_else(|| unwrap_result_str(value, "err"))
             {
-                format!("refused:{code}")
+                if let Some(reason) = code.strip_prefix("incomplete:") {
+                    format!("incomplete:{reason}")
+                } else {
+                    format!("refused:{code}")
+                }
+            } else if let Some(reason) = unwrap_ctor_str(value, "Incomplete") {
+                format!("incomplete:{reason}")
             } else if let Some(s) = unwrap_plain_str(value) {
                 s
             } else {
@@ -2590,6 +2761,19 @@ pub fn load_mutations_toml(
         }
         let mut overrides = BTreeMap::new();
         for (rel, patched) in by_file {
+            if Path::new(&rel)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+                && let Err(err) = parse_program(&patched)
+            {
+                return Err(LangError::Backend {
+                    backend: "mutations",
+                    detail: format!(
+                        "mutation `{}` is non-viable: patched `{rel}` does not parse: {err}",
+                        entry.id
+                    ),
+                });
+            }
             let abs = spec_root.join(&rel);
             if let Ok(canon) = fs::canonicalize(&abs) {
                 overrides.insert(canon, patched.clone());
@@ -3707,6 +3891,40 @@ bogus_key = true
             let path = root.join(rel);
             super::KayoFlowManifest::load(&path)
                 .unwrap_or_else(|e| panic!("expected {} to load cleanly: {e}", path.display()));
+        }
+    }
+
+    #[test]
+    fn kayo_lang_program_numeric_prefixes_are_unique() {
+        const LEGACY_DUPLICATE_PREFIXES: &[&str] = &["140", "225", "226", "227", "228", "229", "230"];
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest = super::KayoFlowManifest::load(&root.join("semantics/kayo-lang/hillclimb.toml"))
+            .expect("semantics/kayo-lang/hillclimb.toml must load");
+        let mut owners: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for prog in &manifest.program {
+            let digits = prog
+                .id
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(prog.id.len());
+            if digits > 0 {
+                owners.entry(&prog.id[..digits]).or_default().push(&prog.id);
+            }
+        }
+        for (prefix, ids) in &owners {
+            if ids.len() > 1 {
+                assert!(
+                    LEGACY_DUPLICATE_PREFIXES.contains(prefix),
+                    "numeric prefix `{prefix}` is shared by {ids:?}; every new [[program]] needs a fresh prefix"
+                );
+                assert_eq!(ids.len(), 2, "legacy prefix `{prefix}` gained another program: {ids:?}");
+            }
+        }
+        for prefix in LEGACY_DUPLICATE_PREFIXES {
+            assert!(
+                owners.get(prefix).is_some_and(|ids| ids.len() == 2),
+                "legacy prefix `{prefix}` is no longer duplicated; remove it from LEGACY_DUPLICATE_PREFIXES"
+            );
         }
     }
 

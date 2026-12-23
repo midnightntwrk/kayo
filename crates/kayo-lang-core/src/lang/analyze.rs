@@ -1027,6 +1027,7 @@ mod tests {
                 "eval",
                 "eval_base",
                 "helpers",
+                "limits",
                 "lower_to_core",
                 "main",
                 "syntax"

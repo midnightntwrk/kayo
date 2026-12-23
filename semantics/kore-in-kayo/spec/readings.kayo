@@ -47,13 +47,24 @@ pub fn param_default(p: KoreParam) -> Option<Str> {
 }
 
 pub fn find_param(key: Str) -> Option<KoreParam> {
-    List::fold(registry(), Option::None, |acc, p| match acc {
-        Option::Some(_) => acc,
-        Option::None => if param_key(p) == key {
+    List::fold(registry(), Option::None, |acc, p| match (acc, p) {
+        (Option::None, KoreParam::Param(k, _, _, _, _)) => if k == key {
             Option::Some(p)
         } else {
             Option::None
         },
+        _ => acc,
+    })
+}
+
+pub fn find_entry(id: Str) -> Option<KoreParam> {
+    List::fold(registry(), Option::None, |acc, p| match (acc, p) {
+        (Option::None, KoreParam::Param(_, e, _, _, _)) => if e == id {
+            Option::Some(p)
+        } else {
+            Option::None
+        },
+        _ => acc,
     })
 }
 
@@ -188,3 +199,5 @@ law default_mode_fills_absent_reading: forall h: Bool. reading_source(true, fals
 } else {
     SOURCE_ABSENT
 });
+
+law default_mode_differs_only_where_a_default_fills: forall g: Bool, h: Bool. (reading_source(true, g, h) == reading_source(false, g, h)) == (g || !h);

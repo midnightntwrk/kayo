@@ -72,7 +72,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     spec_files.sort();
-    assert_eq!(spec_files.len(), 8, "expected 8 self-hosted spec .kayo files");
+    assert_eq!(spec_files.len(), 9, "expected 9 self-hosted spec .kayo files");
     files.extend(spec_files);
 
     let mut parsed_ok = 0usize;
@@ -368,6 +368,16 @@ test t { f() }"#,
 
 #[test]
 fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
+    std::thread::Builder::new()
+        .name("self-hosted-oracle".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files_inner)
+        .expect("spawn 64 MiB stack thread")
+        .join()
+        .expect("self-hosted oracle thread");
+}
+
+fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files_inner() {
     use kayo_dsl::lang::compare::canonicalize_val;
     use kayo_dsl::lang::core_eval::eval_program;
     use kayo_dsl::lang::parser::parse_program;
@@ -411,11 +421,12 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
                 other => format!("ok-raw:{other:?}"),
             },
             EvalOutcome::Finished(Val::Err(b)) => match *b {
+                Val::Str(s) if s.starts_with("incomplete:") => s,
                 Val::Str(s) => format!("refused:{s}"),
                 other => format!("err-raw:{other:?}"),
             },
             EvalOutcome::Refused(c) => format!("host-refused:{c}"),
-            EvalOutcome::Incomplete { reason } => format!("host-incomplete:{reason}"),
+            EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             other @ EvalOutcome::Finished(_) => format!("host-other:{other:?}"),
         };
         if got == expected {
@@ -431,6 +442,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
     assert!(mismatches.is_empty(), "{} evaluator mismatches", mismatches.len());
 }
 
+#[expect(clippy::too_many_lines, reason = "compiles self-hosted lib.rs and runs native bootstrap driver over all corpus files")]
 fn run_native_bootstrap_driver(lib_rs_contents: &str, corpus_dir: &std::path::Path) -> BTreeMap<String, String> {
     let tmp_dir = std::env::temp_dir().join(format!(
         "kayo-self-hosted-native-bootstrap-{}",
@@ -482,9 +494,23 @@ fn main() {
     for p in &files {
         let src = fs::read_to_string(p).unwrap();
         let name = p.file_name().unwrap().to_str().unwrap();
-        match kayo_spec::eval_kayo_source(src) {
-            Ok(v) => println!("{name}\tok:{v}"),
-            Err(e) => println!("{name}\trefused:{e}"),
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kayo_spec::eval_kayo_source(src))) {
+            Ok(Ok(v)) => println!("{name}\tok:{v}"),
+            Ok(Err(e)) if e.starts_with("incomplete:") => println!("{name}\t{e}"),
+            Ok(Err(e)) => println!("{name}\trefused:{e}"),
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("");
+                if let Some(rest) = msg.split("\"__kayo_incomplete:").nth(1) {
+                    let reason = rest.split('"').next().unwrap_or("");
+                    println!("{name}\tincomplete:{reason}");
+                } else {
+                    std::panic::resume_unwind(payload);
+                }
+            }
         }
     }
 }
@@ -529,6 +555,16 @@ fn main() {
 
 #[test]
 fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files() {
+    std::thread::Builder::new()
+        .name("self-hosted-bootstrap".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files_inner)
+        .expect("spawn 64 MiB stack thread")
+        .join()
+        .expect("self-hosted bootstrap thread");
+}
+
+fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files_inner() {
     use kayo_dsl::lang::backend::lean::LeanBackend;
     use kayo_dsl::lang::backend::native::NativeBackend;
     use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
@@ -909,7 +945,7 @@ test antimirov_parity {
         ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R {} }", "type-mismatch"),
         ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R { y: 1 } }", "unknown-struct-field"),
         ("enum O<T> { N, R { x: T } }\nfn f() -> O<Int> { O::R { x: 1, x: 2 } }", "type-mismatch"),
-        // 2-pass name resolution before type/arity checks, effect-op arity, tuple-variant arg types,
+        // 3-pass name resolution before type/arity checks, effect-op arity, tuple-variant arg types,
         // and portable token-regex validation in `check.kayo`.
         ("fn f() -> Int { (1 + true) + nope }", "unresolved-name"),
         ("enum E { T(Int) }\nfn f() -> E { E::T(true) }", "type-mismatch"),
@@ -1066,14 +1102,31 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
                 other => panic!("{name}: unexpected kayo-regex outcome {other:?}"),
             };
 
-            // 2. Rust `compile_token_dfa`
+            // 2. Rust portable token-regex validator + DFA/hybrid matcher
             let rust_res: Result<bool, String> =
-                match kayo_lang_eval::lang::grammar_lr::compile_token_dfa(&pat) {
-                    Ok(dfa) => {
+                match kayo_lang_eval::lang::grammar_lr::validate_token_regex_hybrid(&pat) {
+                    Ok(()) => {
+                        let spec = kayo_dsl::lang::core_ir::CoreTokenSpec {
+                            name: "T".to_owned(),
+                            ty: kayo_dsl::lang::ast::TypeExpr::Str,
+                            pattern: pat.clone(),
+                            scope: "token".to_owned(),
+                            is_skip: false,
+                        };
                         if tok.is_empty() {
-                            Ok(dfa.states.get(dfa.start as usize).is_some_and(|s| s.accept))
+                            match kayo_lang_eval::lang::grammar_lr::compile_token_dfa(&pat) {
+                                Ok(dfa) => Ok(dfa
+                                    .states
+                                    .get(dfa.start as usize)
+                                    .is_some_and(|s| s.accept)),
+                                Err(_) => Ok(kayo_lang_eval::lang::grammar_lr::token_matches_spec(
+                                    &spec, "",
+                                )),
+                            }
                         } else {
-                            Ok(dfa.matches_exact(&tok))
+                            Ok(kayo_lang_eval::lang::grammar_lr::token_matches_spec(
+                                &spec, &tok,
+                            ))
                         }
                     }
                     Err(_) => Err("invalid-regex".to_owned()),
@@ -1293,4 +1346,127 @@ fn self_hosted_spec_refuses_private_types_and_data_recursion_like_rust() {
         let expected = expected.map(str::to_owned);
         assert_eq!((rust, spec), (expected.clone(), expected), "{src}");
     }
+}
+
+#[test]
+fn builtin_generic_arity_refusal_code_matches_rust_and_self_hosted_checker() {
+    use kayo_dsl::lang::parser::parse_program;
+    use kayo_dsl::lang::LangError;
+
+    let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let proj =
+        load_project_with_overrides(&spec_toml, &BTreeMap::new()).expect("load spec/kayo.toml");
+    let core = check_and_elaborate(&proj.program).expect("elaborate self-hosted spec");
+
+    for src in [
+        "fn f(x: Option<Int, Int>) -> Int { 0 }",
+        "enum E { A(Map<Int>) }",
+        "machine M { tapes { xs: List<Int, Int>, } }",
+        "fn f(x: Set<Int, Int>) -> Int { 0 }",
+        "fn f() -> Int { let x: Result<Int> = Result::Ok(1); 0 }",
+        "fn f(x: List) -> Int { 0 }",
+        // Multi-item priority: parse-error must beat earlier typecheck errors (Round 5 P0-5).
+        "fn g() -> Int { true }\nfn f(x: Option<Int, Int>) -> Int { 0 }",
+        "struct S { a: Int }\nfn g() -> S { new S { a: true } }\nstruct T { b: Map<Int> }",
+        // Parameterized NT call cannot carry repeat suffix (Round 5 P0-4).
+        "enum E { N(Int), L(List<E>) }\ntokens Lex { Num: Int = \"[0-9]+\", }\ngrammar G: Lex <-> E { E { xs:R(2)* <-> E::L(xs); } R(p: Int) -> E { n:Num <-> E::N(n); } }",
+        // Nested NT block inside NT block is a parse-error in both parsers (Round 5 P1-2).
+        "enum E { N(Int), W(E) }\ntokens Lex { Num: Int = \"[0-9]+\", }\ngrammar G: Lex <-> E { E { x:S <-> E::W(x); S -> E { n:Num <-> E::N(n); } } }",
+    ] {
+        let rust_code = match parse_program(src).and_then(|p| check_and_elaborate(&p)) {
+            Err(LangError::Parse { .. }) => "parse-error".to_owned(),
+            Err(LangError::Refusal { code, .. }) => code.to_owned(),
+            other => panic!("expected Rust parse-error on `{src}`, got {other:?}"),
+        };
+        assert_eq!(rust_code, "parse-error", "Rust code for `{src}`");
+        let (out, _, _) = eval_fn_with_coverage(
+            &core,
+            "check_kayo_source",
+            vec![Val::Str(src.to_owned())],
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            out,
+            EvalOutcome::Finished(Val::Err(Box::new(Val::Str("parse-error".to_owned())))),
+            "check_kayo_source must agree with Rust parse-error on `{src}`"
+        );
+    }
+}
+
+#[test]
+fn ddg_depth_limit_memo_never_reuses_shallow_entry_past_256() {
+    use kayo_dsl::lang::parser::parse_program;
+
+    // 1. Depth limit 253 succeeds (`Finished(true)`), whereas 254 exceeds depth 256 and yields
+    //    `Incomplete` (NEVER a truncated `Finished(false)` and never stale shallow memo reuse).
+    for (limit, expect_incomplete) in [(254, true), (253, false)] {
+        let src = format!(
+            "enum E {{ A, W(E) }}\n\
+             tokens Lex {{ #[skip] Ws = \"[ \\t\\r\\n]+\", }}\n\
+             grammar G: Lex <-> E {{\n\
+               E {{ x:D(0) <-> x; }}\n\
+               D(n: Int) -> E {{\n\
+                 x:X <-> x where {{ requires n == {limit}; }};\n\
+                 y:D(n + 1) <-> E::W(y) where {{ requires n < {limit}; }};\n\
+               }}\n\
+               X -> E {{ y:Y <-> y; }}\n\
+               Y -> E {{ \"a\" <-> E::A; }}\n\
+             }}\n\
+             fn run() -> Bool {{ G_parse_str(\"a\") is Option::Some(_) }}"
+        );
+        let prog = parse_program(&src).expect("parse");
+        let core = check_and_elaborate(&prog).expect("elaborate");
+        let (out, _, _) = eval_fn_with_coverage(&core, "run", vec![], &BTreeMap::new());
+        if expect_incomplete {
+            assert!(
+                matches!(&out, EvalOutcome::Incomplete { reason } if reason.starts_with("ddg-depth-limit:")),
+                "depth limit {limit} must yield Incomplete, got {out:?}"
+            );
+        } else {
+            assert_eq!(
+                out,
+                EvalOutcome::Finished(Val::Bool(true)),
+                "depth limit {limit} must succeed cleanly"
+            );
+        }
+    }
+
+    // 2. Iterative left-recursion does not consume nesting depth: 300-operand left-associative
+    //    guarded chain parses cleanly (`Finished(true)`), matching Tier A.
+    let lr300_src = "enum E { N(Int), Sub(E, Int) }\n\
+        tokens Lex { #[skip] Ws = \"[ \\t\\r\\n]+\", Num: Int = \"[0-9]+\", }\n\
+        grammar G: Lex <-> E { E { n:Num <-> E::N(n); a \"-\" n:Num <-> E::Sub(a, n) where { requires true; }; } }\n\
+        fn run(s: Str) -> Bool { G_parse_str(s) is Option::Some(_) }";
+    let lr300_core = check_and_elaborate(&parse_program(lr300_src).expect("parse")).expect("elab");
+    let chain300 = format!("1{}", " - 1".repeat(299));
+    let (lr_out, _, _) =
+        eval_fn_with_coverage(&lr300_core, "run", vec![Val::Str(chain300)], &BTreeMap::new());
+    assert_eq!(lr_out, EvalOutcome::Finished(Val::Bool(true)));
+
+    // 3. Ambiguous binary left-rec (`a "-" b`): 140 operands finishes fast (`Finished(true)`),
+    //    and 300 operands aborts cleanly with `Incomplete` instead of blowing up exponentially.
+    let ambig_src = "enum E { N(Int), Sub(E, E) }\n\
+        tokens Lex { #[skip] Ws = \"[ \\t\\r\\n]+\", Num: Int = \"[0-9]+\", }\n\
+        grammar G: Lex <-> E { E { n:Num <-> E::N(n); a \"-\" b <-> E::Sub(a, b) where { requires true; }; } }\n\
+        fn run(s: Str) -> Bool { G_parse_str(s) is Option::Some(_) }";
+    let ambig_core = check_and_elaborate(&parse_program(ambig_src).expect("parse")).expect("elab");
+    let chain140 = format!("1{}", " - 1".repeat(139));
+    let (a140, _, _) =
+        eval_fn_with_coverage(&ambig_core, "run", vec![Val::Str(chain140)], &BTreeMap::new());
+    assert_eq!(a140, EvalOutcome::Finished(Val::Bool(true)));
+    let chain300 = format!("1{}", " - 1".repeat(299));
+    let (a300, _, _) =
+        eval_fn_with_coverage(&ambig_core, "run", vec![Val::Str(chain300)], &BTreeMap::new());
+    assert!(
+        matches!(
+            &a300,
+            EvalOutcome::Finished(Val::Bool(true)) | EvalOutcome::Incomplete { .. }
+        ),
+        "300-operand ambiguous right-recursive chain must finish fast (valid parse or Incomplete, never hang or truncated false), got {a300:?}"
+    );
+    assert_ne!(
+        a300,
+        EvalOutcome::Finished(Val::Bool(false)),
+        "must NEVER silently truncate to Finished(false)"
+    );
 }

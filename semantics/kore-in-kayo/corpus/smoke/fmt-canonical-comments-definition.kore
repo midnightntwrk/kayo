@@ -1,44 +1,34 @@
 // definition header
 [
     /* none */
-    tool {} ("a"), // first attribute
+    tool{}("a"), // first attribute
     // second attribute
-    tool {} ("b")
+    tool{}("b")
 ]
 
 // module header
 module M // module name
-sort S {} [ /* no attributes */] // sort S
+sort S{} [ /* no attributes */] // sort S
 /* before c */
-symbol c { /* no parameters */} ( /* no arguments */) : S {} []
+symbol c{ /* no parameters */}( /* no arguments */) : S{} []
 
 /* two
      lines */
-symbol p {} (S {}, S {}) : S {} []
+symbol p{}(S{}, S{}) : S{} []
 // kayo-fmt: off
   symbol   q{}( S{} )   : S{} []
 // kayo-fmt: on
 // after the raw sentence
-symbol r {} () : S {} [] // kayo-fmt: off
+symbol r{}() : S{} [] // kayo-fmt: off
   symbol   t{}()   : S{} []
 // kayo-fmt: on
-axiom {} \rewrites {
-    S {}
-} (\and {
-    S {}
-} (
-    p {} (X : S {}, c {} ()), // configuration
+axiom{} \rewrites{S{}}(\and{S{}}(
+    p{}(X:S{}, c{}()), // configuration
     // side condition
-    \top {
-        S {}
-    } ()
+    \top{S{}}()
 ),
 // right-hand side
-\and {
-    S {}
-} (c {} (), \top {
-    S {}
-} ())) []
+\and{S{}}(c{}(), \top{S{}}())) []
 // end of M
 endmodule [] // after M
 

@@ -9,57 +9,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-mutual
-def __kayo_canon_KType (x : KType) : String :=
-  match x with
-  | .Unit => "ctor(KType::Unit" ++ String.intercalate ", " [] ++ ")"
-  | .Bool => "ctor(KType::Bool" ++ String.intercalate ", " [] ++ ")"
-  | .U8 => "ctor(KType::U8" ++ String.intercalate ", " [] ++ ")"
-  | .U16 => "ctor(KType::U16" ++ String.intercalate ", " [] ++ ")"
-  | .U32 => "ctor(KType::U32" ++ String.intercalate ", " [] ++ ")"
-  | .U64 => "ctor(KType::U64" ++ String.intercalate ", " [] ++ ")"
-  | .I64 => "ctor(KType::I64" ++ String.intercalate ", " [] ++ ")"
-  | .U256 => "ctor(KType::U256" ++ String.intercalate ", " [] ++ ")"
-  | .F32 => "ctor(KType::F32" ++ String.intercalate ", " [] ++ ")"
-  | .F64 => "ctor(KType::F64" ++ String.intercalate ", " [] ++ ")"
-  | .Int => "ctor(KType::Int" ++ String.intercalate ", " [] ++ ")"
-  | .Str => "ctor(KType::Str" ++ String.intercalate ", " [] ++ ")"
-  | .Bytes => "ctor(KType::Bytes" ++ String.intercalate ", " [] ++ ")"
-  | .Named a0 => "ctor(KType::Named(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .LiteralRange a0 a1 => "ctor(KType::LiteralRange(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .Any => "ctor(KType::Any" ++ String.intercalate ", " [] ++ ")"
-  | .Conflict => "ctor(KType::Conflict" ++ String.intercalate ", " [] ++ ")"
-  | .MachineStep a0 => "ctor(KType::MachineStep(" ++ String.intercalate ", " [(__kayo_canon_KType a0)] ++ "))"
-  | .MachineTapes a0 => "ctor(KType::MachineTapes(" ++ String.intercalate ", " [(__kayo_canon_KType a0)] ++ "))"
-  | .Generic a0 a1 => "ctor(KType::Generic(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KTypeList a1)] ++ "))"
-  | .Tuple a0 a1 => "ctor(KType::Tuple(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KTypeList a1)] ++ "))"
-  | .NatLit a0 => "ctor(KType::NatLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .NatAdd a0 a1 => "ctor(KType::NatAdd(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KType a1)] ++ "))"
-  | .NatSub a0 a1 => "ctor(KType::NatSub(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KType a1)] ++ "))"
-  | .NatMul a0 a1 => "ctor(KType::NatMul(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KType a1)] ++ "))"
-termination_by structural x
-def __kayo_canon_KTypeList (x : KTypeList) : String :=
-  match x with
-  | .Nil => "ctor(KTypeList::Nil" ++ String.intercalate ", " [] ++ ")"
-  | .Single a0 => "ctor(KTypeList::Single(" ++ String.intercalate ", " [(__kayo_canon_KType a0)] ++ "))"
-  | .Cons a0 a1 => "ctor(KTypeList::Cons(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KTypeList a1)] ++ "))"
-termination_by structural x
-end
-instance : KayoCanon KType := ⟨__kayo_canon_KType⟩
-instance : Repr KType where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-instance : KayoCanon KTypeList := ⟨__kayo_canon_KTypeList⟩
-instance : Repr KTypeList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_KEffectBind (x : KEffectBind) : String :=
-  match x with
-  | .Bind a0 a1 => "ctor(KEffectBind::Bind(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-instance : KayoCanon KEffectBind := ⟨__kayo_canon_KEffectBind⟩
-instance : Repr KEffectBind where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_KEffectBinds (x : KEffectBinds) : String :=
-  match x with
-  | .One a0 => "ctor(KEffectBinds::One(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Many a0 => "ctor(KEffectBinds::Many(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon KEffectBinds := ⟨__kayo_canon_KEffectBinds⟩
-instance : Repr KEffectBinds where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KBitField (x : KBitField) : String :=
   match x with
   | .Lit a0 a1 => "ctor(KBitField::Lit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
@@ -134,6 +83,57 @@ instance : KayoCanon KPat := ⟨__kayo_canon_KPat⟩
 instance : Repr KPat where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 instance : KayoCanon KPatList := ⟨__kayo_canon_KPatList⟩
 instance : Repr KPatList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_canon_KType (x : KType) : String :=
+  match x with
+  | .Unit => "ctor(KType::Unit" ++ String.intercalate ", " [] ++ ")"
+  | .Bool => "ctor(KType::Bool" ++ String.intercalate ", " [] ++ ")"
+  | .U8 => "ctor(KType::U8" ++ String.intercalate ", " [] ++ ")"
+  | .U16 => "ctor(KType::U16" ++ String.intercalate ", " [] ++ ")"
+  | .U32 => "ctor(KType::U32" ++ String.intercalate ", " [] ++ ")"
+  | .U64 => "ctor(KType::U64" ++ String.intercalate ", " [] ++ ")"
+  | .I64 => "ctor(KType::I64" ++ String.intercalate ", " [] ++ ")"
+  | .U256 => "ctor(KType::U256" ++ String.intercalate ", " [] ++ ")"
+  | .F32 => "ctor(KType::F32" ++ String.intercalate ", " [] ++ ")"
+  | .F64 => "ctor(KType::F64" ++ String.intercalate ", " [] ++ ")"
+  | .Int => "ctor(KType::Int" ++ String.intercalate ", " [] ++ ")"
+  | .Str => "ctor(KType::Str" ++ String.intercalate ", " [] ++ ")"
+  | .Bytes => "ctor(KType::Bytes" ++ String.intercalate ", " [] ++ ")"
+  | .Named a0 => "ctor(KType::Named(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .LiteralRange a0 a1 => "ctor(KType::LiteralRange(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Any => "ctor(KType::Any" ++ String.intercalate ", " [] ++ ")"
+  | .Conflict => "ctor(KType::Conflict" ++ String.intercalate ", " [] ++ ")"
+  | .MachineStep a0 => "ctor(KType::MachineStep(" ++ String.intercalate ", " [(__kayo_canon_KType a0)] ++ "))"
+  | .MachineTapes a0 => "ctor(KType::MachineTapes(" ++ String.intercalate ", " [(__kayo_canon_KType a0)] ++ "))"
+  | .Generic a0 a1 => "ctor(KType::Generic(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KTypeList a1)] ++ "))"
+  | .Tuple a0 a1 => "ctor(KType::Tuple(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KTypeList a1)] ++ "))"
+  | .NatLit a0 => "ctor(KType::NatLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .NatAdd a0 a1 => "ctor(KType::NatAdd(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KType a1)] ++ "))"
+  | .NatSub a0 a1 => "ctor(KType::NatSub(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KType a1)] ++ "))"
+  | .NatMul a0 a1 => "ctor(KType::NatMul(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KType a1)] ++ "))"
+termination_by structural x
+def __kayo_canon_KTypeList (x : KTypeList) : String :=
+  match x with
+  | .Nil => "ctor(KTypeList::Nil" ++ String.intercalate ", " [] ++ ")"
+  | .Single a0 => "ctor(KTypeList::Single(" ++ String.intercalate ", " [(__kayo_canon_KType a0)] ++ "))"
+  | .Cons a0 a1 => "ctor(KTypeList::Cons(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KTypeList a1)] ++ "))"
+termination_by structural x
+end
+instance : KayoCanon KType := ⟨__kayo_canon_KType⟩
+instance : Repr KType where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+instance : KayoCanon KTypeList := ⟨__kayo_canon_KTypeList⟩
+instance : Repr KTypeList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KEffectBind (x : KEffectBind) : String :=
+  match x with
+  | .Bind a0 a1 => "ctor(KEffectBind::Bind(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+instance : KayoCanon KEffectBind := ⟨__kayo_canon_KEffectBind⟩
+instance : Repr KEffectBind where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KEffectBinds (x : KEffectBinds) : String :=
+  match x with
+  | .One a0 => "ctor(KEffectBinds::One(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Many a0 => "ctor(KEffectBinds::Many(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon KEffectBinds := ⟨__kayo_canon_KEffectBinds⟩
+instance : Repr KEffectBinds where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KStatePat (x : KStatePat) : String :=
   match x with
   | .Unit a0 => "ctor(KStatePat::Unit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -426,6 +426,12 @@ def __kayo_canon_KMachineDecl (x : KMachineDecl) : String :=
   | .Typed a0 a1 a2 a3 a4 a5 => "ctor(KMachineDecl::Typed(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5)] ++ "))"
 instance : KayoCanon KMachineDecl := ⟨__kayo_canon_KMachineDecl⟩
 instance : Repr KMachineDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KTokenDecl (x : KTokenDecl) : String :=
+  match x with
+  | .Spread a0 => "ctor(KTokenDecl::Spread(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Token a0 a1 a2 a3 => "ctor(KTokenDecl::Token(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
+instance : KayoCanon KTokenDecl := ⟨__kayo_canon_KTokenDecl⟩
+instance : Repr KTokenDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KLawBody (x : KLawBody) : String :=
   match x with
   | .Expr a0 => "ctor(KLawBody::Expr(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -628,12 +634,6 @@ def __kayo_canon_KRefineField (x : KRefineField) : String :=
   | .AllowUndef a0 => "ctor(KRefineField::AllowUndef(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon KRefineField := ⟨__kayo_canon_KRefineField⟩
 instance : Repr KRefineField where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_KTokenDecl (x : KTokenDecl) : String :=
-  match x with
-  | .Spread a0 => "ctor(KTokenDecl::Spread(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Token a0 a1 a2 a3 => "ctor(KTokenDecl::Token(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
-instance : KayoCanon KTokenDecl := ⟨__kayo_canon_KTokenDecl⟩
-instance : Repr KTokenDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual
 def __kayo_canon_KTopItem (x : KTopItem) : String :=
   match x with

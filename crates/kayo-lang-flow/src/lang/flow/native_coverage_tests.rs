@@ -50,8 +50,8 @@ fn parity(root: &Path, count: usize, supported: bool) {
         assert_eq!(
             projections,
             BTreeMap::from([
-                ("result", 359),
-                ("static-check", 359),
+                ("result", 419),
+                ("static-check", 419),
                 ("modules-check", 53),
             ])
         );
@@ -65,8 +65,8 @@ fn native_coverage_full_corpora() {
         .spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
             parity(&root.join("kayo-regex"), 32, true);
-            parity(&root.join("kayo-lang-ir"), 121, true);
-            parity(&root.join("kayo-lang"), 771, true);
+            parity(&root.join("kayo-lang-ir"), 122, true);
+            parity(&root.join("kayo-lang"), 891, true);
         })
         .expect("spawn parity worker")
         .join()
@@ -559,10 +559,18 @@ fn inconclusive_mutants_never_earn_a_kill_or_survival() {
             );
             assert_eq!(
                 (report.killed, report.survived, report.does_not_hold),
-                (1, 0, 2),
+                (0, 0, 3),
                 "{report:?}"
             );
-            assert_eq!(report.entries[0].status, "incomplete");
+            assert_eq!(
+                (report.total, report.non_viable, report.budget_exceeded),
+                (2, 1, 1)
+            );
+            assert_eq!(report.entries[0].status, "budget_exceeded");
+            assert!(matches!(
+                report.entries[0].kill_class,
+                Some(kayo_verify::MutantKillClass::BudgetExceeded(_))
+            ));
             assert!(
                 report.entries[0]
                     .detail
@@ -571,7 +579,13 @@ fn inconclusive_mutants_never_earn_a_kill_or_survival() {
                     .contains("call-depth-limit")
             );
             assert_eq!(report.entries[1].status, "error");
-            assert_eq!(report.entries[2].status, "static_refused");
+            assert_eq!(report.entries[2].status, "non_viable");
+            assert!(
+                report.entries[2]
+                    .kill_class
+                    .as_ref()
+                    .is_some_and(kayo_verify::MutantKillClass::is_catalog_error)
+            );
             let auto = grade_auto(&loaded, &baseline, None, &campaign, None);
             assert_eq!(
                 (auto.killed, auto.survived.len(), auto.inconclusive.len()),
@@ -636,6 +650,139 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
         ),
         Err("not_run")
     );
+}
+
+#[test]
+fn budget_exhaustion_is_never_a_kill() {
+    assert_eq!(
+        budget_reason("refused:call-fuel-exhausted"),
+        Some("call-fuel-exhausted")
+    );
+    assert_eq!(
+        budget_reason("refused:runtime:fuel-exhausted:100"),
+        Some("fuel-exhausted:100")
+    );
+    assert_eq!(
+        budget_reason("incomplete:call-depth-limit:512"),
+        Some("call-depth-limit:512")
+    );
+    assert_eq!(budget_reason("refused:static:type-mismatch"), None);
+    assert_eq!(budget_reason("finished:1"), None);
+
+    let leg = CompareLeg::CoreEval;
+    let vector = PreparedVector {
+        id: "t".into(),
+        kayo_test_src: String::new(),
+        test_name: "t".into(),
+        oracle_outcome: None,
+        oracle_phase: None,
+        pinned_expect: None,
+        projection: VectorProjection::Raw,
+    };
+    let grade = |out| {
+        grade_vector_leg_outcomes(
+            &vector,
+            None,
+            false,
+            &[leg],
+            &BTreeMap::from([(leg, vec![out])]),
+            0,
+        )
+    };
+    let base = grade(CanonicalOutcome::Finished { value: "1".into() });
+    let exhausted = grade(CanonicalOutcome::Refused {
+        code: "call-fuel-exhausted".into(),
+        phase: RefusalPhase::Runtime,
+    });
+    let judgment = mutation_judgment(&base, &exhausted, leg);
+    assert!(!judgment.is_kill(), "{judgment:?}");
+    assert_eq!(judgment.verdict, kayo_verify::VerdictKind::Inconclusive);
+    assert_eq!(mutation_changed(&base, &exhausted, leg), Err("incomplete"));
+    assert_eq!(
+        mutant_budget_reason(&exhausted, leg).as_deref(),
+        Some("call-fuel-exhausted")
+    );
+    let other = grade(CanonicalOutcome::Finished { value: "2".into() });
+    assert_eq!(mutation_changed(&base, &other, leg), Ok(true));
+}
+
+#[test]
+fn unbuilt_mutants_are_non_viable_or_pinned_static_refusals() {
+    use kayo_verify::MutantKillClass;
+    let span = crate::lang::span::Span::default();
+    let m = KayoFlowMutationInput {
+        id: "m".into(),
+        misunderstanding: String::new(),
+        expect_survive: false,
+        overrides: BTreeMap::new(),
+    };
+    let pinned = std::collections::BTreeSet::from(["pinned-code".to_owned()]);
+
+    let parse = classify_unbuilt_mutant(&m, &LangError::parse(span, "bad"), &pinned);
+    assert_eq!(parse.status, "non_viable");
+    assert!(!parse.holds);
+    assert!(
+        parse
+            .kill_class
+            .as_ref()
+            .is_some_and(|k| k.is_catalog_error() && !k.counts_in_score())
+    );
+
+    let hit = classify_unbuilt_mutant(&m, &LangError::refusal("pinned-code", span, "r"), &pinned);
+    assert_eq!(hit.status, "static_refused");
+    assert!(hit.holds);
+    assert!(hit.kill_class.as_ref().is_some_and(MutantKillClass::is_kill));
+
+    let miss = classify_unbuilt_mutant(&m, &LangError::refusal("other-code", span, "r"), &pinned);
+    assert_eq!(miss.status, "static_refused_unpinned");
+    assert!(!miss.holds);
+    assert_eq!(
+        miss.kill_class,
+        Some(MutantKillClass::StaticRefused {
+            code: "other-code".into(),
+            pinned: false,
+        })
+    );
+
+    let survive = KayoFlowMutationInput {
+        expect_survive: true,
+        ..m.clone()
+    };
+    let refused = classify_unbuilt_mutant(
+        &survive,
+        &LangError::refusal("pinned-code", span, "r"),
+        &pinned,
+    );
+    assert!(!refused.holds, "a pinned refusal kills an expected survivor");
+
+    let io = LangError::Io {
+        context: "c".into(),
+        detail: "d".into(),
+    };
+    let error = classify_unbuilt_mutant(&m, &io, &pinned);
+    assert_eq!(error.status, "error");
+    assert!(!error.holds);
+}
+
+#[test]
+fn non_viable_curated_edits_fail_at_catalog_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("spec.kayo"), "fn f() -> Int { 1 }\n").expect("spec");
+    let catalog = dir.path().join("MUTATIONS.toml");
+    std::fs::write(
+        &catalog,
+        "[[mutation]]\nid = \"broken\"\n[[mutation.edit]]\nfile = \"spec.kayo\"\nfind = \"{ 1 }\"\nreplace = \"{ 1 +\"\n",
+    )
+    .expect("catalog");
+    let err = load_mutations_toml(&catalog, dir.path()).expect_err("non-viable edit");
+    assert!(err.to_string().contains("non-viable"), "{err}");
+
+    std::fs::write(
+        &catalog,
+        "[[mutation]]\nid = \"ok\"\n[[mutation.edit]]\nfile = \"spec.kayo\"\nfind = \"{ 1 }\"\nreplace = \"{ 2 }\"\n",
+    )
+    .expect("catalog");
+    assert_eq!(load_mutations_toml(&catalog, dir.path()).expect("viable").len(), 1);
 }
 
 #[test]

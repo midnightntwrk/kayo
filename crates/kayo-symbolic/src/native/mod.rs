@@ -2,18 +2,14 @@
 //! with single-pass bitfield attribute synthesis, DAG-safe predicates, and unified streaming
 //! `KoreSink` externalization.
 
-pub mod arena;
 pub mod collections;
-pub mod confluence;
 pub mod definedness;
 pub mod externalize;
 pub(crate) mod hooks_eval;
 pub(crate) mod hooks_extra;
 pub mod index;
-pub mod json_builtin;
 pub mod matcher;
 pub mod native_engine;
-pub mod patch;
 pub mod predicate;
 pub mod prune;
 pub mod rewrite;
@@ -26,7 +22,6 @@ pub mod term;
 pub mod tls;
 pub mod vm;
 
-pub use arena::{TermArena, TermId};
 pub use collections::{PersistentMap, PersistentSet};
 pub use externalize::{
     AstKoreSink, ExternalizeError, KorePatternEvent, KoreSink, TextKoreSink, externalize_predicate,

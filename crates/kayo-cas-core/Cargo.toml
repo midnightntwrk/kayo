@@ -5,12 +5,13 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Content-addressed cache primitives, unified ArtifactKind, atomic replacement, the pinned running-executable fingerprint, the v2 BLAKE3/RFC 6962 hash boundary, and the optional locked on-disk CAS store, judge index, and transparency log"
+description = "Content-addressed cache primitives, unified ArtifactKind, the fail-closed filesystem primitives (`fs`), the pinned running-executable fingerprint, the v2 BLAKE3/RFC 6962 hash boundary, and the optional locked on-disk CAS store, judge index, and transparency log"
 build = false
 
 [features]
 default = []
-store = ["dep:kayo-par", "dep:postcard", "dep:serde_json", "dep:toml", "dep:zstd"]
+zstd = ["dep:zstd"]
+store = ["zstd", "dep:kayo-par", "dep:postcard", "dep:serde_json", "dep:toml"]
 
 [dependencies]
 blake3 = { workspace = true }
@@ -23,7 +24,14 @@ thiserror = { workspace = true }
 toml = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tempfile = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+
 [dev-dependencies]
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

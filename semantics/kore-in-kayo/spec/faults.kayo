@@ -1,4 +1,5 @@
 import ast::{KoreApp, KoreModule, KorePattern, KoreSentence};
+import builtins_int::{int_max};
 
 pub const T492: Str = "kk:t492-raw-non-ascii-literal";
 
@@ -9,14 +10,6 @@ pub const FAULT_NONE: Int = 0;
 pub const FAULT_CONTROL: Int = 1;
 
 pub const FAULT_NON_ASCII: Int = 2;
-
-pub fn worst(a: Int, b: Int) -> Int {
-    if a >= b {
-        a
-    } else {
-        b
-    }
-}
 
 #[decreases(Str::len(s) - i)]
 fn raw_fault_from(s: Str, i: U64, acc: Int) -> Int {
@@ -144,7 +137,7 @@ fn raw_fault_from(s: Str, i: U64, acc: Int) -> Int {
         } else {
             i + 8
         };
-        raw_fault_from(s, next, worst(acc, chunk))
+        raw_fault_from(s, next, int_max(acc, chunk))
     }
 }
 
@@ -153,7 +146,7 @@ pub fn raw_fault(raw: Str) -> Int {
 }
 
 partial fn pats_fault(ps: List<KorePattern>) -> Int {
-    List::fold(ps, FAULT_NONE, |acc, p| worst(acc, pat_fault(p)))
+    List::fold(ps, FAULT_NONE, |acc, p| int_max(acc, pat_fault(p)))
 }
 
 pub partial fn app_fault(a: KoreApp) -> Int {
@@ -163,7 +156,7 @@ pub partial fn app_fault(a: KoreApp) -> Int {
 }
 
 pub fn attrs_fault(attrs: List<KoreApp>) -> Int {
-    List::fold(attrs, FAULT_NONE, |acc, a| worst(acc, app_fault(a)))
+    List::fold(attrs, FAULT_NONE, |acc, a| int_max(acc, app_fault(a)))
 }
 
 pub partial fn pat_fault(p: KorePattern) -> Int {
@@ -177,18 +170,18 @@ pub partial fn pat_fault(p: KorePattern) -> Int {
         KorePattern::Not(_, x) => pat_fault(x),
         KorePattern::And(_, xs) => pats_fault(xs),
         KorePattern::Or(_, xs) => pats_fault(xs),
-        KorePattern::Implies(_, x, y) => worst(pat_fault(x), pat_fault(y)),
-        KorePattern::Iff(_, x, y) => worst(pat_fault(x), pat_fault(y)),
+        KorePattern::Implies(_, x, y) => int_max(pat_fault(x), pat_fault(y)),
+        KorePattern::Iff(_, x, y) => int_max(pat_fault(x), pat_fault(y)),
         KorePattern::Exists(_, _, x) => pat_fault(x),
         KorePattern::Forall(_, _, x) => pat_fault(x),
         KorePattern::Mu(_, x) => pat_fault(x),
         KorePattern::Nu(_, x) => pat_fault(x),
         KorePattern::Ceil(_, _, x) => pat_fault(x),
         KorePattern::Floor(_, _, x) => pat_fault(x),
-        KorePattern::Equals(_, _, x, y) => worst(pat_fault(x), pat_fault(y)),
-        KorePattern::In(_, _, x, y) => worst(pat_fault(x), pat_fault(y)),
+        KorePattern::Equals(_, _, x, y) => int_max(pat_fault(x), pat_fault(y)),
+        KorePattern::In(_, _, x, y) => int_max(pat_fault(x), pat_fault(y)),
         KorePattern::Next(_, x) => pat_fault(x),
-        KorePattern::Rewrites(_, x, y) => worst(pat_fault(x), pat_fault(y)),
+        KorePattern::Rewrites(_, x, y) => int_max(pat_fault(x), pat_fault(y)),
         KorePattern::Dv(_, v) => raw_fault(v),
         KorePattern::LeftAssoc(a) => app_fault(a),
         KorePattern::RightAssoc(a) => app_fault(a),
@@ -202,20 +195,20 @@ pub fn sentence_fault(s: KoreSentence) -> Int {
         KoreSentence::HookedSortDecl(_, _, attrs) => attrs_fault(attrs),
         KoreSentence::SymbolDecl(_, _, _, attrs) => attrs_fault(attrs),
         KoreSentence::HookedSymbolDecl(_, _, _, attrs) => attrs_fault(attrs),
-        KoreSentence::AliasDecl(_, _, _, l, p, attrs) => worst(worst(app_fault(l), pat_fault(p)), attrs_fault(attrs)),
-        KoreSentence::Axiom(_, p, attrs) => worst(pat_fault(p), attrs_fault(attrs)),
-        KoreSentence::Claim(_, p, attrs) => worst(pat_fault(p), attrs_fault(attrs)),
+        KoreSentence::AliasDecl(_, _, _, l, p, attrs) => int_max(int_max(app_fault(l), pat_fault(p)), attrs_fault(attrs)),
+        KoreSentence::Axiom(_, p, attrs) => int_max(pat_fault(p), attrs_fault(attrs)),
+        KoreSentence::Claim(_, p, attrs) => int_max(pat_fault(p), attrs_fault(attrs)),
     }
 }
 
 pub fn module_fault(m: KoreModule) -> Int {
     match m {
-        KoreModule::Module(_, ss, attrs) => List::fold(ss, attrs_fault(attrs), |acc, s| worst(acc, sentence_fault(s))),
+        KoreModule::Module(_, ss, attrs) => List::fold(ss, attrs_fault(attrs), |acc, s| int_max(acc, sentence_fault(s))),
     }
 }
 
 pub fn definition_fault(attrs: List<KoreApp>, mods: List<KoreModule>) -> Int {
-    List::fold(mods, attrs_fault(attrs), |acc, m| worst(acc, module_fault(m)))
+    List::fold(mods, attrs_fault(attrs), |acc, m| int_max(acc, module_fault(m)))
 }
 
 pub fn fault_code(fault: Int) -> Option<Str> {
@@ -227,3 +220,5 @@ pub fn fault_code(fault: Int) -> Option<Str> {
         Option::None
     }
 }
+
+law fault_worst_is_associative: forall a: Int, b: Int, c: Int. int_max(a, int_max(b, c)) == int_max(int_max(a, b), c) && (int_max(a, b) == FAULT_NONE && a >= FAULT_NONE && b >= FAULT_NONE ==> a == FAULT_NONE && b == FAULT_NONE);

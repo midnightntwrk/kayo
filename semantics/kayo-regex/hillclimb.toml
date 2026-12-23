@@ -64,12 +64,12 @@ expect = "ok:TTFFTFTTTTFFF"
 [[program]]
 id = "07-escapes-and-punctuation"
 file = "corpus/07-escapes-and-punctuation.rxcase"
-expect = "ok:TFFFTTT"
+expect = "ok:TFFFFFFFFFTTTFTT"
 
 [[program]]
 id = "08-bounds-and-nesting"
 file = "corpus/08-bounds-and-nesting.rxcase"
-expect = "ok:TFTTTTTFTTTTTTFT"
+expect = "ok:TFTTTTTFTTTTTTFTTTTFTTTF"
 
 # --- Negative / Fail-Closed Non-Portable Regex & Syntax Refusals ---
 
@@ -240,7 +240,7 @@ cases = ["07-escapes-and-punctuation"]
 [[obligation]]
 id = "bounds-repeat-expansion-and-nesting"
 category = "Portable Regex Dialect"
-description = "Exact {256} repeat cap, multi-byte source-atom node cap, and 64-level nesting cap accept at the boundary and reject past it"
+description = "Exact {256} repeat cap, cumulative quantifier-expansion budget (<= 2048), and 64-level nesting cap accept at the boundary and reject past it"
 cases = ["08-bounds-and-nesting"]
 
 [[obligation]]

@@ -1,0 +1,29 @@
+// Positive regression: grammar `where` guards evaluate at parse time (including backtracking and source-order `let` shadowing).
+enum E {
+    Num(Int),
+    Big(Int),
+}
+
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+
+grammar G: Lex <-> E {
+    E {
+        n:Num <-> E::Num(n) where {
+            let m = n;
+            requires m > 5;
+            let m = true;
+        };
+        "b" n:Num <-> E::Big(n) where {
+            let m = n * 2;
+            requires m > 10;
+        };
+        "b" n:Num <-> E::Num(n);
+    }
+}
+
+test t {
+    (G_parse_str("3"), G_parse_str("9"), G_parse_str("b 3"), G_parse_str("b 9"))
+}

@@ -1,0 +1,71 @@
+enum E {
+    Num(Int),
+    Sub(E, Int),
+    SubE(E, E),
+    One,
+    Two,
+    L(List<E>),
+    Word(Str),
+}
+
+tokens Lex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+
+tokens SkipWordLex {
+    Ws = "[ \t\r\n]+",
+    Word = "[a-z]+",
+    Num: Int = "[0-9]+",
+}
+
+grammar GMany: Lex <-> E {
+    E {
+        xs:X* <-> E::L(xs) where { requires true; };
+    }
+    X -> E {
+        "a" "a" <-> E::Two;
+        "a" <-> E::One;
+    }
+}
+
+grammar GSep: Lex <-> E {
+    E {
+        xs:{X ";"}+ <-> E::L(xs) where { requires true; };
+    }
+    X -> E {
+        "a" ";" "a" <-> E::Two;
+        "a" <-> E::One;
+    }
+}
+
+grammar GZeroArgLr: Lex <-> E {
+    E {
+        n:Num <-> E::Num(n);
+        a:E() "-" b:Num <-> E::Sub(a, b) where { requires true; };
+    }
+}
+
+grammar GAmbigLr: Lex <-> E {
+    E {
+        n:Num <-> E::Num(n);
+        a "-" b <-> E::SubE(a, b) where { requires true; };
+    }
+}
+
+grammar GSkipWord: SkipWordLex <-> E {
+    E {
+        "ab" n:Num <-> E::Num(n);
+    }
+}
+
+test guard_ebnf_order_and_skip_parity {
+    (
+        GMany_parse_str("a a"),
+        GSep_parse_str("a ; a"),
+        GZeroArgLr_parse_str("1 - 2"),
+        GAmbigLr_parse_str("1 - 2 - 3 - 4 - 5 - 6 - 7 - 8 - 9 - 10 - 11 - 12") is Option::Some(_),
+        GSkipWord_parse_str("ab 1")
+    )
+}

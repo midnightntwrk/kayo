@@ -845,19 +845,33 @@ fn has_not_constructor_mark_except_injection(attributes: &Attributes) -> bool {
             .any(|mark| has_bare(attributes, mark))
 }
 
-/// Matches the declared claim mark forms from `kore-theory.k` (`claimForm`):
-/// `simplification{}()` or `simplification{}("...")`.
-fn has_simplification(attributes: &Attributes) -> bool {
+/// Whether the attributes carry the claim mark in its declared form (`claimAttr` / `claimForm`
+/// in `kore-theory.k`, rulings SIMPFORM and `kk:t217-simp-ens`).
+///
+/// The declared forms are `simplification{}()` and `simplification{}("N")`,
+/// where the decoded text `N` is empty or an ASCII decimal numeral (`simpNumeral`).
+/// Any other `simplification` form states nothing, so the sentence stays in the theory.
+/// Every reader that asks whether a sentence is a claim must use this predicate.
+#[must_use]
+pub fn is_claim(attributes: &Attributes) -> bool {
     attributes.0.iter().any(|attr| match attr {
         Pattern::Application {
             symbol,
             sort_args,
             args,
-        } if symbol.as_str() == SIMPLIFICATION && sort_args.is_empty() => {
-            args.is_empty() || matches!(args.as_ref(), [Pattern::StringLiteral(_)])
-        }
+        } if symbol.as_str() == SIMPLIFICATION && sort_args.is_empty() => match args.as_ref() {
+            [] => true,
+            [Pattern::StringLiteral(text)] => simp_numeral(text),
+            _ => false,
+        },
         _ => false,
     })
+}
+
+/// `simpNumeral` over the decoded literal: the parser has already applied `decodeLit`, and an
+/// escape never decodes to the empty text, so "empty or decimal digits" is the whole rule.
+fn simp_numeral(decoded: &str) -> bool {
+    decoded.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn element_symbol(attributes: &Attributes) -> Option<&str> {
@@ -2428,7 +2442,7 @@ fn passed_silence(declarations: &Declarations<'_>, sentence: &Sentence) -> Optio
 }
 
 fn passed_silence_read(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) -> Option<Silence> {
-    (!has_simplification(axiom.written.attributes())
+    (!is_claim(axiom.written.attributes())
         && unit_no_confusion_under_sort_parameters(declarations, axiom))
     .then(Silence::unit_no_confusion_under_sort_parameters)
 }
@@ -2452,7 +2466,7 @@ fn stated_fact_read(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) -> O
         return None;
     };
     let fact = stated_fact_form(declarations, sort_vars, pattern)?;
-    if has_simplification(axiom.written.attributes())
+    if is_claim(axiom.written.attributes())
         || matching_read(declarations, axiom).is_some()
         || passed_silence_read(declarations, axiom).is_some()
     {
@@ -2629,7 +2643,7 @@ fn parametric_one_way(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) ->
     (paired
         && all_new_names(&mut seen, &xs)
         && all_new_names(&mut seen, &ys)
-        && !has_simplification(sentence.attributes())
+        && !is_claim(sentence.attributes())
         && matching_read(declarations, axiom).is_none())
     .then(|| f.to_owned())
 }
@@ -3684,43 +3698,35 @@ fn equated_sites<'a>(
     modules: impl IntoIterator<Item = &'a Module>,
     marked: impl Fn(&str) -> bool,
     evaluated: impl Fn(&str) -> bool,
-    exempt: impl Fn(&str, usize) -> bool,
+    exempt: impl Fn(&str, usize, usize) -> bool,
 ) -> Vec<EquatedSite<'a>> {
+    let headed_eval = |op: &Pattern| {
+        matches!(op, Pattern::Application { symbol, .. } if evaluated(symbol.as_str()))
+    };
     let mut sites = Vec::new();
     for module in modules {
         for (index, sentence) in module.sentences.iter().enumerate() {
             let Sentence::Axiom { pattern, .. } = sentence else {
                 continue;
             };
-            if exempt(module.name.as_str(), index) {
-                continue;
-            }
-            let mut work = vec![pattern.as_ref()];
-            while let Some(node) = work.pop() {
-                match node {
-                    Pattern::And { args, .. } => work.extend(args.iter().rev()),
-                    Pattern::Implies { right, .. } => work.push(right.as_ref()),
-                    Pattern::Equals { left, right, .. } => {
-                        let headed_eval = |op: &Pattern| {
-                            matches!(op, Pattern::Application { symbol, .. } if evaluated(symbol.as_str()))
-                        };
-                        if headed_eval(left) || headed_eval(right) {
-                            continue;
-                        }
-                        for op in [left.as_ref(), right.as_ref()] {
-                            let Pattern::Application { symbol, .. } = op else {
-                                continue;
-                            };
-                            if marked(symbol.as_str()) {
-                                sites.push(EquatedSite {
-                                    module: module.name.as_str(),
-                                    sentence: index,
-                                    symbol: symbol.as_str(),
-                                });
-                            }
-                        }
+            for (ordinal, (left, right)) in spine_equations(pattern).into_iter().enumerate() {
+                if exempt(module.name.as_str(), index, ordinal)
+                    || headed_eval(left)
+                    || headed_eval(right)
+                {
+                    continue;
+                }
+                for op in [left, right] {
+                    let Pattern::Application { symbol, .. } = op else {
+                        continue;
+                    };
+                    if marked(symbol.as_str()) {
+                        sites.push(EquatedSite {
+                            module: module.name.as_str(),
+                            sentence: index,
+                            symbol: symbol.as_str(),
+                        });
                     }
-                    _ => {}
                 }
             }
         }
@@ -4008,6 +4014,39 @@ fn argument_sorts_of<'d>(definition: &'d Definition, name: &str) -> Option<&'d [
     found.next().is_none().then_some(first)
 }
 
+/// Sentences, or single spine equations of a sentence, that the reading sets aside.
+///
+/// An equation is addressed by `(module, sentence, ordinal)`, where `ordinal` is its position in
+/// [`spine_equations`] order. An anywhere equation in one conjunct of an `\and` axiom sets aside
+/// that conjunct's ordinal only; it never exempts sibling conjuncts (Z2 §1.7).
+#[derive(Default)]
+struct SetAside<'d> {
+    sentences: BTreeSet<(&'d str, usize)>,
+    equations: BTreeMap<(&'d str, usize), BTreeSet<usize>>,
+}
+
+impl<'d> SetAside<'d> {
+    fn insert(&mut self, position: (&'d str, usize)) {
+        self.sentences.insert(position);
+    }
+
+    fn insert_equation(&mut self, position: (&'d str, usize), ordinal: usize) {
+        self.equations.entry(position).or_default().insert(ordinal);
+    }
+
+    fn sentence(&self, module: &str, index: usize) -> bool {
+        self.sentences.contains(&(module, index))
+    }
+
+    fn equation(&self, module: &str, index: usize, ordinal: usize) -> bool {
+        self.sentence(module, index)
+            || self
+                .equations
+                .get(&(module, index))
+                .is_some_and(|ordinals| ordinals.contains(&ordinal))
+    }
+}
+
 struct AnywhereScanState<'d> {
     function_same_head: BTreeSet<&'d str>,
     congruence_keyed: BTreeSet<&'d str>,
@@ -4032,7 +4071,7 @@ fn scan_anywhere_axiom<'d>(
     marked_constructor: &BTreeSet<&'d str>,
     anywhere: &BTreeSet<&'d str>,
     function_anywhere: &BTreeSet<&'d str>,
-    set_aside: &mut BTreeSet<(&'d str, usize)>,
+    set_aside: &mut SetAside<'d>,
     evaluations: &mut Vec<(&'d str, usize, &'d str, &'d Pattern)>,
     state: &mut AnywhereScanState<'d>,
     report: &mut KompileBoundaryReport,
@@ -4057,7 +4096,8 @@ fn scan_anywhere_axiom<'d>(
     let mut matched_entries: Vec<(&'d str, &'d Pattern, Option<&'d str>, bool)> = Vec::new();
     let mut extra_evals: Vec<(&'d str, &'d Pattern)> = Vec::new();
     let mut eq_side_pairs: Vec<(Option<&'d str>, Option<&'d str>)> = Vec::new();
-    for eq in &spine_eqs {
+    let mut matched_ordinals: Vec<usize> = Vec::new();
+    for (ordinal, eq) in spine_eqs.iter().enumerate() {
         // An equation whose LHS head is a function symbol is a kk:t12 function equation,
         // not a non-function anywhere equation.
         if head_symbol(eq.left).is_some_and(|h| function.contains(h)) {
@@ -4087,13 +4127,16 @@ fn scan_anywhere_axiom<'d>(
         }
         if matched_entries.len() > before {
             eq_side_pairs.push((head_symbol(eq.left), head_symbol(eq.right)));
+            matched_ordinals.push(ordinal);
         }
     }
     if matched_entries.is_empty() {
         return;
     }
     if classify_spine_unread(pattern, function, marked_constructor, anywhere).is_none() {
-        set_aside.insert(position);
+        for ordinal in matched_ordinals {
+            set_aside.insert_equation(position, ordinal);
+        }
     }
     let unconditional = matches!(pattern, Pattern::Implies { left, .. } if all_top(left));
     let axiom_anywhere = has_bare(attributes, ANYWHERE);
@@ -4175,7 +4218,7 @@ struct BoundaryScan<'s, 'd> {
     anywhere: BTreeSet<&'d str>,
     function_anywhere: BTreeSet<&'d str>,
     facts: StatedFacts,
-    set_aside: BTreeSet<(&'d str, usize)>,
+    set_aside: SetAside<'d>,
     overloads: Vec<OverloadRecord<'d>>,
     parametric_one_ways: BTreeSet<String>,
     no_junk: BTreeMap<&'s Sort, Vec<(&'d str, usize, NoJunk)>>,
@@ -4295,7 +4338,7 @@ impl<'s, 'd> BoundaryScan<'s, 'd> {
             anywhere,
             function_anywhere,
             facts,
-            set_aside: BTreeSet::new(),
+            set_aside: SetAside::default(),
             overloads: Vec::new(),
             parametric_one_ways: BTreeSet::new(),
             no_junk: BTreeMap::new(),
@@ -4339,7 +4382,7 @@ impl<'s, 'd> BoundaryScan<'s, 'd> {
         let declarations = self.declarations;
         let norm_meta = self.norm_meta;
         let position = (module, index);
-        if has_simplification(attributes) {
+        if is_claim(attributes) {
             self.set_aside.insert(position);
             self.not_theory.insert(position);
             return;
@@ -4609,12 +4652,12 @@ impl<'s, 'd> BoundaryScan<'s, 'd> {
             self.scope.iter().copied(),
             |name| equated_marked.contains(name),
             evaluated,
-            |module, index| {
+            |module, index, ordinal| {
                 let marked_anywhere = any_state
                     .anywhere_heads
                     .get(&(module, index))
                     .is_some_and(|heads| heads.iter().any(|h| equated_marked.contains(h)));
-                (set_aside.contains(&(module, index)) && !marked_anywhere)
+                (set_aside.equation(module, index, ordinal) && !marked_anywhere)
                     || unread_positions.contains(&(module, index))
             },
         );
@@ -4630,8 +4673,9 @@ impl<'s, 'd> BoundaryScan<'s, 'd> {
             self.scope.iter().copied(),
             |name| marks.overload_arguments.contains(name),
             evaluated,
-            |module, index| {
-                set_aside.contains(&(module, index)) || unread_positions.contains(&(module, index))
+            |module, index, ordinal| {
+                set_aside.equation(module, index, ordinal)
+                    || unread_positions.contains(&(module, index))
             },
         )
         .into_iter()
@@ -4772,7 +4816,7 @@ fn second_pass_unread<'d>(
     scope: &[&'d Module],
     declarations: &Declarations<'d>,
     norm_meta: &NormalizedAxiomMeta,
-    set_aside: &BTreeSet<(&'d str, usize)>,
+    set_aside: &SetAside<'d>,
     function: &BTreeSet<&'d str>,
     marked_constructor: &BTreeSet<&'d str>,
     anywhere: &BTreeSet<&'d str>,
@@ -4787,7 +4831,7 @@ fn second_pass_unread<'d>(
                 continue;
             };
             let position = (module.name.as_str(), index);
-            let unread = if set_aside.contains(&position) {
+            let unread = if set_aside.sentence(position.0, index) {
                 None
             } else if passed_silence(declarations, sentence).is_some() {
                 Some("parametric-variant".to_owned())
@@ -4802,7 +4846,10 @@ fn second_pass_unread<'d>(
             {
                 Some(form)
             } else {
-                for (left, right) in spine_equations(pattern) {
+                for (ordinal, (left, right)) in spine_equations(pattern).into_iter().enumerate() {
+                    if set_aside.equation(position.0, index, ordinal) {
+                        continue;
+                    }
                     if let Some(sym) = head_symbol(left).filter(|h| function.contains(h)) {
                         evaluations.push((module.name.as_str(), index, sym, right));
                     }
@@ -6966,5 +7013,128 @@ endmodule []
             Some(UnitShape::Other),
             "common lower sort D < A, D < R must classify as UnitShape::Other, not Void"
         );
+    }
+
+    /// Attribute spellings and whether `claimForm` (`kore-theory.k:122-143`) reads them as claims.
+    const CLAIM_FORM_TABLE: [(&str, bool); 12] = [
+        ("simplification{}()", true),
+        (r#"simplification{}("")"#, true),
+        (r#"simplification{}("40")"#, true),
+        (r#"simplification{}("\x34\x30")"#, true),
+        (r#"simplification{}("note")"#, false),
+        (r#"simplification{}("4 0")"#, false),
+        (r#"simplification{}("-1")"#, false),
+        (r#"simplification{}("\x61")"#, false),
+        ("simplification{SortS{}}()", false),
+        ("simplification{}(a{}())", false),
+        (r#"simplification{}("40", "50")"#, false),
+        ("simplification{SortS{}}(\"40\")", false),
+    ];
+
+    #[test]
+    fn is_claim_matches_claim_form_table() {
+        for (attr, expected) in CLAIM_FORM_TABLE {
+            let src = minimal_inside_with(&format!("  axiom{{R}} \\bottom{{R}}() [{attr}]"));
+            let def = parse_definition(&src).expect("claim-form case parses");
+            let axiom = def.modules[0]
+                .sentences
+                .last()
+                .expect("fixture ends with the claim axiom");
+            assert_eq!(is_claim(axiom.attributes()), expected, "is_claim on {attr}");
+            let report = kompile_boundary(&def, Some("M"));
+            let want = if expected {
+                BoundaryVerdict::Inside
+            } else {
+                BoundaryVerdict::Unjudged
+            };
+            assert_eq!(report.verdict, want, "verdict for {attr}: {report:?}");
+        }
+    }
+
+    #[test]
+    fn non_numeral_simplification_string_does_not_hide_equated_constructor() {
+        let src = minimal_inside_with(
+            r#"  axiom{R} \equals{SortS{}, R}(a{}(), b{}()) [simplification{}("note")]"#,
+        );
+        let report = kompile_boundary(&parse_definition(&src).expect("parses"), Some("M"));
+        assert_eq!(report.verdict, BoundaryVerdict::Outside, "{report:?}");
+        assert!(
+            report
+                .outside
+                .iter()
+                .any(|r| r.clause == BoundaryClause::EquatedConstructor),
+            "{report:?}"
+        );
+
+        let claim = minimal_inside_with(
+            r#"  axiom{R} \equals{SortS{}, R}(a{}(), b{}()) [simplification{}("40")]"#,
+        );
+        let claim_report = kompile_boundary(&parse_definition(&claim).expect("parses"), Some("M"));
+        assert_eq!(claim_report.verdict, BoundaryVerdict::Inside, "{claim_report:?}");
+    }
+
+    fn anywhere_conjunct_module(axioms: &str) -> String {
+        format!(
+            r"[]
+module M
+  sort SortS{{}} []
+  symbol Lbla{{}}() : SortS{{}} [constructor{{}}(), functional{{}}()]
+  symbol Lblb{{}}() : SortS{{}} [constructor{{}}(), functional{{}}()]
+  symbol Lblf{{}}(SortS{{}}) : SortS{{}} [anywhere{{}}()]
+{axioms}
+endmodule []
+"
+        )
+    }
+
+    #[test]
+    fn anywhere_conjunct_does_not_exempt_sibling_equations() {
+        let bundled = anywhere_conjunct_module(
+            r"  axiom{R} \implies{R}(\top{R}(), \and{R}(\equals{SortS{}, R}(Lblf{}(Lbla{}()), Lblf{}(Lblb{}())), \equals{SortS{}, R}(Lbla{}(), Lblb{}()))) [anywhere{}()]",
+        );
+        let split = anywhere_conjunct_module(
+            r"  axiom{R} \implies{R}(\top{R}(), \equals{SortS{}, R}(Lblf{}(Lbla{}()), Lblf{}(Lblb{}()))) [anywhere{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortS{}, R}(Lbla{}(), Lblb{}())) []",
+        );
+        for (label, src) in [("bundled", bundled), ("split", split)] {
+            let report = kompile_boundary(&parse_definition(&src).expect("parses"), Some("M"));
+            assert_eq!(report.verdict, BoundaryVerdict::Outside, "{label}: {report:?}");
+            assert!(
+                report.outside.iter().any(|r| {
+                    r.clause == BoundaryClause::EquatedConstructor
+                        && r.symbols.iter().any(|s| s == "Lbla")
+                }),
+                "{label}: the constructor equation must be read: {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_aside_is_keyed_per_equation_ordinal() {
+        let mut set_aside = SetAside::default();
+        set_aside.insert_equation(("M", 3), 0);
+        set_aside.insert(("M", 4));
+        assert!(set_aside.equation("M", 3, 0));
+        assert!(!set_aside.equation("M", 3, 1));
+        assert!(!set_aside.sentence("M", 3));
+        assert!(set_aside.sentence("M", 4));
+        assert!(set_aside.equation("M", 4, 7));
+        assert!(!set_aside.equation("N", 3, 0));
+    }
+
+    #[test]
+    fn bare_top_axiom_is_set_aside_and_never_unread() {
+        let report = kompile_boundary(
+            &parse_definition(&minimal_inside_with("  axiom{R} \\top{R}() []")).expect("parses"),
+            Some("M"),
+        );
+        assert!(
+            !report.unjudged.iter().any(|r| r.clause
+                == BoundaryClause::UnreadAxiom {
+                    form: "top".to_owned()
+                }),
+            "{report:?}"
+        );
+        assert_eq!(report.verdict, BoundaryVerdict::Inside);
     }
 }

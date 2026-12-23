@@ -10,6 +10,9 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+structure DeclOrder where
+  variants : (KayoMap String (KayoMap String Int))
+  fields : (KayoMap String (List String))
 inductive KWidth where
   | U8 : KWidth
   | U16 : KWidth

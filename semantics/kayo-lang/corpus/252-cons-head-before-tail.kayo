@@ -1,0 +1,13 @@
+// 252: A list literal evaluates its elements left to right, heads before the spread tail.
+fn zero() -> U8 {
+    0
+}
+
+fn top() -> U8 {
+    255
+}
+
+test cons_head_before_tail {
+    let tl: List<U8> = [];
+    [10 / zero(), top() + 1, tl @ ..]
+}

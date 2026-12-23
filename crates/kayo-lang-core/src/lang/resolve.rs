@@ -190,6 +190,7 @@ pub(crate) struct Declarations<'a> {
     pub(crate) relations: BTreeMap<&'a str, &'a RelationDecl>,
     /// Generic parameters of generic machines.
     pub(crate) machine_generics: BTreeMap<&'a str, &'a [GenericParam]>,
+    pub(crate) token_groups: BTreeMap<&'a str, &'a [super::ast::TokenGroupEntry]>,
 }
 
 pub(crate) fn unknown_type() -> TypeExpr {
@@ -247,6 +248,7 @@ pub fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
 }
 
 impl<'a> Declarations<'a> {
+    #[expect(clippy::too_many_lines, reason = "one registration arm per top-level declaration kind")]
     pub(crate) fn new(program: &'a Program) -> Self {
         let mut this = Self::default();
         for item in &program.items {
@@ -334,8 +336,10 @@ impl<'a> Declarations<'a> {
                 TopItem::Relation(r) => {
                     this.relations.insert(&r.name, r);
                 }
+                TopItem::TokensGroup { name, entries, .. } => {
+                    this.token_groups.insert(name, entries);
+                }
                 TopItem::Grammar(_)
-                | TopItem::TokensGroup { .. }
                 | TopItem::Import { .. }
                 | TopItem::LawGroup(_)
                 | TopItem::UseLawGroup(_)

@@ -1,3 +1,3 @@
-// Source-atom expansion cap (> 2048 expanded nodes, even with duplicate alts or stacked stars).
+// Cumulative quantifier-expansion budget (> 2048 expanded nodes, even with duplicate alts or stacked stars).
 check "(?:a|a|a|a|a){256}" "a"
 check "(?:a********){256}" "a"

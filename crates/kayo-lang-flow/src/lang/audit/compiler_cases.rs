@@ -29,6 +29,12 @@ impl CompilerCase {
     pub fn file(&self) -> &Path {
         &self.file
     }
+
+    /// Expected diagnostic or refusal code for this fixture.
+    #[must_use]
+    pub fn expect(&self) -> &str {
+        &self.expect
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -83,6 +89,26 @@ fn exercise(path: &Path, action: Action) -> Result<(), LangError> {
         ));
     }
     verify_core(&draft)
+}
+
+/// Canonical paths of the fixtures that `[hillclimb] compiler_cases` pins, resolved against
+/// the same base directory as [`check`].
+///
+/// A path that cannot be canonicalized is kept as joined, so a missing fixture never matches an
+/// existing corpus file.
+#[must_use]
+pub fn pinned_files(target: &Path, cases: &[CompilerCase]) -> std::collections::BTreeSet<PathBuf> {
+    let base = target.parent().unwrap_or(Path::new("."));
+    cases
+        .iter()
+        .map(|case| canonical_or_joined(&base.join(&case.file)))
+        .collect()
+}
+
+/// Returns the canonical form of `path`, or `path` itself when it cannot be canonicalized.
+#[must_use]
+pub fn canonical_or_joined(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Run every declared `[hillclimb] compiler_cases` entry and return the map from observed

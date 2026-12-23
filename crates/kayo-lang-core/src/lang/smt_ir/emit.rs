@@ -173,7 +173,18 @@ pub(super) struct Encoder {
 pub const Z3_DEFAULT_RLIMIT: u64 = 5_000_000;
 
 /// Schema version of the SMT-LIB2 encoder folded into Z3 CAS keys.
-pub const Z3_ENC_VERSION: u32 = 11;
+///
+/// Version 12 covers path-conditioned `?` definedness (`SmtExpr::Partial`) and overlap pairs
+/// that share variant-keyed state payload inputs; version 13 adds `undef(label)`
+/// (`SmtExpr::Undef`) alongside them.
+pub const Z3_ENC_VERSION: u32 = 13;
+
+/// Operation label of the definedness check emitted for an `SmtExpr::Partial` (`?`).
+const TRY_CHECK_OP: &str = "try";
+
+/// Refusal code of a failed `?`: the rule is disabled and dispatch falls through, as in
+/// `core_eval`, rather than aborting with a runtime error.
+const TRY_REFUSAL: &str = "0";
 
 fn fmt_float_lit(w: FW, bits: u64) -> String {
     match w {
@@ -199,6 +210,7 @@ fn fmt_float_lit(w: FW, bits: u64) -> String {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 fn expr_uses_floats(e: &E) -> bool {
     match e {
         E::Var(_, SmtSort::Float(_))
@@ -220,7 +232,11 @@ fn expr_uses_floats(e: &E) -> bool {
         E::Bits(_, _, a, b)
         | E::BoolBin(_, a, b)
         | E::Cmp(_, a, b)
-        | E::Arith(_, _, _, a, b) => expr_uses_floats(a) || expr_uses_floats(b),
+        | E::Arith(_, _, _, a, b)
+        | E::Partial {
+            value: a,
+            defined: b,
+        } => expr_uses_floats(a) || expr_uses_floats(b),
         E::Ite(c, a, b) => expr_uses_floats(c) || expr_uses_floats(a) || expr_uses_floats(b),
         E::Let(_, s, a, b) => {
             matches!(s, SmtSort::Float(_)) || expr_uses_floats(a) || expr_uses_floats(b)
@@ -630,6 +646,16 @@ impl Encoder {
                 }
                 bind(&rhs)
             }
+            E::Partial { value, defined } => {
+                let defined = self.expr(defined, path);
+                self.checks.push((
+                    W::Int,
+                    TRY_CHECK_OP.to_owned(),
+                    format!("(=> {path} {defined})"),
+                    TRY_REFUSAL.to_owned(),
+                ));
+                self.expr(value, &format!("(and {path} {defined})"))
+            }
         }
     }
 }
@@ -746,6 +772,10 @@ impl Query {
         {
             let value = enc.expr(e, "true");
             for (_width, op, check, _) in enc.checks.drain(..) {
+                // A failing `?` disables the rule; it is not an arithmetic bound to prove.
+                if op == TRY_CHECK_OP {
+                    continue;
+                }
                 if !op.starts_with(crate::lang::val::UNDEF_REFUSAL_PREFIX) {
                     out.push((op, format!("{}(assert (not {check}))\n", enc.text)));
                 }

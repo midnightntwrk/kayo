@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::ops::ControlFlow;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kayo_hooks::{HookError, HookId, descriptor};
@@ -17,9 +17,9 @@ use crate::native::definedness::{
     contains_held_invalid_domain_value, infer_float_class,
 };
 use crate::native::hooks_eval::{
-    HookEval, eval_pure_hook, eval_pure_hook_with_budget, hook_work_cost,
+    HookEval, eval_pure_hook, eval_pure_hook_with_budget, hook_work_cost, strict_arguments_guard,
 };
-use crate::native::index::{CompiledRule, RuleId, RuleIndex};
+use crate::native::index::{CompiledRule, EXHAUSTED_PRIORITY, RuleId, RuleIndex, RulePriority};
 use crate::native::matcher::{
     MatchOutcome, Substitution, apply_substitution, apply_substitution_predicate,
     conjoin_predicates, match_term_candidates_tracked,
@@ -697,7 +697,18 @@ pub struct LazyKnowledge {
     path_condition: Predicate,
     materialized: Option<KnowledgeMap>,
     epoch: u64,
+    last_epoch: u64,
+    conjoined: Vec<Predicate>,
     unknown_guard_events: u64,
+}
+
+/// Saved [`LazyKnowledge`] path condition that [`LazyKnowledge::restore`] rolls back to.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct KnowledgeCheckpoint {
+    path_condition: Predicate,
+    epoch: u64,
+    conjoined_len: usize,
 }
 
 impl LazyKnowledge {
@@ -708,14 +719,54 @@ impl LazyKnowledge {
             path_condition,
             materialized: None,
             epoch: 0,
+            last_epoch: 0,
+            conjoined: Vec::new(),
             unknown_guard_events: 0,
         }
     }
 
-    /// Returns the monotonic mutation epoch of the active path condition.
+    /// Returns the epoch identifying the active path condition.
+    ///
+    /// Every [`Self::conjoin`] moves to an epoch never used before; [`Self::restore`] returns to
+    /// the checkpointed epoch, whose path condition is restored with it.
     #[must_use]
     pub const fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Captures the active path condition so that guards conjoined while evaluating a candidate
+    /// that does not fire can be rolled back with [`Self::restore`].
+    pub fn checkpoint(&self) -> KnowledgeCheckpoint {
+        KnowledgeCheckpoint {
+            path_condition: self.path_condition.clone(),
+            epoch: self.epoch,
+            conjoined_len: self.conjoined.len(),
+        }
+    }
+
+    /// Rolls the path condition back to `checkpoint`, discarding every conjunct added since.
+    pub fn restore(&mut self, checkpoint: &KnowledgeCheckpoint) {
+        if self.epoch == checkpoint.epoch {
+            return;
+        }
+        self.path_condition = checkpoint.path_condition.clone();
+        self.conjoined.truncate(checkpoint.conjoined_len);
+        self.materialized = None;
+        self.epoch = checkpoint.epoch;
+    }
+
+    /// Returns the conjunction of every predicate conjoined since `checkpoint`.
+    #[must_use]
+    pub fn conjoined_since(&self, checkpoint: &KnowledgeCheckpoint) -> Predicate {
+        if self.epoch == checkpoint.epoch {
+            return Predicate::truth();
+        }
+        conjoin_predicates(
+            self.conjoined
+                .get(checkpoint.conjoined_len..)
+                .unwrap_or_default()
+                .to_vec(),
+        )
     }
 
     /// Returns how many symbolic `Unknown` / blocked-guard events have been observed.
@@ -747,6 +798,7 @@ impl LazyKnowledge {
         if extra.is_true() {
             return;
         }
+        self.conjoined.push(extra.clone());
         if self.path_condition.is_true() {
             self.path_condition = extra;
         } else if extra.is_false() {
@@ -755,7 +807,8 @@ impl LazyKnowledge {
             self.path_condition = conjoin_predicates(vec![self.path_condition.clone(), extra]);
         }
         self.materialized = None;
-        self.epoch = self.epoch.saturating_add(1);
+        self.last_epoch = self.last_epoch.saturating_add(1);
+        self.epoch = self.last_epoch;
     }
 
     /// Evaluates `predicate` against syntactic facts and lazily materialized path knowledge.
@@ -1196,6 +1249,7 @@ pub struct Simplifier<'a> {
     equation_index: &'a RuleIndex,
     smt: Option<&'a Mutex<ValidityDecider>>,
     external_hooks: Option<&'a ExternalHookRegistry>,
+    incomplete_heads: Option<&'a FxHashMap<Arc<str>, RulePriority>>,
 }
 
 impl<'a> Simplifier<'a> {
@@ -1212,7 +1266,26 @@ impl<'a> Simplifier<'a> {
             equation_index,
             smt: None,
             external_hooks: None,
+            incomplete_heads: None,
         }
+    }
+
+    /// Attaches the heads whose dropped equations make dispatch past the recorded priority
+    /// undecidable; such dispatch halts with [`StopReason::Incomplete`].
+    #[must_use]
+    pub fn with_incomplete_heads(
+        mut self,
+        incomplete_heads: &'a FxHashMap<Arc<str>, RulePriority>,
+    ) -> Self {
+        self.incomplete_heads = (!incomplete_heads.is_empty()).then_some(incomplete_heads);
+        self
+    }
+
+    fn incomplete_head_cutoff(&self, theory: TheoryKind, symbol: &Symbol) -> Option<RulePriority> {
+        if !matches!(theory, TheoryKind::Function | TheoryKind::Anywhere) {
+            return None;
+        }
+        self.incomplete_heads?.get(symbol.name()).copied()
     }
 
     /// Attaches an optional scoped SMT [`ValidityDecider`] for discharging symbolic guards.
@@ -1539,6 +1612,9 @@ impl<'a> Simplifier<'a> {
             | TermKind::Bottom { .. } => Ok(DescendAction::Finished(current)),
             TermKind::Application { symbol, args } => {
                 if current.is_evaluated() && !self.has_simplification_bucket(symbol, args) {
+                    for theory in [TheoryKind::Anywhere, TheoryKind::Simplification] {
+                        ctx.coverage.record_bucket(exhausted_head_bucket(theory, symbol));
+                    }
                     return Ok(DescendAction::Finished(current));
                 }
                 if let Some(hook_id) = symbol.hook()
@@ -1696,26 +1772,7 @@ impl<'a> Simplifier<'a> {
                     };
                     return Ok(DescendAction::PushAndDescend { frame, child });
                 }
-                match self.reduce_application_head(&current, symbol, args, ctx)? {
-                    HeadReduction::Reduced {
-                        term: next_term,
-                        sym_scope,
-                        rule_scope,
-                    } => {
-                        if sym_scope.is_some() || rule_scope.is_some() {
-                            Ok(DescendAction::PushAndDescend {
-                                frame: SimplifyFrame::ProfileExit {
-                                    sym_scope,
-                                    rule_scope,
-                                },
-                                child: next_term,
-                            })
-                        } else {
-                            Ok(DescendAction::TailCall(next_term))
-                        }
-                    }
-                    HeadReduction::Irreducible(normal) => Ok(DescendAction::Finished(normal)),
-                }
+                self.reduce_head_action(&current, symbol, args, ctx)
             }
             TermKind::Injection { from, to, child } => {
                 if current.is_evaluated() {
@@ -1747,6 +1804,35 @@ impl<'a> Simplifier<'a> {
             | TermKind::BuiltinSet { .. }
             | TermKind::BuiltinMap { .. } => Ok(self.descend_collection(current)),
         }
+    }
+
+    fn reduce_head_action(
+        &self,
+        current: &Term,
+        symbol: &Symbol,
+        args: &[Term],
+        ctx: &mut SimplifyContext<'_>,
+    ) -> Result<DescendAction, SimplifyHalt> {
+        Ok(match self.reduce_application_head(current, symbol, args, ctx)? {
+            HeadReduction::Reduced {
+                term,
+                sym_scope,
+                rule_scope,
+            } => {
+                if sym_scope.is_some() || rule_scope.is_some() {
+                    DescendAction::PushAndDescend {
+                        frame: SimplifyFrame::ProfileExit {
+                            sym_scope,
+                            rule_scope,
+                        },
+                        child: term,
+                    }
+                } else {
+                    DescendAction::TailCall(term)
+                }
+            }
+            HeadReduction::Irreducible(normal) => DescendAction::Finished(normal),
+        })
     }
 
     fn descend_collection(&self, current: Term) -> DescendAction {
@@ -1974,37 +2060,28 @@ impl<'a> Simplifier<'a> {
                 then_branch,
                 else_branch,
             } => Ok(match child_result.kind() {
-                TermKind::Bool(true) => {
-                    if is_directly_bottom(else_branch, self.symbol_table, 0) {
+                TermKind::Bool(condition) => {
+                    let (selected, discarded) = if *condition {
+                        (&*then_branch, &*else_branch)
+                    } else {
+                        (&*else_branch, &*then_branch)
+                    };
+                    if is_directly_bottom(discarded, self.symbol_table, 0) {
                         PopAction::Completed(Term::bottom(symbol.result_sort()))
-                    } else if contains_held_invalid_domain_value(else_branch, self.symbol_table) {
+                    } else if contains_held_invalid_domain_value(discarded, self.symbol_table) {
                         let rebuilt = Term::application(
                             symbol.clone(),
                             vec![child_result, then_branch.clone(), else_branch.clone()],
                         );
                         PopAction::Completed(rebuilt)
                     } else {
-                        PopAction::TailCall(then_branch.clone())
-                    }
-                }
-                TermKind::Bool(false) => {
-                    if is_directly_bottom(then_branch, self.symbol_table, 0) {
-                        PopAction::Completed(Term::bottom(symbol.result_sort()))
-                    } else if contains_held_invalid_domain_value(then_branch, self.symbol_table) {
-                        let rebuilt = Term::application(
-                            symbol.clone(),
-                            vec![child_result, then_branch.clone(), else_branch.clone()],
-                        );
-                        PopAction::Completed(rebuilt)
-                    } else {
-                        PopAction::TailCall(else_branch.clone())
+                        PopAction::TailCall(selected.clone())
                     }
                 }
                 TermKind::Bottom { .. } => PopAction::Completed(Term::bottom(symbol.result_sort())),
                 _ => {
-                    // Guard is symbolic: preserve non-strict short-circuit semantics by NOT
-                    // eagerly evaluating guarded branches (prevents unsound division-by-zero
-                    // collapse and infinite unfolding of recursive functions on symbolic inputs).
+                    // Symbolic condition: both branches stay unevaluated, so no branch is
+                    // discarded and no definedness side-condition is lost.
                     let changed = match original.kind() {
                         TermKind::Application { args, .. } if !args.is_empty() => {
                             !child_result.ptr_eq(&args[0])
@@ -2038,8 +2115,7 @@ impl<'a> Simplifier<'a> {
                 TermKind::Bool(_) => PopAction::TailCall(rhs.clone()),
                 TermKind::Bottom { .. } => PopAction::Completed(Term::bottom(symbol.result_sort())),
                 _ => {
-                    // Left operand is symbolic: keep rhs unevaluated to preserve short-circuit
-                    // semantics.
+                    // Symbolic left operand: `rhs` stays unevaluated and is not discarded.
                     let changed = match original.kind() {
                         TermKind::Application { args, .. } if !args.is_empty() => {
                             !child_result.ptr_eq(&args[0])
@@ -2247,6 +2323,56 @@ impl<'a> Simplifier<'a> {
         }
     }
 
+    fn reduce_under_hook_guard(
+        &self,
+        app_term: &Term,
+        reduced: Term,
+        guard: Predicate,
+        sym_scope: Option<SymbolProfileScope>,
+        ctx: &mut SimplifyContext<'_>,
+    ) -> Result<HeadReduction, SimplifyHalt> {
+        if guard.is_true() {
+            return Ok(HeadReduction::Reduced {
+                term: reduced,
+                sym_scope,
+                rule_scope: None,
+            });
+        }
+        let simplified_guard = if ctx.side_depth < MAX_SIDE_CONDITION_DEPTH {
+            let mut nested = SimplifyContext {
+                knowledge: ctx.knowledge,
+                policy: ctx.policy,
+                polls: ctx.polls,
+                coverage: ctx.coverage,
+                side_depth: ctx.side_depth + 1,
+            };
+            match self.simplify_predicate_terms(&guard, &mut nested) {
+                Ok(p) => p,
+                Err(halt) => {
+                    ctx.coverage.exit_symbol(sym_scope, ctx.polls.polls());
+                    return Err(halt);
+                }
+            }
+        } else {
+            guard
+        };
+        if simplified_guard.is_false() {
+            return Ok(HeadReduction::Reduced {
+                term: Term::bottom(app_term.sort()),
+                sym_scope,
+                rule_scope: None,
+            });
+        }
+        if !simplified_guard.is_true() {
+            ctx.knowledge.conjoin(simplified_guard);
+        }
+        Ok(HeadReduction::Reduced {
+            term: reduced,
+            sym_scope,
+            rule_scope: None,
+        })
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "head reduction coordinates bottom strictness, external hooks, pure hooks, equations, and opt-in poll profiling"
@@ -2284,11 +2410,19 @@ impl<'a> Simplifier<'a> {
             ctx.coverage.record_overhead("shortcircuit_or_exthook", 1);
             match eval_external_hook(registry, hook_name, symbol, args, self.symbol_table) {
                 ExternalHookEval::Result(reduced) => {
-                    return Ok(HeadReduction::Reduced {
-                        term: reduced,
-                        sym_scope,
-                        rule_scope: None,
-                    });
+                    let Some(guard) = strict_arguments_guard(
+                        &reduced,
+                        Predicate::truth(),
+                        args,
+                        self.symbol_table,
+                    ) else {
+                        return Ok(HeadReduction::Reduced {
+                            term: Term::bottom(symbol.result_sort()),
+                            sym_scope,
+                            rule_scope: None,
+                        });
+                    };
+                    return self.reduce_under_hook_guard(app_term, reduced, guard, sym_scope, ctx);
                 }
                 ExternalHookEval::Symbolic => {}
                 ExternalHookEval::Error(msg) => {
@@ -2336,39 +2470,7 @@ impl<'a> Simplifier<'a> {
                     });
                 }
                 HookEval::ResultWithGuard(reduced, guard) => {
-                    let simplified_guard = if ctx.side_depth < MAX_SIDE_CONDITION_DEPTH {
-                        let mut nested = SimplifyContext {
-                            knowledge: ctx.knowledge,
-                            policy: ctx.policy,
-                            polls: ctx.polls,
-                            coverage: ctx.coverage,
-                            side_depth: ctx.side_depth + 1,
-                        };
-                        match self.simplify_predicate_terms(&guard, &mut nested) {
-                            Ok(p) => p,
-                            Err(halt) => {
-                                ctx.coverage.exit_symbol(sym_scope, ctx.polls.polls());
-                                return Err(halt);
-                            }
-                        }
-                    } else {
-                        guard
-                    };
-                    if simplified_guard.is_false() {
-                        return Ok(HeadReduction::Reduced {
-                            term: Term::bottom(app_term.sort()),
-                            sym_scope,
-                            rule_scope: None,
-                        });
-                    }
-                    if !simplified_guard.is_true() {
-                        ctx.knowledge.conjoin(simplified_guard);
-                    }
-                    return Ok(HeadReduction::Reduced {
-                        term: reduced,
-                        sym_scope,
-                        rule_scope: None,
-                    });
+                    return self.reduce_under_hook_guard(app_term, reduced, guard, sym_scope, ctx);
                 }
                 HookEval::HostRefused(detail) => {
                     ctx.polls.record_stop_with_detail(
@@ -2396,12 +2498,18 @@ impl<'a> Simplifier<'a> {
             TheoryKind::Anywhere,
             TheoryKind::Simplification,
         ] {
+            let cutoff = self.incomplete_head_cutoff(theory, symbol);
             if self.equation_index.bucket(theory, Some(symbol.id())).is_none()
                 && self.equation_index.bucket(theory, None).is_none()
             {
+                ctx.coverage.record_bucket(exhausted_head_bucket(theory, symbol));
+                if cutoff.is_some() {
+                    ctx.coverage.exit_symbol(sym_scope, ctx.polls.polls());
+                    return Err(halt_incomplete_head(symbol, ctx));
+                }
                 continue;
             }
-            match self.try_apply_theory_equations(theory, app_term, symbol, args, ctx) {
+            match self.try_apply_theory_equations(theory, app_term, symbol, args, cutoff, ctx) {
                 Ok(TheoryApplyOutcome::Fired {
                     term: reduced,
                     rule_scope,
@@ -2443,6 +2551,7 @@ impl<'a> Simplifier<'a> {
         app_term: &Term,
         symbol: &Symbol,
         args: &[Term],
+        incomplete_cutoff: Option<RulePriority>,
         ctx: &mut SimplifyContext<'_>,
     ) -> Result<TheoryApplyOutcome, SimplifyHalt> {
         let mut fired: Option<(Term, Option<RuleProfileScope>)> = None;
@@ -2456,6 +2565,9 @@ impl<'a> Simplifier<'a> {
             |buckets, group| {
                 for bucket in buckets.iter() {
                     ctx.coverage.record_bucket(bucket);
+                }
+                if incomplete_cutoff.is_some_and(|cutoff| group.priority > cutoff) {
+                    return ControlFlow::Break(());
                 }
                 if group.is_empty() {
                     return ControlFlow::Continue(());
@@ -2558,24 +2670,31 @@ impl<'a> Simplifier<'a> {
                             MatchOutcome::Matched {
                                 substitution,
                                 side_condition,
-                            } => match self.check_rule_guards(
-                                rule,
-                                &substitution,
-                                &side_condition,
-                                ctx,
-                            ) {
-                                Ok(KnowledgeVerdict::Entailed) => {
-                                    entailed = Some(substitution);
-                                    break;
+                            } => {
+                                let checkpoint = ctx.knowledge.checkpoint();
+                                let verdict = self.check_rule_guards(
+                                    rule,
+                                    &substitution,
+                                    &side_condition,
+                                    ctx,
+                                );
+                                if !matches!(verdict, Ok(KnowledgeVerdict::Entailed)) {
+                                    ctx.knowledge.restore(&checkpoint);
                                 }
-                                Ok(KnowledgeVerdict::Refuted) => {}
-                                Ok(KnowledgeVerdict::Unknown) => blocked_by_symbolic = true,
-                                Err(reason) => {
-                                    ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
-                                    stopped = Some(reason);
-                                    return ControlFlow::Break(());
+                                match verdict {
+                                    Ok(KnowledgeVerdict::Entailed) => {
+                                        entailed = Some(substitution);
+                                        break;
+                                    }
+                                    Ok(KnowledgeVerdict::Refuted) => {}
+                                    Ok(KnowledgeVerdict::Unknown) => blocked_by_symbolic = true,
+                                    Err(reason) => {
+                                        ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
+                                        stopped = Some(reason);
+                                        return ControlFlow::Break(());
+                                    }
                                 }
-                            },
+                            }
                         }
                     }
                     let Some(substitution) = entailed else {
@@ -2646,6 +2765,8 @@ impl<'a> Simplifier<'a> {
             Ok(TheoryApplyOutcome::Fired { term, rule_scope })
         } else if any_unknown_guard {
             Ok(TheoryApplyOutcome::BlockedByUnknown)
+        } else if incomplete_cutoff.is_some() {
+            Err(halt_incomplete_head(symbol, ctx))
         } else {
             Ok(TheoryApplyOutcome::NoMatch)
         }
@@ -3202,6 +3323,25 @@ fn normalize_injection(
     }
 }
 
+/// Sentinel dependency recorded when `symbol` was consulted for `theory` but had no candidate
+/// equation: adding any equation for that head at any priority must invalidate the baseline.
+fn exhausted_head_bucket(theory: TheoryKind, symbol: &Symbol) -> ConsultedBucket {
+    ConsultedBucket::new(theory, symbol.id().raw(), EXHAUSTED_PRIORITY)
+}
+
+/// Fail-closed stop for equation dispatch that reached a dropped equation of `symbol` without
+/// an applicable higher-priority equation.
+fn halt_incomplete_head(symbol: &Symbol, ctx: &mut SimplifyContext<'_>) -> SimplifyHalt {
+    ctx.polls.record_stop_with_detail(
+        StopReason::Incomplete,
+        format!(
+            "equation dispatch on `{}` reached an unsupported axiom for this head",
+            symbol.name()
+        ),
+    );
+    SimplifyHalt::Stop(StopReason::Incomplete)
+}
+
 pub(crate) fn is_directly_bottom(term: &Term, table: &SymbolTable, depth: u8) -> bool {
     if depth > 12 || !term.is_ground() {
         return false;
@@ -3216,12 +3356,14 @@ pub(crate) fn is_directly_bottom(term: &Term, table: &SymbolTable, depth: u8) ->
             {
                 return true;
             }
-            if let Some(hook_id) = symbol.hook()
-                && let HookEval::Result(res) = eval_pure_hook(hook_id, symbol, args, table)
-            {
-                return matches!(res.kind(), TermKind::Bottom { .. });
+            let Some(hook_id) = symbol.hook() else {
+                return false;
+            };
+            match eval_pure_hook(hook_id, symbol, args, table) {
+                HookEval::Result(res) => matches!(res.kind(), TermKind::Bottom { .. }),
+                HookEval::Bottom(_) => true,
+                _ => false,
             }
-            false
         }
         _ => false,
     }
@@ -4456,5 +4598,146 @@ mod tests {
             )
             .expect("in_keys query simplifies");
         assert_eq!(out_query.state.term, Term::bool_literal(sort_bool, true));
+    }
+
+    #[test]
+    fn knowledge_restore_discards_candidate_guards_and_never_reuses_an_epoch() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(40));
+        let sort_int = table.intern_sort("SortInt").id();
+        let fact = |id: u32, value: i64| {
+            Predicate::equals(
+                Term::element_variable(id, sort_int),
+                Term::int_literal(sort_int, value),
+            )
+        };
+        let base = fact(0, 1);
+        let mut knowledge = LazyKnowledge::new(base.clone());
+        let base_epoch = knowledge.epoch();
+
+        let checkpoint = knowledge.checkpoint();
+        assert!(knowledge.conjoined_since(&checkpoint).is_true());
+        knowledge.conjoin(fact(1, 2));
+        let candidate_epoch = knowledge.epoch();
+        assert_ne!(candidate_epoch, base_epoch);
+        assert_eq!(knowledge.conjoined_since(&checkpoint), fact(1, 2));
+
+        knowledge.restore(&checkpoint);
+        assert_eq!(knowledge.path_condition(), &base);
+        assert_eq!(knowledge.epoch(), base_epoch);
+        assert!(knowledge.conjoined_since(&checkpoint).is_true());
+
+        knowledge.conjoin(fact(2, 3));
+        assert_ne!(
+            knowledge.epoch(),
+            candidate_epoch,
+            "a different path condition must not reuse the discarded candidate's memo epoch"
+        );
+        assert_ne!(knowledge.epoch(), base_epoch);
+    }
+
+    #[test]
+    fn head_without_equation_bucket_records_exhausted_sentinel() {
+        use crate::native::index::EXHAUSTED_PRIORITY;
+        use crate::request::ConsultedBucket;
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(41));
+        let sort_int = table.intern_sort("SortInt").id();
+        let f = table.intern_symbol("f", &[sort_int], sort_int, SymbolFlags::FUNCTION, None);
+        let index = RuleIndex::build(&[]);
+        let simplifier = Simplifier::new(&table, &[], &index);
+        let coverage = CoverageConfig {
+            track_rule_hits: true,
+            track_consulted_buckets: true,
+            retain_trace: false,
+            profile_polls: false,
+        };
+        let outcome = simplifier
+            .simplify_term(
+                &Term::application(f.clone(), [Term::int_literal(sort_int, 1_i64)]),
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded(),
+                coverage,
+            )
+            .expect("simplification succeeds");
+        assert_eq!(outcome.stop_reason, StopReason::Finished);
+        assert!(
+            outcome.consulted_buckets.contains(&ConsultedBucket::new(
+                TheoryKind::Function,
+                f.id().raw(),
+                EXHAUSTED_PRIORITY
+            )),
+            "a head with no function bucket must still record its exhausted dependency: {:?}",
+            outcome.consulted_buckets
+        );
+    }
+
+    #[test]
+    #[expect(clippy::many_single_char_names, reason = "short KORE symbol names a/b/c/d/f")]
+    fn incomplete_head_halts_instead_of_firing_owise_past_a_dropped_equation() {
+        use std::sync::Arc;
+
+        use rustc_hash::FxHashMap;
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(42));
+        let sort_s = table.intern_sort("SortS").id();
+        let ctor = |table: &mut SymbolTable, name: &str| {
+            Term::application(
+                table.intern_symbol(name, &[], sort_s, SymbolFlags::CONSTRUCTOR, None),
+                [],
+            )
+        };
+        let (a, b, c, d) = (
+            ctor(&mut table, "a"),
+            ctor(&mut table, "b"),
+            ctor(&mut table, "c"),
+            ctor(&mut table, "d"),
+        );
+        let f = table.intern_symbol("f", &[sort_s], sort_s, SymbolFlags::FUNCTION, None);
+        let rules = [
+            CompiledRule::new(
+                RuleId::new(0),
+                TheoryKind::Function,
+                Term::application(f.clone(), [a.clone()]),
+                b.clone(),
+            ),
+            CompiledRule::new(
+                RuleId::new(1),
+                TheoryKind::Function,
+                Term::application(f.clone(), [Term::element_variable(0, sort_s)]),
+                c.clone(),
+            )
+            .with_otherwise(true)
+            .with_priority(RulePriority::OWISE),
+        ];
+        let index = RuleIndex::build(&rules);
+        let run = |simplifier: Simplifier<'_>, arg: &Term| {
+            simplifier
+                .simplify_term(
+                    &Term::application(f.clone(), [arg.clone()]),
+                    ReadingPolicy::strict(),
+                    ExecutionBudget::unbounded(),
+                    CoverageConfig::default(),
+                )
+                .expect("simplification runs")
+        };
+
+        let complete = Simplifier::new(&table, &rules, &index);
+        assert_eq!(run(complete, &d).state.term, c);
+
+        let mut incomplete_heads: FxHashMap<Arc<str>, RulePriority> = FxHashMap::default();
+        incomplete_heads.insert(Arc::from("f"), RulePriority::DEFAULT);
+        let tainted = Simplifier::new(&table, &rules, &index).with_incomplete_heads(&incomplete_heads);
+
+        let fired = run(tainted, &a);
+        assert_eq!(fired.stop_reason, StopReason::Finished);
+        assert_eq!(fired.state.term, b);
+
+        let halted = run(tainted, &d);
+        assert_eq!(halted.stop_reason, StopReason::Incomplete);
+        assert!(
+            halted.stop_detail.as_deref().is_some_and(|detail| detail.contains("`f`")),
+            "stop detail must name the incomplete head: {:?}",
+            halted.stop_detail
+        );
     }
 }

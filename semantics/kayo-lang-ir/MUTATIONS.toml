@@ -55,6 +55,22 @@ find = "accepts(sub, x, bind(env, v, x))"
 replace = "accepts(sub, x, env)"
 
 [[mutation]]
+id = "at-rebinds"
+misunderstanding = "x @ p always introduces a fresh binding"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "        (CorePat::At(v, sub), _) => match lookup(env, v) {\n            Option::Some(prev) => if prev == x {\n                accepts(sub, x, env)\n            } else {\n                Option::None\n            },\n            Option::None => accepts(sub, x, bind(env, v, x)),\n        },"
+replace = "        (CorePat::At(v, sub), _) => accepts(sub, x, bind(env, v, x)),"
+
+[[mutation]]
+id = "take-rebinds"
+misunderstanding = "A repeated bits! field rebinds instead of comparing"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "                        Option::Some(prev) => if prev == cell {\n                            bit_patterns(rest, n / base, env)"
+replace = "                        Option::Some(prev) => if true {\n                            bit_patterns(rest, n / base, bind(env, v, cell))"
+
+[[mutation]]
 id = "or-left-only"
 misunderstanding = "Failure of the first alternative rejects the whole or-pattern"
 [[mutation.edit]]
@@ -237,6 +253,10 @@ misunderstanding = "Core dump signed integer production ignores leading `-`"
 file = "spec/core_syntax.kayo"
 find = '"-" Nat(n) <-> Signed::Negative(n);'
 replace = '"-" Nat(n) <-> Signed::Positive(n);'
+[[mutation.edit]]
+file = "spec/core_syntax.kayo"
+find = "        tight Signed::Negative;\n"
+replace = ""
 
 [[mutation]]
 id = "core-syntax-binary-swaps-operands"

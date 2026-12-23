@@ -1,0 +1,8 @@
+// 307 (Refusal): a type parameter list cannot repeat a name.
+fn pick<T, T>(x: T) -> T {
+    x
+}
+
+test refuse_duplicate_type_param {
+    pick(1)
+}

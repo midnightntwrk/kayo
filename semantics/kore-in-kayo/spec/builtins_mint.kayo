@@ -2,11 +2,12 @@ import ast::{KoreEnd, KorePattern, KoreSort};
 import theory::{Coll, Theory, reading};
 import signature::{lit_body, profile_in, result_in};
 import values::{coll_items, dv_domain, surely_valued};
-import builtins_int::{Answer, HVal, OP_AND, OP_OR, OP_XOR, int_bitwise, int_modpow, pow2};
+import builtins_int::{Answer, HVal, OP_AND, OP_OR, OP_XOR, int_bits, int_bitwise, int_min, int_modpow, pow2};
 import builtins_scalar::{encode, literal_of, settle};
 import builtins_bytes::{bytes_family, int_to_bytes};
-import builtins_coll::{CollOut, coll_at, elem_of, item_of, item_sort, sizes, write_coll};
+import builtins_coll::{CollOut, coll_at, elem_of, item_of, item_sort, list_count, sizes, write_coll};
 import mint_width::{parse_word, print_word, width_of, width_unruled};
+import builtins_text::{size};
 
 pub const WORD_RANGE: Str = "list-mint-variants-off-range";
 
@@ -25,7 +26,15 @@ pub fn is_word_key(key: Str) -> Bool {
 }
 
 pub fn mint_wrap(w: Int, n: Int) -> Int {
-    n % pow2(w)
+    if w > 256 && n >= 0 && int_bits(n) <= w {
+        n
+    } else {
+        n % pow2(w)
+    }
+}
+
+fn fits_word(w: Int, n: Int) -> Bool {
+    n >= 0 && (w > 256 && int_bits(n) <= w || n < pow2(w))
 }
 
 pub fn mint_signed_of(x: Int, half: Int) -> Int {
@@ -38,14 +47,6 @@ pub fn mint_signed_of(x: Int, half: Int) -> Int {
 
 pub fn mint_signed(w: Int, x: Int) -> Int {
     mint_signed_of(x, pow2(w - 1))
-}
-
-fn mint_shift(w: Int, y: Int) -> Int {
-    if y < w {
-        y
-    } else {
-        w
-    }
 }
 
 pub fn mint_divides(key: Str) -> Bool {
@@ -72,11 +73,11 @@ pub fn mint_binary_op(key: Str, w: Int, x: Int, y: Int) -> Option<Int> {
     } else if key == "MINT.xor" {
         Option::Some(int_bitwise(OP_XOR, x, y))
     } else if key == "MINT.shl" {
-        Option::Some(mint_wrap(w, x * pow2(mint_shift(w, y))))
+        Option::Some(mint_wrap(w, x * pow2(int_min(w, y))))
     } else if key == "MINT.lshr" {
-        Option::Some(x / pow2(mint_shift(w, y)))
+        Option::Some(x / pow2(int_min(w, y)))
     } else if key == "MINT.ashr" {
-        Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(mint_shift(w, y))))
+        Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(int_min(w, y))))
     } else if key == "MINT.smax" {
         Option::Some(if mint_signed(w, x) < mint_signed(w, y) {
             y
@@ -342,14 +343,21 @@ fn mint_list_update(th: Theory, ps: List<KoreSort>, r: KoreSort, args: List<Kore
 fn mint_list_size(th: Theory, ps: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> CollOut {
     match (ps, args, width_of(th.words, r)) {
         ([s], [p], Option::Some(w)) => match mint_list_at(th, s, p) {
-            Option::Some((_, xs)) => if sizes(xs) < pow2(w) {
-                word_out(r, w, sizes(xs))
-            } else {
-                mint_absent(th)
+            Option::Some((_, xs)) => mint_count(th, r, w, sizes(xs)),
+            Option::None => match list_count(th, p) {
+                Option::Some(n) => mint_count(th, r, w, n),
+                Option::None => CollOut::Stuck,
             },
-            Option::None => CollOut::Stuck,
         },
         _ => CollOut::Stuck,
+    }
+}
+
+fn mint_count(th: Theory, r: KoreSort, w: Int, n: Int) -> CollOut {
+    if fits_word(w, n) {
+        word_out(r, w, n)
+    } else {
+        mint_absent(th)
     }
 }
 
@@ -445,7 +453,7 @@ fn mint_octet_length(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOu
     match args {
         [KorePattern::Dv(s, t)] => match (mint_octets(th, s, t), width_of(th.words, r)) {
             (Option::Some(bs), Option::Some(w)) => {
-                let n = mint_count_codes(bs);
+                let n = size(bs);
                 if n < pow2(w) && mint_number(th, w, n) == Option::Some(n) {
                     word_out(r, w, n)
                 } else {
@@ -458,10 +466,6 @@ fn mint_octet_length(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOu
     }
 }
 
-fn mint_count_codes(bs: List<Int>) -> Int {
-    U64::to_int(List::len(bs))
-}
-
 fn mint_octet_get(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOut {
     match args {
         [KorePattern::Dv(s, t), KorePattern::Dv(m, v)] => if r != m {
@@ -469,7 +473,7 @@ fn mint_octet_get(th: Theory, r: KoreSort, args: List<KorePattern>) -> CollOut {
         } else {
             match (mint_octets(th, s, t), word_arg(th, m, v)) {
                 (Option::Some(bs), Option::Some((w, _))) => match mint_index(th, m, v) {
-                    Option::Some(i) => if i < 0 || i >= mint_count_codes(bs) {
+                    Option::Some(i) => if i < 0 || i >= size(bs) {
                         CollOut::NoVal
                     } else {
                         let n = List::get_or(bs, Int::to_u64(i), 0);
@@ -559,10 +563,16 @@ fn mint_dispatch(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<Ko
 
 law signed_reading_is_in_the_signed_range: forall x: Int, h: Int. h > 0 && x >= 0 && x < 2 * h ==> mint_signed_of(x, h) >= 0 - h && mint_signed_of(x, h) < h && (mint_signed_of(x, h) == x || mint_signed_of(x, h) == x - 2 * h);
 
-law shift_amount_saturates_at_the_width: forall w: Int, y: Int. w >= 0 && y >= 0 ==> mint_shift(w, y) <= w && mint_shift(w, y) <= y && (mint_shift(w, y) == w || mint_shift(w, y) == y);
+law shift_amount_saturates_at_the_width: forall w: Int, y: Int. w >= 0 && y >= 0 ==> int_min(w, y) <= w && int_min(w, y) <= y && (int_min(w, y) == w || int_min(w, y) == y);
 
-law signed_reading_is_injective_and_invertible: forall x: Int, y: Int, h: Int. h > 0 && x >= 0 && x < 2 * h && y >= 0 && y < 2 * h ==> (mint_signed_of(x, h) == mint_signed_of(y, h)) == (x == y) && (if mint_signed_of(x, h) < 0 { mint_signed_of(x, h) + 2 * h } else { mint_signed_of(x, h) }) == x;
+law signed_reading_is_injective_and_invertible: forall x: Int, y: Int, h: Int. h > 0 && x >= 0 && x < 2 * h && y >= 0 && y < 2 * h ==> (mint_signed_of(x, h) == mint_signed_of(y, h)) == (x == y) && (if mint_signed_of(x, h) < 0 {
+    mint_signed_of(x, h) + 2 * h
+} else {
+    mint_signed_of(x, h)
+}) == x;
 
 law signed_order_flips_across_the_half: forall x: Int, y: Int, h: Int. h > 0 && x >= 0 && x < h && y >= h && y < 2 * h ==> mint_signed_of(y, h) < mint_signed_of(x, h);
 
-law shift_amount_is_exact_up_to_the_width: forall w: Int, y: Int. (mint_shift(w, y) == y) == (y <= w) && mint_shift(w, mint_shift(w, y)) == mint_shift(w, y);
+law shift_amount_is_exact_up_to_the_width: forall w: Int, y: Int. (int_min(w, y) == y) == (y <= w) && int_min(w, int_min(w, y)) == int_min(w, y);
+
+law signed_order_is_kept_on_each_side_of_the_half: forall x: Int, y: Int, h: Int. (x >= h) == (y >= h) ==> (mint_signed_of(x, h) < mint_signed_of(y, h)) == (x < y);

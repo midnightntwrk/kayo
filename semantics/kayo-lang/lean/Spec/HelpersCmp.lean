@@ -10,6 +10,12 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+def __kayo_cmp_DeclOrder (x y : DeclOrder) : Ordering :=
+  match x with
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp DeclOrder := ⟨__kayo_cmp_DeclOrder⟩
+instance : BEq DeclOrder := ⟨fun x y => __kayo_cmp_DeclOrder x y == .eq⟩
+instance : KayoKeyOrd DeclOrder := ⟨fun x y => __kayo_cmp_DeclOrder x y == .lt⟩
 def __kayo_tag_KWidth : KWidth → Nat
   | .U8 => 0
   | .U16 => 1

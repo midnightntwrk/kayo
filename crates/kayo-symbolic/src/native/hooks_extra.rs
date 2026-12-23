@@ -255,7 +255,7 @@ impl<'a> JsonScanner<'a> {
                     None
                 }
             }
-            b'"' => self.parse_string().map(|_| ()),
+            b'"' => self.parse_string(),
             b'[' => self.parse_array(depth + 1),
             b'{' => self.parse_object(depth + 1),
             b'-' | b'0'..=b'9' => self.parse_number(),
@@ -263,65 +263,47 @@ impl<'a> JsonScanner<'a> {
         }
     }
 
-    fn parse_string(&mut self) -> Option<String> {
+    /// Validates one JSON string literal in a single linear pass without decoding it.
+    ///
+    /// The input is a `&str`, so every byte of a multi-byte code point is `>= 0x80` and can be
+    /// skipped individually: only `"`, `\`, and control bytes are significant.
+    fn parse_string(&mut self) -> Option<()> {
         if self.bytes.get(self.pos) != Some(&b'"') {
             return None;
         }
         self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Some(out);
-            }
-            if b < 0x20 {
-                return None;
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = *self.bytes.get(self.pos)?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code)
-                            && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
-                        {
-                            let saved = self.pos;
-                            self.pos += 2;
-                            if let Some(low) = self.parse_hex4()
-                                && (0xDC00..=0xDFFF).contains(&low)
-                            {
-                                let cp = 0x10000
-                                    + ((u32::from(code) - 0xD800) << 10)
-                                    + (u32::from(low) - 0xDC00);
-                                out.push(char::from_u32(cp)?);
-                            } else {
-                                self.pos = saved;
-                                out.push('\u{FFFD}');
-                            }
-                        } else if (0xD800..=0xDFFF).contains(&code) {
-                            out.push('\u{FFFD}');
-                        } else {
-                            out.push(char::from_u32(u32::from(code))?);
-                        }
-                    }
-                    _ => return None,
+        while let Some(&b) = self.bytes.get(self.pos) {
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    return Some(());
                 }
-            } else {
-                let s = std::str::from_utf8(&self.bytes[self.pos..]).ok()?;
-                let ch = s.chars().next()?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                0..=0x1f => return None,
+                b'\\' => {
+                    self.pos += 1;
+                    let esc = *self.bytes.get(self.pos)?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code)
+                                && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
+                            {
+                                let saved = self.pos;
+                                self.pos += 2;
+                                if !self
+                                    .parse_hex4()
+                                    .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
+                                {
+                                    self.pos = saved;
+                                }
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => self.pos += 1,
             }
         }
         None
@@ -415,7 +397,7 @@ impl<'a> JsonScanner<'a> {
         }
         loop {
             self.skip_ws();
-            let _ = self.parse_string()?;
+            self.parse_string()?;
             self.skip_ws();
             if self.bytes.get(self.pos) != Some(&b':') {
                 return None;
@@ -1333,109 +1315,182 @@ fn normalize_rat(num: SmallInt, den: SmallInt) -> Option<(SmallInt, SmallInt)> {
     Some((n.tdiv(&g).ok()?, d.tdiv(&g).ok()?))
 }
 
-fn parse_rat_term(term: &Term) -> Option<(Symbol, SortId, SmallInt, SmallInt)> {
-    let TermKind::Application { symbol, args } = term.kind() else {
-        return None;
-    };
-    if args.len() != 2 {
-        return None;
-    }
-    let (TermKind::Int(num), TermKind::Int(den)) = (args[0].kind(), args[1].kind()) else {
-        return None;
-    };
-    if den.is_zero() {
-        return None;
-    }
-    Some((symbol.clone(), args[0].sort(), num.clone(), den.clone()))
+/// A `Rat` value in the canonical form of `rat.md`.
+struct CanonicalRat {
+    num: SmallInt,
+    den: SmallInt,
+    int_sort: SortId,
+    ctor: Option<Symbol>,
 }
 
-fn build_rat_term(sym: &Symbol, int_sort: SortId, num: SmallInt, den: SmallInt) -> Option<Term> {
-    let (n, d) = normalize_rat(num, den)?;
-    Some(Term::application(
-        sym.clone(),
-        [Term::int_literal(int_sort, n), Term::int_literal(int_sort, d)],
-    ))
+/// Reads a canonical `Rat`: `inj{SortInt, SortRat}(N)` as `N / 1`, or `<I, J>Rat` with
+/// `I ≠ 0`, `J ≥ 2`, and `gcd(I, J) = 1`.
+///
+/// Any other shape is left to the `rat.md` rules, whose `==Rat` is syntactic.
+fn parse_rat_term(term: &Term) -> Option<CanonicalRat> {
+    match term.kind() {
+        TermKind::Injection { child, .. } => {
+            let TermKind::Int(num) = child.kind() else {
+                return None;
+            };
+            Some(CanonicalRat {
+                num: num.clone(),
+                den: SmallInt::ONE,
+                int_sort: child.sort(),
+                ctor: None,
+            })
+        }
+        TermKind::Application { symbol, args } => {
+            let [num_term, den_term] = &args[..] else {
+                return None;
+            };
+            let (TermKind::Int(num), TermKind::Int(den)) = (num_term.kind(), den_term.kind())
+            else {
+                return None;
+            };
+            let canonical = is_rat_constructor_shape(symbol)
+                && num_term.sort() == den_term.sort()
+                && !num.is_zero()
+                && *den > SmallInt::ONE
+                && gcd_small(num, den) == SmallInt::ONE;
+            canonical.then(|| CanonicalRat {
+                num: num.clone(),
+                den: den.clone(),
+                int_sort: num_term.sort(),
+                ctor: Some(symbol.clone()),
+            })
+        }
+        _ => None,
+    }
 }
 
-#[expect(clippy::too_many_lines, reason = "rational hook dispatch covering arithmetic, power, and normalized comparisons")]
-pub(crate) fn eval_rat_hook(name: &str, result_sort: SortId, args: &[Term]) -> HookEval {
+fn is_rat_constructor_shape(symbol: &Symbol) -> bool {
+    symbol.arity() == 2
+        && symbol.is_constructor()
+        && !symbol.is_function()
+        && !symbol.is_hooked()
+        && !symbol.is_overloaded()
+}
+
+/// Resolves the `syntax Rat ::= "<" Int "," Int ">Rat"` constructor: the unique non-hooked
+/// constructor `Int × Int → Rat`.
+fn resolve_rat_constructor(table: &SymbolTable, int_sort: SortId, rat_sort: SortId) -> Option<Symbol> {
+    let mut candidates = table.symbols().iter().filter(|symbol| {
+        is_rat_constructor_shape(symbol)
+            && symbol.result_sort() == rat_sort
+            && symbol.arg_sorts() == [int_sort, int_sort]
+    });
+    let ctor = candidates.next()?;
+    candidates.next().is_none().then(|| ctor.clone())
+}
+
+/// Target sorts and constructor for a `Rat` hook result.
+struct RatShape<'a> {
+    rat_sort: SortId,
+    int_sort: SortId,
+    ctor: Option<Symbol>,
+    table: &'a SymbolTable,
+}
+
+impl RatShape<'_> {
+    /// Builds the canonical form of `num / den`: `inj{SortInt, SortRat}(n)` when the reduced
+    /// denominator is `1` (`makeRat(0, J) => 0`, `makeRat(I, J, D) => I /Int D` when `J ==Int D`),
+    /// and `<n, d>Rat` otherwise.
+    fn result(&self, num: SmallInt, den: SmallInt) -> HookEval {
+        let Some((n, d)) = normalize_rat(num, den) else {
+            return HookEval::Result(Term::bottom(self.rat_sort));
+        };
+        if d == SmallInt::ONE {
+            return HookEval::Result(Term::injection(
+                self.int_sort,
+                self.rat_sort,
+                Term::int_literal(self.int_sort, n),
+            ));
+        }
+        let Some(ctor) = self
+            .ctor
+            .clone()
+            .or_else(|| resolve_rat_constructor(self.table, self.int_sort, self.rat_sort))
+        else {
+            return HookEval::Symbolic;
+        };
+        HookEval::Result(Term::application(
+            ctor,
+            [Term::int_literal(self.int_sort, n), Term::int_literal(self.int_sort, d)],
+        ))
+    }
+}
+
+pub(crate) fn eval_rat_hook(
+    name: &str,
+    result_sort: SortId,
+    args: &[Term],
+    table: &SymbolTable,
+) -> HookEval {
     match (name, args) {
         ("RAT.pow", [base_term, exp_term]) => {
-            let (Some((sym, int_sort, base_num, base_den)), TermKind::Int(exp_val)) =
-                (parse_rat_term(base_term), exp_term.kind())
+            let (Some(base), TermKind::Int(exp_val)) = (parse_rat_term(base_term), exp_term.kind())
             else {
                 return HookEval::Symbolic;
             };
+            if base_term.sort() != result_sort {
+                return HookEval::Symbolic;
+            }
+            let shape = RatShape {
+                rat_sort: result_sort,
+                int_sort: base.int_sort,
+                ctor: base.ctor,
+                table,
+            };
             if exp_val.is_negative() {
-                if base_num.is_zero() {
+                if base.num.is_zero() {
                     return HookEval::Result(Term::bottom(result_sort));
                 }
                 let pos_exp = exp_val.abs();
-                let (Ok(num), Ok(den)) = (base_den.pow(&pos_exp), base_num.pow(&pos_exp)) else {
+                let (Ok(num), Ok(den)) = (base.den.pow(&pos_exp), base.num.pow(&pos_exp)) else {
                     return HookEval::Symbolic;
                 };
-                return match build_rat_term(&sym, int_sort, num, den) {
-                    Some(res) => HookEval::Result(res),
-                    None => HookEval::Result(Term::bottom(result_sort)),
-                };
+                return shape.result(num, den);
             }
-            let (Ok(num), Ok(den)) = (base_num.pow(exp_val), base_den.pow(exp_val)) else {
+            let (Ok(num), Ok(den)) = (base.num.pow(exp_val), base.den.pow(exp_val)) else {
                 return HookEval::Symbolic;
             };
-            match build_rat_term(&sym, int_sort, num, den) {
-                Some(res) => HookEval::Result(res),
-                None => HookEval::Result(Term::bottom(result_sort)),
-            }
+            shape.result(num, den)
         }
         (op, [lhs_term, rhs_term]) => {
-            let (Some((sym, int_sort, n1, d1)), Some((_, _, n2, d2))) =
-                (parse_rat_term(lhs_term), parse_rat_term(rhs_term))
+            let (Some(lhs_rat), Some(rhs_rat)) = (parse_rat_term(lhs_term), parse_rat_term(rhs_term))
             else {
                 return HookEval::Symbolic;
             };
-            // Cross-multiplication preserves order only under positive denominators, so both
-            // operands are normalized first (`a/-b < c/d` must not flip).
-            let (Some((n1, d1)), Some((n2, d2))) = (normalize_rat(n1, d1), normalize_rat(n2, d2))
-            else {
+            let rat_sort = lhs_term.sort();
+            if rhs_term.sort() != rat_sort || lhs_rat.int_sort != rhs_rat.int_sort {
                 return HookEval::Symbolic;
+            }
+            let shape = RatShape {
+                rat_sort,
+                int_sort: lhs_rat.int_sort,
+                ctor: lhs_rat.ctor.or(rhs_rat.ctor),
+                table,
             };
+            let (n1, d1, n2, d2) = (lhs_rat.num, lhs_rat.den, rhs_rat.num, rhs_rat.den);
             let lhs = n1.mul(&d2);
             let rhs = n2.mul(&d1);
+            let arithmetic = matches!(
+                op,
+                "RAT.add" | "RAT.sub" | "RAT.mul" | "RAT.div" | "RAT.min" | "RAT.max"
+            );
+            if arithmetic && result_sort != rat_sort {
+                return HookEval::Symbolic;
+            }
             match op {
-                "RAT.add" => {
-                    let num = lhs.add(&rhs);
-                    let den = d1.mul(&d2);
-                    match build_rat_term(&sym, int_sort, num, den) {
-                        Some(res) => HookEval::Result(res),
-                        None => HookEval::Result(Term::bottom(result_sort)),
-                    }
-                }
-                "RAT.sub" => {
-                    let num = lhs.sub(&rhs);
-                    let den = d1.mul(&d2);
-                    match build_rat_term(&sym, int_sort, num, den) {
-                        Some(res) => HookEval::Result(res),
-                        None => HookEval::Result(Term::bottom(result_sort)),
-                    }
-                }
-                "RAT.mul" => {
-                    let num = n1.mul(&n2);
-                    let den = d1.mul(&d2);
-                    match build_rat_term(&sym, int_sort, num, den) {
-                        Some(res) => HookEval::Result(res),
-                        None => HookEval::Result(Term::bottom(result_sort)),
-                    }
-                }
+                "RAT.add" => shape.result(lhs.add(&rhs), d1.mul(&d2)),
+                "RAT.sub" => shape.result(lhs.sub(&rhs), d1.mul(&d2)),
+                "RAT.mul" => shape.result(n1.mul(&n2), d1.mul(&d2)),
                 "RAT.div" => {
                     if n2.is_zero() {
                         return HookEval::Result(Term::bottom(result_sort));
                     }
-                    let num = n1.mul(&d2);
-                    let den = d1.mul(&n2);
-                    match build_rat_term(&sym, int_sort, num, den) {
-                        Some(res) => HookEval::Result(res),
-                        None => HookEval::Result(Term::bottom(result_sort)),
-                    }
+                    shape.result(n1.mul(&d2), d1.mul(&n2))
                 }
                 "RAT.eq" => HookEval::Result(Term::bool_literal(result_sort, lhs == rhs)),
                 "RAT.ne" => HookEval::Result(Term::bool_literal(result_sort, lhs != rhs)),
@@ -1445,17 +1500,11 @@ pub(crate) fn eval_rat_hook(name: &str, result_sort: SortId, args: &[Term]) -> H
                 "RAT.ge" => HookEval::Result(Term::bool_literal(result_sort, lhs >= rhs)),
                 "RAT.min" => {
                     let (num, den) = if lhs <= rhs { (n1, d1) } else { (n2, d2) };
-                    match build_rat_term(&sym, int_sort, num, den) {
-                        Some(res) => HookEval::Result(res),
-                        None => HookEval::Result(Term::bottom(result_sort)),
-                    }
+                    shape.result(num, den)
                 }
                 "RAT.max" => {
                     let (num, den) = if lhs >= rhs { (n1, d1) } else { (n2, d2) };
-                    match build_rat_term(&sym, int_sort, num, den) {
-                        Some(res) => HookEval::Result(res),
-                        None => HookEval::Result(Term::bottom(result_sort)),
-                    }
+                    shape.result(num, den)
                 }
                 _ => HookEval::Symbolic,
             }
@@ -1472,6 +1521,7 @@ mod rat_tests {
     use crate::native::term::{Term, TermKind};
 
     struct RatFx {
+        table: SymbolTable,
         int: SortId,
         boolean: SortId,
         rat_sort: SortId,
@@ -1485,6 +1535,7 @@ mod rat_tests {
         let rat_sort = table.intern_sort("SortRat").id();
         let rat = table.intern_symbol("Lblrat", &[int, int], rat_sort, SymbolFlags::CONSTRUCTOR, None);
         RatFx {
+            table,
             int,
             boolean,
             rat_sort,
@@ -1499,8 +1550,23 @@ mod rat_tests {
         )
     }
 
+    fn int(fx: &RatFx, n: i64) -> Term {
+        Term::injection(fx.int, fx.rat_sort, Term::int_literal(fx.int, n))
+    }
+
+    fn eval(fx: &RatFx, op: &str, l: &Term, r: &Term) -> HookEval {
+        eval_rat_hook(op, fx.rat_sort, &[l.clone(), r.clone()], &fx.table)
+    }
+
+    fn value(fx: &RatFx, op: &str, l: &Term, r: &Term) -> Term {
+        match eval(fx, op, l, r) {
+            HookEval::Result(t) => t,
+            other => panic!("{op} did not evaluate: {other:?}"),
+        }
+    }
+
     fn truth(fx: &RatFx, op: &str, l: &Term, r: &Term) -> bool {
-        match eval_rat_hook(op, fx.boolean, &[l.clone(), r.clone()]) {
+        match eval_rat_hook(op, fx.boolean, &[l.clone(), r.clone()], &fx.table) {
             HookEval::Result(t) => match t.kind() {
                 TermKind::Bool(b) => *b,
                 other => panic!("{op} returned non-bool {other:?}"),
@@ -1510,38 +1576,99 @@ mod rat_tests {
     }
 
     #[test]
-    fn rat_comparisons_respect_negative_denominators() {
+    fn rat_comparisons_on_canonical_values() {
         let fx = fx();
-        let minus_half = q(&fx, 1, -2);
+        let minus_half = q(&fx, -1, 2);
         let third = q(&fx, 1, 3);
-        let also_minus_half = q(&fx, -1, 2);
-        let minus_third_twisted = q(&fx, -1, -3);
         assert!(truth(&fx, "RAT.lt", &minus_half, &third), "-1/2 < 1/3");
         assert!(!truth(&fx, "RAT.gt", &minus_half, &third));
         assert!(truth(&fx, "RAT.le", &minus_half, &third));
         assert!(!truth(&fx, "RAT.ge", &minus_half, &third));
         assert!(truth(&fx, "RAT.gt", &third, &minus_half));
-        assert!(truth(&fx, "RAT.eq", &minus_half, &also_minus_half));
-        assert!(truth(&fx, "RAT.le", &minus_half, &also_minus_half));
-        assert!(truth(&fx, "RAT.eq", &third, &minus_third_twisted), "-1/-3 = 1/3");
-        assert!(truth(&fx, "RAT.lt", &q(&fx, 2, -3), &q(&fx, 1, -3)), "-2/3 < -1/3");
+        assert!(truth(&fx, "RAT.eq", &minus_half, &q(&fx, -1, 2)));
+        assert!(truth(&fx, "RAT.lt", &q(&fx, -2, 3), &q(&fx, -1, 3)), "-2/3 < -1/3");
+        assert!(truth(&fx, "RAT.gt", &int(&fx, 1), &third), "1 > 1/3");
+        assert!(truth(&fx, "RAT.eq", &int(&fx, 0), &int(&fx, 0)));
+        assert!(truth(&fx, "RAT.ne", &int(&fx, 1), &third));
     }
 
     #[test]
-    fn rat_min_max_respect_negative_denominators() {
+    fn rat_non_canonical_inputs_stay_symbolic() {
         let fx = fx();
-        let minus_half = q(&fx, 1, -2);
         let third = q(&fx, 1, 3);
-        let HookEval::Result(min) =
-            eval_rat_hook("RAT.min", fx.rat_sort, &[minus_half.clone(), third.clone()])
-        else {
-            panic!("RAT.min evaluates");
-        };
-        assert_eq!(min, q(&fx, -1, 2), "min is -1/2 in canonical form");
-        let HookEval::Result(max) = eval_rat_hook("RAT.max", fx.rat_sort, &[minus_half, third])
-        else {
-            panic!("RAT.max evaluates");
-        };
-        assert_eq!(max, q(&fx, 1, 3));
+        for non_canonical in [q(&fx, 1, -2), q(&fx, 2, 4), q(&fx, 2, 2), q(&fx, 3, 1), q(&fx, 0, 5)]
+        {
+            assert!(
+                matches!(eval(&fx, "RAT.add", &non_canonical, &third), HookEval::Symbolic),
+                "non-canonical {non_canonical:?} must be left to the rat.md rules"
+            );
+            assert!(matches!(
+                eval_rat_hook("RAT.eq", fx.boolean, &[non_canonical, third.clone()], &fx.table),
+                HookEval::Symbolic
+            ));
+        }
+    }
+
+    #[test]
+    fn rat_results_are_canonical() {
+        let fx = fx();
+        let half = q(&fx, 1, 2);
+        assert_eq!(value(&fx, "RAT.add", &half, &half), int(&fx, 1), "1/2 + 1/2 = 1");
+        assert_eq!(value(&fx, "RAT.sub", &half, &half), int(&fx, 0), "1/2 - 1/2 = 0");
+        assert_eq!(value(&fx, "RAT.mul", &half, &int(&fx, 4)), int(&fx, 2), "1/2 * 4 = 2");
+        assert_eq!(
+            value(&fx, "RAT.add", &q(&fx, 1, 3), &q(&fx, 1, 6)),
+            half,
+            "1/3 + 1/6 = 1/2"
+        );
+        assert_eq!(
+            value(&fx, "RAT.div", &int(&fx, 1), &int(&fx, 2)),
+            half,
+            "1 / 2 resolves the <_,_>Rat constructor from the symbol table"
+        );
+        assert_eq!(value(&fx, "RAT.div", &int(&fx, 2), &int(&fx, 1)), int(&fx, 2));
+        assert_eq!(value(&fx, "RAT.div", &int(&fx, -1), &int(&fx, -2)), half);
+        assert!(matches!(
+            value(&fx, "RAT.div", &half, &int(&fx, 0)).kind(),
+            TermKind::Bottom { .. }
+        ));
+        let exp = |n: i64| Term::int_literal(fx.int, n);
+        assert_eq!(value(&fx, "RAT.pow", &half, &exp(0)), int(&fx, 1), "X ^Rat 0 = 1");
+        assert_eq!(value(&fx, "RAT.pow", &half, &exp(-2)), int(&fx, 4), "(1/2) ^Rat -2 = 4");
+        assert_eq!(value(&fx, "RAT.pow", &half, &exp(2)), q(&fx, 1, 4));
+    }
+
+    #[test]
+    fn rat_min_max_return_canonical_operands() {
+        let fx = fx();
+        let minus_half = q(&fx, -1, 2);
+        let third = q(&fx, 1, 3);
+        assert_eq!(value(&fx, "RAT.min", &minus_half, &third), minus_half);
+        assert_eq!(value(&fx, "RAT.max", &minus_half, &third), third);
+        assert_eq!(value(&fx, "RAT.max", &int(&fx, 1), &third), int(&fx, 1));
+    }
+
+    #[test]
+    fn rat_constructor_resolution_fails_closed_when_ambiguous() {
+        let mut fx = fx();
+        let int_sort = fx.int;
+        let rat_sort = fx.rat_sort;
+        let _ = fx.table.intern_symbol(
+            "LblotherRat",
+            &[int_sort, int_sort],
+            rat_sort,
+            SymbolFlags::CONSTRUCTOR,
+            None,
+        );
+        assert!(matches!(
+            eval(&fx, "RAT.div", &int(&fx, 1), &int(&fx, 2)),
+            HookEval::Symbolic
+        ));
+        assert_eq!(value(&fx, "RAT.div", &int(&fx, 4), &int(&fx, 2)), int(&fx, 2));
+        assert_eq!(
+            value(&fx, "RAT.add", &q(&fx, 1, 3), &q(&fx, 1, 3)),
+            q(&fx, 2, 3),
+            "an operand supplies the constructor"
+        );
     }
 }

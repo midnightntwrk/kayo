@@ -6,11 +6,15 @@
 //! The [`v2`] module adds typed dependency edges, per-declaration import pins, edge
 //! certificates, judge keys, and the `BLAKE3` / RFC 6962 `SHA-256` hash boundary.
 //!
-//! The `store` feature adds the locked on-disk content-addressed store (`store::CasStore`), the
-//! sweepable v2 judge index, and the append-only transparency log.
+//! The [`fs`] module holds the fail-closed filesystem primitives (atomic replacement, private
+//! build directories, bounded decoding, the cache layout, and validated package names).
+//! The `zstd` feature adds `fs::decode_bounded`; the `store` feature adds the locked on-disk
+//! content-addressed store (`store::CasStore`), the sweepable v2 judge index, and the
+//! append-only transparency log.
 
 mod digest;
 mod exe;
+pub mod fs;
 #[cfg(all(feature = "store", not(target_arch = "wasm32")))]
 pub mod store;
 pub mod v2;
@@ -788,110 +792,33 @@ impl ArtifactCache for MemoryCache {
     }
 }
 
-/// Flushes the entries of directory `dir`; a no-op where directories cannot be opened.
-#[cfg(not(target_arch = "wasm32"))]
-fn sync_dir(dir: &std::path::Path) -> std::io::Result<()> {
-    if cfg!(unix) {
-        std::fs::File::open(dir)?.sync_all()?;
-    }
-    Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn create_dir_all_synced(dir: &std::path::Path) -> std::io::Result<()> {
-    let missing: Vec<&std::path::Path> = dir
-        .ancestors()
-        .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
-        .collect();
-    std::fs::create_dir_all(dir)?;
-    for created in missing {
-        let holder = created
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."));
-        sync_dir(holder)?;
-    }
-    Ok(())
-}
-
-/// Atomically and durably replaces `path` with `bytes` using a sibling temp file, `sync_all`,
-/// `rename`, and a sync of the parent directory.
+/// Legacy durable writer: [`fs::atomic_replace`] with no precondition, [`fs::Perms::Default`],
+/// [`fs::Durability::Durable`], and [`fs::TempPlacement::Sibling`].
+///
+/// Retained so existing callers compile; new code calls [`fs::atomic_replace`].
 ///
 /// # Errors
-/// Returns an [`std::io::Error`] if directory creation, file writing, syncing, or renaming fails.
-/// A failed directory sync is reported after the rename, when `path` already holds `bytes`.
+/// Returns any error of [`fs::atomic_replace`].
+#[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    atomic_replace_inner(path, bytes, true)
+    fs::atomic_replace(fs::ReplaceSpec::new(path), bytes).map(drop)
 }
 
-/// Atomically replaces a derived, self-verifying cache file at `path` via sibling temp file and
-/// `rename` without per-file `fsync` (avoiding thousands of sequential journal flushes on cold
-/// cache population while still preventing torn reads across concurrent processes).
+/// Legacy cache writer: [`fs::atomic_replace`] with [`fs::Durability::Cached`].
+///
+/// Retained so existing callers compile; new code calls [`fs::atomic_replace`].
 ///
 /// # Errors
-/// Returns an [`std::io::Error`] if directory creation, file writing, or renaming fails.
+/// Returns any error of [`fs::atomic_replace`].
+#[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_replace_cached(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    atomic_replace_inner(path, bytes, false)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn atomic_replace_inner(path: &std::path::Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
-    use std::fs::{self, OpenOptions};
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    if sync {
-        create_dir_all_synced(parent)?;
-    } else {
-        fs::create_dir_all(parent)?;
-    }
-    let stem = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("blob");
-    let pid = std::process::id();
-    let mut attempt = 0_u32;
-    loop {
-        let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let temp_path = parent.join(format!(".{stem}.tmp.{pid}.{seq}"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-        {
-            Ok(mut file) => {
-                let write_res = file.write_all(bytes).and_then(|()| {
-                    if sync {
-                        file.sync_all()
-                    } else {
-                        Ok(())
-                    }
-                });
-                if let Err(err) = write_res {
-                    let _ = fs::remove_file(&temp_path);
-                    return Err(err);
-                }
-                drop(file);
-                if let Err(err) = fs::rename(&temp_path, path) {
-                    let _ = fs::remove_file(&temp_path);
-                    return Err(err);
-                }
-                return if sync { sync_dir(parent) } else { Ok(()) };
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempt < 32 => {
-                attempt += 1;
-            }
-            Err(err) => return Err(err),
-        }
-    }
+    fs::atomic_replace(
+        fs::ReplaceSpec::new(path).with_durability(fs::Durability::Cached),
+        bytes,
+    )
+    .map(drop)
 }
 
 #[cfg(test)]

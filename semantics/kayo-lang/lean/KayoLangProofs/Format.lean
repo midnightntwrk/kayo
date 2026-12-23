@@ -4,8 +4,8 @@ import Spec.Eval
 open KayoSpec
 namespace KayoLangProofs
 
-theorem format_width_erased (w v : KWidth) (n : Int) :
-    __kayo_fn_format_val (.Int w n) = __kayo_fn_format_val (.Int v n) := by
+theorem format_width_erased (ord : DeclOrder) (w v : KWidth) (n : Int) :
+    __kayo_fn_format_val ord (.Int w n) = __kayo_fn_format_val ord (.Int v n) := by
   rfl
 
 theorem fuel_bind {σ α β : Type} {run : Nat → σ → Outcome α} (h : FuelMono run)

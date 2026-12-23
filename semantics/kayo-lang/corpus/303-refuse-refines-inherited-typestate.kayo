@@ -1,0 +1,43 @@
+// 303 (Refusal): rules of one machine are elaborated once, so a later rule sees the sub-machine transitions of an earlier one.
+machine Job {
+    tapes {
+        c: U8,
+    }
+
+    states {
+        Idle,
+        Running,
+        terminal Done,
+    }
+
+    rule start(): Idle -> Running {
+        c: v => v,
+    }
+
+    rule stop(): Running -> Done {
+        c: v => v,
+    }
+}
+
+machine P {
+    tapes {
+        j: Job,
+    }
+
+    states {
+        A,
+        B,
+    }
+
+    rule go: A -> B {
+        j: x => x.start(),
+    }
+
+    rule back: B -> A {
+        j: x => x.start(),
+    }
+}
+
+test refuse_refines_inherited_typestate {
+    0
+}

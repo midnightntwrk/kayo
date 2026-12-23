@@ -1,0 +1,8 @@
+// 276: A non-tail recursion deeper than the normative call depth (512) is incomplete, not refused.
+partial fn d(n: Int) -> Int {
+    if n == 0 { 0 } else { 1 + d(n - 1) }
+}
+
+test call_depth_limit {
+    d(600)
+}

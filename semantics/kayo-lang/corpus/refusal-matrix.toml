@@ -615,15 +615,15 @@ expect = "linear-already-consumed"
 source = "linear struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let [x,y] = List::fold([a], [], |acc,t| [t,t]); } }"
 
 [[case]]
-expect = "linear-already-consumed"
+expect = "linear-cannot-discard"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::all([a], |t| t == t) }"
 
 [[case]]
-expect = "linear-already-consumed"
+expect = "linear-cannot-discard"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::any([a], |t| t == t) }"
 
 [[case]]
-expect = "linear-already-consumed"
+expect = "linear-cannot-discard"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::filter([a], |t| t == t) }"
 
 [[case]]
@@ -631,7 +631,7 @@ expect = "linear-already-consumed"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::filter_map([a], |t| Option::Some((t,t))) }"
 
 [[case]]
-expect = "linear-already-consumed"
+expect = "linear-cannot-discard"
 source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::find([a], |t| t == t) }"
 
 [[case]]
@@ -1725,3 +1725,55 @@ source = "effect undef { fn a() -> Int; }"
 [[case]]
 expect = "ok"
 source = "struct Lanes<N> {\n    width: U64,\n}\n\nmachine Batch<const N: Nat> {\n    tapes {\n        lanes: Lanes<N>,\n        wide: Lanes<2 * N + 1>,\n        peer: Option<Peer<N>>,\n    }\n\n    rule step(more: Lanes<N>) {\n        lanes: _ => more,\n    }\n}\n\nmachine Peer<const M: Nat> {\n    tapes {\n        back: Option<Batch<M>>,\n        base: Option<Batch<4>>,\n        seen: U64,\n    }\n\n    rule keep() {\n        seen: n => n,\n    }\n}\n\nfn width(lanes: Lanes<4>) -> U64 {\n    lanes.width\n}\n\ntest const_nat_tape_type {\n    width(new Lanes { width: 32 })\n}\n"
+
+[[case]]
+expect = "try-without-target"
+source = "fn f(x: Option<Int>) -> Option<Int> requires x? > 0 { x }"
+
+[[case]]
+expect = "try-without-target"
+source = "const K: Int = Option::Some(1)?;"
+
+[[case]]
+expect = "try-without-target"
+source = "law l: Option::Some(1)? == 1;"
+
+[[case]]
+expect = "try-without-target"
+source = "fn get(x: Option<Int>) -> Option<Int> { x } test t { get(Option::Some(1))? }"
+
+[[case]]
+expect = "try-without-target"
+source = "test t { List::fold([1], Option::Some(0), |acc, x| Option::Some(acc? + x)) == Option::Some(1) }"
+
+[[case]]
+expect = "ok"
+source = "fn f(x: Option<Int>) -> Option<Int> { Option::Some(x? + 1) }"
+
+[[case]]
+expect = "duplicate-type-param"
+source = "fn pick<T, T>(x: T) -> T { x }"
+
+[[case]]
+expect = "duplicate-type-param"
+source = "struct Pair<A, A> { x: A }"
+
+[[case]]
+expect = "ok"
+source = "fn forge<Foo>(x: Foo) -> Foo { x }"
+
+[[case]]
+expect = "mutual-recursion-measure"
+source = "#[decreases(n)] fn even(n: U64) -> Bool { if n == 0 { true } else { odd(n - 1) } }\n            #[decreases(n)] fn odd(n: U64) -> Bool { if n == 0 { false } else { even(n - 1) } }"
+
+[[case]]
+expect = "ok"
+source = "partial fn even(n: U64) -> Bool { if n == 0 { true } else { odd(n - 1) } }\n            partial fn odd(n: U64) -> Bool { if n == 0 { false } else { even(n - 1) } }"
+
+[[case]]
+expect = "multiple-emits-per-rule"
+source = "enum Ev { Tick }\n            machine M emits Ev { tapes { done: Bool } rule finish { done: false => true, } where { emit Ev::Tick; emit Ev::Tick; } }"
+
+[[case]]
+expect = "ok"
+source = "enum Ev { Tick }\n            machine M emits Ev { tapes { done: Bool } rule finish { done: false => true, } where { emit Ev::Tick; } }"

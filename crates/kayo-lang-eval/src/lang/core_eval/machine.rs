@@ -13,13 +13,18 @@ use crate::lang::core_ir::{
 use crate::lang::u256::KayoU256;
 use std::collections::BTreeMap;
 
-pub(super) fn init_machine_state(m: &CoreMachine) -> Val {
+/// Initial state of `m`: the first state of its [`CoreMachine::state_enum`], or `()` when stateless.
+pub(super) fn init_machine_state(m: &CoreMachine, machines: &[CoreMachine]) -> Val {
     match m.states.first() {
-        Some(v) => Val::Ctor(m.name.clone(), v.name.clone(), Vec::new()),
+        Some(v) => Val::Ctor(m.state_enum(machines).to_owned(), v.name.clone(), Vec::new()),
         None => Val::Unit,
     }
 }
 
+/// Evaluates tape initializers in source order.
+///
+/// Every non-`Ok` flow propagates unchanged, so a failing `?` completes the enclosing boundary
+/// and an exhausted normative limit stays `Incomplete`.
 pub(super) fn eval_init_tapes(
     fields: &[(String, Expr)],
     m: &CoreMachine,
@@ -30,10 +35,7 @@ pub(super) fn eval_init_tapes(
     for (k, e) in fields {
         let v = match eval_expr(e, w, env) {
             EvalFlow::Ok(val) => val,
-            stop @ (EvalFlow::Refused(_) | EvalFlow::Incomplete(_)) => return Err(stop),
-            EvalFlow::PropNone | EvalFlow::PropErr(_) => {
-                return Err(EvalFlow::Refused("init-tape-eval-error".to_owned()));
-            }
+            other => return Err(other),
         };
         let coerced = if let Some(t) = m.tapes.iter().find(|t| t.name == *k) {
             coerce_type(&t.ty, v)
@@ -45,8 +47,35 @@ pub(super) fn eval_init_tapes(
     Ok(out)
 }
 
+/// The next enabled transition of `m`: an automatic rule, else the first matching `handle` arm.
+///
+/// `Ok(None)` means `m` is quiescent; `Err` carries a refusal or an incomplete outcome.
+pub(super) fn next_machine_step(
+    m: &CoreMachine,
+    tapes: &BTreeMap<String, Val>,
+    cur_st: &Val,
+    handle_arms: &[HandleArm],
+    caller: &Env,
+    rule_world: &World<'_>,
+    w: &World<'_>,
+) -> Result<Option<Box<StepResult>>, EvalFlow> {
+    let flow = match try_auto_rules(m, tapes, cur_st, rule_world) {
+        StepFlow::Stuck if handle_arms.is_empty() => return Ok(None),
+        StepFlow::Stuck => try_handle_arms(handle_arms, caller, m, tapes, cur_st, w),
+        other => other,
+    };
+    match flow {
+        StepFlow::Stepped(step) => Ok(Some(step)),
+        StepFlow::Stuck => Ok(None),
+        StepFlow::Refused(r) => Err(EvalFlow::Refused(r)),
+        StepFlow::Incomplete(r) => Err(EvalFlow::Incomplete(r)),
+    }
+}
+
 /// Runs `m` to quiescence; `caller` is the environment of the `run` site, read by `handle` arms.
-#[expect(clippy::too_many_arguments, reason = "machine configuration plus the run-site environment")]
+///
+/// At most `machine_steps` transitions are taken. A run that is quiescent after exactly
+/// `machine_steps` transitions is `Ok`; a transition still enabled after that is `Incomplete`.
 pub(super) fn run_machine_loop(
     m: &CoreMachine,
     mut tapes: BTreeMap<String, Val>,
@@ -54,60 +83,43 @@ pub(super) fn run_machine_loop(
     handle_arms: &[HandleArm],
     caller: &Env,
     mut trace: ListVal,
-    fuel: usize,
     w: &World<'_>,
 ) -> EvalFlow {
     let rule_world = with_mode(w, 1);
     let mut prev_rule_id: Option<u32> = None;
-    for _ in 0..fuel {
-        match try_auto_rules(m, &tapes, &cur_st, &rule_world) {
-            StepFlow::Stepped(step) => {
-                if let Some(cur_rid) = step.fired_rule_id {
-                    if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w.rich_cov) {
-                        rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
-                    }
-                    prev_rule_id = Some(cur_rid);
-                }
-                tapes = step.tapes;
-                cur_st = step.state;
-                trace.push(Val::Step {
-                    machine: m.name.clone(),
-                    tapes: tapes.clone(),
-                    state: Box::new(cur_st.clone()),
-                    event: Box::new(step.event),
-                });
-            }
-            StepFlow::Refused(r) => return EvalFlow::Refused(r),
-            StepFlow::Incomplete(r) => return EvalFlow::Incomplete(r),
-            StepFlow::Stuck => {
-                if handle_arms.is_empty() {
-                    return EvalFlow::Ok(Val::List(trace));
-                }
-                match try_handle_arms(handle_arms, caller, m, &tapes, &cur_st, w) {
-                    StepFlow::Stepped(step) => {
-                        if let Some(cur_rid) = step.fired_rule_id {
-                            if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w.rich_cov) {
-                                rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
-                            }
-                            prev_rule_id = Some(cur_rid);
-                        }
-                        tapes = step.tapes;
-                        cur_st = step.state;
-                        trace.push(Val::Step {
-                            machine: m.name.clone(),
-                            tapes: tapes.clone(),
-                            state: Box::new(cur_st.clone()),
-                            event: Box::new(step.event),
-                        });
-                    }
-                    StepFlow::Stuck => return EvalFlow::Ok(Val::List(trace)),
-                    StepFlow::Refused(r) => return EvalFlow::Refused(r),
-                    StepFlow::Incomplete(r) => return EvalFlow::Incomplete(r),
-                }
-            }
+    let mut taken: u64 = 0;
+    loop {
+        let step = match next_machine_step(m, &tapes, &cur_st, handle_arms, caller, &rule_world, w)
+        {
+            Ok(Some(step)) => step,
+            Ok(None) => return EvalFlow::Ok(Val::List(trace)),
+            Err(flow) => return flow,
+        };
+        if taken == w.limits.machine_steps {
+            return EvalFlow::Incomplete(w.limits.fuel_exhausted_reason());
         }
+        taken += 1;
+        if let Some(cur_rid) = step.fired_rule_id {
+            if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w.rich_cov) {
+                rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
+            }
+            prev_rule_id = Some(cur_rid);
+        }
+        let StepResult {
+            tapes: next_tapes,
+            state,
+            event,
+            ..
+        } = *step;
+        tapes = next_tapes;
+        cur_st = state;
+        trace.push(Val::Step {
+            machine: m.name.clone(),
+            tapes: tapes.clone(),
+            state: Box::new(cur_st.clone()),
+            event: Box::new(event),
+        });
     }
-    EvalFlow::Incomplete(format!("fuel-exhausted:{fuel}"))
 }
 
 pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
@@ -235,7 +247,7 @@ pub(super) fn try_handle_arms(
                 bind_env.insert(x.id, v.clone());
             }
         }
-        if match_state_pat(&arm.state_pat, &m.name, cur_st, &mut bind_env) {
+        if match_state_pat(&arm.state_pat, m.state_enum(&w.program.machines), cur_st, &mut bind_env) {
             let arg_v = match eval_expr(&arm.arg, &w2, &mut bind_env) {
                 EvalFlow::Ok(v) => v,
                 EvalFlow::Refused(r) => return StepFlow::Refused(r),
@@ -285,6 +297,8 @@ pub(super) fn invoke_input_rule(
 }
 
 /// Matches a typestate pattern against every live binding of `env`; undoes its bindings on failure.
+///
+/// `mname` is the machine's [`CoreMachine::state_enum`].
 pub(super) fn match_state_pat(sp: &StatePat, mname: &str, cur_st: &Val, env: &mut Env) -> bool {
     let m = env.mark();
     let ok = match (sp, cur_st) {
@@ -326,10 +340,11 @@ pub(super) fn eval_state_expr(
     w: &World<'_>,
     env: &mut Env,
 ) -> EvalFlow {
+    let state_enum = machine.state_enum(&w.program.machines);
     match se {
         Expr::QualCall {
             op: s, args: None, ..
-        } => EvalFlow::Ok(Val::Ctor(machine.name.clone(), s.clone(), Vec::new())),
+        } => EvalFlow::Ok(Val::Ctor(state_enum.to_owned(), s.clone(), Vec::new())),
         Expr::QualCall {
             op: s,
             args: Some(es),
@@ -342,7 +357,7 @@ pub(super) fn eval_state_expr(
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::Ctor(machine.name.clone(), s.clone(), vs))
+            EvalFlow::Ok(Val::Ctor(state_enum.to_owned(), s.clone(), vs))
         }
         Expr::CtorStruct {
             variant: s, fields, ..
@@ -360,7 +375,7 @@ pub(super) fn eval_state_expr(
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::CtorStruct(machine.name.clone(), s.clone(), fm))
+            EvalFlow::Ok(Val::CtorStruct(state_enum.to_owned(), s.clone(), fm))
         }
         Expr::If {
             cond,
@@ -454,7 +469,7 @@ pub(super) fn try_one_rule(
 
     // 0. Match typestate `From`
     if let Some(st) = &rule.state_trans
-        && !match_state_pat(&st.from, &machine.name, cur_st, &mut env)
+        && !match_state_pat(&st.from, machine.state_enum(&world.program.machines), cur_st, &mut env)
     {
         return StepFlow::Stuck;
     }

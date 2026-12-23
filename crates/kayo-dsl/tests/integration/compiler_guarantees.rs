@@ -117,15 +117,28 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
     .expect("compiler_cases check");
     covered.extend(cc_hits.into_keys());
     // 4. Dedicated compiler-refusals directory
-    for (code, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
+    let expected_by_file: std::collections::BTreeMap<&std::path::Path, &str> = audit_meta
+        .audit
+        .compiler_cases
+        .iter()
+        .map(|c| (c.file(), c.expect()))
+        .collect();
+    for (stem, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
     {
-        assert!(
-            required.contains(&code),
-            "compiler-refusals/{code}.kayo is not named after a static code of DIAGNOSTIC_CATALOG; \
-             move it to corpus/compiler with an explicit `expect`"
-        );
-        assert_refused(&code, &src, &code);
-        covered.insert(code);
+        let rel = std::path::PathBuf::from(format!("compiler-refusals/{stem}.kayo"));
+        let expected = if let Some(expected) = expected_by_file.get(rel.as_path()).copied() {
+            expected
+        } else {
+            assert!(
+                required.contains(&stem),
+                "compiler-refusals/{stem}.kayo is not named after a static code of DIAGNOSTIC_CATALOG \
+                 and has no explicit `expect` in compiler_cases; move it to corpus/compiler with an \
+                 explicit `expect`"
+            );
+            stem.as_str()
+        };
+        assert_refused(&stem, &src, expected);
+        covered.insert(expected.to_owned());
     }
     // 5. Refusals of the monomorphization API, which no source file can trigger
     covered.extend(monomorphization_refusals());

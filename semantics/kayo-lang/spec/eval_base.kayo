@@ -6,6 +6,7 @@
 import ast::{
     KAttr,
     KBitField,
+    KExpr,
     KFieldPat,
     KGrammarIdentTail,
     KGrammarItemDecl,
@@ -13,10 +14,12 @@ import ast::{
     KGrammarSym,
     KListPatElem,
     KMappingArm,
+    KParam,
     KPat,
     KPrecLevel,
     KProgram,
     KQualCtor,
+    KStmt,
     KTokenDecl,
     KType,
     KTypeList
@@ -25,6 +28,7 @@ import helpers::{
     KVal,
     KWidth,
     bit_binder_width,
+    empty_decl_order,
     field_pat_list_unpack,
     hex_integer,
     id_list_vec,
@@ -508,8 +512,8 @@ pub partial fn vals_eq(a: KVal, b: KVal) -> Bool {
         (KVal::Ctor(e1, v1, a1), KVal::Ctor(e2, v2, a2)) => e1 == e2 && v1 == v2 && val_lists_eq(a1, a2),
         (KVal::CtorStruct(e1, v1, f1), KVal::CtorStruct(e2, v2, f2)) => e1 == e2 && v1 == v2 && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2),
         (KVal::Struct(s1, f1), KVal::Struct(s2, f2)) => s1 == s2 && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2),
-        (KVal::Map(m1), KVal::Map(m2)) => val_lists_eq(List::map(ordered_entries(m1), |p| KVal::Tuple(p.0, p.1)), List::map(ordered_entries(m2), |p| KVal::Tuple(p.0, p.1))),
-        (KVal::Set(s1), KVal::Set(s2)) => val_lists_eq(List::map(ordered_entries(s1), |p| p.0), List::map(ordered_entries(s2), |p| p.0)),
+        (KVal::Map(m1), KVal::Map(m2)) => val_lists_eq(List::map(ordered_entries(empty_decl_order(), m1), |p| KVal::Tuple(p.0, p.1)), List::map(ordered_entries(empty_decl_order(), m2), |p| KVal::Tuple(p.0, p.1))),
+        (KVal::Set(s1), KVal::Set(s2)) => val_lists_eq(List::map(ordered_entries(empty_decl_order(), s1), |p| p.0), List::map(ordered_entries(empty_decl_order(), s2), |p| p.0)),
         (KVal::Step(m1, t1, s1, e1), KVal::Step(m2, t2, s2, e2)) => m1 == m2 && vals_eq(s1, s2) && same_field_count(t1, t2) && val_field_maps_eq(Map::entries(t1), t2) && vals_eq(e1, e2),
         (KVal::Closure(_, _, _), KVal::Closure(_, _, _)) => true,
         (KVal::NTuple(xs), y) => vals_eq(ntuple_pair(xs), y),
@@ -936,6 +940,7 @@ pub struct ObjTokSpec {
     name: Str,
     ty: Option<KType>,
     pat: Str,
+    compiled_re: Option<(Re, Bool)>,
     scope: Str,
     is_skip: Bool,
 }
@@ -944,6 +949,8 @@ pub enum CfgSym {
     Lit(Str),
     Tok(Str),
     Nt(Str),
+    SelfNt(Str),
+    NtCall(Str, List<KExpr>),
 }
 
 pub enum CfgAction {
@@ -964,12 +971,18 @@ pub struct CfgRule {
     action: CfgAction,
     prec: Int,
     assoc: Str,
+    binds: List<(Str, U64)>,
+    guard: List<KStmt>,
 }
 
 pub struct ObjGrammar {
     start_nt: Str,
     toks: List<ObjTokSpec>,
     rules: List<CfgRule>,
+    base_rules_by_nt: Map<Str, List<CfgRule>>,
+    lr_rules_by_nt: Map<Str, List<CfgRule>>,
+    helper_nts: Set<Str>,
+    nt_params: Map<Str, List<KParam>>,
     tok_prec: Map<Str, (Int, Str)>,
     lits: Set<Str>,
     highlight_lits: Set<Str>,
@@ -1027,15 +1040,39 @@ pub fn expand_token_decls(ts: List<KTokenDecl>, groups: Map<Str, List<ObjTokSpec
     }
 }
 
+fn compile_obj_tok_re(pat: Str) -> Option<(Re, Bool)> {
+    match re_parse(pat) {
+        Option::Some(r) => Option::Some((r, re_has_word_boundary(r))),
+        Option::None => Option::None,
+    }
+}
+
 pub fn token_decl_to_obj(td: KTokenDecl) -> ObjTokSpec {
     match td {
-        KTokenDecl::Spread(g) => new ObjTokSpec { name: g, pat: "", scope: "token", is_skip: false, ty: Option::None },
+        KTokenDecl::Spread(g) => new ObjTokSpec {
+            name: g,
+            pat: "",
+            compiled_re: Option::None,
+            scope: "token",
+            is_skip: false,
+            ty: Option::None,
+        },
         KTokenDecl::Token(attrs, name, ty, raw_pat) => {
             let pat = Str::unescape_lit(raw_pat);
-            let skip = attr_is_skip(attrs);
+            let skip = attr_is_skip(attrs) || match ty {
+                Option::None => true,
+                Option::Some(_) => false,
+            };
             let def = default_tok_scope(ty, pat, skip);
             let sc = attr_highlight_scope(attrs, def);
-            new ObjTokSpec { name: name, ty: ty, pat: pat, scope: sc, is_skip: skip }
+            new ObjTokSpec {
+                name: name,
+                ty: ty,
+                pat: pat,
+                compiled_re: compile_obj_tok_re(pat),
+                scope: sc,
+                is_skip: skip,
+            }
         },
     }
 }
@@ -1083,39 +1120,49 @@ partial fn extract_obj_grammar_block(
     ds: List<KGrammarItemDecl>,
     toks: List<ObjTokSpec>,
     raw_rls: List<(Str, List<KGrammarSym>, KGrammarRhs)>,
+    nt_params: Map<Str, List<KParam>>,
     pmap: Map<Str, (Int, Str)>,
-) -> (List<ObjTokSpec>, List<(Str, List<KGrammarSym>, KGrammarRhs)>, Map<Str, (Int, Str)>) {
+) -> (List<ObjTokSpec>, List<(Str, List<KGrammarSym>, KGrammarRhs)>, Map<Str, List<KParam>>, Map<Str, (Int, Str)>) {
     match ds {
-        [] => (toks, raw_rls, pmap),
+        [] => (toks, raw_rls, nt_params, pmap),
         [d, rest @ ..] => match d {
             KGrammarItemDecl::InlineToken(attrs, n, ty, pat) => {
                 let ts = token_decl_to_obj(KTokenDecl::Token(attrs, n, ty, pat));
-                extract_obj_grammar_block(cur_nt, rest, List::push(toks, ts), raw_rls, pmap)
+                extract_obj_grammar_block(cur_nt, rest, List::push(toks, ts), raw_rls, nt_params, pmap)
             },
             KGrammarItemDecl::Precedence(lvls) => {
                 let pm2 = build_prec_map(lvls, 1, pmap);
-                extract_obj_grammar_block(cur_nt, rest, toks, raw_rls, pm2)
+                extract_obj_grammar_block(cur_nt, rest, toks, raw_rls, nt_params, pm2)
             },
-            KGrammarItemDecl::Format(_) => extract_obj_grammar_block(cur_nt, rest, toks, raw_rls, pmap),
-            KGrammarItemDecl::RuleEmpty(rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, [], rhs)), pmap),
-            KGrammarItemDecl::RuleLead(s, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([s], more), rhs)), pmap),
+            KGrammarItemDecl::Format(_) => extract_obj_grammar_block(cur_nt, rest, toks, raw_rls, nt_params, pmap),
+            KGrammarItemDecl::RuleEmpty(rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, [], rhs)), nt_params, pmap),
+            KGrammarItemDecl::RuleLead(s, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([s], more), rhs)), nt_params, pmap),
             KGrammarItemDecl::IdentRule(id, tail) => match tail {
-                KGrammarIdentTail::TokCapRule(v, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TokCap(id, v)], more), rhs)), pmap),
-                KGrammarIdentTail::TokVariantRule(v, vs, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TokVariant(id, v, vs)], more), rhs)), pmap),
-                KGrammarIdentTail::NonTermRule(more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::NonTerm(id)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedOneRule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedOne(id, nt)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedOptRule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedOpt(id, nt)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedMany0Rule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedMany0(id, nt)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedMany1Rule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedMany1(id, nt)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedSep0Rule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep0(id, nt, sep)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedSep1Rule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep1(id, nt, sep)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedSep0TrailingRule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep0Trailing(id, nt, sep)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedSep1TrailingRule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep1Trailing(id, nt, sep)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedCallRule(nt, args, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedCall(id, nt, args)], more), rhs)), pmap),
-                KGrammarIdentTail::ByteReadRule(b, prim, args, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::ByteRead(id, b, prim, args)], more), rhs)), pmap),
-                KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) | KGrammarIdentTail::ParamNonTermBlock(_, _, sub) => {
-                    let (t2, r2, p2) = extract_obj_grammar_block(id, sub, toks, raw_rls, pmap);
-                    extract_obj_grammar_block(cur_nt, rest, t2, r2, p2)
+                KGrammarIdentTail::TokCapRule(v, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TokCap(id, v)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TokVariantRule(v, vs, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TokVariant(id, v, vs)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::NonTermRule(more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::NonTerm(id)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedOneRule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedOne(id, nt)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedOptRule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedOpt(id, nt)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedMany0Rule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedMany0(id, nt)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedMany1Rule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedMany1(id, nt)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedSep0Rule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep0(id, nt, sep)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedSep1Rule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep1(id, nt, sep)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedSep0TrailingRule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep0Trailing(id, nt, sep)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedSep1TrailingRule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep1Trailing(id, nt, sep)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::TypedCallRule(nt, args, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedCall(id, nt, args)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::ByteReadRule(b, prim, args, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::ByteRead(id, b, prim, args)], more), rhs)), nt_params, pmap),
+                KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) => {
+                    let (t2, r2, np2, p2) = extract_obj_grammar_block(id, sub, toks, raw_rls, nt_params, pmap);
+                    extract_obj_grammar_block(cur_nt, rest, t2, r2, np2, p2)
+                },
+                KGrammarIdentTail::ParamNonTermBlock(ps, _, sub) => {
+                    let np1 = if List::len(ps) > 0 {
+                        Map::insert(nt_params, id, ps)
+                    } else {
+                        nt_params
+                    };
+                    let (t2, r2, np2, p2) = extract_obj_grammar_block(id, sub, toks, raw_rls, np1, pmap);
+                    extract_obj_grammar_block(cur_nt, rest, t2, r2, np2, p2)
                 },
             },
         },
@@ -1131,6 +1178,17 @@ fn find_bound_pos(binds: List<(Str, U64)>, name: Str) -> U64 {
             find_bound_pos(rest, name)
         },
     }
+}
+
+fn extract_rhs_guard(rhs: KGrammarRhs) -> List<KStmt> {
+    match rhs {
+        KGrammarRhs::Guarded(inner, stmts) => List::concat(stmts, extract_rhs_guard(inner)),
+        _ => [],
+    }
+}
+
+fn mk_helper_rule(lhs: Str, rhs: List<CfgSym>, action: CfgAction) -> CfgRule {
+    new CfgRule { lhs: lhs, rhs: rhs, action: action, prec: 0, assoc: "", binds: [], guard: [] }
 }
 
 fn resolve_rhs_action(rhs: KGrammarRhs, binds: List<(Str, U64)>) -> CfgAction {
@@ -1217,7 +1275,7 @@ fn lower_rule_syms(
                 rest,
                 pos + 1,
                 tok_names,
-                List::push(out_syms, CfgSym::Nt(cur_nt)),
+                List::push(out_syms, CfgSym::SelfNt(cur_nt)),
                 List::push(binds, (v, pos)),
                 seen_helpers,
                 helpers,
@@ -1242,8 +1300,8 @@ fn lower_rule_syms(
                 let hname = nt ++ "#opt";
                 let item_sym = ref_cfg_sym(nt, tok_names);
                 let hrules = [
-                    new CfgRule { lhs: hname, rhs: [], action: CfgAction::OptNone, prec: 0, assoc: "" },
-                    new CfgRule { lhs: hname, rhs: [item_sym], action: CfgAction::OptSome, prec: 0, assoc: "" },
+                    mk_helper_rule(hname, [item_sym], CfgAction::OptSome),
+                    mk_helper_rule(hname, [], CfgAction::OptNone),
                 ];
                 let (sh2, h2) = ensure_helper_rules(hname, hrules, seen_helpers, helpers);
                 lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(hname)), List::push(binds, (v, pos)), sh2, h2, lits, hl_lits, lit_list)
@@ -1252,8 +1310,8 @@ fn lower_rule_syms(
                 let hname = nt ++ "#many0";
                 let item_sym = ref_cfg_sym(nt, tok_names);
                 let hrules = [
-                    new CfgRule { lhs: hname, rhs: [], action: CfgAction::ListNil, prec: 0, assoc: "" },
-                    new CfgRule { lhs: hname, rhs: [CfgSym::Nt(hname), item_sym], action: CfgAction::ListSnoc, prec: 0, assoc: "" },
+                    mk_helper_rule(hname, [], CfgAction::ListNil),
+                    mk_helper_rule(hname, [CfgSym::Nt(hname), item_sym], CfgAction::ListSnoc),
                 ];
                 let (sh2, h2) = ensure_helper_rules(hname, hrules, seen_helpers, helpers);
                 lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(hname)), List::push(binds, (v, pos)), sh2, h2, lits, hl_lits, lit_list)
@@ -1262,8 +1320,8 @@ fn lower_rule_syms(
                 let hname = nt ++ "#many1";
                 let item_sym = ref_cfg_sym(nt, tok_names);
                 let hrules = [
-                    new CfgRule { lhs: hname, rhs: [item_sym], action: CfgAction::ListSingle, prec: 0, assoc: "" },
-                    new CfgRule { lhs: hname, rhs: [CfgSym::Nt(hname), item_sym], action: CfgAction::ListSnoc, prec: 0, assoc: "" },
+                    mk_helper_rule(hname, [item_sym], CfgAction::ListSingle),
+                    mk_helper_rule(hname, [CfgSym::Nt(hname), item_sym], CfgAction::ListSnoc),
                 ];
                 let (sh2, h2) = ensure_helper_rules(hname, hrules, seen_helpers, helpers);
                 lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(hname)), List::push(binds, (v, pos)), sh2, h2, lits, hl_lits, lit_list)
@@ -1274,12 +1332,12 @@ fn lower_rule_syms(
                 let h0 = nt ++ "#sep0#" ++ sep;
                 let item_sym = ref_cfg_sym(nt, tok_names);
                 let r1 = [
-                    new CfgRule { lhs: h1, rhs: [item_sym], action: CfgAction::ListSingle, prec: 0, assoc: "" },
-                    new CfgRule { lhs: h1, rhs: [CfgSym::Nt(h1), CfgSym::Lit(sep), item_sym], action: CfgAction::ListSnocSep, prec: 0, assoc: "" },
+                    mk_helper_rule(h1, [item_sym], CfgAction::ListSingle),
+                    mk_helper_rule(h1, [CfgSym::Nt(h1), CfgSym::Lit(sep), item_sym], CfgAction::ListSnocSep),
                 ];
                 let r0 = [
-                    new CfgRule { lhs: h0, rhs: [], action: CfgAction::ListNil, prec: 0, assoc: "" },
-                    new CfgRule { lhs: h0, rhs: [CfgSym::Nt(h1)], action: CfgAction::Pass(0), prec: 0, assoc: "" },
+                    mk_helper_rule(h0, [CfgSym::Nt(h1)], CfgAction::Pass(0)),
+                    mk_helper_rule(h0, [], CfgAction::ListNil),
                 ];
                 let (sh1, hm1) = ensure_helper_rules(h1, r1, seen_helpers, helpers);
                 let (sh2, hm2) = ensure_helper_rules(h0, r0, sh1, hm1);
@@ -1292,8 +1350,8 @@ fn lower_rule_syms(
                 let h1 = nt ++ "#sep1#" ++ sep;
                 let item_sym = ref_cfg_sym(nt, tok_names);
                 let r1 = [
-                    new CfgRule { lhs: h1, rhs: [item_sym], action: CfgAction::ListSingle, prec: 0, assoc: "" },
-                    new CfgRule { lhs: h1, rhs: [CfgSym::Nt(h1), CfgSym::Lit(sep), item_sym], action: CfgAction::ListSnocSep, prec: 0, assoc: "" },
+                    mk_helper_rule(h1, [item_sym], CfgAction::ListSingle),
+                    mk_helper_rule(h1, [CfgSym::Nt(h1), CfgSym::Lit(sep), item_sym], CfgAction::ListSnocSep),
                 ];
                 let (sh2, hm2) = ensure_helper_rules(h1, r1, seen_helpers, helpers);
                 let (lits2, ll2) = add_lit(sep, lits, lit_list);
@@ -1309,16 +1367,16 @@ fn lower_rule_syms(
                 let h0t = nt ++ "#sep0t#" ++ sep;
                 let item_sym = ref_cfg_sym(nt, tok_names);
                 let r1 = [
-                    new CfgRule { lhs: h1, rhs: [item_sym], action: CfgAction::ListSingle, prec: 0, assoc: "" },
-                    new CfgRule { lhs: h1, rhs: [CfgSym::Nt(h1), CfgSym::Lit(sep), item_sym], action: CfgAction::ListSnocSep, prec: 0, assoc: "" },
+                    mk_helper_rule(h1, [item_sym], CfgAction::ListSingle),
+                    mk_helper_rule(h1, [CfgSym::Nt(h1), CfgSym::Lit(sep), item_sym], CfgAction::ListSnocSep),
                 ];
                 let r1t = [
-                    new CfgRule { lhs: h1t, rhs: [CfgSym::Nt(h1)], action: CfgAction::Pass(0), prec: 0, assoc: "" },
-                    new CfgRule { lhs: h1t, rhs: [CfgSym::Nt(h1), CfgSym::Lit(sep)], action: CfgAction::Pass(0), prec: 0, assoc: "" },
+                    mk_helper_rule(h1t, [CfgSym::Nt(h1), CfgSym::Lit(sep)], CfgAction::Pass(0)),
+                    mk_helper_rule(h1t, [CfgSym::Nt(h1)], CfgAction::Pass(0)),
                 ];
                 let r0t = [
-                    new CfgRule { lhs: h0t, rhs: [], action: CfgAction::ListNil, prec: 0, assoc: "" },
-                    new CfgRule { lhs: h0t, rhs: [CfgSym::Nt(h1t)], action: CfgAction::Pass(0), prec: 0, assoc: "" },
+                    mk_helper_rule(h0t, [CfgSym::Nt(h1t)], CfgAction::Pass(0)),
+                    mk_helper_rule(h0t, [], CfgAction::ListNil),
                 ];
                 let is_sep0 = match s {
                     KGrammarSym::TypedSep0Trailing(_, _, _) => true,
@@ -1340,19 +1398,28 @@ fn lower_rule_syms(
                 let hl_lits2 = Set::insert(hl_lits, sep);
                 lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(top)), List::push(binds, (v, pos)), sh3, hm3, lits2, hl_lits2, ll2)
             },
-            KGrammarSym::TypedCall(v, nt, _) => lower_rule_syms(
-                cur_nt,
-                rest,
-                pos + 1,
-                tok_names,
-                List::push(out_syms, ref_cfg_sym(nt, tok_names)),
-                List::push(binds, (v, pos)),
-                seen_helpers,
-                helpers,
-                lits,
-                hl_lits,
-                lit_list,
-            ),
+            KGrammarSym::TypedCall(v, nt, args) => {
+                let sym = if Set::contains(tok_names, nt) {
+                    CfgSym::Tok(nt)
+                } else if List::len(args) == 0 {
+                    CfgSym::Nt(nt)
+                } else {
+                    CfgSym::NtCall(nt, args)
+                };
+                lower_rule_syms(
+                    cur_nt,
+                    rest,
+                    pos + 1,
+                    tok_names,
+                    List::push(out_syms, sym),
+                    List::push(binds, (v, pos)),
+                    seen_helpers,
+                    helpers,
+                    lits,
+                    hl_lits,
+                    lit_list,
+                )
+            },
             KGrammarSym::TokVariant(_, _, _) | KGrammarSym::ByteRead(_, _, _, _) => lower_rule_syms(
                 cur_nt,
                 rest,
@@ -1404,16 +1471,43 @@ fn lower_all_obj_rules(
     lits: Set<Str>,
     hl_lits: Set<Str>,
     lit_list: List<Str>,
-) -> (List<CfgRule>, Map<Str, (Int, Str)>, Set<Str>, Set<Str>, List<Str>) {
+) -> (List<CfgRule>, Set<Str>, Map<Str, (Int, Str)>, Set<Str>, Set<Str>, List<Str>) {
     match raw {
-        [] => (List::concat(rules, helpers), tok_prec, lits, hl_lits, lit_list),
+        [] => (List::concat(rules, helpers), seen_helpers, tok_prec, lits, hl_lits, lit_list),
         [(lhs, syms, rhs), rest @ ..] => {
             let (lvl, assoc) = rhs_prec_key(rhs, pmap);
             let (cfg_rhs, binds, sh2, h2, lits2, hl2, ll2) = lower_rule_syms(lhs, syms, 0, tok_names, [], [], seen_helpers, helpers, lits, hl_lits, lit_list);
             let act = resolve_rhs_action(rhs, binds);
+            let guard = extract_rhs_guard(rhs);
             let tp2 = record_infix_tok_prec(cfg_rhs, 0, lvl, assoc, tok_prec);
-            let cfg_rule = new CfgRule { lhs: lhs, rhs: cfg_rhs, action: act, prec: lvl, assoc: assoc };
+            let cfg_rule = new CfgRule { lhs: lhs, rhs: cfg_rhs, action: act, prec: lvl, assoc: assoc, binds: binds, guard: guard };
             lower_all_obj_rules(rest, pmap, tok_names, List::push(rules, cfg_rule), sh2, h2, tp2, lits2, hl2, ll2)
+        },
+    }
+}
+
+fn cfg_rule_is_left_rec(r: CfgRule, nt_params: Map<Str, List<KParam>>) -> Bool {
+    match r.rhs {
+        [CfgSym::SelfNt(first), ..] => first == r.lhs,
+        [CfgSym::Nt(first), ..] => first == r.lhs && List::len(Map::get_or(nt_params, r.lhs, [])) == 0,
+        _ => false,
+    }
+}
+
+fn partition_obj_rules(
+    rules: List<CfgRule>,
+    nt_params: Map<Str, List<KParam>>,
+    base_map: Map<Str, List<CfgRule>>,
+    lr_map: Map<Str, List<CfgRule>>,
+) -> (Map<Str, List<CfgRule>>, Map<Str, List<CfgRule>>) {
+    match rules {
+        [] => (base_map, lr_map),
+        [r, rest @ ..] => if cfg_rule_is_left_rec(r, nt_params) {
+            let cur = Map::get_or(lr_map, r.lhs, []);
+            partition_obj_rules(rest, nt_params, base_map, Map::insert(lr_map, r.lhs, List::push(cur, r)))
+        } else {
+            let cur = Map::get_or(base_map, r.lhs, []);
+            partition_obj_rules(rest, nt_params, Map::insert(base_map, r.lhs, List::push(cur, r)), lr_map)
         },
     }
 }
@@ -1421,11 +1515,24 @@ fn lower_all_obj_rules(
 pub fn seal_obj_grammar(g_src: Str, g_ast: Str, ds: List<KGrammarItemDecl>, tok_groups: Map<Str, List<ObjTokSpec>>) -> ObjGrammar {
     let init_toks = Map::get_or(tok_groups, g_src, []);
     let start_nt = first_nonterm_block_name(ds, g_ast);
-    let (toks, raw_rls, pmap) = extract_obj_grammar_block(start_nt, ds, init_toks, [], Map::empty());
+    let (toks, raw_rls, nt_params, pmap) = extract_obj_grammar_block(start_nt, ds, init_toks, [], Map::empty(), Map::empty());
     let tok_names = collect_tok_name_set(toks, Set::empty());
-    let aug = new CfgRule { lhs: "#START", rhs: [CfgSym::Nt(start_nt)], action: CfgAction::Pass(0), prec: 0, assoc: "" };
-    let (rules, tok_prec, lits, hl_lits, lit_list) = lower_all_obj_rules(raw_rls, pmap, tok_names, [aug], Set::empty(), [], Map::empty(), Set::empty(), Set::empty(), []);
-    new ObjGrammar { start_nt: start_nt, toks: toks, rules: rules, tok_prec: tok_prec, lits: lits, highlight_lits: hl_lits, lit_list: lit_list }
+    let aug = mk_helper_rule("#START", [CfgSym::Nt(start_nt)], CfgAction::Pass(0));
+    let (rules, helper_nts, tok_prec, lits, hl_lits, lit_list) = lower_all_obj_rules(raw_rls, pmap, tok_names, [aug], Set::empty(), [], Map::empty(), Set::empty(), Set::empty(), []);
+    let (base_rules_by_nt, lr_rules_by_nt) = partition_obj_rules(rules, nt_params, Map::empty(), Map::empty());
+    new ObjGrammar {
+        start_nt: start_nt,
+        toks: toks,
+        rules: rules,
+        base_rules_by_nt: base_rules_by_nt,
+        lr_rules_by_nt: lr_rules_by_nt,
+        helper_nts: helper_nts,
+        nt_params: nt_params,
+        tok_prec: tok_prec,
+        lits: lits,
+        highlight_lits: hl_lits,
+        lit_list: lit_list,
+    }
 }
 
 fn is_ascii_digit_b(b: U8) -> Bool {
@@ -1550,8 +1657,8 @@ fn fit_obj_tok_int(ty: KType, n: Int) -> Option<KVal> {
 // stack-based parser supporting literals, escapes, character classes, groups `(?:...)`,
 // alternation, concatenation, and bounded quantifiers (`*`, `+`, `?`, `{n,m}`).
 
-// Exact Antimirov partial-derivative regex matcher (`\w`/`\d`/`\s`/`\b`/`\B` use ASCII
-// word/digit/whitespace classes; literals, `.`, and negated classes handle full UTF-8 scalars).
+// Exact Antimirov partial-derivative regex matcher (`\w`/`\d`/`\b`/`\B` use ASCII
+// word/digit classes; `\s`/`\S` use Unicode `White_Space`; literals, `.`, and negated classes handle full UTF-8 scalars).
 // TODO(cross-project-imports): Replace this inline portable token-regex engine with
 // `import kayo_regex::{re_parse, re_matches_exact, re_is_valid_token_regex};` once
 // cross-project `kayo.toml` imports land (see `semantics/kayo-regex/README.md`).
@@ -2894,9 +3001,99 @@ partial fn re_step_drive(has_wb: Bool, s: Str, len: U64, st: ReStepState, steps:
     }
 }
 
-pub fn re_matches_exact(pat: Str, tok: Str) -> Bool {
-    match re_parse(pat) {
-        Option::Some(r) => {
+struct RePrefixState {
+    rs: List<Re>,
+    prev_non_ascii: Bool,
+    prev_w: Bool,
+    idx: U64,
+    best_end: U64,
+}
+
+enum RePrefixRes {
+    More(RePrefixState),
+    Done(U64),
+}
+
+fn re_prefix_step_one(has_wb: Bool, s: Str, start: U64, len: U64, st: RePrefixState) -> RePrefixRes {
+    match st.rs {
+        [] => RePrefixRes::Done(st.best_end),
+        _ => {
+            let best1 = if st.idx > start && re_any_nullable_at(st.rs, false, true, st.prev_non_ascii, false, st.prev_w, false) {
+                st.idx
+            } else {
+                st.best_end
+            };
+            if st.idx >= len {
+                RePrefixRes::Done(best1)
+            } else {
+                match Str::byte_at(s, st.idx) {
+                    Option::Some(b) => if has_wb && b >= 128 {
+                        RePrefixRes::Done(best1)
+                    } else {
+                        let rs2 = re_deriv_set(st.rs, st.idx == start, st.prev_non_ascii, st.prev_w, b, []);
+                        match rs2 {
+                            [] => RePrefixRes::Done(best1),
+                            _ => RePrefixRes::More(new RePrefixState {
+                                rs: rs2,
+                                prev_non_ascii: b >= 128,
+                                prev_w: re_is_word_byte(b),
+                                idx: st.idx + 1,
+                                best_end: best1,
+                            }),
+                        }
+                    },
+                    Option::None => RePrefixRes::Done(best1),
+                }
+            }
+        },
+    }
+}
+
+partial fn re_prefix_drive(has_wb: Bool, s: Str, start: U64, len: U64, st: RePrefixState, steps: U64) -> RePrefixRes {
+    if steps <= 1 {
+        re_prefix_step_one(has_wb, s, start, len, st)
+    } else {
+        let half = steps / 2;
+        match re_prefix_drive(has_wb, s, start, len, st, half) {
+            RePrefixRes::More(st2) => re_prefix_drive(has_wb, s, start, len, st2, steps - half),
+            RePrefixRes::Done(res) => RePrefixRes::Done(res),
+        }
+    }
+}
+
+fn re_longest_prefix_at(compiled: Option<(Re, Bool)>, s: Str, start: U64, len: U64) -> U64 {
+    match compiled {
+        Option::Some((r, has_wb)) => {
+            let init = new RePrefixState {
+                rs: [r],
+                prev_non_ascii: false,
+                prev_w: false,
+                idx: start,
+                best_end: start,
+            };
+            let end_pos = match re_prefix_step_one(has_wb, s, start, len, init) {
+                RePrefixRes::Done(e) => e,
+                RePrefixRes::More(st1) => match re_prefix_step_one(has_wb, s, start, len, st1) {
+                    RePrefixRes::Done(e) => e,
+                    RePrefixRes::More(st2) => match re_prefix_drive(has_wb, s, start, len, st2, len - start) {
+                        RePrefixRes::Done(e) => e,
+                        RePrefixRes::More(st3) => st3.best_end,
+                    },
+                },
+            };
+            if end_pos > start {
+                end_pos - start
+            } else {
+                0
+            }
+        },
+        Option::None => 0,
+    }
+}
+
+fn re_matches_compiled(compiled: Option<(Re, Bool)>, tok: Str) -> Bool {
+    match compiled {
+        Option::Some((r, has_wb)) => {
             let len = Str::len(tok);
             let init = new ReStepState {
                 rs: [r],
@@ -2904,7 +3101,7 @@ pub fn re_matches_exact(pat: Str, tok: Str) -> Bool {
                 prev_w: false,
                 idx: 0,
             };
-            match re_step_drive(re_has_word_boundary(r), tok, len, init, len + 1) {
+            match re_step_drive(has_wb, tok, len, init, len + 1) {
                 ReStepRes::Done(b) => b,
                 ReStepRes::More(_) => false,
             }
@@ -2913,8 +3110,12 @@ pub fn re_matches_exact(pat: Str, tok: Str) -> Bool {
     }
 }
 
+pub fn re_matches_exact(pat: Str, tok: Str) -> Bool {
+    re_matches_compiled(compile_obj_tok_re(pat), tok)
+}
+
 fn match_obj_tok_spec(spec: ObjTokSpec, _g: ObjGrammar, tok: Str) -> Option<KVal> {
-    if Str::len(tok) == 0 || !re_matches_exact(spec.pat, tok) {
+    if Str::len(tok) == 0 || !re_matches_compiled(spec.compiled_re, tok) {
         Option::None
     } else {
         match spec.ty {
@@ -2940,14 +3141,14 @@ fn cfg_sym_key(sym: CfgSym) -> Str {
     match sym {
         CfgSym::Lit(l) => "L:" ++ l,
         CfgSym::Tok(t) => "T:" ++ t,
-        CfgSym::Nt(n) => "N:" ++ n,
+        CfgSym::Nt(n) | CfgSym::SelfNt(n) | CfgSym::NtCall(n, _) => "N:" ++ n,
     }
 }
 
 fn all_syms_nullable(syms: List<CfgSym>, nullable: Set<Str>) -> Bool {
     match syms {
         [] => true,
-        [CfgSym::Nt(n), rest @ ..] => Set::contains(nullable, n) && all_syms_nullable(rest, nullable),
+        [CfgSym::Nt(n) | CfgSym::SelfNt(n) | CfgSym::NtCall(n, _), rest @ ..] => Set::contains(nullable, n) && all_syms_nullable(rest, nullable),
         _ => false,
     }
 }
@@ -2983,7 +3184,7 @@ fn first_of_prefix_terms(syms: List<CfgSym>, nullable: Set<Str>, firsts: Map<Str
         [] => acc,
         [CfgSym::Lit(l), ..] => List::push(acc, "L:" ++ l),
         [CfgSym::Tok(t), ..] => List::push(acc, "T:" ++ t),
-        [CfgSym::Nt(n), rest @ ..] => {
+        [CfgSym::Nt(n) | CfgSym::SelfNt(n) | CfgSym::NtCall(n, _), rest @ ..] => {
             let acc2 = List::concat(acc, Map::get_or(firsts, n, []));
             if Set::contains(nullable, n) {
                 first_of_prefix_terms(rest, nullable, firsts, acc2)
@@ -3010,7 +3211,7 @@ partial fn compute_nullable_and_first(rules: List<CfgRule>, rounds: U64, nullabl
 fn compute_follow_rule(lhs: Str, rhs: List<CfgSym>, nullable: Set<Str>, firsts: Map<Str, List<Str>>, follows: Map<Str, List<Str>>) -> Map<Str, List<Str>> {
     match rhs {
         [] => follows,
-        [CfgSym::Nt(b), rest @ ..] => {
+        [CfgSym::Nt(b) | CfgSym::SelfNt(b) | CfgSym::NtCall(b, _), rest @ ..] => {
             let first_rest = first_of_prefix_terms(rest, nullable, firsts, []);
             let inherited = if all_syms_nullable(rest, nullable) {
                 Map::get_or(follows, lhs, [])
@@ -3070,7 +3271,7 @@ partial fn lr0_closure_loop(queue: List<(U64, U64)>, seen: Set<(U64, U64)>, item
                 Option::None => Option::None,
             };
             match next_sym {
-                Option::Some(CfgSym::Nt(b)) => {
+                Option::Some(CfgSym::Nt(b) | CfgSym::SelfNt(b) | CfgSym::NtCall(b, _)) => {
                     let (seen2, queue2) = add_lr0_items_for_nt(rules, 0, b, seen, rest);
                     lr0_closure_loop(queue2, seen2, items2, rules, fuel - 1)
                 },
@@ -3243,7 +3444,7 @@ partial fn build_lr1_states_loop(
                             Option::None => (List::push(sts, (next_set, next_items)), List::len(sts)),
                         };
                         match sym {
-                            CfgSym::Nt(nt) => (sts2, a_map, Map::insert(g_map, (cursor, nt), next_idx), ""),
+                            CfgSym::Nt(nt) | CfgSym::SelfNt(nt) | CfgSym::NtCall(nt, _) => (sts2, a_map, Map::insert(g_map, (cursor, nt), next_idx), ""),
                             _ => (sts2, insert_lr_action(a_map, cursor, sk, LrAction::Shift(next_idx), rules, tok_prec), g_map, ""),
                         }
                     },
@@ -3311,7 +3512,26 @@ fn classify_lr_lookahead(g: ObjGrammar, st: U64, act: Map<(U64, Str), LrAction>,
     }
 }
 
-fn apply_cfg_action(act: CfgAction, popped: List<KVal>) -> Option<KVal> {
+pub fn obj_grammar_has_guards(g: ObjGrammar) -> Bool {
+    List::len(Map::entries(g.nt_params)) > 0 || List::fold(g.rules, false, |acc, r| acc || List::len(r.guard) > 0)
+}
+
+pub fn match_obj_tok_by_name(g: ObjGrammar, tname: Str, tok: Str) -> Option<KVal> {
+    match_obj_tok_by_name_loop(g.toks, g, tname, tok)
+}
+
+fn match_obj_tok_by_name_loop(ts: List<ObjTokSpec>, g: ObjGrammar, tname: Str, tok: Str) -> Option<KVal> {
+    match ts {
+        [] => Option::None,
+        [spec, rest @ ..] => if spec.name == tname && !spec.is_skip {
+            match_obj_tok_spec(spec, g, tok)
+        } else {
+            match_obj_tok_by_name_loop(rest, g, tname, tok)
+        },
+    }
+}
+
+pub fn apply_cfg_action(act: CfgAction, popped: List<KVal>) -> Option<KVal> {
     match act {
         CfgAction::Ctor(en, vn, idxs) => Option::Some(KVal::Ctor(en, vn, List::map(idxs, |i| List::get_or(popped, i, KVal::Unit)))),
         CfgAction::UnitCtor(en, vn) => Option::Some(KVal::Ctor(en, vn, [])),
@@ -3501,11 +3721,119 @@ fn utf8_char_step(b: U8) -> U64 {
     }
 }
 
+partial fn scan_ws_end(s: Str, idx: U64, len: U64) -> U64 {
+    if idx >= len {
+        idx
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::Some(b) => if is_ws_byte(b) {
+                scan_ws_end(s, idx + 1, len)
+            } else {
+                idx
+            },
+            Option::None => idx,
+        }
+    }
+}
+
+fn longest_skip_prefix(specs: List<ObjTokSpec>, s: Str, idx: U64, len: U64, best: U64) -> U64 {
+    match specs {
+        [] => best,
+        [spec, rest @ ..] => {
+            let m = re_longest_prefix_at(spec.compiled_re, s, idx, len);
+            let b2 = if m > best {
+                m
+            } else {
+                best
+            };
+            longest_skip_prefix(rest, s, idx, len, b2)
+        },
+    }
+}
+
+fn obj_lex_step(
+    s: Str,
+    idx: U64,
+    len: U64,
+    lits: List<Str>,
+    skip_specs: List<ObjTokSpec>,
+    line_comments: Bool,
+    block_comments: Bool,
+    acc: List<Str>,
+) -> Option<(U64, List<Str>)> {
+    if idx >= len {
+        Option::Some((idx, acc))
+    } else {
+        let skip_len = longest_skip_prefix(skip_specs, s, idx, len, 0);
+        if skip_len > 0 {
+            Option::Some((idx + skip_len, acc))
+        } else {
+            let b = Str::byte_at(s, idx)?;
+            if is_ws_byte(b) {
+                Option::Some((scan_ws_end(s, idx + 1, len), acc))
+            } else if line_comments && b == 47 && idx + 1 < len && Str::byte_at(s, idx + 1) == Option::Some(47) {
+                Option::Some((scan_line_comment_end(s, idx + 2, len), acc))
+            } else if block_comments && b == 47 && idx + 1 < len && Str::byte_at(s, idx + 1) == Option::Some(42) {
+                Option::Some((scan_block_comment_end(s, idx + 2, len), acc))
+            } else if b == 34 {
+                let end = scan_str_lit_end(s, idx + 1, len);
+                Option::Some((end, List::push(acc, Str::slice(s, idx, end))))
+            } else if b == 48 && idx + 1 < len && (Str::byte_at(s, idx + 1) == Option::Some(120) || Str::byte_at(s, idx + 1) == Option::Some(88)) {
+                let end = scan_hex_end(s, idx + 2, len);
+                Option::Some((end, List::push(acc, Str::slice(s, idx, end))))
+            } else if is_ascii_digit_b(b) {
+                let end = scan_digits_end(s, idx + 1, len);
+                Option::Some((end, List::push(acc, Str::slice(s, idx, end))))
+            } else if is_ascii_alpha_b(b) {
+                let ident_end = scan_ident_end(s, idx + 1, len);
+                let lit_ml = longest_lit_match(s, idx, len, lits, 0);
+                let end = if idx + lit_ml > ident_end {
+                    idx + lit_ml
+                } else {
+                    ident_end
+                };
+                Option::Some((end, List::push(acc, Str::slice(s, idx, end))))
+            } else {
+                let ml = longest_lit_match(s, idx, len, lits, 0);
+                if ml > 0 {
+                    Option::Some((idx + ml, List::push(acc, Str::slice(s, idx, idx + ml))))
+                } else if (b == 45 || b == 43) && idx + 1 < len {
+                    let nb = Str::byte_at(s, idx + 1)?;
+                    if nb == 48 && idx + 2 < len && (Str::byte_at(s, idx + 2) == Option::Some(120) || Str::byte_at(s, idx + 2) == Option::Some(88)) {
+                        let end = scan_hex_end(s, idx + 3, len);
+                        Option::Some((end, List::push(acc, Str::slice(s, idx, end))))
+                    } else if is_ascii_digit_b(nb) {
+                        let end = scan_digits_end(s, idx + 2, len);
+                        Option::Some((end, List::push(acc, Str::slice(s, idx, end))))
+                    } else {
+                        let step = utf8_char_step(b);
+                        let end = if idx + step <= len {
+                            idx + step
+                        } else {
+                            len
+                        };
+                        Option::Some((end, List::push(acc, Str::slice(s, idx, end))))
+                    }
+                } else {
+                    let step = utf8_char_step(b);
+                    let end = if idx + step <= len {
+                        idx + step
+                    } else {
+                        len
+                    };
+                    Option::Some((end, List::push(acc, Str::slice(s, idx, end))))
+                }
+            }
+        }
+    }
+}
+
 partial fn obj_lex_loop(
     s: Str,
     idx: U64,
     len: U64,
     lits: List<Str>,
+    skip_specs: List<ObjTokSpec>,
     line_comments: Bool,
     block_comments: Bool,
     acc: List<Str>,
@@ -3516,145 +3844,15 @@ partial fn obj_lex_loop(
     } else if fuel == 0 {
         Option::None
     } else {
-        let b = Str::byte_at(s, idx)?;
-        if is_ws_byte(b) {
-            obj_lex_loop(s, idx + 1, len, lits, line_comments, block_comments, acc, fuel - 1)
-        } else if line_comments && b == 47 && idx + 1 < len && Str::byte_at(s, idx + 1) == Option::Some(47) {
-            let end = scan_line_comment_end(s, idx + 2, len);
-            obj_lex_loop(s, end, len, lits, line_comments, block_comments, acc, fuel - 1)
-        } else if block_comments && b == 47 && idx + 1 < len && Str::byte_at(s, idx + 1) == Option::Some(42) {
-            let end = scan_block_comment_end(s, idx + 2, len);
-            obj_lex_loop(s, end, len, lits, line_comments, block_comments, acc, fuel - 1)
-        } else if b == 34 {
-            let end = scan_str_lit_end(s, idx + 1, len);
-            obj_lex_loop(
-                s,
-                end,
-                len,
-                lits,
-                line_comments,
-                block_comments,
-                List::push(acc, Str::slice(s, idx, end)),
-                fuel - 1,
-            )
-        } else if b == 48 && idx + 1 < len && (Str::byte_at(s, idx + 1) == Option::Some(120) || Str::byte_at(s, idx + 1) == Option::Some(88)) {
-            let end = scan_hex_end(s, idx + 2, len);
-            obj_lex_loop(
-                s,
-                end,
-                len,
-                lits,
-                line_comments,
-                block_comments,
-                List::push(acc, Str::slice(s, idx, end)),
-                fuel - 1,
-            )
-        } else if is_ascii_digit_b(b) {
-            let end = scan_digits_end(s, idx + 1, len);
-            obj_lex_loop(
-                s,
-                end,
-                len,
-                lits,
-                line_comments,
-                block_comments,
-                List::push(acc, Str::slice(s, idx, end)),
-                fuel - 1,
-            )
-        } else if is_ascii_alpha_b(b) {
-            let ident_end = scan_ident_end(s, idx + 1, len);
-            let lit_ml = longest_lit_match(s, idx, len, lits, 0);
-            let end = if idx + lit_ml > ident_end {
-                idx + lit_ml
-            } else {
-                ident_end
-            };
-            obj_lex_loop(
-                s,
-                end,
-                len,
-                lits,
-                line_comments,
-                block_comments,
-                List::push(acc, Str::slice(s, idx, end)),
-                fuel - 1,
-            )
-        } else {
-            let ml = longest_lit_match(s, idx, len, lits, 0);
-            if ml > 0 {
-                obj_lex_loop(
-                    s,
-                    idx + ml,
-                    len,
-                    lits,
-                    line_comments,
-                    block_comments,
-                    List::push(acc, Str::slice(s, idx, idx + ml)),
-                    fuel - 1,
-                )
-            } else if (b == 45 || b == 43) && idx + 1 < len {
-                let nb = Str::byte_at(s, idx + 1)?;
-                if nb == 48 && idx + 2 < len && (Str::byte_at(s, idx + 2) == Option::Some(120) || Str::byte_at(s, idx + 2) == Option::Some(88)) {
-                    let end = scan_hex_end(s, idx + 3, len);
-                    obj_lex_loop(
-                        s,
-                        end,
-                        len,
-                        lits,
-                        line_comments,
-                        block_comments,
-                        List::push(acc, Str::slice(s, idx, end)),
-                        fuel - 1,
-                    )
-                } else if is_ascii_digit_b(nb) {
-                    let end = scan_digits_end(s, idx + 2, len);
-                    obj_lex_loop(
-                        s,
-                        end,
-                        len,
-                        lits,
-                        line_comments,
-                        block_comments,
-                        List::push(acc, Str::slice(s, idx, end)),
-                        fuel - 1,
-                    )
-                } else {
-                    let step = utf8_char_step(b);
-                    let end = if idx + step <= len {
-                        idx + step
-                    } else {
-                        len
-                    };
-                    obj_lex_loop(
-                        s,
-                        end,
-                        len,
-                        lits,
-                        line_comments,
-                        block_comments,
-                        List::push(acc, Str::slice(s, idx, end)),
-                        fuel - 1,
-                    )
-                }
-            } else {
-                let step = utf8_char_step(b);
-                let end = if idx + step <= len {
-                    idx + step
-                } else {
-                    len
-                };
-                obj_lex_loop(
-                    s,
-                    end,
-                    len,
-                    lits,
-                    line_comments,
-                    block_comments,
-                    List::push(acc, Str::slice(s, idx, end)),
-                    fuel - 1,
-                )
-            }
-        }
+        let (i1, a1) = obj_lex_step(s, idx, len, lits, skip_specs, line_comments, block_comments, acc)?;
+        let (i2, a2) = obj_lex_step(s, i1, len, lits, skip_specs, line_comments, block_comments, a1)?;
+        let (i3, a3) = obj_lex_step(s, i2, len, lits, skip_specs, line_comments, block_comments, a2)?;
+        let (i4, a4) = obj_lex_step(s, i3, len, lits, skip_specs, line_comments, block_comments, a3)?;
+        let (i5, a5) = obj_lex_step(s, i4, len, lits, skip_specs, line_comments, block_comments, a4)?;
+        let (i6, a6) = obj_lex_step(s, i5, len, lits, skip_specs, line_comments, block_comments, a5)?;
+        let (i7, a7) = obj_lex_step(s, i6, len, lits, skip_specs, line_comments, block_comments, a6)?;
+        let (i8, a8) = obj_lex_step(s, i7, len, lits, skip_specs, line_comments, block_comments, a7)?;
+        obj_lex_loop(s, i8, len, lits, skip_specs, line_comments, block_comments, a8, fuel - 1)
     }
 }
 
@@ -3662,11 +3860,19 @@ pub fn obj_lex_str(g: ObjGrammar, s: Str) -> Option<List<Str>> {
     let len = Str::len(s);
     let line_comments = !Set::contains(g.lits, "//");
     let block_comments = !Set::contains(g.lits, "/*");
-    obj_lex_loop(s, 0, len, g.lit_list, line_comments, block_comments, [], len + 1)
+    obj_lex_loop(s, 0, len, g.lit_list, [], line_comments, block_comments, [], len + 1)
+}
+
+pub fn obj_lex_str_for_parse(g: ObjGrammar, s: Str) -> Option<List<Str>> {
+    let len = Str::len(s);
+    let line_comments = !Set::contains(g.lits, "//");
+    let block_comments = !Set::contains(g.lits, "/*");
+    let skip_specs = List::filter(g.toks, |t| t.is_skip);
+    obj_lex_loop(s, 0, len, g.lit_list, skip_specs, line_comments, block_comments, [], len + 1)
 }
 
 pub fn obj_parse_str(g: ObjGrammar, s: Str) -> Option<KVal> {
-    let toks = obj_lex_str(g, s)?;
+    let toks = obj_lex_str_for_parse(g, s)?;
     obj_parse_tokens(g, toks)
 }
 

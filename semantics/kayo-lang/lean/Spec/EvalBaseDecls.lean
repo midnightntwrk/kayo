@@ -25,35 +25,16 @@ inductive CfgSym where
   | Lit : String → CfgSym
   | Tok : String → CfgSym
   | Nt : String → CfgSym
+  | SelfNt : String → CfgSym
+  | NtCall : String → (List KExpr) → CfgSym
 structure CfgRule where
   lhs : String
   rhs : (List CfgSym)
   action : CfgAction
   prec : Int
   assoc : String
-structure ObjTokSpec where
-  name : String
-  ty : (Option KType)
-  pat : String
-  scope : String
-  is_skip : Bool
-structure ObjGrammar where
-  start_nt : String
-  toks : (List ObjTokSpec)
-  rules : (List CfgRule)
-  tok_prec : (KayoMap String (Int × String))
-  lits : (KayoSet String)
-  highlight_lits : (KayoSet String)
-  lit_list : (List String)
-inductive LrAction where
-  | Shift : UInt64 → LrAction
-  | Reduce : UInt64 → LrAction
-  | Accept : LrAction
-  | Conflict : LrAction
-structure LrTable where
-  rules : (List CfgRule)
-  action : (KayoMap (UInt64 × String) LrAction)
-  goto : (KayoMap (UInt64 × String) UInt64)
+  binds : (List (String × UInt64))
+  guard : (List KStmt)
 inductive Re where
   | Empty : Re
   | Eps : Re
@@ -72,6 +53,34 @@ inductive Re where
   | Star : Re → Re
   | Plus : Re → Re
   | Rep : Re → UInt64 → (Option UInt64) → Re
+structure ObjTokSpec where
+  name : String
+  ty : (Option KType)
+  pat : String
+  compiled_re : (Option (Re × Bool))
+  scope : String
+  is_skip : Bool
+structure ObjGrammar where
+  start_nt : String
+  toks : (List ObjTokSpec)
+  rules : (List CfgRule)
+  base_rules_by_nt : (KayoMap String (List CfgRule))
+  lr_rules_by_nt : (KayoMap String (List CfgRule))
+  helper_nts : (KayoSet String)
+  nt_params : (KayoMap String (List KParam))
+  tok_prec : (KayoMap String (Int × String))
+  lits : (KayoSet String)
+  highlight_lits : (KayoSet String)
+  lit_list : (List String)
+inductive LrAction where
+  | Shift : UInt64 → LrAction
+  | Reduce : UInt64 → LrAction
+  | Accept : LrAction
+  | Conflict : LrAction
+structure LrTable where
+  rules : (List CfgRule)
+  action : (KayoMap (UInt64 × String) LrAction)
+  goto : (KayoMap (UInt64 × String) UInt64)
 inductive ReBraceQuant where
   | NotQuant : ReBraceQuant
   | Valid : UInt64 → (Option UInt64) → UInt64 → ReBraceQuant
@@ -102,6 +111,15 @@ structure ReParseState where
 inductive ReParseStep where
   | More : ReParseState → ReParseStep
   | Done : (Option Re) → ReParseStep
+structure RePrefixState where
+  rs : (List Re)
+  prev_non_ascii : Bool
+  prev_w : Bool
+  idx : UInt64
+  best_end : UInt64
+inductive RePrefixRes where
+  | More : RePrefixState → RePrefixRes
+  | Done : UInt64 → RePrefixRes
 structure ReStepState where
   rs : (List Re)
   prev_non_ascii : Bool

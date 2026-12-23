@@ -47,8 +47,13 @@ pub struct GuestPoolConfig {
     /// Maximum number of concurrently pooled guest instances.
     pub max_instances: u32,
     /// Total linear-memory ceiling in bytes across the pool.
+    ///
+    /// Every live store of a dispatcher, including on-demand fallback stores and the stores of
+    /// linked providers called on its behalf, draws its linear memory from this one budget.
     pub max_memory_bytes: usize,
     /// Whether calls fall back to transient on-demand instantiation when the pool is full.
+    ///
+    /// Fallback calls remain bounded by the pool-wide `max_memory_bytes` budget.
     pub fallback_to_ondemand: bool,
     /// Deterministic fuel limit allocated per guest hook call.
     #[serde(default = "default_fuel_per_call")]
@@ -117,7 +122,10 @@ impl GuestPoolConfig {
         }
     }
 
-    /// Returns the per-instance linear-memory ceiling in bytes derived from `max_memory_bytes`.
+    /// Returns the per-call linear-memory ceiling in bytes derived from `max_memory_bytes`.
+    ///
+    /// The ceiling bounds the sum of every linear memory that one call allocates, across every
+    /// memory of its store and the stores of linked providers it calls.
     #[must_use]
     pub const fn per_instance_memory_bytes(&self) -> usize {
         if self.max_instances == 0 {
@@ -161,18 +169,19 @@ pub const COMPONENT_ENGINE_ID: &str = "wasmtime-component-v1";
 /// Wasmtime release compiled into the guest engines (pinned to `Cargo.lock` by a unit test).
 pub const WASMTIME_VERSION: &str = "51.0.0";
 
-/// Explicit `wasmtime::Config` profile of the Core ABI v1 guest engine.
+/// Description of [`crate::WasmProfile::CORE`], folded into Core ABI v1 guest identities.
 pub const CORE_ENGINE_PROFILE: &str = if cfg!(target_arch = "wasm32") {
-    "consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions;pulley32;no_signals_traps;guard0;reservation0;no_cow"
+    "consume_fuel;nan_canonicalization;multi_value;bulk_memory;reference_types;simd;no_relaxed_simd;tail_call;multi_memory;extended_const;no_function_references;no_gc;no_memory64;no_exceptions;max_wasm_stack=524288;pulley32;no_signals_traps;guard0;reservation0;no_cow"
 } else {
-    "consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions"
+    "consume_fuel;nan_canonicalization;multi_value;bulk_memory;reference_types;simd;no_relaxed_simd;tail_call;multi_memory;extended_const;no_function_references;no_gc;no_memory64;no_exceptions;max_wasm_stack=524288"
 };
 
-/// Explicit `wasmtime::Config` and store-limit profile of the Component Model hook engine.
+/// Description of [`crate::WasmProfile::COMPONENT`] (Wasmtime configuration and the
+/// `total_memory_cap` store-limit model), folded into component hook identities.
 pub const COMPONENT_ENGINE_PROFILE: &str = if cfg!(target_arch = "wasm32") {
-    "component_model;consume_fuel;total_memory_cap;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions;pulley32;no_signals_traps;guard0;reservation0;no_cow"
+    "component_model;consume_fuel;total_memory_cap;nan_canonicalization;multi_value;bulk_memory;reference_types;simd;no_relaxed_simd;tail_call;multi_memory;extended_const;no_function_references;no_gc;no_memory64;no_exceptions;max_wasm_stack=524288;pulley32;no_signals_traps;guard0;reservation0;no_cow"
 } else {
-    "component_model;consume_fuel;total_memory_cap;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions"
+    "component_model;consume_fuel;total_memory_cap;nan_canonicalization;multi_value;bulk_memory;reference_types;simd;no_relaxed_simd;tail_call;multi_memory;extended_const;no_function_references;no_gc;no_memory64;no_exceptions;max_wasm_stack=524288"
 };
 
 /// Whether guest dispatchers serve their pooled tier from a Wasmtime pooling allocator

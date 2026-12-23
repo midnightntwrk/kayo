@@ -17,6 +17,7 @@ inductive CoreFlow where
 structure Env where
   locals : (KayoMap Int CoreVal)
   measure : (Option (String × Int))
+  depth : Int
 structure EvalHookEntry where
   hook_ns : String
   op_name : String

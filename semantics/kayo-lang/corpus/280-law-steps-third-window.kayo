@@ -1,0 +1,26 @@
+// 280: A `steps` law is checked on every window, not only the first.
+machine Bank3 {
+    tapes {
+        alice: U64,
+        bob: U64,
+        k: U64,
+    }
+
+    rule move_one {
+        alice: a => a - 1,
+        bob: b => if n == 2 { b + 2 } else { b + 1 },
+        k: n => n + 1,
+    } where {
+        requires a > 0;
+        requires n < 3;
+    }
+}
+
+law conserved:
+    forall [s1, s2] in Bank3::steps.
+        (s1.tapes.alice + s1.tapes.bob) == (s2.tapes.alice + s2.tapes.bob);
+
+test law_steps_third_window {
+    let t = Bank3::run({ alice: 5, bob: 0, k: 0 });
+    assert(conserved(t))
+}

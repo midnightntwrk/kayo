@@ -21,7 +21,7 @@ pub(super) fn emit_lean_machine(
     types_emitted: bool,
 ) {
     if !types_emitted {
-        emit_machine_types(out, m, &core.tape_groups);
+        emit_machine_types(out, m, m.state_enum(&core.machines), &core.tape_groups);
     }
     let has_inst = core
         .structs
@@ -274,6 +274,7 @@ theorem {n}__step_once_sound (hooks : __KayoHooks) (i i' : {n}__Inst)
 pub(super) fn emit_machine_types(
     out: &mut String,
     m: &CoreMachine,
+    state_owner: &str,
     tape_groups: &BTreeMap<String, Vec<CoreTape>>,
 ) {
     let mn = &m.name;
@@ -349,7 +350,9 @@ pub(super) fn emit_machine_types(
         }
     }
 
-    if m.states.is_empty() {
+    if state_owner != mn.as_str() {
+        let _ = writeln!(out, "abbrev {mn}State := {state_owner}State\n");
+    } else if m.states.is_empty() {
         let _ = writeln!(out, "abbrev {mn}State := Unit\n");
     } else {
         let _ = writeln!(out, "inductive {mn}State where");

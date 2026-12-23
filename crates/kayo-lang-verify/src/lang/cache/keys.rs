@@ -669,13 +669,29 @@ pub struct LeanPackageAuditKey<'a> {
 }
 
 impl LeanPackageAuditKey<'_> {
-    namespace!("hillclimb-lean-package-audit", 4);
+    namespace!("hillclimb-lean-package-audit", 5);
 
-    /// Encode the evidence policy and each statement under its law ID.
+    /// Key under this process's trust base for the evidence policy
+    /// ([`crate::lang::backend::lean::audit::trust_base_digest`]); an unresolvable trust base keys
+    /// a distinct, never-matching-a-resolved-one slot.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let trust_base =
+            crate::lang::backend::lean::audit::trust_base_digest(self.sandboxed, self.paranoid)
+                .ok();
+        self.to_cache_key_with_trust_base(toolchain, trust_base)
+    }
+
+    /// Encode the evidence policy, the trust base, and each statement under its law ID.
+    #[must_use]
+    pub fn to_cache_key_with_trust_base(
+        &self,
+        toolchain: ToolchainId,
+        trust_base: Option<ContentDigest>,
+    ) -> CacheKey {
         let policy = [u8::from(self.sandboxed), u8::from(self.paranoid)];
-        let mut parts: Vec<&[u8]> = vec![self.package_digest.as_bytes(), &policy];
+        let trust = tagged(trust_base.as_ref().map(|d| &d.as_bytes()[..]));
+        let mut parts: Vec<&[u8]> = vec![self.package_digest.as_bytes(), &policy, &trust];
         for (id, statement) in self.statements {
             parts.extend([id.as_bytes(), statement.as_bytes()]);
         }
@@ -932,7 +948,13 @@ impl Z3ObligationClass {
     }
 }
 
-/// Decided Z3 outcome of one overlap or bounds script.
+/// Decided Z3 outcome of one overlap or bounds goal checked under a solver context.
+///
+/// The submitted script is `prefix ‖ goal`,
+/// so `(prefix_digest, goal_digest)` determines it exactly.
+/// `framing_tag` names how the pair reached the solver
+/// (a fresh `(reset)` frame or an incremental `push`/`pop` scope),
+/// so a verdict never crosses framings.
 #[derive(Clone, Copy)]
 pub struct Z3QueryOutcomeKey<'a> {
     /// Obligation class.
@@ -943,14 +965,18 @@ pub struct Z3QueryOutcomeKey<'a> {
     pub resource_limit: u64,
     /// Length-prefixed resolved solver path and version.
     pub z3_identity: &'a [u8],
-    /// Deterministic script exactly as submitted.
-    pub script: &'a str,
+    /// Digest of the solver context shared by sibling goals.
+    pub prefix_digest: ContentDigest,
+    /// Digest of the goal command checked after the prefix.
+    pub goal_digest: ContentDigest,
+    /// Submission framing of prefix and goal.
+    pub framing_tag: &'a [u8],
 }
 
 impl Z3QueryOutcomeKey<'_> {
-    namespace!("z3-query-outcome", 1);
+    namespace!("z3-query-outcome", 2);
 
-    /// Encode the class, solver identity and script.
+    /// Encode the class, solver identity, framing, prefix and goal.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
         CacheKey::from_parts(
@@ -958,12 +984,14 @@ impl Z3QueryOutcomeKey<'_> {
             Self::SCHEMA,
             self.tool_deps().project(toolchain),
             &[
-                b"kayo-dsl:v1:z3-query-key\0",
+                b"kayo-dsl:v2:z3-query-key\0",
                 self.class.tag(),
                 &self.encoding_version.to_le_bytes(),
                 &self.resource_limit.to_le_bytes(),
                 self.z3_identity,
-                self.script.as_bytes(),
+                self.framing_tag,
+                self.prefix_digest.as_bytes(),
+                self.goal_digest.as_bytes(),
             ],
         )
     }

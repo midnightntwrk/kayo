@@ -11,6 +11,7 @@ repository = "https://github.com/midnightntwrk/kayo"
 
 [workspace.dependencies]
 annotate-snippets = "0.12.18"
+kayo-budget = { path = "crates/kayo-budget" }
 kayo-process = { path = "crates/kayo-process" }
 kayo-kore = { path = "crates/kayo-kore" }
 kayo-cas-core = { path = "crates/kayo-cas-core" }

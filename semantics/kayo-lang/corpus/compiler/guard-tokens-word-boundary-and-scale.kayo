@@ -1,0 +1,172 @@
+// Regression corpus for Round 6 fixes:
+// 1. G_parse(toks) enforces Tier C `where` guards identically to G_parse_str.
+// 2. Tier C keyword separators enforce word boundaries (`"x andy"` fails `{Item "and"}+`),
+//    and symbolic literals obey maximal-munch (`"x<=y"` does not split `"<="` into `"<" "="`).
+// 3. Untyped skip tokens (`Word = "[a-z]+"`) are filtered by `H_lex` identically across Rust and spec.
+// 4. Scale: 100-item `Num*`, 100-term left-recursive `GuardVal()`, and 270-term depth-bounded
+//    left-recursion all complete cleanly under default call fuel.
+// 5. Large-DFA portable token regex `(?:a|b)*a(?:a|b){13}` (>4096 explicit DFA states) validates
+//    and matches identically across Rust `check.rs`/`CoreEval` and `check.kayo`/`eval_base.kayo`.
+
+enum GuardVal {
+    X,
+    Num(Int),
+    Nums(List<Int>),
+    Items(List<GuardVal>),
+    Cmp(Str, Str),
+    Le(Str, Str),
+    Add(GuardVal, Int),
+    Pair(Int, Int),
+    WrapOpt(Option<GuardVal>),
+    BigTok(Str),
+    BigPair(Str, Str),
+}
+
+tokens GuardLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Id: Str = "[a-z]+",
+}
+
+grammar GuardedTok: GuardLex <-> GuardVal {
+    Num(n) <-> GuardVal::Num(n) where {
+        requires n > 5;
+    };
+}
+
+grammar WordSep: GuardLex <-> GuardVal {
+    GuardVal {
+        xs:{Item "and"}+ <-> GuardVal::Items(xs) where {
+            requires List::len(xs) >= 1;
+        };
+    }
+    Item -> GuardVal {
+        "x" <-> GuardVal::X;
+    }
+}
+
+grammar MaxMunch: GuardLex <-> GuardVal {
+    a:Id "<" "=" b:Id <-> GuardVal::Cmp(a, b) where {
+        requires true;
+    };
+    a:Id "<=" b:Id <-> GuardVal::Le(a, b) where {
+        requires a == "z";
+    };
+}
+
+tokens SkipWordLex {
+    Ws = "[ \t\r\n]+",
+    Word = "[a-z]+",
+    Num: Int = "[0-9]+",
+}
+
+grammar SkipWordG: SkipWordLex <-> GuardVal {
+    Num(n) <-> GuardVal::Num(n);
+}
+
+grammar ScaleStar: GuardLex <-> GuardVal {
+    xs:Num* <-> GuardVal::Nums(xs) where {
+        requires List::len(xs) == 100;
+    };
+}
+
+grammar ScaleLeftRec: GuardLex <-> GuardVal {
+    GuardVal {
+        n:Num <-> GuardVal::Num(n) where {
+            requires n >= 0;
+        };
+        e:GuardVal() "+" n:Num <-> GuardVal::Add(e, n) where {
+            requires n == 1;
+        };
+    }
+}
+
+tokens BigDfaLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    Big: Str = "(?:a|b)*a(?:a|b){13}",
+    BigEnd: Str = "(?:a|b)*a(?:a|b){12}$",
+}
+
+grammar BigDfaG: BigDfaLex <-> GuardVal {
+    Big(s) <-> GuardVal::BigTok(s);
+}
+
+grammar BigDollarG: BigDfaLex <-> GuardVal {
+    BigEnd(s) <-> GuardVal::BigTok(s);
+    a:BigEnd "+" b:BigEnd <-> GuardVal::BigPair(a, b);
+}
+
+tokens ZeroSkipNumLex {
+    Num: Int = "[0-9]+",
+}
+
+grammar ZeroSkipGuarded: ZeroSkipNumLex <-> GuardVal {
+    a:Num b:Num <-> GuardVal::Pair(a, b) where {
+        requires true;
+    };
+}
+
+grammar EmptyWhereG: ZeroSkipNumLex <-> GuardVal {
+    n:Num <-> GuardVal::Num(n) where { };
+}
+
+tokens UntypedWordLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    Word = "[a-z]+",
+}
+
+grammar UntypedWordG: UntypedWordLex <-> GuardVal {
+    w:Word <-> GuardVal::BigTok(w) where {
+        requires w != "bad";
+    };
+}
+
+grammar OptNullableG: GuardLex <-> GuardVal {
+    GuardVal {
+        x:OptItems? "end" <-> GuardVal::WrapOpt(x) where {
+            requires x is Option::None;
+        };
+    }
+    OptItems -> GuardVal {
+        xs:Num* <-> GuardVal::Nums(xs);
+    }
+}
+
+partial fn repeat_str(chunk: Str, n: Int) -> Str {
+    if n <= 0 {
+        ""
+    } else if n == 1 {
+        chunk
+    } else {
+        let half = repeat_str(chunk, n / 2);
+        if n % 2 == 0 {
+            half ++ half
+        } else {
+            half ++ half ++ chunk
+        }
+    }
+}
+
+test guard_tokens_word_boundary_and_scale {
+    let tok_fail = GuardedTok_parse(GuardedTok_lex("3"));
+    let tok_ok = GuardedTok_parse(GuardedTok_lex("9"));
+    let word_fail = WordSep_parse_str("x andy");
+    let word_ok = WordSep_parse_str("x and x");
+    let munch_fail = MaxMunch_parse_str("x<=y");
+    let munch_ok = MaxMunch_parse_str("x < = y");
+    let skip_toks = SkipWordG_lex("ab 1");
+    let skip_str = SkipWordG_parse_str("ab 1");
+    let star100 = ScaleStar_parse_str(repeat_str("1 ", 100)) is Option::Some(_);
+    let lr300 = ScaleLeftRec_parse_str("1" ++ repeat_str(" + 1", 299)) is Option::Some(_);
+    let big_ok = BigDfaG_parse_str("aaaaaaaaaaaaaa");
+    let big_dollar_ws = BigDollarG_parse_str("abbbbbbbbbbbb ");
+    let big_dollar_plus = BigDollarG_parse_str("abbbbbbbbbbbb+abbbbbbbbbbbb");
+    let zskip_ok = ZeroSkipGuarded_parse_str("1 2");
+    let empty_where_ok = EmptyWhereG_parse_str(" 1");
+    let untyped_word_none = UntypedWordG_parse(["ok"]);
+    let opt_nullable_none = OptNullableG_parse_str("end");
+    (tok_fail, tok_ok, word_fail, word_ok, munch_fail, munch_ok, skip_toks, skip_str, star100, lr300, big_ok, big_dollar_ws, big_dollar_plus, zskip_ok, empty_where_ok, untyped_word_none, opt_nullable_none)
+}

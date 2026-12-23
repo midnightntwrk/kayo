@@ -1,0 +1,19 @@
+// Regression: token value types outside the decodable scalar set (`Str`, `Bool`, `Unit`,
+// integer widths) must be refused with `type-mismatch` in both Rust `typecheck.rs` and `check.kayo`.
+enum T {
+    W(F64),
+}
+
+tokens BadTokLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    F: F64 = "[0-9]+",
+}
+
+grammar BadTokG: BadTokLex <-> T {
+    f:F <-> T::W(f);
+}
+
+test refusal_unsupported_token_type {
+    BadTokG_parse_str("12")
+}

@@ -205,8 +205,12 @@ pub(crate) fn check_and_elaborate_with_options(
     program: &Program,
     build_smt_plan: bool,
 ) -> Result<CoreProgram, LangError> {
+    let max_ast_depth = kayo_budget::HostBudgetLimits::default().ast_depth;
+    super::ast::check_ast_depth(program, max_ast_depth)?;
     let desugared = super::desugar::desugar_program(program)?;
     let program = &desugared;
+    super::ast::check_ast_depth(program, max_ast_depth)?;
+    super::boundary::check_program(program)?;
     let pre = collect_prepass(program);
     let (typed, unresolved) = super::typecheck::check_recovering(program)?;
     let decls = &typed.decls;
@@ -214,6 +218,7 @@ pub(crate) fn check_and_elaborate_with_options(
         v2::check(program, decls)?;
     }
     let struct_linearity = &typed.resources;
+    super::compose::check_pool_members(program, struct_linearity)?;
     let check_law_resources = |law: &LawDecl| match &law.body {
         LawBody::ForallVal { params, body } => {
             check_fn_linearity(params, body, struct_linearity, decls)
@@ -245,6 +250,28 @@ pub(crate) fn check_and_elaborate_with_options(
 
     let need_stage_clones = !pre.machine_names.is_empty() || !pre.mapping_names.is_empty();
     let mut deferred_fns: Vec<&FnDecl> = Vec::new();
+    let user_fns: Vec<&FnDecl> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Fn(f) => Some(f.as_ref()),
+            _ => None,
+        })
+        .collect();
+    check_mutual_recursion_measures(&user_fns)?;
+    let effect_names: BTreeSet<&str> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Effect(h) => Some(h.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let fn_effects = if pre.machine_names.is_empty() {
+        BTreeMap::new()
+    } else {
+        super::compose::fn_effect_summaries(user_fns.iter().copied(), &effect_names)
+    };
 
     for item in &program.items {
         let mut fresh_counter = 0;
@@ -319,7 +346,11 @@ pub(crate) fn check_and_elaborate_with_options(
                                     format!("unknown tokens group `..{group}` in tokens `{name}`"),
                                 ));
                             };
-                            specs.extend(base.iter().cloned());
+                            for spec in base {
+                                if !specs.contains(spec) {
+                                    specs.push(spec.clone());
+                                }
+                            }
                         }
                         TokenGroupEntry::Token(td) => {
                             crate::lang::grammar_lr::validate_portable_token_regex(&td.pattern)
@@ -332,7 +363,10 @@ pub(crate) fn check_and_elaborate_with_options(
                                         ),
                                     )
                                 })?;
-                            specs.push(token_decl_to_spec(td));
+                            let spec = token_decl_to_spec(td);
+                            if !specs.contains(&spec) {
+                                specs.push(spec);
+                            }
                         }
                     }
                 }
@@ -359,12 +393,15 @@ pub(crate) fn check_and_elaborate_with_options(
                 let prev_fns = fns.len();
                 let mut sealed = seal_machine(m, &tape_groups, &pre)?;
                 super::compose::check_machine_linearity(&sealed, m, struct_linearity, decls)?;
+                let parent_hooks: BTreeSet<String> = sealed.hooks.iter().cloned().collect();
                 let mut sctx = SubmachineContext {
                     structs: &mut structs,
                     enums: &mut enums,
                     fns: &mut fns,
                     machines: &machine_map,
                     effects: &effect_map,
+                    parent_hooks: &parent_hooks,
+                    fn_effects: &fn_effects,
                     synthesized_machines: &mut synthesized_machines,
                     synthesized_pools: &mut synthesized_pools,
                     synthesized_handlers: &mut synthesized_handlers,
@@ -503,6 +540,7 @@ pub(crate) fn check_and_elaborate_with_options(
         && !grammars_have_exprs;
 
     let draft = if can_reuse_first_typecheck {
+        super::typecheck::check_sealed_grammars(&typed, &grammars)?;
         super::lower::lower_to_core(
             &typed,
             &signatures,
@@ -650,6 +688,116 @@ pub(crate) fn expand_tape_decls(
         }
     }
     Ok(out)
+}
+
+/// Strongly connected components of the user-`fn` call graph, in reverse topological order.
+fn fn_call_sccs<'f>(fns: &[&'f FnDecl]) -> Vec<Vec<&'f FnDecl>> {
+    struct Tarjan<'f, 'g> {
+        fns: &'g [&'f FnDecl],
+        edges: Vec<Vec<usize>>,
+        index: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        out: Vec<Vec<&'f FnDecl>>,
+    }
+    impl Tarjan<'_, '_> {
+        fn visit(&mut self, v: usize) {
+            self.index[v] = Some(self.next);
+            self.low[v] = self.next;
+            self.next += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+            for k in 0..self.edges[v].len() {
+                let w = self.edges[v][k];
+                match self.index[w] {
+                    None => {
+                        self.visit(w);
+                        self.low[v] = self.low[v].min(self.low[w]);
+                    }
+                    Some(iw) if self.on_stack[w] => self.low[v] = self.low[v].min(iw),
+                    Some(_) => {}
+                }
+            }
+            if Some(self.low[v]) == self.index[v] {
+                let mut scc = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    scc.push(self.fns[w]);
+                    if w == v {
+                        break;
+                    }
+                }
+                self.out.push(scc);
+            }
+        }
+    }
+    let ids: BTreeMap<&str, usize> = fns
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    let edges = fns
+        .iter()
+        .map(|f| {
+            let mut callees = BTreeSet::new();
+            for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
+                collect_fn_callees(e, &ids, &mut callees);
+            }
+            callees.into_iter().collect()
+        })
+        .collect();
+    let n = fns.len();
+    let mut t = Tarjan {
+        fns,
+        edges,
+        index: vec![None; n],
+        low: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        next: 0,
+        out: Vec::new(),
+    };
+    for v in 0..n {
+        if t.index[v].is_none() {
+            t.visit(v);
+        }
+    }
+    t.out
+}
+
+fn collect_fn_callees(e: &Expr, ids: &BTreeMap<&str, usize>, out: &mut BTreeSet<usize>) {
+    if let Expr::Call { callee, .. } = e
+        && let Some(&i) = ids.get(callee.as_str())
+    {
+        out.insert(i);
+    }
+    crate::lang::ast::for_each_expr_child(e, &mut |c| collect_fn_callees(c, ids, out));
+}
+
+/// A `#[decreases]` measure is checked only on a function's calls to itself, so a measure on a
+/// function that is mutually recursive with another would go unverified across the cycle.
+fn check_mutual_recursion_measures(fns: &[&FnDecl]) -> Result<(), LangError> {
+    for scc in fn_call_sccs(fns) {
+        if scc.len() < 2 {
+            continue;
+        }
+        if let Some(f) = scc.iter().find(|f| !f.is_partial && f.decreases.is_some()) {
+            let mut names: Vec<&str> = scc.iter().map(|g| g.name.as_str()).collect();
+            names.sort_unstable();
+            return Err(LangError::refusal(
+                "mutual-recursion-measure",
+                f.span,
+                format!(
+                    "`#[decreases]` on `{}` cannot be verified across the mutually recursive functions {}; recurse structurally or mark them `partial fn`",
+                    f.name,
+                    names.join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn token_decl_to_spec(d: &TokenDecl) -> CoreTokenSpec {
@@ -994,7 +1142,7 @@ fn seal_grammar(
     };
 
     for tok in &tokens {
-        crate::lang::grammar_lr::compile_token_dfa(&tok.pattern).map_err(|detail| {
+        crate::lang::grammar_lr::validate_token_regex_hybrid(&tok.pattern).map_err(|detail| {
             LangError::parse(
                 g.span,
                 format!(
@@ -1740,6 +1888,40 @@ fn validate_sealed_rule(
         }
     }
     validate_else_clauses(machine_name, rule, rule_names, tape_map, has_emits, pre)?;
+    let mut prefix_emits = 0usize;
+    for wc in &rule.where_clauses {
+        if let Some(arm) = wc.else_arm() {
+            let twin_emits = prefix_emits
+                + arm
+                    .items
+                    .iter()
+                    .filter(|item| matches!(item, ElseItem::Emit(..)))
+                    .count();
+            if twin_emits > 1 {
+                return Err(LangError::refusal(
+                    "multiple-emits-per-rule",
+                    arm.span,
+                    format!(
+                        "else arm of rule `{}` emits more than one event per step",
+                        rule.name
+                    ),
+                ));
+            }
+        }
+        if let WhereClause::Emit(_, sp) = wc {
+            prefix_emits += 1;
+            if prefix_emits > 1 {
+                return Err(LangError::refusal(
+                    "multiple-emits-per-rule",
+                    *sp,
+                    format!(
+                        "rule `{}` emits more than one event per step",
+                        rule.name
+                    ),
+                ));
+            }
+        }
+    }
     if let Some(ret_expr) = &rule.ret_expr {
         if rule.ret_ty.is_none() {
             return Err(LangError::refusal(
@@ -4281,5 +4463,234 @@ law uses: forall x: U8. inc(inc(x)) != inc(x) using arith@"1.0.0" except { inc_m
         }
         let src = format!("{machines}refinement R : Zk => Hw<4> {{ }}\n");
         elaborate(&src).expect("a fully applied machine subject elaborates");
+    }
+}
+
+#[cfg(test)]
+mod elaboration_tests {
+    use crate::lang::elaborate_spec;
+
+    fn code(src: &str) -> Option<&'static str> {
+        elaborate_spec(src).err().and_then(|e| e.refusal_code())
+    }
+
+    const BASE: &str = "machine B { tapes { done: Bool } rule finish { done: false => true, } }\n";
+
+    const STATED: &str = "machine S {
+        tapes { n: Int }
+        states { A, Mid, terminal C }
+        rule go: A -> Mid { n: k => k + 1, }
+    }\n";
+
+    #[test]
+    fn retired_v1_override_and_refines_chains_are_refused() {
+        for src in [
+            format!("{BASE}machine D refines B {{ override rule finish {{ done: false => true, }} }}"),
+            format!(
+                "{BASE}machine D refines B {{ override rule finish(x: Int) {{ done: false => true, }} }}"
+            ),
+            format!("{STATED}machine T refines S {{ override rule go: A -> C {{ n: k => k + 2, }} }}"),
+            format!(
+                "{STATED}machine T refines S {{ override rule go: A -> Mid {{ n: k => k + 2, }} }}"
+            ),
+            format!(
+                "{BASE}machine D refines B {{ override rule finish {{ done: false => true, }} }}
+                 machine C refines D {{ override rule finish {{ done: false => true, }} }}
+                 test go {{ let c = C::run({{ done: false }}); c.last.tapes.done }}"
+            ),
+        ] {
+            assert_eq!(code(&src), Some("retired-v1-refines"), "{src}");
+        }
+    }
+
+    #[test]
+    fn parent_rule_cannot_read_a_submachine_tape() {
+        let src = |read: &str| {
+            format!(
+                "machine Inner {{ tapes {{ a: U8 }} rule bump() {{ a: v => v + 1, }} }}
+                 machine Outer {{ tapes {{ inner: Inner, seen: U8 }}
+                     rule peek() {{ inner: i => i.bump(), seen: s => {read}, }} }}"
+            )
+        };
+        assert_eq!(code(&src("i.a")), Some("private-submachine-tape"));
+        assert_eq!(code(&src("s")), None);
+    }
+
+    #[test]
+    fn guardedness_has_one_oracle() {
+        let rules = |src: &str| -> Vec<(bool, bool)> {
+            crate::lang::parser::parse_program(src)
+                .expect("parse")
+                .items
+                .into_iter()
+                .filter_map(|item| match item {
+                    crate::lang::ast::TopItem::Machine(m) => Some(m.items),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|item| match item {
+                    crate::lang::ast::MachineItem::Rule(r) => Some((
+                        crate::lang::compose::rule_is_guarded(&r),
+                        crate::lang::compose::rule_may_skip(&r),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            rules(
+                "machine M { tapes { n: Int }
+                     rule total() { n: k => k + 1, }
+                     rule guarded() { n: k => k + 1, } where { requires k > 0; }
+                     rule refutable() { n: 0 => 1, }
+                     rule tried(o: Option<Int>) { n: k => k + o?, } }"
+            ),
+            [(false, false), (true, true), (true, true), (true, true)]
+        );
+    }
+
+    #[test]
+    fn at_most_one_emit_per_rule() {
+        let src = |emits: &str| {
+            format!(
+                "enum Ev {{ Tick }}
+                 machine M emits Ev {{ tapes {{ done: Bool }}
+                     rule finish {{ done: false => true, }} where {{ {emits} }} }}"
+            )
+        };
+        assert_eq!(
+            code(&src("emit Ev::Tick; emit Ev::Tick;")),
+            Some("multiple-emits-per-rule")
+        );
+        assert_ne!(code(&src("emit Ev::Tick;")), Some("multiple-emits-per-rule"));
+    }
+
+    #[test]
+    fn mutual_recursion_cannot_borrow_self_measures() {
+        let pair = |kw: &str, attr: &str| {
+            format!(
+                "{attr} {kw} even(n: U64) -> Bool {{ if n == 0 {{ true }} else {{ odd(n - 1) }} }}
+                 {attr} {kw} odd(n: U64) -> Bool {{ if n == 0 {{ false }} else {{ even(n - 1) }} }}"
+            )
+        };
+        assert_eq!(
+            code(&pair("fn", "#[decreases(n)]")),
+            Some("mutual-recursion-measure")
+        );
+        assert_ne!(
+            code(&pair("partial fn", "")),
+            Some("mutual-recursion-measure")
+        );
+    }
+
+    #[test]
+    fn handle_arm_must_name_a_declared_state() {
+        let src = |state: &str| {
+            format!(
+                "machine W {{
+                     tapes {{ a: U8 }}
+                     states {{ Run, Wait, terminal Done }}
+                     rule ask: Run -> Wait {{ a: av => av, }}
+                     rule feed(x: U8): Wait -> Done {{ a: av => av + x, }}
+                 }}
+                 test t {{ let r = W::run({{ a: 1 }}) handle {{ {state} => feed(7), }}; r.last.tapes.a }}"
+            )
+        };
+        assert_eq!(code(&src("Missing")), Some("unknown-machine-state"));
+        assert_eq!(code(&src("Wait")), None);
+    }
+
+    const MEM: &str = "effect Mem { fn read(addr: U16) -> U8; }
+        machine Ram { tapes { cells: List<U8> }
+            rule read(addr: U16) -> U8 { cells: r, } where { List::get_or(r, U16::to_u64(addr), 0) } }\n";
+
+    fn board(cpu_where: &str) -> String {
+        format!(
+            "machine Cpu [Mem] {{ tapes {{ a: U8 }} rule step() {{ a: av => v, }} where {{ {cpu_where} }} }}
+             machine Board {{ tapes {{ cpu: Cpu, ram: Ram }}
+                 rule cycle() {{ cpu: c => c1, ram: m => m1, }}
+                 where {{ let (c1, m1) = handle c.step() with Mem => m; }} }}"
+        )
+    }
+
+    #[test]
+    fn handled_effect_cannot_escape_through_a_function() {
+        assert_eq!(code(&format!("{MEM}{}", board("let v = Mem::read(0);"))), None);
+        assert_eq!(
+            code(&format!(
+                "{MEM}fn fetch(p: U16) -> U8 {{ Mem::read(p) }}\n{}",
+                board("let v = fetch(0);")
+            )),
+            Some("effect-escapes-handler")
+        );
+    }
+
+    #[test]
+    fn effect_handler_must_be_stateless() {
+        let stateful = "effect Mem { fn read(addr: U16) -> U8; }
+            machine Ram { tapes { cells: List<U8> } states { On, terminal Off }
+                rule read(addr: U16) -> U8 : On -> On { cells: r, } where { List::get_or(r, U16::to_u64(addr), 0) } }\n";
+        assert_eq!(
+            code(&format!("{stateful}{}", board("let v = Mem::read(0);"))),
+            Some("stateful-effect-handler")
+        );
+    }
+
+    #[test]
+    fn pool_spawn_cannot_insert_a_terminal_member() {
+        let src = |spawned: &str| {
+            format!(
+                "machine Shot {{ tapes {{ ttl: U64 }} states {{ Flying, terminal Gone }}
+                     rule pop: Flying -> Gone {{ ttl: t => t, }} }}
+                 machine Arena {{ tapes {{ shots: Pool<Shot> }}
+                     rule fire() {{ shots: p => Pool::spawn(p, {spawned}), }} }}"
+            )
+        };
+        assert_eq!(
+            code(&src("Shot::init({ ttl: 3 }).pop()")),
+            Some("pool-spawn-terminal")
+        );
+        assert_ne!(code(&src("Shot::init({ ttl: 3 })")), Some("pool-spawn-terminal"));
+    }
+
+    #[test]
+    fn diamond_token_spreads_are_deduplicated() {
+        let src = r#"tokens Base { #[skip] Ws = "[ \t]+", Num: Int = "[0-9]+", }
+            tokens Left { ..Base, }
+            tokens Right { ..Base, }
+            tokens Both { ..Left, ..Right, }
+            enum E { Lit(Int) }
+            grammar G : Both <-> E { E { Num(n) <-> E::Lit(n); } }"#;
+        if let Err(e) = elaborate_spec(src) {
+            panic!("a token reached twice through spreads is one token: {e}");
+        }
+    }
+
+    #[test]
+    fn grammar_productions_are_typed_against_their_constructor() {
+        let src = |second: &str| {
+            format!(
+                r#"tokens Lex {{ #[skip] Ws = "[ \t]+", Num: Int = "[0-9]+", Id: Str = "[a-z]+", }}
+                   enum E {{ Lit(Int), Pair(Int, Str) }}
+                   grammar G : Lex <-> E {{ E {{
+                       Num(n) <-> E::Lit(n);
+                       "(" Num(a) "," {second}(b) ")" <-> E::Pair(a, b);
+                   }} }}"#
+            )
+        };
+        assert_eq!(code(&src("Num")), Some("type-mismatch"));
+        assert_eq!(code(&src("Id")), None);
+    }
+
+    #[test]
+    fn try_needs_a_propagation_target() {
+        assert_eq!(
+            code("fn f(xs: List<Option<Int>>) -> List<Int> { List::map(xs, |o| o?) }"),
+            Some("try-without-target")
+        );
+        assert_eq!(
+            code("fn f(o: Option<Int>) -> Option<Int> { Option::Some(o? + 1) }"),
+            None
+        );
     }
 }

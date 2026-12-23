@@ -1,0 +1,39 @@
+// 304: An `is` guard on a sub-machine tape is not mistaken for a private-tape read.
+machine Job {
+    tapes {
+        c: U8,
+    }
+
+    states {
+        Idle,
+        Running,
+        terminal Done,
+    }
+
+    rule start(): Idle -> Running {
+        c: v => v,
+    }
+}
+
+machine P2 {
+    tapes {
+        j: Job,
+        n: U8,
+    }
+
+    states {
+        A,
+    }
+
+    rule r: A -> A {
+        j: x => x,
+        n: v => v + 1,
+    } where {
+        requires x is Job::Idle;
+        requires v < 2;
+    }
+}
+
+test refines_inherited_is_guard {
+    P2::run({ j: Job::init({ c: 0 }), n: 0 }).last.tapes.n
+}

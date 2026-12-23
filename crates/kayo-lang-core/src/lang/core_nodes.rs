@@ -188,6 +188,53 @@ pub enum CalleeTarget {
     Builtin(BuiltinOp),
 }
 
+impl CalleeTarget {
+    /// `true` when `callee` is the surface spelling of this resolved target.
+    #[must_use]
+    pub fn is_spelled(&self, callee: &str) -> bool {
+        match self {
+            Self::Fn(n) | Self::Query(n) | Self::Law(n) => callee == n,
+            Self::Grammar { grammar, op } => callee
+                .strip_prefix(grammar.as_str())
+                .is_some_and(|s| s == op.suffix()),
+            Self::Mapping { mapping, dir } => callee
+                .strip_prefix(mapping.as_str())
+                .is_some_and(|s| s == dir.suffix()),
+            Self::Builtin(BuiltinOp::SpanOf) => callee == super::resolve::SPAN_OF,
+            Self::Builtin(_) => false,
+        }
+    }
+}
+
+impl QualTarget {
+    /// `true` when the `ns::op` spelling, constructor owner and primitive of a
+    /// [`CoreExpr::QualCall`] all agree with this resolved target.
+    #[must_use]
+    pub fn is_spelled(
+        &self,
+        ns: &str,
+        op: &str,
+        owner: Option<CtorOwner>,
+        builtin: Option<BuiltinOp>,
+    ) -> bool {
+        match self {
+            Self::Builtin(b) => {
+                owner.is_none()
+                    && builtin == Some(*b)
+                    && BuiltinOp::resolve(ns, op) == Some(*b)
+            }
+            Self::Hook { effect, op: hop } => {
+                owner.is_none() && builtin.is_none() && ns == effect && op == hop
+            }
+            Self::Ctor {
+                enum_name,
+                owner: co,
+                variant,
+            } => builtin.is_none() && owner == Some(*co) && ns == enum_name && op == variant,
+        }
+    }
+}
+
 /// Typed declaration target of a qualified [`CoreExpr::QualCall`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum QualTarget {
@@ -1774,3 +1821,22 @@ define_for_each_child!(
     /// Visit the direct sub-expressions of `e` mutably.
     for_each_child_mut, mut
 );
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::{CalleeTarget, QualTarget};
+
+    #[test]
+    fn resolved_targets_must_match_their_spelling() {
+        let f = CalleeTarget::Fn("f".into());
+        assert!(f.is_spelled("f"));
+        assert!(!f.is_spelled("g"));
+        let hook = QualTarget::Hook {
+            effect: "Mem".into(),
+            op: "read".into(),
+        };
+        assert!(hook.is_spelled("Mem", "read", None, None));
+        assert!(!hook.is_spelled("Mem", "write", None, None));
+        assert!(!hook.is_spelled("Io", "read", None, None));
+    }
+}

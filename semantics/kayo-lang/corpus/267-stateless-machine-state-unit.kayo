@@ -1,0 +1,10 @@
+// 267: A machine without a `states` block carries the unit state.
+machine NS {
+    tapes {
+        a: U8,
+    }
+}
+
+test stateless_machine_state_unit {
+    NS::init({ a: 1 }).last.state
+}

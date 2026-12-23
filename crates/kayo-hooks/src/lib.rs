@@ -20,8 +20,15 @@ pub mod wasm_guest;
 #[cfg(feature = "wasm-hooks")]
 mod wasm_limits;
 mod wasm_tape;
+pub mod wasm_profile;
 
 use thiserror::Error;
+
+#[cfg(feature = "wasm-hooks")]
+pub use wasm_profile::engine_from_config;
+pub use wasm_profile::{
+    MAX_WASM_STACK, PROPOSALS, WasmProfile, WasmProposal, validate_core_module,
+};
 
 pub use bytes_string::{ByteEncoding, Endianness, Signedness};
 pub use float_exact::{
@@ -120,9 +127,15 @@ pub enum HookError {
         /// Description of the exceeded limit.
         detail: String,
     },
-    /// Guest hook execution trapped or failed.
+    /// Guest code trapped (a Wasmtime trap or a recognized canonical-ABI violation by the
+    /// guest) or reported an error through its ABI.
     #[error("guest hook trap: {0}")]
     GuestTrap(String),
+    /// The host refused or failed the operation before or around guest execution: engine
+    /// configuration, compilation, unsupported or mismatched types, linking, or an argument that
+    /// does not match the callee signature.
+    #[error("guest hook host error: {0}")]
+    Host(String),
     /// Guest hook exhausted memory, fuel, or pool capacity.
     #[error("guest hook resource exhausted: {0}")]
     GuestResourceExhausted(String),

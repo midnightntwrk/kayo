@@ -8,5 +8,6 @@ pub use lang::{
     DIAGNOSTIC_CATALOG, DiagnosticCategory, DiagnosticContext, DiagnosticDoc, DiagnosticLabel,
     DiagnosticPhase, LangError, Span, StructuredDiagnostic, all_diagnostics,
     elaborate_project_or_path, elaborate_project_or_path_for_check, elaborate_spec,
-    lookup_diagnostic, render_lang_error, static_refusal_codes, suggest_similar_codes,
+    lookup_diagnostic, lookup_diagnostic_family, render_lang_error, static_refusal_codes,
+    suggest_similar_codes,
 };

@@ -2,7 +2,7 @@
 //! Places readable without a clone, and final reads of owned locals that can be emitted as moves.
 
 use super::super::collect_pat_vars;
-use crate::lang::backend::native::types::{TypeCtx, bare_ident};
+use crate::lang::backend::native::types::{TypeCtx, bare_ident, var_ident};
 use crate::lang::core_ir::BuiltinOp as B;
 use crate::lang::core_ir::{
     BinOp, CoreProgram, CoreTy, Expr, Param, Pat, QueryClause, TypeExpr, VarId, for_each_child,
@@ -24,9 +24,9 @@ pub(super) struct Place<'e> {
 /// Name of `var` as a place of its value type.
 pub(super) fn var_code(var: &VarId, ref_vars: &BTreeSet<VarId>) -> String {
     if ref_vars.contains(var) {
-        format!("(*{})", bare_ident(var))
+        format!("(*{})", var_ident(var))
     } else {
-        bare_ident(var)
+        var_ident(var)
     }
 }
 
@@ -72,9 +72,9 @@ pub(super) fn place<'e>(expr: &'e Expr, ref_vars: &BTreeSet<VarId>) -> Option<Pl
 pub(super) fn simple_pattern<'p>(pat: &'p Pat, vars: &mut Vec<&'p VarId>) -> Option<String> {
     match pat {
         Pat::Wild => Some("_".to_owned()),
-        Pat::Bind(x) if vars.iter().all(|v| v.name_hint != x.name_hint) => {
+        Pat::Bind(x) if vars.iter().all(|v| v.id != x.id) => {
             vars.push(x);
-            Some(bare_ident(x))
+            Some(var_ident(x))
         }
         Pat::Tuple(a, b) => {
             let a = simple_pattern(a, vars)?;
@@ -143,11 +143,30 @@ fn is_scalar(ty: &TypeExpr) -> bool {
     }
 }
 
+/// Whether `expr` contains a direct self-call to `fn_name` in tail position.
+pub(super) fn has_self_tail_call(fn_name: &str, expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, .. } => callee == fn_name,
+        Expr::If {
+            then_br, else_br, ..
+        } => has_self_tail_call(fn_name, then_br) || has_self_tail_call(fn_name, else_br),
+        Expr::Match { arms, .. } => arms
+            .iter()
+            .any(|(_, body)| has_self_tail_call(fn_name, body)),
+        Expr::Let { body, .. } => has_self_tail_call(fn_name, body),
+        Expr::Assert {
+            rest: Some(rest), ..
+        } => has_self_tail_call(fn_name, rest),
+        _ => false,
+    }
+}
+
 /// Decides which parameters each internal function takes as `&T`.
 ///
-/// A parameter stays owned only when every path through the body moves the whole value, so an
-/// owned parameter never needs more clones than a borrowed one. That depends on which arguments
-/// the callees borrow: the search starts with every parameter owned and borrows until stable.
+/// A parameter stays owned only when every path through the body moves the whole value (or when
+/// the function uses a self tail-call loop that rebinds its parameters in place), so an owned
+/// parameter never needs more clones than a borrowed one. That depends on which arguments the
+/// callees borrow: the search starts with every parameter owned and borrows until stable.
 pub(super) fn infer_borrowed_params(core: &CoreProgram, types: &mut TypeCtx) {
     types.by_ref = core
         .fns
@@ -157,6 +176,9 @@ pub(super) fn infer_borrowed_params(core: &CoreProgram, types: &mut TypeCtx) {
     loop {
         let mut borrowed = Vec::new();
         for f in &core.fns {
+            if has_self_tail_call(&f.name, &f.body) {
+                continue;
+            }
             for (i, p) in f.params.iter().enumerate() {
                 if is_scalar(&p.ty) || types.param_by_ref(&f.name, i) {
                     continue;
@@ -324,6 +346,7 @@ impl<'a> LastUses<'a> {
     fn struct_lit(&mut self, name: &str, base: Option<&Expr>, fields: &[(String, Expr)]) {
         if let Some(b) = base {
             if let Some((path, plain)) = self.own_place(b) {
+                // `emit_struct_lit` place fast-path evaluates fields first, then consumes/clones base.
                 match self.types.structs.get(name).filter(|_| plain) {
                     Some(decl) => {
                         let rest = decl
@@ -338,11 +361,18 @@ impl<'a> LastUses<'a> {
                         self.live.insert(path);
                     }
                 }
+                self.values(fields.iter().map(|(_, e)| e));
+            } else if place(b, &BTreeSet::new()).is_some() {
+                self.values(fields.iter().map(|(_, e)| e));
             } else {
+                // Non-place base is evaluated into a temporary before fields; backward order is
+                // fields first, then base.
+                self.values(fields.iter().map(|(_, e)| e));
                 self.value(b);
             }
+        } else {
+            self.values(fields.iter().map(|(_, e)| e));
         }
-        self.values(fields.iter().map(|(_, e)| e));
     }
 
     #[expect(
@@ -378,7 +408,7 @@ impl<'a> LastUses<'a> {
             | Expr::Try(e, _, _)
             | Expr::Unary { expr: e, .. } => self.value(e),
             Expr::Tuple(a, b, _) => self.values([a.as_ref(), b.as_ref()]),
-            Expr::ListCons { head, tail, .. } => self.values([tail.as_ref(), head.as_ref()]),
+            Expr::ListCons { head, tail, .. } => self.values([head.as_ref(), tail.as_ref()]),
             Expr::List(es, _) => self.values(es),
             Expr::Call {
                 callee,

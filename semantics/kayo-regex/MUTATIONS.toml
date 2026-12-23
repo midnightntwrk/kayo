@@ -120,8 +120,48 @@ replace = "if sl2 + inner_depth > 128 {"
 
 [[mutation]]
 id = "total-node-cap-relaxed"
-misunderstanding = "Whole-pattern node cap allows > 2048 combined nodes across adjacent quantifiers"
+misunderstanding = "Whole-pattern cumulative quantifier-expansion budget allows > 2048 combined nodes across adjacent quantifiers"
 [[mutation.edit]]
 file = "spec/regex.kayo"
 find = "if a > 2048 || b > 2048 || a + b > 2048 {"
 replace = "if a > 8192 || b > 8192 || a + b > 8192 {"
+
+[[mutation]]
+id = "rep-nullable-skip-dropped"
+misunderstanding = "Re::Rep derivative drops the nullable-body skip (breaking anchored repeats like `(^|a){2,2}` on `a`)"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "let next_min = if min_n == 0 || re_nullable_at(a, at_start, false, prev_non_ascii, b >= 128, prev_w, re_is_word_byte(b)) {"
+replace = "let next_min = if min_n == 0 {"
+
+[[mutation]]
+id = "escape-formfeed-wrong-byte"
+misunderstanding = "\\f control escape maps to byte 11 (VT) instead of 12 (FF)"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "        } else if b == 102 {\n            Option::Some((12, idx + 1))"
+replace = "        } else if b == 102 {\n            Option::Some((11, idx + 1))"
+
+[[mutation]]
+id = "escape-bell-wrong-byte"
+misunderstanding = "\\a control escape maps to byte 0 instead of 7 (BEL)"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "        } else if b == 97 {\n            Option::Some((7, idx + 1))"
+replace = "        } else if b == 97 {\n            Option::Some((0, idx + 1))"
+
+[[mutation]]
+id = "hex-nibble-drops-uppercase"
+misunderstanding = "\\xHH hex escape rejects uppercase hex digits A-F"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "    } else if b >= 65 && b <= 70 {\n        Option::Some(b - 65 + 10)"
+replace = "    } else if false && b >= 65 && b <= 70 {\n        Option::Some(b - 65 + 10)"
+
+[[mutation]]
+id = "dot-excludes-carriage-return"
+misunderstanding = "Default `.` (without `(?s)`) excludes carriage return (`\\r`, byte 13)"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "re_mk_alt(Re::Class(false, [(0, 9), (11, 127)]), re_utf8_multibyte())"
+replace = "re_mk_alt(Re::Class(false, [(0, 9), (11, 12), (14, 127)]), re_utf8_multibyte())"

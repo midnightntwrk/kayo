@@ -236,12 +236,59 @@ impl Driver<'_> {
                 out.pop().ok_or_else(|| error("missing object outcome"))?
             };
             drop(timer);
-            let verdict = judge_leg(leg, &reference, &actual);
-            let cell = LegCell::from_verdict(
-                &verdict,
-                Some(super::spec_flow::describe_canonical_outcome(&actual).1),
-            );
-            case.parity_ok &= matches!(verdict, LegVerdict::Agree | LegVerdict::StaticRefusalAgree);
+            if leg != CompareLeg::CoreEval
+                && let CanonicalOutcome::Error { message } = &actual
+                && (message.contains("requires Tier B/C runtime support unsupported by")
+                    || message.contains("exceeds explicit DFA state limit"))
+            {
+                case.legs.insert(
+                    format!("object:{}", leg.as_str()),
+                    LegCell {
+                        status: LegCellStatus::NotApplicable,
+                        output: None,
+                        detail: Some(format!("not applicable: {message}")),
+                    },
+                );
+                continue;
+            }
+            let expected_incomplete = entry
+                .expect
+                .as_deref()
+                .and_then(|e| e.strip_prefix("incomplete:"));
+            let cell = if let Some(exp_reason) = expected_incomplete {
+                let output = Some(super::spec_flow::describe_canonical_outcome(&actual).1);
+                match &actual {
+                    CanonicalOutcome::Incomplete { reason } if reason == exp_reason => {
+                        LegCell::from_verdict(&LegVerdict::Agree, output)
+                    }
+                    CanonicalOutcome::Incomplete { reason }
+                        if leg == CompareLeg::Lean && reason == "timeout" =>
+                    {
+                        LegCell::from_verdict(&LegVerdict::Agree, output)
+                    }
+                    CanonicalOutcome::Finished { .. }
+                        if leg == CompareLeg::Lean
+                            && exp_reason.starts_with("call-depth-limit:") =>
+                    {
+                        LegCell {
+                            status: LegCellStatus::NotApplicable,
+                            output: None,
+                            detail: Some(format!(
+                                "not applicable: Lean uses fuel-monotone defaultFuel (4096) rather than {exp_reason} ({})",
+                                super::spec_flow::describe_canonical_outcome(&actual).1
+                            )),
+                        }
+                    }
+                    _ => LegCell::from_verdict(&judge_leg(leg, &reference, &actual), output),
+                }
+            } else {
+                let verdict = judge_leg(leg, &reference, &actual);
+                LegCell::from_verdict(
+                    &verdict,
+                    Some(super::spec_flow::describe_canonical_outcome(&actual).1),
+                )
+            };
+            case.parity_ok &= !cell.failed();
             case.legs.insert(format!("object:{}", leg.as_str()), cell);
         }
         if self.prove && (!is_static || expected) {

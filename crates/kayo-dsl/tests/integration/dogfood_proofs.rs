@@ -4,7 +4,7 @@ use kayo_process::ProcessSpec;
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 fn checked(spec: &ProcessSpec) -> String {
@@ -71,6 +71,7 @@ fn dogfood_proofs() {
     for (path, specs) in [
         ("kayo-lang/lean", 1),
         ("kayo-lang-ir/lean", 1),
+        ("kayo-regex/lean", 1),
         ("k-in-kayo/lean", 1),
         ("kayo-lang/examples-lean", 2),
     ] {
@@ -83,16 +84,25 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
         checked(
             &ProcessSpec::new("./generate.sh")
                 .current_dir(package)
-                .env("KAYO", kayo.to_string_lossy().into_owned()),
+                .env("KAYO", kayo.to_string_lossy().into_owned())
+                .timeout(Duration::from_secs(300)),
         )
     };
-    let build = || checked(&ProcessSpec::new("lake").current_dir(package).arg("build"));
+    let build = || {
+        checked(
+            &ProcessSpec::new("lake")
+                .current_dir(package)
+                .arg("build")
+                .timeout(Duration::from_secs(300)),
+        )
+    };
     let lean = |args: &[&str]| {
         checked(
             &ProcessSpec::new(kayo)
                 .current_dir(package)
                 .arg("lean")
-                .args(args),
+                .args(args)
+                .timeout(Duration::from_secs(300)),
         )
     };
 

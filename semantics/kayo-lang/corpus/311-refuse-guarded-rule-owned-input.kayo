@@ -1,0 +1,25 @@
+// 311 (Refusal): a rule that may not fire cannot take an owned resource input, which a skip would drop.
+linear struct Ticket {
+    id: Int,
+}
+
+fn spend(t: Ticket) -> Bool {
+    let Ticket { id } = t;
+    id > 0
+}
+
+machine Vault {
+    tapes {
+        total: Int,
+    }
+
+    rule deposit(t: Ticket) {
+        total: n => if spend(t) { n + 1 } else { n },
+    } where {
+        requires t.id > 0;
+    }
+}
+
+test refuse_guarded_rule_owned_input {
+    0
+}

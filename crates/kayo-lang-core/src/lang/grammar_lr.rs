@@ -658,7 +658,7 @@ fn parse_portable_brace_quant(
 /// - negated character classes with shorthands restricted to ASCII,
 /// - rejects non-portable PCRE/Unicode-property constructs (`\p`, `[[:alpha:]]`, `\u`, `\x{`,
 ///   class set ops `--`/`&&`/`~~`, nested `[`, unsupported flags `(?m)`/`(?x)`/`(?U)`/`(?-u)`,
-///   repeat counts `> 256`, total expanded source-atom node counts `> 2048`, or
+///   repeat counts `> 256`, cumulative quantifier-expansion budget `> 2048`, or
 ///   group/quantifier nesting depth `> 64`).
 ///
 /// Note: `compile_token_dfa` additionally enforces an operational `MAX_DFA_STATES = 4096`
@@ -1019,9 +1019,6 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
     if !stack.is_empty() {
         return Err(format!("unclosed `(` in token regex `{pattern}`"));
     }
-    if group_nodes > MAX_PORTABLE_NODES {
-        return Err(nodes_err());
-    }
     Ok(out)
 }
 
@@ -1036,6 +1033,118 @@ pub fn validate_portable_token_regex(pattern: &str) -> Result<(), String> {
     normalize_portable_token_regex(pattern).map(|_| ())
 }
 
+/// Validate `pattern` against the portable Kayo token-regex dialect and compile a lazy hybrid DFA.
+///
+/// Unlike [`compile_token_dfa`], this does not fail when the minimal explicit DFA exceeds
+/// `MAX_DFA_STATES` (4096) — valid portable patterns such as `(?:a|b)*a(?:a|b){13}` execute in
+/// linear time via `regex-automata`'s lazy hybrid DFA, keeping static-check and runtime parity
+/// with the self-hosted Antimirov matcher (`semantics/kayo-regex` / `eval_base.kayo`).
+///
+/// # Errors
+/// Returns an error message when `pattern` is empty or outside the portable token-regex dialect.
+pub fn validate_token_regex_hybrid(pattern: &str) -> Result<(), String> {
+    use regex_automata::hybrid::dfa::{self, DFA};
+
+    if pattern.is_empty() {
+        return Err("empty token regex pattern".to_owned());
+    }
+    let normalized = normalize_portable_token_regex(pattern)?;
+    let anchored_pat = format!(r"\A(?:{normalized})\z");
+    DFA::builder()
+        .configure(dfa::Config::new().unicode_word_boundary(true))
+        .build(&anchored_pat)
+        .map(|_| ())
+        .map_err(|e| format!("invalid token regex `{pattern}`: {e}"))
+}
+
+/// Maximum explicit DFA states permitted when materializing a flat [`TokenDfa`].
+pub const MAX_TOKEN_DFA_STATES: usize = 4096;
+
+enum CompiledTokenMatcher {
+    Dfa(TokenDfa),
+    Hybrid(Box<regex_automata::hybrid::dfa::DFA>),
+}
+
+impl CompiledTokenMatcher {
+    fn compile(pattern: &str) -> Option<Self> {
+        use regex_automata::hybrid::dfa::{self, DFA};
+
+        if let Ok(dfa) = compile_token_dfa(pattern) {
+            return Some(Self::Dfa(dfa));
+        }
+        let normalized = normalize_portable_token_regex(pattern).ok()?;
+        let anchored = format!(r"\A(?:{normalized})\z");
+        let exact = DFA::builder()
+            .configure(dfa::Config::new().unicode_word_boundary(true))
+            .build(&anchored)
+            .ok()?;
+        Some(Self::Hybrid(Box::new(exact)))
+    }
+
+    fn longest_prefix(&self, rest: &str) -> Option<usize> {
+        use regex_automata::{Anchored, Input};
+
+        match self {
+            Self::Dfa(dfa) => dfa.longest_prefix(rest),
+            Self::Hybrid(dfa) => {
+                // Step byte-by-byte with `next_state` + `next_eoi_state` so token end is
+                // evaluated as end-of-input (`$`, `\b`, `\B`) and non-ASCII `\b` quit bytes
+                // preserve earlier accepting prefixes — matching `TokenDfa::longest_prefix`.
+                let mut cache = dfa.create_cache();
+                let mut sid = dfa
+                    .start_state_forward(&mut cache, &Input::new("").anchored(Anchored::Yes))
+                    .ok()?;
+                let mut best: Option<usize> = None;
+                for (i, &b) in rest.as_bytes().iter().enumerate() {
+                    let Ok(next) = dfa.next_state(&mut cache, sid, b) else {
+                        break;
+                    };
+                    if next.is_dead() || next.is_quit() {
+                        break;
+                    }
+                    sid = next;
+                    if let Ok(eoi) = dfa.next_eoi_state(&mut cache, sid)
+                        && eoi.is_match()
+                    {
+                        best = Some(i + 1);
+                    }
+                }
+                best
+            }
+        }
+    }
+
+    fn matches_exact(&self, tok: &str) -> bool {
+        use regex_automata::{Anchored, Input};
+
+        match self {
+            Self::Dfa(dfa) => dfa.matches_exact(tok),
+            Self::Hybrid(dfa) => {
+                if tok.is_empty() {
+                    return false;
+                }
+                let mut cache = dfa.create_cache();
+                let Ok(mut sid) =
+                    dfa.start_state_forward(&mut cache, &Input::new("").anchored(Anchored::Yes))
+                else {
+                    return false;
+                };
+                for &b in tok.as_bytes() {
+                    let Ok(next) = dfa.next_state(&mut cache, sid, b) else {
+                        return false;
+                    };
+                    if next.is_dead() || next.is_quit() {
+                        return false;
+                    }
+                    sid = next;
+                }
+                dfa.next_eoi_state(&mut cache, sid)
+                    .is_ok_and(|eoi| eoi.is_match())
+            }
+        }
+    }
+}
+
 /// Compile a regex `pattern` into a deterministic, self-contained [`TokenDfa`].
 ///
 /// # Errors
@@ -1045,14 +1154,22 @@ pub fn compile_token_dfa(pattern: &str) -> Result<TokenDfa, String> {
     use regex_automata::hybrid::dfa::{self, DFA};
     use regex_automata::{Anchored, Input};
 
-    const MAX_DFA_STATES: usize = 4096;
+    const MAX_DFA_STATES: usize = MAX_TOKEN_DFA_STATES;
+    // 4096 states * 256 byte classes * 4 bytes/entry <= 4.2 MiB; give 16 MiB headroom and forbid
+    // silent cache clears so queued `LazyStateID`s can never be invalidated mid-BFS.
+    const DFA_CACHE_CAPACITY: usize = 16 * 1024 * 1024;
     if pattern.is_empty() {
         return Err("empty token regex pattern".to_owned());
     }
     let normalized = normalize_portable_token_regex(pattern)?;
     let anchored_pat = format!(r"\A(?:{normalized})\z");
     let dfa = DFA::builder()
-        .configure(dfa::Config::new().unicode_word_boundary(true))
+        .configure(
+            dfa::Config::new()
+                .unicode_word_boundary(true)
+                .cache_capacity(DFA_CACHE_CAPACITY)
+                .minimum_cache_clear_count(Some(0)),
+        )
         .build(&anchored_pat)
         .map_err(|e| format!("invalid token regex `{pattern}`: {e}"))?;
     let mut cache = dfa.create_cache();
@@ -1076,6 +1193,11 @@ pub fn compile_token_dfa(pattern: &str) -> Result<TokenDfa, String> {
         let eoi = dfa
             .next_eoi_state(&mut cache, sid)
             .map_err(|e| format!("DFA EOI failure for `{pattern}`: {e}"))?;
+        if cache.clear_count() > 0 {
+            return Err(format!(
+                "token regex `{pattern}` exceeded DFA cache capacity ({DFA_CACHE_CAPACITY} bytes)"
+            ));
+        }
         let accept = eoi.is_match();
 
         let mut transitions: Vec<(u8, u8, u32)> = Vec::new();
@@ -1083,6 +1205,11 @@ pub fn compile_token_dfa(pattern: &str) -> Result<TokenDfa, String> {
             let next = dfa
                 .next_state(&mut cache, sid, b)
                 .map_err(|e| format!("DFA transition failure for `{pattern}`: {e}"))?;
+            if cache.clear_count() > 0 {
+                return Err(format!(
+                    "token regex `{pattern}` exceeded DFA cache capacity ({DFA_CACHE_CAPACITY} bytes)"
+                ));
+            }
             if next.is_dead() || next.is_quit() {
                 continue;
             }
@@ -1208,14 +1335,11 @@ pub fn parse_int_token_for_type(ty: &TypeExpr, text: &str) -> Option<crate::lang
 #[must_use]
 pub fn grammar_has_slash_star_block_comment(grammar: &CoreGrammar) -> bool {
     grammar.tokens.iter().any(|t| {
-        t.is_skip && {
-            let dfa = grammar
-                .token_dfas
-                .get(&t.name)
-                .cloned()
-                .or_else(|| compile_token_dfa(&t.pattern).ok());
-            dfa.is_some_and(|d| d.matches_exact("/* */") && !d.matches_exact(" "))
-        }
+        t.is_skip
+            && grammar.token_dfas.get(&t.name).map_or_else(
+                || token_matches_spec(t, "/* */") && !token_matches_spec(t, " "),
+                |d| d.matches_exact("/* */") && !d.matches_exact(" "),
+            )
     })
 }
 
@@ -1271,6 +1395,20 @@ fn lr_table_cache_key(grammar: &CoreGrammar) -> [u8; 32] {
         }
     }
     *h.finalize().as_bytes()
+}
+
+/// Formatter-policy digest (v2) of a user grammar: the v1 [`CoreGrammar::fmt_policy_blake3`]
+/// digest plus the capture-name-aware [`LrTable`] cache key, so grammars that differ only in
+/// capture names (and therefore in `GrammarRhs` bindings) never share `kayo fmt` clean-index
+/// entries.
+#[must_use]
+pub fn grammar_fmt_policy_blake3(grammar: &CoreGrammar) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"kayo-grammar-fmt-policy:v2\0");
+    h.update(grammar.fmt_policy_blake3().as_bytes());
+    h.update(b"\0lr=");
+    h.update(&lr_table_cache_key(grammar));
+    h.finalize().to_hex().to_string()
 }
 
 /// Build or fetch a cached `LALR(1)` parse table for `grammar` keyed by its span-free
@@ -2551,9 +2689,14 @@ pub fn build_slr1_table(grammar: &CoreGrammar) -> Slr1Verdict {
                 }
             }
         }
-        for (la, r_prods) in reduces {
+        for (la, mut r_prods) in reduces {
+            r_prods.sort_unstable();
+            r_prods.dedup();
             if r_prods.contains(&0) && la == 0 {
-                continue; // Accept
+                if let Some(msg) = accept_reduce_conflict(&cfg, &r_prods) {
+                    push(msg);
+                }
+                continue;
             }
             if r_prods.len() > 1 {
                 let names: Vec<&str> = r_prods
@@ -2573,17 +2716,17 @@ pub fn build_slr1_table(grammar: &CoreGrammar) -> Slr1Verdict {
             for &rp in &r_prods {
                 let p = &cfg.prods[rp];
                 let resolved = p.level > 0
-                    && shift_prec
-                        .is_some_and(|(s_lvl, s_assoc)| p.level != s_lvl || p.assoc == s_assoc);
+                    && shift_prec.is_some_and(|s| {
+                        s.scope == p.lhs && (p.level != s.level || p.assoc == s.assoc)
+                    });
                 if !resolved {
-                    push(format!(
-                        "shift/reduce on {} against rule `{}` (missing precedence)",
-                        cfg.terms[la].display(),
-                        p.label
-                    ));
+                    push(shift_reduce_conflict_message(&cfg, la, p, shift_prec));
                 }
             }
         }
+    }
+    for msg in grammar_sealing_conflicts(&cfg) {
+        push(msg);
     }
 
     Slr1Verdict {
@@ -2797,6 +2940,11 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
             r_prods.sort_unstable();
             r_prods.dedup();
             if r_prods.contains(&0) && la == 0 {
+                if let Some(msg) = accept_reduce_conflict(&cfg, &r_prods)
+                    && seen_conflicts.insert(msg.clone())
+                {
+                    conflicts.push(msg);
+                }
                 actions[sid].insert(0, LrAction::Accept);
                 continue;
             }
@@ -2821,14 +2969,18 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
                     let r_lvl = cfg.prods[rp].level;
                     let r_assoc = cfg.prods[rp].assoc;
                     if r_lvl > 0
-                        && let Some((s_lvl, s_assoc)) = shift_prec
+                        && let Some(ShiftPrec {
+                            scope: s_scope,
+                            level: s_lvl,
+                            assoc: s_assoc,
+                        }) = shift_prec
+                        && s_scope == cfg.prods[rp].lhs
                         && (r_lvl != s_lvl || r_assoc == s_assoc)
                     {
                         let load_bearing = nt_level_ranks
-                            .get(&cfg.prods[rp].lhs)
+                            .get(&s_scope)
                             .and_then(|ranks| Some(ranks.get(&r_lvl)?.abs_diff(*ranks.get(&s_lvl)?)))
-                            .unwrap_or_else(|| r_lvl.abs_diff(s_lvl))
-                            <= 1;
+                            .is_some_and(|gap| gap <= 1);
                         match r_lvl.cmp(&s_lvl) {
                             std::cmp::Ordering::Less => {
                                 // Tighter reduce level wins
@@ -2888,11 +3040,8 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
                             }
                         }
                     } else {
-                        let msg = format!(
-                            "shift/reduce on {} against rule `{}` (missing precedence)",
-                            cfg.terms[la].display(),
-                            cfg.prods[rp].label
-                        );
+                        let msg =
+                            shift_reduce_conflict_message(&cfg, la, &cfg.prods[rp], shift_prec);
                         if seen_conflicts.insert(msg.clone()) {
                             conflicts.push(msg);
                         }
@@ -2901,6 +3050,11 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
             } else if let Some(&first_rp) = r_prods.first() {
                 actions[sid].insert(la, LrAction::Reduce(first_rp));
             }
+        }
+    }
+    for msg in grammar_sealing_conflicts(&cfg) {
+        if seen_conflicts.insert(msg.clone()) {
+            conflicts.push(msg);
         }
     }
 
@@ -2961,26 +3115,189 @@ fn check_state_lexical_determinism(
     clashes
 }
 
+/// Precedence of a shift: levels come from one nonterminal's `precedence { ... }` block, so they
+/// are only comparable with a reduce production of the same `scope` (its LHS nonterminal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShiftPrec {
+    scope: usize,
+    level: usize,
+    assoc: Assoc,
+}
+
+/// Returns the precedence every item shifting `term_idx` in `state` agrees on, or `None` when
+/// any such item is unranked or two items disagree on `(scope, level, assoc)`.
 fn compute_state_shift_precedence(
     state: &[Lr0Item],
     term_idx: usize,
     prods: &[CfgProd],
-) -> Option<(usize, Assoc)> {
-    let mut prec: Option<(usize, Assoc)> = None;
+) -> Option<ShiftPrec> {
+    let mut prec: Option<ShiftPrec> = None;
     for &it in state {
         let p = &prods[it.prod_idx];
         if p.rhs.get(it.dot) == Some(&CfgSym::Term(term_idx)) {
             if p.level == 0 {
                 return None;
             }
+            let this = ShiftPrec {
+                scope: p.lhs,
+                level: p.level,
+                assoc: p.assoc,
+            };
             match prec {
-                None => prec = Some((p.level, p.assoc)),
-                Some(existing) if existing == (p.level, p.assoc) => {}
+                None => prec = Some(this),
+                Some(existing) if existing == this => {}
                 Some(_) => return None,
             }
         }
     }
     prec
+}
+
+fn shift_reduce_conflict_message(
+    cfg: &CfgGrammar,
+    la: usize,
+    reduce: &CfgProd,
+    shift_prec: Option<ShiftPrec>,
+) -> String {
+    match shift_prec {
+        Some(s) if reduce.level > 0 && s.scope != reduce.lhs => format!(
+            "shift/reduce on {} against rule `{}` (precedence across nonterminals `{}`/`{}`)",
+            cfg.terms[la].display(),
+            reduce.label,
+            cfg.nonterms[reduce.lhs].name,
+            cfg.nonterms[s.scope].name
+        ),
+        _ => format!(
+            "shift/reduce on {} against rule `{}` (missing precedence)",
+            cfg.terms[la].display(),
+            reduce.label
+        ),
+    }
+}
+
+/// Reports an EOF cell where `Accept` would mask a reduction by another production.
+fn accept_reduce_conflict(cfg: &CfgGrammar, r_prods: &[usize]) -> Option<String> {
+    let others: Vec<&str> = r_prods
+        .iter()
+        .filter(|&&i| i != 0)
+        .map(|&i| cfg.prods[i].label.as_str())
+        .collect();
+    (!others.is_empty()).then(|| format!("reduce/reduce on $: accept vs {}", others.join(" vs ")))
+}
+
+/// Table-independent sealing refusals: unit-derivation cycles and precedence on terminal-free
+/// rules. Both are reported as conflicts so no table built from such a grammar is certified.
+#[must_use]
+pub fn grammar_sealing_conflicts(cfg: &CfgGrammar) -> Vec<String> {
+    let mut out = Vec::new();
+    for cycle in unit_derivation_cycles(cfg) {
+        let names: Vec<&str> = cycle.iter().map(|&nt| cfg.nonterms[nt].name.as_str()).collect();
+        out.push(format!(
+            "grammar-derivation-cycle: `{}` derive themselves through nullable-context unit productions",
+            names.join("`, `")
+        ));
+    }
+    for p in &cfg.prods {
+        if p.level > 0 && !p.rhs.iter().any(|s| matches!(s, CfgSym::Term(_))) {
+            out.push(format!(
+                "precedence-on-terminal-free-rule: rule `{}` has a precedence level but no terminal",
+                p.label
+            ));
+        }
+    }
+    out
+}
+
+/// Nonterminal sets that can derive themselves (`A ⇒+ A`).
+///
+/// Builds the unit-derivation graph, with an edge `A -> B` for every production `A -> α B β`
+/// whose `α` and `β` are nullable, and returns each strongly connected component (Tarjan) that
+/// has more than one nonterminal or a self-loop, as ascending nonterminal indices.
+#[must_use]
+pub fn unit_derivation_cycles(cfg: &CfgGrammar) -> Vec<Vec<usize>> {
+    const UNVISITED: usize = usize::MAX;
+    let n = cfg.nonterms.len();
+    let nullable_sym =
+        |s: &CfgSym| matches!(*s, CfgSym::NonTerm(nt) if cfg.nullable.get(nt).copied().unwrap_or(false));
+    let mut adj_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for p in &cfg.prods {
+        if p.lhs >= n {
+            continue;
+        }
+        let prefix_nullable: Vec<bool> = std::iter::once(true)
+            .chain(p.rhs.iter().scan(true, |acc, s| {
+                *acc = *acc && nullable_sym(s);
+                Some(*acc)
+            }))
+            .collect();
+        let mut suffix_nullable = true;
+        for i in (0..p.rhs.len()).rev() {
+            if let CfgSym::NonTerm(b) = p.rhs[i]
+                && b < n
+                && prefix_nullable[i]
+                && suffix_nullable
+            {
+                adj_sets[p.lhs].insert(b);
+            }
+            suffix_nullable = suffix_nullable && nullable_sym(&p.rhs[i]);
+        }
+    }
+    let adj: Vec<Vec<usize>> = adj_sets.into_iter().map(|s| s.into_iter().collect()).collect();
+
+    let mut index = vec![UNVISITED; n];
+    let mut low = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next_index = 0usize;
+    let mut out = Vec::new();
+    for root in 0..n {
+        if index[root] != UNVISITED {
+            continue;
+        }
+        index[root] = next_index;
+        low[root] = next_index;
+        next_index += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        let mut call: Vec<(usize, usize)> = vec![(root, 0)];
+        while let Some(frame) = call.last_mut() {
+            let v = frame.0;
+            if let Some(&w) = adj[v].get(frame.1) {
+                frame.1 += 1;
+                if index[w] == UNVISITED {
+                    index[w] = next_index;
+                    low[w] = next_index;
+                    next_index += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    call.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            call.pop();
+            if let Some(&(parent, _)) = call.last() {
+                low[parent] = low[parent].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let mut comp = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                if comp.len() > 1 || adj[v].contains(&v) {
+                    comp.sort_unstable();
+                    out.push(comp);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 type DerivedTable = Vec<Vec<BTreeMap<Vec<String>, BTreeSet<(usize, usize)>>>>;
@@ -3387,12 +3704,6 @@ pub fn try_skip_grammar_trivia(src: &str, mut pos: usize) -> Result<usize, Trivi
     Ok(pos)
 }
 
-/// Advance `pos` past leading ASCII whitespace and `//` / `/* ... */` comments.
-#[must_use]
-pub fn skip_grammar_trivia(src: &str, pos: usize) -> usize {
-    try_skip_grammar_trivia(src, pos).unwrap_or(src.len())
-}
-
 /// Match the longest prefix of `rest` accepted by `spec.pattern` using a compiled deterministic
 /// [`TokenDfa`], returning its byte length.
 #[must_use]
@@ -3408,7 +3719,7 @@ pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
     }
 
     thread_local! {
-        static TOKEN_DFA_CACHE: RefCell<BTreeMap<String, Option<TokenDfa>>> =
+        static TOKEN_DFA_CACHE: RefCell<BTreeMap<String, Option<CompiledTokenMatcher>>> =
             const { RefCell::new(BTreeMap::new()) };
     }
 
@@ -3419,8 +3730,8 @@ pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
         }
         let entry = map
             .entry(pat.to_owned())
-            .or_insert_with(|| compile_token_dfa(pat).ok());
-        entry.as_ref().and_then(|dfa| dfa.longest_prefix(rest))
+            .or_insert_with(|| CompiledTokenMatcher::compile(pat));
+        entry.as_ref().and_then(|m| m.longest_prefix(rest))
     })
 }
 
@@ -3533,11 +3844,30 @@ pub fn scan_next_token_context_aware(
 /// DFA (falling back to legacy pattern heuristics only if regex compilation fails — `GGEN-1`).
 #[must_use]
 pub fn token_matches_spec(spec: &CoreTokenSpec, tok: &str) -> bool {
+    use std::cell::RefCell;
+
     if tok.is_empty() {
         return false;
     }
-    if let Ok(dfa) = compile_token_dfa(&spec.pattern) {
-        return dfa.matches_exact(tok);
+    let pat = spec.pattern.as_str();
+    if !pat.is_empty() {
+        thread_local! {
+            static TOKEN_EXACT_CACHE: RefCell<BTreeMap<String, Option<CompiledTokenMatcher>>> =
+                const { RefCell::new(BTreeMap::new()) };
+        }
+        let exact_hit = TOKEN_EXACT_CACHE.with(|cell| {
+            let mut map = cell.borrow_mut();
+            if map.len() > 256 && !map.contains_key(pat) {
+                map.clear();
+            }
+            let entry = map
+                .entry(pat.to_owned())
+                .or_insert_with(|| CompiledTokenMatcher::compile(pat));
+            entry.as_ref().map(|m| m.matches_exact(tok))
+        });
+        if let Some(matched) = exact_hit {
+            return matched;
+        }
     }
     let pat = spec.pattern.as_str();
     if pat.starts_with("//") {
@@ -3589,6 +3919,221 @@ mod tests {
     use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreNonTerm, CoreTokenSpec, GrammarSourceKind};
 
     use crate::lang::elaborate_spec;
+
+    fn num_tok() -> GrammarItem {
+        GrammarItem::TokCap {
+            tok_name: "Num".to_owned(),
+            var: "n".to_owned(),
+        }
+    }
+
+    fn rule(level: usize, items: Vec<GrammarItem>) -> CoreGrammarRule {
+        CoreGrammarRule {
+            bindings: std::collections::BTreeMap::default(),
+            level,
+            assoc: Assoc::Left,
+            items,
+            rhs: GrammarRhs::UnitCtor {
+                enum_name: "Ast".to_owned(),
+                variant: "Unit".to_owned(),
+            },
+            guard: None,
+        }
+    }
+
+    fn manual_grammar(nonterms: Vec<(&str, Vec<CoreGrammarRule>)>) -> CoreGrammar {
+        CoreGrammar {
+            name: "Sealing".to_owned(),
+            source_kind: GrammarSourceKind::Str,
+            ast_ty: "Ast".to_owned(),
+            tokens: vec![CoreTokenSpec {
+                name: "Num".to_owned(),
+                ty: TypeExpr::Int,
+                pattern: "[0-9]+".to_owned(),
+                scope: "number".to_owned(),
+                is_skip: false,
+            }],
+            nonterms: nonterms
+                .into_iter()
+                .map(|(name, rules)| CoreNonTerm {
+                    name: name.to_owned(),
+                    params: Vec::new(),
+                    ast_ty: "Ast".to_owned(),
+                    rules,
+                })
+                .collect(),
+            token_dfas: std::collections::BTreeMap::new(),
+            lr_table: None,
+            format: None,
+            runtime_cache: crate::lang::cst_runtime::CoreGrammarCache::default(),
+        }
+    }
+
+    fn cfg_from(nt_count: usize, prods: Vec<(usize, Vec<super::CfgSym>, usize)>) -> super::CfgGrammar {
+        let prods: Vec<super::CfgProd> = prods
+            .into_iter()
+            .map(|(lhs, rhs, level)| super::CfgProd {
+                lhs,
+                rhs,
+                level,
+                assoc: Assoc::Left,
+                label: format!("p{lhs}"),
+                action: super::CfgAction::PassThrough,
+            })
+            .collect();
+        let (nullable, first) = super::compute_nullable_and_first(nt_count, &prods);
+        super::CfgGrammar {
+            nonterms: (0..nt_count)
+                .map(|i| super::CfgNonTerm {
+                    name: format!("N{i}"),
+                    ast_ty: String::new(),
+                    ebnf_kind: super::EbnfNtKind::User,
+                    trailing_sep: false,
+                })
+                .collect(),
+            terms: vec![super::CfgTerm::Eof, super::CfgTerm::Lit("x".to_owned())],
+            lit_to_term: std::collections::BTreeMap::new(),
+            tok_to_term: std::collections::BTreeMap::new(),
+            prods,
+            nullable,
+            first,
+            follow: vec![std::collections::BTreeSet::new(); nt_count],
+        }
+    }
+
+    #[test]
+    fn eof_accept_never_masks_a_reduce_reduce_conflict() {
+        let g = manual_grammar(vec![(
+            "E",
+            vec![rule(0, vec![num_tok()]), rule(0, vec![GrammarItem::NonTerm("x".to_owned())])],
+        )]);
+        let table = super::build_lalr1_table(&g);
+        assert!(
+            table.conflicts.iter().any(|c| c.starts_with("reduce/reduce on $: accept vs")),
+            "{:?}",
+            table.conflicts
+        );
+        assert!(
+            table.conflicts.iter().any(|c| c.starts_with("grammar-derivation-cycle")),
+            "{:?}",
+            table.conflicts
+        );
+        let slr = super::build_slr1_table(&g);
+        assert!(slr.conflicts.iter().any(|c| c.starts_with("reduce/reduce on $: accept vs")));
+    }
+
+    #[test]
+    fn unit_derivation_cycles_follow_nullable_context() {
+        use super::CfgSym::{NonTerm, Term};
+        // N1 -> N2 ; N2 -> N3 N4 ; N3 -> N1 | x ; N4 -> ε | x  =>  {N1, N2, N3} cycle.
+        let cfg = cfg_from(
+            5,
+            vec![
+                (0, vec![NonTerm(1)], 0),
+                (1, vec![NonTerm(2)], 0),
+                (2, vec![NonTerm(3), NonTerm(4)], 0),
+                (3, vec![NonTerm(1)], 0),
+                (3, vec![Term(1)], 0),
+                (4, vec![], 0),
+                (4, vec![Term(1)], 0),
+            ],
+        );
+        assert_eq!(super::unit_derivation_cycles(&cfg), vec![vec![1, 2, 3]]);
+        // A terminal in the context breaks the cycle.
+        let acyclic = cfg_from(
+            3,
+            vec![
+                (0, vec![NonTerm(1)], 0),
+                (1, vec![Term(1), NonTerm(2)], 0),
+                (2, vec![NonTerm(1)], 0),
+                (2, vec![Term(1)], 0),
+            ],
+        );
+        assert!(super::unit_derivation_cycles(&acyclic).is_empty());
+        let self_loop = cfg_from(
+            2,
+            vec![(0, vec![NonTerm(1)], 0), (1, vec![NonTerm(1)], 0), (1, vec![Term(1)], 0)],
+        );
+        assert_eq!(super::unit_derivation_cycles(&self_loop), vec![vec![1]]);
+    }
+
+    #[test]
+    fn precedence_on_terminal_free_rule_is_refused() {
+        use super::CfgSym::{NonTerm, Term};
+        let cfg = cfg_from(
+            2,
+            vec![
+                (0, vec![NonTerm(1)], 0),
+                (1, vec![NonTerm(1), NonTerm(1)], 1),
+                (1, vec![Term(1)], 0),
+            ],
+        );
+        let refusals = super::grammar_sealing_conflicts(&cfg);
+        assert!(
+            refusals.iter().any(|c| c.starts_with("precedence-on-terminal-free-rule")),
+            "{refusals:?}"
+        );
+    }
+
+    fn typed_nonterm(var: &str, nonterm: &str) -> GrammarItem {
+        GrammarItem::TypedNonTerm {
+            var: var.to_owned(),
+            nonterm: nonterm.to_owned(),
+            args: Vec::new(),
+            repeat: crate::lang::core_ir::GrammarRepeat::One,
+        }
+    }
+
+    #[test]
+    fn fmt_policy_v2_distinguishes_capture_names() {
+        let with_var = |var: &str| {
+            manual_grammar(vec![(
+                "S",
+                vec![rule(
+                    0,
+                    vec![GrammarItem::TokCap {
+                        tok_name: "Num".to_owned(),
+                        var: var.to_owned(),
+                    }],
+                )],
+            )])
+        };
+        let (a, b) = (with_var("n"), with_var("m"));
+        assert_eq!(super::grammar_fmt_policy_blake3(&a), super::grammar_fmt_policy_blake3(&with_var("n")));
+        assert_ne!(super::grammar_fmt_policy_blake3(&a), super::grammar_fmt_policy_blake3(&b));
+        assert_ne!(super::grammar_fmt_policy_blake3(&a), a.fmt_policy_blake3());
+    }
+
+    #[test]
+    fn precedence_levels_never_compare_across_nonterminals() {
+        // `S -> Y "!" Num | X ; Y -> Num (level 1) ; X -> Num "!" (level 1)`: after `Num`, the
+        // reduce `Y -> Num` and the shift `X -> Num · "!"` carry equal levels from different
+        // nonterminals' precedence blocks, which must not resolve the conflict.
+        let g = manual_grammar(vec![
+            (
+                "S",
+                vec![
+                    rule(
+                        0,
+                        vec![typed_nonterm("y", "Y"), GrammarItem::Lit("!".to_owned()), num_tok()],
+                    ),
+                    rule(0, vec![typed_nonterm("x", "X")]),
+                ],
+            ),
+            ("Y", vec![rule(1, vec![num_tok()])]),
+            ("X", vec![rule(1, vec![num_tok(), GrammarItem::Lit("!".to_owned())])]),
+        ]);
+        let table = super::build_lalr1_table(&g);
+        assert!(
+            table
+                .conflicts
+                .iter()
+                .any(|c| c.contains("precedence across nonterminals")),
+            "{:?}",
+            table.conflicts
+        );
+        assert!(table.resolved_conflicts.is_empty());
+    }
 
     #[test]
     fn numeric_token_unparsing_requires_a_full_pattern_match() {
@@ -3950,5 +4495,54 @@ grammar NullManyG: NullManyLex <-> Root {{
                 "{label} over nullable OptElem must be rejected by check_cfg_ll1"
             );
         }
+    }
+
+    #[test]
+    fn compile_token_dfa_high_byte_class_and_state_cap_never_panic() {
+        use super::{compile_token_dfa, validate_portable_token_regex};
+
+        // High byte-class pattern near the 4096-state cap (3072 states) compiles cleanly.
+        let near_cap = "[acegikmoqsuwyACEGIKMOQSUWY02468!#%&*,.:;=@^~]*a[ -~]{10}";
+        let dfa = compile_token_dfa(near_cap).expect("3072-state high-alphabet DFA should compile");
+        assert!(dfa.matches_exact("a0123456789"));
+        assert!(!dfa.matches_exact("a012345678"));
+
+        // High byte-class pattern above the 4096-state cap must fail cleanly with Err, never panic
+        // on stale lazy-DFA state IDs after a cache clear.
+        let over_cap = "[acegikmoqsuwyACEGIKMOQSUWY02468!#%&*,.:;=@^~]*a[ -~]{11}";
+        let err = compile_token_dfa(over_cap).expect_err("over-4096-state DFA must return Err");
+        assert!(
+            err.contains("exceeds DFA state limit") || err.contains("exceeded DFA cache"),
+            "unexpected error: {err}"
+        );
+
+        // Nested quantifier patterns that previously triggered lazy-DFA cache clears must never panic.
+        for pat in [
+            "(?:a{1,15}){1,100}",
+            "(?:a{1,12}){1,127}",
+            "(?:[abc]{1,15}){1,100}",
+            "(?:a{1,20}){1,80}",
+            "(?:a{1,25}){1,60}",
+            "(?:a|b)*a(?:a|b){12}",
+        ] {
+            assert!(
+                validate_portable_token_regex(pat).is_ok(),
+                "expected `{pat}` to pass portable validation"
+            );
+            let _ = compile_token_dfa(pat);
+        }
+    }
+
+    #[test]
+    fn validate_portable_token_regex_accepts_portable_and_rejects_non_portable() {
+        use super::validate_portable_token_regex;
+
+        assert!(validate_portable_token_regex("[0-9]+").is_ok());
+        assert!(validate_portable_token_regex("a{256}{4}").is_ok());
+        assert!(validate_portable_token_regex("((a*)*)").is_ok());
+        assert!(validate_portable_token_regex("").is_err());
+        assert!(validate_portable_token_regex(r"\p{L}+").is_err());
+        assert!(validate_portable_token_regex("a{257}").is_err());
+        assert!(validate_portable_token_regex("(?:a*){256}{4}(?:b*){256}{4}").is_err());
     }
 }

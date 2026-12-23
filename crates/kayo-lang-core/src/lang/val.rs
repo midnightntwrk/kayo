@@ -116,20 +116,7 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
         }
         m1.len().cmp(&m2.len())
     };
-    let variant_rank = |en: &str, vn: &str| -> Option<usize> {
-        program
-            .enums
-            .iter()
-            .find(|e| e.name == en)
-            .and_then(|e| e.variants.iter().position(|v| v.name == vn))
-            .or_else(|| {
-                program
-                    .machines
-                    .iter()
-                    .find(|m| m.name == en)
-                    .and_then(|m| m.states.iter().position(|s| s.name == vn))
-            })
-    };
+    let rank_of = |en: &str, vn: &str| variant_rank(program, en, vn);
     let variant_field_order = |en: &str, vn: &str| -> Option<Vec<&str>> {
         let kind = program
             .enums
@@ -202,22 +189,22 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
         }),
         (Val::Ctor(e1, v1, a1), Val::Ctor(e2, v2, a2)) => e1
             .cmp(e2)
-            .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
+            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
             .then_with(|| v1.cmp(v2))
             .then_with(|| cmp_slice(a1, a2)),
         (Val::CtorStruct(e1, v1, f1), Val::CtorStruct(e2, v2, f2)) => e1
             .cmp(e2)
-            .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
+            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
             .then_with(|| v1.cmp(v2))
             .then_with(|| cmp_fields(variant_field_order(e1, v1), f1, f2)),
         (Val::Ctor(e1, v1, _), Val::CtorStruct(e2, v2, _)) => e1
             .cmp(e2)
-            .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
+            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
             .then_with(|| v1.cmp(v2))
             .then(Ordering::Less),
         (Val::CtorStruct(e1, v1, _), Val::Ctor(e2, v2, _)) => e1
             .cmp(e2)
-            .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
+            .then_with(|| rank_of(e1, v1).cmp(&rank_of(e2, v2)))
             .then_with(|| v1.cmp(v2))
             .then(Ordering::Greater),
         (
@@ -246,6 +233,190 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
             .then_with(|| cmp_val_decl_order(s1, s2, program))
             .then_with(|| cmp_val_decl_order(ev1, ev2, program)),
         _ => rank(a).cmp(&rank(b)),
+    }
+}
+
+/// Canonical declaration index of `enum_name::variant`:
+/// the variant's position in its `enum`, or else the state's position in a machine's `states`.
+///
+/// This is the rank [`cmp_val_decl_order`] orders constructors by,
+/// so `Val::Ctor` and `Val::CtorStruct` keep their shape and derive the rank on demand.
+#[must_use]
+pub fn variant_rank(program: &CoreProgram, enum_name: &str, variant: &str) -> Option<usize> {
+    program
+        .enums
+        .iter()
+        .find(|e| e.name == enum_name)
+        .and_then(|e| e.variants.iter().position(|v| v.name == variant))
+        .or_else(|| {
+            program
+                .machines
+                .iter()
+                .find(|m| m.name == enum_name)
+                .and_then(|m| m.states.iter().position(|s| s.name == variant))
+        })
+}
+
+impl Val {
+    /// Declaration rank of a constructor value ([`variant_rank`]); `None` for other values.
+    #[must_use]
+    pub fn variant_rank(&self, program: &CoreProgram) -> Option<usize> {
+        match self {
+            Self::Ctor(en, vn, _) | Self::CtorStruct(en, vn, _) => variant_rank(program, en, vn),
+            Self::Unit
+            | Self::Bool(_)
+            | Self::Z(_)
+            | Self::Int(..)
+            | Self::U256(_)
+            | Self::F32(_)
+            | Self::F64(_)
+            | Self::Bytes(_)
+            | Self::Str(_)
+            | Self::Some(_)
+            | Self::None
+            | Self::Ok(_)
+            | Self::Err(_)
+            | Self::Tuple(..)
+            | Self::List(_)
+            | Self::Map(_)
+            | Self::Set(_)
+            | Self::Struct(..)
+            | Self::Step { .. } => None,
+        }
+    }
+
+    /// Whether this value nests more than `limit` levels deep (a scalar is one level).
+    ///
+    /// Iterative, so it is safe on values too deep for the recursive derived
+    /// `Clone`, `PartialEq`, `Ord`, `Hash`, or `Drop` glue;
+    /// callers guard those operations with it before touching an untrusted deep value.
+    #[must_use]
+    pub fn depth_exceeds(&self, limit: usize) -> bool {
+        let mut pending: Vec<(&Self, usize)> = vec![(self, 1)];
+        while let Some((v, depth)) = pending.pop() {
+            if depth > limit {
+                return true;
+            }
+            let next = depth + 1;
+            v.for_each_child(&mut |c| pending.push((c, next)));
+        }
+        false
+    }
+
+    /// Visits every direct child value.
+    fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Self)) {
+        match self {
+            Self::Some(x) | Self::Ok(x) | Self::Err(x) => f(x),
+            Self::Tuple(a, b) => {
+                f(a);
+                f(b);
+            }
+            Self::List(xs) => {
+                for x in xs.as_slice() {
+                    f(x);
+                }
+            }
+            Self::Map(m) => {
+                for (k, v) in &**m {
+                    f(k);
+                    f(v);
+                }
+            }
+            Self::Set(s) => {
+                for x in s {
+                    f(x);
+                }
+            }
+            Self::Struct(_, fs) | Self::CtorStruct(_, _, fs) => {
+                for x in fs.values() {
+                    f(x);
+                }
+            }
+            Self::Ctor(_, _, args) => {
+                for x in args {
+                    f(x);
+                }
+            }
+            Self::Step {
+                tapes,
+                state,
+                event,
+                ..
+            } => {
+                for x in tapes.values() {
+                    f(x);
+                }
+                f(state);
+                f(event);
+            }
+            Self::Unit
+            | Self::Bool(_)
+            | Self::Z(_)
+            | Self::Int(..)
+            | Self::U256(_)
+            | Self::F32(_)
+            | Self::F64(_)
+            | Self::Bytes(_)
+            | Self::Str(_)
+            | Self::None => {}
+        }
+    }
+
+    /// Drops this value without recursing on the host stack.
+    ///
+    /// The derived drop glue recurses once per nesting level,
+    /// so a value built by a long loop (a deep `Option::Some` or cons chain) can overflow it.
+    /// This moves every uniquely owned child onto a worklist instead;
+    /// shared `List` and `Map` buffers only release their reference.
+    pub fn drop_iteratively(self) {
+        let mut pending = vec![self];
+        while let Some(v) = pending.pop() {
+            match v {
+                Self::Some(x) | Self::Ok(x) | Self::Err(x) => pending.push(*x),
+                Self::Tuple(a, b) => {
+                    pending.push(*a);
+                    pending.push(*b);
+                }
+                Self::List(xs) => {
+                    if xs.is_unique() {
+                        pending.extend(xs.into_vec());
+                    }
+                }
+                Self::Map(m) => {
+                    if let Ok(entries) = Arc::try_unwrap(m) {
+                        for (key, value) in entries {
+                            pending.push(key);
+                            pending.push(value);
+                        }
+                    }
+                }
+                Self::Set(s) => pending.extend(s),
+                Self::Struct(_, fs) | Self::CtorStruct(_, _, fs) => {
+                    pending.extend(fs.into_values());
+                }
+                Self::Ctor(_, _, args) => pending.extend(args),
+                Self::Step {
+                    tapes,
+                    state,
+                    event,
+                    ..
+                } => {
+                    pending.extend(tapes.into_values());
+                    pending.push(*state);
+                    pending.push(*event);
+                }
+                Self::Unit
+                | Self::Bool(_)
+                | Self::Z(_)
+                | Self::Int(..)
+                | Self::U256(_)
+                | Self::F32(_)
+                | Self::F64(_)
+                | Self::Bytes(_)
+                | Self::Str(_)
+                | Self::None => {}
+            }
+        }
     }
 }
 
@@ -1159,6 +1330,65 @@ fn frame_pat(p: &crate::lang::core_ir::Pat, note: &mut dyn FnMut(u32)) {
         | Pat::Str(_)
         | Pat::None
         | Pat::ListEmpty => {}
+    }
+}
+
+#[cfg(test)]
+mod deep_value_tests {
+    use super::{BTreeMap, Val, cmp_val_decl_order, variant_rank};
+    use std::cmp::Ordering;
+
+    fn some_chain(levels: usize) -> Val {
+        let mut v = Val::Unit;
+        for _ in 0..levels {
+            v = Val::Some(Box::new(v));
+        }
+        v
+    }
+
+    #[test]
+    fn deep_values_are_measured_and_dropped_without_recursion() {
+        let deep = some_chain(1_000_000);
+        assert!(deep.depth_exceeds(256));
+        assert!(!deep.depth_exceeds(1_000_001));
+        deep.drop_iteratively();
+
+        let mut mixed = Val::Unit;
+        for i in 0..200_000 {
+            mixed = match i % 4 {
+                0 => Val::Ctor("E".into(), "V".into(), vec![mixed]),
+                1 => Val::Tuple(Box::new(Val::Unit), Box::new(mixed)),
+                2 => Val::List(vec![mixed].into()),
+                _ => Val::Struct("S".into(), BTreeMap::from([("f".to_owned(), mixed)])),
+            };
+        }
+        assert!(mixed.depth_exceeds(199_999));
+        mixed.drop_iteratively();
+    }
+
+    #[test]
+    fn shallow_values_stay_within_small_limits() {
+        assert!(!Val::Unit.depth_exceeds(1));
+        assert!(Val::Unit.depth_exceeds(0));
+        assert!(!some_chain(3).depth_exceeds(4));
+        assert!(some_chain(4).depth_exceeds(4));
+    }
+
+    #[test]
+    fn constructors_rank_by_declaration_order() {
+        let core = crate::lang::elaborate_spec(
+            "enum Color { Red, Green, Blue }\ntest ok { Color::Red == Color::Red }\n",
+        )
+        .expect("valid spec");
+        let ctor = |v: &str| Val::Ctor("Color".into(), v.into(), Vec::new());
+        assert_eq!(variant_rank(&core, "Color", "Blue"), Some(2));
+        assert_eq!(ctor("Green").variant_rank(&core), Some(1));
+        assert_eq!(variant_rank(&core, "Color", "Purple"), None);
+        assert_eq!(Val::Unit.variant_rank(&core), None);
+        assert_eq!(
+            cmp_val_decl_order(&ctor("Red"), &ctor("Blue"), &core),
+            Ordering::Less
+        );
     }
 }
 

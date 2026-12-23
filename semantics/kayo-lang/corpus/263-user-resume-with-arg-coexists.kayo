@@ -1,0 +1,22 @@
+// 263: A user input rule `resume(x)` coexists with the built-in zero-argument `trace.resume()`.
+machine Rs {
+    tapes {
+        k: U8,
+        n: U8,
+    }
+
+    rule resume(x: U8) {
+        k: _ => x,
+    }
+
+    rule bump {
+        n: v => v + 1,
+    } where {
+        requires v < 2;
+    }
+}
+
+test user_resume_with_arg_coexists {
+    let t0 = Rs::init({ k: 0, n: 0 });
+    (t0.resume(7).last.tapes.k, t0.resume(7).resume().last.tapes.n)
+}

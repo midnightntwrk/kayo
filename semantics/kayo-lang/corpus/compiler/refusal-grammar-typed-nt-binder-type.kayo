@@ -1,0 +1,20 @@
+// Refusal: typed nonterminal binder `x:Atom` has target nonterminal type `E`, not `Int` (`type-mismatch`).
+enum E {
+    Num(Int),
+    Wrap(E),
+}
+
+tokens Lex {
+    Num: Int = "[0-9]+",
+}
+
+grammar G: Lex <-> E {
+    E {
+        x:Atom <-> E::Wrap(x) where {
+            requires x == 1;
+        };
+    }
+    Atom -> E {
+        n:Num <-> E::Num(n);
+    }
+}

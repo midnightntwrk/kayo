@@ -48,6 +48,7 @@ structure CheckEnv where
   tokens_groups : (KayoSet String)
   seen_tokens_groups : (KayoSet String)
   tokens_group_names : (KayoMap String (List String))
+  tokens_group_decls : (KayoMap String (List KTokenDecl))
   hooks : (KayoSet String)
   effect_ops : (KayoMap String (List (String × ((List KType) × KType))))
   queries : (KayoSet String)
@@ -59,6 +60,10 @@ structure CheckEnv where
   machine_decls : (KayoMap String KMachineDecl)
   machine_emits : (KayoMap String String)
   machines : (KayoMap String CheckedMachine)
+structure GrammarCheckCtx where
+  tok_types : (KayoMap String KType)
+  nt_types : (KayoMap String KType)
+  nt_params : (KayoMap String (List KType))
 structure KChecked where
   prog : KProgram
   env : CheckEnv

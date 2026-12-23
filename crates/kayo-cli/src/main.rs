@@ -76,7 +76,7 @@ use kayo_kore::{
     validate_definition, validate_pattern,
 };
 use kayo_verify_kore::{
-    end_shape_violation, end_shape_violation_kore, kompile_boundary, load_kore_flow_with_cas,
+    end_shape_violation, end_shape_violation_kore, kompile_boundary, load_kore_flow_with_cache,
     stated_fact_axioms,
 };
 #[cfg(feature = "wasm-hooks")]
@@ -944,6 +944,17 @@ pub struct CheckCacheStatus {
     pub dir: Option<PathBuf>,
     /// Reason the cache is off, when it is off.
     pub bypass: Option<CacheBypass>,
+}
+
+impl CheckCacheStatus {
+    /// The explicit cache mode handed to every cache consumer; any bypass is
+    /// [`kayo_check::CacheMode::Disabled`].
+    fn mode(&self) -> kayo_check::CacheMode {
+        match (&self.dir, &self.bypass) {
+            (Some(dir), None) => kayo_check::CacheMode::Dir(dir.clone()),
+            _ => kayo_check::CacheMode::Disabled,
+        }
+    }
 }
 
 fn resolve_check_cache(
@@ -1820,7 +1831,13 @@ fn run_dsl_compare(
             parsed_legs.push(leg);
         }
     }
+    let flags = [
+        ("--oracle", oracle_cmd.is_some()),
+        ("--properties", run_properties),
+        ("--mutations", run_mutations),
+    ];
     if target.is_file() && is_kayo_flow_manifest(target)? {
+        reject_ignored_compare_flags("a FLOW.toml manifest", &flags[1..])?;
         let oracle_argv: Option<Vec<String>> =
             oracle_cmd.map(|s| s.split_whitespace().map(str::to_owned).collect());
         let (_, _, report) = run_kayo_flow(target, Some(&parsed_legs), oracle_argv.as_deref())?;
@@ -1835,8 +1852,10 @@ fn run_dsl_compare(
     if (target.is_dir() && target.join("kayo.toml").is_file())
         || target.file_name().is_some_and(|n| n == "kayo.toml")
     {
+        reject_ignored_compare_flags("a kayo.toml project", &flags)?;
         return run_dsl_run(target, legs_csv, json_output);
     }
+    reject_ignored_compare_flags("a .kayo file or corpus", &flags[..1])?;
     let cases = load_kayo_cases(target)?;
     let compare = compare_cases(&cases, &parsed_legs);
     let properties = if run_properties {
@@ -1868,6 +1887,23 @@ fn run_dsl_compare(
         return Ok((clean, out));
     }
     Ok((clean, report.render_text()))
+}
+
+/// Refuses `kayo dsl compare` flags that the selected target mode cannot honour, instead of
+/// silently dropping them.
+fn reject_ignored_compare_flags(mode: &str, flags: &[(&str, bool)]) -> Result<(), CliError> {
+    let set: Vec<&str> = flags
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(flag, _)| *flag)
+        .collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    Err(CliError::InvalidArgument(format!(
+        "`kayo dsl compare` on {mode} does not support {}",
+        set.join(", ")
+    )))
 }
 
 fn run_dsl_prove(target: &Path, json_output: bool) -> Result<(bool, String), CliError> {
@@ -2900,9 +2936,9 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
         cache_adapter::default_user_cas_dir(),
         kayo_check::current_exe_digest(),
     );
-    let mut flow = Box::new(load_kore_flow_with_cas(
+    let mut flow = Box::new(load_kore_flow_with_cache(
         &args.manifest,
-        cache_status.dir.as_deref(),
+        &cache_status.mode(),
     )?);
     if let Some(wf) = args.work_factor {
         flow.budget.work_factor = wf.max(1);
@@ -2938,7 +2974,7 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
     let cas = if profiling {
         None
     } else {
-        cache_status.dir.as_ref().map(CasStore::open).transpose()?
+        cache_status.mode().dir().map(CasStore::open).transpose()?
     };
 
     let compile_started = Instant::now();
@@ -3402,6 +3438,13 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
 
 fn enforce_check_lockfile_policy(args: &CheckArgs) -> Result<(), CliError> {
     let Some(lock_path) = &args.lockfile else {
+        if args.deny_assumed {
+            return Err(CliError::InvalidArgument(
+                "--deny-assumed requires --lockfile <kayo.lock>: without a lockfile there are no \
+                 assumptions to check, so the policy cannot be enforced"
+                    .to_owned(),
+            ));
+        }
         return Ok(());
     };
     let lock = Lockfile::load(lock_path)?;
@@ -3523,9 +3566,9 @@ mod tests {
     use super::{
         CacheBypass, CheckArgs, CheckManifestKind, Cli, CliError, Command, DslAction, DslArgs,
         KoreAction, KoreArgs, RunArgs, SearchModeArg, classify_check_manifest, dispatch,
-        dispatch_kore, native_run_is_clean, parse_human_duration, parse_wasm_hook_spec,
-        resolve_check_cache, run_check, run_command, run_dsl, run_symbolic,
-        select_check_mutations,
+        dispatch_kore, enforce_check_lockfile_policy, native_run_is_clean, parse_human_duration,
+        parse_wasm_hook_spec, reject_ignored_compare_flags, resolve_check_cache, run_check,
+        run_command, run_dsl, run_dsl_compare, run_symbolic, select_check_mutations,
     };
 
     fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
@@ -3740,6 +3783,76 @@ mod tests {
                 .is_err(),
             "--no-cache conflicts with --cache-dir"
         );
+    }
+
+    #[test]
+    fn no_cache_hands_consumers_an_explicit_disabled_mode() {
+        let hex = "a".repeat(64);
+        let user_path = PathBuf::from("/tmp/kayo-test-user/.cache/kayo/cas");
+        let user = Some(user_path.clone());
+        let no_cache = parse_check_args(&["--no-cache"]);
+        assert_eq!(
+            resolve_check_cache(&no_cache, user.clone(), Some(&hex)).mode(),
+            kayo_check::CacheMode::Disabled
+        );
+        let default_args = parse_check_args(&[]);
+        assert_eq!(
+            resolve_check_cache(&default_args, None, Some(&hex)).mode(),
+            kayo_check::CacheMode::Disabled
+        );
+        assert_eq!(
+            resolve_check_cache(&default_args, user.clone(), None).mode(),
+            kayo_check::CacheMode::Disabled
+        );
+        assert_eq!(
+            resolve_check_cache(&default_args, user, Some(&hex)).mode(),
+            kayo_check::CacheMode::Dir(user_path)
+        );
+    }
+
+    #[test]
+    fn deny_assumed_without_a_lockfile_is_rejected() {
+        let args = parse_check_args(&["--deny-assumed"]);
+        assert!(args.deny_assumed && args.lockfile.is_none());
+        assert!(matches!(
+            enforce_check_lockfile_policy(&args),
+            Err(CliError::InvalidArgument(msg)) if msg.contains("--lockfile")
+        ));
+        assert!(enforce_check_lockfile_policy(&parse_check_args(&[])).is_ok());
+    }
+
+    #[test]
+    fn dsl_compare_refuses_flags_it_would_drop() {
+        let dir = tempdir().expect("create tempdir");
+        fs::write(dir.path().join("kayo.toml"), "").expect("write kayo.toml");
+        let project = dir.path().join("kayo.toml");
+        for (oracle, properties, mutations) in [
+            (Some("oracle-cmd"), false, false),
+            (None, true, false),
+            (None, false, true),
+        ] {
+            let err = run_dsl_compare(
+                &project,
+                "core-eval",
+                oracle,
+                properties,
+                mutations,
+                1,
+                false,
+            )
+            .expect_err("project mode cannot honour the flag");
+            assert!(
+                matches!(&err, CliError::InvalidArgument(msg) if msg.contains("kayo.toml")),
+                "{err}"
+            );
+        }
+        let corpus = dir.path().join("case.kayo");
+        fs::write(&corpus, "test t { 1 }\n").expect("write case");
+        assert!(matches!(
+            run_dsl_compare(&corpus, "core-eval", Some("oracle-cmd"), false, false, 1, false),
+            Err(CliError::InvalidArgument(msg)) if msg.contains("--oracle")
+        ));
+        assert!(reject_ignored_compare_flags("x", &[("--oracle", false)]).is_ok());
     }
 
     #[test]

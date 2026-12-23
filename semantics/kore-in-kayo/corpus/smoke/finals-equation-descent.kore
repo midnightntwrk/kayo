@@ -1,0 +1,12 @@
+#run M #default () {
+  d{}(s{}(s{}(a{}())))
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol s{}(S{}) : S{} [constructor{}(), functional{}()]
+  symbol d{}(S{}) : S{} [function{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(d{}(s{}(X:S{})), \and{S{}}(d{}(X:S{}), \top{S{}}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(d{}(a{}()), \and{S{}}(a{}(), \top{S{}}()))) []
+endmodule []

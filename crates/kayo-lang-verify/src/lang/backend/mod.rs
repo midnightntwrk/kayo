@@ -11,8 +11,43 @@ pub use kayo_lang_core::lang::backend_api::{Backend, BackendOutput, EmittedFile}
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
 
-/// Runs lightweight dry-run backend refusal checks (const evaluation, Tier B/C grammar guards,
-/// and Native call targets) without materializing full emitted Lean/Rust source text.
+/// Ensures every grammar in `core` is supported by an explicit-DFA Tier A AOT backend
+/// (`NativeBackend` or `LeanBackend`), failing closed on Tier B/C grammars and tokens whose
+/// explicit DFA exceeds `MAX_TOKEN_DFA_STATES`.
+pub(crate) fn check_tier_a_explicit_grammars(
+    core: &CoreProgram,
+    backend: &'static str,
+    backend_label: &'static str,
+) -> Result<(), LangError> {
+    for g in &core.grammars {
+        if g.scanner_machine().is_some() || g.is_data_dependent() {
+            return Err(LangError::Backend {
+                backend,
+                detail: format!(
+                    "grammar `{}` requires Tier B/C runtime support unsupported by {backend_label}",
+                    g.name
+                ),
+            });
+        }
+        for tok in &g.tokens {
+            if !g.token_dfas.contains_key(&tok.name) {
+                return Err(LangError::Backend {
+                    backend,
+                    detail: format!(
+                        "grammar `{}` token `{}` exceeds explicit DFA state limit ({}) unsupported by {backend_label}",
+                        g.name,
+                        tok.name,
+                        crate::lang::grammar_lr::MAX_TOKEN_DFA_STATES
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `core` can be accepted by the native/Lean constant and call-target checks
+/// without materializing full emitted Lean/Rust source text.
 /// Lean-specific call-target checks run inside [`lean::LeanBackend::emit`] whenever Lean is active.
 ///
 /// # Errors
@@ -25,17 +60,7 @@ pub fn dry_check_backends(core: &CoreProgram) -> Result<(), LangError> {
             detail,
         })?;
     }
-    for g in &core.grammars {
-        if g.scanner_machine().is_some() || g.is_data_dependent() {
-            return Err(LangError::Backend {
-                backend: "native",
-                detail: format!(
-                    "grammar `{}` requires Tier B/C runtime support unsupported by NativeBackend",
-                    g.name
-                ),
-            });
-        }
-    }
+    check_tier_a_explicit_grammars(core, "native", "NativeBackend")?;
     check_backend_call_targets(core, "native", true)?;
     Ok(())
 }

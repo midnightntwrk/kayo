@@ -3,7 +3,7 @@
 //! `NativeLayer` (`A3`).
 
 use crate::lang::core_ir::{CoreMachine, CoreProgram};
-use crate::lang::core_ir::{CalleeTarget, Expr, FieldPat, Pat, TypeExpr, VariantKind};
+use crate::lang::core_ir::{CalleeTarget, Expr, FieldPat, Pat, TypeExpr, VarId, VariantKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Type lookup table built once from a sealed [`CoreProgram`].
@@ -285,50 +285,67 @@ impl TypeCtx {
         Some(self.member_type(owner, self.structs.get(name)?.get(field)?))
     }
 
-    /// Record local variable bindings introduced by matching `pat` against type `ty`.
+    /// Record local variable bindings introduced by matching `pat` against type `ty`, keyed by
+    /// source spelling.
     pub fn bind_pat_types(&self, pat: &Pat, ty: &TypeExpr, out: &mut BTreeMap<String, TypeExpr>) {
+        self.bind_pat_keyed(pat, ty, out, |v| v.name_hint.clone());
+    }
+
+    /// Record local variable bindings introduced by matching `pat` against type `ty`, keyed by
+    /// the hygienic Rust spelling [`var_ident`].
+    pub fn bind_pat_idents(&self, pat: &Pat, ty: &TypeExpr, out: &mut BTreeMap<String, TypeExpr>) {
+        self.bind_pat_keyed(pat, ty, out, var_ident);
+    }
+
+    fn bind_pat_keyed(
+        &self,
+        pat: &Pat,
+        ty: &TypeExpr,
+        out: &mut BTreeMap<String, TypeExpr>,
+        key: fn(&VarId) -> String,
+    ) {
         match pat {
             Pat::Bind(x) | Pat::EqVar(x) => {
-                out.insert(x.name_hint.clone(), ty.clone());
+                out.insert(key(x), ty.clone());
             }
             Pat::At(x, inner) => {
-                out.insert(x.name_hint.clone(), ty.clone());
-                self.bind_pat_types(inner, ty, out);
+                out.insert(key(x), ty.clone());
+                self.bind_pat_keyed(inner, ty, out, key);
             }
             Pat::Or(p1, p2) => {
-                self.bind_pat_types(p1, ty, out);
-                self.bind_pat_types(p2, ty, out);
+                self.bind_pat_keyed(p1, ty, out, key);
+                self.bind_pat_keyed(p2, ty, out, key);
             }
             Pat::Some(p) => {
                 if let TypeExpr::Option(inner) = ty {
-                    self.bind_pat_types(p, inner, out);
+                    self.bind_pat_keyed(p, inner, out, key);
                 }
             }
             Pat::Ok(p) => {
                 if let TypeExpr::Result(ok_t, _) = ty {
-                    self.bind_pat_types(p, ok_t, out);
+                    self.bind_pat_keyed(p, ok_t, out, key);
                 }
             }
             Pat::Err(p) => {
                 if let TypeExpr::Result(_, err_t) = ty {
-                    self.bind_pat_types(p, err_t, out);
+                    self.bind_pat_keyed(p, err_t, out, key);
                 }
             }
             Pat::Tuple(p1, p2) => {
                 if let TypeExpr::Tuple(t1, t2, ..) = ty {
-                    self.bind_pat_types(p1, t1, out);
-                    self.bind_pat_types(p2, t2, out);
+                    self.bind_pat_keyed(p1, t1, out, key);
+                    self.bind_pat_keyed(p2, t2, out, key);
                 }
             }
             Pat::ListSingle(p) => {
                 if let TypeExpr::List(inner) = ty {
-                    self.bind_pat_types(p, inner, out);
+                    self.bind_pat_keyed(p, inner, out, key);
                 }
             }
             Pat::ListCons { head, tail, .. } => {
                 if let TypeExpr::List(inner) = ty {
-                    self.bind_pat_types(head, inner, out);
-                    self.bind_pat_types(tail, ty, out);
+                    self.bind_pat_keyed(head, inner, out, key);
+                    self.bind_pat_keyed(tail, ty, out, key);
                 }
             }
             Pat::Ctor {
@@ -339,7 +356,7 @@ impl TypeCtx {
             } => {
                 if let Some(ts) = self.enum_tuples.get(&(enum_name.clone(), variant.clone())) {
                     for (p, t) in args.iter().zip(ts) {
-                        self.bind_pat_types(p, &self.member_type(Some(ty), t), out);
+                        self.bind_pat_keyed(p, &self.member_type(Some(ty), t), out, key);
                     }
                 }
             }
@@ -350,7 +367,7 @@ impl TypeCtx {
                 ..
             } => {
                 if let Some(fm) = self.enum_structs.get(&(enum_name.clone(), variant.clone())) {
-                    self.bind_field_pats(fields, ty, fm, out);
+                    self.bind_field_pats(fields, ty, fm, out, key);
                 }
             }
             Pat::Struct { name, fields, .. } => {
@@ -360,7 +377,7 @@ impl TypeCtx {
                 });
                 if let Some(sn) = sname {
                     if let Some(fm) = self.structs.get(sn) {
-                        self.bind_field_pats(fields, ty, fm, out);
+                        self.bind_field_pats(fields, ty, fm, out, key);
                     } else if let Some(mn) = sn.strip_suffix("Tapes")
                         && let Some(m) = self.machines.get(mn)
                     {
@@ -369,7 +386,7 @@ impl TypeCtx {
                             .iter()
                             .map(|t| (t.name.clone(), t.ty.clone()))
                             .collect();
-                        self.bind_field_pats(fields, ty, &fm, out);
+                        self.bind_field_pats(fields, ty, &fm, out, key);
                     }
                 }
             }
@@ -377,7 +394,7 @@ impl TypeCtx {
                 for bf in bfs {
                     if let crate::lang::core_ir::BitField::Var { name, width } = bf {
                         let ty = crate::lang::core_ir::IntWidth::for_bit_width(*width).to_type_expr();
-                        out.insert(name.name_hint.clone(), ty);
+                        out.insert(key(name), ty);
                     }
                 }
             }
@@ -391,23 +408,54 @@ impl TypeCtx {
         owner: &TypeExpr,
         fm: &BTreeMap<String, TypeExpr>,
         out: &mut BTreeMap<String, TypeExpr>,
+        key: fn(&VarId) -> String,
     ) {
         for fp in fields {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
                     if let Some(ft) = fm.get(&f.name_hint) {
-                        out.insert(f.name_hint.clone(), self.member_type(Some(owner), ft));
+                        out.insert(key(f), self.member_type(Some(owner), ft));
                     }
                 }
                 FieldPat::Named(f, p) => {
                     if let Some(ft) = fm.get(f) {
-                        self.bind_pat_types(p, &self.member_type(Some(owner), ft), out);
+                        self.bind_pat_keyed(p, &self.member_type(Some(owner), ft), out, key);
                     }
                 }
             }
         }
     }
+
+    /// Name of the machine whose `{name}State` enum `machine` uses: `machine` itself, since every
+    /// machine owns its state enum (see [`CoreMachine::state_enum`]).
+    #[must_use]
+    pub const fn state_owner<'m>(&'m self, machine: &'m str) -> &'m str {
+        machine
+    }
+}
+
+/// Hygienic Rust spelling of local binder `id` whose source spelling is `hint`: `__v{id}_{hint}`.
+///
+/// Binder ids are unique within a declaration, so distinct binders never share a spelling and no
+/// spelling can capture a user identifier or another emitter temporary (`__t{n}_…`).
+#[must_use]
+pub fn local_ident(id: u32, hint: &str) -> String {
+    let tail: String = hint
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if tail.is_empty() {
+        format!("__v{id}")
+    } else {
+        format!("__v{id}_{tail}")
+    }
+}
+
+/// [`local_ident`] of a core binder.
+#[must_use]
+pub fn var_ident(v: &VarId) -> String {
+    local_ident(v.id, &v.name_hint)
 }
 
 /// Map a numeric width namespace (`"U8"` .. `"U256"`) to its [`TypeExpr`].

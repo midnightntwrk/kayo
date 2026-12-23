@@ -15,6 +15,7 @@
 
 use super::kdsl::{KSort, Unit};
 use super::prelude::{and_all, rf};
+use kayo_lang_core::lang::boundary::PropTarget;
 use kayo_lang_core::lang::core_ir::CoreProgram;
 use kayo_lang_core::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, FnDecl, HookBind, LawBody, LawDecl, Pat, QueryClause,
@@ -79,6 +80,19 @@ pub(crate) fn lit_str(s: &str) -> String {
     format!("\"{}\"", kstr(s))
 }
 
+fn expr_has_try(e: &Expr) -> bool {
+    if matches!(e, Expr::Try(..)) {
+        return true;
+    }
+    let mut found = false;
+    kayo_lang_core::lang::core_ir::for_each_child(e, &mut |child| {
+        if !found && expr_has_try(child) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Replace identifier tokens of `text` according to `map` (string literals are left untouched).
 #[must_use]
 pub fn subst(text: &str, map: &BTreeMap<String, String>) -> String {
@@ -130,6 +144,8 @@ pub struct Cx {
     pub mode: u8,
     /// Function whose decreasing measure `ms` is in scope.
     pub self_fn: Option<String>,
+    /// Function whose direct self-call in tail position is depth-exempt.
+    pub tail_self: Option<String>,
     /// When lowering const `i`, only consts `< i` are visible.
     pub const_limit: Option<usize>,
 }
@@ -142,8 +158,17 @@ impl Cx {
             scope: Vec::new(),
             mode,
             self_fn: None,
+            tail_self: None,
             const_limit: None,
         }
+    }
+
+    /// Context for a non-tail subexpression (clears `tail_self`).
+    #[must_use]
+    pub fn non_tail(&self) -> Self {
+        let mut c = self.clone();
+        c.tail_self = None;
+        c
     }
 
     fn has(&self, n: &str) -> bool {
@@ -166,6 +191,27 @@ impl Cx {
         let mut c = self.clone();
         c.scope.retain(|s| !names.contains(&s.as_str()));
         c
+    }
+
+    /// Where a failing `?` lowered in this context transfers control (`lang::boundary`).
+    /// `?` in tests is refused statically (`try-without-target`), so mode `2` is a query body.
+    #[must_use]
+    pub const fn prop_target(&self) -> PropTarget {
+        match self.mode {
+            0 => PropTarget::FnReturn,
+            1 => PropTarget::RuleStep,
+            _ => PropTarget::QueryReturn,
+        }
+    }
+}
+
+/// Prelude `?` operator implementing `target`: `Try1` disables the rule, `Try0` propagates the
+/// residual to the enclosing `fn`/`query` via `Fin`.
+#[must_use]
+pub const fn try_symbol(target: PropTarget) -> &'static str {
+    match target {
+        PropTarget::RuleStep => "Try1",
+        PropTarget::FnReturn | PropTarget::QueryReturn => "Try0",
     }
 }
 
@@ -221,6 +267,8 @@ pub struct Lowerer<'a> {
     /// Struct-variant fields by `(enum, variant)` (sorted).
     pub variant_fields: BTreeMap<(String, String), Vec<(String, TypeExpr)>>,
     adt_names: BTreeSet<String>,
+    /// `CoreMachine::state_enum` of every machine whose states it inherits from a base.
+    state_enums: BTreeMap<String, String>,
     /// Name to use for the next dispatcher's entry group.
     pub force_name: Option<String>,
 }
@@ -598,6 +646,15 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        let state_enums = core
+            .machines
+            .iter()
+            .filter(|m| !core.enums.iter().any(|e| e.name == m.name))
+            .filter_map(|m| {
+                let owner = m.state_enum(&core.machines);
+                (owner != m.name).then(|| (m.name.clone(), owner.to_owned()))
+            })
+            .collect();
         Self {
             core,
             u: Unit::importing(prelude),
@@ -617,8 +674,15 @@ impl<'a> Lowerer<'a> {
             struct_types,
             variant_fields,
             adt_names,
+            state_enums,
             force_name: None,
         }
+    }
+
+    /// Enum name carried by a constructor of `name`: a refining machine that inherits its base's
+    /// states uses the base's state enum (`Sub::V` denotes `Base::V`).
+    pub(crate) fn ctor_enum<'n>(&'n self, name: &'n str) -> &'n str {
+        self.state_enums.get(name).map_or(name, String::as_str)
     }
 
     /// First DSL error encountered (a generator bug).
@@ -835,6 +899,34 @@ impl<'a> Lowerer<'a> {
     /// Lower an expression.
     pub fn ex(&mut self, e: &Expr, cx: &Cx) -> String {
         match e {
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => return self.if_expr(cond, then_br, else_br, cx),
+            Expr::Assert { cond, rest, .. } => return self.assert_expr(cond, rest.as_deref(), cx),
+            Expr::Call {
+                callee,
+                target,
+                args,
+                ..
+            } => return self.call(callee, target, args, cx),
+            Expr::Let {
+                pat,
+                ty,
+                value,
+                body,
+                ..
+            } => return self.let_expr(pat, ty.as_deref(), value, body, cx),
+            Expr::Match {
+                scrutinee, arms, ..
+            } => return self.match_expr(scrutinee, arms, cx),
+            _ => {}
+        }
+        let nt = cx.non_tail();
+        let cx = &nt;
+        match e {
             Expr::Unconstrained(_) => rf("unconstrained"),
             Expr::Unit(_) => "VUnit()".to_owned(),
             Expr::Int(n, _) => Self::number(e, n),
@@ -869,8 +961,7 @@ impl<'a> Lowerer<'a> {
                 format!("WCons({h}, {t})")
             }
             Expr::Try(a, _, _) => {
-                let f = if cx.mode == 1 { "Try1" } else { "Try0" };
-                format!("{f}({})", self.ex(a, cx))
+                format!("{}({})", try_symbol(cx.prop_target()), self.ex(a, cx))
             }
             Expr::Unary { op, expr, .. } => {
                 let f = match op {
@@ -1093,7 +1184,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn if_expr(&mut self, cond: &Expr, t: &Expr, e: &Expr, cx: &Cx) -> String {
-        let c = self.ex(cond, cx);
+        let c = self.ex(cond, &cx.non_tail());
         let caps = Self::caps(cx, &Self::mention_set(&[t, e]), &[]);
         let tt = self.ex(t, cx);
         let ee = self.ex(e, cx);
@@ -1111,7 +1202,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn assert_expr(&mut self, cond: &Expr, rest: Option<&Expr>, cx: &Cx) -> String {
-        let c = self.ex(cond, cx);
+        let c = self.ex(cond, &cx.non_tail());
         let (caps, r) = match rest {
             Some(r) => (
                 Self::caps(cx, &Self::mention_set(&[r]), &[]),
@@ -1147,7 +1238,10 @@ impl<'a> Lowerer<'a> {
         cx: &Cx,
     ) -> String {
         let Some(args) = args else {
-            return format!("VCtor({}, {}, LNil())", lit_str(ns), lit_str(op));
+            if STDLIB_NS.contains(&ns) {
+                return rf("unknown-qual-call");
+            }
+            return format!("VCtor({}, {}, LNil())", lit_str(self.ctor_enum(ns)), lit_str(op));
         };
 
         let items: Vec<String> = args
@@ -1161,10 +1255,11 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         if self.plain_ctor(ns, op) {
+            let en = lit_str(self.ctor_enum(ns));
             if items.is_empty() {
-                return format!("VCtor({}, {}, LNil())", lit_str(ns), lit_str(op));
+                return format!("VCtor({en}, {}, LNil())", lit_str(op));
             }
-            return format!("WCtor({}, {}, {})", lit_str(ns), lit_str(op), wl(&items));
+            return format!("WCtor({en}, {}, {})", lit_str(op), wl(&items));
         }
         let sym = super::prelude::qc_symbol(ns, op);
         if self.u.has(&sym) {
@@ -1181,7 +1276,8 @@ impl<'a> Lowerer<'a> {
         cx: &Cx,
     ) -> String {
         use kayo_lang_core::lang::core_ir::CalleeTarget;
-        let items: Vec<String> = args.iter().map(|a| self.ex(a, cx)).collect();
+        let arg_cx = cx.non_tail();
+        let items: Vec<String> = args.iter().map(|a| self.ex(a, &arg_cx)).collect();
         match target {
             CalleeTarget::Grammar { grammar, op } => {
                 self.grammar_target_call(grammar, *op, callee, &items)
@@ -1196,7 +1292,12 @@ impl<'a> Lowerer<'a> {
                     } else {
                         Self::fn_sym(callee)
                     };
-                    let mut parts = vec!["h".to_owned(), "d".to_owned()];
+                    let depth_arg = if cx.tail_self.as_deref() == Some(callee) {
+                        "d".to_owned()
+                    } else {
+                        "IntAdd(d, 1)".to_owned()
+                    };
+                    let mut parts = vec!["h".to_owned(), depth_arg];
                     if with_ms {
                         parts.push("ms".to_owned());
                     }
@@ -1306,7 +1407,7 @@ impl<'a> Lowerer<'a> {
             .variant_fields
             .get(&(e.to_owned(), v.to_owned()))
             .cloned();
-        let (el, vl) = (lit_str(e), lit_str(v));
+        let (el, vl) = (lit_str(self.ctor_enum(e)), lit_str(v));
         self.build_fields(
             "CS",
             None,
@@ -1489,18 +1590,9 @@ impl<'a> Lowerer<'a> {
                     next.truncate(MAX_ALTS);
                     acc = next;
                 }
+                let (el, vl) = (lit_str(self.ctor_enum(enum_name)), lit_str(variant));
                 acc.into_iter()
-                    .map(|(s, ts)| {
-                        (
-                            s,
-                            format!(
-                                "VCtor({}, {}, {})",
-                                lit_str(enum_name),
-                                lit_str(variant),
-                                lcons(&ts)
-                            ),
-                        )
-                    })
+                    .map(|(s, ts)| (s, format!("VCtor({el}, {vl}, {})", lcons(&ts))))
                     .collect()
             }
             Pat::CtorStruct {
@@ -1521,7 +1613,7 @@ impl<'a> Lowerer<'a> {
                 let Some(keys) = decl else {
                     return Vec::new();
                 };
-                let (el, vl) = (lit_str(enum_name), lit_str(variant));
+                let (el, vl) = (lit_str(self.ctor_enum(enum_name)), lit_str(variant));
                 self.field_pats(fields, &keys, st, outer)
                     .into_iter()
                     .map(|(s, c)| (s, format!("VCtorS({el}, {vl}, {c})")))
@@ -1892,7 +1984,7 @@ impl<'a> Lowerer<'a> {
         body: &Expr,
         cx: &Cx,
     ) -> String {
-        let v = self.ex(value, cx);
+        let v = self.ex(value, &cx.non_tail());
         let v = match ty {
             Some(t) => self.co(t, &v),
             None => v,
@@ -1923,7 +2015,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn match_expr(&mut self, scrut: &Expr, arms: &[(Pat, Expr)], cx: &Cx) -> String {
-        let v = self.ex(scrut, cx);
+        let v = self.ex(scrut, &cx.non_tail());
         let mut m = BTreeSet::new();
         let mut out = Vec::new();
         for (p, b) in arms {
@@ -2222,11 +2314,6 @@ impl<'a> Lowerer<'a> {
             QueryClause::RequiresForall {
                 var, list_id, pred, ..
             } => {
-                let l = if pcx.has(list_id) {
-                    uv(list_id)
-                } else {
-                    "VNone()".to_owned()
-                };
                 let q = Expr::Quantifier {
                     universal: true,
                     var: var.clone(),
@@ -2234,11 +2321,7 @@ impl<'a> Lowerer<'a> {
                     pred: Box::new(pred.clone()),
                     result_ty: kayo_lang_core::lang::core_ir::CoreTy::Bool,
                 };
-                let v = if pcx.has(list_id) {
-                    self.ex(&q, pcx)
-                } else {
-                    l
-                };
+                let v = self.ex(&q, pcx);
                 let rest = self.clauses(cs, i + 1, then_br, pcx, cont, allc, cx, site);
                 self.sym(&k, &sig);
                 self.eq(&format!("{k}(Abr(x), {tail}) => Abr(x) @10"));
@@ -2449,13 +2532,18 @@ impl<'a> Lowerer<'a> {
                 coerce.insert(v, c);
             }
         }
-        coerce.insert("d".to_owned(), "IntAdd(d, 1)".to_owned());
+        let has_try = expr_has_try(&f.body);
         let body_cx = Cx {
             self_fn: has_dec.then(|| f.name.clone()),
+            tail_self: (!has_try).then(|| f.name.clone()),
             ..cx.clone()
         };
         let body = self.ex(&f.body, &body_cx);
-        let body = format!("Fin({})", self.co(&f.ret_ty, &body));
+        let body = if has_try {
+            format!("Fin({})", self.co(&f.ret_ty, &body))
+        } else {
+            self.co(&f.ret_ty, &body)
+        };
         let after_req = if let Some(dec) = &f.decreases {
             let mexp = self.ex(dec, &cx);
             let n = self.fresh();
@@ -2480,6 +2568,9 @@ impl<'a> Lowerer<'a> {
                 self.eq(&format!("{entry}(Abr(x), {pm}{tail}) => Abr(x) @10"));
                 self.eq(&format!(
                     "{entry}(VInt(w, m), {pm}{tail}) => {k}(m, {pm}{tail}) @20"
+                ));
+                self.eq(&format!(
+                    "{entry}(VU256(m), {pm}{tail}) => {k}(m, {pm}{tail}) @20"
                 ));
                 self.eq(&format!(
                     "{entry}(VList(c), {pm}{tail}) => {k}(LLen(c), {pm}{tail}) @20"
@@ -2559,9 +2650,17 @@ impl<'a> Lowerer<'a> {
             after_req
         };
         let plain = subst(&plain, &coerce);
+        let depth_lim = kayo_budget::NormativeLimits::default().call_depth;
+        let depth_reason = kayo_budget::NormativeLimits::default().call_depth_limit_reason();
+        self.eq(&format!(
+            "{fname}(h, d{pv_c}) => Abr(Incomplete(\"{depth_reason}\")) @35 if IntGt(d, {depth_lim})"
+        ));
         self.eq(&format!("{fname}(h, d{pv_c}) => {plain} @40"));
         if let Some(p) = prev {
             let p = subst(&p, &coerce);
+            self.eq(&format!(
+                "{fr}(h, d, pm{pv_c}) => Abr(Incomplete(\"{depth_reason}\")) @35 if IntGt(d, {depth_lim})"
+            ));
             self.eq(&format!("{fr}(h, d, pm{pv_c}) => {p} @40"));
         }
     }
@@ -2764,6 +2863,7 @@ impl<'a> Lowerer<'a> {
             self.sym(&k, &[KSort::Val, KSort::Val]);
             self.eq(&format!("{name}() => {k}({force}, {hb}) @20"));
             self.eq(&format!("{k}(Abr(Refused(c)), h) => Abr(Refused(c)) @10"));
+            self.eq(&format!("{k}(Abr(Incomplete(r)), h) => Abr(Incomplete(r)) @10"));
             self.eq(&format!("{k}(Abr(PropNone()), h) => VNone() @11"));
             self.eq(&format!("{k}(Abr(PropErr(e)), h) => VErr(e) @12"));
             self.eq(&format!("{k}(cs, Abr(x)) => Abr(x) @13"));
@@ -2784,6 +2884,16 @@ impl<'a> Lowerer<'a> {
                 "QMiss({}, op, as) => {} @30",
                 lit_str(&h.name),
                 rf("hook-unbound")
+            ));
+        }
+        for ns in STDLIB_NS {
+            if hooks.iter().any(|h| h.name == ns) {
+                continue;
+            }
+            self.eq(&format!(
+                "QMiss({}, op, as) => {} @30",
+                lit_str(ns),
+                rf("invalid-builtin-arguments")
             ));
         }
         self.eq(super::prelude::CONSTRUCTOR_FALLBACK);

@@ -5,7 +5,7 @@ tokens   MiniLex{
 Num:Int="[0-9]+",
 }
 grammar   MiniG:MiniLex<->MiniExpr{
-Num(n)<->MiniExpr::Lit(n)   where{let   ok:Bool=n>=0;requires   ok;};
+Num(n)<->MiniExpr::Lit(n);
 "["   xs:{MiniExpr   ","}+   "]"<->MiniExpr::Pair(xs);
 }
 machine   StepCounter{

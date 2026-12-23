@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Surface AST matching finalized `kayo-lang` (`docs/dsl-design.md` & `semantics/kayo-lang/spec/`).
 
-use crate::lang::span::Span;
+use crate::lang::span::{LangError, Span};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2802,6 +2802,780 @@ pub fn expr_any(expr: &Expr, hit: &dyn Fn(&Expr) -> bool) -> bool {
         }
     });
     found
+}
+
+/// Canonical static refusal code (catalogued in `diagnostics::DIAGNOSTIC_CATALOG`) for a program
+/// whose surface AST nests deeper than the host `kayo_budget::HostBudgetLimits::ast_depth` budget.
+/// [`check_ast_depth`] spells it as a literal so the catalog completeness scanners see it.
+pub const AST_DEPTH_REFUSAL: &str = "ast-depth-limit";
+
+/// Refuses a [`Program`] whose surface AST nests deeper than `max_depth`
+/// (normally `kayo_budget::HostBudgetLimits::default().ast_depth`).
+///
+/// The walk keeps an explicit worklist and never recurses on the host stack,
+/// so an arbitrarily deep AST is refused rather than overflowing.
+/// Every expression, pattern, type, and typestate node sits one level below its parent,
+/// including iteratively built chains (`else if`, `p1 | p2 | ..`, list-tail patterns,
+/// binary operators, and the nested tuples produced by desugaring).
+/// The continuation of a statement sequence (`Expr::Let::body`, `Expr::Assert::rest`)
+/// stays at the depth of its statement:
+/// the parser bounds sequential statements by `MAX_STATEMENT_SPINE`, not by nesting depth.
+///
+/// # Errors
+///
+/// Returns an [`AST_DEPTH_REFUSAL`] refusal at the first node found deeper than `max_depth`.
+pub fn check_ast_depth(program: &Program, max_depth: usize) -> Result<(), LangError> {
+    let mut walk = DepthWalk { stack: Vec::new() };
+    for item in &program.items {
+        walk.top_item(item);
+    }
+    for t in &program.tests {
+        walk.hook_binds(&t.hook_binds, 1);
+        walk.expr(&t.body, 1);
+    }
+    walk.drain(max_depth)
+}
+
+enum DepthNode<'a> {
+    Expr(&'a Expr),
+    Pat(&'a Pat),
+    Ty(&'a TypeExpr),
+    StatePat(&'a StatePat),
+    StateExpr(&'a StateExpr),
+}
+
+/// Pending nodes with their depth and the nearest source span (types and typestates carry none).
+struct DepthWalk<'a> {
+    stack: Vec<(DepthNode<'a>, usize, Span)>,
+}
+
+impl<'a> DepthWalk<'a> {
+    fn drain(&mut self, max_depth: usize) -> Result<(), LangError> {
+        while let Some((node, depth, span)) = self.stack.pop() {
+            if depth > max_depth {
+                return Err(LangError::refusal(
+                    "ast-depth-limit",
+                    span,
+                    format!("AST nesting depth exceeds the host budget ({max_depth})"),
+                ));
+            }
+            match node {
+                DepthNode::Expr(e) => self.expr_children(e, depth),
+                DepthNode::Pat(p) => self.pat_children(p, depth),
+                DepthNode::Ty(t) => self.ty_children(t, depth, span),
+                DepthNode::StatePat(sp) => self.state_pat_children(sp, depth),
+                DepthNode::StateExpr(se) => self.state_expr_children(se, depth, span),
+            }
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, e: &'a Expr, depth: usize) {
+        self.stack.push((DepthNode::Expr(e), depth, e.span()));
+    }
+
+    fn exprs(&mut self, xs: impl IntoIterator<Item = &'a Expr>, depth: usize) {
+        for x in xs {
+            self.expr(x, depth);
+        }
+    }
+
+    fn pat(&mut self, p: &'a Pat, depth: usize) {
+        self.stack.push((DepthNode::Pat(p), depth, p.span()));
+    }
+
+    fn field_pats(&mut self, fields: &'a [FieldPat], depth: usize) {
+        for f in fields {
+            if let FieldPat::Named(_, p) = f {
+                self.pat(p, depth);
+            }
+        }
+    }
+
+    fn ty(&mut self, t: &'a TypeExpr, depth: usize, anchor: Span) {
+        self.stack.push((DepthNode::Ty(t), depth, anchor));
+    }
+
+    fn state_pat(&mut self, sp: &'a StatePat, depth: usize, anchor: Span) {
+        self.stack.push((DepthNode::StatePat(sp), depth, anchor));
+    }
+
+    fn state_expr(&mut self, se: &'a StateExpr, depth: usize, anchor: Span) {
+        self.stack.push((DepthNode::StateExpr(se), depth, anchor));
+    }
+
+    fn hook_binds(&mut self, binds: &'a [HookBind], depth: usize) {
+        for hb in binds {
+            self.exprs(&hb.args, depth);
+            self.expr(&hb.result, depth);
+        }
+    }
+
+    fn params(&mut self, params: &'a [Param]) {
+        for p in params {
+            self.ty(&p.ty, 1, p.span);
+        }
+    }
+
+    fn field_decls(&mut self, fields: &'a [FieldDecl]) {
+        for f in fields {
+            self.ty(&f.ty, 1, f.span);
+        }
+    }
+
+    fn variants(&mut self, variants: &'a [VariantDecl]) {
+        for v in variants {
+            match &v.kind {
+                VariantKind::Unit => {}
+                VariantKind::Tuple(tys) => {
+                    for t in tys {
+                        self.ty(t, 1, v.span);
+                    }
+                }
+                VariantKind::Struct(fields) => self.field_decls(fields),
+            }
+        }
+    }
+
+    fn tape_decls(&mut self, decls: &'a [TapeDecl]) {
+        for d in decls {
+            match d {
+                TapeDecl::Field { ty, span, .. } => self.ty(ty, 1, *span),
+                TapeDecl::Spread { .. } => {}
+            }
+        }
+    }
+
+    fn law(&mut self, law: &'a LawDecl) {
+        match &law.body {
+            LawBody::Expr(e) | LawBody::Steps { body: e, .. } | LawBody::Runs { body: e, .. } => {
+                self.expr(e, 1);
+            }
+            LawBody::ForallVal { params, body } => {
+                self.params(params);
+                self.expr(body, 1);
+            }
+        }
+    }
+
+    fn top_item(&mut self, item: &'a TopItem) {
+        match item {
+            TopItem::Import { .. } | TopItem::UseLawGroup(_) => {}
+            TopItem::Const {
+                ty, value, span, ..
+            } => {
+                self.ty(ty, 1, *span);
+                self.expr(value, 1);
+            }
+            TopItem::Struct(s) => self.field_decls(&s.fields),
+            TopItem::Enum(e) => self.variants(&e.variants),
+            TopItem::Fn(f) => {
+                self.params(&f.params);
+                self.ty(&f.ret_ty, 1, f.span);
+                self.exprs(f.decreases.iter().chain(&f.requires), 1);
+                self.expr(&f.body, 1);
+            }
+            TopItem::TapesGroup { decls, .. } => self.tape_decls(decls),
+            TopItem::Effect(h) | TopItem::Abi(h) => {
+                self.generic_params(&h.generic_params);
+                for op in &h.fns {
+                    self.params(&op.params);
+                    self.ty(&op.ret_ty, 1, op.span);
+                }
+                for r in &h.rules {
+                    self.params(&r.params);
+                    if let Some(ret) = &r.ret_ty {
+                        self.ty(ret, 1, r.span);
+                    }
+                }
+                for l in &h.laws {
+                    self.law(l);
+                }
+            }
+            TopItem::Law(l) => self.law(l),
+            TopItem::LawGroup(g) => {
+                for l in &g.laws {
+                    self.law(l);
+                }
+            }
+            TopItem::Relation(r) => self.params(&r.params),
+            TopItem::Refinement(r) => {
+                self.generic_params(&r.generic_params);
+                self.ty(&r.impl_ty, 1, r.span);
+                self.ty(&r.spec_ty, 1, r.span);
+                self.exprs(r.map_expr.as_ref(), 1);
+            }
+            TopItem::Mapping(m) => {
+                self.ty(&m.src_ty, 1, m.span);
+                self.ty(&m.dst_ty, 1, m.span);
+                for arm in &m.arms {
+                    self.pat(&arm.lhs, 1);
+                    self.pat(&arm.rhs, 1);
+                }
+            }
+            TopItem::TokensGroup { entries, .. } => {
+                for entry in entries {
+                    match entry {
+                        TokenGroupEntry::Token(t) => self.token(t),
+                        TokenGroupEntry::Spread { .. } => {}
+                    }
+                }
+            }
+            TopItem::Grammar(g) => self.grammar(&g.items),
+            TopItem::Machine(m) => self.machine(m),
+            TopItem::Query(q) => {
+                self.params(&q.params);
+                self.ty(&q.ret_ty, 1, q.span);
+                self.expr(&q.body, 1);
+            }
+        }
+    }
+
+    fn generic_params(&mut self, params: &'a [GenericParam]) {
+        for p in params {
+            match p {
+                GenericParam::Type {
+                    abi_bound: Some(bound),
+                    span,
+                    ..
+                } => self.ty(bound, 1, *span),
+                GenericParam::Type {
+                    abi_bound: None, ..
+                }
+                | GenericParam::ConstNat { .. } => {}
+                GenericParam::RefBound {
+                    impl_ty,
+                    spec_ty,
+                    span,
+                    ..
+                } => {
+                    self.ty(impl_ty, 1, *span);
+                    self.ty(spec_ty, 1, *span);
+                }
+            }
+        }
+    }
+
+    fn token(&mut self, t: &'a TokenDecl) {
+        if let Some(ty) = &t.ty {
+            self.ty(ty, 1, t.span);
+        }
+    }
+
+    fn grammar(&mut self, items: &'a [GrammarItemDecl]) {
+        let mut pending: Vec<&'a GrammarItemDecl> = items.iter().collect();
+        while let Some(item) = pending.pop() {
+            match item {
+                GrammarItemDecl::Rule { items, guard, .. } => {
+                    for gi in items {
+                        match gi {
+                            GrammarItem::ByteRead { len_expr, .. } => {
+                                self.exprs(len_expr.as_deref(), 1);
+                            }
+                            GrammarItem::TypedNonTerm { args, .. } => self.exprs(args, 1),
+                            GrammarItem::Lit(_)
+                            | GrammarItem::TokCap { .. }
+                            | GrammarItem::TokVariant { .. }
+                            | GrammarItem::NonTerm(_) => {}
+                        }
+                    }
+                    self.exprs(guard.as_deref(), 1);
+                }
+                GrammarItemDecl::NonTermBlock { params, items, .. } => {
+                    self.params(params);
+                    pending.extend(items);
+                }
+                GrammarItemDecl::InlineToken(t) => self.token(t),
+                GrammarItemDecl::Precedence { .. } | GrammarItemDecl::Format { .. } => {}
+            }
+        }
+    }
+
+    fn machine(&mut self, m: &'a MachineDecl) {
+        self.generic_params(&m.generic_params);
+        if let Some(abi) = &m.abi {
+            self.ty(abi, 1, m.span);
+        }
+        if let Some(ev) = &m.emits {
+            self.ty(ev, 1, m.span);
+        }
+        for mi in &m.items {
+            match mi {
+                MachineItem::Tapes(decls, _) => self.tape_decls(decls),
+                MachineItem::States(states, _) => self.variants(states),
+                MachineItem::Rule(r) => self.rule(r),
+            }
+        }
+    }
+
+    fn rule(&mut self, r: &'a RuleDecl) {
+        for (_, ty) in r.input.iter().chain(&r.extra_inputs) {
+            self.ty(ty, 1, r.span);
+        }
+        if let Some(ret) = &r.ret_ty {
+            self.ty(ret, 1, r.span);
+        }
+        if let Some(st) = &r.state_trans {
+            self.state_pat(&st.from, 1, st.span);
+            self.state_expr(&st.to, 1, st.span);
+        }
+        for d in &r.diffs {
+            self.pat(&d.pat, 1);
+            self.exprs(&d.after, 1);
+        }
+        for wc in &r.where_clauses {
+            match wc {
+                WhereClause::Requires(e, _) | WhereClause::Emit(e, _) => self.expr(e, 1),
+                WhereClause::Let(p, e, _) => {
+                    self.pat(p, 1);
+                    self.expr(e, 1);
+                }
+                WhereClause::RequiresElse(e, arm, _) => {
+                    self.expr(e, 1);
+                    self.else_arm(arm);
+                }
+                WhereClause::LetElse(p, e, arm, _) => {
+                    self.pat(p, 1);
+                    self.expr(e, 1);
+                    self.else_arm(arm);
+                }
+            }
+        }
+        self.exprs(&r.ret_expr, 1);
+    }
+
+    fn else_arm(&mut self, arm: &'a ElseArm) {
+        for item in &arm.items {
+            match item {
+                ElseItem::Let(p, e, _) => {
+                    self.pat(p, 1);
+                    self.expr(e, 1);
+                }
+                ElseItem::Emit(e, _) | ElseItem::Update(_, e, _) => self.expr(e, 1),
+                ElseItem::Goto(st, sp) => self.state_expr(st, 1, *sp),
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive traversal over every surface ast::Expr variant without a wildcard arm"
+    )]
+    fn expr_children(&mut self, e: &'a Expr, depth: usize) {
+        let next = depth.saturating_add(1);
+        match e {
+            Expr::Unit(_)
+            | Expr::Int(..)
+            | Expr::BigInt(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::Str(..)
+            | Expr::Var(..)
+            | Expr::None(_) => {}
+            Expr::Unconstrained(ty, span) => self.ty(ty, next, *span),
+            Expr::Some(x, _)
+            | Expr::Ok(x, _)
+            | Expr::Err(x, _)
+            | Expr::Try(x, _)
+            | Expr::Discard(x, _)
+            | Expr::Field { base: x, .. }
+            | Expr::Unary { expr: x, .. }
+            | Expr::Forall { pred: x, .. }
+            | Expr::Exists { pred: x, .. } => self.expr(x, next),
+            Expr::Pipe { lhs: a, rhs: b, .. }
+            | Expr::Tuple(a, b, _, _)
+            | Expr::ListCons {
+                head: a, tail: b, ..
+            }
+            | Expr::Binary { lhs: a, rhs: b, .. } => self.exprs([&**a, &**b], next),
+            Expr::TupleList(xs, _) | Expr::List(xs, _) | Expr::Call { args: xs, .. } => {
+                self.exprs(xs, next);
+            }
+            Expr::QualCall { args, .. } => self.exprs(args.iter().flatten(), next),
+            Expr::MethodCall { base, args, .. } => {
+                self.expr(base, next);
+                self.exprs(args, next);
+            }
+            Expr::CtorStruct { fields, .. } => self.exprs(fields.iter().map(|(_, v)| v), next),
+            Expr::StructLit { base, fields, .. } => {
+                self.exprs(base.as_deref(), next);
+                self.exprs(fields.iter().map(|(_, v)| v), next);
+            }
+            Expr::MachineInit {
+                fields, hook_binds, ..
+            } => {
+                self.exprs(fields.iter().map(|(_, v)| v), next);
+                self.hook_binds(hook_binds, next);
+            }
+            Expr::MachineRun {
+                fields,
+                handle_arms,
+                hook_binds,
+                ..
+            } => {
+                self.exprs(fields.iter().map(|(_, v)| v), next);
+                for arm in handle_arms {
+                    self.state_pat(&arm.state_pat, next, arm.span);
+                    self.expr(&arm.arg, next);
+                }
+                self.hook_binds(hook_binds, next);
+            }
+            Expr::ListFold {
+                list: a,
+                init: b,
+                body: c,
+                ..
+            }
+            | Expr::If {
+                cond: a,
+                then_br: b,
+                else_br: c,
+                ..
+            } => self.exprs([&**a, &**b, &**c], next),
+            Expr::Assert { cond, rest, .. } => {
+                self.expr(cond, next);
+                self.exprs(rest.as_deref(), depth);
+            }
+            Expr::Let {
+                pat,
+                ty,
+                value,
+                body,
+                span,
+            } => {
+                self.pat(pat, next);
+                if let Some(ty) = ty {
+                    self.ty(ty, next, *span);
+                }
+                self.expr(value, next);
+                self.expr(body, depth);
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee, next);
+                for (p, body) in arms {
+                    self.pat(p, next);
+                    self.expr(body, next);
+                }
+            }
+            Expr::TemporalMatch {
+                trace,
+                clauses,
+                then_br,
+                else_br,
+                ..
+            } => {
+                self.exprs([&**trace, &**then_br, &**else_br], next);
+                for c in clauses {
+                    match c {
+                        QueryClause::Requires(x, _)
+                        | QueryClause::RequiresForall { pred: x, .. } => self.expr(x, next),
+                        QueryClause::Let(p, x, _) => {
+                            self.pat(p, next);
+                            self.expr(x, next);
+                        }
+                    }
+                }
+            }
+            Expr::IsPat { expr, pat, .. } => {
+                self.expr(expr, next);
+                self.pat(pat, next);
+            }
+            Expr::Lambda { params, body, .. } => {
+                for p in params {
+                    self.pat(p, next);
+                }
+                self.expr(body, next);
+            }
+            Expr::HandleEffect { expr, handlers, .. } => {
+                self.expr(expr, next);
+                self.exprs(handlers.iter().map(|(_, h)| h), next);
+            }
+        }
+    }
+
+    fn pat_children(&mut self, p: &'a Pat, depth: usize) {
+        let next = depth.saturating_add(1);
+        match p {
+            Pat::Wild(_)
+            | Pat::Int(..)
+            | Pat::BigInt(..)
+            | Pat::Float(..)
+            | Pat::Bool(..)
+            | Pat::Str(..)
+            | Pat::Var(..)
+            | Pat::None(_)
+            | Pat::Bits(..)
+            | Pat::ListEmpty(_) => {}
+            Pat::At(_, x, _)
+            | Pat::Some(x, _)
+            | Pat::Ok(x, _)
+            | Pat::Err(x, _)
+            | Pat::Neg(x, _)
+            | Pat::ListSingle(x, _) => self.pat(x, next),
+            Pat::Or(a, b, _) | Pat::Tuple(a, b, _, _) | Pat::ListCons { head: a, tail: b, .. } => {
+                self.pat(a, next);
+                self.pat(b, next);
+            }
+            Pat::TupleList(xs, _) | Pat::Ctor { args: xs, .. } => {
+                for x in xs {
+                    self.pat(x, next);
+                }
+            }
+            Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+                self.field_pats(fields, next);
+            }
+        }
+    }
+
+    fn ty_children(&mut self, t: &'a TypeExpr, depth: usize, anchor: Span) {
+        let next = depth.saturating_add(1);
+        match t {
+            TypeExpr::Unit
+            | TypeExpr::Bool
+            | TypeExpr::U8
+            | TypeExpr::U16
+            | TypeExpr::U32
+            | TypeExpr::U64
+            | TypeExpr::I64
+            | TypeExpr::U256
+            | TypeExpr::F32
+            | TypeExpr::F64
+            | TypeExpr::Int
+            | TypeExpr::Str
+            | TypeExpr::Bytes
+            | TypeExpr::ConstNat(_) => {}
+            TypeExpr::Option(x)
+            | TypeExpr::List(x)
+            | TypeExpr::Trace(x)
+            | TypeExpr::Set(x)
+            | TypeExpr::Pool(x) => self.ty(x, next, anchor),
+            TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+                self.ty(a, next, anchor);
+                self.ty(b, next, anchor);
+            }
+            TypeExpr::Named(_, args) => {
+                for a in args {
+                    self.ty(a, next, anchor);
+                }
+            }
+        }
+    }
+
+    fn state_pat_children(&mut self, sp: &'a StatePat, depth: usize) {
+        let next = depth.saturating_add(1);
+        match sp {
+            StatePat::Unit(_) => {}
+            StatePat::Tuple(_, pats) => {
+                for p in pats {
+                    self.pat(p, next);
+                }
+            }
+            StatePat::Struct(_, fields) => self.field_pats(fields, next),
+        }
+    }
+
+    fn state_expr_children(&mut self, se: &'a StateExpr, depth: usize, anchor: Span) {
+        let next = depth.saturating_add(1);
+        match se {
+            StateExpr::Unit(_) => {}
+            StateExpr::Tuple(_, xs) => self.exprs(xs, next),
+            StateExpr::Struct(_, fields) => self.exprs(fields.iter().map(|(_, v)| v), next),
+            StateExpr::If {
+                cond,
+                then_st,
+                else_st,
+            } => {
+                self.expr(cond, next);
+                self.state_expr(then_st, next, anchor);
+                self.state_expr(else_st, next, anchor);
+            }
+            StateExpr::Match { scrutinee, arms } => {
+                self.expr(scrutinee, next);
+                for (p, st) in arms {
+                    self.pat(p, next);
+                    self.state_expr(st, next, anchor);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+    use crate::lang::parser::parse_program;
+    use kayo_budget::HostBudgetLimits;
+
+    fn sp() -> Span {
+        Span::new(0, 1, 1, 1)
+    }
+
+    fn budget() -> usize {
+        HostBudgetLimits::default().ast_depth
+    }
+
+    fn fn_program(body: Expr) -> Program {
+        Program {
+            items: vec![TopItem::Fn(Box::new(FnDecl {
+                name: "f".into(),
+                type_params: Vec::new(),
+                is_transparent: false,
+                is_partial: false,
+                decreases: None,
+                requires: None,
+                params: Vec::new(),
+                ret_ty: TypeExpr::Int,
+                body,
+                span: sp(),
+            }))],
+            tests: Vec::new(),
+            modules: Vec::new(),
+            decl_modules: DeclModules::default(),
+            pub_decls: BTreeSet::new(),
+        }
+    }
+
+    /// Tears a long right spine down level by level so the test never drops it recursively.
+    fn dismantle(program: Program) {
+        for item in program.items {
+            let TopItem::Fn(f) = item else { continue };
+            let mut cur = f.body;
+            loop {
+                cur = match cur {
+                    Expr::If { else_br: next, .. } | Expr::Let { body: next, .. } => *next,
+                    _ => break,
+                };
+            }
+        }
+    }
+
+    fn else_if_chain(levels: usize) -> Expr {
+        let mut e = Expr::Int(0, sp());
+        for _ in 0..levels {
+            e = Expr::If {
+                cond: Box::new(Expr::Bool(true, sp())),
+                then_br: Box::new(Expr::Int(1, sp())),
+                else_br: Box::new(e),
+                span: sp(),
+            };
+        }
+        e
+    }
+
+    fn refusal(program: &Program) -> Option<&'static str> {
+        check_ast_depth(program, budget())
+            .err()
+            .and_then(|e| e.refusal_code())
+    }
+
+    #[test]
+    fn deep_else_if_chain_is_refused_without_recursion() {
+        let program = fn_program(else_if_chain(4000));
+        assert_eq!(refusal(&program), Some(AST_DEPTH_REFUSAL));
+        dismantle(program);
+    }
+
+    #[test]
+    fn depth_budget_is_exact() {
+        let at_budget = fn_program(else_if_chain(budget() - 1));
+        assert_eq!(check_ast_depth(&at_budget, budget()), Ok(()));
+        dismantle(at_budget);
+        let over_budget = fn_program(else_if_chain(budget()));
+        assert_eq!(refusal(&over_budget), Some(AST_DEPTH_REFUSAL));
+        dismantle(over_budget);
+    }
+
+    #[test]
+    fn nested_or_patterns_are_refused() {
+        let mut pat = Pat::Wild(sp());
+        for i in 0..300 {
+            pat = Pat::Or(Box::new(Pat::Int(i, sp())), Box::new(pat), sp());
+        }
+        let program = fn_program(Expr::Match {
+            scrutinee: Box::new(Expr::Int(0, sp())),
+            arms: vec![(pat, Expr::Int(0, sp()))],
+            span: sp(),
+        });
+        assert_eq!(refusal(&program), Some(AST_DEPTH_REFUSAL));
+    }
+
+    #[test]
+    fn list_tail_chains_are_refused() {
+        let mut pat = Pat::Wild(sp());
+        let mut list = Expr::List(Vec::new(), sp());
+        for i in 0..300 {
+            pat = Pat::ListCons {
+                head: Box::new(Pat::Var(format!("x{i}"), sp())),
+                tail: Box::new(pat),
+                span: sp(),
+            };
+            list = Expr::ListCons {
+                head: Box::new(Expr::Int(0, sp())),
+                tail: Box::new(list),
+                span: sp(),
+            };
+        }
+        let in_pattern = fn_program(Expr::Let {
+            pat,
+            ty: None,
+            value: Box::new(Expr::List(Vec::new(), sp())),
+            body: Box::new(Expr::Unit(sp())),
+            span: sp(),
+        });
+        assert_eq!(refusal(&in_pattern), Some(AST_DEPTH_REFUSAL));
+        assert_eq!(refusal(&fn_program(list)), Some(AST_DEPTH_REFUSAL));
+    }
+
+    #[test]
+    fn nested_types_and_desugared_tuples_are_refused() {
+        let mut ty = TypeExpr::Int;
+        let mut tuple = Expr::Int(0, sp());
+        for _ in 0..300 {
+            ty = TypeExpr::Option(Box::new(ty));
+            tuple = Expr::Tuple(Box::new(Expr::Int(0, sp())), Box::new(tuple), true, sp());
+        }
+        let mut program = fn_program(Expr::Unit(sp()));
+        program.items.push(TopItem::Const {
+            name: "C".into(),
+            ty,
+            value: Expr::Int(0, sp()),
+            span: sp(),
+        });
+        assert_eq!(refusal(&program), Some(AST_DEPTH_REFUSAL));
+        assert_eq!(refusal(&fn_program(tuple)), Some(AST_DEPTH_REFUSAL));
+    }
+
+    #[test]
+    fn statement_spines_do_not_consume_depth() {
+        let mut body = Expr::Var("x".into(), sp());
+        for _ in 0..1000 {
+            body = Expr::Let {
+                pat: Pat::Var("x".into(), sp()),
+                ty: None,
+                value: Box::new(Expr::Int(1, sp())),
+                body: Box::new(body),
+                span: sp(),
+            };
+        }
+        let program = fn_program(body);
+        assert_eq!(check_ast_depth(&program, budget()), Ok(()));
+        dismantle(program);
+    }
+
+    #[test]
+    fn parser_accepted_programs_stay_within_budget() {
+        let src = format!(
+            "fn f(x: U8) -> U8 {{ {}{}1 }}\nfn g(x: U8) -> U8 {{ {}x{} }}",
+            "let y = 1; ".repeat(300),
+            "1 + ".repeat(199),
+            "(".repeat(200),
+            ")".repeat(200),
+        );
+        let program = parse_program(&src).expect("program parses");
+        assert_eq!(check_ast_depth(&program, budget()), Ok(()));
+    }
 }
 
 #[cfg(test)]

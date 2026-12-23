@@ -25,9 +25,10 @@ use wasmparser::{
     BlockType as WpBlockType, ConstExpr as WpConstExpr, DataKind, ElementItems, ElementKind,
     ExternalKind, Operator, Parser, Payload, RefType as WpRefType, TypeRef, ValType as WpValType,
 };
-use wast::core::{AbstractHeapType, HeapType, WastArgCore};
+use wast::component::WastVal;
+use wast::core::{AbstractHeapType, HeapType, NanPattern, WastArgCore, WastRetCore};
 use wast::parser::{self, ParseBuffer};
-use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, Wat};
+use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet, Wat};
 
 // ---------------------------------------------------------------------------
 // Decoded Core Wasm 2.0 binary model (from `wasmparser`)
@@ -850,8 +851,69 @@ fn decode_func_body(
     Err("function body ended without `end`".to_owned())
 }
 
-#[expect(clippy::too_many_lines)]
+/// Largest linear memory, in bytes, that the driver materialises for one memory and for all
+/// memories of one script world; equals the oracle's per-store memory ceiling.
+pub(super) const MAX_DRIVER_MEMORY_BYTES: usize = kayo_hooks::guest::DEFAULT_MAX_MEMORY_BYTES;
+/// Largest initial table size, in elements, that the driver materialises.
+pub(super) const MAX_DRIVER_TABLE_ELEMENTS: usize = kayo_hooks::guest::DEFAULT_MAX_TABLE_ELEMENTS;
+const WASM_PAGE_BYTES: usize = 65_536;
+
+fn check_memory_type(mt: &wasmparser::MemoryType) -> Result<(), String> {
+    if mt.memory64 {
+        return Err("memory64 memories are not supported".to_owned());
+    }
+    if mt.shared {
+        return Err("shared memories are not supported".to_owned());
+    }
+    if mt.page_size_log2.is_some() {
+        return Err("custom page sizes are not supported".to_owned());
+    }
+    Ok(())
+}
+
+fn check_table_type(tt: &wasmparser::TableType) -> Result<(), String> {
+    if tt.table64 {
+        return Err("table64 tables are not supported".to_owned());
+    }
+    if tt.shared {
+        return Err("shared tables are not supported".to_owned());
+    }
+    Ok(())
+}
+
+/// Allocates `len` zeroed bytes after checking `len` against `cap` and the allocator.
+fn zeroed_bytes(len: usize, cap: usize, what: &str) -> Result<Vec<u8>, String> {
+    if len > cap {
+        return Err(format!("{what} of {len} bytes exceeds the {cap}-byte driver limit"));
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(len)
+        .map_err(|e| format!("{what} of {len} bytes: {e}"))?;
+    data.resize(len, 0);
+    Ok(data)
+}
+
+/// Fills a table of `len` elements after checking `len` against the driver table limit.
+fn filled_table(len: usize, val: CVal) -> Result<Vec<CVal>, String> {
+    if len > MAX_DRIVER_TABLE_ELEMENTS {
+        return Err(format!(
+            "table of {len} elements exceeds the {MAX_DRIVER_TABLE_ELEMENTS}-element driver limit"
+        ));
+    }
+    let mut elems = Vec::new();
+    elems
+        .try_reserve_exact(len)
+        .map_err(|e| format!("table of {len} elements: {e}"))?;
+    elems.resize(len, val);
+    Ok(elems)
+}
+
+/// Decodes a core module after validating it against [`kayo_hooks::WasmProfile::CORE`], so the
+/// driver accepts exactly the modules the `wasmtime` oracle accepts.
+#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "decodes all Wasm core sections in one pass")]
 pub(super) fn decode_core_module(bytes: &[u8]) -> Result<DecodedCoreModule, String> {
+    kayo_hooks::validate_core_module(bytes)
+        .map_err(|e| format!("invalid core module: {e}"))?;
     let mut m = DecodedCoreModule::default();
     let mut func_body_idx = 0_usize;
 
@@ -888,8 +950,14 @@ pub(super) fn decode_core_module(bytes: &[u8]) -> Result<DecodedCoreModule, Stri
                     let imp = imp.map_err(|e| format!("import section: {e}"))?;
                     let kind = match imp.ty {
                         TypeRef::Func(_) => CImportKind::Func,
-                        TypeRef::Table(_) => CImportKind::Table,
-                        TypeRef::Memory(_) => CImportKind::Memory,
+                        TypeRef::Table(tt) => {
+                            check_table_type(&tt)?;
+                            CImportKind::Table
+                        }
+                        TypeRef::Memory(mt) => {
+                            check_memory_type(&mt)?;
+                            CImportKind::Memory
+                        }
                         TypeRef::Global(_) => CImportKind::Global,
                         other => return Err(format!("unsupported core import kind: {other:?}")),
                     };
@@ -909,17 +977,39 @@ pub(super) fn decode_core_module(bytes: &[u8]) -> Result<DecodedCoreModule, Stri
             Payload::TableSection(reader) => {
                 for tbl in reader {
                     let tbl = tbl.map_err(|e| format!("table section: {e}"))?;
+                    check_table_type(&tbl.ty)?;
                     let elem_ty = wp_ref_type(tbl.ty.element_type)?;
-                    m.tables.push(CTableDecl {
-                        elem_ty,
-                        min: u32::try_from(tbl.ty.initial).unwrap_or(0),
-                        max: tbl.ty.maximum.and_then(|v| u32::try_from(v).ok()),
-                    });
+                    let min = u32::try_from(tbl.ty.initial)
+                        .ok()
+                        .filter(|&n| n as usize <= MAX_DRIVER_TABLE_ELEMENTS)
+                        .ok_or_else(|| {
+                            format!(
+                                "table of {} elements exceeds the \
+                                 {MAX_DRIVER_TABLE_ELEMENTS}-element driver limit",
+                                tbl.ty.initial
+                            )
+                        })?;
+                    let max = tbl
+                        .ty
+                        .maximum
+                        .map(|v| {
+                            u32::try_from(v).map_err(|_| format!("table maximum {v} exceeds u32"))
+                        })
+                        .transpose()?;
+                    m.tables.push(CTableDecl { elem_ty, min, max });
                 }
             }
             Payload::MemorySection(reader) => {
                 for mem in reader {
                     let mem = mem.map_err(|e| format!("memory section: {e}"))?;
+                    check_memory_type(&mem)?;
+                    let max_pages = (MAX_DRIVER_MEMORY_BYTES / WASM_PAGE_BYTES) as u64;
+                    if mem.initial > max_pages {
+                        return Err(format!(
+                            "memory of {} pages exceeds the {max_pages}-page driver limit",
+                            mem.initial
+                        ));
+                    }
                     m.mems.push(CMemDecl {
                         min_pages: mem.initial,
                         max_pages: mem.maximum,
@@ -1134,6 +1224,47 @@ pub(super) struct CoreWorld {
     pub(super) registered_comps: BTreeMap<String, usize>,
 }
 
+fn registered_import_resolver(
+    world: &CoreWorld,
+    mod_name: &str,
+    exp_name: &str,
+) -> Result<CExportKind, String> {
+    let &prov_idx = world
+        .registered
+        .get(mod_name)
+        .ok_or_else(|| format!("unregistered imported core module `{mod_name}`"))?;
+    let prov = &world.modules[prov_idx];
+    let exp = prov
+        .exports
+        .get(exp_name)
+        .ok_or_else(|| format!("missing export `{mod_name}.{exp_name}`"))?;
+    Ok(match *exp {
+        CExportKind::Func(fi) => CExportKind::Func(prov.func_addrs[fi as usize]),
+        CExportKind::Table(ti) => CExportKind::Table(prov.table_addrs[ti as usize]),
+        CExportKind::Memory(mi) => CExportKind::Memory(prov.mem_addrs[mi as usize]),
+        CExportKind::Global(gi) => CExportKind::Global(prov.global_addrs[gi as usize]),
+    })
+}
+
+/// Returns an active segment offset, rejecting anything but `i32` instead of reading it as 0.
+fn active_offset(val: CVal, what: &str, idx: usize) -> Result<u32, String> {
+    match val {
+        CVal::I32(n) => Ok(n),
+        other => Err(format!("active {what} segment {idx} has a non-i32 offset {other:?}")),
+    }
+}
+
+/// Instructions that perform `table.init`/`memory.init` of a whole segment and then drop it.
+fn segment_init_instrs(offset: u32, len: u32, init: String, drop_instr: String) -> [String; 5] {
+    [
+        format!("Instr::Const({})", CVal::I32(offset).to_kayo()),
+        format!("Instr::Const({})", CVal::I32(0).to_kayo()),
+        format!("Instr::Const({})", CVal::I32(len).to_kayo()),
+        init,
+        drop_instr,
+    ]
+}
+
 impl CoreWorld {
     fn eval_const(
         &self,
@@ -1203,37 +1334,59 @@ impl CoreWorld {
         m: &DecodedCoreModule,
         name: Option<&str>,
     ) -> Result<usize, String> {
-        let midx = self.instantiate_module_with_resolver(m, name, |world, mod_name, exp_name| {
-            let &prov_idx = world
-                .registered
-                .get(mod_name)
-                .ok_or_else(|| format!("unregistered imported core module `{mod_name}`"))?;
-            let prov = &world.modules[prov_idx];
-            let exp = prov
-                .exports
-                .get(exp_name)
-                .ok_or_else(|| format!("missing export `{mod_name}.{exp_name}`"))?;
-            Ok(match *exp {
-                CExportKind::Func(fi) => CExportKind::Func(prov.func_addrs[fi as usize]),
-                CExportKind::Table(ti) => CExportKind::Table(prov.table_addrs[ti as usize]),
-                CExportKind::Memory(mi) => CExportKind::Memory(prov.mem_addrs[mi as usize]),
-                CExportKind::Global(gi) => CExportKind::Global(prov.global_addrs[gi as usize]),
-            })
-        })?;
+        let midx = self.instantiate_module_with_resolver(m, name, registered_import_resolver)?;
         self.active_target = Some(ActiveTarget::Core(midx));
         Ok(midx)
     }
 
-    #[expect(clippy::too_many_lines)]
+    /// Instantiates `m` with its active segments applied immediately and its start function
+    /// queued in `init_calls`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when an import does not resolve, an allocation exceeds the driver limits, an
+    /// active segment offset is not an `i32`, or an active segment is out of bounds; the
+    /// Wasm specification makes the last case an instantiation trap, which a top-level module
+    /// cannot survive.
     pub(super) fn instantiate_module_with_resolver<F>(
         &mut self,
         m: &DecodedCoreModule,
         name: Option<&str>,
-        mut resolve_import: F,
+        resolve_import: F,
     ) -> Result<usize, String>
     where
         F: FnMut(&Self, &str, &str) -> Result<CExportKind, String>,
     {
+        self.instantiate_core(m, name, resolve_import, false)
+            .map(|(idx, _)| idx)
+    }
+
+    /// Allocates `m` with its active segments left passive and returns the instructions that
+    /// initialise them in order and then call the start function, as the Wasm specification
+    /// defines instantiation; running them as an action makes segment and start traps observable.
+    fn instantiate_core_deferred(
+        &mut self,
+        m: &DecodedCoreModule,
+    ) -> Result<(usize, Vec<String>), String> {
+        self.instantiate_core(m, None, registered_import_resolver, true)
+    }
+
+    fn memory_bytes_in_use(&self) -> usize {
+        self.mems.iter().map(|mem| mem.data.len()).sum()
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn instantiate_core<F>(
+        &mut self,
+        m: &DecodedCoreModule,
+        name: Option<&str>,
+        mut resolve_import: F,
+        deferred: bool,
+    ) -> Result<(usize, Vec<String>), String>
+    where
+        F: FnMut(&Self, &str, &str) -> Result<CExportKind, String>,
+    {
+        let mut init = Vec::new();
         let mod_idx = self.modules.len();
         let mod_idx_u32 = u32::try_from(mod_idx).unwrap_or(0);
 
@@ -1279,22 +1432,28 @@ impl CoreWorld {
         // 3. Allocate defined tables
         for td in &m.tables {
             let addr = u32::try_from(self.tables.len()).unwrap_or(0);
+            let elems = filled_table(td.min as usize, td.elem_ty.default_val())?;
             self.tables.push(StoreTable {
                 elem_ty: td.elem_ty,
                 max_size: td.max,
-                elems: vec![td.elem_ty.default_val(); td.min as usize],
+                elems,
             });
             table_addrs.push(addr);
         }
 
-        // 4. Allocate defined memories (65536 bytes per page)
+        // 4. Allocate defined memories under the per-world memory ceiling
         for md in &m.mems {
             let addr = u32::try_from(self.mems.len()).unwrap_or(0);
-            let byte_len = usize::try_from(md.min_pages.saturating_mul(65_536)).unwrap_or(0);
+            let byte_len = usize::try_from(md.min_pages)
+                .ok()
+                .and_then(|pages| pages.checked_mul(WASM_PAGE_BYTES))
+                .ok_or_else(|| format!("memory of {} pages overflows usize", md.min_pages))?;
+            let remaining = MAX_DRIVER_MEMORY_BYTES.saturating_sub(self.memory_bytes_in_use());
+            let data = zeroed_bytes(byte_len, remaining, "linear memory")?;
             self.mems.push(StoreMem {
                 max_pages: md.max_pages,
                 pages: md.min_pages,
-                data: vec![0_u8; byte_len],
+                data,
             });
             mem_addrs.push(addr);
         }
@@ -1312,7 +1471,7 @@ impl CoreWorld {
 
         // 6. Allocate element segments & apply active segments (marking active/declared dropped)
         let mut elem_addrs = Vec::new();
-        for ed in &m.elems {
+        for (seg_idx, ed) in m.elems.iter().enumerate() {
             let mut vals = Vec::with_capacity(ed.items.len());
             for item_ops in &ed.items {
                 vals.push(self.eval_const(item_ops, &func_addrs, &global_addrs)?);
@@ -1334,32 +1493,59 @@ impl CoreWorld {
                     });
                 }
                 CElemMode::Active { table_idx, offset } => {
-                    let off = match self.eval_const(offset, &func_addrs, &global_addrs)? {
-                        CVal::I32(n) => n as usize,
-                        _ => 0,
-                    };
+                    let off = active_offset(
+                        self.eval_const(offset, &func_addrs, &global_addrs)?,
+                        "element",
+                        seg_idx,
+                    )?;
                     let taddr = *table_addrs
                         .get(*table_idx as usize)
                         .ok_or_else(|| format!("active elem table {table_idx} out of range"))?;
-                    let tbl = &mut self.tables[taddr as usize];
-                    for (k, v) in vals.into_iter().enumerate() {
-                        if off + k < tbl.elems.len() {
-                            tbl.elems[off + k] = v;
-                        }
+                    if deferred {
+                        let len = u32::try_from(vals.len())
+                            .map_err(|_| format!("element segment {seg_idx} exceeds u32"))?;
+                        let seg = u32::try_from(seg_idx).unwrap_or(u32::MAX);
+                        init.extend(segment_init_instrs(
+                            off,
+                            len,
+                            format!("Instr::TableInit {{ table: {table_idx}, elem: {seg} }}"),
+                            format!("Instr::ElemDrop({seg})"),
+                        ));
+                        self.elems.push(StoreElem {
+                            elem_ty: ed.elem_ty,
+                            elems: vals,
+                            dropped: false,
+                        });
+                    } else {
+                        let tbl = &mut self.tables[taddr as usize];
+                        let start = off as usize;
+                        let end = start
+                            .checked_add(vals.len())
+                            .filter(|&end| end <= tbl.elems.len())
+                            .ok_or_else(|| {
+                                format!(
+                                    "instantiation trap: active element segment {seg_idx} \
+                                     [{start}, +{}) is out of bounds of table {table_idx} \
+                                     (size {})",
+                                    vals.len(),
+                                    tbl.elems.len()
+                                )
+                            })?;
+                        tbl.elems[start..end].copy_from_slice(&vals);
+                        self.elems.push(StoreElem {
+                            elem_ty: ed.elem_ty,
+                            elems: Vec::new(),
+                            dropped: true,
+                        });
                     }
-                    self.elems.push(StoreElem {
-                        elem_ty: ed.elem_ty,
-                        elems: Vec::new(),
-                        dropped: true,
-                    });
                 }
             }
             elem_addrs.push(addr);
         }
 
-        // 7. Allocate data segments & apply active segments (marking active dropped)
+        // 7. Allocate data segments; apply active ones in order (or defer them)
         let mut data_addrs = Vec::new();
-        for dd in &m.datas {
+        for (seg_idx, dd) in m.datas.iter().enumerate() {
             let addr = u32::try_from(self.datas.len()).unwrap_or(0);
             match &dd.mode {
                 CDataMode::Passive => {
@@ -1369,21 +1555,55 @@ impl CoreWorld {
                     });
                 }
                 CDataMode::Active { mem_idx, offset } => {
-                    let off = match self.eval_const(offset, &func_addrs, &global_addrs)? {
-                        CVal::I32(n) => n as usize,
-                        _ => 0,
-                    };
+                    let off = active_offset(
+                        self.eval_const(offset, &func_addrs, &global_addrs)?,
+                        "data",
+                        seg_idx,
+                    )?;
                     let maddr = *mem_addrs
                         .get(*mem_idx as usize)
                         .ok_or_else(|| format!("active data mem {mem_idx} out of range"))?;
-                    let mem = &mut self.mems[maddr as usize];
-                    if off + dd.bytes.len() <= mem.data.len() {
-                        mem.data[off..off + dd.bytes.len()].copy_from_slice(&dd.bytes);
+                    if deferred {
+                        if *mem_idx != 0 {
+                            return Err(format!(
+                                "active data segment {seg_idx} targets memory {mem_idx}; \
+                                 deferred instantiation only initialises memory 0"
+                            ));
+                        }
+                        let len = u32::try_from(dd.bytes.len())
+                            .map_err(|_| format!("data segment {seg_idx} exceeds u32"))?;
+                        let seg = u32::try_from(seg_idx).unwrap_or(u32::MAX);
+                        init.extend(segment_init_instrs(
+                            off,
+                            len,
+                            format!("Instr::MemoryInit({seg})"),
+                            format!("Instr::DataDrop({seg})"),
+                        ));
+                        self.datas.push(StoreData {
+                            bytes: dd.bytes.clone(),
+                            dropped: false,
+                        });
+                    } else {
+                        let mem = &mut self.mems[maddr as usize];
+                        let start = off as usize;
+                        let end = start
+                            .checked_add(dd.bytes.len())
+                            .filter(|&end| end <= mem.data.len())
+                            .ok_or_else(|| {
+                                format!(
+                                    "instantiation trap: active data segment {seg_idx} \
+                                     [{start}, +{}) is out of bounds of memory {mem_idx} \
+                                     (size {})",
+                                    dd.bytes.len(),
+                                    mem.data.len()
+                                )
+                            })?;
+                        mem.data[start..end].copy_from_slice(&dd.bytes);
+                        self.datas.push(StoreData {
+                            bytes: Vec::new(),
+                            dropped: true,
+                        });
                     }
-                    self.datas.push(StoreData {
-                        bytes: Vec::new(),
-                        dropped: true,
-                    });
                 }
             }
             data_addrs.push(addr);
@@ -1403,9 +1623,13 @@ impl CoreWorld {
             self.named_mods.insert(n.to_owned(), mod_idx);
         }
         if let Some(start_f) = m.start {
-            self.init_calls.push((mod_idx_u32, start_f));
+            if deferred {
+                init.push(format!("Instr::Call({start_f})"));
+            } else {
+                self.init_calls.push((mod_idx_u32, start_f));
+            }
         }
-        Ok(mod_idx)
+        Ok((mod_idx, init))
     }
 
     fn is_stateful(&self) -> bool {
@@ -1717,11 +1941,27 @@ enum ScriptAction {
         args: Vec<CAbiVal>,
         name: String,
     },
+    /// Instantiation of an inline `(assert_return (module ...))` or `(assert_trap (module ...))`
+    /// module: active segment initialisation followed by the start call.
+    Instantiate {
+        mod_idx: u32,
+        instrs: Vec<String>,
+        name: String,
+    },
 }
 
 impl ScriptAction {
     fn is_component(&self) -> bool {
         matches!(self, Self::CompInvoke { .. })
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Invoke { name, .. }
+            | Self::GetGlobal { name, .. }
+            | Self::CompInvoke { name, .. }
+            | Self::Instantiate { name, .. } => name,
+        }
     }
 }
 
@@ -1745,6 +1985,9 @@ fn emit_action_instrs(action: &ScriptAction) -> (u32, String) {
             global_idx,
             ..
         } => (*mod_idx, format!("[Instr::GlobalGet({global_idx})]")),
+        ScriptAction::Instantiate {
+            mod_idx, instrs, ..
+        } => (*mod_idx, format!("[{}]", instrs.join(", "))),
         ScriptAction::CompInvoke {
             comp_func_addr,
             args,
@@ -2142,8 +2385,13 @@ pub fn prepare_wast_vectors(
     let mut batch_actions: Vec<(usize, ScriptAction)> = Vec::new();
     let mut batch_idx = 0_usize;
 
+    // Expected outcomes written in the script, keyed by action index; a batch is pinned only
+    // when every action in it carries an expectation.
+    let mut pins: BTreeMap<usize, String> = BTreeMap::new();
+
     let flush_batch = |batch_actions: &mut Vec<(usize, ScriptAction)>,
                        world: &CoreWorld,
+                       pins: &BTreeMap<usize, String>,
                        out: &mut Vec<PreparedVector>,
                        batch_idx: &mut usize| {
         if batch_actions.is_empty() {
@@ -2160,6 +2408,11 @@ pub fn prepare_wast_vectors(
                     .collect();
                 format!("seq:[{}]", parts.join("; "))
             });
+            let pinned_expect = batch_actions
+                .iter()
+                .map(|(oidx, _)| pins.get(oidx).cloned())
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| format!("seq:[{}]", parts.join("; ")));
             let count = batch_actions.len();
             out.push(PreparedVector {
                 id: format!("{base_id}#batch{}:{count}actions", *batch_idx),
@@ -2167,7 +2420,7 @@ pub fn prepare_wast_vectors(
                 test_name: tname,
                 oracle_outcome,
                 oracle_phase: None,
-                pinned_expect: None,
+                pinned_expect,
                 projection: VectorProjection::Driver("wasm"),
             });
             *batch_idx += 1;
@@ -2175,23 +2428,18 @@ pub fn prepare_wast_vectors(
         } else {
             for (oidx, act) in batch_actions.drain(..) {
                 let tname = format!("wast_vec_{oidx}");
-                let aname = match &act {
-                    ScriptAction::Invoke { name, .. }
-                    | ScriptAction::GetGlobal { name, .. }
-                    | ScriptAction::CompInvoke { name, .. } => name.clone(),
-                };
                 let kayo_test_src = build_single_action_test(&tname, world, &act);
                 let oracle_outcome = oracle_outcomes
                     .as_ref()
                     .and_then(|v| v.get(oidx))
                     .map(format_oracle_outcome);
                 out.push(PreparedVector {
-                    id: format!("{base_id}#{oidx}:{aname}"),
+                    id: format!("{base_id}#{oidx}:{}", act.name()),
                     kayo_test_src,
                     test_name: tname,
                     oracle_outcome,
                     oracle_phase: None,
-                    pinned_expect: None,
+                    pinned_expect: pins.get(&oidx).cloned(),
                     projection: VectorProjection::Driver("wasm"),
                 });
             }
@@ -2217,10 +2465,10 @@ pub fn prepare_wast_vectors(
                     .first()
                     .is_some_and(|(_, a)| a.is_component() != is_component);
                 if !has_mutable_shared && world.active_target.is_some() {
-                    flush_batch(&mut batch_actions, &world, &mut out, &mut batch_idx);
+                    flush_batch(&mut batch_actions, &world, &pins, &mut out, &mut batch_idx);
                     world = persistent_world.clone();
                 } else if switching_kind || (!batch_actions.is_empty() && !world.is_stateful()) {
-                    flush_batch(&mut batch_actions, &world, &mut out, &mut batch_idx);
+                    flush_batch(&mut batch_actions, &world, &pins, &mut out, &mut batch_idx);
                 }
 
                 if is_component {
@@ -2295,70 +2543,297 @@ pub fn prepare_wast_vectors(
                 batch_actions.push((action_idx, act));
                 action_idx += 1;
             }
-            WastDirective::AssertReturn { exec, .. } => {
-                match exec {
-                    WastExecute::Invoke(inv) => {
-                        let act = resolve_invoke_action(&world, &inv).map_err(|detail| {
-                            LangError::Backend {
-                                backend: "wasm-driver",
-                                detail: format!("{}: {detail}", wast_path.display()),
-                            }
-                        })?;
-                        batch_actions.push((action_idx, act));
+            WastDirective::AssertReturn { exec, results, .. } => {
+                let act = resolve_exec_action(&mut world, exec).map_err(|detail| {
+                    LangError::Backend {
+                        backend: "wasm-driver",
+                        detail: format!("{}: {detail}", wast_path.display()),
                     }
-                    WastExecute::Get { module, global, .. } => {
-                        let ActiveTarget::Core(midx) =
-                            resolve_target(&world, module.map(|id| id.name())).map_err(
-                                |detail| LangError::Backend {
-                                    backend: "wasm-driver",
-                                    detail: format!("{}: get: {detail}", wast_path.display()),
-                                },
-                            )?
-                        else {
-                            return Err(LangError::Backend {
-                                backend: "wasm-driver",
-                                detail: format!(
-                                    "{}: cannot `(get ...)` on a component",
-                                    wast_path.display()
-                                ),
-                            });
-                        };
-                        let Some(CExportKind::Global(gidx)) = world.modules[midx].exports.get(global)
-                        else {
-                            return Err(LangError::Backend {
-                                backend: "wasm-driver",
-                                detail: format!("export global `{global}` not found"),
-                            });
-                        };
-                        batch_actions.push((
-                            action_idx,
-                            ScriptAction::GetGlobal {
-                                mod_idx: u32::try_from(midx).unwrap_or(0),
-                                global_idx: *gidx,
-                                name: global.to_owned(),
-                            },
-                        ));
-                    }
-                    WastExecute::Wat(_) => {}
+                })?;
+                if let Some(pin) = pin_assert_return(&results) {
+                    pins.insert(action_idx, pin);
                 }
+                batch_actions.push((action_idx, act));
                 action_idx += 1;
             }
             WastDirective::AssertTrap { exec, .. } => {
-                if let WastExecute::Invoke(inv) = exec {
-                    let act = resolve_invoke_action(&world, &inv).map_err(|detail| {
-                        LangError::Backend {
-                            backend: "wasm-driver",
-                            detail: format!("{}: {detail}", wast_path.display()),
-                        }
-                    })?;
-                    batch_actions.push((action_idx, act));
-                }
+                let act = resolve_exec_action(&mut world, exec).map_err(|detail| {
+                    LangError::Backend {
+                        backend: "wasm-driver",
+                        detail: format!("{}: {detail}", wast_path.display()),
+                    }
+                })?;
+                pins.insert(action_idx, "trap".to_owned());
+                batch_actions.push((action_idx, act));
                 action_idx += 1;
             }
             _ => {}
         }
     }
 
-    flush_batch(&mut batch_actions, &world, &mut out, &mut batch_idx);
+    flush_batch(&mut batch_actions, &world, &pins, &mut out, &mut batch_idx);
     Ok(out)
+}
+
+/// Resolves the action of an `assert_return` or `assert_trap` directive; every executable
+/// form becomes an action so the driver's action indices stay aligned with the oracle's.
+fn resolve_exec_action(world: &mut CoreWorld, exec: WastExecute<'_>) -> Result<ScriptAction, String> {
+    match exec {
+        WastExecute::Invoke(inv) => resolve_invoke_action(world, &inv),
+        WastExecute::Get { module, global, .. } => {
+            let ActiveTarget::Core(midx) = resolve_target(world, module.map(|id| id.name()))
+                .map_err(|detail| format!("get: {detail}"))?
+            else {
+                return Err("cannot `(get ...)` on a component".to_owned());
+            };
+            let Some(CExportKind::Global(gidx)) = world.modules[midx].exports.get(global) else {
+                return Err(format!("export global `{global}` not found"));
+            };
+            Ok(ScriptAction::GetGlobal {
+                mod_idx: u32::try_from(midx).map_err(|_| "too many module instances".to_owned())?,
+                global_idx: *gidx,
+                name: global.to_owned(),
+            })
+        }
+        WastExecute::Wat(mut wat) => inline_instantiate_action(world, &mut wat),
+    }
+}
+
+/// Turns an inline `(module ...)` assertion into a [`ScriptAction::Instantiate`].
+fn inline_instantiate_action(world: &mut CoreWorld, wat: &mut Wat<'_>) -> Result<ScriptAction, String> {
+    if matches!(wat, Wat::Component(_)) {
+        return Err(
+            "inline component instantiation assertions are not supported by the wasm driver"
+                .to_owned(),
+        );
+    }
+    let bytes = wat.encode().map_err(|e| format!("encode error: {e}"))?;
+    let decoded = decode_core_module(&bytes)?;
+    let (mod_idx, instrs) = world.instantiate_core_deferred(&decoded)?;
+    Ok(ScriptAction::Instantiate {
+        mod_idx: u32::try_from(mod_idx).map_err(|_| "too many module instances".to_owned())?,
+        instrs,
+        name: "instantiate".to_owned(),
+    })
+}
+
+fn is_nan32(bits: u32) -> bool {
+    f32::from_bits(bits).is_nan()
+}
+
+fn is_nan64(bits: u64) -> bool {
+    f64::from_bits(bits).is_nan()
+}
+
+/// Converts an expected core result to the oracle value domain; `None` for patterns that do
+/// not denote one exact value (NaN patterns, alternatives, untyped nulls, SIMD).
+fn pin_core_ret(ret: &WastRetCore<'_>) -> Option<WastOracleVal> {
+    Some(match ret {
+        WastRetCore::I32(n) => WastOracleVal::I32(n.cast_unsigned()),
+        WastRetCore::I64(n) => WastOracleVal::I64(n.cast_unsigned()),
+        WastRetCore::F32(NanPattern::Value(f)) if !is_nan32(f.bits) => WastOracleVal::F32(f.bits),
+        WastRetCore::F64(NanPattern::Value(f)) if !is_nan64(f.bits) => WastOracleVal::F64(f.bits),
+        WastRetCore::RefNull(Some(HeapType::Abstract {
+            ty: AbstractHeapType::Func,
+            ..
+        })) => WastOracleVal::FuncRef(false),
+        WastRetCore::RefNull(Some(HeapType::Abstract {
+            ty: AbstractHeapType::Extern,
+            ..
+        })) => WastOracleVal::ExternRef(None),
+        WastRetCore::RefExtern(Some(id)) => WastOracleVal::ExternRef(Some(*id)),
+        WastRetCore::RefFunc(_) => WastOracleVal::FuncRef(true),
+        _ => return None,
+    })
+}
+
+#[expect(clippy::option_option, reason = "outer Option = oracle supports payload, inner Option = variant carries a payload")]
+fn pin_comp_payload(v: Option<&WastVal<'_>>) -> Option<Option<Box<WastOracleVal>>> {
+    match v {
+        None => Some(None),
+        Some(v) => Some(Some(Box::new(pin_comp_val(v)?))),
+    }
+}
+
+/// Converts an expected component value to the oracle value domain; `None` for NaNs, flags
+/// (whose order the oracle normalises), and maps.
+fn pin_comp_val(v: &WastVal<'_>) -> Option<WastOracleVal> {
+    Some(match v {
+        WastVal::Bool(b) => WastOracleVal::CBool(*b),
+        WastVal::U8(n) => WastOracleVal::CU8(*n),
+        WastVal::S8(n) => WastOracleVal::CS8(*n),
+        WastVal::U16(n) => WastOracleVal::CU16(*n),
+        WastVal::S16(n) => WastOracleVal::CS16(*n),
+        WastVal::U32(n) => WastOracleVal::CU32(*n),
+        WastVal::S32(n) => WastOracleVal::CS32(*n),
+        WastVal::U64(n) => WastOracleVal::CU64(*n),
+        WastVal::S64(n) => WastOracleVal::CS64(*n),
+        WastVal::F32(f) if !is_nan32(f.bits) => WastOracleVal::CF32(f.bits),
+        WastVal::F64(f) if !is_nan64(f.bits) => WastOracleVal::CF64(f.bits),
+        WastVal::Char(c) => WastOracleVal::CChar(u32::from(*c)),
+        WastVal::String(s) => WastOracleVal::CString((*s).to_owned()),
+        WastVal::List(xs) => WastOracleVal::CList(xs.iter().map(pin_comp_val).collect::<Option<_>>()?),
+        WastVal::Record(fs) => WastOracleVal::CRecord(
+            fs.iter()
+                .map(|(k, v)| Some(((*k).to_owned(), pin_comp_val(v)?)))
+                .collect::<Option<_>>()?,
+        ),
+        WastVal::Tuple(xs) => {
+            WastOracleVal::CTuple(xs.iter().map(pin_comp_val).collect::<Option<_>>()?)
+        }
+        WastVal::Variant(case, payload) => {
+            WastOracleVal::CVariant((*case).to_owned(), pin_comp_payload(payload.as_deref())?)
+        }
+        WastVal::Enum(case) => WastOracleVal::CEnum((*case).to_owned()),
+        WastVal::Option(inner) => WastOracleVal::COption(pin_comp_payload(inner.as_deref())?),
+        WastVal::Result(Ok(p)) => WastOracleVal::CResult(Ok(pin_comp_payload(p.as_deref())?)),
+        WastVal::Result(Err(p)) => WastOracleVal::CResult(Err(pin_comp_payload(p.as_deref())?)),
+        _ => return None,
+    })
+}
+
+/// Formats the `assert_return` expectations in the oracle projection (`ok:[...]`), or `None`
+/// when any expected value is a pattern rather than one exact value.
+fn pin_assert_return(results: &[WastRet<'_>]) -> Option<String> {
+    let vals = results
+        .iter()
+        .map(|ret| match ret {
+            WastRet::Core(core) => pin_core_ret(core),
+            WastRet::Component(val) => pin_comp_val(val),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let parts: Vec<String> = vals.iter().map(format_oracle_val).collect();
+    Some(format!("ok:[{}]", parts.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module_bytes(src: &str) -> Vec<u8> {
+        let buf = ParseBuffer::new(src).expect("lex");
+        let mut wat = parser::parse::<Wat<'_>>(&buf).expect("parse");
+        wat.encode().expect("encode")
+    }
+
+    fn decode(src: &str) -> Result<DecodedCoreModule, String> {
+        decode_core_module(&module_bytes(src))
+    }
+
+    fn prepare(src: &str) -> Result<Vec<PreparedVector>, LangError> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("t.wast");
+        fs::write(&path, src).expect("write wast");
+        prepare_wast_vectors("t", &path, false)
+    }
+
+    #[test]
+    fn decoder_validates_modules_before_decoding() {
+        let err = decode("(module (func (result i32)))").expect_err("ill-typed");
+        assert!(err.contains("invalid core module"), "{err}");
+        assert!(decode("(module (memory i64 1))").is_err());
+        assert!(decode("(module (memory 1 2 shared))").is_err());
+        assert!(decode("(module (import \"m\" \"mem\" (memory i64 1)))").is_err());
+    }
+
+    #[test]
+    fn decoder_caps_initial_table_and_memory_sizes() {
+        let err = decode("(module (memory 1025))").expect_err("memory cap");
+        assert!(err.contains("driver limit"), "{err}");
+        let err = decode("(module (table 65537 funcref))").expect_err("table cap");
+        assert!(err.contains("driver limit"), "{err}");
+        assert!(decode("(module (memory 1024) (table 65536 funcref))").is_ok());
+        assert!(zeroed_bytes(10, 5, "memory").is_err());
+        assert_eq!(zeroed_bytes(4, 5, "memory").expect("in cap").len(), 4);
+        assert!(filled_table(MAX_DRIVER_TABLE_ELEMENTS + 1, CVal::FuncRef(None)).is_err());
+    }
+
+    #[test]
+    fn in_bounds_active_segments_are_applied() {
+        let m = decode(
+            r#"(module (memory 1) (table 2 funcref) (func $f)
+                (elem (i32.const 1) $f) (data (i32.const 2) "ab"))"#,
+        )
+        .expect("decode");
+        let mut world = CoreWorld::default();
+        world.instantiate_module(&m, None).expect("instantiate");
+        assert_eq!(&world.mems[0].data[2..4], b"ab");
+        assert!(matches!(world.tables[0].elems[1], CVal::FuncRef(Some(_))));
+    }
+
+    #[test]
+    fn out_of_bounds_active_segments_fail_closed() {
+        for src in [
+            r#"(module (memory 1) (data (i32.const 65535) "ab"))"#,
+            r"(module (table 1 funcref) (func $f) (elem (i32.const 1) $f))",
+        ] {
+            let m = decode(src).expect("decode");
+            let err = CoreWorld::default()
+                .instantiate_module(&m, None)
+                .expect_err("out of bounds");
+            assert!(err.contains("out of bounds"), "{src}: {err}");
+        }
+    }
+
+    #[test]
+    fn non_i32_segment_offsets_are_rejected() {
+        assert!(active_offset(CVal::I64(0), "data", 0).is_err());
+        assert_eq!(active_offset(CVal::I32(7), "data", 0), Ok(7));
+    }
+
+    #[test]
+    fn inline_module_assertions_are_instantiate_actions() {
+        let vecs = prepare(
+            r#"(module (memory 1))
+            (assert_trap (module (memory 1) (data (i32.const 65535) "ab")) "out of bounds")"#,
+        )
+        .expect("prepare");
+        assert_eq!(vecs.len(), 1);
+        assert!(vecs[0].kayo_test_src.contains("Instr::MemoryInit(0)"));
+        assert!(vecs[0].kayo_test_src.contains("Instr::DataDrop(0)"));
+        assert_eq!(vecs[0].pinned_expect.as_deref(), Some("seq:[trap]"));
+    }
+
+    #[test]
+    fn inline_start_functions_run_inside_the_action() {
+        let vecs = prepare(r#"(assert_trap (module (func $s unreachable) (start $s)) "unreachable")"#)
+            .expect("prepare");
+        assert_eq!(vecs.len(), 1);
+        assert_eq!(vecs[0].id, "t#0:instantiate");
+        assert!(vecs[0].kayo_test_src.contains("Instr::Call(0)"));
+        assert_eq!(vecs[0].pinned_expect.as_deref(), Some("trap"));
+    }
+
+    #[test]
+    fn inline_component_assertions_fail_closed() {
+        let err = prepare("(assert_return (component))").expect_err("component");
+        assert!(err.to_string().contains("inline component"), "{err}");
+    }
+
+    #[test]
+    fn assert_return_expectations_are_pinned() {
+        let vecs = prepare(
+            r#"(module (func (export "f") (result i32 f32) i32.const -1 f32.const 1.5))
+            (assert_return (invoke "f") (i32.const -1) (f32.const 1.5))
+            (assert_return (invoke "f") (i32.const -1) (f32.const nan:canonical))"#,
+        )
+        .expect("prepare");
+        assert_eq!(vecs.len(), 2);
+        assert_eq!(
+            vecs[0].pinned_expect.as_deref(),
+            Some("ok:[i32(4294967295), f32(1069547520)]")
+        );
+        assert_eq!(vecs[1].pinned_expect, None);
+    }
+
+    #[test]
+    fn component_expectations_pin_exact_values_only() {
+        assert_eq!(pin_comp_val(&WastVal::U8(3)), Some(WastOracleVal::CU8(3)));
+        assert_eq!(pin_comp_val(&WastVal::Flags(vec!["a"])), None);
+        assert_eq!(
+            pin_comp_val(&WastVal::Option(Some(Box::new(WastVal::Bool(true))))),
+            Some(WastOracleVal::COption(Some(Box::new(WastOracleVal::CBool(true)))))
+        );
+    }
 }

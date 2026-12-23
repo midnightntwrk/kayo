@@ -1,12 +1,11 @@
 #![forbid(unsafe_code)]
-//! Strictly-symbolic execution engine, immutable runtime configuration, shared definition pool,
+//! Strictly-symbolic execution engine, immutable runtime configuration,
 //! compact 48-byte term kernel, and sound dependency-tracked pruning.
 
 pub mod config;
 pub mod engine;
 pub mod external_hooks;
 pub mod native;
-pub mod pool;
 pub mod request;
 
 pub use config::{
@@ -20,7 +19,6 @@ pub use external_hooks::{
 pub use native::native_engine::{
     NativeSymbolicEngine, internalize_kore_definition, internalize_kore_pattern,
 };
-pub use pool::SharedDefinitionPool;
 pub use request::{
     ConsultedBucket, CoverageConfig, EvalTrace, ExecutionBudget, PollProfile, ReadingPolicy,
     RulePollProfile, RunOutcome, RunRequest, SearchMode, StopReason, SymbolPollProfile,
@@ -29,9 +27,7 @@ pub use request::{
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier, Mutex, PoisonError};
-    use std::thread;
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
     use kayo_kore::{Identifier, Pattern, Sort, digest_bytes};
@@ -40,7 +36,7 @@ mod tests {
     use crate::{
         ConsultedBucket, CoverageConfig, EvalTrace, ExecutionBudget, ObservationalConfig,
         ReadingPolicy, RequestCacheKey, RunOutcome, RunRequest, RuntimeConfig,
-        ScriptedSymbolicEngine, SearchMode, SharedDefinitionPool, SmtMode, StopReason,
+        ScriptedSymbolicEngine, SearchMode, SmtMode, StopReason,
         SymbolicEngine, SymbolicError, TelemetryVerbosity, TheoryKind,
     };
 
@@ -207,106 +203,6 @@ mod tests {
             ..base_req
         };
         assert_ne!(key_base, RequestCacheKey::compute(def_a, &cfg, &no_coverage));
-    }
-
-    #[test]
-    fn shared_definition_pool_initializes_same_digest_once_across_threads() {
-        let pool = Arc::new(SharedDefinitionPool::<String>::new());
-        let digest = digest_bytes(b"baseline-definition");
-        let init_calls = Arc::new(AtomicUsize::new(0));
-        let worker_count = 8;
-        let start_barrier = Arc::new(Barrier::new(worker_count));
-
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            let pool = Arc::clone(&pool);
-            let calls = Arc::clone(&init_calls);
-            let barrier = Arc::clone(&start_barrier);
-            handles.push(thread::spawn(move || {
-                barrier.wait();
-                pool.get_or_try_init::<&'static str, _>(digest, || {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    thread::sleep(Duration::from_millis(10));
-                    Ok("shared-baseline".to_owned())
-                })
-                .expect("initializer succeeds")
-            }));
-        }
-
-        let mut results = Vec::with_capacity(worker_count);
-        for handle in handles {
-            results.push(handle.join().expect("worker thread completes"));
-        }
-
-        assert_eq!(init_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(pool.len(), 1);
-        assert!(!pool.is_empty());
-        assert_eq!(pool.cached_digests(), vec![digest]);
-
-        let first = &results[0];
-        for entry in &results[1..] {
-            assert!(Arc::ptr_eq(first, entry));
-        }
-
-        let fetched = pool.get(&digest).expect("cached definition is present");
-        assert!(Arc::ptr_eq(first, &fetched));
-
-        let evicted = pool.evict(&digest).expect("evict returns removed definition");
-        assert!(Arc::ptr_eq(first, &evicted));
-        assert!(pool.is_empty());
-        assert!(pool.get(&digest).is_none());
-    }
-
-    #[test]
-    fn shared_definition_pool_initializes_distinct_digests_concurrently_without_blocking() {
-        let pool = Arc::new(SharedDefinitionPool::<u32>::new());
-        let d1 = digest_bytes(b"definition-one");
-        let d2 = digest_bytes(b"definition-two");
-        let overlap_barrier = Arc::new(Barrier::new(2));
-
-        let p1 = Arc::clone(&pool);
-        let b1 = Arc::clone(&overlap_barrier);
-        let t1 = thread::spawn(move || {
-            p1.get_or_init(d1, || {
-                b1.wait();
-                1
-            })
-        });
-
-        let p2 = Arc::clone(&pool);
-        let b2 = Arc::clone(&overlap_barrier);
-        let t2 = thread::spawn(move || {
-            p2.get_or_init(d2, || {
-                b2.wait();
-                2
-            })
-        });
-
-        let v1 = t1.join().expect("first init finishes");
-        let v2 = t2.join().expect("second init finishes");
-        assert_eq!(*v1, 1);
-        assert_eq!(*v2, 2);
-        assert_eq!(pool.len(), 2);
-        let mut expected = vec![d1, d2];
-        expected.sort();
-        assert_eq!(pool.cached_digests(), expected);
-    }
-
-    #[test]
-    fn shared_definition_pool_recovers_cleanly_after_failed_initialization() {
-        let pool = SharedDefinitionPool::<String>::new();
-        let digest = digest_bytes(b"flaky-definition");
-
-        let failed = pool.get_or_try_init(digest, || Err("transient error"));
-        assert!(failed.is_err());
-        assert!(pool.is_empty());
-        assert!(pool.get(&digest).is_none());
-
-        let loaded = pool
-            .get_or_try_init::<&'static str, _>(digest, || Ok("recovered".to_owned()))
-            .expect("retry succeeds");
-        assert_eq!(loaded.as_str(), "recovered");
-        assert_eq!(pool.len(), 1);
     }
 
     #[test]

@@ -1,0 +1,9 @@
+// 271: `requires` is checked before the `#[decreases]` measure.
+#[decreases(n)]
+fn down(n: Int) -> Int requires n >= 0 {
+    if n == 0 { 0 } else { down(n - 1) }
+}
+
+test contract_requires_before_decreases {
+    down(-1)
+}

@@ -4,7 +4,7 @@
 //!
 //! Matching binds directly into the caller's [`Env`] and undoes its own bindings on failure.
 
-use super::expr::eval_expr;
+use super::expr::{eval_expr, resolve_quantified_list};
 use super::stdlib::val_eq;
 use super::{Env, EvalFlow, Val, World};
 use crate::lang::core_ir::IntWidth;
@@ -288,8 +288,10 @@ pub(super) fn eval_query_clauses(
             QueryClause::RequiresForall {
                 var, list_id, pred, ..
             } => {
-                let Some(Val::List(elems)) = env.get(list_id.id).cloned() else {
-                    return QueryClauseFlow::Failed;
+                let elems = match resolve_quantified_list(list_id, w, env) {
+                    EvalFlow::Ok(Val::List(elems)) => elems,
+                    EvalFlow::Ok(_) => return QueryClauseFlow::Failed,
+                    other => return QueryClauseFlow::Abort(other),
                 };
                 for el in &elems {
                     let res = env.scoped(|env| {

@@ -124,6 +124,7 @@ struct Lower<'a> {
     types: &'a TypeTable,
     enums: &'a EnumSigs,
     constants: &'a BTreeMap<&'a str, &'a TypeExpr>,
+    const_tys: BTreeMap<&'a str, CoreTy>,
     functions: BTreeSet<&'a str>,
     queries: BTreeSet<&'a str>,
     laws: BTreeSet<&'a str>,
@@ -147,6 +148,18 @@ impl<'a> Lower<'a> {
         Self {
             types: checked.types(),
             constants: &checked.decls.constants,
+            const_tys: checked
+                .program
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    I::Const { name, value, .. } => checked
+                        .types()
+                        .expr(value)
+                        .map(|t| (name.as_str(), T::from_ty(t))),
+                    _ => None,
+                })
+                .collect(),
             functions: checked.decls.functions.keys().copied().collect(),
             queries: checked.decls.queries.keys().copied().collect(),
             laws: checked
@@ -541,12 +554,20 @@ impl<'a> Lower<'a> {
             },
         }
     }
+    fn const_list(&mut self, s: &Scope, n: &str) -> Option<(Pat, Expr, VarId)> {
+        if s.contains_key(n) {
+            return None;
+        }
+        let ty = self.const_tys.get(n)?.clone();
+        let v = self.temp(n, s, &[]);
+        Some((Pat::Bind(v.clone()), Expr::Const(n.into(), ty), v))
+    }
     fn lookup(&mut self, s: &Scope, n: &str) -> VarId {
         s.get(n).cloned().unwrap_or_else(|| {
             self.error = Some(LangError::refusal(
-                "unbound-quantifier-list",
+                "invalid-core",
                 Span::default(),
-                n,
+                format!("unbound quantifier list `{n}`"),
             ));
             self.fresh(n)
         })
@@ -751,15 +772,15 @@ impl<'a> Lower<'a> {
                 handle_arms: handle_arms
                     .iter()
                     .map(|a| {
+                        // The arm's state pattern is its own pattern group: its binders always
+                        // shadow outer bindings and never compare against them.
+                        let mut bound = Scope::new();
+                        let state_pat = self.state_pat(&a.state_pat, &mut bound);
+                        let state_bound: BTreeSet<u32> = bound.values().map(|v| v.id).collect();
                         let mut local = s.clone();
-                        let state_pat = self.state_pat(&a.state_pat, &mut local);
+                        local.extend(bound);
                         let arg = self.expr(&a.arg, &local);
                         let outer: BTreeSet<u32> = s.values().map(|v| v.id).collect();
-                        let state_bound: BTreeSet<u32> = local
-                            .iter()
-                            .filter(|(n, v)| s.get(*n) != Some(*v))
-                            .map(|(_, v)| v.id)
-                            .collect();
                         let mut refs = BTreeMap::new();
                         expr_var_refs(&arg, &mut refs);
                         let captures = refs
@@ -907,15 +928,29 @@ impl<'a> Lower<'a> {
                 var, list_id, pred, ..
             } => {
                 let mut a = s.clone();
-                let list_id = self.lookup(s, list_id);
+                let list = self.const_list(s, list_id);
+                let list_id = match &list {
+                    Some((.., v)) => v.clone(),
+                    None => self.lookup(s, list_id),
+                };
                 let var = self.bind(&mut a, var);
                 let pred = self.expr(pred, &a).into();
-                Expr::Quantifier {
+                let quantifier = Expr::Quantifier {
                     universal: matches!(x, X::Forall { .. }),
                     var,
                     list_id,
                     pred,
-                    result_ty,
+                    result_ty: result_ty.clone(),
+                };
+                match list {
+                    Some((pat, value, _)) => Expr::Let {
+                        pat,
+                        ty: None,
+                        value: value.into(),
+                        body: quantifier.into(),
+                        result_ty,
+                    },
+                    None => quantifier,
                 }
             }
             X::TemporalMatch {
@@ -929,33 +964,43 @@ impl<'a> Lower<'a> {
                 ..
             } => {
                 let mut a = s.clone();
-                Expr::TemporalMatch {
-                    trace: self.expr(trace, s).into(),
-                    s1: self.bind(&mut a, s1),
-                    mid: self.bind(&mut a, mid),
-                    s2: self.bind(&mut a, s2),
-                    clauses: clauses
-                        .iter()
-                        .map(|c| match c {
-                            a::QueryClause::Let(p, v, _) => {
-                                let v = self.expr(v, &a);
-                                QueryClause::Let(self.local(p, &mut a), v)
-                            }
-                            a::QueryClause::Requires(v, _) => {
-                                QueryClause::Requires(self.expr(v, &a))
-                            }
-                            a::QueryClause::RequiresForall {
-                                var, list_id, pred, ..
-                            } => {
-                                let mut b = a.clone();
-                                QueryClause::RequiresForall {
-                                    var: self.bind(&mut b, var),
-                                    list_id: self.lookup(&a, list_id),
-                                    pred: self.expr(pred, &b),
+                let trace = self.expr(trace, s).into();
+                let s1 = self.bind(&mut a, s1);
+                let mid = self.bind(&mut a, mid);
+                let s2 = self.bind(&mut a, s2);
+                let mut lowered = Vec::with_capacity(clauses.len());
+                for c in clauses {
+                    match c {
+                        a::QueryClause::Let(p, v, _) => {
+                            let v = self.expr(v, &a);
+                            lowered.push(QueryClause::Let(self.local(p, &mut a), v));
+                        }
+                        a::QueryClause::Requires(v, _) => {
+                            lowered.push(QueryClause::Requires(self.expr(v, &a)));
+                        }
+                        a::QueryClause::RequiresForall {
+                            var, list_id, pred, ..
+                        } => {
+                            let mut b = a.clone();
+                            let var = self.bind(&mut b, var);
+                            let list_id = match self.const_list(&a, list_id) {
+                                Some((pat, value, v)) => {
+                                    lowered.push(QueryClause::Let(pat, value));
+                                    v
                                 }
-                            }
-                        })
-                        .collect(),
+                                None => self.lookup(&a, list_id),
+                            };
+                            let pred = self.expr(pred, &b);
+                            lowered.push(QueryClause::RequiresForall { var, list_id, pred });
+                        }
+                    }
+                }
+                Expr::TemporalMatch {
+                    trace,
+                    s1,
+                    mid,
+                    s2,
+                    clauses: lowered,
                     then_br: self.expr(then_br, &a).into(),
                     else_br: self.expr(else_br, s).into(),
                     result_ty,
@@ -2248,9 +2293,11 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             )));
         }
         for tok in &g.tokens {
-            if !g.token_dfas.contains_key(&tok.name) {
+            if !g.token_dfas.contains_key(&tok.name)
+                && crate::lang::grammar_lr::validate_token_regex_hybrid(&tok.pattern).is_err()
+            {
                 return Err(invalid(&format!(
-                    "grammar `{}` token `{}` missing compiled DFA",
+                    "grammar `{}` token `{}` missing valid token regex/DFA",
                     g.name, tok.name
                 )));
             }
@@ -2837,7 +2884,11 @@ fn verify_hook_target(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "exhaustive core expression verifier")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "exhaustive core expression verifier over all Core IR variants"
+)]
 fn verify_expr(
     e: &Expr,
     params: &[String],
@@ -2935,7 +2986,17 @@ fn verify_expr(
             verify_expr(lhs, params, scope, ctx)?;
             return verify_expr(rhs, params, scope, ctx);
         }
-        Expr::Call { target, args, .. } => {
+        Expr::Call {
+            target,
+            callee,
+            args,
+            ..
+        } => {
+            if !target.is_spelled(callee) {
+                return Err(invalid(&format!(
+                    "call spelled `{callee}` resolves to a different target {target:?}"
+                )));
+            }
             match target {
                 CalleeTarget::Fn(n) => {
                     if ctx.fn_arities.get(n.as_str()) != Some(&args.len()) {
@@ -2985,6 +3046,8 @@ fn verify_expr(
             return Ok(());
         }
         Expr::QualCall {
+            ns,
+            op,
             builtin,
             owner,
             target,
@@ -2993,6 +3056,11 @@ fn verify_expr(
         } => {
             if builtin.is_some() && owner.is_some() {
                 return Err(invalid("constructor marked as primitive"));
+            }
+            if !target.is_spelled(ns, op, *owner, *builtin) {
+                return Err(invalid(&format!(
+                    "qualified call spelled `{ns}::{op}` resolves to a different target {target:?}"
+                )));
             }
             let argc = args.as_deref().map_or(0, <[Expr]>::len);
             match target {
@@ -3128,8 +3196,10 @@ fn verify_expr(
                 verify_expr(v, params, scope, ctx)?;
             }
             for arm in handle_arms {
+                let mut group = BTreeSet::new();
+                verify_state_pat(&arm.state_pat, &mut group)?;
                 let mut inner = scope.clone();
-                verify_state_pat(&arm.state_pat, &mut inner)?;
+                inner.extend(group);
                 verify_expr(&arm.arg, params, &inner, ctx)?;
             }
             for hb in hook_binds {

@@ -97,7 +97,7 @@ enum TagNode {
 
 grammar TagG: TagLex <-> TagNode {
     TagNode {
-        "<" open:Id ">" close:Id <-> TagNode::Elem(open) where { requires close == open; };
+        "<" open:Id ">" close:Id <-> TagNode::Elem(open) where { let ok: Bool = close == open; requires ok; };
         <-> TagNode::Empty;
         "@" x:TagRest(1) <-> x;
         x:TagRest(1) <-> x;
@@ -108,7 +108,7 @@ grammar TagG: TagLex <-> TagNode {
     }
 
     TagRest(n: U64) -> TagNode {
-        a:Id b:Id <-> TagNode::Pair(a, b) where { requires n > 0; };
+        a:Id b:Id <-> TagNode::Pair(a, b) where { let ok: Bool = n > 0; requires ok; };
     }
 }
 

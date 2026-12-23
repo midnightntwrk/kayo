@@ -1,28 +1,31 @@
 #![forbid(unsafe_code)]
 //! Embedded `grammar` LALR(1) parsing, fallback parser, and syntax highlighting for `core_eval`.
 
-use super::{Val, World};
+use super::{EvalFlow, Val, World};
 use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, GrammarRhs};
 use crate::lang::grammar_lr::{
     CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, scan_next_token_context_aware,
 };
 use std::sync::Arc;
 
-pub(super) fn grammar_parse_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> Val {
+pub(super) fn grammar_parse_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> EvalFlow {
     let parsed = if let Some(mname) = g.scanner_machine() {
         super::grammar_ddg::parse_scanner_grammar_str(g, mname, src, w)
     } else if g.is_data_dependent() {
-        super::grammar_ddg::parse_ddg_str(g, src, w)
+        match super::grammar_ddg::parse_ddg_str(g, src, w) {
+            Ok(p) => p,
+            Err(reason) => return EvalFlow::Incomplete(reason),
+        }
     } else {
         parse_str_lr_context_aware(g, src, w)
     };
-    parsed.map_or(Val::None, |v| Val::Some(Box::new(v)))
+    EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
 }
 
-pub(super) fn grammar_parse(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> Val {
+pub(super) fn grammar_parse(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> EvalFlow {
     if g.scanner_machine().is_some() {
         let parsed = super::grammar_ddg::parse_val_tokens_lr(g, toks, w);
-        return parsed.map_or(Val::None, |v| Val::Some(Box::new(v)));
+        return EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))));
     }
     let strs: Option<Vec<&str>> = toks
         .iter()
@@ -32,10 +35,18 @@ pub(super) fn grammar_parse(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> Val
         })
         .collect();
     let Some(strs) = strs else {
-        return Val::None;
+        return EvalFlow::Ok(Val::None);
     };
+    if g.is_data_dependent() {
+        let owned: Vec<String> = strs.into_iter().map(str::to_owned).collect();
+        let parsed = match super::grammar_ddg::parse_ddg_tokens(g, &owned, w) {
+            Ok(p) => p,
+            Err(reason) => return EvalFlow::Incomplete(reason),
+        };
+        return EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))));
+    }
     let parsed = parse_tokens_lr(g, &strs, w);
-    parsed.map_or(Val::None, |v| Val::Some(Box::new(v)))
+    EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
 }
 
 pub(super) fn get_or_build_lr_table(g: &CoreGrammar, w: &World<'_>) -> Arc<LrTable> {

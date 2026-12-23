@@ -3,6 +3,7 @@ public import KayoPrelude
 public import Spec.AstDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
+public import Spec.LimitsDecls
 
 @[expose] public section
 set_option autoImplicit false
@@ -16,7 +17,9 @@ inductive EvalFlow where
   | Ok : KVal → EvalFlow
   | PropNone : EvalFlow
   | PropErr : KVal → EvalFlow
+  | SelfTail : (List KVal) → EvalFlow
   | Refused : String → EvalFlow
+  | Incomplete : String → EvalFlow
 structure HookEntry where
   hook_ns : String
   op_name : String
@@ -39,6 +42,7 @@ structure SealedRule where
   wh : (Option KBlock)
 structure SealedMachine where
   name : String
+  state_owner : String
   tps : (KayoMap String KType)
   ro_tps : (KayoSet String)
   sts : (List KVariantDecl)
@@ -61,15 +65,27 @@ structure EvalWorld where
   hooks : (KayoSet String)
   enums : (KayoMap String (KayoSet String))
   hook_binds : (List HookEntry)
-  prev_measures : (KayoMap String Int)
+  caller_measure : (Option (String × Int))
   in_rule_mode : Bool
+  limits : Limits
+  depth : Int
+  ord : DeclOrder
+structure GuardMemo where
+  memo : (KayoMap (String × ((List KVal) × UInt64)) ((List (KVal × UInt64)) × UInt64))
+  depth_memo : (KayoMap (String × ((List KVal) × (UInt64 × UInt64))) ((List (KVal × UInt64)) × UInt64))
+  hit_cycle : Bool
+  hit_depth : Bool
+  ever_hit_depth : Bool
+  max_depth : UInt64
 inductive RuleFireResult where
   | Fired : KVal → KVal → RuleFireResult
   | NotEnabled : RuleFireResult
   | Refused : String → RuleFireResult
+  | Incomplete : String → RuleFireResult
 inductive WhereOutcome where
   | Matched : (KayoMap String KVal) → KVal → KVal → WhereOutcome
   | Rollback : WhereOutcome
   | Refused : String → WhereOutcome
+  | Incomplete : String → WhereOutcome
 
 end KayoSpec

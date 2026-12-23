@@ -7,8 +7,8 @@ id = "control-outranks-non-ascii"
 misunderstanding = "a raw control byte (`t807`) outranks a raw non-ASCII byte (`t492`) in the same document"
   [[mutation.edit]]
   file = "faults.kayo"
-  find = "    if a >= b {\n        a\n    } else {\n        b\n    }"
-  replace = "    if a <= b {\n        a\n    } else {\n        b\n    }"
+  find = "pub const FAULT_CONTROL: Int = 1;\n\npub const FAULT_NON_ASCII: Int = 2;"
+  replace = "pub const FAULT_CONTROL: Int = 2;\n\npub const FAULT_NON_ASCII: Int = 1;"
 
 [[mutation]]
 id = "t414-duplicates-accepted"
@@ -119,7 +119,7 @@ id = "t691-empty-chain-accepted"
 misunderstanding = "an associativity chain with no operand is a valid pattern (`t691` never refuses)"
   [[mutation.edit]]
   file = "validate.kayo"
-  find = "            Option::None => if definition_empty_chain(attrs, mods) {"
+  find = "            Option::None => if definition_empty_chain(mods) {"
   replace = "            Option::None => if false {"
 
 [[mutation]]
@@ -183,8 +183,8 @@ id = "rule-requires-dropped"
 misunderstanding = "a rewrite rule fires whenever its left-hand side matches, ignoring its `requires` premise"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "    match holds_all(th, fuel, env, conds) {\n        (Truth::Fails, fl) => (Fire::Skip, fl),"
-  replace = "    match holds_all(th, fuel, env, []) {\n        (Truth::Fails, fl) => (Fire::Skip, fl),"
+  find = "match holds_all(th, fuel, env, conds) {\n            (Truth::Fails, fl) => (Fire::Skip, fl)"
+  replace = "match holds_all(th, fuel, env, []) {\n            (Truth::Fails, fl) => (Fire::Skip, fl)"
 
 [[mutation]]
 id = "t03-undefined-rhs-never-blocks"
@@ -343,8 +343,8 @@ id = "list-make-size-off-by-one"
 misunderstanding = "`LIST.size` of `LIST.make(n, v)` counts one more than `n`"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "                    Option::Some(CollOut::Val(encode(r, HVal::I(k))))"
-  replace = "                    Option::Some(CollOut::Val(encode(r, HVal::I(k + 1))))"
+  find = "                Option::Some((k, _)) => if int_domain(th, r) {\n                    Option::Some(CollOut::Val(encode(r, HVal::I(k))))"
+  replace = "                Option::Some((k, _)) => if int_domain(th, r) {\n                    Option::Some(CollOut::Val(encode(r, HVal::I(k + 1))))"
 
 [[mutation]]
 id = "t840-void-axiom-reported-as-t836"
@@ -367,12 +367,12 @@ id = "t465-total-mark-ignored"
 misunderstanding = "a `total` function written with no value, and with no written one-value axiom, is a written contradiction; the `total` mark is not cited (`t465`)"
   [[mutation.edit]]
   file = "refute_hooks.kayo"
-  find = "            [HK_T465, HK_T836]\n        } else {\n            [HK_T465]\n        }"
-  replace = "            [HK_T465, HK_T836]\n        } else {\n            [HK_T836]\n        }"
+  find = "        if Set::contains(mk.one_value, f) {\n            [HK_T465, HK_T836]\n        } else {\n            [HK_T465]\n        }"
+  replace = "        if Set::contains(mk.one_value, f) {\n            [HK_T465, HK_T836]\n        } else {\n            [HK_T836]\n        }"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "if rf_known(kb.wfun, h, rf_sorts_of(q)) { [RF_T465, RF_T836] } else { [RF_T465] }"
-  replace = "if rf_known(kb.wfun, h, rf_sorts_of(q)) { [RF_T465, RF_T836] } else { [RF_T836] }"
+  find = "if rf_known(kb.wfun, h, rf_sorts_of(q)) {\n                            [RF_T465, RF_T836]\n                        } else {\n                            [RF_T465]\n                        }"
+  replace = "if rf_known(kb.wfun, h, rf_sorts_of(q)) {\n                            [RF_T465, RF_T836]\n                        } else {\n                            [RF_T836]\n                        }"
 
 [[mutation]]
 id = "t836-one-value-axiom-uncited"
@@ -383,7 +383,7 @@ misunderstanding = "a `total` function's written one-value axiom adds no written
   replace = "        [HK_T465]"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "if rf_known(kb.wfun, h, rf_sorts_of(q)) { [RF_T465, RF_T836] } else { [RF_T465] }"
+  find = "if rf_known(kb.wfun, h, rf_sorts_of(q)) {\n                            [RF_T465, RF_T836]\n                        } else {\n                            [RF_T465]\n                        }"
   replace = "[RF_T465]"
 
 [[mutation]]
@@ -559,8 +559,8 @@ id = "kequal-eq-inverted"
 misunderstanding = "`KEQUAL.eq` is true of two distinct values"
   [[mutation.edit]]
   file = "hooks.kayo"
-  find = "HookOut::Value(encode(r, HVal::B(same == (key == \"KEQUAL.eq\"))))"
-  replace = "HookOut::Value(encode(r, HVal::B(same != (key == \"KEQUAL.eq\"))))"
+  find = "                    Option::Some(same) => HookOut::Value(encode(r, HVal::B(same == (key == \"KEQUAL.eq\"))))"
+  replace = "                    Option::Some(same) => HookOut::Value(encode(r, HVal::B(same != (key == \"KEQUAL.eq\"))))"
 
 [[mutation]]
 id = "json-valid-text-has-no-value"
@@ -583,8 +583,8 @@ id = "mint-ashr-logical"
 misunderstanding = "`MINT.ashr` shifts in zero bits instead of copies of the sign bit"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "        Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(mint_shift(w, y))))"
-  replace = "        Option::Some(x / pow2(mint_shift(w, y)))"
+  find = "        Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(int_min(w, y))))"
+  replace = "        Option::Some(x / pow2(int_min(w, y)))"
 
 [[mutation]]
 id = "mint-not-as-neg"
@@ -679,15 +679,15 @@ id = "mint-lshr-arithmetic"
 misunderstanding = "the logical right shift copies the sign bit"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "Option::Some(x / pow2(mint_shift(w, y)))"
-  replace = "Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(mint_shift(w, y))))"
+  find = "Option::Some(x / pow2(int_min(w, y)))"
+  replace = "Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(int_min(w, y))))"
 
 [[mutation]]
 id = "mint-shl-count-modulo-width"
 misunderstanding = "a left shift takes its count modulo the width"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "x * pow2(mint_shift(w, y))"
+  find = "x * pow2(int_min(w, y))"
   replace = "x * pow2(y % w)"
 
 [[mutation]]
@@ -703,7 +703,7 @@ id = "rangemap-carve-upper-part-unclipped"
 misunderstanding = "the part of a cut range above the cut keeps its old lower bound"
   [[mutation.edit]]
   file = "builtins_rangemap.kayo"
-  find = "Option::Some(Seg::Seg(cut_high(lo, j), hi, v))"
+  find = "Option::Some(Seg::Seg(int_max(lo, j), hi, v))"
   replace = "Option::Some(Seg::Seg(lo, hi, v))"
 
 [[mutation]]
@@ -879,8 +879,8 @@ id = "t423-side-variables-free"
 misunderstanding = "the variables of a left side stay free in the condition a final carries"
   [[mutation.edit]]
   file = "conditional.kayo"
-  find = "cn_bind_all(s, cn_term_vars(l, []), l)"
-  replace = "cn_bind_all(s, [], l)"
+  find = "bound_over(s, cn_term_vars(l, []), l)"
+  replace = "bound_over(s, [], l)"
 
 [[mutation]]
 id = "refute-or-void-if-any"
@@ -915,8 +915,8 @@ id = "hook-clash-reads-last-priority"
 misunderstanding = "the equations tried last, not first, state a hooked symbol's value"
   [[mutation.edit]]
   file = "refute_hooks.kayo"
-  find = "if m < 0 || k < m { k } else { m }"
-  replace = "if m < 0 || k > m { k } else { m }"
+  find = "if m < 0 || k < m {\n                k\n            } else {\n                m\n            }"
+  replace = "if m < 0 || k > m {\n                k\n            } else {\n                m\n            }"
 
 [[mutation]]
 id = "bool-even-cycle-reported"
@@ -971,8 +971,8 @@ id = "functional-mark-not-total"
 misunderstanding = "`functional{}()` on a symbol does not state that it is total"
   [[mutation.edit]]
   file = "theory.kayo"
-  find = "    bare_attr(attrs, \"functional\") || bare_attr(attrs, \"total\")"
-  replace = "    bare_attr(attrs, \"total\")"
+  find = "    bare(attrs, \"functional\") || bare(attrs, \"total\")"
+  replace = "    bare(attrs, \"total\")"
 
 [[mutation]]
 id = "two-marks-cite-the-owise-point"
@@ -1027,7 +1027,7 @@ id = "plus-sign-numeral-unread"
 misunderstanding = "a priority numeral with a leading plus sign is no integer"
   [[mutation.edit]]
   file = "priority.kayo"
-  find = "Option::Some(t) => parse_nat(t),\n        Option::None => parse_int(s),"
+  find = "Option::Some(t) => unsigned_literal(t),\n        Option::None => parse_int(s),"
   replace = "Option::Some(_) => Option::None,\n        Option::None => parse_int(s),"
 
 [[mutation]]
@@ -1035,7 +1035,7 @@ id = "owise-mark-in-form"
 misunderstanding = "`owise{}()` on a sentence off the rule form is not a priority mark"
   [[mutation.edit]]
   file = "rulings.kayo"
-  find = "(bare_attr(attrs, \"owise\") || has_attr(attrs, \"priority\"))"
+  find = "(bare(attrs, \"owise\") || has_attr(attrs, \"priority\"))"
   replace = "has_attr(attrs, \"priority\")"
 
 [[mutation]]
@@ -1169,3 +1169,515 @@ misunderstanding = "an existential over an empty body does not denote the empty 
   file = "theory.kayo"
   find = "        KorePattern::Exists(_, _, x) => void_pattern(x),\n        KorePattern::Ceil(_, _, x) => void_pattern(x),"
   replace = "        KorePattern::Exists(_, _, _) => false,\n        KorePattern::Ceil(_, _, x) => void_pattern(x),"
+
+[[mutation]]
+id = "final-conjuncts-in-written-order"
+misunderstanding = "the conjuncts of a conditional final keep their written order"
+  [[mutation.edit]]
+  file = "endform.kayo"
+  find = "if done || pat_cmp(k, j) < 0 {"
+  replace = "if false {"
+
+[[mutation]]
+id = "final-definedness-of-own-part-kept"
+misunderstanding = "a final keeps `\\ceil(t)` beside a state that already contains `t`"
+  [[mutation.edit]]
+  file = "endform.kayo"
+  find = "unique_pats(ef_ordered(if conj {"
+  replace = "unique_pats(ef_ordered(if false {"
+
+[[mutation]]
+id = "final-binders-keep-written-names"
+misunderstanding = "two finals that differ only in a bound variable name are two finals"
+  [[mutation.edit]]
+  file = "endform.kayo"
+  find = "    if names == Map::empty() {\n        p"
+  replace = "    if true {\n        p"
+
+[[mutation]]
+id = "fresh-variable-free-in-final"
+misunderstanding = "a variable that a rule introduces only on its right side stays free in the final"
+  [[mutation.edit]]
+  file = "symbolic.kayo"
+  find = "    bound_over(s, fresh_elems(p), p)"
+  replace = "    p"
+
+[[mutation]]
+id = "overload-attribute-operands-swapped"
+misunderstanding = "`symbol-overload(q, p)` names the narrow member first"
+  [[mutation.edit]]
+  file = "overload.kayo"
+  find = "            Option::Some((q, p))"
+  replace = "            Option::Some((p, q))"
+
+[[mutation]]
+id = "overload-lift-direction-reversed"
+misunderstanding = "an overload axiom injects the arguments of the wide member down to the narrow sorts"
+  [[mutation.edit]]
+  file = "overload.kayo"
+  find = "x == KorePattern::App(KoreApp::App(\"inj\", [p, q], [k]))"
+  replace = "x == KorePattern::App(KoreApp::App(\"inj\", [q, p], [k]))"
+
+[[mutation]]
+id = "overload-common-parent-ignored"
+misunderstanding = "two overload members with one common wide member are unrelated"
+  [[mutation.edit]]
+  file = "overload.kayo"
+  find = "        [q] => Option::Some(q),\n        _ => Option::None,"
+  replace = "        _ => Option::None,"
+
+[[mutation]]
+id = "sorts-without-common-subsort-may-meet"
+misunderstanding = "two sorts with supersorts and no common subsort may still share an element"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "if lows == [] && has_above(edges, a) && has_above(edges, b) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "overload-family-apart-members-unsettled"
+misunderstanding = "a pair of overload members with disjoint argument sorts leaves the family open"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "            Meet::Apart => out,"
+  replace = "            Meet::Apart => Option::Some(false),"
+
+[[mutation]]
+id = "meet-of-comparable-sorts-is-upper"
+misunderstanding = "the meet of a sort and its supersort is the supersort"
+  [[mutation.edit]]
+  file = "families.kayo"
+  find = "sort_beneath(edges, a, b) {\n        Meet::At([a])"
+  replace = "sort_beneath(edges, a, b) {\n        Meet::At([b])"
+
+[[mutation]]
+id = "utf16be-read-little-endian"
+misunderstanding = "`UTF-16BE` text is read and written in little-endian order"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "if name == \"UTF-16BE\" || name == \"UTF-32BE\" {"
+  replace = "if name == \"UTF-32BE\" {"
+
+[[mutation]]
+id = "utf8-trail-byte-unmarked"
+misunderstanding = "the second byte of a two-byte UTF-8 sequence carries no `0x80` mark"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "    128 + n % 64\n"
+  replace = "    n % 64\n"
+
+[[mutation]]
+id = "utf16-pair-offset-dropped"
+misunderstanding = "a surrogate pair is computed without subtracting `0x10000`"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "55296 + (c - 65536) / 1024"
+  replace = "55296 + c / 1024"
+
+[[mutation]]
+id = "utf16-pair-read-without-offset"
+misunderstanding = "decoding a surrogate pair does not add `0x10000`"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "65536 + (u - 55296) * 1024 + v - 56320"
+  replace = "(u - 55296) * 1024 + v - 56320"
+
+[[mutation]]
+id = "utf8-overlong-accepted"
+misunderstanding = "an overlong three-byte UTF-8 sequence is well formed"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "(a != 224 || b >= 160)"
+  replace = "true"
+
+[[mutation]]
+id = "utf8-surrogate-accepted"
+misunderstanding = "a UTF-8 encoded surrogate is well formed"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "(a != 237 || b <= 159)"
+  replace = "true"
+
+[[mutation]]
+id = "hex-digits-swapped"
+misunderstanding = "`bytes2hex` writes the low half of a byte first"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "[48 + b / 16, 48 + b % 16]"
+  replace = "[48 + b % 16, 48 + b / 16]"
+
+[[mutation]]
+id = "hex-letter-digits-as-punctuation"
+misunderstanding = "`bytes2hex` writes the digit after `9` as `:`"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "acc && b / 16 <= 9 && b % 16 <= 9"
+  replace = "acc"
+
+[[mutation]]
+id = "decode-ill-formed-settled"
+misunderstanding = "undecodable bytes have no value in explicit mode also"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "pick(\"decodebytes-ill-formed-input\", \"no-value\", Answer::NoValue)"
+  replace = "Answer::NoValue"
+
+[[mutation]]
+id = "buffer-append-prepends"
+misunderstanding = "appending to a string buffer puts the new text first"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "List::concat(cs, more)"
+  replace = "List::concat(more, cs)"
+
+[[mutation]]
+id = "string2token-integer-unread"
+misunderstanding = "`string2token` at a hooked integer sort is not computed"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "Option::Some(d) => if d == \"INT.Int\" {"
+  replace = "Option::Some(d) => if false {"
+
+[[mutation]]
+id = "string2token-any-variable-name"
+misunderstanding = "`string2token` accepts any text as a `KVar` token"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "d == \"KVAR.KVar\" && variable_name(lit_codes(raw))"
+  replace = "d == \"KVAR.KVar\""
+
+[[mutation]]
+id = "unwritten-empty-list-kept"
+misunderstanding = "an intermediate empty list without a term is not replaced by the unit"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "match empty_list(th, s, int_sort_of(th)) {\n                    Option::Some(u) => u,"
+  replace = "match empty_list(th, s, int_sort_of(th)) {\n                    Option::Some(_) => p,"
+
+[[mutation]]
+id = "unwritten-singleton-list-kept"
+misunderstanding = "an intermediate one-element list without a term is not written by `LIST.element`"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "Option::Some(e) => KorePattern::App(KoreApp::App(e, [], [x])),"
+  replace = "Option::Some(_) => p,"
+
+[[mutation]]
+id = "unwritten-subsort-not-collapsed"
+misunderstanding = "a subsort of a one-element sort may have several elements"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "if l.sort == up {"
+  replace = "if false {"
+
+[[mutation]]
+id = "unwritten-pinned-sort-unread"
+misunderstanding = "an axiom `X = t` does not state that the sort of `X` has one element"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "(Option::Some(s), _, _) => uw_noted(acc, s, []),"
+  replace = "(Option::Some(_), _, _) => acc,"
+
+[[mutation]]
+id = "unwritten-greatest-unit-chosen"
+misunderstanding = "the replaced empty list uses the last unit symbol in name order"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "(one == sole && str_lt(f, g))"
+  replace = "(one == sole && str_lt(g, f))"
+
+[[mutation]]
+id = "facts-congruence-dropped"
+misunderstanding = "equal arguments do not make two applications equal"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "Option::Some(k) => fc_union(a.reps, n.key, k),"
+  replace = "Option::Some(_) => a.reps,"
+
+[[mutation]]
+id = "facts-injectivity-dropped"
+misunderstanding = "equal constructor applications do not have equal arguments"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "o.head != \"\" && o.head == n.head && n.way && n.one && o.one"
+  replace = "false"
+
+[[mutation]]
+id = "facts-outranked-equation-holds"
+misunderstanding = "an equation that a smaller priority outranks still states its equality"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "fc_prio(th, more) < mine"
+  replace = "false"
+
+[[mutation]]
+id = "facts-apart-values-may-be-equal"
+misunderstanding = "an equality of two different constructor terms is no contradiction"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "(m, (n.one || o.one) && apart(th, n.pat, o.pat))"
+  replace = "(m, false)"
+
+[[mutation]]
+id = "facts-disjunction-never-split"
+misunderstanding = "a disjunctive fact is never split into cases"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "Option::Some(xs) => List::fold(xs, (true, steps)"
+  replace = "Option::Some(xs) => List::fold(xs, (false, steps)"
+
+[[mutation]]
+id = "facts-one-case-refutes-disjunction"
+misunderstanding = "one impossible disjunct refutes a whole disjunction"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "        } else {\n            (shut, spare)\n        }),\n    }\n}"
+  replace = "        } else {\n            (true, spare)\n        }),\n    }\n}"
+
+[[mutation]]
+id = "facts-unprovable-premise-fails"
+misunderstanding = "a premise that the facts do not decide is false"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "            Option::Some(false)\n        } else {\n            Option::None\n        }"
+  replace = "            Option::Some(false)\n        } else {\n            Option::Some(false)\n        }"
+
+[[mutation]]
+id = "facts-subsort-images-unconsidered"
+misunderstanding = "a universal fact over a supersort does not cover the injected elements of a subsort"
+  [[mutation.edit]]
+  file = "facts.kayo"
+  find = "if ground(lo) && ground(hi) && List::fold(sorts, false, |b, s| b || s == hi) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "point-injective-function-uncited"
+misunderstanding = "`injective` on a function with a unit raises no open point"
+  [[mutation.edit]]
+  file = "points.kayo"
+  find = "        [T801]"
+  replace = "        []"
+
+[[mutation]]
+id = "point-array-identity-uncited"
+misunderstanding = "an array constructor raises no open point"
+  [[mutation.edit]]
+  file = "points.kayo"
+  find = "        [T764]"
+  replace = "        []"
+
+[[mutation]]
+id = "probe-refutations-differ-by-citation"
+misunderstanding = "two refutations that cite different entries are different ends"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "(KoreEnd::NoModel(_), KoreEnd::NoModel(_)) => false,"
+  replace = "(KoreEnd::NoModel(_), KoreEnd::NoModel(_)) => a != b,"
+
+[[mutation]]
+id = "probe-refused-reading-does-not-bear"
+misunderstanding = "a reading under which the request is refused does not change the end"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "Probe::Refused => new Seen { ..seen, parts: insert_sorted_uniq(id, seen.parts) },"
+  replace = "Probe::Refused => seen,"
+
+[[mutation]]
+id = "probe-literal-domain-unprobed"
+misunderstanding = "a domain value outside its domain never raises an open point"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "} else if key == DOMAIN && t.dvs {"
+  replace = "} else if false {"
+
+[[mutation]]
+id = "probe-blocking-unprobed"
+misunderstanding = "the blocking of a rule with an undefined result is never an open point"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "if key == BLOCKS && (t.steps >= 2 || (t.steps == 1 && needs_literal(base))) && !dead {"
+  replace = "if false {"
+
+[[mutation]]
+id = "cover-exhausted-has-model"
+misunderstanding = "an element apart from each generator of its sort is possible"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "                [] => new GkSt { ..acc, bad: true },"
+  replace = "                [] => acc,"
+
+[[mutation]]
+id = "refute-comm-attribute-unread"
+misunderstanding = "`comm` states no equality in a refutation"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "let comm = if valued && bare(attrs, \"comm\") {"
+  replace = "let comm = if false {"
+
+[[mutation]]
+id = "refute-idem-attribute-unread"
+misunderstanding = "`idem` states no equality in a refutation"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "let idem = if valued && bare(attrs, \"idem\") {"
+  replace = "let idem = if false {"
+
+[[mutation]]
+id = "mint-carrier-one-element-larger"
+misunderstanding = "a machine-integer sort holds one element more than its width allows"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "if U64::to_int(List::len(clique)) > most {"
+  replace = "if U64::to_int(List::len(clique)) > most + 1 {"
+
+[[mutation]]
+id = "mint-width-one-has-four-values"
+misunderstanding = "a one-bit machine integer has four values"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "\"Sort1\" => 2,"
+  replace = "\"Sort1\" => 4,"
+
+[[mutation]]
+id = "step-without-rules-possible"
+misunderstanding = "a sentence may require a step where no rewrite rule of that sort exists"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "        [GK_T02, GK_T421]"
+  replace = "        []"
+
+[[mutation]]
+id = "next-of-bottom-inhabited"
+misunderstanding = "`\\next(\\bottom)` may hold somewhere"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "            if is_bottom(y) {\n                KorePattern::Bottom(s)"
+  replace = "            if false {\n                KorePattern::Bottom(s)"
+
+[[mutation]]
+id = "set-self-concat-equation-refutes-uncited"
+misunderstanding = "the equation `S S = S` over sets refutes without citing overlap"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "new GkLaw { ..raw, source: GK_T35 }"
+  replace = "raw"
+
+[[mutation]]
+id = "refute-written-facts-uncited"
+misunderstanding = "a refutation from written facts does not cite `t836`"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "        List::push(ids, GK_T836)"
+  replace = "        ids"
+
+[[mutation]]
+id = "refute-equation-priority-ignored"
+misunderstanding = "each equation holds in a refutation whatever its priority"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "            Prio::Known(m) => n <= m,"
+  replace = "            Prio::Known(_) => true,"
+
+[[mutation]]
+id = "int-tdiv-floors"
+misunderstanding = "`INT.tdiv` rounds towards negative infinity"
+  [[mutation.edit]]
+  file = "builtins_int.kayo"
+  find = "Int::trunc_div(a, b)"
+  replace = "a / b"
+
+[[mutation]]
+id = "int-sign-extend-top-bit-dropped"
+misunderstanding = "`INT.signExtendBitRange` reads the range as unsigned"
+  [[mutation.edit]]
+  file = "builtins_int.kayo"
+  find = "        if v >= pow2(len - 1) {\n            v - pow2(len)"
+  replace = "        if v > pow2(len) {\n            v - pow2(len)"
+
+[[mutation]]
+id = "int-powmod-sign-dropped"
+misunderstanding = "`INT.powmod` of a negative base is never negative"
+  [[mutation.edit]]
+  file = "builtins_int.kayo"
+  find = "        if a < 0 && b % 2 == 1 {"
+  replace = "        if false {"
+
+[[mutation]]
+id = "mint-svalue-unsigned"
+misunderstanding = "`MINT.svalue` reads the word as unsigned"
+  [[mutation.edit]]
+  file = "builtins_mint.kayo"
+  find = "        Option::Some(mint_signed(w, x))\n    } else if key == \"MINT.uvalue\""
+  replace = "        Option::Some(x)\n    } else if key == \"MINT.uvalue\""
+
+[[mutation]]
+id = "mint-sge-strict"
+misunderstanding = "`MINT.sge` is false on equal words"
+  [[mutation.edit]]
+  file = "builtins_mint.kayo"
+  find = "mint_signed(w, x) >= mint_signed(w, y)"
+  replace = "mint_signed(w, x) > mint_signed(w, y)"
+
+[[mutation]]
+id = "ord-longer-string-first-character"
+misunderstanding = "`STRING.ord` of a longer string is its first character"
+  [[mutation.edit]]
+  file = "builtins_text.kayo"
+  find = "        [c] => ival(c),\n        _ => Answer::NoValue,"
+  replace = "        [c, ..] => ival(c),\n        _ => Answer::NoValue,"
+
+[[mutation]]
+id = "rfind-direction-uncited"
+misunderstanding = "`STRING.rfind` with an occurrence on each side has one value"
+  [[mutation.edit]]
+  file = "builtins_text.kayo"
+  find = "    if after == bounded {"
+  replace = "    if true {"
+
+[[mutation]]
+id = "grammar-identifier-underscore"
+misunderstanding = "an identifier may contain `_`"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "KoreId: Str = \"[A-Za-z][A-Za-z0-9'-]*\""
+  replace = "KoreId: Str = \"[A-Za-z][A-Za-z0-9'_-]*\""
+
+[[mutation]]
+id = "grammar-bare-at-set-variable"
+misunderstanding = "a set variable name may be the sign `@` alone"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "KoreSetVarId: Str = \"@[A-Za-z][A-Za-z0-9'-]*\""
+  replace = "KoreSetVarId: Str = \"@[A-Za-z0-9'-]*\""
+
+[[mutation]]
+id = "grammar-block-comment-single-line"
+misunderstanding = "a block comment ends at the end of its line"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "\"/\\\\*(?:[^*]|\\\\*+[^*/])*\\\\*+/\""
+  replace = "\"/\\\\*(?:[^*\\\\n]|\\\\*+[^*/\\\\n])*\\\\*+/\""
+
+[[mutation]]
+id = "grammar-definition-without-modules"
+misunderstanding = "a request may hold no module"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "\"]\" mods:KoreModule+ <-> KoreDoc::Request"
+  replace = "\"]\" mods:KoreModule* <-> KoreDoc::Request"
+
+[[mutation]]
+id = "grammar-implication-operands-swapped"
+misunderstanding = "`\\implies(P, Q)` has the conclusion `P`"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "<-> KorePattern::Implies(s, p, q);"
+  replace = "<-> KorePattern::Implies(s, q, p);"
+
+[[mutation]]
+id = "grammar-hooked-sort-is-plain"
+misunderstanding = "`hooked-sort` declares an ordinary sort"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "<-> KoreSentence::HookedSortDecl(n, vs, attrs);"
+  replace = "<-> KoreSentence::SortDecl(n, vs, attrs);"

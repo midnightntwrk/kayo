@@ -15,7 +15,9 @@
 //!     encoded response payload inside linear memory.
 //!
 //! Every call executes inside a fresh isolated [`wasmtime::Store`] bounded by
-//! [`GuestPoolConfig::fuel_per_call`] and [`GuestPoolConfig::per_instance_memory_bytes`],
+//! [`GuestPoolConfig::fuel_per_call`], by [`GuestPoolConfig::per_instance_memory_bytes`] summed
+//! over all of its memories, and by the dispatcher-wide [`GuestPoolConfig::max_memory_bytes`]
+//! budget shared by concurrent calls on every allocation tier,
 //! preventing any cross-call mutable state leakage (with `pulley32` fallback on `wasm32`).
 //!
 //! Compilation is cached as a [`wasmtime::InstancePre`] per allocation tier. With the
@@ -27,17 +29,18 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use wasmtime::{Config, Engine, ExternType, InstancePre, Linker, Memory, Module, Store, ValType};
+use wasmtime::{Engine, ExternType, InstancePre, Linker, Memory, Module, Store, ValType};
 
 use crate::guest::{
     CORE_ENGINE_PROFILE, EntryIndex, GUEST_ENGINE_ID, GuestAllocationStrategy, GuestCallResponse,
     GuestHookDispatch, GuestPoolConfig, guest_module_identity, guest_runtime_digest,
 };
 use crate::tape::{SharedHookTape, TapeEntry, TapeMode, hash_args, hash_ret};
-use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
+use crate::wasm_limits::{ByteBudget, CallAccount, GuestLimits, classify_wasmtime_error};
+use crate::wasm_profile::WasmProfile;
 use crate::{HookError, HookPurity};
 
 /// Required linear memory export name for guest hook modules.
@@ -74,7 +77,7 @@ struct CoreTier {
 impl CoreTier {
     fn compile(engine: Engine, wasm_bytes: &[u8]) -> Result<Self, HookError> {
         let module = Module::new(&engine, wasm_bytes)
-            .map_err(|err| HookError::GuestTrap(format!("invalid wasm guest module: {err}")))?;
+            .map_err(|err| HookError::Host(format!("invalid wasm guest module: {err}")))?;
         validate_guest_abi(&module)?;
         let instance_pre = Linker::<GuestStoreState>::new(&engine)
             .instantiate_pre(&module)
@@ -101,6 +104,7 @@ pub struct WasmGuestDispatcher {
     module_identity: [u8; 32],
     runtime_digest: [u8; 32],
     supported_entries: Option<BTreeSet<EntryIndex>>,
+    memory_pool: Arc<ByteBudget>,
     active_calls: AtomicU32,
     invocations: AtomicU64,
     tape: SharedHookTape,
@@ -125,7 +129,7 @@ impl WasmGuestDispatcher {
     ///
     /// # Errors
     ///
-    /// Returns [`HookError::DomainError`] if `config` is invalid, or [`HookError::GuestTrap`] if
+    /// Returns [`HookError::DomainError`] if `config` is invalid, or [`HookError::Host`] if
     /// `wasm_bytes` is not a valid WebAssembly binary, requires host imports, or does not export
     /// the required Guest Plugin ABI (`memory`, `kayo_alloc`, `kayo_hook_call`).
     pub fn from_wasm_bytes(wasm_bytes: &[u8], config: GuestPoolConfig) -> Result<Self, HookError> {
@@ -144,6 +148,7 @@ impl WasmGuestDispatcher {
             module_identity,
             runtime_digest: guest_runtime_digest(module_identity, &config, &[]),
             supported_entries: None,
+            memory_pool: Arc::new(ByteBudget::new(config.max_memory_bytes)),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
             tape: SharedHookTape::default(),
@@ -173,7 +178,7 @@ impl WasmGuestDispatcher {
             return Ok(&self.primary);
         }
         self.on_demand
-            .get_or_init(|| CoreTier::compile(build_pure_core_engine()?, &self.wasm_bytes))
+            .get_or_init(|| CoreTier::compile(WasmProfile::CORE.engine()?, &self.wasm_bytes))
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -195,11 +200,11 @@ impl WasmGuestDispatcher {
     ///
     /// # Errors
     ///
-    /// Returns [`HookError::GuestTrap`] if reading the file fails or module validation fails, or
+    /// Returns [`HookError::Host`] if reading the file fails or module validation fails, or
     /// [`HookError::DomainError`] if `config` is invalid.
     pub fn from_wasm_file(path: &Path, config: GuestPoolConfig) -> Result<Self, HookError> {
         let bytes = fs::read(path).map_err(|err| {
-            HookError::GuestTrap(format!(
+            HookError::Host(format!(
                 "failed to read wasm guest module `{}`: {err}",
                 path.display()
             ))
@@ -306,7 +311,8 @@ impl GuestHookDispatch for WasmGuestDispatcher {
         let tier = self.tier(strategy_used)?;
         self.invocations.fetch_add(1, Ordering::Relaxed);
 
-        let limits = GuestLimits::single(memory_limit);
+        let account = CallAccount::new(memory_limit, Arc::clone(&self.memory_pool));
+        let limits = GuestLimits::single(account);
         let mut store = Store::try_new(&tier.engine, GuestStoreState { limits })
             .map_err(|e| classify_wasmtime_error(&e))?;
         store.limiter(|state| &mut state.limits);
@@ -322,7 +328,7 @@ impl GuestHookDispatch for WasmGuestDispatcher {
         let memory = instance
             .get_memory(&mut store, GUEST_MEMORY_EXPORT)
             .ok_or_else(|| {
-                HookError::GuestTrap(format!(
+                HookError::Host(format!(
                     "wasm guest module missing linear memory export `{GUEST_MEMORY_EXPORT}`"
                 ))
             })?;
@@ -426,7 +432,7 @@ fn read_packed_guest_response(
 
 fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
     if let Some(import) = module.imports().next() {
-        return Err(HookError::GuestTrap(format!(
+        return Err(HookError::Host(format!(
             "wasm guest module must not require host imports (found `{}::{}`)",
             import.module(),
             import.name()
@@ -436,12 +442,12 @@ fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
     match module.get_export(GUEST_MEMORY_EXPORT) {
         Some(ExternType::Memory(_)) => {}
         Some(_) => {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "wasm guest export `{GUEST_MEMORY_EXPORT}` must be a linear memory"
             )));
         }
         None => {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "wasm guest module missing required export `{GUEST_MEMORY_EXPORT}`"
             )));
         }
@@ -455,12 +461,12 @@ fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
                     [ValType::I32]
                 ) => {}
         Some(_) => {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "wasm guest export `{GUEST_ALLOC_EXPORT}` must have signature (i32) -> i32"
             )));
         }
         None => {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "wasm guest module missing required export `{GUEST_ALLOC_EXPORT}`"
             )));
         }
@@ -476,50 +482,18 @@ fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
                 [ValType::I64]
             ) => {}
         Some(_) => {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "wasm guest export `{GUEST_HOOK_CALL_EXPORT}` must have signature (i32, i32, i32) -> i64"
             )));
         }
         None => {
-            return Err(HookError::GuestTrap(format!(
+            return Err(HookError::Host(format!(
                 "wasm guest module missing required export `{GUEST_HOOK_CALL_EXPORT}`"
             )));
         }
     }
 
     Ok(())
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), expect(clippy::unnecessary_wraps))]
-fn pure_core_config() -> Result<Config, HookError> {
-    let mut cfg = Config::new();
-    cfg.consume_fuel(true);
-    cfg.wasm_relaxed_simd(false);
-    cfg.cranelift_nan_canonicalization(true);
-    cfg.wasm_gc(false);
-    cfg.wasm_memory64(false);
-    cfg.wasm_exceptions(false);
-    #[cfg(target_arch = "wasm32")]
-    {
-        cfg.target("pulley32").map_err(|err| {
-            HookError::GuestTrap(format!("failed to configure pulley32 target: {err}"))
-        })?;
-        cfg.signals_based_traps(false);
-        cfg.memory_guard_size(0);
-        cfg.memory_reservation(0);
-        cfg.memory_init_cow(false);
-    }
-    Ok(cfg)
-}
-
-fn new_core_engine(cfg: &Config) -> Result<Engine, HookError> {
-    Engine::new(cfg).map_err(|err| {
-        HookError::GuestTrap(format!("failed to initialize wasmtime core engine: {err}"))
-    })
-}
-
-fn build_pure_core_engine() -> Result<Engine, HookError> {
-    new_core_engine(&pure_core_config()?)
 }
 
 /// Pooling-allocator engine whose slots mirror the per-call [`GuestLimits`]: one memory of at
@@ -538,10 +512,10 @@ fn build_pooling_core_engine(config: &GuestPoolConfig) -> Result<Engine, HookErr
         .max_tables_per_module(tables_per_instance)
         .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
         .max_memory_size(memory_bytes);
-    let mut cfg = pure_core_config()?;
+    let mut cfg = WasmProfile::CORE.wasmtime_config()?;
     cfg.memory_reservation(u64::try_from(memory_bytes).unwrap_or(u64::MAX));
     cfg.allocation_strategy(pool);
-    new_core_engine(&cfg)
+    crate::wasm_profile::engine_from_config(&cfg)
 }
 
 fn compile_primary_tier(
@@ -553,7 +527,7 @@ fn compile_primary_tier(
         return Ok((CoreTier::compile(build_pooling_core_engine(config)?, wasm_bytes)?, true));
     }
     let _ = config;
-    Ok((CoreTier::compile(build_pure_core_engine()?, wasm_bytes)?, false))
+    Ok((CoreTier::compile(WasmProfile::CORE.engine()?, wasm_bytes)?, false))
 }
 
 #[cfg(test)]
@@ -969,18 +943,45 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_incomplete_wasm_modules_return_guest_trap() {
+    fn corrupt_or_incomplete_wasm_modules_are_host_errors() {
         let corrupt = WasmGuestDispatcher::from_wasm_bytes(b"not-a-wasm-binary", GuestPoolConfig::default());
-        assert!(matches!(corrupt, Err(HookError::GuestTrap(_))));
+        assert!(matches!(corrupt, Err(HookError::Host(_))));
 
         // Empty valid wasm module (magic + version only, missing required exports)
         let empty_wasm = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
         let missing_exports = WasmGuestDispatcher::from_wasm_bytes(&empty_wasm, GuestPoolConfig::default());
-        assert!(matches!(missing_exports, Err(HookError::GuestTrap(_))));
+        assert!(matches!(missing_exports, Err(HookError::Host(_))));
 
-        // Ensure error helper maps generic trap cleanly
         let generic = classify_wasmtime_error(&wasmtime::format_err!("synthetic"));
-        assert!(matches!(generic, HookError::GuestTrap(_)));
+        assert!(matches!(generic, HookError::Host(_)));
+    }
+
+    #[test]
+    fn fallback_calls_share_the_pool_wide_memory_budget() {
+        let wasm = build_concrete_dispatch_wasm();
+        let config = GuestPoolConfig {
+            max_instances: 1,
+            max_memory_bytes: WASM_PAGE_BYTES,
+            fallback_to_ondemand: true,
+            fuel_per_call: 100_000,
+        };
+        let dispatcher = WasmGuestDispatcher::from_wasm_bytes(&wasm, config).expect("loads");
+        let held = super::CallAccount::new(WASM_PAGE_BYTES, std::sync::Arc::clone(&dispatcher.memory_pool));
+        let mut holder = super::GuestLimits::single(held);
+        assert!(
+            wasmtime::ResourceLimiter::memory_growing(&mut holder, 0, WASM_PAGE_BYTES, None)
+                .expect("reserve the whole pool")
+        );
+        dispatcher.active_calls.store(config.max_instances, std::sync::atomic::Ordering::SeqCst);
+        let err = dispatcher
+            .invoke(EntryIndex(3), &[1])
+            .expect_err("a fallback call cannot exceed the pool ceiling");
+        assert!(matches!(err, HookError::GuestResourceExhausted(_)), "{err:?}");
+        dispatcher.active_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        drop(holder);
+        assert_eq!(dispatcher.memory_pool.used(), 0);
+        dispatcher.invoke(EntryIndex(3), &[1]).expect("pool released");
+        assert_eq!(dispatcher.memory_pool.used(), 0);
     }
 
     #[test]

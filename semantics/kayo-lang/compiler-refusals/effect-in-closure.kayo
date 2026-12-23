@@ -16,7 +16,7 @@ machine Client[Counter] {
 
 machine Harness {
     tapes { c: Client, h: CounterH }
-    rule run() {
+    rule go() {
         c: c0 => c1,
         h: h0 => h1,
     } where {

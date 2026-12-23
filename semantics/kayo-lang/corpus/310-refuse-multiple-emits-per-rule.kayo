@@ -1,0 +1,21 @@
+// 310 (Refusal): a rule emits at most one event per step.
+enum Ev {
+    Tick,
+}
+
+machine M emits Ev {
+    tapes {
+        done: Bool,
+    }
+
+    rule finish {
+        done: false => true,
+    } where {
+        emit Ev::Tick;
+        emit Ev::Tick;
+    }
+}
+
+test refuse_multiple_emits_per_rule {
+    0
+}

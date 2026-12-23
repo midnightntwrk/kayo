@@ -901,7 +901,7 @@ fn machine_prelude<'a>(
             )));
         }
         reached.insert(*name, r);
-        emit_machine_types(&mut source, m, &core.tape_groups);
+        emit_machine_types(&mut source, m, &m.name, &core.tape_groups);
     }
     Ok((
         V2Decl {
