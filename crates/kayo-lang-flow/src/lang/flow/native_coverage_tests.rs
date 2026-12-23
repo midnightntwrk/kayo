@@ -125,7 +125,7 @@ fn mixed_batch_preserves_order_and_reuses_cached_witnesses() {
     assert_eq!(cold, collect(native));
 }
 
-fn named_flow(root: &Path, src: &str, names: &[&str]) -> PathBuf {
+pub(super) fn named_flow(root: &Path, src: &str, names: &[&str]) -> PathBuf {
     fs::write(root.join("main.kayo"), src).expect("spec");
     let path = root.join("FLOW.toml");
     let mut manifest = String::from(
@@ -206,7 +206,7 @@ fn warm_native_batch_replays_witness_without_deferred_search() {
             expect_survive: false,
             overrides: BTreeMap::from([(loaded.entry_path.clone(), src.replace("{ 1 }", "{ 2 }"))]),
         }];
-        let mut campaign = schemata::Campaign::prepare(None, &loaded, &edits, 1, Vec::new());
+        let mut campaign = schemata::Campaign::prepare(&core, &loaded, &edits, 1, None);
         campaign.propose(&core, &loaded, &baseline, &edits, &native);
         if warm {
             assert_eq!(campaign.killers, [None]);
@@ -249,9 +249,10 @@ fn warm_native_batch_replays_witness_without_deferred_search() {
             warm
         );
         if warm {
-            let mutant_core = campaign.curated[0].as_ref().expect("mutant");
-            let mutant = mutant_core.digest_table();
-            let mutant_w2 = crate::lang::core_hash::canon_world2_digest(mutant_core);
+            let mutant = campaign
+                .elaborate_curated(&loaded, &edits[0])
+                .expect("mutant");
+            let mutant = MutantFingerprint::from_program(&mutant);
             let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
                 baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
             let corpus_digest = baseline_corpus_digest(
@@ -266,7 +267,7 @@ fn warm_native_batch_replays_witness_without_deferred_search() {
                 &tc,
                 base.world1_digest,
                 mutant.world1_digest,
-                mutant_w2,
+                mutant.world2_digest,
                 CompareLeg::CoreEval.as_str(),
                 corpus_digest,
             )
@@ -292,8 +293,8 @@ fn automatic_kill_witness_is_only_a_candidate_for_core_replay() {
     let table = mutant.digest_table();
     let mutant_w2 = crate::lang::core_hash::canon_world2_digest(&mutant);
     let coverage = collect_flow_spec_coverage(&core, &loaded);
-    let campaign =
-        schemata::Campaign::prepare(None, &loaded, &[], 1, vec![("edit".into(), mutant)]);
+    let mut campaign = schemata::Campaign::prepare(&core, &loaded, &[], 1, None);
+    campaign.add_sealed(&loaded, "edit", mutant);
     let store = crate::lang::cache::MemoryCache::new();
     let tc = ToolchainId::ephemeral();
     let base = core.digest_table();
@@ -435,15 +436,11 @@ fn missing_native_hit_cannot_prune_tuple_key_killer() {
         .remove(0);
     let observed = collect_flow_spec_coverage(&core, &loaded);
     let missed = src.replace("miss() -> Int { 7 }", "miss() -> Int { 9 }");
-    let untouched = schemata::Campaign::prepare(
-        None,
+    let mut untouched = schemata::Campaign::prepare(&core, &loaded, &[], 1, None);
+    untouched.add_sealed(
         &loaded,
-        &[],
-        1,
-        vec![(
-            "miss".into(),
-            crate::lang::elaborate_spec(&missed).expect("miss mutant"),
-        )],
+        "miss",
+        crate::lang::elaborate_spec(&missed).expect("miss mutant"),
     );
     let survivors = grade_auto(&loaded, &baseline, Some(&observed), &untouched, None);
     assert_eq!(survivors.survived.len(), 1);
@@ -488,15 +485,11 @@ fn missing_native_hit_cannot_prune_tuple_key_killer() {
     .expect("grade");
     assert_eq!(report.killed, 1, "{report:?}");
     assert_eq!(report.entries[0].killer_case.as_deref(), Some("t"));
-    let campaign = schemata::Campaign::prepare(
-        None,
+    let mut campaign = schemata::Campaign::prepare(&core, &loaded, &[], 1, None);
+    campaign.add_sealed(
         &loaded,
-        &[],
-        1,
-        vec![(
-            "hit".into(),
-            crate::lang::elaborate_spec(&changed).expect("mutant"),
-        )],
+        "hit",
+        crate::lang::elaborate_spec(&changed).expect("mutant"),
     );
     let coverage = FlowSpecCoverage {
         case_dep_sets: deps,
@@ -516,39 +509,34 @@ fn inconclusive_mutants_never_earn_a_kill_or_survival() {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = named_flow(dir.path(), "fn f() -> Int { 1 } test t { f() }", &["t"]);
             let (manifest, loaded, baseline) = run_kayo_flow(&path, None, None).expect("baseline");
+            let base = check_and_elaborate(&loaded.base_program).expect("base");
+            let deep = "partial fn f() -> Int { 1 + f() } test t { f() }";
             let edit = KayoFlowMutationInput {
                 id: "depth".into(),
                 misunderstanding: String::new(),
                 expect_survive: false,
-                overrides: BTreeMap::new(),
+                overrides: BTreeMap::from([(loaded.entry_path.clone(), deep.to_owned())]),
             };
-            let deep =
-                crate::lang::elaborate_spec("partial fn f() -> Int { 1 + f() } test t { f() }")
-                    .expect("deep");
-            let mut campaign = schemata::Campaign::prepare(
-                None,
+            let edits = vec![edit; 3];
+            let mut campaign = schemata::Campaign::prepare(&base, &loaded, &edits, 1, None);
+            campaign.add_sealed(
                 &loaded,
-                &[],
-                1,
-                vec![("depth".into(), deep.clone())],
+                "depth",
+                crate::lang::elaborate_spec(deep).expect("deep"),
             );
-            campaign.curated = vec![
-                Ok(deep),
-                Err(LangError::Io {
-                    context: "read".into(),
-                    detail: "unavailable".into(),
-                }),
-                Err(LangError::parse(
-                    crate::lang::span::Span::default(),
-                    "invalid",
-                )),
-            ];
-            campaign.killers = vec![None; 4];
+            campaign.curated[1] = schemata::CuratedMutant::Unbuilt(LangError::Io {
+                context: "read".into(),
+                detail: "unavailable".into(),
+            });
+            campaign.curated[2] = schemata::CuratedMutant::Unbuilt(LangError::parse(
+                crate::lang::span::Span::default(),
+                "invalid",
+            ));
             let report = grade_curated(
                 &manifest,
                 &loaded,
                 &baseline,
-                &vec![edit; 3],
+                &edits,
                 CompareLeg::CoreEval,
                 false,
                 None,
@@ -718,7 +706,7 @@ fn unbuilt_mutants_are_non_viable_or_pinned_static_refusals() {
     };
     let pinned = std::collections::BTreeSet::from(["pinned-code".to_owned()]);
 
-    let parse = classify_unbuilt_mutant(&m, &LangError::parse(span, "bad"), &pinned);
+    let parse = classify_unbuilt_mutant(&m, &LangError::parse(span, "bad"), &pinned).0;
     assert_eq!(parse.status, "non_viable");
     assert!(!parse.holds);
     assert!(
@@ -728,12 +716,12 @@ fn unbuilt_mutants_are_non_viable_or_pinned_static_refusals() {
             .is_some_and(|k| k.is_catalog_error() && !k.counts_in_score())
     );
 
-    let hit = classify_unbuilt_mutant(&m, &LangError::refusal("pinned-code", span, "r"), &pinned);
+    let hit = classify_unbuilt_mutant(&m, &LangError::refusal("pinned-code", span, "r"), &pinned).0;
     assert_eq!(hit.status, "static_refused");
     assert!(hit.holds);
     assert!(hit.kill_class.as_ref().is_some_and(MutantKillClass::is_kill));
 
-    let miss = classify_unbuilt_mutant(&m, &LangError::refusal("other-code", span, "r"), &pinned);
+    let miss = classify_unbuilt_mutant(&m, &LangError::refusal("other-code", span, "r"), &pinned).0;
     assert_eq!(miss.status, "static_refused_unpinned");
     assert!(!miss.holds);
     assert_eq!(
@@ -752,14 +740,15 @@ fn unbuilt_mutants_are_non_viable_or_pinned_static_refusals() {
         &survive,
         &LangError::refusal("pinned-code", span, "r"),
         &pinned,
-    );
+    )
+    .0;
     assert!(!refused.holds, "a pinned refusal kills an expected survivor");
 
     let io = LangError::Io {
         context: "c".into(),
         detail: "d".into(),
     };
-    let error = classify_unbuilt_mutant(&m, &io, &pinned);
+    let error = classify_unbuilt_mutant(&m, &io, &pinned).0;
     assert_eq!(error.status, "error");
     assert!(!error.holds);
 }
@@ -915,8 +904,8 @@ fn inline_double_underscore_function_is_covered_and_killed() {
     assert_eq!(coverage.per_case_rich["t"].fn_hits["f__x"], 1);
     let mutant = crate::lang::elaborate_spec(&src.replace('7', "9")).expect("mutant");
     assert!(coverage.case_dep_sets["t"].is_affected_by_world1(&mutant, &mutant.digest_table()));
-    let campaign =
-        schemata::Campaign::prepare(None, &loaded, &[], 1, vec![("edit".into(), mutant)]);
+    let mut campaign = schemata::Campaign::prepare(&core, &loaded, &[], 1, None);
+    campaign.add_sealed(&loaded, "edit", mutant);
     let report = grade_auto(&loaded, &baseline, Some(&coverage), &campaign, None);
     assert_eq!(report.killed_by, [Some("t".to_owned())]);
 }
@@ -928,13 +917,22 @@ fn repeated_automatic_edits_keep_distinct_inconclusive_entries() {
     let path = named_flow(dir.path(), src, &["t"]);
     let (_, loaded, mut baseline) = run_kayo_flow(&path, None, None).expect("baseline");
     let core = check_and_elaborate(&loaded.base_program).expect("core");
-    let auto = generate_auto(&core, &loaded, 10);
-    for edits in [&auto, &generate_core_mutants(&core, 10, &std::collections::BTreeSet::new())] {
-        assert_eq!(edits.len(), 2);
-        assert_ne!(edits[0].0, edits[1].0);
+    let mut campaign = schemata::Campaign::prepare(&core, &loaded, &[], 1, None);
+    campaign.add_auto(&loaded, 10);
+    let selected: Vec<_> = campaign.auto.iter().map(|m| m.tag.clone()).collect();
+    let direct: Vec<_> = crate::lang::hillclimb::generate_core_mutants(
+        &core,
+        10,
+        &std::collections::BTreeSet::new(),
+    )
+    .into_iter()
+    .map(|(tag, _)| tag)
+    .collect();
+    for tags in [&selected, &direct] {
+        assert_eq!(tags.len(), 2);
+        assert_ne!(tags[0], tags[1]);
     }
     baseline.cases[0].legs.clear();
-    let campaign = schemata::Campaign::prepare(None, &loaded, &[], 1, auto);
     let report = grade_auto(&loaded, &baseline, None, &campaign, None);
     assert_eq!(report.total, 2);
     assert_eq!(report.inconclusive.len(), 2, "{report:?}");
@@ -951,14 +949,14 @@ fn automatic_edits_reach_dead_declarations_last() {
     let core = check_and_elaborate(&loaded.base_program).expect("core");
     let is_live = |tag: &str| matches!(tag.split('.').nth(1), Some("leaf" | "root"));
 
-    let all = generate_auto(&core, &loaded, 64);
+    let all = generate_auto(&core, &loaded, 64, &|_| ());
     let live = all.iter().take_while(|(tag, _)| is_live(tag)).count();
     assert!(live > 0 && live < all.len());
     assert!(all[live..].iter().all(|(tag, _)| !is_live(tag)));
 
-    let scoped = generate_auto(&core, &loaded, live);
-    assert!(scoped.iter().all(|(tag, _)| is_live(tag)));
-    let campaign = schemata::Campaign::prepare(None, &loaded, &[], 1, scoped);
+    let mut campaign = schemata::Campaign::prepare(&core, &loaded, &[], 1, None);
+    campaign.add_auto(&loaded, live);
+    assert!(campaign.auto.iter().all(|m| is_live(&m.tag)));
     let report = grade_auto(&loaded, &baseline, None, &campaign, None);
     assert_eq!((report.killed, report.total), (live, live), "{report:?}");
 }
@@ -1014,11 +1012,11 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
     let store = crate::lang::cache::MemoryCache::new();
     let tc = ToolchainId::ephemeral();
     let mut campaign_v1 = schemata::Campaign::prepare(
-        Some(&core_v1),
+        &core_v1,
         &loaded_v1,
         std::slice::from_ref(&edit_v1),
         1,
-        Vec::new(),
+        None,
     );
     campaign_v1.hunt(
         &core_v1,
@@ -1051,11 +1049,11 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
     // Warm run with unchanged corpus (and empty campaign, as on a warm native batch):
     // 1-eval witness fast path preserves exact complete kill set!
     let warm_campaign = schemata::Campaign::prepare(
-        None,
+        &core_v1,
         &loaded_v1,
         std::slice::from_ref(&edit_v1),
         1,
-        Vec::new(),
+        None,
     );
     let warm = grade_curated(
         &manifest_v1,
@@ -1103,8 +1101,13 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         base_v1.world1_digest, base_v2.world1_digest,
         "editing only a test body keeps World-1 digest identical — the exact stale-witness trap"
     );
-    let mut campaign_v2 =
-        schemata::Campaign::prepare(None, &loaded_v2, std::slice::from_ref(&edit_v2), 1, Vec::new());
+    let mut campaign_v2 = schemata::Campaign::prepare(
+        &core_v2,
+        &loaded_v2,
+        std::slice::from_ref(&edit_v2),
+        1,
+        None,
+    );
     campaign_v2.propose(
         &core_v2,
         &loaded_v2,
@@ -1154,11 +1157,11 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
     // Upgrade test: `v2` stored an incomplete witness (`warm_campaign` had no schemata). Running
     // schemata on `v2` later MUST upgrade `v2`'s cached witness to `kill_matrix_complete = true`!
     let mut upgrade_campaign_v2 = schemata::Campaign::prepare(
-        Some(&core_v2),
+        &core_v2,
         &loaded_v2,
         std::slice::from_ref(&edit_v2),
         1,
-        Vec::new(),
+        None,
     );
     upgrade_campaign_v2.hunt(
         &core_v2,
@@ -1198,18 +1201,16 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
         &base_by_id_v1,
         CompareLeg::CoreEval,
     );
-    let mut_core_v1 = campaign_v1.curated[0]
-        .as_ref()
-        .expect("mut_core_v1")
-        .clone();
-    let mut_table_v1 = mut_core_v1.digest_table();
-    let mut_w2_v1 = crate::lang::core_hash::canon_world2_digest(&mut_core_v1);
+    let mut_core_v1 = campaign_v1
+        .elaborate_curated(&loaded_v1, &edit_v1)
+        .expect("mut_core_v1");
+    let mut_fp_v1 = MutantFingerprint::from_program(&mut_core_v1);
     let mut seeded = MutantKillWitness::lookup(
         &store,
         &tc,
         base_v1.world1_digest,
-        mut_table_v1.world1_digest,
-        mut_w2_v1,
+        mut_fp_v1.world1_digest,
+        mut_fp_v1.world2_digest,
         CompareLeg::CoreEval.as_str(),
         cd_v1,
     )
@@ -1222,8 +1223,8 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
     seeded.store(&store, &tc).expect("store seeded");
 
     // Simulate an auto campaign where schemata only proposed `(0, 0)` (`a`) with incomplete matrix.
-    let mut auto_camp =
-        schemata::Campaign::prepare(None, &loaded_v1, &[], 1, vec![("m".into(), mut_core_v1)]);
+    let mut auto_camp = schemata::Campaign::prepare(&core_v1, &loaded_v1, &[], 1, None);
+    auto_camp.add_sealed(&loaded_v1, "m", mut_core_v1);
     auto_camp.killers[0] = Some((0, 0));
     auto_camp.all_killers[0] = vec![(0, 0)];
     auto_camp.matrix_complete[0] = false;
@@ -1248,13 +1249,8 @@ fn mutant_kill_witness_extra_killers_stay_deterministic_and_invalidate_on_corpus
     let survivor_core =
         crate::lang::elaborate_spec(&src_v1.replace("x + 1", "x + 1 + 0"))
             .expect("survivor");
-    let mut surv_camp = schemata::Campaign::prepare(
-        Some(&core_v1),
-        &loaded_v1,
-        &[],
-        1,
-        vec![("noop-survivor".into(), survivor_core)],
-    );
+    let mut surv_camp = schemata::Campaign::prepare(&core_v1, &loaded_v1, &[], 1, None);
+    surv_camp.add_sealed(&loaded_v1, "noop-survivor", survivor_core);
     assert!(surv_camp.needs_matrix_hunt(&store, &tc, base_v1.world1_digest, cd_v1));
     surv_camp.hunt(&core_v1, &loaded_v1, &baseline_v1, &[], Some(&cov_v1.case_dep_sets));
     surv_camp.record_hunt_receipt(&store, &tc, base_v1.world1_digest, cd_v1);

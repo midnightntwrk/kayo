@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::cache::{
     ArtifactCache, CacheArtifactKind, CacheBlob, CacheError, CacheKey, CaseOutcomeWitnessKey,
-    CaseRichCoverageKey, Fmt2dCoverageKey, MutantKillWitnessKey, ToolchainId,
+    CaseRichCoverageKey, CuratedMutantCacheKey, Fmt2dCoverageKey, MutantKillWitnessKey,
+    ToolchainId,
 };
 
 /// Unified CAS read policy: integrity and decode failures are cache misses, so the caller
@@ -52,7 +53,8 @@ fn read_blob(
 }
 use crate::lang::core_eval::{EvalOutcome, eval_program_all_tests_with_grammar_coverage};
 use crate::lang::core_hash::{
-    CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test, collect_observer_refs,
+    CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test, canon_world2_digest,
+    collect_observer_refs,
 };
 use crate::lang::core_ir::{CoreProgram, DeclKey, DeclNamespace};
 use crate::lang::hash::{CanonEncode as _, CanonSink};
@@ -385,6 +387,99 @@ impl CaseDepSet {
         }
         false
     }
+
+    /// Exactly [`Self::is_affected_by_world1`], decided from a [`MutantFingerprint`] so the mutant's
+    /// [`CoreProgram`] can already have been dropped.
+    #[must_use]
+    pub fn is_affected_by_fingerprint(&self, fp: &MutantFingerprint) -> bool {
+        self.consts_digest != fp.consts_digest
+            || self
+                .query_digests
+                .iter()
+                .any(|(name, digest)| fp.query_digests.get(name) != Some(digest))
+            || self
+                .test_digests
+                .iter()
+                .any(|(name, digest)| fp.test_digests.get(name).is_some_and(|d| d != digest))
+            || self
+                .semantic_deps
+                .iter()
+                .any(|(key, digest)| fp.semantic_digest(key) != Some(*digest))
+            || self
+                .transitive_deps
+                .iter()
+                .any(|(key, digest)| fp.defs.get(key).map(|d| d.transitive) != Some(*digest))
+    }
+}
+
+/// Digests of a mutated [`CoreProgram`] that campaign identity, witness lookup, and conic
+/// filtering read, retained in place of the program itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MutantFingerprint {
+    /// World-1 digest of the mutant.
+    pub world1_digest: ContentDigest,
+    /// Canonical digest of the mutant's World-2 (`query`/`test`) declarations.
+    pub world2_digest: ContentDigest,
+    consts_digest: ContentDigest,
+    query_digests: BTreeMap<String, ContentDigest>,
+    test_digests: BTreeMap<String, ContentDigest>,
+    defs: BTreeMap<DeclKey, FingerprintDef>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FingerprintDef {
+    semantic: ContentDigest,
+    transitive: ContentDigest,
+}
+
+impl MutantFingerprint {
+    /// Extracts the fingerprint of `program`.
+    #[must_use]
+    pub fn from_program(program: &CoreProgram) -> Self {
+        let computed;
+        let table = if let Some(table) = program.digest_table_cached() {
+            table
+        } else {
+            computed = program.digest_table();
+            &computed
+        };
+        let mut query_digests = BTreeMap::new();
+        for q in &program.queries {
+            query_digests
+                .entry(q.name.clone())
+                .or_insert_with(|| canon_core_query(q));
+        }
+        let mut test_digests = BTreeMap::new();
+        for t in &program.tests {
+            test_digests
+                .entry(t.name.clone())
+                .or_insert_with(|| canon_core_test(t));
+        }
+        Self {
+            world1_digest: table.world1_digest,
+            world2_digest: canon_world2_digest(program),
+            consts_digest: compute_consts_digest(program, table),
+            query_digests,
+            test_digests,
+            defs: table
+                .defs
+                .iter()
+                .map(|(key, def)| {
+                    let def = FingerprintDef {
+                        semantic: def.semantic,
+                        transitive: def.transitive,
+                    };
+                    (key.clone(), def)
+                })
+                .collect(),
+        }
+    }
+
+    /// Local semantic digest of declaration `key`, if the mutant declares it.
+    #[must_use]
+    pub fn semantic_digest(&self, key: &DeclKey) -> Option<ContentDigest> {
+        self.defs.get(key).map(|def| def.semantic)
+    }
 }
 
 /// Result of conic mutation filtering over a set of baseline cases with [`CaseDepSet`]s.
@@ -576,6 +671,134 @@ impl MutantKillWitness {
         } else {
             Ok(None)
         }
+    }
+}
+
+/// Typed outcome of one curated mutant. Expectation-dependent grading (`expect_survive`, pinned
+/// refusal codes) is never stored, so a reader must recompute it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CuratedMutantCacheEntry {
+    /// A corpus case distinguished the mutant.
+    Killed {
+        /// Both same-path outcomes and the verified kill matrix.
+        witness: Box<MutantKillWitness>,
+        /// Diagnostic detail.
+        detail: String,
+    },
+    /// The checker refused the mutant.
+    StaticRefused {
+        /// Canonical refusal code.
+        code: String,
+        /// Diagnostic detail.
+        detail: String,
+    },
+    /// The mutant does not parse.
+    NonViable {
+        /// Diagnostic detail.
+        detail: String,
+    },
+    /// No corpus case distinguished the mutant.
+    Survived,
+    /// The first undecided case exhausted an evaluation budget.
+    BudgetExceeded {
+        /// Exhausted budget.
+        reason: String,
+        /// Diagnostic detail.
+        detail: String,
+    },
+    /// The first undecided case had no comparable outcome.
+    Inconclusive {
+        /// Graded status.
+        status: String,
+        /// Diagnostic detail.
+        detail: String,
+    },
+}
+
+/// Stored [`CuratedMutantCacheEntry`] with the campaign state a later run needs to reuse it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CuratedMutantRecord {
+    /// World-1 and World-2 digests of the elaborated mutant; absent when it never elaborated.
+    pub mutant_worlds: Option<(ContentDigest, ContentDigest)>,
+    /// Whether native kill-matrix hunting already ran, or cannot apply, for this mutant.
+    pub hunt_settled: bool,
+    /// Typed outcome.
+    pub entry: CuratedMutantCacheEntry,
+}
+
+impl CuratedMutantRecord {
+    fn matches(&self, key: &CuratedMutantCacheKey<'_>) -> bool {
+        let CuratedMutantCacheEntry::Killed { witness, .. } = &self.entry else {
+            return true;
+        };
+        witness.baseline_world1_digest == key.baseline_world1
+            && witness.extra_killers_corpus_digest == Some(key.corpus_digest)
+            && witness.leg == key.leg
+            && witness.baseline_outcome != witness.mutant_outcome
+            && self.mutant_worlds
+                == witness
+                    .mutant_world2_digest
+                    .map(|world2| (witness.mutant_world1_digest, world2))
+    }
+
+    /// Persists this record under `key`.
+    ///
+    /// # Errors
+    /// Returns [`CacheError`] if serialization or storage fails, or if a kill witness contradicts
+    /// `key`.
+    pub fn store(
+        &self,
+        cache: &dyn ArtifactCache,
+        toolchain: &ToolchainId,
+        key: &CuratedMutantCacheKey<'_>,
+    ) -> Result<ContentDigest, CacheError> {
+        if !self.matches(key) {
+            return Err(CacheError::Integrity(
+                "curated mutant kill witness does not match its cache key".to_owned(),
+            ));
+        }
+        let payload =
+            serde_json::to_vec(self).map_err(|e| CacheError::Serialization(e.to_string()))?;
+        let lease = cache.acquire_lease(CuratedMutantCacheKey::DOMAIN)?;
+        let digest = cache.put_blob(
+            CacheArtifactKind::OutcomeRecord,
+            CuratedMutantCacheKey::SCHEMA,
+            &[],
+            &payload,
+        )?;
+        cache.put_ref(
+            CuratedMutantCacheKey::DOMAIN,
+            &key.to_cache_key(toolchain.clone()),
+            digest,
+        )?;
+        drop(lease);
+        Ok(digest)
+    }
+
+    /// Looks up the record stored under `key`; a corrupt or contradictory record is a miss.
+    ///
+    /// # Errors
+    /// Returns [`CacheError`] on storage failure.
+    pub fn lookup(
+        cache: &dyn ArtifactCache,
+        toolchain: &ToolchainId,
+        key: &CuratedMutantCacheKey<'_>,
+    ) -> Result<Option<Self>, CacheError> {
+        let cache_key = key.to_cache_key(toolchain.clone());
+        let Some(digest) = read_ref(cache, CuratedMutantCacheKey::DOMAIN, &cache_key)? else {
+            return Ok(None);
+        };
+        let Some(blob) = read_blob(cache, &digest)? else {
+            return Ok(None);
+        };
+        if blob.kind != CacheArtifactKind::OutcomeRecord
+            || blob.schema != CuratedMutantCacheKey::SCHEMA
+        {
+            return Ok(None);
+        }
+        Ok(serde_json::from_slice::<Self>(&blob.payload)
+            .ok()
+            .filter(|record| record.matches(key)))
     }
 }
 
@@ -1784,5 +2007,159 @@ test run_bytes { parse_one(Bytes::from_list([0x01, 0x00, 0x01, 0x41])) }
             bdep.is_affected_by_world1(&bytes_mut, &byte_table_mut),
             "mutating grammar called via _parse_bytes must mark CaseDepSet in-cone"
         );
+    }
+
+    #[test]
+    fn fingerprint_decides_the_same_cone_as_the_program() {
+        let base_src = "
+enum Tag { A, B }
+const K: Int = 3;
+machine Counter {
+    tapes { x: Int }
+    rule inc { x: v => v + 1, } where { requires v < 2; }
+}
+query last(tr: Trace<Counter>) -> Int { tr.last.tapes.x }
+fn tag(t: Tag) -> Int { match t { Tag::A => 1, Tag::B => 2 } }
+fn lhs(x: Int) -> Int { x + K }
+fn rhs(x: Int) -> Int { x * 2 }
+test t_lhs { lhs(5) }
+test t_rhs { rhs(5) }
+test t_tag { tag(Tag::A) }
+test t_run { last(Counter::run({ x: 0 })) }
+";
+        let base = elaborate_spec(base_src).expect("base");
+        let table = base.digest_table();
+        let deps: Vec<_> = base
+            .tests
+            .iter()
+            .map(|test| {
+                let one = base.with_tests(vec![test.clone()]).expect("one test");
+                let (_, rules, fns, grammars) =
+                    eval_program_all_tests_with_grammar_coverage(&one, &BTreeMap::new());
+                CaseDepSet::from_eval(&one, &table, &rules, &fns, &grammars)
+            })
+            .collect();
+        let edits = [
+            ("", ""),
+            ("x + K", "x - K"),
+            ("x * 2", "x * 3"),
+            ("K: Int = 3", "K: Int = 4"),
+            ("v < 2", "v < 3"),
+            ("tr.last.tapes.x }", "tr.last.tapes.x + 1 }"),
+            ("{ A, B }", "{ A, B, C(Int) }"),
+            ("Tag::B => 2", "Tag::B => 2, Tag::C(n) => n"),
+            ("lhs(5)", "lhs(6)"),
+            ("test t_rhs { rhs(5) }", ""),
+        ];
+        let mut decisions = BTreeSet::new();
+        for (find, replace) in edits {
+            let mut source = base_src.replacen(find, replace, 1);
+            if replace.contains("Tag::C") {
+                source = source.replace("{ A, B }", "{ A, B, C(Int) }");
+            }
+            let Ok(mutant) = elaborate_spec(&source) else {
+                assert_eq!(
+                    replace, "{ A, B, C(Int) }",
+                    "only the partial match is refused"
+                );
+                continue;
+            };
+            let mutant_table = mutant.digest_table();
+            let fingerprint = MutantFingerprint::from_program(&mutant);
+            assert_eq!(fingerprint.world1_digest, mutant_table.world1_digest);
+            for (dep, test) in deps.iter().zip(&base.tests) {
+                let expected = dep.is_affected_by_world1(&mutant, &mutant_table);
+                assert_eq!(
+                    dep.is_affected_by_fingerprint(&fingerprint),
+                    expected,
+                    "{} under `{find}` -> `{replace}`",
+                    test.name
+                );
+                decisions.insert((test.name.clone(), expected));
+            }
+        }
+        assert_eq!(
+            decisions.len(),
+            2 * base.tests.len(),
+            "both answers per case"
+        );
+    }
+
+    #[test]
+    fn curated_record_round_trips_every_outcome_and_rejects_foreign_witnesses() {
+        let digest = |byte| ContentDigest::from_bytes([byte; 32]);
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::ephemeral();
+        let witness = MutantKillWitness {
+            mutant_id: "m".to_owned(),
+            baseline_world1_digest: digest(2),
+            mutant_world1_digest: digest(4),
+            mutant_world2_digest: Some(digest(5)),
+            killer_case_id: "a".to_owned(),
+            extra_killer_case_ids: vec!["b".to_owned()],
+            extra_killers_corpus_digest: Some(digest(3)),
+            kill_matrix_complete: true,
+            leg: "core-eval".to_owned(),
+            baseline_outcome: "finished:int(1)".to_owned(),
+            mutant_outcome: "finished:int(2)".to_owned(),
+            killer_dep_set_digest: None,
+        };
+        let detail = || "detail".to_owned();
+        let outcomes = [
+            CuratedMutantCacheEntry::Killed {
+                witness: Box::new(witness.clone()),
+                detail: detail(),
+            },
+            CuratedMutantCacheEntry::StaticRefused {
+                code: "type-mismatch".to_owned(),
+                detail: detail(),
+            },
+            CuratedMutantCacheEntry::NonViable { detail: detail() },
+            CuratedMutantCacheEntry::Survived,
+            CuratedMutantCacheEntry::BudgetExceeded {
+                reason: "call-fuel-exhausted".to_owned(),
+                detail: detail(),
+            },
+            CuratedMutantCacheEntry::Inconclusive {
+                status: "incomplete".to_owned(),
+                detail: detail(),
+            },
+        ];
+        let key = CuratedMutantCacheKey {
+            sources_digest: digest(1),
+            baseline_world1: digest(2),
+            corpus_digest: digest(3),
+            leg: "core-eval",
+        };
+        for entry in outcomes {
+            let record = CuratedMutantRecord {
+                mutant_worlds: Some((digest(4), digest(5))),
+                hunt_settled: true,
+                entry,
+            };
+            record.store(&cache, &tc, &key).expect("store");
+            let found = CuratedMutantRecord::lookup(&cache, &tc, &key).expect("lookup");
+            assert_eq!(found, Some(record));
+        }
+        let moved = CuratedMutantCacheKey {
+            sources_digest: digest(9),
+            ..key
+        };
+        assert_eq!(
+            CuratedMutantRecord::lookup(&cache, &tc, &moved).expect("lookup"),
+            None
+        );
+        let foreign = CuratedMutantRecord {
+            mutant_worlds: Some((digest(4), digest(5))),
+            hunt_settled: true,
+            entry: CuratedMutantCacheEntry::Killed {
+                witness: Box::new(MutantKillWitness {
+                    baseline_world1_digest: digest(8),
+                    ..witness
+                }),
+                detail: detail(),
+            },
+        };
+        assert!(foreign.store(&cache, &tc, &key).is_err());
     }
 }

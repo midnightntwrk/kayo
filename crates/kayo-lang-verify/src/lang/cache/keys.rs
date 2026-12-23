@@ -123,6 +123,7 @@ tool_deps! {
     LeanReplayKey<'_> => |_| ToolDeps::LEAN;
     LeanObligationsKey<'_> => |_| ToolDeps::LEAN.union(ToolDeps::KORE_LEAN);
     MutantKillWitnessKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
+    CuratedMutantCacheKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
     SchemataHuntReceiptKey => |_| ToolDeps::RUSTC;
     CaseOutcomeWitnessKey<'_> => |_| ToolDeps::NONE;
     CaseRichCoverageKey<'_> => |_| ToolDeps::NONE;
@@ -803,6 +804,40 @@ impl MutantKillWitnessKey<'_> {
                 self.mutant_world2.as_bytes(),
                 self.leg.as_bytes(),
                 self.corpus_digest.as_bytes(),
+            ],
+        )
+    }
+}
+
+/// Graded curated mutant located by its source text, before any parsing or elaboration.
+#[derive(Clone, Copy)]
+pub struct CuratedMutantCacheKey<'a> {
+    /// Digest of every resolved module source with the mutant's overrides applied.
+    pub sources_digest: ContentDigest,
+    /// Original World-1 digest.
+    pub baseline_world1: ContentDigest,
+    /// Content digest of the `Holds` baseline corpus.
+    pub corpus_digest: ContentDigest,
+    /// Grading leg identifier.
+    pub leg: &'a str,
+}
+
+impl CuratedMutantCacheKey<'_> {
+    namespace!("curated-mutant-entry", 1);
+
+    /// Encode the ordered sources, baseline, corpus, and leg.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &[
+                b"kayo-dsl:v1:curated-mutant-entry\0",
+                self.sources_digest.as_bytes(),
+                self.baseline_world1.as_bytes(),
+                self.corpus_digest.as_bytes(),
+                self.leg.as_bytes(),
             ],
         )
     }

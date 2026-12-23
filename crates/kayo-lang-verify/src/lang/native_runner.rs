@@ -2,14 +2,18 @@
 //! `[entry, arg, ...]` or a batch of such arrays. Pairs and lists are arrays,
 //! integers are decimal strings (including unbounded values).
 
+use super::backend::native::schemata::{AlternativeSet, MutantDelta, mutant_delta};
 use super::backend::native::{
-    emit_coverage_lib, emit_runner_lib, native_types, pass_owned_args, types::prefixed_ident,
+    emit_coverage_lib, emit_runner_lib, native_program, native_types, pass_owned_args,
+    types::prefixed_ident,
 };
 use super::compare::{CanonicalOutcome, validate_native_lib};
 use super::core_ir::{CalleeTarget, CoreProgram, Expr, FnDecl, IntWidth, TestDecl, TypeExpr};
 use super::coverage::RichCaseCoverage;
+use super::span::LangError;
 use kayo_process::ProcessSpec;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -624,36 +628,95 @@ pub struct MutantSchemata {
     ids: Vec<Option<usize>>,
 }
 
-impl MutantSchemata {
-    /// Compile all mergeable alternatives together, leaving incompatible slots unassigned.
+/// Changed declarations of one mutant, detached from its program.
+pub struct LoweredMutant(Option<MutantDelta>);
+
+/// Streams mutants into one [`MutantSchemata`] binary, retaining only their changed declarations.
+pub struct SchemataBuilder<'a> {
+    base: Cow<'a, CoreProgram>,
+    mergeable: bool,
+    alternatives: AlternativeSet,
+}
+
+fn native_error(detail: impl std::fmt::Display) -> LangError {
+    LangError::Backend {
+        backend: "native",
+        detail: detail.to_string(),
+    }
+}
+
+impl<'a> SchemataBuilder<'a> {
+    /// Lowers `base` once for the whole campaign.
+    ///
+    /// # Errors
+    /// Returns the native lowering error of `base`.
+    pub fn new(base: &'a CoreProgram) -> Result<Self, LangError> {
+        Ok(Self::from_lowered(native_program(base)?))
+    }
+
+    fn from_lowered(base: Cow<'a, CoreProgram>) -> Self {
+        let mergeable = !base
+            .grammars
+            .iter()
+            .any(|g| g.scanner_machine().is_some() || g.is_data_dependent());
+        Self {
+            base,
+            mergeable,
+            alternatives: AlternativeSet::default(),
+        }
+    }
+
+    /// Lowers one mutant and keeps only its changed declarations. Workers may call this
+    /// concurrently and [`Self::push_lowered`] the results in a deterministic order.
+    ///
+    /// # Errors
+    /// Returns the native lowering error of `mutant`.
+    pub fn lower(&self, mutant: &CoreProgram) -> Result<LoweredMutant, LangError> {
+        if !self.mergeable {
+            return Ok(LoweredMutant(None));
+        }
+        let mutant = native_program(mutant)?;
+        Ok(LoweredMutant(mutant_delta(&self.base, &mutant)))
+    }
+
+    /// Records a mutant lowered by [`Self::lower`] under `mutant_index`.
+    pub fn push_lowered(&mut self, mutant_index: usize, mutant: LoweredMutant) {
+        self.alternatives.push(mutant_index, mutant.0);
+    }
+
+    /// Lowers `mutant`, records its changed declarations, and drops its lowered program.
+    ///
+    /// # Errors
+    /// Returns the native lowering error of `mutant`.
+    pub fn push_mutant(
+        &mut self,
+        mutant_index: usize,
+        mutant: &CoreProgram,
+    ) -> Result<(), LangError> {
+        let lowered = self.lower(mutant)?;
+        self.push_lowered(mutant_index, lowered);
+        Ok(())
+    }
+
+    /// Compiles the recorded alternatives; `None` when no mutant can share the binary.
     ///
     /// # Errors
     /// Returns native policy, compiler and cache diagnostics.
-    pub fn build(base: &CoreProgram, mutants: &[&CoreProgram]) -> Result<Option<Self>, String> {
-        let native = |p| super::backend::native::native_program(p).map_err(|e| e.to_string());
-        let base = native(base)?;
-        let mutants = mutants
-            .iter()
-            .map(|m| native(m))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mutants: Vec<&CoreProgram> = mutants.iter().map(AsRef::as_ref).collect();
-        Self::build_in(&base, &mutants, &cache_dir()?, compile)
-    }
-
-    fn build_in(
-        base: &CoreProgram,
-        mutants: &[&CoreProgram],
-        root: &Path,
-        build: impl FnOnce(&Path, &str, &str) -> Result<(), String>,
-    ) -> Result<Option<Self>, String> {
-        if base
-            .grammars
-            .iter()
-            .any(|g| g.scanner_machine().is_some() || g.is_data_dependent())
-        {
+    pub fn finish(self) -> Result<Option<MutantSchemata>, LangError> {
+        if self.alternatives.assigned() == 0 {
             return Ok(None);
         }
-        let Some((lib, ids)) = super::backend::native::schemata::emit(base, mutants) else {
+        let root = cache_dir().map_err(native_error)?;
+        self.finish_in(&root, compile).map_err(native_error)
+    }
+
+    fn finish_in(
+        self,
+        root: &Path,
+        build: impl FnOnce(&Path, &str, &str) -> Result<(), String>,
+    ) -> Result<Option<MutantSchemata>, String> {
+        let base = &*self.base;
+        let Some((lib, ids)) = self.alternatives.emit(base) else {
             return Ok(None);
         };
         validate_native_lib(base, &lib).map_err(|e| format!("{e:?}"))?;
@@ -681,7 +744,37 @@ fn response(request: &Arg) -> String {{
         let path = cached_locked(root, &format!("{hash}-schemata"), |dir| {
             build(dir, &lib, &driver)
         })?;
-        Ok(Some(Self { path, ids }))
+        Ok(Some(MutantSchemata { path, ids }))
+    }
+}
+
+impl MutantSchemata {
+    /// Compile all mergeable alternatives together, leaving incompatible slots unassigned.
+    ///
+    /// # Errors
+    /// Returns native policy, compiler and cache diagnostics.
+    pub fn build(base: &CoreProgram, mutants: &[&CoreProgram]) -> Result<Option<Self>, LangError> {
+        let mut builder = SchemataBuilder::new(base)?;
+        for (index, mutant) in mutants.iter().enumerate() {
+            builder.push_mutant(index, mutant)?;
+        }
+        builder.finish()
+    }
+
+    #[cfg(test)]
+    fn build_in(
+        base: &CoreProgram,
+        mutants: &[&CoreProgram],
+        root: &Path,
+        build: impl FnOnce(&Path, &str, &str) -> Result<(), String>,
+    ) -> Result<Option<Self>, String> {
+        let mut builder = SchemataBuilder::from_lowered(Cow::Borrowed(base));
+        for (index, mutant) in mutants.iter().enumerate() {
+            builder
+                .push_mutant(index, mutant)
+                .map_err(|e| e.to_string())?;
+        }
+        builder.finish_in(root, build)
     }
 
     /// Dispatch ID for a zero-based index in the original campaign.
