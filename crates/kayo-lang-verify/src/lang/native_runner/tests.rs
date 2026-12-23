@@ -957,6 +957,35 @@ fn native_runs_const_nat_generic_machine_instances_like_core_eval() {
 }
 
 #[test]
+fn native_erases_const_indices_without_a_generic_machine() {
+    const WORD: &str = "struct Word<N> { bits: List<Bool> }\n";
+    for (rest, value) in [
+        ("fn run(x: U64) -> U64 { x + 1 }\ntest t { run(1) }\n", "int(2)"),
+        (
+            "fn width(x: Word<7>) -> U64 { List::len(x.bits) }
+fn flip(x: Word<7>) -> Word<7> { new Word { bits: [false, true] } }
+fn run(x: U64) -> U64 { width(flip(new Word { bits: [true] })) + x }
+test t { run(1) }
+",
+            "int(3)",
+        ),
+    ] {
+        let core = elaborate_spec(&format!("{WORD}{rest}")).expect("const-indexed struct");
+        assert!(core.machines.is_empty());
+        let finished = CanonicalOutcome::Finished {
+            value: value.into(),
+        };
+        assert_eq!(native_parity(&core)[0].0, finished, "{rest}");
+        let tests: Vec<_> = core.tests.iter().collect();
+        assert_eq!(
+            evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &core, &tests, &BTreeMap::new()),
+            [finished],
+            "{rest}"
+        );
+    }
+}
+
+#[test]
 fn native_artifacts_identify_the_source_of_a_generic_machine_program() {
     use crate::lang::backend::native::{NativeBackend, emit_component_crate, native_program};
     use crate::lang::backend::{Backend as _, BackendOutput};

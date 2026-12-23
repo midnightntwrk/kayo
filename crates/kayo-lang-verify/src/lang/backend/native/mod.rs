@@ -49,14 +49,15 @@ fn resolve_native_rt_path() -> String {
 }
 
 /// The executable program Native compiles: `core` with every closed use of a generic machine
-/// monomorphized by [`CoreProgram::instantiate`].
+/// monomorphized and every `struct` and `enum` index erased by [`CoreProgram::instantiate`].
 ///
 /// # Errors
 /// Returns the instantiation refusal, or a Native backend error when a generic machine template
 /// has no closed instance left to compile.
 pub fn native_program(core: &CoreProgram) -> Result<std::borrow::Cow<'_, CoreProgram>, LangError> {
-    let uses = crate::lang::instantiate::InstantiationSpec::closed_uses(core);
-    let program = if uses.is_empty() {
+    use crate::lang::instantiate::{InstantiationSpec, has_index_params};
+    let uses = InstantiationSpec::closed_uses(core);
+    let program = if uses.is_empty() && !has_index_params(core) {
         std::borrow::Cow::Borrowed(core)
     } else {
         std::borrow::Cow::Owned(core.instantiate(&uses)?)
@@ -74,7 +75,7 @@ pub fn native_program(core: &CoreProgram) -> Result<std::borrow::Cow<'_, CorePro
 }
 
 /// The [`native_program`] of `core` whose tests are exactly `tests`, in order, or `None` when
-/// `core` declares no generic machine and runs as it is.
+/// `core` declares no generic machine and no index parameter and runs as it is.
 ///
 /// # Errors
 /// Returns the errors of [`native_program`] and of resealing `tests` into `core`.
@@ -82,7 +83,9 @@ pub fn native_batch(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> Result<Option<CoreProgram>, LangError> {
-    if !core.machines.iter().any(|m| !m.generic_params.is_empty()) {
+    if core.machines.iter().all(|m| m.generic_params.is_empty())
+        && !crate::lang::instantiate::has_index_params(core)
+    {
         return Ok(None);
     }
     let batch = core.with_tests(tests.iter().copied().cloned().collect())?;
