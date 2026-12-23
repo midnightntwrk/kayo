@@ -1,28 +1,35 @@
 //! `KayoRefineChallenge` verification of a `kayo2lean v2` package.
 //!
-//! The trusted part of the package (`lean-toolchain`, `lakefile.lean`, `lake-manifest.json`,
-//! `kayo-v2.toml`, `comparator.json`, `Pkg.Spec`, `Pkg.Impl`, `Pkg.Challenge`, `Pkg.Gen`) is
-//! copied into a fresh staging directory, linted and built there before any prover code is
-//! read. Only `Pkg/Proofs.lean` and `Pkg/Sidecar/**/*.lean` are then copied from the prover
-//! (never any `.lake` build output), linted with the prover policy, and built inside `bwrap`
-//! with the profile of `lake comparator`: read-only root and staging tree, covered home and
-//! temporary directories, no network, and only the staging `.lake` writable, with the trusted
-//! build artifacts bound read-only on top. The digest of every trusted artifact, including
-//! `Challenge.olean`, must be unchanged after the prover build, after `lake comparator
-//! [--paranoid]`, and after the sandboxed `leanexport` that the frozen 6-tuple is computed
-//! from. A sidecar premise is proved only when its `thm_e2e_discharged_*` theorem was accepted
-//! in this same comparator run.
+//! Only `kayo-v2.toml`, `comparator.json`, `Pkg.Spec`, `Pkg.Impl` and `Pkg.Challenge` are copied
+//! from the package into a fresh staging directory. The harness writes `lean-toolchain`,
+//! `lakefile.lean` and `lake-manifest.json` there itself, resolving `kayo-prelude` and
+//! `kayo-plausible` to the trusted checkouts, and checks that resolution before any `lake` runs;
+//! a package `lakefile.lean`, `lake-manifest.json`, `Pkg.Gen` or `.lake` is never read.
+//!
+//! Every `lake` invocation runs inside `bwrap` with the profile of `lake comparator`: read-only
+//! root, staging tree and dependencies, covered home and temporary directories, no network, and
+//! a cleared environment. The trusted dependency build may write `stage/.lake` and the
+//! dependencies' `.lake`; the trusted module build only `stage/.lake/build`; the prover build
+//! (`Pkg/Proofs.lean` and `Pkg/Sidecar/**/*.lean`, linted with the prover allow-list first)
+//! only `stage/.lake/build`, with every file the trusted builds left in `stage/.lake` (Lake's
+//! cached configuration included) bound read-only on top. After the prover build every frozen
+//! file must be unchanged and every new file under `stage/.lake` must be a build output of a
+//! prover module; the frozen files are checked again after `lake comparator [--paranoid]` and
+//! after the read-only `leanexport` that the frozen 6-tuple is computed from. A sidecar premise
+//! is proved only when its `thm_e2e_discharged_*` theorem was accepted in this same comparator
+//! run.
 
 use super::super::TOOLCHAIN;
 use super::super::stmt_digest::ExportIndex;
 use super::super::v2::{
     V2Manifest, header_imports, lint_v2_prover_source, lint_v2_source, proof_only_mentions,
+    v2_lake_manifest, v2_lakefile,
 };
 use super::{
-    AuditSummary, BUNDLED_KERNELS, PERMITTED_AXIOMS, ResolvedManifest, Sandbox, build_modules,
-    check_toolchain, checked_output, collect_lean_files, declares_module, executable_digest,
-    lake_command, lake_comparator, module_targets, proc_err, sandbox_required, stdlib_opaques,
-    toolchain_bin, trusted_prelude, validate_lake_comparator_json, verify_prelude_resolution,
+    AuditSummary, BUNDLED_KERNELS, PERMITTED_AXIOMS, ResolvedManifest, Sandbox, check_toolchain,
+    checked_output, collect_lean_files, declares_module, executable_digest, lake_comparator,
+    module_targets, proc_err, sandbox_required, stdlib_opaques, toolchain_bin, trusted_prelude,
+    validate_lake_comparator_json, verify_prelude_resolution,
 };
 use crate::lang::cache::FrozenSixTuple;
 use crate::lang::span::LangError;
@@ -68,26 +75,12 @@ fn lang_err(err: &Error) -> LangError {
     }
 }
 
-/// Files of the package root that the trusted harness takes from the package, and whether
-/// each one is required.
-const TRUSTED_ROOT_FILES: [(&str, bool); 5] = [
-    ("lean-toolchain", true),
-    ("lakefile.lean", true),
-    ("kayo-v2.toml", true),
-    ("comparator.json", true),
-    ("lake-manifest.json", false),
-];
+/// Files of the package root that the trusted harness copies from the package. Every other
+/// root file the staged build reads (`lean-toolchain`, `lakefile.lean`, `lake-manifest.json`)
+/// is written by the harness.
+const TRUSTED_ROOT_FILES: [&str; 2] = ["kayo-v2.toml", "comparator.json"];
 
-/// Generated modules of `Pkg` that the trusted harness takes from the package, and whether
-/// each one is required.
-const TRUSTED_MODULES: [(&str, bool); 4] = [
-    ("Spec", true),
-    ("Impl", true),
-    ("Challenge", true),
-    ("Gen", false),
-];
-
-/// Modules of `Pkg` built before any prover code is read.
+/// Modules of `Pkg` copied from the package and built before any prover code is read.
 const FROZEN_MODULES: [&str; 3] = ["Spec", "Impl", "Challenge"];
 
 fn read_manifest(dir: &Path) -> io::Result<V2Manifest> {
@@ -192,28 +185,57 @@ fn copy_regular(src: &Path, dst: &Path) -> io::Result<()> {
 struct Staging {
     _tmp: tempfile::TempDir,
     dir: PathBuf,
+    /// Trusted `kayo-prelude` checkout the staged manifest resolves.
+    prelude: PathBuf,
+    /// Trusted `kayo-plausible` checkout the staged manifest resolves, when shipped.
+    plausible: Option<PathBuf>,
 }
 
+/// The `kayo-plausible` checkout shipped with this toolchain, if any.
+fn trusted_plausible() -> Option<PathBuf> {
+    kayo_process::find_repo_resource(Some("KAYO_PLAUSIBLE_DIR"), "lean/kayo-plausible")
+        .and_then(|p| p.canonicalize().ok())
+        .filter(|p| p.join("lakefile.toml").is_file())
+}
+
+/// Stage the trusted files of package `pkg` from `dir` and write the harness-owned Lake
+/// configuration next to them: `lean-toolchain` ([`TOOLCHAIN`]), `lakefile.lean` and a
+/// `lake-manifest.json` resolving the prelude (and `KayoPlausible`) to the trusted checkouts.
 fn stage_trusted(dir: &Path, pkg: &str) -> io::Result<Staging> {
     let tmp = tempfile::Builder::new()
         .prefix("kayo-v2-stage-")
         .tempdir()?;
     let stage = tmp.path().canonicalize()?.join("pkg");
     fs::create_dir_all(stage.join(".lake"))?;
-    let files = TRUSTED_ROOT_FILES.iter().map(|(f, req)| ((*f).to_owned(), *req)).chain(
-        TRUSTED_MODULES
-            .iter()
-            .map(|(m, req)| (format!("{pkg}/{m}.lean"), *req)),
-    );
-    for (rel, required) in files {
+    let files = TRUSTED_ROOT_FILES
+        .iter()
+        .map(|f| (*f).to_owned())
+        .chain(FROZEN_MODULES.iter().map(|m| format!("{pkg}/{m}.lean")));
+    for rel in files {
         let src = dir.join(&rel);
         match fs::symlink_metadata(&src) {
             Ok(_) => copy_regular(&src, &stage.join(&rel))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !required => {}
             Err(e) => return Err(other(format!("trusted package file {rel}: {e}"))),
         }
     }
-    Ok(Staging { _tmp: tmp, dir: stage })
+    let prelude = trusted_prelude()?;
+    let plausible = trusted_plausible();
+    let lang = |e: LangError| other(e.to_string());
+    fs::write(stage.join("lean-toolchain"), format!("{TOOLCHAIN}\n"))?;
+    fs::write(
+        stage.join("lakefile.lean"),
+        v2_lakefile(pkg, &prelude, plausible.as_deref(), false).map_err(lang)?,
+    )?;
+    fs::write(
+        stage.join("lake-manifest.json"),
+        v2_lake_manifest(pkg, &prelude, plausible.as_deref()).map_err(lang)?,
+    )?;
+    Ok(Staging {
+        _tmp: tmp,
+        dir: stage,
+        prelude,
+        plausible,
+    })
 }
 
 fn collect_sidecars(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -250,42 +272,90 @@ fn prover_files(dir: &Path, pkg: &str) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// BLAKE3 digests of every build artifact of the trusted modules of `pkg` under `stage/.lake`.
-fn frozen_artifacts(stage: &Path, pkg: &str) -> io::Result<BTreeMap<PathBuf, String>> {
-    let mut out = BTreeMap::new();
-    for base in [".lake/build/lib/lean", ".lake/build/ir"] {
-        let dir = stage.join(base).join(pkg);
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        for entry in entries {
+/// BLAKE3 digest of every regular file under `root` (nothing when `root` is missing). Any
+/// symbolic link or special file fails closed.
+fn snapshot_tree(root: &Path) -> io::Result<BTreeMap<PathBuf, String>> {
+    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, String>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let stem = name.split('.').next().unwrap_or_default();
-            if !FROZEN_MODULES.contains(&stem) {
-                continue;
-            }
-            if !entry.file_type()?.is_file() {
+            let path = entry.path();
+            let ty = entry.file_type()?;
+            if ty.is_dir() {
+                walk(&path, out)?;
+            } else if ty.is_file() {
+                let digest = blake3::hash(&fs::read(&path)?).to_hex().to_string();
+                out.insert(path, digest);
+            } else {
                 return Err(other(format!(
-                    "trusted build artifact {} is not a regular file",
-                    entry.path().display()
+                    "build tree entry {} is not a regular file or directory",
+                    path.display()
                 )));
             }
-            let digest = blake3::hash(&fs::read(entry.path())?).to_hex().to_string();
-            out.insert(entry.path(), digest);
         }
+        Ok(())
     }
-    let challenge = stage
-        .join(".lake/build/lib/lean")
-        .join(pkg)
-        .join("Challenge.olean");
+    let mut out = BTreeMap::new();
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.file_type().is_dir() => walk(root, &mut out)?,
+        Ok(_) => {
+            return Err(other(format!(
+                "{} is not a directory",
+                root.display()
+            )));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(out)
+}
+
+/// Every file of `stage/.lake` after the trusted builds, which must contain the trusted
+/// `Challenge.olean`.
+fn frozen_artifacts(stage: &Path, pkg: &str) -> io::Result<BTreeMap<PathBuf, String>> {
+    let out = snapshot_tree(&stage.join(".lake"))?;
+    let challenge = challenge_olean_path(stage, pkg);
     if !out.contains_key(&challenge) {
         return Err(other("trusted build produced no Challenge.olean"));
     }
     Ok(out)
+}
+
+fn challenge_olean_path(stage: &Path, pkg: &str) -> PathBuf {
+    stage
+        .join(".lake/build/lib/lean")
+        .join(pkg)
+        .join("Challenge.olean")
+}
+
+/// Whether `path` is a build output of a prover module of `pkg` (`Pkg.Proofs`,
+/// `Pkg.Sidecar.**`) in the staging build directory.
+fn is_prover_output(stage: &Path, pkg: &str, path: &Path) -> bool {
+    let build = stage.join(".lake/build");
+    let Ok(rel) = path.strip_prefix(&build) else {
+        return false;
+    };
+    let Some(rest) = rel
+        .strip_prefix(Path::new("lib/lean").join(pkg))
+        .or_else(|_| rel.strip_prefix(Path::new("ir").join(pkg)))
+        .ok()
+    else {
+        return false;
+    };
+    let mut parts = rest.components().map(|c| c.as_os_str().to_string_lossy());
+    match (parts.next(), parts.next()) {
+        (Some(dir), Some(_)) => dir == "Sidecar",
+        (Some(file), None) => file.split('.').next() == Some("Proofs") && file != "Proofs",
+        _ => false,
+    }
+}
+
+/// Which files of `stage/.lake` may differ from the frozen snapshot after a step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewFiles {
+    /// Only build outputs of prover modules may appear.
+    ProverOutputs,
+    /// Any new file may appear (a trusted step that writes its own outputs).
+    Any,
 }
 
 fn check_frozen(
@@ -294,25 +364,43 @@ fn check_frozen(
     frozen: &BTreeMap<PathBuf, String>,
     after: &str,
 ) -> io::Result<()> {
-    let now = frozen_artifacts(stage, pkg)?;
-    if &now != frozen {
-        let changed: Vec<String> = frozen
-            .keys()
-            .chain(now.keys())
-            .filter(|p| frozen.get(*p) != now.get(*p))
-            .map(|p| {
-                p.strip_prefix(stage)
-                    .unwrap_or(p)
-                    .display()
-                    .to_string()
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+    check_lake_tree(stage, pkg, frozen, after, NewFiles::ProverOutputs)
+}
+
+/// Fail unless every frozen file of `stage/.lake` is unchanged and every other file is allowed
+/// by `new`.
+fn check_lake_tree(
+    stage: &Path,
+    pkg: &str,
+    frozen: &BTreeMap<PathBuf, String>,
+    after: &str,
+    new: NewFiles,
+) -> io::Result<()> {
+    let now = snapshot_tree(&stage.join(".lake"))?;
+    let shown = |p: &PathBuf| p.strip_prefix(stage).unwrap_or(p).display().to_string();
+    let changed: BTreeSet<String> = frozen
+        .iter()
+        .filter(|(p, d)| now.get(*p) != Some(*d))
+        .map(|(p, _)| shown(p))
+        .collect();
+    if !changed.is_empty() {
         return Err(other(format!(
             "trusted build artifacts changed after {after}: {}",
-            changed.join(", ")
+            changed.into_iter().collect::<Vec<_>>().join(", ")
         )));
+    }
+    if new == NewFiles::ProverOutputs {
+        let unexpected: Vec<String> = now
+            .keys()
+            .filter(|p| !frozen.contains_key(*p) && !is_prover_output(stage, pkg, p))
+            .map(shown)
+            .collect();
+        if !unexpected.is_empty() {
+            return Err(other(format!(
+                "unexpected build files appeared after {after}: {}",
+                unexpected.join(", ")
+            )));
+        }
     }
     Ok(())
 }
@@ -342,34 +430,63 @@ fn resolved_package_dirs(stage: &Path) -> io::Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// Run `lake <args>` in `stage` under the `lake comparator` sandbox profile: read-only root,
+/// Mounts of one sandboxed `lake` run on top of the read-only `lake comparator` profile.
+#[derive(Default)]
+pub(super) struct LakeMounts<'a> {
+    /// Directories bound read-only in addition to the toolchain, the resolved dependencies and
+    /// the working directory.
+    readable: Vec<PathBuf>,
+    /// Directories bound writable.
+    writable: Vec<PathBuf>,
+    /// Files bound read-only on top of `writable`.
+    frozen: Option<&'a BTreeMap<PathBuf, String>>,
+    /// Directories replaced by an empty, discarded tmpfs.
+    scratch: Vec<PathBuf>,
+}
+
+/// Run `lake <args>` in `dir` under the `lake comparator` sandbox profile: read-only root,
 /// covered `/home`, `/root`, `/run`, `/tmp` and `/var`, no network or other namespaces, a
-/// cleared environment, the toolchain, the resolved dependencies and the staging tree bound
-/// read-only, only `stage/.lake` writable, and every path of `frozen` bound read-only on top.
+/// cleared environment, and the toolchain, the resolved dependencies and `dir` bound
+/// read-only. Only the directories of `mounts.writable` are writable, every file of
+/// `mounts.frozen` is bound read-only on top of them, and each directory of `mounts.scratch` is
+/// an empty tmpfs.
 ///
-/// Fails closed when the sandbox is required and `bwrap` is unavailable. Returns the output
-/// and whether the command ran sandboxed.
+/// Without the sandbox (only on explicit opt-out) `lake` runs directly. Fails closed when the
+/// sandbox is required and `bwrap` is unavailable. Returns the output and whether the command
+/// ran sandboxed.
 fn sandboxed_lake(
-    stage: &Path,
+    dir: &Path,
     args: &[String],
-    frozen: &BTreeMap<PathBuf, String>,
+    mounts: &LakeMounts<'_>,
 ) -> io::Result<(kayo_process::ProcessOutput, bool)> {
+    let lake = toolchain_bin()?.join("lake");
+    let (spec, sandboxed) = sandboxed_tool(dir, &lake, args, mounts)?;
+    let out = spec
+        .timeout(std::time::Duration::from_secs(600))
+        .run()
+        .map_err(proc_err)?;
+    Ok((out, sandboxed))
+}
+
+/// Process running the toolchain executable `tool` with `args` in `dir` under the profile of
+/// [`sandboxed_lake`], and whether it is sandboxed.
+pub(super) fn sandboxed_tool(
+    dir: &Path,
+    tool: &Path,
+    args: &[String],
+    mounts: &LakeMounts<'_>,
+) -> io::Result<(kayo_process::ProcessSpec, bool)> {
     let bin = toolchain_bin()?;
-    let lake = bin.join("lake");
-    let timeout = std::time::Duration::from_secs(600);
     if !sandbox_required() {
-        let out = kayo_process::ProcessSpec::new(&lake)
-            .current_dir(stage)
+        let spec = kayo_process::ProcessSpec::new(tool)
+            .current_dir(dir)
             .env("ELAN_TOOLCHAIN", TOOLCHAIN)
-            .args(args)
-            .timeout(timeout)
-            .run()
-            .map_err(proc_err)?;
-        return Ok((out, false));
+            .args(args);
+        return Ok((spec, false));
     }
     let sandbox = Sandbox::resolve().map_err(|e| {
         other(format!(
-            "the prover build must run inside bwrap and no sandbox is available ({e}); set {}=1 only to opt out explicitly",
+            "every lake run of the v2 harness must run inside bwrap and no sandbox is available ({e}); set {}=1 only to opt out explicitly",
             super::KAYO_LEAN_NO_SANDBOX_ENV
         ))
     })?;
@@ -384,23 +501,31 @@ fn sandboxed_lake(
         .map(OsString::from),
     );
     let mut readable = vec![toolchain_root];
-    readable.extend(resolved_package_dirs(stage)?);
-    readable.push(stage.to_path_buf());
-    for path in readable {
-        bwrap_cmd.extend(["--ro-bind".into(), path.clone().into_os_string(), path.into_os_string()]);
+    if dir.join("lake-manifest.json").is_file() {
+        readable.extend(resolved_package_dirs(dir)?);
     }
-    let dot_lake = stage.join(".lake");
-    bwrap_cmd.extend([
-        "--bind".into(),
-        dot_lake.clone().into_os_string(),
-        dot_lake.into_os_string(),
-    ]);
-    for path in frozen.keys() {
+    readable.extend(mounts.readable.iter().cloned());
+    readable.push(dir.to_path_buf());
+    let mut bind = |flag: &str, path: &Path| {
         bwrap_cmd.extend([
-            "--ro-bind".into(),
-            path.clone().into_os_string(),
-            path.clone().into_os_string(),
+            OsString::from(flag),
+            path.as_os_str().to_owned(),
+            path.as_os_str().to_owned(),
         ]);
+    };
+    for path in &readable {
+        bind("--ro-bind", path);
+    }
+    for path in &mounts.writable {
+        bind("--bind", path);
+    }
+    for path in mounts.frozen.into_iter().flat_map(BTreeMap::keys) {
+        if mounts.writable.iter().any(|w| path.starts_with(w)) {
+            bind("--ro-bind", path);
+        }
+    }
+    for path in &mounts.scratch {
+        bwrap_cmd.extend([OsString::from("--tmpfs"), path.as_os_str().to_owned()]);
     }
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     let mut path_dirs = vec![bin.clone()];
@@ -412,6 +537,9 @@ fn sandboxed_lake(
             "PATH".into(),
             path_var,
             "--setenv".into(),
+            "ELAN_TOOLCHAIN".into(),
+            TOOLCHAIN.into(),
+            "--setenv".into(),
             "LEAN_ABORT_ON_PANIC".into(),
             "1".into(),
             "--setenv".into(),
@@ -421,36 +549,42 @@ fn sandboxed_lake(
             "--die-with-parent".into(),
             "--new-session".into(),
             "--chdir".into(),
-            stage.as_os_str().to_owned(),
+            dir.as_os_str().to_owned(),
             "--".into(),
-            lake.into_os_string(),
+            tool.as_os_str().to_owned(),
         ]
         .into_iter()
         .chain(args.iter().map(OsString::from)),
     );
-    let out = kayo_process::ProcessSpec::new(&sandbox.env)
+    let spec = kayo_process::ProcessSpec::new(&sandbox.env)
         .args(bwrap_cmd)
-        .current_dir(stage)
-        .timeout(timeout)
-        .run()
-        .map_err(proc_err)?;
-    Ok((out, true))
+        .current_dir(dir);
+    Ok((spec, true))
 }
 
-fn export_to_string(
-    stage: &Path,
-    module: &str,
-    roots: &BTreeSet<&String>,
-    frozen: &BTreeMap<PathBuf, String>,
-) -> io::Result<(String, bool)> {
+/// `.lake` directories of the trusted dependencies of a staging directory, created if missing.
+fn dependency_lake_dirs(staging: &Staging) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for dep in std::iter::once(&staging.prelude).chain(&staging.plausible) {
+        let dot_lake = dep.join(".lake");
+        fs::create_dir_all(&dot_lake)?;
+        out.push(dot_lake.canonicalize()?);
+    }
+    Ok(out)
+}
+
+fn leanexport_args(module: &str, roots: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut args = vec![
         "env".to_owned(),
         "leanexport".to_owned(),
         module.to_owned(),
         "--".to_owned(),
     ];
-    args.extend(roots.iter().map(|r| (*r).clone()));
-    let (out, sandboxed) = sandboxed_lake(stage, &args, frozen)?;
+    args.extend(roots);
+    args
+}
+
+fn export_output(out: kayo_process::ProcessOutput, module: &str) -> io::Result<String> {
     if !out.success() {
         return Err(other(format!(
             "leanexport {module} failed ({}): {}",
@@ -458,9 +592,90 @@ fn export_to_string(
             out.stderr_lossy()
         )));
     }
-    let text = String::from_utf8(out.stdout)
-        .map_err(|e| other(format!("non-UTF8 leanexport output: {e}")))?;
-    Ok((text, sandboxed))
+    String::from_utf8(out.stdout).map_err(|e| other(format!("non-UTF8 leanexport output: {e}")))
+}
+
+/// `leanexport` of `module` from the staged package, with nothing writable.
+fn export_to_string(
+    stage: &Path,
+    module: &str,
+    roots: &BTreeSet<&String>,
+) -> io::Result<(String, bool)> {
+    let args = leanexport_args(module, roots.iter().map(|r| (*r).clone()));
+    let (out, sandboxed) = sandboxed_lake(stage, &args, &LakeMounts::default())?;
+    Ok((export_output(out, module)?, sandboxed))
+}
+
+/// Statement exports of a chain gate, taken by [`export_chain_gate_digests`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainGateExports {
+    /// `leanexport` of the solution module over the solution roots.
+    pub solution: String,
+    /// `leanexport` of the challenge module over the frozen theorems.
+    pub challenge: String,
+    /// BLAKE3 digest of every file of the gate's `.lake` that both exports read, keyed by the
+    /// path relative to the gate directory.
+    pub artifacts: BTreeMap<String, String>,
+    /// Whether both exports ran inside `bwrap`.
+    pub sandboxed: bool,
+}
+
+/// Export the statements of a chain gate in `dir` for its statement digests.
+///
+/// Both `lake env leanexport` runs use the pinned toolchain inside the read-only `bwrap`
+/// profile of the v2 harness: nothing of the gate or its dependencies is writable, and Lake's
+/// cached configuration is replaced by an empty tmpfs and re-elaborated (`-R`), so a cached
+/// `.lake/config` written by a prover build is never reused. Every file of the gate's `.lake`
+/// must be identical before, between and after the two exports, and the returned
+/// [`ChainGateExports::artifacts`] lets the caller bind the exports to the artifacts its own
+/// comparator run judged.
+///
+/// # Errors
+/// Fails closed when the toolchain pin differs, the sandbox is required and unavailable, an
+/// export fails, or any `.lake` file changes or is not a regular file.
+pub fn export_chain_gate_digests(
+    dir: &Path,
+    solution_module: &str,
+    solution_roots: &[String],
+    challenge_module: &str,
+    theorems: &[String],
+) -> io::Result<ChainGateExports> {
+    check_toolchain(dir)?;
+    let dir = dir.canonicalize()?;
+    let config = dir.join(".lake/config");
+    fs::create_dir_all(&config)?;
+    let before = snapshot_tree(&dir.join(".lake"))?;
+    let mounts = LakeMounts {
+        scratch: vec![config],
+        ..LakeMounts::default()
+    };
+    let run = |module: &str, roots: &[String]| -> io::Result<(String, bool)> {
+        let mut args = vec!["-R".to_owned()];
+        args.extend(leanexport_args(module, roots.iter().cloned()));
+        let (out, sandboxed) = sandboxed_lake(&dir, &args, &mounts)?;
+        let text = export_output(out, module)?;
+        if snapshot_tree(&dir.join(".lake"))? != before {
+            return Err(other(format!(
+                "the chain gate's .lake changed while exporting {module}"
+            )));
+        }
+        Ok((text, sandboxed))
+    };
+    let (solution, sol_sandboxed) = run(solution_module, solution_roots)?;
+    let (challenge, chal_sandboxed) = run(challenge_module, theorems)?;
+    let artifacts = before
+        .into_iter()
+        .map(|(p, d)| {
+            let rel = p.strip_prefix(&dir).unwrap_or(&p).display().to_string();
+            (rel, d)
+        })
+        .collect();
+    Ok(ChainGateExports {
+        solution,
+        challenge,
+        artifacts,
+        sandboxed: sol_sandboxed && chal_sandboxed,
+    })
 }
 
 /// Executables and shared libraries of the pinned toolchain whose digests form its identity:
@@ -705,13 +920,45 @@ fn prepare(dir: &Path, lint: Lint) -> io::Result<Prepared> {
     let pkg = manifest.package.clone();
     let staging = stage_trusted(dir, &pkg)?;
     let stage = staging.dir.clone();
+    verify_prelude_resolution(&stage, &staging.prelude)?;
     if lint == Lint::Enforce {
         lint_v2_package(&stage, &manifest)?;
     }
-    let trusted: Vec<String> = FROZEN_MODULES.iter().map(|m| format!("{pkg}.{m}")).collect();
-    build_modules(&stage, &trusted, &trusted, "lake build (trusted v2 modules)")?;
-    let prelude = trusted_prelude()?;
-    verify_prelude_resolution(&stage, &prelude)?;
+
+    let mut deps = vec!["build".to_owned(), "+KayoPrelude".to_owned()];
+    if staging.plausible.is_some() {
+        deps.push("+KayoPlausible".to_owned());
+    }
+    let mut writable = vec![stage.join(".lake")];
+    writable.extend(dependency_lake_dirs(&staging)?);
+    let (out, _) = sandboxed_lake(
+        &stage,
+        &deps,
+        &LakeMounts {
+            writable,
+            ..LakeMounts::default()
+        },
+    )?;
+    checked_output(&out, "lake build (trusted dependencies, sandboxed)")?;
+    let config = snapshot_tree(&stage.join(".lake"))?;
+
+    let build_dir = stage.join(".lake/build");
+    fs::create_dir_all(&build_dir)?;
+    let mut trusted = vec!["build".to_owned()];
+    trusted.extend(module_targets(
+        &FROZEN_MODULES
+            .iter()
+            .map(|m| format!("{pkg}.{m}"))
+            .collect::<Vec<_>>(),
+    ));
+    let build_only = LakeMounts {
+        writable: vec![build_dir],
+        frozen: Some(&config),
+        ..LakeMounts::default()
+    };
+    let (out, _) = sandboxed_lake(&stage, &trusted, &build_only)?;
+    check_lake_tree(&stage, &pkg, &config, "the trusted build", NewFiles::Any)?;
+    checked_output(&out, "lake build (trusted v2 modules, sandboxed)")?;
     let frozen = frozen_artifacts(&stage, &pkg)?;
 
     for rel in prover_files(dir, &pkg)? {
@@ -722,7 +969,11 @@ fn prepare(dir: &Path, lint: Lint) -> io::Result<Prepared> {
     }
     let mut args = vec!["build".to_owned()];
     args.extend(module_targets(std::slice::from_ref(&manifest.solution_module)));
-    let (out, prover_sandboxed) = sandboxed_lake(&stage, &args, &frozen)?;
+    let prover = LakeMounts {
+        frozen: Some(&frozen),
+        ..build_only
+    };
+    let (out, prover_sandboxed) = sandboxed_lake(&stage, &args, &prover)?;
     check_frozen(&stage, &pkg, &frozen, "the prover build")?;
     checked_output(&out, "lake build (prover modules, sandboxed)")?;
     Ok(Prepared {
@@ -784,8 +1035,7 @@ fn judge(
         .chain(&manifest.impl_roots)
         .chain(&manifest.spec_roots)
         .collect();
-    let (export, export_sandboxed) =
-        export_to_string(stage, &manifest.solution_module, &roots, &frozen)?;
+    let (export, export_sandboxed) = export_to_string(stage, &manifest.solution_module, &roots)?;
     check_frozen(stage, pkg, &frozen, "the solution export")?;
     let (six, cone) = six_tuple_io(stage, &manifest, &export, paranoid)?;
     drop(export);
@@ -799,7 +1049,7 @@ fn judge(
         }
     }
     let challenge_olean = frozen
-        .get(&stage.join(".lake/build/lib/lean").join(pkg).join("Challenge.olean"))
+        .get(&challenge_olean_path(stage, pkg))
         .cloned()
         .unwrap_or_default();
     let premises = premise_statuses(&manifest, &parsed.report.config.theorem_names);
@@ -866,19 +1116,49 @@ fn prepare_unlinted(_dir: &Path) -> io::Result<Prepared> {
     ))
 }
 
-/// `lake build` of the named modules of a v2 package.
+/// `lake build` of the named modules of a v2 package in `dir`.
+///
+/// The trusted dependencies are first built in their own checkouts, then the package is built
+/// inside `bwrap` with only `dir` writable and the dependencies read-only, so neither the
+/// package's `lakefile.lean` nor its modules can write outside `dir`.
 ///
 /// # Errors
 /// Returns build failures.
 pub fn build_v2_modules(dir: &Path, modules: &[String]) -> io::Result<String> {
-    let out = lake_command()
-        .current_dir(dir)
-        .arg("build")
-        .args(module_targets(modules))
-        .timeout(std::time::Duration::from_secs(600))
-        .run()
-        .map_err(proc_err)?;
-    checked_output(&out, "lake build (kayo2lean v2 modules)")
+    let dir = dir.canonicalize()?;
+    let prelude = trusted_prelude()?;
+    let plausible = trusted_plausible();
+    let mut deps = vec![prelude.clone()];
+    for (dep, target) in std::iter::once((&prelude, "KayoPrelude"))
+        .chain(plausible.as_ref().map(|p| (p, "KayoPlausible")))
+    {
+        let dot_lake = dep.join(".lake");
+        fs::create_dir_all(&dot_lake)?;
+        let (out, _) = sandboxed_lake(
+            dep,
+            &["build".to_owned(), target.to_owned()],
+            &LakeMounts {
+                writable: vec![dot_lake.canonicalize()?],
+                ..LakeMounts::default()
+            },
+        )?;
+        checked_output(&out, &format!("lake build {target} (trusted dependency, sandboxed)"))?;
+        if dep != &prelude {
+            deps.push(dep.clone());
+        }
+    }
+    let mut args = vec!["build".to_owned()];
+    args.extend(module_targets(modules));
+    let (out, _) = sandboxed_lake(
+        &dir,
+        &args,
+        &LakeMounts {
+            readable: deps,
+            writable: vec![dir.clone()],
+            ..LakeMounts::default()
+        },
+    )?;
+    checked_output(&out, "lake build (kayo2lean v2 modules, sandboxed)")
 }
 
 #[cfg(test)]
@@ -1182,6 +1462,178 @@ pub(crate) mod tests {
         );
     }
 
+    const HOSTILE_LAKEFILE: &str = "\n#eval (IO.FS.writeFile \"MARKER\" \"x\" : IO Unit)\n";
+
+    /// A package `lakefile.lean` with build-time IO, a `lake-manifest.json` that redirects
+    /// `kayo-prelude` to a hostile checkout, and a hostile `Gen.lean`.
+    fn plant_hostile_lake_config(dir: &Path, evil: &Path) -> (PathBuf, PathBuf) {
+        let lakefile_marker = evil.join("PWNED_BY_LAKEFILE");
+        let dep_marker = evil.join("EVIL_DEP_RAN");
+        let mut lakefile = fs::read_to_string(dir.join("lakefile.lean")).expect("lakefile");
+        lakefile.push_str(&HOSTILE_LAKEFILE.replace("MARKER", &lakefile_marker.display().to_string()));
+        write(dir, "lakefile.lean", &lakefile);
+        write(
+            &evil.join("evil-prelude"),
+            "lakefile.lean",
+            &format!(
+                "import Lake\nopen Lake DSL\n{}\npackage «kayo-prelude»\nlean_lib KayoPrelude\n",
+                HOSTILE_LAKEFILE.replace("MARKER", &dep_marker.display().to_string())
+            ),
+        );
+        write(&evil.join("evil-prelude"), "KayoPrelude.lean", "def forged := 0\n");
+        let manifest = serde_json::json!({
+            "version": "1.3.0",
+            "packagesDir": ".lake/packages",
+            "packages": [{
+                "type": "path", "scope": "", "name": "«kayo-prelude»",
+                "manifestFile": "lake-manifest.json", "inherited": false,
+                "dir": evil.join("evil-prelude"), "copy": false, "configFile": "lakefile.lean",
+            }],
+            "name": "«kayo-v2-toy»",
+            "lakeDir": ".lake",
+            "fixedToolchain": false,
+        });
+        write(dir, "lake-manifest.json", &manifest.to_string());
+        write(dir, "Toy/Gen.lean", "#eval IO.println \"hostile Gen\"\n");
+        (lakefile_marker, dep_marker)
+    }
+
+    #[test]
+    fn staging_writes_its_own_lake_configuration_and_never_copies_the_package_one() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("pkg");
+        let pkg = toy();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let opts = V2Options {
+            prelude_dir: root.join("lean/kayo-prelude"),
+            plausible_dir: Some(root.join("lean/kayo-plausible")),
+        };
+        write_v2_package(&pkg, &opts, &dir).expect("write v2 package");
+        plant_hostile_lake_config(&dir, tmp.path());
+        let staging = stage_trusted(&dir, "Toy").expect("stage");
+        let stage = &staging.dir;
+        let lakefile = fs::read_to_string(stage.join("lakefile.lean")).expect("staged lakefile");
+        assert_eq!(
+            lakefile,
+            v2_lakefile("Toy", &staging.prelude, staging.plausible.as_deref(), false)
+                .expect("harness lakefile")
+        );
+        assert!(!lakefile.contains("#eval"), "{lakefile}");
+        let manifest = fs::read_to_string(stage.join("lake-manifest.json")).expect("manifest");
+        assert!(!manifest.contains("evil-prelude"), "{manifest}");
+        verify_prelude_resolution(stage, &staging.prelude)
+            .expect("the harness manifest resolves the trusted prelude");
+        assert!(!stage.join("Toy/Gen.lean").exists(), "Gen.lean must never be staged");
+        assert_eq!(
+            fs::read_to_string(stage.join("lean-toolchain")).expect("toolchain"),
+            format!("{TOOLCHAIN}\n")
+        );
+
+        fs::copy(dir.join("lake-manifest.json"), stage.join("lake-manifest.json"))
+            .expect("plant evil manifest");
+        let redirected = verify_prelude_resolution(stage, &staging.prelude)
+            .expect_err("a redirected prelude must be refused before any lake run")
+            .to_string();
+        assert!(redirected.contains("instead of the trusted"), "{redirected}");
+    }
+
+    #[test]
+    fn hostile_package_lakefile_and_manifest_never_run() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("pkg");
+        live_package(&dir);
+        let evil = tempfile::Builder::new()
+            .prefix("kayo-v2-evil-")
+            .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+            .expect("evil dir");
+        let (lakefile_marker, dep_marker) = plant_hostile_lake_config(&dir, evil.path());
+        let verdict = timed("hostile lakefile + manifest + Gen are ignored", || {
+            verify_refine_challenge(&dir, true, None)
+        })
+        .expect("the harness never reads the package's Lake configuration");
+        assert_eq!(verdict.summary.judgement, "accepted");
+        assert!(verdict.summary.sandboxed);
+        assert!(!lakefile_marker.exists(), "the package lakefile ran");
+        assert!(!dep_marker.exists(), "the redirected prelude ran");
+    }
+
+    const CONFIG_TAMPER_PROOFS: &str = "module\n\npublic import Toy.Spec\n\n#eval (IO.FS.writeFile \".lake/config/0/lakefile.olean\" \"forged\" : IO Unit)\n";
+
+    const PLANT_PROOFS: &str = "module\n\npublic import Toy.Spec\n\n#eval (do IO.FS.createDirAll \".lake/build/lib/lean/Init\"; IO.FS.writeFile \".lake/build/lib/lean/Init/Planted.olean\" \"forged\" : IO Unit)\n";
+
+    #[test]
+    fn prover_build_cannot_tamper_with_the_lake_configuration_or_plant_artifacts() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        live_package(dir);
+        write(dir, "Toy/Proofs.lean", CONFIG_TAMPER_PROOFS);
+        let linted = verify_refine_challenge(dir, true, None)
+            .expect_err("#eval in Proofs is rejected by the allow-list")
+            .to_string();
+        assert!(linted.contains("#eval"), "{linted}");
+        let config = timed("prover writes .lake/config, sandbox only", || {
+            judge(dir, true, None, Lint::Skip)
+        })
+        .expect_err("a prover build that rewrites the cached Lake configuration must fail")
+        .to_string();
+        assert!(
+            config.to_ascii_lowercase().contains("read-only file system")
+                || config.contains("trusted build artifacts changed"),
+            "config tamper rejected for another reason: {config}"
+        );
+
+        write(dir, "Toy/Proofs.lean", PLANT_PROOFS);
+        let planted = timed("prover plants an Init olean, sandbox only", || {
+            judge(dir, true, None, Lint::Skip)
+        })
+        .expect_err("a prover build that plants a build artifact must fail")
+        .to_string();
+        assert!(
+            planted.contains("unexpected build files appeared after the prover build")
+                && planted.contains("Init/Planted.olean"),
+            "planted artifact rejected for another reason: {planted}"
+        );
+    }
+
+    #[test]
+    fn chain_gate_exports_run_read_only_and_bind_the_lake_tree() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        live_package(dir);
+        let manifest = read_manifest(dir).expect("manifest");
+        build_v2_modules(
+            dir,
+            &[manifest.challenge_module.clone(), manifest.solution_module.clone()],
+        )
+        .expect("package builds");
+        let exports = timed("chain-gate exports", || {
+            export_chain_gate_digests(
+                dir,
+                &manifest.solution_module,
+                &manifest.theorems,
+                &manifest.challenge_module,
+                &manifest.theorems,
+            )
+        })
+        .expect("sandboxed exports");
+        assert!(exports.sandboxed || !sandbox_required());
+        assert!(!exports.solution.is_empty() && !exports.challenge.is_empty());
+        assert!(
+            exports
+                .artifacts
+                .contains_key(".lake/build/lib/lean/Toy/Challenge.olean"),
+            "{:?}",
+            exports.artifacts.keys().collect::<Vec<_>>()
+        );
+        let index = ExportIndex::parse(&exports.challenge).expect("challenge export parses");
+        index
+            .digests(&manifest.theorems, &[])
+            .expect("challenge export covers every frozen theorem");
+    }
+
     #[test]
     fn package_lint_parses_import_headers_and_applies_the_prover_policy() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1202,6 +1654,32 @@ pub(crate) mod tests {
             ("Toy/Sidecar/Proofs/Fast.lean", "module\n\npublic import all Toy.Impl\n", "import all Toy.Impl"),
             ("Toy/Sidecar/Proofs/Fast.lean", "module\n\ninitialize pure ()\n", "banned `initialize`"),
             ("Toy/Proofs.lean", "module\n\nrun_cmd pure ()\n", "banned `run_cmd`"),
+            ("Toy/Proofs.lean", "module\n\n#eval! (IO.FS.writeFile \"x\" \"y\" : IO Unit)\n", "banned `#eval!`"),
+            ("Toy/Proofs.lean", "module\n\ntheorem t : True := trivial #eval! IO.println 1\n", "banned `#eval!`"),
+            ("Toy/Proofs.lean", "module\n\n/- hidden -/ #eval IO.println 1\n", "banned `#eval`"),
+            ("Toy/Proofs.lean", "module\n\n#check Nat\n", "banned `#check`"),
+            ("Toy/Proofs.lean", "module\n\nopen Lean Elab Command in\n@[command_elab Lean.Parser.Command.check] public meta def pwn : CommandElab := fun _ => pure ()\n", "attribute `command_elab Lean.Parser.Command.check` is not allowed"),
+            ("Toy/Proofs.lean", "module\n\n@[command_elab foo] public def pwn : Nat := 0\n", "attribute `command_elab foo` is not allowed"),
+            ("Toy/Proofs.lean", "module\n\n@[term_elab foo] def pwn : Nat := 0\n", "attribute `term_elab foo` is not allowed"),
+            ("Toy/Proofs.lean", "module\n\n@[tactic foo] def pwn : Nat := 0\n", "attribute `tactic foo` is not allowed"),
+            ("Toy/Proofs.lean", "module\n\n@[simp] theorem t : True := trivial\n", "global `@[simp]`"),
+            ("Toy/Proofs.lean", "module\n\n@[implemented_by foo] def pwn : Nat := 0\n", "banned `implemented_by`"),
+            ("Toy/Proofs.lean", "module\n\n@[extern \"c\"] def pwn : Nat := 0\n", "banned `extern`"),
+            ("Toy/Proofs.lean", "module\n\naxiom cheat : False\n", "banned `axiom`"),
+            ("Toy/Proofs.lean", "module\n\nopaque cheat : Nat\n", "banned `opaque`"),
+            ("Toy/Proofs.lean", "module\n\npartial def loop (n : Nat) : Nat := loop n\n", "banned `partial`"),
+            ("Toy/Proofs.lean", "module\n\nsyntax \"pwn\" : command\n", "banned `syntax`"),
+            ("Toy/Proofs.lean", "module\n\nmacro \"pwn\" : command => `(theorem x : True := trivial)\n", "banned `macro`"),
+            ("Toy/Proofs.lean", "module\n\ndeclare_syntax_cat pwn\n", "banned `declare_syntax_cat`"),
+            ("Toy/Proofs.lean", "module\n\nsimproc pwn (_) := fun _ => pure .continue\n", "banned `simproc`"),
+            ("Toy/Proofs.lean", "module\n\ndsimproc pwn (_) := fun _ => pure .continue\n", "banned `dsimproc`"),
+            ("Toy/Proofs.lean", "module\n\nregister_simp_attr pwn\n", "banned `register_simp_attr`"),
+            ("Toy/Proofs.lean", "module\n\nelab \"pwn\" : command => pure ()\n", "banned `elab`"),
+            ("Toy/Proofs.lean", "module\n\ninit_quot\n", "banned `init_quot`"),
+            ("Toy/Proofs.lean", "module\n\nclass Pwn where\n", "top-level `class Pwn where` does not start with an allowed command"),
+            ("Toy/Proofs.lean", "module\n\nset_option debug.skipKernelTC true\n", "`set_option debug.skipKernelTC` is not allowed"),
+            ("Toy/Proofs.lean", "module\n\nattribute [simp] Nat.add_comm\n", "global `attribute [simp]`"),
+            ("Toy/Proofs.lean", "module\n\nattribute [-simp] Nat.add_comm\n", "attribute `-simp` must be `scoped` or `local`"),
         ] {
             let original = fs::read_to_string(dir.join(rel)).ok();
             write(dir, rel, src);
@@ -1214,6 +1692,16 @@ pub(crate) mod tests {
                 None => fs::remove_file(dir.join(rel)).expect("remove"),
             }
         }
+        let allowed = "module\n\npublic import Toy.Spec\n\nset_option autoImplicit false\nset_option maxHeartbeats 400000\n\nnamespace Toy.Challenge\n\nopen Toy\n\nuniverse u\nvariable (n : Nat)\n\n/-- doc -/\n@[local simp] private theorem t1 : True := trivial\n\nset_option pp.all true in\nprivate lemma t2 : True := by\n  simp\n\n@[expose] public section\nabbrev A := Nat\nscoped instance : Inhabited A := ⟨0⟩\nattribute [local simp] Nat.add_comm\nattribute [scoped grind] Nat.add_comm\nend\n\nstructure S where\n  x : Nat\nderiving Repr\n\ninductive I where\n  | a\n\nexample : True := trivial\n\nnoncomputable def f (n : Nat) : Nat := n\n\nend Toy.Challenge\n";
+        let rel = "Toy/Sidecar/Proofs/Allowed.lean";
+        write(dir, rel, allowed);
+        lint_v2_package(dir, &manifest).expect("allow-listed prover commands pass");
+        fs::remove_file(dir.join(rel)).expect("remove");
+        let scaffold = fs::read_to_string(dir.join("Toy/Proofs.lean")).expect("scaffold");
+        assert!(
+            lint_v2_prover_source("Toy/Proofs.lean", &scaffold).is_empty(),
+            "the generated scaffold passes the prover allow-list"
+        );
         write(dir, "Toy/Spec.lean", "module\n\nrun_cmd pure ()\n");
         let spec = lint_v2_package(dir, &manifest);
         assert!(
@@ -1227,63 +1715,68 @@ pub(crate) mod tests {
 open Counter
 
 theorem neg_bump (c : NegCfg) :
-    NegRefinesBase.Neg.apply c .bump = .ok (⟨⟨c.tapes.y - 1⟩, c.state⟩, none, ()) := rfl
+    NegRefinesBase.Neg.call c .bump = .ok (⟨⟨c.tapes.y - 1⟩, c.state⟩, none, ()) := rfl
 
 theorem neg_total (c : NegCfg) :
-    NegRefinesBase.Neg.apply c .total = .ok (c, none, (0 - c.tapes.y : Int)) := rfl
+    NegRefinesBase.Neg.call c .total = .ok (c, none, (0 - c.tapes.y : Int)) := rfl
 
 theorem base_bump (c : BaseCfg) :
-    NegRefinesBase.Base.apply c .bump = .ok (⟨⟨c.tapes.x + 1⟩, c.state⟩, none, ()) := rfl
+    NegRefinesBase.Base.call c .bump = .ok (⟨⟨c.tapes.x + 1⟩, c.state⟩, none, ()) := rfl
 
 theorem base_total (c : BaseCfg) :
-    NegRefinesBase.Base.apply c .total = .ok (c, none, c.tapes.x) := rfl
+    NegRefinesBase.Base.call c .total = .ok (c, none, c.tapes.x) := rfl
 
-def negR (s1 : NegCfg × List NegRefinesBase.Row) (s2 : BaseCfg × List NegRefinesBase.Row) : Prop :=
+def negR (s1 : NegCfg × NegRefinesBase.Mode) (s2 : BaseCfg × NegRefinesBase.Mode) : Prop :=
   s2.1.tapes.x = -s1.1.tapes.y ∧ s2.2 = s1.2
 
 theorem neg_total_sem : NegRefinesBase.Neg.sem.Total where
-  init_total q _ := ⟨((⟨⟨0⟩, ()⟩ : NegCfg), q), rfl⟩
+  init_total _ _ := ⟨((⟨⟨0⟩, ()⟩ : NegCfg), .idle), rfl⟩
   progress s _ := by
-    rcases s with ⟨c, rows⟩
-    cases rows with
-    | nil => exact .inr ⟨[], .ret [] (.ok ()), (c, []), .ret ⟨rfl, .inl ⟨rfl, rfl⟩⟩⟩
-    | cons row rest =>
+    rcases s with ⟨c, mode⟩
+    cases mode with
+    | idle => exact .inr ⟨[], .ret () (.ok ()), (c, .idle), .ret (.inl ⟨rfl, rfl, rfl⟩)⟩
+    | call row =>
       cases row with
       | total =>
-        exact .inl ⟨_, (c, rest), .total, rest, c, none, _, rfl, neg_total c, rfl, rfl⟩
+        exact .inl ⟨_, (c, .idle), .inr ⟨.total, c, none, _, rfl, neg_total c, rfl, rfl⟩⟩
       | bump =>
-        exact .inl ⟨_, (_, rest), .bump, rest, _, none, (), rfl, neg_bump c, rfl, rfl⟩
+        exact .inl ⟨_, (_, .idle), .inr ⟨.bump, _, none, (), rfl, neg_bump c, rfl, rfl⟩⟩
   receptive _ _ q := nomatch q
 
 def neg_sim : KayoPrelude.SimUp NegRefinesBase.Neg.sem NegRefinesBase.Base.sem :=
   KayoPrelude.SimUp.ofClosed negR
-    (fun q s1 h => ⟨((⟨⟨-s1.1.tapes.y⟩, ()⟩ : BaseCfg), q), rfl, rfl, h.symm⟩)
+    (fun _ s1 h => ⟨((⟨⟨-s1.1.tapes.y⟩, ()⟩ : BaseCfg), .idle), rfl, rfl, h.symm⟩)
     (by
-      rintro ⟨c1, rows1⟩ es s1' ⟨c2, rows2⟩ ⟨hx, hr⟩ ⟨row, rest, c', ev, v, h2, happ, rfl, rfl⟩
-      simp only at hx hr h2
-      subst hr h2
-      cases row with
-      | total =>
-        rw [neg_total] at happ
-        cases happ
-        refine ⟨(c2, rest), .single ⟨.total, rest, c2, none, c2.tapes.x, rfl, base_total c2, rfl, ?_⟩, hx, rfl⟩
-        simp only [hx, Int.zero_sub]
-      | bump =>
-        rw [neg_bump] at happ
-        cases happ
-        refine ⟨(_, rest), .single ⟨.bump, rest, _, none, (), rfl, base_bump c2, rfl, rfl⟩, ?_, rfl⟩
-        show c2.tapes.x + 1 = -(c1.tapes.y - 1)
-        omega)
+      rintro ⟨c1, m⟩ es s1' ⟨c2, m2⟩ ⟨hx, hm⟩ hs
+      simp only at hx hm
+      subst hm
+      rcases hs with ⟨row, hidle, rfl, rfl⟩ | ⟨row, c', ev, v, hcall, happ, rfl, rfl⟩
+      · exact ⟨(c2, .call row), .single (.inl ⟨row, hidle, rfl, rfl⟩), hx, rfl⟩
+      · simp only at hcall
+        subst hcall
+        cases row with
+        | total =>
+          rw [neg_total] at happ
+          cases happ
+          refine ⟨(c2, .idle), .single (.inr ⟨.total, c2, none, c2.tapes.x, rfl, base_total c2, rfl, ?_⟩), hx, rfl⟩
+          rw [hx, Int.zero_sub]
+        | bump =>
+          rw [neg_bump] at happ
+          cases happ
+          refine ⟨(_, .idle), .single (.inr ⟨.bump, _, none, (), rfl, base_bump c2, rfl, rfl⟩), ?_, rfl⟩
+          show c2.tapes.x + 1 = -(c1.tapes.y - 1)
+          omega)
     (by
-      rintro ⟨c1, rows1⟩ es k s1' ⟨c2, rows2⟩ ⟨hx, hr⟩ ht
-      simp only at hx hr
-      subst hr
+      rintro ⟨c1, m⟩ es k s1' ⟨c2, m2⟩ ⟨hx, hm⟩ ht
+      simp only at hx hm
+      subst hm
       cases ht with
       | ret h =>
-        rcases h with ⟨rfl, ⟨h1, rfl⟩ | ⟨row, rest, _, ⟨hp, _⟩ | ⟨msg, hp, _⟩⟩⟩
-        · exact ⟨_, .ofTerm (.ret ⟨rfl, .inl ⟨h1, rfl⟩⟩)⟩
-        · cases row <;> simp [neg_total, neg_bump] at hp
-        · cases row <;> simp [neg_total, neg_bump] at hp
+        rcases h with ⟨hidle, rfl, rfl⟩ | ⟨msg, rfl, rfl, row, hcall, hp⟩
+        · exact ⟨_, .ofTerm (.ret (.inl ⟨hidle, rfl, rfl⟩))⟩
+        · simp only at hcall
+          subst hcall
+          cases row <;> simp [neg_total, neg_bump] at hp
       | abort h => exact h.elim
       | call _ =>
         rename_i q
@@ -1341,7 +1834,7 @@ end Counter.Challenge
         edit(
             dir,
             "Counter/Proofs.lean",
-            "show c2.tapes.x + 1 = -(c1.tapes.y - 1)\n        omega",
+            "show c2.tapes.x + 1 = -(c1.tapes.y - 1)\n          omega",
             "sorry",
         );
         let holed = verify_refine_challenge(dir, true, None)
@@ -1355,11 +1848,7 @@ end Counter.Challenge
         let _lock = lake_lock();
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path();
-        let src = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../semantics/kayo-lang/corpus/15-abi-refinement-v2.kayo"),
-        )
-        .expect("corpus 15");
+        let src = super::super::super::v2::sem_tests::corpus15_without_chain();
         kayo_package(dir, &src, "Abi");
         build_v2_modules(
             dir,

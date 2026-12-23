@@ -437,17 +437,16 @@ pub fn iso_date(s: &str) -> bool {
 
 /// Z3 evidence that a branch of a [`BranchUniverse`] is unreachable.
 ///
-/// Only [`verify_dead_branch_with_z3`] constructs one outside this crate; [`classify_branches`]
-/// re-derives the query and rejects any proof whose digests or verdict do not match.
+/// Its fields are crate-private: outside this crate only [`verify_dead_branch_with_z3`] mints
+/// one, and no holder can edit it. [`classify_branches`] still re-derives the query, rejects
+/// any proof whose digests do not match, and re-solves the query, crediting the branch only
+/// when `z3` answers `unsat` again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DeadBranchProof {
-    branch: String,
-    /// BLAKE3 digest of the path-condition `check-sat` query.
-    pub query_digest: String,
-    /// Semantic digest of the sliced program the branch belongs to.
-    pub slice_digest: String,
-    /// Whether `z3` answered `unsat` to the query.
-    pub z3_unsat_verified: bool,
+    pub(crate) branch: String,
+    pub(crate) query_digest: String,
+    pub(crate) slice_digest: String,
+    pub(crate) z3_unsat_verified: bool,
 }
 
 impl DeadBranchProof {
@@ -455,6 +454,24 @@ impl DeadBranchProof {
     #[must_use]
     pub fn branch(&self) -> &str {
         &self.branch
+    }
+
+    /// BLAKE3 digest of the path-condition `check-sat` query.
+    #[must_use]
+    pub fn query_digest(&self) -> &str {
+        &self.query_digest
+    }
+
+    /// Semantic digest of the sliced program the branch belongs to.
+    #[must_use]
+    pub fn slice_digest(&self) -> &str {
+        &self.slice_digest
+    }
+
+    /// Whether `z3` answered `unsat` to the query when the proof was minted.
+    #[must_use]
+    pub const fn z3_unsat_verified(&self) -> bool {
+        self.z3_unsat_verified
     }
 
     #[cfg(test)]
@@ -551,10 +568,12 @@ fn dead_proof_matches(
     b: &BranchRecord,
     proof: &DeadBranchProof,
 ) -> bool {
-    proof.z3_unsat_verified
-        && proof.branch == b.id
-        && proof.slice_digest == universe.digest
-        && proof.query_digest == query_digest(DEAD_BRANCH_CONTEXT, &dead_branch_query(b))
+    if !(proof.z3_unsat_verified && proof.branch == b.id && proof.slice_digest == universe.digest) {
+        return false;
+    }
+    let query = dead_branch_query(b);
+    proof.query_digest == query_digest(DEAD_BRANCH_CONTEXT, &query)
+        && matches!(check_sat(&query), Ok(SatAnswer::Unsat))
 }
 
 /// Classification of one branch.

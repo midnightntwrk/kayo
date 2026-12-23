@@ -60,34 +60,152 @@ pub const BANNED_TOKENS: [&str; 9] = [
     "skipKernelTC",
 ];
 
-/// Tokens additionally rejected in prover-owned modules (`Pkg.Proofs`, `Pkg.Sidecar.*`): every
-/// construct that runs metaprograms or IO while a module builds (`#eval`, `run_cmd`,
-/// `initialize`, `elab`), registers global simp procedures or simp sets (`simproc`,
-/// `register_simp_attr`), or declares attribute syntax (`attr`, as in `macro … : attr`).
-pub const PROVER_BANNED_TOKENS: [&str; 23] = [
+/// Command keywords of the pinned toolchain rejected anywhere in a prover-owned module
+/// (`Pkg.Proofs`, `Pkg.Sidecar.*`), in addition to every `#`-command: everything that runs
+/// metaprograms or IO while a module builds, declares syntax, notations, elaborators,
+/// simprocs, options, attributes or other environment extensions, adds axioms or unchecked
+/// declarations, or changes checking limits. Matched against the whole token and against its
+/// last `.` component.
+pub const PROVER_BANNED_TOKENS: [&str; 70] = [
     "reduceBool",
     "reduceNat",
     "unsafe",
-    "simproc",
-    "simproc_decl",
-    "dsimproc",
-    "dsimproc_decl",
-    "builtin_simproc",
-    "builtin_simproc_decl",
-    "builtin_dsimproc",
-    "register_simp_attr",
+    "partial",
+    "meta",
+    "axiom",
+    "opaque",
+    "implemented_by",
+    "extern",
     "attr",
-    "elab",
-    "elab_rules",
     "run_cmd",
     "run_tac",
     "run_elab",
     "run_meta",
+    "by_elab",
     "initialize",
     "builtin_initialize",
-    "#eval",
-    "#guard",
-    "#exec",
+    "elab",
+    "elab_rules",
+    "elab_stx_quot",
+    "macro",
+    "macro_rules",
+    "syntax",
+    "declare_syntax_cat",
+    "notation",
+    "infix",
+    "infixl",
+    "infixr",
+    "prefix",
+    "postfix",
+    "binder_predicate",
+    "simproc",
+    "simproc_decl",
+    "simproc_pattern",
+    "dsimproc",
+    "dsimproc_decl",
+    "builtin_simproc",
+    "builtin_simproc_decl",
+    "builtin_simproc_pattern",
+    "builtin_dsimproc",
+    "builtin_dsimproc_decl",
+    "cbv_simproc",
+    "cbv_simproc_decl",
+    "cbv_simproc_pattern",
+    "builtin_cbv_simproc",
+    "builtin_cbv_simproc_decl",
+    "builtin_cbv_simproc_pattern",
+    "sevalproc",
+    "builtin_sevalproc",
+    "grind_propagator",
+    "builtin_grind_propagator",
+    "register_simp_attr",
+    "register_label_attr",
+    "register_option",
+    "register_builtin_option",
+    "register_error_explanation",
+    "register_linter_set",
+    "register_tactic_tag",
+    "register_sym_simp",
+    "register_sym_dsimp",
+    "declare_config_elab",
+    "declare_command_config_elab",
+    "declare_config_elab_legacy",
+    "declare_command_config_elab_legacy",
+    "init_quot",
+    "unlock_limits",
+    "seal",
+    "unseal",
+    "test_extern",
+    "add_decl_doc",
+];
+
+/// Commands a line of a prover-owned module may start with (after attributes and the
+/// modifiers of [`PROVER_MODIFIERS`]); a continuation line must be indented.
+pub const PROVER_COMMANDS: [&str; 22] = [
+    "module",
+    "import",
+    "namespace",
+    "end",
+    "open",
+    "section",
+    "variable",
+    "universe",
+    "set_option",
+    "theorem",
+    "lemma",
+    "def",
+    "abbrev",
+    "structure",
+    "inductive",
+    "example",
+    "instance",
+    "attribute",
+    "deriving",
+    "termination_by",
+    "decreasing_by",
+    "where",
+];
+
+/// Declaration modifiers allowed before a command of a prover-owned module.
+pub const PROVER_MODIFIERS: [&str; 7] = [
+    "public",
+    "private",
+    "protected",
+    "noncomputable",
+    "nonrec",
+    "scoped",
+    "local",
+];
+
+/// Attributes allowed in a prover-owned module; `simp`, `grind` and `ext` (and erasing any
+/// attribute with `-`) only `scoped` or `local`.
+pub const PROVER_ATTRIBUTES: [&str; 10] = [
+    "expose",
+    "reducible",
+    "semireducible",
+    "irreducible",
+    "inline",
+    "noinline",
+    "instance",
+    "simp",
+    "grind",
+    "ext",
+];
+
+/// Options a prover-owned module may set (an entry ending in `.` allows every option below it).
+pub const PROVER_OPTIONS: [&str; 12] = [
+    "autoImplicit",
+    "relaxedAutoImplicit",
+    "maxHeartbeats",
+    "maxRecDepth",
+    "synthInstance.maxHeartbeats",
+    "synthInstance.maxSize",
+    "diagnostics",
+    "diagnostics.threshold",
+    "simprocs",
+    "pp.",
+    "linter.",
+    "trace.",
 ];
 
 fn error(detail: impl Into<String>) -> LangError {
@@ -338,6 +456,16 @@ impl V2Package {
         if let Some(l) = r.allow_undef.iter().find(|l| !r.undef_codes.contains_key(*l)) {
             return Err(error(format!(
                 "refinement `{}` allows undef label `{l}` without a code",
+                r.name
+            )));
+        }
+        if let Some((l, _)) = r
+            .undef_codes
+            .iter()
+            .find(|(_, c)| **c == sem::UNINTERNED_CODE)
+        {
+            return Err(error(format!(
+                "refinement `{}` gives undef label `{l}` the reserved uninterned code",
                 r.name
             )));
         }
@@ -735,10 +863,127 @@ pub fn lint_v2_source(path: &str, src: &str) -> Vec<String> {
     lint_with(path, src, &[])
 }
 
-/// [`lint_v2_source`] plus [`PROVER_BANNED_TOKENS`], for prover-owned modules.
+/// [`lint_v2_source`] plus the allow-list policy of prover-owned modules: every line that is not
+/// indented starts with a command of [`PROVER_COMMANDS`] (after attributes and
+/// [`PROVER_MODIFIERS`]); no `#`-command and no token of [`PROVER_BANNED_TOKENS`] occurs anywhere;
+/// every attribute is one of [`PROVER_ATTRIBUTES`] (`simp`, `grind`, `ext` and erasures only
+/// `scoped` or `local`); and every `set_option` sets one of [`PROVER_OPTIONS`].
 #[must_use]
 pub fn lint_v2_prover_source(path: &str, src: &str) -> Vec<String> {
-    lint_with(path, src, &PROVER_BANNED_TOKENS)
+    let mut out = lint_with(path, src, &PROVER_BANNED_TOKENS);
+    let code = super::audit::lean_code(src, false);
+    let scanned = super::audit::lean_code(src, true);
+    for tok in tokens(&scanned) {
+        if tok.starts_with('#') && tok[1..].starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            out.push(format!("{path}: banned `{tok}`"));
+        }
+    }
+    out.extend(prover_command_violations(path, src, &code));
+    for (_, attr, _) in attribute_blocks(&code) {
+        for item in split_top_level(attr) {
+            if let Some(why) = prover_attribute_violation(item) {
+                let shown = item.split_whitespace().collect::<Vec<_>>().join(" ");
+                out.push(format!("{path}: attribute `{shown}` {why}"));
+            }
+        }
+    }
+    let toks: Vec<&str> = tokens(&code).collect();
+    for pair in toks.windows(2) {
+        if pair[0] == "set_option" && !prover_option_allowed(pair[1]) {
+            out.push(format!("{path}: `set_option {}` is not allowed", pair[1]));
+        }
+    }
+    if toks.last() == Some(&"set_option") {
+        out.push(format!("{path}: dangling `set_option`"));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn ident_prefix(text: &str) -> &str {
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '\'' | '!' | '?')))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+/// Lines of `src` that are not indented and whose code (`code`, the same lines with comments and
+/// literals blanked) does not start with an allowed command. A line that starts with a comment
+/// is not indented.
+fn prover_command_violations(path: &str, src: &str, code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for (line, src_line) in code.split_inclusive('\n').zip(src.split_inclusive('\n')) {
+        let start = offset;
+        offset += line.len();
+        if line.trim().is_empty() || src_line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let mut rest = &code[start..];
+        loop {
+            rest = rest.trim_start();
+            if let Some(after) = rest.strip_prefix("@[") {
+                rest = bracket_body(after).1;
+                continue;
+            }
+            let word = ident_prefix(rest);
+            if PROVER_MODIFIERS.contains(&word) {
+                rest = &rest[word.len()..];
+                continue;
+            }
+            break;
+        }
+        let word = ident_prefix(rest);
+        if !PROVER_COMMANDS.contains(&word) {
+            let shown: String = line.trim_end().chars().take(60).collect();
+            out.push(format!(
+                "{path}: top-level `{shown}` does not start with an allowed command (indent continuation lines)"
+            ));
+        }
+    }
+    out
+}
+
+/// Why the attribute `item` (one comma-separated entry of `@[…]` or `attribute […]`) is not
+/// allowed in a prover-owned module.
+fn prover_attribute_violation(item: &str) -> Option<&'static str> {
+    let mut words = item.split_whitespace().peekable();
+    let mut restricted = false;
+    while let Some(w) = words.peek() {
+        if matches!(*w, "scoped" | "local") {
+            restricted = true;
+            words.next();
+        } else {
+            break;
+        }
+    }
+    let Some(first) = words.next() else {
+        return Some("is empty");
+    };
+    let (erase, name) = match first.strip_prefix('-') {
+        Some(name) => (true, ident_prefix(name)),
+        None => (false, ident_prefix(first)),
+    };
+    if !PROVER_ATTRIBUTES.contains(&name) {
+        return Some("is not allowed in prover files");
+    }
+    if (erase || matches!(name, "simp" | "grind" | "ext")) && !restricted {
+        return Some("must be `scoped` or `local` in prover files");
+    }
+    None
+}
+
+fn prover_option_allowed(option: &str) -> bool {
+    PROVER_OPTIONS.iter().any(|allowed| {
+        allowed
+            .strip_suffix('.')
+            .map_or(option == *allowed, |ns| {
+                option
+                    .strip_prefix(ns)
+                    .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1)
+            })
+    })
 }
 
 fn lint_with(path: &str, src: &str, extra: &[&str]) -> Vec<String> {
@@ -1105,39 +1350,99 @@ fn gen_source(pkg: &V2Package) -> String {
 }
 
 fn lakefile(pkg: &V2Package, opts: &V2Options) -> Result<String, LangError> {
-    let path = |p: &Path| -> Result<String, LangError> {
-        let abs = p.canonicalize().map_err(|e| backend_error(&e))?;
-        abs.to_str()
-            .map(super::expr::lean_str_lit)
-            .ok_or_else(|| error("non-UTF8 package path"))
-    };
+    v2_lakefile(&pkg.name, &opts.prelude_dir, opts.plausible_dir.as_deref(), true)
+}
+
+/// Lake package name of the v2 package `pkg`.
+pub(crate) fn v2_lake_package(pkg: &str) -> String {
+    format!("kayo-v2-{}", pkg.to_ascii_lowercase())
+}
+
+fn canonical_utf8(p: &Path) -> Result<String, LangError> {
+    let abs = p.canonicalize().map_err(|e| backend_error(&e))?;
+    abs.to_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| error("non-UTF8 package path"))
+}
+
+/// `lakefile.lean` of the v2 package `pkg` requiring the prelude in `prelude` and, when given,
+/// `KayoPlausible` in `plausible` (whose `Pkg.Gen` root is listed when `with_gen`). The
+/// verification harness writes this file itself and never reads one from the package.
+///
+/// # Errors
+/// Returns an error for missing or non-UTF8 dependency paths.
+pub(crate) fn v2_lakefile(
+    pkg: &str,
+    prelude: &Path,
+    plausible: Option<&Path>,
+    with_gen: bool,
+) -> Result<String, LangError> {
+    let path = |p: &Path| canonical_utf8(p).map(|s| super::expr::lean_str_lit(&s));
     let mut out = format!(
-        "import Lake\nopen Lake DSL\n\npackage «kayo-v2-{}» where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n\nrequire «kayo-prelude» from {}\n",
-        pkg.name.to_ascii_lowercase(),
-        path(&opts.prelude_dir)?
+        "import Lake\nopen Lake DSL\n\npackage «{}» where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n\nrequire «kayo-prelude» from {}\n",
+        v2_lake_package(pkg),
+        path(prelude)?
     );
     let mut roots = vec!["Spec", "Impl", "Challenge", "Proofs"];
-    if let Some(dir) = &opts.plausible_dir {
+    if let Some(dir) = plausible {
         let _ = writeln!(out, "require «kayo-plausible» from {}", path(dir)?);
-        roots.push("Gen");
+        if with_gen {
+            roots.push("Gen");
+        }
     }
-    let roots: Vec<String> = roots.iter().map(|r| format!("`{}.{r}", pkg.name)).collect();
+    let roots: Vec<String> = roots.iter().map(|r| format!("`{pkg}.{r}")).collect();
     let globs = roots
         .iter()
         .map(|r| format!(".one {r}"))
-        .chain(std::iter::once(format!(
-            ".andSubmodules `{}.Sidecar",
-            pkg.name
-        )))
+        .chain(std::iter::once(format!(".andSubmodules `{pkg}.Sidecar")))
         .collect::<Vec<_>>()
         .join(", ");
     let _ = write!(
         out,
-        "\n@[default_target] lean_lib {} where\n  roots := #[{}]\n  globs := #[{globs}]\n",
-        pkg.name,
+        "\n@[default_target] lean_lib {pkg} where\n  roots := #[{}]\n  globs := #[{globs}]\n",
         roots.join(", ")
     );
     Ok(out)
+}
+
+/// `lake-manifest.json` that resolves the requirements of [`v2_lakefile`] to exactly `prelude`
+/// and `plausible`, in the layout Lake records for path dependencies.
+///
+/// # Errors
+/// Returns an error for missing or non-UTF8 dependency paths.
+pub(crate) fn v2_lake_manifest(
+    pkg: &str,
+    prelude: &Path,
+    plausible: Option<&Path>,
+) -> Result<String, LangError> {
+    let entry = |name: &str, dir: &Path| -> Result<serde_json::Value, LangError> {
+        Ok(serde_json::json!({
+            "type": "path",
+            "scope": "",
+            "name": format!("«{name}»"),
+            "manifestFile": "lake-manifest.json",
+            "inherited": false,
+            "dir": canonical_utf8(dir)?,
+            "copy": false,
+            "configFile": "lakefile.toml",
+        }))
+    };
+    let mut packages = Vec::new();
+    if let Some(dir) = plausible {
+        packages.push(entry("kayo-plausible", dir)?);
+    }
+    packages.push(entry("kayo-prelude", prelude)?);
+    let manifest = serde_json::json!({
+        "version": "1.3.0",
+        "packagesDir": ".lake/packages",
+        "packages": packages,
+        "name": format!("«{}»", v2_lake_package(pkg)),
+        "lakeDir": ".lake",
+        "fixedToolchain": false,
+    });
+    serde_json::to_string_pretty(&manifest)
+        .map(|s| s + "\n")
+        .map_err(|e| backend_error(&e))
 }
 
 /// Comparator configuration of the frozen package.
@@ -2356,6 +2661,11 @@ refinement NegRefinesBase : Neg => Base {
         let spec = file("Counter/Spec.lean");
         assert!(spec.contains("inductive NegRefinesBase.Row where\n  | total\n  | bump\n"));
         assert!(spec.contains("def NegRefinesBase.Base.sem : KayoPrelude.Sem KayoPrelude.Iface.empty NegRefinesBase.F NegRefinesBase.Ev where"));
+        assert!(spec.contains("def NegRefinesBase.F : KayoPrelude.Iface := ⟨Unit, fun _ => Unit⟩"));
+        assert!(spec.contains("inductive NegRefinesBase.Mode where\n  | idle\n  | call (row : NegRefinesBase.Row)\n\n"));
+        assert!(spec.contains("  St := BaseCfg × NegRefinesBase.Mode\n  init _ s := s.2 = .idle\n"));
+        assert!(spec.contains("  | .bump => kayoInput (Base_v2rule_bump_0 __KayoHooks.empty c)\n"));
+        assert!(!spec.contains("NegRefinesBase.Base.auto"), "no automatic rules, no resume");
         assert!(!spec.contains("Neg_v2rule"), "hidden impl rules leaked into Spec");
         let imp = file("Counter/Impl.lean");
         assert!(imp.contains("\npublic section\nnamespace Counter\n"));
@@ -2380,9 +2690,23 @@ refinement NegRefinesBase : Neg => Base {
         );
     }
 
+    /// Corpus 15 without `Chain`, whose refinement-bound parameters relate closed machines.
+    pub(crate) fn corpus15_without_chain() -> String {
+        let src = std::fs::read_to_string(corpus("15-abi-refinement-v2.kayo")).expect("corpus 15");
+        let start = src.find("refinement Chain<").expect("Chain refinement");
+        let end = start + src[start..].find("}\n").expect("Chain end") + 2;
+        format!("{}{}", &src[..start], &src[end..])
+    }
+
     #[test]
     fn from_core_lowers_the_v2_refinement_corpus() {
-        let src = std::fs::read_to_string(corpus("15-abi-refinement-v2.kayo")).expect("corpus 15");
+        let full = std::fs::read_to_string(corpus("15-abi-refinement-v2.kayo")).expect("corpus 15");
+        let core = crate::lang::elaborate_spec(&full).expect("corpus 15 elaborates");
+        let chain = V2Package::from_core(&core, "Abi")
+            .expect_err("Chain binds hypotheses between closed machines")
+            .to_string();
+        assert!(chain.contains("bounds `R1` over closed machines"), "{chain}");
+        let src = corpus15_without_chain();
         let core = crate::lang::elaborate_spec(&src).expect("corpus 15 elaborates");
         let pkg = V2Package::from_core(&core, "Abi").expect("from_core on corpus 15");
         emit_v2_package(&pkg, &opts(false)).expect("emit corpus 15");
@@ -2399,18 +2723,31 @@ refinement NegRefinesBase : Neg => Base {
             stmts["AnyRefinesBase"],
             "(S : KayoPrelude.Sem KayoPrelude.Iface.empty Abi.AnyRefinesBase.F Abi.AnyRefinesBase.Ev) : KayoPrelude.Refines S Abi.AnyRefinesBase.BaseVm.sem"
         );
-        assert_eq!(
-            stmts["Chain"],
-            "(R1 : KayoPrelude.Refines Abi.Chain.BatchedVm__4.sem Abi.Chain.FastVm.sem) (R2 : KayoPrelude.Refines Abi.Chain.FastVm.sem Abi.Chain.BaseVm.sem) : KayoPrelude.Refines Abi.Chain.BatchedVm__4.sem Abi.Chain.BaseVm.sem"
-        );
+        assert!(!stmts.contains_key("Chain"));
         assert_eq!(
             stmts["WideLanes"],
             ": KayoPrelude.Refines Abi.WideLanes.LaneBuf__8.sem Abi.WideLanes.LaneBuf__4.sem"
         );
-        let spec = pkg.spec.iter().map(|d| d.source.as_str()).collect::<String>();
+        let spec = pkg
+            .spec
+            .iter()
+            .map(|d| d.source.as_str())
+            .chain(pkg.sems.iter().map(|s| s.source.as_str()))
+            .collect::<String>();
         assert!(spec.contains("inductive FastRefinesBase.Row where\n  | total\n  | run_inc\n"));
-        assert!(spec.contains("inductive BatchedRefinesBase.Row where\n  | total\n"));
-        assert!(!spec.contains("| run_legacy"), "unobserved spec-only rule became a row");
+        assert!(
+            spec.contains("inductive BatchedRefinesBase.Row where\n  | total\n  | run_inc\n"),
+            "an unobserved abi row must stay callable"
+        );
+        assert!(spec.contains("  | .run_inc, _ => .done (.run_inc)\n"));
+        assert!(spec.contains("  | .total, v => .answer (.total) v\n"));
+        assert!(!spec.contains("| run_legacy"), "spec-only rule outside the abi became a row");
+        assert!(
+            spec.contains("  | .run_inc => .refused \"unknown-input-rule\"\n"),
+            "an automatic rule is not callable by name"
+        );
+        assert!(spec.contains("def FastRefinesBase.BaseVm.auto (c : BaseVmCfg) : KayoRule (BaseVmCfg × Option (Unit)) :=\n  kayoDispatch (kayoAuto (BaseVm_v2rule_run_legacy_0 __KayoHooks.empty c)) (fun _ => kayoAuto (BaseVm_v2rule_run_inc_1 __KayoHooks.empty c))\n"));
+        assert!(spec.contains("inductive FastRefinesBase.Mode where\n  | idle\n  | call (row : FastRefinesBase.Row)\n  | resume\n"));
 
         let project = crate::lang::elaborate_project_or_path(&corpus(
             "projects/public-refines/public-refines.kayo",
@@ -2453,6 +2790,195 @@ refinement NegRefinesBase : Neg => Base {
             ..V2Refinement::default()
         };
         assert!(V2Package::undef_codes(&overflow).is_err());
+    }
+
+    fn spec_of(src: &str) -> Result<String, LangError> {
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        let pkg = V2Package::from_core(&core, "P")?;
+        Ok(pkg
+            .spec
+            .iter()
+            .chain(&pkg.impl_subject)
+            .map(|d| d.source.as_str())
+            .chain(pkg.sems.iter().map(|s| s.source.as_str()))
+            .collect())
+    }
+
+    const AUTO_KAYO: &str = r"
+pub machine S {
+    tapes {
+        a: U64,
+        b: U64,
+    }
+
+    rule inc() {
+        a: n => n + 1,
+    }
+
+    rule get() -> U64 {
+        b: v,
+    } where {
+        v
+    }
+}
+
+machine I {
+    tapes {
+        a: U64,
+        b: U64,
+    }
+
+    rule skim {
+        b: v => 0,
+    }
+
+    rule inc() {
+        a: n => n + 1,
+    }
+
+    rule get() -> U64 {
+        b: v,
+    } where {
+        v
+    }
+}
+
+refinement IRefinesS : I => S {
+}
+";
+
+    #[test]
+    fn automatic_rules_run_only_on_resume_and_rows_run_the_first_input_rule() {
+        let spec = spec_of(AUTO_KAYO).expect("lowers");
+        assert!(spec.contains("inductive IRefinesS.Row where\n  | inc\n  | get\n"));
+        assert!(!spec.contains("| skim"), "an automatic rule became a callable row");
+        assert!(spec.contains("  | .inc => kayoInput (I_v2rule_inc_1 __KayoHooks.empty c)\n"));
+        assert!(spec.contains("def IRefinesS.I.auto (c : ICfg) : KayoRule (ICfg × Option (Unit)) :=\n  kayoAuto (I_v2rule_skim_0 __KayoHooks.empty c)\n"));
+        assert!(spec.contains("def IRefinesS.S.auto (c : SCfg) : KayoRule (SCfg × Option (Unit)) :=\n  .propNone\n"));
+        assert!(spec.contains("(s.2 = .idle ∧ s' = (s.1, .resume) ∧ es = [IRefinesS.Ev.resume])"));
+        assert!(spec.contains("s.2 = .resume ∧ IRefinesS.I.auto s.1 = .ok (c', ev) ∧ s' = (c', .resume)"));
+        assert!(spec.contains("(s.2 = .resume ∧ IRefinesS.I.auto s.1 = .propNone ∧ s' = (s.1, .idle) ∧ es = [])"));
+        assert!(spec.contains("(s.2 = .resume ∧ IRefinesS.I.auto s.1 = .refused msg)"));
+    }
+
+    #[test]
+    fn init_pins_the_first_typestate() {
+        let src = "
+pub machine Door {
+    tapes {
+        x: Int,
+    }
+
+    states {
+        Locked,
+        Unlocked,
+    }
+
+    rule open(): Locked -> Unlocked {
+        x: n => n + 1,
+    }
+
+    rule close(): Unlocked -> Locked {
+        x: n => n,
+    }
+}
+
+machine Plain {
+    tapes {
+        x: Int,
+    }
+
+    rule open() {
+        x: n => n + 1,
+    }
+
+    rule close() {
+        x: n => n,
+    }
+}
+
+refinement PlainRefinesDoor : Plain => Door {
+}
+";
+        let spec = spec_of(src).expect("lowers");
+        assert!(spec.contains("  St := DoorCfg × PlainRefinesDoor.Mode\n  init _ s := s.2 = .idle ∧ s.1.state = .Locked\n"));
+        assert!(spec.contains("  St := PlainCfg × PlainRefinesDoor.Mode\n  init _ s := s.2 = .idle\n"));
+    }
+
+    #[test]
+    fn machines_reaching_hooks_through_functions_are_rejected() {
+        let src = COUNTER_KAYO
+            .replace(
+                "pub abi CounterAbi {",
+                "effect Auth {\n    fn ok(x: Int) -> Bool;\n}\n\nfn authorized(x: Int) -> Bool {\n    Auth::ok(x)\n}\n\npub abi CounterAbi {",
+            )
+            .replace("        y: n => n - 1\n", "        y: n => if (authorized(n)) { n - 1 } else { 0 }\n");
+        let err = spec_of(&src).expect_err("hook reached through `authorized`").to_string();
+        assert!(err.contains("machine `Neg`") && err.contains("authorized"), "{err}");
+    }
+
+    #[test]
+    fn unobserved_rows_stay_callable_and_only_hide_their_answer() {
+        let src = COUNTER_KAYO.replace(
+            "refinement NegRefinesBase : Neg => Base {\n}",
+            "refinement NegRefinesBase : Neg => Base {\n    observes = { bump };\n}",
+        );
+        let spec = spec_of(&src).expect("lowers");
+        assert!(spec.contains("inductive NegRefinesBase.Row where\n  | total\n  | bump\n"));
+        assert!(spec.contains("  | .total, _ => .done (.total)\n  | .bump, v => .answer (.bump) v\n"));
+        assert!(spec.contains("  | .total => kayoInput (Neg_v2rule_total_1 __KayoHooks.empty c)\n"));
+    }
+
+    #[test]
+    fn refinement_bounds_must_involve_a_generic_side_and_differ_from_the_goal() {
+        let closed = format!(
+            "{COUNTER_KAYO}\nrefinement Cheat<H: Neg => Base> : Neg => Base {{\n}}\n"
+        );
+        let err = spec_of(&closed).expect_err("closed bound").to_string();
+        assert!(err.contains("bounds `H` over closed machines"), "{err}");
+        let goal = format!(
+            "{COUNTER_KAYO}\nrefinement Cheat<S: CounterAbi, H: S => Base> : S => Base {{\n}}\n"
+        );
+        let err = spec_of(&goal).expect_err("bound equal to the goal").to_string();
+        assert!(err.contains("bounds `H` by its own goal"), "{err}");
+        let ok = format!(
+            "{COUNTER_KAYO}\nrefinement Via<S: CounterAbi, H: S => Neg> : S => Base {{\n}}\n"
+        );
+        spec_of(&ok).expect("a bound over a generic side is a hypothesis of the goal");
+    }
+
+    #[test]
+    fn refusals_are_interned_per_refinement_and_stay_observable() {
+        let src = COUNTER_KAYO.replace("        0 - n\n", "        100 / n\n");
+        let spec = spec_of(&src).expect("lowers");
+        assert!(spec.contains("  | \"stuck\" => .stuck\n"));
+        assert!(spec.contains("  | \"div-by-zero\" => .fail 2\n  | \"fail:div-by-zero\" => .fail 2\n"));
+        assert!(spec.contains("  | \"input-rule-not-enabled\" => .fail 64\n"));
+        assert!(spec.contains("  | \"unknown-input-rule\" => .fail 65\n"));
+        assert!(spec.contains(
+            "  | _ => if msg.startsWith \"undef:\" then .undef 65535 else .fail 65535\n"
+        ));
+        assert!(spec.contains("∃ msg, es = [NegRefinesBase.Ev.refused msg] ∧ o = NegRefinesBase.outcome msg"));
+        assert!(!spec.contains("| _ => .fail 0"), "refusals collapse to one code");
+
+        let labels: Vec<String> = (0..usize::from(sem::UNINTERNED_CODE - FIRST_DYNAMIC_UNDEF))
+            .map(|i| format!("l{i}"))
+            .collect();
+        let codes = sem::intern_undef(labels.iter().map(String::as_str)).expect("fits");
+        assert_eq!(codes.values().max(), Some(&(sem::UNINTERNED_CODE - 1)));
+        let more: Vec<String> = labels.iter().cloned().chain(["zz".to_owned()]).collect();
+        assert!(sem::intern_undef(more.iter().map(String::as_str)).is_err());
+        let fails = sem::intern_fail(["fail:custom", "custom", "stuck", "undef:x", "div-by-zero"])
+            .expect("fits");
+        assert_eq!(fails["custom"], 64);
+        assert_eq!(fails["div-by-zero"], 2);
+        assert!(!fails.contains_key("stuck") && !fails.contains_key("undef:x"));
+        let reserved = V2Refinement {
+            name: "r".to_owned(),
+            undef_codes: BTreeMap::from([("x".to_owned(), sem::UNINTERNED_CODE)]),
+            ..V2Refinement::default()
+        };
+        assert!(V2Package::undef_codes(&reserved).is_err());
     }
 
     #[test]

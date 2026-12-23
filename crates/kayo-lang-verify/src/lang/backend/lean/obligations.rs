@@ -10,7 +10,7 @@ use crate::lang::cache::{
     store_outcome_record,
 };
 use crate::lang::core_ir::{LawBody, LawDecl, TypeExpr};
-use crate::lang::prove::{LawProofStatus, ProveReport};
+use crate::lang::prove::{LawProofStatus, ProveReport, assumed_premises, z3_program};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -416,14 +416,53 @@ pub fn statement(_core: &CoreProgram, law: &LawDecl) -> String {
     format!("def {name}_stmt : Prop := KayoSpec.law_{name}")
 }
 
-fn statements(core: &CoreProgram, report: &ProveReport) -> String {
+/// Top-level laws of `core` that `report` leaves [`LawProofStatus::Unknown`], in declaration
+/// order: the laws `check-obligations` samples.
+///
+/// The verdicts of `report` are matched by name against the SMT laws of
+/// [`z3_program`]`(core)` that Z3 discharges (every assumed `premise` excluded, `law_group`
+/// members and `abi` laws hoisted), never by position. Hoisted laws have no Lean statement and
+/// are never sampled.
+///
+/// # Errors
+/// Returns an error when the names of `report` are not exactly those obligations, once each.
+pub fn pending_laws<'a>(
+    core: &'a CoreProgram,
+    report: &ProveReport,
+) -> Result<Vec<&'a LawDecl>, LangError> {
+    let program = z3_program(core)?;
+    let assumed = assumed_premises(&program);
+    let mut expected: Vec<&str> = program
+        .smt
+        .laws
+        .iter()
+        .map(|l| l.name.as_str())
+        .filter(|name| !assumed.contains(*name))
+        .collect();
+    let mut reported: Vec<&str> = report.laws.iter().map(|l| l.name.as_str()).collect();
+    expected.sort_unstable();
+    reported.sort_unstable();
+    if expected != reported || reported.windows(2).any(|w| w[0] == w[1]) {
+        return Err(backend_error(&"proof report does not match specification"));
+    }
+    let unknown: BTreeSet<&str> = report
+        .laws
+        .iter()
+        .filter(|l| l.status == LawProofStatus::Unknown)
+        .map(|l| l.name.as_str())
+        .collect();
+    Ok(core
+        .laws
+        .iter()
+        .filter(|l| !l.is_premise && unknown.contains(l.name.as_str()))
+        .collect())
+}
+
+fn statements(core: &CoreProgram, pending: &[&LawDecl]) -> String {
     let mut out = String::new();
     let mut needed = BTreeSet::new();
     let mut checks = vec![];
-    for (law, entry) in core.laws.iter().zip(&report.laws) {
-        if entry.status != LawProofStatus::Unknown {
-            continue;
-        }
+    for law in pending {
         let n = &law.name;
         let label = lean_str_lit(&law.name);
         let stmt = statement(core, law);
@@ -511,15 +550,7 @@ fn build_package(
         .canonicalize()
         .map_err(|e| backend_error(&e))?;
     let path = lean_str_lit(&plausible.to_string_lossy());
-    if core.smt.laws.len() != report.laws.len()
-        || core
-            .laws
-            .iter()
-            .zip(&report.laws)
-            .any(|(l, r)| l.name != r.name)
-    {
-        return Err(backend_error(&"proof report does not match specification"));
-    }
+    let pending = pending_laws(core, report)?;
     // Proved and refuted laws may still be executable dependencies of pending checks.
     let world = core.with_tests(Vec::new())?;
     let mut package = LeanBackend::emit_modular(&world, &prelude)?;
@@ -538,7 +569,7 @@ require «kayo-plausible» from {path}
     }
     package.files.push(EmittedFile {
         path: "Obligations.lean".into(),
-        contents: statements(core, report),
+        contents: statements(core, &pending),
     });
     package.files.push(EmittedFile {
         path: "CheckObligations.lean".into(),
@@ -658,11 +689,8 @@ pub fn run_cached(
     report: &ProveReport,
     cache: Option<&dyn ArtifactCache>,
 ) -> Result<BTreeMap<String, Check>, LangError> {
-    let expected: Vec<&str> = report
-        .laws
-        .iter()
-        .take(core.laws.len())
-        .filter(|law| law.status == LawProofStatus::Unknown)
+    let expected: Vec<&str> = pending_laws(core, report)?
+        .into_iter()
         .map(|law| law.name.as_str())
         .collect();
     let (package, prelude, plausible) = build_package(core, report)?;
@@ -763,6 +791,70 @@ fn run_package(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report_of(entries: &[(&str, LawProofStatus)]) -> ProveReport {
+        ProveReport {
+            total: entries.len(),
+            proved: 0,
+            refuted: 0,
+            unknown: 0,
+            tool_errors: 0,
+            cache_hits: 0,
+            laws: entries
+                .iter()
+                .map(|(name, status)| crate::lang::prove::LawProofEntry {
+                    name: (*name).to_owned(),
+                    status: status.clone(),
+                    detail: None,
+                })
+                .collect(),
+            overlaps: Vec::new(),
+            bounds_safe: 0,
+            bounds_warnings: Vec::new(),
+            unsupported_bounds: Vec::new(),
+            non_vacuous: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn pending_laws_match_verdicts_by_name_past_a_top_level_premise() {
+        let core = crate::lang::elaborate_spec(
+            "premise top: forall a: U8. a + 1 == a;
+law first: forall a: U8. a == a;
+law second: forall a: U8. a + 0 == a;",
+        )
+        .expect("fixture");
+        let names = |laws: Vec<&LawDecl>| laws.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        let report = report_of(&[
+            ("second", LawProofStatus::Unknown),
+            ("first", LawProofStatus::Proved),
+        ]);
+        assert_eq!(names(pending_laws(&core, &report).expect("matched")), ["second"]);
+        let report = report_of(&[
+            ("first", LawProofStatus::Unknown),
+            ("second", LawProofStatus::Proved),
+        ]);
+        assert_eq!(names(pending_laws(&core, &report).expect("matched")), ["first"]);
+        for bad in [
+            report_of(&[("first", LawProofStatus::Unknown)]),
+            report_of(&[
+                ("top", LawProofStatus::Unknown),
+                ("first", LawProofStatus::Proved),
+                ("second", LawProofStatus::Proved),
+            ]),
+            report_of(&[
+                ("first", LawProofStatus::Unknown),
+                ("first", LawProofStatus::Unknown),
+            ]),
+        ] {
+            let err = pending_laws(&core, &bad).expect_err("mismatched report").to_string();
+            assert!(err.contains("does not match"), "{err}");
+        }
+        if crate::lang::prove::z3_available() {
+            let live = crate::lang::prove::prove_core_laws_with_z3(&core).expect("z3");
+            assert!(pending_laws(&core, &live).expect("live report").is_empty());
+        }
+    }
 
     #[test]
     fn corrupt_obligations_cache_reports_decode_failure_and_recovers() {

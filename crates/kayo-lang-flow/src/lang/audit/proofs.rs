@@ -59,13 +59,18 @@ pub(super) fn collect_core_proofs(
         };
         summary.checked_specs.insert(id.into());
         fold_prove_report(id, &rep, summary);
-        let expected_unknown: Vec<&str> = rep
-            .laws
-            .iter()
-            .take(core.laws.len())
-            .filter(|law| law.status == LawProofStatus::Unknown)
-            .map(|law| law.name.as_str())
-            .collect();
+        let expected_unknown: Vec<&str> = match obligations::pending_laws(core, &rep) {
+            Ok(laws) => laws.into_iter().map(|law| law.name.as_str()).collect(),
+            Err(err) => {
+                summary.lean_checks.insert(
+                    format!("{id}::<obligations>"),
+                    crate::lang::backend::lean::obligations::Check::Error {
+                        message: err.to_string(),
+                    },
+                );
+                Vec::new()
+            }
+        };
         if !expected_unknown.is_empty() {
             let timer = crate::lang::Profile::start("proof.obligations");
             let checks = obligations::run_cached(core, &rep, cache);
@@ -453,6 +458,7 @@ mod tests {
             bounds_safe: 0,
             bounds_warnings: Vec::new(),
             unsupported_bounds: Vec::new(),
+            non_vacuous: std::collections::BTreeMap::new(),
         };
         let mut summary = ProofAuditSummary::default();
         fold_prove_report("spec", &report, &mut summary);

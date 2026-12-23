@@ -9,17 +9,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::smt::{Encoder, SatAnswer, check_sat_values};
 use super::{BlameTarget, CtCanary, CtClaim, GateFailure, ct_fail};
-use crate::lang::ast::BinOp;
+use crate::lang::ast::{BinOp, UnOp};
 use crate::lang::builtin::BuiltinOp;
 use crate::lang::core_eval::eval_fn_with_coverage;
 use crate::lang::core_ir::{
     BinaryMode, BitField, CalleeTarget, CoreProgram, CoreTy, Expr, FieldPat, IntWidth, Pat,
-    QualTarget, TypeExpr, WhereClause, for_each_child,
+    QualTarget, StatePat, TypeExpr, VariantKind, WhereClause, for_each_child,
 };
 use crate::lang::val::{EvalOutcome, Val};
 
 const MAX_STRUCT_DEPTH: usize = 8;
 const FOLD_FIXPOINT_ROUNDS: usize = 8;
+const RECURSION_FIXPOINT_ROUNDS: usize = 64;
+/// Activations of one function analysed with structured argument shapes before they are
+/// flattened, so that widening terminates.
+const MAX_STRUCTURED_ACTIVATIONS: usize = 4;
+const MACHINE_FIXPOINT_ROUNDS: usize = 64;
 
 /// Secrets a value may depend on.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -206,66 +211,23 @@ pub(super) enum Timing {
 /// Exhaustive timing classification of every builtin; a new builtin fails to compile until it is
 /// classified.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one exhaustive match arm per timing class over every builtin"
+)]
 pub(super) const fn builtin_timing(op: BuiltinOp) -> Timing {
     use BuiltinOp as B;
+    use IntWidth as W;
     match op {
-        B::MapEmpty
-        | B::SetEmpty
-        | B::BytesEmpty
-        | B::ListLen
-        | B::ListPush
-        | B::ListReverse
-        | B::ListConcat
-        | B::StrLen
-        | B::StrConcat
-        | B::BytesFromU8
-        | B::BytesFromList
-        | B::BytesLen
-        | B::BytesConcat
-        | B::BytesToU256Be
-        | B::BytesFromU256Be
-        | B::SpanOf
-        | B::IntWrappingAdd(_)
-        | B::IntWrappingSub(_)
-        | B::IntCheckedAdd(_)
-        | B::IntCheckedSub(_)
-        | B::IntSaturatingAdd(_)
-        | B::IntSaturatingSub(_)
-        | B::IntCast(..)
-        | B::IntSext(_)
-        | B::IntLtS(_)
-        | B::IntLeS(_)
-        | B::IntGtS(_)
-        | B::IntGeS(_)
-        | B::FloatFromBits(_)
-        | B::FloatToBits(_)
-        | B::FloatIsNaN(_)
-        | B::FloatIsInfinite(_)
-        | B::FloatNeg(_)
-        | B::FloatAbs(_)
-        | B::FloatIeeeEq(_)
-        | B::FloatIeeeLt(_)
-        | B::FloatIeeeLe(_)
-        | B::FloatIeeeGt(_)
-        | B::FloatIeeeGe(_) => Timing::Constant,
-        B::MapGet
-        | B::MapGetOr
-        | B::MapContains
-        | B::MapRemove
-        | B::MapInsert
-        | B::SetInsert
-        | B::SetContains => Timing::SecretArgs(&[0, 1]),
-        B::ListGet
-        | B::ListGetOr
-        | B::ListSet
-        | B::ListTake
-        | B::ListDrop
-        | B::StrByteAt
-        | B::BytesGet
-        | B::BytesGetOr => Timing::SecretArgs(&[1]),
-        B::StrSlice | B::BytesSlice => Timing::SecretArgs(&[1, 2]),
-        B::MapEntries | B::BytesZeros => Timing::SecretArgs(&[0]),
-        B::StrStartsWith
+        B::IntCast(W::Int, _)
+        | B::IntCast(_, W::Int)
+        | B::IntWrappingAdd(W::Int)
+        | B::IntWrappingSub(W::Int)
+        | B::IntCheckedAdd(W::Int)
+        | B::IntCheckedSub(W::Int)
+        | B::IntSaturatingAdd(W::Int)
+        | B::IntSaturatingSub(W::Int)
+        | B::StrStartsWith
         | B::StrEndsWith
         | B::StrStripPrefix
         | B::StrStripSuffix
@@ -298,26 +260,105 @@ pub(super) const fn builtin_timing(op: BuiltinOp) -> Timing {
         | B::FloatRem(_)
         | B::FloatSqrt(_)
         | B::FloatCast(..) => Timing::Variable,
+        B::MapEmpty
+        | B::SetEmpty
+        | B::BytesEmpty
+        | B::ListLen
+        | B::StrLen
+        | B::BytesFromU8
+        | B::BytesLen
+        | B::BytesFromU256Be
+        | B::SpanOf
+        | B::IntCast(..)
+        | B::IntWrappingAdd(_)
+        | B::IntWrappingSub(_)
+        | B::IntCheckedAdd(_)
+        | B::IntCheckedSub(_)
+        | B::IntSaturatingAdd(_)
+        | B::IntSaturatingSub(_)
+        | B::IntSext(_)
+        | B::IntLtS(_)
+        | B::IntLeS(_)
+        | B::IntGtS(_)
+        | B::IntGeS(_)
+        | B::FloatFromBits(_)
+        | B::FloatToBits(_)
+        | B::FloatIsNaN(_)
+        | B::FloatIsInfinite(_)
+        | B::FloatNeg(_)
+        | B::FloatAbs(_)
+        | B::FloatIeeeEq(_)
+        | B::FloatIeeeLt(_)
+        | B::FloatIeeeLe(_)
+        | B::FloatIeeeGt(_)
+        | B::FloatIeeeGe(_) => Timing::Constant,
+        B::MapGet
+        | B::MapGetOr
+        | B::MapContains
+        | B::MapRemove
+        | B::MapInsert
+        | B::SetInsert
+        | B::SetContains
+        | B::ListConcat
+        | B::StrConcat
+        | B::BytesConcat => Timing::SecretArgs(&[0, 1]),
+        B::ListGet
+        | B::ListGetOr
+        | B::ListSet
+        | B::ListTake
+        | B::ListDrop
+        | B::StrByteAt
+        | B::BytesGet
+        | B::BytesGetOr => Timing::SecretArgs(&[1]),
+        B::StrSlice | B::BytesSlice => Timing::SecretArgs(&[1, 2]),
+        B::MapEntries
+        | B::BytesZeros
+        | B::ListPush
+        | B::ListReverse
+        | B::BytesFromList
+        | B::BytesToU256Be => Timing::SecretArgs(&[0]),
     }
 }
 
+/// Whether `op` in `mode` takes data-dependent time, or traps (`int-overflow`) on
+/// data-dependent operands: checked `+`, `-`, `*` at every fixed width, every operation on the
+/// unbounded `Int`, and `++` on sequences of data-dependent length.
 const fn binary_variable_time(op: BinOp, mode: BinaryMode, scalar_operands: bool) -> bool {
     match mode {
+        BinaryMode::Numeric(IntWidth::Int) | BinaryMode::Concat => true,
         BinaryMode::Numeric(_) => matches!(
             op,
-            BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr
+            BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::Shl
+                | BinOp::Shr
         ),
         BinaryMode::Float(_) => matches!(
             op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
         ),
         BinaryMode::Comparison => !scalar_operands,
-        BinaryMode::Logical | BinaryMode::Concat => false,
+        BinaryMode::Logical => false,
     }
 }
 
+/// Fixed-size operand whose comparison is data-independent (not the unbounded `Int`).
 const fn scalar(ty: &CoreTy) -> bool {
-    matches!(ty, CoreTy::Int(_) | CoreTy::Bool | CoreTy::Unit)
+    matches!(
+        ty,
+        CoreTy::Int(
+            IntWidth::U8
+                | IntWidth::U16
+                | IntWidth::U32
+                | IntWidth::U64
+                | IntWidth::I64
+                | IntWidth::U256
+        ) | CoreTy::Bool
+            | CoreTy::Unit
+    )
 }
 
 /// Whether control dependence on a secret is a violation or a flow into the result.
@@ -327,12 +368,22 @@ pub(super) enum FlowMode {
     ConstantTime,
 }
 
+/// An interprocedural call being analysed: its argument shapes, the provisional result shape
+/// that recursive calls on (at most) those shapes read, and the shallowest stack depth whose
+/// provisional result the analysis has read so far.
+struct Frame {
+    name: String,
+    args: Vec<Shape>,
+    provisional: Shape,
+    min_dep: usize,
+}
+
 pub(super) struct Flow<'a> {
     core: &'a CoreProgram,
     mode: FlowMode,
     owner: String,
     env: BTreeMap<u32, Shape>,
-    stack: Vec<String>,
+    stack: Vec<Frame>,
     summaries: BTreeMap<(String, Vec<Shape>), Shape>,
 }
 
@@ -415,7 +466,12 @@ impl<'a> Flow<'a> {
             Timing::SecretArgs(positions) => {
                 for &i in positions {
                     if let Some(a) = args.get(i) {
-                        self.vtime(&format!("secret-indexed `{label}` (argument {i})"), a)?;
+                        self.vtime(
+                            &format!(
+                                "secret-dependent index or length in `{label}` (argument {i})"
+                            ),
+                            a,
+                        )?;
                     }
                 }
             }
@@ -423,39 +479,89 @@ impl<'a> Flow<'a> {
         Ok(joined)
     }
 
+    /// Shape of `name(args)`. A recursive call is re-analysed on the elementwise join of its
+    /// argument shapes with those of the enclosing activation, so every argument shape a
+    /// recursion can reach is checked; the result of a self-dependent activation is iterated
+    /// to a fixed point.
     fn call_fn(&mut self, name: &str, args: Vec<Shape>) -> Result<Shape, GateFailure> {
+        let mut args = args;
+        if let Some(idx) = self.stack.iter().rposition(|f| f.name == name) {
+            let widened: Vec<Shape> = self.stack[idx]
+                .args
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned().chain(std::iter::repeat(Shape::Clean)))
+                .map(|(a, b)| a.join(b))
+                .collect();
+            let activations = self.stack.iter().filter(|f| f.name == name).count();
+            let widened: Vec<Shape> = if activations >= MAX_STRUCTURED_ACTIVATIONS {
+                widened.iter().map(Shape::flat).collect()
+            } else {
+                widened
+            };
+            if widened == self.stack[idx].args {
+                let top = self.stack.len() - 1;
+                self.stack[top].min_dep = self.stack[top].min_dep.min(idx);
+                return Ok(self.stack[idx].provisional.clone());
+            }
+            args = widened;
+        }
         let key = (name.to_owned(), args);
         if let Some(s) = self.summaries.get(&key) {
             return Ok(s.clone());
         }
         let joined = key.1.iter().fold(Shape::Clean, |acc, a| acc.join(a.flat()));
-        if self.stack.iter().any(|n| n == name) {
-            return Ok(joined);
-        }
         let Some(f) = self.core.fns.iter().find(|f| f.name == name) else {
             self.vtime(&format!("call of undeclared `{name}`"), &joined)?;
             return Ok(joined);
         };
         let saved_env = std::mem::take(&mut self.env);
         let saved_owner = std::mem::replace(&mut self.owner, format!("fn::{name}"));
-        for (p, s) in f.params.iter().zip(&key.1) {
-            self.set(p.id, s.clone());
-        }
-        self.stack.push(name.to_owned());
+        let depth = self.stack.len();
+        self.stack.push(Frame {
+            name: name.to_owned(),
+            args: key.1.clone(),
+            provisional: Shape::Clean,
+            min_dep: usize::MAX,
+        });
         let result = (|| {
-            let mut out = Shape::Clean;
-            if let Some(req) = &f.requires {
-                let r = self.eval(req)?;
-                self.branch("`requires` precondition", &r)?;
-                out = r.flat();
+            for _ in 0..RECURSION_FIXPOINT_ROUNDS {
+                self.env.clear();
+                for (p, s) in f.params.iter().zip(&key.1) {
+                    self.set(p.id, s.clone());
+                }
+                self.stack[depth].min_dep = usize::MAX;
+                let mut out = Shape::Clean;
+                if let Some(req) = &f.requires {
+                    let r = self.eval(req)?;
+                    self.branch("`requires` precondition", &r)?;
+                    out = r.flat();
+                }
+                let out = out.join(self.eval(&f.body)?);
+                let frame = &mut self.stack[depth];
+                if frame.min_dep > depth || out == frame.provisional {
+                    return Ok(out);
+                }
+                frame.provisional = frame.provisional.clone().join(out);
             }
-            Ok(out.join(self.eval(&f.body)?))
+            Err(GateFailure::new(
+                super::GateId::Q6,
+                BlameTarget::Toolchain,
+                format!(
+                    "secret flow through recursive `{name}` did not reach a fixed point (fail closed)"
+                ),
+            ))
         })();
-        self.stack.pop();
+        let frame = self.stack.pop();
         self.env = saved_env;
         self.owner = saved_owner;
         let shape = result?;
-        self.summaries.insert(key, shape.clone());
+        let min_dep = frame.map_or(usize::MAX, |f| f.min_dep);
+        if min_dep >= depth {
+            self.summaries.insert(key, shape.clone());
+        } else if let Some(parent) = self.stack.last_mut() {
+            parent.min_dep = parent.min_dep.min(min_dep);
+        }
         Ok(shape)
     }
 
@@ -637,8 +743,24 @@ impl<'a> Flow<'a> {
             Expr::Binary {
                 op, mode, lhs, rhs, ..
             } => self.eval_binary(*op, *mode, lhs, rhs),
-            Expr::Unary { expr, .. } | Expr::Coerce { value: expr, .. } => {
-                Ok(self.eval(expr)?.flat())
+            Expr::Unary { op, expr, .. } => {
+                let v = self.eval(expr)?.flat();
+                if *op == UnOp::Neg && !matches!(expr.ty(), CoreTy::Float(_)) {
+                    self.vtime("trapping integer negation", &v)?;
+                }
+                Ok(v)
+            }
+            Expr::Coerce {
+                value,
+                src,
+                result_ty,
+                ..
+            } => {
+                let v = self.eval(value)?.flat();
+                if matches!(src, IntWidth::Int) || matches!(result_ty, CoreTy::Int(IntWidth::Int)) {
+                    self.vtime("conversion through the unbounded `Int`", &v)?;
+                }
+                Ok(v)
             }
             Expr::Call {
                 builtin,
@@ -745,7 +867,61 @@ pub(super) fn disclosure_flow(
     flow.call_fn(&f.name, args)
 }
 
+/// Binds the typestate pattern `from` of a rule over a state whose payload has shape
+/// `payload`, and checks its refutable payload sub-patterns. The variant tag itself is public:
+/// a rule can only select a target state through an expression whose secret-dependent
+/// branches are violations.
+fn bind_state_pat(
+    flow: &mut Flow<'_>,
+    from: &StatePat,
+    payload: &Shape,
+    secrets: &BTreeSet<String>,
+    found: &mut BTreeSet<String>,
+) -> Result<(), GateFailure> {
+    let field_shape = |name: &str, found: &mut BTreeSet<String>| {
+        if secrets.contains(name) {
+            found.insert(name.to_owned());
+            Shape::secret(name).join(payload.clone())
+        } else {
+            payload.clone()
+        }
+    };
+    match from {
+        StatePat::Unit(_) => {}
+        StatePat::Tuple(_, pats) => {
+            for p in pats {
+                flow.branch(
+                    "refutable typestate payload pattern",
+                    &pat_tests(p, payload),
+                )?;
+                flow.bind(p, payload);
+            }
+        }
+        StatePat::Struct(_, fields) => {
+            for f in fields {
+                match f {
+                    FieldPat::Named(name, p) => {
+                        let s = field_shape(name, found);
+                        flow.branch("refutable typestate payload pattern", &pat_tests(p, &s))?;
+                        flow.bind(p, &s);
+                    }
+                    FieldPat::Shorthand(v) => {
+                        let s = field_shape(v, found);
+                        flow.set(v.id, s);
+                    }
+                    FieldPat::Rest => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Constant-time analysis of every rule of `machine`.
+///
+/// Tape and typestate-payload shapes start from the claim (a tape or payload field named by a
+/// secret is secret) and grow with every value a rule writes into them, until no rule changes
+/// them; every rule is checked under the final shapes.
 pub(super) fn ct_machine(
     core: &CoreProgram,
     machine: &str,
@@ -759,7 +935,7 @@ pub(super) fn ct_machine(
             format!("CT claim names unknown machine `{machine}`"),
         ));
     };
-    let tapes: BTreeMap<&str, Shape> = m
+    let mut tapes: BTreeMap<&str, Shape> = m
         .tapes
         .iter()
         .map(|t| {
@@ -772,46 +948,79 @@ pub(super) fn ct_machine(
             (t.name.as_str(), s)
         })
         .collect();
-    for r in &m.rules {
-        let mut flow = Flow::new(
-            core,
-            FlowMode::ConstantTime,
-            format!("rule::{}::{}", m.name, r.name),
-        );
-        for d in &r.diffs {
-            let s = tapes.get(d.tape.as_str()).cloned().unwrap_or_default();
-            flow.branch(
-                &format!("refutable pattern on tape `{}`", d.tape),
-                &pat_tests(&d.pat, &s),
-            )?;
-            flow.bind(&d.pat, &s);
-        }
-        for wc in &r.where_clauses {
-            match wc {
-                WhereClause::Requires(c) => {
-                    let s = flow.eval(c)?;
-                    flow.branch("rule guard", &s)?;
-                }
-                WhereClause::Let(p, e) => {
-                    let s = flow.eval(e)?;
-                    flow.branch("refutable `let` pattern", &pat_tests(p, &s))?;
-                    flow.bind(p, &s);
-                }
-                WhereClause::Emit(e) => {
-                    flow.eval(e)?;
-                }
+    let mut payload = Shape::Clean;
+    for v in &m.states {
+        if let VariantKind::Struct(fields) = &v.kind {
+            for fd in fields.iter().filter(|fd| secrets.contains(&fd.name)) {
+                found.insert(fd.name.clone());
+                payload = payload.join(Shape::secret(&fd.name));
             }
-        }
-        for d in &r.diffs {
-            if let Some(after) = &d.after {
-                flow.eval(after)?;
-            }
-        }
-        if let Some(ret) = &r.ret_expr {
-            flow.eval(ret)?;
         }
     }
-    Ok(m.rules.len())
+    for _ in 0..MACHINE_FIXPOINT_ROUNDS {
+        let mut next_tapes = tapes.clone();
+        let mut next_payload = payload.clone();
+        for r in &m.rules {
+            let mut flow = Flow::new(
+                core,
+                FlowMode::ConstantTime,
+                format!("rule::{}::{}", m.name, r.name),
+            );
+            if let Some(trans) = &r.state_trans {
+                bind_state_pat(&mut flow, &trans.from, &payload, secrets, found)?;
+            }
+            for d in &r.diffs {
+                let s = tapes.get(d.tape.as_str()).cloned().unwrap_or_default();
+                flow.branch(
+                    &format!("refutable pattern on tape `{}`", d.tape),
+                    &pat_tests(&d.pat, &s),
+                )?;
+                flow.bind(&d.pat, &s);
+            }
+            for wc in &r.where_clauses {
+                match wc {
+                    WhereClause::Requires(c) => {
+                        let s = flow.eval(c)?;
+                        flow.branch("rule guard", &s)?;
+                    }
+                    WhereClause::Let(p, e) => {
+                        let s = flow.eval(e)?;
+                        flow.branch("refutable `let` pattern", &pat_tests(p, &s))?;
+                        flow.bind(p, &s);
+                    }
+                    WhereClause::Emit(e) => {
+                        flow.eval(e)?;
+                    }
+                }
+            }
+            for d in &r.diffs {
+                if let Some(after) = &d.after {
+                    let written = flow.eval(after)?;
+                    if let Some(slot) = next_tapes.get_mut(d.tape.as_str()) {
+                        *slot = slot.clone().join(written);
+                    }
+                }
+            }
+            if let Some(trans) = &r.state_trans {
+                next_payload = next_payload.join(flow.eval(&trans.to)?.flat());
+            }
+            if let Some(ret) = &r.ret_expr {
+                flow.eval(ret)?;
+            }
+        }
+        if next_tapes == tapes && next_payload == payload {
+            return Ok(m.rules.len());
+        }
+        tapes = next_tapes;
+        payload = next_payload;
+    }
+    Err(GateFailure::new(
+        super::GateId::Q6,
+        BlameTarget::Toolchain,
+        format!(
+            "secret flow through the tapes of `{machine}` did not reach a fixed point (fail closed)"
+        ),
+    ))
 }
 
 /// Field sort inside the `QF_LIA` fragment.
@@ -980,6 +1189,193 @@ mod tests {
         ));
         let outside = vault("U64::clz(s.nonce)");
         assert_eq!(disclosure_sensitivity_smt(&outside, &claim()), None);
+    }
+
+    fn machine_claim() -> CtClaim {
+        CtClaim {
+            machine: Some("Checker".to_owned()),
+            ..claim()
+        }
+    }
+
+    fn checker(extra: &str, tapes: &str, body: &str) -> CoreProgram {
+        crate::lang::elaborate_spec(&format!(
+            "pub struct Vault {{ key: U64, nonce: U64 }}\n\
+             pub transparent fn disclosed(s: Vault) -> U64 {{ s.nonce }}\n\
+             {extra}\n\
+             pub machine Checker {{\n    tapes {{ {tapes} }}\n{body}\n}}\n"
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}\n{extra}\n{body}"))
+    }
+
+    fn q6_failure(core: &CoreProgram, claim: &CtClaim) -> GateFailure {
+        super::super::q6_ct_canaries(core, Some(claim)).expect_err("Q6 must reject")
+    }
+
+    #[test]
+    fn q6_closes_the_round_two_ct_bypasses() {
+        if !crate::lang::prove::z3_available() {
+            return;
+        }
+        let cases: &[(&str, &str, &str, &str, CtCanary)] = &[
+            (
+                "recursion on a new argument shape",
+                "partial fn probe(a: U64, b: U64, n: U8) -> Bool { if (n == 0) { true } else { if (b == 7) { probe(b, a, U8::wrapping_sub(n, 1)) } else { false } } }",
+                "key: U64, guess: U64, ok: Bool",
+                "    rule check() {\n        key: k,\n        guess: g,\n        ok: _ => probe(k, g, 2),\n    }",
+                CtCanary::BranchOnSecret,
+            ),
+            (
+                "typestate payload binder",
+                "",
+                "key: U64, ok: Bool",
+                "    states { Idle, Holding(U64) }\n    rule stash(): Idle -> Holding(k) {\n        key: k,\n    }\n    rule check(): Holding(x) -> Idle {\n        ok: _ => if (x == 0) { true } else { false },\n    }",
+                CtCanary::BranchOnSecret,
+            ),
+            (
+                "struct typestate payload binder",
+                "",
+                "key: U64, ok: Bool",
+                "    states { Idle, Holding { v: U64 } }\n    rule stash(): Idle -> Holding { v: k } {\n        key: k,\n    }\n    rule check(): Holding { v } -> Idle {\n        ok: _ => if (v == 0) { true } else { false },\n    }",
+                CtCanary::BranchOnSecret,
+            ),
+            (
+                "secret copied into a public tape",
+                "",
+                "key: U64, guess: U64, ok: Bool",
+                "    rule copy() {\n        key: k,\n        guess: _ => k,\n    }\n    rule check() {\n        guess: g,\n        ok: _ => if (g == 0) { true } else { false },\n    }",
+                CtCanary::BranchOnSecret,
+            ),
+            (
+                "List::reverse of a secret list",
+                "",
+                "key: List<U64>, ok: Bool",
+                "    rule check() {\n        key: k,\n        ok: _ => List::len(List::reverse(k)) == 0,\n    }",
+                CtCanary::VariableTimeOnSecret,
+            ),
+            (
+                "List::concat of a secret list",
+                "",
+                "key: List<U64>, pad: List<U64>, ok: Bool",
+                "    rule check() {\n        key: k,\n        pad: p,\n        ok: _ => List::len(List::concat(p, k)) == 0,\n    }",
+                CtCanary::VariableTimeOnSecret,
+            ),
+            (
+                "trapping + on a secret",
+                "",
+                "key: U64, ok: Bool",
+                "    rule check() {\n        key: k,\n        ok: _ => k + 1 == 0,\n    }",
+                CtCanary::VariableTimeOnSecret,
+            ),
+            (
+                "trapping - on a secret",
+                "",
+                "key: U64, ok: Bool",
+                "    rule check() {\n        key: k,\n        ok: _ => k - 1 == 0,\n    }",
+                CtCanary::VariableTimeOnSecret,
+            ),
+            (
+                "coercion of a secret into Int",
+                "",
+                "key: U64, ok: Bool",
+                "    rule check() {\n        key: k,\n        ok: _ => U64::to_int(k) == 0,\n    }",
+                CtCanary::VariableTimeOnSecret,
+            ),
+        ];
+        for (label, extra, tapes, body, canary) in cases {
+            let core = checker(extra, tapes, body);
+            let f = q6_failure(&core, &machine_claim());
+            assert_eq!(f.blame, BlameTarget::ImplCode, "{label}: {f}");
+            assert!(f.detail.contains(&format!("{canary:?}")), "{label}: {f}");
+            eprintln!("{label:<36} {}", f.detail);
+        }
+        let controls: &[(&str, &str, &str)] = &[
+            (
+                "recursion on public arguments",
+                "key: U64, guess: U64, ok: Bool",
+                "    rule check() {\n        key: k,\n        guess: g,\n        ok: _ => (U64::wrapping_add(g, 1) == 0) == (k == g),\n    }",
+            ),
+            (
+                "public typestate payload",
+                "key: U64, guess: U64, ok: Bool",
+                "    states { Idle, Holding(U64) }\n    rule stash(): Idle -> Holding(g) {\n        guess: g,\n    }\n    rule check(): Holding(x) -> Idle {\n        key: k,\n        ok: _ => if (x == 0) { k == 0 } else { false },\n    }",
+            ),
+        ];
+        for (label, tapes, body) in controls {
+            let core = checker("", tapes, body);
+            let r = super::super::q6_ct_canaries(&core, Some(&machine_claim()));
+            assert!(r.is_ok(), "{label}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn q6_rejects_a_claim_without_machine_or_without_a_z3_proof() {
+        if !crate::lang::prove::z3_available() {
+            return;
+        }
+        let core = checker(
+            "",
+            "key: U64, ok: Bool",
+            "    rule check() {\n        key: k,\n        ok: _ => k == 0,\n    }",
+        );
+        assert!(super::super::q6_ct_canaries(&core, Some(&machine_claim())).is_ok());
+        let f = q6_failure(&core, &claim());
+        assert!(f.detail.contains("names no machine"), "{f}");
+        let outside = crate::lang::elaborate_spec(
+            "pub struct Vault { key: U64, nonce: U64 }\n\
+             pub transparent fn disclosed(s: Vault) -> U64 { U64::clz(s.nonce) }\n\
+             pub machine Checker {\n    tapes { key: U64, ok: Bool }\n    rule check() {\n        key: k,\n        ok: _ => k == 0,\n    }\n}\n",
+        )
+        .expect("source");
+        let f = q6_failure(&outside, &machine_claim());
+        assert!(f.detail.contains("did not prove"), "{f}");
+    }
+
+    #[test]
+    fn variable_time_list_and_unbounded_ops_are_classified() {
+        assert_eq!(
+            builtin_timing(BuiltinOp::ListReverse),
+            Timing::SecretArgs(&[0])
+        );
+        assert_eq!(
+            builtin_timing(BuiltinOp::ListConcat),
+            Timing::SecretArgs(&[0, 1])
+        );
+        assert_eq!(
+            builtin_timing(BuiltinOp::StrConcat),
+            Timing::SecretArgs(&[0, 1])
+        );
+        assert_eq!(
+            builtin_timing(BuiltinOp::ListPush),
+            Timing::SecretArgs(&[0])
+        );
+        assert_eq!(
+            builtin_timing(BuiltinOp::IntCast(IntWidth::U64, IntWidth::Int)),
+            Timing::Variable
+        );
+        assert_eq!(
+            builtin_timing(BuiltinOp::IntCast(IntWidth::U64, IntWidth::U8)),
+            Timing::Constant
+        );
+        assert_eq!(
+            builtin_timing(BuiltinOp::IntWrappingAdd(IntWidth::Int)),
+            Timing::Variable
+        );
+        assert!(binary_variable_time(
+            BinOp::Add,
+            BinaryMode::Numeric(IntWidth::U64),
+            true
+        ));
+        assert!(binary_variable_time(
+            BinOp::Concat,
+            BinaryMode::Concat,
+            false
+        ));
+        assert!(!binary_variable_time(
+            BinOp::BitXor,
+            BinaryMode::Numeric(IntWidth::U64),
+            true
+        ));
     }
 
     #[test]

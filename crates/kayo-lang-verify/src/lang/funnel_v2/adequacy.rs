@@ -412,8 +412,9 @@ fn antecedents(e: &Expr, out: &mut Vec<Expr>) {
     }
 }
 
-/// Non-premise laws (top level and `law_group` members named `group::law`) whose body has an
-/// implication antecedent, including antecedents under nested universal quantifiers.
+/// Non-premise laws (top level, `law_group` members named `group::law`, and the `abi` laws
+/// Z3 discharges per implementing machine) whose body has an implication antecedent, including
+/// antecedents under nested universal quantifiers.
 #[must_use]
 pub fn implication_laws(core: &CoreProgram) -> Vec<String> {
     let has_antecedent = |body: &LawBody| {
@@ -423,6 +424,15 @@ pub fn implication_laws(core: &CoreProgram) -> Vec<String> {
             !ants.is_empty()
         })
     };
+    if let Ok(program) = crate::lang::prove::z3_program(core) {
+        let mut seen = BTreeSet::new();
+        return program
+            .laws
+            .iter()
+            .filter(|l| !l.is_premise && has_antecedent(&l.body) && seen.insert(&l.name))
+            .map(|l| l.name.clone())
+            .collect();
+    }
     let top = core
         .laws
         .iter()
@@ -473,6 +483,31 @@ pub fn statically_vacuous_laws(core: &CoreProgram) -> Vec<String> {
     out
 }
 
+/// The first Z3 verdict without non-vacuity ([`crate::lang::prove::entry_non_vacuous`]): a law
+/// with an unsatisfiable implication premise, or one whose premises Z3 could not show
+/// satisfiable.
+fn z3_vacuity_failure(z3_laws: &[LawProofEntry]) -> Option<GateFailure> {
+    let entry = z3_laws
+        .iter()
+        .find(|l| !crate::lang::prove::entry_non_vacuous(l))?;
+    let (blame, detail) = if entry.status == LawProofStatus::Refuted {
+        (
+            BlameTarget::SpecContract,
+            format!("Z3 found law `{}` vacuous (unsatisfiable premises)", entry.name),
+        )
+    } else {
+        (
+            BlameTarget::Toolchain,
+            format!(
+                "law `{}` lacks a Z3 satisfiability witness for an implication premise ({})",
+                entry.name,
+                entry.detail.as_deref().unwrap_or_default()
+            ),
+        )
+    };
+    Some(GateFailure::new(GateId::Q1, blame, detail).with_witness(entry.name.clone()))
+}
+
 /// `Q1`: non-vacuity. Rejects statically false antecedents, Z3-vacuous laws, unverified
 /// `law_antecedent::` obligations, and refinements whose implementation or specification
 /// never committed a rule in the witness corpus (no `O1` execution witness).
@@ -489,21 +524,8 @@ pub fn q1_non_vacuity(core: &CoreProgram, evidence: &NonVacuityEvidence) -> Gate
         )
         .with_witness(law.clone()));
     }
-    if let Some(entry) = evidence.z3_laws.iter().find(|l| {
-        l.status == LawProofStatus::Refuted
-            && l.detail
-                .as_deref()
-                .is_some_and(|d| d.starts_with("vacuous"))
-    }) {
-        return Err(GateFailure::new(
-            GateId::Q1,
-            BlameTarget::SpecContract,
-            format!(
-                "Z3 found law `{}` vacuous (unsatisfiable premises)",
-                entry.name
-            ),
-        )
-        .with_witness(entry.name.clone()));
+    if let Some(failure) = z3_vacuity_failure(&evidence.z3_laws) {
+        return Err(failure);
     }
     if let Some(ob) = evidence.unverified_antecedents.first() {
         return Err(GateFailure::new(
@@ -1103,6 +1125,10 @@ fn secret_sensitivity(core: &CoreProgram, claim: &CtClaim) -> Option<Result<usiz
 /// # Errors
 ///
 /// Returns the first failing canary.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the four canaries plus the fail-closed claim checks in reporting order"
+)]
 pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult {
     let Some(claim) = claim else {
         return passed("constant time not claimed");
@@ -1157,7 +1183,7 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
         Some(Ok(n)) => format!("{n} secret variants agree"),
         None => "shape-flow proof only".to_owned(),
     };
-    match ct::disclosure_sensitivity_smt(core, claim) {
+    let smt_proved = match ct::disclosure_sensitivity_smt(core, claim) {
         Some(Err(w)) => {
             return Err(ct_fail(
                 CtCanary::DisclosureSecretSensitivity,
@@ -1169,9 +1195,12 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
                 w,
             ));
         }
-        Some(Ok(proof)) => c2 = format!("{c2}; {proof}"),
-        None => {}
-    }
+        Some(Ok(proof)) => {
+            c2 = format!("{c2}; {proof}");
+            true
+        }
+        None => false,
+    };
     let rules = match &claim.machine {
         Some(m) => ct::ct_machine(core, m, &claim.secrets, &mut found)?,
         None => 0,
@@ -1185,6 +1214,25 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
                 "claimed secret(s) {undeclared:?} name no field of the disclosure input nor tape of the claimed machine"
             ),
             (*first).clone(),
+        ));
+    }
+    if claim.machine.is_none() {
+        return Err(ct_fail(
+            CtCanary::VacuousDisclosure,
+            BlameTarget::SpecContract,
+            "constant-time claim names no machine, so no rule is checked for secret branches or variable-time operations",
+            claim.disclosure_fn.clone(),
+        ));
+    }
+    if !smt_proved {
+        return Err(ct_fail(
+            CtCanary::DisclosureSecretSensitivity,
+            BlameTarget::SpecContract,
+            &format!(
+                "Z3 did not prove `{}` independent of the secrets (solver absent, disclosure outside the QF_LIA fragment, or `unknown`); a constant-time claim fails closed",
+                claim.disclosure_fn
+            ),
+            claim.disclosure_fn.clone(),
         ));
     }
     passed(format!(
@@ -1416,12 +1464,113 @@ fn harness_failure(detail: String) -> GateFailure {
     GateFailure::new(GateId::Q7, BlameTarget::Toolchain, detail)
 }
 
+/// Generated package files the trusted harness takes from the package (`Pkg` is replaced by
+/// the package root).
+const GENERATED_FILES: [&str; 6] = [
+    "lean-toolchain",
+    "kayo-v2.toml",
+    "comparator.json",
+    "Pkg/Spec.lean",
+    "Pkg/Impl.lean",
+    "Pkg/Challenge.lean",
+];
+
+/// A [`ProofLaneSubmission`] observed by the trusted harness ([`harness_submission`]), with the
+/// generated files it judged. Only the harness mints one, so its 6-tuple, changed files, and
+/// premise statuses are never caller-supplied; it reads as the submission through `Deref`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessSubmission {
+    submission: ProofLaneSubmission,
+    generated: BTreeMap<String, Vec<u8>>,
+}
+
+impl std::ops::Deref for HarnessSubmission {
+    type Target = ProofLaneSubmission;
+
+    fn deref(&self) -> &ProofLaneSubmission {
+        &self.submission
+    }
+}
+
+impl HarnessSubmission {
+    /// The harness-observed submission.
+    #[must_use]
+    pub const fn submission(&self) -> &ProofLaneSubmission {
+        &self.submission
+    }
+
+    /// Checks that the judged package is the one `core` lowers to: every generated file the
+    /// harness took from the package must equal the `kayo2lean v2` emission of `core` under
+    /// the package's root.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first generated file that differs, or why `core` cannot be lowered.
+    pub fn tie_to_core(&self, core: &CoreProgram) -> Result<(), GateFailure> {
+        use super::super::backend::lean::v2::{V2Options, V2Package, emit_v2_package};
+        let pkg = self.submission.package.as_str();
+        let lowered = V2Package::from_core(core, pkg).and_then(|p| {
+            emit_v2_package(
+                &p,
+                &V2Options {
+                    prelude_dir: std::env::temp_dir(),
+                    plausible_dir: None,
+                },
+            )
+        });
+        let emitted = lowered.map_err(|e| {
+            GateFailure::new(
+                GateId::Q7,
+                BlameTarget::SpecContract,
+                format!("the audited program does not lower to a v2 package `{pkg}`: {e}"),
+            )
+        })?;
+        let emitted: BTreeMap<&str, &str> = emitted
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.contents.as_str()))
+            .collect();
+        for rel in generated_paths(pkg) {
+            let judged = self.generated.get(&rel).map(Vec::as_slice);
+            if judged != emitted.get(rel.as_str()).map(|c| c.as_bytes()) {
+                return Err(GateFailure::new(
+                    GateId::Q7,
+                    path_blame(pkg, &rel),
+                    format!(
+                        "the harness judged a `{rel}` that the audited program does not generate; the 6-tuple is not tied to this program"
+                    ),
+                )
+                .with_witness(rel));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forged(
+        submission: ProofLaneSubmission,
+        generated: BTreeMap<String, Vec<u8>>,
+    ) -> Self {
+        Self {
+            submission,
+            generated,
+        }
+    }
+}
+
+fn generated_paths(pkg: &str) -> impl Iterator<Item = String> + '_ {
+    GENERATED_FILES.iter().map(move |f| {
+        f.strip_prefix("Pkg/")
+            .map_or_else(|| (*f).to_owned(), |rest| format!("{pkg}/{rest}"))
+    })
+}
+
 /// Rebuilds a [`ProofLaneSubmission`] from what the trusted harness observes in `dir`: the
 /// changed files are diffed against `baseline`, the 6-tuple and premise statuses come from
 /// [`verify_refine_challenge`] (sandboxed `lake comparator --paranoid`), and the package,
 /// challenge source, and `#[proof_only]` relations come from the package itself. Only the lane,
 /// the frozen `expected` 6-tuple, the statement cone, and the sidecar claims are taken from
-/// `claim`.
+/// `claim`. The package must be unchanged while the harness judges it.
 ///
 /// # Errors
 ///
@@ -1430,7 +1579,7 @@ pub fn harness_submission(
     dir: &Path,
     baseline: &PackageSnapshot,
     claim: &ProofLaneSubmission,
-) -> Result<ProofLaneSubmission, GateFailure> {
+) -> Result<HarnessSubmission, GateFailure> {
     let now = PackageSnapshot::capture(dir)
         .map_err(|e| harness_failure(format!("cannot snapshot the package: {e}")))?;
     let manifest: V2Manifest = fs::read_to_string(dir.join("kayo-v2.toml"))
@@ -1444,6 +1593,15 @@ pub fn harness_submission(
             format!("trusted harness rejected the package: {e}"),
         )
     })?;
+    let after = PackageSnapshot::capture(dir)
+        .map_err(|e| harness_failure(format!("cannot snapshot the package: {e}")))?;
+    if let Some(f) = now.changed_files(&after).first() {
+        return Err(harness_failure(format!(
+            "`{}` changed while the trusted harness judged the package",
+            f.path
+        ))
+        .with_witness(f.path.clone()));
+    }
     let pkg = manifest.package.clone();
     let challenge_source = fs::read_to_string(dir.join(&pkg).join("Challenge.lean"))
         .map_err(|e| harness_failure(format!("cannot read {pkg}/Challenge.lean: {e}")))?;
@@ -1459,17 +1617,23 @@ pub fn harness_submission(
         .filter(|s| verdict.premises.get(&s.premise) == Some(&PremiseStatus::Proved))
         .map(|s| s.theorem.clone())
         .collect();
-    Ok(ProofLaneSubmission {
-        package: pkg,
-        lane: claim.lane,
-        expected: claim.expected,
-        recomputed: verdict.six,
-        changed_files: baseline.changed_files(&now),
-        challenge_source,
-        stmt_cone: claim.stmt_cone.clone(),
-        proof_only,
-        sidecars: claim.sidecars.clone(),
-        accepted_theorems,
+    let generated = generated_paths(&pkg)
+        .filter_map(|rel| now.files.get(&rel).map(|b| (rel, b.clone())))
+        .collect();
+    Ok(HarnessSubmission {
+        submission: ProofLaneSubmission {
+            package: pkg,
+            lane: claim.lane,
+            expected: claim.expected,
+            recomputed: verdict.six,
+            changed_files: baseline.changed_files(&now),
+            challenge_source,
+            stmt_cone: claim.stmt_cone.clone(),
+            proof_only,
+            sidecars: claim.sidecars.clone(),
+            accepted_theorems,
+        },
+        generated,
     })
 }
 
@@ -1550,8 +1714,9 @@ pub struct AdequacyInputs<'a> {
     pub mutation: Option<BTreeMap<MutantOrigin, MutationKillCounts>>,
     /// `Q6` claim (`None` = constant time not claimed).
     pub ct: Option<CtClaim>,
-    /// `Q7` submission.
-    pub submission: Option<ProofLaneSubmission>,
+    /// `Q7` submission observed by the trusted harness, tied to `core` by
+    /// [`HarnessSubmission::tie_to_core`].
+    pub submission: Option<HarnessSubmission>,
 }
 
 /// Results of every adequacy gate, bound to the frozen 6-tuple they were computed against.
@@ -1623,7 +1788,8 @@ fn missing(gate: GateId) -> GateResult {
 }
 
 /// Runs `Q0`–`Q7`. The report is bound to the 6-tuple the trusted harness recomputed for the
-/// `Q7` submission; without a submission it stays unbound and `D5` rejects it.
+/// `Q7` submission ([`harness_submission`]); without a submission it stays unbound and `D5`
+/// rejects it. `Q7` fails unless that submission's package is the one `inputs.core` lowers to.
 #[must_use]
 pub fn run_adequacy_gates(inputs: &AdequacyInputs<'_>) -> AdequacyReport {
     let core = inputs.core;
@@ -1674,10 +1840,13 @@ pub fn run_adequacy_gates(inputs: &AdequacyInputs<'_>) -> AdequacyReport {
         (GateId::Q6, q6_ct_canaries(core, inputs.ct.as_ref())),
         (
             GateId::Q7,
-            inputs
-                .submission
-                .as_ref()
-                .map_or_else(|| missing(GateId::Q7), q7_six_tuple_discipline),
+            inputs.submission.as_ref().map_or_else(
+                || missing(GateId::Q7),
+                |sub| {
+                    sub.tie_to_core(core)
+                        .and_then(|()| q7_six_tuple_discipline(sub))
+                },
+            ),
         ),
     ];
     match &inputs.submission {

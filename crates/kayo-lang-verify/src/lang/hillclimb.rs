@@ -698,9 +698,11 @@ impl MutationScope {
     }
 }
 
-/// Draws up to `cap_per_origin` Core-IR mutants per [`MutantOrigin`] of `scope` uniformly from
-/// the full mutant population of that origin ([`sample_scoped_mutants`]) and kills them against
-/// the program's `test` corpus (a mutant is killed when any test outcome changes).
+/// Kills Core-IR mutants of every [`MutantOrigin`] of `scope` against the program's `test`
+/// corpus (a mutant is killed when any test outcome changes). The specification and relation
+/// populations, which `Q5` requires to be killed in full, are evaluated exhaustively whatever
+/// `cap_per_origin`; at most `cap_per_origin` implementation mutants are drawn uniformly from
+/// their full population ([`sample_scoped_mutants`]).
 #[must_use]
 pub fn run_scoped_mutation_kills(
     core: &CoreProgram,
@@ -726,7 +728,12 @@ pub fn run_scoped_mutation_kills(
         let mutants = if keep.is_empty() || core.tests.is_empty() {
             Vec::new()
         } else {
-            sample_scoped_mutants(core, origin, cap_per_origin, &excluded).0
+            let cap = if origin == MutantOrigin::Impl {
+                cap_per_origin
+            } else {
+                usize::MAX
+            };
+            sample_scoped_mutants(core, origin, cap, &excluded).0
         };
         let mut report = MutationKillReport::default();
         record_mutant_kills(&format!("{origin:?}").to_lowercase(), &baseline, mutants, &mut report);
@@ -738,8 +745,10 @@ pub fn run_scoped_mutation_kills(
 /// Deterministic seeded sample of `cap` mutants drawn uniformly from every Core-IR mutant of
 /// the declarations outside `excluded`, with the size of that population.
 ///
-/// The seed is derived from the origin and the semantic digests of the mutated declarations, so
-/// the sample is reproducible yet not a source-order prefix. Mutants whose re-seal fails are
+/// The seed is derived from the origin and the semantic digests of the mutable declarations
+/// (constants, functions, machines) outside `excluded` only, so the sample is reproducible, not
+/// a source-order prefix, and cannot be steered by editing any declaration outside the scope
+/// (laws, structs, refinements, out-of-scope functions). Mutants whose re-seal fails are
 /// replaced by further draws.
 #[must_use]
 pub fn sample_scoped_mutants(
@@ -757,7 +766,11 @@ pub fn sample_scoped_mutants(
     let mut hasher = blake3::Hasher::new_derive_key("kayo/v2/Q5ScopedMutantSample/1");
     hasher.update(format!("{origin:?}").as_bytes());
     for (key, def) in &table.defs {
-        if !excluded.contains(key) {
+        let mutable = matches!(
+            key.0,
+            DeclNamespace::Constant | DeclNamespace::Value | DeclNamespace::Machine
+        );
+        if mutable && !excluded.contains(key) {
             hasher.update(format!("{key:?}={def:?};").as_bytes());
         }
     }
@@ -2379,5 +2392,63 @@ grammar TermG: TermLex <-> TermList {
             grammar_nonterms_productive(&core.grammars[0], &[0]),
             "TypedNonTerm referencing a terminal token must be treated as productive"
         );
+    }
+
+    const Q5_SRC: &str = "
+fn spec_big(x: U8, y: U8) -> Bool { ((x < y) && (x != 3)) || ((y == 4) && (x > 1)) || (x == 200) || (y >= 17) || ((x <= 9) && (y != 8)) || ((x > 30) && (y < 40)) || (x == 77) }
+fn impl_big(x: U8, y: U8) -> Bool { ((x < y) && (x != 3)) || ((y == 4) && (x > 1)) || (x == 200) || (y >= 17) }
+test t0 { spec_big(1, 2) }
+test t1 { impl_big(1, 2) }
+";
+
+    fn q5_scope() -> MutationScope {
+        MutationScope {
+            spec: BTreeSet::from([(DeclNamespace::Value, "spec_big".to_owned())]),
+            relation: BTreeSet::new(),
+            impl_decls: BTreeSet::from([(DeclNamespace::Value, "impl_big".to_owned())]),
+        }
+    }
+
+    fn excluded_but(core: &CoreProgram, keep: &str) -> BTreeSet<DeclKey> {
+        core.fns
+            .iter()
+            .filter(|f| f.name != keep)
+            .map(|f| (DeclNamespace::Value, f.name.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn q5_kills_the_whole_specification_population_whatever_the_cap() {
+        let core = crate::lang::elaborate_spec(Q5_SRC).expect("elaborate");
+        let (full, population) = sample_scoped_mutants(
+            &core,
+            MutantOrigin::Spec,
+            usize::MAX,
+            &excluded_but(&core, "spec_big"),
+        );
+        assert!(population > 16, "population {population}");
+        let reports = run_scoped_mutation_kills(&core, &q5_scope(), 2);
+        assert_eq!(reports[&MutantOrigin::Spec].total, full.len(), "spec mutants are never capped");
+        assert_eq!(reports[&MutantOrigin::Impl].total, 2, "impl mutants are sampled");
+    }
+
+    #[test]
+    fn q5_sample_seed_ignores_declarations_outside_the_scope() {
+        let labels = |src: &str| -> Vec<String> {
+            let core = crate::lang::elaborate_spec(src).expect("elaborate");
+            sample_scoped_mutants(&core, MutantOrigin::Impl, 3, &excluded_but(&core, "impl_big"))
+                .0
+                .into_iter()
+                .map(|(l, _)| l)
+                .collect()
+        };
+        let base = labels(Q5_SRC);
+        for extra in [
+            "law grind: forall x: U8. x == x;\n",
+            "struct Grind { a: U8 }\n",
+            "fn grind(x: U8) -> U8 { x }\n",
+        ] {
+            assert_eq!(labels(&format!("{Q5_SRC}{extra}")), base, "{extra}");
+        }
     }
 }

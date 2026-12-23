@@ -171,6 +171,7 @@ fn report(entries: Vec<LawProofEntry>) -> ProveReport {
         bounds_safe: 0,
         bounds_warnings: vec![],
         unsupported_bounds: vec![],
+        non_vacuous: std::collections::BTreeMap::new(),
     }
 }
 
@@ -543,5 +544,262 @@ fn adequacy_suite_fails_closed_on_missing_evidence() {
             Some(&report)
         )
         .is_err()
+    );
+}
+
+#[test]
+fn q1_rejects_a_vacuous_implication_conjoined_with_a_non_implication() {
+    if !crate::lang::prove::z3_available() {
+        return;
+    }
+    let q1 = |src: &str| {
+        let core = elaborate(src);
+        let report = crate::lang::prove::prove_core_laws_with_z3(&core).expect("z3");
+        q1_non_vacuity(
+            &core,
+            &NonVacuityEvidence {
+                z3_laws: report.laws,
+                ..NonVacuityEvidence::default()
+            },
+        )
+    };
+    let f = q1("law vac: forall x: U64 . ((x > 5 && x < 3) ==> x == 99) && x >= 0;")
+        .expect_err("a vacuous conjoined implication must fail Q1");
+    assert_eq!(f.gate, GateId::Q1);
+    assert_eq!(f.witness.as_deref(), Some("vac"));
+    assert!(
+        q1("law fine: forall x: U64 . (x > 5 ==> x > 4) && x >= 0;").is_ok(),
+        "a non-vacuous conjoined implication passes Q1"
+    );
+}
+
+#[test]
+fn q1_rejects_a_law_whose_premise_witness_is_unverified() {
+    let core = elaborate("law l: forall x: U64 . x > 5 ==> x > 4;");
+    let evidence = NonVacuityEvidence {
+        z3_laws: vec![LawProofEntry {
+            name: "l".to_owned(),
+            status: LawProofStatus::Unknown,
+            detail: Some(format!(
+                "{}: premise #0: timeout",
+                crate::lang::prove::NON_VACUITY_UNVERIFIED
+            )),
+        }],
+        ..NonVacuityEvidence::default()
+    };
+    let f = q1_non_vacuity(&core, &evidence).expect_err("unverified non-vacuity");
+    assert_eq!(f.witness.as_deref(), Some("l"));
+    assert!(f.detail.contains("satisfiability witness"), "{}", f.detail);
+}
+
+fn tie_package(src: &str) -> (crate::lang::core_ir::CoreProgram, BTreeMap<String, Vec<u8>>) {
+    use crate::lang::backend::lean::v2::{V2Options, V2Package, emit_v2_package};
+    let core = elaborate(src);
+    let pkg = V2Package::from_core(&core, "Tie").expect("from_core");
+    let out = emit_v2_package(
+        &pkg,
+        &V2Options {
+            prelude_dir: std::env::temp_dir(),
+            plausible_dir: None,
+        },
+    )
+    .expect("emit");
+    let files = out
+        .files
+        .into_iter()
+        .map(|f| (f.path, f.contents.into_bytes()))
+        .collect();
+    (core, files)
+}
+
+fn tie_submission(
+    lane: SubmissionLane,
+    expected: FrozenSixTuple,
+    recomputed: FrozenSixTuple,
+) -> ProofLaneSubmission {
+    ProofLaneSubmission {
+        package: "Tie".to_owned(),
+        lane,
+        expected,
+        recomputed,
+        changed_files: Vec::new(),
+        challenge_source: String::new(),
+        stmt_cone: BTreeSet::new(),
+        proof_only: Vec::new(),
+        sidecars: Vec::new(),
+        accepted_theorems: BTreeSet::new(),
+    }
+}
+
+const TIE_SRC: &str = "pub fn step(x: U8) -> U8 { if (x == 7) { 0 } else { x } }\nlaw step_le: forall x: U8. step(x) <= x;\n";
+
+#[test]
+fn q7_ties_the_harness_submission_to_the_audited_program() {
+    let (core, files) = tie_package(TIE_SRC);
+    let frozen = six("impl", "lean");
+    let honest = HarnessSubmission::forged(
+        tie_submission(SubmissionLane::ContractEdit, frozen, frozen),
+        files.clone(),
+    );
+    honest
+        .tie_to_core(&core)
+        .expect("the judged package is the program's emission");
+    let inputs = |core, sub: HarnessSubmission| AdequacyInputs {
+        core,
+        refinement: "Missing".to_owned(),
+        observations: None,
+        non_vacuity: None,
+        hook_tapes: None,
+        interner: CodeInterner::new(),
+        ub: None,
+        coverage: None,
+        mutation: None,
+        ct: None,
+        submission: Some(sub),
+    };
+    let report = run_adequacy_gates(&inputs(&core, honest.clone()));
+    assert!(report.results[7].1.is_ok(), "{:?}", report.results[7]);
+    assert!(report.verify_binding(&frozen));
+
+    let (other, _) = tie_package(&TIE_SRC.replace("{ 0 }", "{ 1 }"));
+    let f = honest
+        .tie_to_core(&other)
+        .expect_err("a package of another program is not tied to it");
+    assert_eq!(
+        (f.gate, f.blame),
+        (GateId::Q7, BlameTarget::ImplCode),
+        "{f}"
+    );
+    let report = run_adequacy_gates(&inputs(&other, honest.clone()));
+    assert!(report.results[7].1.is_err());
+
+    let mut forged = files;
+    forged.insert(
+        "Tie/Challenge.lean".to_owned(),
+        b"theorem t : True := trivial".to_vec(),
+    );
+    let f = HarnessSubmission::forged(
+        tie_submission(SubmissionLane::ContractEdit, frozen, frozen),
+        forged,
+    )
+    .tie_to_core(&core)
+    .expect_err("a forged generated file is not tied");
+    assert_eq!(f.witness.as_deref(), Some("Tie/Challenge.lean"));
+}
+
+#[test]
+fn d5_on_harness_evidence_ignores_caller_supplied_six_tuples() {
+    let (_, files) = tie_package(TIE_SRC);
+    let frozen = six("impl", "lean");
+    let drifted = six("impl2", "lean");
+    let evidence = HarnessSubmission::forged(
+        tie_submission(SubmissionLane::ProofOnly, frozen, drifted),
+        files,
+    );
+    assert!(
+        d5_freeze_check(SubmissionLane::ProofOnly, &frozen, &frozen, None).is_ok(),
+        "the pure kernel trusts its inputs"
+    );
+    let f = d5_harness_freeze_check(&frozen, &evidence, None)
+        .expect_err("the harness 6-tuple drifted in the proof-only lane");
+    assert_eq!(
+        (f.gate, f.blame),
+        (GateId::D5, BlameTarget::ImplCode),
+        "{f}"
+    );
+    let results: Vec<_> = GateId::ADEQUACY
+        .iter()
+        .map(|g| (*g, passed("ok")))
+        .collect();
+    let caller_bound = AdequacyReport::bound(results.clone(), &frozen);
+    let contract = HarnessSubmission::forged(
+        tie_submission(SubmissionLane::ContractEdit, frozen, drifted),
+        BTreeMap::new(),
+    );
+    let f = d5_harness_freeze_check(&frozen, &contract, Some(&caller_bound))
+        .expect_err("a report bound to a caller-chosen 6-tuple is rejected");
+    assert_eq!((f.gate, f.blame), (GateId::D5, BlameTarget::Toolchain));
+    let harness_bound = AdequacyReport::bound(results, &drifted);
+    assert!(d5_harness_freeze_check(&frozen, &contract, Some(&harness_bound)).is_ok());
+}
+
+#[test]
+fn q4_dead_branch_proofs_are_re_solved_and_cannot_be_edited() {
+    if !crate::lang::prove::z3_available() {
+        return;
+    }
+    let core = elaborate(
+        "fn classify(x: U8) -> U8 { if (x > 200) { 2 } else { if (x > 250) { 3 } else { 1 } } }\n",
+    );
+    let roots = [(DeclNamespace::Value, "classify".to_owned())];
+    let universe = branch_universe(&core, &roots);
+    let dead = universe
+        .branches
+        .iter()
+        .find(|b| verify_dead_branch_with_z3(&core, &roots, &b.id).is_ok())
+        .expect("a dead branch")
+        .id
+        .clone();
+    let proof = verify_dead_branch_with_z3(&core, &roots, &dead).expect("proof");
+    assert!(proof.z3_unsat_verified());
+    assert_eq!(proof.slice_digest(), universe.digest);
+    let floor = classify_branches(
+        &universe,
+        &BTreeSet::new(),
+        &BTreeMap::from([(dead.clone(), proof.clone())]),
+        &[],
+        "2026-12-23",
+    );
+    assert!(
+        floor
+            .rows
+            .iter()
+            .any(|(b, c)| b.id == dead && matches!(c, BranchClass::Z3ProvenDead { .. }))
+    );
+    let live = universe
+        .branches
+        .iter()
+        .find(|b| b.id != dead && verify_dead_branch_with_z3(&core, &roots, &b.id).is_err())
+        .expect("a live branch");
+    let mut replayed = proof;
+    replayed.branch.clone_from(&live.id);
+    replayed.query_digest =
+        super::smt::query_digest("kayo/v2/Q4DeadBranchQuery/1", &dead_branch_query(live));
+    let floor = classify_branches(
+        &universe,
+        &BTreeSet::new(),
+        &BTreeMap::from([(live.id.clone(), replayed)]),
+        &[],
+        "2026-12-23",
+    );
+    assert!(
+        floor
+            .rows
+            .iter()
+            .any(|(b, c)| b.id == live.id && *c == BranchClass::Uncovered),
+        "a proof re-targeted at a satisfiable branch is re-solved and rejected"
+    );
+}
+
+#[test]
+fn submitted_prover_files_get_the_prover_allow_list() {
+    for (path, src) in [
+        ("Pkg/Proofs.lean", "module\n\n#eval! IO.println 1\n"),
+        (
+            "Pkg/Sidecar/Proofs/Fri.lean",
+            "module\n\n#eval! IO.println 1\n",
+        ),
+        (
+            "Pkg/Proofs.lean",
+            "module\n\n@[command_elab Lean.Parser.Command.check] public meta def evil : Lean.Elab.Command.CommandElab := fun _ => pure ()\n",
+        ),
+    ] {
+        let v = proof_source_violations(path, src);
+        assert!(!v.is_empty(), "{path}: {src:?} passed the prover policy");
+    }
+    assert!(
+        proof_source_violations("Pkg/Proofs.lean", "theorem t : 1 = 1 := rfl").is_empty(),
+        "{:?}",
+        proof_source_violations("Pkg/Proofs.lean", "theorem t : 1 = 1 := rfl")
     );
 }

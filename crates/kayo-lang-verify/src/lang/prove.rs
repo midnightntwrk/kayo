@@ -196,9 +196,66 @@ pub struct ProveReport {
     /// obligation was checked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsupported_bounds: Vec<String>,
+    /// Non-vacuity of every law of [`Self::laws`]: `true` when Z3 found a satisfying witness
+    /// for the premise of every implication sub-formula of the law (in its `let`, conjunction,
+    /// branch and enclosing-premise context), or the law has no implication; `false` when a
+    /// premise is unsatisfiable or its satisfiability could not be decided. A law whose
+    /// non-vacuity is `false` is never [`LawProofStatus::Proved`]: an unsatisfiable premise
+    /// makes it [`LawProofStatus::Refuted`] with a detail starting with `vacuous`, an undecided
+    /// one [`LawProofStatus::Unknown`] with a detail starting with [`NON_VACUITY_UNVERIFIED`].
+    #[serde(default)]
+    pub non_vacuous: BTreeMap<String, bool>,
+}
+
+/// Detail prefix of a law whose implication premises Z3 could not show satisfiable.
+pub const NON_VACUITY_UNVERIFIED: &str = "non-vacuity unverified";
+
+/// Whether the verdict `entry` carries non-vacuity: it is neither a vacuity refusal nor a law
+/// whose implication premises could not be shown satisfiable (see
+/// [`ProveReport::non_vacuous`]).
+#[must_use]
+pub fn entry_non_vacuous(entry: &LawProofEntry) -> bool {
+    let detail = entry.detail.as_deref().unwrap_or_default();
+    !(entry.status == LawProofStatus::Refuted && detail.starts_with("vacuous")
+        || detail.starts_with(NON_VACUITY_UNVERIFIED))
 }
 
 impl ProveReport {
+    /// Records [`Self::non_vacuous`] and demotes every law whose premises are not all witnessed.
+    fn fold_non_vacuity(&mut self, verdicts: &BTreeMap<String, NonVacuity>) {
+        for entry in &mut self.laws {
+            let verdict = verdicts.get(&entry.name).unwrap_or(&NonVacuity::Witnessed);
+            self.non_vacuous
+                .insert(entry.name.clone(), *verdict == NonVacuity::Witnessed);
+            let (status, detail) = match (verdict, &entry.status) {
+                (NonVacuity::Vacuous(premise), LawProofStatus::Proved | LawProofStatus::Refuted) => (
+                    LawProofStatus::Refuted,
+                    format!("vacuous law: implication premise #{premise} is unsatisfiable"),
+                ),
+                (NonVacuity::Unverified(why), LawProofStatus::Proved) => (
+                    LawProofStatus::Unknown,
+                    format!("{NON_VACUITY_UNVERIFIED}: {why}"),
+                ),
+                _ => continue,
+            };
+            match entry.status {
+                LawProofStatus::Proved => self.proved -= 1,
+                LawProofStatus::Refuted => self.refuted -= 1,
+                LawProofStatus::Unknown | LawProofStatus::ToolError => {}
+            }
+            if status == LawProofStatus::Refuted {
+                self.refuted += 1;
+            } else {
+                self.unknown += 1;
+            }
+            entry.detail = Some(match entry.detail.take() {
+                Some(old) if entry.status == LawProofStatus::Refuted => format!("{detail}; {old}"),
+                _ => detail,
+            });
+            entry.status = status;
+        }
+    }
+
     fn record_bound(&mut self, location: &str, op: String, result: Z3Outcome) {
         let counterexample = match result {
             Z3Outcome::Unsat => {
@@ -351,9 +408,11 @@ pub fn law_group_member_name(group: &str, law: &str) -> String {
     format!("{group}::{law}")
 }
 
-/// The program Z3 lowers for `core`: every closed use of a generic machine monomorphized, and
+/// The program Z3 lowers for `core`: every closed use of a generic machine monomorphized,
 /// every non-premise `law_group` member hoisted to a top-level obligation named
-/// [`law_group_member_name`].
+/// [`law_group_member_name`], and every non-premise `abi` law hoisted once per implementing
+/// machine as [`abi_law_name`] (the checker keeps the `abi`'s generic parameters out of its
+/// laws, so a law the SMT lowering cannot express is reported `Unknown`, never omitted).
 ///
 /// # Errors
 /// Returns the instantiation refusal, a `z3-prove` error for a generic machine template left
@@ -379,7 +438,7 @@ pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError>
             ),
         });
     }
-    let members: Vec<LawDecl> = program
+    let mut members: Vec<LawDecl> = program
         .law_groups
         .iter()
         .flat_map(|g| {
@@ -390,15 +449,16 @@ pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError>
             })
         })
         .collect();
+    members.extend(abi_laws(&program)?);
     if members.is_empty() {
         return Ok(program);
     }
-    let taken: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
-    if let Some(dup) = members.iter().find(|l| taken.contains(l.name.as_str())) {
+    let mut taken: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+    if let Some(dup) = members.iter().find(|l| !taken.insert(l.name.as_str())) {
         return Err(LangError::Backend {
             backend: "z3-prove",
             detail: format!(
-                "law_group member `{}` collides with another SMT law",
+                "hoisted law `{}` collides with another SMT law",
                 dup.name
             ),
         });
@@ -406,6 +466,58 @@ pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError>
     program
         .try_reseal(|d| d.laws.extend(members))
         .map(Cow::Owned)
+}
+
+/// SMT law name of `abi` law `law` instantiated for implementing machine `machine`.
+#[must_use]
+pub fn abi_law_name(abi: &str, machine: &str, law: &str) -> String {
+    format!("{abi}::{machine}::{law}")
+}
+
+/// Every non-premise law of every `abi` a machine of `program` implements, named
+/// [`abi_law_name`], with the machine's `abi` arguments substituted in its binder types.
+fn abi_laws(program: &CoreProgram) -> Result<Vec<LawDecl>, LangError> {
+    let mut out = Vec::new();
+    for m in &program.machines {
+        let Some(TypeExpr::Named(abi, args)) = &m.abi else {
+            continue;
+        };
+        let iface = program
+            .abis
+            .iter()
+            .find(|a| &a.name == abi && a.kind == super::core_ir::IfaceKind::Abi)
+            .ok_or_else(|| LangError::Backend {
+                backend: "z3-prove",
+                detail: format!("machine `{}` implements unknown abi `{abi}`", m.name),
+            })?;
+        let params: Vec<String> = iface
+            .generic_params
+            .iter()
+            .map(|g| g.name().to_owned())
+            .collect();
+        if params.len() != args.len() {
+            return Err(LangError::Backend {
+                backend: "z3-prove",
+                detail: format!(
+                    "machine `{}` implements abi `{abi}` with {} argument(s), expected {}",
+                    m.name,
+                    args.len(),
+                    params.len()
+                ),
+            });
+        }
+        for law in iface.laws.iter().filter(|l| !l.is_premise) {
+            let mut hoisted = law.clone();
+            hoisted.name = abi_law_name(abi, &m.name, &law.name);
+            if let LawBody::ForallVal { params: ps, .. } = &mut hoisted.body {
+                for p in ps {
+                    super::resolve::substitute(&mut p.ty, &params, args);
+                }
+            }
+            out.push(hoisted);
+        }
+    }
+    Ok(out)
 }
 
 /// Every `premise` Z3 assumes and never discharges: top-level premises and effect premises
@@ -655,6 +767,7 @@ fn prove_with_session(
         bounds_safe: 0,
         bounds_warnings: vec![],
         unsupported_bounds: core.smt.unsupported_bounds.clone(),
+        non_vacuous: BTreeMap::new(),
     };
 
     for law in core.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
@@ -683,6 +796,8 @@ fn prove_with_session(
         }
         report.laws.push(entry);
     }
+    let verdicts = non_vacuity(session, ctx, core, assumed)?;
+    report.fold_non_vacuity(&verdicts);
 
     for pair in &core.smt.pairs {
         let (status, detail) = if pair.syntactic_disjoint {
@@ -1003,6 +1118,286 @@ fn discharge(
         format!("dead rule case(s): {}", dead_rule_names.join(", "))
     });
     entry(LawProofStatus::Proved, dead_rule_note)
+}
+
+/// Non-vacuity verdict of one law.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NonVacuity {
+    /// Every implication premise has a satisfying witness (or there is none).
+    Witnessed,
+    /// The premise of the implication with this zero-based index is unsatisfiable.
+    Vacuous(usize),
+    /// Satisfiability of some premise is undecided.
+    Unverified(String),
+}
+
+/// Context an implication premise is reached in.
+enum Frame<'e> {
+    Let(&'e Expr),
+    Holds(Box<Expr>),
+    Exists(&'e Expr),
+}
+
+fn bool_bin(op: super::core_ir::BinOp, lhs: Expr, rhs: Expr) -> Expr {
+    Expr::Binary {
+        op,
+        mode: super::core_ir::BinaryMode::Logical,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        result_ty: CoreTy::Bool,
+    }
+}
+
+fn bool_not(e: Expr) -> Expr {
+    Expr::Unary {
+        op: super::core_ir::UnOp::Not,
+        expr: Box::new(e),
+        result_ty: CoreTy::Bool,
+    }
+}
+
+/// `premise` closed over `frames`: satisfiable exactly when some assignment reaches the
+/// implication with its premise true.
+fn witness_of(frames: &[Frame<'_>], premise: &Expr) -> Expr {
+    let mut w = premise.clone();
+    for frame in frames.iter().rev() {
+        w = match frame {
+            Frame::Holds(c) => bool_bin(super::core_ir::BinOp::And, (**c).clone(), w),
+            Frame::Let(Expr::Let { pat, ty, value, .. }) => Expr::Let {
+                pat: pat.clone(),
+                ty: ty.clone(),
+                value: value.clone(),
+                body: Box::new(w),
+                result_ty: CoreTy::Bool,
+            },
+            Frame::Exists(Expr::Quantifier { var, list_id, .. }) => Expr::Quantifier {
+                universal: false,
+                var: var.clone(),
+                list_id: list_id.clone(),
+                pred: Box::new(w),
+                result_ty: CoreTy::Bool,
+            },
+            Frame::Let(_) | Frame::Exists(_) => w,
+        };
+    }
+    w
+}
+
+/// Witness formulas of every implication premise of `e`, including implications inside
+/// conjunctions, `let` bodies, `if` branches, universal list quantifiers and the conclusions of
+/// other implications.
+fn premise_witnesses<'e>(e: &'e Expr, frames: &mut Vec<Frame<'e>>, out: &mut Vec<Expr>) {
+    use super::core_ir::BinOp;
+    match e {
+        Expr::Let { body, .. } => {
+            frames.push(Frame::Let(e));
+            premise_witnesses(body, frames, out);
+            frames.pop();
+        }
+        Expr::Quantifier {
+            universal: true,
+            pred,
+            ..
+        } => {
+            frames.push(Frame::Exists(e));
+            premise_witnesses(pred, frames, out);
+            frames.pop();
+        }
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } => {
+            premise_witnesses(lhs, frames, out);
+            premise_witnesses(rhs, frames, out);
+        }
+        Expr::Binary {
+            op: BinOp::Implies,
+            lhs,
+            rhs,
+            ..
+        } => {
+            out.push(witness_of(frames, lhs));
+            frames.push(Frame::Holds(lhs.clone()));
+            premise_witnesses(rhs, frames, out);
+            frames.pop();
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            frames.push(Frame::Holds(cond.clone()));
+            premise_witnesses(then_br, frames, out);
+            frames.pop();
+            frames.push(Frame::Holds(Box::new(bool_not((**cond).clone()))));
+            premise_witnesses(else_br, frames, out);
+            frames.pop();
+        }
+        _ => {}
+    }
+}
+
+/// Synthetic law `forall <law binders>. !witness`: Z3 refutes it exactly when the premise is
+/// satisfiable.
+fn witness_law(law: &LawDecl, name: String, witness: Expr) -> LawDecl {
+    let mut synthetic = law.clone();
+    synthetic.name = name;
+    synthetic.is_premise = false;
+    synthetic.using_groups = Vec::new();
+    match &mut synthetic.body {
+        LawBody::Expr(body)
+        | LawBody::ForallVal { body, .. }
+        | LawBody::Steps { body, .. }
+        | LawBody::Runs { body, .. } => *body = bool_not(witness),
+    }
+    synthetic
+}
+
+/// Synthetic premise-witness laws of every law Z3 discharges.
+#[derive(Default)]
+struct WitnessPlan {
+    /// Synthetic laws, see [`witness_law`].
+    synthetic: Vec<LawDecl>,
+    /// Synthetic law name to its law and premise index.
+    owners: BTreeMap<String, (String, usize)>,
+    /// Law name to its number of implication premises.
+    counts: BTreeMap<String, usize>,
+    /// Laws whose non-vacuity is settled without Z3.
+    settled: BTreeMap<String, NonVacuity>,
+}
+
+impl WitnessPlan {
+    fn new(core: &CoreProgram, assumed: &BTreeSet<String>) -> Self {
+        let decls = core.laws.iter().map(|l| (l.name.clone(), l)).chain(
+            core.hooks
+                .iter()
+                .flat_map(|h| h.laws.iter().map(|l| (format!("{}::{}", h.name, l.name), l))),
+        );
+        let discharged: BTreeSet<&str> = core.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        let mut plan = Self::default();
+        for (name, law) in decls {
+            if assumed.contains(&name) || !discharged.contains(name.as_str()) {
+                continue;
+            }
+            let mut witnesses = Vec::new();
+            let (LawBody::Expr(body)
+            | LawBody::ForallVal { body, .. }
+            | LawBody::Steps { body, .. }
+            | LawBody::Runs { body, .. }) = &law.body;
+            premise_witnesses(body, &mut Vec::new(), &mut witnesses);
+            if witnesses.is_empty() {
+                continue;
+            }
+            if matches!(law.body, LawBody::Runs { .. }) {
+                plan.settled.insert(
+                    name,
+                    NonVacuity::Unverified("run laws are outside the SMT fragment".into()),
+                );
+                continue;
+            }
+            plan.counts.insert(name.clone(), witnesses.len());
+            for (i, w) in witnesses.into_iter().enumerate() {
+                let synth = format!("__kayo_nonvacuity::{name}::{i}");
+                plan.owners.insert(synth.clone(), (name.clone(), i));
+                plan.synthetic.push(witness_law(law, synth, w));
+            }
+        }
+        plan
+    }
+}
+
+/// Satisfiability of premise `i` from its synthetic witness law `law`.
+fn premise_verdict(
+    session: &mut Z3Session,
+    ctx: Option<&ProveCache<'_>>,
+    law: &Law,
+    i: usize,
+) -> Result<NonVacuity, LangError> {
+    let Some(cases) = &law.cases else {
+        return Ok(NonVacuity::Unverified(format!(
+            "premise #{i} is outside the typed SMT fragment"
+        )));
+    };
+    let mut verdict = NonVacuity::Vacuous(i);
+    for (_, query) in cases {
+        match cached_query(session, ctx, Z3ObligationClass::Overlap, &query.script())?.0 {
+            Z3Outcome::Sat(_) => return Ok(NonVacuity::Witnessed),
+            Z3Outcome::Unsat => {}
+            Z3Outcome::Unknown(msg) | Z3Outcome::ToolError(msg) => {
+                verdict = NonVacuity::Unverified(format!("premise #{i}: {msg}"));
+            }
+        }
+    }
+    Ok(verdict)
+}
+
+/// Non-vacuity of a law from the verdicts of its premises: vacuous when one premise is
+/// unsatisfiable, otherwise unverified when one premise is undecided or was not lowered.
+fn law_non_vacuity(premises: Vec<Option<NonVacuity>>) -> NonVacuity {
+    let mut law = NonVacuity::Witnessed;
+    for (i, v) in premises.into_iter().enumerate() {
+        match v {
+            Some(v @ NonVacuity::Vacuous(_)) => return v,
+            Some(v @ NonVacuity::Unverified(_)) if law == NonVacuity::Witnessed => law = v,
+            None if law == NonVacuity::Witnessed => {
+                law = NonVacuity::Unverified(format!("premise #{i} was not lowered"));
+            }
+            Some(NonVacuity::Witnessed | NonVacuity::Unverified(_)) | None => {}
+        }
+    }
+    law
+}
+
+/// Non-vacuity of every law of `core` Z3 discharges (see [`ProveReport::non_vacuous`]). Laws
+/// without an implication are absent from the result.
+fn non_vacuity(
+    session: &mut Z3Session,
+    ctx: Option<&ProveCache<'_>>,
+    core: &CoreProgram,
+    assumed: &BTreeSet<String>,
+) -> Result<BTreeMap<String, NonVacuity>, LangError> {
+    let WitnessPlan {
+        synthetic,
+        owners,
+        counts,
+        mut settled,
+    } = WitnessPlan::new(core, assumed);
+    if synthetic.is_empty() {
+        return Ok(settled);
+    }
+    let program = match core.try_reseal(|d| d.laws = synthetic) {
+        Ok(program) => program,
+        Err(e) => {
+            for name in counts.into_keys() {
+                settled.insert(
+                    name,
+                    NonVacuity::Unverified(format!("premise witnesses do not lower: {e}")),
+                );
+            }
+            return Ok(settled);
+        }
+    };
+    let mut premises: BTreeMap<String, Vec<Option<NonVacuity>>> = counts
+        .iter()
+        .map(|(name, n)| (name.clone(), vec![None; *n]))
+        .collect();
+    for law in &program.smt.laws {
+        if let Some((owner, i)) = owners.get(&law.name) {
+            let verdict = premise_verdict(session, ctx, law, *i)?;
+            if let Some(slot) = premises.get_mut(owner).and_then(|v| v.get_mut(*i)) {
+                *slot = Some(verdict);
+            }
+        }
+    }
+    settled.extend(
+        premises
+            .into_iter()
+            .map(|(name, verdicts)| (name, law_non_vacuity(verdicts))),
+    );
+    Ok(settled)
 }
 
 /// Attempts to replay a Z3 counterexample model for a scalar `ForallVal` law directly inside
@@ -2030,8 +2425,9 @@ mod tests {
     };
     use super::{
         DeclNamespace, ProveReport, assumed_premises, law_premise_admission, prove_slice_with_z3,
-        z3_program, z3_slice,
+        z3_program, z3_slice, abi_law_name, entry_non_vacuous,
     };
+    use std::collections::BTreeSet;
     use crate::lang::cache::{MemoryCache, ToolchainId, Z3ObligationClass};
     use crate::lang::core_ir::CoreProgram;
     use crate::lang::elaborate_spec;
@@ -2506,11 +2902,13 @@ mod tests {
     }
 
     #[test]
-    fn ite_and_conjunction_with_unconditional_branch_are_not_falsely_refuted_as_vacuous() {
+    fn every_implication_premise_in_a_branch_or_conjunction_needs_a_witness() {
         let valid = elaborate_spec(
             r"
-            law valid_ite: forall x: Int . if x >= 0 { (x < 0) ==> (x == 1) } else { x < 0 };
-            law valid_and: forall x: Int . (x > 0) ==> ((x >= 0) && ((x < 0) ==> (x == 999)));
+            law valid_ite: forall x: Int . if x >= 0 { (x > 3) ==> (x > 2) } else { x < 0 };
+            law valid_and: forall x: Int . (x > 0) ==> ((x >= 0) && ((x > 7) ==> (x > 6)));
+            law dead_branch_premise: forall x: Int . if x >= 0 { (x < 0) ==> (x == 1) } else { x < 0 };
+            law dead_conjunct_premise: forall x: Int . (x > 0) ==> ((x >= 0) && ((x < 0) ==> (x == 999)));
             law vacuous_ite: forall x: Int . if x >= 0 { (x < 0) ==> (x == 1) } else { (x >= 0) ==> (x == 2) };
             ",
         )
@@ -2524,7 +2922,10 @@ mod tests {
         };
         assert_eq!(status("valid_ite"), Some(LawProofStatus::Proved));
         assert_eq!(status("valid_and"), Some(LawProofStatus::Proved));
-        assert_eq!(status("vacuous_ite"), Some(LawProofStatus::Refuted));
+        for vacuous in ["dead_branch_premise", "dead_conjunct_premise", "vacuous_ite"] {
+            assert_eq!(status(vacuous), Some(LawProofStatus::Refuted), "{vacuous}");
+            assert_eq!(rep.non_vacuous.get(vacuous), Some(&false), "{vacuous}");
+        }
     }
 
     #[test]
@@ -2914,5 +3315,80 @@ law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
             let report = prove_core_laws_with_z3(&core).expect("z3");
             assert_eq!(report.proved, 2, "{:?}", report.laws);
         }
+    }
+
+    const ABI_LAWS: &str = "pub abi A<T> {
+    fn total() -> T;
+    law bogus: forall n: U8. n == 3;
+    law sound: forall n: U8. n == n;
+}
+machine M : A<U64> {
+    tapes { x: U64 }
+    rule total() -> U64 { x: a } where { a }
+}
+machine N : A<Bool> {
+    tapes { b: Bool }
+    rule total() -> Bool { b: v } where { v }
+}
+";
+
+    #[test]
+    fn abi_laws_are_hoisted_once_per_implementing_machine_and_reach_z3() {
+        let core = elaborate_spec(ABI_LAWS).expect("abi fixture");
+        let program = z3_program(&core).expect("hoisted");
+        let names: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        for m in ["M", "N"] {
+            for law in ["bogus", "sound"] {
+                assert!(names.contains(abi_law_name("A", m, law).as_str()), "{names:?}");
+            }
+        }
+        assert_eq!(
+            program.laws.iter().filter(|l| l.name.ends_with("::bogus")).count(),
+            2
+        );
+        if !z3_available() {
+            return;
+        }
+        let report = prove_core_laws_with_z3(&core).expect("z3");
+        let status = |name: &str| {
+            report
+                .laws
+                .iter()
+                .find(|l| l.name == name)
+                .map(|l| l.status.clone())
+        };
+        for m in ["M", "N"] {
+            assert_eq!(status(&abi_law_name("A", m, "bogus")), Some(LawProofStatus::Refuted));
+            assert_eq!(status(&abi_law_name("A", m, "sound")), Some(LawProofStatus::Proved));
+        }
+        assert_eq!(report.total, report.laws.len());
+    }
+
+    #[test]
+    fn a_vacuous_implication_inside_a_conjunction_is_never_proved() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(
+            "law vac: forall x: U64 . ((x > 5 && x < 3) ==> x == 99) && x >= 0;
+law nested: forall x: U64 . x >= 0 && (x > 5 ==> (x < 3 ==> x == 99));
+law fine: forall x: U64 . (x > 5 ==> x > 4) && (x < 3 ==> x < 4) && x >= 0;",
+        )
+        .expect("fixture");
+        let report = prove_core_laws_with_z3(&core).expect("z3");
+        let entry = |name: &str| report.laws.iter().find(|l| l.name == name).expect(name);
+        for name in ["vac", "nested"] {
+            let e = entry(name);
+            assert_eq!(e.status, LawProofStatus::Refuted, "{e:?}");
+            assert!(e.detail.as_deref().is_some_and(|d| d.starts_with("vacuous")), "{e:?}");
+            assert!(!entry_non_vacuous(e));
+            assert_eq!(report.non_vacuous.get(name), Some(&false));
+        }
+        let fine = entry("fine");
+        assert_eq!(fine.status, LawProofStatus::Proved, "{fine:?}");
+        assert!(entry_non_vacuous(fine));
+        assert_eq!(report.non_vacuous.get("fine"), Some(&true));
+        assert_eq!(report.proved, 1);
+        assert_eq!(report.refuted, 2);
     }
 }

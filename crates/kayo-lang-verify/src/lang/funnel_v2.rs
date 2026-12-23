@@ -24,9 +24,9 @@ mod tactics;
 
 pub use super::hillclimb::{MutantOrigin, MutationScope, run_scoped_mutation_kills};
 pub use adequacy::{
-    AdequacyInputs, AdequacyReport, CtCanary, CtClaim, HookTapeLeg, IMPL_KILL_FLOOR_PERCENT,
-    MutationKillCounts, NonVacuityEvidence, ObservationSample, PackageSnapshot,
-    ProofLaneSubmission, SIDECAR_THEOREM_PREFIX, SidecarDischarge, UbObservation,
+    AdequacyInputs, AdequacyReport, CtCanary, CtClaim, HarnessSubmission, HookTapeLeg,
+    IMPL_KILL_FLOOR_PERCENT, MutationKillCounts, NonVacuityEvidence, ObservationSample,
+    PackageSnapshot, ProofLaneSubmission, SIDECAR_THEOREM_PREFIX, SidecarDischarge, UbObservation,
     collect_q0_observations, collect_ub_observations, harness_submission, implication_laws,
     q0_observation_collapse, q1_non_vacuity, q2_hook_tape_parity, q3_delta_ub, q4_branch_coverage,
     q5_mutation_kills, q6_ct_canaries, q7_recomputed, q7_six_tuple_discipline, run_adequacy_gates,
@@ -805,8 +805,25 @@ pub fn d4_proof_sketch(pkg: &str, lane: RepairLane, files: &[ProofFile]) -> Gate
     ))
 }
 
-/// Source-policy violations of a submitted Lean file: [`super::backend::lean::v2::lint_v2_source`]
-/// (banned tokens, global `@[simp]`) plus `sorry` / `admit` holes and banned decision tactics.
+/// Whether `path` is prover-owned: `<Pkg>/Proofs.lean` or a module under `<Pkg>/Proofs/` or
+/// `<Pkg>/Sidecar/`.
+fn is_prover_path(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    let parts: Vec<&str> = p.split('/').collect();
+    match parts.as_slice() {
+        [_, "Proofs.lean"] => true,
+        [_, "Sidecar" | "Proofs", .., last] => std::path::Path::new(last)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lean")),
+        _ => false,
+    }
+}
+
+/// Source-policy violations of a submitted Lean file: the base policy
+/// ([`super::backend::lean::v2::lint_v2_source`]: banned tokens, global `@[simp]`), `sorry` /
+/// `admit` holes and banned decision tactics, followed, for a prover-owned file, by the
+/// remaining violations of the prover allow-list policy
+/// ([`super::backend::lean::v2::lint_v2_prover_source`]).
 #[must_use]
 pub fn proof_source_violations(path: &str, source: &str) -> Vec<String> {
     let mut out = super::backend::lean::v2::lint_v2_source(path, source);
@@ -820,6 +837,15 @@ pub fn proof_source_violations(path: &str, source: &str) -> Vec<String> {
     }
     out.sort();
     out.dedup();
+    if is_prover_path(path) {
+        let mut extra: Vec<String> = super::backend::lean::v2::lint_v2_prover_source(path, source)
+            .into_iter()
+            .filter(|v| !out.contains(v))
+            .collect();
+        extra.sort();
+        extra.dedup();
+        out.extend(extra);
+    }
     out
 }
 
@@ -902,6 +928,21 @@ pub fn d5_freeze_check(
             ))
         }
     }
+}
+
+/// `D5` on harness evidence: [`d5_freeze_check`] of the lane and 6-tuple that the trusted
+/// harness recomputed ([`harness_submission`]), never of a caller-supplied 6-tuple. In the
+/// contract-edit lane the adequacy report must be bound to that same harness 6-tuple.
+///
+/// # Errors
+///
+/// Returns the drift or the first adequacy failure.
+pub fn d5_harness_freeze_check(
+    expected: &FrozenSixTuple,
+    evidence: &HarnessSubmission,
+    adequacy: Option<&AdequacyReport>,
+) -> GateResult {
+    d5_freeze_check(evidence.lane, expected, &evidence.recomputed, adequacy)
 }
 
 fn hex_digest(d: &kayo_cas_core::ContentDigest) -> String {

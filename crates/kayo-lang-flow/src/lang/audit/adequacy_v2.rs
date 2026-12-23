@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kayo_lang_verify::lang::funnel_v2::{
     AdequacyInputs, AdequacyReport, BranchUniverse, CoverageFloorReport, CtClaim, DeadBranchProof,
-    GateFailure, GateId, GateResult, HookTapeLeg, MutantOrigin, MutationKillCounts,
-    NonVacuityEvidence, ObservationSample, ProofLaneSubmission, Stage5Handoff, UbObservation,
+    GateFailure, GateId, GateResult, HarnessSubmission, HookTapeLeg, MutantOrigin,
+    MutationKillCounts, NonVacuityEvidence, ObservationSample, Stage5Handoff, UbObservation,
     Waiver, branch_universe, classify_branches, hits_from_rich_coverage, q5_mutation_kills,
     run_adequacy_gates,
 };
@@ -23,10 +23,13 @@ use super::law_antecedents::evaluate_law_antecedent_obligations;
 use super::mutant_dominators::{
     build_dominator_summary, kill_matrix_of, leverage_ordered_survivors, rank_surviving_mutants,
 };
+use crate::lang::core_eval::{
+    eval_fn_with_rich_coverage, eval_program_all_tests_with_rich_coverage,
+};
 use crate::lang::core_ir::{CoreProgram, DeclNamespace};
 use crate::lang::coverage::RichCaseCoverage;
 use crate::lang::hillclimb::{MutantDominatorSummary, MutationKillReport};
-use crate::lang::val::CodeInterner;
+use crate::lang::val::{CodeInterner, Val};
 
 /// `Q5` result with per-origin dominator accounting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +105,26 @@ pub fn non_vacuity_evidence(
         .to_non_vacuity_evidence(waived, z3_laws, rich)
 }
 
+/// One Stage 5 fuzz input: a function of the audited program and its arguments.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FuzzCase {
+    /// Entry function.
+    pub function: String,
+    /// Arguments.
+    pub args: Vec<Val>,
+}
+
+/// Rich coverage of `core`'s `test` corpus plus the replay of every fuzz case.
+fn replayed_coverage(core: &CoreProgram, fuzz: &BTreeSet<FuzzCase>) -> RichCaseCoverage {
+    let hooks = BTreeMap::new();
+    let mut rich = eval_program_all_tests_with_rich_coverage(core, &hooks);
+    for case in fuzz {
+        let (_, cov) = eval_fn_with_rich_coverage(core, &case.function, case.args.clone(), &hooks);
+        rich.merge(&cov);
+    }
+    rich
+}
+
 /// Audit-engine evidence for [`run_adequacy_v2`]. A missing input fails its gate closed.
 #[derive(Debug, Clone)]
 pub struct AdequacyAuditInputs<'a> {
@@ -119,10 +142,12 @@ pub struct AdequacyAuditInputs<'a> {
     pub interner: CodeInterner,
     /// `Q3` runs.
     pub ub: Option<Vec<UbObservation>>,
-    /// `Q4` corpus coverage (`None` = no coverage evidence).
+    /// Whether `Q4` coverage is evaluated (`None` = no coverage evidence). The coverage itself
+    /// is never taken from the caller: it is recomputed from `core`'s own `test` corpus.
     pub rich: Option<&'a RichCaseCoverage>,
-    /// `Q4` branch IDs covered by Stage 5 fuzz inputs.
-    pub fuzz_hits: BTreeSet<String>,
+    /// `Q4` Stage 5 fuzz inputs. Each is replayed against `core`; only the branches a replay
+    /// witnesses are credited.
+    pub fuzz_hits: BTreeSet<FuzzCase>,
     /// `Q4` branch IDs → `verify_dead_branch_with_z3` proofs (re-validated against the universe).
     pub z3_dead: BTreeMap<String, DeadBranchProof>,
     /// `Q4` `trust-ledger.toml` waivers.
@@ -133,8 +158,8 @@ pub struct AdequacyAuditInputs<'a> {
     pub mutation: Option<BTreeMap<MutantOrigin, MutationKillReport>>,
     /// `Q6` claim (`None` = constant time not claimed).
     pub ct: Option<CtClaim>,
-    /// `Q7` submission.
-    pub submission: Option<ProofLaneSubmission>,
+    /// `Q7` submission observed by the trusted harness.
+    pub submission: Option<HarnessSubmission>,
 }
 
 /// Result of [`run_adequacy_v2`].
@@ -171,9 +196,11 @@ pub fn run_adequacy_v2(inputs: &AdequacyAuditInputs<'_>) -> AdequacyAuditV2 {
         inputs.core,
         &[(DeclNamespace::Refinement, inputs.refinement.clone())],
     );
-    let coverage = inputs.rich.map(|rich| {
-        let mut hits = hits_from_rich_coverage(&universe, rich);
-        hits.extend(inputs.fuzz_hits.iter().cloned());
+    let coverage = inputs.rich.map(|_| {
+        let hits = hits_from_rich_coverage(
+            &universe,
+            &replayed_coverage(inputs.core, &inputs.fuzz_hits),
+        );
         classify_branches(
             &universe,
             &hits,
@@ -347,7 +374,6 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
 
     #[test]
     fn q4_uses_refinement_slice_rich_coverage_and_exports_stage5_handoff() {
-        let core = elaborate(COUNTER);
         let mut rich = RichCaseCoverage::default();
         for r in [
             "SpecCounter::tick",
@@ -358,6 +384,17 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
             rich.rule_fired.insert(r.to_owned(), 1);
             rich.rule_matched.insert(r.to_owned(), 1);
         }
+        let core = elaborate(
+            &COUNTER
+                .replace(
+                    "n: v => if (v < 1000) { v + 1 } else { v },",
+                    "n: v => cap(v),",
+                )
+                .replace(
+                    "fn bump(",
+                    "fn cap(v: U64) -> U64 { if (v < 1000) { v + 1 } else { v } }\nfn bump(",
+                ),
+        );
         let mut i = inputs(&core, Some(&rich));
         let audit = run_adequacy_v2(&i);
         let ids: Vec<&str> = audit
@@ -367,10 +404,10 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
             .map(|b| b.id.as_str())
             .collect();
         assert!(ids.contains(&"rule::ImplCounter::tick::reject"), "{ids:?}");
-        assert!(
-            ids.contains(&"if::rule::ImplCounter::tick#0::then"),
-            "{ids:?}"
-        );
+        let cap_else = *ids
+            .iter()
+            .find(|id| id.starts_with("fn_if::cap") && id.ends_with("::else"))
+            .unwrap_or_else(|| panic!("the slice reaches `cap`: {ids:?}"));
         assert!(
             ids.iter().all(|id| !id.contains("bump")),
             "unrelated fns are sliced away: {ids:?}"
@@ -383,14 +420,29 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
         let handoff = audit.stage5_handoff().expect("handoff");
         let open: BTreeSet<&str> = handoff.entries.iter().map(|e| e.branch.as_str()).collect();
         assert!(open.contains("rule::ImplCounter::tick::reject"), "{open:?}");
-
-        i.fuzz_hits = open.iter().map(|s| (*s).to_owned()).collect();
-        let audit = run_adequacy_v2(&i);
         assert!(
-            audit.report.results[4].1.is_ok(),
-            "{:?}",
-            audit.report.results[4]
+            open.contains("rule::SpecCounter::tick::fire"),
+            "caller-supplied coverage is never credited: {open:?}"
         );
+
+        assert!(open.contains(cap_else), "{open:?}");
+
+        i.fuzz_hits = BTreeSet::from([FuzzCase {
+            function: "cap".to_owned(),
+            args: vec![Val::Int(crate::lang::core_ir::IntWidth::U64, 5000)],
+        }]);
+        let audit = run_adequacy_v2(&i);
+        let handoff = audit.stage5_handoff().expect("handoff");
+        let replayed: BTreeSet<&str> = handoff.entries.iter().map(|e| e.branch.as_str()).collect();
+        assert!(
+            !replayed.contains(cap_else),
+            "the replayed fuzz input witnesses the branch: {replayed:?}"
+        );
+        assert!(
+            replayed.contains("rule::SpecCounter::tick::fire"),
+            "{replayed:?}"
+        );
+        assert!(audit.report.results[4].1.is_err());
     }
 
     #[test]
