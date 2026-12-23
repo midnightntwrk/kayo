@@ -11,6 +11,9 @@
 
 pub mod adapter;
 pub(crate) mod artifacts;
+pub mod manifest_v2;
+#[cfg(test)]
+mod manifest_v2_tests;
 #[cfg(test)]
 mod curated_entry_tests;
 #[cfg(test)]
@@ -22,6 +25,11 @@ pub use adapter::{
     resolve_vector_driver,
 };
 pub use source::source_corpus_files;
+pub use manifest_v2::{
+    CaseExpectation, CaseScope, CorpusSpec, CoverageScope, DomainExpr, DomainPredicate,
+    DomainResolver, ExpandedCase, MAX_CALL_DEPTH, NormativeBudgetSpec, ScopeSection, SubjectRole,
+    SubjectSpec,
+};
 pub use source::{Domain, SourceProjection};
 
 /// Registers `flow::source_corpus_files` with [`crate::lang::fmt::register_corpus_files_resolver`].
@@ -118,14 +126,24 @@ pub struct KayoFlowOracleSection {
     pub jobs: Option<usize>,
     /// KORE timeout for objects and specification self-tests.
     pub kore_lean_timeout_secs: Option<u64>,
+    /// Deadline of one `command` query, set by `[[subject]] time_ms`.
+    #[serde(skip)]
+    pub query_ms: Option<u64>,
+}
+
+impl KayoFlowOracleSection {
+    fn query_timeout(&self) -> std::time::Duration {
+        self.query_ms
+            .map_or(EXTERNAL_ORACLE_TIMEOUT, std::time::Duration::from_millis)
+    }
 }
 
 fn default_oracle_kind() -> String {
     "none".to_owned()
 }
 
-/// Single `[[program]]` vector entry in `FLOW.toml`.
-#[derive(Debug, Clone, Deserialize)]
+/// One corpus case: a `[[case]]` (v1 `[[program]]`) entry, or a file that a `[[corpus]]` discovered.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KayoFlowProgramEntry {
     /// Stable vector identifier.
@@ -163,6 +181,15 @@ pub struct KayoFlowProgramEntry {
     /// Normative limits of this entry's vectors, resolved over the manifest `[budget]`.
     #[serde(default)]
     pub budget: Option<KayoFlowEntryBudget>,
+    /// Name of the `[[corpus]]` this case belongs to.
+    #[serde(default)]
+    pub corpus: Option<String>,
+    /// Tags that domain predicates select on.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Domain memberships resolved when the manifest loads.
+    #[serde(skip)]
+    pub scope: CaseScope,
 }
 
 /// Normative limit overrides of one `[[program]]` entry.
@@ -190,6 +217,17 @@ impl KayoFlowEntryBudget {
 }
 
 impl KayoFlowProgramEntry {
+    pub(crate) const fn pins_proofs(&self) -> bool {
+        self.expected_laws.is_some()
+            || self.expected_overlaps.is_some()
+            || self.expected_bounds.is_some()
+    }
+
+    /// Whether this entry may kill mutants.
+    fn grades_mutants(&self) -> bool {
+        self.scope.mutations && !self.has_deficit_pin()
+    }
+
     /// The declared gap, ignoring `gap = false`.
     #[must_use]
     pub fn gap_pin(&self) -> Option<&GapPin> {
@@ -336,6 +374,14 @@ const KNOWN_FLOW_TOP_LEVEL_KEYS: &[&str] = &[
     "coverage",
     "waiver",
     "fmt_pattern",
+    "corpus",
+    "case",
+    "domain",
+    "subject",
+    "mutations",
+    "review",
+    "fmt",
+    "proofs",
 ];
 
 /// Parsed `.kayo`-backed `FLOW.toml` manifest.
@@ -352,12 +398,46 @@ pub struct KayoFlowManifest {
     /// Optional terminal outcome classifier declarations.
     #[serde(default)]
     pub end: Vec<KayoFlowEndSection>,
-    /// Ordered corpus vector programs.
+    /// Corpus cases: explicit entries in manifest order, then files discovered by `[[corpus]]`
+    /// sorted by path.
     #[serde(default)]
     pub program: Vec<KayoFlowProgramEntry>,
+    /// `[[case]]` entries, moved into [`Self::program`] when the manifest is parsed.
+    #[serde(default)]
+    case: Vec<KayoFlowProgramEntry>,
+    /// Glob-discovered case owners.
+    #[serde(default)]
+    pub corpus: Vec<CorpusSpec>,
+    /// Named read-only case predicates.
+    #[serde(default)]
+    pub domain: BTreeMap<String, DomainPredicate>,
+    /// Comparison participants; synthesized from the v1 leg lists when the manifest has none.
+    #[serde(default)]
+    pub subject: Vec<SubjectSpec>,
+    /// Whether the manifest declares `[[subject]]` entries.
+    #[serde(skip)]
+    pub declares_subjects: bool,
     /// Named observations of the source driver.
     #[serde(default)]
     pub projection: Vec<SourceProjection>,
+    /// Scope of `[coverage]`.
+    #[serde(default)]
+    pub coverage: CoverageScope,
+    /// Scope of mutation killing.
+    #[serde(default)]
+    pub mutations: ScopeSection,
+    /// Default domain of `kind = "fmt"` projections.
+    #[serde(default)]
+    pub fmt: ScopeSection,
+    /// Scope of Z3 obligations of the corpus programs.
+    #[serde(default)]
+    pub proofs: ScopeSection,
+    /// Scope of `REVIEW.toml` sign-off.
+    #[serde(default)]
+    pub review: ScopeSection,
+    /// Audit settings of the same file.
+    #[serde(skip)]
+    pub meta: Box<crate::lang::audit::FlowAuditMetadata>,
 }
 
 impl KayoFlowManifest {
@@ -373,25 +453,34 @@ impl KayoFlowManifest {
     }
 
     /// Load and parse a `.kayo` `FLOW.toml` manifest from disk, rejecting unknown top-level keys
-    /// and unknown fields in every manifest section.
+    /// and unknown fields in every manifest section, and expand its `[[corpus]]` entries.
     ///
     /// # Errors
     ///
-    /// Returns [`LangError`] on I/O, unknown key, or TOML parse error.
+    /// Returns [`LangError`] on I/O, unknown key, TOML parse error, or an invalid corpus, case,
+    /// domain or subject declaration.
     pub fn load(path: &Path) -> Result<Self, LangError> {
         let raw = fs::read_to_string(path).map_err(|e| LangError::Io {
             context: path.display().to_string(),
             detail: e.to_string(),
         })?;
-        Self::parse_str(&raw, &path.display().to_string())
+        Self::parse(&raw, &path.display().to_string(), path.parent())
     }
 
     /// Parse and validate a `.kayo` `FLOW.toml` manifest from a TOML string.
     ///
+    /// No file is read, so `[[corpus]]` entries are not expanded and, when there are any, domains
+    /// are not resolved.
+    ///
     /// # Errors
     ///
-    /// Returns [`LangError`] on unknown top-level keys or TOML parse error.
+    /// Returns [`LangError`] on unknown top-level keys, TOML parse error, or an invalid
+    /// declaration.
     pub fn parse_str(raw: &str, context: &str) -> Result<Self, LangError> {
+        Self::parse(raw, context, None)
+    }
+
+    fn parse(raw: &str, context: &str, base: Option<&Path>) -> Result<Self, LangError> {
         let table: toml::Table = toml::from_str(raw).map_err(|e| LangError::Io {
             context: context.to_owned(),
             detail: format!("FLOW.toml parse error: {e}"),
@@ -407,10 +496,22 @@ impl KayoFlowManifest {
                 });
             }
         }
-        let manifest: Self = toml::from_str(raw).map_err(|e| LangError::Io {
+        let invalid = |detail: String| LangError::Io {
             context: context.to_owned(),
-            detail: format!("FLOW.toml parse error: {e}"),
-        })?;
+            detail,
+        };
+        if table.contains_key("subject") {
+            let legs = table.get("spec").is_some_and(|spec| spec.get("legs").is_some());
+            if legs || table.contains_key("oracle") {
+                return Err(invalid(
+                    "[[subject]] replaces `[spec] legs` and `[oracle]`; declare one or the other"
+                        .to_owned(),
+                ));
+            }
+        }
+        let mut manifest: Self =
+            toml::from_str(raw).map_err(|e| invalid(format!("FLOW.toml parse error: {e}")))?;
+        manifest.meta = Box::new(crate::lang::audit::parse_flow_audit_metadata(raw, context)?);
         for end in &manifest.end {
             let problem = if end.prefix.as_deref() == Some("") {
                 "has an empty `prefix`, which matches every outcome"
@@ -424,6 +525,7 @@ impl KayoFlowManifest {
                 detail: format!("[[end]] class `{}` {problem}", end.class),
             });
         }
+        manifest.resolve_v2(base).map_err(invalid)?;
         Ok(manifest)
     }
 }
@@ -591,6 +693,9 @@ pub struct KayoFlowCaseReport {
     /// The case matches its expectation although `gap` or `waive` declares that it does not.
     #[serde(default)]
     pub xpass: bool,
+    /// Every selected leg is outside its subject's domain, so nothing was compared.
+    #[serde(default)]
+    pub skipped: bool,
     /// Reference oracle result (if configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oracle: Option<String>,
@@ -615,11 +720,23 @@ impl KayoFlowCaseReport {
             waived: false,
             gap: false,
             xpass: false,
+            skipped: false,
             oracle: vec.oracle_outcome.clone(),
             leg_verdicts: BTreeMap::new(),
             legs: BTreeMap::new(),
             detail,
             wall_ms: 0,
+        }
+    }
+
+    fn out_of_domain(vec: &PreparedVector, legs: &[CompareLeg]) -> Self {
+        Self {
+            skipped: true,
+            leg_verdicts: legs
+                .iter()
+                .map(|leg| (leg.as_str().to_owned(), LegVerdict::NotApplicable))
+                .collect(),
+            ..Self::ungraded(vec, Some("outside the domain of every selected subject".to_owned()))
         }
     }
 
@@ -646,7 +763,7 @@ impl KayoFlowCaseReport {
 
 /// Full baseline report from [`run_kayo_flow`].
 ///
-/// `total == holds + gaps + waived + xpass + does_not_hold`.
+/// `total == holds + gaps + waived + xpass + skipped + does_not_hold`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KayoFlowReport {
     /// Path to the `FLOW.toml` manifest.
@@ -673,6 +790,9 @@ pub struct KayoFlowReport {
     /// Number of assertions whose `gap` or `waive` pin is stale.
     #[serde(default)]
     pub xpass: usize,
+    /// Number of assertions outside the domain of every selected subject.
+    #[serde(default)]
+    pub skipped: usize,
     /// Total elapsed wall time in milliseconds.
     pub wall_ms: u64,
     /// Individual case outcomes.
@@ -684,7 +804,7 @@ impl KayoFlowReport {
     #[must_use]
     pub fn verify_ledger(&self) -> kayo_verify::VerifyLedger {
         let mut obligations = Vec::new();
-        if self.total == 0 {
+        if self.total == self.skipped {
             obligations.push(kayo_verify::ObligationOutcome {
                 name: "non-empty-corpus".to_owned(),
                 determination: kayo_verify::Determination::DoesNotHold,
@@ -720,7 +840,7 @@ impl KayoFlowReport {
         let status = if self.is_clean() { "ok" } else { "FAIL" };
         let _ = writeln!(
             out,
-            "kayo check {} [driver={}, oracle={}, hooks={}]: {status} ({}/{} holds, {} fail, {} waived, {} gaps, {} xpass) in {} ms",
+            "kayo check {} [driver={}, oracle={}, hooks={}]: {status} ({}/{} holds, {} fail, {} waived, {} gaps, {} xpass, {} skipped) in {} ms",
             self.manifest.display(),
             self.driver,
             self.oracle,
@@ -731,12 +851,13 @@ impl KayoFlowReport {
             self.waived,
             self.gaps,
             self.xpass,
+            self.skipped,
             self.wall_ms
         );
         for c in &self.cases {
             if c.gap {
                 let _ = writeln!(out, "  GAP {}: {}", c.id, c.detail.as_deref().unwrap_or(""));
-            } else if !c.holds && !c.waived {
+            } else if !c.holds && !c.waived && !c.skipped {
                 let _ = writeln!(
                     out,
                     "  FAIL {}: oracle={:?} legs={:?} ({})",
@@ -976,6 +1097,7 @@ pub fn prepare_kayo_flow(
     let mut vectors = Vec::with_capacity(manifest.program.len());
     for prog in &manifest.program {
         let vec_path = flow_dir.join(&prog.file);
+        let oracle = manifest.oracle_for(prog, None).map_err(source::error);
         let mut prepared = if manifest.spec.driver == "source" && !manifest.projection.is_empty() {
             source::prepare(&manifest, prog, &flow_dir, oracle_cmd_override)?
         } else {
@@ -983,7 +1105,7 @@ pub fn prepare_kayo_flow(
                 &manifest.spec.driver,
                 &manifest.spec.driver_cmd,
                 manifest.spec.eval.as_deref(),
-                &manifest.oracle,
+                &*oracle?,
                 oracle_cmd_override,
                 prog,
                 &vec_path,
@@ -1168,6 +1290,51 @@ pub(crate) fn joint_native_batch<'a>(
     Some(results)
 }
 
+/// Runs the `instrumented` tests through [`joint_native_batch`] and the others through the plain
+/// Native batch, so uninstrumented cases contribute neither cost nor coverage.
+fn scoped_native_batch(
+    core: &CoreProgram,
+    tests: &[&crate::lang::core_ir::TestDecl],
+    hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: &[NormativeLimits],
+    instrumented: &[bool],
+    case_id: impl Fn(usize) -> String,
+    hits: &mut NativeCoverage,
+) -> Vec<CanonicalOutcome> {
+    let plain = |rows: &[usize]| {
+        let (refs, row_limits): (Vec<_>, Vec<_>) =
+            rows.iter().map(|&i| (tests[i], limits[i])).unzip();
+        evaluate_batch_with_limits(
+            CompareLeg::Native,
+            core,
+            &refs,
+            hooks,
+            kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS),
+            &row_limits,
+        )
+    };
+    let (inside, outside): (Vec<usize>, Vec<usize>) =
+        (0..tests.len()).partition(|&i| instrumented[i]);
+    let (refs, row_limits): (Vec<_>, Vec<_>) =
+        inside.iter().map(|&i| (tests[i], limits[i])).unzip();
+    let joint = joint_native_batch(core, &refs, hooks, &row_limits, |i| case_id(inside[i]), hits);
+    let Some(joint) = joint else {
+        return plain(&(0..tests.len()).collect::<Vec<_>>());
+    };
+    if outside.is_empty() {
+        return joint;
+    }
+    let mut results = vec![CanonicalOutcome::NotApplicable; tests.len()];
+    for (i, outcome) in inside.into_iter().zip(joint) {
+        results[i] = outcome;
+    }
+    let outcomes = plain(&outside);
+    for (i, outcome) in outside.into_iter().zip(outcomes) {
+        results[i] = outcome;
+    }
+    results
+}
+
 pub(crate) fn resolved_batch_digest(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
@@ -1185,6 +1352,10 @@ pub(crate) fn resolved_batch_digest(
     hash.finalize()
 }
 
+#[expect(
+    clippy::large_stack_frames,
+    reason = "returns the manifest, loaded spec and report by value"
+)]
 pub(crate) fn run_cached(
     manifest_path: &Path,
     legs_override: Option<&[CompareLeg]>,
@@ -1229,13 +1400,19 @@ pub(crate) fn run_prepared(
     // Flatten vectors and resolve each vector's `TestDecl` ONCE up front, then evaluate each leg
     // in single-compile batch mode (compiling `[spec]` ONCE per leg instead of N times!).
     let mut flat_meta = Vec::new();
+    // In-domain legs and `[coverage].domain` membership of each vector.
+    let mut scopes: Vec<(Vec<CompareLeg>, bool)> = Vec::new();
     let mut resolved_tests: Vec<Result<crate::lang::core_ir::TestDecl, String>> = Vec::new();
     for (entry, vecs) in &loaded.vectors {
         for v in vecs {
-            let selected = manifest
-                .projection_for(v)
-                .filter(|p| !p.legs.is_empty())
-                .map_or_else(|| Ok(legs.clone()), |p| resolve_legs(&p.legs, None))?;
+            let projection = manifest.projection_for(v);
+            let selected = manifest.legs_for_projection(projection, &legs)?;
+            let in_domain: Vec<CompareLeg> = selected
+                .iter()
+                .copied()
+                .filter(|leg| manifest.leg_in_domain(entry, projection, *leg))
+                .collect();
+            scopes.push((in_domain, entry.scope.coverage));
             flat_meta.push((
                 v,
                 v.pinned_expect.as_deref(),
@@ -1256,7 +1433,6 @@ pub(crate) fn run_prepared(
 
     let mut per_leg_outputs = BTreeMap::new();
     let hooks_digest = crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks);
-    let timeout = kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS);
     let active: Vec<_> = CompareLeg::CANONICAL
         .into_iter()
         .chain([CompareLeg::Tooling])
@@ -1270,6 +1446,8 @@ pub(crate) fn run_prepared(
     let joint = coverage.is_some();
     let results = crate::lang::compare::ordered_workers(active.len(), jobs, |i| {
         let leg = active[i];
+        let timeout =
+            kore_lean_timeout(manifest.spec_timeout_secs(leg).unwrap_or(KORE_LEAN_TIMEOUT_SECS));
         let mut native = NativeBatch {
             cache_hit: true,
             ..Default::default()
@@ -1277,26 +1455,29 @@ pub(crate) fn run_prepared(
         let selected: Vec<_> = resolved_tests
             .iter()
             .enumerate()
-            .filter(|(i, _)| flat_meta[*i].3.contains(&leg))
+            .filter(|(i, _)| scopes[*i].0.contains(&leg))
             .filter_map(|(i, test)| Some((i, test.as_ref().ok()?)))
             .collect();
         let tests: Vec<_> = selected.iter().map(|(_, t)| *t).collect();
         let limits: Vec<_> = selected.iter().map(|(i, _)| flat_meta[*i].0.limits).collect();
         let mut outputs = vec![CanonicalOutcome::NotApplicable; flat_meta.len()];
+        if selected.is_empty() {
+            return Ok((leg, outputs, native));
+        }
         let mut run = || {
             native.cache_hit = false;
-            if leg == CompareLeg::Native
-                && joint
-                && let Some(rows) = joint_native_batch(
+            if leg == CompareLeg::Native && joint {
+                let instrumented: Vec<bool> =
+                    selected.iter().map(|(i, _)| scopes[*i].1).collect();
+                return scoped_native_batch(
                     base_core,
                     &tests,
                     &loaded.wasm_hooks,
                     &limits,
+                    &instrumented,
                     |idx| flat_meta[selected[idx].0].0.id.clone(),
                     &mut native.coverage,
-                )
-            {
-                return rows;
+                );
             }
             evaluate_batch_with_limits(
                 leg,
@@ -1360,6 +1541,8 @@ pub(crate) fn run_prepared(
     for (pos, (v, explicit_expect, pins, legs)) in flat_meta.into_iter().enumerate() {
         cases.push(if let Err(err_msg) = &resolved_tests[pos] {
             KayoFlowCaseReport::elaboration_error(v, pins.waived, err_msg)
+        } else if scopes[pos].0.is_empty() {
+            KayoFlowCaseReport::out_of_domain(v, &legs)
         } else {
             grade_vector_leg_outcomes(v, explicit_expect, pins, &legs, &per_leg_outputs, pos)
         });
@@ -1375,6 +1558,7 @@ pub(crate) fn run_prepared(
     let waived = count(|c| c.waived);
     let gaps = count(|c| c.gap);
     let xpass = count(|c| c.xpass);
+    let skipped = count(|c| c.skipped);
 
     let report = KayoFlowReport {
         manifest: manifest_path.to_path_buf(),
@@ -1388,7 +1572,8 @@ pub(crate) fn run_prepared(
         hooks_loaded: loaded.wasm_hooks.keys().cloned().collect(),
         total: cases.len(),
         holds,
-        does_not_hold: cases.len() - holds - waived - gaps - xpass,
+        does_not_hold: cases.len() - holds - waived - gaps - xpass - skipped,
+        skipped,
         waived,
         gaps,
         xpass,
@@ -1628,6 +1813,15 @@ pub(crate) fn grade_curated(
     }
 }
 
+/// Whether a baseline case can kill a mutant on `leg`: it holds, and `leg` ran on it.
+fn kills_on(baseline: &KayoFlowCaseReport, leg: CompareLeg) -> bool {
+    baseline.holds
+        && !matches!(
+            baseline.leg_verdicts.get(leg.as_str()),
+            Some(LegVerdict::NotApplicable)
+        )
+}
+
 fn curated_candidates(
     m: &KayoFlowMutationInput,
     loaded: &LoadedFlowSpec,
@@ -1645,7 +1839,7 @@ fn curated_candidates(
         });
     let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
     for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
-        if entry.has_deficit_pin() {
+        if !entry.grades_mutants() {
             continue;
         }
         let is_comp_suite = entry.id.contains("comp")
@@ -1656,7 +1850,7 @@ fn curated_candidates(
             let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
                 continue;
             };
-            if !base_case.holds {
+            if !kills_on(base_case, mut_leg) {
                 continue;
             }
             // Conic mutation filter: skip cases provably outside the mutant's reverse
@@ -1768,7 +1962,7 @@ fn corpus_pinned_static_refusals(loaded: &LoadedFlowSpec) -> std::collections::B
     loaded
         .vectors
         .iter()
-        .filter(|(entry, _)| !entry.has_deficit_pin())
+        .filter(|(entry, _)| entry.grades_mutants())
         .flat_map(|(_, vecs)| vecs.iter())
         .flat_map(|v| {
             [v.pinned_expect.as_deref(), v.oracle_outcome.as_deref()]
@@ -2023,11 +2217,11 @@ pub(crate) fn baseline_corpus_digest(
     let mut rows: Vec<(&PreparedVector, &KayoFlowCaseReport)> = loaded
         .vectors
         .iter()
-        .filter(|(entry, _)| !entry.has_deficit_pin())
+        .filter(|(entry, _)| entry.grades_mutants())
         .flat_map(|(_, vecs)| vecs.iter())
         .filter_map(|v| {
             let bc = baseline_by_id.get(v.id.as_str()).copied()?;
-            bc.holds.then_some((v, bc))
+            kills_on(bc, leg).then_some((v, bc))
         })
         .collect();
     rows.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
@@ -2972,7 +3166,7 @@ fn prepare_vectors_for_entry(
             })?;
             let fn_name = eval_fn.unwrap_or("eval_source");
             let escaped = escape_kayo_str_lit(&raw_src);
-            let (oracle_outcome, oracle_phase) = if oracle.kind == "kayo-dsl" {
+            let (oracle_outcome, oracle_phase) = if matches!(oracle.kind.as_str(), "kayo-dsl" | "kayo-dsl-eval") {
                 let (value, phase) = eval_kayo_dsl_oracle(&raw_src);
                 (Some(value), phase)
             } else {
@@ -3018,7 +3212,13 @@ fn prepare_vectors_for_entry(
     if let Some(argv) = cmd_argv {
         let raw_input = fs::read_to_string(vec_path).unwrap_or_default();
         for v in &mut vecs {
-            let oracle_out = invoke_external_jsonl_oracle(argv, &v.id, vec_path, &raw_input)?;
+            let oracle_out = invoke_external_jsonl_oracle_with_timeout(
+                argv,
+                &v.id,
+                vec_path,
+                &raw_input,
+                oracle.query_timeout(),
+            )?;
             v.oracle_outcome = Some(oracle_out);
             v.oracle_phase = None;
         }
@@ -3418,7 +3618,10 @@ pub(crate) fn collect_with_native(
     // 1. Resolve tests and check CAS hits first (zero threads spawned on warm cache!).
     let mut resolved: Vec<(String, String, crate::lang::core_ir::TestDecl, NormativeLimits)> =
         Vec::new();
-    for (_, vecs) in &loaded.vectors {
+    for (entry, vecs) in &loaded.vectors {
+        if !entry.scope.coverage {
+            continue;
+        }
         for v in vecs {
             if let Some(allowed) = holds_case_ids
                 && !allowed.contains(&v.id)
@@ -3661,7 +3864,8 @@ fn observer_refs<'a>(
     crate::lang::core_hash::collect_observer_refs(core, tests, &known)
 }
 
-/// Partitions the declarations into those that some corpus vector reaches and those that none does.
+/// Partitions the declarations into those that some vector in `[mutations].domain` reaches and
+/// those that none does.
 ///
 /// Every declaration counts as reached when the vectors cannot all be resolved.
 fn split_by_vector_cone(
@@ -3675,6 +3879,7 @@ fn split_by_vector_cone(
     let tests: Result<Vec<_>, _> = loaded
         .vectors
         .iter()
+        .filter(|(entry, _)| entry.scope.mutations)
         .flat_map(|(_, vectors)| vectors)
         .map(|v| resolve_vector_test(loaded, core, v))
         .collect();
@@ -3866,12 +4071,12 @@ fn auto_candidates(
     // Order baseline vectors deterministically (never sort by wall_ms).
     let mut candidates: Vec<(usize, usize)> = Vec::new();
     for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
-        if entry.has_deficit_pin() {
+        if !entry.grades_mutants() {
             continue;
         }
         for (vi, v) in vecs.iter().enumerate() {
             if let Some(bc) = baseline_by_id.get(v.id.as_str())
-                && bc.holds
+                && kills_on(bc, CompareLeg::CoreEval)
             {
                 candidates.push((si, vi));
             }

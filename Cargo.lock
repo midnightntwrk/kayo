@@ -1037,6 +1037,7 @@ dependencies = [
  "kayo-process",
  "kayo-symbolic",
  "kayo-verify",
+ "regex-automata",
  "serde",
  "serde_json",
  "tempfile",

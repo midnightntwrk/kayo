@@ -13,7 +13,7 @@ use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::compare::{CanonicalOutcome, LegVerdict};
 use crate::lang::core_ir::{CoreGrammar, CoreProgram};
 use crate::lang::depset::{Fmt2dCacheEntry, FmtCacheFingerprint};
-use crate::lang::flow::{Domain, KayoFlowManifest, resolve_spec_root_dir};
+use crate::lang::flow::{KayoFlowManifest, KayoFlowProgramEntry, resolve_spec_root_dir};
 use crate::lang::fmt::lint::SMASHED_LINE_MAX_CHARS;
 use crate::lang::fmt::{
     FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind, LintRule,
@@ -463,7 +463,8 @@ impl Fmt2dAccumulator {
 
 struct FmtProjectionGroup {
     grammar: Option<String>,
-    legs: Vec<(String, Domain)>,
+    /// Leg key and manifest index of each projection.
+    legs: Vec<(String, usize)>,
 }
 
 fn group_fmt_projections(
@@ -472,7 +473,8 @@ fn group_fmt_projections(
     base_core: &CoreProgram,
 ) -> Result<Vec<FmtProjectionGroup>, crate::lang::LangError> {
     let mut grouped: Vec<FmtProjectionGroup> = Vec::new();
-    for proj in manifest.projection.iter().filter(|p| p.kind == "fmt") {
+    let projections = manifest.projection.iter().enumerate();
+    for (index, proj) in projections.filter(|(_, p)| p.kind == "fmt") {
         let (grammar_key, leg_key) = if let Some(grammar_name) = proj.grammar.as_deref() {
             if !base_core.grammars.iter().any(|g| g.name == grammar_name) {
                 return Err(crate::lang::LangError::Io {
@@ -494,11 +496,11 @@ fn group_fmt_projections(
             (None, format!("{}:kayo-dsl-fmt", proj.name))
         };
         if let Some(group) = grouped.iter_mut().find(|g| g.grammar == grammar_key) {
-            group.legs.push((leg_key, proj.applies_to));
+            group.legs.push((leg_key, index));
         } else {
             grouped.push(FmtProjectionGroup {
                 grammar: grammar_key,
-                legs: vec![(leg_key, proj.applies_to)],
+                legs: vec![(leg_key, index)],
             });
         }
     }
@@ -574,12 +576,8 @@ pub(super) fn evaluate_fmt_projections(
         })
         .flat_map(|p| p.cases.iter().cloned())
         .collect();
-    let module_case_ids: BTreeSet<&str> = manifest
-        .program
-        .iter()
-        .filter(|p| p.modules())
-        .map(|p| p.id.as_str())
-        .collect();
+    let entries: BTreeMap<&str, &KayoFlowProgramEntry> =
+        manifest.program.iter().map(|p| (p.id.as_str(), p)).collect();
     let fmt_tc = ToolchainId::current();
 
     let grouped = group_fmt_projections(target, manifest, base_core)?;
@@ -596,7 +594,7 @@ pub(super) fn evaluate_fmt_projections(
             run_fmt_audit(
                 FmtAuditBackend::Generic(grammar),
                 &group.legs,
-                &module_case_ids,
+                &entries,
                 &fmt_property_cases,
                 case_entries,
                 &mut proj_rules,
@@ -611,7 +609,7 @@ pub(super) fn evaluate_fmt_projections(
                     spec_root: &spec_root,
                 },
                 &group.legs,
-                &module_case_ids,
+                &entries,
                 &fmt_property_cases,
                 case_entries,
                 &mut proj_rules,
@@ -679,8 +677,8 @@ pub(super) fn evaluate_fmt_projections(
 )]
 fn run_fmt_audit(
     backend: FmtAuditBackend<'_>,
-    proj_legs: &[(String, Domain)],
-    module_case_ids: &BTreeSet<&str>,
+    proj_legs: &[(String, usize)],
+    entries: &BTreeMap<&str, &KayoFlowProgramEntry>,
     fmt_property_cases: &BTreeSet<String>,
     case_entries: &mut [CaseAuditEntry],
     fmt_fired_rules: &mut BTreeSet<String>,
@@ -697,14 +695,10 @@ fn run_fmt_audit(
     let ctor_map = backend.production_ctor_map();
 
     for case in case_entries.iter_mut() {
-        let is_module = module_case_ids.contains(case.id.as_str());
+        let entry = entries.get(case.id.as_str());
         let matching_legs: Vec<&str> = proj_legs
             .iter()
-            .filter(|(_, applies_to)| match applies_to {
-                Domain::All => true,
-                Domain::Single => !is_module,
-                Domain::Modules => is_module,
-            })
+            .filter(|(_, index)| entry.is_none_or(|e| e.scope.projection(*index)))
             .map(|(leg_key, _)| leg_key.as_str())
             .collect();
         if matching_legs.is_empty() || !backend.should_visit_case(case) {

@@ -1,8 +1,8 @@
 //! Source projection inputs and independent Rust oracles.
 use super::{
-    BTreeMap, Deserialize, KayoFlowManifest, KayoFlowProgramEntry, KayoManifest, LangError, NormativeLimits,
+    BTreeMap, Deserialize, DomainExpr, KayoFlowManifest, KayoFlowProgramEntry, KayoManifest, LangError, NormativeLimits,
     Path, PathBuf, PreparedVector, RefusalPhase, VectorProjection, check_and_elaborate,
-    escape_kayo_str_lit, eval_kayo_dsl_oracle, fs, invoke_external_jsonl_oracle,
+    escape_kayo_str_lit, eval_kayo_dsl_oracle, fs, invoke_external_jsonl_oracle_with_timeout,
     load_program_with_overrides, parse_program,
 };
 use crate::lang::audit::review::{ensure_confined, resolve_confined_path};
@@ -40,6 +40,12 @@ pub struct SourceProjection {
     /// Applicable program shapes.
     #[serde(default)]
     pub applies_to: Domain,
+    /// Cases this projection observes; replaces `applies_to`.
+    #[serde(default)]
+    pub domain: Option<DomainExpr>,
+    /// Names of the `[[subject]]` entries bound to this projection (default: every unbound one).
+    #[serde(default)]
+    pub subjects: Vec<String>,
     /// Explicit backends for this observation.
     #[serde(default)]
     pub legs: Vec<String>,
@@ -70,14 +76,26 @@ impl KayoFlowManifest {
     /// projections, and falling back to `[spec].eval`).
     #[must_use]
     pub fn primary_source_eval(&self) -> &str {
-        self.projection
-            .iter()
-            .find(|p| p.kind == "end" && p.applies_to != Domain::Modules)
-            .or_else(|| {
-                self.projection
-                    .iter()
-                    .find(|p| p.kind != "fmt" && p.applies_to != Domain::Modules)
-            })
+        let single_file = |index: usize, p: &SourceProjection| {
+            let mut observed = self
+                .program
+                .iter()
+                .filter(|entry| entry.scope.projection(index))
+                .peekable();
+            p.applies_to != Domain::Modules
+                && (p.domain.is_none()
+                    || observed.peek().is_none()
+                    || observed.any(|entry| !entry.modules()))
+        };
+        let find = |kind: fn(&str) -> bool| {
+            self.projection
+                .iter()
+                .enumerate()
+                .find(|(i, p)| kind(&p.kind) && single_file(*i, p))
+                .map(|(_, p)| p)
+        };
+        find(|kind| kind == "end")
+            .or_else(|| find(|kind| kind != "fmt"))
             .and_then(|p| p.eval.as_deref())
             .or(self.spec.eval.as_deref())
             .unwrap_or("eval_source")
@@ -97,7 +115,7 @@ impl KayoFlowProgramEntry {
         self.project.is_some() || !self.files.is_empty()
     }
 
-    fn paths(&self, base: &Path) -> Result<(PathBuf, Vec<PathBuf>), LangError> {
+    pub(super) fn paths(&self, base: &Path) -> Result<(PathBuf, Vec<PathBuf>), LangError> {
         if usize::from(!self.file.as_os_str().is_empty())
             + usize::from(self.project.is_some())
             + usize::from(!self.files.is_empty())
@@ -226,8 +244,8 @@ impl super::LoadedFlowSpec {
     }
 }
 
-/// List every source corpus path, including project members and declared negative
-/// `[hillclimb] compiler_cases` fixtures, without running the driver.
+/// List every source corpus path, including project members, files discovered by `[[corpus]]`
+/// globs, and declared negative `[hillclimb] compiler_cases` fixtures, without running the driver.
 ///
 /// # Errors
 /// Returns manifest and project resolution errors.
@@ -236,14 +254,13 @@ pub fn source_corpus_files(input: &Path) -> Result<BTreeSet<PathBuf>, LangError>
     let base = path.parent().unwrap_or(Path::new("."));
     let manifest = KayoFlowManifest::load(&path)?;
     let mut paths = BTreeSet::new();
-    if manifest.spec.driver == "source" {
-        for entry in manifest.program {
-            paths.extend(entry.paths(base)?.1);
-        }
+    for cc in &manifest.meta.audit.compiler_cases {
+        paths.insert(base.join(cc.file()));
     }
-    if let Ok(meta) = crate::lang::audit::load_flow_audit_metadata(&path) {
-        for cc in &meta.audit.compiler_cases {
-            paths.insert(base.join(cc.file()));
+    let source_driver = manifest.spec.driver == "source";
+    for entry in manifest.program {
+        if source_driver || entry.corpus.is_some() {
+            paths.extend(entry.paths(base)?.1);
         }
     }
     Ok(paths)
@@ -270,11 +287,6 @@ pub(super) fn prepare(
 ) -> Result<Vec<PreparedVector>, LangError> {
     let (root, sources) = entry.sources(base)?;
     let src = &sources[&root];
-    let domain = if entry.modules() {
-        Domain::Modules
-    } else {
-        Domain::Single
-    };
     let arg = if entry.modules() {
         let mut modules = Vec::new();
         for (file, text) in &sources {
@@ -291,7 +303,7 @@ pub(super) fn prepare(
     };
     let mut out = Vec::new();
     for (i, p) in manifest.projection.iter().enumerate() {
-        if p.applies_to != Domain::All && p.applies_to != domain {
+        if !entry.scope.projection(i) {
             continue;
         }
         if p.kind == "fmt" {
@@ -316,12 +328,19 @@ pub(super) fn prepare(
             .as_deref()
             .or(manifest.spec.eval.as_deref())
             .unwrap_or("eval_source");
-        let oracle = p.oracle.as_deref().unwrap_or(&manifest.oracle.kind);
+        let section = manifest.oracle_for(entry, Some(p)).map_err(error)?;
+        let oracle = p.oracle.as_deref().unwrap_or(&section.kind);
         let (oracle_outcome, oracle_phase) = if let Some(argv) =
-            cmd.or_else(|| (oracle == "command").then_some(manifest.oracle.cmd.as_slice()))
+            cmd.or_else(|| (oracle == "command").then_some(section.cmd.as_slice()))
         {
             (
-                Some(invoke_external_jsonl_oracle(argv, &id, &root, src)?),
+                Some(invoke_external_jsonl_oracle_with_timeout(
+                    argv,
+                    &id,
+                    &root,
+                    src,
+                    section.query_timeout(),
+                )?),
                 None,
             )
         } else {

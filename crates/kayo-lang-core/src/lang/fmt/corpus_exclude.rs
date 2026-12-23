@@ -174,6 +174,10 @@ struct MinimalExclusionManifest {
     #[serde(default)]
     program: Vec<MinimalExclusionProgram>,
     #[serde(default)]
+    case: Vec<MinimalExclusionProgram>,
+    #[serde(default)]
+    corpus: Vec<MinimalExclusionCorpus>,
+    #[serde(default)]
     hillclimb: MinimalExclusionCases,
     #[serde(default)]
     audit: MinimalExclusionCases,
@@ -197,6 +201,26 @@ struct MinimalExclusionProgram {
     dir: Option<String>,
     #[serde(default)]
     project: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Deserialize, Default)]
+struct MinimalExclusionCorpus {
+    #[serde(default)]
+    glob: Option<String>,
+    #[serde(default)]
+    globs: Vec<String>,
+}
+
+/// The directories of `pattern` before its first wildcard segment.
+#[cfg(not(target_arch = "wasm32"))]
+fn literal_glob_dir(pattern: &str) -> String {
+    let mut dirs: Vec<&str> = pattern.trim_start_matches("./").split('/').collect();
+    dirs.pop();
+    dirs.into_iter()
+        .take_while(|dir| !dir.contains(['*', '?', '[', ']', '{', '}', '\\']))
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -245,7 +269,14 @@ fn load_manifest_exclusions(manifest_path: &Path, manifest_dir: &Path) -> Option
     }
     if let Ok(parsed) = toml::from_str::<MinimalExclusionManifest>(&raw) {
         if parsed.spec.driver.as_deref() == Some("source") {
-            for prog in &parsed.program {
+            // Globs are not expanded here, so the whole literal directory of a corpus is excluded.
+            for pattern in parsed.corpus.iter().flat_map(|c| c.glob.iter().chain(&c.globs)) {
+                let dir = literal_glob_dir(pattern);
+                if !dir.is_empty() {
+                    dirs.push(resolve_manifest_member(manifest_dir, &dir));
+                }
+            }
+            for prog in parsed.program.iter().chain(&parsed.case) {
                 if let Some(rel) = &prog.file {
                     files.insert(resolve_manifest_member(manifest_dir, rel));
                 }

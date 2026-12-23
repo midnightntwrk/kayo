@@ -6,7 +6,7 @@
 use super::{
     BTreeMap, CanonicalOutcome, CaseDepSet, CasePins, CompareLeg, CoreProgram,
     KayoFlowMutationInput, KayoFlowReport, LangError, LoadedFlowSpec, curated_candidates,
-    elaborate_mutant, generate_auto, grade_vector_leg_outcomes, resolve_vector_test,
+    elaborate_mutant, generate_auto, grade_vector_leg_outcomes, kills_on, resolve_vector_test,
 };
 use crate::lang::cache::{ArtifactCache, CuratedMutantCacheKey, ToolchainId};
 use crate::lang::compare::ordered_workers;
@@ -465,10 +465,10 @@ impl<'a> Campaign<'a> {
         let all_holds_covered = loaded
             .vectors
             .iter()
-            .filter(|(entry, _)| !entry.has_deficit_pin())
+            .filter(|(entry, _)| entry.grades_mutants())
             .flat_map(|(_, vs)| vs)
             .all(|v| {
-                !rows.get(v.id.as_str()).is_some_and(|r| r.holds)
+                !rows.get(v.id.as_str()).is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
                     || native.coverage.contains_key(&v.id)
             });
         if !all_holds_covered {
@@ -524,8 +524,10 @@ impl<'a> Campaign<'a> {
         let rows: BTreeMap<_, _> = baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
             for (vi, v) in vs.iter().enumerate() {
-                if !entry.has_deficit_pin()
-                    && rows.get(v.id.as_str()).is_some_and(|r| r.holds)
+                if entry.grades_mutants()
+                    && rows
+                        .get(v.id.as_str())
+                        .is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
                     && let Ok(test) = resolve_vector_test(loaded, base, v)
                     && supports_native_request(base, &test)
                 {
@@ -540,11 +542,14 @@ impl<'a> Campaign<'a> {
         let targets: Vec<_> = self.hunt_targets().collect();
         let mut all_holds_keys: Vec<(usize, usize)> = Vec::new();
         for (si, (entry, vs)) in loaded.vectors.iter().enumerate() {
-            if entry.has_deficit_pin() {
+            if !entry.grades_mutants() {
                 continue;
             }
             for (vi, v) in vs.iter().enumerate() {
-                if rows.get(v.id.as_str()).is_some_and(|r| r.holds) {
+                if rows
+                    .get(v.id.as_str())
+                    .is_some_and(|r| kills_on(r, CompareLeg::CoreEval))
+                {
                     all_holds_keys.push((si, vi));
                 }
             }

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Corpus-mode and spec-driven external-driver audit pipelines, flow properties, and obligations.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -9,11 +10,12 @@ use super::law_antecedents::{LawAntecedentEval, evaluate_law_antecedent_obligati
 use super::proofs::{collect_core_proofs, proof_package, run_single_core_proof};
 use super::properties::Assertions;
 use super::review::{
-    ReviewLedger, reconcile_case, reconcile_case_with_outcome, review_observed_outcome,
+    CaseReviewInfo, ReviewLedger, reconcile_case, reconcile_case_with_outcome,
+    review_observed_outcome,
 };
 use super::{
     AuditOptions, AuditReport, CaseAuditEntry, CaseKind, CuratedMutationRow, CuratedMutationSummary,
-    FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, LegCell, LegCellStatus, LegRunStatus,
+    FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, LegCell, LegCellStatus, LegRunStatus, ManifestPlanInputs,
     ObligationRow, ObligationSpec, ProofAuditSummary, PropertyRelation, RuleCoverageRow,
     SpecCoverageReport, SubjectRow, format_projection_label,
 };
@@ -99,7 +101,14 @@ pub(super) fn run_kayo_corpus_audit(
         ..ProofAuditSummary::default()
     };
     clock.record(|t| &mut t.proofs_ms);
-    let mut plan = opts.resolve_plan(None, None, None, flow_meta, false, false);
+    let mut plan = opts.resolve_plan(
+        None,
+        flow_meta,
+        ManifestPlanInputs {
+            supports_fuzz: false,
+            ..ManifestPlanInputs::default()
+        },
+    );
     let selected = plan.subject_legs.value.clone();
     let mut legs = selected.clone();
     if !legs.contains(&CompareLeg::CoreEval) {
@@ -633,7 +642,6 @@ pub(super) fn run_external_driver_audit(
     ledger_path: &Path,
     clock: &mut super::PhaseClock,
     ledger: &ReviewLedger,
-    flow_meta: &FlowAuditMetadata,
     curated: Option<CuratedMutationSummary>,
     repo_root: Option<&Path>,
     git_head: Option<String>,
@@ -664,7 +672,6 @@ pub(super) fn run_external_driver_audit(
             ledger_path,
             clock,
             ledger,
-            flow_meta,
             curated,
             repo_root,
             git_head,
@@ -720,7 +727,6 @@ fn audit_prepared_driver<'scope>(
     ledger_path: &Path,
     clock: &mut super::PhaseClock,
     ledger: &'scope ReviewLedger,
-    flow_meta: &FlowAuditMetadata,
     mut curated: Option<CuratedMutationSummary>,
     repo_root: Option<&'scope Path>,
     git_head: Option<String>,
@@ -733,6 +739,7 @@ fn audit_prepared_driver<'scope>(
         loaded,
         base_core,
     } = prepared;
+    let flow_meta: &FlowAuditMetadata = &manifest.meta;
     let started = std::time::Instant::now();
     let spec_legs = resolve_legs(&manifest.spec.legs, None)?;
     let oracle_legs = if manifest.spec.driver == "source" && !manifest.oracle.legs.is_empty() {
@@ -742,11 +749,10 @@ fn audit_prepared_driver<'scope>(
     };
     let extra_needs_proofs = (manifest.spec.driver == "source"
         && (manifest.oracle.prove
-            || manifest.program.iter().any(|p| {
-                p.expected_laws.is_some()
-                    || p.expected_overlaps.is_some()
-                    || p.expected_bounds.is_some()
-            })))
+            || manifest
+                .program
+                .iter()
+                .any(crate::lang::flow::KayoFlowProgramEntry::pins_proofs)))
         || !base_core.laws.is_empty()
         || base_core.hooks.iter().any(|h| !h.laws.is_empty())
         || base_core
@@ -755,11 +761,14 @@ fn audit_prepared_driver<'scope>(
             .any(|g| g.scanner_machine().is_some());
     let plan = opts.resolve_plan(
         objects.legs.as_deref(),
-        Some(&spec_legs),
-        oracle_legs.as_deref(),
         flow_meta,
-        extra_needs_proofs,
-        true,
+        ManifestPlanInputs {
+            spec_legs: Some(&spec_legs),
+            oracle_legs: oracle_legs.as_deref(),
+            needs_proofs: extra_needs_proofs,
+            supports_fuzz: true,
+            subjects_declared: manifest.declares_subjects,
+        },
     );
     let eff = plan.subject_legs.value.clone();
     let disabled = plan.subject_not_run_reason();
@@ -838,6 +847,8 @@ fn audit_prepared_driver<'scope>(
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     let mut observed_refusals: Vec<(usize, String, Option<RefusalPhase>)> = Vec::new();
+    let mut outside_coverage = BTreeSet::new();
+    let mut unread_sources = BTreeSet::new();
     let mut sources = Vec::new();
     let check_sources = manifest.spec.driver == "source"
         && (flow_meta.audit.codec_policy != super::CodecPolicyRequirement::Any
@@ -849,11 +860,7 @@ fn audit_prepared_driver<'scope>(
     for (fc, (entry, vector)) in flow_report.cases.iter().zip(vectors) {
         let projection = manifest.projection_for(vector);
         let secondary = projection.is_some_and(|p| manifest.projection.first() != Some(p));
-        let selected = if let Some(p) = projection.filter(|p| !p.legs.is_empty()) {
-            resolve_legs(&p.legs, None)?
-        } else {
-            eff.clone()
-        };
+        let selected = manifest.legs_for_projection(projection, &eff)?;
         let mut members = BTreeMap::new();
         let (abs_path, src) = if manifest.spec.driver == "source" {
             let input = entry.review_input(base_dir)?;
@@ -863,14 +870,18 @@ fn audit_prepared_driver<'scope>(
             loaded.entry_review_source(manifest, entry)?
         };
         let observed_preview = review_observed_outcome(fc.oracle.as_deref(), &fc.legs);
-        let rev_info = reconcile_case_with_outcome(
-            &fc.id,
-            &abs_path,
-            &src,
-            observed_preview,
-            ledger,
-            repo_root,
-        );
+        let rev_info = if entry.scope.review {
+            reconcile_case_with_outcome(
+                &fc.id,
+                &abs_path,
+                &src,
+                observed_preview,
+                ledger,
+                repo_root,
+            )
+        } else {
+            CaseReviewInfo::not_tracked()
+        };
         let (group_key, group_label) = classify_case_group(&fc.id, &abs_path, flow_meta);
         let pin = if fc.xpass {
             Some(CaseKind::XPass)
@@ -881,7 +892,7 @@ fn audit_prepared_driver<'scope>(
         } else {
             None
         };
-        let parity_ok = fc.holds || fc.waived || fc.gap;
+        let parity_ok = fc.holds || fc.waived || fc.gap || fc.skipped;
         let mut leg_map = leg_cells(&fc.leg_verdicts, &selected, &disabled, |name, _| {
             fc.legs.get(name).cloned()
         });
@@ -925,16 +936,19 @@ fn audit_prepared_driver<'scope>(
             }
             leg_map.extend(extra);
         }
-        let observed_out = fc
-            .oracle
-            .as_deref()
-            .or_else(|| fc.legs.get("core-eval").map(String::as_str));
+        let observed_out = observed_preview;
         if let Some(outcome) = observed_out {
             observed_refusals.push((case_entries.len(), outcome.to_owned(), vector.oracle_phase));
         }
+        if !entry.scope.coverage {
+            outside_coverage.insert(fc.id.clone());
+            if !entry.scope.review {
+                unread_sources.insert(fc.id.clone());
+            }
+        }
         let outcome_kind = if let Some(label) = pin.and_then(CaseKind::pin_label) {
             label.to_owned()
-        } else if !fc.holds {
+        } else if !parity_ok {
             "error".to_owned()
         } else if observed_out.is_some_and(|s| s.starts_with("refused:")) {
             "refused".to_owned()
@@ -1038,9 +1052,20 @@ fn audit_prepared_driver<'scope>(
         proposals.join().expect("native proposals")
     })?;
     clock.record(|t| &mut t.curated_mutations_ms);
+    let mut corpus_static_refusals = static_refusals.clone();
     for (index, outcome, phase) in &observed_refusals {
         let case = &case_entries[*index];
-        if case.is_credit_eligible() {
+        if !case.is_credit_eligible() {
+            continue;
+        }
+        record_refusal(
+            outcome,
+            *phase,
+            &case.id,
+            &mut corpus_static_refusals,
+            &mut BTreeMap::new(),
+        );
+        if !outside_coverage.contains(&case.id) {
             record_refusal(
                 outcome,
                 *phase,
@@ -1317,7 +1342,7 @@ fn audit_prepared_driver<'scope>(
         &disabled,
         &projection_label,
         Some(&oracle_name),
-        &static_refusals,
+        &corpus_static_refusals,
     );
     let extras: BTreeSet<_> = case_entries
         .iter()
@@ -1361,7 +1386,8 @@ fn audit_prepared_driver<'scope>(
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, manifest);
 
     clock.record(|t| &mut t.flow_ms);
-    let corpus_cases = &case_entries[..corpus_len];
+    let corpus_cases = coverage_cases(&case_entries[..corpus_len], &outside_coverage);
+    let corpus_cases = &*corpus_cases;
     let fmt_pattern_hits =
         collect_fmt_pattern_hits(target, flow_meta, base_core, corpus_cases, &spec_root)?;
 
@@ -1568,7 +1594,7 @@ fn audit_prepared_driver<'scope>(
             .chain(auto_kills(&mutations)),
     );
     let corpus_minimization = super::patterns::compute_corpus_minimization(
-        &case_entries,
+        &coverage_cases(&case_entries, &outside_coverage),
         &spec_cov.per_case_rich,
         &obligations,
         &flow_meta.property,
@@ -1684,7 +1710,33 @@ fn audit_prepared_driver<'scope>(
         &report.mutations.unreached,
     );
     super::mutant_dominators::sort_gaps_with_dominators(&mut report.gaps, &survivor_ranking);
+    for case in &mut report.cases {
+        let passes = matches!(
+            case.determination_kind(),
+            CaseKind::Holds | CaseKind::Skipped
+        );
+        if passes && unread_sources.contains(&case.id) {
+            case.source = String::new();
+        }
+    }
     Ok(report)
+}
+
+/// The cases that may witness an obligation: those not `outside` `[coverage].domain`.
+fn coverage_cases<'a>(
+    cases: &'a [CaseAuditEntry],
+    outside: &BTreeSet<String>,
+) -> Cow<'a, [CaseAuditEntry]> {
+    if outside.is_empty() {
+        return Cow::Borrowed(cases);
+    }
+    Cow::Owned(
+        cases
+            .iter()
+            .filter(|case| !outside.contains(&case.id))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// Statically validates and evaluates host-side `[[fmt_pattern]]` obligations over parsed

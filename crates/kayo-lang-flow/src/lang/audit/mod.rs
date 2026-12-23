@@ -237,7 +237,7 @@ pub struct FlowAuditMetadata {
     #[serde(default)]
     pub property: Vec<FlowPropertySpec>,
     /// Optional `[coverage]` depth-1/depth-2 & intra-fn branch policy.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_coverage")]
     pub coverage: crate::lang::coverage::CoverageConfig,
     /// Optional unified `[[waiver]]` entries (single-item and hub-scoped).
     #[serde(default)]
@@ -245,6 +245,15 @@ pub struct FlowAuditMetadata {
     /// Optional host-side `[[fmt_pattern]]` obligations over `SyntaxArena`.
     #[serde(default)]
     pub fmt_pattern: Vec<patterns::FmtPatternSpec>,
+}
+
+/// Reads `[coverage]` without its `domain` key, which the flow manifest resolves.
+fn deserialize_coverage<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::lang::coverage::CoverageConfig, D::Error> {
+    let mut table = toml::Table::deserialize(deserializer)?;
+    table.remove("domain");
+    table.try_into().map_err(serde::de::Error::custom)
 }
 
 /// Optional case-grouping rule declared via `[[group]]` in `FLOW.toml`.
@@ -358,19 +367,14 @@ impl AuditOptions {
     fn resolve_plan(
         &self,
         object_legs: Option<&[CompareLeg]>,
-        spec_legs: Option<&[CompareLeg]>,
-        oracle_legs: Option<&[CompareLeg]>,
         flow_meta: &FlowAuditMetadata,
-        extra_needs_proofs: bool,
-        supports_fuzz: bool,
+        manifest: ManifestPlanInputs<'_>,
     ) -> EffectiveExecutionPlan {
         EffectiveExecutionPlan::resolve(
             &self.plan_request(object_legs),
             &ManifestPlanInputs {
-                spec_legs,
-                oracle_legs,
-                needs_proofs: flow_meta.audit.needs_proofs() || extra_needs_proofs,
-                supports_fuzz,
+                needs_proofs: flow_meta.audit.needs_proofs() || manifest.needs_proofs,
+                ..manifest
             },
         )
     }
@@ -1331,7 +1335,6 @@ pub fn run_audit_with_objects(
     let mut clock = PhaseClock::new();
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
-    let flow_meta = Box::new(load_flow_audit_metadata(target)?);
     let ledger_path = review_ledger_path(target);
     let ledger = Box::new(load_review_ledger(&ledger_path)?);
     let repo_root = find_git_root(target);
@@ -1344,7 +1347,6 @@ pub fn run_audit_with_objects(
             &ledger_path,
             &mut clock,
             &ledger,
-            &flow_meta,
             curated,
             repo_root.as_deref(),
             git_head,
@@ -1352,6 +1354,7 @@ pub fn run_audit_with_objects(
             objects,
         )?
     } else {
+        let flow_meta = Box::new(load_flow_audit_metadata(target)?);
         run_kayo_corpus_audit(
             target,
             &ledger_path,
@@ -1398,11 +1401,18 @@ pub fn load_flow_audit_metadata(target: &Path) -> Result<FlowAuditMetadata, Lang
         context: format!("read {}", target.display()),
         detail: e.to_string(),
     })?;
-    let parsed = toml::from_str::<FlowAuditMetadata>(&text).map_err(|e| LangError::Io {
-        context: format!("parse audit metadata in {}", target.display()),
+    parse_flow_audit_metadata(&text, &target.display().to_string())
+}
+
+/// Parses the audit sections of a manifest whose origin is `context`.
+pub(crate) fn parse_flow_audit_metadata(
+    text: &str,
+    context: &str,
+) -> Result<FlowAuditMetadata, LangError> {
+    toml::from_str(text).map_err(|e| LangError::Io {
+        context: format!("parse audit metadata in {context}"),
         detail: e.to_string(),
-    })?;
-    Ok(parsed)
+    })
 }
 
 pub(super) fn format_projection_label(meta: &FlowAuditMetadata, fallback: &str) -> String {

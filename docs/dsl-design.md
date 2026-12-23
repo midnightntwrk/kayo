@@ -557,9 +557,75 @@ The solver reports unsupported expressions as inconclusive and fails the require
 Mapping checks use the synthesized encoder and decoder on finite domains, with structural handling of identity mappings and literal or bitfield wire patterns.
 When the checker cannot establish a complete domain it reports the obligation as unproved.
 
+#### Corpora, domains and subjects
+
+A `[[corpus]]` owns every file that its globs discover, and a `[[case]]` owns the files that it lists.
+A file has one owner.
+Loading fails when two owners claim a file or two cases share an ID.
+
+```toml
+[[corpus]]
+name = "core"
+glob = "corpus/core/*.kayo"
+expect_ext = ".expect"
+budget = { call_fuel = 100_000 }
+
+[[corpus]]
+name = "regression"
+glob = "corpus/regression/**/*.kayo"
+exclude = ["corpus/regression/draft"]
+tags = ["regression"]
+expectations = "corpus/regression/expectations.toml"
+
+[domain.reviewed]
+any = ["core", { tags = ["signed-off"] }]
+
+[[subject]]
+kind = "native"
+
+[[subject]]
+kind = "core-eval"
+domain = "core"
+
+[[subject]]
+kind = "expected"
+role = "oracle"
+
+[coverage]
+domain = "core"
+
+[mutations]
+domain = "core"
+
+[review]
+domain = "reviewed"
+```
+
+The ID of a discovered case is its path below the literal directory prefix of the glob, without the extension.
+`*` does not cross `/`, and `**` does.
+Discovered cases follow the explicit ones and are sorted by manifest-relative path.
+An `expectations` index maps a case ID or path to `expect`, `gap`, `waive`, `tags` and `budget`.
+`expect_ext` reads the expected outcome from a file beside the case instead.
+A `budget` holds only normative limits, and `call_depth` must be between 1 and 8192.
+
+A domain is `"all"`, a corpus name, a `[domain.<name>]` name, or an inline predicate.
+A case matches a predicate when it satisfies every key: `corpus`, `corpora`, `glob`, `globs`, `exclude_glob`, `regex`, `tags`, `any_tags`, `exclude_tags`, `shape`, `cases`, `any` and `all`.
+Domains only select cases, so they reject `budget`, `expect` and every other case field.
+
+A `[[subject]]` replaces `[spec] legs` and `[oracle]`.
+Its `role` is `spec` (the default), `oracle` or `object`.
+A subject reports `n/a` for a case outside its domain, which does not fail the gate.
+Every case must be in the domain of at least one `spec` subject.
+`time_ms` limits a `kore-lean` batch or a `command` query, and `jobs` limits object and mutation workers.
+`memory_mb` is accepted but not enforced.
+
+`[coverage]`, `[mutations]`, `[fmt]`, `[proofs]` and `[review]` each take a `domain` that defaults to `"all"`.
+Mutants are graded on `core-eval`, so `[mutations].domain` needs cases in the domain of that subject.
+Cases outside `[review].domain` are not hashed and need no sign-off.
+
 #### Declared gaps and stale pins
 
-A `[[program]]` entry whose `expect` is not implemented yet declares the outcome it currently produces with `gap`.
+A `[[case]]` entry whose `expect` is not implemented yet declares the outcome it currently produces with `gap`.
 An `[[end]]` rule with `incomplete = true` and a `prefix` classifies the projected outcomes that mark unimplemented behavior.
 
 ```toml
@@ -568,7 +634,7 @@ class = "incomplete"
 prefix = "ok:unsupported:"
 incomplete = true
 
-[[program]]
+[[case]]
 id = "choice"
 file = "corpus/choice.txt"
 expect = "ok:done(1)"

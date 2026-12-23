@@ -135,7 +135,7 @@ fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
         let (manifest, loaded) =
             prepare_kayo_flow(target, None).map_err(|e| CliError::Lang(Box::new(e)))?;
         let mut out = Vec::with_capacity(manifest.program.len());
-        for p in &manifest.program {
+        for p in manifest.program.iter().filter(|p| p.scope.review) {
             let (abs, src) = loaded
                 .entry_review_source(&manifest, p)
                 .map_err(|e| CliError::Lang(Box::new(e)))?;
@@ -301,6 +301,7 @@ pub fn run_review(
                         stale += 1;
                         pending_ids.push(format!("{id} (STALE WAIVER)"));
                     }
+                    CaseReviewStatus::NotTracked => {}
                 }
             }
             if json_output {

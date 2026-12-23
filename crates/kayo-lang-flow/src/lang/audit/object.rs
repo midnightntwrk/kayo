@@ -134,7 +134,6 @@ fn proof_cell(entry: &KayoFlowProgramEntry, report: &ProveReport) -> LegCell {
 }
 
 struct Driver<'a> {
-    prove: bool,
     oracle_timeout_secs: Option<u64>,
     timeout: std::time::Duration,
     outcomes: &'a Outcomes<'a>,
@@ -169,12 +168,11 @@ impl Driver<'_> {
         &self,
         entry: &KayoFlowProgramEntry,
         legs: &[CompareLeg],
+        prove: bool,
         case: &mut CaseAuditEntry,
     ) -> Result<(), LangError> {
         let core = elaborate_spec(&case.source);
-        let expected = entry.expected_laws.is_some()
-            || entry.expected_overlaps.is_some()
-            || entry.expected_bounds.is_some();
+        let expected = entry.pins_proofs();
         let timer = crate::lang::Profile::start("object.core-eval");
         let reference = match &core {
             Ok(c) => evaluate_core_leg(CompareLeg::CoreEval, c),
@@ -291,7 +289,7 @@ impl Driver<'_> {
             case.parity_ok &= !cell.failed();
             case.legs.insert(format!("object:{}", leg.as_str()), cell);
         }
-        if self.prove && (!is_static || expected) {
+        if prove && (!is_static || expected) {
             let proof = match &core {
                 Ok(c) => {
                     let timer = crate::lang::Profile::start("object.z3");
@@ -340,28 +338,27 @@ pub(super) fn compare(
     if manifest.spec.driver != "source" {
         return Ok(());
     }
-    let prove = prove
-        && (oracle.prove
-            || manifest.program.iter().any(|p| {
-                p.expected_laws.is_some()
-                    || p.expected_overlaps.is_some()
-                    || p.expected_bounds.is_some()
-            }));
     let allow_entry_legs = allow_entry_legs && opts.legs.as_ref().is_none_or(|l| !l.is_empty());
-    let entries: BTreeMap<&str, (&KayoFlowProgramEntry, Vec<CompareLeg>)> = manifest
-        .program
-        .iter()
-        .filter(|e| !e.modules())
-        .map(|e| entry_object_legs(legs, e, allow_entry_legs).map(|l| (e.id.as_str(), (e, l))))
-        .collect::<Result<_, LangError>>()?;
-    if !prove && entries.values().all(|(_, l)| l.is_empty()) {
-        return Ok(());
+    let mut entries: BTreeMap<&str, (&KayoFlowProgramEntry, Vec<CompareLeg>, bool)> =
+        BTreeMap::new();
+    for entry in manifest.program.iter().filter(|e| !e.modules()) {
+        let legs: Vec<CompareLeg> = legs
+            .iter()
+            .copied()
+            .filter(|leg| manifest.object_leg_in_domain(entry, *leg))
+            .collect();
+        let legs = entry_object_legs(&legs, entry, allow_entry_legs)?;
+        let prove = prove && manifest.proves_object(entry);
+        if prove || !legs.is_empty() {
+            entries.insert(&entry.id, (entry, legs, prove));
+        }
     }
+    let prove = entries.values().any(|(_, _, prove)| *prove);
     let tasks: Vec<_> = cases
         .iter_mut()
         .filter_map(|case| {
-            let (entry, entry_legs) = entries.get(case.id.as_str())?;
-            Some((*entry, entry_legs.as_slice(), case))
+            let (entry, entry_legs, prove) = entries.get(case.id.as_str())?;
+            Some((*entry, entry_legs.as_slice(), *prove, case))
         })
         .collect();
     if tasks.is_empty() {
@@ -376,7 +373,6 @@ pub(super) fn compare(
     }
     let jobs = requested.min(tasks.len()).max(1);
     let driver = Driver {
-        prove,
         oracle_timeout_secs: oracle.kore_lean_timeout_secs,
         timeout: kore_lean_timeout(
             oracle
@@ -401,8 +397,10 @@ pub(super) fn compare(
                                 .lock()
                                 .map_err(|_| error("object queue poisoned"))?
                                 .next();
-                            let Some((entry, entry_legs, case)) = task else { break };
-                            driver.run(entry, entry_legs, case)?;
+                            let Some((entry, entry_legs, prove, case)) = task else {
+                                break;
+                            };
+                            driver.run(entry, entry_legs, prove, case)?;
                         }
                         Ok::<_, LangError>(())
                     })

@@ -1003,7 +1003,8 @@ pub(super) fn finalize_audit_report(
             }),
             CaseReviewStatus::Approved
             | CaseReviewStatus::FormattingOnly
-            | CaseReviewStatus::Waived => {}
+            | CaseReviewStatus::Waived
+            | CaseReviewStatus::NotTracked => {}
         }
     }
 
@@ -1187,7 +1188,11 @@ fn canonical_summary(
     let mut skipped = 0;
     let legs: Vec<_> = subjects
         .iter()
-        .take(crate::lang::compare::CompareLeg::CANONICAL.len())
+        .filter(|row| {
+            crate::lang::compare::CompareLeg::CANONICAL
+                .iter()
+                .any(|leg| leg.as_str() == row.name)
+        })
         .map(|row| {
             let not_run_reason = match &row.run_status {
                 LegRunStatus::NotRun(reason) => {
