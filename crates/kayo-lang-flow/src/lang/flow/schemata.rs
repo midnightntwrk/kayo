@@ -753,148 +753,140 @@ mod tests {
         reason = "verifies schemata kill parity across kayo-lang-ir and kayo-lang specs"
     )]
     fn mutant_schemata_exact_kill_parity() {
-        std::thread::Builder::new()
-            .stack_size(128 * 1024 * 1024)
-            .spawn(|| {
-                for (spec, count, supported) in [("kayo-lang-ir", 33, 33), ("kayo-lang", 118, 118)]
-                {
-                    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../semantics")
-                        .join(spec);
-                    let path = dir.join("hillclimb.toml");
-                    let (manifest, loaded, baseline) =
-                        run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None)
-                            .expect("baseline");
-                    let failing: Vec<_> = baseline
-                        .cases
-                        .iter()
-                        .filter(|c| !c.holds)
-                        .map(|c| (&c.id, &c.detail))
-                        .collect();
-                    assert!(failing.is_empty(), "{spec} baseline does not hold: {failing:?}");
-                    let base = check_and_elaborate(&loaded.base_program).expect("base");
-                    let coverage = collect_flow_spec_coverage(&base, &loaded);
-                    let guide = CandidateGuide::new(&loaded, Some(&coverage.case_dep_sets));
-                    let unpruned = CandidateGuide {
-                        deps: None,
-                        spanning: guide.spanning.clone(),
-                    };
-                    let edits = load_mutations_toml(
-                        &dir.join("MUTATIONS.toml"),
-                        &resolve_spec_root_dir(&path, &manifest),
-                    )
-                    .expect("catalog");
-                    let mut campaign = Campaign::prepare(
-                        &base,
+        for (spec, count, supported) in [("kayo-lang-ir", 33, 33), ("kayo-lang", 118, 118)] {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../semantics")
+                .join(spec);
+            let path = dir.join("hillclimb.toml");
+            let (manifest, loaded, baseline) =
+                run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None)
+                    .expect("baseline");
+            let failing: Vec<_> = baseline
+                .cases
+                .iter()
+                .filter(|c| !c.holds)
+                .map(|c| (&c.id, &c.detail))
+                .collect();
+            assert!(failing.is_empty(), "{spec} baseline does not hold: {failing:?}");
+            let base = check_and_elaborate(&loaded.base_program).expect("base");
+            let coverage = collect_flow_spec_coverage(&base, &loaded);
+            let guide = CandidateGuide::new(&loaded, Some(&coverage.case_dep_sets));
+            let unpruned = CandidateGuide {
+                deps: None,
+                spanning: guide.spanning.clone(),
+            };
+            let edits = load_mutations_toml(
+                &dir.join("MUTATIONS.toml"),
+                &resolve_spec_root_dir(&path, &manifest),
+            )
+            .expect("catalog");
+            let mut campaign = Campaign::prepare(
+                &base,
+                &loaded,
+                &edits,
+                manifest.worker_jobs().unwrap_or(1),
+                None,
+            );
+            campaign.add_auto(&loaded, 8);
+            assert_eq!((edits.len(), campaign.auto.len()), (count, 8));
+            let grade = |c: &Campaign<'_>, optimized: bool| {
+                (
+                    grade_curated(
+                        &manifest,
                         &loaded,
+                        &baseline,
                         &edits,
-                        manifest.worker_jobs().unwrap_or(1),
+                        CompareLeg::CoreEval,
+                        false,
                         None,
-                    );
-                    campaign.add_auto(&loaded, 8);
-                    assert_eq!((edits.len(), campaign.auto.len()), (count, 8));
-                    let grade = |c: &Campaign<'_>, optimized: bool| {
-                        (
-                            grade_curated(
-                                &manifest,
-                                &loaded,
-                                &baseline,
-                                &edits,
-                                CompareLeg::CoreEval,
-                                false,
-                                None,
-                                if optimized { &guide } else { &unpruned },
-                                None,
-                                None,
-                                c,
-                            )
-                            .entries,
-                            grade_auto(&loaded, &baseline, optimized.then_some(&coverage), c, None),
-                        )
-                    };
-                    let expected = grade(&campaign, false);
-                    assert_eq!(expected.0.len(), count);
-                    let bad: Vec<_> = expected
-                        .0
-                        .iter()
-                        .filter(|entry| {
-                            !(entry.holds
-                                && matches!(entry.status.as_str(), "killed" | "static_refused"))
-                        })
-                        .map(|e| (e.id.as_str(), e.status.as_str(), e.holds, e.detail.as_deref()))
-                        .collect();
+                        if optimized { &guide } else { &unpruned },
+                        None,
+                        None,
+                        c,
+                    )
+                    .entries,
+                    grade_auto(&loaded, &baseline, optimized.then_some(&coverage), c, None),
+                )
+            };
+            let expected = grade(&campaign, false);
+            assert_eq!(expected.0.len(), count);
+            let bad: Vec<_> = expected
+                .0
+                .iter()
+                .filter(|entry| {
+                    !(entry.holds
+                        && matches!(entry.status.as_str(), "killed" | "static_refused"))
+                })
+                .map(|e| (e.id.as_str(), e.status.as_str(), e.holds, e.detail.as_deref()))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "{spec} unexpected curated mutant statuses: {bad:?}"
+            );
+            campaign.hunt(&base, &loaded, &baseline, &edits, &guide);
+            let native_ids: Vec<_> = campaign
+                .killers
+                .iter()
+                .map(|k| k.map(|(s, v)| &loaded.vectors[s].1[v].id))
+                .collect();
+            assert_eq!(
+                native_ids.iter().flatten().count(),
+                supported + expected.1.killed
+            );
+            for (entry, native) in expected.0.iter().zip(&native_ids) {
+                assert_eq!(entry.killer_case.as_ref(), *native, "{spec} {}", entry.id);
+                assert_eq!(entry.status == "static_refused", native.is_none());
+            }
+            for (AutoMutant { tag, .. }, native) in
+                campaign.auto.iter().zip(&native_ids[count..])
+            {
+                let killer = expected
+                    .1
+                    .killed_tags
+                    .iter()
+                    .position(|k| k.ends_with(&format!("::{tag}")))
+                    .and_then(|pos| expected.1.killed_by[pos].as_ref());
+                assert_eq!(killer, *native, "{spec} {tag}");
+            }
+            let got = grade(&campaign, true);
+            assert_eq!(expected.0.len(), got.0.len());
+            for (exp, act) in expected.0.iter().zip(&got.0) {
+                assert_eq!(exp.id, act.id);
+                assert_eq!(exp.status, act.status);
+                assert_eq!(exp.holds, act.holds);
+                assert_eq!(exp.killer_case, act.killer_case);
+                assert_eq!(exp.detail, act.detail);
+                if let Some(k) = &exp.killer_case {
                     assert!(
-                        bad.is_empty(),
-                        "{spec} unexpected curated mutant statuses: {bad:?}"
-                    );
-                    campaign.hunt(&base, &loaded, &baseline, &edits, &guide);
-                    let native_ids: Vec<_> = campaign
-                        .killers
-                        .iter()
-                        .map(|k| k.map(|(s, v)| &loaded.vectors[s].1[v].id))
-                        .collect();
-                    assert_eq!(
-                        native_ids.iter().flatten().count(),
-                        supported + expected.1.killed
-                    );
-                    for (entry, native) in expected.0.iter().zip(&native_ids) {
-                        assert_eq!(entry.killer_case.as_ref(), *native, "{spec} {}", entry.id);
-                        assert_eq!(entry.status == "static_refused", native.is_none());
-                    }
-                    for (AutoMutant { tag, .. }, native) in
-                        campaign.auto.iter().zip(&native_ids[count..])
-                    {
-                        let killer = expected
-                            .1
-                            .killed_tags
-                            .iter()
-                            .position(|k| k.ends_with(&format!("::{tag}")))
-                            .and_then(|pos| expected.1.killed_by[pos].as_ref());
-                        assert_eq!(killer, *native, "{spec} {tag}");
-                    }
-                    let got = grade(&campaign, true);
-                    assert_eq!(expected.0.len(), got.0.len());
-                    for (exp, act) in expected.0.iter().zip(&got.0) {
-                        assert_eq!(exp.id, act.id);
-                        assert_eq!(exp.status, act.status);
-                        assert_eq!(exp.holds, act.holds);
-                        assert_eq!(exp.killer_case, act.killer_case);
-                        assert_eq!(exp.detail, act.detail);
-                        if let Some(k) = &exp.killer_case {
-                            assert!(
-                                act.killer_cases.contains(k),
-                                "kill matrix for {} must include primary killer {k}",
-                                exp.id
-                            );
-                        }
-                    }
-                    assert_eq!(expected.1.total, got.1.total);
-                    assert_eq!(expected.1.killed, got.1.killed);
-                    assert_eq!(expected.1.killed_tags, got.1.killed_tags);
-                    assert_eq!(expected.1.killed_by, got.1.killed_by);
-                    assert_eq!(expected.1.survived, got.1.survived);
-                    assert_eq!(expected.1.inconclusive, got.1.inconclusive);
-                    for (tag, k_opt) in expected.1.killed_tags.iter().zip(&expected.1.killed_by) {
-                        if let Some(k) = k_opt {
-                            assert!(
-                                got.1
-                                    .killed_by_all
-                                    .get(tag)
-                                    .is_some_and(|ks| ks.contains(k)),
-                                "kill matrix for {tag} must include primary killer {k}"
-                            );
-                        }
-                    }
-                    assert_eq!(
-                        (expected.1.killed, expected.1.total),
-                        (8, 8),
-                        "{spec} survived: {:?}",
-                        expected.1.survived
+                        act.killer_cases.contains(k),
+                        "kill matrix for {} must include primary killer {k}",
+                        exp.id
                     );
                 }
-            })
-            .expect("spawn")
-            .join()
-            .expect("parity");
+            }
+            assert_eq!(expected.1.total, got.1.total);
+            assert_eq!(expected.1.killed, got.1.killed);
+            assert_eq!(expected.1.killed_tags, got.1.killed_tags);
+            assert_eq!(expected.1.killed_by, got.1.killed_by);
+            assert_eq!(expected.1.survived, got.1.survived);
+            assert_eq!(expected.1.inconclusive, got.1.inconclusive);
+            for (tag, k_opt) in expected.1.killed_tags.iter().zip(&expected.1.killed_by) {
+                if let Some(k) = k_opt {
+                    assert!(
+                        got.1
+                            .killed_by_all
+                            .get(tag)
+                            .is_some_and(|ks| ks.contains(k)),
+                        "kill matrix for {tag} must include primary killer {k}"
+                    );
+                }
+            }
+            assert_eq!(
+                (expected.1.killed, expected.1.total),
+                (8, 8),
+                "{spec} survived: {:?}",
+                expected.1.survived
+            );
+        }
     }
 }

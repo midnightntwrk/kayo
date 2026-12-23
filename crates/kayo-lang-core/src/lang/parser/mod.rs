@@ -31,8 +31,7 @@ pub fn parse_program(src: &str) -> Result<Program, LangError> {
 ///
 /// Returns [`LangError::Parse`] on any syntax error.
 pub fn parse_tokens(tokens: Vec<Token>) -> Result<Program, LangError> {
-    let mut parser = Parser::new(tokens);
-    parser.parse_program()
+    kayo_par::with_worker_stack(|| Parser::new(tokens).parse_program())
 }
 
 /// Maximum syntactic nesting depth allowed by [`Parser`] and [`parse_cst`].

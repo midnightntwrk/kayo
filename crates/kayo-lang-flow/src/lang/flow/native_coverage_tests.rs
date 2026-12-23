@@ -60,17 +60,10 @@ fn parity(root: &Path, count: usize, supported: bool) {
 
 #[test]
 fn native_coverage_full_corpora() {
-    std::thread::Builder::new()
-        .stack_size(128 * 1024 * 1024)
-        .spawn(|| {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
-            parity(&root.join("kayo-regex"), 33, true);
-            parity(&root.join("kayo-lang-ir"), 122, true);
-            parity(&root.join("kayo-lang"), 896, true);
-        })
-        .expect("spawn parity worker")
-        .join()
-        .expect("parity worker");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
+    parity(&root.join("kayo-regex"), 33, true);
+    parity(&root.join("kayo-lang-ir"), 122, true);
+    parity(&root.join("kayo-lang"), 896, true);
 }
 
 #[test]
@@ -504,86 +497,79 @@ fn missing_native_hit_cannot_prune_tuple_key_killer() {
 
 #[test]
 fn inconclusive_mutants_never_earn_a_kill_or_survival() {
-    std::thread::Builder::new()
-        .stack_size(128 * 1024 * 1024)
-        .spawn(|| {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let path = named_flow(dir.path(), "fn f() -> Int { 1 } test t { f() }", &["t"]);
-            let (manifest, loaded, baseline) = run_kayo_flow(&path, None, None).expect("baseline");
-            let base = check_and_elaborate(&loaded.base_program).expect("base");
-            let deep = "partial fn f() -> Int { 1 + f() } test t { f() }";
-            let edit = KayoFlowMutationInput {
-                id: "depth".into(),
-                misunderstanding: String::new(),
-                expect_survive: false,
-                overrides: BTreeMap::from([(loaded.entry_path.clone(), deep.to_owned())]),
-            };
-            let edits = vec![edit; 3];
-            let mut campaign = schemata::Campaign::prepare(&base, &loaded, &edits, 1, None);
-            campaign.add_sealed(
-                &loaded,
-                "depth",
-                crate::lang::elaborate_spec(deep).expect("deep"),
-            );
-            campaign.curated[1] = schemata::CuratedMutant::Unbuilt(LangError::Io {
-                context: "read".into(),
-                detail: "unavailable".into(),
-            });
-            campaign.curated[2] = schemata::CuratedMutant::Unbuilt(LangError::parse(
-                crate::lang::span::Span::default(),
-                "invalid",
-            ));
-            let report = grade_curated(
-                &manifest,
-                &loaded,
-                &baseline,
-                &edits,
-                CompareLeg::CoreEval,
-                false,
-                None,
-                &CandidateGuide::new(&loaded, None),
-                None,
-                None,
-                &campaign,
-            );
-            assert_eq!(
-                (report.killed, report.survived, report.does_not_hold),
-                (0, 0, 3),
-                "{report:?}"
-            );
-            assert_eq!(
-                (report.total, report.non_viable, report.budget_exceeded),
-                (2, 1, 1)
-            );
-            assert_eq!(report.entries[0].status, "budget_exceeded");
-            assert!(matches!(
-                report.entries[0].kill_class,
-                Some(kayo_verify::MutantKillClass::BudgetExceeded(_))
-            ));
-            assert!(
-                report.entries[0]
-                    .detail
-                    .as_deref()
-                    .expect("reason")
-                    .contains("call-depth-limit")
-            );
-            assert_eq!(report.entries[1].status, "error");
-            assert_eq!(report.entries[2].status, "non_viable");
-            assert!(
-                report.entries[2]
-                    .kill_class
-                    .as_ref()
-                    .is_some_and(kayo_verify::MutantKillClass::is_catalog_error)
-            );
-            let auto = grade_auto(&loaded, &baseline, None, &campaign, None);
-            assert_eq!(
-                (auto.killed, auto.survived.len(), auto.inconclusive.len()),
-                (0, 0, 1)
-            );
-        })
-        .expect("spawn")
-        .join()
-        .expect("depth test");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = named_flow(dir.path(), "fn f() -> Int { 1 } test t { f() }", &["t"]);
+    let (manifest, loaded, baseline) = run_kayo_flow(&path, None, None).expect("baseline");
+    let base = check_and_elaborate(&loaded.base_program).expect("base");
+    let deep = "partial fn f() -> Int { 1 + f() } test t { f() }";
+    let edit = KayoFlowMutationInput {
+        id: "depth".into(),
+        misunderstanding: String::new(),
+        expect_survive: false,
+        overrides: BTreeMap::from([(loaded.entry_path.clone(), deep.to_owned())]),
+    };
+    let edits = vec![edit; 3];
+    let mut campaign = schemata::Campaign::prepare(&base, &loaded, &edits, 1, None);
+    campaign.add_sealed(
+        &loaded,
+        "depth",
+        crate::lang::elaborate_spec(deep).expect("deep"),
+    );
+    campaign.curated[1] = schemata::CuratedMutant::Unbuilt(LangError::Io {
+        context: "read".into(),
+        detail: "unavailable".into(),
+    });
+    campaign.curated[2] = schemata::CuratedMutant::Unbuilt(LangError::parse(
+        crate::lang::span::Span::default(),
+        "invalid",
+    ));
+    let report = grade_curated(
+        &manifest,
+        &loaded,
+        &baseline,
+        &edits,
+        CompareLeg::CoreEval,
+        false,
+        None,
+        &CandidateGuide::new(&loaded, None),
+        None,
+        None,
+        &campaign,
+    );
+    assert_eq!(
+        (report.killed, report.survived, report.does_not_hold),
+        (0, 0, 3),
+        "{report:?}"
+    );
+    assert_eq!(
+        (report.total, report.non_viable, report.budget_exceeded),
+        (2, 1, 1)
+    );
+    assert_eq!(report.entries[0].status, "budget_exceeded");
+    assert!(matches!(
+        report.entries[0].kill_class,
+        Some(kayo_verify::MutantKillClass::BudgetExceeded(_))
+    ));
+    assert!(
+        report.entries[0]
+            .detail
+            .as_deref()
+            .expect("reason")
+            .contains("call-depth-limit")
+    );
+    assert_eq!(report.entries[1].status, "error");
+    assert_eq!(report.entries[2].status, "non_viable");
+    assert!(
+        report.entries[2]
+            .kill_class
+            .as_ref()
+            .is_some_and(kayo_verify::MutantKillClass::is_catalog_error)
+    );
+    let auto = grade_auto(&loaded, &baseline, None, &campaign, None);
+    assert_eq!(
+        (auto.killed, auto.survived.len(), auto.inconclusive.len()),
+        (0, 0, 1)
+    );
 }
 
 #[test]

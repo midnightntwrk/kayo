@@ -196,15 +196,19 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     check_and_elaborate_with_options(program, true)
 }
 
+pub(crate) fn check_and_elaborate_with_options(
+    program: &Program,
+    build_smt_plan: bool,
+) -> Result<CoreProgram, LangError> {
+    kayo_par::with_worker_stack(|| elaborate_checked(program, build_smt_plan))
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
     reason = "top-level single-pass elaborator dispatch"
 )]
-pub(crate) fn check_and_elaborate_with_options(
-    program: &Program,
-    build_smt_plan: bool,
-) -> Result<CoreProgram, LangError> {
+fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProgram, LangError> {
     let max_ast_depth = kayo_budget::HostBudgetLimits::default().ast_depth;
     super::ast::check_ast_depth(program, max_ast_depth)?;
     let desugared = super::desugar::desugar_program(program)?;

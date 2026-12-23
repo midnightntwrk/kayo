@@ -158,3 +158,61 @@ fn boundary_absorb_decides_failing_try_outcomes() {
         EvalOutcome::Finished(Val::Err(Box::new(Val::Unit)))
     );
 }
+
+fn nested_sum(levels: usize, inner: &str) -> String {
+    format!("{}{inner}{}", "(1 + ".repeat(levels), ")".repeat(levels))
+}
+
+#[test]
+fn call_depth_limit_is_reached_with_deeply_nested_bodies() {
+    let nested = nested_sum(60, "deep()");
+    let lets = "let x = 1; ".repeat(500);
+    for src in [
+        format!("partial fn deep() -> Int {{ {nested} }} test t {{ deep() }}"),
+        format!("partial fn deep() -> Int {{ {lets} 1 + deep() }} test t {{ deep() }}"),
+        format!("partial fn deep() -> Int {{ 1 + ({{ {lets} deep() }}) }} test t {{ deep() }}"),
+    ] {
+        assert_eq!(
+            run(&src, NormativeLimits::DEFAULT),
+            vec![incomplete("call-depth-limit:512")]
+        );
+    }
+}
+
+#[test]
+fn constants_evaluate_nested_recursion_during_elaboration() {
+    let body = nested_sum(60, "deep(n - 1)");
+    let src = format!(
+        "#[decreases(n)] fn deep(n: Int) -> Int {{ if n <= 0 {{ 0 }} else {{ {body} }} }}
+        const C: Int = deep(250);
+        test t {{ C }}"
+    );
+    assert_eq!(
+        run(&src, NormativeLimits::DEFAULT),
+        vec![EvalOutcome::Finished(Val::Z(15_000_i128.into()))]
+    );
+}
+
+#[test]
+fn static_nesting_evaluates_on_a_small_caller_stack() {
+    let lets = "let x = 1; ".repeat(16);
+    let blocks = format!("{}x{}", format!("1 + {{ {lets}").repeat(60), " }".repeat(60));
+    let sources = [
+        format!("test t {{ {blocks} }}"),
+        format!("const C: Int = {blocks}; test t {{ C }}"),
+        format!("fn f() -> Int {{ {blocks} }} test t {{ f() }}"),
+    ];
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(move || {
+            for src in sources {
+                assert_eq!(
+                    run(&src, NormativeLimits::DEFAULT),
+                    vec![EvalOutcome::Finished(Val::Z(61_i128.into()))]
+                );
+            }
+        })
+        .expect("spawn")
+        .join()
+        .expect("evaluates");
+}

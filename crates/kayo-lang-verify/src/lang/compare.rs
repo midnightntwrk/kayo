@@ -3485,7 +3485,8 @@ pub fn is_unsupported_grammar_error(message: &str) -> bool {
 
 /// [`judge_leg`] for the corpus scoreboard, where a leg that refuses a Tier B/C grammar does not
 /// apply to the case. Gates that require a leg use [`judge_leg`], which reports an error.
-fn judge_scoreboard_leg(
+#[must_use]
+pub fn judge_scoreboard_leg(
     leg: CompareLeg,
     reference: &CanonicalOutcome,
     actual: &CanonicalOutcome,

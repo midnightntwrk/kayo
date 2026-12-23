@@ -201,43 +201,40 @@ fn self_hosted_regressions(p: &Project, core: &CoreProgram) {
 
 #[test]
 fn self_hosted_project() {
-    std::thread::Builder::new()
-        .stack_size(64 * 1024 * 1024)
-        .spawn(|| {
-            let spec = root().join("semantics/kayo-lang/spec/main.kayo");
-            let compiled = compile_project_or_path(&spec).expect("compile self-hosted spec");
-            let core = &compiled.core;
-            let p = Project::new("self");
-            p.emit(core);
-            let files = LeanBackend::emit_modular(core, &prelude())
-                .expect("modular package")
-                .files;
-            assert!(
-                files.len() > core.modules.len() + 4,
-                "modular emission must emit sharded Decls/Cmp/Canon/Eqns files, got {}",
-                files.len()
-            );
-            assert!(
-                files.iter().any(|f| f.path.ends_with("Spec/AstDecls.lean")),
-                "modular emission must shard Spec/AstDecls.lean"
-            );
-            for file in files.iter().chain(&compiled.lean.files) {
-                assert!(
-                    !file.contents.contains("partial def") && !file.contents.contains("KoreLean"),
-                    "{}",
-                    file.path
-                );
-            }
-            assert!(
-                files
-                    .iter()
-                    .any(|f| f.contents.contains("runFuel_mono_of_step_mono"))
-            );
-            p.build();
-            p.audit();
-            self_hosted_regressions(&p, core);
-            let reduced = p.probe(
-                r#"
+    let spec = root().join("semantics/kayo-lang/spec/main.kayo");
+    let compiled = compile_project_or_path(&spec).expect("compile self-hosted spec");
+    let core = &compiled.core;
+    let p = Project::new("self");
+    p.emit(core);
+    let files = LeanBackend::emit_modular(core, &prelude())
+        .expect("modular package")
+        .files;
+    assert!(
+        files.len() > core.modules.len() + 4,
+        "modular emission must emit sharded Decls/Cmp/Canon/Eqns files, got {}",
+        files.len()
+    );
+    assert!(
+        files.iter().any(|f| f.path.ends_with("Spec/AstDecls.lean")),
+        "modular emission must shard Spec/AstDecls.lean"
+    );
+    for file in files.iter().chain(&compiled.lean.files) {
+        assert!(
+            !file.contents.contains("partial def") && !file.contents.contains("KoreLean"),
+            "{}",
+            file.path
+        );
+    }
+    assert!(
+        files
+            .iter()
+            .any(|f| f.contents.contains("runFuel_mono_of_step_mono"))
+    );
+    p.build();
+    p.audit();
+    self_hosted_regressions(&p, core);
+    let reduced = p.probe(
+        r#"
 #reduce KVal.Unit == KVal.Unit
 example : (KVal.List [.SomeVal .Unit, .Unit] == KVal.List [.SomeVal .Unit, .Unit]) = true := rfl
 example : (KVal.List [.Unit] == KVal.List [.SomeVal .Unit]) = false := rfl
@@ -255,32 +252,28 @@ example : checkHeads [.Rec "{}" [], .Rec "S" []] ["%S"] := by decide +kernel
 example : checkHeads [.Rec "S" [], .Rec "{}" []] ["%S"] := by decide +kernel
 example : checkHeads [.Rec "{}" [], .Ctor "X" []] ["X", "%{}"] := by decide +kernel
 "#,
-            );
-            assert_eq!(reduced.trim(), "true\n[\"x\", \"y\"]\n[KType.U8]");
-            let value = p.parity(core);
-            eprintln!("self_hosted_kayo_smoke {value}");
-            assert_eq!(value, r#"finished:tuple(ok(str("int(42)")), tuple(err(str("non-exhaustive-match")), ok(str("some(int(3))"))))"#);
-            assert_eq!(p.emit(core), 0);
-            assert!(!p.build().contains("Built Spec"));
-            let imports = core
-                .with_tests(
-                    core.tests
-                        .iter()
-                        .filter(|test| test.name == "self_hosted_private_import")
-                        .cloned()
-                        .collect(),
-                )
-                .expect("filter self_hosted_private_import");
-            assert_eq!(imports.tests.len(), 1);
-            p.emit(&imports);
-            p.build();
-            let value = p.parity(&imports);
-            eprintln!("self_hosted_private_import {value}");
-            assert_eq!(value, r#"finished:tuple(err(str("private-import")), tuple(ok(str("ok")), tuple(err(str("private-import")), ok(str("ok")))))"#);
-        })
-        .expect("self-hosting thread")
-        .join()
-        .expect("self-hosting");
+    );
+    assert_eq!(reduced.trim(), "true\n[\"x\", \"y\"]\n[KType.U8]");
+    let value = p.parity(core);
+    eprintln!("self_hosted_kayo_smoke {value}");
+    assert_eq!(value, r#"finished:tuple(ok(str("int(42)")), tuple(err(str("non-exhaustive-match")), ok(str("some(int(3))"))))"#);
+    assert_eq!(p.emit(core), 0);
+    assert!(!p.build().contains("Built Spec"));
+    let imports = core
+        .with_tests(
+            core.tests
+                .iter()
+                .filter(|test| test.name == "self_hosted_private_import")
+                .cloned()
+                .collect(),
+        )
+        .expect("filter self_hosted_private_import");
+    assert_eq!(imports.tests.len(), 1);
+    p.emit(&imports);
+    p.build();
+    let value = p.parity(&imports);
+    eprintln!("self_hosted_private_import {value}");
+    assert_eq!(value, r#"finished:tuple(err(str("private-import")), tuple(ok(str("ok")), tuple(err(str("private-import")), ok(str("ok")))))"#);
 }
 
 #[test]

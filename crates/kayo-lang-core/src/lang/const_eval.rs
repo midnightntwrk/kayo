@@ -99,12 +99,16 @@ pub fn check_constants(program: &CoreProgram) -> Result<(), String> {
     eval_consts_for_elaboration(program).map_err(|err| err.to_string())
 }
 
+fn eval_const_expr(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
+    kayo_par::with_stack(|| eval_const_expr_step(expr, w, env))
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
     reason = "exhaustive pure Core-IR constant evaluator"
 )]
-fn eval_const_expr(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
+fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
     if let Err(err) = w.budget.charge_const_steps(1) {
         return EvalFlow::Incomplete(err.reason());
     }

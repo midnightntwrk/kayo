@@ -161,15 +161,6 @@ fn pinned_dumps_are_live() {
 
 #[test]
 fn native_matches_core_and_oracle_on_all_source_projections_and_dumps() {
-    std::thread::Builder::new()
-        .stack_size(128 * 1024 * 1024)
-        .spawn(run_native_matches_core_and_oracle)
-        .expect("spawn oracle worker")
-        .join()
-        .expect("oracle worker");
-}
-
-fn run_native_matches_core_and_oracle() {
     let legs = [CompareLeg::CoreEval, CompareLeg::Native];
     for spec in ["kayo-lang", "kayo-lang-ir"] {
         let path = Path::new(SEMANTICS).join(spec).join("hillclimb.toml");

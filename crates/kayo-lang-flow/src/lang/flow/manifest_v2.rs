@@ -24,7 +24,7 @@ use crate::lang::audit::review::{ensure_confined, resolve_confined_path, validat
 use crate::lang::compare::CompareLeg;
 use crate::lang::corpus::{CorpusSource, compile_globs, slash_path};
 
-/// Largest `call_depth` a manifest may request; deeper recursion can overflow the evaluator stack.
+/// Largest `call_depth` a manifest may request; it bounds evaluator stack memory.
 pub const MAX_CALL_DEPTH: usize = 8192;
 
 /// Normative limits (`call_fuel`, `call_depth`, `machine_steps`); host limits are rejected.

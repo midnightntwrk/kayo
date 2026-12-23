@@ -377,16 +377,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         prune: false,
         prune_domain: None,
     };
-    let report = {
-        let flow = flow.clone();
-        let opts = opts.clone();
-        std::thread::Builder::new()
-            .stack_size(64 * 1024 * 1024)
-            .spawn(move || run_audit(&flow, &opts).expect("run fast audit"))
-            .expect("spawn audit thread")
-            .join()
-            .expect("audit thread")
-    };
+    let report = run_audit(&flow, &opts).expect("run fast audit");
     assert_eq!(report.mode, "spec-flow");
     assert!(
         report.soundness_ok,
@@ -872,18 +863,11 @@ fn self_hosted_spec_tests_pin_smoke_and_private_import() {
 fn default_flow_audit() -> &'static AuditReport {
     static REPORT: std::sync::OnceLock<AuditReport> = std::sync::OnceLock::new();
     REPORT.get_or_init(|| {
-        std::thread::Builder::new()
-            .stack_size(64 * 1024 * 1024)
-            .spawn(|| {
-                run_audit(
-                    &repo_root().join("semantics/kayo-lang"),
-                    &AuditOptions::default(),
-                )
-                .expect("audit default manifest")
-            })
-            .expect("spawn default audit thread")
-            .join()
-            .expect("default audit thread")
+        run_audit(
+            &repo_root().join("semantics/kayo-lang"),
+            &AuditOptions::default(),
+        )
+        .expect("audit default manifest")
     })
 }
 

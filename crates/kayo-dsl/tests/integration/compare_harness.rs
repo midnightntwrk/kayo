@@ -1,5 +1,6 @@
 //! End-to-end verification of the differential compare & anti-shortcut hill-climb harness.
 
+use crate::support::TIER_BC_CASES;
 use kayo_dsl::lang::compare::{
     AdapterFrameRequest, CompareLeg, CompareReport, KAYO_ADAPTER_PROTOCOL, LegVerdict,
     compare_cases, handle_adapter_request, lean_toolchain_available, load_kayo_cases,
@@ -18,25 +19,7 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-#[test]
-fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
-    std::thread::Builder::new()
-        .name("compare-harness-flow".into())
-        .stack_size(64 * 1024 * 1024)
-        .spawn(differential_scoreboard_properties_and_mutations_on_flow_corpus_inner)
-        .expect("spawn 64 MiB stack thread")
-        .join()
-        .expect("compare harness thread");
-}
-
 fn assert_executing_legs(report: &CompareReport, runtime: usize, refused: usize) {
-    // Every other runtime case must execute on every leg: only these reference a Tier B/C grammar.
-    let tier_bc = [
-        "guard-eval-and-backtracking",
-        "guard-params-left-rec-and-depth",
-        "guard-ebnf-order-and-skip-parity",
-        "guard-tokens-word-boundary-and-scale",
-    ];
     for name in ["native", "symbolic"] {
         let not_applicable: Vec<_> = report
             .cases
@@ -44,11 +27,11 @@ fn assert_executing_legs(report: &CompareReport, runtime: usize, refused: usize)
             .filter(|c| matches!(c.legs.get(name), Some(LegVerdict::NotApplicable)))
             .map(|c| c.id.as_str())
             .collect();
-        assert_eq!(not_applicable, tier_bc, "{name}");
+        assert_eq!(not_applicable, TIER_BC_CASES, "{name}");
     }
 
     for (name, not_applicable) in
-        [("core-eval", 0), ("native", tier_bc.len()), ("symbolic", tier_bc.len())]
+        [("core-eval", 0), ("native", TIER_BC_CASES.len()), ("symbolic", TIER_BC_CASES.len())]
     {
         let counts = &report.summaries[name];
         assert_eq!(counts.not_applicable, not_applicable, "{name}");
@@ -62,7 +45,8 @@ fn assert_executing_legs(report: &CompareReport, runtime: usize, refused: usize)
     }
 }
 
-fn differential_scoreboard_properties_and_mutations_on_flow_corpus_inner() {
+#[test]
+fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     let flow = repo_root().join("semantics/kayo-lang/hillclimb.toml");
     let cases = load_kayo_cases(&flow).expect("load hillclimb.toml cases");
     let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow).expect("manifest");

@@ -197,7 +197,7 @@ impl World<'_> {
             owned_world = with_mode(self, 0);
             &owned_world
         };
-        let res = eval_expr(&c.value, eval_world, &mut Env::new());
+        let res = kayo_par::with_worker_stack(|| eval_expr(&c.value, eval_world, &mut Env::new()));
         self.const_active.borrow_mut()[idx] = false;
         match res {
             EvalFlow::Ok(v) => {
@@ -441,7 +441,7 @@ fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'
     let result = match eval_hook_binds(&test.hook_binds, world, &mut env) {
         Ok(hooks) => {
             world.hooks = HookScope::root(hooks);
-            eval_expr(&test.body, world, &mut env)
+            kayo_par::with_worker_stack(|| eval_expr(&test.body, world, &mut env))
         }
         Err(flow) => flow,
     };
@@ -775,7 +775,7 @@ pub fn eval_query_by_name(
     for (p, v) in q.params.iter().zip(args) {
         qenv.insert(p.id, coerce_type(&p.ty, v));
     }
-    match eval_expr(&q.body, &world, &mut qenv) {
+    match kayo_par::with_worker_stack(|| eval_expr(&q.body, &world, &mut qenv)) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(coerce_type(&q.ret_ty, v)),
         flow => outcome_at(Boundary::Query, flow),
     }
@@ -805,31 +805,24 @@ mod prims_tests;
 #[cfg(test)]
 #[test]
 fn incomplete_hook_arguments_and_results_preserve_depth_limit() {
-    std::thread::Builder::new()
-        .stack_size(128 * 1024 * 1024)
-        .spawn(|| {
-            let core = crate::lang::elaborate_spec(
-                "
-                effect Io { fn ping(n: Int) -> Int; }
-                partial fn deep() -> Int { 1 + deep() }
-                test arg with { Io::ping(deep()) => 1 } { 1 }
-                test res with { Io::ping(1) => deep() } { 1 }
-            ",
-            )
-            .expect("hook bindings");
-            let outcomes = eval_program_all_tests(&core);
-            assert_eq!(outcomes.len(), 2);
-            for (_, outcome) in outcomes {
-                assert_eq!(
-                    outcome,
-                    EvalOutcome::Incomplete {
-                        reason: "call-depth-limit:512".into()
-                    }
-                );
+    let core = crate::lang::elaborate_spec(
+        "
+        effect Io { fn ping(n: Int) -> Int; }
+        partial fn deep() -> Int { 1 + deep() }
+        test arg with { Io::ping(deep()) => 1 } { 1 }
+        test res with { Io::ping(1) => deep() } { 1 }
+    ",
+    )
+    .expect("hook bindings");
+    let outcomes = eval_program_all_tests(&core);
+    assert_eq!(outcomes.len(), 2);
+    for (_, outcome) in outcomes {
+        assert_eq!(
+            outcome,
+            EvalOutcome::Incomplete {
+                reason: "call-depth-limit:512".into()
             }
-        })
-        .expect("spawn")
-        .join()
-        .expect("depth test");
+        );
+    }
 }
 

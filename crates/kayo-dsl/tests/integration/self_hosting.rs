@@ -117,15 +117,6 @@ fn stage2_k_in_kayo_emits_valid_executable_kore_and_agrees_across_all_legs() {
 
 #[test]
 fn stage2_k_in_kayo_holds_metamorphic_properties_and_kills_core_ir_mutants() {
-    std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(run_stage2_k_in_kayo_properties_and_mutations)
-        .expect("spawn self-host worker")
-        .join()
-        .expect("self-host worker");
-}
-
-fn run_stage2_k_in_kayo_properties_and_mutations() {
     let path = repo_path("semantics/k-in-kayo/k-module-to-kore.kayo");
     let src = fs::read_to_string(&path).expect("read k-module-to-kore.kayo");
     let cases = vec![("k-module-to-kore".to_owned(), path, src)];

@@ -11,6 +11,27 @@
 /// Stack size of every worker thread in [`pool`].
 pub const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 
+const STACK_RED_ZONE_BYTES: usize = 512 * 1024;
+
+const STACK_SEGMENT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `f` with stack for one level of a recursion whose depth is dynamic.
+#[inline]
+pub fn with_stack<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(not(target_arch = "wasm32"))]
+    return stacker::maybe_grow(STACK_RED_ZONE_BYTES, STACK_SEGMENT_BYTES, f);
+    #[cfg(target_arch = "wasm32")]
+    f()
+}
+
+/// Runs `f` with stack for a recursion bounded by static input limits.
+pub fn with_worker_stack<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(not(target_arch = "wasm32"))]
+    return stacker::maybe_grow(WORKER_STACK_BYTES / 2, WORKER_STACK_BYTES, f);
+    #[cfg(target_arch = "wasm32")]
+    f()
+}
+
 /// The shared pool, built on first call; `None` if the OS refused to spawn its threads.
 ///
 /// The worker count follows rayon's defaults, including `RAYON_NUM_THREADS`.
@@ -154,6 +175,24 @@ mod tests {
             if n == 0 { u32::from(pad[0]) } else { depth(n - 1) + 1 }
         }
         assert_eq!(super::install(|| depth(20_000)), 20_000);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn with_stack_outgrows_the_calling_thread() {
+        fn depth(n: u32) -> u32 {
+            super::with_stack(|| {
+                let pad = std::hint::black_box([0u8; 1024]);
+                if n == 0 { u32::from(pad[0]) } else { depth(n - 1) + 1 }
+            })
+        }
+        let deep = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| depth(100_000))
+            .expect("spawn")
+            .join()
+            .expect("depth");
+        assert_eq!(deep, 100_000);
     }
 
     #[test]

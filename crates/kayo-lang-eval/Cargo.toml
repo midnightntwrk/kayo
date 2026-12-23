@@ -16,6 +16,7 @@ kayo-budget = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-lang-core = { workspace = true }
 kayo-native-rt = { workspace = true }
+kayo-par = { workspace = true }
 
 [lints]
 workspace = true

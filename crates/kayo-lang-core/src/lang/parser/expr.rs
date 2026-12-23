@@ -873,7 +873,7 @@ mod parser_depth {
     use super::super::{MAX_STATEMENT_SPINE, parse_program};
     use crate::lang::ast::{Expr, TopItem};
 
-    const STACK_BYTES: usize = 16 << 20;
+    const STACK_BYTES: usize = 1 << 20;
 
     fn parse_on_small_stack(src: String) -> Result<(), String> {
         std::thread::Builder::new()

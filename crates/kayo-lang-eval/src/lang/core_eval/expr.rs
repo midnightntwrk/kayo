@@ -1150,89 +1150,94 @@ enum TailStep {
 /// Evaluate `expr` in tail position of `self_name`, returning `TailStep::SelfTailCall(args)`
 /// whenever a direct self-recursive call is reached through `If` / `Let` / `Match` without
 /// growing the Rust stack.
-fn eval_tail_body(expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env) -> TailStep {
-    match expr {
-        Expr::Call {
-            target: crate::lang::core_ir::CalleeTarget::Fn(name),
-            args,
-            ..
-        } if name == self_name => {
-            let mut vals = Vec::with_capacity(args.len());
-            for a in args {
-                match eval_expr(a, w, env) {
-                    EvalFlow::Ok(v) => vals.push(v),
-                    other => return TailStep::Done(other),
-                }
-            }
-            if let Some(rc) = &w.rich_cov {
-                let mut cov = rc.borrow_mut();
-                let fid = cov.enter_fn(name);
-                cov.exit_fn(fid);
-            }
-            TailStep::SelfTailCall(vals)
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => match eval_expr(cond, w, env) {
-            EvalFlow::Ok(Val::Bool(true)) => {
-                if let Some(rc) = &w.rich_cov {
-                    rc.borrow_mut().record_if_branch(expr.cov_site(), true);
-                }
-                eval_tail_body(then_br, self_name, w, env)
-            }
-            EvalFlow::Ok(Val::Bool(false)) => {
-                if let Some(rc) = &w.rich_cov {
-                    rc.borrow_mut().record_if_branch(expr.cov_site(), false);
-                }
-                eval_tail_body(else_br, self_name, w, env)
-            }
-            EvalFlow::Ok(_) => TailStep::Done(EvalFlow::Refused("non-bool-cond".to_owned())),
-            other => TailStep::Done(other),
-        },
-        Expr::Let {
-            pat,
-            ty,
-            value,
-            body,
-            ..
-        } => {
-            w.last_node_id.set(None);
-            let v = match eval_expr(value, w, env) {
-                EvalFlow::Ok(v) => match ty {
-                    Some(t) => coerce_type(t, v),
-                    None => v,
-                },
-                other => return TailStep::Done(other),
-            };
-            let src_node_id = w.last_node_id.get();
-            if !match_into(pat, &v, env, Scope::All, src_node_id, Some(w)) {
-                return TailStep::Done(EvalFlow::Refused("let-pattern-mismatch".to_owned()));
-            }
-            eval_tail_body(body, self_name, w, env)
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            w.last_node_id.set(None);
-            let sv = match eval_expr(scrutinee, w, env) {
-                EvalFlow::Ok(v) => v,
-                other => return TailStep::Done(other),
-            };
-            let src_node_id = w.last_node_id.get();
-            for (arm_idx, (pat, arm)) in arms.iter().enumerate() {
-                if match_into(pat, &sv, env, Scope::All, src_node_id, Some(w)) {
-                    if let Some(rc) = &w.rich_cov {
-                        rc.borrow_mut().record_match_arm(expr.cov_site(), arm_idx);
+fn eval_tail_body(mut expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env) -> TailStep {
+    'tail: loop {
+        match expr {
+            Expr::Call {
+                target: crate::lang::core_ir::CalleeTarget::Fn(name),
+                args,
+                ..
+            } if name == self_name => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    match eval_expr(a, w, env) {
+                        EvalFlow::Ok(v) => vals.push(v),
+                        other => return TailStep::Done(other),
                     }
-                    return eval_tail_body(arm, self_name, w, env);
                 }
+                if let Some(rc) = &w.rich_cov {
+                    let mut cov = rc.borrow_mut();
+                    let fid = cov.enter_fn(name);
+                    cov.exit_fn(fid);
+                }
+                return TailStep::SelfTailCall(vals);
             }
-            TailStep::Done(EvalFlow::Refused("non-exhaustive-match".to_owned()))
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => match eval_expr(cond, w, env) {
+                EvalFlow::Ok(Val::Bool(true)) => {
+                    if let Some(rc) = &w.rich_cov {
+                        rc.borrow_mut().record_if_branch(expr.cov_site(), true);
+                    }
+                    expr = then_br;
+                }
+                EvalFlow::Ok(Val::Bool(false)) => {
+                    if let Some(rc) = &w.rich_cov {
+                        rc.borrow_mut().record_if_branch(expr.cov_site(), false);
+                    }
+                    expr = else_br;
+                }
+                EvalFlow::Ok(_) => {
+                    return TailStep::Done(EvalFlow::Refused("non-bool-cond".to_owned()));
+                }
+                other => return TailStep::Done(other),
+            },
+            Expr::Let {
+                pat,
+                ty,
+                value,
+                body,
+                ..
+            } => {
+                w.last_node_id.set(None);
+                let v = match eval_expr(value, w, env) {
+                    EvalFlow::Ok(v) => match ty {
+                        Some(t) => coerce_type(t, v),
+                        None => v,
+                    },
+                    other => return TailStep::Done(other),
+                };
+                let src_node_id = w.last_node_id.get();
+                if !match_into(pat, &v, env, Scope::All, src_node_id, Some(w)) {
+                    return TailStep::Done(EvalFlow::Refused("let-pattern-mismatch".to_owned()));
+                }
+                expr = body;
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                w.last_node_id.set(None);
+                let sv = match eval_expr(scrutinee, w, env) {
+                    EvalFlow::Ok(v) => v,
+                    other => return TailStep::Done(other),
+                };
+                let src_node_id = w.last_node_id.get();
+                for (arm_idx, (pat, arm)) in arms.iter().enumerate() {
+                    if match_into(pat, &sv, env, Scope::All, src_node_id, Some(w)) {
+                        if let Some(rc) = &w.rich_cov {
+                            rc.borrow_mut().record_match_arm(expr.cov_site(), arm_idx);
+                        }
+                        expr = arm;
+                        continue 'tail;
+                    }
+                }
+                return TailStep::Done(EvalFlow::Refused("non-exhaustive-match".to_owned()));
+            }
+            _ => return TailStep::Done(eval_expr(expr, w, env)),
         }
-        _ => TailStep::Done(eval_expr(expr, w, env)),
     }
 }
 
@@ -1373,6 +1378,15 @@ fn eval_mcdc_rec(
 }
 
 pub(super) fn eval_call_fn(
+    f: &FnDecl,
+    args: Vec<Val>,
+    caller_env: &Env,
+    w: &World<'_>,
+) -> EvalFlow {
+    kayo_par::with_worker_stack(|| eval_call_fn_body(f, args, caller_env, w))
+}
+
+fn eval_call_fn_body(
     f: &FnDecl,
     args: Vec<Val>,
     caller_env: &Env,

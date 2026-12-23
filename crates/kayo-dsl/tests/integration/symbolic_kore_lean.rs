@@ -1,10 +1,12 @@
 //! Strict-expression `KAYO-SPEC` parity: core-eval vs `kayo-symbolic` vs `kore-lean`.
 
+use crate::support::TIER_BC_CASES;
 use kayo_dsl::lang::backend::symbolic::{KoreProfile, emit_kore, emit_validated_kore};
 use kayo_dsl::lang::check::check_and_elaborate;
 use kayo_dsl::lang::compare::{
     CanonicalOutcome, CompareLeg, KORE_LEAN_READINGS, LegVerdict, RefusalPhase, evaluate_core_leg,
-    evaluate_leg, judge_leg, lean_toolchain_available, load_kayo_cases, resolve_kore_lean_binary,
+    evaluate_leg, judge_leg, judge_scoreboard_leg, lean_toolchain_available, load_kayo_cases,
+    resolve_kore_lean_binary,
 };
 use kayo_dsl::lang::parser::parse_program;
 use kayo_dsl::lang::project::load_project_with_overrides;
@@ -60,6 +62,23 @@ fn par_map<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> R + 
         .collect()
 }
 
+fn assert_executing_leg<'a>(
+    leg: &str,
+    verdicts: impl Iterator<Item = (&'a String, &'a LegVerdict)> + Clone,
+    runtime: usize,
+) {
+    let not_applicable: Vec<_> = verdicts
+        .clone()
+        .filter(|(_, v)| matches!(v, LegVerdict::NotApplicable))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(not_applicable, TIER_BC_CASES, "{leg}");
+    let agree = verdicts
+        .filter(|(_, v)| matches!(v, LegVerdict::Agree))
+        .count();
+    assert_eq!(agree + not_applicable.len(), runtime, "{leg}");
+}
+
 #[test]
 fn kore_lean_scoreboard_on_flow_corpus() {
     let flow = repo_root().join("semantics/kayo-lang/hillclimb.toml");
@@ -83,8 +102,8 @@ fn kore_lean_scoreboard_on_flow_corpus() {
         (
             id.clone(),
             reference.clone(),
-            judge_leg(CompareLeg::Symbolic, &reference, &sym),
-            judge_leg(CompareLeg::KoreLean, &reference, &kl),
+            judge_scoreboard_leg(CompareLeg::Symbolic, &reference, &sym),
+            judge_scoreboard_leg(CompareLeg::KoreLean, &reference, &kl),
         )
     });
     let mut counts: BTreeMap<(&str, String), usize> = BTreeMap::new();
@@ -145,19 +164,19 @@ fn kore_lean_scoreboard_on_flow_corpus() {
             .filter(|p| p.expect.as_ref().is_some_and(|v| v.starts_with("ok:")))
             .count()
     );
-    assert_eq!(get("symbolic", "agree"), runtime, "symbolic: {counts:?}");
-    assert_eq!(
-        get("symbolic", "static"),
-        static_refused,
-        "symbolic: {counts:?}"
+    assert_executing_leg(
+        "symbolic",
+        rows.iter().map(|(id, _, s, _)| (id, s)),
+        runtime,
     );
+    assert_eq!(get("symbolic", "static"), static_refused, "{counts:?}");
     if have_kl {
-        assert_eq!(get("kore-lean", "agree"), runtime, "kore-lean: {counts:?}");
-        assert_eq!(
-            get("kore-lean", "static"),
-            static_refused,
-            "kore-lean: {counts:?}"
+        assert_executing_leg(
+            "kore-lean",
+            rows.iter().map(|(id, _, _, k)| (id, k)),
+            runtime,
         );
+        assert_eq!(get("kore-lean", "static"), static_refused, "{counts:?}");
     } else {
         eprintln!("kore-lean or pinned Lean toolchain unavailable");
     }

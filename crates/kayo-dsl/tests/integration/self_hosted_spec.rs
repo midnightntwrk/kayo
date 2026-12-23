@@ -368,16 +368,6 @@ test t { f() }"#,
 
 #[test]
 fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
-    std::thread::Builder::new()
-        .name("self-hosted-oracle".into())
-        .stack_size(64 * 1024 * 1024)
-        .spawn(self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files_inner)
-        .expect("spawn 64 MiB stack thread")
-        .join()
-        .expect("self-hosted oracle thread");
-}
-
-fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files_inner() {
     use kayo_dsl::lang::compare::canonicalize_val;
     use kayo_dsl::lang::core_eval::eval_program;
     use kayo_dsl::lang::parser::parse_program;
@@ -560,16 +550,6 @@ fn main() {
 
 #[test]
 fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files() {
-    std::thread::Builder::new()
-        .name("self-hosted-bootstrap".into())
-        .stack_size(64 * 1024 * 1024)
-        .spawn(self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files_inner)
-        .expect("spawn 64 MiB stack thread")
-        .join()
-        .expect("self-hosted bootstrap thread");
-}
-
-fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files_inner() {
     use kayo_dsl::lang::backend::lean::LeanBackend;
     use kayo_dsl::lang::backend::native::NativeBackend;
     use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
