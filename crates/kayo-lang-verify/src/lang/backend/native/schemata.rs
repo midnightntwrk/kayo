@@ -201,69 +201,100 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         })
 }
 
-pub(crate) fn emit(
-    base: &CoreProgram,
-    mutants: &[&CoreProgram],
-) -> Option<(String, Vec<Option<usize>>)> {
-    let mut alts = Alternatives::default();
-    let mut ids = Vec::new();
-    let mut id = 0;
-    for other in mutants {
-        // A mutation may leave an unused helper behind. Re-sealing proves
-        // that no retained declaration depends on the additional functions.
-        let reduced = (other.fns.len() > base.fns.len()).then(|| {
-            other.try_reseal(|draft| {
-                draft
-                    .fns
-                    .retain(|f| base.fns.iter().any(|b| b.name == f.name));
-            })
-        });
-        let other = match &reduced {
-            Some(Ok(program)) => program,
-            _ => *other,
-        };
-        if !compatible(base, other) {
-            ids.push(None);
-            continue;
-        }
-        id += 1;
-        ids.push(Some(id));
-        for (a, b) in base.grammars.iter().zip(&other.grammars) {
-            if a != b {
-                alts.grammars
-                    .entry(a.name.clone())
-                    .or_default()
-                    .push((id, b.clone()));
-            }
-        }
-        for (a, b) in base.fns.iter().zip(&other.fns) {
-            if a != b {
-                alts.functions
-                    .entry(a.name.clone())
-                    .or_default()
-                    .push((id, b.clone()));
-            }
-        }
-        for (a, b) in base.machines.iter().zip(&other.machines) {
-            for (i, (r, s)) in a.rules.iter().zip(&b.rules).enumerate() {
-                if r != s {
-                    alts.rules
-                        .entry((a.name.clone(), i))
-                        .or_default()
-                        .push((id, s.clone()));
-                }
-            }
-        }
-    }
-    if id == 0 {
+/// Declarations in which one mergeable mutant differs from the baseline.
+#[derive(Debug, Default)]
+pub(crate) struct MutantDelta {
+    grammars: Vec<(String, CoreGrammar)>,
+    functions: Vec<(String, FnDecl)>,
+    rules: Vec<((String, usize), RuleDecl)>,
+}
+
+/// Extracts the changed declarations of `other`, or `None` when it cannot share the binary.
+pub(crate) fn mutant_delta(base: &CoreProgram, other: &CoreProgram) -> Option<MutantDelta> {
+    // A mutation may leave an unused helper behind. Re-sealing proves
+    // that no retained declaration depends on the additional functions.
+    let reduced = (other.fns.len() > base.fns.len()).then(|| {
+        other.try_reseal(|draft| {
+            draft
+                .fns
+                .retain(|f| base.fns.iter().any(|b| b.name == f.name));
+        })
+    });
+    let other = match &reduced {
+        Some(Ok(program)) => program,
+        _ => other,
+    };
+    if !compatible(base, other) {
         return None;
     }
-    let mut ctx = native_types(base);
-    ctx.alternatives = Some(Box::new(alts));
-    let mut out = String::new();
-    emit_lib_rs_world1(&mut out, base, &ctx, "pub ");
-    export_constants(&mut out, base);
-    Some((out, ids))
+    let mut delta = MutantDelta::default();
+    for (a, b) in base.grammars.iter().zip(&other.grammars) {
+        if a != b {
+            delta.grammars.push((a.name.clone(), b.clone()));
+        }
+    }
+    for (a, b) in base.fns.iter().zip(&other.fns) {
+        if a != b {
+            delta.functions.push((a.name.clone(), b.clone()));
+        }
+    }
+    for (a, b) in base.machines.iter().zip(&other.machines) {
+        for (i, (r, s)) in a.rules.iter().zip(&b.rules).enumerate() {
+            if r != s {
+                delta.rules.push(((a.name.clone(), i), s.clone()));
+            }
+        }
+    }
+    Some(delta)
+}
+
+/// Alternatives accumulated one mutant at a time.
+#[derive(Debug, Default)]
+pub(crate) struct AlternativeSet {
+    alternatives: Alternatives,
+    ids: Vec<Option<usize>>,
+    assigned: usize,
+}
+
+impl AlternativeSet {
+    /// Merges `delta` under the next dispatch ID and maps `mutant_index` to it.
+    pub(crate) fn push(&mut self, mutant_index: usize, delta: Option<MutantDelta>) {
+        if self.ids.len() <= mutant_index {
+            self.ids.resize(mutant_index + 1, None);
+        }
+        let Some(delta) = delta else { return };
+        self.assigned += 1;
+        let id = self.assigned;
+        self.ids[mutant_index] = Some(id);
+        let alts = &mut self.alternatives;
+        for (name, grammar) in delta.grammars {
+            alts.grammars.entry(name).or_default().push((id, grammar));
+        }
+        for (name, function) in delta.functions {
+            alts.functions.entry(name).or_default().push((id, function));
+        }
+        for (key, rule) in delta.rules {
+            alts.rules.entry(key).or_default().push((id, rule));
+        }
+    }
+
+    /// Number of dispatch IDs assigned so far.
+    pub(crate) const fn assigned(&self) -> usize {
+        self.assigned
+    }
+
+    /// Emits the merged library and the mutant-index-to-ID map; `None` without any alternative.
+    pub(crate) fn emit(self, base: &CoreProgram) -> Option<(String, Vec<Option<usize>>)> {
+        if self.assigned == 0 {
+            return None;
+        }
+        let mut ctx = native_types(base);
+        ctx.alternatives = Some(Box::new(self.alternatives));
+        let mut out = String::new();
+        emit_lib_rs_world1(&mut out, base, &ctx, "pub ");
+        export_constants(&mut out, base);
+        Some((out, self.ids))
+    }
 }
 
 pub(super) fn emit_grammar(
@@ -352,7 +383,10 @@ fn run(s: Str) -> Option<Int> { NumG_parse_str(s) }
         let ddg_mut = elaborate_str(ddg_mut_src).expect("ddg_mut");
         let tier_a_mut = elaborate_str(tier_a_mut_src).expect("tier_a_mut");
 
-        let (code, ids) = emit(&base, &[&ddg_mut, &tier_a_mut]).expect("tier_a_mut compatible");
+        let mut set = AlternativeSet::default();
+        set.push(0, mutant_delta(&base, &ddg_mut));
+        set.push(1, mutant_delta(&base, &tier_a_mut));
+        let (code, ids) = set.emit(&base).expect("tier_a_mut compatible");
         assert_eq!(
             ids[0], None,
             "data-dependent mutant grammar must be rejected by schemata::compatible"
