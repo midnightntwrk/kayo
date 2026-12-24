@@ -789,7 +789,9 @@ impl<'a> Mutations<'a> {
                     }
                     if let Some(f) = this.program.fns.iter().find(|f| f.name == *callee) {
                         if visiting_fns.iter().any(|name| name == callee) {
-                            *calls += 2;
+                            if f.params.iter().any(|p| instance_machine(&p.ty) == Some(of)) {
+                                *calls += 2;
+                            }
                         } else {
                             visiting_fns.push(callee.clone());
                             visit_expr(this, of, &f.body, in_loop, visiting_fns, calls);
@@ -4039,8 +4041,9 @@ mod tests {
         let report = check(&program, "R", 1);
         assert_eq!(report.status, CrashStatus::Inconclusive, "{report:#?}");
 
-        // Single fallible write wrapped in Result::Ok/Err stays 1 mutation (not false-positive 2).
-        let fallible_single = "abi Port { rule put(v: U8); rule get() -> U8; }
+        // Single fallible write wrapped in Result::Ok/Err stays 1 mutation even with a recursive pure helper.
+        let fallible_single = "#[decreases(n)] fn zero(n: U8) -> U8 { if n == 0 { 0 } else { zero(n - 1) } }
+            abi Port { rule put(v: U8); rule get() -> U8; }
             machine One {
                 tapes { a: U8, }
                 rule wa(n: U8) { a: _ => n, }
@@ -4055,7 +4058,8 @@ mod tests {
             machine Imp : Port {
                 tapes { disk: One, }
                 rule put(v: U8) { disk: d => match r { Result::Ok(e) => e, Result::Err(_) => d }, } where {
-                    let r = if v == 0 { Result::Err(1) } else { Result::Ok(d.wa(v)) };
+                    let z = zero(v);
+                    let r = if v == 0 { Result::Err(1) } else { Result::Ok(d.wa(v + z)) };
                 }
                 rule get() -> U8 { disk: d => d1, } where { let (d1, r) = d.read(); r }
             }
