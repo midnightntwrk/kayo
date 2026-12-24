@@ -59,18 +59,6 @@ def __kayo_cmp_CfgRule (x y : CfgRule) : Ordering :=
 instance : KayoCmp CfgRule := ⟨__kayo_cmp_CfgRule⟩
 instance : BEq CfgRule := ⟨fun x y => __kayo_cmp_CfgRule x y == .eq⟩
 instance : KayoKeyOrd CfgRule := ⟨fun x y => __kayo_cmp_CfgRule x y == .lt⟩
-def __kayo_cmp_ObjTokSpec (x y : ObjTokSpec) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 => match y with | .mk b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp ObjTokSpec := ⟨__kayo_cmp_ObjTokSpec⟩
-instance : BEq ObjTokSpec := ⟨fun x y => __kayo_cmp_ObjTokSpec x y == .eq⟩
-instance : KayoKeyOrd ObjTokSpec := ⟨fun x y => __kayo_cmp_ObjTokSpec x y == .lt⟩
-def __kayo_cmp_ObjGrammar (x y : ObjGrammar) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (KayoCmp.kCmp a10 b10) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp ObjGrammar := ⟨__kayo_cmp_ObjGrammar⟩
-instance : BEq ObjGrammar := ⟨fun x y => __kayo_cmp_ObjGrammar x y == .eq⟩
-instance : KayoKeyOrd ObjGrammar := ⟨fun x y => __kayo_cmp_ObjGrammar x y == .lt⟩
 def __kayo_tag_LrAction : LrAction → Nat
   | .Shift _ => 0
   | .Reduce _ => 1
@@ -91,5 +79,17 @@ def __kayo_cmp_LrTable (x y : LrTable) : Ordering :=
 instance : KayoCmp LrTable := ⟨__kayo_cmp_LrTable⟩
 instance : BEq LrTable := ⟨fun x y => __kayo_cmp_LrTable x y == .eq⟩
 instance : KayoKeyOrd LrTable := ⟨fun x y => __kayo_cmp_LrTable x y == .lt⟩
+def __kayo_cmp_ObjTokSpec (x y : ObjTokSpec) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 => match y with | .mk b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp ObjTokSpec := ⟨__kayo_cmp_ObjTokSpec⟩
+instance : BEq ObjTokSpec := ⟨fun x y => __kayo_cmp_ObjTokSpec x y == .eq⟩
+instance : KayoKeyOrd ObjTokSpec := ⟨fun x y => __kayo_cmp_ObjTokSpec x y == .lt⟩
+def __kayo_cmp_ObjGrammar (x y : ObjGrammar) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (match (KayoCmp.kCmp a10 b10) with | .eq => (KayoCmp.kCmp a11 b11) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp ObjGrammar := ⟨__kayo_cmp_ObjGrammar⟩
+instance : BEq ObjGrammar := ⟨fun x y => __kayo_cmp_ObjGrammar x y == .eq⟩
+instance : KayoKeyOrd ObjGrammar := ⟨fun x y => __kayo_cmp_ObjGrammar x y == .lt⟩
 
 end KayoSpec
