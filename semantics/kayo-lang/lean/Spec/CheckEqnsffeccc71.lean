@@ -98,48 +98,48 @@ theorem desugar_tests_pipes_request_run (__k : Nat) (tests : (List KTestDecl)) (
   cases __kayo_fn_desugar_tests_pipes_fuel __k tests cs <;> rfl
 
 
-theorem v2_grammar_rhs_names_zero (rhs : KGrammarRhs) (acc : (KayoSet String)) :
-    __kayo_fn_v2_grammar_rhs_names_fuel 0 rhs acc = .timeout := rfl
+theorem type_instances_zero (decl : String) (t : KType) (env : CheckEnv) :
+    __kayo_fn_type_instances_fuel 0 decl t env = .timeout := rfl
 
-theorem v2_grammar_rhs_names_raw_succ (__k : Nat) (rhs : KGrammarRhs) (acc : (KayoSet String)) :
-    runFuel kayo_v2_grammar_rhs_names_step (__k + 1) (.call_v2_grammar_rhs_names rhs acc) =
-      tagOutcome kayo_v2_grammar_rhs_namesOut.ret_v2_grammar_rhs_names (KayoProg.run (__kayo_body_v2_grammar_rhs_names rhs acc) (runFuel kayo_v2_grammar_rhs_names_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_v2_grammar_rhs_names rhs acc) (runFuel kayo_v2_grammar_rhs_names_step __k) kayo_v2_grammar_rhs_namesOut.ret_v2_grammar_rhs_names
+theorem type_instances_raw_succ (__k : Nat) (decl : String) (t : KType) (env : CheckEnv) :
+    runFuel kayo_type_instances_step (__k + 1) (.call_type_instances decl t env) =
+      tagOutcome kayo_type_instancesOut.ret_type_instances (KayoProg.run (__kayo_body_type_instances decl t env) (runFuel kayo_type_instances_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_type_instances decl t env) (runFuel kayo_type_instances_step __k) kayo_type_instancesOut.ret_type_instances
 
-theorem v2_grammar_rhs_names_succ (__k : Nat) (rhs : KGrammarRhs) (acc : (KayoSet String)) :
-    __kayo_fn_v2_grammar_rhs_names_fuel (__k + 1) rhs acc = KayoProg.run (__kayo_body_v2_grammar_rhs_names rhs acc) (runFuel kayo_v2_grammar_rhs_names_step __k) := by
-  unfold __kayo_fn_v2_grammar_rhs_names_fuel
-  rw [v2_grammar_rhs_names_raw_succ]
-  cases KayoProg.run (__kayo_body_v2_grammar_rhs_names rhs acc) (runFuel kayo_v2_grammar_rhs_names_step __k) <;> rfl
+theorem type_instances_succ (__k : Nat) (decl : String) (t : KType) (env : CheckEnv) :
+    __kayo_fn_type_instances_fuel (__k + 1) decl t env = KayoProg.run (__kayo_body_type_instances decl t env) (runFuel kayo_type_instances_step __k) := by
+  unfold __kayo_fn_type_instances_fuel
+  rw [type_instances_raw_succ]
+  cases KayoProg.run (__kayo_body_type_instances decl t env) (runFuel kayo_type_instances_step __k) <;> rfl
 
-theorem v2_grammar_rhs_names_dispatch (__k : Nat) (rhs : KGrammarRhs) (acc : (KayoSet String)) :
-    runFuel kayo_v2_grammar_rhs_names_step __k (.call_v2_grammar_rhs_names rhs acc) = tagOutcome kayo_v2_grammar_rhs_namesOut.ret_v2_grammar_rhs_names (__kayo_fn_v2_grammar_rhs_names_fuel __k rhs acc) := by
+theorem type_instances_dispatch (__k : Nat) (decl : String) (t : KType) (env : CheckEnv) :
+    runFuel kayo_type_instances_step __k (.call_type_instances decl t env) = tagOutcome kayo_type_instancesOut.ret_type_instances (__kayo_fn_type_instances_fuel __k decl t env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [v2_grammar_rhs_names_raw_succ, v2_grammar_rhs_names_succ]
+  | succ k => rw [type_instances_raw_succ, type_instances_succ]
 
-theorem v2_grammar_rhs_names_return_tag (__k : Nat) (rhs : KGrammarRhs) (acc : (KayoSet String)) (__out : kayo_v2_grammar_rhs_namesOut)
-    (__h : runFuel kayo_v2_grammar_rhs_names_step __k (.call_v2_grammar_rhs_names rhs acc) = .ok __out) :
-    ∃ __v : (KayoSet String), __out = .ret_v2_grammar_rhs_names __v ∧ __kayo_fn_v2_grammar_rhs_names_fuel __k rhs acc = .ok __v := by
-  rw [v2_grammar_rhs_names_dispatch] at __h
-  cases __r : __kayo_fn_v2_grammar_rhs_names_fuel __k rhs acc <;> rw [__r] at __h <;> cases __h
+theorem type_instances_return_tag (__k : Nat) (decl : String) (t : KType) (env : CheckEnv) (__out : kayo_type_instancesOut)
+    (__h : runFuel kayo_type_instances_step __k (.call_type_instances decl t env) = .ok __out) :
+    ∃ __v : (List ElabCall), __out = .ret_type_instances __v ∧ __kayo_fn_type_instances_fuel __k decl t env = .ok __v := by
+  rw [type_instances_dispatch] at __h
+  cases __r : __kayo_fn_type_instances_fuel __k decl t env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem v2_grammar_rhs_names_request_eval {ε : Type} (__k : Nat) (rhs : KGrammarRhs) (acc : (KayoSet String)) :
-    KayoProg.eval (__kayo_req_v2_grammar_rhs_names (ε := ε) rhs acc) (runFuel kayo_v2_grammar_rhs_names_step __k) =
-      match __kayo_fn_v2_grammar_rhs_names_fuel __k rhs acc with
+theorem type_instances_request_eval {ε : Type} (__k : Nat) (decl : String) (t : KType) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_type_instances (ε := ε) decl t env) (runFuel kayo_type_instances_step __k) =
+      match __kayo_fn_type_instances_fuel __k decl t env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_v2_grammar_rhs_names KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, v2_grammar_rhs_names_dispatch]
-  cases __kayo_fn_v2_grammar_rhs_names_fuel __k rhs acc <;> rfl
+  unfold __kayo_req_type_instances KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, type_instances_dispatch]
+  cases __kayo_fn_type_instances_fuel __k decl t env <;> rfl
 
-theorem v2_grammar_rhs_names_request_run (__k : Nat) (rhs : KGrammarRhs) (acc : (KayoSet String)) :
-    KayoProg.run (__kayo_req_v2_grammar_rhs_names (ε := Empty) rhs acc) (runFuel kayo_v2_grammar_rhs_names_step __k) = __kayo_fn_v2_grammar_rhs_names_fuel __k rhs acc := by
+theorem type_instances_request_run (__k : Nat) (decl : String) (t : KType) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_type_instances (ε := Empty) decl t env) (runFuel kayo_type_instances_step __k) = __kayo_fn_type_instances_fuel __k decl t env := by
   unfold KayoProg.run
-  rw [v2_grammar_rhs_names_request_eval]
-  cases __kayo_fn_v2_grammar_rhs_names_fuel __k rhs acc <;> rfl
+  rw [type_instances_request_eval]
+  cases __kayo_fn_type_instances_fuel __k decl t env <;> rfl
 
 
 end KayoSpec

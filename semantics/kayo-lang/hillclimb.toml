@@ -3278,6 +3278,7 @@ compiler_cases = [
     { file = "corpus/compiler/unknown-method.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/unknown-str-op.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/unknown-trace-method.kayo", expect = "type-mismatch" },
+    { file = "compiler-refusals/abi-bound-unsatisfied.kayo", expect = "abi-bound-unsatisfied" },
     { file = "compiler-refusals/abi-not-an-abi.kayo", expect = "abi-not-an-abi" },
     { file = "compiler-refusals/builtin-width-unsupported.kayo", expect = "builtin-width-unsupported" },
     { file = "compiler-refusals/duplicate-rule.kayo", expect = "duplicate-rule" },

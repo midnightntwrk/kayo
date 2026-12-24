@@ -10,6 +10,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem widened_zero (t : KType) :
+    __kayo_fn_widened_fuel 0 t = .timeout := rfl
+
+theorem widened_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_widened_step (__k + 1) (.call_widened t) =
+      tagOutcome kayo_widenedOut.ret_widened (KayoProg.run (__kayo_body_widened t) (runFuel kayo_widened_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_widened t) (runFuel kayo_widened_step __k) kayo_widenedOut.ret_widened
+
+theorem widened_succ (__k : Nat) (t : KType) :
+    __kayo_fn_widened_fuel (__k + 1) t = KayoProg.run (__kayo_body_widened t) (runFuel kayo_widened_step __k) := by
+  unfold __kayo_fn_widened_fuel
+  rw [widened_raw_succ]
+  cases KayoProg.run (__kayo_body_widened t) (runFuel kayo_widened_step __k) <;> rfl
+
+theorem widened_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_widened_step __k (.call_widened t) = tagOutcome kayo_widenedOut.ret_widened (__kayo_fn_widened_fuel __k t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [widened_raw_succ, widened_succ]
+
+theorem widened_return_tag (__k : Nat) (t : KType) (__out : kayo_widenedOut)
+    (__h : runFuel kayo_widened_step __k (.call_widened t) = .ok __out) :
+    ∃ __v : KType, __out = .ret_widened __v ∧ __kayo_fn_widened_fuel __k t = .ok __v := by
+  rw [widened_dispatch] at __h
+  cases __r : __kayo_fn_widened_fuel __k t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem widened_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_widened (ε := ε) t) (runFuel kayo_widened_step __k) =
+      match __kayo_fn_widened_fuel __k t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_widened KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, widened_dispatch]
+  cases __kayo_fn_widened_fuel __k t <;> rfl
+
+theorem widened_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_widened (ε := Empty) t) (runFuel kayo_widened_step __k) = __kayo_fn_widened_fuel __k t := by
+  unfold KayoProg.run
+  rw [widened_request_eval]
+  cases __kayo_fn_widened_fuel __k t <;> rfl
+
+
 theorem plain_type_zero (t : KType) :
     __kayo_fn_plain_type_fuel 0 t = .timeout := rfl
 

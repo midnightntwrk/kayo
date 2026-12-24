@@ -13,6 +13,11 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+def __kayo_canon_BoundUse (x : BoundUse) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(BoundUse{" ++ String.intercalate ", " [("args: " ++ (KayoCanon.kCanon a2)), ("callee: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon BoundUse := ⟨__kayo_canon_BoundUse⟩
+instance : Repr BoundUse where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_NatFloor (x : NatFloor) : String :=
   match x with
   | .mk a0 a1 a2 => "struct(NatFloor{" ++ String.intercalate ", " [("actual: " ++ (KayoCanon.kCanon a0)), ("bounds: " ++ (KayoCanon.kCanon a2)), ("min: " ++ (KayoCanon.kCanon a1))] ++ "})"
@@ -29,7 +34,7 @@ instance : KayoCanon VarKind := ⟨__kayo_canon_VarKind⟩
 instance : Repr VarKind where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Elab (x : Elab) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 => "struct(Elab{" ++ String.intercalate ", " [("bounds: " ++ (KayoCanon.kCanon a7)), ("floors: " ++ (KayoCanon.kCanon a5)), ("inits: " ++ (KayoCanon.kCanon a3)), ("kinds: " ++ (KayoCanon.kCanon a1)), ("next: " ++ (KayoCanon.kCanon a0)), ("pending: " ++ (KayoCanon.kCanon a4)), ("solved: " ++ (KayoCanon.kCanon a2)), ("tries: " ++ (KayoCanon.kCanon a6))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 => "struct(Elab{" ++ String.intercalate ", " [("bounds: " ++ (KayoCanon.kCanon a7)), ("floors: " ++ (KayoCanon.kCanon a5)), ("inits: " ++ (KayoCanon.kCanon a3)), ("kinds: " ++ (KayoCanon.kCanon a1)), ("machines: " ++ (KayoCanon.kCanon a9)), ("next: " ++ (KayoCanon.kCanon a0)), ("pending: " ++ (KayoCanon.kCanon a4)), ("solved: " ++ (KayoCanon.kCanon a2)), ("tries: " ++ (KayoCanon.kCanon a6)), ("uses: " ++ (KayoCanon.kCanon a8))] ++ "})"
 instance : KayoCanon Elab := ⟨__kayo_canon_Elab⟩
 instance : Repr Elab where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_ElabCall (x : ElabCall) : String :=

@@ -10,6 +10,94 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem elab_item_zero (env : VerifyEnv) (it : KTopItem) :
+    __kayo_fn_elab_item_fuel 0 env it = .timeout := rfl
+
+theorem elab_item_raw_succ (__k : Nat) (env : VerifyEnv) (it : KTopItem) :
+    runFuel kayo_elab_item_step (__k + 1) (.call_elab_item env it) =
+      tagOutcome kayo_elab_itemOut.ret_elab_item (KayoProg.run (__kayo_body_elab_item env it) (runFuel kayo_elab_item_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_elab_item env it) (runFuel kayo_elab_item_step __k) kayo_elab_itemOut.ret_elab_item
+
+theorem elab_item_succ (__k : Nat) (env : VerifyEnv) (it : KTopItem) :
+    __kayo_fn_elab_item_fuel (__k + 1) env it = KayoProg.run (__kayo_body_elab_item env it) (runFuel kayo_elab_item_step __k) := by
+  unfold __kayo_fn_elab_item_fuel
+  rw [elab_item_raw_succ]
+  cases KayoProg.run (__kayo_body_elab_item env it) (runFuel kayo_elab_item_step __k) <;> rfl
+
+theorem elab_item_dispatch (__k : Nat) (env : VerifyEnv) (it : KTopItem) :
+    runFuel kayo_elab_item_step __k (.call_elab_item env it) = tagOutcome kayo_elab_itemOut.ret_elab_item (__kayo_fn_elab_item_fuel __k env it) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [elab_item_raw_succ, elab_item_succ]
+
+theorem elab_item_return_tag (__k : Nat) (env : VerifyEnv) (it : KTopItem) (__out : kayo_elab_itemOut)
+    (__h : runFuel kayo_elab_item_step __k (.call_elab_item env it) = .ok __out) :
+    ∃ __v : (Except String KTopItem), __out = .ret_elab_item __v ∧ __kayo_fn_elab_item_fuel __k env it = .ok __v := by
+  rw [elab_item_dispatch] at __h
+  cases __r : __kayo_fn_elab_item_fuel __k env it <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem elab_item_request_eval {ε : Type} (__k : Nat) (env : VerifyEnv) (it : KTopItem) :
+    KayoProg.eval (__kayo_req_elab_item (ε := ε) env it) (runFuel kayo_elab_item_step __k) =
+      match __kayo_fn_elab_item_fuel __k env it with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_elab_item KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, elab_item_dispatch]
+  cases __kayo_fn_elab_item_fuel __k env it <;> rfl
+
+theorem elab_item_request_run (__k : Nat) (env : VerifyEnv) (it : KTopItem) :
+    KayoProg.run (__kayo_req_elab_item (ε := Empty) env it) (runFuel kayo_elab_item_step __k) = __kayo_fn_elab_item_fuel __k env it := by
+  unfold KayoProg.run
+  rw [elab_item_request_eval]
+  cases __kayo_fn_elab_item_fuel __k env it <;> rfl
+
+
+theorem occurs_zero (n : String) (t : KType) :
+    __kayo_fn_occurs_fuel 0 n t = .timeout := rfl
+
+theorem occurs_raw_succ (__k : Nat) (n : String) (t : KType) :
+    runFuel kayo_occurs_step (__k + 1) (.call_occurs n t) =
+      tagOutcome kayo_occursOut.ret_occurs (KayoProg.run (__kayo_body_occurs n t) (runFuel kayo_occurs_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_occurs n t) (runFuel kayo_occurs_step __k) kayo_occursOut.ret_occurs
+
+theorem occurs_succ (__k : Nat) (n : String) (t : KType) :
+    __kayo_fn_occurs_fuel (__k + 1) n t = KayoProg.run (__kayo_body_occurs n t) (runFuel kayo_occurs_step __k) := by
+  unfold __kayo_fn_occurs_fuel
+  rw [occurs_raw_succ]
+  cases KayoProg.run (__kayo_body_occurs n t) (runFuel kayo_occurs_step __k) <;> rfl
+
+theorem occurs_dispatch (__k : Nat) (n : String) (t : KType) :
+    runFuel kayo_occurs_step __k (.call_occurs n t) = tagOutcome kayo_occursOut.ret_occurs (__kayo_fn_occurs_fuel __k n t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [occurs_raw_succ, occurs_succ]
+
+theorem occurs_return_tag (__k : Nat) (n : String) (t : KType) (__out : kayo_occursOut)
+    (__h : runFuel kayo_occurs_step __k (.call_occurs n t) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_occurs __v ∧ __kayo_fn_occurs_fuel __k n t = .ok __v := by
+  rw [occurs_dispatch] at __h
+  cases __r : __kayo_fn_occurs_fuel __k n t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem occurs_request_eval {ε : Type} (__k : Nat) (n : String) (t : KType) :
+    KayoProg.eval (__kayo_req_occurs (ε := ε) n t) (runFuel kayo_occurs_step __k) =
+      match __kayo_fn_occurs_fuel __k n t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_occurs KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, occurs_dispatch]
+  cases __kayo_fn_occurs_fuel __k n t <;> rfl
+
+theorem occurs_request_run (__k : Nat) (n : String) (t : KType) :
+    KayoProg.run (__kayo_req_occurs (ε := Empty) n t) (runFuel kayo_occurs_step __k) = __kayo_fn_occurs_fuel __k n t := by
+  unfold KayoProg.run
+  rw [occurs_request_eval]
+  cases __kayo_fn_occurs_fuel __k n t <;> rfl
+
+
 theorem calls_in_zero (env : VerifyEnv) (decl : String) (e : KExpr) :
     __kayo_fn_calls_in_fuel 0 env decl e = .timeout := rfl
 

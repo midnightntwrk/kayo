@@ -10,6 +10,94 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem expr_calls_zero (e : KExpr) :
+    __kayo_fn_expr_calls_fuel 0 e = .timeout := rfl
+
+theorem expr_calls_raw_succ (__k : Nat) (e : KExpr) :
+    runFuel kayo_expr_calls_step (__k + 1) (.call_expr_calls e) =
+      tagOutcome kayo_expr_callsOut.ret_expr_calls (KayoProg.run (__kayo_body_expr_calls e) (runFuel kayo_expr_calls_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_expr_calls e) (runFuel kayo_expr_calls_step __k) kayo_expr_callsOut.ret_expr_calls
+
+theorem expr_calls_succ (__k : Nat) (e : KExpr) :
+    __kayo_fn_expr_calls_fuel (__k + 1) e = KayoProg.run (__kayo_body_expr_calls e) (runFuel kayo_expr_calls_step __k) := by
+  unfold __kayo_fn_expr_calls_fuel
+  rw [expr_calls_raw_succ]
+  cases KayoProg.run (__kayo_body_expr_calls e) (runFuel kayo_expr_calls_step __k) <;> rfl
+
+theorem expr_calls_dispatch (__k : Nat) (e : KExpr) :
+    runFuel kayo_expr_calls_step __k (.call_expr_calls e) = tagOutcome kayo_expr_callsOut.ret_expr_calls (__kayo_fn_expr_calls_fuel __k e) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [expr_calls_raw_succ, expr_calls_succ]
+
+theorem expr_calls_return_tag (__k : Nat) (e : KExpr) (__out : kayo_expr_callsOut)
+    (__h : runFuel kayo_expr_calls_step __k (.call_expr_calls e) = .ok __out) :
+    ∃ __v : (List String), __out = .ret_expr_calls __v ∧ __kayo_fn_expr_calls_fuel __k e = .ok __v := by
+  rw [expr_calls_dispatch] at __h
+  cases __r : __kayo_fn_expr_calls_fuel __k e <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem expr_calls_request_eval {ε : Type} (__k : Nat) (e : KExpr) :
+    KayoProg.eval (__kayo_req_expr_calls (ε := ε) e) (runFuel kayo_expr_calls_step __k) =
+      match __kayo_fn_expr_calls_fuel __k e with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_expr_calls KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, expr_calls_dispatch]
+  cases __kayo_fn_expr_calls_fuel __k e <;> rfl
+
+theorem expr_calls_request_run (__k : Nat) (e : KExpr) :
+    KayoProg.run (__kayo_req_expr_calls (ε := Empty) e) (runFuel kayo_expr_calls_step __k) = __kayo_fn_expr_calls_fuel __k e := by
+  unfold KayoProg.run
+  rw [expr_calls_request_eval]
+  cases __kayo_fn_expr_calls_fuel __k e <;> rfl
+
+
+theorem exprs_calls_zero (es : (List KExpr)) :
+    __kayo_fn_exprs_calls_fuel 0 es = .timeout := rfl
+
+theorem exprs_calls_raw_succ (__k : Nat) (es : (List KExpr)) :
+    runFuel kayo_expr_calls_step (__k + 1) (.call_exprs_calls es) =
+      tagOutcome kayo_expr_callsOut.ret_exprs_calls (KayoProg.run (__kayo_body_exprs_calls es) (runFuel kayo_expr_calls_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_exprs_calls es) (runFuel kayo_expr_calls_step __k) kayo_expr_callsOut.ret_exprs_calls
+
+theorem exprs_calls_succ (__k : Nat) (es : (List KExpr)) :
+    __kayo_fn_exprs_calls_fuel (__k + 1) es = KayoProg.run (__kayo_body_exprs_calls es) (runFuel kayo_expr_calls_step __k) := by
+  unfold __kayo_fn_exprs_calls_fuel
+  rw [exprs_calls_raw_succ]
+  cases KayoProg.run (__kayo_body_exprs_calls es) (runFuel kayo_expr_calls_step __k) <;> rfl
+
+theorem exprs_calls_dispatch (__k : Nat) (es : (List KExpr)) :
+    runFuel kayo_expr_calls_step __k (.call_exprs_calls es) = tagOutcome kayo_expr_callsOut.ret_exprs_calls (__kayo_fn_exprs_calls_fuel __k es) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [exprs_calls_raw_succ, exprs_calls_succ]
+
+theorem exprs_calls_return_tag (__k : Nat) (es : (List KExpr)) (__out : kayo_expr_callsOut)
+    (__h : runFuel kayo_expr_calls_step __k (.call_exprs_calls es) = .ok __out) :
+    ∃ __v : (List String), __out = .ret_exprs_calls __v ∧ __kayo_fn_exprs_calls_fuel __k es = .ok __v := by
+  rw [exprs_calls_dispatch] at __h
+  cases __r : __kayo_fn_exprs_calls_fuel __k es <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem exprs_calls_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) :
+    KayoProg.eval (__kayo_req_exprs_calls (ε := ε) es) (runFuel kayo_expr_calls_step __k) =
+      match __kayo_fn_exprs_calls_fuel __k es with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_exprs_calls KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, exprs_calls_dispatch]
+  cases __kayo_fn_exprs_calls_fuel __k es <;> rfl
+
+theorem exprs_calls_request_run (__k : Nat) (es : (List KExpr)) :
+    KayoProg.run (__kayo_req_exprs_calls (ε := Empty) es) (runFuel kayo_expr_calls_step __k) = __kayo_fn_exprs_calls_fuel __k es := by
+  unfold KayoProg.run
+  rw [exprs_calls_request_eval]
+  cases __kayo_fn_exprs_calls_fuel __k es <;> rfl
+
+
 theorem open_equations_zero (e : KExpr) :
     __kayo_fn_open_equations_fuel 0 e = .timeout := rfl
 
@@ -52,50 +140,6 @@ theorem open_equations_request_run (__k : Nat) (e : KExpr) :
   unfold KayoProg.run
   rw [open_equations_request_eval]
   cases __kayo_fn_open_equations_fuel __k e <;> rfl
-
-
-theorem narrow_shape_zero (pat : KPat) (sh : SubValShape) :
-    __kayo_fn_narrow_shape_fuel 0 pat sh = .timeout := rfl
-
-theorem narrow_shape_raw_succ (__k : Nat) (pat : KPat) (sh : SubValShape) :
-    runFuel kayo_narrow_shape_step (__k + 1) (.call_narrow_shape pat sh) =
-      tagOutcome kayo_narrow_shapeOut.ret_narrow_shape (KayoProg.run (__kayo_body_narrow_shape pat sh) (runFuel kayo_narrow_shape_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_narrow_shape pat sh) (runFuel kayo_narrow_shape_step __k) kayo_narrow_shapeOut.ret_narrow_shape
-
-theorem narrow_shape_succ (__k : Nat) (pat : KPat) (sh : SubValShape) :
-    __kayo_fn_narrow_shape_fuel (__k + 1) pat sh = KayoProg.run (__kayo_body_narrow_shape pat sh) (runFuel kayo_narrow_shape_step __k) := by
-  unfold __kayo_fn_narrow_shape_fuel
-  rw [narrow_shape_raw_succ]
-  cases KayoProg.run (__kayo_body_narrow_shape pat sh) (runFuel kayo_narrow_shape_step __k) <;> rfl
-
-theorem narrow_shape_dispatch (__k : Nat) (pat : KPat) (sh : SubValShape) :
-    runFuel kayo_narrow_shape_step __k (.call_narrow_shape pat sh) = tagOutcome kayo_narrow_shapeOut.ret_narrow_shape (__kayo_fn_narrow_shape_fuel __k pat sh) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [narrow_shape_raw_succ, narrow_shape_succ]
-
-theorem narrow_shape_return_tag (__k : Nat) (pat : KPat) (sh : SubValShape) (__out : kayo_narrow_shapeOut)
-    (__h : runFuel kayo_narrow_shape_step __k (.call_narrow_shape pat sh) = .ok __out) :
-    ∃ __v : SubValShape, __out = .ret_narrow_shape __v ∧ __kayo_fn_narrow_shape_fuel __k pat sh = .ok __v := by
-  rw [narrow_shape_dispatch] at __h
-  cases __r : __kayo_fn_narrow_shape_fuel __k pat sh <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem narrow_shape_request_eval {ε : Type} (__k : Nat) (pat : KPat) (sh : SubValShape) :
-    KayoProg.eval (__kayo_req_narrow_shape (ε := ε) pat sh) (runFuel kayo_narrow_shape_step __k) =
-      match __kayo_fn_narrow_shape_fuel __k pat sh with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_narrow_shape KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, narrow_shape_dispatch]
-  cases __kayo_fn_narrow_shape_fuel __k pat sh <;> rfl
-
-theorem narrow_shape_request_run (__k : Nat) (pat : KPat) (sh : SubValShape) :
-    KayoProg.run (__kayo_req_narrow_shape (ε := Empty) pat sh) (runFuel kayo_narrow_shape_step __k) = __kayo_fn_narrow_shape_fuel __k pat sh := by
-  unfold KayoProg.run
-  rw [narrow_shape_request_eval]
-  cases __kayo_fn_narrow_shape_fuel __k pat sh <;> rfl
 
 
 theorem try_ok_top_item_zero (item : KTopItem) :

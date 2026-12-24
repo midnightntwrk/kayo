@@ -13,6 +13,10 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+structure BoundUse where
+  callee : String
+  params : (List KGenericParam)
+  args : (List KType)
 structure NatFloor where
   actual : KType
   min : Int
@@ -32,6 +36,8 @@ structure Elab where
   floors : (List NatFloor)
   tries : (List KType)
   bounds : (KayoMap String Int)
+  uses : (List BoundUse)
+  machines : (KayoMap String (List String))
 structure ElabCall where
   decl : String
   callee : String

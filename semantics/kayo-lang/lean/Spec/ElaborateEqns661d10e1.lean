@@ -142,6 +142,50 @@ theorem grammar_parts_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) :
   cases __kayo_fn_grammar_parts_fuel __k ds <;> rfl
 
 
+theorem bounded_inits_zero (ps : (List KGenericParam)) (ts : (List KType)) (s : Elab) :
+    __kayo_fn_bounded_inits_fuel 0 ps ts s = .timeout := rfl
+
+theorem bounded_inits_raw_succ (__k : Nat) (ps : (List KGenericParam)) (ts : (List KType)) (s : Elab) :
+    runFuel kayo_bounded_inits_step (__k + 1) (.call_bounded_inits ps ts s) =
+      tagOutcome kayo_bounded_initsOut.ret_bounded_inits (KayoProg.run (__kayo_body_bounded_inits ps ts s) (runFuel kayo_bounded_inits_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_bounded_inits ps ts s) (runFuel kayo_bounded_inits_step __k) kayo_bounded_initsOut.ret_bounded_inits
+
+theorem bounded_inits_succ (__k : Nat) (ps : (List KGenericParam)) (ts : (List KType)) (s : Elab) :
+    __kayo_fn_bounded_inits_fuel (__k + 1) ps ts s = KayoProg.run (__kayo_body_bounded_inits ps ts s) (runFuel kayo_bounded_inits_step __k) := by
+  unfold __kayo_fn_bounded_inits_fuel
+  rw [bounded_inits_raw_succ]
+  cases KayoProg.run (__kayo_body_bounded_inits ps ts s) (runFuel kayo_bounded_inits_step __k) <;> rfl
+
+theorem bounded_inits_dispatch (__k : Nat) (ps : (List KGenericParam)) (ts : (List KType)) (s : Elab) :
+    runFuel kayo_bounded_inits_step __k (.call_bounded_inits ps ts s) = tagOutcome kayo_bounded_initsOut.ret_bounded_inits (__kayo_fn_bounded_inits_fuel __k ps ts s) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [bounded_inits_raw_succ, bounded_inits_succ]
+
+theorem bounded_inits_return_tag (__k : Nat) (ps : (List KGenericParam)) (ts : (List KType)) (s : Elab) (__out : kayo_bounded_initsOut)
+    (__h : runFuel kayo_bounded_inits_step __k (.call_bounded_inits ps ts s) = .ok __out) :
+    ∃ __v : (Except String Elab), __out = .ret_bounded_inits __v ∧ __kayo_fn_bounded_inits_fuel __k ps ts s = .ok __v := by
+  rw [bounded_inits_dispatch] at __h
+  cases __r : __kayo_fn_bounded_inits_fuel __k ps ts s <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem bounded_inits_request_eval {ε : Type} (__k : Nat) (ps : (List KGenericParam)) (ts : (List KType)) (s : Elab) :
+    KayoProg.eval (__kayo_req_bounded_inits (ε := ε) ps ts s) (runFuel kayo_bounded_inits_step __k) =
+      match __kayo_fn_bounded_inits_fuel __k ps ts s with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_bounded_inits KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, bounded_inits_dispatch]
+  cases __kayo_fn_bounded_inits_fuel __k ps ts s <;> rfl
+
+theorem bounded_inits_request_run (__k : Nat) (ps : (List KGenericParam)) (ts : (List KType)) (s : Elab) :
+    KayoProg.run (__kayo_req_bounded_inits (ε := Empty) ps ts s) (runFuel kayo_bounded_inits_step __k) = __kayo_fn_bounded_inits_fuel __k ps ts s := by
+  unfold KayoProg.run
+  rw [bounded_inits_request_eval]
+  cases __kayo_fn_bounded_inits_fuel __k ps ts s <;> rfl
+
+
 theorem elab_syms_zero (env : VerifyEnv) (sigs : GrammarSigs) (cur : KType) (ss : (List KGrammarSym)) (s : Elab) :
     __kayo_fn_elab_syms_fuel 0 env sigs cur ss s = .timeout := rfl
 

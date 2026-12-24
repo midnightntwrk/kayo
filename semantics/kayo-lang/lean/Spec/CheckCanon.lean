@@ -29,7 +29,7 @@ instance : KayoCanon CheckedMachine := ⟨__kayo_canon_CheckedMachine⟩
 instance : Repr CheckedMachine where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_CheckEnv (x : CheckEnv) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 => "struct(CheckEnv{" ++ String.intercalate ", " [("active_type_params: " ++ (KayoCanon.kCanon a5)), ("any_nat: " ++ (KayoCanon.kCanon a2)), ("bound_vars: " ++ (KayoCanon.kCanon a15)), ("declared_machines: " ++ (KayoCanon.kCanon a28)), ("effect_ops: " ++ (KayoCanon.kCanon a23)), ("enclosing_fn: " ++ (KayoCanon.kCanon a34)), ("enums: " ++ (KayoCanon.kCanon a12)), ("expected_ty: " ++ (KayoCanon.kCanon a37)), ("fn_args: " ++ (KayoCanon.kCanon a26)), ("fn_calls: " ++ (KayoCanon.kCanon a33)), ("fn_generics: " ++ (KayoCanon.kCanon a8)), ("fns_ret: " ++ (KayoCanon.kCanon a25)), ("generic_fns: " ++ (KayoCanon.kCanon a27)), ("generics: " ++ (KayoCanon.kCanon a7)), ("hooks: " ++ (KayoCanon.kCanon a22)), ("infers_nats: " ++ (KayoCanon.kCanon a35)), ("local_types: " ++ (KayoCanon.kCanon a14)), ("machine_decls: " ++ (KayoCanon.kCanon a30)), ("machine_emits: " ++ (KayoCanon.kCanon a31)), ("machine_items: " ++ (KayoCanon.kCanon a29)), ("machines: " ++ (KayoCanon.kCanon a32)), ("nat_bounds: " ++ (KayoCanon.kCanon a6)), ("open_depth: " ++ (KayoCanon.kCanon a36)), ("pending: " ++ (KayoCanon.kCanon a0)), ("private_items: " ++ (KayoCanon.kCanon a3)), ("queries: " ++ (KayoCanon.kCanon a24)), ("recovering: " ++ (KayoCanon.kCanon a1)), ("resource_floor: " ++ (KayoCanon.kCanon a9)), ("seen_tapes_groups: " ++ (KayoCanon.kCanon a17)), ("seen_tokens_groups: " ++ (KayoCanon.kCanon a19)), ("struct_fields: " ++ (KayoCanon.kCanon a11)), ("struct_kinds: " ++ (KayoCanon.kCanon a10)), ("tapes_groups: " ++ (KayoCanon.kCanon a16)), ("tokens_group_decls: " ++ (KayoCanon.kCanon a21)), ("tokens_group_names: " ++ (KayoCanon.kCanon a20)), ("tokens_groups: " ++ (KayoCanon.kCanon a18)), ("type_params: " ++ (KayoCanon.kCanon a4)), ("variants: " ++ (KayoCanon.kCanon a13))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 => "struct(CheckEnv{" ++ String.intercalate ", " [("active_type_params: " ++ (KayoCanon.kCanon a5)), ("any_nat: " ++ (KayoCanon.kCanon a2)), ("bound_vars: " ++ (KayoCanon.kCanon a16)), ("declared_machines: " ++ (KayoCanon.kCanon a29)), ("effect_ops: " ++ (KayoCanon.kCanon a24)), ("enclosing_fn: " ++ (KayoCanon.kCanon a35)), ("enums: " ++ (KayoCanon.kCanon a13)), ("expected_ty: " ++ (KayoCanon.kCanon a38)), ("fn_args: " ++ (KayoCanon.kCanon a27)), ("fn_calls: " ++ (KayoCanon.kCanon a34)), ("fn_generics: " ++ (KayoCanon.kCanon a9)), ("fns_ret: " ++ (KayoCanon.kCanon a26)), ("generic_fns: " ++ (KayoCanon.kCanon a28)), ("generics: " ++ (KayoCanon.kCanon a8)), ("hooks: " ++ (KayoCanon.kCanon a23)), ("infers_nats: " ++ (KayoCanon.kCanon a36)), ("local_types: " ++ (KayoCanon.kCanon a15)), ("machine_decls: " ++ (KayoCanon.kCanon a31)), ("machine_emits: " ++ (KayoCanon.kCanon a32)), ("machine_items: " ++ (KayoCanon.kCanon a30)), ("machines: " ++ (KayoCanon.kCanon a33)), ("nat_bounds: " ++ (KayoCanon.kCanon a6)), ("open_depth: " ++ (KayoCanon.kCanon a37)), ("pending: " ++ (KayoCanon.kCanon a0)), ("private_items: " ++ (KayoCanon.kCanon a3)), ("queries: " ++ (KayoCanon.kCanon a25)), ("recovering: " ++ (KayoCanon.kCanon a1)), ("resource_floor: " ++ (KayoCanon.kCanon a10)), ("seen_tapes_groups: " ++ (KayoCanon.kCanon a18)), ("seen_tokens_groups: " ++ (KayoCanon.kCanon a20)), ("struct_fields: " ++ (KayoCanon.kCanon a12)), ("struct_kinds: " ++ (KayoCanon.kCanon a11)), ("tapes_groups: " ++ (KayoCanon.kCanon a17)), ("tokens_group_decls: " ++ (KayoCanon.kCanon a22)), ("tokens_group_names: " ++ (KayoCanon.kCanon a21)), ("tokens_groups: " ++ (KayoCanon.kCanon a19)), ("type_params: " ++ (KayoCanon.kCanon a4)), ("typing: " ++ (KayoCanon.kCanon a7)), ("variants: " ++ (KayoCanon.kCanon a14))] ++ "})"
 instance : KayoCanon CheckEnv := ⟨__kayo_canon_CheckEnv⟩
 instance : Repr CheckEnv where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_GrammarCheckCtx (x : GrammarCheckCtx) : String :=
@@ -66,6 +66,11 @@ termination_by structural x
 end
 instance : KayoCanon MPat := ⟨__kayo_canon_MPat⟩
 instance : Repr MPat where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_ModuleCalls (x : ModuleCalls) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 => "struct(ModuleCalls{" ++ String.intercalate ", " [("calls: " ++ (KayoCanon.kCanon a3)), ("env: " ++ (KayoCanon.kCanon a0)), ("fns: " ++ (KayoCanon.kCanon a1)), ("imports: " ++ (KayoCanon.kCanon a4)), ("machines: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon ModuleCalls := ⟨__kayo_canon_ModuleCalls⟩
+instance : Repr ModuleCalls where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_NamedConst (x : NamedConst) : String :=
   match x with
   | .mk a0 a1 a2 => "struct(NamedConst{" ++ String.intercalate ", " [("foreign: " ++ (KayoCanon.kCanon a2)), ("private: " ++ (KayoCanon.kCanon a1)), ("value: " ++ (KayoCanon.kCanon a0))] ++ "})"
@@ -78,7 +83,7 @@ instance : KayoCanon NatForm_m5check := ⟨__kayo_canon_NatForm_m5check⟩
 instance : Repr NatForm_m5check where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_NatScope (x : NatScope) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 => "struct(NatScope{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a0)), ("fns: " ++ (KayoCanon.kCanon a2)), ("leaky: " ++ (KayoCanon.kCanon a4)), ("private_ref: " ++ (KayoCanon.kCanon a3)), ("types: " ++ (KayoCanon.kCanon a1))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 => "struct(NatScope{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a0)), ("fns: " ++ (KayoCanon.kCanon a3)), ("leaky: " ++ (KayoCanon.kCanon a5)), ("machine_states: " ++ (KayoCanon.kCanon a2)), ("private_ref: " ++ (KayoCanon.kCanon a4)), ("types: " ++ (KayoCanon.kCanon a1))] ++ "})"
 instance : KayoCanon NatScope := ⟨__kayo_canon_NatScope⟩
 instance : Repr NatScope where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual
@@ -86,6 +91,7 @@ def __kayo_canon_SubValShape (x : SubValShape) : String :=
   match x with
   | .Plain => "ctor(SubValShape::Plain" ++ String.intercalate ", " [] ++ ")"
   | .Absent => "ctor(SubValShape::Absent" ++ String.intercalate ", " [] ++ ")"
+  | .Run => "ctor(SubValShape::Run" ++ String.intercalate ", " [] ++ ")"
   | .Sub a0 a1 => "ctor(SubValShape::Sub(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .OptSub a0 a1 => "ctor(SubValShape::OptSub(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Tuple a0 => "ctor(SubValShape::Tuple(" ++ String.intercalate ", " [("list([" ++ String.intercalate ", " (__kayo_canon_SubValShape_nested0 a0) ++ "])" )] ++ "))"

@@ -98,48 +98,48 @@ theorem settle_rhs_request_run (__k : Nat) (r : KGrammarRhs) (s : Elab) :
   cases __kayo_fn_settle_rhs_fuel __k r s <;> rfl
 
 
-theorem settle_entries_zero (xs : (List KTapeOrInit)) (s : Elab) :
-    __kayo_fn_settle_entries_fuel 0 xs s = .timeout := rfl
+theorem tested_names_zero (e : KExpr) :
+    __kayo_fn_tested_names_fuel 0 e = .timeout := rfl
 
-theorem settle_entries_raw_succ (__k : Nat) (xs : (List KTapeOrInit)) (s : Elab) :
-    runFuel kayo_settle_entries_step (__k + 1) (.call_settle_entries xs s) =
-      tagOutcome kayo_settle_entriesOut.ret_settle_entries (KayoProg.run (__kayo_body_settle_entries xs s) (runFuel kayo_settle_entries_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_settle_entries xs s) (runFuel kayo_settle_entries_step __k) kayo_settle_entriesOut.ret_settle_entries
+theorem tested_names_raw_succ (__k : Nat) (e : KExpr) :
+    runFuel kayo_tested_names_step (__k + 1) (.call_tested_names e) =
+      tagOutcome kayo_tested_namesOut.ret_tested_names (KayoProg.run (__kayo_body_tested_names e) (runFuel kayo_tested_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_tested_names e) (runFuel kayo_tested_names_step __k) kayo_tested_namesOut.ret_tested_names
 
-theorem settle_entries_succ (__k : Nat) (xs : (List KTapeOrInit)) (s : Elab) :
-    __kayo_fn_settle_entries_fuel (__k + 1) xs s = KayoProg.run (__kayo_body_settle_entries xs s) (runFuel kayo_settle_entries_step __k) := by
-  unfold __kayo_fn_settle_entries_fuel
-  rw [settle_entries_raw_succ]
-  cases KayoProg.run (__kayo_body_settle_entries xs s) (runFuel kayo_settle_entries_step __k) <;> rfl
+theorem tested_names_succ (__k : Nat) (e : KExpr) :
+    __kayo_fn_tested_names_fuel (__k + 1) e = KayoProg.run (__kayo_body_tested_names e) (runFuel kayo_tested_names_step __k) := by
+  unfold __kayo_fn_tested_names_fuel
+  rw [tested_names_raw_succ]
+  cases KayoProg.run (__kayo_body_tested_names e) (runFuel kayo_tested_names_step __k) <;> rfl
 
-theorem settle_entries_dispatch (__k : Nat) (xs : (List KTapeOrInit)) (s : Elab) :
-    runFuel kayo_settle_entries_step __k (.call_settle_entries xs s) = tagOutcome kayo_settle_entriesOut.ret_settle_entries (__kayo_fn_settle_entries_fuel __k xs s) := by
+theorem tested_names_dispatch (__k : Nat) (e : KExpr) :
+    runFuel kayo_tested_names_step __k (.call_tested_names e) = tagOutcome kayo_tested_namesOut.ret_tested_names (__kayo_fn_tested_names_fuel __k e) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [settle_entries_raw_succ, settle_entries_succ]
+  | succ k => rw [tested_names_raw_succ, tested_names_succ]
 
-theorem settle_entries_return_tag (__k : Nat) (xs : (List KTapeOrInit)) (s : Elab) (__out : kayo_settle_entriesOut)
-    (__h : runFuel kayo_settle_entries_step __k (.call_settle_entries xs s) = .ok __out) :
-    ∃ __v : (List KTapeOrInit), __out = .ret_settle_entries __v ∧ __kayo_fn_settle_entries_fuel __k xs s = .ok __v := by
-  rw [settle_entries_dispatch] at __h
-  cases __r : __kayo_fn_settle_entries_fuel __k xs s <;> rw [__r] at __h <;> cases __h
+theorem tested_names_return_tag (__k : Nat) (e : KExpr) (__out : kayo_tested_namesOut)
+    (__h : runFuel kayo_tested_names_step __k (.call_tested_names e) = .ok __out) :
+    ∃ __v : (List String), __out = .ret_tested_names __v ∧ __kayo_fn_tested_names_fuel __k e = .ok __v := by
+  rw [tested_names_dispatch] at __h
+  cases __r : __kayo_fn_tested_names_fuel __k e <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem settle_entries_request_eval {ε : Type} (__k : Nat) (xs : (List KTapeOrInit)) (s : Elab) :
-    KayoProg.eval (__kayo_req_settle_entries (ε := ε) xs s) (runFuel kayo_settle_entries_step __k) =
-      match __kayo_fn_settle_entries_fuel __k xs s with
+theorem tested_names_request_eval {ε : Type} (__k : Nat) (e : KExpr) :
+    KayoProg.eval (__kayo_req_tested_names (ε := ε) e) (runFuel kayo_tested_names_step __k) =
+      match __kayo_fn_tested_names_fuel __k e with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_settle_entries KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, settle_entries_dispatch]
-  cases __kayo_fn_settle_entries_fuel __k xs s <;> rfl
+  unfold __kayo_req_tested_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, tested_names_dispatch]
+  cases __kayo_fn_tested_names_fuel __k e <;> rfl
 
-theorem settle_entries_request_run (__k : Nat) (xs : (List KTapeOrInit)) (s : Elab) :
-    KayoProg.run (__kayo_req_settle_entries (ε := Empty) xs s) (runFuel kayo_settle_entries_step __k) = __kayo_fn_settle_entries_fuel __k xs s := by
+theorem tested_names_request_run (__k : Nat) (e : KExpr) :
+    KayoProg.run (__kayo_req_tested_names (ε := Empty) e) (runFuel kayo_tested_names_step __k) = __kayo_fn_tested_names_fuel __k e := by
   unfold KayoProg.run
-  rw [settle_entries_request_eval]
-  cases __kayo_fn_settle_entries_fuel __k xs s <;> rfl
+  rw [tested_names_request_eval]
+  cases __kayo_fn_tested_names_fuel __k e <;> rfl
 
 
 end KayoSpec

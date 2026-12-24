@@ -142,4 +142,48 @@ theorem resolve_modules_request_run (__k : Nat) (mods : (List (String × KProgra
   cases __kayo_fn_resolve_modules_fuel __k mods <;> rfl
 
 
+theorem desugar_top_item_pipes_zero (item : KTopItem) (cs : NatScope) :
+    __kayo_fn_desugar_top_item_pipes_fuel 0 item cs = .timeout := rfl
+
+theorem desugar_top_item_pipes_raw_succ (__k : Nat) (item : KTopItem) (cs : NatScope) :
+    runFuel kayo_desugar_top_item_pipes_step (__k + 1) (.call_desugar_top_item_pipes item cs) =
+      tagOutcome kayo_desugar_top_item_pipesOut.ret_desugar_top_item_pipes (KayoProg.run (__kayo_body_desugar_top_item_pipes item cs) (runFuel kayo_desugar_top_item_pipes_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_desugar_top_item_pipes item cs) (runFuel kayo_desugar_top_item_pipes_step __k) kayo_desugar_top_item_pipesOut.ret_desugar_top_item_pipes
+
+theorem desugar_top_item_pipes_succ (__k : Nat) (item : KTopItem) (cs : NatScope) :
+    __kayo_fn_desugar_top_item_pipes_fuel (__k + 1) item cs = KayoProg.run (__kayo_body_desugar_top_item_pipes item cs) (runFuel kayo_desugar_top_item_pipes_step __k) := by
+  unfold __kayo_fn_desugar_top_item_pipes_fuel
+  rw [desugar_top_item_pipes_raw_succ]
+  cases KayoProg.run (__kayo_body_desugar_top_item_pipes item cs) (runFuel kayo_desugar_top_item_pipes_step __k) <;> rfl
+
+theorem desugar_top_item_pipes_dispatch (__k : Nat) (item : KTopItem) (cs : NatScope) :
+    runFuel kayo_desugar_top_item_pipes_step __k (.call_desugar_top_item_pipes item cs) = tagOutcome kayo_desugar_top_item_pipesOut.ret_desugar_top_item_pipes (__kayo_fn_desugar_top_item_pipes_fuel __k item cs) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [desugar_top_item_pipes_raw_succ, desugar_top_item_pipes_succ]
+
+theorem desugar_top_item_pipes_return_tag (__k : Nat) (item : KTopItem) (cs : NatScope) (__out : kayo_desugar_top_item_pipesOut)
+    (__h : runFuel kayo_desugar_top_item_pipes_step __k (.call_desugar_top_item_pipes item cs) = .ok __out) :
+    ∃ __v : (Except String KTopItem), __out = .ret_desugar_top_item_pipes __v ∧ __kayo_fn_desugar_top_item_pipes_fuel __k item cs = .ok __v := by
+  rw [desugar_top_item_pipes_dispatch] at __h
+  cases __r : __kayo_fn_desugar_top_item_pipes_fuel __k item cs <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem desugar_top_item_pipes_request_eval {ε : Type} (__k : Nat) (item : KTopItem) (cs : NatScope) :
+    KayoProg.eval (__kayo_req_desugar_top_item_pipes (ε := ε) item cs) (runFuel kayo_desugar_top_item_pipes_step __k) =
+      match __kayo_fn_desugar_top_item_pipes_fuel __k item cs with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_desugar_top_item_pipes KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, desugar_top_item_pipes_dispatch]
+  cases __kayo_fn_desugar_top_item_pipes_fuel __k item cs <;> rfl
+
+theorem desugar_top_item_pipes_request_run (__k : Nat) (item : KTopItem) (cs : NatScope) :
+    KayoProg.run (__kayo_req_desugar_top_item_pipes (ε := Empty) item cs) (runFuel kayo_desugar_top_item_pipes_step __k) = __kayo_fn_desugar_top_item_pipes_fuel __k item cs := by
+  unfold KayoProg.run
+  rw [desugar_top_item_pipes_request_eval]
+  cases __kayo_fn_desugar_top_item_pipes_fuel __k item cs <;> rfl
+
+
 end KayoSpec

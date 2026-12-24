@@ -40,6 +40,7 @@ structure CheckEnv where
   type_params : (KayoMap String (List String))
   active_type_params : (KayoSet String)
   nat_bounds : (KayoMap String Int)
+  typing : VerifyEnv
   generics : (KayoMap String (List KGenericParam))
   fn_generics : (KayoMap String (List KGenericParam))
   resource_floor : (Option String)
@@ -82,6 +83,12 @@ inductive MPat where
   | Wild : MPat
   | Ctor : String → (List MPat) → MPat
   | Rec : String → (List (String × MPat)) → MPat
+structure ModuleCalls where
+  env : CheckEnv
+  fns : (KayoMap String KFnDecl)
+  machines : (KayoMap String CheckedMachine)
+  calls : (List ElabCall)
+  imports : (KayoMap String String)
 structure NamedConst where
   value : (Option Int)
   «private» : Bool
@@ -92,12 +99,14 @@ structure NatForm_m5check where
 structure NatScope where
   consts : (KayoMap String NamedConst)
   types : (KayoMap String (List KGenericParam))
+  machine_states : (KayoMap String (List String))
   fns : (KayoMap String (List KGenericParam))
   private_ref : (Option String)
   leaky : (KayoSet String)
 inductive SubValShape where
   | Plain : SubValShape
   | Absent : SubValShape
+  | Run : SubValShape
   | Sub : String → (List String) → SubValShape
   | OptSub : String → (List String) → SubValShape
   | Tuple : (List SubValShape) → SubValShape

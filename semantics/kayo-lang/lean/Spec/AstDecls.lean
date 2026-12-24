@@ -9,38 +9,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-mutual
-inductive KType where
-  | Unit : KType
-  | Bool : KType
-  | U8 : KType
-  | U16 : KType
-  | U32 : KType
-  | U64 : KType
-  | I64 : KType
-  | U256 : KType
-  | F32 : KType
-  | F64 : KType
-  | Int : KType
-  | Str : KType
-  | Bytes : KType
-  | Named : String → KType
-  | LiteralRange : Int → Int → KType
-  | Any : KType
-  | Conflict : KType
-  | MachineStep : KType → KType
-  | MachineTapes : KType → KType
-  | Generic : String → KTypeList → KType
-  | Tuple : KType → KTypeList → KType
-  | NatLit : Int → KType
-  | NatAdd : KType → KType → KType
-  | NatSub : KType → KType → KType
-  | NatMul : KType → KType → KType
-inductive KTypeList where
-  | Nil : KTypeList
-  | Single : KType → KTypeList
-  | Cons : KType → KTypeList → KTypeList
-end
 inductive KBitField where
   | Lit : Int → Int → KBitField
   | HexLit : String → Int → KBitField
@@ -90,6 +58,43 @@ inductive KPatList where
   | Nil : KPatList
   | Single : KPat → KPatList
   | Cons : KPat → KPatList → KPatList
+end
+inductive KIdList where
+  | Nil : KIdList
+  | Single : String → KIdList
+  | Cons : String → KIdList → KIdList
+mutual
+inductive KType where
+  | Unit : KType
+  | Bool : KType
+  | U8 : KType
+  | U16 : KType
+  | U32 : KType
+  | U64 : KType
+  | I64 : KType
+  | U256 : KType
+  | F32 : KType
+  | F64 : KType
+  | Int : KType
+  | Str : KType
+  | Bytes : KType
+  | Named : String → KType
+  | LiteralRange : Int → Int → KType
+  | Any : KType
+  | Conflict : KType
+  | MachineStep : KType → KType
+  | MachineTapes : KType → KType
+  | MachineStates : KType → KIdList → KType
+  | Generic : String → KTypeList → KType
+  | Tuple : KType → KTypeList → KType
+  | NatLit : Int → KType
+  | NatAdd : KType → KType → KType
+  | NatSub : KType → KType → KType
+  | NatMul : KType → KType → KType
+inductive KTypeList where
+  | Nil : KTypeList
+  | Single : KType → KTypeList
+  | Cons : KType → KTypeList → KTypeList
 end
 inductive KEffectBind where
   | Bind : String → String → KEffectBind
@@ -195,6 +200,31 @@ inductive KTurbofishTail where
 end
 inductive KParam where
   | Param : String → KType → KParam
+inductive KLawBody where
+  | Expr : KExpr → KLawBody
+  | ForallSlice : KListPatElemList → String → String → KExpr → KLawBody
+  | ForallSliceInst : KListPatElemList → String → KTypeList → String → KExpr → KLawBody
+  | ForallVals : (List KParam) → KExpr → KLawBody
+inductive KUsingGroup where
+  | Group : String → String → KUsingGroup
+  | Except : String → String → KIdList → KUsingGroup
+inductive KUsing where
+  | None : KUsing
+  | Groups : (List KUsingGroup) → KUsing
+inductive KLawDecl where
+  | Law : String → KLawBody → KLawDecl
+  | LawUsing : String → KLawBody → KUsing → KLawDecl
+  | Premise : String → KLawBody → KUsing → KLawDecl
+inductive KAbiItem where
+  | FnSig : String → (List KParam) → KType → KAbiItem
+  | RuleSig : String → (List KParam) → (Option KType) → KAbiItem
+  | Law : KLawDecl → KAbiItem
+inductive KGenericParam where
+  | Type : String → KGenericParam
+  | Bound : String → KType → KGenericParam
+  | RefBound : String → KType → KType → KGenericParam
+  | ConstNat : String → KGenericParam
+  | ConstNatGe : String → Int → KGenericParam
 inductive KOptRuleParams where
   | Params : (List KParam) → KOptRuleParams
 inductive KTapeDiff where
@@ -228,21 +258,11 @@ inductive KRuleDecl where
   | Rule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
 inductive KFieldDecl where
   | Field : String → KType → KFieldDecl
-inductive KGenericParam where
-  | Type : String → KGenericParam
-  | Bound : String → KType → KGenericParam
-  | RefBound : String → KType → KType → KGenericParam
-  | ConstNat : String → KGenericParam
-  | ConstNatGe : String → Int → KGenericParam
 inductive KAttr where
   | Flag : String → KAttr
   | Arg : String → String → KAttr
   | Decreases : KExpr → KAttr
   | Stuck : String → String → String → String → String → KAttr
-inductive KIdList where
-  | Nil : KIdList
-  | Single : String → KIdList
-  | Cons : String → KIdList → KIdList
 inductive KTapeDecl where
   | Rw : String → KType → KTapeDecl
   | Ro : String → KType → KTapeDecl
@@ -271,30 +291,11 @@ inductive KMachineDecl where
 inductive KTokenDecl where
   | Spread : String → KTokenDecl
   | Token : (List KAttr) → String → (Option KType) → String → KTokenDecl
-inductive KLawBody where
-  | Expr : KExpr → KLawBody
-  | ForallSlice : KListPatElemList → String → String → KExpr → KLawBody
-  | ForallSliceInst : KListPatElemList → String → KTypeList → String → KExpr → KLawBody
-  | ForallVals : (List KParam) → KExpr → KLawBody
 inductive KMappingArm where
   | Arm : KPat → KPat → KMappingArm
 inductive KGenericParams where
   | None : KGenericParams
   | Some : KGenericParamList → KGenericParams
-inductive KUsingGroup where
-  | Group : String → String → KUsingGroup
-  | Except : String → String → KIdList → KUsingGroup
-inductive KUsing where
-  | None : KUsing
-  | Groups : (List KUsingGroup) → KUsing
-inductive KLawDecl where
-  | Law : String → KLawBody → KLawDecl
-  | LawUsing : String → KLawBody → KUsing → KLawDecl
-  | Premise : String → KLawBody → KUsing → KLawDecl
-inductive KAbiItem where
-  | FnSig : String → (List KParam) → KType → KAbiItem
-  | RuleSig : String → (List KParam) → (Option KType) → KAbiItem
-  | Law : KLawDecl → KAbiItem
 inductive KHookBind where
   | Bind : String → String → (List KExpr) → KExpr → KHookBind
 inductive KOptWith where

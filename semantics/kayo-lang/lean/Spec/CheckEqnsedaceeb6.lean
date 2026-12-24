@@ -10,50 +10,6 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem check_resource_calls_zero (todo : (List (ElabCall × (List (String × String))))) (calls : (List ElabCall)) (fns : (KayoMap String KFnDecl)) (env : CheckEnv) (seen : (KayoSet (String × (List (String × String))))) :
-    __kayo_fn_check_resource_calls_fuel 0 todo calls fns env seen = .timeout := rfl
-
-theorem check_resource_calls_raw_succ (__k : Nat) (todo : (List (ElabCall × (List (String × String))))) (calls : (List ElabCall)) (fns : (KayoMap String KFnDecl)) (env : CheckEnv) (seen : (KayoSet (String × (List (String × String))))) :
-    runFuel kayo_check_resource_calls_step (__k + 1) (.call_check_resource_calls todo calls fns env seen) =
-      tagOutcome kayo_check_resource_callsOut.ret_check_resource_calls (KayoProg.run (__kayo_body_check_resource_calls todo calls fns env seen) (runFuel kayo_check_resource_calls_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_resource_calls todo calls fns env seen) (runFuel kayo_check_resource_calls_step __k) kayo_check_resource_callsOut.ret_check_resource_calls
-
-theorem check_resource_calls_succ (__k : Nat) (todo : (List (ElabCall × (List (String × String))))) (calls : (List ElabCall)) (fns : (KayoMap String KFnDecl)) (env : CheckEnv) (seen : (KayoSet (String × (List (String × String))))) :
-    __kayo_fn_check_resource_calls_fuel (__k + 1) todo calls fns env seen = KayoProg.run (__kayo_body_check_resource_calls todo calls fns env seen) (runFuel kayo_check_resource_calls_step __k) := by
-  unfold __kayo_fn_check_resource_calls_fuel
-  rw [check_resource_calls_raw_succ]
-  cases KayoProg.run (__kayo_body_check_resource_calls todo calls fns env seen) (runFuel kayo_check_resource_calls_step __k) <;> rfl
-
-theorem check_resource_calls_dispatch (__k : Nat) (todo : (List (ElabCall × (List (String × String))))) (calls : (List ElabCall)) (fns : (KayoMap String KFnDecl)) (env : CheckEnv) (seen : (KayoSet (String × (List (String × String))))) :
-    runFuel kayo_check_resource_calls_step __k (.call_check_resource_calls todo calls fns env seen) = tagOutcome kayo_check_resource_callsOut.ret_check_resource_calls (__kayo_fn_check_resource_calls_fuel __k todo calls fns env seen) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [check_resource_calls_raw_succ, check_resource_calls_succ]
-
-theorem check_resource_calls_return_tag (__k : Nat) (todo : (List (ElabCall × (List (String × String))))) (calls : (List ElabCall)) (fns : (KayoMap String KFnDecl)) (env : CheckEnv) (seen : (KayoSet (String × (List (String × String))))) (__out : kayo_check_resource_callsOut)
-    (__h : runFuel kayo_check_resource_calls_step __k (.call_check_resource_calls todo calls fns env seen) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_check_resource_calls __v ∧ __kayo_fn_check_resource_calls_fuel __k todo calls fns env seen = .ok __v := by
-  rw [check_resource_calls_dispatch] at __h
-  cases __r : __kayo_fn_check_resource_calls_fuel __k todo calls fns env seen <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem check_resource_calls_request_eval {ε : Type} (__k : Nat) (todo : (List (ElabCall × (List (String × String))))) (calls : (List ElabCall)) (fns : (KayoMap String KFnDecl)) (env : CheckEnv) (seen : (KayoSet (String × (List (String × String))))) :
-    KayoProg.eval (__kayo_req_check_resource_calls (ε := ε) todo calls fns env seen) (runFuel kayo_check_resource_calls_step __k) =
-      match __kayo_fn_check_resource_calls_fuel __k todo calls fns env seen with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_check_resource_calls KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_resource_calls_dispatch]
-  cases __kayo_fn_check_resource_calls_fuel __k todo calls fns env seen <;> rfl
-
-theorem check_resource_calls_request_run (__k : Nat) (todo : (List (ElabCall × (List (String × String))))) (calls : (List ElabCall)) (fns : (KayoMap String KFnDecl)) (env : CheckEnv) (seen : (KayoSet (String × (List (String × String))))) :
-    KayoProg.run (__kayo_req_check_resource_calls (ε := Empty) todo calls fns env seen) (runFuel kayo_check_resource_calls_step __k) = __kayo_fn_check_resource_calls_fuel __k todo calls fns env seen := by
-  unfold KayoProg.run
-  rw [check_resource_calls_request_eval]
-  cases __kayo_fn_check_resource_calls_fuel __k todo calls fns env seen <;> rfl
-
-
 theorem v2_grammar_syms_names_zero (syms : (List KGrammarSym)) (rhs : KGrammarRhs) (acc : (KayoSet String)) :
     __kayo_fn_v2_grammar_syms_names_fuel 0 syms rhs acc = .timeout := rfl
 

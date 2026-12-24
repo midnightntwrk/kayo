@@ -12,36 +12,29 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+structure AbiSig where
+  generics : (List KGenericParam)
+  items : (List KAbiItem)
 structure BuiltinSig where
   vars : (List String)
   params : (List KType)
   ret : KType
-structure FnParts where
-  partiality : Bool
-  transparency : Bool
-  attrs : (List KAttr)
-  name : String
-  generics : KGenericParams
-  params : (List KParam)
-  ret : KType
-  guard : (Option KExpr)
-  body : KBlock
 structure FnSig where
   generics : (List KGenericParam)
   params : (List KType)
   ret : KType
   is_fn : Bool
-structure GrammarSigs where
-  toks : (KayoMap String KType)
-  nts : (KayoMap String KType)
-  params : (KayoMap String (List KType))
-inductive Payload where
-  | Tuple : (List KType) → Payload
-  | Record : (List KFieldDecl) → Payload
+structure HostSig where
+  abi : (Option KType)
+  effects : (List String)
+  live : (List String)
 structure RuleSig where
   params : (List KType)
-  ret : KType
+  out : (Option KType)
+  guarded : Bool
   takes_input : Bool
+  «from» : (Option String)
+  «to» : (Option (List String))
 structure VerifyEnv where
   vars : (KayoMap String KType)
   bounds : (KayoMap String Int)
@@ -52,6 +45,10 @@ structure VerifyEnv where
   ops : (KayoMap String FnSig)
   machines : (KayoMap String (List KFieldDecl))
   rules : (KayoMap String RuleSig)
+  machine_states : (KayoMap String (List String))
+  hosts : (KayoMap String HostSig)
+  abis : (KayoMap String AbiSig)
+  param_abis : (KayoMap String KType)
   events : (KayoMap String KType)
   tapes_groups : (KayoMap String (List KFieldDecl))
   tokens_groups : (KayoMap String (KayoMap String KType))
@@ -60,5 +57,22 @@ structure VerifyEnv where
   callback_ret : (Option KType)
   in_rule : Bool
   machine : String
+structure FnParts where
+  partiality : Bool
+  transparency : Bool
+  attrs : (List KAttr)
+  name : String
+  generics : KGenericParams
+  params : (List KParam)
+  ret : KType
+  guard : (Option KExpr)
+  body : KBlock
+structure GrammarSigs where
+  toks : (KayoMap String KType)
+  nts : (KayoMap String KType)
+  params : (KayoMap String (List KType))
+inductive Payload where
+  | Tuple : (List KType) → Payload
+  | Record : (List KFieldDecl) → Payload
 
 end KayoSpec

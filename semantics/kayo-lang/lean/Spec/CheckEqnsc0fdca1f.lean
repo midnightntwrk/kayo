@@ -142,4 +142,92 @@ theorem try_ok_machine_items_request_run (__k : Nat) (items : (List KMachineItem
   cases __kayo_fn_try_ok_machine_items_fuel __k items <;> rfl
 
 
+theorem least_nats_m5check_zero (ps : (List KGenericParam)) (args : (List KType)) :
+    __kayo_fn_least_nats_m5check_fuel 0 ps args = .timeout := rfl
+
+theorem least_nats_m5check_raw_succ (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
+    runFuel kayo_least_nats_m5check_step (__k + 1) (.call_least_nats_m5check ps args) =
+      tagOutcome kayo_least_nats_m5checkOut.ret_least_nats_m5check (KayoProg.run (__kayo_body_least_nats_m5check ps args) (runFuel kayo_least_nats_m5check_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_least_nats_m5check ps args) (runFuel kayo_least_nats_m5check_step __k) kayo_least_nats_m5checkOut.ret_least_nats_m5check
+
+theorem least_nats_m5check_succ (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
+    __kayo_fn_least_nats_m5check_fuel (__k + 1) ps args = KayoProg.run (__kayo_body_least_nats_m5check ps args) (runFuel kayo_least_nats_m5check_step __k) := by
+  unfold __kayo_fn_least_nats_m5check_fuel
+  rw [least_nats_m5check_raw_succ]
+  cases KayoProg.run (__kayo_body_least_nats_m5check ps args) (runFuel kayo_least_nats_m5check_step __k) <;> rfl
+
+theorem least_nats_m5check_dispatch (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
+    runFuel kayo_least_nats_m5check_step __k (.call_least_nats_m5check ps args) = tagOutcome kayo_least_nats_m5checkOut.ret_least_nats_m5check (__kayo_fn_least_nats_m5check_fuel __k ps args) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [least_nats_m5check_raw_succ, least_nats_m5check_succ]
+
+theorem least_nats_m5check_return_tag (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) (__out : kayo_least_nats_m5checkOut)
+    (__h : runFuel kayo_least_nats_m5check_step __k (.call_least_nats_m5check ps args) = .ok __out) :
+    ∃ __v : (List KType), __out = .ret_least_nats_m5check __v ∧ __kayo_fn_least_nats_m5check_fuel __k ps args = .ok __v := by
+  rw [least_nats_m5check_dispatch] at __h
+  cases __r : __kayo_fn_least_nats_m5check_fuel __k ps args <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem least_nats_m5check_request_eval {ε : Type} (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
+    KayoProg.eval (__kayo_req_least_nats_m5check (ε := ε) ps args) (runFuel kayo_least_nats_m5check_step __k) =
+      match __kayo_fn_least_nats_m5check_fuel __k ps args with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_least_nats_m5check KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, least_nats_m5check_dispatch]
+  cases __kayo_fn_least_nats_m5check_fuel __k ps args <;> rfl
+
+theorem least_nats_m5check_request_run (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
+    KayoProg.run (__kayo_req_least_nats_m5check (ε := Empty) ps args) (runFuel kayo_least_nats_m5check_step __k) = __kayo_fn_least_nats_m5check_fuel __k ps args := by
+  unfold KayoProg.run
+  rw [least_nats_m5check_request_eval]
+  cases __kayo_fn_least_nats_m5check_fuel __k ps args <;> rfl
+
+
+theorem narrow_vars_zero (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+    __kayo_fn_narrow_vars_fuel 0 e env vars = .timeout := rfl
+
+theorem narrow_vars_raw_succ (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+    runFuel kayo_narrow_vars_step (__k + 1) (.call_narrow_vars e env vars) =
+      tagOutcome kayo_narrow_varsOut.ret_narrow_vars (KayoProg.run (__kayo_body_narrow_vars e env vars) (runFuel kayo_narrow_vars_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_narrow_vars e env vars) (runFuel kayo_narrow_vars_step __k) kayo_narrow_varsOut.ret_narrow_vars
+
+theorem narrow_vars_succ (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+    __kayo_fn_narrow_vars_fuel (__k + 1) e env vars = KayoProg.run (__kayo_body_narrow_vars e env vars) (runFuel kayo_narrow_vars_step __k) := by
+  unfold __kayo_fn_narrow_vars_fuel
+  rw [narrow_vars_raw_succ]
+  cases KayoProg.run (__kayo_body_narrow_vars e env vars) (runFuel kayo_narrow_vars_step __k) <;> rfl
+
+theorem narrow_vars_dispatch (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+    runFuel kayo_narrow_vars_step __k (.call_narrow_vars e env vars) = tagOutcome kayo_narrow_varsOut.ret_narrow_vars (__kayo_fn_narrow_vars_fuel __k e env vars) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [narrow_vars_raw_succ, narrow_vars_succ]
+
+theorem narrow_vars_return_tag (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (__out : kayo_narrow_varsOut)
+    (__h : runFuel kayo_narrow_vars_step __k (.call_narrow_vars e env vars) = .ok __out) :
+    ∃ __v : ((KayoMap String SubValShape) × (KayoMap String SubValShape)), __out = .ret_narrow_vars __v ∧ __kayo_fn_narrow_vars_fuel __k e env vars = .ok __v := by
+  rw [narrow_vars_dispatch] at __h
+  cases __r : __kayo_fn_narrow_vars_fuel __k e env vars <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem narrow_vars_request_eval {ε : Type} (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+    KayoProg.eval (__kayo_req_narrow_vars (ε := ε) e env vars) (runFuel kayo_narrow_vars_step __k) =
+      match __kayo_fn_narrow_vars_fuel __k e env vars with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_narrow_vars KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, narrow_vars_dispatch]
+  cases __kayo_fn_narrow_vars_fuel __k e env vars <;> rfl
+
+theorem narrow_vars_request_run (__k : Nat) (e : KExpr) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+    KayoProg.run (__kayo_req_narrow_vars (ε := Empty) e env vars) (runFuel kayo_narrow_vars_step __k) = __kayo_fn_narrow_vars_fuel __k e env vars := by
+  unfold KayoProg.run
+  rw [narrow_vars_request_eval]
+  cases __kayo_fn_narrow_vars_fuel __k e env vars <;> rfl
+
+
 end KayoSpec

@@ -98,48 +98,48 @@ theorem elab_args_request_run (__k : Nat) (env : VerifyEnv) (es : (List KExpr)) 
   cases __kayo_fn_elab_args_fuel __k env es ps s <;> rfl
 
 
-theorem elab_arms_zero (env : VerifyEnv) (arms : (List KMatchArm)) (t : KType) (want : (Option KType)) (s : Elab) :
-    __kayo_fn_elab_arms_fuel 0 env arms t want s = .timeout := rfl
+theorem elab_arms_zero (env : VerifyEnv) (arms : (List KMatchArm)) (x : (Option String)) (t : KType) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    __kayo_fn_elab_arms_fuel 0 env arms x t want sofar s = .timeout := rfl
 
-theorem elab_arms_raw_succ (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (t : KType) (want : (Option KType)) (s : Elab) :
-    runFuel kayo_elab_step (__k + 1) (.call_elab_arms env arms t want s) =
-      tagOutcome kayo_elabOut.ret_elab_arms (KayoProg.run (__kayo_body_elab_arms env arms t want s) (runFuel kayo_elab_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_elab_arms env arms t want s) (runFuel kayo_elab_step __k) kayo_elabOut.ret_elab_arms
+theorem elab_arms_raw_succ (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (x : (Option String)) (t : KType) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    runFuel kayo_elab_step (__k + 1) (.call_elab_arms env arms x t want sofar s) =
+      tagOutcome kayo_elabOut.ret_elab_arms (KayoProg.run (__kayo_body_elab_arms env arms x t want sofar s) (runFuel kayo_elab_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_elab_arms env arms x t want sofar s) (runFuel kayo_elab_step __k) kayo_elabOut.ret_elab_arms
 
-theorem elab_arms_succ (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (t : KType) (want : (Option KType)) (s : Elab) :
-    __kayo_fn_elab_arms_fuel (__k + 1) env arms t want s = KayoProg.run (__kayo_body_elab_arms env arms t want s) (runFuel kayo_elab_step __k) := by
+theorem elab_arms_succ (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (x : (Option String)) (t : KType) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    __kayo_fn_elab_arms_fuel (__k + 1) env arms x t want sofar s = KayoProg.run (__kayo_body_elab_arms env arms x t want sofar s) (runFuel kayo_elab_step __k) := by
   unfold __kayo_fn_elab_arms_fuel
   rw [elab_arms_raw_succ]
-  cases KayoProg.run (__kayo_body_elab_arms env arms t want s) (runFuel kayo_elab_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_elab_arms env arms x t want sofar s) (runFuel kayo_elab_step __k) <;> rfl
 
-theorem elab_arms_dispatch (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (t : KType) (want : (Option KType)) (s : Elab) :
-    runFuel kayo_elab_step __k (.call_elab_arms env arms t want s) = tagOutcome kayo_elabOut.ret_elab_arms (__kayo_fn_elab_arms_fuel __k env arms t want s) := by
+theorem elab_arms_dispatch (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (x : (Option String)) (t : KType) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    runFuel kayo_elab_step __k (.call_elab_arms env arms x t want sofar s) = tagOutcome kayo_elabOut.ret_elab_arms (__kayo_fn_elab_arms_fuel __k env arms x t want sofar s) := by
   cases __k with
   | zero => rfl
   | succ k => rw [elab_arms_raw_succ, elab_arms_succ]
 
-theorem elab_arms_return_tag (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (t : KType) (want : (Option KType)) (s : Elab) (__out : kayo_elabOut)
-    (__h : runFuel kayo_elab_step __k (.call_elab_arms env arms t want s) = .ok __out) :
-    ∃ __v : (Except String ((List KMatchArm) × ((Option KType) × Elab))), __out = .ret_elab_arms __v ∧ __kayo_fn_elab_arms_fuel __k env arms t want s = .ok __v := by
+theorem elab_arms_return_tag (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (x : (Option String)) (t : KType) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) (__out : kayo_elabOut)
+    (__h : runFuel kayo_elab_step __k (.call_elab_arms env arms x t want sofar s) = .ok __out) :
+    ∃ __v : (Except String ((List KMatchArm) × ((Option KType) × Elab))), __out = .ret_elab_arms __v ∧ __kayo_fn_elab_arms_fuel __k env arms x t want sofar s = .ok __v := by
   rw [elab_arms_dispatch] at __h
-  cases __r : __kayo_fn_elab_arms_fuel __k env arms t want s <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_elab_arms_fuel __k env arms x t want sofar s <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem elab_arms_request_eval {ε : Type} (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (t : KType) (want : (Option KType)) (s : Elab) :
-    KayoProg.eval (__kayo_req_elab_arms (ε := ε) env arms t want s) (runFuel kayo_elab_step __k) =
-      match __kayo_fn_elab_arms_fuel __k env arms t want s with
+theorem elab_arms_request_eval {ε : Type} (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (x : (Option String)) (t : KType) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    KayoProg.eval (__kayo_req_elab_arms (ε := ε) env arms x t want sofar s) (runFuel kayo_elab_step __k) =
+      match __kayo_fn_elab_arms_fuel __k env arms x t want sofar s with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_elab_arms KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, elab_arms_dispatch]
-  cases __kayo_fn_elab_arms_fuel __k env arms t want s <;> rfl
+  cases __kayo_fn_elab_arms_fuel __k env arms x t want sofar s <;> rfl
 
-theorem elab_arms_request_run (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (t : KType) (want : (Option KType)) (s : Elab) :
-    KayoProg.run (__kayo_req_elab_arms (ε := Empty) env arms t want s) (runFuel kayo_elab_step __k) = __kayo_fn_elab_arms_fuel __k env arms t want s := by
+theorem elab_arms_request_run (__k : Nat) (env : VerifyEnv) (arms : (List KMatchArm)) (x : (Option String)) (t : KType) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    KayoProg.run (__kayo_req_elab_arms (ε := Empty) env arms x t want sofar s) (runFuel kayo_elab_step __k) = __kayo_fn_elab_arms_fuel __k env arms x t want sofar s := by
   unfold KayoProg.run
   rw [elab_arms_request_eval]
-  cases __kayo_fn_elab_arms_fuel __k env arms t want s <;> rfl
+  cases __kayo_fn_elab_arms_fuel __k env arms x t want sofar s <;> rfl
 
 
 theorem elab_block_zero (env : VerifyEnv) (b : KBlock) (want : (Option KType)) (s : Elab) :
@@ -186,48 +186,92 @@ theorem elab_block_request_run (__k : Nat) (env : VerifyEnv) (b : KBlock) (want 
   cases __kayo_fn_elab_block_fuel __k env b want s <;> rfl
 
 
-theorem elab_bools_zero (env : VerifyEnv) (a : KExpr) (b : KExpr) (s : Elab) :
-    __kayo_fn_elab_bools_fuel 0 env a b s = .timeout := rfl
+theorem elab_bools_zero (env : VerifyEnv) (a : KExpr) (b : KExpr) (after : (Option Bool)) (s : Elab) :
+    __kayo_fn_elab_bools_fuel 0 env a b after s = .timeout := rfl
 
-theorem elab_bools_raw_succ (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (s : Elab) :
-    runFuel kayo_elab_step (__k + 1) (.call_elab_bools env a b s) =
-      tagOutcome kayo_elabOut.ret_elab_bools (KayoProg.run (__kayo_body_elab_bools env a b s) (runFuel kayo_elab_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_elab_bools env a b s) (runFuel kayo_elab_step __k) kayo_elabOut.ret_elab_bools
+theorem elab_bools_raw_succ (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (after : (Option Bool)) (s : Elab) :
+    runFuel kayo_elab_step (__k + 1) (.call_elab_bools env a b after s) =
+      tagOutcome kayo_elabOut.ret_elab_bools (KayoProg.run (__kayo_body_elab_bools env a b after s) (runFuel kayo_elab_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_elab_bools env a b after s) (runFuel kayo_elab_step __k) kayo_elabOut.ret_elab_bools
 
-theorem elab_bools_succ (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (s : Elab) :
-    __kayo_fn_elab_bools_fuel (__k + 1) env a b s = KayoProg.run (__kayo_body_elab_bools env a b s) (runFuel kayo_elab_step __k) := by
+theorem elab_bools_succ (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (after : (Option Bool)) (s : Elab) :
+    __kayo_fn_elab_bools_fuel (__k + 1) env a b after s = KayoProg.run (__kayo_body_elab_bools env a b after s) (runFuel kayo_elab_step __k) := by
   unfold __kayo_fn_elab_bools_fuel
   rw [elab_bools_raw_succ]
-  cases KayoProg.run (__kayo_body_elab_bools env a b s) (runFuel kayo_elab_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_elab_bools env a b after s) (runFuel kayo_elab_step __k) <;> rfl
 
-theorem elab_bools_dispatch (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (s : Elab) :
-    runFuel kayo_elab_step __k (.call_elab_bools env a b s) = tagOutcome kayo_elabOut.ret_elab_bools (__kayo_fn_elab_bools_fuel __k env a b s) := by
+theorem elab_bools_dispatch (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (after : (Option Bool)) (s : Elab) :
+    runFuel kayo_elab_step __k (.call_elab_bools env a b after s) = tagOutcome kayo_elabOut.ret_elab_bools (__kayo_fn_elab_bools_fuel __k env a b after s) := by
   cases __k with
   | zero => rfl
   | succ k => rw [elab_bools_raw_succ, elab_bools_succ]
 
-theorem elab_bools_return_tag (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (s : Elab) (__out : kayo_elabOut)
-    (__h : runFuel kayo_elab_step __k (.call_elab_bools env a b s) = .ok __out) :
-    ∃ __v : (Except String (KExpr × (KExpr × Elab))), __out = .ret_elab_bools __v ∧ __kayo_fn_elab_bools_fuel __k env a b s = .ok __v := by
+theorem elab_bools_return_tag (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (after : (Option Bool)) (s : Elab) (__out : kayo_elabOut)
+    (__h : runFuel kayo_elab_step __k (.call_elab_bools env a b after s) = .ok __out) :
+    ∃ __v : (Except String (KExpr × (KExpr × Elab))), __out = .ret_elab_bools __v ∧ __kayo_fn_elab_bools_fuel __k env a b after s = .ok __v := by
   rw [elab_bools_dispatch] at __h
-  cases __r : __kayo_fn_elab_bools_fuel __k env a b s <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_elab_bools_fuel __k env a b after s <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem elab_bools_request_eval {ε : Type} (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (s : Elab) :
-    KayoProg.eval (__kayo_req_elab_bools (ε := ε) env a b s) (runFuel kayo_elab_step __k) =
-      match __kayo_fn_elab_bools_fuel __k env a b s with
+theorem elab_bools_request_eval {ε : Type} (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (after : (Option Bool)) (s : Elab) :
+    KayoProg.eval (__kayo_req_elab_bools (ε := ε) env a b after s) (runFuel kayo_elab_step __k) =
+      match __kayo_fn_elab_bools_fuel __k env a b after s with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_elab_bools KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, elab_bools_dispatch]
-  cases __kayo_fn_elab_bools_fuel __k env a b s <;> rfl
+  cases __kayo_fn_elab_bools_fuel __k env a b after s <;> rfl
 
-theorem elab_bools_request_run (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (s : Elab) :
-    KayoProg.run (__kayo_req_elab_bools (ε := Empty) env a b s) (runFuel kayo_elab_step __k) = __kayo_fn_elab_bools_fuel __k env a b s := by
+theorem elab_bools_request_run (__k : Nat) (env : VerifyEnv) (a : KExpr) (b : KExpr) (after : (Option Bool)) (s : Elab) :
+    KayoProg.run (__kayo_req_elab_bools (ε := Empty) env a b after s) (runFuel kayo_elab_step __k) = __kayo_fn_elab_bools_fuel __k env a b after s := by
   unfold KayoProg.run
   rw [elab_bools_request_eval]
-  cases __kayo_fn_elab_bools_fuel __k env a b s <;> rfl
+  cases __kayo_fn_elab_bools_fuel __k env a b after s <;> rfl
+
+
+theorem elab_branch_zero (env : VerifyEnv) (e : KExpr) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    __kayo_fn_elab_branch_fuel 0 env e want sofar s = .timeout := rfl
+
+theorem elab_branch_raw_succ (__k : Nat) (env : VerifyEnv) (e : KExpr) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    runFuel kayo_elab_step (__k + 1) (.call_elab_branch env e want sofar s) =
+      tagOutcome kayo_elabOut.ret_elab_branch (KayoProg.run (__kayo_body_elab_branch env e want sofar s) (runFuel kayo_elab_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_elab_branch env e want sofar s) (runFuel kayo_elab_step __k) kayo_elabOut.ret_elab_branch
+
+theorem elab_branch_succ (__k : Nat) (env : VerifyEnv) (e : KExpr) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    __kayo_fn_elab_branch_fuel (__k + 1) env e want sofar s = KayoProg.run (__kayo_body_elab_branch env e want sofar s) (runFuel kayo_elab_step __k) := by
+  unfold __kayo_fn_elab_branch_fuel
+  rw [elab_branch_raw_succ]
+  cases KayoProg.run (__kayo_body_elab_branch env e want sofar s) (runFuel kayo_elab_step __k) <;> rfl
+
+theorem elab_branch_dispatch (__k : Nat) (env : VerifyEnv) (e : KExpr) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    runFuel kayo_elab_step __k (.call_elab_branch env e want sofar s) = tagOutcome kayo_elabOut.ret_elab_branch (__kayo_fn_elab_branch_fuel __k env e want sofar s) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [elab_branch_raw_succ, elab_branch_succ]
+
+theorem elab_branch_return_tag (__k : Nat) (env : VerifyEnv) (e : KExpr) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) (__out : kayo_elabOut)
+    (__h : runFuel kayo_elab_step __k (.call_elab_branch env e want sofar s) = .ok __out) :
+    ∃ __v : (Except String (KExpr × (KType × Elab))), __out = .ret_elab_branch __v ∧ __kayo_fn_elab_branch_fuel __k env e want sofar s = .ok __v := by
+  rw [elab_branch_dispatch] at __h
+  cases __r : __kayo_fn_elab_branch_fuel __k env e want sofar s <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem elab_branch_request_eval {ε : Type} (__k : Nat) (env : VerifyEnv) (e : KExpr) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    KayoProg.eval (__kayo_req_elab_branch (ε := ε) env e want sofar s) (runFuel kayo_elab_step __k) =
+      match __kayo_fn_elab_branch_fuel __k env e want sofar s with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_elab_branch KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, elab_branch_dispatch]
+  cases __kayo_fn_elab_branch_fuel __k env e want sofar s <;> rfl
+
+theorem elab_branch_request_run (__k : Nat) (env : VerifyEnv) (e : KExpr) (want : (Option KType)) (sofar : (Option KType)) (s : Elab) :
+    KayoProg.run (__kayo_req_elab_branch (ε := Empty) env e want sofar s) (runFuel kayo_elab_step __k) = __kayo_fn_elab_branch_fuel __k env e want sofar s := by
+  unfold KayoProg.run
+  rw [elab_branch_request_eval]
+  cases __kayo_fn_elab_branch_fuel __k env e want sofar s <;> rfl
 
 
 theorem elab_call_zero (env : VerifyEnv) (sig : FnSig) (ts : (List KType)) («given» : (List KType)) (es : (List KExpr)) (want : (Option KType)) (s : Elab) :

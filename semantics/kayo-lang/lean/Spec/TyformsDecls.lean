@@ -13,7 +13,5 @@ namespace KayoSpec
 structure NatForm_m7tyforms where
   constant : Int
   terms : (List (String × Int))
-structure StateSet where
-  names : (List String)
 
 end KayoSpec

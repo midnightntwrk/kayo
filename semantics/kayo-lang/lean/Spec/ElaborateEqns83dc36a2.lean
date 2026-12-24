@@ -186,6 +186,50 @@ theorem unify_all_request_run (__k : Nat) (ts : (List KType)) (us : (List KType)
   cases __kayo_fn_unify_all_fuel __k ts us s <;> rfl
 
 
+theorem unify_args_zero (n : String) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    __kayo_fn_unify_args_fuel 0 n ts us s = .timeout := rfl
+
+theorem unify_args_raw_succ (__k : Nat) (n : String) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    runFuel kayo_bind_var_m9elaborate_step (__k + 1) (.call_unify_args n ts us s) =
+      tagOutcome kayo_bind_var_m9elaborateOut.ret_unify_args (KayoProg.run (__kayo_body_unify_args n ts us s) (runFuel kayo_bind_var_m9elaborate_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unify_args n ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) kayo_bind_var_m9elaborateOut.ret_unify_args
+
+theorem unify_args_succ (__k : Nat) (n : String) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    __kayo_fn_unify_args_fuel (__k + 1) n ts us s = KayoProg.run (__kayo_body_unify_args n ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) := by
+  unfold __kayo_fn_unify_args_fuel
+  rw [unify_args_raw_succ]
+  cases KayoProg.run (__kayo_body_unify_args n ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) <;> rfl
+
+theorem unify_args_dispatch (__k : Nat) (n : String) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    runFuel kayo_bind_var_m9elaborate_step __k (.call_unify_args n ts us s) = tagOutcome kayo_bind_var_m9elaborateOut.ret_unify_args (__kayo_fn_unify_args_fuel __k n ts us s) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [unify_args_raw_succ, unify_args_succ]
+
+theorem unify_args_return_tag (__k : Nat) (n : String) (ts : (List KType)) (us : (List KType)) (s : Elab) (__out : kayo_bind_var_m9elaborateOut)
+    (__h : runFuel kayo_bind_var_m9elaborate_step __k (.call_unify_args n ts us s) = .ok __out) :
+    ∃ __v : (Except String ((List KType) × Elab)), __out = .ret_unify_args __v ∧ __kayo_fn_unify_args_fuel __k n ts us s = .ok __v := by
+  rw [unify_args_dispatch] at __h
+  cases __r : __kayo_fn_unify_args_fuel __k n ts us s <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem unify_args_request_eval {ε : Type} (__k : Nat) (n : String) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    KayoProg.eval (__kayo_req_unify_args (ε := ε) n ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) =
+      match __kayo_fn_unify_args_fuel __k n ts us s with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_unify_args KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unify_args_dispatch]
+  cases __kayo_fn_unify_args_fuel __k n ts us s <;> rfl
+
+theorem unify_args_request_run (__k : Nat) (n : String) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    KayoProg.run (__kayo_req_unify_args (ε := Empty) n ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) = __kayo_fn_unify_args_fuel __k n ts us s := by
+  unfold KayoProg.run
+  rw [unify_args_request_eval]
+  cases __kayo_fn_unify_args_fuel __k n ts us s <;> rfl
+
+
 theorem unify_formers_zero (a : KType) (b : KType) (s : Elab) :
     __kayo_fn_unify_formers_fuel 0 a b s = .timeout := rfl
 
@@ -228,6 +272,94 @@ theorem unify_formers_request_run (__k : Nat) (a : KType) (b : KType) (s : Elab)
   unfold KayoProg.run
   rw [unify_formers_request_eval]
   cases __kayo_fn_unify_formers_fuel __k a b s <;> rfl
+
+
+theorem unify_machines_zero (a : KType) (b : KType) (s : Elab) :
+    __kayo_fn_unify_machines_fuel 0 a b s = .timeout := rfl
+
+theorem unify_machines_raw_succ (__k : Nat) (a : KType) (b : KType) (s : Elab) :
+    runFuel kayo_bind_var_m9elaborate_step (__k + 1) (.call_unify_machines a b s) =
+      tagOutcome kayo_bind_var_m9elaborateOut.ret_unify_machines (KayoProg.run (__kayo_body_unify_machines a b s) (runFuel kayo_bind_var_m9elaborate_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unify_machines a b s) (runFuel kayo_bind_var_m9elaborate_step __k) kayo_bind_var_m9elaborateOut.ret_unify_machines
+
+theorem unify_machines_succ (__k : Nat) (a : KType) (b : KType) (s : Elab) :
+    __kayo_fn_unify_machines_fuel (__k + 1) a b s = KayoProg.run (__kayo_body_unify_machines a b s) (runFuel kayo_bind_var_m9elaborate_step __k) := by
+  unfold __kayo_fn_unify_machines_fuel
+  rw [unify_machines_raw_succ]
+  cases KayoProg.run (__kayo_body_unify_machines a b s) (runFuel kayo_bind_var_m9elaborate_step __k) <;> rfl
+
+theorem unify_machines_dispatch (__k : Nat) (a : KType) (b : KType) (s : Elab) :
+    runFuel kayo_bind_var_m9elaborate_step __k (.call_unify_machines a b s) = tagOutcome kayo_bind_var_m9elaborateOut.ret_unify_machines (__kayo_fn_unify_machines_fuel __k a b s) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [unify_machines_raw_succ, unify_machines_succ]
+
+theorem unify_machines_return_tag (__k : Nat) (a : KType) (b : KType) (s : Elab) (__out : kayo_bind_var_m9elaborateOut)
+    (__h : runFuel kayo_bind_var_m9elaborate_step __k (.call_unify_machines a b s) = .ok __out) :
+    ∃ __v : (Except String (KType × Elab)), __out = .ret_unify_machines __v ∧ __kayo_fn_unify_machines_fuel __k a b s = .ok __v := by
+  rw [unify_machines_dispatch] at __h
+  cases __r : __kayo_fn_unify_machines_fuel __k a b s <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem unify_machines_request_eval {ε : Type} (__k : Nat) (a : KType) (b : KType) (s : Elab) :
+    KayoProg.eval (__kayo_req_unify_machines (ε := ε) a b s) (runFuel kayo_bind_var_m9elaborate_step __k) =
+      match __kayo_fn_unify_machines_fuel __k a b s with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_unify_machines KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unify_machines_dispatch]
+  cases __kayo_fn_unify_machines_fuel __k a b s <;> rfl
+
+theorem unify_machines_request_run (__k : Nat) (a : KType) (b : KType) (s : Elab) :
+    KayoProg.run (__kayo_req_unify_machines (ε := Empty) a b s) (runFuel kayo_bind_var_m9elaborate_step __k) = __kayo_fn_unify_machines_fuel __k a b s := by
+  unfold KayoProg.run
+  rw [unify_machines_request_eval]
+  cases __kayo_fn_unify_machines_fuel __k a b s <;> rfl
+
+
+theorem unify_same_zero (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    __kayo_fn_unify_same_fuel 0 ts us s = .timeout := rfl
+
+theorem unify_same_raw_succ (__k : Nat) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    runFuel kayo_bind_var_m9elaborate_step (__k + 1) (.call_unify_same ts us s) =
+      tagOutcome kayo_bind_var_m9elaborateOut.ret_unify_same (KayoProg.run (__kayo_body_unify_same ts us s) (runFuel kayo_bind_var_m9elaborate_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unify_same ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) kayo_bind_var_m9elaborateOut.ret_unify_same
+
+theorem unify_same_succ (__k : Nat) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    __kayo_fn_unify_same_fuel (__k + 1) ts us s = KayoProg.run (__kayo_body_unify_same ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) := by
+  unfold __kayo_fn_unify_same_fuel
+  rw [unify_same_raw_succ]
+  cases KayoProg.run (__kayo_body_unify_same ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) <;> rfl
+
+theorem unify_same_dispatch (__k : Nat) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    runFuel kayo_bind_var_m9elaborate_step __k (.call_unify_same ts us s) = tagOutcome kayo_bind_var_m9elaborateOut.ret_unify_same (__kayo_fn_unify_same_fuel __k ts us s) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [unify_same_raw_succ, unify_same_succ]
+
+theorem unify_same_return_tag (__k : Nat) (ts : (List KType)) (us : (List KType)) (s : Elab) (__out : kayo_bind_var_m9elaborateOut)
+    (__h : runFuel kayo_bind_var_m9elaborate_step __k (.call_unify_same ts us s) = .ok __out) :
+    ∃ __v : (Except String ((List KType) × Elab)), __out = .ret_unify_same __v ∧ __kayo_fn_unify_same_fuel __k ts us s = .ok __v := by
+  rw [unify_same_dispatch] at __h
+  cases __r : __kayo_fn_unify_same_fuel __k ts us s <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem unify_same_request_eval {ε : Type} (__k : Nat) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    KayoProg.eval (__kayo_req_unify_same (ε := ε) ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) =
+      match __kayo_fn_unify_same_fuel __k ts us s with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_unify_same KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unify_same_dispatch]
+  cases __kayo_fn_unify_same_fuel __k ts us s <;> rfl
+
+theorem unify_same_request_run (__k : Nat) (ts : (List KType)) (us : (List KType)) (s : Elab) :
+    KayoProg.run (__kayo_req_unify_same (ε := Empty) ts us s) (runFuel kayo_bind_var_m9elaborate_step __k) = __kayo_fn_unify_same_fuel __k ts us s := by
+  unfold KayoProg.run
+  rw [unify_same_request_eval]
+  cases __kayo_fn_unify_same_fuel __k ts us s <;> rfl
 
 
 end KayoSpec

@@ -3556,7 +3556,7 @@ source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U
 
 [[case]]
 expect = "ok"
-source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U8 } rule open(): Init -> Open(1) { x: a => a } rule close(): Open(_) -> Closed { x: a => a } rule tryc(): Open(n) -> Closed { x: a => a } where { requires n > 0; } rule get() -> U8: Open(n) -> Open(n) { x: a => a } where { a } }\nfn f(c: Conn) -> Conn { requires c is Conn::Open(_); c.close() }"
+source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U8 } rule open(): Init -> Open(1) { x: a => a } rule close(): Open(_) -> Closed { x: a => a } rule tryc(): Open(n) -> Closed { x: a => a } where { requires n > 0; } rule get() -> U8: Open(n) -> Open(n) { x: a => a } where { a } }\nmachine P { tapes { c: Conn } rule go() { c: x => x.close() } where { requires x is Conn::Open(_); } }"
 
 [[case]]
 expect = "ok"
@@ -3580,7 +3580,7 @@ source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U
 
 [[case]]
 expect = "wrong-submachine-state"
-source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U8 } rule open(): Init -> Open(1) { x: a => a } rule close(): Open(_) -> Closed { x: a => a } rule tryc(): Open(n) -> Closed { x: a => a } where { requires n > 0; } rule get() -> U8: Open(n) -> Open(n) { x: a => a } where { a } }\nfn f(c: Conn, b: Bool) -> Conn { match c { Conn::Open(_) where { requires b; } => c, Conn::Closed => c, d => d.open() } }"
+source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U8 } rule open(): Init -> Open(1) { x: a => a } rule close(): Open(_) -> Closed { x: a => a } rule tryc(): Open(n) -> Closed { x: a => a } where { requires n > 0; } rule get() -> U8: Open(n) -> Open(n) { x: a => a } where { a } }\nfn f(c: Conn) -> Conn { match c { Conn::Open(3) => c, Conn::Closed => c, d => d.open() } }"
 
 [[case]]
 expect = "ok"
@@ -3680,7 +3680,7 @@ source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U
 
 [[case]]
 expect = "wrong-submachine-state"
-source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U8 } rule open(): Init -> Open(1) { x: a => a } rule close(): Open(_) -> Closed { x: a => a } rule tryc(): Open(n) -> Closed { x: a => a } where { requires n > 0; } rule get() -> U8: Open(n) -> Open(n) { x: a => a } where { a } }\ntest t { assert(Conn::run({ x: 1 }) handle { Init => open(), Closed => close() }.last.tapes.x == 1) }"
+source = "machine Conn { states { Init, Open(U8), terminal Closed } tapes { x: U8 } rule open(v: U8): Init -> Open(v) { x: a => a } rule close(v: U8): Open(_) -> Closed { x: a => v } }\ntest t { let t = Conn::run({ x: 1 }) handle { Init => open(1), Closed => close(2) }; assert(t.last.tapes.x == 1) }"
 
 [[case]]
 expect = "ok"

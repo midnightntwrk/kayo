@@ -10,6 +10,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem pattern_machine_zero (pat : KPat) :
+    __kayo_fn_pattern_machine_fuel 0 pat = .timeout := rfl
+
+theorem pattern_machine_raw_succ (__k : Nat) (pat : KPat) :
+    runFuel kayo_pattern_machine_step (__k + 1) (.call_pattern_machine pat) =
+      tagOutcome kayo_pattern_machineOut.ret_pattern_machine (KayoProg.run (__kayo_body_pattern_machine pat) (runFuel kayo_pattern_machine_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_pattern_machine pat) (runFuel kayo_pattern_machine_step __k) kayo_pattern_machineOut.ret_pattern_machine
+
+theorem pattern_machine_succ (__k : Nat) (pat : KPat) :
+    __kayo_fn_pattern_machine_fuel (__k + 1) pat = KayoProg.run (__kayo_body_pattern_machine pat) (runFuel kayo_pattern_machine_step __k) := by
+  unfold __kayo_fn_pattern_machine_fuel
+  rw [pattern_machine_raw_succ]
+  cases KayoProg.run (__kayo_body_pattern_machine pat) (runFuel kayo_pattern_machine_step __k) <;> rfl
+
+theorem pattern_machine_dispatch (__k : Nat) (pat : KPat) :
+    runFuel kayo_pattern_machine_step __k (.call_pattern_machine pat) = tagOutcome kayo_pattern_machineOut.ret_pattern_machine (__kayo_fn_pattern_machine_fuel __k pat) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [pattern_machine_raw_succ, pattern_machine_succ]
+
+theorem pattern_machine_return_tag (__k : Nat) (pat : KPat) (__out : kayo_pattern_machineOut)
+    (__h : runFuel kayo_pattern_machine_step __k (.call_pattern_machine pat) = .ok __out) :
+    ∃ __v : String, __out = .ret_pattern_machine __v ∧ __kayo_fn_pattern_machine_fuel __k pat = .ok __v := by
+  rw [pattern_machine_dispatch] at __h
+  cases __r : __kayo_fn_pattern_machine_fuel __k pat <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem pattern_machine_request_eval {ε : Type} (__k : Nat) (pat : KPat) :
+    KayoProg.eval (__kayo_req_pattern_machine (ε := ε) pat) (runFuel kayo_pattern_machine_step __k) =
+      match __kayo_fn_pattern_machine_fuel __k pat with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_pattern_machine KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, pattern_machine_dispatch]
+  cases __kayo_fn_pattern_machine_fuel __k pat <;> rfl
+
+theorem pattern_machine_request_run (__k : Nat) (pat : KPat) :
+    KayoProg.run (__kayo_req_pattern_machine (ε := Empty) pat) (runFuel kayo_pattern_machine_step __k) = __kayo_fn_pattern_machine_fuel __k pat := by
+  unfold KayoProg.run
+  rw [pattern_machine_request_eval]
+  cases __kayo_fn_pattern_machine_fuel __k pat <;> rfl
+
+
 theorem without_generic_traces_zero (t : KType) :
     __kayo_fn_without_generic_traces_fuel 0 t = .timeout := rfl
 

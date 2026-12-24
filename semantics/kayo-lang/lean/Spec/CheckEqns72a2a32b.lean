@@ -186,4 +186,48 @@ theorem types_compatible_request_run (__k : Nat) (expected : KType) (actual : KT
   cases __kayo_fn_types_compatible_fuel __k expected actual env <;> rfl
 
 
+theorem resolve_head_zero (t : KType) (cs : NatScope) :
+    __kayo_fn_resolve_head_fuel 0 t cs = .timeout := rfl
+
+theorem resolve_head_raw_succ (__k : Nat) (t : KType) (cs : NatScope) :
+    runFuel kayo_resolve_head_step (__k + 1) (.call_resolve_head t cs) =
+      tagOutcome kayo_resolve_headOut.ret_resolve_head (KayoProg.run (__kayo_body_resolve_head t cs) (runFuel kayo_resolve_head_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_head t cs) (runFuel kayo_resolve_head_step __k) kayo_resolve_headOut.ret_resolve_head
+
+theorem resolve_head_succ (__k : Nat) (t : KType) (cs : NatScope) :
+    __kayo_fn_resolve_head_fuel (__k + 1) t cs = KayoProg.run (__kayo_body_resolve_head t cs) (runFuel kayo_resolve_head_step __k) := by
+  unfold __kayo_fn_resolve_head_fuel
+  rw [resolve_head_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_head t cs) (runFuel kayo_resolve_head_step __k) <;> rfl
+
+theorem resolve_head_dispatch (__k : Nat) (t : KType) (cs : NatScope) :
+    runFuel kayo_resolve_head_step __k (.call_resolve_head t cs) = tagOutcome kayo_resolve_headOut.ret_resolve_head (__kayo_fn_resolve_head_fuel __k t cs) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_head_raw_succ, resolve_head_succ]
+
+theorem resolve_head_return_tag (__k : Nat) (t : KType) (cs : NatScope) (__out : kayo_resolve_headOut)
+    (__h : runFuel kayo_resolve_head_step __k (.call_resolve_head t cs) = .ok __out) :
+    ∃ __v : (Except String KType), __out = .ret_resolve_head __v ∧ __kayo_fn_resolve_head_fuel __k t cs = .ok __v := by
+  rw [resolve_head_dispatch] at __h
+  cases __r : __kayo_fn_resolve_head_fuel __k t cs <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_head_request_eval {ε : Type} (__k : Nat) (t : KType) (cs : NatScope) :
+    KayoProg.eval (__kayo_req_resolve_head (ε := ε) t cs) (runFuel kayo_resolve_head_step __k) =
+      match __kayo_fn_resolve_head_fuel __k t cs with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_head KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_head_dispatch]
+  cases __kayo_fn_resolve_head_fuel __k t cs <;> rfl
+
+theorem resolve_head_request_run (__k : Nat) (t : KType) (cs : NatScope) :
+    KayoProg.run (__kayo_req_resolve_head (ε := Empty) t cs) (runFuel kayo_resolve_head_step __k) = __kayo_fn_resolve_head_fuel __k t cs := by
+  unfold KayoProg.run
+  rw [resolve_head_request_eval]
+  cases __kayo_fn_resolve_head_fuel __k t cs <;> rfl
+
+
 end KayoSpec
