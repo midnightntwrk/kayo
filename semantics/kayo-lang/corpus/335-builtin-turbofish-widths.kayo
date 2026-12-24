@@ -1,0 +1,14 @@
+// 335: explicit generic arguments give the operands and the callback of a builtin their width.
+test builtin_turbofish_widths {
+    let mapped = List::<U8>::map([100], |x| x + 100);
+    let kept = List::<U8>::filter([1, 20], |x| x + 100 > 110);
+    let picked = List::<U8>::filter_map([100], |x| Option::Some(x + 1));
+    let total = List::<U8>::fold([1, 2], 0, |a, x| a + x);
+    let back = List::map(List::<U8>::reverse([1, 2]), |x| x + 100);
+    let first = List::map(List::<U8>::take([100, 2], 1), |x| x + 100);
+    let rest = List::map(List::<U8>::drop([1, 100], 1), |x| x + 100);
+    let vals = List::map(Map::<U8, U8>::entries(Map::insert(Map::empty(), 1, 100)), |e| match e {
+        (_, v) => v + 100,
+    });
+    (mapped, (kept, (picked, (total, (back, (first, (rest, vals)))))))
+}

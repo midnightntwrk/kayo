@@ -1,0 +1,4 @@
+// 339: the callback of `List::<U8>::fold` adds at `U8`.
+test t {
+    List::<U8>::fold([200, 100], 0, |a, x| a + x)
+}

@@ -1757,6 +1757,101 @@ file = "corpus/332-refuse-law-domain-generic-args.kayo"
 expect = "refused:type-mismatch"
 
 [[case]]
+id = "333-undetermined-const-args"
+file = "corpus/333-undetermined-const-args.kayo"
+expect = "ok:tuple(int(1), tuple(int(3), tuple(int(4), int(1))))"
+
+[[case]]
+id = "334-generic-machine-instances"
+file = "corpus/334-generic-machine-instances.kayo"
+expect = "ok:tuple(int(1), tuple(int(2), tuple(int(3), tuple(int(5), tuple(int(7), int(103))))))"
+
+[[case]]
+id = "335-builtin-turbofish-widths"
+file = "corpus/335-builtin-turbofish-widths.kayo"
+expect = "ok:tuple(list([int(200)]), tuple(list([int(20)]), tuple(list([int(101)]), tuple(int(3), tuple(list([int(102), int(101)]), tuple(list([int(200)]), tuple(list([int(200)]), list([int(200)]))))))))"
+
+[[case]]
+id = "336-refuse-turbofish-map-overflow"
+file = "corpus/336-refuse-turbofish-map-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "337-refuse-turbofish-filter-overflow"
+file = "corpus/337-refuse-turbofish-filter-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "338-refuse-turbofish-filter-map-overflow"
+file = "corpus/338-refuse-turbofish-filter-map-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "339-refuse-turbofish-fold-overflow"
+file = "corpus/339-refuse-turbofish-fold-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "340-refuse-turbofish-reverse-overflow"
+file = "corpus/340-refuse-turbofish-reverse-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "341-refuse-turbofish-take-overflow"
+file = "corpus/341-refuse-turbofish-take-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "342-refuse-turbofish-drop-overflow"
+file = "corpus/342-refuse-turbofish-drop-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "343-refuse-turbofish-entries-overflow"
+file = "corpus/343-refuse-turbofish-entries-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "344-refuse-generic-machine-tape-overflow"
+file = "corpus/344-refuse-generic-machine-tape-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "345-refuse-machine-instance-eq"
+file = "corpus/345-refuse-machine-instance-eq.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "346-refuse-machine-instance-if"
+file = "corpus/346-refuse-machine-instance-if.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "347-refuse-const-nat-bound-literal"
+file = "corpus/347-refuse-const-nat-bound-literal.kayo"
+expect = "refused:parse-error"
+
+[[case]]
+id = "348-refuse-turbofish-none-call"
+file = "corpus/348-refuse-turbofish-none-call.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[case]]
+id = "349-refuse-first-duplicate-param"
+file = "corpus/349-refuse-first-duplicate-param.kayo"
+expect = "refused:duplicate-type-param"
+
+[[case]]
+id = "350-refuse-turbofish-bound-operand-overflow"
+file = "corpus/350-refuse-turbofish-bound-operand-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "351-refuse-turbofish-some-arity"
+file = "corpus/351-refuse-turbofish-some-arity.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"

@@ -1,0 +1,34 @@
+// 334: a `let` keeps the generic arguments of a machine instance, also inside a tuple, a list, an `Option` and an `if`.
+machine Cell<const N: Nat> {
+    tapes {
+        n: U8,
+    }
+}
+
+machine G<T> {
+    tapes {
+        v: T,
+    }
+}
+
+test generic_machine_instances {
+    let c = Cell::<4>::init({ n: 1 });
+    let p = (Cell::<4>::init({ n: 2 }), 2);
+    let xs = [Cell::<4>::init({ n: 3 })];
+    let o = Option::Some(Cell::<4>::init({ n: 5 }));
+    let i = if c.last.tapes.n == 1 {
+        Cell::<4>::init({ n: 7 })
+    } else {
+        Cell::<4>::init({ n: 8 })
+    };
+    let from_list = match xs {
+        [x] => x.last.tapes.n,
+        _ => 0,
+    };
+    let from_option = match o {
+        Option::Some(x) => x.last.tapes.n,
+        Option::None => 0,
+    };
+    let sum = G::<U8>::init({ v: 3 }).last.tapes.v + 100;
+    (c.last.tapes.n, (p.0.last.tapes.n, (from_list, (from_option, (i.last.tapes.n, sum)))))
+}

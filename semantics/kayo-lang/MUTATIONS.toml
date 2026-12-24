@@ -895,8 +895,8 @@ id = "sh-check-duplicate-type-param-allowed"
 misunderstanding = "a type parameter list may repeat a name"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "        [x, rest @ ..] => list_contains_str(rest, x) || has_duplicate_name(rest),"
-  replace = "        [x, rest @ ..] => has_duplicate_name(rest),"
+  find = "        } else if Set::contains(seen, n) {"
+  replace = "        } else if false && Set::contains(seen, n) {"
 
 [[mutation]]
 id = "sh-check-mutual-recursion-measure-allowed"
@@ -953,3 +953,43 @@ misunderstanding = "a `List::filter` predicate may consume the element the filte
   file = "check.kayo"
   find = "                if builtin_lends_elements(n, op) && lent_binding_moved(pats, types, body, env) {"
   replace = "                if false && builtin_lends_elements(n, op) && lent_binding_moved(pats, types, body, env) {"
+
+[[mutation]]
+id = "sh-check-undetermined-const-refused"
+misunderstanding = "a const argument that nothing determines is a type error"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "                (Option::Some(_), false) => if a == KType::Any {"
+  replace = "                (Option::Some(_), false) => if false && a == KType::Any {"
+
+[[mutation]]
+id = "sh-check-const-nat-bound-unbounded"
+misunderstanding = "the least value of a const parameter may exceed a signed 64-bit integer"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        Option::Some(min) => min <= 9223372036854775807,"
+  replace = "        Option::Some(_) => true,"
+
+[[mutation]]
+id = "sh-check-machine-instance-args-dropped"
+misunderstanding = "all instances of a generic machine have one type"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        KExpr::MachineInit(_, _) | KExpr::MachineRun(_, _) => Option::Some(container_type(\"Trace\", whole)),"
+  replace = "        KExpr::MachineInit(_, _) | KExpr::MachineRun(_, _) => infer_simple_expr_type(strip_inst(target), env, ls, cur_tapes),"
+
+[[mutation]]
+id = "sh-check-inst-ctor-arity-ignored"
+misunderstanding = "`Option::<T>::None` may take an argument list"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "    let _ = check_inst_ctor_arity(target)?;\n"
+  replace = ""
+
+[[mutation]]
+id = "sh-eval-turbofish-operands-untyped"
+misunderstanding = "explicit generic arguments do not give the operands of a builtin their width"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "            KExpr::QualCall(n, op, typed_operands(es, inst_operands(n, op, ts, List::len(es))))"
+  replace = "            KExpr::QualCall(n, op, es)"

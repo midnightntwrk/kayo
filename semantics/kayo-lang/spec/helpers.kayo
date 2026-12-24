@@ -884,6 +884,44 @@ pub fn resolve_binding(p: KPat, ty: Option<KType>, value: KExpr, body: KExpr, en
     }
 }
 
+// The type of each operand of `n::op` with the explicit generic arguments `ts` of the builtin type `n`,
+// called with `arity` operands. An operand past the end, or of type `KType::Any`, has no type to impose.
+pub fn inst_operands(n: Str, op: Str, ts: List<KType>, arity: U64) -> List<KType> {
+    let whole = KType::Generic(n, vec_type_list(ts));
+    match (n, op, ts) {
+        (_, "empty" | "None", _) => [],
+        ("Option", "Some", [t]) | ("Result", "Ok", [t, _]) | ("Result", "Err", [_, t]) => [t],
+        ("List", "push", [t]) | ("Set", "insert" | "contains" | "remove", [t]) | ("Map", "get" | "contains" | "remove", [t, _]) => [whole, t],
+        ("List" | "Set", "concat" | "union", _) => [whole, whole],
+        ("List", "get" | "take" | "drop", _) => [whole, KType::U64],
+        ("List", "get_or" | "set", [t]) => [whole, KType::U64, t],
+        ("Map", "insert" | "get_or", [k, v]) => [whole, k, v],
+        ("Option", "unwrap_or", [t]) | ("Result", "unwrap_or", [t, _]) => [whole, t],
+        ("Map", "reduce_by_key", [k, v]) => if arity == 3 {
+            [KType::Generic("List", KTypeList::Single(KType::Tuple(k, KTypeList::Single(KType::Any)))), v]
+        } else {
+            [KType::Any, KType::Any, v]
+        },
+        _ => [whole],
+    }
+}
+
+fn vec_type_list(ts: List<KType>) -> KTypeList {
+    match ts {
+        [] => KTypeList::Nil,
+        [t] => KTypeList::Single(t),
+        [t, rest @ ..] => KTypeList::Cons(t, vec_type_list(rest)),
+    }
+}
+
+// `es` with the literals of each operand at the matching type in `tys`.
+pub partial fn resolve_operands(es: List<KExpr>, tys: List<KType>) -> List<KExpr> {
+    match (es, tys) {
+        ([e, er @ ..], [t, tr @ ..]) => List::concat([resolve_literals(e, Option::Some(t))], resolve_operands(er, tr)),
+        _ => es,
+    }
+}
+
 // Resolve literal operands before arithmetic so intermediate results obey
 // the declared width, including overflow and the width of left shifts.
 pub partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
@@ -900,6 +938,7 @@ pub partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
                 (KType::Generic("Map", KTypeList::Cons(kt, KTypeList::Single(vt))), KExpr::QualCall("Map", "insert", [m, k, v])) => KExpr::QualCall("Map", "insert", [resolve_literals(m, expected), resolve_literals(k, Option::Some(kt)), resolve_literals(v, Option::Some(vt))]),
                 (KType::Generic("Set", KTypeList::Single(et)), KExpr::QualCall("Set", "insert", [s, x])) => KExpr::QualCall("Set", "insert", [resolve_literals(s, expected), resolve_literals(x, Option::Some(et))]),
                 (KType::Generic("List", KTypeList::Single(et)), KExpr::List(xs)) => KExpr::List(resolve_list_literals(xs, et)),
+                (KType::Tuple(at, ts), KExpr::Tuple(a, rest)) => KExpr::Tuple(resolve_literals(a, Option::Some(at)), resolve_operands(rest, type_list_vec(ts))),
                 _ => match t {
                     KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => fixed_literals(e, t),
                     _ => e,
