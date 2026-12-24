@@ -3493,15 +3493,16 @@ pub fn try_law_on_core_with_source(
     req: &TryLawRequest,
     cancel: &CancelToken,
 ) -> Result<TryLawVerdict, IdeProviderError> {
-    try_law_on_core_with_context(core, spec_source, None, req, cancel)
+    try_law_on_core_with_context(core, spec_source, None, None, req, cancel)
 }
 
 /// Checks an ad-hoc `law` expression or declaration against `core` (with optional `spec_source`,
-/// multi-file `entry_path`, and cooperative [`CancelToken`]) using bounded live Z3.
+/// multi-file `entry_path`, optional `confined_root`, and cooperative [`CancelToken`]) using
+/// bounded live Z3.
 ///
 /// When `entry_path` is provided, the transient law is appended to the entry module via
-/// [`crate::lang::load_and_elaborate_with_overrides`], preserving multi-file imports, premises,
-/// and machines.
+/// [`crate::lang::load_and_elaborate_with_overrides_confined`], preserving multi-file imports,
+/// premises, and machines while honoring `confined_root`.
 ///
 /// # Errors
 ///
@@ -3511,6 +3512,7 @@ pub fn try_law_on_core_with_context(
     core: &CoreProgram,
     spec_source: Option<&str>,
     entry_path: Option<&std::path::Path>,
+    confined_root: Option<&std::path::Path>,
     req: &TryLawRequest,
     cancel: &CancelToken,
 ) -> Result<TryLawVerdict, IdeProviderError> {
@@ -3526,6 +3528,7 @@ pub fn try_law_on_core_with_context(
         core,
         spec_source,
         entry_path,
+        confined_root,
         &req.law_expr,
         &original_name,
         law_decl,
@@ -3735,6 +3738,7 @@ fn format_renamed_transient_law(
 
 fn elaborate_transient_law_from_entry(
     path: &std::path::Path,
+    confined_root: Option<&std::path::Path>,
     spec_source: Option<&str>,
     raw_law_expr: &str,
     original_name: &str,
@@ -3756,8 +3760,9 @@ fn elaborate_transient_law_from_entry(
     if let Ok(canon) = std::fs::canonicalize(path) {
         overrides.insert(canon, combined_source);
     }
-    let (_, combined) = crate::lang::load_and_elaborate_with_overrides(path, &overrides)
-        .map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
+    let (_, combined) =
+        crate::lang::load_and_elaborate_with_overrides_confined(path, &overrides, confined_root)
+            .map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
     let effective_name = combined
         .laws
         .iter()
@@ -3820,6 +3825,7 @@ fn elaborate_transient_law(
     core: &CoreProgram,
     spec_source: Option<&str>,
     entry_path: Option<&std::path::Path>,
+    confined_root: Option<&std::path::Path>,
     raw_law_expr: &str,
     original_name: &str,
     law_decl: ast::LawDecl,
@@ -3828,6 +3834,7 @@ fn elaborate_transient_law(
     if let Some(path) = entry_path {
         return elaborate_transient_law_from_entry(
             path,
+            confined_root,
             spec_source,
             raw_law_expr,
             original_name,

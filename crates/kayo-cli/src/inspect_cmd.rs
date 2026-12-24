@@ -688,7 +688,8 @@ fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, Inspec
         if let Some(core) = core_opt.as_ref() {
             let mut verify = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
                 .with_spec_source(src.clone())
-                .with_entry_path(file.to_path_buf());
+                .with_entry_path(file.to_path_buf())
+                .with_confined_root(args.workspace_root.clone());
             if let Some(cache) = artifact_cache.as_ref() {
                 verify = verify.with_cache(Arc::clone(cache));
             }
@@ -789,7 +790,8 @@ fn eval_kayo_query_and_try_law(
             })?;
             let mut verify = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
                 .with_spec_source(src.to_owned())
-                .with_entry_path(file.to_path_buf());
+                .with_entry_path(file.to_path_buf())
+                .with_confined_root(args.workspace_root.clone());
             if let Some(cache) = artifact_cache {
                 verify = verify.with_cache(Arc::clone(cache));
             }
@@ -1036,8 +1038,9 @@ pub(crate) fn load_spec_engine_with_sandbox_confined(
         wasm_fuel,
         wasm_max_memory_bytes,
     )?;
-    let mut verify_provider =
-        CachedVerifyOverlayProvider::new(Arc::clone(&core)).with_entry_path(entry_path);
+    let mut verify_provider = CachedVerifyOverlayProvider::new(Arc::clone(&core))
+        .with_entry_path(entry_path)
+        .with_confined_root(confined.map(Path::to_path_buf));
     if let Some(src) = spec_source {
         verify_provider = verify_provider.with_spec_source(src);
     }
@@ -1412,16 +1415,30 @@ fn lookup_symbol_generic(
     let mut ref_def = None;
     for r in &snap.refs {
         if r.name.as_deref() == Some(query) {
-            let use_uri = r.use_uri.as_deref().unwrap_or(uri);
+            let def_uri = r.def_uri.as_deref().unwrap_or(uri);
+            let use_uri = r.use_uri.as_deref().unwrap_or(def_uri);
+            let name = r.name.clone().unwrap_or_else(|| query.to_owned());
+            let kind = r.kind.clone().unwrap_or_else(|| "symbol".to_owned());
             if ref_def.is_none() {
-                ref_def = engine.goto_definition(use_uri, r.use_range.start_line, r.use_range.start_col);
+                ref_def = Some(IdeLocation {
+                    uri: def_uri.to_owned(),
+                    range: r.def_range,
+                    name: name.clone(),
+                    kind: kind.clone(),
+                });
             }
-            references.extend(engine.references(
-                use_uri,
-                r.use_range.start_line,
-                r.use_range.start_col,
-                true,
-            ));
+            references.push(IdeLocation {
+                uri: def_uri.to_owned(),
+                range: r.def_range,
+                name: name.clone(),
+                kind: kind.clone(),
+            });
+            references.push(IdeLocation {
+                uri: use_uri.to_owned(),
+                range: r.use_range,
+                name,
+                kind,
+            });
         }
     }
     sort_and_dedup_locations(&mut references);

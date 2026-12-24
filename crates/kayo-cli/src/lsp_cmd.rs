@@ -1657,7 +1657,7 @@ fn resolve_uri_source_text<'a>(
     if let Some(s) = open_src {
         return s;
     }
-    if sandbox != IdeSandbox::Wasm
+    if !(generic.is_some() && sandbox == IdeSandbox::Wasm)
         && let Some(path) = uri_to_local_path(uri)
         && let Ok(text) = read_bounded_utf8(&path)
     {
@@ -2556,7 +2556,7 @@ mod tests {
         })));
         input.extend(frame(&json!({
             "jsonrpc":"2.0","id":6,"method":"textDocument/rename",
-            "params":{"textDocument":{"uri":uri},"position":{"line":3,"character":4},"newName":"%res"}
+            "params":{"textDocument":{"uri":uri},"position":{"line":3,"character":6},"newName":"%res"}
         })));
         input.extend(frame(&json!({
             "jsonrpc":"2.0","id":7,"method":"textDocument/completion",
@@ -3340,22 +3340,37 @@ law helper_comm: forall x: U64, y: U64 . helper(x, y) == helper(y, x);
         std::fs::write(&secret_file, "🚀secret_line\n").expect("write secret file");
         let secret_uri = kayo_dsl::lang::ide::file_uri_from_path(&secret_file);
         let workspace = WorkspaceEngine::new();
+        let generic = GenericDslEngine::new_grammarless();
         let fallback = "plain_ascii_line\n";
 
         let mut wasm_buf = None;
         let wasm_resolved = resolve_uri_source_text(
             &secret_uri,
             fallback,
-            None,
+            Some(&generic),
             &workspace,
             IdeSandbox::Wasm,
             &mut wasm_buf,
         );
         assert_eq!(
             wasm_resolved, fallback,
-            "Wasm sandbox must never read unopened host filesystem URIs"
+            "Wasm sandbox must never read unopened host filesystem URIs in generic spec mode"
         );
         assert!(wasm_buf.is_none());
+
+        let mut builtin_wasm_buf = None;
+        let builtin_wasm_resolved = resolve_uri_source_text(
+            &secret_uri,
+            fallback,
+            None,
+            &workspace,
+            IdeSandbox::Wasm,
+            &mut builtin_wasm_buf,
+        );
+        assert_eq!(
+            builtin_wasm_resolved, "🚀secret_line\n",
+            "built-in Kayo mode (no --spec) keeps host file coordinate resolution even if --sandbox wasm is passed"
+        );
 
         let mut native_buf = None;
         let native_resolved = resolve_uri_source_text(
