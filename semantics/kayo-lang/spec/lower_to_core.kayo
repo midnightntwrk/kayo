@@ -1,5 +1,6 @@
 // Self-hosted lowering pass from checked surface `kayo-lang` AST (`ast.kayo`)
-// to canonical Core IR (`core1 ...`) S-expression dumps consumable by
+// to the Core IR AST (`semantics/kayo-lang-ir/spec/core_ast.kayo`).
+// `lower_program_to_core_dump` renders that AST as the `core1 ...` S-expression dump consumable by
 // `semantics/kayo-lang-ir/spec/main.kayo::eval_core_dump`.
 // v2 declarations without executable content (`abi`, `relation`, `refinement`,
 // `use law_group`) are erased from `core1` and lowered by `lower_program_to_v2_dump`.
@@ -37,6 +38,29 @@ import ast::{
     KMatchArm,
     KCondExpr,
     KExpr
+};
+import kayo_lang_ir::core_ast::{
+    Arm,
+    BitPart,
+    BuiltinOp,
+    CoreConst,
+    CoreExpr,
+    CoreFn,
+    CorePat,
+    CoreProgram,
+    CoreTest,
+    CoreTy,
+    DataDecl,
+    FieldExpr,
+    FieldPat,
+    FieldTy,
+    MaybeExpr,
+    Node,
+    Param,
+    ParamName,
+    Signed,
+    VarId,
+    Variant
 };
 import syntax::{KayoLang};
 import check::{
@@ -184,19 +208,23 @@ fn join_space(xs: List<Str>) -> Str {
     })
 }
 
-fn spaced(xs: List<Str>) -> Str {
-    if List::len(xs) == 0 {
-        ""
+fn bool_name(b: Bool) -> Str {
+    if b {
+        "true"
     } else {
-        " " ++ join_space(xs)
+        "false"
     }
 }
 
-fn lower_signed(n: Int) -> Str {
+fn typed(ty: Str, node: Node) -> CoreExpr {
+    CoreExpr::Typed(CoreTy::Atom(ty), node)
+}
+
+fn lower_signed(n: Int) -> Signed {
     if n < 0 {
-        "- " ++ Int::to_str(0 - n)
+        Signed::Negative(0 - n)
     } else {
-        Int::to_str(n)
+        Signed::Positive(n)
     }
 }
 
@@ -229,61 +257,61 @@ fn is_container(n: Str) -> Bool {
     n == "List" || n == "Option" || n == "Set" || n == "Map" || n == "Result"
 }
 
-partial fn pair_ty(xs: List<Str>) -> Str {
+partial fn pair_ty(xs: List<CoreTy>) -> CoreTy {
     match xs {
-        [] => "Unit",
+        [] => CoreTy::Atom("Unit"),
         [x] => x,
-        [x, rest @ ..] => "[Pair " ++ x ++ " " ++ pair_ty(rest) ++ "]",
+        [x, rest @ ..] => CoreTy::App("Pair", [x, pair_ty(rest)]),
     }
 }
 
-partial fn sig_ty(t: KType) -> Str {
+partial fn sig_ty(t: KType) -> CoreTy {
     match scalar_atom(t) {
-        Option::Some(a) => a,
+        Option::Some(a) => CoreTy::Atom(a),
         Option::None => match t {
-            KType::Named(n) => "[Named " ++ n ++ "]",
+            KType::Named(n) => CoreTy::App("Named", [CoreTy::Atom(n)]),
             KType::Generic(n, args) => {
                 let xs = List::map(type_list_vec(args), |a| sig_ty(a));
                 if is_container(n) {
-                    "[" ++ join_space([n] ++ xs) ++ "]"
+                    CoreTy::App(n, xs)
                 } else {
-                    "[" ++ join_space(["Named " ++ n] ++ xs) ++ "]"
+                    CoreTy::App("Named", [CoreTy::Atom(n)] ++ xs)
                 }
             },
             KType::Tuple(first, rest) => pair_ty(List::map([first] ++ type_list_vec(rest), |x| sig_ty(x))),
-            _ => "Unknown",
+            _ => CoreTy::Atom("Unknown"),
         },
     }
 }
 
-fn data_ty(n: Str, args: List<Str>, ctx: LowerCtx) -> Str {
+fn data_ty(n: Str, args: List<CoreTy>, ctx: LowerCtx) -> CoreTy {
     let head = if Map::contains(ctx.env.struct_fields, n) {
-        "Struct " ++ n
+        "Struct"
     } else if Map::contains(ctx.env.variants, n) {
-        "Enum " ++ n
+        "Enum"
     } else {
-        "Param " ++ n
+        "Param"
     };
-    "[" ++ join_space([head] ++ args) ++ "]"
+    CoreTy::App(head, [CoreTy::Atom(n)] ++ args)
 }
 
-partial fn expr_ty(t: Option<KType>, ctx: LowerCtx) -> Str {
+partial fn expr_ty(t: Option<KType>, ctx: LowerCtx) -> CoreTy {
     match known_opt(t) {
-        Option::None => "Unknown",
+        Option::None => CoreTy::Atom("Unknown"),
         Option::Some(ty) => match scalar_atom(ty) {
-            Option::Some(a) => a,
+            Option::Some(a) => CoreTy::Atom(a),
             Option::None => match ty {
                 KType::Named(n) => data_ty(n, [], ctx),
                 KType::Generic(n, args) => {
                     let xs = List::map(type_list_vec(args), |a| expr_ty(Option::Some(a), ctx));
                     if is_container(n) {
-                        "[" ++ join_space([n] ++ xs) ++ "]"
+                        CoreTy::App(n, xs)
                     } else {
                         data_ty(n, xs, ctx)
                     }
                 },
                 KType::Tuple(first, rest) => pair_ty(List::map([first] ++ type_list_vec(rest), |x| expr_ty(Option::Some(x), ctx))),
-                _ => "Unknown",
+                _ => CoreTy::Atom("Unknown"),
             },
         },
     }
@@ -300,12 +328,12 @@ fn literal_ty(expected: Option<KType>) -> KType {
     }
 }
 
-fn num_node(t: KType, n: Int) -> Str {
+fn num_node(t: KType, n: Int) -> CoreExpr {
     let w = match width_name(t) {
         Option::Some(x) => x,
         Option::None => "Int",
     };
-    "(" ++ w ++ " num " ++ lower_signed(n) ++ ")"
+    typed(w, Node::Num(lower_signed(n)))
 }
 
 fn float_is_f32(s: Str, hint: Option<KType>) -> Bool {
@@ -318,22 +346,18 @@ fn float_is_f32(s: Str, hint: Option<KType>) -> Bool {
     }
 }
 
-fn float_bits(s: Str, hint: Option<KType>) -> Str {
+fn float_parts(s: Str, hint: Option<KType>) -> (Str, Int) {
     let is32 = float_is_f32(s, hint);
     (if is32 {
-        "F32 "
-    } else {
-        "F64 "
-    }) ++ Int::to_str(parse_float_lit_bits(s, is32))
-}
-
-fn float_node(s: Str, hint: Option<KType>) -> Str {
-    let w = if float_is_f32(s, hint) {
         "F32"
     } else {
         "F64"
-    };
-    "(" ++ w ++ " float " ++ float_bits(s, hint) ++ ")"
+    }, parse_float_lit_bits(s, is32))
+}
+
+fn float_node(s: Str, hint: Option<KType>) -> CoreExpr {
+    let (w, bits) = float_parts(s, hint);
+    typed(w, Node::Float(w, bits))
 }
 
 fn is_numeric(t: KType) -> Bool {
@@ -406,29 +430,32 @@ fn pat_binder(name: Str, ps: PatScope) -> (Bool, Int, PatScope) {
     }
 }
 
-partial fn lower_pat_in(p: KPat, hint: Option<KType>, ps: PatScope) -> Result<(Str, PatScope), Str> {
+partial fn lower_pat_in(p: KPat, hint: Option<KType>, ps: PatScope) -> Result<(CorePat, PatScope), Str> {
     match p {
-        KPat::Wild | KPat::Unit => Result::Ok(("(wild)", ps)),
+        KPat::Wild | KPat::Unit => Result::Ok((CorePat::Wild, ps)),
         KPat::Var(name) => {
             let (seen, id, ps1) = pat_binder(name, ps);
-            Result::Ok(((if seen {
-                "(eqvar "
+            Result::Ok((if seen {
+                CorePat::EqVar(VarId::Id(id))
             } else {
-                "(bind "
-            }) ++ Int::to_str(id) ++ ")", ps1))
+                CorePat::Bind(VarId::Id(id))
+            }, ps1))
         },
-        KPat::IntLit(n) | KPat::DecLit(n) => Result::Ok(("(num " ++ lower_signed(n) ++ ")", ps)),
-        KPat::HexLit(h) => Result::Ok(("(num " ++ lower_signed(hex_integer(h)) ++ ")", ps)),
-        KPat::FloatLit(s) => Result::Ok(("(float " ++ float_bits(s, hint) ++ ")", ps)),
-        KPat::BoolTrue => Result::Ok(("(true)", ps)),
-        KPat::BoolFalse => Result::Ok(("(false)", ps)),
-        KPat::StrLit(s) => Result::Ok(("(str " ++ s ++ ")", ps)),
+        KPat::IntLit(n) | KPat::DecLit(n) => Result::Ok((CorePat::Num(lower_signed(n)), ps)),
+        KPat::HexLit(h) => Result::Ok((CorePat::Num(lower_signed(hex_integer(h))), ps)),
+        KPat::FloatLit(s) => {
+            let (w, bits) = float_parts(s, hint);
+            Result::Ok((CorePat::Float(w, bits), ps))
+        },
+        KPat::BoolTrue => Result::Ok((CorePat::True, ps)),
+        KPat::BoolFalse => Result::Ok((CorePat::False, ps)),
+        KPat::StrLit(s) => Result::Ok((CorePat::Text(s), ps)),
         KPat::Tuple(first, rest) => lower_pat_tuple([first] ++ pat_list_vec(rest), tuple_parts(hint), ps),
         KPat::List(elems) => lower_pat_list(list_pat_elem_list_vec(elems), known(type_arg(hint, 0)), hint, ps),
         KPat::CtorUnit(en, vn) => if en == "Option" && vn == "None" {
-            Result::Ok(("(none)", ps))
+            Result::Ok((CorePat::None, ps))
         } else {
-            Result::Ok(("(ctor " ++ en ++ " " ++ vn ++ ")", ps))
+            Result::Ok((CorePat::Ctor(en, vn, []), ps))
         },
         KPat::CtorTuple(en, vn, items_l) => {
             let items = pat_list_vec(items_l);
@@ -440,24 +467,24 @@ partial fn lower_pat_in(p: KPat, hint: Option<KType>, ps: PatScope) -> Result<(S
                 lower_pat_wrap("err", items, type_arg(hint, 1), ps)
             } else {
                 let (parts, ps1) = lower_pat_seq(items, variant_tuple_types(en, vn, ps.outer.env), ps, [])?;
-                Result::Ok(("(ctor " ++ en ++ " " ++ vn ++ spaced(parts) ++ ")", ps1))
+                Result::Ok((CorePat::Ctor(en, vn, parts), ps1))
             }
         },
         KPat::CtorStruct(en, vn, fps) => {
             let (parts, ps1) = lower_field_pats(fps, variant_field_decls(en, vn, ps.outer.env), ps)?;
-            Result::Ok(("(variant " ++ en ++ " " ++ vn ++ spaced(parts) ++ ")", ps1))
+            Result::Ok((CorePat::Variant(en, vn, parts), ps1))
         },
         KPat::Struct(sn, fps) => {
             let (parts, ps1) = lower_field_pats(fps, Map::get_or(ps.outer.env.struct_fields, sn, []), ps)?;
-            Result::Ok(("(record " ++ sn ++ spaced(parts) ++ ")", ps1))
+            Result::Ok((CorePat::Record(sn, parts), ps1))
         },
         KPat::AnonStruct(fps) => {
             let (parts, ps1) = lower_field_pats(fps, hint_struct_fields(hint, ps.outer.env), ps)?;
-            Result::Ok(("(record _" ++ spaced(parts) ++ ")", ps1))
+            Result::Ok((CorePat::Record("_", parts), ps1))
         },
         KPat::Bits(bfs) => {
             let (parts, ps1) = lower_bit_parts(bfs, ps, [])?;
-            Result::Ok(("(bits" ++ spaced(parts) ++ ")", ps1))
+            Result::Ok((CorePat::Bits(parts), ps1))
         },
         KPat::At(name, inner) => {
             let (seen, id, ps1) = pat_binder(name, ps);
@@ -465,7 +492,7 @@ partial fn lower_pat_in(p: KPat, hint: Option<KType>, ps: PatScope) -> Result<(S
                 Result::Err("unsupported:repeated-at-binder")
             } else {
                 let (ip, ps2) = lower_pat_in(inner, hint, ps1)?;
-                Result::Ok(("(at " ++ Int::to_str(id) ++ " " ++ ip ++ ")", ps2))
+                Result::Ok((CorePat::At(VarId::Id(id), ip), ps2))
             }
         },
         KPat::Or(a, b) => {
@@ -477,22 +504,30 @@ partial fn lower_pat_in(p: KPat, hint: Option<KType>, ps: PatScope) -> Result<(S
             });
             let (sb, psb) = lower_pat_in(b, hint, new PatScope { outer: psa.outer, binders: ps.binders, seed: seed })?;
             let joined = List::fold(Map::entries(psb.binders), psa.binders, |m, kv| Map::insert(m, kv.0, kv.1));
-            Result::Ok(("(or " ++ sa ++ " " ++ sb ++ ")", new PatScope { outer: psb.outer, binders: joined, seed: ps.seed }))
+            Result::Ok((CorePat::Or(sa, sb), new PatScope { outer: psb.outer, binders: joined, seed: ps.seed }))
         },
     }
 }
 
-partial fn lower_pat_wrap(tag: Str, items: List<KPat>, inner: KType, ps: PatScope) -> Result<(Str, PatScope), Str> {
+fn wrap_pat(tag: Str, p: CorePat) -> CorePat {
+    match tag {
+        "some" => CorePat::Some(p),
+        "ok" => CorePat::Ok(p),
+        _ => CorePat::Err(p),
+    }
+}
+
+partial fn lower_pat_wrap(tag: Str, items: List<KPat>, inner: KType, ps: PatScope) -> Result<(CorePat, PatScope), Str> {
     match items {
         [x] => {
             let (s, ps1) = lower_pat_in(x, known(inner), ps)?;
-            Result::Ok(("(" ++ tag ++ " " ++ s ++ ")", ps1))
+            Result::Ok((wrap_pat(tag, s), ps1))
         },
         _ => Result::Err("invalid-" ++ tag ++ "-pattern-arity"),
     }
 }
 
-partial fn lower_pat_seq(items: List<KPat>, tys: List<KType>, ps: PatScope, acc: List<Str>) -> Result<(List<Str>, PatScope), Str> {
+partial fn lower_pat_seq(items: List<KPat>, tys: List<KType>, ps: PatScope, acc: List<CorePat>) -> Result<(List<CorePat>, PatScope), Str> {
     match items {
         [] => Result::Ok((acc, ps)),
         [x, rest @ ..] => {
@@ -502,77 +537,77 @@ partial fn lower_pat_seq(items: List<KPat>, tys: List<KType>, ps: PatScope, acc:
     }
 }
 
-partial fn lower_pat_tuple(items: List<KPat>, tys: List<KType>, ps: PatScope) -> Result<(Str, PatScope), Str> {
+partial fn lower_pat_tuple(items: List<KPat>, tys: List<KType>, ps: PatScope) -> Result<(CorePat, PatScope), Str> {
     match items {
-        [] => Result::Ok(("(wild)", ps)),
+        [] => Result::Ok((CorePat::Wild, ps)),
         [x] => lower_pat_in(x, head_ty(tys), ps),
         [x, rest @ ..] => {
             let (a, ps1) = lower_pat_in(x, head_ty(tys), ps)?;
             let (b, ps2) = lower_pat_tuple(rest, tail_tys(tys), ps1)?;
-            Result::Ok(("(pair " ++ a ++ " " ++ b ++ ")", ps2))
+            Result::Ok((CorePat::Pair(a, b), ps2))
         },
     }
 }
 
-partial fn lower_pat_list(elems: List<KListPatElem>, elem: Option<KType>, whole: Option<KType>, ps: PatScope) -> Result<(Str, PatScope), Str> {
+partial fn lower_pat_list(elems: List<KListPatElem>, elem: Option<KType>, whole: Option<KType>, ps: PatScope) -> Result<(CorePat, PatScope), Str> {
     match elems {
-        [] => Result::Ok(("(nil)", ps)),
-        [KListPatElem::RestWild] => Result::Ok(("(wild)", ps)),
+        [] => Result::Ok((CorePat::Nil, ps)),
+        [KListPatElem::RestWild] => Result::Ok((CorePat::Wild, ps)),
         [KListPatElem::RestBind(n)] => lower_pat_in(KPat::Var(n), whole, ps),
         [KListPatElem::Elem(x)] => {
             let (s, ps1) = lower_pat_in(x, elem, ps)?;
-            Result::Ok(("(single " ++ s ++ ")", ps1))
+            Result::Ok((CorePat::Single(s), ps1))
         },
         [KListPatElem::Elem(x), rest @ ..] => {
             let (h, ps1) = lower_pat_in(x, elem, ps)?;
             let (t, ps2) = lower_pat_list(rest, elem, whole, ps1)?;
-            Result::Ok(("(cons " ++ h ++ " " ++ t ++ ")", ps2))
+            Result::Ok((CorePat::Cons(h, t), ps2))
         },
         _ => Result::Err("unsupported:list-pattern-inner-rest"),
     }
 }
 
-partial fn lower_field_pats(fps: KFieldPatList, decls: List<KFieldDecl>, ps: PatScope) -> Result<(List<Str>, PatScope), Str> {
+partial fn lower_field_pats(fps: KFieldPatList, decls: List<KFieldDecl>, ps: PatScope) -> Result<(List<FieldPat>, PatScope), Str> {
     let (fields, rest) = field_pat_list_unpack(fps);
     let (parts, ps1) = lower_field_pat_seq(fields, decls, ps, [])?;
     Result::Ok((if rest {
-        List::push(parts, "..")
+        List::push(parts, FieldPat::Rest)
     } else {
         parts
     }, ps1))
 }
 
-partial fn lower_field_pat_seq(fs: List<KFieldPat>, decls: List<KFieldDecl>, ps: PatScope, acc: List<Str>) -> Result<(List<Str>, PatScope), Str> {
+partial fn lower_field_pat_seq(fs: List<KFieldPat>, decls: List<KFieldDecl>, ps: PatScope, acc: List<FieldPat>) -> Result<(List<FieldPat>, PatScope), Str> {
     match fs {
         [] => Result::Ok((acc, ps)),
         [KFieldPat::Shorthand(f), rest @ ..] => {
             let (s, ps1) = lower_pat_in(KPat::Var(f), field_type(decls, f), ps)?;
-            lower_field_pat_seq(rest, decls, ps1, List::push(acc, "(" ++ f ++ " " ++ s ++ ")"))
+            lower_field_pat_seq(rest, decls, ps1, List::push(acc, FieldPat::Field(f, s)))
         },
         [KFieldPat::Field(f, x), rest @ ..] => {
             let (s, ps1) = lower_pat_in(x, field_type(decls, f), ps)?;
-            lower_field_pat_seq(rest, decls, ps1, List::push(acc, "(" ++ f ++ " " ++ s ++ ")"))
+            lower_field_pat_seq(rest, decls, ps1, List::push(acc, FieldPat::Field(f, s)))
         },
     }
 }
 
-fn lower_bit_parts(bfs: List<KBitField>, ps: PatScope, acc: List<Str>) -> Result<(List<Str>, PatScope), Str> {
+fn lower_bit_parts(bfs: List<KBitField>, ps: PatScope, acc: List<BitPart>) -> Result<(List<BitPart>, PatScope), Str> {
     match bfs {
         [] => Result::Ok((acc, ps)),
-        [KBitField::Lit(n, w), rest @ ..] => lower_bit_parts(rest, ps, List::push(acc, "lit " ++ Int::to_str(n) ++ " " ++ Int::to_str(w))),
-        [KBitField::HexLit(h, w), rest @ ..] => lower_bit_parts(rest, ps, List::push(acc, "lit " ++ Int::to_str(hex_integer(h)) ++ " " ++ Int::to_str(w))),
+        [KBitField::Lit(n, w), rest @ ..] => lower_bit_parts(rest, ps, List::push(acc, BitPart::Lit(n, w))),
+        [KBitField::HexLit(h, w), rest @ ..] => lower_bit_parts(rest, ps, List::push(acc, BitPart::Lit(hex_integer(h), w))),
         [KBitField::Var(name, w), rest @ ..] => {
             let (seen, id, ps1) = pat_binder(name, ps);
             if seen {
                 Result::Err("unsupported:repeated-bits-binder")
             } else {
-                lower_bit_parts(rest, ps1, List::push(acc, "take " ++ Int::to_str(id) ++ " " ++ Int::to_str(w)))
+                lower_bit_parts(rest, ps1, List::push(acc, BitPart::Take(VarId::Id(id), w)))
             }
         },
     }
 }
 
-partial fn lower_pattern(p: KPat, ty: Option<KType>, ctx: LowerCtx) -> Result<(Str, LowerCtx), Str> {
+partial fn lower_pattern(p: KPat, ty: Option<KType>, ctx: LowerCtx) -> Result<(CorePat, LowerCtx), Str> {
     let (s, ps) = lower_pat_in(p, known_opt(ty), new PatScope { outer: ctx, binders: Map::empty(), seed: Map::empty() })?;
     let entries = Map::entries(ps.binders);
     let vars = List::fold(entries, ps.outer.vars, |m, kv| Map::insert(m, kv.0, kv.1));
@@ -581,75 +616,75 @@ partial fn lower_pattern(p: KPat, ty: Option<KType>, ctx: LowerCtx) -> Result<(S
     Result::Ok((s, new LowerCtx { ..ps.outer, vars: vars, types: types }))
 }
 
-fn int_builtin(w: Str, op: Str) -> Option<Str> {
+fn int_builtin(w: Str, op: Str) -> Option<BuiltinOp> {
     match op {
-        "wrapping_add" => Option::Some("IntWrappingAdd " ++ w),
-        "wrapping_sub" => Option::Some("IntWrappingSub " ++ w),
-        "wrapping_mul" => Option::Some("IntWrappingMul " ++ w),
-        "checked_add" => Option::Some("IntCheckedAdd " ++ w),
-        "checked_sub" => Option::Some("IntCheckedSub " ++ w),
-        "checked_mul" => Option::Some("IntCheckedMul " ++ w),
-        "checked_div" => Option::Some("IntCheckedDiv " ++ w),
-        "checked_rem" => Option::Some("IntCheckedRem " ++ w),
-        "trunc_div" => Option::Some("IntTruncDiv " ++ w),
-        "trunc_rem" => Option::Some("IntTruncRem " ++ w),
-        "saturating_add" => Option::Some("IntSaturatingAdd " ++ w),
-        "saturating_sub" => Option::Some("IntSaturatingSub " ++ w),
-        "saturating_mul" => Option::Some("IntSaturatingMul " ++ w),
-        "to_str" => Option::Some("IntToStr " ++ w),
-        "clz" => Option::Some("IntClz " ++ w),
-        "ctz" => Option::Some("IntCtz " ++ w),
-        "popcnt" => Option::Some("IntPopcnt " ++ w),
-        "rotl" => Option::Some("IntRotl " ++ w),
-        "rotr" => Option::Some("IntRotr " ++ w),
-        "lt_s" => Option::Some("IntLtS " ++ w),
-        "le_s" => Option::Some("IntLeS " ++ w),
-        "gt_s" => Option::Some("IntGtS " ++ w),
-        "ge_s" => Option::Some("IntGeS " ++ w),
-        "div_s" => Option::Some("IntDivS " ++ w),
-        "rem_s" => Option::Some("IntRemS " ++ w),
-        "checked_div_s" => Option::Some("IntCheckedDivS " ++ w),
-        "checked_rem_s" => Option::Some("IntCheckedRemS " ++ w),
-        "shr_s_masked" => Option::Some("IntShrSMasked " ++ w),
-        "shr_s_sat" => Option::Some("IntShrSSat " ++ w),
-        "sext" => Option::Some("IntSext " ++ w),
-        "to_u8" => Option::Some("IntCast " ++ w ++ " U8"),
-        "to_u16" => Option::Some("IntCast " ++ w ++ " U16"),
-        "to_u32" => Option::Some("IntCast " ++ w ++ " U32"),
-        "to_u64" => Option::Some("IntCast " ++ w ++ " U64"),
-        "to_i64" => Option::Some("IntCast " ++ w ++ " I64"),
-        "to_u256" => Option::Some("IntCast " ++ w ++ " U256"),
-        "to_int" => Option::Some("IntCast " ++ w ++ " Int"),
+        "wrapping_add" => Option::Some(BuiltinOp::IntWrappingAdd(w)),
+        "wrapping_sub" => Option::Some(BuiltinOp::IntWrappingSub(w)),
+        "wrapping_mul" => Option::Some(BuiltinOp::IntWrappingMul(w)),
+        "checked_add" => Option::Some(BuiltinOp::IntCheckedAdd(w)),
+        "checked_sub" => Option::Some(BuiltinOp::IntCheckedSub(w)),
+        "checked_mul" => Option::Some(BuiltinOp::IntCheckedMul(w)),
+        "checked_div" => Option::Some(BuiltinOp::IntCheckedDiv(w)),
+        "checked_rem" => Option::Some(BuiltinOp::IntCheckedRem(w)),
+        "trunc_div" => Option::Some(BuiltinOp::IntTruncDiv(w)),
+        "trunc_rem" => Option::Some(BuiltinOp::IntTruncRem(w)),
+        "saturating_add" => Option::Some(BuiltinOp::IntSaturatingAdd(w)),
+        "saturating_sub" => Option::Some(BuiltinOp::IntSaturatingSub(w)),
+        "saturating_mul" => Option::Some(BuiltinOp::IntSaturatingMul(w)),
+        "to_str" => Option::Some(BuiltinOp::IntToStr(w)),
+        "clz" => Option::Some(BuiltinOp::IntClz(w)),
+        "ctz" => Option::Some(BuiltinOp::IntCtz(w)),
+        "popcnt" => Option::Some(BuiltinOp::IntPopcnt(w)),
+        "rotl" => Option::Some(BuiltinOp::IntRotl(w)),
+        "rotr" => Option::Some(BuiltinOp::IntRotr(w)),
+        "lt_s" => Option::Some(BuiltinOp::IntLtS(w)),
+        "le_s" => Option::Some(BuiltinOp::IntLeS(w)),
+        "gt_s" => Option::Some(BuiltinOp::IntGtS(w)),
+        "ge_s" => Option::Some(BuiltinOp::IntGeS(w)),
+        "div_s" => Option::Some(BuiltinOp::IntDivS(w)),
+        "rem_s" => Option::Some(BuiltinOp::IntRemS(w)),
+        "checked_div_s" => Option::Some(BuiltinOp::IntCheckedDivS(w)),
+        "checked_rem_s" => Option::Some(BuiltinOp::IntCheckedRemS(w)),
+        "shr_s_masked" => Option::Some(BuiltinOp::IntShrSMasked(w)),
+        "shr_s_sat" => Option::Some(BuiltinOp::IntShrSSat(w)),
+        "sext" => Option::Some(BuiltinOp::IntSext(w)),
+        "to_u8" => Option::Some(BuiltinOp::IntCast(w, "U8")),
+        "to_u16" => Option::Some(BuiltinOp::IntCast(w, "U16")),
+        "to_u32" => Option::Some(BuiltinOp::IntCast(w, "U32")),
+        "to_u64" => Option::Some(BuiltinOp::IntCast(w, "U64")),
+        "to_i64" => Option::Some(BuiltinOp::IntCast(w, "I64")),
+        "to_u256" => Option::Some(BuiltinOp::IntCast(w, "U256")),
+        "to_int" => Option::Some(BuiltinOp::IntCast(w, "Int")),
         _ => Option::None,
     }
 }
 
-fn float_builtin(w: Str, op: Str) -> Option<Str> {
+fn float_builtin(w: Str, op: Str) -> Option<BuiltinOp> {
     match op {
-        "from_bits" => Option::Some("FloatFromBits " ++ w),
-        "to_bits" => Option::Some("FloatToBits " ++ w),
-        "is_nan" => Option::Some("FloatIsNaN " ++ w),
-        "is_infinite" => Option::Some("FloatIsInfinite " ++ w),
-        "neg" => Option::Some("FloatNeg " ++ w),
-        "abs" => Option::Some("FloatAbs " ++ w),
-        "sqrt" => Option::Some("FloatSqrt " ++ w),
-        "add" => Option::Some("FloatAdd " ++ w),
-        "sub" => Option::Some("FloatSub " ++ w),
-        "mul" => Option::Some("FloatMul " ++ w),
-        "div" => Option::Some("FloatDiv " ++ w),
-        "rem" => Option::Some("FloatRem " ++ w),
-        "ieee_eq" => Option::Some("FloatIeeeEq " ++ w),
-        "ieee_lt" => Option::Some("FloatIeeeLt " ++ w),
-        "ieee_le" => Option::Some("FloatIeeeLe " ++ w),
-        "ieee_gt" => Option::Some("FloatIeeeGt " ++ w),
-        "ieee_ge" => Option::Some("FloatIeeeGe " ++ w),
+        "from_bits" => Option::Some(BuiltinOp::FloatFromBits(w)),
+        "to_bits" => Option::Some(BuiltinOp::FloatToBits(w)),
+        "is_nan" => Option::Some(BuiltinOp::FloatIsNaN(w)),
+        "is_infinite" => Option::Some(BuiltinOp::FloatIsInfinite(w)),
+        "neg" => Option::Some(BuiltinOp::FloatNeg(w)),
+        "abs" => Option::Some(BuiltinOp::FloatAbs(w)),
+        "sqrt" => Option::Some(BuiltinOp::FloatSqrt(w)),
+        "add" => Option::Some(BuiltinOp::FloatAdd(w)),
+        "sub" => Option::Some(BuiltinOp::FloatSub(w)),
+        "mul" => Option::Some(BuiltinOp::FloatMul(w)),
+        "div" => Option::Some(BuiltinOp::FloatDiv(w)),
+        "rem" => Option::Some(BuiltinOp::FloatRem(w)),
+        "ieee_eq" => Option::Some(BuiltinOp::FloatIeeeEq(w)),
+        "ieee_lt" => Option::Some(BuiltinOp::FloatIeeeLt(w)),
+        "ieee_le" => Option::Some(BuiltinOp::FloatIeeeLe(w)),
+        "ieee_gt" => Option::Some(BuiltinOp::FloatIeeeGt(w)),
+        "ieee_ge" => Option::Some(BuiltinOp::FloatIeeeGe(w)),
         "to_f64" => if w == "F32" {
-            Option::Some("FloatCast F32 F64")
+            Option::Some(BuiltinOp::FloatCast("F32", "F64"))
         } else {
             Option::None
         },
         "to_f32" => if w == "F64" {
-            Option::Some("FloatCast F64 F32")
+            Option::Some(BuiltinOp::FloatCast("F64", "F32"))
         } else {
             Option::None
         },
@@ -657,51 +692,51 @@ fn float_builtin(w: Str, op: Str) -> Option<Str> {
     }
 }
 
-fn qual_builtin(ns: Str, op: Str) -> Option<Str> {
+fn qual_builtin(ns: Str, op: Str) -> Option<BuiltinOp> {
     match (ns, op) {
-        ("Map", "empty") => Option::Some("MapEmpty"),
-        ("Map", "insert") => Option::Some("MapInsert"),
-        ("Map", "get") => Option::Some("MapGet"),
-        ("Map", "get_or") => Option::Some("MapGetOr"),
-        ("Map", "contains") => Option::Some("MapContains"),
-        ("Map", "remove") => Option::Some("MapRemove"),
-        ("Map", "entries") => Option::Some("MapEntries"),
-        ("Set", "empty") => Option::Some("SetEmpty"),
-        ("Set", "insert") => Option::Some("SetInsert"),
-        ("Set", "contains") => Option::Some("SetContains"),
-        ("List", "len") => Option::Some("ListLen"),
-        ("List", "push") => Option::Some("ListPush"),
-        ("List", "get") => Option::Some("ListGet"),
-        ("List", "get_or") => Option::Some("ListGetOr"),
-        ("List", "set") => Option::Some("ListSet"),
-        ("List", "take") => Option::Some("ListTake"),
-        ("List", "drop") => Option::Some("ListDrop"),
-        ("List", "reverse") => Option::Some("ListReverse"),
-        ("List", "concat") => Option::Some("ListConcat"),
-        ("Str", "len") => Option::Some("StrLen"),
-        ("Str", "concat") => Option::Some("StrConcat"),
-        ("Str", "starts_with") => Option::Some("StrStartsWith"),
-        ("Str", "ends_with") => Option::Some("StrEndsWith"),
-        ("Str", "strip_prefix") => Option::Some("StrStripPrefix"),
-        ("Str", "strip_suffix") => Option::Some("StrStripSuffix"),
-        ("Str", "slice") => Option::Some("StrSlice"),
-        ("Str", "byte_at") => Option::Some("StrByteAt"),
-        ("Str", "unescape_lit") => Option::Some("StrUnescapeLit"),
-        ("Bytes", "empty") => Option::Some("BytesEmpty"),
-        ("Bytes", "from_u8") => Option::Some("BytesFromU8"),
-        ("Bytes", "from_list") => Option::Some("BytesFromList"),
-        ("Bytes", "zeros") => Option::Some("BytesZeros"),
-        ("Bytes", "len") => Option::Some("BytesLen"),
-        ("Bytes", "get") => Option::Some("BytesGet"),
-        ("Bytes", "get_or") => Option::Some("BytesGetOr"),
-        ("Bytes", "slice") => Option::Some("BytesSlice"),
-        ("Bytes", "concat") => Option::Some("BytesConcat"),
-        ("Bytes", "to_u256_be") => Option::Some("BytesToU256Be"),
-        ("Bytes", "from_u256_be") => Option::Some("BytesFromU256Be"),
-        ("U256", "to_hex") => Option::Some("U256ToHex"),
-        ("U256", "from_hex") => Option::Some("U256FromHex"),
-        ("U256", "from_int") => Option::Some("IntCast Int U256"),
-        ("U256", "from_u64") => Option::Some("IntCast U64 U256"),
+        ("Map", "empty") => Option::Some(BuiltinOp::MapEmpty),
+        ("Map", "insert") => Option::Some(BuiltinOp::MapInsert),
+        ("Map", "get") => Option::Some(BuiltinOp::MapGet),
+        ("Map", "get_or") => Option::Some(BuiltinOp::MapGetOr),
+        ("Map", "contains") => Option::Some(BuiltinOp::MapContains),
+        ("Map", "remove") => Option::Some(BuiltinOp::MapRemove),
+        ("Map", "entries") => Option::Some(BuiltinOp::MapEntries),
+        ("Set", "empty") => Option::Some(BuiltinOp::SetEmpty),
+        ("Set", "insert") => Option::Some(BuiltinOp::SetInsert),
+        ("Set", "contains") => Option::Some(BuiltinOp::SetContains),
+        ("List", "len") => Option::Some(BuiltinOp::ListLen),
+        ("List", "push") => Option::Some(BuiltinOp::ListPush),
+        ("List", "get") => Option::Some(BuiltinOp::ListGet),
+        ("List", "get_or") => Option::Some(BuiltinOp::ListGetOr),
+        ("List", "set") => Option::Some(BuiltinOp::ListSet),
+        ("List", "take") => Option::Some(BuiltinOp::ListTake),
+        ("List", "drop") => Option::Some(BuiltinOp::ListDrop),
+        ("List", "reverse") => Option::Some(BuiltinOp::ListReverse),
+        ("List", "concat") => Option::Some(BuiltinOp::ListConcat),
+        ("Str", "len") => Option::Some(BuiltinOp::StrLen),
+        ("Str", "concat") => Option::Some(BuiltinOp::StrConcat),
+        ("Str", "starts_with") => Option::Some(BuiltinOp::StrStartsWith),
+        ("Str", "ends_with") => Option::Some(BuiltinOp::StrEndsWith),
+        ("Str", "strip_prefix") => Option::Some(BuiltinOp::StrStripPrefix),
+        ("Str", "strip_suffix") => Option::Some(BuiltinOp::StrStripSuffix),
+        ("Str", "slice") => Option::Some(BuiltinOp::StrSlice),
+        ("Str", "byte_at") => Option::Some(BuiltinOp::StrByteAt),
+        ("Str", "unescape_lit") => Option::Some(BuiltinOp::StrUnescapeLit),
+        ("Bytes", "empty") => Option::Some(BuiltinOp::BytesEmpty),
+        ("Bytes", "from_u8") => Option::Some(BuiltinOp::BytesFromU8),
+        ("Bytes", "from_list") => Option::Some(BuiltinOp::BytesFromList),
+        ("Bytes", "zeros") => Option::Some(BuiltinOp::BytesZeros),
+        ("Bytes", "len") => Option::Some(BuiltinOp::BytesLen),
+        ("Bytes", "get") => Option::Some(BuiltinOp::BytesGet),
+        ("Bytes", "get_or") => Option::Some(BuiltinOp::BytesGetOr),
+        ("Bytes", "slice") => Option::Some(BuiltinOp::BytesSlice),
+        ("Bytes", "concat") => Option::Some(BuiltinOp::BytesConcat),
+        ("Bytes", "to_u256_be") => Option::Some(BuiltinOp::BytesToU256Be),
+        ("Bytes", "from_u256_be") => Option::Some(BuiltinOp::BytesFromU256Be),
+        ("U256", "to_hex") => Option::Some(BuiltinOp::U256ToHex),
+        ("U256", "from_hex") => Option::Some(BuiltinOp::U256FromHex),
+        ("U256", "from_int") => Option::Some(BuiltinOp::IntCast("Int", "U256")),
+        ("U256", "from_u64") => Option::Some(BuiltinOp::IntCast("U64", "U256")),
         _ => match integer_type(ns) {
             Option::Some(_) => int_builtin(ns, op),
             Option::None => match float_type(ns) {
@@ -760,7 +795,7 @@ fn builtin_arg_types(ns: Str, op: Str, args: List<KExpr>, ctx: LowerCtx) -> List
     }
 }
 
-partial fn lower_args(xs: List<KExpr>, tys: List<KType>, ctx: LowerCtx) -> Result<List<Str>, Str> {
+partial fn lower_args(xs: List<KExpr>, tys: List<KType>, ctx: LowerCtx) -> Result<List<CoreExpr>, Str> {
     match xs {
         [] => Result::Ok([]),
         [x, rest @ ..] => {
@@ -771,7 +806,7 @@ partial fn lower_args(xs: List<KExpr>, tys: List<KType>, ctx: LowerCtx) -> Resul
     }
 }
 
-partial fn lower_all(xs: List<KExpr>, ctx: LowerCtx) -> Result<List<Str>, Str> {
+partial fn lower_all(xs: List<KExpr>, ctx: LowerCtx) -> Result<List<CoreExpr>, Str> {
     match xs {
         [] => Result::Ok([]),
         [x, rest @ ..] => {
@@ -782,17 +817,25 @@ partial fn lower_all(xs: List<KExpr>, ctx: LowerCtx) -> Result<List<Str>, Str> {
     }
 }
 
-partial fn lower_wrap(tag: Str, args: List<KExpr>, inner: KType, ctx: LowerCtx) -> Result<Str, Str> {
+fn wrap_node(tag: Str, x: CoreExpr) -> Node {
+    match tag {
+        "some" => Node::Some(x),
+        "ok" => Node::Ok(x),
+        _ => Node::Err(x),
+    }
+}
+
+partial fn lower_wrap(tag: Str, args: List<KExpr>, inner: KType, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match args {
         [x] => {
             let lx = lower_expr(x, expecting(ctx, known(inner)))?;
-            Result::Ok("(" ++ expr_ty(ctx.expected, ctx) ++ " " ++ tag ++ " " ++ lx ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(ctx.expected, ctx), wrap_node(tag, lx)))
         },
         _ => Result::Err("invalid-" ++ tag ++ "-arity"),
     }
 }
 
-partial fn lower_fold(args: List<KExpr>, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_fold(args: List<KExpr>, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match args {
         [xs, z, KExpr::Lambda(ps_l, body)] => match pat_list_vec(ps_l) {
             [KPat::Var(a), KPat::Var(v)] => {
@@ -802,7 +845,7 @@ partial fn lower_fold(args: List<KExpr>, ctx: LowerCtx) -> Result<Str, Str> {
                 let (aid, c1) = bind_fresh(ctx, a, acc_ty);
                 let (vid, c2) = bind_fresh(c1, v, known(type_arg(infer(xs, ctx), 0)));
                 let lb = lower_expr(body, expecting(c2, acc_ty))?;
-                Result::Ok("(" ++ expr_ty(acc_ty, ctx) ++ " fold " ++ lxs ++ " " ++ lz ++ " " ++ Int::to_str(aid) ++ " " ++ Int::to_str(vid) ++ " " ++ lb ++ ")")
+                Result::Ok(CoreExpr::Typed(expr_ty(acc_ty, ctx), Node::Fold(lxs, lz, VarId::Id(aid), VarId::Id(vid), lb)))
             },
             _ => Result::Err("unsupported:fold-lambda-pattern"),
         },
@@ -810,7 +853,7 @@ partial fn lower_fold(args: List<KExpr>, ctx: LowerCtx) -> Result<Str, Str> {
     }
 }
 
-partial fn lower_qual_call(ns: Str, op: Str, args: List<KExpr>, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_qual_call(ns: Str, op: Str, args: List<KExpr>, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     if ns == "Option" && op == "Some" {
         lower_wrap("some", args, type_arg(ctx.expected, 0), ctx)
     } else if ns == "Result" && op == "Ok" {
@@ -821,7 +864,7 @@ partial fn lower_qual_call(ns: Str, op: Str, args: List<KExpr>, ctx: LowerCtx) -
         lower_fold(args, ctx)
     } else if Map::contains(ctx.env.variants, ns) {
         let ls = lower_args(args, variant_tuple_types(ns, op, ctx.env), ctx)?;
-        Result::Ok("(" ++ data_ty(ns, [], ctx) ++ " ctor " ++ ns ++ " " ++ op ++ spaced(ls) ++ ")")
+        Result::Ok(CoreExpr::Typed(data_ty(ns, [], ctx), Node::Ctor(ns, op, ls)))
     } else if Set::contains(ctx.env.hooks, ns) || Map::contains(ctx.env.effect_ops, ns) {
         Result::Err("unsupported:hook-call")
     } else {
@@ -829,19 +872,19 @@ partial fn lower_qual_call(ns: Str, op: Str, args: List<KExpr>, ctx: LowerCtx) -
             Option::Some(bop) => {
                 let ls = lower_args(args, builtin_arg_types(ns, op, args, ctx), ctx)?;
                 let ty = expr_ty(infer_call(ns, op, args, ctx.env, ctx.types, Map::empty()), ctx);
-                Result::Ok("(" ++ ty ++ " builtin " ++ bop ++ spaced(ls) ++ ")")
+                Result::Ok(CoreExpr::Typed(ty, Node::Builtin(bop, ls)))
             },
             Option::None => Result::Err("unsupported:qualcall:" ++ ns ++ "::" ++ op),
         }
     }
 }
 
-partial fn lower_call(name: Str, args: List<KExpr>, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_call(name: Str, args: List<KExpr>, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     if name == "assert" {
         match args {
             [c] => {
                 let lc = lower_expr(c, expecting_ty(ctx, KType::Bool))?;
-                Result::Ok("(Unit assert " ++ lc ++ " _)")
+                Result::Ok(typed("Unit", Node::Assert(lc, MaybeExpr::Absent)))
             },
             _ => Result::Err("invalid-assert-arity"),
         }
@@ -849,36 +892,36 @@ partial fn lower_call(name: Str, args: List<KExpr>, ctx: LowerCtx) -> Result<Str
         Result::Err("non-pure expression")
     } else {
         let ls = lower_args(args, call_arg_types(name, args, ctx.env, ctx.types), ctx)?;
-        Result::Ok("(" ++ expr_ty(Map::get(ctx.env.fns_ret, name), ctx) ++ " call " ++ name ++ spaced(ls) ++ ")")
+        Result::Ok(CoreExpr::Typed(expr_ty(Map::get(ctx.env.fns_ret, name), ctx), Node::Call(name, ls)))
     }
 }
 
-partial fn lower_field_inits(fs: List<KFieldInit>, decls: List<KFieldDecl>, ctx: LowerCtx, base: Str, acc: List<Str>) -> Result<(Str, List<Str>), Str> {
+partial fn lower_field_inits(fs: List<KFieldInit>, decls: List<KFieldDecl>, ctx: LowerCtx, base: MaybeExpr, acc: List<FieldExpr>) -> Result<(MaybeExpr, List<FieldExpr>), Str> {
     match fs {
         [] => Result::Ok((base, acc)),
         [KFieldInit::Spread(x), rest @ ..] => {
             let b = lower_expr(x, expecting(ctx, Option::None))?;
-            lower_field_inits(rest, decls, ctx, b, acc)
+            lower_field_inits(rest, decls, ctx, MaybeExpr::Present(b), acc)
         },
         [KFieldInit::Shorthand(n), rest @ ..] => {
             let v = lower_expr(KExpr::Var(n), expecting(ctx, field_type(decls, n)))?;
-            lower_field_inits(rest, decls, ctx, base, List::push(acc, "(" ++ n ++ " " ++ v ++ ")"))
+            lower_field_inits(rest, decls, ctx, base, List::push(acc, FieldExpr::Field(n, v)))
         },
         [KFieldInit::Init(n, x), rest @ ..] => {
             let v = lower_expr(x, expecting(ctx, field_type(decls, n)))?;
-            lower_field_inits(rest, decls, ctx, base, List::push(acc, "(" ++ n ++ " " ++ v ++ ")"))
+            lower_field_inits(rest, decls, ctx, base, List::push(acc, FieldExpr::Field(n, v)))
         },
     }
 }
 
-partial fn lower_tuple_expr(xs: List<KExpr>, tys: List<KType>, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_tuple_expr(xs: List<KExpr>, tys: List<KType>, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match xs {
-        [] => Result::Ok("(Unit unit)"),
+        [] => Result::Ok(typed("Unit", Node::Unit)),
         [x] => lower_expr(x, expecting(ctx, head_ty(tys))),
         [x, rest @ ..] => {
             let a = lower_expr(x, expecting(ctx, head_ty(tys)))?;
             let b = lower_tuple_expr(rest, tail_tys(tys), ctx)?;
-            Result::Ok("(Unknown pair " ++ a ++ " " ++ b ++ ")")
+            Result::Ok(typed("Unknown", Node::Pair(a, b)))
         },
     }
 }
@@ -890,24 +933,24 @@ fn has_spread(items: List<KListElem>) -> Bool {
     })
 }
 
-partial fn lower_list_spread(items: List<KListElem>, whole: LowerCtx, elem: LowerCtx) -> Result<Str, Str> {
+partial fn lower_list_spread(items: List<KListElem>, whole: LowerCtx, elem: LowerCtx) -> Result<CoreExpr, Str> {
     match items {
-        [] => Result::Ok("(" ++ expr_ty(whole.expected, whole) ++ " list)"),
+        [] => Result::Ok(CoreExpr::Typed(expr_ty(whole.expected, whole), Node::List([]))),
         [KListElem::Spread(x)] => lower_expr(x, whole),
         [KListElem::Spread(x), rest @ ..] => {
             let lx = lower_expr(x, whole)?;
             let lr = lower_list_spread(rest, whole, elem)?;
-            Result::Ok("(" ++ expr_ty(whole.expected, whole) ++ " binary Concat Concat " ++ lx ++ " " ++ lr ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(whole.expected, whole), Node::Binary("Concat", "Concat", lx, lr)))
         },
         [KListElem::Expr(x), rest @ ..] => {
             let lx = lower_expr(x, elem)?;
             let lr = lower_list_spread(rest, whole, elem)?;
-            Result::Ok("(" ++ expr_ty(whole.expected, whole) ++ " cons " ++ lx ++ " " ++ lr ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(whole.expected, whole), Node::Cons(lx, lr)))
         },
     }
 }
 
-partial fn lower_list(e: KExpr, items: List<KListElem>, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_list(e: KExpr, items: List<KListElem>, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let whole = expecting(ctx, expected_or_inferred(e, ctx));
     let elem = expecting(ctx, known(type_arg(whole.expected, 0)));
     if has_spread(items) {
@@ -916,26 +959,30 @@ partial fn lower_list(e: KExpr, items: List<KListElem>, ctx: LowerCtx) -> Result
         let ls = lower_all(List::map(items, |el| match el {
             KListElem::Expr(x) | KListElem::Spread(x) => x,
         }), elem)?;
-        Result::Ok("(" ++ expr_ty(whole.expected, whole) ++ " list" ++ spaced(ls) ++ ")")
+        Result::Ok(CoreExpr::Typed(expr_ty(whole.expected, whole), Node::List(ls)))
     }
 }
 
-partial fn ones(k: Int, s: Str) -> Str {
+fn field_node(name: Str, x: CoreExpr) -> CoreExpr {
+    typed("Unknown", Node::Field("\"" ++ name ++ "\"", x))
+}
+
+partial fn ones(k: Int, x: CoreExpr) -> CoreExpr {
     if k <= 0 {
-        s
+        x
     } else {
-        ones(k - 1, "(Unknown field \"1\" " ++ s ++ ")")
+        ones(k - 1, field_node("1", x))
     }
 }
 
-partial fn lower_index(base: KExpr, idx: Int, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_index(base: KExpr, idx: Int, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let lb = lower_expr(base, expecting(ctx, Option::None))?;
     let arity = match infer(base, ctx) {
         Option::Some(KType::Tuple(_, rest)) => 1 + U64::to_int(List::len(type_list_vec(rest))),
         _ => 0,
     };
     if idx == 0 {
-        Result::Ok("(Unknown field \"0\" " ++ lb ++ ")")
+        Result::Ok(field_node("0", lb))
     } else if arity == 0 {
         Result::Err("untyped-tuple-index")
     } else if idx >= arity {
@@ -943,11 +990,11 @@ partial fn lower_index(base: KExpr, idx: Int, ctx: LowerCtx) -> Result<Str, Str>
     } else if idx == arity - 1 {
         Result::Ok(ones(idx, lb))
     } else {
-        Result::Ok("(Unknown field \"0\" " ++ ones(idx, lb) ++ ")")
+        Result::Ok(field_node("0", ones(idx, lb)))
     }
 }
 
-partial fn lower_try(inner: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_try(inner: KExpr, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let it = infer(inner, ctx);
     let kind = match it {
         Option::Some(KType::Generic("Option", _)) => "Option",
@@ -958,17 +1005,17 @@ partial fn lower_try(inner: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
         Result::Err("untyped-try-operand")
     } else {
         let li = lower_expr(inner, expecting(ctx, it))?;
-        Result::Ok("(" ++ expr_ty(known(type_arg(it, 0)), ctx) ++ " try " ++ kind ++ " " ++ li ++ ")")
+        Result::Ok(CoreExpr::Typed(expr_ty(known(type_arg(it, 0)), ctx), Node::Try(kind, li)))
     }
 }
 
-partial fn lower_arith(op: Str, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_arith(op: Str, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match operand_ty(a, b, ctx.expected, ctx) {
         Option::Some(w) => match width_name(w) {
             Option::Some(mode) => {
                 let la = lower_expr(a, expecting_ty(ctx, w))?;
                 let lb = lower_expr(b, expecting_ty(ctx, w))?;
-                Result::Ok("(" ++ mode ++ " binary " ++ op ++ " " ++ mode ++ " " ++ la ++ " " ++ lb ++ ")")
+                Result::Ok(typed(mode, Node::Binary(op, mode, la, lb)))
             },
             Option::None => Result::Err("untyped-binary-operand"),
         },
@@ -976,73 +1023,69 @@ partial fn lower_arith(op: Str, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<Str
     }
 }
 
-partial fn lower_compare(op: Str, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_compare(op: Str, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let w = operand_ty(a, b, Option::None, ctx);
     let la = lower_expr(a, expecting(ctx, w))?;
     let lb = lower_expr(b, expecting(ctx, w))?;
-    Result::Ok("(Bool binary " ++ op ++ " Comparison " ++ la ++ " " ++ lb ++ ")")
+    Result::Ok(typed("Bool", Node::Binary(op, "Comparison", la, lb)))
 }
 
-partial fn lower_logical(op: Str, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_logical(op: Str, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let la = lower_expr(a, expecting_ty(ctx, KType::Bool))?;
     let lb = lower_expr(b, expecting_ty(ctx, KType::Bool))?;
-    Result::Ok("(Bool binary " ++ op ++ " Logical " ++ la ++ " " ++ lb ++ ")")
+    Result::Ok(typed("Bool", Node::Binary(op, "Logical", la, lb)))
 }
 
-partial fn lower_concat(e: KExpr, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_concat(e: KExpr, a: KExpr, b: KExpr, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let c = expecting(ctx, expected_or_inferred(e, ctx));
     let la = lower_expr(a, c)?;
     let lb = lower_expr(b, c)?;
-    Result::Ok("(" ++ expr_ty(c.expected, c) ++ " binary Concat Concat " ++ la ++ " " ++ lb ++ ")")
+    Result::Ok(CoreExpr::Typed(expr_ty(c.expected, c), Node::Binary("Concat", "Concat", la, lb)))
 }
 
-partial fn lower_quant(universal: Bool, v: Str, xs: Str, body: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_quant(universal: Bool, v: Str, xs: Str, body: KExpr, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match Map::get(ctx.vars, xs) {
         Option::Some(lid) => {
             let (vid, c1) = bind_fresh(ctx, v, known(type_arg(Map::get(ctx.types, xs), 0)));
             let lb = lower_expr(body, expecting_ty(c1, KType::Bool))?;
-            Result::Ok("(Bool quant " ++ (if universal {
-                "true"
-            } else {
-                "false"
-            }) ++ " " ++ Int::to_str(vid) ++ " " ++ Int::to_str(lid) ++ " " ++ lb ++ ")")
+            Result::Ok(typed("Bool", Node::Quant(bool_name(universal), VarId::Id(vid), VarId::Id(lid), lb)))
         },
         Option::None => Result::Err("unsupported:quantifier-domain:" ++ xs),
     }
 }
 
-partial fn lower_let_head(p: KPat, ann: Option<KType>, rhs: KExpr, ctx: LowerCtx) -> Result<(Str, Str, Str, LowerCtx), Str> {
+partial fn lower_let_head(p: KPat, ann: Option<KType>, rhs: KExpr, ctx: LowerCtx) -> Result<(CorePat, CoreTy, CoreExpr, LowerCtx), Str> {
     let rhs_ty = match ann {
         Option::Some(t) => Option::Some(t),
         Option::None => infer(rhs, ctx),
     };
     let lrhs = lower_expr(rhs, expecting(ctx, rhs_ty))?;
-    let ty_s = match ann {
+    let let_ty = match ann {
         Option::Some(t) => sig_ty(t),
-        Option::None => "Unknown",
+        Option::None => CoreTy::Atom("Unknown"),
     };
     let (lp, c1) = lower_pattern(p, rhs_ty, ctx)?;
-    Result::Ok((lp, ty_s, lrhs, c1))
+    Result::Ok((lp, let_ty, lrhs, c1))
 }
 
-partial fn lower_block(b: KBlock, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_block(b: KBlock, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match b {
-        KBlock::Empty => Result::Ok("(Unit unit)"),
+        KBlock::Empty => Result::Ok(typed("Unit", Node::Unit)),
         KBlock::Tail(e) => lower_expr(e, ctx),
         KBlock::ExprSeq(e, rest) | KBlock::StmtSeq(KStmt::Expr(e), rest) | KBlock::StmtSeq(KStmt::Discard(e), rest) => {
             let le = lower_expr(e, expecting(ctx, Option::None))?;
             let lr = lower_block(rest, ctx)?;
-            Result::Ok("(" ++ expr_ty(ctx.expected, ctx) ++ " let (wild) Unknown " ++ le ++ " " ++ lr ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(ctx.expected, ctx), Node::Let(CorePat::Wild, CoreTy::Atom("Unknown"), le, lr)))
         },
         KBlock::StmtSeq(KStmt::Let(p, ann, rhs), rest) => {
-            let (lp, ty_s, lrhs, c1) = lower_let_head(p, ann, rhs, ctx)?;
+            let (lp, let_ty, lrhs, c1) = lower_let_head(p, ann, rhs, ctx)?;
             let lr = lower_block(rest, c1)?;
-            Result::Ok("(" ++ expr_ty(ctx.expected, ctx) ++ " let " ++ lp ++ " " ++ ty_s ++ " " ++ lrhs ++ " " ++ lr ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(ctx.expected, ctx), Node::Let(lp, let_ty, lrhs, lr)))
         },
         KBlock::StmtSeq(KStmt::Requires(c), rest) => {
             let lc = lower_expr(c, expecting_ty(ctx, KType::Bool))?;
             let lr = lower_block(rest, ctx)?;
-            Result::Ok("(" ++ expr_ty(ctx.expected, ctx) ++ " assert " ++ lc ++ " " ++ lr ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(ctx.expected, ctx), Node::Assert(lc, MaybeExpr::Present(lr))))
         },
         KBlock::StmtSeq(KStmt::Emit(_), _) => Result::Err("unsupported:emit"),
     }
@@ -1063,23 +1106,23 @@ fn split_unguarded(arms: List<KMatchArm>, acc: List<KMatchArm>) -> (List<KMatchA
     }
 }
 
-partial fn lower_arms(arms: List<KMatchArm>, sty: Option<KType>, ctx: LowerCtx) -> Result<List<Str>, Str> {
+partial fn lower_arms(arms: List<KMatchArm>, sty: Option<KType>, ctx: LowerCtx) -> Result<List<Arm>, Str> {
     match arms {
         [] => Result::Ok([]),
         [KMatchArm::Arm(p, _, body), rest @ ..] => {
             let (lp, c1) = lower_pattern(p, sty, ctx)?;
             let lb = lower_expr(body, c1)?;
             let tail = lower_arms(rest, sty, ctx)?;
-            Result::Ok([lp ++ " " ++ lb] ++ tail)
+            Result::Ok([Arm::Case(lp, lb)] ++ tail)
         },
     }
 }
 
-partial fn lower_guarded(arms: List<KMatchArm>, sref: Str, sty: Option<KType>, t: Str, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_guarded(arms: List<KMatchArm>, sref: CoreExpr, sty: Option<KType>, t: CoreTy, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let (plain, rest) = split_unguarded(arms, []);
     let la = lower_arms(plain, sty, ctx)?;
     match rest {
-        [] => Result::Ok("(" ++ t ++ " match " ++ sref ++ spaced(la) ++ ")"),
+        [] => Result::Ok(CoreExpr::Typed(t, Node::Match(sref, la))),
         [KMatchArm::Arm(p, guard, body), more @ ..] => {
             let fall = lower_guarded(more, sref, sty, t, ctx)?;
             let (lp, c1) = lower_pattern(p, sty, ctx)?;
@@ -1087,46 +1130,47 @@ partial fn lower_guarded(arms: List<KMatchArm>, sref: Str, sty: Option<KType>, t
                 Option::Some(g) => lower_where(g, body, fall, t, c1)?,
                 Option::None => lower_expr(body, c1)?,
             };
-            Result::Ok("(" ++ t ++ " match " ++ sref ++ spaced(la ++ [lp ++ " " ++ lb, "(wild) " ++ fall]) ++ ")")
+            Result::Ok(CoreExpr::Typed(t, Node::Match(sref, la ++ [Arm::Case(lp, lb), Arm::Case(CorePat::Wild, fall)])))
         },
     }
 }
 
-partial fn lower_where(b: KBlock, body: KExpr, fall: Str, t: Str, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_where(b: KBlock, body: KExpr, fall: CoreExpr, t: CoreTy, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match b {
         KBlock::Empty => lower_expr(body, ctx),
         KBlock::Tail(e) => {
             let le = lower_expr(e, expecting(ctx, Option::None))?;
             let lb = lower_expr(body, ctx)?;
-            Result::Ok("(" ++ t ++ " let (wild) Unknown " ++ le ++ " " ++ lb ++ ")")
+            Result::Ok(CoreExpr::Typed(t, Node::Let(CorePat::Wild, CoreTy::Atom("Unknown"), le, lb)))
         },
         KBlock::ExprSeq(e, rest) | KBlock::StmtSeq(KStmt::Expr(e), rest) | KBlock::StmtSeq(KStmt::Discard(e), rest) => {
             let le = lower_expr(e, expecting(ctx, Option::None))?;
             let lr = lower_where(rest, body, fall, t, ctx)?;
-            Result::Ok("(" ++ t ++ " let (wild) Unknown " ++ le ++ " " ++ lr ++ ")")
+            Result::Ok(CoreExpr::Typed(t, Node::Let(CorePat::Wild, CoreTy::Atom("Unknown"), le, lr)))
         },
         KBlock::StmtSeq(KStmt::Requires(c), rest) => {
             let lc = lower_expr(c, expecting_ty(ctx, KType::Bool))?;
             let lr = lower_where(rest, body, fall, t, ctx)?;
-            Result::Ok("(" ++ t ++ " if " ++ lc ++ " " ++ lr ++ " " ++ fall ++ ")")
+            Result::Ok(CoreExpr::Typed(t, Node::If(lc, lr, fall)))
         },
         KBlock::StmtSeq(KStmt::Let(p, Option::None, rhs), rest) => {
             let (lp, _, lrhs, c1) = lower_let_head(p, Option::None, rhs, ctx)?;
             let lr = lower_where(rest, body, fall, t, c1)?;
-            Result::Ok("(" ++ t ++ " match " ++ lrhs ++ " " ++ lp ++ " " ++ lr ++ " (wild) " ++ fall ++ ")")
+            Result::Ok(CoreExpr::Typed(t, Node::Match(lrhs, [Arm::Case(lp, lr), Arm::Case(CorePat::Wild, fall)])))
         },
         KBlock::StmtSeq(KStmt::Let(p, ann, rhs), rest) => {
             let sid = ctx.next_id;
-            let (lp, ty_s, lrhs, c1) = lower_let_head(p, ann, rhs, new LowerCtx { ..ctx, next_id: sid + 1 })?;
+            let (lp, let_ty, lrhs, c1) = lower_let_head(p, ann, rhs, new LowerCtx { ..ctx, next_id: sid + 1 })?;
             let lr = lower_where(rest, body, fall, t, c1)?;
-            let sref = "(" ++ expr_ty(ann, ctx) ++ " var " ++ Int::to_str(sid) ++ ")";
-            Result::Ok("(" ++ t ++ " let (bind " ++ Int::to_str(sid) ++ ") " ++ ty_s ++ " " ++ lrhs ++ " (" ++ t ++ " match " ++ sref ++ " " ++ lp ++ " " ++ lr ++ " (wild) " ++ fall ++ "))")
+            let sref = CoreExpr::Typed(expr_ty(ann, ctx), Node::Var(VarId::Id(sid)));
+            let body_x = CoreExpr::Typed(t, Node::Match(sref, [Arm::Case(lp, lr), Arm::Case(CorePat::Wild, fall)]));
+            Result::Ok(CoreExpr::Typed(t, Node::Let(CorePat::Bind(VarId::Id(sid)), let_ty, lrhs, body_x)))
         },
         KBlock::StmtSeq(KStmt::Emit(_), _) => Result::Err("unsupported:emit"),
     }
 }
 
-partial fn lower_match(e: KExpr, scrut: KExpr, arms: List<KMatchArm>, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_match(e: KExpr, scrut: KExpr, arms: List<KMatchArm>, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let c = expecting(ctx, expected_or_inferred(e, ctx));
     let sty = infer(scrut, c);
     let ls = lower_expr(scrut, expecting(c, sty))?;
@@ -1134,76 +1178,75 @@ partial fn lower_match(e: KExpr, scrut: KExpr, arms: List<KMatchArm>, ctx: Lower
     if has_guard(arms) {
         let sid = c.next_id;
         let c1 = new LowerCtx { ..c, next_id: sid + 1 };
-        let sref = "(" ++ expr_ty(sty, c) ++ " var " ++ Int::to_str(sid) ++ ")";
+        let sref = CoreExpr::Typed(expr_ty(sty, c), Node::Var(VarId::Id(sid)));
         let body = lower_guarded(arms, sref, sty, t, c1)?;
-        Result::Ok("(" ++ t ++ " let (bind " ++ Int::to_str(sid) ++ ") Unknown " ++ ls ++ " " ++ body ++ ")")
+        Result::Ok(CoreExpr::Typed(t, Node::Let(CorePat::Bind(VarId::Id(sid)), CoreTy::Atom("Unknown"), ls, body)))
     } else {
         let la = lower_arms(arms, sty, c)?;
-        Result::Ok("(" ++ t ++ " match " ++ ls ++ spaced(la) ++ ")")
+        Result::Ok(CoreExpr::Typed(t, Node::Match(ls, la)))
     }
 }
 
-partial fn lower_if(e: KExpr, cond: KExpr, then_b: KBlock, else_opt: Option<KExpr>, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_if(e: KExpr, cond: KExpr, then_b: KBlock, else_opt: Option<KExpr>, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     let c = expecting(ctx, expected_or_inferred(e, ctx));
     let lc = lower_expr(cond, expecting_ty(c, KType::Bool))?;
     let lt = lower_block(then_b, c)?;
     let le = match else_opt {
         Option::Some(x) => lower_expr(x, c)?,
-        Option::None => "(Unit unit)",
+        Option::None => typed("Unit", Node::Unit),
     };
-    Result::Ok("(" ++ expr_ty(c.expected, c) ++ " if " ++ lc ++ " " ++ lt ++ " " ++ le ++ ")")
+    Result::Ok(CoreExpr::Typed(expr_ty(c.expected, c), Node::If(lc, lt, le)))
 }
 
-fn lower_var(name: Str, ctx: LowerCtx) -> Result<Str, Str> {
+fn lower_var(name: Str, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match Map::get(ctx.vars, name) {
-        Option::Some(id) => Result::Ok("(" ++ expr_ty(Map::get(ctx.types, name), ctx) ++ " var " ++ Int::to_str(id) ++ ")"),
+        Option::Some(id) => Result::Ok(CoreExpr::Typed(expr_ty(Map::get(ctx.types, name), ctx), Node::Var(VarId::Id(id)))),
         Option::None => if Set::contains(ctx.consts, name) {
-            Result::Ok("(" ++ expr_ty(Map::get(ctx.types, name), ctx) ++ " const " ++ name ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(Map::get(ctx.types, name), ctx), Node::Const(name)))
         } else {
             Result::Err("unbound-var:" ++ name)
         },
     }
 }
 
-partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
+partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<CoreExpr, Str> {
     match e {
-        KExpr::Unconstrained(t) => Result::Ok("(" ++ expr_ty(Option::Some(t), ctx) ++ " unconstrained)"),
-        KExpr::Unit => Result::Ok("(Unit unit)"),
+        KExpr::Unconstrained(t) => Result::Ok(CoreExpr::Typed(expr_ty(Option::Some(t), ctx), Node::Unconstrained)),
+        KExpr::Unit => Result::Ok(typed("Unit", Node::Unit)),
         KExpr::IntLit(n) => Result::Ok(num_node(literal_ty(ctx.expected), n)),
         KExpr::FixedLit(t, n) => Result::Ok(num_node(t, n)),
         KExpr::HexLit(h) => Result::Ok(num_node(literal_ty(ctx.expected), hex_integer(h))),
         KExpr::FloatLit(s) => Result::Ok(float_node(s, ctx.expected)),
-        KExpr::BoolTrue => Result::Ok("(Bool true)"),
-        KExpr::BoolFalse => Result::Ok("(Bool false)"),
-        KExpr::StrLit(s) => Result::Ok("(Str str " ++ s ++ ")"),
+        KExpr::BoolTrue => Result::Ok(typed("Bool", Node::True)),
+        KExpr::BoolFalse => Result::Ok(typed("Bool", Node::False)),
+        KExpr::StrLit(s) => Result::Ok(typed("Str", Node::Text(s))),
         KExpr::Var(name) => lower_var(name, ctx),
         KExpr::Block(b) => lower_block(b, ctx),
         KExpr::Tuple(first, rest) => lower_tuple_expr([first] ++ rest, tuple_parts(expected_or_inferred(e, ctx)), ctx),
         KExpr::List(elems) => lower_list(e, elems, ctx),
         KExpr::StructLit(sn, fs) => {
-            let (base, fields) = lower_field_inits(fs, Map::get_or(ctx.env.struct_fields, sn, []), ctx, "_", [])?;
-            Result::Ok("(" ++ data_ty(sn, [], ctx) ++ " record " ++ sn ++ " " ++ base ++ spaced(fields) ++ ")")
+            let (base, fields) = lower_field_inits(fs, Map::get_or(ctx.env.struct_fields, sn, []), ctx, MaybeExpr::Absent, [])?;
+            Result::Ok(CoreExpr::Typed(data_ty(sn, [], ctx), Node::Record(sn, base, fields)))
         },
         KExpr::Call(name, args) => lower_call(name, args, ctx),
         KExpr::QualPath(en, vn) => if en == "Option" && vn == "None" {
-            Result::Ok("(" ++ expr_ty(ctx.expected, ctx) ++ " none)")
+            Result::Ok(CoreExpr::Typed(expr_ty(ctx.expected, ctx), Node::None))
         } else if Map::contains(ctx.env.variants, en) {
-            Result::Ok("(" ++ data_ty(en, [], ctx) ++ " ctor " ++ en ++ " " ++ vn ++ ")")
+            Result::Ok(CoreExpr::Typed(data_ty(en, [], ctx), Node::Ctor(en, vn, [])))
         } else {
             Result::Err("unsupported:qualpath:" ++ en ++ "::" ++ vn)
         },
         KExpr::QualCall(ns, op, args) => lower_qual_call(ns, op, args, ctx),
         KExpr::QualStruct(en, vn, fs) => {
-            let (base, fields) = lower_field_inits(fs, variant_field_decls(en, vn, ctx.env), ctx, "_", [])?;
-            if base != "_" {
-                Result::Err("unsupported:variant-spread")
-            } else {
-                Result::Ok("(" ++ data_ty(en, [], ctx) ++ " variant " ++ en ++ " " ++ vn ++ spaced(fields) ++ ")")
+            let (base, fields) = lower_field_inits(fs, variant_field_decls(en, vn, ctx.env), ctx, MaybeExpr::Absent, [])?;
+            match base {
+                MaybeExpr::Present(_) => Result::Err("unsupported:variant-spread"),
+                MaybeExpr::Absent => Result::Ok(CoreExpr::Typed(data_ty(en, [], ctx), Node::Variant(en, vn, fields))),
             }
         },
         KExpr::Field(base, f) => {
             let lb = lower_expr(base, expecting(ctx, Option::None))?;
-            Result::Ok("(Unknown field \"" ++ f ++ "\" " ++ lb ++ ")")
+            Result::Ok(field_node(f, lb))
         },
         KExpr::Index(base, idx) => lower_index(base, idx, ctx),
         KExpr::Try(inner) => lower_try(inner, ctx),
@@ -1211,16 +1254,16 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
             let sty = infer(base, ctx);
             let lb = lower_expr(base, expecting(ctx, sty))?;
             let (lp, _) = lower_pattern(pat, sty, ctx)?;
-            Result::Ok("(Bool is " ++ lb ++ " " ++ lp ++ ")")
+            Result::Ok(typed("Bool", Node::Is(lb, lp)))
         },
         KExpr::Neg(KExpr::IntLit(n)) => Result::Ok(num_node(literal_ty(ctx.expected), 0 - n)),
         KExpr::Neg(x) => {
             let lx = lower_expr(x, ctx)?;
-            Result::Ok("(" ++ expr_ty(expected_or_inferred(e, ctx), ctx) ++ " unary Neg " ++ lx ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(expected_or_inferred(e, ctx), ctx), Node::Unary("Neg", lx)))
         },
         KExpr::Not(x) => {
             let lx = lower_expr(x, expecting_ty(ctx, KType::Bool))?;
-            Result::Ok("(Bool unary Not " ++ lx ++ ")")
+            Result::Ok(typed("Bool", Node::Unary("Not", lx)))
         },
         KExpr::Add(a, b) => lower_arith("Add", a, b, ctx),
         KExpr::Sub(a, b) => lower_arith("Sub", a, b, ctx),
@@ -1250,9 +1293,9 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
         KExpr::If(KCondExpr::Wrap(cond), then_b, else_opt) => lower_if(e, cond, then_b, else_opt, ctx),
         KExpr::Match(KCondExpr::Wrap(scrut), arms) => lower_match(e, scrut, arms, ctx),
         KExpr::Let(p, ann, rhs, body) => {
-            let (lp, ty_s, lrhs, c1) = lower_let_head(p, ann, rhs, ctx)?;
+            let (lp, let_ty, lrhs, c1) = lower_let_head(p, ann, rhs, ctx)?;
             let lb = lower_expr(body, c1)?;
-            Result::Ok("(" ++ expr_ty(ctx.expected, ctx) ++ " let " ++ lp ++ " " ++ ty_s ++ " " ++ lrhs ++ " " ++ lb ++ ")")
+            Result::Ok(CoreExpr::Typed(expr_ty(ctx.expected, ctx), Node::Let(lp, let_ty, lrhs, lb)))
         },
         KExpr::Forall(v, xs, body) => lower_quant(true, v, xs, body, ctx),
         KExpr::Exists(v, xs, body) => lower_quant(false, v, xs, body, ctx),
@@ -1262,19 +1305,19 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
     }
 }
 
-fn lower_type_params(opt: KOptTypeParams) -> Str {
+fn lower_type_params(opt: KOptTypeParams) -> List<ParamName> {
     match opt {
-        KOptTypeParams::None => "[]",
-        KOptTypeParams::Some(ids) => "[" ++ join_space(id_list_vec(ids)) ++ "]",
+        KOptTypeParams::None => [],
+        KOptTypeParams::Some(ids) => List::map(id_list_vec(ids), |n| ParamName::Name(n)),
     }
 }
 
-partial fn lower_fn_params(ps: List<KParam>, ctx: LowerCtx, acc: List<Str>) -> (List<Str>, LowerCtx) {
+partial fn lower_fn_params(ps: List<KParam>, ctx: LowerCtx, acc: List<Param>) -> (List<Param>, LowerCtx) {
     match ps {
         [] => (acc, ctx),
         [KParam::Param(n, ty), rest @ ..] => {
             let (id, c1) = bind_fresh(ctx, n, Option::Some(ty));
-            lower_fn_params(rest, c1, List::push(acc, "(" ++ Int::to_str(id) ++ " " ++ sig_ty(ty) ++ ")"))
+            lower_fn_params(rest, c1, List::push(acc, Param::Arg(VarId::Id(id), sig_ty(ty))))
         },
     }
 }
@@ -1287,7 +1330,7 @@ fn find_decreases(attrs: List<KAttr>) -> Option<KExpr> {
     }
 }
 
-partial fn lower_fn_decl(f: KFnDecl, base: LowerCtx) -> Result<Str, Str> {
+partial fn lower_fn_decl(f: KFnDecl, base: LowerCtx) -> Result<CoreFn, Str> {
     match f {
         KFnDecl::Fn(a, n, t, p, r, q, b) | KFnDecl::TransparentFn(a, n, t, p, r, q, b) => lower_fn_parts(false, a, n, t, p, r, q, b, base),
         KFnDecl::PartialFn(a, n, t, p, r, q, b) | KFnDecl::TransparentPartialFn(a, n, t, p, r, q, b) => lower_fn_parts(true, a, n, t, p, r, q, b, base),
@@ -1304,55 +1347,51 @@ partial fn lower_fn_parts(
     req_opt: Option<KExpr>,
     body: KBlock,
     base: LowerCtx,
-) -> Result<Str, Str> {
-    let (p_strs, c1) = lower_fn_params(ps, base, []);
-    let req_s = match req_opt {
-        Option::None => "_",
-        Option::Some(re) => lower_expr(re, expecting_ty(c1, KType::Bool))?,
+) -> Result<CoreFn, Str> {
+    let (params, c1) = lower_fn_params(ps, base, []);
+    let req = match req_opt {
+        Option::None => MaybeExpr::Absent,
+        Option::Some(re) => MaybeExpr::Present(lower_expr(re, expecting_ty(c1, KType::Bool))?),
     };
-    let dec_s = match find_decreases(attrs) {
-        Option::None => "_",
-        Option::Some(de) => lower_expr(de, expecting(c1, Option::None))?,
+    let dec = match find_decreases(attrs) {
+        Option::None => MaybeExpr::Absent,
+        Option::Some(de) => MaybeExpr::Present(lower_expr(de, expecting(c1, Option::None))?),
     };
-    let body_s = lower_block(body, expecting_ty(c1, ret_ty))?;
-    Result::Ok("fn " ++ name ++ " " ++ (if is_partial {
-        "true"
-    } else {
-        "false"
-    }) ++ " " ++ lower_type_params(tps) ++ " [" ++ join_space(p_strs) ++ "] " ++ sig_ty(ret_ty) ++ " " ++ req_s ++ " " ++ dec_s ++ " " ++ body_s)
+    let body_x = lower_block(body, expecting_ty(c1, ret_ty))?;
+    Result::Ok(CoreFn::Fn(name, bool_name(is_partial), lower_type_params(tps), params, sig_ty(ret_ty), req, dec, body_x))
 }
 
-partial fn field_decl_sigs(fs: List<KFieldDecl>) -> List<Str> {
+partial fn field_decl_sigs(fs: List<KFieldDecl>) -> List<FieldTy> {
     List::map(fs, |fd| {
         let KFieldDecl::Field(fnm, fty) = fd;
-        "(" ++ fnm ++ " " ++ sig_ty(fty) ++ ")"
+        FieldTy::Field(fnm, sig_ty(fty))
     })
 }
 
-partial fn variant_sig(vd: KVariantDecl) -> Str {
+partial fn variant_sig(vd: KVariantDecl) -> Variant {
     match vd {
-        KVariantDecl::Unit(vn) | KVariantDecl::TermUnit(vn) => "(" ++ vn ++ " unit)",
-        KVariantDecl::Tuple(vn, ts) | KVariantDecl::TermTuple(vn, ts) => "(" ++ vn ++ " tuple" ++ spaced(List::map(type_list_vec(ts), |t| sig_ty(t))) ++ ")",
-        KVariantDecl::Struct(vn, fs) | KVariantDecl::TermStruct(vn, fs) => "(" ++ vn ++ " record" ++ spaced(field_decl_sigs(fs)) ++ ")",
+        KVariantDecl::Unit(vn) | KVariantDecl::TermUnit(vn) => Variant::Unit(vn),
+        KVariantDecl::Tuple(vn, ts) | KVariantDecl::TermTuple(vn, ts) => Variant::Tuple(vn, List::map(type_list_vec(ts), |t| sig_ty(t))),
+        KVariantDecl::Struct(vn, fs) | KVariantDecl::TermStruct(vn, fs) => Variant::Record(vn, field_decl_sigs(fs)),
     }
 }
 
-partial fn lower_items(items: List<KTopItem>, base: LowerCtx, datas: List<Str>, c_decls: List<Str>, f_decls: List<Str>) -> Result<(List<Str>, List<Str>, List<Str>), Str> {
+partial fn lower_items(items: List<KTopItem>, base: LowerCtx, datas: List<DataDecl>, c_decls: List<CoreConst>, f_decls: List<CoreFn>) -> Result<(List<DataDecl>, List<CoreConst>, List<CoreFn>), Str> {
     match items {
         [] => Result::Ok((datas, c_decls, f_decls)),
         [raw, rest @ ..] => match unwrap_pub(raw) {
             KTopItem::Import(_, _) | KTopItem::TokensGroup(_, _) => lower_items(rest, base, datas, c_decls, f_decls),
             KTopItem::Struct(n, tps, fs) | KTopItem::LinearStruct(n, tps, fs) | KTopItem::AffineStruct(n, tps, fs) => {
-                let decl = "struct " ++ n ++ " " ++ lower_type_params(tps) ++ " [" ++ join_space(field_decl_sigs(fs)) ++ "]";
+                let decl = DataDecl::Struct(n, lower_type_params(tps), field_decl_sigs(fs));
                 lower_items(rest, base, List::push(datas, decl), c_decls, f_decls)
             },
             KTopItem::Enum(n, tps, vs) => {
-                let decl = "enum " ++ n ++ " " ++ lower_type_params(tps) ++ " [" ++ join_space(List::map(vs, |vd| variant_sig(vd))) ++ "]";
+                let decl = DataDecl::Enum(n, lower_type_params(tps), List::map(vs, |vd| variant_sig(vd)));
                 lower_items(rest, base, List::push(datas, decl), c_decls, f_decls)
             },
             KTopItem::Const(n, ty, val) => {
                 let lv = lower_expr(val, expecting_ty(base, ty))?;
-                lower_items(rest, base, datas, List::push(c_decls, "const " ++ n ++ " " ++ sig_ty(ty) ++ " " ++ lv), f_decls)
+                lower_items(rest, base, datas, List::push(c_decls, CoreConst::Const(n, sig_ty(ty), lv)), f_decls)
             },
             KTopItem::Fn(fd) => {
                 let decl = lower_fn_decl(fd, base)?;
@@ -1393,19 +1432,19 @@ fn no_hook_binds(binds: Option<KOptWith>) -> Result<Unit, Str> {
     }
 }
 
-partial fn lower_tests(ts: List<KTestDecl>, base: LowerCtx) -> Result<List<Str>, Str> {
+partial fn lower_tests(ts: List<KTestDecl>, base: LowerCtx) -> Result<List<CoreTest>, Str> {
     match ts {
         [] => Result::Ok([]),
         [KTestDecl::Test(name, binds, body), rest @ ..] => {
             let _ = no_hook_binds(binds)?;
             let lb = lower_block(body, base)?;
             let tail = lower_tests(rest, base)?;
-            Result::Ok(["test " ++ name ++ " " ++ lb] ++ tail)
+            Result::Ok([CoreTest::Test(name, lb)] ++ tail)
         },
     }
 }
 
-pub fn lower_program_to_core_dump(checked: KChecked) -> Result<Str, Str> {
+pub fn lower_program_typed(checked: KChecked) -> Result<CoreProgram, Str> {
     let KProgram::Program(items, tests) = checked.prog;
     let (consts, const_types) = collect_consts(items, Set::empty(), Map::empty());
     let base = new LowerCtx {
@@ -1418,7 +1457,312 @@ pub fn lower_program_to_core_dump(checked: KChecked) -> Result<Str, Str> {
     };
     let (datas, c_decls, f_decls) = lower_items(items, base, [], [], [])?;
     let t_decls = lower_tests(tests, base)?;
-    Result::Ok(join_space(["core1"] ++ datas ++ c_decls ++ f_decls ++ t_decls))
+    Result::Ok(CoreProgram::Program(datas, c_decls, f_decls, t_decls))
+}
+
+// ----- `core1` dump renderer (concrete syntax of `semantics/kayo-lang-ir/spec/core_syntax.kayo`) -----
+
+fn paren(xs: List<Str>) -> Str {
+    "(" ++ join_space(xs) ++ ")"
+}
+
+fn bracket(xs: List<Str>) -> Str {
+    "[" ++ join_space(xs) ++ "]"
+}
+
+fn render_signed(n: Signed) -> Str {
+    match n {
+        Signed::Positive(k) => Int::to_str(k),
+        Signed::Negative(k) => "- " ++ Int::to_str(k),
+    }
+}
+
+fn render_var(v: VarId) -> Str {
+    match v {
+        VarId::Id(i) => Int::to_str(i),
+    }
+}
+
+partial fn render_ty(t: CoreTy) -> Str {
+    match t {
+        CoreTy::Atom(n) => n,
+        CoreTy::App(n, ts) => bracket([n] ++ List::map(ts, |x| render_ty(x))),
+    }
+}
+
+fn render_bit_part(b: BitPart) -> Str {
+    match b {
+        BitPart::Lit(n, w) => join_space(["lit", Int::to_str(n), Int::to_str(w)]),
+        BitPart::Take(v, w) => join_space(["take", render_var(v), Int::to_str(w)]),
+    }
+}
+
+fn render_field_pat(f: FieldPat) -> Str {
+    match f {
+        FieldPat::Field(k, p) => paren([k, render_pat(p)]),
+        FieldPat::Rest => "..",
+    }
+}
+
+fn render_pat(p: CorePat) -> Str {
+    match p {
+        CorePat::Wild => "(wild)",
+        CorePat::Num(n) => paren(["num", render_signed(n)]),
+        CorePat::Float(w, b) => paren(["float", w, Int::to_str(b)]),
+        CorePat::True => "(true)",
+        CorePat::False => "(false)",
+        CorePat::Text(s) => paren(["str", s]),
+        CorePat::Bind(v) => paren(["bind", render_var(v)]),
+        CorePat::EqVar(v) => paren(["eqvar", render_var(v)]),
+        CorePat::At(v, x) => paren(["at", render_var(v), render_pat(x)]),
+        CorePat::Or(a, b) => paren(["or", render_pat(a), render_pat(b)]),
+        CorePat::Pair(a, b) => paren(["pair", render_pat(a), render_pat(b)]),
+        CorePat::Some(x) => paren(["some", render_pat(x)]),
+        CorePat::None => "(none)",
+        CorePat::Ok(x) => paren(["ok", render_pat(x)]),
+        CorePat::Err(x) => paren(["err", render_pat(x)]),
+        CorePat::Ctor(n, k, ps) => paren(["ctor", n, k] ++ List::map(ps, |x| render_pat(x))),
+        CorePat::Variant(n, k, fs) => paren(["variant", n, k] ++ List::map(fs, |f| render_field_pat(f))),
+        CorePat::Record(n, fs) => paren(["record", n] ++ List::map(fs, |f| render_field_pat(f))),
+        CorePat::Bits(bs) => paren(["bits"] ++ List::map(bs, |b| render_bit_part(b))),
+        CorePat::Nil => "(nil)",
+        CorePat::Single(x) => paren(["single", render_pat(x)]),
+        CorePat::Cons(a, b) => paren(["cons", render_pat(a), render_pat(b)]),
+    }
+}
+
+fn render_builtin(op: BuiltinOp) -> Str {
+    match op {
+        BuiltinOp::MapEmpty => "MapEmpty",
+        BuiltinOp::MapInsert => "MapInsert",
+        BuiltinOp::MapGet => "MapGet",
+        BuiltinOp::MapGetOr => "MapGetOr",
+        BuiltinOp::MapContains => "MapContains",
+        BuiltinOp::MapRemove => "MapRemove",
+        BuiltinOp::MapEntries => "MapEntries",
+        BuiltinOp::SetEmpty => "SetEmpty",
+        BuiltinOp::SetInsert => "SetInsert",
+        BuiltinOp::SetContains => "SetContains",
+        BuiltinOp::ListLen => "ListLen",
+        BuiltinOp::ListPush => "ListPush",
+        BuiltinOp::ListGet => "ListGet",
+        BuiltinOp::ListGetOr => "ListGetOr",
+        BuiltinOp::ListSet => "ListSet",
+        BuiltinOp::ListTake => "ListTake",
+        BuiltinOp::ListDrop => "ListDrop",
+        BuiltinOp::ListReverse => "ListReverse",
+        BuiltinOp::ListConcat => "ListConcat",
+        BuiltinOp::StrLen => "StrLen",
+        BuiltinOp::StrConcat => "StrConcat",
+        BuiltinOp::StrStartsWith => "StrStartsWith",
+        BuiltinOp::StrEndsWith => "StrEndsWith",
+        BuiltinOp::StrStripPrefix => "StrStripPrefix",
+        BuiltinOp::StrStripSuffix => "StrStripSuffix",
+        BuiltinOp::StrSlice => "StrSlice",
+        BuiltinOp::StrByteAt => "StrByteAt",
+        BuiltinOp::StrUnescapeLit => "StrUnescapeLit",
+        BuiltinOp::BytesEmpty => "BytesEmpty",
+        BuiltinOp::BytesFromU8 => "BytesFromU8",
+        BuiltinOp::BytesFromList => "BytesFromList",
+        BuiltinOp::BytesZeros => "BytesZeros",
+        BuiltinOp::BytesLen => "BytesLen",
+        BuiltinOp::BytesGet => "BytesGet",
+        BuiltinOp::BytesGetOr => "BytesGetOr",
+        BuiltinOp::BytesSlice => "BytesSlice",
+        BuiltinOp::BytesConcat => "BytesConcat",
+        BuiltinOp::BytesToU256Be => "BytesToU256Be",
+        BuiltinOp::BytesFromU256Be => "BytesFromU256Be",
+        BuiltinOp::U256ToHex => "U256ToHex",
+        BuiltinOp::U256FromHex => "U256FromHex",
+        BuiltinOp::IntWrappingAdd(w) => "IntWrappingAdd " ++ w,
+        BuiltinOp::IntWrappingSub(w) => "IntWrappingSub " ++ w,
+        BuiltinOp::IntWrappingMul(w) => "IntWrappingMul " ++ w,
+        BuiltinOp::IntCheckedAdd(w) => "IntCheckedAdd " ++ w,
+        BuiltinOp::IntCheckedSub(w) => "IntCheckedSub " ++ w,
+        BuiltinOp::IntCheckedMul(w) => "IntCheckedMul " ++ w,
+        BuiltinOp::IntCheckedDiv(w) => "IntCheckedDiv " ++ w,
+        BuiltinOp::IntCheckedRem(w) => "IntCheckedRem " ++ w,
+        BuiltinOp::IntTruncDiv(w) => "IntTruncDiv " ++ w,
+        BuiltinOp::IntTruncRem(w) => "IntTruncRem " ++ w,
+        BuiltinOp::IntSaturatingAdd(w) => "IntSaturatingAdd " ++ w,
+        BuiltinOp::IntSaturatingSub(w) => "IntSaturatingSub " ++ w,
+        BuiltinOp::IntSaturatingMul(w) => "IntSaturatingMul " ++ w,
+        BuiltinOp::IntToStr(w) => "IntToStr " ++ w,
+        BuiltinOp::IntCast(a, b) => "IntCast " ++ a ++ " " ++ b,
+        BuiltinOp::FloatFromBits(w) => "FloatFromBits " ++ w,
+        BuiltinOp::FloatToBits(w) => "FloatToBits " ++ w,
+        BuiltinOp::FloatIsNaN(w) => "FloatIsNaN " ++ w,
+        BuiltinOp::FloatIsInfinite(w) => "FloatIsInfinite " ++ w,
+        BuiltinOp::FloatNeg(w) => "FloatNeg " ++ w,
+        BuiltinOp::FloatAbs(w) => "FloatAbs " ++ w,
+        BuiltinOp::FloatAdd(w) => "FloatAdd " ++ w,
+        BuiltinOp::FloatSub(w) => "FloatSub " ++ w,
+        BuiltinOp::FloatMul(w) => "FloatMul " ++ w,
+        BuiltinOp::FloatDiv(w) => "FloatDiv " ++ w,
+        BuiltinOp::FloatRem(w) => "FloatRem " ++ w,
+        BuiltinOp::FloatSqrt(w) => "FloatSqrt " ++ w,
+        BuiltinOp::FloatIeeeEq(w) => "FloatIeeeEq " ++ w,
+        BuiltinOp::FloatIeeeLt(w) => "FloatIeeeLt " ++ w,
+        BuiltinOp::FloatIeeeLe(w) => "FloatIeeeLe " ++ w,
+        BuiltinOp::FloatIeeeGt(w) => "FloatIeeeGt " ++ w,
+        BuiltinOp::FloatIeeeGe(w) => "FloatIeeeGe " ++ w,
+        BuiltinOp::FloatCast(a, b) => "FloatCast " ++ a ++ " " ++ b,
+        BuiltinOp::IntClz(w) => "IntClz " ++ w,
+        BuiltinOp::IntCtz(w) => "IntCtz " ++ w,
+        BuiltinOp::IntPopcnt(w) => "IntPopcnt " ++ w,
+        BuiltinOp::IntRotl(w) => "IntRotl " ++ w,
+        BuiltinOp::IntRotr(w) => "IntRotr " ++ w,
+        BuiltinOp::IntLtS(w) => "IntLtS " ++ w,
+        BuiltinOp::IntLeS(w) => "IntLeS " ++ w,
+        BuiltinOp::IntGtS(w) => "IntGtS " ++ w,
+        BuiltinOp::IntGeS(w) => "IntGeS " ++ w,
+        BuiltinOp::IntDivS(w) => "IntDivS " ++ w,
+        BuiltinOp::IntRemS(w) => "IntRemS " ++ w,
+        BuiltinOp::IntCheckedDivS(w) => "IntCheckedDivS " ++ w,
+        BuiltinOp::IntCheckedRemS(w) => "IntCheckedRemS " ++ w,
+        BuiltinOp::IntShrSMasked(w) => "IntShrSMasked " ++ w,
+        BuiltinOp::IntShrSSat(w) => "IntShrSSat " ++ w,
+        BuiltinOp::IntSext(w) => "IntSext " ++ w,
+    }
+}
+
+fn render_maybe(x: MaybeExpr) -> Str {
+    match x {
+        MaybeExpr::Absent => "_",
+        MaybeExpr::Present(e) => render_expr(e),
+    }
+}
+
+fn render_field_expr(f: FieldExpr) -> Str {
+    match f {
+        FieldExpr::Field(k, x) => paren([k, render_expr(x)]),
+    }
+}
+
+fn render_arm(arm: Arm) -> Str {
+    match arm {
+        Arm::Case(p, b) => join_space([render_pat(p), render_expr(b)]),
+    }
+}
+
+fn render_exprs(xs: List<CoreExpr>) -> Str {
+    join_space(List::map(xs, |x| render_expr(x)))
+}
+
+fn render_node(node: Node) -> Str {
+    match node {
+        Node::Unconstrained => "unconstrained",
+        Node::Unit => "unit",
+        Node::Num(n) => join_space(["num", render_signed(n)]),
+        Node::Float(w, b) => join_space(["float", w, Int::to_str(b)]),
+        Node::True => "true",
+        Node::False => "false",
+        Node::Text(s) => join_space(["str", s]),
+        Node::Var(v) => join_space(["var", render_var(v)]),
+        Node::Const(n) => join_space(["const", n]),
+        Node::Coerce(w, x) => join_space(["coerce", w, render_expr(x)]),
+        Node::Pair(a, b) => join_space(["pair", render_expr(a), render_expr(b)]),
+        Node::Some(x) => join_space(["some", render_expr(x)]),
+        Node::None => "none",
+        Node::Ok(x) => join_space(["ok", render_expr(x)]),
+        Node::Err(x) => join_space(["err", render_expr(x)]),
+        Node::List(xs) => join_space(["list", render_exprs(xs)]),
+        Node::Cons(x, xs) => join_space(["cons", render_expr(x), render_expr(xs)]),
+        Node::Fold(xs, z, a, v, b) => join_space(["fold", render_expr(xs), render_expr(z), render_var(a), render_var(v), render_expr(b)]),
+        Node::Quant(q, v, xs, b) => join_space(["quant", q, render_var(v), render_var(xs), render_expr(b)]),
+        Node::Builtin(op, xs) => join_space(["builtin", render_builtin(op), render_exprs(xs)]),
+        Node::Call(n, xs) => join_space(["call", n, render_exprs(xs)]),
+        Node::Ctor(n, k, xs) => join_space(["ctor", n, k, render_exprs(xs)]),
+        Node::Variant(n, k, fs) => join_space(["variant", n, k] ++ List::map(fs, |f| render_field_expr(f))),
+        Node::Record(n, base, fs) => join_space(["record", n, render_maybe(base)] ++ List::map(fs, |f| render_field_expr(f))),
+        Node::Field(k, x) => join_space(["field", k, render_expr(x)]),
+        Node::Try(k, x) => join_space(["try", k, render_expr(x)]),
+        Node::Assert(c, b) => join_space(["assert", render_expr(c), render_maybe(b)]),
+        Node::Let(p, t, x, b) => join_space(["let", render_pat(p), render_ty(t), render_expr(x), render_expr(b)]),
+        Node::If(c, a, b) => join_space(["if", render_expr(c), render_expr(a), render_expr(b)]),
+        Node::Match(x, arms) => join_space(["match", render_expr(x)] ++ List::map(arms, |arm| render_arm(arm))),
+        Node::Unary(op, x) => join_space(["unary", op, render_expr(x)]),
+        Node::Binary(op, m, a, b) => join_space(["binary", op, m, render_expr(a), render_expr(b)]),
+        Node::Is(x, p) => join_space(["is", render_expr(x), render_pat(p)]),
+        Node::HookCall(h, op, xs) => join_space(["hookcall", h, op, render_exprs(xs)]),
+    }
+}
+
+fn render_expr(e: CoreExpr) -> Str {
+    match e {
+        CoreExpr::Typed(t, node) => paren([render_ty(t), render_node(node)]),
+    }
+}
+
+fn render_type_params(ps: List<ParamName>) -> Str {
+    bracket(List::map(ps, |p| match p {
+        ParamName::Name(n) => n,
+    }))
+}
+
+fn render_field_tys(fs: List<FieldTy>) -> List<Str> {
+    List::map(fs, |f| match f {
+        FieldTy::Field(n, t) => paren([n, render_ty(t)]),
+    })
+}
+
+fn render_variant(v: Variant) -> Str {
+    match v {
+        Variant::Unit(n) => paren([n, "unit"]),
+        Variant::Tuple(n, ts) => paren([n, "tuple"] ++ List::map(ts, |t| render_ty(t))),
+        Variant::Record(n, fs) => paren([n, "record"] ++ render_field_tys(fs)),
+    }
+}
+
+fn render_data(d: DataDecl) -> Str {
+    match d {
+        DataDecl::Struct(n, ps, fs) => join_space(["struct", n, render_type_params(ps), bracket(render_field_tys(fs))]),
+        DataDecl::Enum(n, ps, vs) => join_space(["enum", n, render_type_params(ps), bracket(List::map(vs, |v| render_variant(v)))]),
+    }
+}
+
+fn render_const(c: CoreConst) -> Str {
+    match c {
+        CoreConst::Const(n, t, x) => join_space(["const", n, render_ty(t), render_expr(x)]),
+    }
+}
+
+fn render_param(p: Param) -> Str {
+    match p {
+        Param::Arg(v, t) => paren([render_var(v), render_ty(t)]),
+    }
+}
+
+fn render_fn(f: CoreFn) -> Str {
+    match f {
+        CoreFn::Fn(n, is_partial, tps, ps, t, req, dec, body) => join_space([
+            "fn",
+            n,
+            is_partial,
+            render_type_params(tps),
+            bracket(List::map(ps, |p| render_param(p))),
+            render_ty(t),
+            render_maybe(req),
+            render_maybe(dec),
+            render_expr(body),
+        ]),
+    }
+}
+
+fn render_test(t: CoreTest) -> Str {
+    match t {
+        CoreTest::Test(n, body) => join_space(["test", n, render_expr(body)]),
+    }
+}
+
+pub fn render_core_program(p: CoreProgram) -> Str {
+    match p {
+        CoreProgram::Program(datas, consts, fns, tests) => join_space(["core1"] ++ List::map(datas, |d| render_data(d)) ++ List::map(consts, |c| render_const(c)) ++ List::map(fns, |f| render_fn(f)) ++ List::map(tests, |t| render_test(t))),
+    }
+}
+
+pub fn lower_program_to_core_dump(checked: KChecked) -> Result<Str, Str> {
+    Result::Ok(render_core_program(lower_program_typed(checked)?))
 }
 
 // ----- v2 declarations: `abi`, `law_group`, `use law_group`, `relation`, `refinement` -----
@@ -1441,7 +1785,7 @@ partial fn lv2_ty(t: KType) -> Str {
         } else {
             "Named " ++ n
         }] ++ List::map(type_list_vec(args), |a| lv2_ty(a))) ++ "]",
-        _ => sig_ty(t),
+        _ => render_ty(sig_ty(t)),
     }
 }
 
@@ -1583,4 +1927,100 @@ pub fn lower_kayo_to_v2_dump(src: Str) -> Result<Str, Str> {
         Option::None => Result::Err("parse-error"),
         Option::Some(prog) => lower_program_to_v2_dump(check_program_typed(prog)?),
     }
+}
+
+pub fn lower_kayo_to_core_typed(src: Str) -> Result<CoreProgram, Str> {
+    match KayoLang_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(prog) => lower_program_typed(check_program_typed(prog)?),
+    }
+}
+
+fn core_x(ty: Str, node: Node) -> CoreExpr {
+    CoreExpr::Typed(CoreTy::Atom(ty), node)
+}
+
+fn core_num(ty: Str, n: Int) -> CoreExpr {
+    core_x(ty, Node::Num(Signed::Positive(n)))
+}
+
+fn core_var(ty: Str, id: Int) -> CoreExpr {
+    core_x(ty, Node::Var(VarId::Id(id)))
+}
+
+fn core_p(x: CoreExpr) -> CoreExpr {
+    CoreExpr::Typed(CoreTy::App("Struct", [CoreTy::Atom("P")]), Node::Record("P", MaybeExpr::Absent, [FieldExpr::Field("x", x)]))
+}
+
+test typed_lowering_const_fn_call {
+    let add = core_x("U8", Node::Binary("Add", "U8", core_var("U8", 0), core_x("U8", Node::Const("ONE"))));
+    let want = CoreProgram::Program(
+        [],
+        [CoreConst::Const("ONE", CoreTy::Atom("U8"), core_num("U8", 1))],
+        [CoreFn::Fn(
+            "inc",
+            "false",
+            [],
+            [Param::Arg(VarId::Id(0), CoreTy::Atom("U8"))],
+            CoreTy::Atom("U8"),
+            MaybeExpr::Absent,
+            MaybeExpr::Absent,
+            add,
+        )],
+        [CoreTest::Test("t", core_x("U8", Node::Call("inc", [core_num("U8", 4)])))],
+    );
+    assert(lower_kayo_to_core_typed("const ONE: U8 = 1; fn inc(a: U8) -> U8 { a + ONE } test t { inc(4) }") == Result::Ok(want))
+}
+
+test typed_lowering_let_if_bool {
+    let cond = core_x("Bool", Node::Binary("And", "Logical", core_x("Bool", Node::True), core_x("Bool", Node::Unary("Not", core_x("Bool", Node::False)))));
+    let body = core_x("Int", Node::If(cond, core_var("Int", 0), core_x("Int", Node::Num(Signed::Negative(2)))));
+    let want = CoreProgram::Program(
+        [],
+        [],
+        [CoreFn::Fn(
+            "f",
+            "false",
+            [],
+            [],
+            CoreTy::Atom("Int"),
+            MaybeExpr::Absent,
+            MaybeExpr::Absent,
+            core_x("Int", Node::Let(CorePat::Bind(VarId::Id(0)), CoreTy::Atom("Int"), core_num("Int", 1), body)),
+        )],
+        [],
+    );
+    assert(lower_kayo_to_core_typed("fn f() -> Int { let x: Int = 1; if true && !false { x } else { -2 } }") == Result::Ok(want))
+}
+
+test typed_lowering_struct_enum_match {
+    let point = CoreTy::App("Struct", [CoreTy::Atom("P")]);
+    let msg = CoreTy::App("Enum", [CoreTy::Atom("M")]);
+    let named = CoreTy::App("Named", [CoreTy::Atom("M")]);
+    let datas = [DataDecl::Struct("P", [], [FieldTy::Field("x", CoreTy::Atom("U8"))]), DataDecl::Enum("M", [], [Variant::Unit("Z"), Variant::Tuple("S", [CoreTy::Atom("U8")])])];
+    let arms = [Arm::Case(CorePat::Ctor("M", "Z", []), core_p(core_num("U8", 0))), Arm::Case(CorePat::Ctor("M", "S", [CorePat::Bind(VarId::Id(1))]), core_p(core_var("U8", 1)))];
+    let body = CoreExpr::Typed(point, Node::Match(CoreExpr::Typed(msg, Node::Var(VarId::Id(0))), arms));
+    let want = CoreProgram::Program(
+        datas,
+        [],
+        [CoreFn::Fn(
+            "f",
+            "false",
+            [],
+            [Param::Arg(VarId::Id(0), named)],
+            CoreTy::App("Named", [CoreTy::Atom("P")]),
+            MaybeExpr::Absent,
+            MaybeExpr::Absent,
+            body,
+        )],
+        [],
+    );
+    assert(lower_kayo_to_core_typed("struct P { x: U8 } enum M { Z, S(U8) } fn f(m: M) -> P { match m { M::Z => new P { x: 0 }, M::S(n) => new P { x: n } } }") == Result::Ok(want))
+}
+
+test typed_lowering_refusals {
+    assert(lower_kayo_to_core_typed("fn f( -> U8 { 1 }") == Result::Err("parse-error"));
+    assert(lower_kayo_to_core_typed("fn f() -> U8 { true }") == Result::Err("type-mismatch"));
+    assert(lower_kayo_to_core_typed("effect H { fn h(x: Int) -> Int; } test t { 1 }") == Result::Err("unsupported:hook"));
+    assert(lower_kayo_to_core_typed("fn f() -> U8 { let g = |x| x; 1 }") == Result::Err("unsupported:lambda"))
 }

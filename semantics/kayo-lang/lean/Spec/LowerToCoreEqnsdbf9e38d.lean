@@ -10,34 +10,34 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem lower_field_pat_seq_zero (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) :
+theorem lower_field_pat_seq_zero (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List FieldPat)) :
     __kayo_fn_lower_field_pat_seq_fuel 0 fs decls ps acc = .timeout := rfl
 
-theorem lower_field_pat_seq_raw_succ (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) :
+theorem lower_field_pat_seq_raw_succ (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List FieldPat)) :
     runFuel kayo_lower_field_pat_seq_step (__k + 1) (.call_lower_field_pat_seq fs decls ps acc) =
       tagOutcome kayo_lower_field_pat_seqOut.ret_lower_field_pat_seq (KayoProg.run (__kayo_body_lower_field_pat_seq fs decls ps acc) (runFuel kayo_lower_field_pat_seq_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_lower_field_pat_seq fs decls ps acc) (runFuel kayo_lower_field_pat_seq_step __k) kayo_lower_field_pat_seqOut.ret_lower_field_pat_seq
 
-theorem lower_field_pat_seq_succ (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) :
+theorem lower_field_pat_seq_succ (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List FieldPat)) :
     __kayo_fn_lower_field_pat_seq_fuel (__k + 1) fs decls ps acc = KayoProg.run (__kayo_body_lower_field_pat_seq fs decls ps acc) (runFuel kayo_lower_field_pat_seq_step __k) := by
   unfold __kayo_fn_lower_field_pat_seq_fuel
   rw [lower_field_pat_seq_raw_succ]
   cases KayoProg.run (__kayo_body_lower_field_pat_seq fs decls ps acc) (runFuel kayo_lower_field_pat_seq_step __k) <;> rfl
 
-theorem lower_field_pat_seq_dispatch (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) :
+theorem lower_field_pat_seq_dispatch (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List FieldPat)) :
     runFuel kayo_lower_field_pat_seq_step __k (.call_lower_field_pat_seq fs decls ps acc) = tagOutcome kayo_lower_field_pat_seqOut.ret_lower_field_pat_seq (__kayo_fn_lower_field_pat_seq_fuel __k fs decls ps acc) := by
   cases __k with
   | zero => rfl
   | succ k => rw [lower_field_pat_seq_raw_succ, lower_field_pat_seq_succ]
 
-theorem lower_field_pat_seq_return_tag (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) (__out : kayo_lower_field_pat_seqOut)
+theorem lower_field_pat_seq_return_tag (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List FieldPat)) (__out : kayo_lower_field_pat_seqOut)
     (__h : runFuel kayo_lower_field_pat_seq_step __k (.call_lower_field_pat_seq fs decls ps acc) = .ok __out) :
-    ∃ __v : (Except String ((List String) × PatScope)), __out = .ret_lower_field_pat_seq __v ∧ __kayo_fn_lower_field_pat_seq_fuel __k fs decls ps acc = .ok __v := by
+    ∃ __v : (Except String ((List FieldPat) × PatScope)), __out = .ret_lower_field_pat_seq __v ∧ __kayo_fn_lower_field_pat_seq_fuel __k fs decls ps acc = .ok __v := by
   rw [lower_field_pat_seq_dispatch] at __h
   cases __r : __kayo_fn_lower_field_pat_seq_fuel __k fs decls ps acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem lower_field_pat_seq_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) :
+theorem lower_field_pat_seq_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List FieldPat)) :
     KayoProg.eval (__kayo_req_lower_field_pat_seq (ε := ε) fs decls ps acc) (runFuel kayo_lower_field_pat_seq_step __k) =
       match __kayo_fn_lower_field_pat_seq_fuel __k fs decls ps acc with
       | .ok __v => .ok (.ok __v)
@@ -47,7 +47,7 @@ theorem lower_field_pat_seq_request_eval {ε : Type} (__k : Nat) (fs : (List KFi
   rw [KayoProg.eval_request_bind, lower_field_pat_seq_dispatch]
   cases __kayo_fn_lower_field_pat_seq_fuel __k fs decls ps acc <;> rfl
 
-theorem lower_field_pat_seq_request_run (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List String)) :
+theorem lower_field_pat_seq_request_run (__k : Nat) (fs : (List KFieldPat)) (decls : (List KFieldDecl)) (ps : PatScope) (acc : (List FieldPat)) :
     KayoProg.run (__kayo_req_lower_field_pat_seq (ε := Empty) fs decls ps acc) (runFuel kayo_lower_field_pat_seq_step __k) = __kayo_fn_lower_field_pat_seq_fuel __k fs decls ps acc := by
   unfold KayoProg.run
   rw [lower_field_pat_seq_request_eval]
@@ -76,7 +76,7 @@ theorem lower_field_pats_dispatch (__k : Nat) (fps : KFieldPatList) (decls : (Li
 
 theorem lower_field_pats_return_tag (__k : Nat) (fps : KFieldPatList) (decls : (List KFieldDecl)) (ps : PatScope) (__out : kayo_lower_field_pat_seqOut)
     (__h : runFuel kayo_lower_field_pat_seq_step __k (.call_lower_field_pats fps decls ps) = .ok __out) :
-    ∃ __v : (Except String ((List String) × PatScope)), __out = .ret_lower_field_pats __v ∧ __kayo_fn_lower_field_pats_fuel __k fps decls ps = .ok __v := by
+    ∃ __v : (Except String ((List FieldPat) × PatScope)), __out = .ret_lower_field_pats __v ∧ __kayo_fn_lower_field_pats_fuel __k fps decls ps = .ok __v := by
   rw [lower_field_pats_dispatch] at __h
   cases __r : __kayo_fn_lower_field_pats_fuel __k fps decls ps <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -120,7 +120,7 @@ theorem lower_pat_in_dispatch (__k : Nat) (p : KPat) (hint : (Option KType)) (ps
 
 theorem lower_pat_in_return_tag (__k : Nat) (p : KPat) (hint : (Option KType)) (ps : PatScope) (__out : kayo_lower_field_pat_seqOut)
     (__h : runFuel kayo_lower_field_pat_seq_step __k (.call_lower_pat_in p hint ps) = .ok __out) :
-    ∃ __v : (Except String (String × PatScope)), __out = .ret_lower_pat_in __v ∧ __kayo_fn_lower_pat_in_fuel __k p hint ps = .ok __v := by
+    ∃ __v : (Except String (CorePat × PatScope)), __out = .ret_lower_pat_in __v ∧ __kayo_fn_lower_pat_in_fuel __k p hint ps = .ok __v := by
   rw [lower_pat_in_dispatch] at __h
   cases __r : __kayo_fn_lower_pat_in_fuel __k p hint ps <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -164,7 +164,7 @@ theorem lower_pat_list_dispatch (__k : Nat) (elems : (List KListPatElem)) (elem 
 
 theorem lower_pat_list_return_tag (__k : Nat) (elems : (List KListPatElem)) (elem : (Option KType)) (whole : (Option KType)) (ps : PatScope) (__out : kayo_lower_field_pat_seqOut)
     (__h : runFuel kayo_lower_field_pat_seq_step __k (.call_lower_pat_list elems elem whole ps) = .ok __out) :
-    ∃ __v : (Except String (String × PatScope)), __out = .ret_lower_pat_list __v ∧ __kayo_fn_lower_pat_list_fuel __k elems elem whole ps = .ok __v := by
+    ∃ __v : (Except String (CorePat × PatScope)), __out = .ret_lower_pat_list __v ∧ __kayo_fn_lower_pat_list_fuel __k elems elem whole ps = .ok __v := by
   rw [lower_pat_list_dispatch] at __h
   cases __r : __kayo_fn_lower_pat_list_fuel __k elems elem whole ps <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -186,34 +186,34 @@ theorem lower_pat_list_request_run (__k : Nat) (elems : (List KListPatElem)) (el
   cases __kayo_fn_lower_pat_list_fuel __k elems elem whole ps <;> rfl
 
 
-theorem lower_pat_seq_zero (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) :
+theorem lower_pat_seq_zero (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List CorePat)) :
     __kayo_fn_lower_pat_seq_fuel 0 items tys ps acc = .timeout := rfl
 
-theorem lower_pat_seq_raw_succ (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) :
+theorem lower_pat_seq_raw_succ (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List CorePat)) :
     runFuel kayo_lower_field_pat_seq_step (__k + 1) (.call_lower_pat_seq items tys ps acc) =
       tagOutcome kayo_lower_field_pat_seqOut.ret_lower_pat_seq (KayoProg.run (__kayo_body_lower_pat_seq items tys ps acc) (runFuel kayo_lower_field_pat_seq_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_lower_pat_seq items tys ps acc) (runFuel kayo_lower_field_pat_seq_step __k) kayo_lower_field_pat_seqOut.ret_lower_pat_seq
 
-theorem lower_pat_seq_succ (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) :
+theorem lower_pat_seq_succ (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List CorePat)) :
     __kayo_fn_lower_pat_seq_fuel (__k + 1) items tys ps acc = KayoProg.run (__kayo_body_lower_pat_seq items tys ps acc) (runFuel kayo_lower_field_pat_seq_step __k) := by
   unfold __kayo_fn_lower_pat_seq_fuel
   rw [lower_pat_seq_raw_succ]
   cases KayoProg.run (__kayo_body_lower_pat_seq items tys ps acc) (runFuel kayo_lower_field_pat_seq_step __k) <;> rfl
 
-theorem lower_pat_seq_dispatch (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) :
+theorem lower_pat_seq_dispatch (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List CorePat)) :
     runFuel kayo_lower_field_pat_seq_step __k (.call_lower_pat_seq items tys ps acc) = tagOutcome kayo_lower_field_pat_seqOut.ret_lower_pat_seq (__kayo_fn_lower_pat_seq_fuel __k items tys ps acc) := by
   cases __k with
   | zero => rfl
   | succ k => rw [lower_pat_seq_raw_succ, lower_pat_seq_succ]
 
-theorem lower_pat_seq_return_tag (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) (__out : kayo_lower_field_pat_seqOut)
+theorem lower_pat_seq_return_tag (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List CorePat)) (__out : kayo_lower_field_pat_seqOut)
     (__h : runFuel kayo_lower_field_pat_seq_step __k (.call_lower_pat_seq items tys ps acc) = .ok __out) :
-    ∃ __v : (Except String ((List String) × PatScope)), __out = .ret_lower_pat_seq __v ∧ __kayo_fn_lower_pat_seq_fuel __k items tys ps acc = .ok __v := by
+    ∃ __v : (Except String ((List CorePat) × PatScope)), __out = .ret_lower_pat_seq __v ∧ __kayo_fn_lower_pat_seq_fuel __k items tys ps acc = .ok __v := by
   rw [lower_pat_seq_dispatch] at __h
   cases __r : __kayo_fn_lower_pat_seq_fuel __k items tys ps acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem lower_pat_seq_request_eval {ε : Type} (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) :
+theorem lower_pat_seq_request_eval {ε : Type} (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List CorePat)) :
     KayoProg.eval (__kayo_req_lower_pat_seq (ε := ε) items tys ps acc) (runFuel kayo_lower_field_pat_seq_step __k) =
       match __kayo_fn_lower_pat_seq_fuel __k items tys ps acc with
       | .ok __v => .ok (.ok __v)
@@ -223,7 +223,7 @@ theorem lower_pat_seq_request_eval {ε : Type} (__k : Nat) (items : (List KPat))
   rw [KayoProg.eval_request_bind, lower_pat_seq_dispatch]
   cases __kayo_fn_lower_pat_seq_fuel __k items tys ps acc <;> rfl
 
-theorem lower_pat_seq_request_run (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List String)) :
+theorem lower_pat_seq_request_run (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (acc : (List CorePat)) :
     KayoProg.run (__kayo_req_lower_pat_seq (ε := Empty) items tys ps acc) (runFuel kayo_lower_field_pat_seq_step __k) = __kayo_fn_lower_pat_seq_fuel __k items tys ps acc := by
   unfold KayoProg.run
   rw [lower_pat_seq_request_eval]
@@ -252,7 +252,7 @@ theorem lower_pat_tuple_dispatch (__k : Nat) (items : (List KPat)) (tys : (List 
 
 theorem lower_pat_tuple_return_tag (__k : Nat) (items : (List KPat)) (tys : (List KType)) (ps : PatScope) (__out : kayo_lower_field_pat_seqOut)
     (__h : runFuel kayo_lower_field_pat_seq_step __k (.call_lower_pat_tuple items tys ps) = .ok __out) :
-    ∃ __v : (Except String (String × PatScope)), __out = .ret_lower_pat_tuple __v ∧ __kayo_fn_lower_pat_tuple_fuel __k items tys ps = .ok __v := by
+    ∃ __v : (Except String (CorePat × PatScope)), __out = .ret_lower_pat_tuple __v ∧ __kayo_fn_lower_pat_tuple_fuel __k items tys ps = .ok __v := by
   rw [lower_pat_tuple_dispatch] at __h
   cases __r : __kayo_fn_lower_pat_tuple_fuel __k items tys ps <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -296,7 +296,7 @@ theorem lower_pat_wrap_dispatch (__k : Nat) (tag : String) (items : (List KPat))
 
 theorem lower_pat_wrap_return_tag (__k : Nat) (tag : String) (items : (List KPat)) (inner : KType) (ps : PatScope) (__out : kayo_lower_field_pat_seqOut)
     (__h : runFuel kayo_lower_field_pat_seq_step __k (.call_lower_pat_wrap tag items inner ps) = .ok __out) :
-    ∃ __v : (Except String (String × PatScope)), __out = .ret_lower_pat_wrap __v ∧ __kayo_fn_lower_pat_wrap_fuel __k tag items inner ps = .ok __v := by
+    ∃ __v : (Except String (CorePat × PatScope)), __out = .ret_lower_pat_wrap __v ∧ __kayo_fn_lower_pat_wrap_fuel __k tag items inner ps = .ok __v := by
   rw [lower_pat_wrap_dispatch] at __h
   cases __r : __kayo_fn_lower_pat_wrap_fuel __k tag items inner ps <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩

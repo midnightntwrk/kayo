@@ -4,6 +4,7 @@ public import Spec.AstCmp
 public import Spec.CheckCmp
 public import Spec.EvalBaseCmp
 public import Spec.HelpersCmp
+public import Spec.KayoLangIrCoreAstCmp
 public import Spec.KayoRegexAstCmp
 public import Spec.KayoRegexRegexCmp
 

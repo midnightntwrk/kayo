@@ -32,7 +32,7 @@ theorem lower_all_dispatch (__k : Nat) (xs : (List KExpr)) (ctx : LowerCtx) :
 
 theorem lower_all_return_tag (__k : Nat) (xs : (List KExpr)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_all xs ctx) = .ok __out) :
-    ∃ __v : (Except String (List String)), __out = .ret_lower_all __v ∧ __kayo_fn_lower_all_fuel __k xs ctx = .ok __v := by
+    ∃ __v : (Except String (List CoreExpr)), __out = .ret_lower_all __v ∧ __kayo_fn_lower_all_fuel __k xs ctx = .ok __v := by
   rw [lower_all_dispatch] at __h
   cases __r : __kayo_fn_lower_all_fuel __k xs ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -76,7 +76,7 @@ theorem lower_args_dispatch (__k : Nat) (xs : (List KExpr)) (tys : (List KType))
 
 theorem lower_args_return_tag (__k : Nat) (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_args xs tys ctx) = .ok __out) :
-    ∃ __v : (Except String (List String)), __out = .ret_lower_args __v ∧ __kayo_fn_lower_args_fuel __k xs tys ctx = .ok __v := by
+    ∃ __v : (Except String (List CoreExpr)), __out = .ret_lower_args __v ∧ __kayo_fn_lower_args_fuel __k xs tys ctx = .ok __v := by
   rw [lower_args_dispatch] at __h
   cases __r : __kayo_fn_lower_args_fuel __k xs tys ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -120,7 +120,7 @@ theorem lower_arith_dispatch (__k : Nat) (op : String) (a : KExpr) (b : KExpr) (
 
 theorem lower_arith_return_tag (__k : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_arith op a b ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_arith __v ∧ __kayo_fn_lower_arith_fuel __k op a b ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_arith __v ∧ __kayo_fn_lower_arith_fuel __k op a b ctx = .ok __v := by
   rw [lower_arith_dispatch] at __h
   cases __r : __kayo_fn_lower_arith_fuel __k op a b ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -164,7 +164,7 @@ theorem lower_arms_dispatch (__k : Nat) (arms : (List KMatchArm)) (sty : (Option
 
 theorem lower_arms_return_tag (__k : Nat) (arms : (List KMatchArm)) (sty : (Option KType)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_arms arms sty ctx) = .ok __out) :
-    ∃ __v : (Except String (List String)), __out = .ret_lower_arms __v ∧ __kayo_fn_lower_arms_fuel __k arms sty ctx = .ok __v := by
+    ∃ __v : (Except String (List Arm)), __out = .ret_lower_arms __v ∧ __kayo_fn_lower_arms_fuel __k arms sty ctx = .ok __v := by
   rw [lower_arms_dispatch] at __h
   cases __r : __kayo_fn_lower_arms_fuel __k arms sty ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -208,7 +208,7 @@ theorem lower_block_dispatch (__k : Nat) (b : KBlock) (ctx : LowerCtx) :
 
 theorem lower_block_return_tag (__k : Nat) (b : KBlock) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_block b ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_block __v ∧ __kayo_fn_lower_block_fuel __k b ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_block __v ∧ __kayo_fn_lower_block_fuel __k b ctx = .ok __v := by
   rw [lower_block_dispatch] at __h
   cases __r : __kayo_fn_lower_block_fuel __k b ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -252,7 +252,7 @@ theorem lower_call_dispatch (__k : Nat) (name : String) (args : (List KExpr)) (c
 
 theorem lower_call_return_tag (__k : Nat) (name : String) (args : (List KExpr)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_call name args ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_call __v ∧ __kayo_fn_lower_call_fuel __k name args ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_call __v ∧ __kayo_fn_lower_call_fuel __k name args ctx = .ok __v := by
   rw [lower_call_dispatch] at __h
   cases __r : __kayo_fn_lower_call_fuel __k name args ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -296,7 +296,7 @@ theorem lower_compare_dispatch (__k : Nat) (op : String) (a : KExpr) (b : KExpr)
 
 theorem lower_compare_return_tag (__k : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_compare op a b ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_compare __v ∧ __kayo_fn_lower_compare_fuel __k op a b ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_compare __v ∧ __kayo_fn_lower_compare_fuel __k op a b ctx = .ok __v := by
   rw [lower_compare_dispatch] at __h
   cases __r : __kayo_fn_lower_compare_fuel __k op a b ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -340,7 +340,7 @@ theorem lower_concat_dispatch (__k : Nat) (e : KExpr) (a : KExpr) (b : KExpr) (c
 
 theorem lower_concat_return_tag (__k : Nat) (e : KExpr) (a : KExpr) (b : KExpr) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_concat e a b ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_concat __v ∧ __kayo_fn_lower_concat_fuel __k e a b ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_concat __v ∧ __kayo_fn_lower_concat_fuel __k e a b ctx = .ok __v := by
   rw [lower_concat_dispatch] at __h
   cases __r : __kayo_fn_lower_concat_fuel __k e a b ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -384,7 +384,7 @@ theorem lower_expr_dispatch (__k : Nat) (e : KExpr) (ctx : LowerCtx) :
 
 theorem lower_expr_return_tag (__k : Nat) (e : KExpr) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_expr e ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_expr __v ∧ __kayo_fn_lower_expr_fuel __k e ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_expr __v ∧ __kayo_fn_lower_expr_fuel __k e ctx = .ok __v := by
   rw [lower_expr_dispatch] at __h
   cases __r : __kayo_fn_lower_expr_fuel __k e ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -406,34 +406,34 @@ theorem lower_expr_request_run (__k : Nat) (e : KExpr) (ctx : LowerCtx) :
   cases __kayo_fn_lower_expr_fuel __k e ctx <;> rfl
 
 
-theorem lower_field_inits_zero (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) :
+theorem lower_field_inits_zero (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : MaybeExpr) (acc : (List FieldExpr)) :
     __kayo_fn_lower_field_inits_fuel 0 fs decls ctx base acc = .timeout := rfl
 
-theorem lower_field_inits_raw_succ (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) :
+theorem lower_field_inits_raw_succ (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : MaybeExpr) (acc : (List FieldExpr)) :
     runFuel kayo_lower_all_step (__k + 1) (.call_lower_field_inits fs decls ctx base acc) =
       tagOutcome kayo_lower_allOut.ret_lower_field_inits (KayoProg.run (__kayo_body_lower_field_inits fs decls ctx base acc) (runFuel kayo_lower_all_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_lower_field_inits fs decls ctx base acc) (runFuel kayo_lower_all_step __k) kayo_lower_allOut.ret_lower_field_inits
 
-theorem lower_field_inits_succ (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) :
+theorem lower_field_inits_succ (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : MaybeExpr) (acc : (List FieldExpr)) :
     __kayo_fn_lower_field_inits_fuel (__k + 1) fs decls ctx base acc = KayoProg.run (__kayo_body_lower_field_inits fs decls ctx base acc) (runFuel kayo_lower_all_step __k) := by
   unfold __kayo_fn_lower_field_inits_fuel
   rw [lower_field_inits_raw_succ]
   cases KayoProg.run (__kayo_body_lower_field_inits fs decls ctx base acc) (runFuel kayo_lower_all_step __k) <;> rfl
 
-theorem lower_field_inits_dispatch (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) :
+theorem lower_field_inits_dispatch (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : MaybeExpr) (acc : (List FieldExpr)) :
     runFuel kayo_lower_all_step __k (.call_lower_field_inits fs decls ctx base acc) = tagOutcome kayo_lower_allOut.ret_lower_field_inits (__kayo_fn_lower_field_inits_fuel __k fs decls ctx base acc) := by
   cases __k with
   | zero => rfl
   | succ k => rw [lower_field_inits_raw_succ, lower_field_inits_succ]
 
-theorem lower_field_inits_return_tag (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) (__out : kayo_lower_allOut)
+theorem lower_field_inits_return_tag (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : MaybeExpr) (acc : (List FieldExpr)) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_field_inits fs decls ctx base acc) = .ok __out) :
-    ∃ __v : (Except String (String × (List String))), __out = .ret_lower_field_inits __v ∧ __kayo_fn_lower_field_inits_fuel __k fs decls ctx base acc = .ok __v := by
+    ∃ __v : (Except String (MaybeExpr × (List FieldExpr))), __out = .ret_lower_field_inits __v ∧ __kayo_fn_lower_field_inits_fuel __k fs decls ctx base acc = .ok __v := by
   rw [lower_field_inits_dispatch] at __h
   cases __r : __kayo_fn_lower_field_inits_fuel __k fs decls ctx base acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem lower_field_inits_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) :
+theorem lower_field_inits_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : MaybeExpr) (acc : (List FieldExpr)) :
     KayoProg.eval (__kayo_req_lower_field_inits (ε := ε) fs decls ctx base acc) (runFuel kayo_lower_all_step __k) =
       match __kayo_fn_lower_field_inits_fuel __k fs decls ctx base acc with
       | .ok __v => .ok (.ok __v)
@@ -443,7 +443,7 @@ theorem lower_field_inits_request_eval {ε : Type} (__k : Nat) (fs : (List KFiel
   rw [KayoProg.eval_request_bind, lower_field_inits_dispatch]
   cases __kayo_fn_lower_field_inits_fuel __k fs decls ctx base acc <;> rfl
 
-theorem lower_field_inits_request_run (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : String) (acc : (List String)) :
+theorem lower_field_inits_request_run (__k : Nat) (fs : (List KFieldInit)) (decls : (List KFieldDecl)) (ctx : LowerCtx) (base : MaybeExpr) (acc : (List FieldExpr)) :
     KayoProg.run (__kayo_req_lower_field_inits (ε := Empty) fs decls ctx base acc) (runFuel kayo_lower_all_step __k) = __kayo_fn_lower_field_inits_fuel __k fs decls ctx base acc := by
   unfold KayoProg.run
   rw [lower_field_inits_request_eval]
@@ -472,7 +472,7 @@ theorem lower_fold_dispatch (__k : Nat) (args : (List KExpr)) (ctx : LowerCtx) :
 
 theorem lower_fold_return_tag (__k : Nat) (args : (List KExpr)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_fold args ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_fold __v ∧ __kayo_fn_lower_fold_fuel __k args ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_fold __v ∧ __kayo_fn_lower_fold_fuel __k args ctx = .ok __v := by
   rw [lower_fold_dispatch] at __h
   cases __r : __kayo_fn_lower_fold_fuel __k args ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -494,34 +494,34 @@ theorem lower_fold_request_run (__k : Nat) (args : (List KExpr)) (ctx : LowerCtx
   cases __kayo_fn_lower_fold_fuel __k args ctx <;> rfl
 
 
-theorem lower_guarded_zero (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) :
+theorem lower_guarded_zero (arms : (List KMatchArm)) (sref : CoreExpr) (sty : (Option KType)) (t : CoreTy) (ctx : LowerCtx) :
     __kayo_fn_lower_guarded_fuel 0 arms sref sty t ctx = .timeout := rfl
 
-theorem lower_guarded_raw_succ (__k : Nat) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) :
+theorem lower_guarded_raw_succ (__k : Nat) (arms : (List KMatchArm)) (sref : CoreExpr) (sty : (Option KType)) (t : CoreTy) (ctx : LowerCtx) :
     runFuel kayo_lower_all_step (__k + 1) (.call_lower_guarded arms sref sty t ctx) =
       tagOutcome kayo_lower_allOut.ret_lower_guarded (KayoProg.run (__kayo_body_lower_guarded arms sref sty t ctx) (runFuel kayo_lower_all_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_lower_guarded arms sref sty t ctx) (runFuel kayo_lower_all_step __k) kayo_lower_allOut.ret_lower_guarded
 
-theorem lower_guarded_succ (__k : Nat) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) :
+theorem lower_guarded_succ (__k : Nat) (arms : (List KMatchArm)) (sref : CoreExpr) (sty : (Option KType)) (t : CoreTy) (ctx : LowerCtx) :
     __kayo_fn_lower_guarded_fuel (__k + 1) arms sref sty t ctx = KayoProg.run (__kayo_body_lower_guarded arms sref sty t ctx) (runFuel kayo_lower_all_step __k) := by
   unfold __kayo_fn_lower_guarded_fuel
   rw [lower_guarded_raw_succ]
   cases KayoProg.run (__kayo_body_lower_guarded arms sref sty t ctx) (runFuel kayo_lower_all_step __k) <;> rfl
 
-theorem lower_guarded_dispatch (__k : Nat) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) :
+theorem lower_guarded_dispatch (__k : Nat) (arms : (List KMatchArm)) (sref : CoreExpr) (sty : (Option KType)) (t : CoreTy) (ctx : LowerCtx) :
     runFuel kayo_lower_all_step __k (.call_lower_guarded arms sref sty t ctx) = tagOutcome kayo_lower_allOut.ret_lower_guarded (__kayo_fn_lower_guarded_fuel __k arms sref sty t ctx) := by
   cases __k with
   | zero => rfl
   | succ k => rw [lower_guarded_raw_succ, lower_guarded_succ]
 
-theorem lower_guarded_return_tag (__k : Nat) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) (__out : kayo_lower_allOut)
+theorem lower_guarded_return_tag (__k : Nat) (arms : (List KMatchArm)) (sref : CoreExpr) (sty : (Option KType)) (t : CoreTy) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_guarded arms sref sty t ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_guarded __v ∧ __kayo_fn_lower_guarded_fuel __k arms sref sty t ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_guarded __v ∧ __kayo_fn_lower_guarded_fuel __k arms sref sty t ctx = .ok __v := by
   rw [lower_guarded_dispatch] at __h
   cases __r : __kayo_fn_lower_guarded_fuel __k arms sref sty t ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem lower_guarded_request_eval {ε : Type} (__k : Nat) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) :
+theorem lower_guarded_request_eval {ε : Type} (__k : Nat) (arms : (List KMatchArm)) (sref : CoreExpr) (sty : (Option KType)) (t : CoreTy) (ctx : LowerCtx) :
     KayoProg.eval (__kayo_req_lower_guarded (ε := ε) arms sref sty t ctx) (runFuel kayo_lower_all_step __k) =
       match __kayo_fn_lower_guarded_fuel __k arms sref sty t ctx with
       | .ok __v => .ok (.ok __v)
@@ -531,7 +531,7 @@ theorem lower_guarded_request_eval {ε : Type} (__k : Nat) (arms : (List KMatchA
   rw [KayoProg.eval_request_bind, lower_guarded_dispatch]
   cases __kayo_fn_lower_guarded_fuel __k arms sref sty t ctx <;> rfl
 
-theorem lower_guarded_request_run (__k : Nat) (arms : (List KMatchArm)) (sref : String) (sty : (Option KType)) (t : String) (ctx : LowerCtx) :
+theorem lower_guarded_request_run (__k : Nat) (arms : (List KMatchArm)) (sref : CoreExpr) (sty : (Option KType)) (t : CoreTy) (ctx : LowerCtx) :
     KayoProg.run (__kayo_req_lower_guarded (ε := Empty) arms sref sty t ctx) (runFuel kayo_lower_all_step __k) = __kayo_fn_lower_guarded_fuel __k arms sref sty t ctx := by
   unfold KayoProg.run
   rw [lower_guarded_request_eval]
@@ -560,7 +560,7 @@ theorem lower_if_dispatch (__k : Nat) (e : KExpr) («cond» : KExpr) (then_b : K
 
 theorem lower_if_return_tag (__k : Nat) (e : KExpr) («cond» : KExpr) (then_b : KBlock) (else_opt : (Option KExpr)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_if e «cond» then_b else_opt ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_if __v ∧ __kayo_fn_lower_if_fuel __k e «cond» then_b else_opt ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_if __v ∧ __kayo_fn_lower_if_fuel __k e «cond» then_b else_opt ctx = .ok __v := by
   rw [lower_if_dispatch] at __h
   cases __r : __kayo_fn_lower_if_fuel __k e «cond» then_b else_opt ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -604,7 +604,7 @@ theorem lower_index_dispatch (__k : Nat) (base : KExpr) (idx : Int) (ctx : Lower
 
 theorem lower_index_return_tag (__k : Nat) (base : KExpr) (idx : Int) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_index base idx ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_index __v ∧ __kayo_fn_lower_index_fuel __k base idx ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_index __v ∧ __kayo_fn_lower_index_fuel __k base idx ctx = .ok __v := by
   rw [lower_index_dispatch] at __h
   cases __r : __kayo_fn_lower_index_fuel __k base idx ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -648,7 +648,7 @@ theorem lower_let_head_dispatch (__k : Nat) (p : KPat) (ann : (Option KType)) (r
 
 theorem lower_let_head_return_tag (__k : Nat) (p : KPat) (ann : (Option KType)) (rhs : KExpr) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_let_head p ann rhs ctx) = .ok __out) :
-    ∃ __v : (Except String (String × (String × (String × LowerCtx)))), __out = .ret_lower_let_head __v ∧ __kayo_fn_lower_let_head_fuel __k p ann rhs ctx = .ok __v := by
+    ∃ __v : (Except String (CorePat × (CoreTy × (CoreExpr × LowerCtx)))), __out = .ret_lower_let_head __v ∧ __kayo_fn_lower_let_head_fuel __k p ann rhs ctx = .ok __v := by
   rw [lower_let_head_dispatch] at __h
   cases __r : __kayo_fn_lower_let_head_fuel __k p ann rhs ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -692,7 +692,7 @@ theorem lower_list_dispatch (__k : Nat) (e : KExpr) (items : (List KListElem)) (
 
 theorem lower_list_return_tag (__k : Nat) (e : KExpr) (items : (List KListElem)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_list e items ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_list __v ∧ __kayo_fn_lower_list_fuel __k e items ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_list __v ∧ __kayo_fn_lower_list_fuel __k e items ctx = .ok __v := by
   rw [lower_list_dispatch] at __h
   cases __r : __kayo_fn_lower_list_fuel __k e items ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -736,7 +736,7 @@ theorem lower_list_spread_dispatch (__k : Nat) (items : (List KListElem)) (whole
 
 theorem lower_list_spread_return_tag (__k : Nat) (items : (List KListElem)) (whole : LowerCtx) (elem : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_list_spread items whole elem) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_list_spread __v ∧ __kayo_fn_lower_list_spread_fuel __k items whole elem = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_list_spread __v ∧ __kayo_fn_lower_list_spread_fuel __k items whole elem = .ok __v := by
   rw [lower_list_spread_dispatch] at __h
   cases __r : __kayo_fn_lower_list_spread_fuel __k items whole elem <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -780,7 +780,7 @@ theorem lower_logical_dispatch (__k : Nat) (op : String) (a : KExpr) (b : KExpr)
 
 theorem lower_logical_return_tag (__k : Nat) (op : String) (a : KExpr) (b : KExpr) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_logical op a b ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_logical __v ∧ __kayo_fn_lower_logical_fuel __k op a b ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_logical __v ∧ __kayo_fn_lower_logical_fuel __k op a b ctx = .ok __v := by
   rw [lower_logical_dispatch] at __h
   cases __r : __kayo_fn_lower_logical_fuel __k op a b ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -824,7 +824,7 @@ theorem lower_match_dispatch (__k : Nat) (e : KExpr) (scrut : KExpr) (arms : (Li
 
 theorem lower_match_return_tag (__k : Nat) (e : KExpr) (scrut : KExpr) (arms : (List KMatchArm)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_match e scrut arms ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_match __v ∧ __kayo_fn_lower_match_fuel __k e scrut arms ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_match __v ∧ __kayo_fn_lower_match_fuel __k e scrut arms ctx = .ok __v := by
   rw [lower_match_dispatch] at __h
   cases __r : __kayo_fn_lower_match_fuel __k e scrut arms ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -868,7 +868,7 @@ theorem lower_qual_call_dispatch (__k : Nat) (ns : String) (op : String) (args :
 
 theorem lower_qual_call_return_tag (__k : Nat) (ns : String) (op : String) (args : (List KExpr)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_qual_call ns op args ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_qual_call __v ∧ __kayo_fn_lower_qual_call_fuel __k ns op args ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_qual_call __v ∧ __kayo_fn_lower_qual_call_fuel __k ns op args ctx = .ok __v := by
   rw [lower_qual_call_dispatch] at __h
   cases __r : __kayo_fn_lower_qual_call_fuel __k ns op args ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -912,7 +912,7 @@ theorem lower_quant_dispatch (__k : Nat) (universal : Bool) (v : String) (xs : S
 
 theorem lower_quant_return_tag (__k : Nat) (universal : Bool) (v : String) (xs : String) (body : KExpr) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_quant universal v xs body ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_quant __v ∧ __kayo_fn_lower_quant_fuel __k universal v xs body ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_quant __v ∧ __kayo_fn_lower_quant_fuel __k universal v xs body ctx = .ok __v := by
   rw [lower_quant_dispatch] at __h
   cases __r : __kayo_fn_lower_quant_fuel __k universal v xs body ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -956,7 +956,7 @@ theorem lower_try_dispatch (__k : Nat) (inner : KExpr) (ctx : LowerCtx) :
 
 theorem lower_try_return_tag (__k : Nat) (inner : KExpr) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_try inner ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_try __v ∧ __kayo_fn_lower_try_fuel __k inner ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_try __v ∧ __kayo_fn_lower_try_fuel __k inner ctx = .ok __v := by
   rw [lower_try_dispatch] at __h
   cases __r : __kayo_fn_lower_try_fuel __k inner ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -1000,7 +1000,7 @@ theorem lower_tuple_expr_dispatch (__k : Nat) (xs : (List KExpr)) (tys : (List K
 
 theorem lower_tuple_expr_return_tag (__k : Nat) (xs : (List KExpr)) (tys : (List KType)) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_tuple_expr xs tys ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_tuple_expr __v ∧ __kayo_fn_lower_tuple_expr_fuel __k xs tys ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_tuple_expr __v ∧ __kayo_fn_lower_tuple_expr_fuel __k xs tys ctx = .ok __v := by
   rw [lower_tuple_expr_dispatch] at __h
   cases __r : __kayo_fn_lower_tuple_expr_fuel __k xs tys ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
@@ -1022,34 +1022,34 @@ theorem lower_tuple_expr_request_run (__k : Nat) (xs : (List KExpr)) (tys : (Lis
   cases __kayo_fn_lower_tuple_expr_fuel __k xs tys ctx <;> rfl
 
 
-theorem lower_where_zero (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) :
+theorem lower_where_zero (b : KBlock) (body : KExpr) (fall : CoreExpr) (t : CoreTy) (ctx : LowerCtx) :
     __kayo_fn_lower_where_fuel 0 b body fall t ctx = .timeout := rfl
 
-theorem lower_where_raw_succ (__k : Nat) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) :
+theorem lower_where_raw_succ (__k : Nat) (b : KBlock) (body : KExpr) (fall : CoreExpr) (t : CoreTy) (ctx : LowerCtx) :
     runFuel kayo_lower_all_step (__k + 1) (.call_lower_where b body fall t ctx) =
       tagOutcome kayo_lower_allOut.ret_lower_where (KayoProg.run (__kayo_body_lower_where b body fall t ctx) (runFuel kayo_lower_all_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_lower_where b body fall t ctx) (runFuel kayo_lower_all_step __k) kayo_lower_allOut.ret_lower_where
 
-theorem lower_where_succ (__k : Nat) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) :
+theorem lower_where_succ (__k : Nat) (b : KBlock) (body : KExpr) (fall : CoreExpr) (t : CoreTy) (ctx : LowerCtx) :
     __kayo_fn_lower_where_fuel (__k + 1) b body fall t ctx = KayoProg.run (__kayo_body_lower_where b body fall t ctx) (runFuel kayo_lower_all_step __k) := by
   unfold __kayo_fn_lower_where_fuel
   rw [lower_where_raw_succ]
   cases KayoProg.run (__kayo_body_lower_where b body fall t ctx) (runFuel kayo_lower_all_step __k) <;> rfl
 
-theorem lower_where_dispatch (__k : Nat) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) :
+theorem lower_where_dispatch (__k : Nat) (b : KBlock) (body : KExpr) (fall : CoreExpr) (t : CoreTy) (ctx : LowerCtx) :
     runFuel kayo_lower_all_step __k (.call_lower_where b body fall t ctx) = tagOutcome kayo_lower_allOut.ret_lower_where (__kayo_fn_lower_where_fuel __k b body fall t ctx) := by
   cases __k with
   | zero => rfl
   | succ k => rw [lower_where_raw_succ, lower_where_succ]
 
-theorem lower_where_return_tag (__k : Nat) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) (__out : kayo_lower_allOut)
+theorem lower_where_return_tag (__k : Nat) (b : KBlock) (body : KExpr) (fall : CoreExpr) (t : CoreTy) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_where b body fall t ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_where __v ∧ __kayo_fn_lower_where_fuel __k b body fall t ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_where __v ∧ __kayo_fn_lower_where_fuel __k b body fall t ctx = .ok __v := by
   rw [lower_where_dispatch] at __h
   cases __r : __kayo_fn_lower_where_fuel __k b body fall t ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem lower_where_request_eval {ε : Type} (__k : Nat) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) :
+theorem lower_where_request_eval {ε : Type} (__k : Nat) (b : KBlock) (body : KExpr) (fall : CoreExpr) (t : CoreTy) (ctx : LowerCtx) :
     KayoProg.eval (__kayo_req_lower_where (ε := ε) b body fall t ctx) (runFuel kayo_lower_all_step __k) =
       match __kayo_fn_lower_where_fuel __k b body fall t ctx with
       | .ok __v => .ok (.ok __v)
@@ -1059,7 +1059,7 @@ theorem lower_where_request_eval {ε : Type} (__k : Nat) (b : KBlock) (body : KE
   rw [KayoProg.eval_request_bind, lower_where_dispatch]
   cases __kayo_fn_lower_where_fuel __k b body fall t ctx <;> rfl
 
-theorem lower_where_request_run (__k : Nat) (b : KBlock) (body : KExpr) (fall : String) (t : String) (ctx : LowerCtx) :
+theorem lower_where_request_run (__k : Nat) (b : KBlock) (body : KExpr) (fall : CoreExpr) (t : CoreTy) (ctx : LowerCtx) :
     KayoProg.run (__kayo_req_lower_where (ε := Empty) b body fall t ctx) (runFuel kayo_lower_all_step __k) = __kayo_fn_lower_where_fuel __k b body fall t ctx := by
   unfold KayoProg.run
   rw [lower_where_request_eval]
@@ -1088,7 +1088,7 @@ theorem lower_wrap_dispatch (__k : Nat) (tag : String) (args : (List KExpr)) (in
 
 theorem lower_wrap_return_tag (__k : Nat) (tag : String) (args : (List KExpr)) (inner : KType) (ctx : LowerCtx) (__out : kayo_lower_allOut)
     (__h : runFuel kayo_lower_all_step __k (.call_lower_wrap tag args inner ctx) = .ok __out) :
-    ∃ __v : (Except String String), __out = .ret_lower_wrap __v ∧ __kayo_fn_lower_wrap_fuel __k tag args inner ctx = .ok __v := by
+    ∃ __v : (Except String CoreExpr), __out = .ret_lower_wrap __v ∧ __kayo_fn_lower_wrap_fuel __k tag args inner ctx = .ok __v := by
   rw [lower_wrap_dispatch] at __h
   cases __r : __kayo_fn_lower_wrap_fuel __k tag args inner ctx <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩

@@ -4,6 +4,7 @@ public import Spec.AstCanon
 public import Spec.CheckCanon
 public import Spec.EvalBaseCanon
 public import Spec.HelpersCanon
+public import Spec.KayoLangIrCoreAstCanon
 public import Spec.KayoRegexAstCanon
 public import Spec.KayoRegexRegexCanon
 

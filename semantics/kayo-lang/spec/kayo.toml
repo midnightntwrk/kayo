@@ -5,3 +5,4 @@ entry = "main.kayo"
 
 [dependencies]
 kayo-regex = { path = "../../kayo-regex" }
+kayo-lang-ir = { path = "../../kayo-lang-ir" }
