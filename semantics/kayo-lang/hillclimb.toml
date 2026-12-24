@@ -2092,6 +2092,31 @@ file = "corpus/400-refuse-generic-bound-tuple-tape-overflow.kayo"
 expect = "refused:int-overflow"
 
 [[case]]
+id = "401-const-param-let-use"
+file = "corpus/401-const-param-let-use.kayo"
+expect = "ok:tuple(tuple(int(6), tuple(int(6), tuple(list([int(6)]), int(6)))), tuple(tuple(int(6), tuple(int(6), list([int(6)]))), tuple(int(6), tuple(bool(true), tuple(int(62), tuple(int(22), int(0)))))))"
+
+[[case]]
+id = "402-const-param-state-payload-and-hook"
+file = "corpus/402-const-param-state-payload-and-hook.kayo"
+expect = "ok:tuple(list([step(M, state=ctor(M::I), tapes={n: int(0)}, event=none), step(M, state=ctor(M::S(struct(W{b: int(4)}))), tapes={n: int(0)}, event=none), step(M, state=ctor(M::T(struct(W{b: int(5)}))), tapes={n: int(0)}, event=none)]), tuple(list([step(C, state=ctor(C::I), tapes={n: int(0)}, event=none), step(C, state=ctor_struct(C::T{w: struct(W{b: int(7)})}), tapes={n: int(0)}, event=none)]), struct(W{b: int(5)})))"
+
+[[case]]
+id = "403-refuse-const-callee-decreases"
+file = "corpus/403-refuse-const-callee-decreases.kayo"
+expect = "refused:decreases-not-decreasing"
+
+[[case]]
+id = "404-const-param-dead-overflow-branch"
+file = "corpus/404-const-param-dead-overflow-branch.kayo"
+expect = "ok:tuple(int(7), int(7))"
+
+[[case]]
+id = "405-const-param-mangled-name-coexist"
+file = "corpus/405-const-param-mangled-name-coexist.kayo"
+expect = "ok:tuple(int(8), int(77))"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"

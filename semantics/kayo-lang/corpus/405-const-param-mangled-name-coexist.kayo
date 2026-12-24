@@ -1,0 +1,12 @@
+// 405: an instance of `f` is not the `fn` whose name spells `f` and its argument.
+fn f<const A: Nat>() -> Int {
+    A
+}
+
+fn f__8() -> Int {
+    77
+}
+
+test t {
+    (f::<8>(), f__8())
+}

@@ -1,0 +1,17 @@
+// 403: the measure of a `fn` without a const `Nat` parameter is compared across its instances, also when it calls a `fn` that has one.
+fn g<T, const N: Nat>(x: T) -> Int {
+    N
+}
+
+#[decreases(m)]
+fn f<A, B>(a: A, b: B, k: Int, m: Int) -> Int {
+    if k <= 0 {
+        g::<A, 3>(a)
+    } else {
+        f::<B, A>(b, a, k - 1, m)
+    }
+}
+
+test t {
+    f::<Int, Bool>(1, true, 1, 5)
+}
