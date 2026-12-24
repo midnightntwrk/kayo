@@ -227,7 +227,9 @@ fn component_that_breaks_a_rule_falls_back_to_the_fuel_dispatcher() {
 }
 
 /// Blocks whose decreasing parameters are an `Option`, a `struct` and a `List` of tuples of one
-/// recursive family, one plain `List`, and members with leading `let`s. `p` and `q` break rule 3.
+/// recursive family, plain `List`s, and members with leading `let`s. `p` and `q` break rule 3.
+/// `ta` and `tb` read the element of a plain `List` and recurse on its tail. `na` recurses on a
+/// binder inside an `@` pattern.
 const FAMILIES: &str = "pub struct Wrap { inner: Ex, tag: Int }
 pub enum Ex { Leaf(Bool), Not(Ex), Maybe(Option<Ex>), W(Wrap), Kids(List<(Str, Ex)>), P((Ex, Ex)) }
 fn a(e: Ex) -> Int { match e { Ex::Maybe(o) => b(o), Ex::W(w) => c(w), Ex::Kids(ks) => d(ks), _ => 0 } }
@@ -240,7 +242,11 @@ fn p(e: Ex) -> Int { match e { Ex::P(t) => q(t), _ => 0 } }
 fn q(t: (Ex, Ex)) -> Int { match t { (x, _) => p(x) } }
 fn le(e: Ex, k: Int) -> Int { let j = k + 1; match e { Ex::Not(x) => lf(x, j), _ => j } }
 fn lf(e: Ex, k: Int) -> Int { let (u, v) = (k, k); match e { Ex::Not(x) => le(x, u + v), _ => 0 } }
-test t { a(Ex::Leaf(true)) + p(Ex::Leaf(true)) + le(Ex::Leaf(true), 1) }
+fn ta(l: List<(Int, Bool)>) -> Int { match l { [] => 0, [(n, keep), t @ ..] => if keep { n + tb(t) } else { tb(t) } } }
+fn tb(l: List<(Int, Bool)>) -> Int { match l { [] => 1, [(n, _), t @ ..] => n + ta(t) } }
+fn na(e: Ex) -> Int { match e { Ex::Not(y @ Ex::Not(z)) => if y == Ex::Leaf(true) { 0 } else { nb(z) }, _ => 0 } }
+fn nb(e: Ex) -> Int { match e { Ex::Not(x) => na(x), _ => 1 } }
+test t { a(Ex::Leaf(true)) + p(Ex::Leaf(true)) + le(Ex::Leaf(true), 1) + ta([]) + na(Ex::Leaf(true)) }
 ";
 
 #[test]
@@ -257,7 +263,11 @@ fn blocks_over_nested_containers_plain_lists_and_leading_lets_build() {
         ("even", "even"),
         ("le", "le"),
         ("lf", "le"),
+        ("na", "na"),
+        ("nb", "na"),
         ("odd", "even"),
+        ("ta", "ta"),
+        ("tb", "ta"),
     ];
     assert_eq!(tags, BTreeMap::from(expected));
     assert_eq!(types.fuel.get("q").map(String::as_str), Some("kayo_p"));
@@ -271,6 +281,49 @@ fn blocks_over_nested_containers_plain_lists_and_leading_lets_build() {
         assert!(source.contains(expected), "{expected}\n{source}");
     }
     check_v1(&source);
+}
+
+/// Components whose recursive calls Lean 4.37 cannot eliminate, each with its first member and
+/// the binder that is not a strict subterm.
+const NOT_BELOW: [(&str, &str, &str); 2] = [
+    (
+        "rule 5: a binder inside an element pattern of a plain List component",
+        "all_a",
+        "enum Tree { Leaf, Node(List<Tree>) }
+fn all_a(ts: List<Tree>) -> Bool { match ts { [] => true,
+    [Tree::Leaf, rest @ ..] => all_b(rest),
+    [Tree::Node(kids), rest @ ..] => all_b(kids) && all_b(rest) } }
+fn all_b(ts: List<Tree>) -> Bool { match ts { [] => true,
+    [Tree::Leaf, rest @ ..] => all_a(rest),
+    [Tree::Node(kids), rest @ ..] => all_a(kids) && all_a(rest) } }
+test t { all_a([Tree::Node([Tree::Leaf]), Tree::Leaf]) }
+",
+    ),
+    (
+        "rule 5: the variable of an @ pattern below a constructor",
+        "a",
+        "enum Ex { Leaf, Not(Ex) }
+fn a(e: Ex) -> Bool { match e { Ex::Not(y @ Ex::Not(z)) => b(y) && b(z), _ => true } }
+fn b(e: Ex) -> Bool { match e { Ex::Not(y) => a(y), _ => true } }
+test t { a(Ex::Not(Ex::Not(Ex::Leaf))) }
+",
+    ),
+];
+
+#[test]
+fn component_that_recurses_outside_of_below_falls_back_to_the_fuel_dispatcher() {
+    for (rule, first, source) in NOT_BELOW {
+        let core = core(source);
+        assert_eq!(core.lean_structural_sccs(), [], "{rule}");
+        let types = TypeCtx::from_core(&core);
+        assert!(types.structural.is_empty(), "{rule}");
+        let group = format!("kayo_{first}");
+        assert!(types.fuel.len() == 2 && types.fuel.values().all(|g| *g == group), "{rule}");
+        let source = emit_lean_spec(&core).expect("v1");
+        assert!(source.contains(&format!("inductive {group}In where")), "{rule}\n{source}");
+        assert!(!source.contains("mutual\ndef __kayo_fn_") && !source.contains("mutual_induct"), "{rule}");
+        check_v1(&source);
+    }
 }
 
 fn write(dir: &Path, file: &str, text: &str) {

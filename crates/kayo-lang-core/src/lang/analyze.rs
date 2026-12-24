@@ -993,12 +993,15 @@ pub(crate) fn classify_lean_structural_sccs(core: &CoreProgramData) -> Vec<LeanS
 /// 2. The body of every member is a sequence of irrefutable `let`s followed by a `match` on its
 ///    decreasing parameter, and no arm pattern binds a name that the `let`s bind or read.
 /// 3. The decreasing parameters are all the same `List<T>`, or each is a type of one recursive
-///    data family or a `List` or `Option` that a field of that family holds.
+///    data family or a `List` or `Option` that a field of that family holds. The component is a
+///    plain `List` component in the first case.
 /// 4. No call into the component is inside a `List::fold`, a quantifier, a temporal `match` or a
 ///    machine run.
 /// 5. Only a binder below a constructor in an arm pattern is a strict subterm: in that `match`,
 ///    or in a nested `match` on a variable that is one. A field access is not a strict subterm,
-///    and neither is the variable of an equality pattern.
+///    and neither is the variable of an equality pattern or of an `@` pattern. In a plain `List`
+///    component a binder inside an element pattern is not a strict subterm either: only the
+///    tail binder is.
 /// 6. Every call into the component passes such a binder as the decreasing argument of the
 ///    callee, outside of a nested `match` or `let` that destructures the same binder.
 ///
@@ -1027,13 +1030,12 @@ fn classify_lean_structural_scc(
         members.insert(f.name.as_str(), (f, *param_index));
     }
     let params: Vec<&TypeExpr> = members.values().map(|(f, i)| &f.params[*i].ty).collect();
-    if !families.one_family(&params) {
-        return None;
-    }
+    let heads = families.one_family(&params)?;
     let targets: BTreeMap<&str, usize> = members.iter().map(|(&n, &(_, i))| (n, i)).collect();
+    let rules = StructuralRules { targets: &targets, heads };
     members
         .values()
-        .all(|&(f, i)| lean_structural_member(f, f.params[i].id, &targets))
+        .all(|&(f, i)| lean_structural_member(f, f.params[i].id, rules))
         .then(|| LeanStructuralScc {
             members: targets.iter().map(|(&n, &i)| (n.to_owned(), i)).collect(),
         })
@@ -1070,9 +1072,19 @@ impl<'a> StructuralMatch<'a> {
     }
 }
 
+/// What rules 4 to 6 of [`classify_lean_structural_scc`] need to know about a component.
+#[derive(Clone, Copy)]
+struct StructuralRules<'a> {
+    /// The decreasing parameter index of every member.
+    targets: &'a BTreeMap<&'a str, usize>,
+    /// Whether a binder inside a `List` element pattern is a strict subterm: `false` in a plain
+    /// `List` component.
+    heads: bool,
+}
+
 /// Rules 2 and 4 to 6 of [`classify_lean_structural_scc`] for the member `f`, whose decreasing
-/// parameter is `param`. `targets` holds the decreasing parameter index of every member.
-fn lean_structural_member(f: &FnDecl, param: u32, targets: &BTreeMap<&str, usize>) -> bool {
+/// parameter is `param`.
+fn lean_structural_member(f: &FnDecl, param: u32, rules: StructuralRules<'_>) -> bool {
     let Some(StructuralMatch { lets, arms }) = StructuralMatch::of(&f.body, param) else {
         return false;
     };
@@ -1083,7 +1095,7 @@ fn lean_structural_member(f: &FnDecl, param: u32, targets: &BTreeMap<&str, usize
         };
         pat_names(pat, &mut outer);
         expr_names(value, &mut outer);
-        if !lean_structural_calls(value, &StrictSet::new(), false, targets) {
+        if !lean_structural_calls(value, &StrictSet::new(), false, rules) {
             return false;
         }
     }
@@ -1091,8 +1103,8 @@ fn lean_structural_member(f: &FnDecl, param: u32, targets: &BTreeMap<&str, usize
         let mut bound = BTreeSet::new();
         pat_names(pat, &mut bound);
         let mut strict = StrictSet::new();
-        arm_binders(pat, false, &mut strict);
-        bound.is_disjoint(&outer) && lean_structural_calls(arm, &strict, false, targets)
+        arm_binders(pat, false, rules.heads, &mut strict);
+        bound.is_disjoint(&outer) && lean_structural_calls(arm, &strict, false, rules)
     })
 }
 
@@ -1165,41 +1177,44 @@ fn expr_names(expr: &Expr, out: &mut BTreeSet<String>) {
 }
 
 /// The binders of the arm pattern `pat` that denote strict subterms of the matched value:
-/// those below a constructor. `below` tells whether `pat` itself is below one.
-fn arm_binders(pat: &Pat, below: bool, out: &mut StrictSet) {
+/// those below a constructor. `below` tells whether `pat` itself is below one, and `heads`
+/// whether the binders inside a `List` element pattern count.
+fn arm_binders(pat: &Pat, below: bool, heads: bool, out: &mut StrictSet) {
     match pat {
         Pat::Bind(v) => {
             if below {
                 out.insert(v.id);
             }
         }
-        Pat::At(v, inner) => {
-            if below {
-                out.insert(v.id);
-            }
-            arm_binders(inner, below, out);
-        }
+        Pat::At(_, inner) => arm_binders(inner, below, heads, out),
         Pat::Or(a, b) => {
             let mut sa = StrictSet::new();
             let mut sb = StrictSet::new();
-            arm_binders(a, below, &mut sa);
-            arm_binders(b, below, &mut sb);
+            arm_binders(a, below, heads, &mut sa);
+            arm_binders(b, below, heads, &mut sb);
             out.extend(sa.intersection(&sb).copied());
         }
         Pat::Tuple(a, b) => {
-            arm_binders(a, true, out);
-            arm_binders(b, true, out);
+            arm_binders(a, true, heads, out);
+            arm_binders(b, true, heads, out);
         }
-        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => arm_binders(p, true, out),
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) => arm_binders(p, true, heads, out),
+        Pat::ListSingle(p) => {
+            if heads {
+                arm_binders(p, true, heads, out);
+            }
+        }
         Pat::ListCons { head, tail } => {
-            arm_binders(head, true, out);
-            arm_binders(tail, true, out);
+            if heads {
+                arm_binders(head, true, heads, out);
+            }
+            arm_binders(tail, true, heads, out);
         }
-        Pat::Ctor { args, .. } => args.iter().for_each(|a| arm_binders(a, true, out)),
+        Pat::Ctor { args, .. } => args.iter().for_each(|a| arm_binders(a, true, heads, out)),
         Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
             for f in fields {
                 match f {
-                    FieldPat::Named(_, p) => arm_binders(p, true, out),
+                    FieldPat::Named(_, p) => arm_binders(p, true, heads, out),
                     FieldPat::Shorthand(v) => {
                         out.insert(v.id);
                     }
@@ -1227,10 +1242,10 @@ fn lean_structural_calls(
     expr: &Expr,
     strict: &StrictSet,
     banned: bool,
-    targets: &BTreeMap<&str, usize>,
+    rules: StructuralRules<'_>,
 ) -> bool {
     if let Some(node) = EvalNode::entered_by(expr)
-        && let Some(&index) = node.as_fn().and_then(|n| targets.get(n))
+        && let Some(&index) = node.as_fn().and_then(|n| rules.targets.get(n))
     {
         let decreases = matches!(
             expr,
@@ -1258,13 +1273,13 @@ fn lean_structural_calls(
         let mut outer = strict.clone();
         outer.remove(&scrutinee);
         if let Expr::Let { value, body, .. } = expr {
-            return lean_structural_calls(value, strict, banned, targets)
-                && lean_structural_calls(body, &outer, banned, targets);
+            return lean_structural_calls(value, strict, banned, rules)
+                && lean_structural_calls(body, &outer, banned, rules);
         }
         return arms.iter().all(|(pat, arm)| {
             let mut inner = outer.clone();
-            arm_binders(pat, false, &mut inner);
-            lean_structural_calls(arm, &inner, banned, targets)
+            arm_binders(pat, false, rules.heads, &mut inner);
+            lean_structural_calls(arm, &inner, banned, rules)
         });
     }
     let banned = banned
@@ -1277,7 +1292,7 @@ fn lean_structural_calls(
         );
     let mut ok = true;
     super::core_ir::for_each_child(expr, &mut |child| {
-        ok = ok && lean_structural_calls(child, strict, banned, targets);
+        ok = ok && lean_structural_calls(child, strict, banned, rules);
     });
     ok
 }
@@ -1331,23 +1346,25 @@ impl<'a> DataFamilies<'a> {
         Self { family, fields }
     }
 
-    /// Rule 3 of [`classify_lean_structural_scc`] for the decreasing parameter types `params`.
-    fn one_family(&self, params: &[&TypeExpr]) -> bool {
+    /// Rule 3 of [`classify_lean_structural_scc`] for the decreasing parameter types `params`:
+    /// `None` when they break it, and otherwise whether a binder inside a `List` element
+    /// pattern is a strict subterm, which it is not in a plain `List` component.
+    fn one_family(&self, params: &[&TypeExpr]) -> Option<bool> {
         let named = params.iter().find_map(|ty| match ty {
             TypeExpr::Named(n, _) => Some(self.family.get(n.as_str()).copied()),
             _ => None,
         });
         let Some(family) = named else {
-            return matches!(params[0], TypeExpr::List(_)) && params.iter().all(|ty| *ty == params[0]);
+            let plain = matches!(params[0], TypeExpr::List(_))
+                && params.iter().all(|ty| *ty == params[0]);
+            return plain.then_some(false);
         };
-        let Some(family) = family else {
-            return false;
-        };
+        let family = family?;
         let in_family = |ty: &TypeExpr| {
             matches!(ty, TypeExpr::Named(n, args)
                 if args.is_empty() && self.family.get(n.as_str()) == Some(&family))
         };
-        params.iter().all(|&ty| match ty {
+        let held = params.iter().all(|&ty| match ty {
             TypeExpr::Named(..) => in_family(ty),
             TypeExpr::List(_) | TypeExpr::Option(_) => {
                 let mut recursive = false;
@@ -1359,7 +1376,8 @@ impl<'a> DataFamilies<'a> {
                 recursive && held
             }
             _ => false,
-        })
+        });
+        held.then_some(true)
     }
 }
 
