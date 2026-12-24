@@ -1,0 +1,21 @@
+// 421 (Refusal): The machine is in the start state of the input rule, but the guard of the rule fails at runtime (`input-rule-not-enabled`).
+machine HostCheck {
+    tapes {
+        a: U8,
+    }
+
+    states {
+        WaitingJoypad,
+        Running,
+    }
+
+    rule recv_joypad(buttons: U8): WaitingJoypad -> Running {
+        a: _ => buttons,
+    } where {
+        requires buttons > 0;
+    }
+}
+
+test refuse_guarded_input {
+    HostCheck::init({ a: 0 }).recv_joypad(0)
+}

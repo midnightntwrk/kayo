@@ -1,0 +1,23 @@
+// 426 (Refusal): A machine that has the rules of an `abi` but does not declare it does not meet the bound (`abi-bound-unsatisfied`).
+abi Stepper {
+    rule step(x: U8);
+}
+
+machine Adder {
+    tapes {
+        n: U8,
+    }
+
+    rule step(x: U8) {
+        n: a => a + x,
+    }
+}
+
+fn once<S: Stepper>(s: S) -> S {
+    s.step(1)
+}
+
+test refused {
+    let a: Adder = Adder::init({ n: 0 });
+    once(a).n
+}

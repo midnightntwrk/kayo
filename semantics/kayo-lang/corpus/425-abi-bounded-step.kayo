@@ -1,0 +1,86 @@
+// 425: A type parameter that an `abi` bounds has the rules of the `abi`, and each call runs the rule of the machine that the argument is.
+abi Stepper {
+    rule step(x: U8);
+}
+
+abi Holder<T> {
+    rule swap(x: T) -> T;
+}
+
+machine Adder : Stepper {
+    tapes {
+        n: U8,
+    }
+
+    rule step(x: U8) {
+        n: a => a + x,
+    }
+}
+
+machine Doubler : Stepper {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Live,
+        terminal Done,
+    }
+
+    rule step(x: U8): Live -> Live {
+        n: a => a + 2 * x,
+    }
+
+    rule stop(): Live -> Done {
+        n: a => a,
+    }
+}
+
+machine Cell<T> : Holder<T> {
+    tapes {
+        v: T,
+    }
+
+    rule swap(x: T) -> T {
+        v: old => x,
+    } where {
+        old
+    }
+}
+
+fn twice<S: Stepper>(s: S) -> S {
+    s.step(1).step(2)
+}
+
+fn four<Q: Stepper>(q: Q) -> Q {
+    twice(twice(q))
+}
+
+fn exchange<T, H: Holder<T>>(h: H, x: T) -> (H, T) {
+    h.swap(x)
+}
+
+effect Clock {
+    fn now() -> U8;
+}
+
+// The effects of the argument have to be effects of `Driver`, which can have more.
+machine Driver<S: Stepper> [Clock] {
+    tapes {
+        s: S,
+        left: List<U8>,
+    }
+
+    rule go {
+        s: v => v.step(x),
+        left: [x, rest @ ..] => rest,
+    }
+}
+
+test dispatch {
+    let a: Adder = Adder::init({ n: 0 });
+    let d: Doubler = Doubler::init({ n: 0 });
+    let c: Cell<U8> = Cell::<U8>::init({ v: 7 });
+    let ran = Driver::<Doubler>::run({ s: d, left: [1, 2, 3] });
+    (twice(a).n, twice(d).n, four::<Adder>(a).n, exchange::<U8, Cell<U8>>(c, 9).1, ran.last.tapes.s.n)
+}

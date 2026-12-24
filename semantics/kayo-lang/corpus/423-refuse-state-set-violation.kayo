@@ -1,0 +1,27 @@
+// 423 (Refusal): `Conn` is not a subtype of `Conn::Open`, whatever state the machine is in at runtime (`type-mismatch`).
+machine Conn {
+    tapes {
+        log: U8,
+    }
+
+    states {
+        Open,
+        terminal Closed,
+    }
+
+    rule close(): Open -> Closed {
+        log: n => n + 1,
+    }
+}
+
+fn finish(c: Conn::Open) -> Conn::Closed {
+    c.close()
+}
+
+fn finish_any(c: Conn) -> Conn::Closed {
+    finish(c)
+}
+
+test refused {
+    finish_any(Conn::init({ log: 0 })).log
+}

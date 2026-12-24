@@ -1,0 +1,53 @@
+// 424: A state set of a generic machine applies to one instance, and a test of the state narrows it for all const arguments.
+machine Fifo<const N: Nat> {
+    tapes {
+        sum: U8,
+    }
+
+    states {
+        Empty,
+        Ready(U8),
+        terminal Shut,
+    }
+
+    rule push(x: U8): Empty -> Ready(x) {
+        sum: s => s + x,
+    }
+
+    rule pop() -> U8: Ready(x) -> Empty {
+        sum: s => s,
+    } where {
+        x
+    }
+
+    rule shut(): Empty -> Shut {
+        sum: s => s,
+    }
+}
+
+fn take(f: Fifo<4>::Ready) -> (Fifo<4>::Empty, U8) {
+    f.pop()
+}
+
+fn drain<const N: Nat>(f: Fifo<N>) -> (Fifo<N>, U8) {
+    if f is Fifo::Ready(_) {
+        f.pop()
+    } else {
+        (f, 0)
+    }
+}
+
+fn close<const N: Nat>(f: Fifo<N>::{Empty, Ready}) -> Fifo<N>::Shut {
+    match f {
+        Fifo::Ready(_) => f.pop().0.shut(),
+        g => g.shut(),
+    }
+}
+
+test generic {
+    let empty: Fifo<4>::Empty = Fifo::<4>::init({ sum: 0 });
+    let ready = empty.push(5);
+    let (after, x) = take(ready);
+    let other: Fifo<9> = Fifo::<9>::init({ sum: 1 });
+    (x, drain(ready).1, drain(other).1, close(after.push(2)).sum, close(empty).sum)
+}

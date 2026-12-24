@@ -1,0 +1,140 @@
+// 422: A state-set type `M::S` or `M::{A, B}` is a subtype of `M`, and a test of the state narrows the type of a variable.
+machine Conn {
+    tapes {
+        log: U8,
+    }
+
+    states {
+        Idle,
+        Open(U8),
+        Half(U8),
+        terminal Closed,
+    }
+
+    rule open(p: U8): Idle -> Open(p) {
+        log: n => n + 1,
+    }
+
+    rule halve(): Open(p) -> Half(p) {
+        log: n => n + 10,
+    }
+
+    rule close(): Open(_) -> Closed {
+        log: n => n + 100,
+    }
+
+    rule abort(): Half(_) -> Closed {
+        log: n => n + 50,
+    }
+}
+
+fn port(c: Conn) -> U8 {
+    match c {
+        Conn::Open(p) | Conn::Half(p) => p,
+        _ => 0,
+    }
+}
+
+fn finish(c: Conn::{Open, Half}) -> Conn::Closed {
+    if c is Conn::Open(_) {
+        c.close()
+    } else {
+        c.abort()
+    }
+}
+
+fn close_low(c: Conn) -> Conn {
+    if c is Conn::Open(_) && port(c) < 10 {
+        c.close()
+    } else {
+        c
+    }
+}
+
+fn finish_any(c: Conn) -> Conn {
+    if c is Conn::Open(_) || c is Conn::Half(_) {
+        finish(c)
+    } else {
+        c
+    }
+}
+
+fn halve_only(c: Conn) -> Conn {
+    if !(c is Conn::Open(_)) {
+        c
+    } else {
+        c.halve()
+    }
+}
+
+fn close_required(c: Conn) -> Conn::Closed requires c is Conn::Open(_) {
+    c.close()
+}
+
+// The first arm does not match every `Open`, so `Open` remains for the arms after it.
+fn step(c: Conn) -> Conn {
+    match c {
+        Conn::Open(0) => c.close(),
+        Conn::Idle => c.open(7),
+        Conn::Closed => c,
+        rest @ (Conn::Open(_) | Conn::Half(_)) => finish(rest),
+    }
+}
+
+fn close_after(c: Conn, k: Bool) -> Conn {
+    if k && c is Conn::Open(_) {
+        c.close()
+    } else {
+        c
+    }
+}
+
+fn reopen(c: Conn::{Idle, Open, Half}) -> Conn {
+    if c is Conn::Open(_) || c is Conn::Half(_) {
+        c
+    } else {
+        c.open(9)
+    }
+}
+
+// A value of two branches has the states of both.
+fn either(k: Bool, a: Conn::Open, b: Conn::Closed) -> Conn::{Open, Closed} {
+    let c = if k {
+        a
+    } else {
+        b
+    };
+    c
+}
+
+fn wider(c: Option<Conn::Open>, m: Map<U8, Conn::Open>) -> (Option<Conn>, Map<U8, Conn>) {
+    (c, m)
+}
+
+// The type of the accumulator is inferred from `c`, and admits each state.
+fn close_once(xs: List<U8>, c: Conn::Open) -> Conn {
+    List::fold(xs, c, |d, x| if d is Conn::Open(_) {
+        d.close()
+    } else {
+        d
+    })
+}
+
+test narrowed {
+    let idle: Conn::Idle = Conn::init({ log: 0 });
+    let low = idle.open(3);
+    let high = idle.open(30);
+    (
+        (finish(low).log, finish(low.halve()).log),
+        (close_low(low).log, close_low(high).log),
+        (finish_any(low).log, finish_any(idle).log),
+        (halve_only(low).log, halve_only(idle).log),
+        close_required(low).log,
+        (step(idle.open(0)).log, step(idle).log, step(low).log, step(low.halve()).log),
+        (close_after(low, true).log, close_after(low, false).log),
+        (reopen(idle).log, reopen(low).log),
+        either(true, low, finish(low)).log,
+        List::len(Map::entries(wider(Option::Some(low), Map::insert(Map::empty(), 1, low)).1)),
+        close_once([1, 2], low).log,
+    )
+}

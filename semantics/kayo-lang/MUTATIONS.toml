@@ -323,8 +323,8 @@ id = "wrong-submachine-state-allowed"
 misunderstanding = "`compose` ignores sub-machine finite-state typestate checks"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                                    Option::None => Result::Ok(cur_sts),\n                                    Option::Some(req_st) => if List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st) {\n                                        Result::Ok(cr.to_states)"
-  replace = "                                    Option::None => Result::Ok(cur_sts),\n                                    Option::Some(req_st) => if true || List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st) {\n                                        Result::Ok(cr.to_states)"
+  find = "Option::Some(from) => if all_listed(cur, [from]) {"
+  replace = "Option::Some(from) => if true || all_listed(cur, [from]) {"
 
 [[mutation]]
 id = "linear-cannot-discard-allowed"
@@ -1043,7 +1043,7 @@ id = "sh-check-turbofish-trace-is-any-list"
 misunderstanding = "a trace is a list of every element type"
   [[mutation.edit]]
   file = "elaborate.kayo"
-  find = "            let (step, s1) = unify(KType::MachineStep(m), e, s)?;\n            Result::Ok((ty_generic(\"List\", [step]), s1))"
+  find = "            let (step, s1) = unify(KType::MachineStep(plain_machine(m)), e, s)?;\n            Result::Ok((ty_generic(\"List\", [step]), s1))"
   replace = "            Result::Ok((ty_generic(\"List\", [e]), s))"
 
 [[mutation]]
@@ -1155,7 +1155,7 @@ id = "sh-ty-eq-compares-spelling"
 misunderstanding = "two types are equal only if their const `Nat` arguments have one spelling"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "Option::Some(w) => if ty_eq(t, w) {"
+  find = "Option::Some(w) => if ty_sub(env.machine_states, t, w) {"
   replace = "Option::Some(w) => if t == w {"
 
 [[mutation]]
@@ -1203,8 +1203,8 @@ id = "sh-verify-result-carrier-ignores-error"
 misunderstanding = "Stage 2 refuses `?` on a `Result` in a `fn` that returns one"
   [[mutation.edit]]
   file = "verify.kayo"
-  find = "KTypeList::Cons(_, KTypeList::Single(f)))) => ty_eq(e, f),"
-  replace = "KTypeList::Cons(_, KTypeList::Single(f)))) => !ty_eq(e, f),"
+  find = "KTypeList::Cons(_, KTypeList::Single(f)))) => ty_sub(env.machine_states, e, f),"
+  replace = "KTypeList::Cons(_, KTypeList::Single(f)))) => !ty_sub(env.machine_states, e, f),"
 
 [[mutation]]
 id = "sh-agrees-refuses-inst"
@@ -1269,3 +1269,171 @@ misunderstanding = "a const `Nat` argument that nothing determines is 0, whateve
   file = "elaborate.kayo"
   find = "KType::NatLit(Map::get_or(least, e.0, 0))"
   replace = "KType::NatLit(0)"
+
+[[mutation]]
+id = "sh-state-set-any-is-exact"
+misunderstanding = "a machine in any state is accepted where one state is required"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "(Option::None, Option::Some(_)) => false,"
+  replace = "(Option::None, Option::Some(_)) => true,"
+
+[[mutation]]
+id = "sh-state-set-sub-ignores-states"
+misunderstanding = "a machine in one state is accepted where another state is required"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "(Option::Some(xs), Option::Some(ys)) => states_sub(xs, ys),"
+  replace = "(Option::Some(xs), Option::Some(ys)) => true,"
+
+[[mutation]]
+id = "sh-state-set-inter-keeps-all"
+misunderstanding = "a pattern of one state does not narrow a type that has several states"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "(Option::Some(xs), Option::Some(ys)) => Option::Some(states_kept(xs, ys, true)),"
+  replace = "(Option::Some(xs), Option::Some(ys)) => Option::Some(xs),"
+
+[[mutation]]
+id = "sh-state-set-diff-keeps-all"
+misunderstanding = "the `else` branch of a state test keeps the tested state"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "Option::Some(xs) => Option::Some(states_kept(xs, b, false)),"
+  replace = "Option::Some(xs) => Option::Some(xs),"
+
+[[mutation]]
+id = "sh-narrow-not-keeps-sides"
+misunderstanding = "`!a` narrows as `a` does"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "            (no, yes)\n"
+  replace = "            (yes, no)\n"
+
+[[mutation]]
+id = "sh-machine-init-in-any-state"
+misunderstanding = "`M::init` starts a machine in an unknown state"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "        [v, ..] => in_states(env, m, Option::Some([variant_tag(v).0])),"
+  replace = "        [v, ..] => m,"
+
+[[mutation]]
+id = "sh-trace-input-rule-always-enabled"
+misunderstanding = "an input rule of a trace is accepted in each last state"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "Option::Some(xs) => state_set_mem(s, xs),"
+  replace = "Option::Some(xs) => true || state_set_mem(s, xs),"
+
+[[mutation]]
+id = "sh-handle-arm-always-enabled"
+misunderstanding = "a `handle` arm accepts a rule that starts in another state"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "Option::Some(s) => s == state_pat_tag(p),"
+  replace = "Option::Some(s) => true || s == state_pat_tag(p),"
+
+[[mutation]]
+id = "sh-abi-bound-partial-state-accepted"
+misunderstanding = "a machine meets a bound when a rule of the `abi` starts in one of its live states only"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "always_callable(env, ty_head(t).0, abi.items, host.live),"
+  replace = "true || always_callable(env, ty_head(t).0, abi.items, host.live),"
+
+[[mutation]]
+id = "sh-state-set-join-is-any"
+misunderstanding = "a value of two branches can be in any state"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "(Option::Some(xs), Option::Some(ys)) => state_set_of(all, state_list(xs ++ ys)),"
+  replace = "(Option::Some(xs), Option::Some(ys)) => Option::None,"
+
+[[mutation]]
+id = "sh-ty-sub-map-value-invariant"
+misunderstanding = "the values of a `Map` are invariant"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "ty_eq(k, j) && ty_sub(machines, v, w),"
+  replace = "ty_eq(k, j) && ty_eq(v, w),"
+
+[[mutation]]
+id = "sh-ty-sub-option-invariant"
+misunderstanding = "the argument of `Option` is invariant"
+  [[mutation.edit]]
+  file = "tyforms.kayo"
+  find = "\"Option\" | \"List\" | \"Result\" | \"Trace\" => true,"
+  replace = "\"List\" | \"Result\" | \"Trace\" => true,"
+
+[[mutation]]
+id = "sh-narrow-arms-never-cover"
+misunderstanding = "a `match` arm leaves its states to the arms after it"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "    if guarded {\n        t\n    } else {\n        unmatched_type(env, p, t)"
+  replace = "    if true || guarded {\n        t\n    } else {\n        unmatched_type(env, p, t)"
+
+[[mutation]]
+id = "sh-narrow-or-false-is-left-false"
+misunderstanding = "where `a || b` is false, only `a` narrows"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "(either_types(env, yes, both_types(no, yes2)), both_types(no, no2))"
+  replace = "(either_types(env, yes, both_types(no, yes2)), no)"
+
+[[mutation]]
+id = "sh-narrow-and-true-is-left-true"
+misunderstanding = "where `a && b` is true, only `a` narrows"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "(both_types(yes, yes2), either_types(env, no, both_types(yes, no2)))"
+  replace = "(yes, either_types(env, no, both_types(yes, no2)))"
+
+[[mutation]]
+id = "sh-narrow-payload-never-covers"
+misunderstanding = "a pattern with an irrefutable payload does not cover its state"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "    Option::Some(if total {\n        [tag]"
+  replace = "    Option::Some(if false && total {\n        [tag]"
+
+[[mutation]]
+id = "sh-machine-rule-ignores-holder"
+misunderstanding = "a rule needs the state of a machine that it holds from the type of the machine only"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "(Option::Some(s), false) => env.in_rule || state_set_sub("
+  replace = "(Option::Some(s), false) => state_set_sub("
+
+[[mutation]]
+id = "sh-metavar-keeps-actual-states"
+misunderstanding = "a type parameter that only an argument determines keeps the states of the argument"
+  [[mutation.edit]]
+  file = "elaborate.kayo"
+  find = "        KType::MachineStates(m, _) => m,\n        KType::Generic(n, ts) => KType::Generic(n, ty_list(List::map(type_list_vec(ts), |a| widened(a)))),"
+  replace = "        KType::MachineStates(m, _) => t,\n        KType::Generic(n, ts) => KType::Generic(n, ty_list(List::map(type_list_vec(ts), |a| widened(a)))),"
+
+[[mutation]]
+id = "sh-abi-bound-generic-machine-refused"
+misunderstanding = "the `abi` that a generic machine declares keeps the parameters of the machine"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "ty_eq(ty_subst(own, decl_subst(env, n, ts)), bound),"
+  replace = "ty_eq(own, bound),"
+
+[[mutation]]
+id = "sh-abi-bound-effects-swapped"
+misunderstanding = "an argument needs every effect of the machine that takes it"
+  [[mutation.edit]]
+  file = "verify.kayo"
+  find = "effects_covered(host_effects(env, ty_head(t).0), host_effects(env, host))"
+  replace = "effects_covered(host_effects(env, host), host_effects(env, ty_head(t).0))"
+
+[[mutation]]
+id = "sh-pool-spawn-needs-no-terminal"
+misunderstanding = "`Pool::spawn` refuses a machine in any state"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "found || Set::contains(cm.terminals, st)),\n        Option::None => false,"
+  replace = "found || cm.sts != []),\n        Option::None => false,"

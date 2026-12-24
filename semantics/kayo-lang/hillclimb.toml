@@ -287,7 +287,7 @@ expect = "refused:missing-state-transition"
 [[case]]
 id = "40-refuse-wrong-state-input"
 file = "corpus/40-refuse-wrong-state-input.kayo"
-expect = "refused:input-rule-not-enabled"
+expect = "refused:wrong-submachine-state"
 
 # --- Part IV: End-to-End Mini Flagships ---
 
@@ -823,7 +823,7 @@ expect = "refused:int-overflow"
 [[case]]
 id = "136-refuse-handle-wrong-state"
 file = "corpus/136-refuse-handle-wrong-state.kayo"
-expect = "refused:input-rule-not-enabled"
+expect = "refused:wrong-submachine-state"
 
 [[case]]
 id = "137-refuse-let-pattern-mismatch"
@@ -2191,6 +2191,41 @@ expect = "ok:tuple(tuple(int(9), tuple(int(4), int(7))), tuple(bool(true), tuple
 id = "420-refuse-tapeless-linear-submachine"
 file = "corpus/420-refuse-tapeless-linear-submachine.kayo"
 expect = "refused:linear-unconsumed"
+
+[[case]]
+id = "421-refuse-guarded-input-rule-not-enabled"
+file = "corpus/421-refuse-guarded-input-rule-not-enabled.kayo"
+expect = "refused:input-rule-not-enabled"
+
+[[case]]
+id = "422-state-set-narrowing"
+file = "corpus/422-state-set-narrowing.kayo"
+expect = "ok:tuple(tuple(int(101), int(61)), tuple(tuple(int(101), int(1)), tuple(tuple(int(101), int(0)), tuple(tuple(int(11), int(0)), tuple(int(101), tuple(tuple(int(101), tuple(int(1), tuple(int(101), int(61)))), tuple(tuple(int(101), int(1)), tuple(tuple(int(1), int(1)), tuple(int(1), tuple(int(1), int(101)))))))))))"
+
+[[case]]
+id = "423-refuse-state-set-violation"
+file = "corpus/423-refuse-state-set-violation.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "424-generic-machine-state-sets"
+file = "corpus/424-generic-machine-state-sets.kayo"
+expect = "ok:tuple(int(5), tuple(int(5), tuple(int(0), tuple(int(7), int(0)))))"
+
+[[case]]
+id = "425-abi-bounded-step"
+file = "corpus/425-abi-bounded-step.kayo"
+expect = "ok:tuple(int(3), tuple(int(6), tuple(int(6), tuple(int(7), int(12)))))"
+
+[[case]]
+id = "426-refuse-abi-bound-unsatisfied"
+file = "corpus/426-refuse-abi-bound-unsatisfied.kayo"
+expect = "refused:abi-bound-unsatisfied"
+
+[[case]]
+id = "427-refuse-abi-bound-partial-state"
+file = "corpus/427-refuse-abi-bound-partial-state.kayo"
+expect = "refused:abi-bound-unsatisfied"
 
 [[case]]
 id = "visibility-machine-init"
@@ -4278,6 +4313,22 @@ description = "A machine value has the type of its machine wherever it is held, 
 cases = ["416-submachine-tape-passed-to-fn", "417-machine-in-containers-before-declaration", "418-generic-machine-value-names", "419-open-generic-submachine", "420-refuse-tapeless-linear-submachine"]
 refusals = ["linear-unconsumed"]
 rules = ["fn::held_instance", "fn::instance_struct", "fn::name_instance", "fn::mangle_type", "fn::matched_state"]
+
+[[obligation]]
+id = "machines:state-sets"
+category = "Differential regression"
+description = "`M::S` and `M::{A, B}` are subtypes of `M`; a test of the state narrows the type of a variable; a rule is callable only when it starts in every state of the type of its receiver, and a failed guard refuses at runtime"
+cases = ["40-refuse-wrong-state-input", "136-refuse-handle-wrong-state", "421-refuse-guarded-input-rule-not-enabled", "422-state-set-narrowing", "423-refuse-state-set-violation", "424-generic-machine-state-sets"]
+refusals = ["input-rule-not-enabled", "wrong-submachine-state"]
+rules = ["fn::ty_sub", "fn::ty_list_sub", "fn::state_set_sub", "fn::state_set_join", "fn::state_set_inter", "fn::state_set_diff", "fn::narrow", "fn::method_enabled", "fn::handler_enabled"]
+
+[[obligation]]
+id = "machines:abi-bounds"
+category = "Differential regression"
+description = "A machine meets the bound `S: A` when it declares `: A` and takes each rule of `A` in every live state; a call through the bound runs the rule of the machine that the argument is"
+cases = ["425-abi-bounded-step", "426-refuse-abi-bound-unsatisfied", "427-refuse-abi-bound-partial-state"]
+refusals = ["abi-bound-unsatisfied"]
+rules = ["fn::with_bound", "fn::bounds_met", "fn::always_callable", "fn::effects_covered"]
 
 [[obligation]]
 id = "refusal:empty-pub-import"

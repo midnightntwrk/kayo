@@ -2228,13 +2228,10 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
         KExpr::IsPat(a, pat) => {
             let (r0, effs1) = eval_expr_eff(a, w, env, effs);
             match r0 {
-                EvalFlow::Ok(v) => {
-                    let target = maybe_unwrap_sub_state(v, pat);
-                    (EvalFlow::Ok(KVal::Bool(match match_pat(pat, target, Map::empty()) {
-                        Option::Some(_) => true,
-                        Option::None => false,
-                    })), effs1)
-                },
+                EvalFlow::Ok(v) => (EvalFlow::Ok(KVal::Bool(match match_pat(pat, v, Map::empty()) {
+                    Option::Some(_) => true,
+                    Option::None => false,
+                })), effs1),
                 other => (other, effs1),
             }
         },
@@ -2348,11 +2345,7 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
         KExpr::Match(KCondExpr::Wrap(scr_e), arms_l) => {
             let (sr, effs1) = eval_expr_eff(scr_e, w, env, effs);
             match sr {
-                EvalFlow::Ok(scr) => {
-                    let arms = arms_l;
-                    let eff_scr = maybe_unwrap_sub_state_arms(scr, arms);
-                    eval_match_arms_eff(arms, eff_scr, w, env, effs1)
-                },
+                EvalFlow::Ok(scr) => eval_match_arms_eff(arms_l, scr, w, env, effs1),
                 other => (other, effs1),
             }
         },
@@ -3128,44 +3121,6 @@ fn eval_tuple_index(v: KVal, i: Int) -> EvalFlow {
     }
 }
 
-fn pat_is_state_ctor(pat: KPat) -> Bool {
-    match pat {
-        KPat::CtorUnit(en, _) | KPat::CtorTuple(en, _, _) | KPat::CtorStruct(en, _, _) => en != "Option" && en != "Result",
-        KPat::Or(l, r) => pat_is_state_ctor(l) || pat_is_state_ctor(r),
-        KPat::At(_, inner) => pat_is_state_ctor(inner),
-        _ => false,
-    }
-}
-
-fn arms_match_state_ctor(arms: List<KMatchArm>) -> Bool {
-    match arms {
-        [] => false,
-        [KMatchArm::Arm(p, _, _), rest @ ..] => pat_is_state_ctor(p) || arms_match_state_ctor(rest),
-    }
-}
-
-fn maybe_unwrap_sub_state(v: KVal, pat: KPat) -> KVal {
-    match v {
-        KVal::List([KVal::Step(_, _, _, _), ..]) => if pat_is_state_ctor(pat) {
-            compose_submachine_state(v)
-        } else {
-            v
-        },
-        _ => v,
-    }
-}
-
-fn maybe_unwrap_sub_state_arms(v: KVal, arms: List<KMatchArm>) -> KVal {
-    match v {
-        KVal::List([KVal::Step(_, _, _, _), ..]) => if arms_match_state_ctor(arms) {
-            compose_submachine_state(v)
-        } else {
-            v
-        },
-        _ => v,
-    }
-}
-
 fn compose_is_terminal_val(v: KVal, w: EvalWorld) -> Bool {
     match v {
         KVal::List(steps) => {
@@ -3203,23 +3158,6 @@ fn prune_pool_entries(entries: List<(Int, KVal)>, w: EvalWorld, acc: Map<Int, KV
 fn prune_pool_val(v: KVal, w: EvalWorld) -> KVal {
     match v {
         KVal::Pool(pm, next_id, items) => KVal::Pool(pm, next_id, prune_pool_entries(Map::entries(items), w, Map::empty())),
-        other => other,
-    }
-}
-
-fn compose_submachine_state(v: KVal) -> KVal {
-    match v {
-        KVal::List(steps) => {
-            let n = List::len(steps);
-            if n == 0 {
-                KVal::Unit
-            } else {
-                match List::get_or(steps, n - 1, KVal::Unit) {
-                    KVal::Step(_, _, st, _) => st,
-                    _ => KVal::Unit,
-                }
-            }
-        },
         other => other,
     }
 }

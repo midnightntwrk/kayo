@@ -13,6 +13,6 @@ machine HostCheck {
 }
 
 test refuse_wrong_state_input {
-    // Starts in `Running`, so calling `.recv_joypad(40)` directly must fail loudly (`input-rule-not-enabled`)!
+    // `HostCheck::init` starts in `Running`, so the checker refuses `.recv_joypad(40)` (`wrong-submachine-state`).
     HostCheck::init({ a: 0 }).recv_joypad(40)
 }
