@@ -33,8 +33,8 @@ use crate::lang::flow::artifacts::Outcomes;
 use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_with_native,
     find_sibling_mutations_toml, grade_auto, grade_curated, load_mutations_toml, prepare_kayo_flow,
-    resolve_spec_root_dir, run_prepared,
-    CandidateGuide,
+    judge_oracle, resolve_spec_root_dir, run_prepared,
+    CandidateGuide, ProjectedOutcome,
     schemata::{Campaign, CuratedEntries},
 };
 use crate::lang::grammar_lr::cached_lalr1_table;
@@ -42,24 +42,45 @@ use crate::lang::hillclimb::{MutationKillReport, mutate_program};
 use crate::lang::project::KayoManifest;
 use crate::lang::prove::z3_available;
 use kayo_verify::{
-    Evidence, NotRunCause, ObligationLedger, Requirement, SealedLedger, ToolErrorKind, VerdictKind,
+    Determination, Evidence, NotRunCause, ObligationLedger, Requirement, SealedLedger,
+    ToolErrorKind,
 };
 
-fn record_refusal(
-    outcome: &str,
+/// Observed outcome of `fc`: the outcome of the leg that rendered `text`, or `text` itself when it
+/// came from the oracle.
+fn observed_outcome(
+    fc: &KayoFlowCaseReport,
+    text: &str,
     oracle_phase: Option<RefusalPhase>,
+) -> ProjectedOutcome {
+    let from_leg = || {
+        CompareLeg::CANONICAL.into_iter().find_map(|leg| {
+            let name = leg.as_str();
+            fc.outcome(name).filter(|_| fc.legs[name] == text)
+        })
+    };
+    if fc.oracle.is_none()
+        && let Some(outcome) = from_leg()
+    {
+        return outcome.clone();
+    }
+    ProjectedOutcome::from_text(text).or_phase(oracle_phase)
+}
+
+fn record_refusal(
+    outcome: &ProjectedOutcome,
     case: &str,
     static_codes: &mut BTreeMap<String, Vec<String>>,
     runtime_codes: &mut BTreeMap<String, Vec<String>>,
 ) {
-    if let Some((code, phase)) = crate::lang::compare::parse_refusal(outcome) {
-        let codes = if phase.or(oracle_phase) == Some(RefusalPhase::Static) {
+    if let ProjectedOutcome::Refused { code, phase } = outcome {
+        let codes = if *phase == Some(RefusalPhase::Static) {
             static_codes
         } else {
             runtime_codes
         };
         codes
-            .entry(code.to_owned())
+            .entry(code.clone())
             .or_default()
             .push(case.to_owned());
     }
@@ -136,7 +157,7 @@ pub(super) fn run_kayo_corpus_audit(
     let is_pinned = |path: &Path| {
         pinned_files.contains(&super::compiler_cases::canonical_or_joined(path))
     };
-    let mut case_ledger: ObligationLedger<VerdictKind> = ObligationLedger::new();
+    let mut case_ledger: ObligationLedger<Determination> = ObligationLedger::new();
     let mut ledger_misuse = Vec::new();
     for (id, abs_path, _) in &raw_cases {
         if !is_pinned(abs_path.as_path()) && !case_ledger.declare(id.clone()) {
@@ -583,25 +604,29 @@ fn load_error_kind(err: &LangError) -> Option<ToolErrorKind> {
 fn case_evidence(
     load_failure: Option<ToolErrorKind>,
     rows: &[CaseAuditEntry],
-) -> Evidence<VerdictKind> {
+) -> Evidence<Determination> {
     if let Some(kind) = load_failure {
         return Evidence::ToolError(kind);
     }
     if rows.is_empty() {
         return Evidence::NotRun(NotRunCause::UnsupportedByLeg);
     }
-    Evidence::Ran(if rows.iter().all(|row| row.parity_ok) {
-        VerdictKind::Pass
-    } else {
-        VerdictKind::Fail
-    })
+    Evidence::Ran(Determination::meet_all(rows.iter().map(|row| {
+        if row.parity_ok {
+            Determination::Holds
+        } else if row.determination_kind() == CaseKind::Incomplete {
+            Determination::Inconclusive
+        } else {
+            Determination::DoesNotHold
+        }
+    })))
 }
 
 /// Turns every declared corpus case without a graded row, and every ledger misuse, into a
 /// soundness and gate failure. A `Ran` case is already graded by the case tally.
 fn apply_corpus_ledger(
     report: &mut AuditReport,
-    sealed: &SealedLedger<VerdictKind>,
+    sealed: &SealedLedger<Determination>,
     misuse: Vec<String>,
 ) {
     let failures = corpus_ledger_failures(sealed, misuse);
@@ -614,7 +639,7 @@ fn apply_corpus_ledger(
     report.gate_failures.extend(failures);
 }
 
-fn corpus_ledger_failures(sealed: &SealedLedger<VerdictKind>, misuse: Vec<String>) -> Vec<String> {
+fn corpus_ledger_failures(sealed: &SealedLedger<Determination>, misuse: Vec<String>) -> Vec<String> {
     let mut failures = misuse;
     for (id, entry) in sealed.iter() {
         if entry.requirement != Requirement::Hard || entry.evidence.verdict().satisfies_gate() {
@@ -851,7 +876,7 @@ fn audit_prepared_driver<'scope>(
         super::compiler_cases::check(target, &flow_meta.audit.compiler_cases)?;
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-    let mut observed_refusals: Vec<(usize, String, Option<RefusalPhase>)> = Vec::new();
+    let mut observed_outcomes: BTreeMap<String, ProjectedOutcome> = BTreeMap::new();
     let mut outside_coverage = BTreeSet::new();
     let mut unread_sources = BTreeSet::new();
     let mut sources = Vec::new();
@@ -901,19 +926,9 @@ fn audit_prepared_driver<'scope>(
         let mut leg_map = leg_cells(&fc.leg_verdicts, &selected, &disabled, |name, _| {
             fc.legs.get(name).cloned()
         });
-        let oracle = match (&fc.oracle, vector.pinned_expect.as_ref()) {
-            (None, _) => LegVerdict::NotApplicable,
-            (Some(actual), Some(pin)) if actual != pin => LegVerdict::Disagree {
-                expected: CanonicalOutcome::Finished { value: pin.clone() },
-                actual: CanonicalOutcome::Finished {
-                    value: actual.clone(),
-                },
-            },
-            _ if vector.oracle_phase == Some(RefusalPhase::Static) => {
-                LegVerdict::StaticRefusalAgree
-            }
-            _ => LegVerdict::Agree,
-        };
+        let oracle = fc.oracle.as_deref().map_or(LegVerdict::NotApplicable, |oracle| {
+            judge_oracle(vector, vector.pinned_expect.as_deref(), oracle)
+        });
         leg_map.insert(
             oracle_name.clone(),
             LegCell::from_verdict(&oracle, fc.oracle.clone()),
@@ -941,10 +956,8 @@ fn audit_prepared_driver<'scope>(
             }
             leg_map.extend(extra);
         }
-        let observed_out = observed_preview;
-        if let Some(outcome) = observed_out {
-            observed_refusals.push((case_entries.len(), outcome.to_owned(), vector.oracle_phase));
-        }
+        let observed =
+            observed_preview.map(|text| observed_outcome(fc, text, vector.oracle_phase));
         if !entry.scope.coverage {
             outside_coverage.insert(fc.id.clone());
             if !entry.scope.review {
@@ -955,7 +968,7 @@ fn audit_prepared_driver<'scope>(
             label.to_owned()
         } else if !parity_ok {
             "error".to_owned()
-        } else if observed_out.is_some_and(|s| s.starts_with("refused:")) {
+        } else if matches!(observed, Some(ProjectedOutcome::Refused { .. })) {
             "refused".to_owned()
         } else {
             "finished".to_owned()
@@ -964,8 +977,9 @@ fn audit_prepared_driver<'scope>(
             && vector
                 .pinned_expect
                 .as_deref()
-                .or(observed_out)
-                .is_some_and(|s| !s.starts_with("refused:"))
+                .map(ProjectedOutcome::from_text)
+                .or_else(|| observed.clone())
+                .is_some_and(|outcome| !matches!(outcome, ProjectedOutcome::Refused { .. }))
         {
             if entry.modules() {
                 for (path, text) in members {
@@ -976,6 +990,7 @@ fn audit_prepared_driver<'scope>(
                 sources.push((fc.id.clone(), src.clone()));
             }
         }
+        observed_outcomes.extend(observed.map(|outcome| (fc.id.clone(), outcome)));
         case_entries.push(CaseAuditEntry {
             id: fc.id.clone(),
             path: rel_display(&abs_path, repo_root),
@@ -1003,6 +1018,7 @@ fn audit_prepared_driver<'scope>(
         flow_meta,
         base_core,
         &mut case_entries,
+        &observed_outcomes,
         objects.cache,
     )?;
 
@@ -1050,14 +1066,15 @@ fn audit_prepared_driver<'scope>(
     })?;
     clock.record(|t| &mut t.curated_mutations_ms);
     let mut corpus_static_refusals = static_refusals.clone();
-    for (index, outcome, phase) in &observed_refusals {
-        let case = &case_entries[*index];
+    for case in &case_entries {
+        let Some(outcome) = observed_outcomes.get(&case.id) else {
+            continue;
+        };
         if !case.is_credit_eligible() {
             continue;
         }
         record_refusal(
             outcome,
-            *phase,
             &case.id,
             &mut corpus_static_refusals,
             &mut BTreeMap::new(),
@@ -1065,7 +1082,6 @@ fn audit_prepared_driver<'scope>(
         if !outside_coverage.contains(&case.id) {
             record_refusal(
                 outcome,
-                *phase,
                 &case.id,
                 &mut static_refusals,
                 &mut runtime_refusals,
@@ -4678,30 +4694,30 @@ mod tests {
         let failure = Some(ToolErrorKind::Parse("bad".to_owned()));
         assert_eq!(
             case_evidence(failure, &[graded_row(true)]).verdict(),
-            VerdictKind::ToolError
+            kayo_verify::VerdictKind::ToolError
         );
-        assert_eq!(case_evidence(None, &[]).verdict(), VerdictKind::Waived);
+        assert_eq!(case_evidence(None, &[]).verdict(), kayo_verify::VerdictKind::Waived);
         assert_eq!(
             case_evidence(None, &[graded_row(true), graded_row(true)]).verdict(),
-            VerdictKind::Pass
+            kayo_verify::VerdictKind::Pass
         );
         assert_eq!(
             case_evidence(None, &[graded_row(true), graded_row(false)]).verdict(),
-            VerdictKind::Fail
+            kayo_verify::VerdictKind::Fail
         );
     }
 
     #[test]
     fn unrecorded_and_errored_corpus_cases_fail_the_gate() {
-        let mut ledger: ObligationLedger<VerdictKind> = ObligationLedger::new();
+        let mut ledger: ObligationLedger<Determination> = ObligationLedger::new();
         for id in ["ok", "bad-parse", "silent", "failing"] {
             assert!(ledger.declare(id));
         }
-        ledger.record("ok", Evidence::Ran(VerdictKind::Pass)).expect("record");
+        ledger.record("ok", Evidence::Ran(Determination::Holds)).expect("record");
         ledger
             .record("bad-parse", Evidence::ToolError(ToolErrorKind::Parse("x".to_owned())))
             .expect("record");
-        ledger.record("failing", Evidence::Ran(VerdictKind::Fail)).expect("record");
+        ledger.record("failing", Evidence::Ran(Determination::DoesNotHold)).expect("record");
         let failures = corpus_ledger_failures(&ledger.seal(), vec!["misuse".to_owned()]);
         assert_eq!(failures.len(), 3, "{failures:?}");
         assert_eq!(failures[0], "misuse");
@@ -4734,26 +4750,46 @@ mod tests {
     }
 
     #[test]
+    fn observed_refusals_keep_the_phase_of_their_leg() {
+        let refused = |phase| ProjectedOutcome::Refused {
+            code: "x".to_owned(),
+            phase,
+        };
+        let mut fc: KayoFlowCaseReport = serde_json::from_value(serde_json::json!({
+            "id": "c",
+            "holds": true,
+            "waived": false,
+            "legs": { "core-eval": "refused:x" },
+        }))
+        .expect("report");
+        let stat = refused(Some(RefusalPhase::Static));
+        fc.outcomes.insert("core-eval".to_owned(), stat.clone());
+        assert_eq!(observed_outcome(&fc, "refused:x", None), stat);
+
+        fc.oracle = Some("refused:x".to_owned());
+        assert_eq!(observed_outcome(&fc, "refused:x", None), refused(None));
+        let runtime = Some(RefusalPhase::Runtime);
+        assert_eq!(observed_outcome(&fc, "refused:x", runtime), refused(runtime));
+    }
+
+    #[test]
     fn refusal_obligations_use_clean_codes_for_both_phases() {
         let mut statics = BTreeMap::new();
         let mut runtimes = BTreeMap::new();
         record_refusal(
-            "refused:static:code",
-            None,
+            &ProjectedOutcome::from_text("refused:static:code").or_phase(None),
             "a",
             &mut statics,
             &mut runtimes,
         );
         record_refusal(
-            "refused:runtime:code",
-            Some(RefusalPhase::Static),
+            &ProjectedOutcome::from_text("refused:runtime:code").or_phase(Some(RefusalPhase::Static)),
             "b",
             &mut statics,
             &mut runtimes,
         );
         record_refusal(
-            "refused:legacy:detail",
-            Some(RefusalPhase::Static),
+            &ProjectedOutcome::from_text("refused:legacy:detail").or_phase(Some(RefusalPhase::Static)),
             "c",
             &mut statics,
             &mut runtimes,

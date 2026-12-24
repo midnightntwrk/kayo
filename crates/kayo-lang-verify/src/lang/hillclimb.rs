@@ -112,6 +112,9 @@ pub struct DifferentialMutantReport {
     pub agreed: usize,
     /// Probes where backend disagreed on the mutated program (anti-shortcut failure!).
     pub disagreements: Vec<String>,
+    /// Probes where a leg stopped before a result, so agreement was not decided.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inconclusive: Vec<String>,
 }
 
 /// Combined anti-shortcut hill-climb report (`compare` + `properties` + `mutations`).
@@ -128,12 +131,14 @@ pub struct HillclimbReport {
 }
 
 impl HillclimbReport {
-    /// Returns `true` when zero hard disagreements, zero errors, and all properties pass.
+    /// Returns `true` when zero hard disagreements, zero errors, zero undecided differential
+    /// probes, and all properties pass.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.compare.is_consistent()
             && self.properties.iter().all(|p| p.failures.is_empty())
             && self.diff_mutants.disagreements.is_empty()
+            && self.diff_mutants.inconclusive.is_empty()
     }
 
     /// Render a concise human-readable hill-climb scoreboard.
@@ -181,6 +186,9 @@ impl HillclimbReport {
             );
             for d in &self.diff_mutants.disagreements {
                 let _ = writeln!(out, "  DISAGREE: {d}");
+            }
+            for d in &self.diff_mutants.inconclusive {
+                let _ = writeln!(out, "  INCONCLUSIVE: {d}");
             }
         }
         out
@@ -577,44 +585,60 @@ pub fn mutate_program(
         return;
     }
     let baseline = crate::lang::core_eval::eval_program_all_tests(core);
-    let mutants = generate_surface_mutants(prog, per_spec_cap, &BTreeSet::new());
-    record_mutant_kills(id, &baseline, mutants, report);
+    let replays = surface_mutants_with(prog, per_spec_cap, &BTreeSet::new(), &|mutant| {
+        replay_mutant(id, &baseline, &mutant)
+    });
+    record_mutant_kills(id, without_recipes(replays), report);
 }
 
-/// Replays every mutant's tests against `baseline`, recording kills (with the full killing
-/// test set), survivors, and inconclusive replays in `report`.
-fn record_mutant_kills(
+/// Result of replaying one mutant, retained in place of its [`CoreProgram`].
+struct MutantReplay {
+    /// Sorted ids of the tests whose outcome changed.
+    killers: Vec<String>,
+    /// Why some test could not be compared.
+    issue: Option<String>,
+}
+
+/// Replays the tests of `mutated` against `baseline` and drops the mutant.
+fn replay_mutant(
     id: &str,
     baseline: &[(String, EvalOutcome)],
-    mutants: Vec<(String, CoreProgram)>,
+    mutated: &CoreProgram,
+) -> MutantReplay {
+    let got = crate::lang::core_eval::eval_program_all_tests(mutated);
+    let mut issue = None;
+    let mut killers: Vec<String> = Vec::new();
+    for ((name, before), (_, after)) in baseline.iter().zip(&got) {
+        if let EvalOutcome::Incomplete { reason } = before {
+            issue = Some(format!("incomplete baseline on {name}: {reason}"));
+            continue;
+        }
+        if let EvalOutcome::Incomplete { reason } = after {
+            issue = Some(format!("incomplete mutant on {name}: {reason}"));
+            continue;
+        }
+        if before != after {
+            killers.push(if baseline.len() == 1 || name == id {
+                id.to_owned()
+            } else {
+                format!("{id}::{name}")
+            });
+        }
+    }
+    killers.sort();
+    killers.dedup();
+    MutantReplay { killers, issue }
+}
+
+/// Records kills (with the full killing test set), survivors, and inconclusive replays in `report`.
+fn record_mutant_kills(
+    id: &str,
+    replays: impl IntoIterator<Item = (String, MutantReplay)>,
     report: &mut MutationKillReport,
 ) {
-    for (label, mutated) in mutants {
+    for (label, MutantReplay { killers, issue }) in replays {
         report.total += 1;
-        let got = crate::lang::core_eval::eval_program_all_tests(&mutated);
         let tag = format!("{id}::{label}");
-        let mut issue = None;
-        let mut killers: Vec<String> = Vec::new();
-        for ((name, before), (_, after)) in baseline.iter().zip(&got) {
-            if let EvalOutcome::Incomplete { reason } = before {
-                issue = Some(format!("incomplete baseline on {name}: {reason}"));
-                continue;
-            }
-            if let EvalOutcome::Incomplete { reason } = after {
-                issue = Some(format!("incomplete mutant on {name}: {reason}"));
-                continue;
-            }
-            if before != after {
-                let killer_id = if baseline.len() == 1 || name == id {
-                    id.to_owned()
-                } else {
-                    format!("{id}::{name}")
-                };
-                killers.push(killer_id);
-            }
-        }
-        killers.sort();
-        killers.dedup();
         if let Some(first_killer) = killers.first().cloned() {
             report.killed += 1;
             report.killed_tags.push(tag.clone());
@@ -727,7 +751,8 @@ pub fn run_scoped_mutation_kills(
     for origin in [MutantOrigin::Spec, MutantOrigin::Relation, MutantOrigin::Impl] {
         let keep = scope.keys(origin);
         let excluded: BTreeSet<DeclKey> = all.difference(keep).cloned().collect();
-        let mutants = if keep.is_empty() || core.tests.is_empty() {
+        let id = format!("{origin:?}").to_lowercase();
+        let replays = if keep.is_empty() || core.tests.is_empty() {
             Vec::new()
         } else {
             let cap = if origin == MutantOrigin::Impl {
@@ -735,10 +760,13 @@ pub fn run_scoped_mutation_kills(
             } else {
                 usize::MAX
             };
-            sample_scoped_mutants(core, origin, cap, &excluded).0
+            scoped_mutants_with(core, origin, cap, &excluded, &|mutant| {
+                replay_mutant(&id, &baseline, &mutant)
+            })
+            .0
         };
         let mut report = MutationKillReport::default();
-        record_mutant_kills(&format!("{origin:?}").to_lowercase(), &baseline, mutants, &mut report);
+        record_mutant_kills(&id, replays, &mut report);
         out.insert(origin, report);
     }
     out
@@ -759,6 +787,18 @@ pub fn sample_scoped_mutants(
     cap: usize,
     excluded: &BTreeSet<DeclKey>,
 ) -> (Vec<(String, CoreProgram)>, usize) {
+    scoped_mutants_with(core, origin, cap, excluded, &|mutant| mutant)
+}
+
+/// Same mutants as [`sample_scoped_mutants`], handing each program to `inspect` as soon as it
+/// seals so that at most one is alive.
+fn scoped_mutants_with<T>(
+    core: &CoreProgram,
+    origin: MutantOrigin,
+    cap: usize,
+    excluded: &BTreeSet<DeclKey>,
+    inspect: &dyn Fn(CoreProgram) -> T,
+) -> (Vec<(String, T)>, usize) {
     let mut population: Vec<(String, CoreEdit)> = core_sites(core, excluded, SiteOwners::Any)
         .into_iter()
         .flat_map(|(_, site)| core_edits(core, site, usize::MAX))
@@ -787,7 +827,7 @@ pub fn sample_scoped_mutants(
     while out.len() < cap && !population.is_empty() {
         let (label, edit) = population.swap_remove(draw(population.len()));
         if let Ok(mutant) = core.try_reseal(|draft| edit(draft)) {
-            out.push((label, mutant));
+            out.push((label, inspect(mutant)));
         }
     }
     distinguish_mutants(&mut out);
@@ -1802,6 +1842,17 @@ fn collect_core_mutations(
                 args: Some(args), ..
             } => args.iter_mut().collect(),
             E::Match { arms, .. } => arms.iter_mut().map(|(_, x)| x).collect(),
+            E::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => vec![cond.as_mut(), then_br.as_mut(), else_br.as_mut()],
+            // Lambdas have no Core node of their own: elaboration inlines them here.
+            E::ListFold {
+                list, init, body, ..
+            } => vec![list.as_mut(), init.as_mut(), body.as_mut()],
+            E::Quantifier { pred, .. } => vec![pred.as_mut()],
             _ => vec![],
         }
     }
@@ -1903,6 +1954,24 @@ fn collect_expr_mutations(expr: &Expr, out: &mut Vec<(String, Expr)>, limit: usi
                     span: *span,
                 },
             ));
+            for (child, part) in [cond, then_br, else_br].into_iter().enumerate() {
+                let mut edits = Vec::new();
+                collect_expr_mutations(part, &mut edits, limit.saturating_sub(out.len()));
+                for (tag, edited) in edits {
+                    let mut parts = [cond.clone(), then_br.clone(), else_br.clone()];
+                    *parts[child] = edited;
+                    let [cond, then_br, else_br] = parts;
+                    out.push((
+                        tag,
+                        Expr::If {
+                            cond,
+                            then_br,
+                            else_br,
+                            span: *span,
+                        },
+                    ));
+                }
+            }
         }
         Expr::Bool(b, sp) => {
             out.push(("flip-bool".to_owned(), Expr::Bool(!b, *sp)));
@@ -2055,11 +2124,14 @@ pub fn run_differential_mutants(
         for leg in agreeing_legs {
             report.checked += 1;
             let actual = evaluate_leg(leg, &mutated_src);
+            let leg_name = leg.as_str();
             match judge_leg(leg, &expected, &actual) {
-                LegVerdict::Agree | LegVerdict::StaticRefusalAgree => report.agreed += 1,
+                verdict if verdict.determination().is_holds() => report.agreed += 1,
+                LegVerdict::Incomplete { reason } => report.inconclusive.push(format!(
+                    "{id} [{leg_name}]: mutated twin did not complete ({reason})"
+                )),
                 other => report.disagreements.push(format!(
-                    "{id} [{}]: mutated twin diverged ({other:?})",
-                    leg.as_str()
+                    "{id} [{leg_name}]: mutated twin diverged ({other:?})"
                 )),
             }
         }
@@ -2612,6 +2684,81 @@ grammar OptG: OptLex <-> OptWrap {
         assert!(dep_names.is_subset(&explicit_owners), "{explicit_owners:?}");
         assert!(root_names.is_subset(&explicit_owners), "{explicit_owners:?}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    const IF_SRC: &str =
+        "fn f(x: Int) -> Int { if x > 0 { x + 1 } else { x * 2 } } test t { f(3) }";
+    const LAMBDA_SRC: &str = "fn f(xs: List<Int>) -> Int { List::fold(xs, 0, |acc, x| acc + x) } \
+        test t { f([1, 2]) }";
+
+    #[test]
+    fn core_mutator_reaches_if_and_lambda_children() {
+        let if_tags = ["swap-if", "binop-Gt-to-Lt", "binop-Add-to-Sub", "binop-Mul-to-Add"];
+        for (src, want) in [(IF_SRC, &if_tags[..]), (LAMBDA_SRC, &["binop-Add-to-Sub"][..])] {
+            let core = crate::lang::elaborate_spec(src).expect("elaborate");
+            let body = &core.fns.iter().find(|f| f.name == "f").expect("f").body;
+            let mut edits = Vec::new();
+            collect_core_mutations(body, &mut edits, usize::MAX);
+            assert!(edits.iter().all(|(_, edited)| edited != body), "{edits:?}");
+            assert_eq!(edits.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(), want);
+
+            let sealed = generate_core_mutants(&core, 64, &BTreeSet::new());
+            for tag in want {
+                let label = format!("fn.f.{tag}");
+                assert!(sealed.iter().any(|(l, _)| *l == label), "{label} must seal");
+            }
+        }
+    }
+
+    #[test]
+    fn surface_mutator_reaches_if_and_lambda_children() {
+        for (src, tag) in [
+            (IF_SRC, "binop-Gt-to-Lt"),
+            (IF_SRC, "binop-Add-to-Sub"),
+            (IF_SRC, "binop-Mul-to-Add"),
+            (LAMBDA_SRC, "binop-Add-to-Sub"),
+        ] {
+            let prog = parse_program(src).expect("parse");
+            let body = prog
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    TopItem::Fn(f) => Some(&f.body),
+                    _ => None,
+                })
+                .expect("fn");
+            let mut edits = Vec::new();
+            collect_expr_mutations(body, &mut edits, usize::MAX);
+            assert!(edits.iter().any(|(t, _)| t == tag), "{tag}: {edits:?}");
+        }
+    }
+
+    #[test]
+    fn mutant_replays_are_recorded_without_retaining_programs() {
+        let prog = parse_program(IF_SRC).expect("parse");
+        let core = check_and_elaborate(&prog).expect("elaborate");
+        let mut report = MutationKillReport::default();
+        mutate_program("case", &prog, &core, 8, &mut report);
+        assert_eq!(
+            report.total,
+            generate_surface_mutants(&prog, 8, &BTreeSet::new()).len()
+        );
+        assert_eq!(report.killed + report.survived.len(), report.total, "{report:?}");
+        assert!(report.killed_tags.contains(&"case::fn.f.swap-if".to_owned()), "{report:?}");
+    }
+
+    #[test]
+    fn core_mutator_limit_keeps_a_prefix_of_the_edit_sequence() {
+        let core = crate::lang::elaborate_spec(IF_SRC).expect("elaborate");
+        let edits = |limit| {
+            let mut out = Vec::new();
+            collect_core_mutations(&core.fns[0].body, &mut out, limit);
+            out
+        };
+        let all = edits(usize::MAX);
+        for limit in 0..=all.len() {
+            assert_eq!(edits(limit), all[..limit], "limit {limit}");
+        }
     }
 
     #[test]

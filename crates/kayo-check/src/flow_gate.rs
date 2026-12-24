@@ -77,7 +77,8 @@ static NULL_TELEMETRY: NullTelemetrySink = NullTelemetrySink;
 // -------------------------------------------------------------------------------------------------
 
 pub use kayo_verify::{
-    BoundaryStatus, Determination, FlowProjection, KillClass, Obligation, ObligationOutcome,
+    BoundaryStatus, Determination, FlowProjection, KillClass, MutantKillClass, Obligation,
+    ObligationOutcome,
     Relation, RuledWhy, Subject, VerifyLedger, WaiverKind,
 };
 
@@ -5366,7 +5367,8 @@ impl SortHookMemo {
 // -------------------------------------------------------------------------------------------------
 
 /// Compares two case outcomes under the `[[same_theory]]` determinacy relation:
-/// - Inconclusive runs never constitute a disagreement.
+/// - A run that did not finish decides nothing: the pair is [`Determination::Inconclusive`], also
+///   when both sides stopped for the same reason.
 /// - Tickets (`unsupported(_)`) never constitute a disagreement unless `same_kind` is `true`
 ///   (see [`same_theory_answers_agree_with_mode`]).
 /// - Finals (`done(Fs)`) compare **whole** structurally.
@@ -5377,7 +5379,7 @@ pub fn same_theory_answers_agree(
     left_stop: StopReason,
     right: Option<&AnswerTerm>,
     right_stop: StopReason,
-) -> bool {
+) -> Determination {
     same_theory_answers_agree_with_mode(left, left_stop, right, right_stop, false)
 }
 
@@ -5391,7 +5393,7 @@ pub fn same_theory_answers_agree_with_mode(
     right: Option<&AnswerTerm>,
     right_stop: StopReason,
     same_kind: bool,
-) -> bool {
+) -> Determination {
     let defaults = SortHookMap::standard_defaults();
     same_theory_answers_agree_with_hooks(
         left,
@@ -5415,27 +5417,34 @@ pub fn same_theory_answers_agree_with_hooks(
     right_stop: StopReason,
     right_hooks: &SortHookMap,
     same_kind: bool,
-) -> bool {
+) -> Determination {
     if left_stop != StopReason::Finished || right_stop != StopReason::Finished {
-        return true;
+        return Determination::Inconclusive;
     }
+    let holds_when = |agree: bool| {
+        if agree {
+            Determination::Holds
+        } else {
+            Determination::DoesNotHold
+        }
+    };
     let (Some(l), Some(r)) = (left, right) else {
-        return left.is_none() && right.is_none();
+        return holds_when(left.is_none() && right.is_none());
     };
     let lk = l.answer_kind();
     let rk = r.answer_kind();
     if !same_kind && (lk.is_ticket() || rk.is_ticket()) {
-        return true;
+        return Determination::Holds;
     }
     if lk != rk {
-        return false;
+        return Determination::DoesNotHold;
     }
     if lk == AnswerKind::Finals {
         let norm_l = normalize_answer_term(l, left_hooks);
         let norm_r = normalize_answer_term(r, right_hooks);
-        compare_answer_terms_at(&norm_l, &norm_r, &mut Vec::new()).is_none()
+        holds_when(compare_answer_terms_at(&norm_l, &norm_r, &mut Vec::new()).is_none())
     } else {
-        true
+        Determination::Holds
     }
 }
 
@@ -5458,7 +5467,7 @@ pub fn same_theory_answers_agree_with_options(
     right_hooks: &SortHookMap,
     same_kind: bool,
     same_spelling: bool,
-) -> bool {
+) -> Determination {
     if same_spelling {
         let empty = SortHookMap::empty();
         same_theory_answers_agree_with_hooks(
@@ -5505,7 +5514,7 @@ fn evaluate_same_theory_pairs<H: std::borrow::Borrow<SortHookMap>>(
         let r_hooks = sort_hooks_by_id
             .get(pair.right.as_str())
             .map_or(&empty_hooks, <H as std::borrow::Borrow<SortHookMap>>::borrow);
-        if !same_theory_answers_agree_with_options(
+        let determination = same_theory_answers_agree_with_options(
             l.answer.as_ref(),
             l.stop_reason,
             l_hooks,
@@ -5514,7 +5523,8 @@ fn evaluate_same_theory_pairs<H: std::borrow::Borrow<SortHookMap>>(
             r_hooks,
             pair.same_kind,
             pair.same_spelling,
-        ) {
+        );
+        if determination == Determination::DoesNotHold {
             findings.push(SameTheoryFinding {
                 left: pair.left.clone(),
                 right: pair.right.clone(),
@@ -5795,49 +5805,11 @@ pub fn classify_mutant_kill_with_context(ctx: &MutantKillContext<'_>) -> KillCla
     classify_value_or_conditioned_kill(Some(b_ans), m_ans)
 }
 
-/// Classifies the kill outcome of a mutant run on a single case against a finished specification
-/// baseline using standard builtin hooked-sort normalization.
+/// Grades [`classify_mutant_kill_with_context`] in the kill taxonomy shared with the lang-side
+/// mutation gate.
 #[must_use]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "kill classification depends on baseline, mutant, ruling, and obligation ledgers"
-)]
-pub fn classify_mutant_kill(
-    case_id: &str,
-    baseline_answer: Option<&AnswerTerm>,
-    baseline_kind: AnswerKind,
-    baseline_holds_unwaived: bool,
-    mutant_answer: Option<&AnswerTerm>,
-    mutant_k_empty: bool,
-    mutant_stop: StopReason,
-    ruling: Option<&Ruling>,
-    owed: &BTreeSet<String>,
-    ruled: &BTreeMap<String, RuledWhy>,
-) -> KillClass {
-    let defaults = SortHookMap::standard_defaults();
-    let baseline_determination = if baseline_holds_unwaived {
-        Determination::Holds
-    } else {
-        Determination::DoesNotHold
-    };
-    classify_mutant_kill_with_context(&MutantKillContext {
-        case_id,
-        baseline_answer,
-        baseline_kind,
-        baseline_stop: StopReason::Finished,
-        baseline_determination,
-        baseline_holds_unwaived,
-        mutant_answer,
-        mutant_k_empty,
-        mutant_stop,
-        mutant_hit_ruled_bound: matches!(mutant_stop, StopReason::PollLimit | StopReason::StepLimit),
-        ruling,
-        boundary: None,
-        waiver: None,
-        owed,
-        ruled,
-        sort_hooks: &defaults,
-    })
+pub fn classify_mutant_kill(ctx: &MutantKillContext<'_>) -> MutantKillClass {
+    classify_mutant_kill_with_context(ctx).into()
 }
 
 fn classify_value_or_conditioned_kill(
@@ -6570,6 +6542,7 @@ pub fn run_flow_mutations(
                 pair.same_kind,
                 pair.same_spelling,
             )
+            .is_holds()
         })
         .collect();
 
@@ -7066,7 +7039,7 @@ pub fn run_flow_mutations(
                 let r_hooks = preparsed_by_id
                     .get(pair.right.as_str())
                     .map_or(&empty_hooks, |p| &p.sort_hooks);
-                if !same_theory_answers_agree_with_options(
+                let determination = same_theory_answers_agree_with_options(
                     l_run.answer.as_ref(),
                     l_run.stop_reason,
                     l_hooks,
@@ -7075,7 +7048,9 @@ pub fn run_flow_mutations(
                     r_hooks,
                     pair.same_kind,
                     pair.same_spelling,
-                ) {
+                );
+                had_inconclusive |= determination == Determination::Inconclusive;
+                if determination == Determination::DoesNotHold {
                     witnesses.push(MutantKillWitness {
                         case_id: format!("{} | {}", pair.left, pair.right),
                         kill_class: KillClass::Determinacy,
@@ -7106,7 +7081,10 @@ pub fn run_flow_mutations(
         let expectation = spec.effective_expectation();
         let survived_without_evidence = expectation == MutationExpectation::Survive
             && (mutant_runs.is_empty() || !cases_missing_baseline.is_empty());
-        let (determination, used_waiver) = match (expectation, primary_class.is_kill()) {
+        let (determination, used_waiver) = match (
+            expectation,
+            MutantKillClass::from(primary_class).is_kill(),
+        ) {
             (MutationExpectation::Kill, true) => {
                 killed += 1;
                 (Determination::Holds, false)
@@ -7480,6 +7458,70 @@ mod tests {
         assert_eq!(inc.determination, Determination::Inconclusive);
     }
 
+    /// Classifies a mutant against a finished baseline without boundary or waiver metadata.
+    #[expect(clippy::too_many_arguments, reason = "mirrors the fields of the kill context")]
+    fn classify_finished_mutant(
+        case_id: &str,
+        baseline_answer: Option<&AnswerTerm>,
+        baseline_kind: AnswerKind,
+        baseline_holds_unwaived: bool,
+        mutant_answer: Option<&AnswerTerm>,
+        mutant_k_empty: bool,
+        mutant_stop: StopReason,
+        ruling: Option<&Ruling>,
+        owed: &BTreeSet<String>,
+        ruled: &BTreeMap<String, RuledWhy>,
+    ) -> KillClass {
+        let ctx = MutantKillContext {
+            case_id,
+            baseline_answer,
+            baseline_kind,
+            baseline_stop: StopReason::Finished,
+            baseline_determination: if baseline_holds_unwaived {
+                Determination::Holds
+            } else {
+                Determination::DoesNotHold
+            },
+            baseline_holds_unwaived,
+            mutant_answer,
+            mutant_k_empty,
+            mutant_stop,
+            mutant_hit_ruled_bound: matches!(
+                mutant_stop,
+                StopReason::PollLimit | StopReason::StepLimit
+            ),
+            ruling,
+            boundary: None,
+            waiver: None,
+            owed,
+            ruled,
+            sort_hooks: &SortHookMap::standard_defaults(),
+        };
+        let class = classify_mutant_kill_with_context(&ctx);
+        assert_eq!(classify_mutant_kill(&ctx), MutantKillClass::from(class));
+        class
+    }
+
+    #[test]
+    fn same_theory_runs_that_both_stop_early_are_inconclusive() {
+        let ticket =
+            parse_ground_answer(r#"unsupported(#token("\"T\"","String"))"#).expect("ticket");
+        for stop in [StopReason::PollLimit, StopReason::StepLimit, StopReason::DeadlineExceeded] {
+            for (left, right) in [
+                (stop, stop),
+                (stop, StopReason::Finished),
+                (StopReason::Finished, stop),
+            ] {
+                for answer in [None, Some(&ticket)] {
+                    assert_eq!(
+                        same_theory_answers_agree(answer, left, answer, right),
+                        Determination::Inconclusive
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -7528,7 +7570,7 @@ mod tests {
 
         // Stuck leaf
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "c1",
                 Some(&final_a),
                 AnswerKind::Finals,
@@ -7544,7 +7586,7 @@ mod tests {
         );
         // Value diff
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "c1",
                 Some(&final_a),
                 AnswerKind::Finals,
@@ -7560,7 +7602,7 @@ mod tests {
         );
         // Value diff: owed regression to ticket
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "c-owed",
                 Some(&final_a),
                 AnswerKind::Finals,
@@ -7576,7 +7618,7 @@ mod tests {
         );
         // Unowed regression to ticket survives
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "c-unowed",
                 Some(&final_a),
                 AnswerKind::Finals,
@@ -7592,7 +7634,7 @@ mod tests {
         );
         // Conditioned final diff
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "c1",
                 Some(&cond_eq),
                 AnswerKind::Finals,
@@ -7608,7 +7650,7 @@ mod tests {
         );
         // Residual final diff
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "c1",
                 Some(&cond_res),
                 AnswerKind::Finals,
@@ -7645,7 +7687,7 @@ mod tests {
             ],
         };
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "c-ruled",
                 Some(&nomodel_1),
                 AnswerKind::Nomodel,
@@ -7661,24 +7703,33 @@ mod tests {
         );
 
         // Determinacy same_theory: non-finals compare by kind only; finals compare whole!
-        assert!(same_theory_answers_agree(
-            Some(&nomodel_1),
-            StopReason::Finished,
-            Some(&nomodel_2),
-            StopReason::Finished
-        ));
-        assert!(!same_theory_answers_agree(
-            Some(&final_a),
-            StopReason::Finished,
-            Some(&final_b),
-            StopReason::Finished
-        ));
-        assert!(same_theory_answers_agree(
-            Some(&final_a),
-            StopReason::Finished,
-            Some(&ticket),
-            StopReason::Finished
-        ));
+        assert_eq!(
+            same_theory_answers_agree(
+                Some(&nomodel_1),
+                StopReason::Finished,
+                Some(&nomodel_2),
+                StopReason::Finished
+            ),
+            Determination::Holds
+        );
+        assert_eq!(
+            same_theory_answers_agree(
+                Some(&final_a),
+                StopReason::Finished,
+                Some(&final_b),
+                StopReason::Finished
+            ),
+            Determination::DoesNotHold
+        );
+        assert_eq!(
+            same_theory_answers_agree(
+                Some(&final_a),
+                StopReason::Finished,
+                Some(&ticket),
+                StopReason::Finished
+            ),
+            Determination::Holds
+        );
     }
 
     #[test]
@@ -7930,35 +7981,47 @@ reason = "test waiver"
             parse_ground_answer(r#"unsupported(#token("\"EX-OTHER\"","String"))"#).expect("ticket2");
 
         // Default (`same_kind = false`): ticket vs finals is exempted.
-        assert!(same_theory_answers_agree(
-            Some(&finals),
-            StopReason::Finished,
-            Some(&ticket),
-            StopReason::Finished,
-        ));
+        assert_eq!(
+            same_theory_answers_agree(
+                Some(&finals),
+                StopReason::Finished,
+                Some(&ticket),
+                StopReason::Finished,
+            ),
+            Determination::Holds
+        );
         // Opt-in (`same_kind = true`): ticket vs finals is a disagreement!
-        assert!(!same_theory_answers_agree_with_mode(
-            Some(&finals),
-            StopReason::Finished,
-            Some(&ticket),
-            StopReason::Finished,
-            true,
-        ));
-        assert!(!same_theory_answers_agree_with_mode(
-            Some(&ticket),
-            StopReason::Finished,
-            Some(&finals),
-            StopReason::Finished,
-            true,
-        ));
+        assert_eq!(
+            same_theory_answers_agree_with_mode(
+                Some(&finals),
+                StopReason::Finished,
+                Some(&ticket),
+                StopReason::Finished,
+                true,
+            ),
+            Determination::DoesNotHold
+        );
+        assert_eq!(
+            same_theory_answers_agree_with_mode(
+                Some(&ticket),
+                StopReason::Finished,
+                Some(&finals),
+                StopReason::Finished,
+                true,
+            ),
+            Determination::DoesNotHold
+        );
         // Two tickets still agree by kind under `same_kind = true`.
-        assert!(same_theory_answers_agree_with_mode(
-            Some(&ticket),
-            StopReason::Finished,
-            Some(&other_ticket),
-            StopReason::Finished,
-            true,
-        ));
+        assert_eq!(
+            same_theory_answers_agree_with_mode(
+                Some(&ticket),
+                StopReason::Finished,
+                Some(&other_ticket),
+                StopReason::Finished,
+                true,
+            ),
+            Determination::Holds
+        );
 
         // Verify TOML parsing of `same_kind = true` and default `false`.
         let dir = tempfile::tempdir().expect("tempdir");
@@ -8709,24 +8772,30 @@ endmodule []
             }),
             KillClass::ValueDiff
         );
-        assert!(same_theory_answers_agree_with_hooks(
-            Some(&base_nan),
-            StopReason::Finished,
-            &hooks,
-            Some(&mut_nan),
-            StopReason::Finished,
-            &hooks,
-            false,
-        ));
-        assert!(!same_theory_answers_agree_with_hooks(
-            Some(&dv_answer("SortF", "+0.0")),
-            StopReason::Finished,
-            &hooks,
-            Some(&dv_answer("SortF", "-0.0")),
-            StopReason::Finished,
-            &hooks,
-            false,
-        ));
+        assert_eq!(
+            same_theory_answers_agree_with_hooks(
+                Some(&base_nan),
+                StopReason::Finished,
+                &hooks,
+                Some(&mut_nan),
+                StopReason::Finished,
+                &hooks,
+                false,
+            ),
+            Determination::Holds
+        );
+        assert_eq!(
+            same_theory_answers_agree_with_hooks(
+                Some(&dv_answer("SortF", "+0.0")),
+                StopReason::Finished,
+                &hooks,
+                Some(&dv_answer("SortF", "-0.0")),
+                StopReason::Finished,
+                &hooks,
+                false,
+            ),
+            Determination::DoesNotHold
+        );
     }
 
     #[test]
@@ -8742,7 +8811,7 @@ endmodule []
 
         // Any unwaived non-ticket baseline on an owed program kills a regression to a ticket.
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "controls/case-owed-unwritable/kore-k.toml",
                 Some(&unwritable),
                 AnswerKind::Unwritable,
@@ -8971,9 +9040,9 @@ misunderstanding = "dropping indented rule r2-one via empty replace"
             KillClass::Survived
         );
 
-        // Also via legacy `classify_mutant_kill` (where boundary = None).
+        // Also via `classify_finished_mutant`, where boundary = None.
         assert_eq!(
-            classify_mutant_kill(
+            classify_finished_mutant(
                 "controls/case-ruled-ticket/kore-k.toml",
                 Some(&ticket_a),
                 AnswerKind::Ticket,
@@ -9120,60 +9189,75 @@ endmodule []
         let ticket = parse_ground_answer(r#"unsupported(#token("\"T\"","String"))"#).expect("t");
 
         // 1. Default (`same_spelling = false`): both overflow to +Infinityp53x11 and agree by value.
-        assert!(same_theory_answers_agree_with_options(
-            Some(&spelling_a),
-            StopReason::Finished,
-            &hooks,
-            Some(&spelling_b),
-            StopReason::Finished,
-            &hooks,
-            false,
-            false,
-        ));
+        assert_eq!(
+            same_theory_answers_agree_with_options(
+                Some(&spelling_a),
+                StopReason::Finished,
+                &hooks,
+                Some(&spelling_b),
+                StopReason::Finished,
+                &hooks,
+                false,
+                false,
+            ),
+            Determination::Holds
+        );
         // 2. Opt-in (`same_spelling = true`): distinct spellings of one element DISAGREE.
-        assert!(!same_theory_answers_agree_with_options(
-            Some(&spelling_a),
-            StopReason::Finished,
-            &hooks,
-            Some(&spelling_b),
-            StopReason::Finished,
-            &hooks,
-            false,
-            true,
-        ));
+        assert_eq!(
+            same_theory_answers_agree_with_options(
+                Some(&spelling_a),
+                StopReason::Finished,
+                &hooks,
+                Some(&spelling_b),
+                StopReason::Finished,
+                &hooks,
+                false,
+                true,
+            ),
+            Determination::DoesNotHold
+        );
         // 3. Identical spellings still agree under `same_spelling = true`.
-        assert!(same_theory_answers_agree_with_options(
-            Some(&canonical),
-            StopReason::Finished,
-            &hooks,
-            Some(&canonical),
-            StopReason::Finished,
-            &hooks,
-            false,
-            true,
-        ));
+        assert_eq!(
+            same_theory_answers_agree_with_options(
+                Some(&canonical),
+                StopReason::Finished,
+                &hooks,
+                Some(&canonical),
+                StopReason::Finished,
+                &hooks,
+                false,
+                true,
+            ),
+            Determination::Holds
+        );
         // 4. Interaction with `same_kind`: ticket vs finals still exempted when `same_kind = false`,
         //    disagrees when `same_kind = true`.
-        assert!(same_theory_answers_agree_with_options(
-            Some(&canonical),
-            StopReason::Finished,
-            &hooks,
-            Some(&ticket),
-            StopReason::Finished,
-            &hooks,
-            false,
-            true,
-        ));
-        assert!(!same_theory_answers_agree_with_options(
-            Some(&canonical),
-            StopReason::Finished,
-            &hooks,
-            Some(&ticket),
-            StopReason::Finished,
-            &hooks,
-            true,
-            true,
-        ));
+        assert_eq!(
+            same_theory_answers_agree_with_options(
+                Some(&canonical),
+                StopReason::Finished,
+                &hooks,
+                Some(&ticket),
+                StopReason::Finished,
+                &hooks,
+                false,
+                true,
+            ),
+            Determination::Holds
+        );
+        assert_eq!(
+            same_theory_answers_agree_with_options(
+                Some(&canonical),
+                StopReason::Finished,
+                &hooks,
+                Some(&ticket),
+                StopReason::Finished,
+                &hooks,
+                true,
+                true,
+            ),
+            Determination::DoesNotHold
+        );
 
         // 5. Baseline `evaluate_same_theory_pairs` honours `same_spelling`.
         let make_outcome = |id: &str, ans: &AnswerTerm| CaseGateOutcome {

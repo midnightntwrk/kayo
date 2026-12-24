@@ -66,7 +66,7 @@ use crate::lang::span::LangError;
 use crate::lang::{load_and_elaborate_with_overrides, load_program_with_overrides};
 use kayo_cas_core::ContentDigest;
 use kayo_hooks::WasmHookRuntime;
-use kayo_verify::{KillClass, LegJudgment, VerdictKind};
+use kayo_verify::{Determination, KillClass, LegJudgment, VerdictKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -636,6 +636,169 @@ pub enum VectorProjection {
     Named(usize),
 }
 
+/// Outcome of a leg, oracle, or pin in the comparison domain of a [`VectorProjection`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ProjectedOutcome {
+    /// Projected result of a completed run.
+    Finished {
+        /// Projected text.
+        value: String,
+    },
+    /// Refusal by the evaluator, or a refusal that the specification returned as its result.
+    Refused {
+        /// Refusal code.
+        code: String,
+        /// Refusal phase, absent when the source of this outcome does not state one.
+        phase: Option<RefusalPhase>,
+    },
+    /// The evaluator stopped before a result.
+    Incomplete {
+        /// Reason for stopping.
+        reason: String,
+    },
+}
+
+impl ProjectedOutcome {
+    /// Reads projected text, in which only a refusal has structure.
+    pub(crate) fn from_text(text: &str) -> Self {
+        crate::lang::compare::parse_refusal(text).map_or_else(
+            || Self::Finished {
+                value: text.to_owned(),
+            },
+            |(code, phase)| Self::Refused {
+                code: code.to_owned(),
+                phase,
+            },
+        )
+    }
+
+    /// States `phase` for a refusal that does not state its own.
+    pub(crate) fn or_phase(self, stated: Option<RefusalPhase>) -> Self {
+        match self {
+            Self::Refused { code, phase } => Self::Refused {
+                code,
+                phase: phase.or(stated),
+            },
+            other => other,
+        }
+    }
+
+    /// Reads a pin or oracle outcome of `vec`. A [`VectorProjection::Raw`] refusal must state its
+    /// phase, so one without a phase equals no leg outcome.
+    fn declared(vec: &PreparedVector, text: &str) -> Self {
+        match Self::from_text(text).or_phase(vec.oracle_phase) {
+            Self::Refused { phase: None, .. } if vec.projection == VectorProjection::Raw => {
+                Self::Finished {
+                    value: text.to_owned(),
+                }
+            }
+            outcome => outcome,
+        }
+    }
+
+    /// Projects a leg outcome, or `None` when the leg produced no result to compare.
+    fn project(out: &CanonicalOutcome, proj: VectorProjection) -> Option<Self> {
+        match out {
+            CanonicalOutcome::Refused { code, phase } => Some(Self::Refused {
+                code: code.clone(),
+                phase: Some(*phase),
+            }),
+            CanonicalOutcome::Incomplete { reason } => Some(Self::Incomplete {
+                reason: reason.clone(),
+            }),
+            CanonicalOutcome::Finished { .. } => {
+                if let VectorProjection::Driver(name) = proj {
+                    adapter::lookup_vector_driver(name)?;
+                }
+                Some(Self::from_text(&project_outcome(out, proj)))
+            }
+            CanonicalOutcome::Error { .. }
+            | CanonicalOutcome::NotRun { .. }
+            | CanonicalOutcome::NotApplicable => None,
+        }
+    }
+
+    /// Compares two outcomes as independent evidence. Refusals that both state a phase must state
+    /// the same one, and an outcome that stopped early decides nothing.
+    pub(crate) fn compare(&self, other: &Self) -> Determination {
+        let equal = match (self, other) {
+            (Self::Incomplete { .. }, _) | (_, Self::Incomplete { .. }) => {
+                return Determination::Inconclusive;
+            }
+            (
+                Self::Refused {
+                    code: a,
+                    phase: left,
+                },
+                Self::Refused {
+                    code: b,
+                    phase: right,
+                },
+            ) => a == b && (left.is_none() || right.is_none() || left == right),
+            (a, b) => a == b,
+        };
+        if equal {
+            Determination::Holds
+        } else {
+            Determination::DoesNotHold
+        }
+    }
+
+    /// Whether this pin declares that evaluation stops for `reason`.
+    fn declares_incomplete(&self, reason: &str) -> bool {
+        matches!(self, Self::Finished { value }
+            if value.strip_prefix("incomplete:") == Some(reason))
+    }
+
+    /// The exhausted budget, when this outcome is a fuel or depth limit instead of a result.
+    fn budget_reason(&self) -> Option<&str> {
+        match self {
+            Self::Refused { code: reason, .. } | Self::Incomplete { reason } => {
+                budget_reason(reason)
+            }
+            Self::Finished { .. } => None,
+        }
+    }
+
+    /// This outcome as evidence in a [`LegVerdict`]. A refusal without a stated phase was returned
+    /// by a run, so it is reported as a runtime refusal.
+    pub(crate) fn to_canonical(&self) -> CanonicalOutcome {
+        match self {
+            Self::Finished { value } => CanonicalOutcome::Finished {
+                value: value.clone(),
+            },
+            Self::Refused { code, phase } => CanonicalOutcome::Refused {
+                code: code.clone(),
+                phase: phase.unwrap_or(RefusalPhase::Runtime),
+            },
+            Self::Incomplete { reason } => CanonicalOutcome::Incomplete {
+                reason: reason.clone(),
+            },
+        }
+    }
+}
+
+/// Judges the oracle outcome of `vec` against its pin, when it has both.
+pub(crate) fn judge_oracle(vec: &PreparedVector, pin: Option<&str>, oracle: &str) -> LegVerdict {
+    let actual = ProjectedOutcome::declared(vec, oracle);
+    if let Some(pin) = pin {
+        // The oracle phase belongs to the oracle, so only an explicit phase in the pin counts.
+        let expected = ProjectedOutcome::from_text(pin);
+        if pin != oracle && !expected.compare(&actual).is_holds() {
+            return LegVerdict::Disagree {
+                expected: expected.to_canonical(),
+                actual: actual.to_canonical(),
+            };
+        }
+    }
+    if vec.oracle_phase == Some(RefusalPhase::Static) {
+        LegVerdict::StaticRefusalAgree
+    } else {
+        LegVerdict::Agree
+    }
+}
+
 /// Outcome for a single vector case in [`KayoFlowReport`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
@@ -664,8 +827,11 @@ pub struct KayoFlowCaseReport {
     /// Independent determinations in the projected domain.
     #[serde(default)]
     pub leg_verdicts: BTreeMap<String, LegVerdict>,
-    /// Per-leg projected outcomes.
+    /// Per-leg projected outcomes, rendered for reports and pins.
     pub legs: BTreeMap<String, String>,
+    /// Typed outcome of every leg in `legs` that produced one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outcomes: BTreeMap<String, ProjectedOutcome>,
     /// Diagnostic detail on failure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -686,9 +852,15 @@ impl KayoFlowCaseReport {
             oracle: vec.oracle_outcome.clone(),
             leg_verdicts: BTreeMap::new(),
             legs: BTreeMap::new(),
+            outcomes: BTreeMap::new(),
             detail,
             wall_ms: 0,
         }
+    }
+
+    /// Typed outcome of `leg`, when the case reports that leg.
+    pub(crate) fn outcome(&self, leg: &str) -> Option<&ProjectedOutcome> {
+        self.legs.get(leg).and_then(|_| self.outcomes.get(leg))
     }
 
     fn out_of_domain(vec: &PreparedVector, legs: &[CompareLeg]) -> Self {
@@ -1886,21 +2058,10 @@ fn curated_candidates(
     candidates
 }
 
-/// Classifies one leg verdict; skipped legs are `NotEvaluated`, missing toolchains are tool errors.
+/// Classifies one leg verdict; see [`LegVerdict::kind`].
 #[must_use]
 pub(crate) const fn leg_verdict_kind(verdict: &LegVerdict) -> VerdictKind {
-    use crate::lang::compare::NotRunReason;
-    match verdict {
-        LegVerdict::Agree | LegVerdict::StaticRefusalAgree => VerdictKind::Pass,
-        LegVerdict::Disagree { .. } => VerdictKind::Fail,
-        LegVerdict::Incomplete { .. } | LegVerdict::GapAgree => VerdictKind::Inconclusive,
-        LegVerdict::Error { .. }
-        | LegVerdict::NotRun {
-            reason:
-                NotRunReason::ToolchainMissing { .. } | NotRunReason::ToolchainMismatch { .. },
-        } => VerdictKind::ToolError,
-        LegVerdict::NotApplicable | LegVerdict::NotRun { .. } => VerdictKind::NotEvaluated,
-    }
+    verdict.kind()
 }
 
 const fn unjudged(verdict: VerdictKind) -> LegJudgment {
@@ -1932,10 +2093,15 @@ pub(crate) fn mutation_judgment(
     {
         return unjudged(kind);
     }
-    let Some(before) = baseline.legs.get(name).or(baseline.oracle.as_ref()) else {
+    let before = if baseline.legs.contains_key(name) {
+        baseline.outcome(name).cloned()
+    } else {
+        baseline.oracle.as_deref().map(ProjectedOutcome::from_text)
+    };
+    let Some(before) = before else {
         return unjudged(VerdictKind::NotEvaluated);
     };
-    let Some(after) = mutant.legs.get(name) else {
+    let Some(after) = mutant.outcome(name) else {
         return unjudged(VerdictKind::ToolError);
     };
     if mutant_budget_reason(mutant, leg).is_some()
@@ -1943,16 +2109,16 @@ pub(crate) fn mutation_judgment(
     {
         return unjudged(VerdictKind::Inconclusive);
     }
-    if before == after {
-        LegJudgment {
+    match before.compare(after) {
+        Determination::Holds => LegJudgment {
             verdict: VerdictKind::Pass,
             kill_class: Some(KillClass::Survived),
-        }
-    } else {
-        LegJudgment {
+        },
+        Determination::DoesNotHold => LegJudgment {
             verdict: VerdictKind::Fail,
             kill_class: Some(KillClass::ValueDiff),
-        }
+        },
+        Determination::Inconclusive => unjudged(VerdictKind::Inconclusive),
     }
 }
 
@@ -1993,7 +2159,8 @@ fn corpus_pinned_static_refusals(loaded: &LoadedFlowSpec) -> std::collections::B
         .collect()
 }
 
-/// The budget an outcome exhausted, if it is a fuel or depth limit rather than a semantic result.
+/// The budget named by `outcome`, a refusal code, stop reason, or rendered outcome, if it is an
+/// exhausted fuel or depth limit rather than a semantic result.
 fn budget_reason(outcome: &str) -> Option<&str> {
     const MARKERS: [&str; 4] = [
         "call-fuel-exhausted",
@@ -2001,35 +2168,20 @@ fn budget_reason(outcome: &str) -> Option<&str> {
         "call-depth-limit",
         "budget:",
     ];
-    let tail = outcome
-        .strip_prefix("incomplete:")
-        .or_else(|| outcome.strip_prefix("refused:"))
-        .unwrap_or(outcome)
-        .trim();
-    let tail = tail
-        .strip_prefix("runtime:")
-        .or_else(|| tail.strip_prefix("static:"))
-        .unwrap_or(tail);
+    let reason = crate::lang::compare::parse_refusal(outcome).map_or_else(
+        || outcome.strip_prefix("incomplete:").unwrap_or(outcome),
+        |(code, _)| code,
+    );
     MARKERS
         .iter()
-        .any(|marker| tail.starts_with(marker))
-        .then_some(tail)
+        .any(|marker| reason.starts_with(marker))
+        .then_some(reason)
 }
 
 fn mutant_budget_reason(mutant: &KayoFlowCaseReport, leg: CompareLeg) -> Option<String> {
-    let name = leg.as_str();
-    if let Some(LegVerdict::Incomplete { reason }) = mutant.leg_verdicts.get(name)
-        && let Some(reason) = budget_reason(reason)
-    {
-        return Some(reason.to_owned());
-    }
-    // Legacy host `Refused` outcomes carrying a budget marker (before `CanonicalOutcome::Incomplete`
-    // separated host budget stops from object-level `Finished` `incomplete:` projections).
     mutant
-        .legs
-        .get(name)
-        .filter(|value| value.starts_with("refused:"))
-        .and_then(|value| budget_reason(value))
+        .outcome(leg.as_str())
+        .and_then(ProjectedOutcome::budget_reason)
         .map(str::to_owned)
 }
 
@@ -2729,6 +2881,7 @@ enum CaseGrade {
 
 struct GradedLegs {
     outputs: BTreeMap<String, String>,
+    outcomes: BTreeMap<String, ProjectedOutcome>,
     verdicts: BTreeMap<String, LegVerdict>,
     disagreement: Option<String>,
 }
@@ -2745,19 +2898,20 @@ pub fn grade_vector_leg_outcomes(
 ) -> KayoFlowCaseReport {
     let expected = vec.oracle_outcome.as_deref().or(explicit_expect);
     let pin = vec.pinned_expect.as_deref().or(explicit_expect);
-    let contradiction = match (pin, expected) {
-        (Some(pin), Some(oracle)) if pin != oracle => {
-            Some(format!("pinned expect `{pin}` != oracle `{oracle}`"))
-        }
-        _ => None,
-    };
+    let contradiction = expected.and_then(|oracle| {
+        let pin = pin?;
+        matches!(judge_oracle(vec, Some(pin), oracle), LegVerdict::Disagree { .. })
+            .then(|| format!("pinned expect `{pin}` != oracle `{oracle}`"))
+    });
     let reference = pin.or(expected);
     let mut ordered = legs.to_vec();
     ordered.sort_by_key(|leg| (*leg != CompareLeg::CoreEval, *leg == CompareLeg::Tooling));
-    let grade_against =
-        |reference: Option<&str>| grade_legs(vec, reference, &ordered, per_leg_outputs, pos);
+    let grade_against = |reference: Option<Reference>| {
+        grade_legs(vec, reference, &ordered, per_leg_outputs, pos)
+    };
+    let declared = |text: &str| Reference::Declared(ProjectedOutcome::declared(vec, text));
 
-    let mut graded = grade_against(reference);
+    let mut graded = grade_against(reference.map(declared));
     let gap = pins.gap.filter(|gap| gap.is_active());
     let (grade, detail) = if gap.is_none() && !pins.waived {
         let detail = contradiction.or_else(|| graded.disagreement.take());
@@ -2768,23 +2922,30 @@ pub fn grade_vector_leg_outcomes(
         };
         (grade, detail)
     } else {
-        let observed = ordered
-            .iter()
-            .filter(|leg| **leg != CompareLeg::Tooling)
-            .filter_map(|leg| per_leg_outputs.get(leg)?.get(pos))
-            .find(|raw| {
-                !matches!(
-                    raw,
-                    CanonicalOutcome::NotApplicable | CanonicalOutcome::NotRun { .. }
-                )
+        let observed = first_leg_outcome(vec, &ordered, per_leg_outputs, pos);
+        // An outcome that a pin declares may be an early stop; any other early stop decides nothing.
+        let observed_reference = observed.as_ref().and_then(|(text, outcome)| {
+            let outcome = outcome.clone()?;
+            let is_declared =
+                reference == Some(text.as_str()) || gap.is_some_and(|gap| gap.accepts(text, pins.ends));
+            Some(match outcome {
+                ProjectedOutcome::Incomplete { .. } if is_declared => declared(text),
+                outcome => Reference::Leg(outcome),
             })
-            .map(|raw| project_outcome(raw, vec.projection));
-        let split = contradiction.or_else(|| match observed.as_deref() {
-            Some(actual) => grade_against(Some(actual)).disagreement,
-            None => Some("no in-domain leg produced an outcome".to_owned()),
         });
-        match (split, observed.as_deref(), gap) {
-            (None, Some(actual), _) if reference == Some(actual) => {
+        let split = contradiction.or_else(|| match (&observed, &observed_reference) {
+            (None, _) => Some("no in-domain leg produced an outcome".to_owned()),
+            (Some(_), Some(actual)) => grade_against(Some(actual.clone())).disagreement,
+            (Some((text, _)), None) => Some(format!("no comparable outcome: `{text}`")),
+        });
+        let matches_reference = observed
+            .as_ref()
+            .and_then(|(_, outcome)| outcome.as_ref())
+            .zip(reference)
+            .is_some_and(|(actual, text)| declared(text).compare(actual).is_holds());
+        let observed = observed.as_ref().map(|(text, _)| text.as_str());
+        match (split, observed, gap) {
+            (None, Some(_), _) if matches_reference => {
                 let detail = if gap.is_some() {
                     "XPass: case declared gap now matches expect — remove gap pin"
                 } else {
@@ -2793,7 +2954,7 @@ pub fn grade_vector_leg_outcomes(
                 (CaseGrade::XPass, Some(detail.to_owned()))
             }
             (None, Some(actual), Some(gap)) if gap.accepts(actual, pins.ends) => {
-                graded = grade_against(Some(actual));
+                graded = grade_against(observed_reference);
                 for (leg, verdict) in &mut graded.verdicts {
                     if leg != CompareLeg::Tooling.as_str()
                         && matches!(verdict, LegVerdict::Agree | LegVerdict::StaticRefusalAgree)
@@ -2812,11 +2973,11 @@ pub fn grade_vector_leg_outcomes(
             }
             (_, _, None) => (CaseGrade::Waived, graded.disagreement.take()),
             (split, _, Some(gap)) => {
-                graded = grade_against(gap.target(pins.ends).or(reference));
+                graded = grade_against(gap.target(pins.ends).or(reference).map(declared));
                 let detail = split.unwrap_or_else(|| {
                     format!(
                         "outcome `{}` is not the declared {gap}",
-                        observed.as_deref().unwrap_or_default()
+                        observed.unwrap_or_default()
                     )
                 });
                 (CaseGrade::Failed, Some(detail))
@@ -2826,24 +2987,89 @@ pub fn grade_vector_leg_outcomes(
     KayoFlowCaseReport {
         oracle: expected.map(str::to_owned),
         legs: graded.outputs,
+        outcomes: graded.outcomes,
         leg_verdicts: graded.verdicts,
         ..KayoFlowCaseReport::ungraded(vec, detail)
     }
     .with_grade(grade)
 }
 
+/// Rendered and typed outcome of the first in-domain leg that ran.
+fn first_leg_outcome(
+    vec: &PreparedVector,
+    ordered: &[CompareLeg],
+    per_leg_outputs: &BTreeMap<CompareLeg, Vec<CanonicalOutcome>>,
+    pos: usize,
+) -> Option<(String, Option<ProjectedOutcome>)> {
+    ordered
+        .iter()
+        .filter(|leg| **leg != CompareLeg::Tooling)
+        .filter_map(|leg| per_leg_outputs.get(leg)?.get(pos))
+        .find(|raw| {
+            !matches!(
+                raw,
+                CanonicalOutcome::NotApplicable | CanonicalOutcome::NotRun { .. }
+            )
+        })
+        .map(|raw| {
+            let text = project_outcome(raw, vec.projection);
+            (text, ProjectedOutcome::project(raw, vec.projection))
+        })
+}
+
+/// What a leg is compared with.
+#[derive(Debug, Clone)]
+enum Reference {
+    /// Outcome stated by a pin or an oracle, which may declare that evaluation stops early.
+    Declared(ProjectedOutcome),
+    /// Outcome of another leg.
+    Leg(ProjectedOutcome),
+}
+
+impl Reference {
+    const fn outcome(&self) -> &ProjectedOutcome {
+        match self {
+            Self::Declared(outcome) | Self::Leg(outcome) => outcome,
+        }
+    }
+
+    fn compare(&self, actual: &ProjectedOutcome) -> Determination {
+        match (self, actual) {
+            (Self::Declared(pin), ProjectedOutcome::Incomplete { reason })
+                if pin.declares_incomplete(reason) =>
+            {
+                Determination::Holds
+            }
+            _ => self.outcome().compare(actual),
+        }
+    }
+
+    /// Records the phase that `actual` states when this reference has none, so that a later leg
+    /// refusing in the other phase differs from it.
+    fn adopt_phase(&mut self, actual: &ProjectedOutcome) {
+        let (Self::Declared(own) | Self::Leg(own)) = self;
+        if let (
+            ProjectedOutcome::Refused { phase, .. },
+            ProjectedOutcome::Refused { phase: stated, .. },
+        ) = (own, actual)
+        {
+            *phase = phase.or(*stated);
+        }
+    }
+}
+
 /// Judges every leg against `reference`, or against the first completed leg when it is `None`.
 fn grade_legs(
     vec: &PreparedVector,
-    reference: Option<&str>,
+    mut reference: Option<Reference>,
     ordered: &[CompareLeg],
     per_leg_outputs: &BTreeMap<CompareLeg, Vec<CanonicalOutcome>>,
     pos: usize,
 ) -> GradedLegs {
     let mut disagreement: Option<String> = None;
     let mut leg_results = BTreeMap::new();
+    let mut leg_outcomes = BTreeMap::new();
     let mut leg_verdicts = BTreeMap::new();
-    let mut reference = reference.map(str::to_owned);
     for &leg in ordered {
         let name = leg.as_str();
         let Some(raw) = per_leg_outputs.get(&leg).and_then(|v| v.get(pos)) else {
@@ -2852,48 +3078,14 @@ fn grade_legs(
             leg_verdicts.insert(name.to_owned(), LegVerdict::Error { message });
             continue;
         };
-        let projected = project_outcome(raw, vec.projection);
-        let verdict = match raw {
-            CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. } => {
-                let base = reference.get_or_insert_with(|| projected.clone());
-                if leg != CompareLeg::Tooling && *base != projected {
-                    LegVerdict::Disagree {
-                        expected: CanonicalOutcome::Finished {
-                            value: base.clone(),
-                        },
-                        actual: CanonicalOutcome::Finished {
-                            value: projected.clone(),
-                        },
-                    }
-                } else if vec.oracle_phase == Some(RefusalPhase::Static) {
-                    LegVerdict::StaticRefusalAgree
-                } else {
-                    LegVerdict::Agree
-                }
-            }
-            CanonicalOutcome::Incomplete { .. }
-                if reference
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("incomplete:")) =>
-            {
-                let base = reference.as_deref().unwrap_or("");
-                if leg != CompareLeg::Tooling && base != projected {
-                    LegVerdict::Disagree {
-                        expected: CanonicalOutcome::Finished {
-                            value: base.to_owned(),
-                        },
-                        actual: CanonicalOutcome::Finished {
-                            value: projected.clone(),
-                        },
-                    }
-                } else {
-                    LegVerdict::Agree
-                }
-            }
-            CanonicalOutcome::Incomplete { reason } => LegVerdict::Incomplete {
-                reason: reason.clone(),
+        let text = project_outcome(raw, vec.projection);
+        let projected = ProjectedOutcome::project(raw, vec.projection);
+        let verdict = match &projected {
+            None if raw.is_completed() => LegVerdict::Error {
+                message: text.clone(),
             },
-            _ => judge_leg(leg, raw, raw),
+            None => judge_leg(leg, raw, raw),
+            Some(actual) => judge_projected(vec, leg, &mut reference, actual),
         };
         if matches!(
             verdict,
@@ -2904,13 +3096,58 @@ fn grade_legs(
         ) {
             disagreement.get_or_insert_with(|| format!("leg `{name}`: {verdict:?}"));
         }
-        leg_results.insert(name.to_owned(), projected);
+        leg_results.insert(name.to_owned(), text);
+        leg_outcomes.extend(projected.map(|outcome| (name.to_owned(), outcome)));
         leg_verdicts.insert(name.to_owned(), verdict);
     }
     GradedLegs {
         outputs: leg_results,
+        outcomes: leg_outcomes,
         verdicts: leg_verdicts,
         disagreement,
+    }
+}
+
+/// Judges one projected leg outcome. A completed outcome becomes the reference when there is none.
+fn judge_projected(
+    vec: &PreparedVector,
+    leg: CompareLeg,
+    reference: &mut Option<Reference>,
+    actual: &ProjectedOutcome,
+) -> LegVerdict {
+    if let ProjectedOutcome::Incomplete { reason } = actual
+        && reference.is_none()
+    {
+        return LegVerdict::Incomplete {
+            reason: reason.clone(),
+        };
+    }
+    let reference = reference.get_or_insert_with(|| Reference::Leg(actual.clone()));
+    match reference.compare(actual) {
+        Determination::Inconclusive => {
+            let ((ProjectedOutcome::Incomplete { reason }, _)
+            | (_, ProjectedOutcome::Incomplete { reason })) = (actual, reference.outcome())
+            else {
+                unreachable!("only an incomplete outcome is inconclusive");
+            };
+            LegVerdict::Incomplete {
+                reason: reason.clone(),
+            }
+        }
+        // Tooling validates grammar artifacts, so its value is not comparable with a test result.
+        _ if leg == CompareLeg::Tooling => LegVerdict::Agree,
+        Determination::Holds => {
+            reference.adopt_phase(actual);
+            if vec.oracle_phase == Some(RefusalPhase::Static) {
+                LegVerdict::StaticRefusalAgree
+            } else {
+                LegVerdict::Agree
+            }
+        }
+        Determination::DoesNotHold => LegVerdict::Disagree {
+            expected: reference.outcome().to_canonical(),
+            actual: actual.to_canonical(),
+        },
     }
 }
 
@@ -4324,9 +4561,10 @@ mod tests {
     use super::{
         BTreeMap, CanonicalOutcome, CasePins, CompareLeg, GapPin, KayoFlowCaseReport,
         KayoFlowEndSection, KayoFlowManifest, KayoFlowCaseEntry, LegVerdict, NormativeLimits,
-        PreparedVector, VectorProjection, grade_vector_leg_outcomes,
+        PreparedVector, RefusalPhase, VectorProjection, grade_vector_leg_outcomes,
         invoke_external_jsonl_oracle_with_timeout, settle_pinned_entry,
     };
+    use kayo_verify::Determination;
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -4772,6 +5010,77 @@ mod tests {
         ];
         settle_pinned_entry(&entry("waive = \"upstream\""), &mut waived);
         assert!(waived.iter().all(|c| c.waived));
+    }
+
+    fn refused(code: &str, phase: RefusalPhase) -> CanonicalOutcome {
+        CanonicalOutcome::Refused {
+            code: code.to_owned(),
+            phase,
+        }
+    }
+
+    #[test]
+    fn refusal_phase_survives_a_source_projection() {
+        let stat = refused("x", RefusalPhase::Static);
+        let run = refused("x", RefusalPhase::Runtime);
+        for expect in [None, Some("refused:x")] {
+            for (first, second) in [(&stat, &run), (&run, &stat)] {
+                let legs = [
+                    (CompareLeg::CoreEval, first.clone()),
+                    (CompareLeg::Native, second.clone()),
+                ];
+                let report = grade_legs_pinned(expect, None, false, &[], &legs);
+                assert_eq!(report.legs["core-eval"], report.legs["native"]);
+                assert!(failed(&report), "{report:?}");
+                assert_eq!(
+                    report.leg_verdicts["native"].determination(),
+                    Determination::DoesNotHold
+                );
+            }
+            let same = [
+                (CompareLeg::CoreEval, run.clone()),
+                (CompareLeg::Native, run.clone()),
+            ];
+            assert!(grade_legs_pinned(expect, None, false, &[], &same).holds);
+        }
+
+        let grade = |out: &CanonicalOutcome| {
+            grade_legs_pinned(None, None, false, &[], &[(CompareLeg::CoreEval, out.clone())])
+        };
+        let judgment =
+            super::mutation_judgment(&grade(&run), &grade(&stat), CompareLeg::CoreEval);
+        assert!(judgment.is_kill(), "{judgment:?}");
+    }
+
+    #[test]
+    fn legs_that_stop_early_are_inconclusive_unless_the_case_declares_the_limit() {
+        let stop = CanonicalOutcome::Incomplete {
+            reason: "call-depth-limit:16".to_owned(),
+        };
+        let legs = [
+            (CompareLeg::CoreEval, stop.clone()),
+            (CompareLeg::Native, stop.clone()),
+        ];
+        let stuck = grade_legs_pinned(None, None, false, &[], &legs);
+        assert!(failed(&stuck), "{stuck:?}");
+        assert!(
+            stuck
+                .leg_verdicts
+                .values()
+                .all(|v| v.determination() == Determination::Inconclusive)
+        );
+        let pinned =
+            grade_legs_pinned(Some("incomplete:call-depth-limit:16"), None, false, &[], &legs);
+        assert!(pinned.holds, "{pinned:?}");
+        let judgment = super::mutation_judgment(&pinned, &pinned, CompareLeg::CoreEval);
+        assert_eq!(judgment.determination(), Determination::Inconclusive);
+
+        let returned = [
+            (CompareLeg::CoreEval, text("incomplete:call-depth-limit:16")),
+            (CompareLeg::Native, stop),
+        ];
+        let mixed = grade_legs_pinned(None, None, false, &[], &returned);
+        assert!(failed(&mixed), "a returned value is not a stopped leg: {mixed:?}");
     }
 
     #[test]
