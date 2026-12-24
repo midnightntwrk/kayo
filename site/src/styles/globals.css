@@ -744,39 +744,11 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 
 /* ---- View transitions ---- */
 
-/* Scoped to <main transition:name="nb-content"> only — chrome snap-swaps
-   via the root rule below so the visual field doesn't shift on nav. */
-@media (prefers-reduced-motion: no-preference) {
-	::view-transition-old(nb-content) {
-		animation: nb-content-out 100ms cubic-bezier(0.32, 0.72, 0, 1) both;
-	}
-	::view-transition-new(nb-content) {
-		animation: nb-content-in 100ms cubic-bezier(0.32, 0.72, 0, 1) both;
-	}
-
-	::view-transition-old(root),
-	::view-transition-new(root) {
-		animation: none;
-	}
-
-	@keyframes nb-content-out {
-		from { opacity: 1; }
-		to   { opacity: 0; }
-	}
-
-	@keyframes nb-content-in {
-		from { opacity: 0; transform: translateY(4px); }
-		to   { opacity: 1; transform: translateY(0); }
-	}
-}
-
-@media (prefers-reduced-motion: reduce) {
-	::view-transition-old(nb-content),
-	::view-transition-new(nb-content),
-	::view-transition-old(root),
-	::view-transition-new(root) {
-		animation: none;
-	}
+/* Keep instant snap-swaps on navigation without bounding-box morphing/zoom. */
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+	animation: none;
 }
 
 /* Phones: the section tabs sit on a second header row. */
