@@ -556,6 +556,7 @@ fn with_tier1_probe_fns(core: &CoreProgram, g: &CoreGrammar) -> Option<CoreProgr
                 is_transparent: false,
                 is_partial: false,
                 decreases: None,
+                decreases_owner: None,
                 requires: None,
                 params: vec![Param {
                     name: PROBE_PARAM.to_owned(),

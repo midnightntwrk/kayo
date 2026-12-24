@@ -2221,6 +2221,7 @@ impl<'a> Lower<'a> {
                     .iter()
                     .map(|r| {
                         let mut c = Self::new(core);
+                        c.const_params(&m.generic_params)?;
                         let pre = c.tapes(m)?;
                         let post = c.transition(m, r, &pre)?;
                         let pre = pre
@@ -2757,7 +2758,8 @@ impl Plan {
         for m in machines {
             for (i, r) in m.rules.iter().enumerate() {
                 let mut c = Lower::new(core);
-                if let Some(pre) = c.tapes(m)
+                if c.const_params(&m.generic_params).is_some()
+                    && let Some(pre) = c.tapes(m)
                     && c.transition(m, r, &pre).is_some()
                 {
                     plan.bounds

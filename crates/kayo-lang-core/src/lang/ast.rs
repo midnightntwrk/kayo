@@ -315,7 +315,7 @@ pub enum TypeExpr {
 /// subtraction whose result may be negative, such as `N - 1` in `N - 1 + 1`.
 /// The differences are an obligation of the checker, not a part of the value:
 /// equality, order, hashing and serialization ignore them.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(from = "ConstNatExprRepr")]
 pub struct ConstNatExpr {
     constant: i64,

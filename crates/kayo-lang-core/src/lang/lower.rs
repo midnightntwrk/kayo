@@ -1837,6 +1837,7 @@ pub(super) fn lower_to_core(
             params: l.params(&f.params, &mut s),
             ret_ty: f.ret_ty.clone(),
             decreases: f.decreases.as_ref().map(|x| l.expr(x, &s)),
+            decreases_owner: None,
             requires: f.requires.as_ref().map(|x| l.expr(x, &s)),
             body: l.expr(&f.body, &s),
         };

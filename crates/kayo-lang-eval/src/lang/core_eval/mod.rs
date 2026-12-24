@@ -161,13 +161,14 @@ pub(super) const RELATION_IN_EXEC: &str = "proof-only-relation-in-exec";
 
 impl World<'_> {
     /// Records a stop inside a grammar expression that is not a failed match: a resource limit,
-    /// `undef`, or a relation call.
+    /// `undef`, a const argument out of range, or a relation call.
     /// The enclosing grammar operation returns it instead of its parse result.
     pub(super) fn observe_grammar_fault(&self, flow: EvalFlow) -> EvalFlow {
         let fault = match &flow {
             EvalFlow::Incomplete(r) => EvalFlow::Incomplete(r.clone()),
             EvalFlow::Refused(r)
                 if r == RELATION_IN_EXEC
+                    || r == crate::lang::resolve::CONST_NAT_OUT_OF_RANGE
                     || r.starts_with(crate::lang::val::UNDEF_REFUSAL_PREFIX) =>
             {
                 EvalFlow::Refused(r.clone())

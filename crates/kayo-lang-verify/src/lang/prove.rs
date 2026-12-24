@@ -43,7 +43,7 @@ use super::core_ir::{
     CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FloatWidth, IntWidth, LawBody, LawDecl, Pat,
     TestDecl, TypeExpr, VarId,
 };
-use super::instantiate::{InstantiationSpec, has_index_params};
+use super::instantiate::{InstantiationSpec, has_index_params, with_const_args};
 use super::slice::SliceProfile;
 use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 use super::span::LangError;
@@ -416,7 +416,9 @@ pub fn law_group_member_name(group: &str, law: &str) -> String {
     format!("{group}::{law}")
 }
 
-/// The program Z3 lowers for `core`: every closed use of a generic machine monomorphized, and
+/// The program Z3 lowers for `core`: every closed use of a generic machine monomorphized, every
+/// law over a generic machine that depends on a generic parameter kept open (see
+/// [`CoreProgram::has_open_laws`]), so its verdict covers every instance,
 /// every `fn` with const parameters kept open, so its bounds hold for every accepted argument,
 /// every non-premise `law_group` member hoisted to a top-level obligation named
 /// [`law_group_member_name`], and every non-premise `abi` law hoisted once per implementing
@@ -429,8 +431,15 @@ pub fn law_group_member_name(group: &str, law: &str) -> String {
 /// failures.
 pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError> {
     let uses = InstantiationSpec::closed_uses(core);
-    let generic =
-        |p: &CoreProgram| p.machines.iter().find(|m| !m.generic_params.is_empty()).cloned();
+    if core.has_open_laws() {
+        return open_program(core, &uses);
+    }
+    let generic = |p: &CoreProgram| {
+        p.machines
+            .iter()
+            .find(|m| !m.generic_params.is_empty())
+            .cloned()
+    };
     let instantiated = if uses.is_empty() && !has_index_params(core) {
         Ok(Cow::Borrowed(core))
     } else {
@@ -444,14 +453,46 @@ pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError>
         },
     };
     if let Some(m) = generic(&program) {
-        return Err(LangError::Backend {
-            backend: "z3-prove",
-            detail: format!(
-                "generic machine `{}` has no closed instance to lower; name it with closed arguments",
-                m.name
-            ),
-        });
+        return Err(no_closed_instance(&m.name));
     }
+    hoisted(program)
+}
+
+/// [`z3_program`] of a program with open laws, whose closed uses are `uses`.
+fn open_program<'a>(
+    core: &CoreProgram,
+    uses: &[InstantiationSpec],
+) -> Result<Cow<'a, CoreProgram>, LangError> {
+    let program = core.instantiate_open(uses)?;
+    // The laws of an `abi` are hoisted per instance, so a template needs one to have them.
+    let instance = |name: &str| {
+        let mut templates = program
+            .machines
+            .iter()
+            .filter_map(|m| m.template.as_deref());
+        templates.any(|t| t == name)
+    };
+    let missing = program
+        .machines
+        .iter()
+        .find(|m| !m.generic_params.is_empty() && m.abi.is_some() && !instance(&m.name));
+    if let Some(m) = missing {
+        return Err(no_closed_instance(&m.name));
+    }
+    hoisted(Cow::Owned(program))
+}
+
+fn no_closed_instance(machine: &str) -> LangError {
+    LangError::Backend {
+        backend: "z3-prove",
+        detail: format!(
+            "generic machine `{machine}` has no closed instance to lower; name it with closed arguments"
+        ),
+    }
+}
+
+/// `program` with every `law_group` member and `abi` law that Z3 discharges at the top level.
+fn hoisted(program: Cow<'_, CoreProgram>) -> Result<Cow<'_, CoreProgram>, LangError> {
     let mut members: Vec<LawDecl> = program
         .law_groups
         .iter()
@@ -520,7 +561,11 @@ pub fn abi_law_name(abi: &str, machine: &str, law: &str) -> String {
 /// [`abi_law_name`], with the machine's `abi` arguments substituted in its binder types.
 fn abi_laws(program: &CoreProgram) -> Result<Vec<LawDecl>, LangError> {
     let mut out = Vec::new();
-    for m in &program.machines {
+    for m in program
+        .machines
+        .iter()
+        .filter(|m| m.generic_params.is_empty())
+    {
         let Some(TypeExpr::Named(abi, args)) = &m.abi else {
             continue;
         };
@@ -1183,7 +1228,11 @@ fn discharge(
                         (LawProofStatus::Unknown, "unconfirmed model")
                     }
                 };
-                return entry(status, Some(format!("{name} {label}: {model} [{replay}]")));
+                let instance = open_instance(core, &law.name, &query.input_names(), &model);
+                return entry(
+                    status,
+                    Some(format!("{name} {label}{instance}: {model} [{replay}]")),
+                );
             }
             Z3Outcome::Unknown(msg) => return entry(LawProofStatus::Unknown, Some(msg)),
             Z3Outcome::ToolError(msg) => return entry(LawProofStatus::ToolError, Some(msg)),
@@ -1719,7 +1768,9 @@ impl<'c> Mutants<'c> {
                 }
                 Ok(Vec::new())
             }
-            Expr::Call { args, .. } if self.logic(e) => {
+            Expr::Call {
+                args, generic_args, ..
+            } if self.logic(e) => {
                 let f = self.user_fn(e).ok_or("an unresolved call")?;
                 if self.stack.len() >= MUTANT_INLINE_DEPTH {
                     return Err(format!("calls nest deeper than {MUTANT_INLINE_DEPTH}"));
@@ -1727,7 +1778,7 @@ impl<'c> Mutants<'c> {
                 if args.iter().any(|a| self.logic(a)) {
                     return Err(format!("a logical argument of `{}`", f.name));
                 }
-                let inlined = self.inline_call(f, args)?;
+                let inlined = self.inline_call(f, generic_args, args)?;
                 let saved = (
                     std::mem::take(&mut self.inlined),
                     std::mem::take(&mut self.tainted),
@@ -1758,7 +1809,15 @@ impl<'c> Mutants<'c> {
 
     /// `f(args)` as `let a_i = args_i; let p_i = a_i; body` with fresh `a_i`, so no argument
     /// is captured by a parameter or by a binder of the body.
-    fn inline_call(&mut self, f: &super::core_ir::FnDecl, args: &[Expr]) -> Result<Expr, String> {
+    ///
+    /// The const parameters of `f` are replaced by `generic_args`, whose variables are those of
+    /// the caller.
+    fn inline_call(
+        &mut self,
+        f: &super::core_ir::FnDecl,
+        generic_args: &[super::core_ir::CoreGenericArg],
+        args: &[Expr],
+    ) -> Result<Expr, String> {
         if f.params.len() != args.len() {
             return Err(format!("call of `{}` with a wrong arity", f.name));
         }
@@ -1773,7 +1832,8 @@ impl<'c> Mutants<'c> {
                 }
             })
             .collect();
-        let mut out = f.body.clone();
+        let mut out = with_const_args(&f.body, &f.generic_params, generic_args)
+            .ok_or_else(|| format!("a const argument of `{}` out of range", f.name))?;
         for (p, (a, arg)) in f.params.iter().zip(fresh.iter().zip(args)).rev() {
             out = Expr::Let {
                 pat: Pat::Bind(VarId {
@@ -1839,9 +1899,7 @@ struct WitnessPlan {
 }
 
 impl WitnessPlan {
-    /// Mutants of the laws of `core`, the closed form of the program with the SMT laws
-    /// `discharged`: a mutant inlines the functions that its law calls, and the body of a `fn` with
-    /// const parameters has a meaning in a law only after its arguments are substituted.
+    /// Mutants of the laws of `core` with the SMT laws `discharged`.
     fn new(core: &CoreProgram, discharged: &[Law], assumed: &BTreeSet<String>) -> Self {
         let decls = core.laws.iter().map(|l| (l.name.clone(), l)).chain(
             core.hooks
@@ -1937,17 +1995,16 @@ fn non_vacuity(
     core: &CoreProgram,
     assumed: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, NonVacuity>, LangError> {
-    let closed = core.executable()?;
     let WitnessPlan {
         synthetic,
         owners,
         counts,
         mut settled,
-    } = WitnessPlan::new(closed, &core.smt.laws, assumed);
+    } = WitnessPlan::new(core, &core.smt.laws, assumed);
     if synthetic.is_empty() {
         return Ok(settled);
     }
-    let program = match reseal_scratch(closed, |d| d.laws.extend(synthetic)) {
+    let program = match reseal_scratch(core, |d| d.laws.extend(synthetic)) {
         Ok(program) => program,
         Err(e) => {
             for name in counts.into_keys() {
@@ -2019,6 +2076,33 @@ fn smt_law_decl<'a>(core: &'a CoreProgram, name: &str) -> Option<&'a LawDecl> {
             h.laws.iter().find(|l| l.name == member)
         })
     })
+}
+
+/// The const arguments that `model` gives the generic machine of law `law_name`, as
+/// ` at N = 0`; empty for any other law.
+fn open_instance(
+    core: &CoreProgram,
+    law_name: &str,
+    input_names: &[String],
+    model: &str,
+) -> String {
+    let machine = smt_law_decl(core, law_name).and_then(|law| match &law.body {
+        LawBody::Steps { machine, .. } => core.machines.iter().find(|m| m.name == *machine),
+        LawBody::Expr(_) | LawBody::ForallVal { .. } | LawBody::Runs { .. } => None,
+    });
+    let values = parse_z3_model(model);
+    let args: Vec<String> = machine
+        .into_iter()
+        .flat_map(|m| &m.generic_params)
+        .filter(|p| p.is_const_nat())
+        .zip(input_names)
+        .filter_map(|(p, var)| Some(format!("{} = {}", p.name(), values.get(var)?)))
+        .collect();
+    if args.is_empty() {
+        String::new()
+    } else {
+        format!(" at {}", args.join(", "))
+    }
 }
 
 /// Evaluates the body of law `law_name` in `core_eval` under the inputs of a Z3 `model`.
@@ -4212,6 +4296,105 @@ law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
         if z3_available() {
             let report = prove_core_laws_with_z3(&core).expect("z3");
             assert_eq!(report.proved, 2, "{:?}", report.laws);
+        }
+    }
+
+    /// Verdict and detail of every law of `src`.
+    fn verdicts(src: &str) -> Vec<(String, LawProofStatus, String)> {
+        let core = elaborate_spec(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        let report = prove_core_laws_with_z3(&core).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        let mut names = law_names(&report);
+        names.dedup();
+        assert_eq!(names.len(), report.laws.len());
+        let rows = report.laws.iter();
+        rows.map(|l| {
+            (
+                l.name.clone(),
+                l.status.clone(),
+                l.detail.clone().unwrap_or_default(),
+            )
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_law_that_depends_on_a_const_parameter_is_decided_for_every_value() {
+        if !z3_available() {
+            return;
+        }
+        let source = |bound: &str, law: &str, tests: &str| {
+            format!(
+                "machine C<const N: Nat{bound}> {{ tapes {{ x: Int, }} rule add {{ x: v => v + N, }} where {{ requires v < 10; }} }}
+                 law grows: forall [a, b] in C::steps. {law};\n{tests}"
+            )
+        };
+        let grows = "b.tapes.x > a.tapes.x";
+        let named = "test t { grows(C::<4>::run({ x: 0 })) }";
+        let both =
+            "test t { grows(C::<4>::run({ x: 0 })) } test u { grows(C::<5>::run({ x: 0 })) }";
+        let taken = "struct C__4 { x: Int } test t { grows(C::<4>::run({ x: 0 })) }";
+        for tests in [named, both, taken, ""] {
+            let rows = verdicts(&source("", grows, tests));
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(
+                (rows[0].0.as_str(), &rows[0].1),
+                ("grows", &LawProofStatus::Refuted),
+                "{rows:?}"
+            );
+            assert!(rows[0].2.contains("at N = 0"), "{rows:?}");
+            let rows = verdicts(&source(" >= 1", grows, tests));
+            assert_eq!(rows[0].1, LawProofStatus::Proved, "{rows:?}");
+        }
+        for (law, want) in [
+            ("b.tapes.x == a.tapes.x + N", LawProofStatus::Proved),
+            ("b.tapes.x == a.tapes.x + 4", LawProofStatus::Refuted),
+            ("a.tapes.x >= 0 ==> b.tapes.x >= N", LawProofStatus::Proved),
+            ("a.tapes.x > 10 ==> b.tapes.x == N", LawProofStatus::Refuted),
+        ] {
+            let rows = verdicts(&source("", law, named));
+            assert_eq!(rows[0].1, want, "{rows:?}");
+        }
+        let phantom = |law: &str| {
+            format!(
+                "machine C<const N: Nat> {{ tapes {{ x: Int }} rule add {{ x: v => v + 1 }} where {{ requires v < 10; }} }}
+                 fn width<const K: Nat>() -> Int {{ K }}
+                 fn both<const K: Nat>(x: Int) -> Bool {{ x >= 0 && K >= 0 }}
+                 law l: forall [a, b] in C::steps. {law};
+                 test t {{ C::<4>::run({{ x: 0 }}).last.tapes.x }}"
+            )
+        };
+        for (law, want) in [
+            ("N == 4", LawProofStatus::Refuted),
+            ("width::<N + 1>() > 1", LawProofStatus::Refuted),
+            ("width::<N + 1>() > 0", LawProofStatus::Proved),
+            (
+                "a.tapes.x >= 0 ==> both::<N + 1>(b.tapes.x)",
+                LawProofStatus::Proved,
+            ),
+            ("both::<N + 1>(b.tapes.x)", LawProofStatus::Refuted),
+            ("a.tapes.x < b.tapes.x", LawProofStatus::Proved),
+        ] {
+            let rows = verdicts(&phantom(law));
+            assert_eq!(rows[0].1, want, "{law}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_law_over_an_unlowered_generic_machine_is_never_proved_from_its_instances() {
+        if !z3_available() {
+            return;
+        }
+        for src in [
+            "machine G<T> { tapes { v: T } rule keep { v: x => x } }
+             law same: forall [a, b] in G::steps. a.tapes.v == b.tapes.v;
+             test t { G::<U8>::init({ v: 1 }).last.tapes.v }",
+            "machine G<T, const N: Nat> { tapes { v: T, n: Int } rule add { v: x => x, n: m => m + N } }
+             law same: forall [a, b] in G::steps. b.tapes.n > a.tapes.n;
+             test t { G::<U8, 4>::init({ v: 1, n: 0 }).last.tapes.n }",
+        ] {
+            let rows = verdicts(src);
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].1, LawProofStatus::Unknown, "{rows:?}");
         }
     }
 

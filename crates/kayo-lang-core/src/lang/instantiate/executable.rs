@@ -3,10 +3,10 @@
 use super::{
     CalleeTarget, CoreGenericArg, CoreGenericParam, CoreLaw, CoreMachine, CoreProgram,
     CoreProgramData, CoreTy, DeclNamespace, Erasure, Expr, FnDecl, Instances, InstantiationSpec,
-    LangError, LawBody, MAX_INSTANCES, Rewriter, Span, SpecializedFns, Templates, TypeExpr,
-    VariantKind, collision, declared_types_mut, declares, erase_indices, inherit_ownership,
-    instantiate_fn, instantiate_machine, is_closed, malformed, over_limit, redirect, rewrite_exprs,
-    specialize_all_laws, unknown, visit_exprs, visit_named,
+    LangError, LawBody, MAX_INSTANCES, Naming, Rewriter, Span, SpecializedFns, Templates, TypeExpr,
+    VariantKind, collision, declared_types_mut, declares, erase_indices, filler, inherit_ownership,
+    instance_name, instantiate_fn, instantiate_machine, is_closed, malformed, over_limit, redirect,
+    rewrite_exprs, specialize_all_laws, unknown, visit_exprs, visit_named,
 };
 use crate::lang::core_ir::RecursionClass;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,8 +44,15 @@ impl Templates {
             .filter(|f| f.generic_params.iter().any(CoreGenericParam::is_const_nat))
             .map(|f| (f.name.clone(), f.generic_params.clone()))
             .collect();
+        let naming = Some(Naming::of(data));
+        let filler = filler(data);
         if machines.is_empty() && fns.is_empty() {
-            return Self { machines, fns };
+            return Self {
+                machines,
+                fns,
+                naming,
+                filler,
+            };
         }
         loop {
             let known = fns.len();
@@ -55,7 +62,12 @@ impl Templates {
                 }
             }
             if fns.len() == known {
-                return Self { machines, fns };
+                return Self {
+                    machines,
+                    fns,
+                    naming,
+                    filler,
+                };
             }
         }
     }
@@ -146,7 +158,7 @@ fn is_open_arg(a: &CoreGenericArg) -> bool {
 }
 
 /// `true` when `f` holds for `t` or a type inside it.
-fn any_type(t: &CoreTy, f: &mut dyn FnMut(&CoreTy) -> bool) -> bool {
+pub(super) fn any_type(t: &CoreTy, f: &mut dyn FnMut(&CoreTy) -> bool) -> bool {
     f(t) || match t {
         CoreTy::MachineState(m) | CoreTy::Trace(m) | CoreTy::Step(m) | CoreTy::Tapes(m) => {
             m.args.iter().any(|a| match a {
@@ -173,10 +185,10 @@ fn any_type(t: &CoreTy, f: &mut dyn FnMut(&CoreTy) -> bool) -> bool {
 /// The instances reached from the non-generic declarations.
 #[derive(Default)]
 struct Reached {
-    /// Every instance by its mangled name, whatever it instantiates.
+    /// Every instance by its name, whatever it instantiates.
     specs: BTreeMap<String, InstantiationSpec>,
     machines: BTreeMap<String, CoreMachine>,
-    /// Instances of each function, by mangled name.
+    /// Instances of each function, by name.
     fns: BTreeMap<String, BTreeMap<String, FnDecl>>,
 }
 
@@ -189,7 +201,7 @@ impl Reached {
     ) -> Result<Self, LangError> {
         let mut out = Self::default();
         while let Some(spec) = queue.pop() {
-            let mangled = spec.mangled_name();
+            let mangled = instance_name(templates.naming.as_ref(), &spec);
             if let Some(first) = out.specs.get(&mangled) {
                 if *first != spec {
                     return Err(collision(&mangled));
@@ -239,16 +251,23 @@ fn monomorphize(data: &CoreProgramData) -> Result<Option<Closed>, LangError> {
     let mut queue = InstantiationSpec::held(data, &generic);
     for (t, params) in declared_types_mut(&mut draft) {
         let params = CoreGenericParam::names(params);
-        redirect(t, &params, &templates.machines, &mut queue);
+        redirect(
+            t,
+            &params,
+            &templates.machines,
+            templates.naming.as_ref(),
+            &mut queue,
+        );
     }
     let mut roots = Rewriter {
         generic: templates.machines.clone(),
         fns: templates.fns.clone(),
+        naming: templates.naming.as_ref(),
         data: Some(data),
         ..Rewriter::default()
     };
     rewrite_exprs(&mut draft, &templates.machines, &mut roots);
-    queue.extend(roots.finish()?);
+    queue.extend(roots.finish());
     let Reached {
         specs,
         machines,
@@ -269,7 +288,7 @@ fn monomorphize(data: &CoreProgramData) -> Result<Option<Closed>, LangError> {
     draft.machines.extend(machines.into_values());
     draft.fns = in_declaration_order(data, &templates, std::mem::take(&mut draft.fns), fns);
     drop_unreached_laws(&mut draft, &templates, &instances);
-    specialize_all_laws(&mut draft, &instances, data, &templates)?;
+    specialize_all_laws(&mut draft, &instances, data, &templates, None)?;
     let open = drop_open_types(&mut draft, &templates);
     refuse_open(&mut draft, &templates, &open)?;
     erase_indices(&mut draft);
@@ -477,6 +496,7 @@ mod tests {
     use super::*;
     use crate::lang::core_ir::IntWidth;
     use crate::lang::elaborate_spec;
+    use crate::lang::resolve::{CONST_NAT_OUT_OF_RANGE, undef_refusal};
 
     const INT: CoreTy = CoreTy::Int(IntWidth::Int);
 
@@ -755,25 +775,113 @@ mod tests {
             "countdown__4",
         ];
         assert_eq!(fn_names(&closed.data), names);
-        assert_eq!(*body(&closed.data, "countdown__0"), Expr::Int(0, INT));
+        let Expr::If {
+            then_br, else_br, ..
+        } = body(&closed.data, "countdown__0")
+        else {
+            panic!("the instance keeps the `if` of its template")
+        };
+        assert_eq!(**then_br, Expr::Int(0, INT));
+        assert!(refuses(else_br), "{else_br:?}");
         assert_closed(
             &p.seal_executable(closed.data, &closed.recursion)
                 .expect("seals"),
         );
     }
 
+    fn refuses(e: &Expr) -> bool {
+        matches!(e, Expr::QualCall { target, .. }
+            if undef_refusal(target).as_deref() == Some(CONST_NAT_OUT_OF_RANGE))
+    }
+
     #[test]
-    fn a_const_argument_without_a_value_in_range_is_refused() {
-        let refusal = |src: &str| {
-            let data = edited(&core(src), 0, -1);
-            monomorphize(&data).err().and_then(|e| e.refusal_code())
-        };
-        for src in [
-            "partial fn down<const N: Nat>() -> Int { down::<N>() }\ntest t { down::<4>() }",
-            "fn low<const N: Nat >= 2>() -> Int { N }\nfn f<const N: Nat >= 2>() -> Int { low::<N>() }\ntest t { f::<2>() }",
+    fn a_const_argument_without_a_value_in_range_refuses_when_it_runs() {
+        for (src, last) in [
+            (
+                "partial fn down<const N: Nat>() -> Int { down::<N>() }\ntest t { down::<4>() }",
+                "down__0",
+            ),
+            (
+                "fn low<const N: Nat >= 2>() -> Int { N }\nfn f<const N: Nat >= 2>() -> Int { low::<N>() }\ntest t { f::<2>() }",
+                "f__2",
+            ),
         ] {
-            assert_eq!(refusal(src), Some("const-nat-out-of-range"), "{src}");
+            let closed = monomorphize(&edited(&core(src), 0, -1))
+                .expect("closes")
+                .expect("generic");
+            assert!(
+                refuses(body(&closed.data, last)),
+                "{:?}",
+                fn_names(&closed.data)
+            );
         }
+    }
+
+    const G: &str = "fn g<const N: Nat>() -> Int { N }\n";
+    const HUGE: &str = "4611686018427387904";
+
+    fn sites(e: &Expr) -> usize {
+        let mut n = 0;
+        visit_exprs(e, &mut |e| {
+            n += usize::from(matches!(e, Expr::If { .. } | Expr::Match { .. }))
+        });
+        n
+    }
+
+    #[test]
+    fn an_instance_has_the_branches_of_its_template() {
+        for source in [
+            format!("if N < 2 {{ g::<N * {HUGE}>() }} else {{ if b {{ 7 }} else {{ 8 }} }}"),
+            format!("if b {{ g::<N * {HUGE}>() }} else {{ 7 }}"),
+            format!("match N {{ 0 => g::<N * {HUGE}>(), _ => 7 }}"),
+            format!("if N < 2 {{ h::<N * {HUGE}>(if b {{ 1 }} else {{ 2 }}) }} else {{ 3 }}"),
+            format!("if N < 2 {{ let w: W<N * {HUGE}> = mk::<N * {HUGE}>(); w.b }} else {{ 3 }}"),
+        ] {
+            let p = core(&format!(
+                "{G}fn h<const N: Nat>(x: Int) -> Int {{ x }}\nstruct W<const N: Nat> {{ b: Int }}\n\
+                 fn mk<const N: Nat>() -> W<N> {{ new W {{ b: N }} }}\n\
+                 fn f<const N: Nat>(b: Bool) -> Int {{ {source} }}\ntest t {{ f::<4>(false) }}"
+            ));
+            let exe = p.executable().unwrap_or_else(|e| panic!("{source}: {e}"));
+            assert_closed(exe);
+            assert_eq!(sites(body(exe, "f__4")), sites(body(&p, "f")), "{source}");
+            let mut refusals = 0;
+            visit_exprs(body(exe, "f__4"), &mut |e| {
+                refusals += usize::from(refuses(e))
+            });
+            assert_eq!(refusals, 1, "{source}");
+        }
+    }
+
+    #[test]
+    fn only_a_specialized_function_without_const_parameters_shares_a_measure() {
+        let p = core(
+            "fn g<T, const N: Nat>(x: T) -> Int { N }\n\
+             #[decreases(m)] fn f<A, B>(a: A, b: B, k: Int, m: Int) -> Int {\n\
+               if k <= 0 { g::<A, 3>(a) } else { f::<B, A>(b, a, k - 1, m) } }\n\
+             #[decreases(k)] fn plain(k: Int) -> Int { if k <= 0 { 0 } else { plain(k - 1) } }\n\
+             test t { f::<Int, Bool>(1, true, 1, 5) + plain(1) }",
+        );
+        let exe = p.executable().expect("closes");
+        let owners: Vec<_> = exe
+            .fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.measure_owner()))
+            .collect();
+        assert_eq!(
+            owners,
+            [
+                ("g__Bool__3", "g__Bool__3"),
+                ("g__Int__3", "g__Int__3"),
+                ("f__Bool__Int", "f"),
+                ("f__Int__Bool", "f"),
+                ("plain", "plain"),
+            ]
+        );
+        let owned = p
+            .try_reseal(|d| d.fns[2].decreases_owner = Some("f".to_owned()))
+            .expect("reseals");
+        assert_ne!(owned.semantic_digest, p.semantic_digest);
     }
 
     #[test]
@@ -811,17 +919,88 @@ mod tests {
         for taken in [
             "fn width__8() -> Int { 0 }",
             "query width__8() -> Int { 0 }",
+            "struct width__8 { x: Int }",
+            "enum width__8 { A }",
+            "const width__8: Int = 1;",
+            "machine width__8 { tapes { n: Int } }",
+            "law width__8: true;",
         ] {
             let p = core(&format!(
                 "fn width<const N: Nat>() -> Int {{ N }}\n{taken}\ntest t {{ width::<8>() }}"
             ));
-            let err = p.executable().expect_err(taken);
-            assert_eq!(
-                err.refusal_code(),
-                Some("instantiate-name-collision"),
-                "{err}"
+            let exe = p.executable().unwrap_or_else(|e| panic!("{taken}: {e}"));
+            assert!(
+                fn_names(exe).contains(&"width__8_f1"),
+                "{taken}: {:?}",
+                fn_names(exe)
             );
         }
+    }
+
+    #[test]
+    fn a_machine_instance_yields_its_name_to_any_declaration_but_a_machine() {
+        const M: &str = "machine M<const N: Nat> { tapes { n: Int } rule step() { n: x => x + N } }\n\
+                         test t { M::<4>::init({ n: 1 }).step().last.tapes.n }\n";
+        for (taken, name) in [
+            ("fn M__4() -> Int { 1 }", "M__4_m1"),
+            ("struct M__4 { x: Int }", "M__4_m1"),
+            (
+                "struct M__4 { x: Int }\nfn M__4_m1() -> Int { 1 }",
+                "M__4_m2",
+            ),
+            (
+                "fn M<const N: Nat>() -> Int { N }\ntest u { M::<4>() }",
+                "M__4",
+            ),
+        ] {
+            let p = core(&format!("{M}{taken}"));
+            let exe = p.executable().unwrap_or_else(|e| panic!("{taken}: {e}"));
+            assert_eq!(exe.machines[0].name, name, "{taken}");
+            assert_eq!(exe.machines[0].template.as_deref(), Some("M"));
+        }
+        let p = core(&format!(
+            "{M}fn M<const N: Nat>() -> Int {{ N }}\ntest u {{ M::<4>() }}"
+        ));
+        assert_eq!(fn_names(p.executable().expect("closes")), ["M__4_f1"]);
+        let p = core(&format!("{M}machine M__4 {{ tapes {{ n: Int }} }}"));
+        let err = p.executable().expect_err("two machines");
+        assert_eq!(
+            err.refusal_code(),
+            Some("instantiate-name-collision"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_machine_that_stores_a_struct_named_like_its_instance_keeps_the_struct() {
+        let p = core(
+            "struct M__4 { x: Int }\nmachine M<const N: Nat> { tapes { s: M__4 } rule step() { s: v => new M__4 { x: v.x + N } } }\n\
+             test t { M::<4>::init({ s: new M__4 { x: 1 } }).step().last.tapes.s.x }",
+        );
+        assert_eq!(p.executable().expect("closes").machines[0].name, "M__4_m1");
+    }
+
+    #[test]
+    fn a_law_copy_yields_its_name_to_a_declared_law() {
+        let p = core(
+            "machine M<const N: Nat> { tapes { n: Int } rule step() { n: x => x + N } }\n\
+             law l: forall [a, b] in M::steps. a.tapes.n + N == b.tapes.n;\nlaw l__4: 1 == 1;\n\
+             test t { l(M::<2>::init({ n: 1 })) && l(M::<4>::init({ n: 1 })) && l__4() }",
+        );
+        let exe = p.executable().expect("closes");
+        let laws: Vec<_> = exe.laws.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(laws, ["l__2", "l__4_l1", "l__4"]);
+        let mut called = Vec::new();
+        visit_exprs(&exe.tests[0].body, &mut |e| {
+            if let Expr::Call {
+                target: CalleeTarget::Law(l),
+                ..
+            } = e
+            {
+                called.push(l.clone());
+            }
+        });
+        assert_eq!(called, ["l__2", "l__4_l1", "l__4"]);
     }
 
     #[test]

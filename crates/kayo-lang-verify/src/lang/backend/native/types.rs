@@ -26,6 +26,8 @@ pub struct TypeCtx {
     pub recursive_enums: BTreeSet<String>,
     /// Function signatures: `fn_name -> (param_types, ret_type, has_decreases)`.
     pub fns: BTreeMap<String, (Vec<TypeExpr>, TypeExpr, bool)>,
+    /// Measure owner of every function with `#[decreases]`.
+    pub(super) measure_owners: BTreeMap<String, String>,
     /// Per function, whether `__kayo_fn_<name>` takes each parameter as `&T`.
     pub(super) by_ref: BTreeMap<String, Vec<bool>>,
     /// Query signatures: `query_name -> (param_types, ret_type)`.
@@ -72,6 +74,7 @@ impl TypeCtx {
             enum_structs: BTreeMap::new(),
             recursive_enums: BTreeSet::new(),
             fns: BTreeMap::new(),
+            measure_owners: BTreeMap::new(),
             by_ref: BTreeMap::new(),
             queries: BTreeMap::new(),
             hooks: BTreeMap::new(),
@@ -91,6 +94,10 @@ impl TypeCtx {
                 f.name.clone(),
                 (pts, f.ret_ty.clone(), f.decreases.is_some()),
             );
+            if f.decreases.is_some() {
+                ctx.measure_owners
+                    .insert(f.name.clone(), f.measure_owner().to_owned());
+            }
         }
         for q in &core.queries {
             let pts = q.params.iter().map(|p| p.ty.clone()).collect();

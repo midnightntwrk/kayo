@@ -1880,7 +1880,7 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
             extra_body,
             "    let __kayo_cur_dec: KayoInt = ({d_expr}).kayo_measure();\n    if __kayo_cur_dec.negative() {{ return Err(\"decreases-negative\"); }}\n    if __kayo_prev_dec.as_ref().is_some_and(|prev| __kayo_cur_dec >= *prev) {{ return Err(\"decreases-not-decreasing\"); }}"
         );
-        ectx.self_decreases = Some((f.name.clone(), "__kayo_cur_dec".to_owned()));
+        ectx.self_decreases = Some((f.measure_owner().to_owned(), "__kayo_cur_dec".to_owned()));
     }
 
     ectx.in_tail = true;

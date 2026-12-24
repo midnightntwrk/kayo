@@ -16,10 +16,8 @@ pub(super) fn eval_qual_call(target: &QualTarget, args: Vec<Val>, w: &World<'_>)
             || crate::lang::stdlib_pure::eval_builtin_owned(*op, args, w.program),
             crate::lang::val::prims::into_flow,
         ),
-        QualTarget::Hook { .. }
-            if let Some(label) = crate::lang::resolve::undef_label(target) =>
-        {
-            EvalFlow::Refused(format!("{}{label}", crate::lang::val::UNDEF_REFUSAL_PREFIX))
+        QualTarget::Hook { .. } if let Some(code) = crate::lang::resolve::undef_refusal(target) => {
+            EvalFlow::Refused(code)
         }
         QualTarget::Hook { effect: ns, op } => {
             if let Some(rc) = &w.rich_cov {

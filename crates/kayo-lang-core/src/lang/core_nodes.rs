@@ -318,6 +318,12 @@ pub struct CoreFn {
     pub is_partial: bool,
     /// Optional termination measure from `#[decreases(expr)]`.
     pub decreases: Option<Expr>,
+    /// Source function whose calls share one measure with this one, when it differs from `name`.
+    ///
+    /// Monomorphization sets it on an instance of a function that declares no const parameter: the
+    /// measures of `f<A, B>` and `f<B, A>` are compared, as they are for the polymorphic `f`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decreases_owner: Option<String>,
     /// Optional refinement precondition (`requires expr`).
     pub requires: Option<Expr>,
     /// Parameters.
@@ -329,6 +335,12 @@ pub struct CoreFn {
 }
 
 impl CoreFn {
+    /// Function whose calls must decrease the measure of this one.
+    #[must_use]
+    pub fn measure_owner(&self) -> &str {
+        self.decreases_owner.as_deref().unwrap_or(&self.name)
+    }
+
     /// Names of the generic parameters, in declaration order.
     #[must_use]
     pub fn generic_param_names(&self) -> Vec<String> {

@@ -2302,6 +2302,7 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
         is_transparent,
         is_partial,
         decreases,
+        decreases_owner,
         requires,
         params,
         ret_ty,
@@ -2321,6 +2322,11 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
         encode_type_expr(sink, &p.ty, &ty_params);
     }
     encode_type_expr(sink, ret_ty, &ty_params);
+    // Appended only when set so other functions keep their digests.
+    if let Some(owner) = decreases_owner {
+        sink.write_tag(2);
+        sink.write_str(owner);
+    }
     // Appended only when set so non-transparent functions keep their digests; a transparent body
     // is part of the reviewed interface that downstream proofs unfold.
     if *is_transparent {

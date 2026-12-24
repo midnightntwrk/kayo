@@ -107,6 +107,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 is_transparent: a_transparent,
                 is_partial: a_partial,
                 decreases: a_dec,
+                decreases_owner: a_owner,
                 requires: _,
                 params: a_params,
                 ret_ty: a_ret,
@@ -119,6 +120,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 is_transparent: b_transparent,
                 is_partial: b_partial,
                 decreases: b_dec,
+                decreases_owner: b_owner,
                 requires: _,
                 params: b_params,
                 ret_ty: b_ret,
@@ -126,6 +128,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
             } = b;
             a_name == b_name
                 && a_origin == b_origin
+                && a_owner == b_owner
                 && a_params == b_params
                 && a_ret == b_ret
                 && a_tp == b_tp

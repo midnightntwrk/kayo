@@ -1273,9 +1273,19 @@ fn evaluate_core_leg_with_timeout(
     validate_leg_outcome(leg, outcome, source_test)
 }
 
+/// Outcome of a program for which [`CoreProgram::executable`] returns `error`.
+///
+/// A refusal keeps its code, like one of elaboration, except `invalid-core`: that code reports a
+/// defect of the compiler, on which two legs must not agree.
 fn no_closed_program(error: &LangError) -> CanonicalOutcome {
-    CanonicalOutcome::Error {
-        message: format!("closed program: {error}"),
+    match error.refusal_code() {
+        Some(code) if code != "invalid-core" => CanonicalOutcome::Refused {
+            code: code.to_owned(),
+            phase: RefusalPhase::Static,
+        },
+        _ => CanonicalOutcome::Error {
+            message: format!("closed program: {error}"),
+        },
     }
 }
 
@@ -1652,6 +1662,9 @@ fn core_outcome(
 }
 
 fn symbolic_batch(base: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutcome> {
+    if let Err(e) = base.executable() {
+        return vec![no_closed_program(&e); tests.len()];
+    }
     let prepare = || -> Result<_, String> {
         let all = base
             .with_tests(tests.iter().copied().cloned().collect())
@@ -2112,11 +2125,12 @@ fn eval_core_native_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
-    let emitted = NativeBackend
-        .emit(core)
-        .and_then(|output| Ok((output, core.executable()?)));
-    let (output, core) = match emitted {
-        Ok(emitted) => emitted,
+    let closed = match core.executable() {
+        Ok(closed) => closed,
+        Err(e) => return no_closed_program(&e),
+    };
+    let (output, core) = match NativeBackend.emit(core) {
+        Ok(output) => (output, closed),
         Err(e) => {
             return CanonicalOutcome::Error {
                 message: format!("NativeBackend::emit failed: {e}"),
@@ -2511,10 +2525,7 @@ fn eval_core_native_batch_with_hooks(
     let base_core = executable.as_ref().unwrap_or(base_core);
     let mono = match super::backend::native::native_batch(base_core, tests) {
         Ok(mono) => mono,
-        Err(error) => {
-            let message = format!("native program: {error}");
-            return vec![CanonicalOutcome::Error { message }; tests.len()];
-        }
+        Err(error) => return vec![no_closed_program(&error); tests.len()],
     };
     let mono_tests: Vec<&TestDecl>;
     let (base_core, tests) = match &mono {
@@ -2914,12 +2925,13 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
     let (lean_src, boundary) = match batch_source(base_core, tests) {
         Ok(s) => s,
         Err(e) => {
-            return vec![
-                CanonicalOutcome::Error {
+            let outcome = match super::backend::native::native_batch(base_core, tests) {
+                Err(closing) => no_closed_program(&closing),
+                Ok(_) => CanonicalOutcome::Error {
                     message: format!("LeanBackend batch emit failed: {e}"),
-                };
-                count
-            ];
+                },
+            };
+            return vec![outcome; count];
         }
     };
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -3445,11 +3457,7 @@ pub fn lean_toolchain_available() -> bool {
 fn eval_core_lean(core: &CoreProgram) -> CanonicalOutcome {
     let core = match super::backend::lean::lean_exec_program(core) {
         Ok(c) => c,
-        Err(e) => {
-            return CanonicalOutcome::Error {
-                message: format!("LeanBackend::instantiate failed: {e}"),
-            };
-        }
+        Err(e) => return no_closed_program(&e),
     };
     let output = match LeanBackend.emit(&core) {
         Ok(o) => o,

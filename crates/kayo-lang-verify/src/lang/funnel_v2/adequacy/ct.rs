@@ -1947,6 +1947,7 @@ impl<'a> Prober<'a> {
                         is_transparent: false,
                         is_partial: false,
                         decreases: None,
+                        decreases_owner: None,
                         requires: None,
                         params: Vec::new(),
                         ret_ty: TypeExpr::Unit,

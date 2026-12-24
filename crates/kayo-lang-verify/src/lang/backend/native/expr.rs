@@ -129,7 +129,8 @@ pub struct EmitCtx<'a> {
     pub locals: BTreeMap<String, TypeExpr>,
     /// Current `?` propagation mode.
     pub try_mode: TryMode,
-    /// If compiling inside a recursive function with `#[decreases]`, its `(fn_name, measure_var)`.
+    /// If compiling inside a recursive function with `#[decreases]`, its
+    /// `(measure_owner, measure_var)`.
     pub self_decreases: Option<(String, String)>,
     /// Current machine hook context variable name (when inside a machine rule).
     pub hook_ctx_var: Option<String>,
@@ -438,13 +439,20 @@ impl<'a> EmitCtx<'a> {
                     expected,
                 )
             }
-            Expr::QualCall { target, .. }
-                if let Some(label) = crate::lang::resolve::undef_label(target) =>
-            {
-                format!(
-                    "match Err::<core::convert::Infallible, &'static str>({:?})? {{}}",
-                    format!("{}{label}", crate::lang::val::UNDEF_REFUSAL_PREFIX)
-                )
+            Expr::QualCall {
+                target, result_ty, ..
+            } if let Some(code) = crate::lang::resolve::undef_refusal(target) => {
+                let refusal =
+                    format!("match Err::<core::convert::Infallible, &'static str>({code:?})? {{}}");
+                // Unlike `undef`, this refusal also stands in operand and scrutinee position,
+                // where rustc does not coerce `!` to the type of the term.
+                match result_ty.repr() {
+                    Some(ty) if code == crate::lang::resolve::CONST_NAT_OUT_OF_RANGE => format!(
+                        "{{ let __refused: {} = {refusal}; __refused }}",
+                        rust_type(&ty)
+                    ),
+                    _ => refusal,
+                }
             }
             Expr::QualCall {
                 op,
@@ -578,8 +586,8 @@ impl<'a> EmitCtx<'a> {
         for (p, t) in tail.params.iter().zip(&temps) {
             let _ = write!(code, "{p} = {t}; ");
         }
-        if let Some((ref self_fn, ref mvar)) = self.self_decreases
-            && self_fn == callee
+        if let Some((ref owner, ref mvar)) = self.self_decreases
+            && self.types.measure_owners.get(callee) == Some(owner)
         {
             let _ = write!(code, "__kayo_prev_dec = Some({mvar}.clone()); ");
         }
@@ -1812,8 +1820,8 @@ impl<'a> EmitCtx<'a> {
                         .collect();
                     rendered.push("__kayo_hooks".to_owned());
                     if has_dec {
-                        if let Some((ref self_fn, ref mvar)) = self.self_decreases
-                            && self_fn == callee
+                        if let Some((ref owner, ref mvar)) = self.self_decreases
+                            && self.types.measure_owners.get(callee) == Some(owner)
                         {
                             rendered.push(format!("Some({mvar}.clone())"));
                         } else {

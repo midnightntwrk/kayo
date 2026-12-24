@@ -1466,7 +1466,7 @@ fn eval_call_fn_body(
     let mut prev_measure = caller_env
         .measure
         .as_ref()
-        .filter(|(name, _)| name == &f.name)
+        .filter(|(owner, _)| owner == f.measure_owner())
         .map(|(_, m)| m.clone());
 
     loop {
@@ -1519,7 +1519,7 @@ fn eval_call_fn_body(
                 return EvalFlow::Refused("decreases-not-decreasing".to_owned());
             }
             prev_measure = Some(m.clone());
-            fenv.measure = Some((f.name.clone(), m));
+            fenv.measure = Some((f.measure_owner().to_owned(), m));
         }
         match eval_tail_body(&f.body, &f.name, fn_world, &mut fenv) {
             TailStep::SelfTailCall(next_args) => {

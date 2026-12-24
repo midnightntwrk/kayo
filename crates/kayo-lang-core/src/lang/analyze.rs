@@ -416,10 +416,8 @@ fn scan_direct_effects(
                 refuse("int-overflow");
             }
         }
-        Expr::QualCall { target, .. }
-            if let Some(label) = super::resolve::undef_label(target) =>
-        {
-            refuse(&format!("{}{label}", super::val::UNDEF_REFUSAL_PREFIX));
+        Expr::QualCall { target, .. } if let Some(code) = super::resolve::undef_refusal(target) => {
+            refuse(&code);
         }
         Expr::QualCall { ns, builtin, .. } => {
             ef.uses_hooks |= hook_names.contains(ns.as_str());

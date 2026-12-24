@@ -23,6 +23,39 @@ pub fn undef_label(target: &super::core_ir::QualTarget) -> Option<&str> {
     }
 }
 
+/// Refusal code of an instance whose const argument has no value in range.
+pub const CONST_NAT_OUT_OF_RANGE: &str = "const-nat-out-of-range";
+
+/// Refusal code that evaluating `target` yields, when it is an `undef` form.
+///
+/// [`const_nat_refusal`] spells the label [`CONST_NAT_OUT_OF_RANGE`], which is not an identifier, so no
+/// source `undef("label")` has it. That form refuses with the bare code.
+#[must_use]
+pub fn undef_refusal(target: &super::core_ir::QualTarget) -> Option<String> {
+    let label = undef_label(target)?;
+    Some(if label == CONST_NAT_OUT_OF_RANGE {
+        label.to_owned()
+    } else {
+        format!("{}{label}", super::val::UNDEF_REFUSAL_PREFIX)
+    })
+}
+
+/// The expression of type `result_ty` that refuses with [`CONST_NAT_OUT_OF_RANGE`] when it runs.
+pub(crate) fn const_nat_refusal(result_ty: super::core_ir::CoreTy) -> super::core_ir::Expr {
+    super::core_ir::Expr::QualCall {
+        ns: UNDEF.to_owned(),
+        owner: None,
+        op: CONST_NAT_OUT_OF_RANGE.to_owned(),
+        builtin: None,
+        target: super::core_ir::QualTarget::Hook {
+            effect: UNDEF.to_owned(),
+            op: CONST_NAT_OUT_OF_RANGE.to_owned(),
+        },
+        args: Some(Vec::new()),
+        result_ty,
+    }
+}
+
 /// Label of the source form of `undef("label")`; labels are identifiers, as in `allow_undef`.
 pub(super) fn undef_literal(args: &[Expr]) -> Option<&str> {
     let [Expr::Str(label, _)] = args else {
@@ -221,7 +254,7 @@ impl ConstNatOutOfRange {
     /// The `const-nat-out-of-range` refusal of the declaration at `span`.
     #[must_use]
     pub fn at(&self, span: Span) -> LangError {
-        LangError::refusal("const-nat-out-of-range", span, self.to_string())
+        LangError::refusal(CONST_NAT_OUT_OF_RANGE, span, self.to_string())
     }
 }
 

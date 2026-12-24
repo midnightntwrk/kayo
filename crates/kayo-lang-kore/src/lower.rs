@@ -981,12 +981,9 @@ impl<'a> Lowerer<'a> {
             } => self.if_expr(cond, then_br, else_br, cx),
             Expr::Assert { cond, rest, .. } => self.assert_expr(cond, rest.as_deref(), cx),
             Expr::QualCall { target, args, .. }
-                if let Some(label) = kayo_lang_core::lang::resolve::undef_label(target) =>
+                if let Some(code) = kayo_lang_core::lang::resolve::undef_refusal(target) =>
             {
-                let refusal = rf(&format!(
-                    "{}{label}",
-                    kayo_lang_core::lang::val::UNDEF_REFUSAL_PREFIX
-                ));
+                let refusal = rf(&code);
                 let items: Vec<String> = args.iter().flatten().map(|a| self.ex(a, cx)).collect();
                 if items.is_empty() {
                     refusal
@@ -1288,7 +1285,8 @@ impl<'a> Lowerer<'a> {
                 if let Some(f) = self.core.fns.iter().find(|f| f.name == callee) {
                     let mut a = items;
                     a.resize(f.params.len(), "Unbound()".to_owned());
-                    let with_ms = cx.self_fn.as_deref() == Some(callee) && f.decreases.is_some();
+                    let with_ms =
+                        cx.self_fn.as_deref() == Some(f.measure_owner()) && f.decreases.is_some();
                     let sym = if with_ms {
                         Self::sym_name("FR", callee)
                     } else {
@@ -2536,7 +2534,7 @@ impl<'a> Lowerer<'a> {
         }
         let has_try = expr_has_try(&f.body);
         let body_cx = Cx {
-            self_fn: has_dec.then(|| f.name.clone()),
+            self_fn: has_dec.then(|| f.measure_owner().to_owned()),
             tail_self: (!has_try).then(|| f.name.clone()),
             ..cx.clone()
         };

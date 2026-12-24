@@ -2151,3 +2151,167 @@ test t {
 ";
     assert_eq!(agreed(src), [finished("tuple(int(8), tuple(int(2), int(4)))")]);
 }
+
+/// Outcomes of every test of `src`, equal on `CoreEval`, Native and Symbolic.
+fn three_legs(src: &str) -> Vec<CanonicalOutcome> {
+    let core = elaborate_spec(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    let tests: Vec<_> = core.tests.iter().collect();
+    let run = |leg| evaluate_core_leg_batch_with_hooks(leg, &core, &tests, &BTreeMap::new());
+    let rows = run(CompareLeg::CoreEval);
+    assert_eq!(run(CompareLeg::Native), rows, "{src}");
+    assert_eq!(run(CompareLeg::Symbolic), rows, "{src}");
+    rows
+}
+
+fn int(n: i64) -> CanonicalOutcome {
+    CanonicalOutcome::Finished {
+        value: format!("int({n})"),
+    }
+}
+
+fn runtime_refusal(code: &str) -> CanonicalOutcome {
+    CanonicalOutcome::Refused {
+        code: code.to_owned(),
+        phase: RefusalPhase::Runtime,
+    }
+}
+
+#[test]
+fn a_specialized_callee_does_not_split_the_measure_of_its_caller() {
+    let source = |callee: &str, call: &str| {
+        format!(
+            "{callee}
+             #[decreases(m)] fn f<A, B>(a: A, b: B, k: Int, m: Int) -> Int {{
+               if k <= 0 {{ {call} }} else {{ f::<B, A>(b, a, k - 1, m) }} }}
+             #[decreases(m)] fn nested<A, B>(a: A, b: B, k: Int, m: Int) -> Int {{
+               if k <= 0 {{ {call} }} else {{ 0 + nested::<B, A>(b, a, k - 1, m) }} }}
+             #[decreases(m)] fn down<A, B>(a: A, b: B, m: Int) -> Int {{
+               if m <= 0 {{ {call} }} else {{ 0 + down::<B, A>(b, a, m - 1) }} }}
+             test tail {{ f::<Int, Bool>(1, true, 1, 5) }}
+             test nested {{ nested::<Int, Bool>(1, true, 1, 5) }}
+             test down {{ down::<Int, Bool>(1, true, 3) }}"
+        )
+    };
+    let stuck = runtime_refusal("decreases-not-decreasing");
+    let want = [stuck.clone(), stuck, int(3)];
+    assert_eq!(
+        three_legs(&source(
+            "fn g<T, const N: Nat>(x: T) -> Int { N }",
+            "g::<A, 3>(a)"
+        )),
+        want
+    );
+    assert_eq!(
+        three_legs(&source("fn g<T>(x: T) -> Int { 3 }", "g::<A>(a)")),
+        want
+    );
+}
+
+#[test]
+fn an_out_of_range_const_argument_refuses_only_where_it_runs() {
+    let refused = runtime_refusal("const-nat-out-of-range");
+    let prelude = "fn g<const N: Nat>() -> Int { N }
+        fn h<const N: Nat>(x: Int) -> Int { x }
+        fn fail(b: Bool) -> Int { if b { 1 / 0 } else { 1 } }
+        struct W<const N: Nat> { b: Int }
+        fn w<const N: Nat>() -> W<N> { new W { b: N } }
+        test unrelated { 1 }\n";
+    for body in [
+        "if b { g::<N * 4611686018427387904>() } else { 7 }",
+        "match b { true => g::<N * 4611686018427387904>(), false => 7 }",
+        "if b && g::<N * 4611686018427387904>() == 0 { 1 } else { 7 }",
+        "if b { h::<N * 4611686018427387904>(fail(false)) } else { 7 }",
+        "if b { 1 + g::<N * 4611686018427387904>() } else { 7 }",
+        "if b { match g::<N * 4611686018427387904>() { 0 => 1, _ => 2 } } else { 7 }",
+        "if b { let x = g::<N * 4611686018427387904>(); x } else { 7 }",
+        "if b { w::<N * 4611686018427387904>().b } else { 7 }",
+        "if b { (g::<N * 4611686018427387904>(), 1).0 } else { 7 }",
+    ] {
+        let rows = three_legs(&format!(
+            "{prelude}fn f<const N: Nat>(b: Bool) -> Int {{ {body} }}
+             test skipped {{ f::<4>(false) }}
+             test run {{ f::<4>(true) }}"
+        ));
+        assert_eq!(rows, [int(1), int(7), refused.clone()], "{body}");
+    }
+    for body in [
+        "match N { 0 => g::<N * 4611686018427387904>(), _ => 7 }",
+        "if N < 2 && g::<N * 4611686018427387904>() == 0 { 1 } else { 7 }",
+    ] {
+        let rows = three_legs(&format!(
+            "{prelude}fn f<const N: Nat>() -> Int {{ {body} }} test t {{ f::<4>() }}"
+        ));
+        assert_eq!(rows, [int(1), int(7)], "{body}");
+    }
+    let rows = three_legs(&format!(
+        "{prelude}fn f<const N: Nat>(b: Bool) -> Int {{ h::<N * 4611686018427387904>(fail(b)) }}
+         test argument {{ f::<4>(true) }}"
+    ));
+    assert_eq!(
+        rows[1],
+        runtime_refusal("div-by-zero"),
+        "arguments run first"
+    );
+}
+
+#[test]
+fn coverage_of_a_dropped_branch_has_the_sites_of_the_template() {
+    let src = "fn g<const N: Nat>() -> Int { N }
+         fn f<const N: Nat>(b: Bool) -> Int {
+           if N < 2 { g::<N * 4611686018427387904>() } else { if b { 7 } else { 8 } } }
+         test yes { f::<4>(true) }
+         test no { f::<4>(false) }
+         test low { f::<1>(false) }";
+    let rows = three_legs(src);
+    let covered = native_parity(&elaborate_spec(src).expect("elaborates"));
+    assert_eq!(
+        covered.into_iter().map(|(o, _)| o).collect::<Vec<_>>(),
+        rows
+    );
+    assert_eq!(rows, [int(7), int(8), int(4_611_686_018_427_387_904)]);
+}
+
+#[test]
+fn legal_names_do_not_meet_instance_names() {
+    for (src, want) in [
+        ("fn f<const A: Nat>() -> Int { A } fn f__8() -> Int { 77 } test t { f::<8>() * 100 + f__8() }", 877),
+        ("fn f<const A: Nat>() -> Int { A } struct f__8 { x: Int } test t { f::<8>() + (new f__8 { x: 1 }).x }", 9),
+        ("fn f<const A: Nat>() -> Int { A } query f__8() -> Int { 70 } test t { f::<8>() + f__8() }", 78),
+        ("fn f<const A: Nat>() -> Int { A } const f__8: Int = 1; test t { f::<8>() + f__8 }", 9),
+        ("machine M<const N: Nat> { tapes { n: Int } rule step() { n: x => x + N } } fn M__4() -> Int { 70 }
+          test t { M::<4>::init({ n: 1 }).step().last.tapes.n + M__4() }", 75),
+        ("machine M<const N: Nat> { tapes { n: Int } rule step() { n: x => x + N } } struct M__4 { x: Int }
+          test t { M::<4>::init({ n: 1 }).step().last.tapes.n + (new M__4 { x: 70 }).x }", 75),
+        ("machine M<const N: Nat> { tapes { n: Int } rule step() { n: x => x + N } } fn M<const N: Nat>() -> Int { N }
+          test t { M::<4>::init({ n: 1 }).step().last.tapes.n * 10 + M::<4>() }", 54),
+    ] {
+        assert_eq!(three_legs(src), [int(want)], "{src}");
+        let core = elaborate_spec(src).expect("elaborates");
+        let lean = crate::lang::backend::Backend::emit(&crate::lang::backend::lean::LeanBackend, &core);
+        assert!(lean.is_ok(), "{src}: {:?}", lean.err());
+    }
+}
+
+#[test]
+fn a_program_without_a_closed_form_is_refused_with_its_code() {
+    let core = elaborate_spec(
+        "machine M<const N: Nat> { tapes { n: Int } } machine M__4 { tapes { n: Int } }
+         test t { M::<4>::init({ n: 1 }).last.tapes.n } test u { 1 }",
+    )
+    .expect("elaborates");
+    let want = CanonicalOutcome::Refused {
+        code: "instantiate-name-collision".to_owned(),
+        phase: RefusalPhase::Static,
+    };
+    let tests: Vec<_> = core.tests.iter().collect();
+    for leg in [
+        CompareLeg::CoreEval,
+        CompareLeg::Native,
+        CompareLeg::Symbolic,
+    ] {
+        let batch = evaluate_core_leg_batch_with_hooks(leg, &core, &tests, &BTreeMap::new());
+        assert_eq!(batch, [want.clone(), want.clone()], "{leg:?}");
+        let single = crate::lang::compare::evaluate_core_leg(leg, &core);
+        assert_eq!(single, want, "{leg:?}");
+    }
+}
