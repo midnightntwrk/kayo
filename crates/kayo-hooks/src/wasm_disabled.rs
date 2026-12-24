@@ -5,12 +5,36 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::HookError;
+use crate::WasmProfile;
 use crate::guest::{ComponentVal, GuestPoolConfig};
 #[cfg(not(feature = "wasm-hooks"))]
 use crate::guest::{EntryIndex, GuestCallResponse, GuestHookDispatch};
 
 const DISABLED_MSG: &str =
     "WebAssembly guest hooks require building with `--features wasm-hooks`";
+
+/// Error message emitted inside [`HookError::GuestResourceExhausted`] when a guest store is
+/// interrupted by a Wasmtime epoch deadline.
+pub const EPOCH_INTERRUPTED_MSG: &str = "guest execution interrupted by epoch deadline";
+
+/// Returns `true` when `err` represents a Wasmtime epoch interruption (`Trap::Interrupt`).
+#[must_use]
+pub fn is_epoch_interrupted(err: &HookError) -> bool {
+    matches!(
+        err,
+        HookError::GuestResourceExhausted(msg)
+            if msg == EPOCH_INTERRUPTED_MSG || msg.contains("interrupt")
+    )
+}
+
+/// Stub epoch handle compiled when `wasm-components` is disabled.
+#[derive(Clone, Debug, Default)]
+pub struct WasmEpochHandle;
+
+impl WasmEpochHandle {
+    /// No-op when `wasm-components` is disabled.
+    pub const fn increment_epoch(&self) {}
+}
 
 /// Required linear memory export name for guest hook modules.
 pub const GUEST_MEMORY_EXPORT: &str = "memory";
@@ -108,6 +132,7 @@ impl GuestHookDispatch for WasmGuestDispatcher {
 #[derive(Debug)]
 pub struct WasmComponentDispatcher {
     config: GuestPoolConfig,
+    profile: WasmProfile,
 }
 
 impl WasmComponentDispatcher {
@@ -117,6 +142,33 @@ impl WasmComponentDispatcher {
     /// Always returns [`HookError::Host`].
     pub fn from_wasm_bytes(_wasm_bytes: &[u8], _config: GuestPoolConfig) -> Result<Self, HookError> {
         Err(HookError::Host(DISABLED_MSG.to_owned()))
+    }
+
+    /// Rejects loading when `wasm-components` is disabled.
+    ///
+    /// # Errors
+    /// Always returns [`HookError::Host`].
+    pub fn from_wasm_bytes_with_profile(
+        _bytes: &[u8],
+        _profile: WasmProfile,
+        _pool: GuestPoolConfig,
+    ) -> Result<Self, HookError> {
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
+    }
+
+    /// Returns the configured [`WasmProfile`] on the disabled stub.
+    #[must_use]
+    pub const fn profile(&self) -> WasmProfile {
+        self.profile
+    }
+
+    /// No-op when `wasm-components` is disabled.
+    pub const fn increment_epoch(&self) {}
+
+    /// Returns a no-op [`WasmEpochHandle`] when `wasm-components` is disabled.
+    #[must_use]
+    pub const fn epoch_handle(&self) -> WasmEpochHandle {
+        WasmEpochHandle
     }
 
     /// Rejects linking when `wasm-components` is disabled.
@@ -187,6 +239,21 @@ impl WasmComponentDispatcher {
         _interface: Option<&str>,
         _func_name: &str,
         _args: &[ComponentVal],
+    ) -> Result<ComponentVal, HookError> {
+        Err(HookError::Host(DISABLED_MSG.to_owned()))
+    }
+
+    /// Rejects interface invocation when `wasm-components` is disabled.
+    ///
+    /// # Errors
+    /// Always returns [`HookError::Host`].
+    pub fn call_interface_func(
+        &self,
+        _iface: &str,
+        _func: &str,
+        _args: &[ComponentVal],
+        _fuel: u64,
+        _max_memory_bytes: usize,
     ) -> Result<ComponentVal, HookError> {
         Err(HookError::Host(DISABLED_MSG.to_owned()))
     }
