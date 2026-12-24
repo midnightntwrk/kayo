@@ -1780,9 +1780,7 @@ fn seal_machine(
 ) -> Result<CoreMachine, LangError> {
     let mut hooks: Vec<String> = Vec::new();
     for h in &m.hooks {
-        if !hooks.contains(h) {
-            hooks.push(h.clone());
-        }
+        if !hooks.contains(h) { hooks.push(h.clone()); }
     }
     let emits = m.emits.clone();
     let mut tapes: Vec<CoreTape> = Vec::new();
