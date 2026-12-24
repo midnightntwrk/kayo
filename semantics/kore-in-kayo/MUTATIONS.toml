@@ -385,6 +385,10 @@ misunderstanding = "a `total` function's written one-value axiom adds no written
   file = "refute.kayo"
   find = "if rf_known(kb.wfun, h, rf_sorts_of(q)) {\n                            [RF_T465, RF_T836]\n                        } else {\n                            [RF_T465]\n                        }"
   replace = "[RF_T465]"
+  [[mutation.edit]]
+  file = "refute_hooks.kayo"
+  find = "if Set::contains(mk.total_fn, f) {\n                            [HK_T465, HK_T836]\n                        } else {\n                            [HK_T836]\n                        }"
+  replace = "if Set::contains(mk.total_fn, f) {\n                            [HK_T465]\n                        } else {\n                            [HK_T836]\n                        }"
 
 [[mutation]]
 id = "t34-unit-laws-unchecked"
@@ -1681,3 +1685,195 @@ misunderstanding = "`hooked-sort` declares an ordinary sort"
   file = "syntax.kayo"
   find = "<-> KoreSentence::HookedSortDecl(n, vs, attrs);"
   replace = "<-> KoreSentence::SortDecl(n, vs, attrs);"
+
+[[mutation]]
+id = "stuck-hook-call-never-matches"
+misunderstanding = "a hook call that stays applied matches no pattern"
+  [[mutation.edit]]
+  file = "matching.kayo"
+  find = "    !has_vars(p) && !has_vars(t) && (both_differ("
+  replace = "    true || !has_vars(p) && !has_vars(t) && (both_differ("
+
+[[mutation]]
+id = "commutative-int-arguments-ordered"
+misunderstanding = "`INT.add` at swapped arguments is another value"
+  [[mutation.edit]]
+  file = "values.kayo"
+  find = "    } else if commuted(th, a) == commuted(th, b) {"
+  replace = "    } else if false {"
+
+[[mutation]]
+id = "hooked-text-never-splits"
+misunderstanding = "a conditional end never splits on a term that holds a residual hook call"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "!cn_hooked_in(th, l) && !cn_coll_in(th, t)"
+  replace = "!cn_hooked_in(th, l) && !cn_hooked_in(th, t)"
+
+[[mutation]]
+id = "condition-floats-keep-spelling"
+misunderstanding = "a float literal inside the condition of a final keeps its written spelling"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, respell_float_args(th, x)),\n"
+  replace = "        KorePattern::Ceil(_, _, _) => p,\n"
+
+[[mutation]]
+id = "sort-variable-literal-respelled"
+misunderstanding = "a literal written at a sort variable is respelled as a float literal"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "if float_sort(th, s) && !Set::contains(th.open_literals, raw) {"
+  replace = "if float_sort(th, s) {"
+
+[[mutation]]
+id = "literal-equation-held-back"
+misunderstanding = "an equation that names a literal stays unread when no rule reaches it"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "!names_literal(rd, l, r) && !reversed_equality"
+  replace = "!reversed_equality"
+
+[[mutation]]
+id = "empty-image-unread"
+misunderstanding = "`\\not(f(X))` says nothing of the value of `f`"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "            [KorePattern::App(KoreApp::App(f, fs, ps))] => if distinct_elems(ps, []) {"
+  replace = "            [KorePattern::App(KoreApp::App(f, fs, ps))] => if false && distinct_elems(ps, []) {"
+
+[[mutation]]
+id = "one-value-at-every-instance"
+misunderstanding = "a one-value axiom of one sort instance makes every instance total"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "    fs == [] || List::fold(ss, false, |acc, s| acc || match s {\n        KoreSentence::Axiom(_, body, attrs) => !simplification_attr(attrs) && match one_value_app(body)"
+  replace = "    true || List::fold(ss, false, |acc, s| acc || match s {\n        KoreSentence::Axiom(_, body, attrs) => !simplification_attr(attrs) && match one_value_app(body)"
+
+[[mutation]]
+id = "nested-mint-width-unread"
+misunderstanding = "a machine-integer sort applied to a compound width has no width"
+  [[mutation.edit]]
+  file = "mint_width.kayo"
+  find = "Set::contains(fams, f) && compound(y)"
+  replace = "false && compound(y)"
+
+[[mutation]]
+id = "foreign-unit-held-under-reading"
+misunderstanding = "a collection unit at another domain has a value once a reading is given"
+  [[mutation.edit]]
+  file = "builtins_coll.kayo"
+  find = "reading(th, \"hook-at-declared-sort\") != Option::Some(\"rest\")"
+  replace = "reading(th, \"hook-at-declared-sort\") == Option::None"
+
+[[mutation]]
+id = "variable-equation-leaves-constructors"
+misunderstanding = "`\\forall X, Y. X = Y` does not clash with a constructor of the sort"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "            Option::Some(r) => built_with_args(ss, r),"
+  replace = "            Option::Some(_) => false,"
+
+[[mutation]]
+id = "hookless-hooked-constructor-stays-hooked"
+misunderstanding = "a `hooked-symbol` constructor without a hook is a builtin"
+  [[mutation.edit]]
+  file = "main.kayo"
+  find = "!has_attr(attrs, \"hook\") && bare(attrs, \"constructor\") && !has_attr(attrs, \"function\")"
+  replace = "false && !has_attr(attrs, \"hook\") && bare(attrs, \"constructor\")"
+
+[[mutation]]
+id = "held-literal-successor-uncounted"
+misunderstanding = "the value count of a successor that holds an undecided literal does not bear"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "if ticket == \"held-dv\" {"
+  replace = "if false {"
+
+[[mutation]]
+id = "written-one-value-ignores-hook-gap"
+misunderstanding = "a written one-value axiom agrees with a hook that has no value at some argument"
+  [[mutation.edit]]
+  file = "refute_hooks.kayo"
+  find = "hk_union_ids(hk_union_ids(ids, hk_gap_ids(th, mk)), hk_bool_odd_cycle(th, ss))"
+  replace = "hk_union_ids(ids, hk_bool_odd_cycle(th, ss))"
+
+[[mutation]]
+id = "unlisted-encoding-decodes"
+misunderstanding = "`BYTES.decodeBytes` at an unlisted encoding is past the specification"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "    if !listed_codec(name) {\n        Answer::NoValue\n    } else if size(bs) % codec_width(name) != 0 {"
+  replace = "    if !listed_codec(name) {\n        Answer::Past\n    } else if size(bs) % codec_width(name) != 0 {"
+
+[[mutation]]
+id = "equal-text-at-another-sort-equal"
+misunderstanding = "two literals of one text are equal at different sorts"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "=> s == t && Set::contains(th.total, g) && lit_codes(other)"
+  replace = "=> Set::contains(th.total, g) && lit_codes(other)"
+
+[[mutation]]
+id = "cover-literal-unnamed"
+misunderstanding = "a constant that only a literal of the no-junk axiom covers stays apart from that literal"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "named_literals(left_literals(unmet_equalities(resolved, unit_law_applied(unit_table(respelt), low_unit_table(respelt), aliases, overloads_faced(respelt)))))"
+  replace = "named_literals(unmet_equalities(resolved, unit_law_applied(unit_table(respelt), low_unit_table(respelt), aliases, overloads_faced(respelt))))"
+
+[[mutation]]
+id = "size-needs-unit-and-concatenation"
+misunderstanding = "`LIST.size` has no value where the text writes no unit and no concatenation"
+  [[mutation.edit]]
+  file = "builtins_coll.kayo"
+  find = "(th.make_on || key == \"LIST.size\") && on_made"
+  replace = "th.make_on && on_made"
+
+[[mutation]]
+id = "undetermined-hides-literal-domain"
+misunderstanding = "an undetermined end stays undetermined although a reading refuses the text"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "if has(seen.parts, \"kk:t815-dv-outside-domain\") {"
+  replace = "if false {"
+
+[[mutation]]
+id = "result-sort-refutes-every-reading"
+misunderstanding = "a refutation by `t207` holds under both of its readings"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "=> if has_end(old) {\n                    KoreEnd::Open([\"kk:t207-hook-result-sort\"])"
+  replace = "=> if false {\n                    KoreEnd::Open([\"kk:t207-hook-result-sort\"])"
+
+[[mutation]]
+id = "joint-points-tried-alone"
+misunderstanding = "two readings that part the ends only together do not bear"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "if parts_end(a, [bare, passes]) && !parts_end(a, [passes]) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "unclean-family-refuted-at-every-reading"
+misunderstanding = "an overload family that one reading leaves undecided has no model at any reading"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "} else if no_model(e) && unclean_family(a, e) {"
+  replace = "} else if false {"
+
+[[mutation]]
+id = "dropped-partial-item-holds-size"
+misunderstanding = "the size of a list whose dropped item may have no value stays applied"
+  [[mutation.edit]]
+  file = "builtins_coll.kayo"
+  find = "acc && (occurs_in(x, v) || loose_atoms(th, x) == [x])"
+  replace = "acc && occurs_in(x, v)"
+
+[[mutation]]
+id = "free-variable-apart-at-one-reading"
+misunderstanding = "an equation of all elements of a sort leaves the constructor attribute's readings alike"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "        } else if t.carriers {"
+  replace = "        } else if false {"

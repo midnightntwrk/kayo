@@ -4,6 +4,7 @@ public import Spec.AstCanon
 public import Spec.BuiltinsCollCanon
 public import Spec.BuiltinsFloatCanon
 public import Spec.BuiltinsIntCanon
+public import Spec.BuiltinsRangemapCanon
 public import Spec.BuiltinsScalarCanon
 public import Spec.HookViewsCanon
 public import Spec.MintWidthCanon

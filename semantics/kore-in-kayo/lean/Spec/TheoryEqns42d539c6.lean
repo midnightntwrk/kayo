@@ -98,6 +98,50 @@ theorem subst_sort_pat_request_run (__k : Nat) (ps : (List String)) (xs : (List 
   cases __kayo_fn_subst_sort_pat_fuel __k ps xs p <;> rfl
 
 
+theorem distinct_elems_zero (ps : (List KorePattern)) (seen : (List KorePattern)) :
+    __kayo_fn_distinct_elems_fuel 0 ps seen = .timeout := rfl
+
+theorem distinct_elems_raw_succ (__k : Nat) (ps : (List KorePattern)) (seen : (List KorePattern)) :
+    runFuel kayo_distinct_elems_step (__k + 1) (.call_distinct_elems ps seen) =
+      tagOutcome kayo_distinct_elemsOut.ret_distinct_elems (KayoProg.run (__kayo_body_distinct_elems ps seen) (runFuel kayo_distinct_elems_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_distinct_elems ps seen) (runFuel kayo_distinct_elems_step __k) kayo_distinct_elemsOut.ret_distinct_elems
+
+theorem distinct_elems_succ (__k : Nat) (ps : (List KorePattern)) (seen : (List KorePattern)) :
+    __kayo_fn_distinct_elems_fuel (__k + 1) ps seen = KayoProg.run (__kayo_body_distinct_elems ps seen) (runFuel kayo_distinct_elems_step __k) := by
+  unfold __kayo_fn_distinct_elems_fuel
+  rw [distinct_elems_raw_succ]
+  cases KayoProg.run (__kayo_body_distinct_elems ps seen) (runFuel kayo_distinct_elems_step __k) <;> rfl
+
+theorem distinct_elems_dispatch (__k : Nat) (ps : (List KorePattern)) (seen : (List KorePattern)) :
+    runFuel kayo_distinct_elems_step __k (.call_distinct_elems ps seen) = tagOutcome kayo_distinct_elemsOut.ret_distinct_elems (__kayo_fn_distinct_elems_fuel __k ps seen) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [distinct_elems_raw_succ, distinct_elems_succ]
+
+theorem distinct_elems_return_tag (__k : Nat) (ps : (List KorePattern)) (seen : (List KorePattern)) (__out : kayo_distinct_elemsOut)
+    (__h : runFuel kayo_distinct_elems_step __k (.call_distinct_elems ps seen) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_distinct_elems __v ∧ __kayo_fn_distinct_elems_fuel __k ps seen = .ok __v := by
+  rw [distinct_elems_dispatch] at __h
+  cases __r : __kayo_fn_distinct_elems_fuel __k ps seen <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem distinct_elems_request_eval {ε : Type} (__k : Nat) (ps : (List KorePattern)) (seen : (List KorePattern)) :
+    KayoProg.eval (__kayo_req_distinct_elems (ε := ε) ps seen) (runFuel kayo_distinct_elems_step __k) =
+      match __kayo_fn_distinct_elems_fuel __k ps seen with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_distinct_elems KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, distinct_elems_dispatch]
+  cases __kayo_fn_distinct_elems_fuel __k ps seen <;> rfl
+
+theorem distinct_elems_request_run (__k : Nat) (ps : (List KorePattern)) (seen : (List KorePattern)) :
+    KayoProg.run (__kayo_req_distinct_elems (ε := Empty) ps seen) (runFuel kayo_distinct_elems_step __k) = __kayo_fn_distinct_elems_fuel __k ps seen := by
+  unfold KayoProg.run
+  rw [distinct_elems_request_eval]
+  cases __kayo_fn_distinct_elems_fuel __k ps seen <;> rfl
+
+
 theorem binder_body_zero (env : (KayoMap String KorePattern)) (n : String) (t : KoreSort) (x : KorePattern) :
     __kayo_fn_binder_body_fuel 0 env n t x = .timeout := rfl
 

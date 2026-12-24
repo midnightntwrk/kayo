@@ -4,8 +4,10 @@ public import Spec.BuiltinsBytesEqns
 public import Spec.BuiltinsCollEqns
 public import Spec.BuiltinsFloatEqns
 public import Spec.BuiltinsIntEqns
+public import Spec.BuiltinsRangemapEqns
 public import Spec.BuiltinsScalarEqns
 public import Spec.BuiltinsTextEqns
+public import Spec.BuiltinsTokenEqns
 public import Spec.DomainEqns
 public import Spec.FaultsEqns
 public import Spec.HelpersEqns

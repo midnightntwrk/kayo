@@ -3407,7 +3407,7 @@ pub partial fn respell_floats(th: Theory, p: KorePattern) -> KorePattern {
 
 partial fn respell_float_args(th: Theory, p: KorePattern) -> KorePattern {
     match p {
-        KorePattern::Dv(s, raw) => if float_sort(th, s) {
+        KorePattern::Dv(s, raw) => if float_sort(th, s) && !Set::contains(th.open_literals, raw) {
             match respelled(th.readings, raw) {
                 Option::Some(t) => KorePattern::Dv(s, t),
                 Option::None => p,
@@ -3420,6 +3420,11 @@ partial fn respell_float_args(th: Theory, p: KorePattern) -> KorePattern {
         } else {
             KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| respell_float_args(th, x))))
         },
+        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| respell_float_args(th, x))),
+        KorePattern::Not(s, x) => KorePattern::Not(s, respell_float_args(th, x)),
+        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, respell_float_args(th, x)),
+        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, respell_float_args(th, x), respell_float_args(th, y)),
+        KorePattern::Exists(s, v, x) => KorePattern::Exists(s, v, respell_float_args(th, x)),
         _ => p,
     }
 }

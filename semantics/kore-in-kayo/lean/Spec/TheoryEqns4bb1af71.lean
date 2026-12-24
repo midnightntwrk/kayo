@@ -98,6 +98,50 @@ theorem set_only_under_request_run (__k : Nat) (v : KoreSetVar) (negated : Bool)
   cases __kayo_fn_set_only_under_fuel __k v negated p <;> rfl
 
 
+theorem named_in_zero (c : String) (d : KorePattern) (p : KorePattern) :
+    __kayo_fn_named_in_fuel 0 c d p = .timeout := rfl
+
+theorem named_in_raw_succ (__k : Nat) (c : String) (d : KorePattern) (p : KorePattern) :
+    runFuel kayo_named_in_step (__k + 1) (.call_named_in c d p) =
+      tagOutcome kayo_named_inOut.ret_named_in (KayoProg.run (__kayo_body_named_in c d p) (runFuel kayo_named_in_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_named_in c d p) (runFuel kayo_named_in_step __k) kayo_named_inOut.ret_named_in
+
+theorem named_in_succ (__k : Nat) (c : String) (d : KorePattern) (p : KorePattern) :
+    __kayo_fn_named_in_fuel (__k + 1) c d p = KayoProg.run (__kayo_body_named_in c d p) (runFuel kayo_named_in_step __k) := by
+  unfold __kayo_fn_named_in_fuel
+  rw [named_in_raw_succ]
+  cases KayoProg.run (__kayo_body_named_in c d p) (runFuel kayo_named_in_step __k) <;> rfl
+
+theorem named_in_dispatch (__k : Nat) (c : String) (d : KorePattern) (p : KorePattern) :
+    runFuel kayo_named_in_step __k (.call_named_in c d p) = tagOutcome kayo_named_inOut.ret_named_in (__kayo_fn_named_in_fuel __k c d p) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [named_in_raw_succ, named_in_succ]
+
+theorem named_in_return_tag (__k : Nat) (c : String) (d : KorePattern) (p : KorePattern) (__out : kayo_named_inOut)
+    (__h : runFuel kayo_named_in_step __k (.call_named_in c d p) = .ok __out) :
+    ∃ __v : KorePattern, __out = .ret_named_in __v ∧ __kayo_fn_named_in_fuel __k c d p = .ok __v := by
+  rw [named_in_dispatch] at __h
+  cases __r : __kayo_fn_named_in_fuel __k c d p <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem named_in_request_eval {ε : Type} (__k : Nat) (c : String) (d : KorePattern) (p : KorePattern) :
+    KayoProg.eval (__kayo_req_named_in (ε := ε) c d p) (runFuel kayo_named_in_step __k) =
+      match __kayo_fn_named_in_fuel __k c d p with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_named_in KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, named_in_dispatch]
+  cases __kayo_fn_named_in_fuel __k c d p <;> rfl
+
+theorem named_in_request_run (__k : Nat) (c : String) (d : KorePattern) (p : KorePattern) :
+    KayoProg.run (__kayo_req_named_in (ε := Empty) c d p) (runFuel kayo_named_in_step __k) = __kayo_fn_named_in_fuel __k c d p := by
+  unfold KayoProg.run
+  rw [named_in_request_eval]
+  cases __kayo_fn_named_in_fuel __k c d p <;> rfl
+
+
 theorem pat_nodes_zero (p : KorePattern) :
     __kayo_fn_pat_nodes_fuel 0 p = .timeout := rfl
 

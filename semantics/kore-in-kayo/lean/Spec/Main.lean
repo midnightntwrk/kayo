@@ -7,6 +7,7 @@ public import Spec.Faults
 public import Spec.Validate
 public import Spec.Normalize
 public import Spec.Endform
+public import Spec.Signature
 public import Spec.Rulings
 public import Spec.Probe
 public import Spec.Priority
@@ -36,8 +37,12 @@ def __kayo_fn_def_with (body : String) : String :=
   Id.run ((pure (KayoConcat.kConcat (KayoConcat.kConcat BASE body) " endmodule []\n")) : Id String)
 def __kayo_fn_p1_result (o : P1Outcome) : (Except String String) :=
   (match o with | (P1Outcome.Accept summary) => (Except.ok summary) | (P1Outcome.Refuse code) => (Except.error code) | (P1Outcome.Unsupported ticket) => (Except.ok ticket))
-@[expose] def __kayo_fn_run_request (nmods : (List KoreModule)) (root : String) (mode : KoreMode) (rs : (List KoreReading)) (start : KorePattern) : Outcome KoreEnd :=
-  ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_end_at nmods root mode rs start)); (let e := __k_lv_0; (if (__kayo_fn_is_default_mode mode) then (pure e) else (KayoBody.lift (__kayo_fn_probed nmods root rs start e))))) : KayoBody Unit Unit Empty KoreEnd).run (fun _ => .timeout)
+def __kayo_fn_unhooked_constructor (s : KoreSentence) : KoreSentence :=
+  Id.run ((match s with | (KoreSentence.HookedSymbolDecl h args r attrs) => (do let __k_if_1 ← (do let __k_sc_0 ← (if (!(__kayo_fn_has_attr attrs "hook")) then (pure (__kayo_fn_bare attrs "constructor")) else pure false); if __k_sc_0 then (pure (!(__kayo_fn_has_attr attrs "function"))) else pure false); if __k_if_1 then (pure (KoreSentence.SymbolDecl h args r attrs)) else (pure s)) | _ => (pure s)) : Id KoreSentence)
+def __kayo_fn_unhooked_constructors (m : KoreModule) : KoreModule :=
+  Id.run ((match m with | (KoreModule.Module n ss attrs) => (do let __k_ca_3 ← (do let __k_fl_0 ← (pure ss); let __k_fi_1 ← (pure ([] : List KoreSentence)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let s := __fold_el_1; (pure (__fold_acc_0 ++ [(__kayo_fn_unhooked_constructor s)])))) __k_fi_1); pure (KoreModule.Module n __k_ca_3 attrs))) : Id KoreModule)
+@[expose] def __kayo_fn_run_request («given» : (List KoreModule)) (root : String) (mode : KoreMode) (rs : (List KoreReading)) (start : KorePattern) : Outcome KoreEnd :=
+  ((do let __k_lv_3 ← (do let __k_fl_0 ← (pure «given»); let __k_fi_1 ← (pure ([] : List KoreModule)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let m := __fold_el_1; (pure (__fold_acc_0 ++ [(__kayo_fn_unhooked_constructors m)])))) __k_fi_1); (let nmods := __k_lv_3; (do let __k_lv_4 ← (KayoBody.lift (__kayo_fn_end_at nmods root mode rs start)); (let e := __k_lv_4; (if (__kayo_fn_is_default_mode mode) then (pure e) else (KayoBody.lift (__kayo_fn_probed nmods root rs start e))))))) : KayoBody Unit Unit Empty KoreEnd).run (fun _ => .timeout)
 @[expose] def __kayo_fn_eval_kore_source (src : String) : Outcome (Except String String) :=
   ((let __k_scrut_0 := (__kayo_fn_Kore_parse_str src); (match __k_scrut_0 with | Option.none => (pure (Except.error "parse-error")) | (Option.some doc) => (match doc with | (KoreDoc.Def _ _) => (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_check_doc doc)); pure (__kayo_fn_p1_result __k_arg_1)) | (KoreDoc.Request root mode raw start attrs mods) => (do let __k_scrut_2 ← (KayoBody.lift (__kayo_fn_admit_request root mode raw start attrs mods)); (match __k_scrut_2 with | (Except.error stop) => (pure (__kayo_fn_p1_result stop)) | (Except.ok (Admitted.Admitted nmods nstart rs)) => (do let __k_arg_4 ← (do let __k_if_3 ← (KayoBody.lift (__kayo_fn_priority_off_form mods root)); if __k_if_3 then (pure (KoreEnd.Unsupported "priority-off-form")) else (KayoBody.lift (__kayo_fn_run_request nmods root mode rs nstart))); KayoBody.lift (__kayo_fn_end_result __k_arg_4))))))) : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
 def __kayo_fn_is_err (r : (Except String String)) (want : String) : Bool :=

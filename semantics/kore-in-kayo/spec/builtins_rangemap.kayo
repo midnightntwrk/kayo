@@ -1178,7 +1178,7 @@ fn support(b: Basis, p: KorePattern) -> Option<List<Seg>> {
     }
 }
 
-fn apart_keys(th: Theory, p: KorePattern, q: KorePattern) -> Bool {
+pub fn apart_keys(th: Theory, p: KorePattern, q: KorePattern) -> Bool {
     let b = basis(th);
     unique_injection(b) && one_injection(b) && match (support(b, p), support(b, q)) {
         (Option::Some(xs), Option::Some(ys)) => separated(xs, ys),

@@ -321,6 +321,26 @@ pub fn word_table(ss: List<KoreSentence>, start: KorePattern, rs: Map<Str, Str>)
     }
 }
 
+fn compound(s: KoreSort) -> Bool {
+    match s {
+        KoreSort::App(_, xs) => xs != [],
+        KoreSort::Var(_) => false,
+    }
+}
+
+fn word_nested(fams: Set<Str>, ps: List<KorePattern>) -> List<KoreSort> {
+    List::fold(ps, [], |acc, p| List::fold(word_dvs_of(p, []), acc, |ys, (s, _)| match s {
+        KoreSort::App(f, [y]) => {
+            if Set::contains(fams, f) && compound(y) && ground(y) && !List::fold(ys, false, |b, z| b || z == y) {
+                List::push(ys, y)
+            } else {
+                ys
+            }
+        },
+        _ => ys,
+    }))
+}
+
 fn word_table_of(fam_list: List<Str>, ss: List<KoreSentence>, start: KorePattern, rs: Map<Str, Str>) -> Words {
     let fams = List::fold(fam_list, Set::empty(), |a, m| Set::insert(a, m));
     let blocked = word_parametric(ss);
@@ -341,7 +361,22 @@ fn word_table_of(fam_list: List<Str>, ss: List<KoreSentence>, start: KorePattern
     if Map::get(rs, "mint-literal-suffix-against-marks") != Option::Some("marks-width") {
         empty
     } else {
-        List::fold(word_unary_families(ss), empty, |acc, m| List::fold(sorts, acc, |ws, (n, attrs)| {
+        let nested = List::fold(word_unary_families(ss), empty, |acc, m| List::fold(word_nested(fams, List::push(word_bodies(ss), start)), acc, |ws, y| match (word_admitted(word_literal_width(blocked, full, word_key(y))), word_admitted(word_literal_width(blocked, text, word_key(y)))) {
+            (Option::Some(w), before) => {
+                let key = word_key(KoreSort::App(m, [y]));
+                new Words {
+                    ..ws,
+                    widths: Map::insert(ws.widths, key, w),
+                    unsettled: if before != Option::None && before != Option::Some(w) {
+                        Set::insert(ws.unsettled, key)
+                    } else {
+                        ws.unsettled
+                    },
+                }
+            },
+            _ => ws,
+        }));
+        List::fold(word_unary_families(ss), nested, |acc, m| List::fold(sorts, acc, |ws, (n, attrs)| {
             let key = word_key(KoreSort::App(m, [KoreSort::App(n, [])]));
             let arg = word_key(KoreSort::App(n, []));
             match word_admitted(word_marked(word_literal_width(blocked, full, arg), rs, n, attrs)) {

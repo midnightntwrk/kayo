@@ -4,7 +4,9 @@ import values::{apart, coll_items, covered_equal, dv_domain, family_apart, has_k
 import overload::{cast_up, common_parent, linked, raised, sorts_of, touches};
 import builtins_int::{int_literal, int_tdiv};
 import signature::{has, has_attr, lit_body};
-import builtins_coll::{write_coll};
+import builtins_coll::{list_count, write_coll};
+import builtins_rangemap::{apart_keys};
+import builtins_token::{buffer_text};
 import builtins_float::{float_literal_meets, float_sort, pins_float_args};
 
 pub struct Env {
@@ -175,8 +177,19 @@ partial fn hooked_call(th: Theory, p: KorePattern) -> Bool {
     }
 }
 
+fn both_differ<T>(a: Option<T>, b: Option<T>) -> Bool {
+    match (a, b) {
+        (Option::Some(x), Option::Some(y)) => x != y,
+        _ => false,
+    }
+}
+
+fn hooks_part(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
+    !has_vars(p) && !has_vars(t) && (both_differ(list_count(th, p), list_count(th, t)) || both_differ(buffer_text(th, p), buffer_text(th, t)) || apart_keys(th, p, t))
+}
+
 fn unmet(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
-    if apart(th, p, t) || hooked_call(th, p) || hooked_call(th, t) {
+    if apart(th, p, t) || hooks_part(th, p, t) {
         none_matched()
     } else {
         doubted(env)
@@ -320,11 +333,7 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
                 } else {
                     unmet(th, env, p, t)
                 },
-                _ => if hooked_call(th, t) {
-                    none_matched()
-                } else {
-                    doubted(env)
-                },
+                _ => doubted(env),
             },
         },
         KorePattern::And(_, xs) => List::fold(xs, Matches::Envs([env]), |acc, x| match acc {
@@ -356,7 +365,7 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
                 match same_value(th, old, t) {
                     Option::Some(true) => Matches::Envs([env]),
                     Option::Some(false) => none_matched(),
-                    Option::None => if hooked_call(th, old) || hooked_call(th, t) || has_colls(th, old) {
+                    Option::None => if hooks_part(th, old, t) || has_colls(th, old) {
                         none_matched()
                     } else {
                         doubted(env)
@@ -627,11 +636,7 @@ fn match_literal(th: Theory, env: Env, s: KoreSort, v: Str, t: KorePattern) -> M
                 }
             },
         },
-        _ => if hooked_call(th, t) {
-            none_matched()
-        } else {
-            doubted(env)
-        },
+        _ => doubted(env),
     }
 }
 

@@ -148,11 +148,31 @@ partial fn overload_apart(th: Theory, f: Str, fs: List<KoreSort>, xs: List<KoreP
     }
 }
 
+fn commuting_hook(h: Str) -> Bool {
+    has(["INT.add", "INT.mul", "INT.and", "INT.or", "INT.xor", "INT.min", "INT.max", "INT.eq", "INT.ne"], h)
+}
+
+partial fn commuted(th: Theory, p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::App(KoreApp::App(f, ss, ps)) => {
+            let xs = List::map(ps, |x| commuted(th, x));
+            KorePattern::App(KoreApp::App(f, ss, if commuting_hook(Map::get_or(th.hooks, f, "")) && List::fold(sorts_of(th.syms, f), true, |acc, s| acc && dv_domain(th, s) == Option::Some("INT.Int")) {
+                sort_pats(xs)
+            } else {
+                xs
+            }))
+        },
+        _ => canon(th, p),
+    }
+}
+
 pub fn same_value(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
     if a == b || canon(th, a) == canon(th, b) || (th.ovl.on && covered_equal(th) && canon(th, risen(th, a)) == canon(th, risen(th, b))) {
         Option::Some(true)
     } else if apart(th, a, b) {
         Option::Some(false)
+    } else if commuted(th, a) == commuted(th, b) {
+        Option::Some(true)
     } else {
         Option::None
     }

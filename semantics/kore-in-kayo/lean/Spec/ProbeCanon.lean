@@ -63,7 +63,7 @@ instance : KayoCanon Seen := ⟨__kayo_canon_Seen⟩
 instance : Repr Seen where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Traits (x : Traits) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 => "struct(Traits{" ++ String.intercalate ", " [("bare_total: " ++ (KayoCanon.kCanon a2)), ("ctors: " ++ (KayoCanon.kCanon a0)), ("dvs: " ++ (KayoCanon.kCanon a7)), ("injective: " ++ (KayoCanon.kCanon a3)), ("loose_hook: " ++ (KayoCanon.kCanon a9)), ("odd: " ++ (KayoCanon.kCanon a5)), ("steps: " ++ (KayoCanon.kCanon a6)), ("two: " ++ (KayoCanon.kCanon a4)), ("unvalued: " ++ (KayoCanon.kCanon a1)), ("valued: " ++ (KayoCanon.kCanon a10)), ("zeros: " ++ (KayoCanon.kCanon a8))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 => "struct(Traits{" ++ String.intercalate ", " [("bare_total: " ++ (KayoCanon.kCanon a4)), ("carriers: " ++ (KayoCanon.kCanon a1)), ("ctors: " ++ (KayoCanon.kCanon a0)), ("dvs: " ++ (KayoCanon.kCanon a9)), ("injective: " ++ (KayoCanon.kCanon a5)), ("lone_functional: " ++ (KayoCanon.kCanon a3)), ("loose_hook: " ++ (KayoCanon.kCanon a11)), ("odd: " ++ (KayoCanon.kCanon a7)), ("steps: " ++ (KayoCanon.kCanon a8)), ("two: " ++ (KayoCanon.kCanon a6)), ("unvalued: " ++ (KayoCanon.kCanon a2)), ("valued: " ++ (KayoCanon.kCanon a12)), ("zeros: " ++ (KayoCanon.kCanon a10))] ++ "})"
 instance : KayoCanon Traits := ⟨__kayo_canon_Traits⟩
 instance : Repr Traits where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

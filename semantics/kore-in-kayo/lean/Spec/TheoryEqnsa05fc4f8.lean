@@ -54,6 +54,50 @@ theorem unmet_in_request_run (__k : Nat) (heads : (List String)) (p : KorePatter
   cases __kayo_fn_unmet_in_fuel __k heads p <;> rfl
 
 
+theorem cover_parts_zero (p : KorePattern) :
+    __kayo_fn_cover_parts_fuel 0 p = .timeout := rfl
+
+theorem cover_parts_raw_succ (__k : Nat) (p : KorePattern) :
+    runFuel kayo_cover_parts_step (__k + 1) (.call_cover_parts p) =
+      tagOutcome kayo_cover_partsOut.ret_cover_parts (KayoProg.run (__kayo_body_cover_parts p) (runFuel kayo_cover_parts_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_cover_parts p) (runFuel kayo_cover_parts_step __k) kayo_cover_partsOut.ret_cover_parts
+
+theorem cover_parts_succ (__k : Nat) (p : KorePattern) :
+    __kayo_fn_cover_parts_fuel (__k + 1) p = KayoProg.run (__kayo_body_cover_parts p) (runFuel kayo_cover_parts_step __k) := by
+  unfold __kayo_fn_cover_parts_fuel
+  rw [cover_parts_raw_succ]
+  cases KayoProg.run (__kayo_body_cover_parts p) (runFuel kayo_cover_parts_step __k) <;> rfl
+
+theorem cover_parts_dispatch (__k : Nat) (p : KorePattern) :
+    runFuel kayo_cover_parts_step __k (.call_cover_parts p) = tagOutcome kayo_cover_partsOut.ret_cover_parts (__kayo_fn_cover_parts_fuel __k p) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [cover_parts_raw_succ, cover_parts_succ]
+
+theorem cover_parts_return_tag (__k : Nat) (p : KorePattern) (__out : kayo_cover_partsOut)
+    (__h : runFuel kayo_cover_parts_step __k (.call_cover_parts p) = .ok __out) :
+    ∃ __v : (List KorePattern), __out = .ret_cover_parts __v ∧ __kayo_fn_cover_parts_fuel __k p = .ok __v := by
+  rw [cover_parts_dispatch] at __h
+  cases __r : __kayo_fn_cover_parts_fuel __k p <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem cover_parts_request_eval {ε : Type} (__k : Nat) (p : KorePattern) :
+    KayoProg.eval (__kayo_req_cover_parts (ε := ε) p) (runFuel kayo_cover_parts_step __k) =
+      match __kayo_fn_cover_parts_fuel __k p with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_cover_parts KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, cover_parts_dispatch]
+  cases __kayo_fn_cover_parts_fuel __k p <;> rfl
+
+theorem cover_parts_request_run (__k : Nat) (p : KorePattern) :
+    KayoProg.run (__kayo_req_cover_parts (ε := Empty) p) (runFuel kayo_cover_parts_step __k) = __kayo_fn_cover_parts_fuel __k p := by
+  unfold KayoProg.run
+  rw [cover_parts_request_eval]
+  cases __kayo_fn_cover_parts_fuel __k p <;> rfl
+
+
 theorem lift_guards_zero (p : KorePattern) :
     __kayo_fn_lift_guards_fuel 0 p = .timeout := rfl
 
