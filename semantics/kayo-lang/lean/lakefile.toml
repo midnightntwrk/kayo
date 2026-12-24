@@ -5,6 +5,10 @@ defaultTargets = ["Spec", "KayoLangProofs"]
 name = "«kayo-prelude»"
 path = "../../../lean/kayo-prelude"
 
+[[require]]
+name = "«core-ir-proofs»"
+path = "../../kayo-lang-ir/lean"
+
 [[lean_lib]]
 name = "Spec"
 

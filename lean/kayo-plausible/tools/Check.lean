@@ -138,6 +138,54 @@ private meta def silent : ExecSem Nat Nat Bool := { step := fun n => some ([], n
 #guard (down 0).ends 8 5 4 == none
 #guard ({ impl := { step := fun _ => none }, spec := tick 0, rel := fun _ _ => true }
   : SimDownCheck Nat Nat Nat Bool).ends 8 2 2 == some false
+private meta def replay (clearLog : Bool) :
+    CrashSimCheck Nat Nat (Nat × Nat) Nat ((Nat × Nat) × Bool) Nat Nat where
+  impl := {
+    crash := fun s => some (s, 0)
+    recoverStart := fun d => some (d, false)
+    recoverStep := fun r =>
+      if r.2 then none else some ([], ((r.1.1 + r.1.2, if clearLog then 0 else r.1.2), true))
+    recoverCrash := fun r => some r.1
+    recoverDone := fun r => if r.2 then some ([1], r.1.1) else none }
+  spec := .atomic some fun d => some ([1], d)
+  rel := (· == ·)
+  relDisk := fun d1 d2 => d1.1 + d1.2 == d2
+  relRec := fun r1 r2 => (if r1.2 then r1.1.1 else r1.1.1 + r1.1.2) == r2
+  measure := fun r => if r.2 then 0 else 1
+
+private meta def uncrashable : CrashSimCheck Nat Nat (Nat × Nat) Nat ((Nat × Nat) × Bool) Nat Nat :=
+  { replay true with spec := { (replay true).spec with recoverCrash := fun _ => none } }
+
+#guard (replay true).crash 4 4 == some true
+#guard (replay true).crash 4 5 == none
+#guard ({ replay true with relDisk := fun _ _ => false }).crash 4 4 == some false
+#guard (replay true).recover 16 [] (2, 3) 5 == some true
+#guard (replay true).recover 16 [0] (2, 3) 5 == some true
+#guard (replay true).recover 16 [1] (2, 3) 5 == some true
+#guard (replay true).recover 16 [1, 1, 0, 1] (2, 3) 5 == some true
+#guard (replay false).recover 16 [] (2, 3) 5 == some true
+#guard (replay false).recover 16 [0] (2, 3) 5 == some true
+#guard (replay false).recover 16 [1] (2, 3) 5 == some false
+#guard (replay false).recover 16 [1] (5, 0) 5 == some true
+#guard (replay true).recover 16 [1] (2, 3) 6 == none
+#guard (replay true).recover 0 [1] (2, 3) 5 == none
+#guard (replay true).recover 5 [1] (2, 3) 5 == none
+#guard (replay true).recover 6 [1] (2, 3) 5 == some true
+#guard uncrashable.recover 16 [] (2, 3) 5 == some true
+#guard uncrashable.recover 16 [1] (2, 3) 5 == some false
+#guard ({ replay true with measure := fun _ => 0 }).recover 16 [] (2, 3) 5 == some false
+#guard (Witnessed.report (∀ (d : Nat × Nat) (crashes : List Nat),
+    NotFalsified ((replay true).recover 16 crashes d (d.1 + d.2))) 100).getArgs[0]!.getAtomVal
+  == "passed"
+#guard (Witnessed.report (∀ (d : Nat × Nat) (crashes : List Nat),
+    NotFalsified ((replay false).recover 16 crashes d (d.1 + d.2))) 100).getArgs[0]!.getAtomVal
+  == "falsified"
+#guard (Witnessed.report (∀ (d : Nat × Nat) (crashes : List Nat),
+    NotFalsified ((replay true).recover 16 crashes d (d.1 + d.2))) 0).getArgs[0]!.getAtomVal
+  == "gaveUp"
+#guard (Witnessed.report (∀ (d : Nat × Nat) (crashes : List Nat),
+    NotFalsified ((replay true).recover 0 crashes d (d.1 + d.2))) 100).getArgs[0]!.getAtomVal
+  == "gaveUp"
 #guard (List.range 64).all fun n =>
   (Witnessed.report (∀ x : Nat, x % 2 = 0 → x = x) (n % 8)).getArgs[0]!.getAtomVal != "passed"
     || n % 8 != 0

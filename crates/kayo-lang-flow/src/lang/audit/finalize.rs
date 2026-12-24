@@ -1117,7 +1117,6 @@ pub(super) fn finalize_audit_report(
         orphan_review_ids: Vec::new(),
         transforms: None,
         fmt_completeness: None,
-        fuzz: None,
         prune: None,
     }
 }

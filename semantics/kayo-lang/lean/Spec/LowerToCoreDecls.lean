@@ -4,6 +4,7 @@ public import Spec.AstDecls
 public import Spec.CheckDecls
 public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
+public import Spec.KayoLangIrCoreAstDecls
 public import Spec.KayoRegexAstDecls
 public import Spec.KayoRegexRegexDecls
 

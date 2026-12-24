@@ -1114,6 +1114,7 @@ mod tests {
                 "eval",
                 "eval_base",
                 "helpers",
+                "kayo_lang_ir::core_ast",
                 "kayo_regex::ast",
                 "kayo_regex::regex",
                 "limits",

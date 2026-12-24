@@ -1,9 +1,13 @@
 name = "«kore-in-kayo-spec»"
-defaultTargets = ["Spec", "Proofs"]
+defaultTargets = ["Spec", "Proofs", "Equiv"]
 
 [[require]]
 name = "«kayo-prelude»"
 path = "../../../lean/kayo-prelude"
+
+[[require]]
+name = "«kore-in-lean»"
+path = "../../../kore-in-lean"
 
 [[lean_lib]]
 name = "Spec"
@@ -11,3 +15,7 @@ name = "Spec"
 [[lean_lib]]
 name = "Proofs"
 globs = ["Proofs.+"]
+
+[[lean_lib]]
+name = "Equiv"
+globs = ["Equiv.+"]

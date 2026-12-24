@@ -8,10 +8,16 @@ use kayo_dsl::lang::{
     project::load_project,
     prove::{LawProofStatus, prove_core_laws_with_z3},
 };
-use std::{collections::BTreeMap, fmt::Write as _, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::Path,
+};
 
-use crate::support::seeded;
-use seeded::{COUNT, PRELUDE, SEED};
+use kayo_lang_verify::lang::selftest_frontend::{
+    COUNT, Feature, PRELUDE, SEED, Sources, TypeMutation, expressions, feature_cases,
+    run_frontend_selftest, type_mutants,
+};
 
 fn hosted(spec: &CoreProgram, func: &str, src: &str) -> EvalOutcome {
     eval_fn_with_coverage(spec, func, vec![Val::Str(src.to_owned())], &BTreeMap::new()).0
@@ -76,7 +82,7 @@ fn seeded_backend_and_proof_parity() {
         "let k: Int = 1; k & 1",
         "let k: U8 = 1; k + Int::to_u64(1)",
     ];
-    for (i, expr) in seeded::expressions().enumerate() {
+    for (i, expr) in expressions().enumerate() {
         let test = format!("test p{i} {{ {expr} }}\n");
         let src = format!("{PRELUDE}{test}");
         let bad = (i % 4 == (i / 16) % 4).then(|| {
@@ -144,4 +150,65 @@ fn seeded_backend_and_proof_parity() {
             );
         }
     }
+}
+
+#[test]
+fn frontend_selftest_has_no_failures() {
+    let report = run_frontend_selftest(8);
+    assert_eq!((report.feature_cases, report.binder_cases), (64, 775));
+    assert!(report.failures.is_empty(), "{}", report.failures.join("\n---\n"));
+    let types = report.type_mutations;
+    assert!(types.failures.is_empty(), "{}", types.failures.join("\n---\n"));
+    assert!(types.erased > 0 && types.overwritten > 0 && types.swapped > 0);
+    for (leg, reason) in report.not_run {
+        assert_eq!(leg, CompareLeg::Lean, "{reason:?}");
+    }
+}
+
+/// Static check result of the Rust compiler and of the self-hosted spec, `ok` or a refusal code.
+fn check_codes(spec: &CoreProgram, src: &str) -> (String, String) {
+    let rust = elaborate_spec(src).map_or_else(
+        |e| e.refusal_code().expect("static refusal").to_owned(),
+        |_| "ok".to_owned(),
+    );
+    let EvalOutcome::Finished(Val::Ok(v) | Val::Err(v)) = hosted(spec, "check_kayo_source", src)
+    else {
+        panic!("unexpected interpreter outcome: {src}")
+    };
+    let Val::Str(code) = *v else {
+        panic!("result is not a string: {src}")
+    };
+    (rust, code)
+}
+
+/// Type mutants on which the self-hosted spec is known to differ, as (feature, Rust, spec).
+/// The spec does not check the declared return type of a machine rule,
+/// and it reports a `bits!` pattern on a `Str` with a different code.
+const KNOWN_SPEC_DIVERGENCES: [(Feature, &str, &str); 2] = [
+    (Feature::Bits, "invalid-ctor-pattern", "type-mismatch"),
+    (Feature::Effect, "type-mismatch", "ok"),
+];
+
+#[test]
+fn self_hosted_spec_matches_generated_features_and_type_mutants() {
+    let spec = load_project(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-lang/spec/kayo.toml"),
+    )
+    .expect("spec")
+    .core;
+    let mut divergences = BTreeSet::new();
+    for case in feature_cases(SEED, 2).iter().filter(|c| c.lib.is_empty()) {
+        let sources = Sources::new([case]);
+        check(&spec, &sources.main, true);
+        assert_eq!(oracle(&spec, &sources.main), case.expected, "{}", sources.main);
+        for (kind, mutant) in type_mutants(&sources).expect("generated source") {
+            let (rust, hosted) = check_codes(&spec, &mutant.main);
+            assert_eq!(rust == "ok", kind == TypeMutation::Erase, "{}", mutant.main);
+            if rust != hosted {
+                divergences.insert((case.feature, rust, hosted));
+            }
+        }
+    }
+    let known = KNOWN_SPEC_DIVERGENCES.map(|(f, rust, spec)| (f, rust.to_owned(), spec.to_owned()));
+    assert_eq!(divergences, BTreeSet::from(known));
 }

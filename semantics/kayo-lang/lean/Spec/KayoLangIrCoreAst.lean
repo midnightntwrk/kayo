@@ -1,0 +1,4 @@
+module
+public import Spec.KayoLangIrCoreAstDecls
+public import Spec.KayoLangIrCoreAstCmp
+public import Spec.KayoLangIrCoreAstCanon

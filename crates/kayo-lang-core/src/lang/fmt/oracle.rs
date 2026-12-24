@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::lang::syntax_tree::{SyntaxArena, TokenId};
+use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
 use crate::lang::trivia::TriviaKind;
 
 /// Advances `idx` to the next non-empty, non-trivia token in `arena.tokens`.
@@ -115,13 +115,41 @@ enum StreamCommentSlot {
     Eof,
 }
 
-/// One comment in source order with its anchor: the number of non-empty, non-separator tokens
-/// preceding the comment's position in the token stream.
+/// Side of the surrounding code that a comment is attached to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CommentSide {
+    /// Before the code it is attached to, after a line break.
+    Leading,
+    /// After the code it is attached to, at the end of the line.
+    Trailing,
+    /// After the code it is attached to, with more code on the same line.
+    Inline,
+    /// On its own line before the `}` that closes the block.
+    BlockInterior,
+}
+
+impl CommentSide {
+    /// Whether the comment is attached to the code before it.
+    /// A line break inserted after an inline comment makes it trailing and keeps its owner.
+    const fn follows_owner(self) -> bool {
+        matches!(self, Self::Trailing | Self::Inline)
+    }
+}
+
+/// One comment in source order.
 ///
-/// The anchor is invariant under a comment switching between the trailing slot of one token and
+/// `anchor` is the number of non-empty, non-separator tokens before the comment.
+/// It is invariant under a comment switching between the trailing slot of one token and
 /// the leading slot of the next, and under insertion or removal of separator tokens, but changes
 /// whenever a comment drifts across a real token.
-type AnchoredComment<'a> = (usize, StreamCommentSlot, TriviaKind, &'a str);
+struct AnchoredComment<'a> {
+    anchor: usize,
+    slot: StreamCommentSlot,
+    kind: TriviaKind,
+    text: &'a str,
+    /// Index of the token that holds the comment.
+    tok_idx: usize,
+}
 
 struct ArenaCommentIter<'a> {
     arena: &'a SyntaxArena,
@@ -188,7 +216,13 @@ impl<'a> Iterator for ArenaCommentIter<'a> {
                         } else {
                             StreamCommentSlot::Leading
                         };
-                        return Some((self.anchor, slot, tr.kind, tr.text(src)));
+                        return Some(AnchoredComment {
+                            anchor: self.anchor,
+                            slot,
+                            kind: tr.kind,
+                            text: tr.text(src),
+                            tok_idx: self.tok_idx,
+                        });
                     }
                 }
                 self.in_trailing = true;
@@ -200,7 +234,13 @@ impl<'a> Iterator for ArenaCommentIter<'a> {
                 self.tr_idx += 1;
                 if tr.is_comment() {
                     let anchor = self.anchor + usize::from(self.is_anchor_token(self.tok_idx));
-                    return Some((anchor, StreamCommentSlot::Trailing, tr.kind, tr.text(src)));
+                    return Some(AnchoredComment {
+                        anchor,
+                        slot: StreamCommentSlot::Trailing,
+                        kind: tr.kind,
+                        text: tr.text(src),
+                        tok_idx: self.tok_idx,
+                    });
                 }
             }
             self.advance_token();
@@ -209,12 +249,127 @@ impl<'a> Iterator for ArenaCommentIter<'a> {
     }
 }
 
-/// Zero-allocation two-pointer flat-arena comment attachment fidelity check (`FMT-20`, `FMT-25`, `FMT-27`).
+/// The non-separator tokens around one comment.
+struct CommentGap<'a> {
+    arena: &'a SyntaxArena,
+    prev: Option<usize>,
+    next: Option<usize>,
+    has_separator: bool,
+}
+
+impl<'a> CommentGap<'a> {
+    fn around(iter: &ArenaCommentIter<'a>, c: &AnchoredComment<'_>) -> Self {
+        let arena = iter.arena;
+        let n_toks = arena.tokens.len();
+        let next_from = c.tok_idx + usize::from(c.slot == StreamCommentSlot::Trailing);
+        let prev = (0..next_from).rev().find(|&i| iter.is_anchor_token(i));
+        let next = (next_from..n_toks).find(|&i| iter.is_anchor_token(i));
+        let has_separator = (prev.map_or(0, |p| p + 1)..next.unwrap_or(n_toks))
+            .any(|i| arena.tokens[i].text_len > 0);
+        Self {
+            arena,
+            prev,
+            next,
+            has_separator,
+        }
+    }
+
+    fn text(&self, tok: Option<usize>) -> &'a str {
+        tok.map_or("", |i| {
+            self.arena
+                .token_text(TokenId(u32::try_from(i).unwrap_or(u32::MAX)))
+        })
+    }
+
+    fn side(&self, c: &AnchoredComment<'_>) -> CommentSide {
+        let on_separator = self.next.is_some_and(|n| c.tok_idx < n);
+        if c.slot == StreamCommentSlot::Trailing || on_separator {
+            if self.arena.tokens[c.tok_idx].has_trailing_newline() || self.next.is_none() {
+                CommentSide::Trailing
+            } else {
+                CommentSide::Inline
+            }
+        } else if self.text(self.next) == "}" {
+            CommentSide::BlockInterior
+        } else {
+            CommentSide::Leading
+        }
+    }
+
+    /// Whether the innermost bracket open before the gap is `{`, or no bracket is open.
+    fn in_braces_or_top_level(&self) -> bool {
+        let Some(prev) = self.prev else {
+            return true;
+        };
+        let mut closed = 0usize;
+        for i in (0..=prev).rev() {
+            match self.text(Some(i)) {
+                "}" | ")" | "]" => closed += 1,
+                open @ ("{" | "(" | "[") => {
+                    if closed == 0 {
+                        return open == "{";
+                    }
+                    closed -= 1;
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Whether `prev` and `next` lie in two child nodes of the smallest node that contains both.
+    ///
+    /// This holds between two statements or items.
+    /// It fails before `else`, `.`, or an operator, where one of the two tokens is a direct child.
+    fn in_sibling_nodes(&self, prev: usize, next: usize) -> bool {
+        let covers = |id: NodeId, tok: usize| {
+            let n = self.arena.node(id);
+            n.first_tok as usize <= tok && tok <= n.last_tok as usize && n.child_len > 0
+        };
+        let mut cur = self.arena.root;
+        loop {
+            let holder = |tok: usize| {
+                self.arena
+                    .node_children(cur)
+                    .iter()
+                    .filter_map(|c| c.as_node())
+                    .find(|&id| covers(id, tok))
+            };
+            match (holder(prev), holder(next)) {
+                (Some(p), Some(n)) if p == n => cur = p,
+                (Some(_), Some(_)) => return true,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether the gap separates two statements, declarations, or arms, or separates the first or
+    /// last of them from the brace of the block.
+    fn is_boundary(&self) -> bool {
+        let (Some(prev), Some(next)) = (self.prev, self.next) else {
+            return false;
+        };
+        let (before, after) = (self.text(self.prev), self.text(self.next));
+        if before == "{" && after == "}" || !self.in_braces_or_top_level() {
+            return false;
+        }
+        self.has_separator
+            || matches!(before, ";" | "{")
+            || after == "}"
+            || before == "}" && self.in_sibling_nodes(prev, next)
+    }
+}
+
+/// Two-pointer flat-arena comment attachment fidelity check (`FMT-20`, `FMT-25`, `FMT-27`).
 ///
 /// Compares each comment's text, its anchor (non-separator token position, see
 /// [`AnchoredComment`]), and for single-line line comments its slot. Separators in
 /// `allowed_seps` are excluded from anchors so steerable trailing-separator edits never count as
 /// comment drift.
+///
+/// A comment of any kind that lies on a statement, declaration, or arm boundary must also stay on
+/// its side of that boundary (see [`CommentSide`]). The anchor cannot detect that migration,
+/// because no real token lies between the end of one statement and the start of the next.
 pub(crate) fn check_comment_attachment_fidelity_arena(
     before: &SyntaxArena,
     after: &SyntaxArena,
@@ -228,7 +383,9 @@ pub(crate) fn check_comment_attachment_fidelity_arena(
     let mut idx = 0usize;
     loop {
         match (ib.next(), ia.next()) {
-            (Some((banchor, bslot, bkind, btext)), Some((aanchor, aslot, _akind, atext))) => {
+            (Some(b), Some(a)) => {
+                let (banchor, bslot, btext) = (b.anchor, b.slot, b.text);
+                let (aanchor, aslot, atext) = (a.anchor, a.slot, a.text);
                 if btext != atext {
                     return Err(format!(
                         "comment #{idx} text drifted: `{btext}` -> `{atext}`"
@@ -240,11 +397,21 @@ pub(crate) fn check_comment_attachment_fidelity_arena(
                     ));
                 }
                 if bslot != aslot
-                    && bkind != TriviaKind::BlockComment
+                    && b.kind != TriviaKind::BlockComment
                     && !btext.contains('\n')
                 {
                     return Err(format!(
                         "line comment #{idx} `{btext}` changed slot: {bslot:?} -> {aslot:?}"
+                    ));
+                }
+                let bgap = CommentGap::around(&ib, &b);
+                let agap = CommentGap::around(&ia, &a);
+                let (bside, aside) = (bgap.side(&b), agap.side(&a));
+                if bside.follows_owner() != aside.follows_owner() && bgap.is_boundary() {
+                    return Err(format!(
+                        "comment #{idx} `{btext}` migrated across a statement, declaration, or arm boundary (between `{}` and `{}`): {bside:?} -> {aside:?}",
+                        bgap.text(bgap.prev),
+                        bgap.text(bgap.next)
                     ));
                 }
                 idx += 1;
@@ -510,5 +677,113 @@ mod tests {
         let err = check(no_comma, comma, &BTreeSet::new())
             .expect_err("without the separator set, `,` is a real anchor token");
         assert!(err.contains("drifted across tokens"), "{err}");
+    }
+
+    const COMMENT_POSITIONS: &str = "// header line 1
+// header line 2
+/* multi-line
+   declaration comment */
+fn f(a: Int, b: Int) -> Int {
+    /* before let
+         second line */
+    let x = a /* inline */ + b; /* after let
+    second line */
+    // before y
+    let y = match x {
+        // before arm 0
+        0 => 1, // after arm 0
+        /* before arm 1
+           second line */
+        1 => 2, /* after arm 1 */
+        _ => 3,
+        // last in match
+    };
+    x + y /* after tail */
+    /* last in block */
+}
+
+/* before g */
+fn g() -> Int {
+    1
+} /* after g */
+
+fn h() -> Int {
+    2
+}
+// end of file
+";
+
+    #[test]
+    fn formatter_keeps_every_comment_on_its_side() {
+        let seps = super::super::kayo_lang_engine().policy.separators();
+        let squeezed: String = COMMENT_POSITIONS
+            .lines()
+            .flat_map(|l| [l.trim_start(), "\n"])
+            .collect();
+        let long_args = COMMENT_POSITIONS.replace("a /* inline */ + b", "a   /* inline */   +   b");
+        for src in [COMMENT_POSITIONS, squeezed.as_str(), long_args.as_str()] {
+            let out = crate::lang::fmt::format_source(src).expect("format");
+            check(src, &out, seps).expect("comments keep their sides");
+        }
+    }
+
+    #[test]
+    fn comment_migration_across_a_boundary_is_rejected() {
+        let commas: BTreeSet<String> = std::iter::once(",".to_owned()).collect();
+        let cases = [
+            (
+                "statement",
+                "fn f() -> Int {\n    let x = 1; /* c\n    d */\n    let y = 2;\n    x + y\n}\n",
+                "fn f() -> Int {\n    let x = 1;\n    /* c\n    d */\n    let y = 2;\n    x + y\n}\n",
+            ),
+            (
+                "declaration",
+                "fn f() -> Int {\n    1\n} /* c */\n\nfn g() -> Int {\n    2\n}\n",
+                "fn f() -> Int {\n    1\n}\n\n/* c */\nfn g() -> Int {\n    2\n}\n",
+            ),
+            (
+                "arm",
+                "fn f(x: Int) -> Int {\n    match x {\n        0 => 1, /* c */\n        _ => 2,\n    }\n}\n",
+                "fn f(x: Int) -> Int {\n    match x {\n        0 => 1,\n        /* c */\n        _ => 2,\n    }\n}\n",
+            ),
+            (
+                "end of block",
+                "fn f() -> Int {\n    1 /* c */\n}\n",
+                "fn f() -> Int {\n    1\n    /* c */\n}\n",
+            ),
+            (
+                "start of block",
+                "fn f() -> Int { /* c */\n    1\n}\n",
+                "fn f() -> Int {\n    /* c */\n    1\n}\n",
+            ),
+        ];
+        for (name, a, b) in cases {
+            check(a, a, &commas).expect("identical text");
+            for (before, after) in [(a, b), (b, a)] {
+                let err = check(before, after, &commas).expect_err(name);
+                assert!(err.contains("migrated across"), "{name}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn comment_may_change_line_when_its_owner_is_unchanged() {
+        let commas: BTreeSet<String> = std::iter::once(",".to_owned()).collect();
+        for (before, after) in [
+            (
+                "fn f() -> Int { let x = 1; /* c */ x }\n",
+                "fn f() -> Int {\n    let x = 1; /* c */\n    x\n}\n",
+            ),
+            (
+                "fn f(b: Bool) -> Int { if b { 1 } /* c */ else { 2 } }\n",
+                "fn f(b: Bool) -> Int { if b { 1 }\n/* c */ else { 2 } }\n",
+            ),
+            (
+                "fn f(x: Int) -> Int { match x { 0 => 1, _ => 2 /* c */ } }\n",
+                "fn f(x: Int) -> Int { match x { 0 => 1, _ => 2, /* c */\n} }\n",
+            ),
+        ] {
+            check(before, after, &commas).expect("same owner");
+        }
     }
 }

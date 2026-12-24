@@ -17,8 +17,6 @@ pub mod compiler_cases;
 pub use compiler_cases::CompilerCase;
 mod finalize;
 mod fmt_audit;
-mod fuzz;
-pub use fuzz::FuzzAuditSummary;
 mod grammar_fuzz;
 pub use grammar_fuzz::GrammarFuzzSummary;
 mod object;
@@ -1192,9 +1190,6 @@ pub struct AuditReport {
     /// Systematic 5-axis formatter & lint completeness report (`FMT-2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fmt_completeness: Option<Box<FmtCompletenessSummary>>,
-    /// Deterministic seeded generated differential fuzzing summary.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fuzz: Option<FuzzAuditSummary>,
     /// Corpus-pruning report requested by [`AuditOptions::prune`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prune: Option<Box<CorpusPruneReport>>,

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use clap::Subcommand;
 use kayo_dsl::lang::audit::html::{render_audit_html, render_audit_html_with_token};
+use kayo_dsl::lang::audit::next_worklist::NextWorklist;
 use kayo_dsl::lang::audit::review::{
     CaseReviewStatus, approve_entries_with_outcomes, approve_format_only_entries,
     approve_from_commit, find_git_root, git_rev_short, git_user_name, is_safe_git_rev,
@@ -16,9 +17,8 @@ use kayo_dsl::lang::audit::review::{
     revoke_entries, save_review_ledger, validate_case_id, waive_entry,
 };
 use kayo_dsl::lang::audit::{
-    AuditOptions, LegsSource, ObjectOptions, render_next_text, render_prune_text,
-    render_summary_text,
-    run_audit_with_objects,
+    AuditOptions, AuditReport, LegsSource, ObjectOptions, render_next_text, render_prune_text,
+    render_summary_text, run_audit_with_objects,
 };
 use kayo_dsl::lang::compare::{CompareLeg, load_kayo_cases};
 use kayo_dsl::lang::flow::{
@@ -83,7 +83,7 @@ pub struct AuditCmdParams<'a> {
     pub jobs: Option<usize>,
     /// Disable CAS.
     pub no_cache: bool,
-    /// Emit compact prioritized agent worklist (`--next`).
+    /// Emit compact prioritized agent worklist (`--next`); [`NextWorklist`] with `json_output`.
     pub next: bool,
     /// Maximum gaps displayed by `--next`.
     pub next_limit: usize,
@@ -223,25 +223,33 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
     } else {
         report.soundness_ok
     };
-    let rendered = if let Some(prune) = &report.prune {
-        if p.json_output {
+    let rendered = render_report(p, &report)?;
+    Ok((ok, rendered))
+}
+
+fn render_report(p: &AuditCmdParams<'_>, report: &AuditReport) -> Result<String, CliError> {
+    if let Some(prune) = &report.prune {
+        return Ok(if p.json_output {
             serde_json::to_string_pretty(prune)?
         } else {
             render_prune_text(prune)
+        });
+    }
+    Ok(match (p.next, p.json_output) {
+        (true, true) => {
+            serde_json::to_string_pretty(&NextWorklist::from_report(report, p.next_limit))?
         }
-    } else if p.json_output {
-        serde_json::to_string_pretty(&report)?
-    } else if p.next {
-        render_next_text(&report, p.next_limit)
-    } else {
-        let mut s = render_summary_text(&report);
-        if let Some(hp) = p.html_out {
-            use std::fmt::Write as _;
-            let _ = writeln!(s, "\nWrote Lighthouse HTML report: {}", hp.display());
+        (true, false) => render_next_text(report, p.next_limit),
+        (false, true) => serde_json::to_string_pretty(report)?,
+        (false, false) => {
+            let mut s = render_summary_text(report);
+            if let Some(hp) = p.html_out {
+                use std::fmt::Write as _;
+                let _ = writeln!(s, "\nWrote Lighthouse HTML report: {}", hp.display());
+            }
+            s
         }
-        s
-    };
-    Ok((ok, rendered))
+    })
 }
 
 /// Explicit cache decision for `kayo hillclimb`: `--no-cache`, an unidentifiable executable, or
@@ -870,12 +878,85 @@ fn write_http(stream: &mut impl Write, status: &str, content_type: &str, body: &
 #[cfg(test)]
 mod tests {
     use super::{
-        SERVE_MAX_BODY_BYTES, allowed_hosts, collect_observed_outcomes, generate_csrf_token,
-        hillclimb_cache_mode, matched_host, parse_legs_csv, read_http_request,
-        validate_requested_ids, validate_review_post_csrf,
+        AuditCmdParams, SERVE_MAX_BODY_BYTES, allowed_hosts, collect_observed_outcomes,
+        generate_csrf_token, hillclimb_cache_mode, matched_host, parse_legs_csv,
+        read_http_request, render_report, run_hillclimb, validate_requested_ids,
+        validate_review_post_csrf,
     };
+    use kayo_dsl::lang::audit::next_worklist::{NEXT_WORKLIST_SCHEMA, NextWorklist, WorklistKind};
+    use kayo_dsl::lang::audit::{AuditReport, GapItem, GapSeverity};
     use kayo_dsl::lang::compare::CompareLeg;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+
+    fn json_params(target: &Path, next: bool) -> AuditCmdParams<'_> {
+        AuditCmdParams {
+            target,
+            legs: None,
+            fast: true,
+            object_legs: None,
+            jobs: None,
+            no_cache: true,
+            next,
+            next_limit: 100,
+            prune: false,
+            prune_domain: None,
+            gate: false,
+            no_mutations: false,
+            no_prove: true,
+            no_fuzz: true,
+            per_spec_mutants: 8,
+            paranoid: false,
+            html_out: None,
+            serve: false,
+            port: 0,
+            json_output: true,
+        }
+    }
+
+    #[test]
+    fn next_json_prints_the_worklist_and_not_the_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = dir.path().join("spec.kayo");
+        std::fs::write(
+            &spec,
+            "machine Count {
+    tapes { x: Int, }
+    rule tick { x: n => n + 1, } where { requires n < 3; }
+    rule never { x: n => 0, } where { requires n > 100; }
+}
+fn weak(x: Int) -> Bool { x + 1 > 0 }
+test run { (Count::run({ x: 0 }).last.tapes.x, weak(50)) }
+",
+        )
+        .expect("write");
+
+        let (_, full) = run_hillclimb(&json_params(&spec, false)).expect("full report");
+        let mut report: AuditReport = serde_json::from_str(&full).expect("AuditReport");
+
+        let params = json_params(&spec, true);
+        let (_, next) = run_hillclimb(&params).expect("worklist");
+        assert!(serde_json::from_str::<AuditReport>(&next).is_err());
+        assert!(next.len() < full.len());
+        let worklist: NextWorklist = serde_json::from_str(&next).expect("NextWorklist");
+        assert_eq!(worklist.schema, NEXT_WORKLIST_SCHEMA);
+        assert_eq!(worklist.total_gaps, report.gaps.len());
+        for kind in [WorklistKind::UncoveredGuard, WorklistKind::SurvivingMutant] {
+            assert!(worklist.items.iter().any(|i| i.kind == kind), "{kind:?}: {next}");
+        }
+
+        report.gaps.push(GapItem {
+            severity: GapSeverity::Proof,
+            axis: "z3-laws".to_owned(),
+            id: "spec::open".to_owned(),
+            file: None,
+            summary: "Z3 inconclusive on `open`".to_owned(),
+            action: "Discharge via Lean 4".to_owned(),
+        });
+        let with_law = render_report(&params, &report).expect("render");
+        let value: serde_json::Value = serde_json::from_str(&with_law).expect("json");
+        let items = value["items"].as_array().expect("items");
+        assert!(items.iter().any(|i| i["kind"] == "open_law" && i["id"] == "spec::open"));
+    }
 
     #[test]
     fn hillclimb_no_cache_is_an_explicit_disabled_mode() {

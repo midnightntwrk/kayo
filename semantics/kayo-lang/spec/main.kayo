@@ -6,6 +6,7 @@
 //   - `check.kayo`     : Full static checker (all 34+ static refusal guarantees)
 //   - `eval_base.kayo` : Width arithmetic, pattern matching, `mapping` codecs, object `grammar`
 //   - `eval.kayo`      : Complete operational semantics (`fn`, `machine`, `compose`, `law`, `query`)
+//   - `lower_to_core.kayo` : Typed lowering to the Core IR AST and its `core1` dump renderer
 
 import ast::{KProgram};
 import syntax::{KayoLang};

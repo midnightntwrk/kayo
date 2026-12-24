@@ -3,7 +3,8 @@
 //!
 //! Provides deterministic source-level transformations that verify canonical digest invariants
 //! (comment invariance, World-2 isolation, zero blast-radius leak for independent declarations,
-//! alpha-renaming invariance, and top-level declaration order independence) alongside
+//! alpha-renaming invariance, and top-level declaration order independence),
+//! [`check_source_transforms`] over all of them, alongside
 //! [`BlastRadiusReport`] and [`reverse_cone`] analysis over [`CoreDigestTable`].
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +13,7 @@ use crate::lang::ast::{
     Expr, FieldPat, FnDecl, Pat, QueryClause, TopItem,
 };
 use crate::lang::core_hash::CoreDigestTable;
-use crate::lang::core_ir::DeclKey;
+use crate::lang::core_ir::{CoreProgram, DeclKey, TestDecl};
 use crate::lang::parser::parse_program;
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::{TokenKind, lex};
@@ -195,9 +196,9 @@ pub fn alpha_rename_fn_locals(
     Ok(apply_edits(src, edits))
 }
 
-/// Rotates non-import top-level declarations in `src` cyclically by 1 position (moving the last
-/// non-import declaration to the first non-import declaration slot) while preserving all trivia,
-/// imports, and `test` blocks outside those slices.
+/// Rotates the `struct`, `enum`, and `fn` declarations in `src` cyclically by 1 position (moving
+/// the last one to the slot of the first) while preserving all text outside those slices.
+/// Other declarations stay in place because a machine must follow the machines it is composed of.
 ///
 /// Metamorphic invariant: preserves every World-1 `DefDigest{interface, semantic, transitive}`
 /// and `semantic_digest`.
@@ -210,7 +211,7 @@ pub fn rotate_independent_decls(src: &str) -> Result<String, LangError> {
 
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for item in &program.items {
-        if matches!(item, TopItem::Import { .. }) {
+        if !matches!(item, TopItem::Struct(_) | TopItem::Enum(_) | TopItem::Fn(_)) {
             continue;
         }
         let sp = top_item_span(item);
@@ -238,6 +239,151 @@ pub fn rotate_independent_decls(src: &str) -> Result<String, LangError> {
     }
     out.push_str(&src[cursor..]);
     Ok(out)
+}
+
+/// Name of the declaration that a [`SourceTransform`] adds to a program.
+const TRANSFORM_PROBE: &str = "__kayo_transform_probe";
+
+/// Source transformation that preserves World-1 digests, test outcomes, and coverage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SourceTransform {
+    /// [`prepend_comment`].
+    Comment,
+    /// [`insert_world2_test_first`].
+    World2Test,
+    /// [`append_independent_fn`].
+    IndependentFn,
+    /// [`alpha_rename_fn_locals`] on every function.
+    AlphaRename,
+    /// [`rotate_independent_decls`].
+    DeclOrder,
+}
+
+impl SourceTransform {
+    /// Every transformation.
+    pub const ALL: [Self; 5] = [
+        Self::Comment,
+        Self::World2Test,
+        Self::IndependentFn,
+        Self::AlphaRename,
+        Self::DeclOrder,
+    ];
+
+    /// Applies the transformation to `src`.
+    ///
+    /// # Errors
+    /// Returns [`LangError`] if `src` fails to parse.
+    pub fn apply(self, src: &str) -> Result<String, LangError> {
+        match self {
+            Self::Comment => Ok(prepend_comment(src, TRANSFORM_PROBE)),
+            Self::World2Test => insert_world2_test_first(src, TRANSFORM_PROBE, "1 + 1"),
+            Self::IndependentFn => Ok(append_independent_fn(
+                src,
+                &format!("fn {TRANSFORM_PROBE}(x: Int) -> Int {{ x + 7 }}"),
+            )),
+            Self::AlphaRename => {
+                let program = parse_program(src).map_err(|e| e.with_source_text(src))?;
+                program.items.iter().try_fold(src.to_owned(), |out, item| match item {
+                    TopItem::Fn(f) => alpha_rename_fn_locals(&out, &f.name, "_alpha"),
+                    _ => Ok(out),
+                })
+            }
+            Self::DeclOrder => rotate_independent_decls(src),
+        }
+    }
+}
+
+/// Outcome of one test together with the coverage recorded by the same run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evaluation<O, C> {
+    /// Test outcome.
+    pub outcome: O,
+    /// Coverage recorded while producing `outcome`.
+    pub coverage: C,
+}
+
+/// Cache of [`Evaluation`]s by program source and test name.
+///
+/// An entry holds the outcome and its coverage, so a hit always returns both.
+#[derive(Debug)]
+pub struct EvaluationCache<O, C> {
+    entries: BTreeMap<([u8; 32], String), Evaluation<O, C>>,
+}
+
+impl<O, C> Default for EvaluationCache<O, C> {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+        }
+    }
+}
+
+impl<O, C> EvaluationCache<O, C> {
+    /// Returns the evaluation of `test` in the program with source `src`, calling `run` on a miss.
+    ///
+    /// `src` must include the text of every module that the program loads.
+    pub fn get_or_run(
+        &mut self,
+        src: &str,
+        test: &str,
+        run: impl FnOnce() -> Evaluation<O, C>,
+    ) -> &Evaluation<O, C> {
+        self.entries
+            .entry((*blake3::hash(src.as_bytes()).as_bytes(), test.to_owned()))
+            .or_insert_with(run)
+    }
+}
+
+/// Applies every [`SourceTransform`] to `src` and returns one message per broken invariant.
+///
+/// A transformed program must keep every World-1 digest of the original declarations,
+/// and each original test must keep its outcome and its coverage.
+///
+/// # Errors
+/// Returns [`LangError`] if `src` itself fails to parse or elaborate.
+pub fn check_source_transforms<O: PartialEq, C: PartialEq>(
+    src: &str,
+    cache: &mut EvaluationCache<O, C>,
+    elaborate: impl Fn(&str) -> Result<CoreProgram, LangError>,
+    eval: impl Fn(&CoreProgram, &TestDecl) -> Evaluation<O, C>,
+) -> Result<Vec<String>, LangError> {
+    let base = elaborate(src)?;
+    let base_table = base.digest_table();
+    let mut failures = Vec::new();
+    for transform in SourceTransform::ALL {
+        let changed_src = transform.apply(src)?;
+        let changed = match elaborate(&changed_src) {
+            Ok(core) => core,
+            Err(err) => {
+                failures.push(format!("{transform:?}: transformed program was rejected: {err}"));
+                continue;
+            }
+        };
+        let table = changed.digest_table();
+        let digests_hold = if transform == SourceTransform::IndependentFn {
+            measure_blast_radius(&base_table, &table).unchanged.len() == base_table.defs.len()
+        } else {
+            table == base_table
+        };
+        if !digests_hold {
+            failures.push(format!("{transform:?}: World-1 digests changed"));
+        }
+        for test in &base.tests {
+            let Some(moved) = changed.tests.iter().find(|t| t.name == test.name) else {
+                failures.push(format!("{transform:?}: test `{}` is missing", test.name));
+                continue;
+            };
+            let after = eval(&changed, moved);
+            let before = cache.get_or_run(src, &test.name, || eval(&base, test));
+            if before.outcome != after.outcome {
+                failures.push(format!("{transform:?}: outcome of `{}` changed", test.name));
+            }
+            if before.coverage != after.coverage {
+                failures.push(format!("{transform:?}: coverage of `{}` changed", test.name));
+            }
+        }
+    }
+    Ok(failures)
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
@@ -817,6 +963,83 @@ test smoke {
         let after = elaborate_spec(&transformed).expect("after");
         assert_eq!(base.digest_table(), after.digest_table());
         assert_eq!(base.semantic_digest, after.semantic_digest);
+    }
+
+    fn body_digest(_: &CoreProgram, test: &TestDecl) -> Evaluation<String, usize> {
+        Evaluation {
+            outcome: format!("{:?}", test.body),
+            coverage: 1,
+        }
+    }
+
+    #[test]
+    fn source_transforms_hold_and_reuse_the_base_evaluation() {
+        let mut cache = EvaluationCache::default();
+        let runs = std::cell::Cell::new(0_usize);
+        for _ in 0..2 {
+            let failures = check_source_transforms(SAMPLE_SPEC, &mut cache, elaborate_spec, |c, t| {
+                runs.set(runs.get() + 1);
+                body_digest(c, t)
+            })
+            .expect("sample spec");
+            assert_eq!(failures, Vec::<String>::new());
+        }
+        assert_eq!(runs.get(), 2 * SourceTransform::ALL.len() + 1);
+    }
+
+    #[test]
+    fn cached_evaluation_keeps_its_coverage() {
+        let mut cache = EvaluationCache::default();
+        let first = Evaluation {
+            outcome: "ok",
+            coverage: BTreeSet::from(["leaf"]),
+        };
+        cache.get_or_run("src", "t", || first.clone());
+        assert_eq!(*cache.get_or_run("src", "t", || panic!("cache miss")), first);
+        let other = Evaluation {
+            outcome: "ok",
+            coverage: BTreeSet::new(),
+        };
+        assert_eq!(*cache.get_or_run("src", "u", || other.clone()), other);
+        assert_eq!(*cache.get_or_run("src2", "t", || other.clone()), other);
+    }
+
+    #[test]
+    fn lost_coverage_and_changed_outcomes_are_reported() {
+        let is_base = |core: &CoreProgram| core.tests.len() == 1;
+        let failures = check_source_transforms(
+            SAMPLE_SPEC,
+            &mut EvaluationCache::default(),
+            elaborate_spec,
+            |c, _| Evaluation {
+                outcome: is_base(c),
+                coverage: usize::from(is_base(c)),
+            },
+        )
+        .expect("sample spec");
+        assert_eq!(
+            failures,
+            [
+                "World2Test: outcome of `smoke` changed",
+                "World2Test: coverage of `smoke` changed",
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_digests_are_reported() {
+        let failures = check_source_transforms(
+            SAMPLE_SPEC,
+            &mut EvaluationCache::default(),
+            |src| elaborate_spec(&if src.starts_with("// ") {
+                src.replace("bumped * 2", "bumped * 3")
+            } else {
+                src.to_owned()
+            }),
+            body_digest,
+        )
+        .expect("sample spec");
+        assert_eq!(failures, ["Comment: World-1 digests changed"]);
     }
 
     #[test]

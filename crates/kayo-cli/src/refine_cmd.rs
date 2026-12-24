@@ -8,6 +8,9 @@
 //! Every root refinement with an executable `map` gets a `D0` stutter check: from related
 //! configurations, one abstract step must be matched by one implementation call and up to
 //! `--max-stutter` automatic implementation steps that restore the `map`.
+//!
+//! `--plausible-tactic` searches counterexamples of the frozen law goals with the Lean tactic
+//! `kayo_plausible` first; a counterexample rejects the package before any gate or kernel runs.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -15,7 +18,9 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use kayo_cas_core::v2::ObligationKey;
-use kayo_dsl::lang::backend::lean::audit::{PARANOID_CHECKERS, verify_refine_challenge};
+use kayo_dsl::lang::backend::lean::audit::{
+    PARANOID_CHECKERS, build_v2_modules, verify_refine_challenge,
+};
 pub use kayo_dsl::lang::backend::lean::v2::{
     RESERVED_LEAN_ROOTS, check_lean_root, lean_package_name,
 };
@@ -35,8 +40,8 @@ use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, Val};
 use kayo_lang_verify::lang::backend::lean::meta::Reachability;
 use kayo_lang_verify::lang::funnel_v2::{
-    BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, StageOutcome,
-    d0_diff_fuzz,
+    BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, OracleRow,
+    OracleSource, OracleVerdict, StageOutcome, d0_diff_fuzz, d1_plausible_oracle,
 };
 use serde::Serialize;
 
@@ -108,6 +113,10 @@ pub struct RefineArgs {
     /// `group::name`).
     #[arg(long = "sidecar", value_name = "PREMISE")]
     pub sidecar: Vec<String>,
+    /// Search a counterexample of every frozen law with the Lean tactic `kayo_plausible` before
+    /// `--comparator` or `--verify-lean` runs. A pass is evidence, not a proof.
+    #[arg(long, value_name = "TRIALS", num_args = 0..=1, require_equals = true, default_missing_value = "100")]
+    pub plausible_tactic: Option<std::num::NonZeroU32>,
 }
 
 /// Evaluated subject.
@@ -538,15 +547,17 @@ const MAX_ARG_ROWS: usize = 8;
 const SAMPLES_PER_TYPE: usize = 4;
 const SAMPLE_DEPTH: usize = 3;
 
-type Tapes = BTreeMap<String, Val>;
-type Call = (String, Vec<Val>);
+pub(crate) type Tapes = BTreeMap<String, Val>;
+pub(crate) type Call = (String, Vec<Val>);
 
 /// A configuration, as the calls that reach it from an initial typestate and tapes.
 #[derive(Clone, Debug)]
-struct Config {
+pub(crate) struct Config {
     start: usize,
-    tapes: Tapes,
-    script: Vec<Call>,
+    /// Initial tapes.
+    pub(crate) tapes: Tapes,
+    /// Rule calls in execution order.
+    pub(crate) script: Vec<Call>,
 }
 
 impl Config {
@@ -563,12 +574,12 @@ struct Side<'a> {
     programs: Vec<CoreProgram>,
 }
 
-fn is_input_rule(r: &RuleDecl) -> bool {
+pub(crate) fn is_input_rule(r: &RuleDecl) -> bool {
     r.has_input_parens || r.input.is_some()
 }
 
 /// Whether the event of `r` can carry its return value.
-fn returns_value(r: &RuleDecl) -> bool {
+pub(crate) fn returns_value(r: &RuleDecl) -> bool {
     r.ret_expr.is_some()
         && !r
             .where_clauses
@@ -1151,7 +1162,7 @@ fn grade_stutter(run: &StutterRun, max: usize) -> GateResult {
 }
 
 /// Initial tapes and calls of every closed run of `machine` in the tests of `core`.
-fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config> {
+pub(crate) fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config> {
     fn is_closed(e: &Expr) -> bool {
         match e {
             Expr::Var(..) => return false,
@@ -1418,6 +1429,33 @@ pub struct LeanVerifyView {
     pub error: Option<String>,
 }
 
+/// Outcome of the `kayo_plausible` search over the frozen goals.
+#[derive(Clone, Debug, Serialize)]
+pub struct PlausibleView {
+    /// `passed`, `inconclusive`, or `falsified`.
+    pub status: &'static str,
+    /// Summary of the search.
+    pub detail: String,
+    /// Verdict per frozen goal.
+    pub rows: Vec<OracleRow>,
+}
+
+impl PlausibleView {
+    fn render(&self, out: &mut String) {
+        let _ = writeln!(out, "  kayo_plausible: {} {}", self.status, self.detail);
+        for row in &self.rows {
+            let result = match &row.verdict {
+                OracleVerdict::NoCounterexample { trials } => {
+                    format!("no counterexample in {trials} trial(s)")
+                }
+                OracleVerdict::Counterexample { witness } => format!("falsified {witness}"),
+                OracleVerdict::Unsupported { reason } => format!("not tested, {reason}"),
+            };
+            let _ = writeln!(out, "    {}: {result}", row.obligation);
+        }
+    }
+}
+
 /// `kayo refine` report.
 #[derive(Clone, Debug, Serialize)]
 pub struct RefineReport {
@@ -1434,6 +1472,9 @@ pub struct RefineReport {
     /// Lean emission.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lean: Option<LeanView>,
+    /// `kayo_plausible` search, when `--plausible-tactic` ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plausible: Option<PlausibleView>,
     /// Comparator run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comparator: Option<Box<ComparatorRun>>,
@@ -1582,6 +1623,178 @@ fn failed_report(text: &str) -> Option<(bool, String)> {
     Some((sandboxed, format!("{head}: {}", failed.join("; "))))
 }
 
+/// First line of the checks in [`plausible_module`]; row `i` is on line `CHECKS_LINE + i`.
+const CHECKS_LINE: usize = 7;
+
+/// Lean module that runs `kayo_plausible` on each `(goal, statement)`.
+///
+/// It is not a `module`, so its imports expose the bodies that the search evaluates.
+fn plausible_module(name: &str, goals: &[(String, String)], trials: u32) -> String {
+    let mut out = format!(
+        "import KayoPlausible\nimport {name}.Spec\nimport {name}.Impl\nimport {name}.Gen\nset_option autoImplicit false\nopen KayoSpec\n"
+    );
+    for (_, law) in goals {
+        let _ = writeln!(
+            out,
+            "example : {law} := by unfold {law}; kayo_plausible {trials}; sorry"
+        );
+    }
+    out
+}
+
+/// Verdict of each goal from the Lake log of the module [`plausible_module`] at `file`.
+///
+/// Lean reports `sorry` for a goal that `kayo_plausible` accepts. A goal without any message was
+/// never tested, which is an error.
+fn plausible_rows(
+    log: &str,
+    file: &str,
+    goals: &[(String, String)],
+    trials: u32,
+) -> Result<Vec<OracleRow>, String> {
+    let mut messages: Vec<(usize, bool, String)> = Vec::new();
+    let mut open = false;
+    for line in log.lines() {
+        let located = ["error: ", "warning: "].into_iter().find_map(|level| {
+            let rest = line
+                .strip_prefix(level)?
+                .strip_prefix(file)?
+                .strip_prefix(':')?;
+            let mut parts = rest.splitn(3, ':');
+            let row = parts.next()?.parse::<usize>().ok()?;
+            Some((row, level == "error: ", parts.nth(1)?.trim().to_owned()))
+        });
+        if let Some(message) = located {
+            messages.push(message);
+            open = true;
+        } else if open && (line.starts_with(' ') || line.starts_with("false instance:")) {
+            if let Some((_, _, text)) = messages.last_mut() {
+                text.push(' ');
+                text.push_str(line.trim());
+            }
+        } else {
+            open = false;
+        }
+    }
+    let mut rows = Vec::new();
+    for (i, (goal, _)) in goals.iter().enumerate() {
+        let mut own = messages.iter().filter(|(row, ..)| *row == CHECKS_LINE + i);
+        let error = own
+            .clone()
+            .find(|(_, error, _)| *error)
+            .map(|(_, _, text)| text);
+        let verdict = match error {
+            Some(text) if text.starts_with("kayo_plausible falsified") => {
+                OracleVerdict::Counterexample {
+                    witness: text.clone(),
+                }
+            }
+            Some(text) if text.starts_with("kayo_plausible gave up") => {
+                OracleVerdict::NoCounterexample { trials: 0 }
+            }
+            Some(text)
+                if ["cannot test", "needs a goal", "could not evaluate"]
+                    .iter()
+                    .any(|why| text.starts_with(&format!("kayo_plausible {why}"))) =>
+            {
+                OracleVerdict::Unsupported {
+                    reason: text.clone(),
+                }
+            }
+            Some(text) => return Err(format!("`{goal}`: {text}")),
+            None if own.any(|(_, _, text)| text.contains("sorry")) => {
+                OracleVerdict::NoCounterexample {
+                    trials: trials.into(),
+                }
+            }
+            None => return Err(format!("`{goal}` was not tested: {log}")),
+        };
+        rows.push(OracleRow {
+            obligation: goal.clone(),
+            blame: BlameTarget::SpecContract,
+            source: OracleSource::KayoPlausible,
+            verdict,
+        });
+    }
+    Ok(rows)
+}
+
+/// Runs `kayo_plausible` on the frozen goals of the package in a temporary `kayo2lean v2` emission.
+fn plausible_search(
+    args: &SubjectArgs,
+    trials: u32,
+) -> Result<(PackageView, PlausibleView), CliError> {
+    if is_gate(&args.path) {
+        return Err(CliError::InvalidArgument(
+            "--plausible-tactic needs a .kayo package subject".to_owned(),
+        ));
+    }
+    let pkg = load_package(&args.path)?;
+    let roots = pkg.roots(args.refinement.as_deref())?;
+    let pins: Vec<PinView> = pkg.import_pins(&roots).iter().map(PinView::from).collect();
+    let name = lean_package_name(&pkg.name);
+    let v2 = lean_v2_package(&pkg, &roots, &name)?;
+    let mut goals = Vec::new();
+    let mut rows = Vec::new();
+    for (i, (goal, statement)) in v2.challenge_theorems()?.into_iter().enumerate() {
+        let law = statement
+            .strip_prefix(": ")
+            .filter(|_| i >= v2.refinements.len());
+        if let Some(law) = law {
+            goals.push((goal, law.to_owned()));
+        } else {
+            rows.push(OracleRow {
+                obligation: goal,
+                blame: BlameTarget::RefinementMap,
+                source: OracleSource::KayoPlausible,
+                verdict: OracleVerdict::Unsupported {
+                    reason: "a refinement goal has no decidable instance; D0 tests it".to_owned(),
+                },
+            });
+        }
+    }
+    if !goals.is_empty() {
+        let dir = tempfile::tempdir()?;
+        let opts = v2_options()?;
+        if opts.plausible_dir.is_none() {
+            return Err(CliError::InvalidArgument(
+                "--plausible-tactic cannot locate lean/kayo-plausible".to_owned(),
+            ));
+        }
+        write_v2_package(&v2, &opts, dir.path())?;
+        let file = format!("{name}/Sidecar/Plausible.lean");
+        std::fs::create_dir_all(dir.path().join(&name).join("Sidecar"))?;
+        std::fs::write(
+            dir.path().join(&file),
+            plausible_module(&name, &goals, trials),
+        )?;
+        let log = match build_v2_modules(dir.path(), &[format!("{name}.Sidecar.Plausible")]) {
+            Ok(log) => log,
+            Err(e) => e.to_string(),
+        };
+        rows.extend(plausible_rows(&log, &file, &goals, trials).map_err(|e| {
+            CliError::PolicyViolation(format!(
+                "--plausible-tactic: {}",
+                scrub_paths(&e, dir.path())
+            ))
+        })?);
+    }
+    let (status, detail) = match d1_plausible_oracle(&rows) {
+        Ok(StageOutcome::Passed { evidence }) => ("passed", evidence),
+        Ok(StageOutcome::Skipped { reason }) => ("inconclusive", reason),
+        Err(f) if f.kind == FailureKind::Inconclusive => ("inconclusive", f.detail),
+        Err(f) => ("falsified", f.detail),
+    };
+    Ok((
+        package_view(&pkg, &roots, &pins)?,
+        PlausibleView {
+            status,
+            detail,
+            rows,
+        },
+    ))
+}
+
 struct EmitRequest<'a> {
     dir: &'a Path,
     name: &'a str,
@@ -1670,6 +1883,25 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
             "--sidecar requires --emit-lean <dir>".to_owned(),
         ));
     }
+    let plausible = match args.plausible_tactic {
+        Some(trials) => Some(plausible_search(&args.subject, trials.get())?),
+        None => None,
+    };
+    if let Some((package, view)) = &plausible
+        && view.status == "falsified"
+    {
+        return Ok(RefineReport {
+            schema: "kayo-v2-refine",
+            mode: "package",
+            verdict: "rejected",
+            package: Some(package.clone()),
+            lean: None,
+            plausible: Some(view.clone()),
+            comparator: None,
+            premises: Vec::new(),
+            adequacy: Vec::new(),
+        });
+    }
     let subject = evaluate(&args.subject, false)?;
     let pins = subject.pin_views();
     let package = match &subject.package {
@@ -1730,6 +1962,7 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
         verdict,
         package,
         lean,
+        plausible: plausible.map(|(_, view)| view),
         comparator: subject.comparator,
         premises,
         adequacy: subject.adequacy,
@@ -1788,6 +2021,9 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
                 v.error.as_deref().unwrap_or("")
             );
         }
+    }
+    if let Some(p) = &report.plausible {
+        p.render(&mut out);
     }
     if let Some(r) = &report.comparator {
         let _ = writeln!(
@@ -1938,6 +2174,71 @@ test i { Fast::init({ n: 4, todo: 0 }).bump() }";
         let argv = ["refine", path.to_str().expect("utf-8")];
         let cli = <Cli as clap::Parser>::parse_from(argv.iter().chain(extra));
         run(&cli.args, json).expect("refine")
+    }
+
+    #[test]
+    fn refine_plausible_log_needs_a_message_for_every_goal() {
+        let goals = ["a", "b", "c"].map(|g| (format!("law_{g}"), format!("P.Laws.law_{g}")));
+        let module = plausible_module("P", &goals, 9);
+        for (i, (_, law)) in goals.iter().enumerate() {
+            let line = module.lines().nth(CHECKS_LINE + i - 1).expect("check");
+            assert!(line.starts_with(&format!("example : {law} ")), "{line}");
+        }
+        let file = "P/Sidecar/Plausible.lean";
+        let log = format!(
+            "error: {file}:7:5: kayo_plausible falsified the goal on trial 2 after 0 shrinks\n  b := 77\nfalse instance:\n  f 77 = 77\nwarning: {file}:8:0: declaration uses `sorry`\nerror: {file}:9:5: kayo_plausible gave up: no trial passed\nerror: build failed\n"
+        );
+        let rows = plausible_rows(&log, file, &goals, 9).expect("rows");
+        let OracleVerdict::Counterexample { witness } = &rows[0].verdict else {
+            panic!("{rows:?}");
+        };
+        assert!(
+            witness.ends_with("b := 77 false instance: f 77 = 77"),
+            "{witness}"
+        );
+        assert_eq!(
+            rows[1].verdict,
+            OracleVerdict::NoCounterexample { trials: 9 }
+        );
+        assert_eq!(
+            rows[2].verdict,
+            OracleVerdict::NoCounterexample { trials: 0 }
+        );
+
+        for bad in [
+            String::new(),
+            format!("warning: {file}:7:0: declaration uses `sorry`\n"),
+            log.replace("kayo_plausible gave up", "unknown identifier"),
+        ] {
+            assert!(plausible_rows(&bad, file, &goals, 9).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn refine_plausible_tactic_rejects_a_false_law_before_other_checks() {
+        if !kayo_lang_verify::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let source = |body: &str| {
+            format!(
+                "pub transparent fn id(b: U8) -> U8 {{ {body} }}\nlaw same: forall b: U8. id(b) == b;\ntest t {{ id(3) }}\n"
+            )
+        };
+        let trap = source("if b == 77 { 0 } else { b }");
+        let (clean, out) = refine(&trap, &["--plausible-tactic=2000"], true);
+        let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert!(!clean, "{report:#}");
+        assert_eq!(report["verdict"], "rejected", "{report:#}");
+        assert_eq!(report["plausible"]["status"], "falsified", "{report:#}");
+        assert!(out.contains("b := 77"), "{report:#}");
+
+        let (clean, text) = refine(&source("b"), &["--plausible-tactic"], false);
+        assert!(clean, "{text}");
+        assert!(
+            text.contains("law_same: no counterexample in 100 trial(s)"),
+            "{text}"
+        );
+        assert!(text.starts_with("refine [package]: ELABORATED"), "{text}");
     }
 
     fn vault(check: &str) -> String {
