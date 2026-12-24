@@ -172,11 +172,17 @@ pub struct IdeInvariantReport {
     pub prefixes_checked: usize,
     /// Number of incremental edit steps compared against fresh engines.
     pub edit_steps_checked: usize,
-    /// Number of cross-leg provider comparisons executed.
+    /// Number of cross-leg provider comparisons executed where the candidate leg ran natively or in Wasm.
     pub parity_checks: usize,
+    /// Number of parity checks where `NativeIdeProvider` actually executed natively.
+    #[serde(default)]
+    pub native_executed: usize,
+    /// Number of parity checks where `WasmComponentIdeProvider` actually executed inside Wasmtime.
+    #[serde(default)]
+    pub wasm_executed: usize,
     /// Number of healthy-sibling error-injection checks executed.
     pub sibling_checks: usize,
-    /// Whether the WebAssembly Component provider leg ran during this verification pass.
+    /// Whether the WebAssembly Component provider leg actually executed in Wasm during this verification pass.
     pub wasm_leg_checked: bool,
     /// All invariant violations observed (empty means 100% pass).
     pub violations: Vec<IdeInvariantViolation>,
@@ -328,6 +334,8 @@ pub fn verify_ide_invariants(
         prefixes_checked: 0,
         edit_steps_checked: 0,
         parity_checks: 0,
+        native_executed: 0,
+        wasm_executed: 0,
         sibling_checks: 0,
         wasm_leg_checked: false,
         violations: Vec::new(),
@@ -692,12 +700,11 @@ fn compare_semantic_outputs(
     candidate: &Result<IdeSemanticOutput, IdeProviderError>,
     report: &mut IdeInvariantReport,
 ) {
-    if matches!(reference, Err(IdeProviderError::BudgetExceeded(_)))
-        || matches!(candidate, Err(IdeProviderError::BudgetExceeded(_)))
-    {
-        return;
-    }
     match (reference, candidate) {
+        (
+            Err(IdeProviderError::BudgetExceeded(_)),
+            Err(IdeProviderError::BudgetExceeded(_)),
+        ) => {}
         (Ok(expected), Ok(actual)) => {
             if actual.diagnostics != expected.diagnostics {
                 report.violations.push(IdeInvariantViolation {
@@ -732,11 +739,20 @@ fn compare_semantic_outputs(
         }
         (Err(exp_err), Err(act_err)) if exp_err == act_err => {}
         (expected, actual) => {
+            let message = if matches!(expected, Err(IdeProviderError::BudgetExceeded(_)))
+                || matches!(actual, Err(IdeProviderError::BudgetExceeded(_)))
+            {
+                format!(
+                    "asymmetric budget exhaustion: {leg_name} diverged from CoreEvalIdeProvider"
+                )
+            } else {
+                format!("{leg_name} outcome diverged from CoreEvalIdeProvider")
+            };
             report.violations.push(IdeInvariantViolation {
                 invariant: IdeInvariantKind::ProviderParity,
                 uri: uri.to_owned(),
                 step: format!("{leg_name} {step}"),
-                message: format!("{leg_name} outcome diverged from CoreEvalIdeProvider"),
+                message,
                 expected: Some(format!("{expected:?}")),
                 actual: Some(format!("{actual:?}")),
             });
@@ -753,17 +769,30 @@ fn compare_hover_outputs(
     candidate: &Result<Option<IdeHover>, IdeProviderError>,
     report: &mut IdeInvariantReport,
 ) {
-    if matches!(reference, Err(IdeProviderError::BudgetExceeded(_)))
-        || matches!(candidate, Err(IdeProviderError::BudgetExceeded(_)))
-    {
+    if matches!(
+        (reference, candidate),
+        (
+            Err(IdeProviderError::BudgetExceeded(_)),
+            Err(IdeProviderError::BudgetExceeded(_))
+        )
+    ) {
         return;
     }
     if reference != candidate {
+        let message = if matches!(reference, Err(IdeProviderError::BudgetExceeded(_)))
+            || matches!(candidate, Err(IdeProviderError::BudgetExceeded(_)))
+        {
+            format!(
+                "asymmetric budget exhaustion: {leg_name} hover diverged from CoreEvalIdeProvider"
+            )
+        } else {
+            format!("{leg_name} hover diverged from CoreEvalIdeProvider")
+        };
         report.violations.push(IdeInvariantViolation {
             invariant: IdeInvariantKind::ProviderParity,
             uri: uri.to_owned(),
             step: format!("{leg_name} hover({line}:{col})"),
-            message: format!("{leg_name} hover diverged from CoreEvalIdeProvider"),
+            message,
             expected: Some(format!("{reference:?}")),
             actual: Some(format!("{candidate:?}")),
         });
@@ -777,12 +806,15 @@ fn run_parity_for_docs(
     step_label: &str,
     check_wasm: bool,
     report: &mut IdeInvariantReport,
-) {
+) -> Vec<IdeSymbol> {
     let cancel = CancelToken::new();
     let uri_label = focus.unwrap_or("<workspace>");
     let core_res = providers.core_eval.analyze(docs, focus, &cancel);
     let native_res = providers.native.analyze(docs, focus, &cancel);
-    report.parity_checks += 1;
+    if providers.native.ran_natively() {
+        report.native_executed += 1;
+        report.parity_checks += 1;
+    }
     compare_semantic_outputs(
         "native",
         uri_label,
@@ -795,8 +827,11 @@ fn run_parity_for_docs(
     #[cfg(feature = "wasm-hooks")]
     if check_wasm {
         let wasm_res = providers.wasm.analyze(docs, focus, &cancel);
-        report.parity_checks += 1;
-        report.wasm_leg_checked = true;
+        if providers.wasm.ran_in_wasm() {
+            report.wasm_executed += 1;
+            report.parity_checks += 1;
+            report.wasm_leg_checked = true;
+        }
         compare_semantic_outputs(
             "wasm",
             uri_label,
@@ -808,6 +843,8 @@ fn run_parity_for_docs(
     }
     #[cfg(not(feature = "wasm-hooks"))]
     let _ = check_wasm;
+
+    core_res.map(|out| out.symbols).unwrap_or_default()
 }
 
 fn check_provider_parity(
@@ -818,7 +855,6 @@ fn check_provider_parity(
 ) {
     let core_caps = providers.core_eval.capabilities();
     let native_caps = providers.native.capabilities();
-    report.parity_checks += 1;
     if native_caps != core_caps {
         report.violations.push(IdeInvariantViolation {
             invariant: IdeInvariantKind::ProviderParity,
@@ -833,8 +869,6 @@ fn check_provider_parity(
     #[cfg(feature = "wasm-hooks")]
     if check_wasm_leg {
         let wasm_caps = providers.wasm.capabilities();
-        report.parity_checks += 1;
-        report.wasm_leg_checked = true;
         if wasm_caps != core_caps {
             report.violations.push(IdeInvariantViolation {
                 invariant: IdeInvariantKind::ProviderParity,
@@ -851,7 +885,7 @@ fn check_provider_parity(
     let cancel = CancelToken::new();
     for input in corpus {
         let single_docs = BTreeMap::from([(input.uri.clone(), input.text.clone())]);
-        run_parity_for_docs(
+        let core_symbols = run_parity_for_docs(
             providers,
             &single_docs,
             Some(&input.uri),
@@ -861,14 +895,17 @@ fn check_provider_parity(
         );
 
         if core_caps.has_hover {
-            for (line, col) in probe_positions(&input.text, &input.hover_points, &[]) {
+            for (line, col) in probe_positions(&input.text, &input.hover_points, &core_symbols) {
                 let core_h = providers
                     .core_eval
                     .hover(&single_docs, &input.uri, line, col, &cancel);
                 let native_h = providers
                     .native
                     .hover(&single_docs, &input.uri, line, col, &cancel);
-                report.parity_checks += 1;
+                if providers.native.ran_natively() {
+                    report.native_executed += 1;
+                    report.parity_checks += 1;
+                }
                 compare_hover_outputs("native", &input.uri, line, col, &core_h, &native_h, report);
 
                 #[cfg(feature = "wasm-hooks")]
@@ -876,8 +913,11 @@ fn check_provider_parity(
                     let wasm_h = providers
                         .wasm
                         .hover(&single_docs, &input.uri, line, col, &cancel);
-                    report.parity_checks += 1;
-                    report.wasm_leg_checked = true;
+                    if providers.wasm.ran_in_wasm() {
+                        report.wasm_executed += 1;
+                        report.parity_checks += 1;
+                        report.wasm_leg_checked = true;
+                    }
                     compare_hover_outputs("wasm", &input.uri, line, col, &core_h, &wasm_h, report);
                 }
             }
@@ -889,7 +929,7 @@ fn check_provider_parity(
             .iter()
             .map(|c| (c.uri.clone(), c.text.clone()))
             .collect();
-        run_parity_for_docs(
+        let _ = run_parity_for_docs(
             providers,
             &all_docs,
             None,
@@ -898,7 +938,7 @@ fn check_provider_parity(
             report,
         );
         for input in corpus {
-            run_parity_for_docs(
+            let _ = run_parity_for_docs(
                 providers,
                 &all_docs,
                 Some(&input.uri),
@@ -954,6 +994,141 @@ fn synthesize_broken_sibling_variants(grammar: &CoreGrammar, src: &str) -> Vec<S
     out
 }
 
+fn unchanged_baseline_line_map(clean: &str, broken: &str) -> BTreeMap<u32, u32> {
+    let clean_lines: Vec<&str> = clean.lines().collect();
+    let broken_lines: Vec<&str> = broken.lines().collect();
+    let n = clean_lines.len();
+    let m = broken_lines.len();
+    let mut line_map = BTreeMap::new();
+    if n == 0 || m == 0 {
+        return line_map;
+    }
+    if n.saturating_mul(m) > 250_000 {
+        let prefix = clean_lines
+            .iter()
+            .zip(&broken_lines)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = clean_lines[prefix..]
+            .iter()
+            .rev()
+            .zip(broken_lines[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        for idx in 0..prefix {
+            if let Ok(line) = u32::try_from(idx + 1) {
+                line_map.insert(line, line);
+            }
+        }
+        for offset in 0..suffix {
+            if let (Ok(c_line), Ok(b_line)) = (
+                u32::try_from(n - suffix + offset + 1),
+                u32::try_from(m - suffix + offset + 1),
+            ) {
+                line_map.insert(c_line, b_line);
+            }
+        }
+        return line_map;
+    }
+    let mut dp = vec![vec![0_u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if clean_lines[i] == broken_lines[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if clean_lines[i] == broken_lines[j] {
+            if let (Ok(c_line), Ok(b_line)) = (u32::try_from(i + 1), u32::try_from(j + 1)) {
+                line_map.insert(c_line, b_line);
+            }
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    line_map
+}
+
+fn check_preserved_healthy_siblings(
+    baseline_symbols: &[IdeSymbol],
+    clean: &str,
+    broken: &str,
+    actual_symbols: &[IdeSymbol],
+    has_repaired_source: bool,
+) -> Vec<String> {
+    let line_map = unchanged_baseline_line_map(clean, broken);
+    let healthy_baseline: Vec<(&IdeSymbol, u32, u32)> = baseline_symbols
+        .iter()
+        .filter_map(|sym| {
+            if sym.range.start_line == 0 || sym.range.end_line < sym.range.start_line {
+                return None;
+            }
+            if !(sym.range.start_line..=sym.range.end_line)
+                .all(|line| line_map.contains_key(&line))
+            {
+                return None;
+            }
+            let mapped_start = *line_map.get(&sym.range.start_line)?;
+            let mapped_end = *line_map.get(&sym.range.end_line)?;
+            Some((sym, mapped_start, mapped_end))
+        })
+        .collect();
+
+    if healthy_baseline.is_empty() {
+        return Vec::new();
+    }
+
+    let is_cst_fallback = !has_repaired_source
+        && !actual_symbols.is_empty()
+        && actual_symbols.iter().all(|s| s.kind == "nonterminal");
+
+    let mut errs = Vec::new();
+    if is_cst_fallback {
+        for (sym, mapped_start, mapped_end) in healthy_baseline {
+            let covered = actual_symbols.iter().any(|actual| {
+                actual.range.start_line == mapped_start && actual.range.end_line == mapped_end
+            });
+            if !covered {
+                errs.push(format!(
+                    "healthy sibling `{}` ({}) at mapped lines {}..={} was lost in CST fallback symbols",
+                    sym.name, sym.kind, mapped_start, mapped_end
+                ));
+            }
+        }
+        return errs;
+    }
+
+    let mut expected_counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for (sym, _, _) in healthy_baseline {
+        *expected_counts
+            .entry((sym.name.as_str(), sym.kind.as_str()))
+            .or_insert(0) += 1;
+    }
+    let mut actual_counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for sym in actual_symbols {
+        *actual_counts
+            .entry((sym.name.as_str(), sym.kind.as_str()))
+            .or_insert(0) += 1;
+    }
+    for ((name, kind), needed) in expected_counts {
+        let got = actual_counts.get(&(name, kind)).copied().unwrap_or(0);
+        if got < needed {
+            errs.push(format!(
+                "healthy sibling symbol `{name}` ({kind}) outside mutated lines was lost (expected >= {needed}, got {got})"
+            ));
+        }
+    }
+    errs
+}
+
 fn check_grammar_sibling_monotonicity(
     providers: &CachedSpecProviders,
     grammar: &CoreGrammar,
@@ -972,7 +1147,7 @@ fn check_grammar_sibling_monotonicity(
 
         let mut base_engine = new_engine_with_core_eval(providers);
         let _ = base_engine.update_document(&input.uri, input.text.clone());
-        let baseline_symbol_count = base_engine.document_symbols(&input.uri).len();
+        let baseline_symbols = base_engine.document_symbols(&input.uri);
 
         for (idx, broken) in variants.iter().enumerate() {
             report.sibling_checks += 1;
@@ -1012,12 +1187,19 @@ fn check_grammar_sibling_monotonicity(
                             .to_owned(),
                     );
                 }
-                if baseline_symbol_count >= 2 && syms.is_empty() {
+                if baseline_symbols.len() >= 2 && syms.is_empty() {
                     errs.push(
                         "multi-item buffer lost all outline symbols after single-item syntax error"
                             .to_owned(),
                     );
                 }
+                errs.extend(check_preserved_healthy_siblings(
+                    &baseline_symbols,
+                    &input.text,
+                    broken,
+                    &syms,
+                    view.repaired_source.is_some(),
+                ));
                 errs
             }));
 
@@ -1214,10 +1396,11 @@ mod tests {
         assert_eq!(report.cases_checked, 2);
         assert!(report.prefixes_checked > 50);
         assert!(report.edit_steps_checked >= 10);
-        assert!(report.parity_checks >= 4);
+        assert_eq!(report.native_executed, 0);
+        assert_eq!(report.wasm_executed, 0);
+        assert_eq!(report.parity_checks, 0);
+        assert!(!report.wasm_leg_checked);
         assert!(report.sibling_checks >= 3);
-        #[cfg(feature = "wasm-hooks")]
-        assert!(report.wasm_leg_checked);
     }
 
     #[test]
@@ -1254,10 +1437,11 @@ mod tests {
         assert_eq!(report.cases_checked, 2);
         assert!(report.prefixes_checked > 80);
         assert!(report.edit_steps_checked >= 10);
-        assert!(report.parity_checks >= 4);
+        assert_eq!(report.native_executed, 0);
+        assert_eq!(report.wasm_executed, 0);
+        assert_eq!(report.parity_checks, 0);
+        assert!(!report.wasm_leg_checked);
         assert!(report.sibling_checks >= 3);
-        #[cfg(feature = "wasm-hooks")]
-        assert!(report.wasm_leg_checked);
     }
 
     #[test]
@@ -1284,7 +1468,11 @@ mod tests {
         assert_eq!(report.cases_checked, 3);
         assert!(report.prefixes_checked >= 15);
         assert!(report.edit_steps_checked >= 12);
-        assert!(report.parity_checks >= 8);
+        assert!(report.native_executed >= 7);
+        assert_eq!(
+            report.parity_checks,
+            report.native_executed + report.wasm_executed
+        );
         assert!(report.sibling_checks >= 3);
 
         let core = Arc::new(proj.core.clone());
@@ -1296,11 +1484,110 @@ mod tests {
         #[cfg(feature = "wasm-hooks")]
         {
             assert!(report.wasm_leg_checked);
+            assert!(report.wasm_executed >= 7);
             assert!(
                 cached.wasm.ran_in_wasm(),
                 "toy_isa must exercise Wasmtime Component sandbox under wasm-hooks"
             );
         }
+        #[cfg(not(feature = "wasm-hooks"))]
+        {
+            assert!(!report.wasm_leg_checked);
+            assert_eq!(report.wasm_executed, 0);
+        }
+    }
+
+    #[test]
+    fn asymmetric_budget_exceeded_is_a_provider_parity_violation() {
+        let mut report = IdeInvariantReport {
+            spec_name: "budget-test".to_owned(),
+            grammar_name: None,
+            cases_checked: 1,
+            prefixes_checked: 0,
+            edit_steps_checked: 0,
+            parity_checks: 0,
+            native_executed: 0,
+            wasm_executed: 0,
+            sibling_checks: 0,
+            wasm_leg_checked: false,
+            violations: Vec::new(),
+        };
+        let ok_sem: Result<IdeSemanticOutput, IdeProviderError> = Ok(IdeSemanticOutput::default());
+        let budget_sem: Result<IdeSemanticOutput, IdeProviderError> =
+            Err(IdeProviderError::BudgetExceeded("fuel exhausted".to_owned()));
+        compare_semantic_outputs("wasm", "file:///a.toy", "single-doc", &ok_sem, &budget_sem, &mut report);
+        assert_eq!(report.violations.len(), 1);
+        assert_eq!(report.violations[0].invariant, IdeInvariantKind::ProviderParity);
+
+        compare_semantic_outputs("wasm", "file:///a.toy", "single-doc", &budget_sem, &ok_sem, &mut report);
+        assert_eq!(report.violations.len(), 2);
+
+        compare_semantic_outputs("wasm", "file:///a.toy", "single-doc", &budget_sem, &budget_sem, &mut report);
+        assert_eq!(report.violations.len(), 2, "symmetric budget exhaustion should not flag parity");
+
+        let ok_hover: Result<Option<IdeHover>, IdeProviderError> = Ok(None);
+        let budget_hover: Result<Option<IdeHover>, IdeProviderError> =
+            Err(IdeProviderError::BudgetExceeded("timeout".to_owned()));
+        compare_hover_outputs("native", "file:///a.toy", 1, 1, &ok_hover, &budget_hover, &mut report);
+        assert_eq!(report.violations.len(), 3);
+        compare_hover_outputs("native", "file:///a.toy", 1, 1, &budget_hover, &budget_hover, &mut report);
+        assert_eq!(report.violations.len(), 3);
+    }
+
+    #[test]
+    fn healthy_sibling_preservation_flags_dropped_sibling_outside_mutated_line() {
+        use crate::lang::ide::IdeRange;
+        let sym = |name: &str, line: u32| IdeSymbol {
+            name: name.to_owned(),
+            kind: "variable".to_owned(),
+            range: IdeRange {
+                start_line: line,
+                start_col: 1,
+                end_line: line,
+                end_col: 10,
+            },
+            selection_range: IdeRange {
+                start_line: line,
+                start_col: 5,
+                end_line: line,
+                end_col: 6,
+            },
+        };
+        let clean = "let a = 1;\nlet b = 2;\nlet c = 3;\n";
+        let broken = "let a = 1;\nlet b = @@@;\nlet c = 3;\n";
+        let baseline = vec![sym("a", 1), sym("b", 2), sym("c", 3)];
+
+        let only_a = vec![sym("a", 1)];
+        let errs = check_preserved_healthy_siblings(&baseline, clean, broken, &only_a, true);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("`c`"), "{errs:?}");
+
+        let both_healthy = vec![sym("a", 1), sym("c", 3)];
+        assert!(
+            check_preserved_healthy_siblings(&baseline, clean, broken, &both_healthy, true)
+                .is_empty()
+        );
+
+        let cst_only_a = vec![IdeSymbol {
+            name: "Stmt".to_owned(),
+            kind: "nonterminal".to_owned(),
+            range: IdeRange {
+                start_line: 1,
+                start_col: 1,
+                end_line: 1,
+                end_col: 10,
+            },
+            selection_range: IdeRange {
+                start_line: 1,
+                start_col: 1,
+                end_line: 1,
+                end_col: 10,
+            },
+        }];
+        let cst_errs =
+            check_preserved_healthy_siblings(&baseline, clean, broken, &cst_only_a, false);
+        assert_eq!(cst_errs.len(), 1, "{cst_errs:?}");
+        assert!(cst_errs[0].contains("`c`"), "{cst_errs:?}");
     }
 
     #[test]

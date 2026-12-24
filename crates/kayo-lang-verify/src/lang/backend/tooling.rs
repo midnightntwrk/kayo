@@ -5,7 +5,8 @@
 
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
 use crate::lang::core_ir::{
-    Assoc, EnumDecl, GrammarItem, GrammarRepeat, GrammarRhs, StructDecl, TypeExpr, VariantKind,
+    Assoc, DeclNamespace, EnumDecl, GrammarItem, GrammarRepeat, GrammarRhs, StructDecl, TypeExpr,
+    VariantKind,
 };
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreProgram};
 use crate::lang::span::LangError;
@@ -1437,12 +1438,14 @@ pub struct IdeBundleConfig {
     pub grammar_name: Option<String>,
     /// Target file extensions (with or without leading `.`, e.g. `["toy"]`).
     pub extensions: Vec<String>,
+    /// Optional package or display name used for grammarless LSP-only editor bundles.
+    pub package_name: Option<String>,
 }
 
-struct IdeGrammarTarget<'a> {
-    grammar: &'a CoreGrammar,
+struct IdeBundleTarget<'a> {
+    display_name: String,
+    grammar: Option<&'a CoreGrammar>,
     slug: String,
-    lang_id: String,
     bare_exts: Vec<String>,
     lsp_args: Vec<String>,
 }
@@ -1460,6 +1463,54 @@ pub fn emit_editor_bundles(
     emit_editor_bundles_with_ide(core, file_ext, None)
 }
 
+fn find_bundle_grammar<'a>(core: &'a CoreProgram, raw: &str) -> Option<&'a CoreGrammar> {
+    let name = raw.trim();
+    if let Some(found) = core.grammars.iter().find(|g| g.name == name) {
+        return Some(found);
+    }
+    if let Some((mod_prefix, local)) = name.rsplit_once("::") {
+        let mangled = format!("{}__{local}", mod_prefix.replace("::", "__"));
+        if let Some(found) = core.grammars.iter().find(|g| g.name == mangled) {
+            return Some(found);
+        }
+        let suffix = format!("::{mod_prefix}");
+        return core.grammars.iter().find(|g| {
+            core.decl_modules.source_name(&g.name) == local
+                && core
+                    .decl_modules
+                    .get(DeclNamespace::Grammar, &g.name)
+                    .is_some_and(|owner| owner == mod_prefix || owner.ends_with(&suffix))
+        });
+    }
+    let root_mod = core.modules.last().map(|m| m.id.as_str());
+    let mut matches = core
+        .grammars
+        .iter()
+        .filter(|g| core.decl_modules.source_name(&g.name) == name);
+    let Some(first) = matches.next() else {
+        return core
+            .grammars
+            .iter()
+            .find(|g| g.name.rsplit_once("__").is_some_and(|(_, local)| local == name));
+    };
+    let second = matches.next();
+    if second.is_none() {
+        return Some(first);
+    }
+    if let Some(root) = root_mod {
+        for cand in std::iter::once(first).chain(second).chain(matches) {
+            if core
+                .decl_modules
+                .get(DeclNamespace::Grammar, &cand.name)
+                .is_some_and(|owner| owner == root)
+            {
+                return Some(cand);
+            }
+        }
+    }
+    Some(first)
+}
+
 fn select_bundle_grammars<'a>(
     core: &'a CoreProgram,
     ide: Option<&IdeBundleConfig>,
@@ -1467,28 +1518,24 @@ fn select_bundle_grammars<'a>(
     let Some(target_name) = ide.and_then(|cfg| cfg.grammar_name.as_deref()) else {
         return Ok(core.grammars.iter().collect());
     };
-    let matched = core
-        .grammars
-        .iter()
-        .find(|g| g.name == target_name)
-        .ok_or_else(|| {
-            let avail = core
-                .grammars
-                .iter()
-                .map(|g| g.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            LangError::Backend {
-                backend: "tooling-editor",
-                detail: format!(
-                    "grammar `{target_name}` not found in specification (available: {avail})"
-                ),
-            }
-        })?;
+    let matched = find_bundle_grammar(core, target_name).ok_or_else(|| {
+        let avail = core
+            .grammars
+            .iter()
+            .map(|g| g.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        LangError::Backend {
+            backend: "tooling-editor",
+            detail: format!(
+                "grammar `{target_name}` not found in specification (available: {avail})"
+            ),
+        }
+    })?;
     Ok(vec![matched])
 }
 
-fn push_zed_and_helix_files(files: &mut Vec<EmittedFile>, targets: &[IdeGrammarTarget<'_>]) {
+fn push_zed_and_helix_files(files: &mut Vec<EmittedFile>, targets: &[IdeBundleTarget<'_>]) {
     let Some(primary) = targets.first() else {
         return;
     };
@@ -1516,24 +1563,115 @@ fn push_zed_and_helix_files(files: &mut Vec<EmittedFile>, targets: &[IdeGrammarT
     });
 }
 
+fn grammarless_display_name(ide: &IdeBundleConfig, bare_exts: &[String]) -> String {
+    if let Some(pkg) = ide
+        .package_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return pkg.to_owned();
+    }
+    if let Some(spec) = ide.spec_arg.as_deref() {
+        let path = std::path::Path::new(spec);
+        let candidate = if path.file_name().is_some_and(|n| n == "kayo.toml") {
+            path.parent()
+                .and_then(std::path::Path::file_name)
+                .and_then(std::ffi::OsStr::to_str)
+        } else {
+            path.file_stem().and_then(std::ffi::OsStr::to_str)
+        };
+        if let Some(name) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+            return name.to_owned();
+        }
+    }
+    bare_exts
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "kayo-lang".to_owned())
+}
+
+fn emit_grammarless_ide_bundles(
+    file_ext: Option<&str>,
+    ide: Option<&IdeBundleConfig>,
+) -> Result<BackendOutput, LangError> {
+    let Some(cfg) = ide else {
+        return Err(LangError::Backend {
+            backend: "tooling-editor",
+            detail: "specification declares no `grammar` blocks to package".to_owned(),
+        });
+    };
+    if let Some(target_name) = cfg.grammar_name.as_deref() {
+        return Err(LangError::Backend {
+            backend: "tooling-editor",
+            detail: format!("grammar `{target_name}` not found in specification (available: )"),
+        });
+    }
+    let has_ide_exts = cfg
+        .extensions
+        .iter()
+        .any(|ext| !ext.trim().trim_start_matches('.').is_empty());
+    if !has_ide_exts {
+        return Err(LangError::Backend {
+            backend: "tooling-editor",
+            detail: "specification declares no `grammar` blocks and `[ide] extensions` is empty"
+                .to_owned(),
+        });
+    }
+
+    let initial_exts = resolve_editor_extensions("", file_ext, Some(cfg));
+    let display_name = grammarless_display_name(cfg, &initial_exts);
+    let slug = slug_for_name(&display_name);
+    let bare_exts = resolve_editor_extensions(&slug, file_ext, Some(cfg));
+    let dotted_exts: Vec<String> = bare_exts.iter().map(|e| format!(".{e}")).collect();
+    let lsp_args = lsp_launch_args(cfg, None);
+
+    let mut files = vec![
+        EmittedFile {
+            path: format!("vscode/{slug}/package.json"),
+            contents: emit_vscode_package_json(&display_name, &slug, &dotted_exts, false, true)?,
+        },
+        EmittedFile {
+            path: format!("vscode/{slug}/extension.js"),
+            contents: emit_vscode_extension_js(
+                &display_name,
+                &slug,
+                cfg.spec_arg.as_deref(),
+                None,
+            )?,
+        },
+        EmittedFile {
+            path: format!("nvim/{slug}/plugin/{slug}.lua"),
+            contents: emit_nvim_lsp_only_plugin_lua(&slug, &bare_exts, &lsp_args),
+        },
+    ];
+    let target = IdeBundleTarget {
+        display_name,
+        grammar: None,
+        slug,
+        bare_exts,
+        lsp_args,
+    };
+    push_zed_and_helix_files(&mut files, &[target]);
+    Ok(BackendOutput { files })
+}
+
 /// Generates editor extension bundles for `grammar` declarations in `core`, optionally adding
 /// thin stock LSP 3.17 launcher glue for VS Code, Neovim 0.11+, Zed, and Helix when `ide` is
-/// `Some`.
+/// `Some`. When `core` declares no grammars, emits LSP-only editor bundles if `ide` provides
+/// non-empty `extensions`.
 ///
 /// # Errors
 ///
-/// Returns [`LangError`] if `core` declares no grammars, `ide.grammar_name` does not match any
-/// grammar in `core`, or serialization fails.
+/// Returns [`LangError`] if `core` declares no grammars and `ide` does not provide non-empty
+/// `extensions`, `ide.grammar_name` does not match any grammar in `core`, or serialization fails.
 pub fn emit_editor_bundles_with_ide(
     core: &CoreProgram,
     file_ext: Option<&str>,
     ide: Option<&IdeBundleConfig>,
 ) -> Result<BackendOutput, LangError> {
     if core.grammars.is_empty() {
-        return Err(LangError::Backend {
-            backend: "tooling-editor",
-            detail: "specification declares no `grammar` blocks to package".to_owned(),
-        });
+        return emit_grammarless_ide_bundles(file_ext, ide);
     }
     let multi_grammar = core.grammars.len() > 1;
     let selected_grammars = select_bundle_grammars(core, ide)?;
@@ -1543,11 +1681,18 @@ pub fn emit_editor_bundles_with_ide(
         let slug = editor_slug(g);
         let bare_exts = resolve_editor_extensions(&slug, file_ext, ide);
         let dotted_exts: Vec<String> = bare_exts.iter().map(|e| format!(".{e}")).collect();
-        let lsp_args = ide.map(|cfg| lsp_launch_args(cfg, &g.name, multi_grammar));
+        let grammar_flag = multi_grammar.then_some(g.name.as_str());
+        let lsp_args = ide.map(|cfg| lsp_launch_args(cfg, grammar_flag));
         let lang_id = ts_lang_id(&slug);
         files.push(EmittedFile {
             path: format!("vscode/{slug}/package.json"),
-            contents: emit_vscode_package_json(&g.name, &slug, &dotted_exts, lsp_args.is_some())?,
+            contents: emit_vscode_package_json(
+                &g.name,
+                &slug,
+                &dotted_exts,
+                true,
+                lsp_args.is_some(),
+            )?,
         });
         files.push(EmittedFile {
             path: format!("vscode/{slug}/language-configuration.json"),
@@ -1557,10 +1702,15 @@ pub fn emit_editor_bundles_with_ide(
             path: format!("vscode/{slug}/syntaxes/{slug}.tmLanguage.json"),
             contents: emit_textmate(g)?,
         });
-        if let Some(args) = &lsp_args {
+        if let Some(cfg) = ide {
             files.push(EmittedFile {
                 path: format!("vscode/{slug}/extension.js"),
-                contents: emit_vscode_extension_js(&g.name, &slug, args)?,
+                contents: emit_vscode_extension_js(
+                    &g.name,
+                    &slug,
+                    cfg.spec_arg.as_deref(),
+                    grammar_flag,
+                )?,
             });
         }
         files.push(EmittedFile {
@@ -1581,10 +1731,10 @@ pub fn emit_editor_bundles_with_ide(
             ),
         });
         if let Some(args) = lsp_args {
-            ide_targets.push(IdeGrammarTarget {
-                grammar: g,
+            ide_targets.push(IdeBundleTarget {
+                display_name: g.name.clone(),
+                grammar: Some(g),
                 slug,
-                lang_id,
                 bare_exts,
                 lsp_args: args,
             });
@@ -1613,22 +1763,18 @@ fn resolve_editor_extensions(
             push_unique(raw.trim().trim_start_matches('.'));
         }
     }
-    if out.is_empty() {
+    if out.is_empty() && !slug.is_empty() {
         out.push(slug.to_owned());
     }
     out
 }
 
-fn lsp_launch_args(
-    ide: &IdeBundleConfig,
-    grammar_name: &str,
-    multi_grammar: bool,
-) -> Vec<String> {
+fn lsp_launch_args(ide: &IdeBundleConfig, grammar_flag: Option<&str>) -> Vec<String> {
     let mut args = vec!["lsp".to_owned(), "--stdio".to_owned()];
     if let Some(spec) = &ide.spec_arg {
         args.push("--spec".to_owned());
         args.push(spec.clone());
-        if multi_grammar {
+        if let Some(grammar_name) = grammar_flag {
             args.push("--grammar".to_owned());
             args.push(grammar_name.to_owned());
         }
@@ -1665,29 +1811,66 @@ fn emit_vscode_package_json(
     display_name: &str,
     slug: &str,
     exts: &[String],
+    has_grammar: bool,
     with_lsp: bool,
 ) -> Result<String, LangError> {
+    let mut lang_entry = json!({
+        "id": slug,
+        "aliases": [display_name, slug],
+        "extensions": exts,
+    });
+    if has_grammar && let Some(obj) = lang_entry.as_object_mut() {
+        obj.insert(
+            "configuration".to_owned(),
+            json!("./language-configuration.json"),
+        );
+    }
+    let mut contributes = serde_json::Map::new();
+    contributes.insert("languages".to_owned(), json!([lang_entry]));
+    if has_grammar {
+        contributes.insert(
+            "grammars".to_owned(),
+            json!([{
+                "language": slug,
+                "scopeName": format!("source.{}", display_name.to_ascii_lowercase()),
+                "path": format!("./syntaxes/{slug}.tmLanguage.json")
+            }]),
+        );
+    }
+    if with_lsp {
+        contributes.insert(
+            "configuration".to_owned(),
+            json!({
+                "title": "Kayo",
+                "properties": {
+                    "kayo.specPath": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Path to the Kayo specification (.kayo or kayo.toml) passed to `kayo lsp --spec`."
+                    }
+                }
+            }),
+        );
+    }
+    let pkg_name = if has_grammar {
+        format!("{slug}-syntax")
+    } else {
+        format!("{slug}-lsp")
+    };
+    let description = if has_grammar {
+        format!("Generated by Kayo ToolingLayer from `grammar {display_name}`")
+    } else {
+        format!("Generated by Kayo ToolingLayer LSP bundle for `{display_name}`")
+    };
     let mut doc = json!({
-        "name": format!("{slug}-syntax"),
+        "name": pkg_name,
         "displayName": format!("{display_name} Language Support"),
-        "description": format!("Generated by Kayo ToolingLayer from `grammar {display_name}`"),
+        "description": description,
         "version": "0.1.0",
         "publisher": "kayo-generated",
         "engines": { "vscode": "^1.85.0" },
         "categories": ["Programming Languages"],
-        "contributes": {
-            "languages": [{
-                "id": slug,
-                "aliases": [display_name, slug],
-                "extensions": exts,
-                "configuration": "./language-configuration.json"
-            }],
-            "grammars": [{
-                "language": slug,
-                "scopeName": format!("source.{}", display_name.to_ascii_lowercase()),
-                "path": format!("./syntaxes/{slug}.tmLanguage.json")
-            }]
-        }
+        "contributes": Value::Object(contributes),
     });
     if with_lsp && let Some(obj) = doc.as_object_mut() {
         obj.insert(
@@ -1709,12 +1892,14 @@ fn emit_vscode_package_json(
 fn emit_vscode_extension_js(
     display_name: &str,
     slug: &str,
-    lsp_args: &[String],
+    default_spec: Option<&str>,
+    grammar_flag: Option<&str>,
 ) -> Result<String, LangError> {
-    let args_json = serde_json::to_string(lsp_args).map_err(|e| LangError::Backend {
-        backend: "tooling-editor",
-        detail: e.to_string(),
-    })?;
+    let default_spec_json =
+        serde_json::to_string(default_spec.unwrap_or("")).map_err(|e| LangError::Backend {
+            backend: "tooling-editor",
+            detail: e.to_string(),
+        })?;
     let slug_json = serde_json::to_string(slug).map_err(|e| LangError::Backend {
         backend: "tooling-editor",
         detail: e.to_string(),
@@ -1729,18 +1914,33 @@ fn emit_vscode_extension_js(
             backend: "tooling-editor",
             detail: e.to_string(),
         })?;
+    let push_spec_stmt = if let Some(grammar) = grammar_flag {
+        let grammar_json = serde_json::to_string(grammar).map_err(|e| LangError::Backend {
+            backend: "tooling-editor",
+            detail: e.to_string(),
+        })?;
+        format!(r#"args.push("--spec", specPath, "--grammar", {grammar_json});"#)
+    } else {
+        r#"args.push("--spec", specPath);"#.to_owned()
+    };
     Ok(format!(
         r#""use strict";
 
-const {{ LanguageClient, TransportKind }} = require("vscode-languageclient/node");
+const vscode = require("vscode");
+const {{ LanguageClient }} = require("vscode-languageclient/node");
 
 let client;
 
 function activate() {{
+  const specPath =
+    vscode.workspace.getConfiguration("kayo").get("specPath") || {default_spec_json};
+  const args = ["lsp", "--stdio"];
+  if (specPath) {{
+    {push_spec_stmt}
+  }}
   const serverOptions = {{
     command: "kayo",
-    args: {args_json},
-    transport: TransportKind.stdio,
+    args,
   }};
   const clientOptions = {{
     documentSelector: [{{ scheme: "file", language: {slug_json} }}],
@@ -1764,15 +1964,22 @@ module.exports = {{ activate, deactivate }};
 }
 
 fn emit_zed_extension_toml(
-    primary: &IdeGrammarTarget<'_>,
-    targets: &[IdeGrammarTarget<'_>],
+    primary: &IdeBundleTarget<'_>,
+    targets: &[IdeBundleTarget<'_>],
 ) -> String {
     let id = toml_str(&format!("kayo-{}", primary.slug));
-    let name = toml_str(&format!("{} (Kayo)", primary.grammar.name));
-    let desc = toml_str(&format!(
-        "Generated by Kayo ToolingLayer from `grammar {}`",
-        primary.grammar.name
-    ));
+    let name = toml_str(&format!("{} (Kayo)", primary.display_name));
+    let desc = if primary.grammar.is_some() {
+        toml_str(&format!(
+            "Generated by Kayo ToolingLayer from `grammar {}`",
+            primary.display_name
+        ))
+    } else {
+        toml_str(&format!(
+            "Generated by Kayo ToolingLayer LSP bundle for `{}`",
+            primary.display_name
+        ))
+    };
     let mut out = String::new();
     let _ = writeln!(out, "id = {id}");
     let _ = writeln!(out, "name = {name}");
@@ -1782,8 +1989,8 @@ fn emit_zed_extension_toml(
     let _ = writeln!(out, "description = {desc}");
     for target in targets {
         let server_key = toml_key_segment(&format!("kayo-{}", target.slug));
-        let server_name = toml_str(&format!("{} Language Server", target.grammar.name));
-        let langs = toml_str_array(std::slice::from_ref(&target.grammar.name));
+        let server_name = toml_str(&format!("{} Language Server", target.display_name));
+        let langs = toml_str_array(std::slice::from_ref(&target.display_name));
         let _ = writeln!(out);
         let _ = writeln!(out, "[language_servers.{server_key}]");
         let _ = writeln!(out, "name = {server_name}");
@@ -1792,33 +1999,33 @@ fn emit_zed_extension_toml(
     out
 }
 
-fn emit_zed_language_config_toml(target: &IdeGrammarTarget<'_>) -> String {
-    let name = toml_str(&target.grammar.name);
-    let grammar = toml_str(&target.lang_id);
+fn emit_zed_language_config_toml(target: &IdeBundleTarget<'_>) -> String {
+    let name = toml_str(&target.display_name);
     let suffixes = toml_str_array(&target.bare_exts);
-    let (line_cmt, block_cmt) = derive_vscode_comments(target.grammar);
     let mut out = String::new();
     let _ = writeln!(out, "name = {name}");
-    let _ = writeln!(out, "grammar = {grammar}");
     let _ = writeln!(out, "path_suffixes = {suffixes}");
-    if let Some(lc) = line_cmt {
-        let _ = writeln!(
-            out,
-            "line_comments = {}",
-            toml_str_array(&[format!("{lc} ")])
-        );
-    }
-    if let Some([open, close]) = block_cmt {
-        let _ = writeln!(
-            out,
-            "block_comment = {}",
-            toml_str_array(&[open.to_owned(), close.to_owned()])
-        );
+    if let Some(grammar) = target.grammar {
+        let (line_cmt, block_cmt) = derive_vscode_comments(grammar);
+        if let Some(lc) = line_cmt {
+            let _ = writeln!(
+                out,
+                "line_comments = {}",
+                toml_str_array(&[format!("{lc} ")])
+            );
+        }
+        if let Some([open, close]) = block_cmt {
+            let _ = writeln!(
+                out,
+                "block_comment = {}",
+                toml_str_array(&[open.to_owned(), close.to_owned()])
+            );
+        }
     }
     out
 }
 
-fn emit_zed_lib_rs(targets: &[IdeGrammarTarget<'_>]) -> String {
+fn emit_zed_lib_rs(targets: &[IdeBundleTarget<'_>]) -> String {
     let mut arms = String::new();
     for target in targets {
         let server_id = format!("kayo-{}", target.slug);
@@ -1864,7 +2071,7 @@ zed::register_extension!(KayoExtension);
     )
 }
 
-fn emit_zed_cargo_toml(primary: &IdeGrammarTarget<'_>) -> String {
+fn emit_zed_cargo_toml(primary: &IdeBundleTarget<'_>) -> String {
     let pkg_name = toml_str(&format!("kayo-{}-zed", primary.slug));
     format!(
         r#"[package]
@@ -1882,7 +2089,7 @@ zed_extension_api = "0.7"
     )
 }
 
-fn emit_helix_languages_toml(targets: &[IdeGrammarTarget<'_>]) -> String {
+fn emit_helix_languages_toml(targets: &[IdeBundleTarget<'_>]) -> String {
     let mut out = String::new();
     for (idx, target) in targets.iter().enumerate() {
         if idx > 0 {
@@ -1894,11 +2101,11 @@ fn emit_helix_languages_toml(targets: &[IdeGrammarTarget<'_>]) -> String {
         let lang_name = toml_str(&target.slug);
         let scope = toml_str(&format!(
             "source.{}",
-            target.grammar.name.to_ascii_lowercase()
+            target.display_name.to_ascii_lowercase()
         ));
         let file_types = toml_str_array(&target.bare_exts);
         let servers = toml_str_array(std::slice::from_ref(&server_id));
-        let (line_cmt, _) = derive_vscode_comments(target.grammar);
+        let line_cmt = target.grammar.and_then(|g| derive_vscode_comments(g).0);
 
         let _ = writeln!(out, "[language-server.{server_key}]");
         let _ = writeln!(out, "command = \"kayo\"");
@@ -1989,14 +2196,19 @@ fn emit_vscode_language_config(g: &CoreGrammar) -> Result<String, LangError> {
     })
 }
 
-/// Editor filetype slug of a grammar (`TinyQuery` → `tiny-query`).
-fn editor_slug(g: &CoreGrammar) -> String {
-    let slug = to_wit_kebab(&g.name);
+/// Editor filetype slug of a grammar or package name (`TinyQuery` → `tiny-query`).
+fn slug_for_name(name: &str) -> String {
+    let slug = to_wit_kebab(name);
     if slug.is_empty() {
-        g.name.to_ascii_lowercase()
+        name.to_ascii_lowercase()
     } else {
         slug
     }
+}
+
+/// Editor filetype slug of a grammar (`TinyQuery` → `tiny-query`).
+fn editor_slug(g: &CoreGrammar) -> String {
+    slug_for_name(&g.name)
 }
 
 /// Tree-sitter language id for an editor filetype slug.
@@ -2048,6 +2260,40 @@ fn lua_str(s: &str) -> String {
 fn emit_nvim_plugin_lua(filetype: &str, lang_id: &str, ext: &str) -> String {
     let bare = ext.trim_start_matches('.').to_owned();
     emit_nvim_plugin_lua_with_lsp(filetype, lang_id, &[bare], None)
+}
+
+fn emit_nvim_lsp_only_plugin_lua(
+    filetype: &str,
+    bare_exts: &[String],
+    lsp_args: &[String],
+) -> String {
+    let ft = lua_str(filetype);
+    let mut ext_entries = String::new();
+    for ext in bare_exts {
+        let bare_ext = lua_str(ext);
+        let _ = writeln!(ext_entries, "\t\t[{bare_ext}] = {ft},");
+    }
+    let lsp_name = lua_str(&format!("kayo-{filetype}"));
+    let cmd = std::iter::once(lua_str("kayo"))
+        .chain(lsp_args.iter().map(|a| lua_str(a)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r"local filetype = {ft}
+vim.filetype.add({{
+	extension = {{
+{ext_entries}	}},
+}})
+if vim.lsp and vim.lsp.config and vim.lsp.enable then
+	local lsp_name = {lsp_name}
+	vim.lsp.config(lsp_name, {{
+		cmd = {{ {cmd} }},
+		filetypes = {{ filetype }},
+	}})
+	vim.lsp.enable(lsp_name)
+end
+"
+    )
 }
 
 fn emit_nvim_plugin_lua_with_lsp(
@@ -2311,7 +2557,10 @@ mod lua_tests {
         let zed_lang: toml::Value = toml::from_str(file("zed/languages/tiny-query/config.toml"))
             .expect("valid zed language config.toml");
         assert_eq!(zed_lang["name"].as_str(), Some("TinyQuery"));
-        assert_eq!(zed_lang["grammar"].as_str(), Some("tiny_query"));
+        assert!(
+            zed_lang.get("grammar").is_none(),
+            "zed config must not reference unregistered tree-sitter grammar: {zed_lang}"
+        );
         let zed_suffixes: Vec<&str> = zed_lang["path_suffixes"]
             .as_array()
             .expect("path_suffixes")
@@ -2413,6 +2662,7 @@ mod lua_tests {
             spec_arg: Some("/specs/tiny/kayo.toml".to_owned()),
             grammar_name: None,
             extensions: vec!["tql".to_owned(), ".tq".to_owned()],
+            package_name: None,
         };
         let bundle =
             emit_editor_bundles_with_ide(&core, None, Some(&ide_cfg)).expect("ide bundles");
@@ -2437,14 +2687,20 @@ mod lua_tests {
             pkg["contributes"]["languages"][0]["extensions"],
             serde_json::json!([".tql", ".tq"])
         );
+        assert!(pkg["contributes"]["configuration"]["properties"]["kayo.specPath"].is_object());
 
         let ext_js = file("vscode/tiny-query/extension.js");
         assert!(ext_js.contains("vscode-languageclient/node"), "{ext_js}");
-        assert!(ext_js.contains(r#"command: "kayo""#), "{ext_js}");
+        assert!(!ext_js.contains("TransportKind"), "{ext_js}");
+        assert!(!ext_js.contains("transport:"), "{ext_js}");
         assert!(
-            ext_js.contains(r#"args: ["lsp","--stdio","--spec","/specs/tiny/kayo.toml"]"#),
+            ext_js.contains(r#"vscode.workspace.getConfiguration("kayo").get("specPath")"#),
             "{ext_js}"
         );
+        assert!(ext_js.contains(r#""/specs/tiny/kayo.toml""#), "{ext_js}");
+        assert!(ext_js.contains(r#"command: "kayo""#), "{ext_js}");
+        assert!(ext_js.contains(r#"["lsp", "--stdio"]"#), "{ext_js}");
+        assert!(ext_js.contains(r#"args.push("--spec", specPath);"#), "{ext_js}");
         assert!(ext_js.contains(r#"language: "tiny-query""#), "{ext_js}");
 
         let lua = file("nvim/tiny-query/plugin/tiny-query.lua");
@@ -2486,6 +2742,7 @@ mod lua_tests {
             spec_arg: Some("multi.kayo".to_owned()),
             grammar_name: Some("BetaLang".to_owned()),
             extensions: vec!["beta".to_owned()],
+            package_name: None,
         };
         let bundle =
             emit_editor_bundles_with_ide(&core, None, Some(&selected_cfg)).expect("selected");
@@ -2502,9 +2759,16 @@ mod lua_tests {
                 .contents
                 .as_str()
         };
+        let beta_ext_js = file("vscode/beta-lang/extension.js");
+        assert!(!beta_ext_js.contains("TransportKind"), "{beta_ext_js}");
         assert!(
-            file("vscode/beta-lang/extension.js")
-                .contains(r#"args: ["lsp","--stdio","--spec","multi.kayo","--grammar","BetaLang"]"#)
+            beta_ext_js.contains(r#"vscode.workspace.getConfiguration("kayo").get("specPath")"#),
+            "{beta_ext_js}"
+        );
+        assert!(beta_ext_js.contains(r#""multi.kayo""#), "{beta_ext_js}");
+        assert!(
+            beta_ext_js.contains(r#"args.push("--spec", specPath, "--grammar", "BetaLang");"#),
+            "{beta_ext_js}"
         );
         let lua = file("nvim/beta-lang/plugin/beta-lang.lua");
         assert!(
@@ -2532,6 +2796,7 @@ mod lua_tests {
             spec_arg: Some("multi.kayo".to_owned()),
             grammar_name: None,
             extensions: Vec::new(),
+            package_name: None,
         };
         let all_bundle = emit_editor_bundles_with_ide(&core, None, Some(&all_cfg)).expect("all");
         let all_helix: toml::Value = toml::from_str(
@@ -2554,8 +2819,183 @@ mod lua_tests {
             spec_arg: Some("multi.kayo".to_owned()),
             grammar_name: Some("MissingLang".to_owned()),
             extensions: Vec::new(),
+            package_name: None,
         };
         assert!(emit_editor_bundles_with_ide(&core, None, Some(&bad_cfg)).is_err());
+    }
+
+    #[test]
+    fn ide_editor_bundles_emit_lsp_only_for_grammarless_archetype_3_specs() {
+        let fixture_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kayo-lang-eval/tests/fixtures/ide/toy_isa");
+        let out_dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::lang::emit_editor_bundles_for_path(&fixture_dir, out_dir.path(), None)
+            .expect("emit LSP-only bundles for grammarless toy_isa");
+        assert_eq!(paths.len(), 8, "paths: {paths:?}");
+        for expected in [
+            "vscode/toy-isa/package.json",
+            "vscode/toy-isa/extension.js",
+            "nvim/toy-isa/plugin/toy-isa.lua",
+            "zed/extension.toml",
+            "zed/languages/toy-isa/config.toml",
+            "zed/src/lib.rs",
+            "zed/Cargo.toml",
+            "helix/languages.toml",
+        ] {
+            assert!(paths.iter().any(|p| p == expected), "missing {expected}");
+            assert!(out_dir.path().join(expected).is_file(), "missing on disk: {expected}");
+        }
+
+        let pkg: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(out_dir.path().join("vscode/toy-isa/package.json"))
+                .expect("package.json"),
+        )
+        .expect("valid package.json");
+        assert_eq!(pkg["contributes"]["languages"][0]["id"], "toy-isa");
+        assert_eq!(
+            pkg["contributes"]["languages"][0]["extensions"],
+            serde_json::json!([".isa"])
+        );
+        assert!(pkg["contributes"].get("grammars").is_none());
+
+        let ext_js = std::fs::read_to_string(out_dir.path().join("vscode/toy-isa/extension.js"))
+            .expect("extension.js");
+        assert!(!ext_js.contains("TransportKind"), "{ext_js}");
+        assert!(
+            ext_js.contains(r#"vscode.workspace.getConfiguration("kayo").get("specPath")"#),
+            "{ext_js}"
+        );
+
+        let lua =
+            std::fs::read_to_string(out_dir.path().join("nvim/toy-isa/plugin/toy-isa.lua"))
+                .expect("nvim lua");
+        assert!(lua.contains(r#"["isa"] = "toy-isa""#), "{lua}");
+        assert!(lua.contains("vim.lsp.config"), "{lua}");
+        assert!(!lua.contains("treesitter"), "{lua}");
+        assert_lua_structurally_sound(&lua);
+
+        let zed_cfg: toml::Value = toml::from_str(
+            &std::fs::read_to_string(out_dir.path().join("zed/languages/toy-isa/config.toml"))
+                .expect("zed config"),
+        )
+        .expect("valid zed config");
+        assert_eq!(zed_cfg["name"].as_str(), Some("toy-isa"));
+        assert!(zed_cfg.get("grammar").is_none());
+
+        let helix: toml::Value = toml::from_str(
+            &std::fs::read_to_string(out_dir.path().join("helix/languages.toml"))
+                .expect("helix languages.toml"),
+        )
+        .expect("valid helix languages.toml");
+        assert!(helix["language-server"]["kayo-toy-isa"].is_table());
+
+        let empty_core = crate::lang::elaborate_spec("fn id(x: Int) -> Int { x }").expect("core");
+        assert!(emit_editor_bundles(&empty_core, Some(".foo")).is_err());
+        let no_ext_cfg = IdeBundleConfig {
+            spec_arg: Some("spec.kayo".to_owned()),
+            grammar_name: None,
+            extensions: Vec::new(),
+            package_name: Some("empty".to_owned()),
+        };
+        assert!(emit_editor_bundles_with_ide(&empty_core, None, Some(&no_ext_cfg)).is_err());
+    }
+
+    #[test]
+    fn select_bundle_grammars_matches_canonical_source_and_module_qualified_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("syntax.kayo"),
+            r#"
+            pub tokens Lex {
+                #[skip] Ws = "[ \t\r\n]+",
+                Num : Int = "[0-9]+",
+            }
+            pub enum Ast { N(Int) }
+            pub grammar SubLang : Lex <-> Ast {
+                Num(n) <-> Ast::N(n);
+            }
+            "#,
+        )
+        .expect("write syntax.kayo");
+        std::fs::write(
+            dir.path().join("main.kayo"),
+            r#"
+            import syntax::{};
+            tokens MainLex {
+                #[skip] Ws = "[ \t\r\n]+",
+                Num : Int = "[0-9]+",
+            }
+            enum MainAst { N(Int) }
+            grammar SubLang : MainLex <-> MainAst {
+                Num(n) <-> MainAst::N(n);
+            }
+            "#,
+        )
+        .expect("write main.kayo");
+        let (_, core) = crate::lang::load_and_elaborate_with_overrides(
+            &dir.path().join("main.kayo"),
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("elaborate multi-file spec");
+        assert_eq!(core.grammars.len(), 2);
+        let syntax_canonical = core
+            .grammars
+            .iter()
+            .find(|g| g.name != "SubLang")
+            .expect("colliding imported grammar should be canonicalized")
+            .name
+            .clone();
+
+        for (selector, expected_name) in [
+            (syntax_canonical.as_str(), syntax_canonical.as_str()),
+            ("syntax::SubLang", syntax_canonical.as_str()),
+            ("SubLang", "SubLang"),
+        ] {
+            let cfg = IdeBundleConfig {
+                spec_arg: Some("main.kayo".to_owned()),
+                grammar_name: Some(selector.to_owned()),
+                extensions: vec!["sub".to_owned()],
+                package_name: None,
+            };
+            let bundle = emit_editor_bundles_with_ide(&core, None, Some(&cfg))
+                .unwrap_or_else(|e| panic!("selector `{selector}` failed: {e}"));
+            assert_eq!(bundle.files.len(), 12, "selector `{selector}`");
+            let zed_lib = &bundle
+                .files
+                .iter()
+                .find(|f| f.path == "zed/src/lib.rs")
+                .expect("zed/src/lib.rs")
+                .contents;
+            assert!(
+                zed_lib.contains(&format!("{expected_name:?}.to_owned()")),
+                "selector `{selector}` expected `{expected_name}` in {zed_lib}"
+            );
+        }
+
+        let mangled_core = crate::lang::elaborate_spec(
+            r#"
+            tokens Lex {
+                #[skip] Ws = "[ \t\r\n]+",
+                Num : Int = "[0-9]+",
+            }
+            enum Ast { N(Int) }
+            grammar mod_a__MangledLang : Lex <-> Ast {
+                Num(n) <-> Ast::N(n);
+            }
+            "#,
+        )
+        .expect("elaborate mangled grammar");
+        for selector in ["mod_a__MangledLang", "mod_a::MangledLang", "MangledLang"] {
+            let cfg = IdeBundleConfig {
+                spec_arg: Some("mangled.kayo".to_owned()),
+                grammar_name: Some(selector.to_owned()),
+                extensions: vec!["ml".to_owned()],
+                package_name: None,
+            };
+            let bundle = emit_editor_bundles_with_ide(&mangled_core, None, Some(&cfg))
+                .unwrap_or_else(|e| panic!("selector `{selector}` failed: {e}"));
+            assert_eq!(bundle.files.len(), 12, "selector `{selector}`");
+        }
     }
 
     #[test]

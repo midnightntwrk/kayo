@@ -179,11 +179,13 @@ pub fn emit_wit_for_path(input: &Path) -> Result<Option<String>, LangError> {
 
 /// Generate generic editor extension bundles (VS Code + Neovim Tree-sitter, plus thin LSP 3.17
 /// launcher glue for VS Code, Neovim 0.11+, Zed, and Helix when `[ide]` is configured in
-/// `kayo.toml`) for every `grammar` declared in `input`, writing them under `out_dir`.
+/// `kayo.toml`, including LSP-only bundles for grammarless specs with `[ide] extensions`) for
+/// `input`, writing them under `out_dir`.
 ///
 /// # Errors
 ///
-/// Returns [`LangError`] on I/O, parse, validation, missing grammars, or filesystem failure.
+/// Returns [`LangError`] on I/O, parse, validation, missing grammars/extensions, or filesystem
+/// failure.
 pub fn emit_editor_bundles_for_path(
     input: &Path,
     out_dir: &Path,
@@ -204,6 +206,7 @@ pub fn emit_editor_bundles_for_path(
                 spec_arg: Some(spec_path.display().to_string()),
                 grammar_name: ide.grammar.clone(),
                 extensions: ide.extensions.clone(),
+                package_name: (!proj.manifest.name.is_empty()).then(|| proj.manifest.name.clone()),
             }
         });
         let bundle = backend::tooling::emit_editor_bundles_with_ide(
