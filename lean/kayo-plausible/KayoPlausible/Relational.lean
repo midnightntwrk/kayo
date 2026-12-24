@@ -79,7 +79,8 @@ def onStep (law : State → State → Option Bool) (render : State → State →
   g.onPaths (fun (s, n) => edge step s n) law render
 
 def invariant (inv : State → Bool) (render : State → State → String) : Property :=
-  g.onStep (fun s t => if inv s then some (inv t) else none) render
+  g.onPaths (fun (s, n) => if inv s then edge step s n else some (s, s))
+    (fun s t => some (inv s && inv t)) render
 
 end StepGen
 end KayoPlausible

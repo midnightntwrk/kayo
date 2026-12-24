@@ -106,6 +106,15 @@ private def countdown : Nat → Option Nat
   let g : StepGen Nat countdown := ⟨pure none, shrink⟩
   check {maxDiscards := 4} (g.onReachable (fun _ _ => true) (fun _ _ => "")) == .gaveUp 0 4
 #guard
+  let g : StepGen Nat some := ⟨pure (some 1), shrink⟩
+  check {} (g.invariant (· == 0) (fun a b => s!"{a}→{b}")) matches .falsified "1→1" _ _
+#guard
+  let g : StepGen Nat countdown := ⟨pure (some 0), shrink⟩
+  check {} (g.invariant (· != 0) (fun a b => s!"{a}→{b}")) matches .falsified "0→0" _ _
+#guard
+  let g : StepGen Nat countdown := ⟨pure (some 3), fun _ => []⟩
+  check {} (g.invariant (· != 1) (fun a b => s!"{a}→{b}")) matches .falsified "2→1" _ _
+#guard
   let g : StepGen Nat countdown := ⟨pure none, shrink⟩
   (g.paths.run 8 ⟨0⟩).1.isNone && (g.reachable.run 8 ⟨0⟩).1.isNone && (g.adjacent.run 8 ⟨0⟩).1.isNone
 
@@ -126,6 +135,74 @@ private meta def stutter : SimUpCheck Nat Nat Nat Bool where
   measure := id
 
 private meta def silent : ExecSem Nat Nat Bool := { step := fun n => some ([], n) }
+
+private meta structure Loose where
+  n : Nat
+
+private meta instance : BEq Loose := ⟨fun _ _ => true⟩
+
+private meta def loose (emit : Nat) : ExecSem Nat Loose Loose where
+  step n := if n = 0 then none else some ([⟨emit⟩], n - 1)
+  term n := if n = 0 then some ([⟨emit⟩], ⟨emit⟩, 0) else none
+
+private meta def looseCrash (emit : Nat) : ExecCrashModel Nat Nat Nat Loose :=
+  .atomic (fun _ => true) some fun d => some ([⟨emit⟩], d)
+
+private meta def looseSim : CrashSimCheck Nat Nat Nat Nat Nat Nat Loose where
+  impl := looseCrash 0
+  spec := looseCrash 1
+  rel := (· == ·)
+  relDisk := (· == ·)
+  relRec := (· == ·)
+
+/--
+error: failed to synthesize instance of type class
+  LawfulBEq Loose
+
+Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+-/
+#guard_msgs in
+#eval (loose 0).plus (fun _ => true) 8 1 [⟨1⟩]
+/--
+error: failed to synthesize instance of type class
+  LawfulBEq Loose
+
+Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+-/
+#guard_msgs in
+#eval ExecSem.sameEnd (loose 0) (fun _ _ _ => true) 8 (([⟨1⟩], ⟨1⟩, 0) : List Loose × Loose × Nat) 0
+/--
+error: failed to synthesize instance of type class
+  LawfulBEq Loose
+
+Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+-/
+#guard_msgs in
+#eval ({ impl := loose 0, spec := loose 1, rel := (· == ·) } : SimUpCheck Nat Nat Loose Loose).step 8 1 1
+/--
+error: failed to synthesize instance of type class
+  LawfulBEq Loose
+
+Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+-/
+#guard_msgs in
+#eval ({ impl := loose 0, spec := loose 1, rel := (· == ·) } : SimUpCheck Nat Nat Loose Loose).ends 8 0 0
+/--
+error: failed to synthesize instance of type class
+  LawfulBEq Loose
+
+Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+-/
+#guard_msgs in
+#eval ({ impl := loose 0, spec := loose 1, rel := (· == ·) } : SimDownCheck Nat Nat Loose Loose).ends 8 0 0
+/--
+error: failed to synthesize instance of type class
+  LawfulBEq Loose
+
+Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+-/
+#guard_msgs in
+#eval looseSim.recover 8 [] 0 0
 
 #guard (up 0).step 8 5 5 == some true
 #guard (up 3).step 8 3 3 == some false
@@ -203,9 +280,22 @@ private meta def verdicts : List Verdict := [.holds, .fails, .vacuous, .unknown]
 #guard (Witnessed.report (∀ x : Nat, (x > 5 → x > 0) ∧ (x ≤ 5 → x ≤ 10)) 100).getArgs.map (·.getAtomVal)
   == #["passed", "100"]
 #guard (Witnessed.report (∀ _ : Nat, NotFalsified none ∧ True) 100).getArgs.map (·.getAtomVal)
-  == #["gaveUp", "0", "1000"]
+  == #["gaveUp", "0", "1000", "0", "1000"]
 #guard (Witnessed.report (∀ x : Nat, (x < 0 → True) ∧ (x < 0 → True)) 100).getArgs.map (·.getAtomVal)
-  == #["gaveUp", "0", "1000"]
+  == #["gaveUp", "0", "1000", "1000", "0"]
+#guard (Witnessed.report (∀ x : Nat, x = x) 0).getArgs.map (·.getAtomVal)
+  == #["gaveUp", "0", "0", "0", "0"]
+#guard
+  let report := (Witnessed.report (∀ x : Nat, (x % 2 = 0 → NotFalsified none) ∧ (x % 2 = 0 → True)) 100)
+    |>.getArgs.map (·.getAtomVal)
+  report.size == 5 && report[2]! == "1000" && report[3]! != "0" && report[4]! != "0"
+    && report[3]!.toNat! + report[4]!.toNat! == 1000
+#guard (List.range 64).all fun n =>
+  let report := (Witnessed.report (∀ x : Nat, (x % 3 = 0 → NotFalsified none) ∧ (x % 2 = 0 → True))
+    (n % 8)).getArgs.map (·.getAtomVal)
+  report[0]! != "gaveUp"
+    || (report[3]?.bind (·.toNat?)).bind (fun v => (report[4]?.bind (·.toNat?)).map (v + ·))
+      == report[2]!.toNat?
 #guard (Witnessed.report (∀ x : Nat, (x > 5 → x > 0) ∧ (x ≤ 5 → x > 10)) 100).getArgs[0]!.getAtomVal
   == "falsified"
 #guard
