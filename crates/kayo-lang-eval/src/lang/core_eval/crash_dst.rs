@@ -102,7 +102,8 @@ pub enum CrashStatus {
     Passed,
     /// Recovery was not correct for some image.
     Failed,
-    /// No image was checked, or some evaluation ended without a verdict.
+    /// No image was checked, some evaluation ended without a verdict, or
+    /// [`CrashRefinementConfig::max_total_images`] left images out.
     Inconclusive,
 }
 
@@ -501,6 +502,8 @@ impl<'a> TapeRule<'a> {
 /// Where a value in a rule comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Origin {
+    /// No branch yet; the neutral element of [`Origin::join`].
+    Bottom,
     Other,
     /// Tape number `tape` after `mutations` mutating calls.
     Tape { tape: usize, mutations: usize },
@@ -515,21 +518,31 @@ impl Origin {
     /// The first tape in the value.
     fn tape(&self) -> Option<(usize, usize)> {
         match self {
-            Self::Other => None,
+            Self::Bottom | Self::Other => None,
             Self::Tape { tape, mutations } => Some((*tape, *mutations)),
             Self::Pair(a, b) => a.tape().or_else(|| b.tape()),
         }
     }
 
     /// The value of a branch: the origin with more mutations.
+    ///
+    /// A choice between a tape and any other value is at least one mutation.
     fn join(self, other: Self) -> Self {
         match (self, other) {
+            (Self::Bottom, known) | (known, Self::Bottom) => known,
+            (Self::Other, Self::Other) => Self::Other,
             (Self::Pair(a, b), Self::Pair(c, d)) => Self::pair(a.join(*c), b.join(*d)),
-            (a, b) => {
-                if b.tape().map(|t| t.1) > a.tape().map(|t| t.1) {
-                    b
-                } else {
-                    a
+            (Self::Pair(a, b), Self::Other) | (Self::Other, Self::Pair(a, b)) => {
+                Self::pair(a.join(Self::Other), b.join(Self::Other))
+            }
+            (Self::Tape { tape, mutations }, other) | (other, Self::Tape { tape, mutations }) => {
+                let (same, others) = match other {
+                    Self::Tape { tape: of, mutations } => (of == tape, mutations),
+                    other => (false, other.tape().map_or(0, |(_, n)| n)),
+                };
+                Self::Tape {
+                    tape,
+                    mutations: mutations.max(others).max(usize::from(!same)),
                 }
             }
         }
@@ -559,8 +572,8 @@ type Origins = HashMap<u32, Origin>;
 /// The count is the maximum over the branches of the rule.
 struct Mutations<'a> {
     program: &'a CoreProgram,
-    /// Whether a rule of a machine changes a tape or the state; `true` during its analysis.
-    known: RefCell<HashMap<(String, String), bool>>,
+    /// Result of [`Self::changes`]; `2` during the analysis, because a cycle may repeat a change.
+    known: RefCell<HashMap<(String, String), usize>>,
     /// Functions whose bodies are being followed.
     active: RefCell<Vec<String>>,
 }
@@ -576,23 +589,42 @@ impl<'a> Mutations<'a> {
 
     /// Whether `rule` changes a tape or the state of `machine`.
     fn mutates(&self, machine: &str, rule: &str) -> bool {
+        self.changes(machine, rule) > 0
+    }
+
+    /// Mutations that one call of `rule` performs on a tape of type `machine`.
+    ///
+    /// The changes of machine tapes add up.
+    /// All other changes of `machine` together are one mutation, and count only when `rule`
+    /// changes no machine tape.
+    fn changes(&self, machine: &str, rule: &str) -> usize {
         let key = (machine.to_owned(), rule.to_owned());
         if let Some(known) = self.known.borrow().get(&key) {
             return *known;
         }
-        self.known.borrow_mut().insert(key.clone(), true);
+        self.known.borrow_mut().insert(key.clone(), 2);
         let found = self.program.machines.iter().find(|m| m.name == machine);
         let found = found.and_then(|m| Some((m, m.rules.iter().find(|r| r.name == rule)?)));
-        let mutates = found.is_none_or(|(m, r)| {
-            changes_state(r) || self.tape_changes(m, r).iter().any(|(_, n)| *n > 0)
+        let changes = found.map_or(1, |(m, r)| {
+            let tapes = self.tape_changes(m, r);
+            let nested = tapes.iter().filter(|(name, _)| self.is_machine_tape(m, name));
+            let nested: usize = nested.map(|(_, n)| n).sum();
+            let any = changes_state(r) || tapes.iter().any(|(_, n)| *n > 0);
+            nested.max(usize::from(any))
         });
-        self.known.borrow_mut().insert(key, mutates);
-        mutates
+        self.known.borrow_mut().insert(key, changes);
+        changes
+    }
+
+    fn is_machine_tape(&self, machine: &CoreMachine, tape: &str) -> bool {
+        let tape = machine.tapes.iter().find(|t| t.name == tape);
+        tape.and_then(|t| instance_machine(&t.ty))
+            .is_some_and(|of| self.program.machines.iter().any(|m| m.name == of))
     }
 
     /// Changes of each tape that `rule` writes.
     ///
-    /// For a value of unknown origin, every mutating call of the tape's machine in `rule` counts.
+    /// For a value of unknown origin, the mutations of all calls of the tape's machine in `rule` add up.
     fn tape_changes(&self, machine: &CoreMachine, rule: &RuleDecl) -> Vec<(String, usize)> {
         let index = |name: &str| machine.tapes.iter().position(|t| t.name == name);
         let fresh = |tape: usize| Origin::Tape { tape, mutations: 0 };
@@ -630,7 +662,7 @@ impl<'a> Mutations<'a> {
         out
     }
 
-    /// Mutating calls of the tape machine `ty` anywhere in `rule`.
+    /// Mutations of all calls of the tape machine `ty` anywhere in `rule`.
     fn calls_on(&self, ty: &TypeExpr, rule: &RuleDecl) -> usize {
         fn go(e: &Expr, visit: &mut dyn FnMut(&Expr)) {
             visit(e);
@@ -645,9 +677,8 @@ impl<'a> Mutations<'a> {
                 if let Expr::Call { callee, .. } = e
                     && let Some((machine, name)) = callee.split_once("__call_")
                     && machine == of
-                    && self.mutates(machine, name)
                 {
-                    calls += 1;
+                    calls += self.changes(machine, name);
                 }
             });
         });
@@ -673,7 +704,7 @@ impl<'a> Mutations<'a> {
                 scrutinee, arms, ..
             } => {
                 let scrutinee = self.origin(scrutinee, env);
-                arms.iter().fold(Origin::Other, |out, (pat, body)| {
+                arms.iter().fold(Origin::Bottom, |out, (pat, body)| {
                     bind(pat, &scrutinee, env);
                     out.join(self.origin(body, env))
                 })
@@ -725,7 +756,7 @@ impl<'a> Mutations<'a> {
         if let Some((machine, rule)) = rule {
             let after = Origin::Tape {
                 tape,
-                mutations: mutations + usize::from(self.mutates(&machine.name, &rule.name)),
+                mutations: mutations + self.changes(&machine.name, &rule.name),
             };
             return match &rule.ret_ty {
                 None | Some(TypeExpr::Unit) => after,
@@ -999,7 +1030,7 @@ impl Tally {
 
     /// The verdict when no image fails.
     fn status(&self) -> CrashStatus {
-        if self.images == 0 || !self.undecided.is_empty() {
+        if self.images == 0 || self.exhausted || !self.undecided.is_empty() {
             CrashStatus::Inconclusive
         } else {
             CrashStatus::Passed
@@ -2585,7 +2616,7 @@ impl<'a> Engine<'a> {
             }
         }
         if !unrelated.is_empty() {
-            tally.skipped.insert(format!(
+            tally.undecided.insert(format!(
                 "{} initial state(s) without a related state of `{}`",
                 unrelated.len(),
                 self.spec.machine.name
@@ -2651,9 +2682,11 @@ impl<'a> Engine<'a> {
 /// Runs start from the initial states in the tests of `program`, and take the calls of the tests
 /// and generated calls of the rules in `observes`.
 /// The result is [`CrashStatus::Inconclusive`] when the refinement is unknown, has no `crash`
-/// clause, has no run to check, or has a check without a verdict.
+/// clause, has no run to check, exhausts [`CrashRefinementConfig::max_total_images`] without a
+/// failure, or has a check without a verdict.
 /// Such checks are a disagreement without a crash, an observed rule that cannot be compared, a
-/// `map` that is not executable, a crash point without a fault, and a rule that changes persistent
+/// `map` that is not executable, an initial state of a test without a related state of the
+/// specification, a crash point without a fault, and a rule that changes persistent
 /// tapes more than once.
 #[must_use]
 pub fn check_crash_refinement(
@@ -3197,6 +3230,8 @@ mod tests {
             ..CrashRefinementConfig::default()
         };
         let report = check_crash_refinement(&program, "FixedWalRefinesKv", &small);
+        assert_eq!(report.status, CrashStatus::Inconclusive);
+        assert!(report.failures.is_empty());
         assert_eq!((report.coverage, report.images_checked), (CrashCoverageMode::Sampled, 3));
         let absent = check_crash_refinement(&program, "Absent", &small);
         assert_eq!(absent.status, CrashStatus::Inconclusive);
@@ -3310,6 +3345,147 @@ mod tests {
         for rule in ["put", "del", "sync", "sync_all", "power_loss"] {
             assert!(mutations.mutates("KvDisk", rule), "{rule}");
         }
+    }
+
+    #[test]
+    fn a_conditional_write_is_a_mutation() {
+        for write in [
+            "if x == n { x } else { n }",
+            "if x != n { n } else { x }",
+            "match x == n { true => x, false => n }",
+            "match x == n { false => n, true => x }",
+            "List::fold([n], x, |acc, k| if acc == k { acc } else { k })",
+            "List::fold([n], x, |acc, k| k)",
+        ] {
+            let source = format!(
+                "abi Port {{ rule set(n: U8); rule get() -> U8; }}
+                 machine Two {{
+                     tapes {{ a: U8, b: U8, }}
+                     rule wa(n: U8) {{ a: x => {write}, }}
+                     rule wb(n: U8) {{ b: x => {write}, }}
+                     rule same() {{ a: x => if x == 0 {{ x }} else {{ x }}, b: y => match y {{ 0 => y, _ => y }}, }}
+                     rule read() -> U8 {{ a: x, b: y, }} where {{ if x == y {{ x }} else {{ 99 }} }}
+                     rule cut() {{ a: x => x, }}
+                 }}
+                 machine Spec : Port {{
+                     tapes {{ v: U8, }}
+                     rule set(n: U8) {{ v: _ => n, }}
+                     rule get() -> U8 {{ v: a, }} where {{ a }}
+                 }}
+                 machine Client : Port {{
+                     tapes {{ d: Two, }}
+                     rule set(n: U8) {{ d: d => d.wa(n).wb(n), }}
+                     rule get() -> U8 {{ d: d => d1, }} where {{ let (d1, r) = d.read(); r }}
+                 }}
+                 refinement R : Client => Spec {{ observes = {{ set, get }}; crash = {{ persist = d.cut; }}; }}
+                 test boot {{ Client::init({{ d: Two::init({{ a: 0, b: 0 }}) }}) }}"
+            );
+            let program = crate::lang::elaborate_spec(&source).unwrap_or_else(|e| panic!("{write}: {e}"));
+            let mutations = Mutations::new(&program);
+            assert!(mutations.mutates("Two", "wa") && mutations.mutates("Two", "wb"), "{write}");
+            assert!(!mutations.mutates("Two", "same") && !mutations.mutates("Two", "read"));
+            assert_inconclusive(
+                &check(&program, "R", 2),
+                "rule `Client::set` performs multiple mutations on persistent tape `d`",
+            );
+        }
+    }
+
+    #[test]
+    fn joined_origins_keep_the_potential_write() {
+        let tape = |tape, mutations| Origin::Tape { tape, mutations };
+        let pair = |a, b| Origin::pair(a, b);
+        for (a, b, joined) in [
+            (Origin::Bottom, tape(0, 0), tape(0, 0)),
+            (Origin::Bottom, Origin::Other, Origin::Other),
+            (tape(0, 0), tape(0, 2), tape(0, 2)),
+            (tape(0, 0), Origin::Other, tape(0, 1)),
+            (tape(0, 3), Origin::Other, tape(0, 3)),
+            (pair(tape(0, 0), Origin::Other), Origin::Other, pair(tape(0, 1), Origin::Other)),
+            (
+                pair(tape(0, 0), tape(1, 0)),
+                pair(Origin::Other, tape(1, 0)),
+                pair(tape(0, 1), tape(1, 0)),
+            ),
+            (tape(0, 0), pair(Origin::Other, Origin::Other), tape(0, 1)),
+        ] {
+            assert_eq!(a.clone().join(b.clone()), joined);
+            assert_eq!(b.join(a), joined);
+        }
+        assert_eq!(tape(0, 0).join(tape(1, 0)), tape(0, 1));
+    }
+
+    #[test]
+    fn mutations_of_a_nested_machine_add_up() {
+        let nested = format!(
+            "machine Kv {{
+                 tapes {{ disk: KvDisk, hits: U8, }}
+                 rule both(v: U8) {{ disk: d => d4, }} where {{
+                     let (d1, _) = d.put(\"a\", encode(v));
+                     let d2 = d1.sync_all();
+                     let (d3, _) = d2.put(\"b\", encode(v));
+                     let d4 = d3.sync_all();
+                 }}
+                 rule one(v: U8) {{ disk: d => d1, hits: h => U8::wrapping_add(h, 1), }} where {{ let (d1, _) = d.put(\"a\", encode(v)); }}
+                 rule hit() {{ hits: h => U8::wrapping_add(h, 1), }}
+                 rule read() -> U8 {{ disk: d => d2, }} where {{
+                     let (d1, a) = d.get(\"a\");
+                     let (d2, b) = d1.get(\"b\");
+                     join_halves(decode(a), decode(b))
+                 }}
+                 rule sync_all() {{ disk: d => d.sync_all(), }}
+                 rule crash_faults() -> List<KvFault> {{ disk: d => d1, }} where {{ let (d1, fs) = d.crash_faults(); fs }}
+                 rule power_loss(fault: KvFault) {{ disk: d => match d.power_loss(fault) {{ Option::Some(after) => after, Option::None => d }}, }}
+             }}
+             machine Outer : KvAbi {{
+                 tapes {{ kv: Kv, }}
+                 rule put(v: U8) {{ kv: k => k.both(v), }}
+                 rule get() -> U8 {{ kv: k => k1, }} where {{ let (k1, r) = k.read(); r }}
+             }}
+             refinement OuterRefinesKv : Outer => KvSpec {{ observes = {{ put, get }}; {} }}
+             test outer_boot {{
+                 Outer::init({{ kv: Kv::init({{ disk: KvDisk::init({{ durable: Map::empty(), pending: [], next_id: 0 }}), hits: 0 }}) }})
+             }}",
+            CLAUSE.replace("disk.", "kv.")
+        );
+        let import = |s: String| s.replace("import kv_disk::{KvDisk,", "import kv_disk::{KvDisk, KvFault,");
+        let program = storage(import, &nested);
+        let mutations = Mutations::new(&program);
+        let counts = ["both", "one", "hit", "read", "sync_all"].map(|rule| mutations.changes("Kv", rule));
+        assert_eq!(counts, [4, 1, 1, 0, 1]);
+        assert_eq!(mutations.changes("Outer", "put"), 4);
+        assert_eq!(mutations.changes("KvDisk", "sync_all"), 1);
+        assert_inconclusive(
+            &check(&program, "OuterRefinesKv", 2),
+            "rule `Outer::put` performs multiple mutations on persistent tape `kv`",
+        );
+    }
+
+    #[test]
+    fn a_tested_initial_state_without_a_related_state_is_inconclusive() {
+        let rules = SYNCED_PUT
+            .replace("decode(res) }", "if m == 1 { 99 } else { decode(res) } }")
+            .replace("rule get() -> U8: Ready -> Ready { ", "rule get() -> U8: Ready -> Ready { mode: m, ");
+        let source = |broken: &str| {
+            format!(
+                "machine Moded : KvAbi {{ tapes {{ disk: KvDisk, mode: U8, }} {rules} }}
+                 fn same(i: Trace<Moded>, s: Trace<KvSpec>) -> Bool {{ stored(i.last.tapes.disk.durable, \"data\") == s.last.tapes.val }}
+                 refinement ModedRefinesKv : Moded => KvSpec {{ observes = {{ put, get }}; map = same; {CLAUSE} }}
+                 test clean {{
+                     Moded::init({{ disk: KvDisk::init({{ durable: Map::empty(), pending: [], next_id: 0 }}), mode: 0 }})
+                 }}
+                 {broken}"
+            )
+        };
+        assert_passed(&check(&storage(|s| s, &source("")), "ModedRefinesKv", 1));
+        let broken = source(
+            "test broken {
+                 Moded::init({ disk: KvDisk::init({ durable: Map::insert(Map::empty(), \"data\", encode(7)), pending: [], next_id: 0 }), mode: 1 })
+             }",
+        );
+        let report = check(&storage(|s| s, &broken), "ModedRefinesKv", 1);
+        assert_inconclusive(&report, "1 initial state(s) without a related state of `KvSpec`");
+        assert!(report.images_checked > 0 && report.failures.is_empty());
     }
 
     #[test]
