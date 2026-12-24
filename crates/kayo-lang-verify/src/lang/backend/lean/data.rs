@@ -41,10 +41,10 @@ pub(super) fn constructors<'a>(item: &'a DataItem<'a>) -> Vec<(&'a str, Fields<'
     }
 }
 
-pub(super) fn params<'a>(item: &'a DataItem<'_>) -> &'a [String] {
+pub(super) fn params(item: &DataItem<'_>) -> Vec<String> {
     match item {
-        DataItem::Struct(s) => &s.type_params,
-        DataItem::Enum(e) => &e.type_params,
+        DataItem::Struct(s) => s.generic_param_names(),
+        DataItem::Enum(e) => e.generic_param_names(),
     }
 }
 
@@ -65,7 +65,7 @@ pub(super) fn emit_decls(out: &mut String, scc: &[&str], items: &BTreeMap<&str, 
     }
     for &name in scc {
         let ps = params(&items[name]);
-        let tps = lean_type_params(ps);
+        let tps = lean_type_params(&ps);
         match items[name] {
             DataItem::Struct(s) => {
                 let _ = writeln!(out, "structure {name}{tps} where");
@@ -76,7 +76,7 @@ pub(super) fn emit_decls(out: &mut String, scc: &[&str], items: &BTreeMap<&str, 
             DataItem::Enum(e) => {
                 let _ = writeln!(out, "inductive {name}{tps} where");
                 for v in &e.variants {
-                    emit_lean_variant(out, v, name, ps);
+                    emit_lean_variant(out, v, name, &ps);
                 }
             }
         }
@@ -99,7 +99,7 @@ pub(super) fn emit_traversal(
                 && e.variants.len() > 1
             {
                 let ps = params(&items[name]);
-                let app = lean_type_app(name, ps);
+                let app = lean_type_app(name, &ps);
                 let mut tps = String::new();
                 for p in ps {
                     let _ = write!(tps, " {{{p} : Type}}");
@@ -128,8 +128,8 @@ pub(super) fn emit_traversal(
     for &name in scc {
         let item = &items[name];
         let ps = params(item);
-        let app = lean_type_app(name, ps);
-        let binders = gen_ctx.binders(ps);
+        let app = lean_type_app(name, &ps);
+        let binders = gen_ctx.binders(&ps);
         if kind == TraversalKind::Cmp
             && !recursive
             && let DataItem::Enum(e) = item
@@ -153,7 +153,7 @@ pub(super) fn emit_traversal(
     let mut i = 0;
     while i < gen_ctx.nested.len() {
         let t = gen_ctx.nested[i].clone();
-        gen_ctx.container(out, i, &t, params(&items[scc[0]]));
+        gen_ctx.container(out, i, &t, &params(&items[scc[0]]));
         i += 1;
     }
     if recursive {
@@ -161,8 +161,8 @@ pub(super) fn emit_traversal(
     }
     for &name in scc {
         let ps = params(&items[name]);
-        let app = lean_type_app(name, ps);
-        let binders = gen_ctx.binders(ps);
+        let app = lean_type_app(name, &ps);
+        let binders = gen_ctx.binders(&ps);
         match kind {
             TraversalKind::Canon => {
                 let _ = writeln!(

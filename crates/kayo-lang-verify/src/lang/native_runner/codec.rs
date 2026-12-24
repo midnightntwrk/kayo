@@ -122,12 +122,12 @@ fn encode_node(value: &Val) -> Value {
 /// Data declaration named by a [`TypeExpr::Named`].
 enum Data<'a> {
     Struct {
-        params: &'a [String],
+        params: Vec<String>,
         fields: &'a [FieldDecl],
     },
     Variants {
         owner: &'a str,
-        params: &'a [String],
+        params: Vec<String>,
         variants: &'a [VariantDecl],
     },
     Tapes(&'a super::super::core_ir::CoreMachine),
@@ -137,14 +137,14 @@ enum Data<'a> {
 fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
     if let Some(s) = core.structs.iter().find(|s| s.name == name) {
         return Some(Data::Struct {
-            params: &s.type_params,
+            params: s.generic_param_names(),
             fields: &s.fields,
         });
     }
     if let Some(e) = core.enums.iter().find(|e| e.name == name) {
         return Some(Data::Variants {
             owner: &e.name,
-            params: &e.type_params,
+            params: e.generic_param_names(),
             variants: &e.variants,
         });
     }
@@ -157,7 +157,7 @@ fn data<'a>(core: &'a CoreProgram, name: &str) -> Option<Data<'a>> {
     if let Some(m) = machine("State").filter(|m| !m.states.is_empty()) {
         return Some(Data::Variants {
             owner: &m.name,
-            params: &[],
+            params: Vec::new(),
             variants: &m.states,
         });
     }
@@ -245,11 +245,11 @@ fn collect(
             }
             match data {
                 Data::Struct { params, fields } => {
-                    fields.iter().all(|f| collect(core, &f.ty, params, names))
+                    fields.iter().all(|f| collect(core, &f.ty, &params, names))
                 }
                 Data::Variants {
                     params, variants, ..
-                } => variant_types(variants).all(|t| collect(core, t, params, names)),
+                } => variant_types(variants).all(|t| collect(core, t, &params, names)),
                 Data::Tapes(m) => m.tapes.iter().all(|t| collect(core, &t.ty, &[], names)),
                 Data::Step(m) => {
                     let part = |suffix: &str| T::Named(format!("{}{suffix}", m.name), Vec::new());
@@ -284,7 +284,7 @@ fn emit_struct_body<'a>(out: &mut String, name: &str, names: impl Iterator<Item 
 
 fn emit_decoder(out: &mut String, name: &str, data: &Data<'_>) {
     let params = match data {
-        Data::Struct { params, .. } | Data::Variants { params, .. } => *params,
+        Data::Struct { params, .. } | Data::Variants { params, .. } => params.as_slice(),
         Data::Tapes(_) | Data::Step(_) => &[],
     };
     let rust_name = name
@@ -418,7 +418,7 @@ pub(super) fn literal(core: &CoreProgram, expr: &Expr, ty: &TypeExpr) -> Option<
             else {
                 return None;
             };
-            let values = literal_fields(core, fields, decls, params, args)?;
+            let values = literal_fields(core, fields, decls, &params, args)?;
             Some(Val::Struct(name.clone(), values))
         }
         (
@@ -435,7 +435,7 @@ pub(super) fn literal(core: &CoreProgram, expr: &Expr, ty: &TypeExpr) -> Option<
             let VariantKind::Struct(decls) = kind else {
                 return None;
             };
-            let values = literal_fields(core, fields, decls, params, args)?;
+            let values = literal_fields(core, fields, decls, &params, args)?;
             Some(Val::CtorStruct(enum_name.clone(), variant.clone(), values))
         }
         (
@@ -470,7 +470,7 @@ pub(super) fn literal(core: &CoreProgram, expr: &Expr, ty: &TypeExpr) -> Option<
 fn literal_tuple(
     core: &CoreProgram,
     args: &[Expr],
-    (params, kind): (&[String], &VariantKind),
+    (params, kind): (Vec<String>, &VariantKind),
     ty_args: &[TypeExpr],
 ) -> Option<Vec<Val>> {
     let types: &[TypeExpr] = match kind {
@@ -483,7 +483,7 @@ fn literal_tuple(
     }
     args.iter()
         .zip(types)
-        .map(|(e, t)| literal(core, e, &member(t, params, ty_args)?))
+        .map(|(e, t)| literal(core, e, &member(t, &params, ty_args)?))
         .collect()
 }
 
@@ -548,7 +548,7 @@ fn variant_kind<'a>(
     core: &'a CoreProgram,
     type_name: &str,
     variant: &str,
-) -> Option<(&'a [String], &'a VariantKind)> {
+) -> Option<(Vec<String>, &'a VariantKind)> {
     let Data::Variants {
         params, variants, ..
     } = data(core, type_name)?

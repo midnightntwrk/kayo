@@ -288,7 +288,7 @@ fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -
 
 fn binders(item: &DataItem<'_>) -> String {
     let params = data::params(item);
-    let mut binders = lean_fn_type_params(params);
+    let mut binders = lean_fn_type_params(&params);
     for p in params {
         let _ = write!(binders, " [Arbitrary {p}] [Shrinkable {p}]");
     }
@@ -329,7 +329,7 @@ fn generator(name: &str, item: &DataItem<'_>, available: &BTreeSet<&str>) -> Opt
         .filter_map(|(ctor, fields)| {
             let args = fields
                 .iter()
-                .map(|(_, t)| draw(t, available, data::params(item)))
+                .map(|(_, t)| draw(t, available, &data::params(item)))
                 .collect::<Option<Vec<_>>>()?
                 .join(" ");
             Some(format!("(do return {name}.{ctor} {args})"))
@@ -343,7 +343,7 @@ fn generator(name: &str, item: &DataItem<'_>, available: &BTreeSet<&str>) -> Opt
 
 fn shrinker(name: &str, item: &DataItem<'_>, generated: &BTreeSet<&str>) -> String {
     let params = data::params(item);
-    let ty = lean_type_app(name, params);
+    let ty = lean_type_app(name, &params);
     let mut shrink = format!(
         "instance{} : Shrinkable {ty} where\n  shrink\n",
         binders(item)
@@ -423,7 +423,7 @@ fn generators(core: &CoreProgram, mut needed: BTreeSet<String>) -> String {
                 let Some(draw) = generator(name, item, &available) else {
                     continue;
                 };
-                let ty = lean_type_app(name, data::params(item));
+                let ty = lean_type_app(name, &data::params(item));
                 let params = binders(item);
                 if level == depth {
                     let _ = writeln!(out, "instance{params} : Arbitrary {ty} := ⟨{draw}⟩");

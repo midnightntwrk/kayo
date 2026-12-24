@@ -476,9 +476,9 @@ fn needs_rewrite(
     let captured = |p: &GenericParam| foreign_types.contains(p.name());
     scope.iter().any(|((_, from), to)| from != to)
         || items.iter().any(|item| match item {
-            TopItem::Struct(s) => s.type_params.iter().any(|p| foreign_types.contains(p)),
-            TopItem::Enum(e) => e.type_params.iter().any(|p| foreign_types.contains(p)),
-            TopItem::Fn(f) => f.type_params.iter().any(|p| foreign_types.contains(p)),
+            TopItem::Struct(s) => s.generic_params.iter().any(captured),
+            TopItem::Enum(e) => e.generic_params.iter().any(captured),
+            TopItem::Fn(f) => f.generic_params.iter().any(captured),
             TopItem::Machine(m) => m.generic_params.iter().any(captured),
             TopItem::Refinement(r) => r.generic_params.iter().any(captured),
             TopItem::Effect(h) | TopItem::Abi(h) => {
@@ -580,6 +580,12 @@ impl Renamer<'_> {
         }
     }
 
+    fn type_args(&self, args: &mut [TypeExpr]) {
+        for t in args {
+            self.ty(t);
+        }
+    }
+
     /// Binds a generic parameter. One that shares its spelling with a type of another module is
     /// alpha-renamed, so no declaration outside this module can capture it.
     fn type_param(&mut self, name: &mut String) {
@@ -668,17 +674,17 @@ impl Renamer<'_> {
             }
             TopItem::Struct(s) => {
                 s.name = rename(&s.name);
-                s.type_params.iter_mut().for_each(|p| cx.type_param(p));
+                cx.generics(&mut s.generic_params);
                 s.fields.iter_mut().for_each(|f| cx.ty(&mut f.ty));
             }
             TopItem::Enum(e) => {
                 e.name = rename(&e.name);
-                e.type_params.iter_mut().for_each(|p| cx.type_param(p));
+                cx.generics(&mut e.generic_params);
                 cx.variants(&mut e.variants);
             }
             TopItem::Fn(f) => {
                 f.name = rename(&f.name);
-                f.type_params.iter_mut().for_each(|p| cx.type_param(p));
+                cx.generics(&mut f.generic_params);
                 cx.params(&mut f.params);
                 cx.ty(&mut f.ret_ty);
                 for e in f.requires.iter_mut().chain(&mut f.decreases) {
@@ -792,10 +798,12 @@ impl Renamer<'_> {
                 s1,
                 s2,
                 machine,
+                explicit_type_args,
                 body,
                 ..
             } => {
                 self.name(machine, &[Ns::Machine]);
+                self.type_args(explicit_type_args);
                 self.locals.extend([s1.clone(), s2.clone()]);
                 self.expr(body);
             }
@@ -804,10 +812,12 @@ impl Renamer<'_> {
                 mid,
                 last,
                 machine,
+                explicit_type_args,
                 body,
                 ..
             } => {
                 self.name(machine, &[Ns::Machine]);
+                self.type_args(explicit_type_args);
                 self.locals.extend([first.clone(), last.clone()]);
                 self.locals.extend(mid.iter().cloned());
                 self.expr(body);
@@ -1170,7 +1180,9 @@ impl Renamer<'_> {
     /// A bare effect operation in an `effect` law is spelled out when another module declares a
     /// callable of the same name, so that declaration cannot capture it.
     fn effect_call(&self, e: &mut Expr) {
-        if let Expr::Call { callee, args, span } = e
+        if let Expr::Call {
+            callee, args, span, ..
+        } = e
             && let Some((effect, ops)) = &self.effect
             && ops.contains(callee.as_str())
             && self.foreign_callables.contains(callee.as_str())
@@ -1181,6 +1193,7 @@ impl Renamer<'_> {
             *e = Expr::QualCall {
                 ns: effect.clone(),
                 op: std::mem::take(callee),
+                explicit_type_args: Vec::new(),
                 args: Some(std::mem::take(args)),
                 span: *span,
             };
@@ -1231,11 +1244,13 @@ impl Renamer<'_> {
             | Expr::Unary { expr: x, .. } => self.expr(x),
             Expr::MachineInit {
                 machine,
+                explicit_type_args,
                 fields,
                 hook_binds,
                 ..
             } => {
                 self.name(machine, &[Ns::Machine]);
+                self.type_args(explicit_type_args);
                 for (_, e) in fields.iter_mut() {
                     self.expr(e);
                 }
@@ -1243,12 +1258,14 @@ impl Renamer<'_> {
             }
             Expr::MachineRun {
                 machine,
+                explicit_type_args,
                 fields,
                 handle_arms,
                 hook_binds,
                 ..
             } => {
                 self.name(machine, &[Ns::Machine]);
+                self.type_args(explicit_type_args);
                 for (_, e) in fields.iter_mut() {
                     self.expr(e);
                 }
@@ -1271,8 +1288,14 @@ impl Renamer<'_> {
                 self.expr(init);
                 self.with_locals([acc_var, elem_var]).expr(body);
             }
-            Expr::QualCall { ns, args, .. } => {
+            Expr::QualCall {
+                ns,
+                explicit_type_args,
+                args,
+                ..
+            } => {
                 self.name(ns, &[Ns::Type, Ns::Machine, Ns::Effect]);
+                self.type_args(explicit_type_args);
                 for es in args.iter_mut() {
                     self.all(es);
                 }
@@ -1286,9 +1309,14 @@ impl Renamer<'_> {
                 }
             }
             Expr::StructLit {
-                name, base, fields, ..
+                name,
+                explicit_type_args,
+                base,
+                fields,
+                ..
             } => {
                 self.name(name, &[Ns::Type]);
+                self.type_args(explicit_type_args);
                 for b in base.iter_mut() {
                     self.expr(b);
                 }
@@ -1296,8 +1324,14 @@ impl Renamer<'_> {
                     self.expr(e);
                 }
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee,
+                explicit_type_args,
+                args,
+                ..
+            } => {
                 self.name(callee, CALL_SPACES);
+                self.type_args(explicit_type_args);
                 self.all(args);
             }
             Expr::MethodCall { base, args, .. } => {

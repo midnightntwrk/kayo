@@ -119,7 +119,7 @@ fn encode_enum(
 ) -> Option<String> {
     let decl = core.enums.iter().find(|e| e.name == enum_name)?;
     let variant = decl.variants.iter().find(|v| v.name == variant)?;
-    encode_variant(core, enum_name, variant, payload, &decl.type_params, args)
+    encode_variant(core, enum_name, variant, payload, &decl.generic_param_names(), args)
 }
 
 fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<String> {
@@ -188,7 +188,7 @@ fn encode_val_lean(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> Option<Strin
         }
         (Val::Struct(name, fields), TypeExpr::Named(n, args)) if name == n => {
             let decl = core.structs.iter().find(|s| s.name == *name)?;
-            let parts = encode_fields(core, &decl.fields, fields, &decl.type_params, args)?;
+            let parts = encode_fields(core, &decl.fields, fields, &decl.generic_param_names(), args)?;
             let assigns: Vec<String> = decl
                 .fields
                 .iter()

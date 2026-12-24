@@ -3,7 +3,8 @@
 
 use super::Parser;
 use crate::lang::ast::{
-    AttrItem, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FnDecl, HookBind, HookDecl, HookFnSig,
+    AttrItem, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FnDecl, GenericParam, HookBind, HookDecl,
+    HookFnSig,
     IfaceKind, LawBody, LawDecl,
     Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, QueryDecl, RuleDecl,
     StateExpr, StatePat, StateTrans, StructDecl, StuckOptOut, TapeDecl, TapeDiff, TestDecl, TopItem,
@@ -63,12 +64,12 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_opt_type_params(&mut self) -> Result<Vec<String>, LangError> {
+    pub(super) fn parse_opt_type_params(&mut self) -> Result<Vec<GenericParam>, LangError> {
         let mut params = Vec::new();
         if self.eat(&TokenKind::Lt) {
             while *self.peek_kind() != TokenKind::Gt {
-                let (tp, _) = self.expect_ident()?;
-                params.push(tp);
+                let (name, span) = self.expect_ident()?;
+                params.push(GenericParam::unbounded(name, span));
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -89,14 +90,14 @@ impl Parser {
         };
         self.expect(&TokenKind::KwStruct, "`struct`")?;
         let (name, _) = self.expect_ident()?;
-        let type_params = self.parse_opt_type_params()?;
+        let generic_params = self.parse_opt_type_params()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let fields = self.parse_field_decls()?;
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(StructDecl {
             name,
             linearity,
-            type_params,
+            generic_params,
             fields,
             span: start.merge(end),
         })
@@ -119,13 +120,13 @@ impl Parser {
     pub(super) fn parse_enum(&mut self) -> Result<EnumDecl, LangError> {
         let start = self.expect(&TokenKind::KwEnum, "`enum`")?;
         let (name, _) = self.expect_ident()?;
-        let type_params = self.parse_opt_type_params()?;
+        let generic_params = self.parse_opt_type_params()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let variants = self.parse_variant_decls(false)?;
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(EnumDecl {
             name,
-            type_params,
+            generic_params,
             variants,
             span: start.merge(end),
         })
@@ -196,7 +197,7 @@ impl Parser {
         let is_partial = self.eat(&TokenKind::KwPartial);
         self.expect(&TokenKind::KwFn, "`fn`")?;
         let (name, _) = self.expect_ident()?;
-        let type_params = self.parse_opt_type_params()?;
+        let generic_params = self.parse_opt_type_params()?;
         self.expect(&TokenKind::LParen, "`(`")?;
         let params = self.parse_params()?;
         self.expect(&TokenKind::RParen, "`)`")?;
@@ -212,7 +213,7 @@ impl Parser {
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(FnDecl {
             name,
-            type_params,
+            generic_params,
             is_transparent,
             is_partial,
             decreases,
@@ -397,6 +398,7 @@ impl Parser {
             self.expect(&TokenKind::RBracket, "`]`")?;
             let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
             return Ok(LawBody::Runs {
+                explicit_type_args: Vec::new(),
                 first,
                 mid: None,
                 last,
@@ -414,6 +416,7 @@ impl Parser {
             self.expect(&TokenKind::RBracket, "`]`")?;
             let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
             Ok(LawBody::Runs {
+                explicit_type_args: Vec::new(),
                 first,
                 mid: Some(second),
                 last,
@@ -426,6 +429,7 @@ impl Parser {
             self.expect(&TokenKind::RBracket, "`]`")?;
             let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
             Ok(LawBody::Steps {
+                explicit_type_args: Vec::new(),
                 s1: first,
                 s2: second,
                 machine,

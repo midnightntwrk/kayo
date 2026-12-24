@@ -18,7 +18,7 @@ use crate::lang::backend::lean::meta::Reachability;
 use crate::lang::builtin::BuiltinOp;
 use crate::lang::core_eval::{TypeGen, eval_fn_with_coverage, eval_test_with_shared_schema};
 use crate::lang::core_ir::{
-    BinaryMode, BitField, CalleeTarget, CoreMachine, CoreProgram, CoreTy, CtorOwner, Expr,
+    BinaryMode, BitField, CalleeTarget, CoreMachine, CoreProgram, CoreTy, CtorOwner, Expr, MachineRef,
     FieldPat, FnDecl, FnOrigin, IntWidth, Pat, QualTarget, RuleDecl, StatePat, TestDecl, TypeExpr,
     VariantKind, WhereClause, for_each_child, for_each_child_mut,
 };
@@ -1414,7 +1414,7 @@ impl<'a> Prober<'a> {
                     d.fns.extend((0..sites.len()).map(|i| FnDecl {
                         name: format!("{SITE}{i}"),
                         origin: FnOrigin::Source,
-                        type_params: Vec::new(),
+                        generic_params: Vec::new(),
                         is_transparent: false,
                         is_partial: false,
                         decreases: None,
@@ -1491,12 +1491,13 @@ impl<'a> Prober<'a> {
         args: &[Expr],
     ) -> (EvalOutcome, RichCaseCoverage) {
         let name = &self.machine.name;
-        let trace = CoreTy::Trace(name.clone());
+        let trace = CoreTy::Trace(MachineRef::plain(name.clone()));
         let fields = tapes
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), literal(v)?)))
             .collect();
         let init = Expr::MachineInit {
+            generic_args: Vec::new(),
             machine: name.clone(),
             fields,
             hook_binds: Vec::new(),
@@ -1591,7 +1592,7 @@ fn last_step(machine: &str, trace: Expr) -> TestDecl {
         body: Expr::Field {
             base: Box::new(trace),
             field: "last".to_owned(),
-            result_ty: CoreTy::Step(machine.to_owned()),
+            result_ty: CoreTy::Step(MachineRef::plain(machine.to_owned())),
         },
     }
 }
@@ -1638,6 +1639,7 @@ fn mark_branches(e: &mut Expr, owner: &str, sites: &mut Vec<String>) {
             pat: Pat::Wild,
             ty: None,
             value: Box::new(Expr::Call {
+                generic_args: Vec::new(),
                 builtin: None,
                 target: CalleeTarget::Fn(site.clone()),
                 callee: site,
@@ -2013,7 +2015,7 @@ fn test_runs(core: &CoreProgram, m: &CoreMachine) -> Vec<TestRun> {
             for_each_child(e, &mut |c| traces(c, ty, out));
         }
     }
-    let trace_ty = CoreTy::Trace(m.name.clone());
+    let trace_ty = CoreTy::Trace(MachineRef::plain(m.name.clone()));
     let mut bodies = Vec::new();
     for t in core.tests.iter().filter(|t| t.hook_binds.is_empty()) {
         traces(&t.body, &trace_ty, &mut bodies);
@@ -2040,6 +2042,7 @@ fn test_runs(core: &CoreProgram, m: &CoreMachine) -> Vec<TestRun> {
             continue;
         };
         let init = Expr::MachineInit {
+            generic_args: Vec::new(),
             machine: m.name.clone(),
             fields: fields.clone(),
             hook_binds: Vec::new(),

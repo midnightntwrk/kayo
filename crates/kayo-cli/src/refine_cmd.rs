@@ -27,7 +27,7 @@ use kayo_dsl::lang::core_eval::{
     eval_program_all_tests,
 };
 use kayo_dsl::lang::core_ir::{
-    CoreMachine, CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FnDecl, RuleDecl, TestDecl,
+    CoreMachine, CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FnDecl, MachineRef, RuleDecl, TestDecl,
     TypeExpr, VariantKind, WhereClause, for_each_child,
 };
 use kayo_dsl::lang::instantiate::InstantiationSpec;
@@ -1174,7 +1174,7 @@ fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config> {
             for_each_child(e, &mut |c| traces(c, ty, out));
         }
     }
-    let trace_ty = CoreTy::Trace(machine.name.clone());
+    let trace_ty = CoreTy::Trace(MachineRef::plain(machine.name.clone()));
     let mut bodies = Vec::new();
     for t in core.tests.iter().filter(|t| t.hook_binds.is_empty()) {
         traces(&t.body, &trace_ty, &mut bodies);
@@ -1207,6 +1207,7 @@ fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config> {
             continue;
         };
         let init = Expr::MachineInit {
+            generic_args: Vec::new(),
             machine: machine.name.clone(),
             fields: fields.clone(),
             hook_binds: Vec::new(),

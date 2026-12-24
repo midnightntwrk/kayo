@@ -20,7 +20,7 @@ use crate::lang::core_eval::{
     EvalOutcome, NormativeLimits, Val, eval_program_with_limits, eval_test_with_limits,
     eval_wasm_hook_runtime,
 };
-use crate::lang::core_ir::{CoreProgram, CoreTy, IntWidth};
+use crate::lang::core_ir::{CoreProgram, CoreTy, IntWidth, MachineRef};
 use crate::lang::corpus::CorpusSource;
 use crate::lang::parser::parse_program;
 use crate::lang::span::LangError;
@@ -449,7 +449,7 @@ pub use kayo_lang_core::lang::canonical::{
 )]
 pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
     match ty {
-        CoreTy::TypeParam(_) => Ok(()),
+        CoreTy::TypeParam(_) | CoreTy::Nat(_) => Ok(()),
         CoreTy::Unit => matches!(val, Val::Unit)
             .then_some(())
             .ok_or_else(|| format!("expected Unit, got {}", canonicalize_val_typed(val))),
@@ -571,7 +571,7 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
                 canonicalize_val_typed(val)
             )),
         },
-        CoreTy::MachineState(m) => match val {
+        CoreTy::MachineState(MachineRef { name: m, .. }) => match val {
             Val::Unit => Ok(()),
             Val::Ctor(e, _, _) | Val::CtorStruct(e, _, _)
                 if e == m || e == &format!("{m}__State") =>
@@ -583,9 +583,9 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
                 canonicalize_val_typed(val)
             )),
         },
-        CoreTy::Trace(m) => match val {
+        CoreTy::Trace(machine_ref @ MachineRef { name: m, .. }) => match val {
             Val::List(steps) => {
-                let step_ty = CoreTy::Step(m.clone());
+                let step_ty = CoreTy::Step(machine_ref.clone());
                 for s in steps {
                     check_val_against_ty(s, &step_ty)?;
                 }
@@ -596,7 +596,7 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
                 canonicalize_val_typed(val)
             )),
         },
-        CoreTy::Step(m) => match val {
+        CoreTy::Step(MachineRef { name: m, .. }) => match val {
             Val::Step { machine, .. } if machine == m => Ok(()),
             _ => Err(format!(
                 "expected Step<{m}>, got {}",
@@ -972,7 +972,7 @@ fn check_int_range(raw: &str, w: IntWidth) -> Result<(), String> {
 #[expect(clippy::too_many_lines, reason = "exhaustive CanonVal vs CoreTy check")]
 fn check_canon_val_against_ty(val: &CanonVal, ty: &CoreTy) -> Result<(), String> {
     match ty {
-        CoreTy::TypeParam(_) => Ok(()),
+        CoreTy::TypeParam(_) | CoreTy::Nat(_) => Ok(()),
         CoreTy::Unit => matches!(val, CanonVal::Unit)
             .then_some(())
             .ok_or_else(|| format!("expected Unit, got {val:?}")),
@@ -1052,14 +1052,14 @@ fn check_canon_val_against_ty(val: &CanonVal, ty: &CoreTy) -> Result<(), String>
             CanonVal::Ctor(e) if e == name => Ok(()),
             _ => Err(format!("expected Enum({name}), got {val:?}")),
         },
-        CoreTy::MachineState(m) => match val {
+        CoreTy::MachineState(MachineRef { name: m, .. }) => match val {
             CanonVal::Unit => Ok(()),
             CanonVal::Ctor(e) if e == m || e == &format!("{m}__State") => Ok(()),
             _ => Err(format!("expected MachineState({m}), got {val:?}")),
         },
-        CoreTy::Trace(m) => match val {
+        CoreTy::Trace(machine_ref @ MachineRef { name: m, .. }) => match val {
             CanonVal::List(steps) => {
-                let step_ty = CoreTy::Step(m.clone());
+                let step_ty = CoreTy::Step(machine_ref.clone());
                 for s in steps {
                     check_canon_val_against_ty(s, &step_ty)?;
                 }
@@ -1067,7 +1067,7 @@ fn check_canon_val_against_ty(val: &CanonVal, ty: &CoreTy) -> Result<(), String>
             }
             _ => Err(format!("expected Trace<{m}>, got {val:?}")),
         },
-        CoreTy::Step(m) => match val {
+        CoreTy::Step(MachineRef { name: m, .. }) => match val {
             CanonVal::Step(machine) if machine == m => Ok(()),
             _ => Err(format!("expected Step<{m}>, got {val:?}")),
         },

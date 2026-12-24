@@ -554,7 +554,7 @@ impl<'a> Lower<'a> {
         }
         let instantiated = result.repr()?;
         let generic =
-            matches!(&f.ret_ty,TypeExpr::Named(n,ts) if ts.is_empty() && f.type_params.contains(n));
+            matches!(&f.ret_ty,TypeExpr::Named(n,ts) if ts.is_empty() && f.has_generic_param(n));
         let ret = if generic {
             self.observations.as_ref()?;
             scalar(&instantiated).ok()?;
@@ -930,11 +930,11 @@ impl<'a> Lower<'a> {
                 if self.observations.as_ref()?.effects.get(callee)?.uses_hooks {
                     return None;
                 }
-                if !f.type_params.is_empty() {
+                if !f.generic_params.is_empty() {
                     let TypeExpr::Named(param, ts) = &f.ret_ty else {
                         return None;
                     };
-                    if !ts.is_empty() || !f.type_params.contains(param) {
+                    if !ts.is_empty() || !f.has_generic_param(param) {
                         return None;
                     }
                     let width = scalar(&ty.repr()?).ok()?;

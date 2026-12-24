@@ -21,7 +21,7 @@ use crate::lang::LangError;
 use crate::lang::backend::lean::obligations::Check;
 use crate::lang::canonical::{canonicalize_val, escape_canonical_str};
 use crate::lang::core_ir::{
-    CalleeTarget, CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, LawBody, LawDecl, Param,
+    CalleeTarget, CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, LawBody, LawDecl, MachineRef, Param,
     QueryDecl, TypeExpr, VarId,
 };
 use crate::lang::prove::z3_program;
@@ -109,10 +109,11 @@ fn law_program(core: &CoreProgram, law: &LawDecl) -> Result<CoreProgram, LangErr
                 name_hint: trace.name.clone(),
             };
             let call = Expr::Call {
+                generic_args: Vec::new(),
                 builtin: None,
                 target: CalleeTarget::Law(law.name.clone()),
                 callee: law.name.clone(),
-                args: vec![Expr::Var(var, CoreTy::Trace(machine.clone()))],
+                args: vec![Expr::Var(var, CoreTy::Trace(MachineRef::plain(machine.clone())))],
                 result_ty: CoreTy::Bool,
             };
             (vec![trace], call)

@@ -38,6 +38,7 @@ fn ty(t: &T) -> Dump {
         T::Struct(n, ts) => app(&format!("Struct {n}"), &many(ts, ty)?),
         T::Enum(n, ts) => app(&format!("Enum {n}"), &many(ts, ty)?),
         T::TypeParam(n) => app("Param", n),
+        T::Nat(e) => app("Param", &e.to_string()),
         T::MachineState(_) | T::Trace(_) | T::Step(_) | T::Tapes(_) => return Err("machine type"),
     })
 }
@@ -385,7 +386,7 @@ pub fn dump_pure_core(core: &CoreProgram) -> Result<String, &'static str> {
             out,
             "struct {} [{}] [{}]",
             s.name,
-            s.type_params.join(" "),
+            s.generic_param_names().join(" "),
             fields(&s.fields)?
         )
         .expect("write String");
@@ -403,7 +404,7 @@ pub fn dump_pure_core(core: &CoreProgram) -> Result<String, &'static str> {
             out,
             "enum {} [{}] [{variants}]",
             e.name,
-            e.type_params.join(" ")
+            e.generic_param_names().join(" ")
         )
         .expect("write String");
     }
@@ -426,7 +427,7 @@ pub fn dump_pure_core(core: &CoreProgram) -> Result<String, &'static str> {
             "fn {} {} [{}] [{params}] {} {} {} {}",
             f.name,
             f.is_partial,
-            f.type_params.join(" "),
+            f.generic_param_names().join(" "),
             signature(&f.ret_ty)?,
             opt(f.requires.as_ref())?,
             opt(f.decreases.as_ref())?,

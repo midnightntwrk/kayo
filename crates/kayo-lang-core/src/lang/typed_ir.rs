@@ -419,6 +419,9 @@ pub struct TypeTable {
     pub(crate) expressions: NodeMap<Ty>,
     pub(crate) patterns: NodeMap<Ty>,
     pub(crate) bindings: HashMap<(NodeId, String), Ty>,
+    /// Solved generic arguments of each generic call, machine `init` and machine `run`, in
+    /// declaration order.
+    pub(crate) call_args: NodeMap<Vec<Ty>>,
 }
 
 pub(crate) const fn expr_id(node: &Expr) -> NodeId {
@@ -430,6 +433,21 @@ pub(crate) const fn pat_id(node: &Pat) -> NodeId {
 }
 
 impl TypeTable {
+    /// Adds the entries of `part`, whose nodes are disjoint from those of `self`.
+    pub(crate) fn merge(&mut self, part: Self) {
+        let Self {
+            callbacks,
+            expressions,
+            patterns,
+            bindings,
+            call_args,
+        } = part;
+        self.callbacks.extend(callbacks);
+        self.expressions.extend(expressions);
+        self.patterns.extend(patterns);
+        self.bindings.extend(bindings);
+        self.call_args.extend(call_args);
+    }
     /// Type at a source expression.
     #[must_use]
     pub fn expr(&self, e: &Expr) -> Option<&Ty> {

@@ -1516,7 +1516,7 @@ fn synthesize_mapping_fns(m: &MappingDecl) -> (FnDecl, FnDecl) {
 
     let decode_fn = FnDecl {
         name: format!("{}_decode", m.name),
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         is_transparent: false,
         is_partial: false,
         decreases: None,
@@ -1543,7 +1543,7 @@ fn synthesize_mapping_fns(m: &MappingDecl) -> (FnDecl, FnDecl) {
 
     let encode_fn = FnDecl {
         name: format!("{}_encode", m.name),
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         is_transparent: false,
         is_partial: false,
         decreases: None,
@@ -1591,6 +1591,7 @@ fn pat_to_expr(pat: &Pat, sp: Span) -> Expr {
                 Expr::QualCall {
                     ns: enum_name.clone(),
                     op: variant.clone(),
+                    explicit_type_args: Vec::new(),
                     args: None,
                     span: sp,
                 }
@@ -1598,6 +1599,7 @@ fn pat_to_expr(pat: &Pat, sp: Span) -> Expr {
                 Expr::QualCall {
                     ns: enum_name.clone(),
                     op: variant.clone(),
+                    explicit_type_args: Vec::new(),
                     args: Some(args.iter().map(|a| pat_to_expr(a, sp)).collect()),
                     span: sp,
                 }
@@ -1620,6 +1622,7 @@ fn pat_to_expr(pat: &Pat, sp: Span) -> Expr {
             ..
         } => Expr::StructLit {
             name: sname.clone(),
+            explicit_type_args: Vec::new(),
             base: None,
             fields: field_pats_to_inits(fields, sp),
             span: sp,
@@ -1682,6 +1685,7 @@ fn convert_width(e: Expr, src: IntWidth, dst: IntWidth, sp: Span) -> Option<Expr
     IntWidth::conversion(ns, op).map(|_| Expr::QualCall {
         ns: ns.to_owned(),
         op: op.to_owned(),
+        explicit_type_args: Vec::new(),
         args: Some(vec![e]),
         span: sp,
     })
@@ -2219,7 +2223,9 @@ fn check_world1_expr(
                 check(&hb.result, hb.span)
             })
         }
-        Expr::Call { callee, args, span } => {
+        Expr::Call {
+            callee, args, span, ..
+        } => {
             if world2_names.contains(callee) {
                 return Err(LangError::refusal(
                     "query-in-where",
@@ -3079,16 +3085,16 @@ mod v2 {
         let mut named: Vec<&str> = Vec::new();
         let (ns, name, span, types): (Ns, &str, Span, Vec<&TypeExpr>) = match item {
             TopItem::Struct(d) => {
-                generics.extend(d.type_params.iter().map(String::as_str));
+                generics.extend(d.generic_params.iter().map(GenericParam::name));
                 let types = d.fields.iter().map(|f| &f.ty).collect();
                 (Ns::Type, d.name.as_str(), d.span, types)
             }
             TopItem::Enum(d) => {
-                generics.extend(d.type_params.iter().map(String::as_str));
+                generics.extend(d.generic_params.iter().map(GenericParam::name));
                 (Ns::Type, d.name.as_str(), d.span, variant_types(&d.variants))
             }
             TopItem::Fn(d) => {
-                generics.extend(d.type_params.iter().map(String::as_str));
+                generics.extend(d.generic_params.iter().map(GenericParam::name));
                 let types = d.params.iter().map(|p| &p.ty).chain([&d.ret_ty]).collect();
                 (Ns::Value, d.name.as_str(), d.span, types)
             }
@@ -3339,7 +3345,9 @@ mod v2 {
         if bad.is_some() {
             return;
         }
-        if let Expr::Call { callee, args, span } = e
+        if let Expr::Call {
+            callee, args, span, ..
+        } = e
             && let Some(g) = members.get(callee.as_str())
         {
             let pairs: Vec<(&TypeExpr, TypeExpr)> = g
@@ -3350,9 +3358,10 @@ mod v2 {
                 .chain([(&g.ret_ty, e)])
                 .filter_map(|(t, a)| Some((t, decls.types.surface(a)?)))
                 .collect();
-            let sub = solve_type_args(&pairs, &g.type_params);
+            let vars = g.generic_param_names();
+            let sub = solve_type_args(&pairs, &vars);
             let unbound = |t: &TypeExpr| matches!(t, TypeExpr::Named(n, a) if n.is_empty() && a.is_empty());
-            if g.type_params.iter().any(|tp| sub.get(tp).is_none_or(unbound))
+            if vars.iter().any(|tp| sub.get(tp).is_none_or(unbound))
                 || sub.values().any(|t| !closed_or_lone(t, params, true))
             {
                 *bad = Some((callee.clone(), *span));
@@ -3392,13 +3401,13 @@ mod v2 {
                 ),
                 TopItem::Struct(d) => (
                     d.name.as_str(),
-                    d.type_params.iter().map(String::as_str).collect(),
+                    d.generic_params.iter().map(GenericParam::name).collect(),
                     d.span,
                     d.fields.iter().map(|f| &f.ty).collect(),
                 ),
                 TopItem::Enum(d) => (
                     d.name.as_str(),
-                    d.type_params.iter().map(String::as_str).collect(),
+                    d.generic_params.iter().map(GenericParam::name).collect(),
                     d.span,
                     variant_types(&d.variants),
                 ),
@@ -3456,14 +3465,14 @@ mod v2 {
         for scc in super::fn_call_sccs(&fns) {
             let members: BTreeMap<&str, &FnDecl> = scc
                 .iter()
-                .filter(|g| !g.type_params.is_empty())
+                .filter(|g| !g.generic_params.is_empty())
                 .map(|g| (g.name.as_str(), *g))
                 .collect();
             if members.is_empty() {
                 continue;
             }
             for f in &scc {
-                let params: Vec<&str> = f.type_params.iter().map(String::as_str).collect();
+                let params: Vec<&str> = f.generic_params.iter().map(GenericParam::name).collect();
                 let mut bad: Option<(String, Span)> = None;
                 for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
                     find_growing_call(e, &members, &params, decls, &mut bad);
@@ -4382,7 +4391,7 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             .expect("batch");
         assert_eq!(batch.ty, TypeExpr::Named("Batch".into(), vec![]));
         let decl = mono.structs.iter().find(|s| s.name == "Batch").expect("Batch");
-        assert!(decl.type_params.is_empty(), "the const index is erased");
+        assert!(decl.generic_params.is_empty(), "the const index is erased");
         assert_eq!(inst.rules.len(), zk.rules.len());
         assert_eq!(
             mono.refinements[0].impl_ty,

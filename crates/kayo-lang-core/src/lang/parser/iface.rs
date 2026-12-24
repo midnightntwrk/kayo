@@ -43,6 +43,7 @@ impl Parser {
             let end = self.expect_contextual("Nat")?;
             return Ok(GenericParam::ConstNat {
                 name,
+                min: 0,
                 span: start.merge(end),
             });
         }

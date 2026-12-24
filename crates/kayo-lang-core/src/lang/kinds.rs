@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 pub(super) type TypeKinds<'a> = BTreeMap<&'a str, Vec<bool>>;
 
 /// Name, parameters and field types of one `struct` or `enum`.
-pub(super) type DataDecl<'a> = (&'a str, &'a [String], Vec<&'a TypeExpr>);
+pub(super) type DataDecl<'a> = (&'a str, Vec<&'a str>, Vec<&'a TypeExpr>);
 
 /// Extends `kinds`, which already holds the declared kinds of every machine, with the least
 /// solution for `decls`.
@@ -37,7 +37,7 @@ pub(super) fn infer<'a>(decls: &[DataDecl<'a>], mut kinds: TypeKinds<'a>) -> Typ
     }
 }
 
-fn mark(t: &TypeExpr, params: &[String], kinds: &TypeKinds<'_>, used: &mut [bool]) {
+fn mark(t: &TypeExpr, params: &[&str], kinds: &TypeKinds<'_>, used: &mut [bool]) {
     use TypeExpr as T;
     match t {
         T::Named(n, args) => {
@@ -50,7 +50,7 @@ fn mark(t: &TypeExpr, params: &[String], kinds: &TypeKinds<'_>, used: &mut [bool
             let declared = kinds.get(n.as_str());
             for (i, a) in args.iter().enumerate() {
                 let lone_param =
-                    matches!(a, T::Named(p, rest) if rest.is_empty() && params.contains(p));
+                    matches!(a, T::Named(p, rest) if rest.is_empty() && params.contains(&p.as_str()));
                 let takes_type = declared.is_none_or(|k| k.get(i).copied().unwrap_or(true));
                 if takes_type || !lone_param {
                     mark(a, params, kinds, used);

@@ -9,7 +9,8 @@
 
 use super::ast::{ConstNatExpr, DeclNamespace, TypeExpr};
 use super::core_ir::{
-    CoreFieldPat, CoreGenericParam, CoreLaw, CoreMachine, CoreProgram, CoreProgramData, CoreTy,
+    CoreFieldPat, CoreGenericArg, CoreGenericParam, CoreLaw, CoreMachine, CoreProgram, CoreProgramData, CoreTy,
+    MachineRef,
     CtorOwner, Expr, FnDecl, GrammarItem, LawBody, Pat, QualTarget, VariantKind, WhereClause,
 };
 use super::kinds;
@@ -80,11 +81,12 @@ impl InstantiationSpec {
         }
         let mut out: Vec<Self> = Vec::new();
         for (t, params) in declared_types_mut(&mut program.clone()) {
+            let params = CoreGenericParam::names(params);
             visit_named(t, &mut |n, args| {
                 let spec = Self::machine(n, args.to_vec());
                 if generic.contains(n)
                     && !args.is_empty()
-                    && args.iter().all(|a| is_closed(a, params))
+                    && args.iter().all(|a| is_closed(a, &params))
                     && !out.contains(&spec)
                 {
                     out.push(spec);
@@ -256,7 +258,7 @@ impl Subst {
         let mut nats = BTreeMap::new();
         for (p, a) in params.iter().zip(args) {
             match (p, a) {
-                (CoreGenericParam::ConstNat { name }, TypeExpr::ConstNat(e)) => {
+                (CoreGenericParam::ConstNat { name, .. }, TypeExpr::ConstNat(e)) => {
                     super::resolve::check_closed_nat(e).map_err(|x| x.at(Span::default()))?;
                     let n = e.is_lit().ok_or_else(|| {
                         malformed(format!(
@@ -316,7 +318,7 @@ fn core_ty(t: &TypeExpr, data: &CoreProgramData) -> CoreTy {
         TypeExpr::Map(a, b) => CoreTy::Map(bx(a), bx(b)),
         TypeExpr::Tuple(a, b, _) => CoreTy::Pair(bx(a), bx(b)),
         TypeExpr::Trace(x) => match x.as_ref() {
-            TypeExpr::Named(n, _) => CoreTy::Trace(n.clone()),
+            TypeExpr::Named(n, _) => CoreTy::Trace(MachineRef::plain(n.clone())),
             other => CoreTy::List(Box::new(core_ty(other, data))),
         },
         TypeExpr::Pool(x) => match x.as_ref() {
@@ -383,8 +385,9 @@ impl Rewriter<'_> {
                     *p = n.clone();
                 }
             }
-            CoreTy::MachineState(n) | CoreTy::Trace(n) | CoreTy::Step(n) | CoreTy::Tapes(n) => {
-                self.name(n);
+            CoreTy::MachineState(m) | CoreTy::Trace(m) | CoreTy::Step(m) | CoreTy::Tapes(m) => {
+                self.name(&mut m.name);
+                self.generic_args(&mut m.args);
             }
             CoreTy::Struct(n, args) | CoreTy::Enum(n, args) => {
                 retain_kept(&self.kept, n, args);
@@ -404,6 +407,28 @@ impl Rewriter<'_> {
             | CoreTy::Bytes
             | CoreTy::Int(_)
             | CoreTy::Float(_) => {}
+            CoreTy::Nat(e) => self.nat(e),
+        }
+    }
+
+    /// Instantiates a const-`Nat` index that [`Self::nats`] closes.
+    fn nat(&self, e: &mut ConstNatExpr) {
+        if let Some(lit) = self
+            .nats
+            .get(&e.to_string())
+            .and_then(|n| n.parse().ok())
+            .and_then(ConstNatExpr::lit)
+        {
+            *e = lit;
+        }
+    }
+
+    fn generic_args(&self, args: &mut [CoreGenericArg]) {
+        for arg in args {
+            match arg {
+                CoreGenericArg::Type(t) => self.ty(t),
+                CoreGenericArg::Nat(e) => self.nat(e),
+            }
         }
     }
 
@@ -769,22 +794,24 @@ fn instantiate_fn(
     queue: &mut Vec<InstantiationSpec>,
 ) -> Result<FnDecl, LangError> {
     let params: Vec<CoreGenericParam> = template
-        .type_params
+        .generic_params
         .iter()
         .zip(&spec.args)
-        .map(|(name, a)| match a {
-            TypeExpr::ConstNat(_) => CoreGenericParam::ConstNat { name: name.clone() },
-            _ => CoreGenericParam::Type {
-                name: name.clone(),
-                abi_bound: None,
-            },
+        .map(|(p, a)| match (p, a) {
+            (CoreGenericParam::Type { name, .. }, TypeExpr::ConstNat(_)) => {
+                CoreGenericParam::ConstNat {
+                    name: name.clone(),
+                    min: 0,
+                }
+            }
+            _ => p.clone(),
         })
         .collect();
-    if template.type_params.len() != spec.args.len() {
+    if template.generic_params.len() != spec.args.len() {
         return Err(malformed(format!(
             "`fn {}` expects {} generic argument(s), found {}",
             template.name,
-            template.type_params.len(),
+            template.generic_params.len(),
             spec.args.len()
         )));
     }
@@ -819,7 +846,7 @@ fn instantiate_fn(
     };
     fn_exprs_mut(&mut f).for_each(|e| rewriter.expr(e));
     f.name = spec.mangled_name();
-    f.type_params.clear();
+    f.generic_params.clear();
     Ok(f)
 }
 
@@ -864,7 +891,7 @@ impl CoreProgram {
                     let template = data
                         .fns
                         .iter()
-                        .find(|f| f.name == spec.name && !f.type_params.is_empty())
+                        .find(|f| f.name == spec.name && !f.generic_params.is_empty())
                         .ok_or_else(|| unknown(spec))?;
                     fn_instances
                         .push((spec, instantiate_fn(template, spec, data, &generic, &mut queue)?));
@@ -873,7 +900,7 @@ impl CoreProgram {
             }
         }
         for (t, params) in declared_types_mut(&mut draft) {
-            redirect(t, params, &generic, &mut queue);
+            redirect(t, &CoreGenericParam::names(params), &generic, &mut queue);
         }
         let mut done: BTreeMap<String, (InstantiationSpec, CoreMachine)> = BTreeMap::new();
         while let Some(spec) = queue.pop() {
@@ -957,9 +984,9 @@ fn law_types_mut(laws: &mut [CoreLaw]) -> impl Iterator<Item = &mut TypeExpr> {
 
 /// Every surface type written by a declaration that is not itself a generic machine or
 /// refinement template, with the type parameters in scope.
-fn declared_types_mut(draft: &mut CoreProgramData) -> Vec<(&mut TypeExpr, &[String])> {
-    const NONE: &[String] = &[];
-    let mut out: Vec<(&mut TypeExpr, &[String])> = Vec::new();
+fn declared_types_mut(draft: &mut CoreProgramData) -> Vec<(&mut TypeExpr, &[CoreGenericParam])> {
+    const NONE: &[CoreGenericParam] = &[];
+    let mut out: Vec<(&mut TypeExpr, &[CoreGenericParam])> = Vec::new();
     let mut closed: Vec<&mut TypeExpr> = Vec::new();
     for r in &mut draft.refinements {
         if r.generic_params.is_empty() {
@@ -970,7 +997,7 @@ fn declared_types_mut(draft: &mut CoreProgramData) -> Vec<(&mut TypeExpr, &[Stri
         closed.extend(r.params.iter_mut().map(|p| &mut p.ty));
     }
     for f in &mut draft.fns {
-        let scope = f.type_params.as_slice();
+        let scope = f.generic_params.as_slice();
         out.extend(f.params.iter_mut().map(|p| (&mut p.ty, scope)));
         out.push((&mut f.ret_ty, scope));
     }
@@ -980,11 +1007,11 @@ fn declared_types_mut(draft: &mut CoreProgramData) -> Vec<(&mut TypeExpr, &[Stri
         }
     }
     for s in &mut draft.structs {
-        let scope = s.type_params.as_slice();
+        let scope = s.generic_params.as_slice();
         out.extend(s.fields.iter_mut().map(|f| (&mut f.ty, scope)));
     }
     for e in &mut draft.enums {
-        let scope = e.type_params.as_slice();
+        let scope = e.generic_params.as_slice();
         for v in &mut e.variants {
             match &mut v.kind {
                 VariantKind::Unit => {}
@@ -1194,7 +1221,7 @@ fn index_params(data: &CoreProgramData) -> Kept {
         .iter()
         .map(|s| {
             let types = s.fields.iter().map(|f| &f.ty).collect();
-            (s.name.as_str(), s.type_params.as_slice(), types)
+            (s.name.as_str(), s.generic_params.iter().map(CoreGenericParam::name).collect(), types)
         })
         .chain(data.enums.iter().map(|e| {
             let types = e
@@ -1206,7 +1233,7 @@ fn index_params(data: &CoreProgramData) -> Kept {
                     VariantKind::Struct(fs) => fs.iter().map(|f| &f.ty).collect(),
                 })
                 .collect();
-            (e.name.as_str(), e.type_params.as_slice(), types)
+            (e.name.as_str(), e.generic_params.iter().map(CoreGenericParam::name).collect(), types)
         }))
         .collect();
     let takes_type = kinds::infer(&decls, machines);
@@ -1227,10 +1254,10 @@ fn erase_indices(draft: &mut CoreProgramData) {
         return;
     }
     for s in &mut draft.structs {
-        retain_kept(&kept, &s.name, &mut s.type_params);
+        retain_kept(&kept, &s.name, &mut s.generic_params);
     }
     for e in &mut draft.enums {
-        retain_kept(&kept, &e.name, &mut e.type_params);
+        retain_kept(&kept, &e.name, &mut e.generic_params);
     }
     let generics: Vec<Vec<CoreGenericParam>> = draft
         .machines
@@ -1272,13 +1299,15 @@ fn prune_type_params(f: &mut FnDecl) {
             used.insert(n.to_owned());
         });
     }
-    let (kept, dropped): (Vec<String>, Vec<String>) = std::mem::take(&mut f.type_params)
-        .into_iter()
-        .partition(|p| used.contains(p));
-    f.type_params = kept;
+    let (kept, dropped): (Vec<CoreGenericParam>, Vec<CoreGenericParam>) =
+        std::mem::take(&mut f.generic_params)
+            .into_iter()
+            .partition(|p| used.contains(p.name()));
+    f.generic_params = kept;
     if dropped.is_empty() {
         return;
     }
+    let dropped = CoreGenericParam::names(&dropped);
     let rewriter = Rewriter {
         rename: None,
         types: dropped.iter().map(|p| (p.clone(), CoreTy::Unit)).collect(),
@@ -1404,7 +1433,7 @@ law ends: forall [a, .., b] in M::runs. a.tapes.n == b.tapes.n;
         }
         let params = |n: &str| {
             let decl = mono.structs.iter().find(|s| s.name == n).expect("struct");
-            decl.type_params.clone()
+            decl.generic_param_names()
         };
         assert!(params("Word").is_empty());
         assert_eq!(params("Pair"), ["T"]);
@@ -1445,8 +1474,8 @@ law ends: forall [a, .., b] in M::runs. a.tapes.n == b.tapes.n;
                 let params = mono
                     .structs
                     .iter()
-                    .map(|s| (&s.name, &s.type_params))
-                    .chain(mono.enums.iter().map(|e| (&e.name, &e.type_params)))
+                    .map(|s| (&s.name, &s.generic_params))
+                    .chain(mono.enums.iter().map(|e| (&e.name, &e.generic_params)))
                     .find(|(n, _)| n == name)
                     .expect("declaration")
                     .1;
@@ -1487,19 +1516,19 @@ law ends: forall [a, .., b] in M::runs. a.tapes.n == b.tapes.n;
         )
         .expect("elaborates");
         let mono = core.instantiate(&[]).expect("erases");
-        let params: Vec<(&str, &[String])> = mono
+        let params: Vec<(&str, Vec<String>)> = mono
             .fns
             .iter()
-            .map(|f| (f.name.as_str(), f.type_params.as_slice()))
+            .map(|f| (f.name.as_str(), f.generic_param_names()))
             .collect();
         assert_eq!(
             params,
             [
-                ("len", &[][..]),
-                ("concat", &[]),
-                ("mk", &[]),
-                ("second", &["T".to_owned()]),
-                ("blank", &[]),
+                ("len", vec![]),
+                ("concat", vec![]),
+                ("mk", vec![]),
+                ("second", vec!["T".to_owned()]),
+                ("blank", vec![]),
             ]
         );
     }

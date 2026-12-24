@@ -402,6 +402,7 @@ fn prune_terminal_pool(
             .is_some_and(|sm| sm.states.iter().any(|s| s.is_terminal))
     {
         return Expr::Call {
+            explicit_type_args: Vec::new(),
             callee: format!("Pool__{mname}__prune"),
             args: vec![expr],
             span,
@@ -920,6 +921,7 @@ fn lower_expr(
                     struct_fields.push((
                         "__state".to_owned(),
                         Expr::QualCall {
+                            explicit_type_args: Vec::new(),
                             ns: state_enum_name(machine, ctx.machines),
                             op: first_st.name.clone(),
                             args: None,
@@ -936,6 +938,7 @@ fn lower_expr(
                 }
                 return Ok(LoweredExpr::submachine(
                     Expr::StructLit {
+                        explicit_type_args: Vec::new(),
                         name: format!("{machine}__Inst"),
                         base: None,
                         fields: struct_fields,
@@ -1034,12 +1037,24 @@ fn lower_expr(
 
         // Pool::* & Map::get / Map::map_step on sub-machine collections
         Expr::QualCall {
+            explicit_type_args,
             ns,
             op,
             args: Some(args),
             span,
         } => {
-            let out = lower_qual_call(ns, op, args, expected, *span, env, ctx)?;
+            let mut out = lower_qual_call(ns, op, args, expected, *span, env, ctx)?;
+            if let Expr::QualCall {
+                ns: out_ns,
+                op: out_op,
+                explicit_type_args: out_args,
+                ..
+            } = &mut out.expr
+                && out_ns == ns
+                && out_op == op
+            {
+                out_args.clone_from(explicit_type_args);
+            }
             Ok(if matches!(out.kind, TapeKind::Plain(_)) {
                 LoweredExpr::opaque(expr, out.expr, ctx)
             } else {
@@ -1291,18 +1306,25 @@ fn lower_expr(
             },
             TypeExpr::Unit,
         )),
-        Expr::Call { callee, args, span } => {
+        Expr::Call {
+            callee,
+            explicit_type_args,
+            args,
+            span,
+        } => {
             let mut nargs = Vec::with_capacity(args.len());
             for a in args {
                 nargs.push(lower_expr(a, None, env, ctx)?.expr);
             }
             Ok(LoweredExpr::unknown(Expr::Call {
+                explicit_type_args: explicit_type_args.clone(),
                 callee: callee.clone(),
                 args: nargs,
                 span: *span,
             }))
         }
         Expr::StructLit {
+            explicit_type_args,
             name,
             base,
             fields,
@@ -1318,6 +1340,7 @@ fn lower_expr(
             }
             Ok(LoweredExpr::plain(
                 Expr::StructLit {
+                    explicit_type_args: explicit_type_args.clone(),
                     name: name.clone(),
                     base: nb,
                     fields: nfs,
@@ -1497,6 +1520,7 @@ fn lower_submachine_call(
         };
         return Ok(LoweredExpr::submachine(
             Expr::Call {
+                explicit_type_args: Vec::new(),
                 callee: super::synth::quiesce_fn_name(mname),
                 args: vec![base_expr.clone()],
                 span,
@@ -1559,6 +1583,7 @@ fn lower_submachine_call(
             lowered_args.push(lower_expr(a, None, env, ctx)?.expr);
         }
         let call = Expr::Call {
+            explicit_type_args: Vec::new(),
             callee: fn_name,
             args: lowered_args,
             span,
@@ -1592,6 +1617,7 @@ fn lower_submachine_call(
         lowered_args.push(lower_expr(a, None, env, ctx)?.expr);
     }
     let call = Expr::Call {
+        explicit_type_args: Vec::new(),
         callee: format!("{mname}__call_{method}"),
         args: lowered_args,
         span,
@@ -1654,6 +1680,7 @@ fn lower_qual_call(
                 ensure_pool_synthesized(mname, ctx);
                 return Ok(LoweredExpr {
                     expr: Expr::Call {
+                        explicit_type_args: Vec::new(),
                         callee: format!("Pool__{mname}__empty"),
                         args: Vec::new(),
                         span,
@@ -1665,6 +1692,7 @@ fn lower_qual_call(
             }
             Ok(LoweredExpr::plain(
                 Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: ns.to_owned(),
                     op: op.to_owned(),
                     args: Some(Vec::new()),
@@ -1681,6 +1709,7 @@ fn lower_qual_call(
                 ensure_pool_synthesized(mname, ctx);
                 return Ok(LoweredExpr {
                     expr: Expr::Call {
+                        explicit_type_args: Vec::new(),
                         callee: format!("Pool__{mname}__spawn"),
                         args: vec![lp.expr, le.expr],
                         span,
@@ -1692,6 +1721,7 @@ fn lower_qual_call(
             }
             Ok(LoweredExpr::plain(
                 Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: ns.to_owned(),
                     op: op.to_owned(),
                     args: Some(vec![lp.expr, le.expr]),
@@ -1705,9 +1735,11 @@ fn lower_qual_call(
             if matches!(lp.kind, TapeKind::PoolSubMachine(_)) {
                 return Ok(LoweredExpr::plain(
                     Expr::QualCall {
+                        explicit_type_args: Vec::new(),
                         ns: "List".to_owned(),
                         op: "len".to_owned(),
                         args: Some(vec![Expr::QualCall {
+                            explicit_type_args: Vec::new(),
                             ns: "Map".to_owned(),
                             op: "entries".to_owned(),
                             args: Some(vec![Expr::Field {
@@ -1724,6 +1756,7 @@ fn lower_qual_call(
             }
             Ok(LoweredExpr::plain(
                 Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: ns.to_owned(),
                     op: op.to_owned(),
                     args: Some(vec![lp.expr]),
@@ -1737,6 +1770,7 @@ fn lower_qual_call(
             if matches!(lp.kind, TapeKind::PoolSubMachine(_)) {
                 return Ok(LoweredExpr::plain(
                     Expr::QualCall {
+                        explicit_type_args: Vec::new(),
                         ns: "Map".to_owned(),
                         op: "entries".to_owned(),
                         args: Some(vec![Expr::Field {
@@ -1751,6 +1785,7 @@ fn lower_qual_call(
             }
             Ok(LoweredExpr::plain(
                 Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: ns.to_owned(),
                     op: op.to_owned(),
                     args: Some(vec![lp.expr]),
@@ -1825,6 +1860,7 @@ fn lower_qual_call(
             let el_out = ctx.fresh("ms_elout");
 
             let insert_el = Expr::QualCall {
+                explicit_type_args: Vec::new(),
                 ns: "Map".to_owned(),
                 op: "insert".to_owned(),
                 args: Some(vec![
@@ -1839,6 +1875,7 @@ fn lower_qual_call(
                     cond: Box::new(Expr::Unary {
                         op: crate::lang::ast::UnOp::Not,
                         expr: Box::new(Expr::Call {
+                            explicit_type_args: Vec::new(),
                             callee: format!("{mname}__is_terminal"),
                             args: vec![Expr::Var(next_el.clone(), span)],
                             span,
@@ -1884,6 +1921,7 @@ fn lower_qual_call(
                             body: Box::new(Expr::Tuple(
                                 Box::new(next_map_expr),
                                 Box::new(Expr::QualCall {
+                                    explicit_type_args: Vec::new(),
                                     ns: "List".to_owned(),
                                     op: "push".to_owned(),
                                     args: Some(vec![
@@ -1933,6 +1971,7 @@ fn lower_qual_call(
                             body: Box::new(Expr::Tuple(
                                 Box::new(next_map_expr),
                                 Box::new(Expr::QualCall {
+                                    explicit_type_args: Vec::new(),
                                     ns: "List".to_owned(),
                                     op: "push".to_owned(),
                                     args: Some(vec![
@@ -1969,6 +2008,7 @@ fn lower_qual_call(
 
             let fold = Expr::ListFold {
                 list: Box::new(Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: "Map".to_owned(),
                     op: "entries".to_owned(),
                     args: Some(vec![items_expr]),
@@ -1976,6 +2016,7 @@ fn lower_qual_call(
                 }),
                 init: Box::new(Expr::Tuple(
                     Box::new(Expr::QualCall {
+                        explicit_type_args: Vec::new(),
                         ns: "Map".to_owned(),
                         op: "empty".to_owned(),
                         args: Some(Vec::new()),
@@ -2009,6 +2050,7 @@ fn lower_qual_call(
                         value: Box::new(fold),
                         body: Box::new(Expr::Tuple(
                             Box::new(Expr::StructLit {
+                                explicit_type_args: Vec::new(),
                                 name: format!("Pool__{mname}"),
                                 base: Some(Box::new(Expr::Var(pool_var, span))),
                                 fields: vec![("items".to_owned(), Expr::Var(res_m, span))],
@@ -2043,6 +2085,7 @@ fn lower_qual_call(
             let lm = lower_expr(&args[0], None, env, ctx)?;
             let lk = lower_expr(&args[1], None, env, ctx)?;
             let call = Expr::QualCall {
+                explicit_type_args: Vec::new(),
                 ns: "Map".to_owned(),
                 op: "get".to_owned(),
                 args: Some(vec![lm.expr, lk.expr]),
@@ -2069,6 +2112,7 @@ fn lower_qual_call(
             let lv = lower_expr(&args[2], None, env, ctx)?;
             Ok(LoweredExpr {
                 expr: Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: "Map".to_owned(),
                     op: "insert".to_owned(),
                     args: Some(vec![lm.expr, lk.expr, lv.expr]),
@@ -2086,6 +2130,7 @@ fn lower_qual_call(
             }
             Ok(LoweredExpr::plain(
                 Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: ns.to_owned(),
                     op: op.to_owned(),
                     args: Some(nargs),

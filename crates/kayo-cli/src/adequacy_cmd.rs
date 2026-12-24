@@ -42,7 +42,7 @@ use kayo_dsl::lang::cache::FrozenSixTuple;
 use kayo_dsl::lang::core_eval::{
     eval_program_all_tests, eval_program_all_tests_with_rich_coverage,
 };
-use kayo_dsl::lang::core_ir::{CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, TypeExpr};
+use kayo_dsl::lang::core_ir::{CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, MachineRef, TypeExpr};
 use kayo_dsl::lang::flow::resolve_hillclimb_manifest;
 use kayo_dsl::lang::hillclimb::{MutationScope, run_scoped_mutation_kills};
 use kayo_dsl::lang::prove::{
@@ -461,7 +461,7 @@ pub(crate) fn machine_of(ty: &TypeExpr) -> Option<&str> {
 /// Call script of a witness trace `Machine::init(..).r1(a..).r2(b..)`: its rule calls with their
 /// rendered arguments, or `None` when `body` is not a direct call chain.
 fn call_script(body: &Expr, machine: &str) -> Option<Vec<String>> {
-    let trace = CoreTy::Trace(machine.to_owned());
+    let trace = CoreTy::Trace(MachineRef::plain(machine.to_owned()));
     if body.ty() != &trace {
         return None;
     }

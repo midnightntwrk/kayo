@@ -2031,6 +2031,7 @@ fn collect_expr_mutations(expr: &Expr, out: &mut Vec<(String, Expr)>, limit: usi
             op,
             args: Some(args),
             span,
+            ..
         } => {
             for (ai, a) in args.iter().enumerate() {
                 if out.len() >= limit {
@@ -2044,6 +2045,7 @@ fn collect_expr_mutations(expr: &Expr, out: &mut Vec<(String, Expr)>, limit: usi
                     out.push((
                         t,
                         Expr::QualCall {
+                            explicit_type_args: Vec::new(),
                             ns: ns.clone(),
                             op: op.clone(),
                             args: Some(new_args),

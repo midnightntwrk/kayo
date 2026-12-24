@@ -153,7 +153,23 @@ fn diagnostic_catalog_is_complete_unique_and_non_empty() {
         "compiler emits static refusal code(s) missing from DIAGNOSTIC_CATALOG: {undocumented:?}"
     );
 
-    let stale: Vec<&String> = cataloged_static.difference(&emitted).collect();
+    // Registered before the generic-instantiation checks that emit them.
+    // The assertion fails as soon as one is emitted, so an entry cannot outlive its purpose.
+    let pending = [
+        "ambiguous-type-argument",
+        "instantiation-limit",
+        "polymorphic-recursion",
+    ];
+    for code in pending {
+        assert!(
+            cataloged_static.contains(code) && !emitted.contains(code),
+            "`{code}` is emitted or no longer catalogued: remove it from `pending`"
+        );
+    }
+    let stale: Vec<&String> = cataloged_static
+        .difference(&emitted)
+        .filter(|code| !pending.contains(&code.as_str()))
+        .collect();
     assert!(
         stale.is_empty(),
         "DIAGNOSTIC_CATALOG lists static refusal code(s) not emitted by compiler: {stale:?}"

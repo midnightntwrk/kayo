@@ -194,7 +194,7 @@ impl<'a> EmitCtx<'a> {
 
     /// Bind the parameters of `f` as `__kayo_fn_<name>` declares them.
     pub(super) fn bind_params(&mut self, f: &FnDecl) {
-        self.scope_type_params = f.type_params.iter().cloned().collect();
+        self.scope_type_params = f.generic_param_names().into_iter().collect();
         for (i, p) in f.params.iter().enumerate() {
             let var = param_var(p);
             self.locals.insert(var_ident(&var), p.ty.clone());
@@ -1679,6 +1679,7 @@ impl<'a> EmitCtx<'a> {
     fn in_scope(&self, ty: &CoreTy) -> bool {
         match ty {
             CoreTy::TypeParam(n) => self.scope_type_params.contains(n),
+            CoreTy::Nat(e) => e.vars().all(|v| self.scope_type_params.contains(v)),
             CoreTy::List(a) | CoreTy::Option(a) | CoreTy::Set(a) => self.in_scope(a),
             CoreTy::Pair(a, b) | CoreTy::Result(a, b) | CoreTy::Map(a, b) => {
                 self.in_scope(a) && self.in_scope(b)

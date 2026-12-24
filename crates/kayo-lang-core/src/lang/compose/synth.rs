@@ -143,7 +143,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         if !ctx.enums.iter().any(|e| e.name == state_enum_name) {
             ctx.enums.push(EnumDecl {
                 name: state_enum_name.clone(),
-                type_params: Vec::new(),
+                generic_params: Vec::new(),
                 variants: m.states.clone(),
                 span: sp,
             });
@@ -164,7 +164,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
     ctx.structs.push(StructDecl {
         name: inst_name.clone(),
         linearity: Linearity::Copyable,
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         fields,
         span: sp,
     });
@@ -196,7 +196,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
     };
     ctx.fns.push(FnDecl {
         name: format!("{mname}__is_terminal"),
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         is_transparent: false,
         is_partial: false,
         decreases: None,
@@ -265,7 +265,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         );
         ctx.fns.push(FnDecl {
             name: format!("{mname}__call_{}", rule.name),
-            type_params: Vec::new(),
+            generic_params: Vec::new(),
             is_transparent: false,
             is_partial: false,
             decreases: None,
@@ -301,7 +301,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
     }
     ctx.fns.push(FnDecl {
         name: format!("{mname}__step_once"),
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         is_transparent: false,
         is_partial: false,
         decreases: None,
@@ -323,6 +323,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         let run_next_v = "__run_nxt".to_owned();
         let run_body = Expr::Match {
             scrutinee: Box::new(Expr::Call {
+                explicit_type_args: Vec::new(),
                 callee: format!("{mname}__step_once"),
                 args: vec![Expr::Var("__inst".to_owned(), sp)],
                 span: sp,
@@ -331,6 +332,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
                 (
                     Pat::Some(Box::new(Pat::Var(run_next_v.clone(), sp)), sp),
                     Expr::Call {
+                        explicit_type_args: Vec::new(),
                         callee: run_fn_name.clone(),
                         args: vec![Expr::Var(run_next_v, sp)],
                         span: sp,
@@ -342,7 +344,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         };
         ctx.fns.push(FnDecl {
             name: run_fn_name,
-            type_params: Vec::new(),
+            generic_params: Vec::new(),
             is_transparent: false,
             is_partial: true,
             decreases: None,
@@ -597,6 +599,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     };
 
     let next_inst = Expr::StructLit {
+        explicit_type_args: Vec::new(),
         name: inst_name,
         base: Some(Box::new(Expr::Var("__inst".to_owned(), sp))),
         fields: upd_fields,
@@ -636,7 +639,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
 
     ctx.fns.push(FnDecl {
         name: fn_name.clone(),
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         is_transparent: false,
         is_partial: false,
         decreases: None,
@@ -805,6 +808,7 @@ fn thread_effects_expr(
 ) -> Result<(Binds, Expr), LangError> {
     Ok(match expr {
         Expr::QualCall {
+            explicit_type_args,
             ns,
             op,
             args: Some(args),
@@ -823,6 +827,7 @@ fn thread_effects_expr(
             let has_ret = *op_has_ret.get(op).unwrap_or(&true);
             new_args.insert(0, Expr::Var(prev_h, *span));
             let call = Expr::Call {
+                explicit_type_args: Vec::new(),
                 callee: format!("{h_mname}__call_{op}"),
                 args: new_args,
                 span: *span,
@@ -957,7 +962,12 @@ fn thread_effects_expr(
             }
             (binds, Expr::List(nes, *span))
         }
-        Expr::Call { callee, args, span } => {
+        Expr::Call {
+            callee,
+            explicit_type_args,
+            args,
+            span,
+        } => {
             let mut binds = Vec::new();
             let mut nargs = Vec::with_capacity(args.len());
             for a in args {
@@ -968,6 +978,7 @@ fn thread_effects_expr(
             (
                 binds,
                 Expr::Call {
+                    explicit_type_args: explicit_type_args.clone(),
                     callee: callee.clone(),
                     args: nargs,
                     span: *span,
@@ -975,6 +986,7 @@ fn thread_effects_expr(
             )
         }
         Expr::QualCall {
+            explicit_type_args,
             ns,
             op,
             args: Some(args),
@@ -990,6 +1002,7 @@ fn thread_effects_expr(
             (
                 binds,
                 Expr::QualCall {
+                    explicit_type_args: explicit_type_args.clone(),
                     ns: ns.clone(),
                     op: op.clone(),
                     args: Some(nargs),
@@ -1036,6 +1049,7 @@ fn thread_effects_expr(
             )
         }
         Expr::StructLit {
+            explicit_type_args,
             name,
             base,
             fields,
@@ -1059,6 +1073,7 @@ fn thread_effects_expr(
             (
                 binds,
                 Expr::StructLit {
+                    explicit_type_args: explicit_type_args.clone(),
                     name: name.clone(),
                     base: nb,
                     fields: nfs,
@@ -1360,6 +1375,7 @@ fn thread_effects_expr(
             )
         }
         Expr::MachineInit {
+            explicit_type_args,
             machine,
             fields,
             hook_binds,
@@ -1376,6 +1392,7 @@ fn thread_effects_expr(
             (
                 binds,
                 Expr::MachineInit {
+                    explicit_type_args: explicit_type_args.clone(),
                     machine: machine.clone(),
                     fields: nfs,
                     hook_binds: nhbs,
@@ -1384,6 +1401,7 @@ fn thread_effects_expr(
             )
         }
         Expr::MachineRun {
+            explicit_type_args,
             machine,
             fields,
             handle_arms,
@@ -1417,6 +1435,7 @@ fn thread_effects_expr(
             (
                 binds,
                 Expr::MachineRun {
+                    explicit_type_args: explicit_type_args.clone(),
                     machine: machine.clone(),
                     fields: nfs,
                     handle_arms: narms,
@@ -1596,7 +1615,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     ctx.structs.push(StructDecl {
         name: pool_name.clone(),
         linearity: Linearity::Copyable,
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         fields: vec![
             FieldDecl {
                 name: "next_id".to_owned(),
@@ -1615,7 +1634,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     // `Pool__M__empty() -> Pool__M`
     ctx.fns.push(FnDecl {
         name: format!("{pool_name}__empty"),
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         is_transparent: false,
         is_partial: false,
         decreases: None,
@@ -1623,6 +1642,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
         params: Vec::new(),
         ret_ty: pool_ty.clone(),
         body: Expr::StructLit {
+            explicit_type_args: Vec::new(),
             name: pool_name.clone(),
             base: None,
             fields: vec![
@@ -1630,6 +1650,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
                 (
                     "items".to_owned(),
                     Expr::QualCall {
+                        explicit_type_args: Vec::new(),
                         ns: "Map".to_owned(),
                         op: "empty".to_owned(),
                         args: Some(Vec::new()),
@@ -1644,6 +1665,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
 
     // `Pool__M__spawn(pool: Pool__M, elem: M__Inst) -> Pool__M`
     let spawn_body = Expr::StructLit {
+        explicit_type_args: Vec::new(),
         name: pool_name.clone(),
         base: None,
         fields: vec![
@@ -1663,6 +1685,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
             (
                 "items".to_owned(),
                 Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: "Map".to_owned(),
                     op: "insert".to_owned(),
                     args: Some(vec![
@@ -1686,7 +1709,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     };
     ctx.fns.push(FnDecl {
         name: format!("{pool_name}__spawn"),
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         is_transparent: false,
         is_partial: false,
         decreases: None,
@@ -1711,6 +1734,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     // `Pool__M__prune(pool: Pool__M) -> Pool__M`
     let prune_items = Expr::ListFold {
         list: Box::new(Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: "Map".to_owned(),
             op: "entries".to_owned(),
             args: Some(vec![Expr::Field {
@@ -1721,6 +1745,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
             span: sp,
         }),
         init: Box::new(Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: "Map".to_owned(),
             op: "empty".to_owned(),
             args: Some(Vec::new()),
@@ -1741,6 +1766,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
                 cond: Box::new(Expr::Unary {
                     op: UnOp::Not,
                     expr: Box::new(Expr::Call {
+                        explicit_type_args: Vec::new(),
                         callee: format!("{mname}__is_terminal"),
                         args: vec![Expr::Var("__p_v".to_owned(), sp)],
                         span: sp,
@@ -1748,6 +1774,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
                     span: sp,
                 }),
                 then_br: Box::new(Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: "Map".to_owned(),
                     op: "insert".to_owned(),
                     args: Some(vec![
@@ -1766,7 +1793,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
     };
     ctx.fns.push(FnDecl {
         name: format!("{pool_name}__prune"),
-        type_params: Vec::new(),
+        generic_params: Vec::new(),
         is_transparent: false,
         is_partial: false,
         decreases: None,
@@ -1778,6 +1805,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
         }],
         ret_ty: pool_ty,
         body: Expr::StructLit {
+            explicit_type_args: Vec::new(),
             name: pool_name,
             base: Some(Box::new(Expr::Var("pool".to_owned(), sp))),
             fields: vec![("items".to_owned(), prune_items)],
@@ -1836,12 +1864,14 @@ pub(crate) fn state_pat_to_pat(enum_name: &str, sp_pat: &StatePat, sp: Span) -> 
 pub(super) fn state_expr_to_expr(enum_name: &str, se: &StateExpr, sp: Span) -> Expr {
     match se {
         StateExpr::Unit(v) => Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: enum_name.to_owned(),
             op: v.clone(),
             args: None,
             span: sp,
         },
         StateExpr::Tuple(v, es) => Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: enum_name.to_owned(),
             op: v.clone(),
             args: Some(es.clone()),
@@ -1902,6 +1932,7 @@ fn build_rule_fn_body(
         }
     }
     let next_inst = Expr::StructLit {
+        explicit_type_args: Vec::new(),
         name: inst_name.to_owned(),
         base: Some(Box::new(Expr::Var("__inst".to_owned(), sp))),
         fields: upd_fields,
@@ -2260,6 +2291,7 @@ fn build_auto_rule_try_expr(
         }
     }
     let next_inst = Expr::StructLit {
+        explicit_type_args: Vec::new(),
         name: inst_name.to_owned(),
         base: Some(Box::new(Expr::Var("__inst".to_owned(), sp))),
         fields: upd_fields,
@@ -2368,6 +2400,7 @@ fn else_twin_inst(arm: &ElseArm, inst_name: &str, state_enum_name: &str, sp: Spa
         }
     }
     let mut out = Expr::StructLit {
+        explicit_type_args: Vec::new(),
         name: inst_name.to_owned(),
         base: Some(Box::new(Expr::Var("__inst".to_owned(), sp))),
         fields,
@@ -2402,6 +2435,7 @@ fn unreachable_refusal_expr(ret_ty: &TypeExpr, sp: Span) -> Expr {
 
 fn pool_index(n: i128, sp: Span) -> Expr {
     Expr::QualCall {
+        explicit_type_args: Vec::new(),
         ns: "Int".into(),
         op: "to_u64".into(),
         args: Some(vec![Expr::Int(n, sp)]),

@@ -10,7 +10,7 @@ use crate::lang::{
         WhereClause,
     },
     core_ir::{CoreMachine, CoreProgram},
-    core_ir::{CoreTy as T, IntWidth, VarId},
+    core_ir::{CoreTy as T, IntWidth, MachineRef, VarId},
     stdlib_pure::checked_int,
     val::EvalFlow,
 };
@@ -440,10 +440,11 @@ impl Seed {
             .map_or_else(|| "()".to_owned(), |s| format!(".{}", s.name));
         Some(Self {
             init: Expr::MachineInit {
+                generic_args: Vec::new(),
                 machine: m.name.clone(),
                 fields,
                 hook_binds: vec![],
-                result_ty: T::Trace(m.name.clone()),
+                result_ty: T::Trace(MachineRef::plain(m.name.clone())),
             },
             state,
             cfg: format!("⟨⟨{values}⟩, {name}⟩"),
@@ -604,7 +605,7 @@ fn is_closed(e: &Expr) -> bool {
 
 /// Largest closed `Trace<machine>` expressions in `e`.
 fn closed_traces(e: &Expr, machine: &str, out: &mut Vec<Expr>) {
-    if matches!(e.ty(), T::Trace(name) if name == machine) && is_closed(e) {
+    if matches!(e.ty(), T::Trace(m) if m.name == machine) && is_closed(e) {
         out.push(e.clone());
     } else {
         for_each_child(e, &mut |child| closed_traces(child, machine, out));
@@ -890,7 +891,7 @@ impl Search {
         let test_body = Expr::Field {
             base: Box::new(body),
             field: "last".to_owned(),
-            result_ty: T::Step(self.core.machines[self.machine].name.clone()),
+            result_ty: T::Step(MachineRef::plain(self.core.machines[self.machine].name.clone())),
         };
         // CoreEval initializes from the first state. Witnesses quantify over all configurations.
         let Ok(probe_core) = self.core.try_reseal(|draft| {
@@ -915,7 +916,7 @@ impl Search {
         let test_body = Expr::Field {
             base: Box::new(body),
             field: "last".to_owned(),
-            result_ty: T::Step(self.core.machines[self.machine].name.clone()),
+            result_ty: T::Step(MachineRef::plain(self.core.machines[self.machine].name.clone())),
         };
         let Ok(probe_core) = self.core.try_reseal(|draft| {
             draft.tests[0].body = test_body;

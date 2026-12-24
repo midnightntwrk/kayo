@@ -342,7 +342,7 @@ fn simpler_enum_value(
     let decl = core?
         .enums
         .iter()
-        .find(|e| e.name == name && e.type_params.is_empty())?;
+        .find(|e| e.name == name && e.generic_params.is_empty())?;
     let is_unit = |variant: &str| {
         decl.variants
             .iter()

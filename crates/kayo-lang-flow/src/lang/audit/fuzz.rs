@@ -484,6 +484,7 @@ fn unescape_rust_debug_str(s: &str) -> String {
 
 fn build_spec_fuzz_test(eval_fn: &str, idx: usize, src: &str) -> TestDecl {
     let call_expr = crate::lang::core_ir::Expr::Call {
+        generic_args: Vec::new(),
         builtin: None,
         target: crate::lang::core_ir::CalleeTarget::Fn(eval_fn.to_owned()),
         callee: eval_fn.to_owned(),

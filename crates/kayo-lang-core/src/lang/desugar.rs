@@ -182,7 +182,7 @@ fn desugar_test(t: &TestDecl) -> Result<TestDecl, LangError> {
 fn desugar_fn(f: &FnDecl) -> Result<FnDecl, LangError> {
     Ok(FnDecl {
         name: f.name.clone(),
-        type_params: f.type_params.clone(),
+        generic_params: f.generic_params.clone(),
         is_transparent: f.is_transparent,
         is_partial: f.is_partial,
         decreases: f.decreases.as_ref().map(desugar_expr).transpose()?,
@@ -205,12 +205,14 @@ fn desugar_law(l: &LawDecl) -> Result<LawDecl, LangError> {
             s1,
             s2,
             machine,
+            explicit_type_args,
             kind,
             body,
         } => LawBody::Steps {
             s1: s1.clone(),
             s2: s2.clone(),
             machine: machine.clone(),
+            explicit_type_args: explicit_type_args.clone(),
             kind: kind.clone(),
             body: desugar_expr(body)?,
         },
@@ -219,6 +221,7 @@ fn desugar_law(l: &LawDecl) -> Result<LawDecl, LangError> {
             mid,
             last,
             machine,
+            explicit_type_args,
             kind,
             body,
         } => LawBody::Runs {
@@ -226,6 +229,7 @@ fn desugar_law(l: &LawDecl) -> Result<LawDecl, LangError> {
             mid: mid.clone(),
             last: last.clone(),
             machine: machine.clone(),
+            explicit_type_args: explicit_type_args.clone(),
             kind: kind.clone(),
             body: desugar_expr(body)?,
         },
@@ -739,7 +743,13 @@ pub(crate) fn wrap_pat_let(pat: Pat, var_name: &str, body: Expr) -> Expr {
     }
 }
 
-fn try_lower_list_fold(ns: String, op: String, args: Vec<Expr>, sp: Span) -> Expr {
+fn try_lower_list_fold(
+    ns: String,
+    op: String,
+    explicit_type_args: Vec<TypeExpr>,
+    args: Vec<Expr>,
+    sp: Span,
+) -> Expr {
     if ns == "List"
         && op == "fold"
         && args.len() == 3
@@ -777,6 +787,7 @@ fn try_lower_list_fold(ns: String, op: String, args: Vec<Expr>, sp: Span) -> Exp
         };
     }
     Expr::QualCall {
+        explicit_type_args,
         ns,
         op,
         args: Some(args),
@@ -791,13 +802,19 @@ fn try_lower_list_fold(ns: String, op: String, args: Vec<Expr>, sp: Span) -> Exp
 )]
 fn desugar_pipe(lhs: Expr, rhs: &Expr, sp: Span) -> Result<Expr, LangError> {
     match rhs {
-        Expr::Call { callee, args, .. } => {
+        Expr::Call {
+            callee,
+            explicit_type_args,
+            args,
+            ..
+        } => {
             let mut dargs = Vec::with_capacity(args.len() + 1);
             dargs.push(lhs);
             for a in args {
                 dargs.push(desugar_expr(a)?);
             }
             Ok(Expr::Call {
+                explicit_type_args: explicit_type_args.clone(),
                 callee: callee.clone(),
                 args: dargs,
                 span: sp,
@@ -806,6 +823,7 @@ fn desugar_pipe(lhs: Expr, rhs: &Expr, sp: Span) -> Result<Expr, LangError> {
         Expr::QualCall {
             ns,
             op,
+            explicit_type_args,
             args: Some(args),
             ..
         } => {
@@ -828,27 +846,31 @@ fn desugar_pipe(lhs: Expr, rhs: &Expr, sp: Span) -> Result<Expr, LangError> {
                     return Ok(Expr::Err(Box::new(arg), sp));
                 }
             }
-            Ok(try_lower_list_fold(ns.clone(), op.clone(), dargs, sp))
+            Ok(try_lower_list_fold(ns.clone(), op.clone(), explicit_type_args.clone(), dargs, sp))
         }
         Expr::Some(a, _) => Ok(Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: "Option".to_owned(),
             op: "Some".to_owned(),
             args: Some(vec![lhs, desugar_expr(a)?]),
             span: sp,
         }),
         Expr::None(_) => Ok(Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: "Option".to_owned(),
             op: "None".to_owned(),
             args: Some(vec![lhs]),
             span: sp,
         }),
         Expr::Ok(a, _) => Ok(Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: "Result".to_owned(),
             op: "Ok".to_owned(),
             args: Some(vec![lhs, desugar_expr(a)?]),
             span: sp,
         }),
         Expr::Err(a, _) => Ok(Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: "Result".to_owned(),
             op: "Err".to_owned(),
             args: Some(vec![lhs, desugar_expr(a)?]),
@@ -862,6 +884,7 @@ fn desugar_pipe(lhs: Expr, rhs: &Expr, sp: Span) -> Result<Expr, LangError> {
             body,
             ..
         } => Ok(Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: "List".to_owned(),
             op: "fold".to_owned(),
             args: Some(vec![
@@ -880,12 +903,17 @@ fn desugar_pipe(lhs: Expr, rhs: &Expr, sp: Span) -> Result<Expr, LangError> {
             span: sp,
         }),
         Expr::Var(callee, _) => Ok(Expr::Call {
+            explicit_type_args: Vec::new(),
             callee: callee.clone(),
             args: vec![lhs],
             span: sp,
         }),
         Expr::QualCall {
-            ns, op, args: None, ..
+            ns,
+            op,
+            explicit_type_args,
+            args: None,
+            ..
         } => {
             if ns == "Option" && op == "Some" {
                 return Ok(Expr::Some(Box::new(lhs), sp));
@@ -897,6 +925,7 @@ fn desugar_pipe(lhs: Expr, rhs: &Expr, sp: Span) -> Result<Expr, LangError> {
                 return Ok(Expr::Err(Box::new(lhs), sp));
             }
             Ok(Expr::QualCall {
+                explicit_type_args: explicit_type_args.clone(),
                 ns: ns.clone(),
                 op: op.clone(),
                 args: Some(vec![lhs]),
@@ -1008,11 +1037,13 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             span: *span,
         },
         Expr::MachineInit {
+            explicit_type_args,
             machine,
             fields,
             hook_binds,
             span,
         } => Expr::MachineInit {
+            explicit_type_args: explicit_type_args.clone(),
             machine: machine.clone(),
             fields: fields
                 .iter()
@@ -1034,12 +1065,14 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             span: *span,
         },
         Expr::MachineRun {
+            explicit_type_args,
             machine,
             fields,
             handle_arms,
             hook_binds,
             span,
         } => Expr::MachineRun {
+            explicit_type_args: explicit_type_args.clone(),
             machine: machine.clone(),
             fields: fields
                 .iter()
@@ -1086,15 +1119,22 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             body: Box::new(desugar_expr(body)?),
             span: *span,
         },
-        Expr::QualCall { ns, op, args, span } => {
+        Expr::QualCall {
+            ns,
+            op,
+            explicit_type_args,
+            args,
+            span,
+        } => {
             let ds_args = args
                 .as_ref()
                 .map(|es| es.iter().map(desugar_expr).collect::<Result<Vec<_>, _>>())
                 .transpose()?;
             if let Some(ds_args) = ds_args {
-                try_lower_list_fold(ns.clone(), op.clone(), ds_args, *span)
+                try_lower_list_fold(ns.clone(), op.clone(), explicit_type_args.clone(), ds_args, *span)
             } else {
                 Expr::QualCall {
+                    explicit_type_args: explicit_type_args.clone(),
                     ns: ns.clone(),
                     op: op.clone(),
                     args: None,
@@ -1117,11 +1157,13 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             span: *span,
         },
         Expr::StructLit {
+            explicit_type_args,
             name,
             fields,
             base,
             span,
         } => Expr::StructLit {
+            explicit_type_args: explicit_type_args.clone(),
             name: name.clone(),
             fields: fields
                 .iter()
@@ -1139,7 +1181,13 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             tail: Box::new(desugar_expr(tail)?),
             span: *span,
         },
-        Expr::Call { callee, args, span } => Expr::Call {
+        Expr::Call {
+            callee,
+            explicit_type_args,
+            args,
+            span,
+        } => Expr::Call {
+            explicit_type_args: explicit_type_args.clone(),
             callee: callee.clone(),
             args: args
                 .iter()

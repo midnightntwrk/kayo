@@ -9,7 +9,7 @@ use crate::lang::core_ir::{
 };
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 
-use crate::lang::core_ir::CoreProgram;
+use crate::lang::core_ir::{CoreFn, CoreProgram, StructDecl};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -1017,7 +1017,7 @@ impl<'a> LeanEmitCtx<'a> {
             .structs
             .iter()
             .find(|s| s.name == name)
-            .map(|s| s.type_params.clone())
+            .map(StructDecl::generic_param_names)
             .unwrap_or_default();
         let ty_annot = if tparams.is_empty() {
             name.to_owned()
@@ -1865,17 +1865,17 @@ impl<'a> LeanEmitCtx<'a> {
             CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {}
         }
         if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
-            let callee_tparams: &[String] = self
+            let callee_tparams: Vec<String> = self
                 .core
                 .fns
                 .iter()
                 .find(|f| f.name == callee)
-                .map_or(&[], |f| f.type_params.as_slice());
+                .map_or_else(Vec::new, CoreFn::generic_param_names);
             let resolved_ptys: Vec<TypeExpr> = ptys
                 .iter()
                 .enumerate()
                 .map(|(i, pty)| {
-                    if !callee_tparams.is_empty() && type_mentions_any_param(pty, callee_tparams) {
+                    if !callee_tparams.is_empty() && type_mentions_any_param(pty, &callee_tparams) {
                         args.get(i)
                             .and_then(|a| a.ty().repr())
                             .unwrap_or_else(|| pty.clone())

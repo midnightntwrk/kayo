@@ -1724,7 +1724,7 @@ fn iface_decl(name: &str, generics: &[CoreGenericParam], rows: &[IfaceRow]) -> S
     let mut args = String::new();
     for g in generics {
         let _ = match g {
-            CoreGenericParam::ConstNat { name } => write!(params, " ({} : Nat)", lean_ident(name)),
+            CoreGenericParam::ConstNat { name, .. } => write!(params, " ({} : Nat)", lean_ident(name)),
             other => write!(params, " ({} : Type)", lean_ident(other.name())),
         };
         let _ = write!(args, " {}", lean_ident(g.name()));
@@ -1965,7 +1965,7 @@ fn plausible_types(core: &CoreProgram) -> Vec<V2Plausible> {
         if e.variants
             .iter()
             .all(|v| matches!(v.kind, crate::lang::core_ir::VariantKind::Unit))
-            && e.type_params.is_empty()
+            && e.generic_params.is_empty()
         {
             out.push(V2Plausible::Enum {
                 name: e.name.clone(),
@@ -1973,7 +1973,7 @@ fn plausible_types(core: &CoreProgram) -> Vec<V2Plausible> {
             });
         }
     }
-    for s in core.structs.iter().filter(|s| s.type_params.is_empty()) {
+    for s in core.structs.iter().filter(|s| s.generic_params.is_empty()) {
         out.push(V2Plausible::Struct {
             name: s.name.clone(),
             fields: s.fields.iter().map(|f| f.name.clone()).collect(),

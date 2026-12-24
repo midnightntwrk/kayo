@@ -62,10 +62,10 @@ impl TypeCtx {
             data_params: core
                 .structs
                 .iter()
-                .map(|s| (&s.name, &s.type_params))
-                .chain(core.enums.iter().map(|e| (&e.name, &e.type_params)))
+                .map(|s| (&s.name, s.generic_param_names()))
+                .chain(core.enums.iter().map(|e| (&e.name, e.generic_param_names())))
                 .filter(|(_, ps)| !ps.is_empty())
-                .map(|(n, ps)| (n.clone(), ps.clone()))
+                .map(|(n, ps)| (n.clone(), ps))
                 .collect(),
             structs: BTreeMap::new(),
             enum_tuples: BTreeMap::new(),

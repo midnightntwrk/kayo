@@ -290,7 +290,7 @@ fn fn_signature(pkg: &LoadedPackage, key: &DeclKey) -> Option<String> {
     let f = pkg.core.fns.iter().find(|f| f.name == key.1)?;
     let params: Vec<_> = f.params.iter().map(|p| &p.ty).collect();
     serde_json::to_string(&(
-        f.type_params.len(),
+        &f.generic_params,
         params,
         &f.ret_ty,
         f.is_partial,

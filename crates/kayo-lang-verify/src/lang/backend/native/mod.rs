@@ -1530,8 +1530,8 @@ fn emit_variant_order(out: &mut String, variants: &[VariantDecl]) {
 }
 
 fn emit_struct(out: &mut String, s: &StructDecl) {
-    let tps = format_type_params(&s.type_params);
-    let tps_b = format_type_params_bounded(&s.type_params);
+    let tps = format_type_params(&s.generic_param_names());
+    let tps_b = format_type_params_bounded(&s.generic_param_names());
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {}{tps} {{", s.name);
     for f in &s.fields {
@@ -1571,8 +1571,8 @@ fn emit_struct(out: &mut String, s: &StructDecl) {
 }
 
 fn emit_enum(out: &mut String, e: &EnumDecl, ctx: &TypeCtx) {
-    let tps = format_type_params(&e.type_params);
-    let tps_b = format_type_params_bounded(&e.type_params);
+    let tps = format_type_params(&e.generic_param_names());
+    let tps_b = format_type_params_bounded(&e.generic_param_names());
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub enum {}{tps} {{", e.name);
     for v in &e.variants {
@@ -1633,7 +1633,7 @@ fn emit_enum(out: &mut String, e: &EnumDecl, ctx: &TypeCtx) {
         }
     }
     out.push_str("        }\n    }\n}\n\n");
-    let all_unit = e.type_params.is_empty()
+    let all_unit = e.generic_params.is_empty()
         && e.variants
             .iter()
             .all(|v| matches!(v.kind, VariantKind::Unit));
@@ -1779,7 +1779,7 @@ fn is_wire_supported(ty: &TypeExpr, core: &CoreProgram) -> bool {
         | TypeExpr::Bytes => true,
         TypeExpr::Named(name, args) if args.is_empty() => core.enums.iter().any(|e| {
             e.name == *name
-                && e.type_params.is_empty()
+                && e.generic_params.is_empty()
                 && e.variants
                     .iter()
                     .all(|v| matches!(v.kind, VariantKind::Unit))
@@ -1855,6 +1855,7 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
         .enumerate()
         .any(|(i, _)| ctx.param_by_ref(&f.name, i))
     {
+        let generics = f.generic_param_names();
         ectx.tail_self = Some(TailSelf {
             fn_name: f.name.clone(),
             params,
@@ -1862,7 +1863,7 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
             generic_tys: f
                 .params
                 .iter()
-                .map(|p| mentions_type_param(&p.ty, &f.type_params).then(|| p.ty.clone()))
+                .map(|p| mentions_type_param(&p.ty, &generics).then(|| p.ty.clone()))
                 .collect(),
         });
     }
@@ -2025,7 +2026,7 @@ fn emit_mcdc_rec(
 }
 
 fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
-    let tps = format_type_params_bounded(&f.type_params);
+    let tps = format_type_params_bounded(&f.generic_param_names());
     let mut params: Vec<String> = f
         .params
         .iter()

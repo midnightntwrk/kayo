@@ -156,7 +156,7 @@ pub fn collect_q0_observations(
     core: &CoreProgram,
     refinement_name: &str,
 ) -> Result<Vec<ObservationSample>, GateFailure> {
-    use crate::lang::core_ir::{CoreTy, WhereClause};
+    use crate::lang::core_ir::{CoreTy, MachineRef, WhereClause};
     let fail = |blame, detail: String| GateFailure::new(GateId::Q0, blame, detail);
     let r = refinement(core, GateId::Q0, refinement_name)?;
     let machine = machine_name(&r.spec_ty).ok_or_else(|| {
@@ -194,7 +194,7 @@ pub fn collect_q0_observations(
         }
         observed.push((ri, o.clone()));
     }
-    let trace_ty = CoreTy::Trace(machine.to_owned());
+    let trace_ty = CoreTy::Trace(MachineRef::plain(machine.to_owned()));
     let witnesses: Vec<_> = core
         .tests
         .iter()
@@ -212,7 +212,7 @@ pub fn collect_q0_observations(
     let step = |base: Expr| Expr::Field {
         base: Box::new(base),
         field: "last".to_owned(),
-        result_ty: CoreTy::Step(machine.to_owned()),
+        result_ty: CoreTy::Step(MachineRef::plain(machine.to_owned())),
     };
     let probe = core
         .try_reseal(|d| {

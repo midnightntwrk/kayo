@@ -606,7 +606,7 @@ fn walk_core_purity(
 }
 
 fn signature(f: &FnDecl, t: &TypeCtx) -> (String, String) {
-    let mut ps = lean_fn_type_params(&f.type_params);
+    let mut ps = lean_fn_type_params(&f.generic_param_names());
     let mut vs = String::new();
     if t.hook_fns.contains(&f.name) {
         ps.push_str(" (__kayo_hooks : __KayoHooks)");
@@ -912,7 +912,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         let n = &f.name;
         let ty = lean_type(&f.ret_ty);
         let mut fuel = String::from("fuel");
-        while f.params.iter().any(|p| p.name == fuel) || f.type_params.contains(&fuel) {
+        while f.params.iter().any(|p| p.name == fuel) || f.has_generic_param(&fuel) {
             fuel.push('\'');
         }
         let (worker, extra, arg) = worker_signature(f);
@@ -952,7 +952,7 @@ fn emit_member_addresses(out: &mut String, t: &TypeCtx, tag: &str, fs: &[&FnDecl
             ("", "")
         };
         let mut r = String::from("__r");
-        while f.params.iter().any(|p| p.name == r) || f.type_params.contains(&r) {
+        while f.params.iter().any(|p| p.name == r) || f.has_generic_param(&r) {
             r.push('\'');
         }
         let _ = writeln!(

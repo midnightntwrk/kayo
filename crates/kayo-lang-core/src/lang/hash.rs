@@ -28,7 +28,7 @@ use crate::lang::parser::parse_program;
 use crate::lang::span::LangError;
 
 /// Schema version of [`canon_surface`] framing.
-pub const CANON_SURFACE_VERSION: u32 = 1;
+pub const CANON_SURFACE_VERSION: u32 = 2;
 
 const CANON_SURFACE_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-surface\0";
 const CANON_ITEM_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-top-item\0";
@@ -507,9 +507,10 @@ impl CanonEncode for GenericParam {
                 sink.write_str(name);
                 sink.write_opt(abi_bound.as_ref());
             }
-            Self::ConstNat { name, span: _ } => {
+            Self::ConstNat { name, min, span: _ } => {
                 sink.write_tag(1);
                 sink.write_str(name);
+                sink.write_i128(i128::from(*min));
             }
             Self::RefBound {
                 name,
@@ -718,13 +719,13 @@ impl CanonEncode for StructDecl {
         let Self {
             name,
             linearity,
-            type_params,
+            generic_params,
             fields,
             span: _,
         } = self;
         sink.write_str(name);
         linearity.canon_encode(sink);
-        sink.write_slice(type_params);
+        sink.write_slice(generic_params);
         sink.write_slice(fields);
     }
 }
@@ -764,12 +765,12 @@ impl CanonEncode for EnumDecl {
     fn canon_encode(&self, sink: &mut CanonSink) {
         let Self {
             name,
-            type_params,
+            generic_params,
             variants,
             span: _,
         } = self;
         sink.write_str(name);
-        sink.write_slice(type_params);
+        sink.write_slice(generic_params);
         sink.write_slice(variants);
     }
 }
@@ -786,7 +787,7 @@ impl CanonEncode for FnDecl {
     fn canon_encode(&self, sink: &mut CanonSink) {
         let Self {
             name,
-            type_params,
+            generic_params,
             is_transparent,
             is_partial,
             decreases,
@@ -797,7 +798,7 @@ impl CanonEncode for FnDecl {
             span: _,
         } = self;
         sink.write_str(name);
-        sink.write_slice(type_params);
+        sink.write_slice(generic_params);
         sink.write_bool(*is_partial);
         sink.write_opt(decreases.as_ref());
         sink.write_opt(requires.as_ref());
@@ -911,6 +912,7 @@ impl CanonEncode for LawBody {
                 s1,
                 s2,
                 machine,
+                explicit_type_args,
                 kind,
                 body,
             } => {
@@ -918,6 +920,7 @@ impl CanonEncode for LawBody {
                 sink.write_str(s1);
                 sink.write_str(s2);
                 sink.write_str(machine);
+                sink.write_slice(explicit_type_args);
                 sink.write_str(kind);
                 body.canon_encode(sink);
             }
@@ -926,6 +929,7 @@ impl CanonEncode for LawBody {
                 mid,
                 last,
                 machine,
+                explicit_type_args,
                 kind,
                 body,
             } => {
@@ -934,6 +938,7 @@ impl CanonEncode for LawBody {
                 sink.write_opt_str(mid.as_deref());
                 sink.write_str(last);
                 sink.write_str(machine);
+                sink.write_slice(explicit_type_args);
                 sink.write_str(kind);
                 body.canon_encode(sink);
             }
@@ -1979,17 +1984,20 @@ impl CanonEncode for Expr {
             }
             Self::MachineInit {
                 machine,
+                explicit_type_args,
                 fields,
                 hook_binds,
                 span: _,
             } => {
                 sink.write_tag(13);
                 sink.write_str(machine);
+                sink.write_slice(explicit_type_args);
                 sink.write_slice(fields);
                 sink.write_slice(hook_binds);
             }
             Self::MachineRun {
                 machine,
+                explicit_type_args,
                 fields,
                 handle_arms,
                 hook_binds,
@@ -1997,6 +2005,7 @@ impl CanonEncode for Expr {
             } => {
                 sink.write_tag(14);
                 sink.write_str(machine);
+                sink.write_slice(explicit_type_args);
                 sink.write_slice(fields);
                 sink.write_slice(handle_arms);
                 sink.write_slice(hook_binds);
@@ -2019,12 +2028,14 @@ impl CanonEncode for Expr {
             Self::QualCall {
                 ns,
                 op,
+                explicit_type_args,
                 args,
                 span: _,
             } => {
                 sink.write_tag(16);
                 sink.write_str(ns);
                 sink.write_str(op);
+                sink.write_slice(explicit_type_args);
                 match args {
                     Some(xs) => {
                         sink.write_tag(1);
@@ -2046,12 +2057,14 @@ impl CanonEncode for Expr {
             }
             Self::StructLit {
                 name,
+                explicit_type_args,
                 base,
                 fields,
                 span: _,
             } => {
                 sink.write_tag(18);
                 sink.write_str(name);
+                sink.write_slice(explicit_type_args);
                 sink.write_opt(base.as_ref());
                 sink.write_slice(fields);
             }
@@ -2070,11 +2083,13 @@ impl CanonEncode for Expr {
             }
             Self::Call {
                 callee,
+                explicit_type_args,
                 args,
                 span: _,
             } => {
                 sink.write_tag(21);
                 sink.write_str(callee);
+                sink.write_slice(explicit_type_args);
                 sink.write_slice(args);
             }
             Self::MethodCall {
@@ -2235,6 +2250,42 @@ mod tests {
             canon_surface_source(mut_pub).expect("hash mut_pub"),
             "pub visibility toggle must rotate canon_surface"
         );
+    }
+
+    #[test]
+    fn canon_surface_covers_explicit_type_args_and_const_minimum() {
+        use crate::lang::ast::{Expr, GenericParam, TopItem, TypeExpr};
+        let program = super::parse_program("fn f<N>(x: Int) -> Int { g(x) }\n").expect("parses");
+        let base = super::canon_surface(&program);
+        let edit = |edit: &dyn Fn(&mut crate::lang::ast::FnDecl)| {
+            let mut program = program.clone();
+            let TopItem::Fn(f) = &mut program.items[0] else {
+                panic!("expected a fn");
+            };
+            edit(f);
+            super::canon_surface(&program)
+        };
+        let nat = |min| {
+            edit(&|f| {
+                f.generic_params = vec![GenericParam::ConstNat {
+                    name: "N".to_owned(),
+                    min,
+                    span: f.span,
+                }];
+            })
+        };
+        let turbofish = edit(&|f| {
+            let Expr::Call {
+                explicit_type_args, ..
+            } = &mut f.body
+            else {
+                panic!("expected a call");
+            };
+            explicit_type_args.push(TypeExpr::Int);
+        });
+        assert_ne!(turbofish, base);
+        assert_ne!(nat(0), base);
+        assert_ne!(nat(0), nat(1));
     }
 
     #[test]

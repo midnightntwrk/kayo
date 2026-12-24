@@ -704,12 +704,26 @@ pub struct StructDecl {
     pub name: String,
     /// Linearity qualifier (`Copyable`, `Affine`, or `Linear`).
     pub linearity: Linearity,
-    /// Generic type parameters.
-    pub type_params: Vec<String>,
+    /// Generic parameters.
+    pub generic_params: Vec<GenericParam>,
     /// Struct fields.
     pub fields: Vec<FieldDecl>,
     /// Source span.
     pub span: Span,
+}
+
+impl StructDecl {
+    /// Names of the generic parameters, in declaration order.
+    #[must_use]
+    pub fn generic_param_names(&self) -> Vec<String> {
+        GenericParam::names(&self.generic_params)
+    }
+
+    /// Whether `name` is one of the generic parameters.
+    #[must_use]
+    pub fn has_generic_param(&self, name: &str) -> bool {
+        self.generic_params.iter().any(|p| p.name() == name)
+    }
 }
 
 /// Enum / machine-state variant payload shape.
@@ -741,12 +755,26 @@ pub struct VariantDecl {
 pub struct EnumDecl {
     /// Enum name.
     pub name: String,
-    /// Generic type parameters.
-    pub type_params: Vec<String>,
+    /// Generic parameters.
+    pub generic_params: Vec<GenericParam>,
     /// Variants.
     pub variants: Vec<VariantDecl>,
     /// Source span.
     pub span: Span,
+}
+
+impl EnumDecl {
+    /// Names of the generic parameters, in declaration order.
+    #[must_use]
+    pub fn generic_param_names(&self) -> Vec<String> {
+        GenericParam::names(&self.generic_params)
+    }
+
+    /// Whether `name` is one of the generic parameters.
+    #[must_use]
+    pub fn has_generic_param(&self, name: &str) -> bool {
+        self.generic_params.iter().any(|p| p.name() == name)
+    }
 }
 
 /// Function / query / law parameter.
@@ -765,8 +793,8 @@ pub struct Param {
 pub struct FnDecl {
     /// Function name.
     pub name: String,
-    /// Generic type parameters.
-    pub type_params: Vec<String>,
+    /// Generic parameters.
+    pub generic_params: Vec<GenericParam>,
     /// Whether marked `transparent fn` (body is part of the reviewed interface).
     pub is_transparent: bool,
     /// Whether marked `partial fn`.
@@ -783,6 +811,20 @@ pub struct FnDecl {
     pub body: Expr,
     /// Source span.
     pub span: Span,
+}
+
+impl FnDecl {
+    /// Names of the generic parameters, in declaration order.
+    #[must_use]
+    pub fn generic_param_names(&self) -> Vec<String> {
+        GenericParam::names(&self.generic_params)
+    }
+
+    /// Whether `name` is one of the generic parameters.
+    #[must_use]
+    pub fn has_generic_param(&self, name: &str) -> bool {
+        self.generic_params.iter().any(|p| p.name() == name)
+    }
 }
 
 /// Tape declaration inside `tapes Group { ... }` or `machine { tapes { ... } }`.
@@ -829,10 +871,12 @@ pub enum GenericParam {
         /// Source span.
         span: Span,
     },
-    /// `const N: Nat`
+    /// `const N: Nat` or `const N: Nat >= min`
     ConstNat {
         /// Parameter name.
         name: String,
+        /// Least accepted value (`0` when unbounded).
+        min: u64,
         /// Source span.
         span: Span,
     },
@@ -850,6 +894,22 @@ pub enum GenericParam {
 }
 
 impl GenericParam {
+    /// Unbounded type parameter `name`.
+    #[must_use]
+    pub const fn unbounded(name: String, span: Span) -> Self {
+        Self::Type {
+            name,
+            abi_bound: None,
+            span,
+        }
+    }
+
+    /// Names of `params`, in declaration order.
+    #[must_use]
+    pub fn names(params: &[Self]) -> Vec<String> {
+        params.iter().map(|p| p.name().to_owned()).collect()
+    }
+
     /// Parameter name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -1031,6 +1091,8 @@ pub enum LawBody {
         s2: String,
         /// Machine name.
         machine: String,
+        /// Explicit `::<...>` generic arguments, in declaration order (empty when omitted).
+        explicit_type_args: Vec<TypeExpr>,
         /// Domain kind (`"steps"`).
         kind: String,
         /// Predicate body.
@@ -1046,6 +1108,8 @@ pub enum LawBody {
         last: String,
         /// Machine name.
         machine: String,
+        /// Explicit `::<...>` generic arguments, in declaration order (empty when omitted).
+        explicit_type_args: Vec<TypeExpr>,
         /// Domain kind (`"runs"` or `"traces"`).
         kind: String,
         /// Predicate body.
@@ -1943,6 +2007,8 @@ pub enum Expr {
     MachineInit {
         /// Machine name.
         machine: String,
+        /// Explicit `::<...>` generic arguments, in declaration order (empty when omitted).
+        explicit_type_args: Vec<TypeExpr>,
         /// Initial tape values.
         fields: Vec<(String, Expr)>,
         /// Optional hook overrides.
@@ -1954,6 +2020,8 @@ pub enum Expr {
     MachineRun {
         /// Machine name.
         machine: String,
+        /// Explicit `::<...>` generic arguments, in declaration order (empty when omitted).
+        explicit_type_args: Vec<TypeExpr>,
         /// Initial tape values.
         fields: Vec<(String, Expr)>,
         /// Optional mid-run effect handler arms.
@@ -1984,6 +2052,8 @@ pub enum Expr {
         ns: String,
         /// Operation or variant name.
         op: String,
+        /// Explicit `::<...>` generic arguments of `ns`, in declaration order (empty when omitted).
+        explicit_type_args: Vec<TypeExpr>,
         /// Arguments (`None` for unit `E::V`, `Some(args)` for `Ns::op(...)`).
         args: Option<Vec<Expr>>,
         /// Source span.
@@ -2004,6 +2074,8 @@ pub enum Expr {
     StructLit {
         /// Struct name.
         name: String,
+        /// Explicit `::<...>` generic arguments, in declaration order (empty when omitted).
+        explicit_type_args: Vec<TypeExpr>,
         /// Optional update base `..base`.
         base: Option<Box<Expr>>,
         /// Field initializers.
@@ -2026,6 +2098,8 @@ pub enum Expr {
     Call {
         /// Callee name.
         callee: String,
+        /// Explicit `::<...>` generic arguments, in declaration order (empty when omitted).
+        explicit_type_args: Vec<TypeExpr>,
         /// Arguments.
         args: Vec<Expr>,
         /// Source span.
@@ -2227,6 +2301,29 @@ impl Pat {
 }
 
 impl Expr {
+    /// Explicit `::<...>` generic arguments (empty for a node that takes none).
+    #[must_use]
+    pub fn explicit_type_args(&self) -> &[TypeExpr] {
+        match self {
+            Self::MachineInit {
+                explicit_type_args, ..
+            }
+            | Self::MachineRun {
+                explicit_type_args, ..
+            }
+            | Self::QualCall {
+                explicit_type_args, ..
+            }
+            | Self::StructLit {
+                explicit_type_args, ..
+            }
+            | Self::Call {
+                explicit_type_args, ..
+            } => explicit_type_args,
+            _ => &[],
+        }
+    }
+
     /// Return the source [`Span`] of this expression.
     #[must_use]
     pub const fn span(&self) -> Span {
@@ -3095,8 +3192,21 @@ impl<'a> DepthWalk<'a> {
 
     fn law(&mut self, law: &'a LawDecl) {
         match &law.body {
-            LawBody::Expr(e) | LawBody::Steps { body: e, .. } | LawBody::Runs { body: e, .. } => {
-                self.expr(e, 1);
+            LawBody::Expr(e) => self.expr(e, 1),
+            LawBody::Steps {
+                explicit_type_args,
+                body,
+                ..
+            }
+            | LawBody::Runs {
+                explicit_type_args,
+                body,
+                ..
+            } => {
+                for t in explicit_type_args {
+                    self.ty(t, 1, law.span);
+                }
+                self.expr(body, 1);
             }
             LawBody::ForallVal { params, body } => {
                 self.params(params);
@@ -3114,9 +3224,16 @@ impl<'a> DepthWalk<'a> {
                 self.ty(ty, 1, *span);
                 self.expr(value, 1);
             }
-            TopItem::Struct(s) => self.field_decls(&s.fields),
-            TopItem::Enum(e) => self.variants(&e.variants),
+            TopItem::Struct(s) => {
+                self.generic_params(&s.generic_params);
+                self.field_decls(&s.fields);
+            }
+            TopItem::Enum(e) => {
+                self.generic_params(&e.generic_params);
+                self.variants(&e.variants);
+            }
             TopItem::Fn(f) => {
+                self.generic_params(&f.generic_params);
                 self.params(&f.params);
                 self.ty(&f.ret_ty, 1, f.span);
                 self.exprs(f.decreases.iter().chain(&f.requires), 1);
@@ -3310,6 +3427,9 @@ impl<'a> DepthWalk<'a> {
     )]
     fn expr_children(&mut self, e: &'a Expr, depth: usize) {
         let next = depth.saturating_add(1);
+        for t in e.explicit_type_args() {
+            self.ty(t, next, e.span());
+        }
         match e {
             Expr::Unit(_)
             | Expr::Int(..)
@@ -3567,7 +3687,7 @@ mod depth_tests {
         Program {
             items: vec![TopItem::Fn(Box::new(FnDecl {
                 name: "f".into(),
-                type_params: Vec::new(),
+                generic_params: Vec::new(),
                 is_transparent: false,
                 is_partial: false,
                 decreases: None,

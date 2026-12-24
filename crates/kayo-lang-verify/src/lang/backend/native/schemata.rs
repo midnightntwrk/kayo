@@ -103,7 +103,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
             let FnDecl {
                 name: a_name,
                 origin: a_origin,
-                type_params: a_tp,
+                generic_params: a_tp,
                 is_transparent: a_transparent,
                 is_partial: a_partial,
                 decreases: a_dec,
@@ -115,7 +115,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
             let FnDecl {
                 name: b_name,
                 origin: b_origin,
-                type_params: b_tp,
+                generic_params: b_tp,
                 is_transparent: b_transparent,
                 is_partial: b_partial,
                 decreases: b_dec,

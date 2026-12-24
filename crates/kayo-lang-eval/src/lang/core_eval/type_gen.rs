@@ -270,8 +270,8 @@ impl<'a> GuardWalk<'a> {
                     .iter()
                     .find(|s| Some(s.name.as_str()) == name);
                 let (decls, params) =
-                    decl.map_or((&[][..], &[][..]), |s| (&s.fields, &s.type_params));
-                self.fields(fields, decls, params, ty);
+                    decl.map_or((&[][..], Vec::new()), |s| (&s.fields[..], s.generic_param_names()));
+                self.fields(fields, decls, &params, ty);
             }
             Pat::Wild
             | Pat::Float(..)
@@ -287,16 +287,16 @@ impl<'a> GuardWalk<'a> {
         owner: &str,
         kind: CtorOwner,
         variant: &str,
-    ) -> Option<(&'a VariantKind, &'a [String])> {
+    ) -> Option<(&'a VariantKind, Vec<String>)> {
         let core = self.core;
         let (variants, params) = match kind {
             CtorOwner::Enum => {
                 let e = core.enums.iter().find(|e| e.name == owner)?;
-                (&e.variants, &e.type_params[..])
+                (&e.variants, e.generic_param_names())
             }
             CtorOwner::MachineState => {
                 let m = core.machines.iter().find(|m| m.name == owner)?;
-                (&m.states, &[][..])
+                (&m.states, Vec::new())
             }
         };
         let v = variants.iter().find(|v| v.name == variant)?;
@@ -313,10 +313,10 @@ impl<'a> GuardWalk<'a> {
     ) {
         let (tys, params) = match self.variant(owner, kind, variant) {
             Some((VariantKind::Tuple(tys), params)) => (&tys[..], params),
-            _ => (&[][..], &[][..]),
+            _ => (&[][..], Vec::new()),
         };
         for (i, arg) in args.iter().enumerate() {
-            let member = tys.get(i).map(|t| member_type(t, params, type_args(ty)));
+            let member = tys.get(i).map(|t| member_type(t, &params, type_args(ty)));
             self.pattern(arg, member.as_ref());
         }
     }
@@ -331,9 +331,9 @@ impl<'a> GuardWalk<'a> {
     ) {
         let (decls, params) = match self.variant(owner, kind, variant) {
             Some((VariantKind::Struct(decls), params)) => (&decls[..], params),
-            _ => (&[][..], &[][..]),
+            _ => (&[][..], Vec::new()),
         };
-        self.fields(fields, decls, params, ty);
+        self.fields(fields, decls, &params, ty);
     }
 
     fn fields(
@@ -427,9 +427,9 @@ fn type_expr(ty: &CoreTy) -> Option<TypeExpr> {
             name.clone(),
             args.iter().map(type_expr).collect::<Option<_>>()?,
         ),
-        CoreTy::MachineState(name) | CoreTy::TypeParam(name) => {
-            TypeExpr::Named(name.clone(), Vec::new())
-        }
+        CoreTy::MachineState(m) => TypeExpr::Named(m.name.clone(), Vec::new()),
+        CoreTy::TypeParam(name) => TypeExpr::Named(name.clone(), Vec::new()),
+        CoreTy::Nat(e) => TypeExpr::ConstNat(e.clone()),
         CoreTy::Trace(_) | CoreTy::Step(_) | CoreTy::Tapes(_) => return None,
     })
 }
@@ -621,7 +621,7 @@ impl<'a> TypeGen<'a> {
             Some(rows.into_iter().map(record).collect::<Vec<BTreeMap<_, _>>>())
         };
         if let Some(s) = self.core.structs.iter().find(|s| s.name == name) {
-            let values = records(&s.fields, &s.type_params)?.into_iter();
+            let values = records(&s.fields, &s.generic_param_names())?.into_iter();
             return Some(vec![
                 values.map(|r| Val::Struct(name.to_owned(), r)).collect(),
             ]);
@@ -638,11 +638,11 @@ impl<'a> TypeGen<'a> {
                 let ctor = |row| Val::Ctor(name.to_owned(), v.name.clone(), row);
                 Some(match &v.kind {
                     VariantKind::Unit => vec![ctor(vec![])],
-                    VariantKind::Tuple(tys) => rows(tys.iter().collect(), &e.type_params)?
+                    VariantKind::Tuple(tys) => rows(tys.iter().collect(), &e.generic_param_names())?
                         .into_iter()
                         .map(ctor)
                         .collect(),
-                    VariantKind::Struct(fields) => records(fields, &e.type_params)?
+                    VariantKind::Struct(fields) => records(fields, &e.generic_param_names())?
                         .into_iter()
                         .map(|r| Val::CtorStruct(name.to_owned(), v.name.clone(), r))
                         .collect(),

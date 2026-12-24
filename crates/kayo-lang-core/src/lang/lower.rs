@@ -10,7 +10,8 @@ use super::{
         CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreProgramData,
         CoreTape, CoreTy, CovSite, CtorOwner, ElseOrigin, EnumDecl, Expr, FieldDecl, FieldPat,
         FloatWidth,
-        FnDecl, FnOrigin, CoreAbiRuleSig, CoreGenericParam, CoreLawGroup, CoreRefinement,
+        FnDecl, FnOrigin, CoreAbiRuleSig, CoreGenericArg, CoreGenericParam, CoreLawGroup, CoreRefinement,
+        MachineRef,
         CoreRelation, CoreUseLawGroup, CoreUsingLawGroup,
         GrammarItem, GrammarOp, HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody,
         LawDecl, MappingArm, MappingDecl, MappingDir, OverlapSummary, Param, Pat, QualTarget,
@@ -53,9 +54,9 @@ impl CoreTy {
             Ty::Result(k, v) => Self::Result(bx(k), bx(v)),
             Ty::Struct(n, ts) => Self::Struct(n.clone(), ts.iter().map(Self::from_ty).collect()),
             Ty::Enum(n, ts) => Self::Enum(n.clone(), ts.iter().map(Self::from_ty).collect()),
-            Ty::Trace(n) => Self::Trace(n.clone()),
-            Ty::Step(n) => Self::Step(n.clone()),
-            Ty::Tapes(n) => Self::Tapes(n.clone()),
+            Ty::Trace(n) => Self::Trace(MachineRef::plain(n.clone())),
+            Ty::Step(n) => Self::Step(MachineRef::plain(n.clone())),
+            Ty::Tapes(n) => Self::Tapes(MachineRef::plain(n.clone())),
             Ty::Machine(n) => Self::Struct(format!("{n}__Inst"), vec![]),
             Ty::Pool(x) => {
                 if let Ty::Machine(n) = x.as_ref() {
@@ -92,11 +93,12 @@ impl CoreTy {
             T::Struct(n, ts) | T::Enum(n, ts) => {
                 R::Named(n.clone(), ts.iter().map(Self::repr).collect::<Option<_>>()?)
             }
-            T::Trace(n) => R::Trace(Box::new(named(n.clone()))),
-            T::Step(n) => named(format!("{n}__Step")),
-            T::Tapes(n) => named(format!("{n}Tapes")),
-            T::MachineState(n) => named(format!("{n}State")),
+            T::Trace(m) => R::Trace(Box::new(named(m.name.clone()))),
+            T::Step(m) => named(format!("{}__Step", m.name)),
+            T::Tapes(m) => named(format!("{}Tapes", m.name)),
+            T::MachineState(m) => named(format!("{}State", m.name)),
             T::TypeParam(n) => named(n.clone()),
+            T::Nat(e) => R::ConstNat(e.clone()),
         })
     }
 }
@@ -505,7 +507,7 @@ impl<'a> Lower<'a> {
     }
     fn state(&mut self, m: &str, x: &a::StateExpr, s: &Scope) -> Expr {
         use a::StateExpr as S;
-        let result_ty = T::MachineState(m.into());
+        let result_ty = T::MachineState(MachineRef::plain(m.into()));
         match x {
             S::Unit(n) | S::Tuple(n, _) => Expr::QualCall {
                 ns: m.into(),
@@ -756,6 +758,7 @@ impl<'a> Lower<'a> {
                 hook_binds,
                 ..
             } => Expr::MachineInit {
+                generic_args: Vec::new(),
                 machine: machine.clone(),
                 fields: self.fields(fields, s),
                 hook_binds: self.hooks(hook_binds, s),
@@ -768,6 +771,7 @@ impl<'a> Lower<'a> {
                 handle_arms,
                 ..
             } => Expr::MachineRun {
+                generic_args: Vec::new(),
                 machine: machine.clone(),
                 fields: self.fields(fields, s),
                 hook_binds: self.hooks(hook_binds, s),
@@ -819,7 +823,9 @@ impl<'a> Lower<'a> {
                 fields: self.fields(fields, s),
                 result_ty,
             },
-            X::QualCall { ns, op, args, span } => {
+            X::QualCall {
+                ns, op, args, span, ..
+            } => {
                 if let Some(xs) = args
                     && let Some(node) = self.soac(ns, op, xs, s, &result_ty)
                 {
@@ -868,7 +874,9 @@ impl<'a> Lower<'a> {
                     result_ty,
                 }
             }
-            X::Call { callee, args, span } => {
+            X::Call {
+                callee, args, span, ..
+            } => {
                 if let Some(eff) = self.current_effect
                     && self
                         .effect_ops
@@ -890,6 +898,7 @@ impl<'a> Lower<'a> {
                 }
                 let target = self.resolve_callee(callee, *span);
                 Expr::Call {
+                    generic_args: Vec::new(),
                     builtin: (callee == super::resolve::SPAN_OF).then_some(BuiltinOp::SpanOf),
                     target,
                     callee: callee.clone(),
@@ -1251,6 +1260,7 @@ impl<'a> Lower<'a> {
                 machine,
                 kind,
                 body,
+                ..
             } => {
                 self.bind(&mut s, s1);
                 self.bind(&mut s, s2);
@@ -1269,6 +1279,7 @@ impl<'a> Lower<'a> {
                 machine,
                 kind,
                 body,
+                ..
             } => {
                 for n in [first, last].into_iter().chain(mid) {
                     self.bind(&mut s, n);
@@ -1755,7 +1766,7 @@ pub(super) fn lower_to_core(
             origin,
             is_transparent: f.is_transparent,
             is_partial: f.is_partial,
-            type_params: f.type_params.clone(),
+            generic_params: f.generic_params.iter().map(CoreGenericParam::from_ast).collect(),
             params: l.params(&f.params, &mut s),
             ret_ty: f.ret_ty.clone(),
             decreases: f.decreases.as_ref().map(|x| l.expr(x, &s)),
@@ -1797,12 +1808,12 @@ pub(super) fn lower_to_core(
             I::Struct(d) => core.structs.push(StructDecl {
                 name: d.name.clone(),
                 linearity: d.linearity,
-                type_params: d.type_params.clone(),
+                generic_params: d.generic_params.iter().map(CoreGenericParam::from_ast).collect(),
                 fields: fields(&d.fields),
             }),
             I::Enum(d) => core.enums.push(EnumDecl {
                 name: d.name.clone(),
-                type_params: d.type_params.clone(),
+                generic_params: d.generic_params.iter().map(CoreGenericParam::from_ast).collect(),
                 variants: variants(&d.variants),
             }),
             I::Const {
@@ -2348,16 +2359,17 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
     verify_core_decl_types(core, &ctx)?;
 
     for f in &core.fns {
+        let generics = f.generic_param_names();
         let mut scope = BTreeSet::new();
         for p in &f.params {
-            verify_type_expr(&p.ty, &f.type_params, &ctx)?;
+            verify_type_expr(&p.ty, &generics, &ctx)?;
             if !scope.insert(p.id) {
                 return Err(invalid(&format!("duplicate param id in fn `{}`", f.name)));
             }
         }
-        verify_type_expr(&f.ret_ty, &f.type_params, &ctx)?;
+        verify_type_expr(&f.ret_ty, &generics, &ctx)?;
         for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
-            verify_expr(e, &f.type_params, &scope, &ctx)?;
+            verify_expr(e, &generics, &scope, &ctx)?;
         }
     }
     for c in &core.consts {
@@ -2440,7 +2452,7 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
                 verify_expr(e, &mparams, &scope, &ctx)?;
             }
             if let Some(st) = &r.state_trans {
-                if !matches!(st.to.ty(), T::MachineState(n) if n == &m.name) {
+                if !matches!(st.to.ty(), T::MachineState(n) if n.name == m.name) {
                     return Err(invalid("transition belongs to another machine"));
                 }
                 verify_expr(&st.to, &mparams, &scope, &ctx)?;
@@ -2631,22 +2643,24 @@ fn verify_core_v2(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), Lan
 
 fn verify_core_decl_types(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
     for s in &core.structs {
+        let generics = s.generic_param_names();
         for f in &s.fields {
-            verify_type_expr(&f.ty, &s.type_params, ctx)?;
+            verify_type_expr(&f.ty, &generics, ctx)?;
         }
     }
     for e in &core.enums {
+        let generics = e.generic_param_names();
         for v in &e.variants {
             match &v.kind {
                 VariantKind::Unit => {}
                 VariantKind::Tuple(ts) => {
                     for t in ts {
-                        verify_type_expr(t, &e.type_params, ctx)?;
+                        verify_type_expr(t, &generics, ctx)?;
                     }
                 }
                 VariantKind::Struct(fs) => {
                     for f in fs {
-                        verify_type_expr(&f.ty, &e.type_params, ctx)?;
+                        verify_type_expr(&f.ty, &generics, ctx)?;
                     }
                 }
             }
@@ -2778,12 +2792,13 @@ fn verify_type(ty: &T, params: &[String], ctx: &VerifyCtx<'_>) -> Result<(), Lan
             }
             args.iter().try_for_each(|t| verify_type(t, params, ctx))
         }
-        T::MachineState(name) | T::Trace(name) | T::Step(name) | T::Tapes(name) => {
-            if !ctx.machines.contains(name.as_str()) {
-                return Err(invalid(&format!("dangling machine type `{name}`")));
+        T::MachineState(m) | T::Trace(m) | T::Step(m) | T::Tapes(m) => {
+            if !ctx.machines.contains(m.name.as_str()) {
+                return Err(invalid(&format!("dangling machine type `{}`", m.name)));
             }
-            Ok(())
+            verify_generic_args(&m.args, params, ctx)
         }
+        T::Nat(e) => verify_nat(e, params),
         T::Unit
         | T::Bool
         | T::Str
@@ -2792,6 +2807,24 @@ fn verify_type(ty: &T, params: &[String], ctx: &VerifyCtx<'_>) -> Result<(), Lan
         | T::Float(_)
         | T::TypeParam(_) => Ok(()),
     }
+}
+
+fn verify_nat(e: &a::ConstNatExpr, params: &[String]) -> Result<(), LangError> {
+    match e.vars().find(|v| !params.iter().any(|p| p == v)) {
+        Some(v) => Err(invalid(&format!("unbound const parameter {v}"))),
+        None => Ok(()),
+    }
+}
+
+fn verify_generic_args(
+    args: &[CoreGenericArg],
+    params: &[String],
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    args.iter().try_for_each(|arg| match arg {
+        CoreGenericArg::Type(t) => verify_type(t, params, ctx),
+        CoreGenericArg::Nat(e) => verify_nat(e, params),
+    })
 }
 
 fn int_fits_width(val: i128, w: IntWidth) -> bool {
@@ -2840,6 +2873,12 @@ fn verify_expr(
     ctx: &VerifyCtx<'_>,
 ) -> Result<(), LangError> {
     verify_type(e.ty(), params, ctx)?;
+    if let Expr::Call { generic_args, .. }
+    | Expr::MachineInit { generic_args, .. }
+    | Expr::MachineRun { generic_args, .. } = e
+    {
+        verify_generic_args(generic_args, params, ctx)?;
+    }
     match e {
         Expr::Int(v, t) => {
             let T::Int(w) = t else {

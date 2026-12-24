@@ -1312,6 +1312,7 @@ pub(super) fn check_expr_lin(
             op,
             args: Some(args),
             span,
+            ..
         } => {
             if matches!(
                 decls.types.expr(expr),
@@ -1341,7 +1342,9 @@ pub(super) fn check_expr_lin(
             }
             check_args(args, env, lctx)?;
         }
-        Expr::Call { callee, args, span } => {
+        Expr::Call {
+            callee, args, span, ..
+        } => {
             if matches!(
                 decls.types.expr(expr),
                 Some(crate::lang::typed_ir::Ty::Discarded)
@@ -1891,22 +1894,22 @@ fn check_generic_call_linearity(
     let Some(f) = lctx.decls.functions.get(callee) else {
         return Ok(());
     };
-    if f.type_params.is_empty() {
+    if f.generic_params.is_empty() {
         return Ok(());
     }
+    let type_params = f.generic_param_names();
 
     let mut subst = BTreeMap::new();
     for (param, arg) in f.params.iter().zip(args) {
         if let Some(arg_ty) = lctx.decls.types.surface(arg) {
-            match_type_params(&param.ty, &arg_ty, &f.type_params, &mut subst);
+            match_type_params(&param.ty, &arg_ty, &type_params, &mut subst);
         }
     }
     if let Some(ret_ty) = lctx.decls.types.surface(call_expr) {
-        match_type_params(&f.ret_ty, &ret_ty, &f.type_params, &mut subst);
+        match_type_params(&f.ret_ty, &ret_ty, &type_params, &mut subst);
     }
 
-    let inst: Vec<(&String, Linearity)> = f
-        .type_params
+    let inst: Vec<(&String, Linearity)> = type_params
         .iter()
         .map(|tp| {
             let lin = subst

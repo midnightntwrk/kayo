@@ -172,7 +172,7 @@ pub(crate) struct Declarations<'a> {
     pub(crate) effects: BTreeMap<&'a str, &'a HookDecl>,
     pub(crate) records: BTreeMap<&'a str, &'a [FieldDecl]>,
     pub(crate) variants: BTreeMap<&'a str, &'a [VariantDecl]>,
-    pub(crate) params: BTreeMap<&'a str, &'a [String]>,
+    pub(crate) params: BTreeMap<&'a str, &'a [GenericParam]>,
     pub(crate) laws: BTreeMap<&'a str, &'a super::ast::LawBody>,
     pub(crate) machines: BTreeSet<&'a str>,
     pub(crate) rules: BTreeMap<(&'a str, &'a str), &'a RuleDecl>,
@@ -346,11 +346,11 @@ impl<'a> Declarations<'a> {
         for item in &program.items {
             match item {
                 TopItem::Struct(s) => {
-                    this.params.insert(&s.name, &s.type_params);
+                    this.params.insert(&s.name, &s.generic_params);
                     this.records.insert(&s.name, &s.fields);
                 }
                 TopItem::Enum(e) => {
-                    this.params.insert(&e.name, &e.type_params);
+                    this.params.insert(&e.name, &e.generic_params);
                     this.variants.insert(&e.name, &e.variants);
                 }
                 TopItem::Fn(f) => {
@@ -550,7 +550,7 @@ impl<'a> Declarations<'a> {
         if let Some(TypeExpr::Named(n, args)) = owner
             && let Some(params) = self.params.get(n.as_str())
         {
-            member_type(member, params, args)
+            member_type(member, &GenericParam::names(params), args)
         } else {
             member.clone()
         }
@@ -1128,18 +1128,21 @@ impl NameResolver<'_, '_> {
             LawBody::Expr(e) => self.expr(e)?,
             LawBody::Steps {
                 machine,
+                explicit_type_args,
                 body,
                 s1,
                 s2,
                 ..
             } => {
                 self.visible(machine, l.span, &[Ns::Machine])?;
+                self.type_args(explicit_type_args, l.span)?;
                 self.locals
                     .extend([(s1.clone(), l.span), (s2.clone(), l.span)]);
                 self.expr(body)?;
             }
             LawBody::Runs {
                 machine,
+                explicit_type_args,
                 body,
                 first,
                 mid,
@@ -1147,6 +1150,7 @@ impl NameResolver<'_, '_> {
                 ..
             } => {
                 self.visible(machine, l.span, &[Ns::Machine])?;
+                self.type_args(explicit_type_args, l.span)?;
                 self.locals
                     .extend([(first.clone(), l.span), (last.clone(), l.span)]);
                 self.locals.extend(mid.iter().map(|m| (m.clone(), l.span)));
@@ -1209,6 +1213,9 @@ impl NameResolver<'_, '_> {
             }
             self.visible(name, span, &[Ns::Constant])
         }
+    }
+    fn type_args(&self, args: &[TypeExpr], span: Span) -> Result<(), LangError> {
+        args.iter().try_for_each(|t| self.ty(t, span))
     }
     fn ty(&self, ty: &TypeExpr, span: Span) -> Result<(), LangError> {
         match ty {
@@ -1481,6 +1488,7 @@ impl NameResolver<'_, '_> {
         reason = "exhaustive traversal over every `Expr` variant without a wildcard arm"
     )]
     fn expr(&self, e: &Expr) -> Result<(), LangError> {
+        self.type_args(e.explicit_type_args(), e.span())?;
         match e {
             Expr::Match {
                 scrutinee, arms, ..
@@ -1625,6 +1633,7 @@ impl NameResolver<'_, '_> {
                 hook_binds,
                 machine,
                 span,
+                ..
             } => {
                 self.visible(machine, *span, &[Ns::Machine])?;
                 self.all(fields.iter().map(|(_, v)| v))?;
@@ -1636,6 +1645,7 @@ impl NameResolver<'_, '_> {
                 hook_binds,
                 machine,
                 span,
+                ..
             } => {
                 self.visible(machine, *span, &[Ns::Machine])?;
                 self.all(fields.iter().map(|(_, v)| v))?;
@@ -1646,7 +1656,9 @@ impl NameResolver<'_, '_> {
                 }
                 self.binds(hook_binds)
             }
-            Expr::QualCall { ns, op, args, span } => {
+            Expr::QualCall {
+                ns, op, args, span, ..
+            } => {
                 if self
                     .decls
                     .effects
@@ -1659,7 +1671,9 @@ impl NameResolver<'_, '_> {
                 }
                 self.all(args.iter().flatten())
             }
-            Expr::Call { callee, args, span } => {
+            Expr::Call {
+                callee, args, span, ..
+            } => {
                 let spaces: &[Ns] = if self.decls.functions.contains_key(callee.as_str()) {
                     &[Ns::Value]
                 } else if self.decls.queries.contains_key(callee.as_str()) {
@@ -1702,6 +1716,7 @@ impl NameResolver<'_, '_> {
                 base,
                 fields,
                 span,
+                ..
             } => {
                 self.visible(name, *span, &[Ns::Type])?;
                 self.opt(base.as_deref())?;

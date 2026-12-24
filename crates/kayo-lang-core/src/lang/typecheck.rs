@@ -553,10 +553,7 @@ pub(super) fn check_with_grammars<'a>(
         let mut matches = Vec::new();
         for part in parts.into_iter().chain(std::iter::once(tail_res)) {
             let (t, u_err, range, m) = part?;
-            table.expressions.extend(t.expressions);
-            table.callbacks.extend(t.callbacks);
-            table.patterns.extend(t.patterns);
-            table.bindings.extend(t.bindings);
+            table.merge(t);
             unresolved = unresolved.or(u_err);
             out_of_range = out_of_range.or(range);
             matches.extend(m);
@@ -677,6 +674,7 @@ fn finish_typechecker<'a>(
         .chain(table.callbacks.values_mut())
         .chain(table.patterns.values_mut())
         .chain(table.bindings.values_mut())
+        .chain(table.call_args.values_mut().flatten())
     {
         u.normalize(t);
     }
@@ -921,12 +919,12 @@ fn declared_kinds(program: &Program) -> TypeKinds<'_> {
             }
             TopItem::Struct(s) => data.push((
                 s.name.as_str(),
-                s.type_params.as_slice(),
+                s.generic_params.iter().map(GenericParam::name).collect(),
                 s.fields.iter().map(|f| &f.ty).collect(),
             )),
             TopItem::Enum(e) => data.push((
                 e.name.as_str(),
-                e.type_params.as_slice(),
+                e.generic_params.iter().map(GenericParam::name).collect(),
                 kinds::variant_types(&e.variants),
             )),
             _ => {}
@@ -1092,13 +1090,16 @@ impl<'a> TypeChecker<'a, '_> {
             .map(|p| (p.name.clone(), self.ty(&p.ty)))
             .collect()
     }
-    fn variables(&mut self, names: &[String]) -> Scope {
-        names.iter().map(|n| (n.clone(), self.u.fresh())).collect()
+    fn variables(&mut self, params: &[GenericParam]) -> Scope {
+        params
+            .iter()
+            .map(|p| (p.name().to_owned(), self.u.fresh()))
+            .collect()
     }
     fn owner(&mut self, n: &str) -> (Ty, Scope) {
         let ps = self.d.params.get(n).copied().unwrap_or_default();
         let vs = self.variables(ps);
-        let args = ps.iter().map(|p| vs[p].clone()).collect();
+        let args = ps.iter().map(|p| vs[p.name()].clone()).collect();
         let t = if self.d.records.contains_key(n) {
             Ty::Struct(n.into(), args)
         } else {
@@ -1113,7 +1114,7 @@ impl<'a> TypeChecker<'a, '_> {
             .copied()
             .unwrap_or_default()
             .iter()
-            .cloned()
+            .map(|p| p.name().to_owned())
             .zip(ts.iter().cloned())
             .collect()
     }
@@ -1296,14 +1297,14 @@ impl<'a> TypeChecker<'a, '_> {
         let empty = Scope::new();
         match item {
             TopItem::Struct(s) => {
-                self.enter_type_params(s.type_params.iter().map(String::as_str), s.span)?;
+                self.enter_type_params(s.generic_params.iter().map(GenericParam::name), s.span)?;
                 for f in &s.fields {
                     self.validate_type_expr(&f.ty, f.span)?;
                 }
                 self.active_type_params.clear();
             }
             TopItem::Enum(e) => {
-                self.enter_type_params(e.type_params.iter().map(String::as_str), e.span)?;
+                self.enter_type_params(e.generic_params.iter().map(GenericParam::name), e.span)?;
                 for v in &e.variants {
                     match &v.kind {
                         VariantKind::Unit => {}
@@ -1339,7 +1340,7 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             TopItem::Fn(f) => {
-                self.enter_type_params(f.type_params.iter().map(String::as_str), f.span)?;
+                self.enter_type_params(f.generic_params.iter().map(GenericParam::name), f.span)?;
                 for p in &f.params {
                     self.validate_type_expr(&p.ty, p.span)?;
                 }
@@ -2656,7 +2657,7 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn call(&mut self, n: &str) -> Option<Ty> {
         if let Some(f) = self.d.functions.get(n) {
-            let vars = self.variables(&f.type_params);
+            let vars = self.variables(&f.generic_params);
             return Some(fun(
                 f.params.iter().map(|p| self.subst(&p.ty, &vars)).collect(),
                 self.subst(&f.ret_ty, &vars),

@@ -41,6 +41,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             *span,
         ),
         Expr::MachineInit {
+            explicit_type_args,
             machine,
             fields,
             hook_binds,
@@ -53,6 +54,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             }
             let new_fields = rewrite_machine_init_fields(machine, fields, machines);
             Expr::MachineInit {
+                explicit_type_args: explicit_type_args.clone(),
                 machine: machine.clone(),
                 fields: new_fields,
                 hook_binds: hook_binds.clone(),
@@ -60,6 +62,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             }
         }
         Expr::MachineRun {
+            explicit_type_args,
             machine,
             fields,
             handle_arms,
@@ -68,6 +71,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
         } => {
             let new_fields = rewrite_machine_init_fields(machine, fields, machines);
             Expr::MachineRun {
+                explicit_type_args: explicit_type_args.clone(),
                 machine: machine.clone(),
                 fields: new_fields,
                 handle_arms: handle_arms.clone(),
@@ -76,6 +80,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             }
         }
         Expr::QualCall {
+            explicit_type_args,
             ns,
             op,
             args: Some(args),
@@ -86,6 +91,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                     && pname.starts_with("Pool__")
                 {
                     return Expr::Call {
+                        explicit_type_args: Vec::new(),
                         callee: format!("{pname}__empty"),
                         args: Vec::new(),
                         span: *span,
@@ -94,9 +100,11 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                 expr.clone()
             }
             ("Pool", "len") if args.len() == 1 => Expr::QualCall {
+                explicit_type_args: Vec::new(),
                 ns: "List".to_owned(),
                 op: "len".to_owned(),
                 args: Some(vec![Expr::QualCall {
+                    explicit_type_args: Vec::new(),
                     ns: "Map".to_owned(),
                     op: "entries".to_owned(),
                     args: Some(vec![Expr::Field {
@@ -109,6 +117,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                 span: *span,
             },
             ("Pool", "entries") if args.len() == 1 => Expr::QualCall {
+                explicit_type_args: Vec::new(),
                 ns: "Map".to_owned(),
                 op: "entries".to_owned(),
                 args: Some(vec![Expr::Field {
@@ -124,6 +133,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                     _ => None,
                 };
                 Expr::QualCall {
+                    explicit_type_args: explicit_type_args.clone(),
                     ns: "Map".to_owned(),
                     op: "insert".to_owned(),
                     args: Some(vec![
@@ -140,6 +150,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                 {
                     let inst_ty = TypeExpr::Named(format!("{mname}__Inst"), Vec::new());
                     return Expr::Call {
+                        explicit_type_args: Vec::new(),
                         callee: format!("{pname}__spawn"),
                         args: vec![
                             rewrite_expr(&args[0], expected_ty, machines),
@@ -149,6 +160,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                     };
                 }
                 Expr::QualCall {
+                    explicit_type_args: explicit_type_args.clone(),
                     ns: ns.clone(),
                     op: op.clone(),
                     args: Some(
@@ -160,6 +172,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                 }
             }
             _ => Expr::QualCall {
+                explicit_type_args: explicit_type_args.clone(),
                 ns: ns.clone(),
                 op: op.clone(),
                 args: Some(
@@ -284,7 +297,13 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             tail: Box::new(rewrite_expr(tail, None, machines)),
             span: *span,
         },
-        Expr::Call { callee, args, span } => Expr::Call {
+        Expr::Call {
+            callee,
+            explicit_type_args,
+            args,
+            span,
+        } => Expr::Call {
+            explicit_type_args: explicit_type_args.clone(),
             callee: callee.clone(),
             args: args
                 .iter()
@@ -329,11 +348,13 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             span: *span,
         },
         Expr::StructLit {
+            explicit_type_args,
             name,
             base,
             fields,
             span,
         } => Expr::StructLit {
+            explicit_type_args: explicit_type_args.clone(),
             name: name.clone(),
             base: base
                 .as_ref()
@@ -438,12 +459,14 @@ fn build_submachine_inst_lit(
         let st_enum = super::state_enum_name(machine, machines.machines);
         let st_expr = match &first_st.kind {
             VariantKind::Unit => Expr::QualCall {
+                explicit_type_args: Vec::new(),
                 ns: st_enum,
                 op: first_st.name.clone(),
                 args: None,
                 span,
             },
             VariantKind::Tuple(_) | VariantKind::Struct(_) => Expr::QualCall {
+                explicit_type_args: Vec::new(),
                 ns: st_enum,
                 op: first_st.name.clone(),
                 args: Some(Vec::new()),
@@ -455,6 +478,7 @@ fn build_submachine_inst_lit(
     let rewritten = rewrite_machine_init_fields(machine, fields, machines);
     out.extend(rewritten);
     Expr::StructLit {
+        explicit_type_args: Vec::new(),
         name: format!("{machine}__Inst"),
         base: None,
         fields: out,

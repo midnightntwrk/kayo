@@ -87,7 +87,7 @@ pub(super) fn rustc_version() -> Option<&'static str> {
 
 fn entry(core: &CoreProgram, f: &FnDecl) -> bool {
     let mut types = DataTypes::default();
-    f.type_params.is_empty() && f.params.iter().all(|p| types.add(core, &p.ty))
+    f.generic_params.is_empty() && f.params.iter().all(|p| types.add(core, &p.ty))
 }
 
 /// Whether Native cannot compile `g`: Tier B/C, or a token without an explicit DFA.

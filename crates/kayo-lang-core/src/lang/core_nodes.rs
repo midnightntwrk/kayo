@@ -1,6 +1,6 @@
 //! Typed executable nodes. Binder identities are local to a declaration.
 pub use super::ast::{
-    Assoc, BinOp, ByteReadKind, DeclKey, DeclModules, DeclNamespace, GrammarRepeat, GrammarRhs,
+    Assoc, BinOp, ByteReadKind, ConstNatExpr, DeclKey, DeclModules, DeclNamespace, GrammarRepeat, GrammarRhs,
     IfaceKind, Linearity, TypeExpr, UnOp,
 };
 pub use super::builtin::BuiltinOp;
@@ -8,6 +8,7 @@ use super::core_ir::{FloatWidth, IntWidth};
 use super::u256::KayoU256;
 use kayo_native_rt::KayoInt;
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 fn ser_dec_z<S: serde::Serializer>(n: &KayoInt, s: S) -> Result<S::Ok, S::Error> {
     s.collect_str(n)
@@ -33,10 +34,24 @@ pub struct StructDecl {
     pub name: String,
     /// Linearity qualifier (`Copyable`, `Affine`, or `Linear`).
     pub linearity: Linearity,
-    /// Generic type parameters.
-    pub type_params: Vec<String>,
+    /// Generic parameters.
+    pub generic_params: Vec<CoreGenericParam>,
     /// Struct fields.
     pub fields: Vec<FieldDecl>,
+}
+
+impl StructDecl {
+    /// Names of the generic parameters, in declaration order.
+    #[must_use]
+    pub fn generic_param_names(&self) -> Vec<String> {
+        CoreGenericParam::names(&self.generic_params)
+    }
+
+    /// Whether `name` is one of the generic parameters.
+    #[must_use]
+    pub fn has_generic_param(&self, name: &str) -> bool {
+        self.generic_params.iter().any(|p| p.name() == name)
+    }
 }
 
 /// Enum / machine-state variant payload shape.
@@ -66,10 +81,24 @@ pub struct VariantDecl {
 pub struct EnumDecl {
     /// Enum name.
     pub name: String,
-    /// Generic type parameters.
-    pub type_params: Vec<String>,
+    /// Generic parameters.
+    pub generic_params: Vec<CoreGenericParam>,
     /// Variants.
     pub variants: Vec<VariantDecl>,
+}
+
+impl EnumDecl {
+    /// Names of the generic parameters, in declaration order.
+    #[must_use]
+    pub fn generic_param_names(&self) -> Vec<String> {
+        CoreGenericParam::names(&self.generic_params)
+    }
+
+    /// Whether `name` is one of the generic parameters.
+    #[must_use]
+    pub fn has_generic_param(&self, name: &str) -> bool {
+        self.generic_params.iter().any(|p| p.name() == name)
+    }
 }
 
 /// Function / query / law parameter.
@@ -281,8 +310,8 @@ pub struct CoreFn {
     pub name: String,
     /// Provenance (source `fn`, mapping codec, or composition helper).
     pub origin: FnOrigin,
-    /// Generic type parameters.
-    pub type_params: Vec<String>,
+    /// Generic parameters.
+    pub generic_params: Vec<CoreGenericParam>,
     /// Whether marked `transparent fn` (body is part of the reviewed interface).
     pub is_transparent: bool,
     /// Whether marked `partial fn`.
@@ -299,6 +328,20 @@ pub struct CoreFn {
     pub body: Expr,
 }
 
+impl CoreFn {
+    /// Names of the generic parameters, in declaration order.
+    #[must_use]
+    pub fn generic_param_names(&self) -> Vec<String> {
+        CoreGenericParam::names(&self.generic_params)
+    }
+
+    /// Whether `name` is one of the generic parameters.
+    #[must_use]
+    pub fn has_generic_param(&self, name: &str) -> bool {
+        self.generic_params.iter().any(|p| p.name() == name)
+    }
+}
+
 /// Generic parameter on a Core-IR declaration header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum CoreGenericParam {
@@ -309,10 +352,12 @@ pub enum CoreGenericParam {
         /// Optional `abi` bound.
         abi_bound: Option<TypeExpr>,
     },
-    /// `const N: Nat`
+    /// `const N: Nat` or `const N: Nat >= min`
     ConstNat {
         /// Parameter name.
         name: String,
+        /// Least accepted value (`0` when unbounded).
+        min: u64,
     },
     /// `R: Impl => Spec`
     RefBound {
@@ -326,6 +371,21 @@ pub enum CoreGenericParam {
 }
 
 impl CoreGenericParam {
+    /// Unbounded type parameter `name`.
+    #[must_use]
+    pub const fn unbounded(name: String) -> Self {
+        Self::Type {
+            name,
+            abi_bound: None,
+        }
+    }
+
+    /// Names of `params`, in declaration order.
+    #[must_use]
+    pub fn names(params: &[Self]) -> Vec<String> {
+        params.iter().map(|p| p.name().to_owned()).collect()
+    }
+
     /// Erases source spans from a surface generic parameter.
     #[must_use]
     pub fn from_ast(p: &super::ast::GenericParam) -> Self {
@@ -336,9 +396,10 @@ impl CoreGenericParam {
                 name: name.clone(),
                 abi_bound: abi_bound.clone(),
             },
-            super::ast::GenericParam::ConstNat { name, .. } => {
-                Self::ConstNat { name: name.clone() }
-            }
+            super::ast::GenericParam::ConstNat { name, min, .. } => Self::ConstNat {
+                name: name.clone(),
+                min: *min,
+            },
             super::ast::GenericParam::RefBound {
                 name,
                 impl_ty,
@@ -356,7 +417,41 @@ impl CoreGenericParam {
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
-            Self::Type { name, .. } | Self::ConstNat { name } | Self::RefBound { name, .. } => name,
+            Self::Type { name, .. } | Self::ConstNat { name, .. } | Self::RefBound { name, .. } => {
+                name
+            }
+        }
+    }
+}
+
+/// Argument for one [`CoreGenericParam`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum CoreGenericArg {
+    /// Argument of a type parameter.
+    Type(CoreTy),
+    /// Argument of a const `Nat` parameter.
+    Nat(ConstNatExpr),
+}
+
+/// Reference to a machine with its generic arguments and admitted states.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MachineRef {
+    /// Machine name.
+    pub name: String,
+    /// Generic arguments, in declaration order.
+    pub args: Vec<CoreGenericArg>,
+    /// Admitted states; `None` admits every state and differs from the full explicit set.
+    pub states: Option<BTreeSet<String>>,
+}
+
+impl MachineRef {
+    /// Reference to `name` without generic arguments or a state restriction.
+    #[must_use]
+    pub const fn plain(name: String) -> Self {
+        Self {
+            name,
+            args: Vec::new(),
+            states: None,
         }
     }
 }
@@ -1004,6 +1099,8 @@ pub enum CoreExpr {
     MachineInit {
         /// Machine name.
         machine: String,
+        /// Solved generic arguments, in declaration order (empty when none are recorded).
+        generic_args: Vec<CoreGenericArg>,
         /// Initial tape values.
         fields: Vec<(String, Expr)>,
         /// Optional hook overrides.
@@ -1015,6 +1112,8 @@ pub enum CoreExpr {
     MachineRun {
         /// Machine name.
         machine: String,
+        /// Solved generic arguments, in declaration order (empty when none are recorded).
+        generic_args: Vec<CoreGenericArg>,
         /// Initial tape values.
         fields: Vec<(String, Expr)>,
         /// Optional mid-run effect handler arms.
@@ -1099,6 +1198,8 @@ pub enum CoreExpr {
         target: CalleeTarget,
         /// Callee name.
         callee: String,
+        /// Solved generic arguments, in declaration order (empty when none are recorded).
+        generic_args: Vec<CoreGenericArg>,
         /// Arguments.
         args: Vec<Expr>,
         /// Checked result type.
@@ -1308,15 +1409,49 @@ pub enum CoreTy {
     /// Enumeration with its type arguments.
     Enum(String, Vec<Self>),
     /// Typestate of a named machine.
-    MachineState(String),
+    MachineState(MachineRef),
     /// `Trace<M>`
-    Trace(String),
+    Trace(MachineRef),
     /// One transition of a machine.
-    Step(String),
+    Step(MachineRef),
     /// Snapshot of machine storage.
-    Tapes(String),
+    Tapes(MachineRef),
     /// Generic type parameter.
     TypeParam(String),
+    /// Const `Nat` index in argument position.
+    Nat(ConstNatExpr),
+}
+
+impl CoreTy {
+    /// Machine of a [`Self::MachineState`], [`Self::Trace`], [`Self::Step`] or [`Self::Tapes`].
+    #[must_use]
+    pub const fn machine_ref(&self) -> Option<&MachineRef> {
+        match self {
+            Self::MachineState(m) | Self::Trace(m) | Self::Step(m) | Self::Tapes(m) => Some(m),
+            Self::Unit
+            | Self::Bool
+            | Self::Str
+            | Self::Bytes
+            | Self::Int(_)
+            | Self::Float(_)
+            | Self::Pair(..)
+            | Self::List(_)
+            | Self::Option(_)
+            | Self::Result(..)
+            | Self::Map(..)
+            | Self::Set(_)
+            | Self::Struct(..)
+            | Self::Enum(..)
+            | Self::TypeParam(_)
+            | Self::Nat(_) => None,
+        }
+    }
+
+    /// Machine name of [`Self::machine_ref`].
+    #[must_use]
+    pub fn machine_name(&self) -> Option<&str> {
+        self.machine_ref().map(|m| m.name.as_str())
+    }
 }
 pub use CoreExpr as Expr;
 pub use CoreFieldPat as FieldPat;

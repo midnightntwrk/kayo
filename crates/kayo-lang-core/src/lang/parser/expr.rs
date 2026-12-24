@@ -444,6 +444,7 @@ impl Parser {
         let fields = self.parse_field_inits()?;
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(Expr::StructLit {
+            explicit_type_args: Vec::new(),
             name,
             base,
             fields,
@@ -644,6 +645,7 @@ impl Parser {
         if self.eat(&TokenKind::LParen) {
             let (args, end) = self.parse_call_args()?;
             return Ok(Expr::Call {
+                explicit_type_args: Vec::new(),
                 callee: name,
                 args,
                 span: sp.merge(end),
@@ -672,6 +674,7 @@ impl Parser {
                 });
             }
             return Ok(Expr::QualCall {
+                explicit_type_args: Vec::new(),
                 ns: name,
                 op,
                 args: Some(args),
@@ -703,6 +706,7 @@ impl Parser {
         if self.eat(&TokenKind::LParen) {
             let (args, end) = self.parse_call_args()?;
             return Ok(Expr::QualCall {
+                explicit_type_args: Vec::new(),
                 ns: name,
                 op,
                 args: Some(args),
@@ -710,6 +714,7 @@ impl Parser {
             });
         }
         Ok(Expr::QualCall {
+            explicit_type_args: Vec::new(),
             ns: name,
             op,
             args: None,
@@ -787,6 +792,7 @@ impl Parser {
         let rp = self.expect(&TokenKind::RParen, "`)`")?;
         let hook_binds = self.parse_opt_hook_binds()?;
         Ok(Expr::MachineInit {
+            explicit_type_args: Vec::new(),
             machine,
             fields,
             hook_binds,
@@ -808,6 +814,7 @@ impl Parser {
         }
         let hook_binds = self.parse_opt_hook_binds()?;
         Ok(Expr::MachineRun {
+            explicit_type_args: Vec::new(),
             machine,
             fields,
             handle_arms,

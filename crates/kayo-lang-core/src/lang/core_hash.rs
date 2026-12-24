@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::ast::ConstNatExpr;
 use crate::lang::core_ir::{
-    BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreGenericParam,
-    CoreGrammar, CoreGrammarRule, CoreLawGroup, CoreMachine, CoreNonTerm, CoreProgram,
+    BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreGenericArg,
+    CoreGenericParam, CoreGrammar, CoreGrammarRule, CoreLawGroup, CoreMachine, CoreNonTerm, CoreProgram,
     CoreProgramData, CoreRefinement, CoreRelation, CoreTape, CoreTokenSpec, CoreTy,
     CoreUseLawGroup, CoreUsingLawGroup, CtorOwner, DeclKey, DeclNamespace, EnumDecl, Expr,
     FieldDecl, FieldPat, FnDecl, FnOrigin, GrammarItem, GrammarRhs, GrammarSourceKind, HandleArm,
-    HookBind, HookDecl, HookFnSig, IfaceKind, IntWidth, LawBody, LawDecl, MappingArm, MappingDecl,
+    HookBind, HookDecl, HookFnSig, IfaceKind, IntWidth, LawBody, LawDecl, MachineRef, MappingArm, MappingDecl,
     Param, Pat, QualTarget, QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl,
     TapeDiff, TestDecl, TryKind, TypeExpr, VarId, VariantDecl, VariantKind, WhereClause,
 };
@@ -34,7 +34,10 @@ use crate::lang::resolve::{GRAMMAR_SUFFIXES, MAPPING_SUFFIXES};
 /// `CorePat::U256` its own tag; independently, it writes declaration names in their digest
 /// spelling and covers the v2 declarations (`abi`, `refinement`, `law_group`, `relation`).
 /// Version 3 is the union of both version-2 schemas.
-pub const CANON_CORE_VERSION: u32 = 3;
+/// Version 4 hashes the kind and bounds of every `struct`, `enum` and `fn` generic parameter, the
+/// minimum of const `Nat` parameters, the arguments and states of machine types, structured const
+/// `Nat` type arguments, and the generic arguments of calls.
+pub const CANON_CORE_VERSION: u32 = 4;
 
 /// `CorePat::U256` tag, distinct from `CorePat::BigZ` (tag 3).
 const PAT_TAG_U256: u8 = 23;
@@ -1982,21 +1985,21 @@ fn encode_core_ty(sink: &mut CanonSink, ty: &CoreTy, ty_params: &TypeParamRename
                 encode_core_ty(sink, arg, ty_params);
             }
         }
-        CoreTy::MachineState(name) => {
+        CoreTy::MachineState(m) => {
             sink.write_tag(14);
-            sink.write_decl(name);
+            encode_machine_ref(sink, m, ty_params);
         }
-        CoreTy::Trace(name) => {
+        CoreTy::Trace(m) => {
             sink.write_tag(15);
-            sink.write_decl(name);
+            encode_machine_ref(sink, m, ty_params);
         }
-        CoreTy::Step(name) => {
+        CoreTy::Step(m) => {
             sink.write_tag(16);
-            sink.write_decl(name);
+            encode_machine_ref(sink, m, ty_params);
         }
-        CoreTy::Tapes(name) => {
+        CoreTy::Tapes(m) => {
             sink.write_tag(17);
-            sink.write_decl(name);
+            encode_machine_ref(sink, m, ty_params);
         }
         CoreTy::TypeParam(name) => {
             sink.write_tag(18);
@@ -2006,6 +2009,43 @@ fn encode_core_ty(sink: &mut CanonSink, ty: &CoreTy, ty_params: &TypeParamRename
             } else {
                 sink.write_tag(0);
                 sink.write_str(name);
+            }
+        }
+        CoreTy::Nat(expr) => {
+            sink.write_tag(19);
+            encode_const_nat_expr(sink, expr, ty_params);
+        }
+    }
+}
+
+fn encode_machine_ref(sink: &mut CanonSink, m: &MachineRef, ty_params: &TypeParamRenamer) {
+    let MachineRef { name, args, states } = m;
+    sink.write_decl(name);
+    encode_generic_args(sink, args, ty_params);
+    match states {
+        Some(states) => {
+            sink.write_tag(1);
+            sink.write_usize(states.len());
+            for state in states {
+                sink.write_str(state);
+            }
+        }
+        None => sink.write_tag(0),
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn encode_generic_args(sink: &mut CanonSink, args: &[CoreGenericArg], ty_params: &TypeParamRenamer) {
+    sink.write_usize(args.len());
+    for arg in args {
+        match arg {
+            CoreGenericArg::Type(ty) => {
+                sink.write_tag(0);
+                encode_core_ty(sink, ty, ty_params);
+            }
+            CoreGenericArg::Nat(expr) => {
+                sink.write_tag(1);
+                encode_const_nat_expr(sink, expr, ty_params);
             }
         }
     }
@@ -2053,14 +2093,14 @@ fn encode_struct_decl(sink: &mut CanonSink, s: &StructDecl) {
     let StructDecl {
         name,
         linearity,
-        type_params,
+        generic_params,
         fields,
     } = s;
-    let ty_params = TypeParamRenamer::from_params(type_params);
+    let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(1);
     sink.write_decl(name);
     linearity.canon_encode(sink);
-    sink.write_usize(type_params.len());
+    encode_generic_params(sink, generic_params, &ty_params);
     sink.write_usize(fields.len());
     for f in fields {
         encode_field_decl(sink, f, &ty_params);
@@ -2070,13 +2110,13 @@ fn encode_struct_decl(sink: &mut CanonSink, s: &StructDecl) {
 fn encode_enum_decl(sink: &mut CanonSink, e: &EnumDecl) {
     let EnumDecl {
         name,
-        type_params,
+        generic_params,
         variants,
     } = e;
-    let ty_params = TypeParamRenamer::from_params(type_params);
+    let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(2);
     sink.write_decl(name);
-    sink.write_usize(type_params.len());
+    encode_generic_params(sink, generic_params, &ty_params);
     sink.write_usize(variants.len());
     for v in variants {
         encode_variant_decl(sink, v, &ty_params);
@@ -2114,8 +2154,7 @@ fn encode_hook_fn_sig(sink: &mut CanonSink, sig: &HookFnSig, ty_params: &TypePar
 }
 
 fn generic_param_renamer(params: &[CoreGenericParam]) -> TypeParamRenamer {
-    let names: Vec<String> = params.iter().map(|p| p.name().to_owned()).collect();
-    TypeParamRenamer::from_params(&names)
+    TypeParamRenamer::from_params(&CoreGenericParam::names(params))
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
@@ -2146,7 +2185,10 @@ fn encode_generic_params(
                     None => sink.write_tag(0),
                 }
             }
-            CoreGenericParam::ConstNat { name: _ } => sink.write_tag(1),
+            CoreGenericParam::ConstNat { name: _, min } => {
+                sink.write_tag(1);
+                sink.write_i128(i128::from(*min));
+            }
             CoreGenericParam::RefBound {
                 name: _,
                 impl_ty,
@@ -2255,7 +2297,7 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
     let FnDecl {
         name,
         origin,
-        type_params,
+        generic_params,
         is_transparent,
         is_partial,
         decreases,
@@ -2264,11 +2306,11 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
         ret_ty,
         body: _,
     } = f;
-    let ty_params = TypeParamRenamer::from_params(type_params);
+    let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(5);
     sink.write_decl(name);
     encode_fn_origin(sink, origin);
-    sink.write_usize(type_params.len());
+    encode_generic_params(sink, generic_params, &ty_params);
     sink.write_bool(*is_partial);
     sink.write_bool(decreases.is_some());
     sink.write_bool(requires.is_some());
@@ -2294,7 +2336,7 @@ fn encode_fn_semantic(sink: &mut CanonSink, f: &FnDecl) {
 }
 
 fn encode_fn_body(sink: &mut CanonSink, f: &FnDecl) {
-    let ty_params = TypeParamRenamer::from_params(&f.type_params);
+    let ty_params = generic_param_renamer(&f.generic_params);
     let mut renamer = AlphaRenamer::default();
     for p in &f.params {
         let canon = renamer.bind_id(p.id);
@@ -3508,12 +3550,14 @@ fn encode_expr(
         }
         Expr::MachineInit {
             machine,
+            generic_args,
             fields,
             hook_binds,
             result_ty,
         } => {
             sink.write_tag(15);
             sink.write_decl(machine);
+            encode_generic_args(sink, generic_args, ty_params);
             sink.write_usize(fields.len());
             for (k, v) in fields {
                 sink.write_str(k);
@@ -3524,6 +3568,7 @@ fn encode_expr(
         }
         Expr::MachineRun {
             machine,
+            generic_args,
             fields,
             handle_arms,
             hook_binds,
@@ -3531,6 +3576,7 @@ fn encode_expr(
         } => {
             sink.write_tag(16);
             sink.write_decl(machine);
+            encode_generic_args(sink, generic_args, ty_params);
             sink.write_usize(fields.len());
             for (k, v) in fields {
                 sink.write_str(k);
@@ -3659,6 +3705,7 @@ fn encode_expr(
             builtin,
             target,
             callee,
+            generic_args,
             args,
             result_ty,
         } => {
@@ -3672,6 +3719,7 @@ fn encode_expr(
             }
             sink.write_decl(callee);
             encode_callee_target(sink, target);
+            encode_generic_args(sink, generic_args, ty_params);
             sink.write_usize(args.len());
             for a in args {
                 encode_expr(sink, a, ty_params, renamer);
@@ -3936,7 +3984,8 @@ fn collect_core_ty_deps(ty: &CoreTy, deps: &mut DepSink<'_>) {
         | CoreTy::Bytes
         | CoreTy::Int(_)
         | CoreTy::Float(_)
-        | CoreTy::TypeParam(_) => {}
+        | CoreTy::TypeParam(_)
+        | CoreTy::Nat(_) => {}
         CoreTy::List(a) | CoreTy::Option(a) | CoreTy::Set(a) => {
             collect_core_ty_deps(a, deps);
         }
@@ -3957,13 +4006,32 @@ fn collect_core_ty_deps(ty: &CoreTy, deps: &mut DepSink<'_>) {
                 }
             });
         }
-        CoreTy::MachineState(name)
-        | CoreTy::Trace(name)
-        | CoreTy::Step(name)
-        | CoreTy::Tapes(name) => {
-            deps.record(DeclNamespace::Machine, name);
+        CoreTy::MachineState(m) | CoreTy::Trace(m) | CoreTy::Step(m) | CoreTy::Tapes(m) => {
+            deps.record_as(DeclNamespace::Machine, &m.name, generic_head(&m.args, deps));
+            collect_generic_arg_deps(&m.args, deps);
         }
     }
+}
+
+/// Edge kind of a reference that applies a declaration to `args`.
+fn generic_head(args: &[CoreGenericArg], deps: &DepSink<'_>) -> EdgeSet {
+    if args.is_empty() {
+        deps.edge
+    } else {
+        deps.edge | EdgeSet::INST_TEMPLATE
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn collect_generic_arg_deps(args: &[CoreGenericArg], deps: &mut DepSink<'_>) {
+    deps.with_extra(EdgeSet::INST_ARG, |deps| {
+        for arg in args {
+            match arg {
+                CoreGenericArg::Type(ty) => collect_core_ty_deps(ty, deps),
+                CoreGenericArg::Nat(_) => {}
+            }
+        }
+    });
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
@@ -3984,12 +4052,14 @@ fn collect_variant_deps(v: &VariantDecl, deps: &mut DepSink<'_>) {
 }
 
 fn collect_struct_deps(s: &StructDecl, deps: &mut DepSink<'_>) {
+    collect_generic_param_deps(&s.generic_params, deps);
     for f in &s.fields {
         collect_type_expr_deps(&f.ty, deps);
     }
 }
 
 fn collect_enum_deps(e: &EnumDecl, deps: &mut DepSink<'_>) {
+    collect_generic_param_deps(&e.generic_params, deps);
     for v in &e.variants {
         collect_variant_deps(v, deps);
     }
@@ -4100,6 +4170,7 @@ fn collect_refinement_deps(r: &CoreRefinement, deps: &mut DepSink<'_>) {
 /// are `SEM`, plus `IFACE` for a `transparent fn` whose body is part of its reviewed interface.
 fn collect_fn_deps(f: &FnDecl, deps: &mut DepSink<'_>) {
     deps.with(EdgeSet::IFACE | EdgeSet::SEM, |deps| {
+        collect_generic_param_deps(&f.generic_params, deps);
         for p in &f.params {
             collect_type_expr_deps(&p.ty, deps);
         }
@@ -4401,11 +4472,13 @@ fn collect_expr_deps(expr: &Expr, deps: &mut DepSink<'_>) {
         }
         Expr::MachineInit {
             machine,
+            generic_args,
             fields,
             hook_binds,
             ..
         } => {
-            deps.record(DeclNamespace::Machine, machine);
+            deps.record_as(DeclNamespace::Machine, machine, generic_head(generic_args, deps));
+            collect_generic_arg_deps(generic_args, deps);
             for (_, v) in fields {
                 collect_expr_deps(v, deps);
             }
@@ -4413,12 +4486,14 @@ fn collect_expr_deps(expr: &Expr, deps: &mut DepSink<'_>) {
         }
         Expr::MachineRun {
             machine,
+            generic_args,
             fields,
             handle_arms,
             hook_binds,
             ..
         } => {
-            deps.record(DeclNamespace::Machine, machine);
+            deps.record_as(DeclNamespace::Machine, machine, generic_head(generic_args, deps));
+            collect_generic_arg_deps(generic_args, deps);
             for (_, v) in fields {
                 collect_expr_deps(v, deps);
             }
@@ -4936,6 +5011,99 @@ law_group arith@"1.0.0" {
         assert_eq!(ta.defs[&fn_key("sum_pair")], tb.defs[&fn_key("sum_pair")]);
         assert_eq!(ta.world1_digest, tb.world1_digest);
         assert_eq!(a.semantic_digest, b.semantic_digest);
+    }
+
+    fn core_ty_digest(ty: &CoreTy, params: &[&str]) -> ContentDigest {
+        let params: Vec<String> = params.iter().map(|p| (*p).to_owned()).collect();
+        let mut sink = CanonSink::with_version(b"test\0", CANON_CORE_VERSION);
+        encode_core_ty(&mut sink, ty, &TypeParamRenamer::from_params(&params));
+        sink.finish()
+    }
+
+    fn succ(name: &str) -> ConstNatExpr {
+        ConstNatExpr::from_parts(1, BTreeMap::from([(name.to_owned(), 1)]))
+    }
+
+    #[test]
+    fn core_nat_arguments_hash_alpha_invariantly() {
+        let word = |n: &str| CoreTy::Struct("Word".to_owned(), vec![CoreTy::Nat(succ(n))]);
+        assert_eq!(core_ty_digest(&word("N"), &["N"]), core_ty_digest(&word("M"), &["M"]));
+        assert_ne!(
+            core_ty_digest(&word("N"), &["N", "M"]),
+            core_ty_digest(&word("M"), &["N", "M"])
+        );
+    }
+
+    #[test]
+    fn machine_ref_arguments_and_states_are_hashed() {
+        let plain = MachineRef::plain("M".to_owned());
+        let with_args = |args| MachineRef {
+            args,
+            ..plain.clone()
+        };
+        let with_states = |states: &[&str]| MachineRef {
+            states: Some(states.iter().map(|s| (*s).to_owned()).collect()),
+            ..plain.clone()
+        };
+        let lit = |n| CoreGenericArg::Nat(ConstNatExpr::lit(n).expect("literal"));
+        let refs = [
+            plain.clone(),
+            with_args(vec![lit(2)]),
+            with_args(vec![lit(4)]),
+            with_args(vec![CoreGenericArg::Type(CoreTy::Bool)]),
+            with_states(&[]),
+            with_states(&["Open"]),
+            with_states(&["Closed", "Open"]),
+        ];
+        let digests: BTreeSet<ContentDigest> = refs
+            .iter()
+            .flat_map(|m| {
+                [CoreTy::MachineState, CoreTy::Trace, CoreTy::Step, CoreTy::Tapes]
+                    .map(|ty| core_ty_digest(&ty(m.clone()), &[]))
+            })
+            .collect();
+        assert_eq!(digests.len(), refs.len() * 4);
+    }
+
+    #[test]
+    fn generic_parameter_kind_and_minimum_are_hashed() {
+        let base = elaborate_spec("struct Tag<N> { b: Bool }\n").expect("elaborates");
+        let with = |param: CoreGenericParam| {
+            let mut decl = base.structs[0].clone();
+            decl.generic_params = vec![param];
+            let mut sink = CanonSink::with_version(b"test\0", CANON_CORE_VERSION);
+            encode_struct_decl(&mut sink, &decl);
+            sink.finish()
+        };
+        let nat = |name: &str, min| CoreGenericParam::ConstNat {
+            name: name.to_owned(),
+            min,
+        };
+        let ty = with(CoreGenericParam::unbounded("N".to_owned()));
+        assert_ne!(ty, with(nat("N", 0)));
+        assert_ne!(with(nat("N", 0)), with(nat("N", 1)));
+        assert_eq!(with(nat("N", 1)), with(nat("M", 1)));
+    }
+
+    #[test]
+    fn call_generic_arguments_are_hashed() {
+        let base = elaborate_spec("fn id<T>(x: T) -> T { x }\nfn f() -> Int { id(1) }\n")
+            .expect("elaborates");
+        let body = &base.fns.iter().find(|f| f.name == "f").expect("fn f").body;
+        let digest = |args: Vec<CoreGenericArg>| {
+            let mut call = body.clone();
+            let Expr::Call { generic_args, .. } = &mut call else {
+                panic!("call body: {body:?}");
+            };
+            *generic_args = args;
+            let mut sink = CanonSink::with_version(b"test\0", CANON_CORE_VERSION);
+            let renamer = &mut AlphaRenamer::default();
+            encode_expr(&mut sink, &call, &TypeParamRenamer::default(), renamer);
+            sink.finish()
+        };
+        let int = CoreGenericArg::Type(CoreTy::Int(IntWidth::Int));
+        assert_ne!(digest(Vec::new()), digest(vec![int.clone()]));
+        assert_ne!(digest(vec![int]), digest(vec![CoreGenericArg::Type(CoreTy::Bool)]));
     }
 
     #[test]

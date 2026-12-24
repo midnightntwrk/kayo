@@ -3280,7 +3280,7 @@ fn audit_core_transforms(
             draft.fns.push(crate::lang::core_ir::FnDecl {
                 name: "__isolated_rule_probe".to_owned(),
                 origin: crate::lang::core_ir::FnOrigin::Source,
-                type_params: Vec::new(),
+                generic_params: Vec::new(),
                 is_transparent: false,
                 is_partial: false,
                 decreases: None,

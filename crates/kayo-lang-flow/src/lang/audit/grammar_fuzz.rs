@@ -361,6 +361,7 @@ fn highlight_result_ty() -> CoreTy {
 
 fn grammar_call(g: &CoreGrammar, op: GrammarOp, arg: Expr, result_ty: CoreTy) -> Expr {
     Expr::Call {
+        generic_args: Vec::new(),
         builtin: None,
         target: CalleeTarget::Grammar {
             grammar: g.name.clone(),
@@ -489,6 +490,7 @@ fn build_eval_fn_test(eval_fn: &str, ret_ty: &CoreTy, name: String, src: &str) -
         name,
         hook_binds: Vec::new(),
         body: Expr::Call {
+            generic_args: Vec::new(),
             builtin: None,
             target: CalleeTarget::Fn(eval_fn.to_owned()),
             callee: eval_fn.to_owned(),
@@ -550,7 +552,7 @@ fn with_tier1_probe_fns(core: &CoreProgram, g: &CoreGrammar) -> Option<CoreProgr
             .extend(probe_fns.into_iter().map(|(name, ret_ty, body)| FnDecl {
                 name: name.to_owned(),
                 origin: FnOrigin::Synthesized,
-                type_params: Vec::new(),
+                generic_params: Vec::new(),
                 is_transparent: false,
                 is_partial: false,
                 decreases: None,
@@ -866,7 +868,7 @@ pub(super) fn run_grammar_cross_leg_parity(
                 f.name == name
                     && f.params.len() == 1
                     && f.params[0].ty == TypeExpr::Str
-                    && f.type_params.is_empty()
+                    && f.generic_params.is_empty()
             })
             .map(|f| (f.name.as_str(), f.body.ty().clone()))
     });

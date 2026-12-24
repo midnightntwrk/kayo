@@ -698,7 +698,7 @@ impl<'a> Wf<'a> {
                 .iter()
                 .map(|f| (f.name.clone(), f.ty.clone()))
                 .collect();
-            return Some(vec![(String::new(), fields(&s.type_params, fs))]);
+            return Some(vec![(String::new(), fields(&s.generic_param_names(), fs))]);
         }
         let e = self.core.enums.iter().find(|e| e.name == name)?;
         Some(
@@ -707,7 +707,7 @@ impl<'a> Wf<'a> {
                 .map(|v| {
                     (
                         v.name.clone(),
-                        fields(&e.type_params, variant_fields(&v.kind)),
+                        fields(&e.generic_param_names(), variant_fields(&v.kind)),
                     )
                 })
                 .collect(),
@@ -1101,7 +1101,7 @@ impl<'a> Plan<'a> {
         let mut bounds = Vec::new();
         for g in &r.generic_params {
             match g {
-                CoreGenericParam::ConstNat { name } => {
+                CoreGenericParam::ConstNat { name, .. } => {
                     return Err(error(format!(
                         "kayo2lean v2 does not lower const-generic refinement `{}<{name}>` yet",
                         r.name
