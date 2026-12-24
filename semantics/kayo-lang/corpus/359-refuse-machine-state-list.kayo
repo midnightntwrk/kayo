@@ -1,0 +1,19 @@
+// 359: a list does not hold states of instances with different const arguments.
+machine L<const N: Nat> {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Off,
+        On,
+    }
+
+    rule on: Off -> On {
+        n: x => x,
+    }
+}
+
+test t {
+    List::len([L::<4>::init({ n: 1 }).last.state, L::<5>::init({ n: 1 }).last.state])
+}

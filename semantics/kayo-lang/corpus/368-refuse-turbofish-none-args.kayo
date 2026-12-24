@@ -1,0 +1,4 @@
+// 368: `Option` takes one type argument, which is checked before the argument list of `None`.
+test t {
+    Option::<U8, U8>::None()
+}

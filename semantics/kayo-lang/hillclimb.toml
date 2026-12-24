@@ -1852,6 +1852,101 @@ file = "corpus/351-refuse-turbofish-some-arity.kayo"
 expect = "refused:ctor-arity-mismatch"
 
 [[case]]
+id = "352-undetermined-const-arithmetic"
+file = "corpus/352-undetermined-const-arithmetic.kayo"
+expect = "ok:tuple(int(3), tuple(int(4), tuple(int(2), tuple(int(3), tuple(int(3), int(2))))))"
+
+[[case]]
+id = "353-refuse-undetermined-const-no-solution"
+file = "corpus/353-refuse-undetermined-const-no-solution.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "354-refuse-undetermined-const-two-unknowns"
+file = "corpus/354-refuse-undetermined-const-two-unknowns.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "355-generic-submachine-state-match"
+file = "corpus/355-generic-submachine-state-match.kayo"
+expect = "ok:int(2)"
+
+[[case]]
+id = "356-generic-trace-value"
+file = "corpus/356-generic-trace-value.kayo"
+expect = "ok:list([list([step(Cell, state=unit, tapes={n: int(1)}, event=none)])])"
+
+[[case]]
+id = "357-generic-state-value"
+file = "corpus/357-generic-state-value.kayo"
+expect = "ok:tuple(ctor(L::Off), tuple(bool(true), bool(true)))"
+
+[[case]]
+id = "358-refuse-machine-state-eq"
+file = "corpus/358-refuse-machine-state-eq.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "359-refuse-machine-state-list"
+file = "corpus/359-refuse-machine-state-list.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "360-refuse-machine-state-if"
+file = "corpus/360-refuse-machine-state-if.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "361-refuse-generic-tuple-tape-overflow"
+file = "corpus/361-refuse-generic-tuple-tape-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "362-refuse-generic-list-tape-overflow"
+file = "corpus/362-refuse-generic-list-tape-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "363-refuse-generic-call-list-overflow"
+file = "corpus/363-refuse-generic-call-list-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "364-refuse-generic-call-bound-list-overflow"
+file = "corpus/364-refuse-generic-call-bound-list-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "365-refuse-generic-struct-tuple-overflow"
+file = "corpus/365-refuse-generic-struct-tuple-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "366-refuse-turbofish-trace-as-list"
+file = "corpus/366-refuse-turbofish-trace-as-list.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "367-refuse-turbofish-assert-statement"
+file = "corpus/367-refuse-turbofish-assert-statement.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "368-refuse-turbofish-none-args"
+file = "corpus/368-refuse-turbofish-none-args.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "369-refuse-generic-call-bound-literal-overflow"
+file = "corpus/369-refuse-generic-call-bound-literal-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "370-refuse-turbofish-push-bound-literal-overflow"
+file = "corpus/370-refuse-turbofish-push-bound-literal-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -2937,6 +3032,7 @@ compiler_cases = [
     { file = "corpus/compiler/verifier.kayo", action = "duplicate_function", expect = "duplicate-core-function" },
     { file = "corpus/compiler/verifier.kayo", action = "mistype_integer", expect = "invalid-core" },
     { file = "corpus/compiler/instantiate-refuse-name-collision.kayo", action = "monomorphize", expect = "instantiate-name-collision" },
+    { file = "corpus/compiler/instantiate-refuse-submachine-name.kayo", expect = "instantiate-name-collision" },
     { file = "corpus/compiler/instantiate-refuse-open-argument.kayo", action = "monomorphize", expect = "instantiate-open-argument" },
     { file = "corpus/compiler/cyclic-const.kayo", expect = "cyclic-const" },
     { file = "corpus/compiler/const-eval-refused.kayo", expect = "const-eval-refused" },

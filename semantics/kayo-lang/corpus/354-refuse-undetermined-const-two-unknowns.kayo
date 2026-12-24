@@ -1,0 +1,18 @@
+// 354: `A + B = 7` does not determine `A` and `B`.
+struct W<const N: Nat> {
+    b: U8,
+}
+
+fn cat<const A: Nat, const B: Nat>(x: W<A>, y: W<B>) -> W<A + B> {
+    new W { b: x.b + y.b }
+}
+
+fn f() -> U8 {
+    let w = cat(new W { b: 1 }, new W { b: 1 });
+    let z: W<7> = w;
+    z.b
+}
+
+test t {
+    f()
+}

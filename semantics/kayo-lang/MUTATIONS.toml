@@ -993,3 +993,51 @@ misunderstanding = "explicit generic arguments do not give the operands of a bui
   file = "eval.kayo"
   find = "            KExpr::QualCall(n, op, typed_operands(es, inst_operands(n, op, ts, List::len(es))))"
   replace = "            KExpr::QualCall(n, op, es)"
+
+[[mutation]]
+id = "sh-check-open-const-nat-refused"
+misunderstanding = "an undetermined const argument inside arithmetic refuses the program"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "(Option::Some(min), true) => if v2_nat_open(a) {\n                    Result::Ok(())"
+  replace = "(Option::Some(min), true) => if v2_nat_open(a) {\n                    Result::Err(\"type-mismatch\")"
+
+[[mutation]]
+id = "sh-check-open-const-nat-solves-any"
+misunderstanding = "an undetermined const argument inside arithmetic equals every const argument"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "    if v2_nat_open(t) {\n        true\n    } else if v2_nat_unknowns"
+  replace = "    if v2_nat_open(open) {\n        true\n    } else if v2_nat_unknowns"
+
+[[mutation]]
+id = "sh-check-machine-state-untyped"
+misunderstanding = "the state of a machine instance has no type"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "                container_type(\"#state\", m)\n"
+  replace = "                KType::Any\n"
+
+[[mutation]]
+id = "sh-check-turbofish-trace-is-any-list"
+misunderstanding = "a trace is a list of every element type"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "            if conflicting_type(steps) {\n                steps\n"
+  replace = "            if conflicting_type(steps) {\n                container_type(\"Trace\", m)\n"
+
+[[mutation]]
+id = "sh-check-container-literals-untyped"
+misunderstanding = "a generic argument gives a width to a lone literal but not to one inside a list or tuple"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "    if type_holds(t, \"width\") {\n"
+  replace = "    if fixed_integer(t) || t == KType::F32 {\n"
+
+[[mutation]]
+id = "sh-check-bound-literals-untyped"
+misunderstanding = "a bound list of literals keeps no width when it is passed at a fixed-width type"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        KExpr::Let(KPat::Var(\"#operand\"), target, x, KExpr::Var(\"#operand\"))"
+  replace = "        x"

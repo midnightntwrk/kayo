@@ -2445,3 +2445,119 @@ source = "fn f<T, Nat, T>(x: T) -> T { x }"
 [[case]]
 expect = "invalid-law-domain"
 source = "machine Cell<const N: Nat> { tapes { n: U8 } }\nlaw l: forall [s, t] in Cell::<4>::zork. s.tapes.n == s.tapes.n;"
+
+[[case]]
+expect = "ok"
+source = "machine C<const N: Nat> { tapes { n: U8 } }\nmachine C__9 { tapes { n: U8 } }\nmachine P { tapes { m: C<4>, k: U8 } }"
+
+[[case]]
+expect = "ok"
+source = "machine L<const N: Nat> { tapes { n: U8 } states { Off, On } rule on(): Off -> On { n: x => x } }\nmachine P { tapes { m: L<4>, k: U8 } rule go { m: c => match (c) { L::Off => c.on(), L::On => c }, k: x => x } }"
+
+[[case]]
+expect = "ok"
+source = "machine L<const N: Nat> { tapes { n: U8 } states { Off, On } rule on(): Off -> On { n: x => x } }\nmachine P { tapes { m: L<4>, k: U8 } rule go { m: c => c, k: x => x } where { requires c is L::Off; } }"
+
+[[case]]
+expect = "ok"
+source = "struct W<const N: Nat> { b: U8 }\nfn mk<const N: Nat>() -> W<N + 1> { new W { b: 3 } }\ntest t { mk().b }"
+
+[[case]]
+expect = "ok"
+source = "struct W<const N: Nat> { b: U8 }\nfn mk<const N: Nat>() -> W<2 * N> { new W { b: 3 } }\ntest t { mk().b }"
+
+[[case]]
+expect = "ok"
+source = "struct W<const N: Nat> { b: U8 }\nfn cat<const A: Nat, const B: Nat>(x: W<A>, y: W<B>) -> W<A + B> { new W { b: 3 } }\ntest t { cat(new W { b: 1 }, new W { b: 1 }).b }"
+
+[[case]]
+expect = "ok"
+source = "struct W<const N: Nat> { b: U8 }\nfn mk<const N: Nat>() -> W<N + 1> { new W { b: 3 } }\nfn z(w: W<1>) -> U8 { w.b }\nfn f() -> U8 { let w = mk(); z(w) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct W<const N: Nat> { b: U8 }\nfn mk<const N: Nat>() -> W<N + 1> { new W { b: 3 } }\nfn z(w: W<0>) -> U8 { w.b }\nfn f() -> U8 { let w = mk(); z(w) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct W<const N: Nat> { b: U8 }\nfn mk<const N: Nat>() -> W<2 * N> { new W { b: 3 } }\nfn f() -> W<3> { mk() }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct W<const N: Nat> { b: U8 }\nfn cat<const A: Nat, const B: Nat>(x: W<A>, y: W<B>) -> W<A + B> { new W { b: 3 } }\nfn f() -> W<7> { cat(new W { b: 1 }, new W { b: 1 }) }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct W<const N: Nat> { b: U8 }\nfn mk<const N: Nat>() -> W<N - 1> { new W { b: 3 } }\ntest t { mk().b }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct V<const N: Nat >= 5> { b: U8 }\nfn mk<const N: Nat>() -> V<N + 1> { new V { b: 3 } }\ntest t { mk().b }"
+
+[[case]]
+expect = "ok"
+source = "machine Cell<const N: Nat> { tapes { n: U8 } }\ntest t { [Cell::<4>::init({ n: 1 })] }"
+
+[[case]]
+expect = "ok"
+source = "machine L<const N: Nat> { tapes { n: U8 } states { Off, On } rule on(): Off -> On { n: x => x } }\ntest t { L::<4>::init({ n: 1 }).last.state }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine L<T> { tapes { n: T } states { Off, On } }\ntest t { L::<U8>::init({ n: 1 }).last.state == L::<Bool>::init({ n: true }).last.state }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine L<const N: Nat> { tapes { n: U8 } states { Off, On } rule on(): Off -> On { n: x => x } }\ntest t { [L::<4>::init({ n: 1 }).last.state, L::<5>::init({ n: 1 }).last.state] }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine L<const N: Nat> { tapes { n: U8 } states { Off, On } rule on(): Off -> On { n: x => x } }\ntest t { let s = L::<4>::init({ n: 1 }).last.state; s.on() }"
+
+[[case]]
+expect = "ok"
+source = "machine G<T> { tapes { v: T } }\ntest t { let p = G::<(U8, U8)>::init({ v: (200, 100) }).last.tapes.v; p.0 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine G<T> { tapes { v: T } }\ntest t { G::<(U8, U8)>::init({ v: (300, 100) }) }"
+
+[[case]]
+expect = "ok"
+source = "fn id<T>(x: T) -> T { x }\ntest t { List::map(id::<List<U8>>([200]), |x| x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn id<T>(x: T) -> T { x }\ntest t { let xs = [300]; id::<List<U8>>(xs) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { assert::<U8>(true); 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { Option::<U8, U8>::None() }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { v: U8 } }\ntest t { List::<U8>::len(M::init({ v: 2 })) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { v: U8 } }\ntest t { List::<U8>::map(M::init({ v: 2 }), |x| 1) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { v: U8 } }\ntest t { List::<U8>::reverse(M::init({ v: 2 })) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { v: U8 } }\ntest t { List::<U8>::fold(M::init({ v: 2 }), 0, |a, x| a) }"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { v: U8 } }\nquery q(s: Trace<M>) -> U64 { List::len(s) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine M { tapes { v: U8 } }\nquery q(s: Trace<M>) -> U64 { List::<U8>::len(s) }"
