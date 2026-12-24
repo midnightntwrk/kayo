@@ -42,6 +42,7 @@ pub use crate::lang::val::{
     ordered_set_elements,
 };
 use crate::lang::boundary::{self, Boundary};
+use crate::lang::ide_contract::CancelToken;
 use crate::lang::val::{Env, EvalFlow};
 use expr::{eval_call_fn, eval_expr};
 pub use kayo_budget::NormativeLimits;
@@ -140,6 +141,12 @@ pub(super) struct World<'a> {
     pub(super) next_cst_id: Rc<Cell<u64>>,
     /// Side-channel CST node ID of the most recently evaluated variable/field/parse result.
     pub(super) last_node_id: Rc<Cell<Option<u64>>>,
+    /// Stack of active call argument CST origins for `Result::Err` stack-origin capture.
+    pub(super) origin_stack: Rc<RefCell<Vec<u64>>>,
+    /// Optional cooperative cancellation token paired with its expected generation snapshot.
+    pub(super) cancel: Option<(CancelToken, u64)>,
+    /// Monotonic evaluation tick counter for amortized `CancelToken` polling.
+    pub(super) cancel_ticks: Rc<Cell<u64>>,
     /// Active non-tail function call recursion depth guard.
     pub(super) call_depth: Rc<Cell<usize>>,
     /// Deterministic fuel budget across function calls and tail-call iterations.
@@ -157,15 +164,134 @@ pub(super) struct World<'a> {
 /// Refusal of a runtime call to a `relation`, which has a meaning only in proofs.
 pub(super) const RELATION_IN_EXEC: &str = "proof-only-relation-in-exec";
 
+/// Cooperative cancellation polling stride in evaluation ticks.
+pub(super) const CANCEL_CHECK_INTERVAL: u64 = 1024;
+
+/// Refusal code emitted when evaluation is preempted via a [`CancelToken`].
+pub const CANCELLED_REFUSAL: &str = "cancelled";
+
 impl World<'_> {
+    /// Attaches a cooperative [`CancelToken`] and expected generation snapshot to this world.
+    pub fn set_cancel_token(&mut self, token: CancelToken, expected_gen: u64) {
+        self.cancel = Some((token, expected_gen));
+    }
+
+    /// Builder variant of [`Self::set_cancel_token`].
+    #[must_use]
+    pub fn with_cancel_token(mut self, token: CancelToken, expected_gen: u64) -> Self {
+        self.set_cancel_token(token, expected_gen);
+        self
+    }
+
+    /// Returns `true` when the attached [`CancelToken`] has advanced past its expected generation.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|(token, expected_gen)| token.is_stale(*expected_gen))
+    }
+
+    /// Advances the cooperative preemption tick counter and checks cancellation every
+    /// [`CANCEL_CHECK_INTERVAL`] ticks (including tick `0`).
+    #[inline]
+    pub(super) fn check_cancel_tick(&self) -> Option<EvalFlow> {
+        self.cancel.as_ref()?;
+        let tick = self.cancel_ticks.get();
+        self.cancel_ticks.set(tick.wrapping_add(1));
+        if (tick & (CANCEL_CHECK_INTERVAL - 1)) == 0 && self.is_cancelled() {
+            return Some(EvalFlow::Refused(CANCELLED_REFUSAL.to_owned()));
+        }
+        None
+    }
+
+    /// Allocates a fresh synthetic [`crate::lang::cst::CstSpanNode`] and returns its node ID.
+    pub(super) fn alloc_cst_node(&self, node: crate::lang::cst::CstSpanNode) -> u64 {
+        let id = self.next_cst_id.get();
+        self.next_cst_id.set(id + 1);
+        self.cst_nodes.borrow_mut().insert(id, node);
+        id
+    }
+
+    /// Allocates a single-child wrapper node preserving `child_nid`'s span and child link.
+    pub(super) fn alloc_origin_wrapper(&self, child_nid: u64) -> u64 {
+        let span = self
+            .cst_nodes
+            .borrow()
+            .get(&child_nid)
+            .map(|n| n.span)
+            .unwrap_or_default();
+        self.alloc_cst_node(crate::lang::cst::CstSpanNode {
+            span,
+            children: vec![child_nid],
+            fields: BTreeMap::new(),
+        })
+    }
+
+    /// Looks up positional child `idx` of `node_id`, filtering out the empty sentinel `0`.
+    pub(super) fn child_node_id(&self, node_id: Option<u64>, idx: usize) -> Option<u64> {
+        let nid = node_id?;
+        self.cst_nodes
+            .borrow()
+            .get(&nid)
+            .and_then(|n| n.children.get(idx).copied())
+            .filter(|&id| id != 0)
+    }
+
+    /// Looks up named field `field` of `node_id`, filtering out the empty sentinel `0`.
+    pub(super) fn field_node_id(&self, node_id: Option<u64>, field: &str) -> Option<u64> {
+        let nid = node_id?;
+        self.cst_nodes
+            .borrow()
+            .get(&nid)
+            .and_then(|n| n.fields.get(field).copied())
+            .filter(|&id| id != 0)
+    }
+
+    /// Computes the bounding [`crate::lang::cst::NodeSpan`] covering all valid `node_ids`.
+    pub(super) fn merged_span(
+        &self,
+        node_ids: impl IntoIterator<Item = u64>,
+    ) -> crate::lang::cst::NodeSpan {
+        let nodes = self.cst_nodes.borrow();
+        let mut merged: Option<crate::lang::cst::NodeSpan> = None;
+        for id in node_ids {
+            if id == 0 {
+                continue;
+            }
+            let Some(node) = nodes.get(&id) else {
+                continue;
+            };
+            let sp = node.span;
+            if sp.line == 0 && sp.end == 0 && sp.start == 0 {
+                continue;
+            }
+            merged = Some(match merged {
+                None => sp,
+                Some(mut cur) => {
+                    if sp.start < cur.start {
+                        cur.start = sp.start;
+                        cur.line = sp.line;
+                        cur.col = sp.col;
+                    }
+                    if sp.end > cur.end {
+                        cur.end = sp.end;
+                    }
+                    cur
+                }
+            });
+        }
+        merged.unwrap_or_default()
+    }
+
     /// Records a stop inside a grammar expression that is not a failed match: a resource limit,
-    /// `undef`, or a relation call.
+    /// `undef`, cancellation, or a relation call.
     /// The enclosing grammar operation returns it instead of its parse result.
     pub(super) fn observe_grammar_fault(&self, flow: EvalFlow) -> EvalFlow {
         let fault = match &flow {
             EvalFlow::Incomplete(r) => EvalFlow::Incomplete(r.clone()),
             EvalFlow::Refused(r)
                 if r == RELATION_IN_EXEC
+                    || r == CANCELLED_REFUSAL
                     || r.starts_with(crate::lang::val::UNDEF_REFUSAL_PREFIX) =>
             {
                 EvalFlow::Refused(r.clone())
@@ -544,6 +670,9 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         cst_nodes: Rc::clone(&w.cst_nodes),
         next_cst_id: Rc::clone(&w.next_cst_id),
         last_node_id: Rc::clone(&w.last_node_id),
+        origin_stack: Rc::clone(&w.origin_stack),
+        cancel: w.cancel.clone(),
+        cancel_ticks: Rc::clone(&w.cancel_ticks),
         call_depth: Rc::clone(&w.call_depth),
         call_fuel: Rc::clone(&w.call_fuel),
         limits: w.limits,
@@ -574,6 +703,9 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, extra: Vec<HookEntry>) -> World<'a> 
         cst_nodes: Rc::clone(&w.cst_nodes),
         next_cst_id: Rc::clone(&w.next_cst_id),
         last_node_id: Rc::clone(&w.last_node_id),
+        origin_stack: Rc::clone(&w.origin_stack),
+        cancel: w.cancel.clone(),
+        cancel_ticks: Rc::clone(&w.cancel_ticks),
         call_depth: Rc::clone(&w.call_depth),
         call_fuel: Rc::clone(&w.call_fuel),
         limits: w.limits,
@@ -645,6 +777,9 @@ fn function_world_with_limits<'a>(
         cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
         next_cst_id: Rc::new(Cell::new(1)),
         last_node_id: Rc::new(Cell::new(None)),
+        origin_stack: Rc::new(RefCell::new(Vec::new())),
+        cancel: None,
+        cancel_ticks: Rc::new(Cell::new(0)),
         call_depth: Rc::new(Cell::new(0)),
         call_fuel: Rc::new(Cell::new(limits.call_fuel)),
         limits,
@@ -776,6 +911,64 @@ pub fn eval_query_by_name(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> EvalOutcome {
     let mut world = function_world(program, wasm_hooks);
+    eval_query_in_world(&mut world, query_name, args)
+}
+
+/// Evaluate the first `test` block in a sealed [`CoreProgram`] with cooperative [`CancelToken`]
+/// preemption under explicit normative `limits`.
+#[must_use]
+pub fn eval_program_with_cancel(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+    cancel: CancelToken,
+    expected_gen: u64,
+) -> EvalOutcome {
+    program.tests.first().map_or(EvalOutcome::Finished(Val::Unit), |test| {
+        let mut world =
+            function_world_with_limits(program, wasm_hooks, limits).with_cancel_token(cancel, expected_gen);
+        eval_test_in_world(test, &mut world)
+    })
+}
+
+/// Evaluate a named World-1 function `fn_name(args...)` with cooperative [`CancelToken`]
+/// preemption under explicit normative `limits`.
+#[must_use]
+pub fn eval_fn_with_cancel(
+    program: &CoreProgram,
+    fn_name: &str,
+    args: Vec<Val>,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+    cancel: CancelToken,
+    expected_gen: u64,
+) -> EvalOutcome {
+    let world = function_world_with_limits(program, wasm_hooks, limits)
+        .with_cancel_token(cancel, expected_gen);
+    let Some(&func) = world.fns.get(fn_name) else {
+        return EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}"));
+    };
+    outcome_at(Boundary::Fn, eval_call_fn(func, args, &Env::new(), &world))
+}
+
+/// Evaluate a named World-2 `query` declaration `query_name(args...)` with cooperative
+/// [`CancelToken`] preemption under explicit normative `limits`.
+#[must_use]
+pub fn eval_query_with_cancel(
+    program: &CoreProgram,
+    query_name: &str,
+    args: Vec<Val>,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+    cancel: CancelToken,
+    expected_gen: u64,
+) -> EvalOutcome {
+    let mut world = function_world_with_limits(program, wasm_hooks, limits)
+        .with_cancel_token(cancel, expected_gen);
+    eval_query_in_world(&mut world, query_name, args)
+}
+
+fn eval_query_in_world(world: &mut World<'_>, query_name: &str, args: Vec<Val>) -> EvalOutcome {
     world.mode = 2;
     let Some(&q) = world.queries.get(query_name) else {
         return EvalOutcome::Refused(format!("unknown-query:{query_name}"));
@@ -791,7 +984,7 @@ pub fn eval_query_by_name(
     for (p, v) in q.params.iter().zip(args) {
         qenv.insert(p.id, coerce_type(&p.ty, v));
     }
-    match kayo_par::with_worker_stack(|| eval_expr(&q.body, &world, &mut qenv)) {
+    match kayo_par::with_worker_stack(|| eval_expr(&q.body, world, &mut qenv)) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(coerce_type(&q.ret_ty, v)),
         flow => outcome_at(Boundary::Query, flow),
     }
@@ -839,6 +1032,154 @@ fn incomplete_hook_arguments_and_results_preserve_depth_limit() {
                 reason: "call-depth-limit:512".into()
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::{
+        CANCEL_CHECK_INTERVAL, CANCELLED_REFUSAL, CancelToken, EvalFlow, EvalOutcome,
+        NormativeLimits, Val, eval_fn_with_cancel, eval_program_with_cancel, eval_query_with_cancel,
+        function_world_with_limits,
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn cancel_token_preempts_before_start_and_respects_generation() {
+        let core = crate::lang::elaborate_spec(
+            "fn double(x: Int) -> Int { x + x }
+             query q_double(x: Int) -> Int { double(x) }
+             test t { double(21) }",
+        )
+        .expect("valid spec");
+
+        let token = CancelToken::new();
+        let gen0 = token.snapshot_gen();
+        token.cancel();
+
+        let limits = NormativeLimits::DEFAULT;
+        assert_eq!(
+            eval_fn_with_cancel(
+                &core,
+                "double",
+                vec![Val::Z(21.into())],
+                &BTreeMap::new(),
+                limits,
+                token.clone(),
+                gen0,
+            ),
+            EvalOutcome::Refused(CANCELLED_REFUSAL.to_owned())
+        );
+        assert_eq!(
+            eval_query_with_cancel(
+                &core,
+                "q_double",
+                vec![Val::Z(21.into())],
+                &BTreeMap::new(),
+                limits,
+                token.clone(),
+                gen0,
+            ),
+            EvalOutcome::Refused(CANCELLED_REFUSAL.to_owned())
+        );
+        assert_eq!(
+            eval_program_with_cancel(&core, &BTreeMap::new(), limits, token.clone(), gen0),
+            EvalOutcome::Refused(CANCELLED_REFUSAL.to_owned())
+        );
+
+        let gen1 = token.snapshot_gen();
+        assert_eq!(
+            eval_fn_with_cancel(
+                &core,
+                "double",
+                vec![Val::Z(21.into())],
+                &BTreeMap::new(),
+                limits,
+                token.clone(),
+                gen1,
+            ),
+            EvalOutcome::Finished(Val::Z(42.into()))
+        );
+        assert_eq!(
+            eval_query_with_cancel(
+                &core,
+                "q_double",
+                vec![Val::Z(21.into())],
+                &BTreeMap::new(),
+                limits,
+                token,
+                gen1,
+            ),
+            EvalOutcome::Finished(Val::Z(42.into()))
+        );
+    }
+
+    #[test]
+    fn cancel_token_polls_every_1024_ticks() {
+        let core = crate::lang::elaborate_spec("test t { 1 }").expect("valid spec");
+        let token = CancelToken::new();
+        let gen0 = token.snapshot_gen();
+        let mut world = function_world_with_limits(&core, &BTreeMap::new(), NormativeLimits::DEFAULT);
+        world.set_cancel_token(token.clone(), gen0);
+        assert!(!world.is_cancelled());
+        assert!(world.check_cancel_tick().is_none());
+
+        token.cancel();
+        assert!(world.is_cancelled());
+
+        for _ in 1..CANCEL_CHECK_INTERVAL {
+            assert!(world.check_cancel_tick().is_none());
+        }
+        assert!(matches!(
+            world.check_cancel_tick(),
+            Some(EvalFlow::Refused(r)) if r == CANCELLED_REFUSAL
+        ));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cancel_token_preempts_mid_loop_fn_and_query() {
+        let core = crate::lang::elaborate_spec(
+            "partial fn spin() -> Int { spin() }
+             query q_spin() -> Int { spin() }
+             test t { spin() }",
+        )
+        .expect("valid spec");
+
+        let limits = NormativeLimits {
+            call_fuel: u64::MAX,
+            ..NormativeLimits::DEFAULT
+        };
+
+        let token = CancelToken::new();
+        let gen0 = token.snapshot_gen();
+        let cancel_handle = token.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            cancel_handle.cancel();
+        });
+        let outcome = eval_fn_with_cancel(&core, "spin", vec![], &BTreeMap::new(), limits, token, gen0);
+        canceller.join().expect("canceller thread");
+        assert_eq!(outcome, EvalOutcome::Refused(CANCELLED_REFUSAL.to_owned()));
+
+        let q_token = CancelToken::new();
+        let q_gen0 = q_token.snapshot_gen();
+        let q_handle = q_token.clone();
+        let q_canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            q_handle.cancel();
+        });
+        let q_outcome = eval_query_with_cancel(
+            &core,
+            "q_spin",
+            vec![],
+            &BTreeMap::new(),
+            limits,
+            q_token,
+            q_gen0,
+        );
+        q_canceller.join().expect("query canceller thread");
+        assert_eq!(q_outcome, EvalOutcome::Refused(CANCELLED_REFUSAL.to_owned()));
     }
 }
 

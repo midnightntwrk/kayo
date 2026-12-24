@@ -67,11 +67,32 @@ pub(super) fn match_into(
 }
 
 fn child_node(w: Option<&World<'_>>, node_id: Option<u64>, idx: usize) -> Option<u64> {
+    w?.child_node_id(node_id, idx)
+}
+
+fn field_node(w: Option<&World<'_>>, node_id: Option<u64>, field: &str) -> Option<u64> {
+    w?.field_node_id(node_id, field)
+}
+
+fn slice_tail_node(w: Option<&World<'_>>, node_id: Option<u64>) -> Option<u64> {
     let (w, nid) = (w?, node_id?);
-    w.cst_nodes
-        .borrow()
-        .get(&nid)
-        .and_then(|n| n.children.get(idx).copied())
+    let rem_children = {
+        let nodes = w.cst_nodes.borrow();
+        let node = nodes.get(&nid)?;
+        if node.children.len() <= 1 {
+            return None;
+        }
+        node.children[1..].to_vec()
+    };
+    if rem_children.iter().all(|&id| id == 0) {
+        return None;
+    }
+    let span = w.merged_span(rem_children.iter().copied());
+    Some(w.alloc_cst_node(crate::lang::cst::CstSpanNode {
+        span,
+        children: rem_children,
+        fields: BTreeMap::new(),
+    }))
 }
 
 fn match_rec(
@@ -141,7 +162,9 @@ fn match_rec(
                 ..
             },
             Val::CtorStruct(e2, v2, map),
-        ) if e1 == e2 && v1 == v2 => match_field_pats(fps, map, env, scope),
+        ) if e1 == e2 && v1 == v2 => {
+            match_field_pats_with_origin(fps, map, env, scope, node_id, w, None)
+        }
         (
             Pat::Struct {
                 name: opt_name,
@@ -149,15 +172,20 @@ fn match_rec(
                 ..
             },
             Val::Struct(s2, map),
-        ) if opt_name.as_deref().is_none_or(|n| n == s2) => match_field_pats(fps, map, env, scope),
+        ) if opt_name.as_deref().is_none_or(|n| n == s2) => {
+            match_field_pats_with_origin(fps, map, env, scope, node_id, w, Some(s2.as_str()))
+        }
         (Pat::Bits(bfs), v @ (Val::Int(..) | Val::U256(_))) => match_bits_pat(bfs, v, env, scope),
         (Pat::ListEmpty, Val::List(vs)) => vs.is_empty(),
         (Pat::ListSingle(p), Val::List(vs)) if vs.len() == 1 => {
             match_rec(p, &vs[0], env, scope, child_node(w, node_id, 0), w)
         }
         (Pat::ListCons { head, tail, .. }, Val::List(vs)) if !vs.is_empty() => {
-            match_rec(head, &vs[0], env, scope, child_node(w, node_id, 0), w)
-                && match_rec(tail, &Val::List(vs.tail_from(1)), env, scope, None, w)
+            if !match_rec(head, &vs[0], env, scope, child_node(w, node_id, 0), w) {
+                return false;
+            }
+            let tail_nid = slice_tail_node(w, node_id);
+            match_rec(tail, &Val::List(vs.tail_from(1)), env, scope, tail_nid, w)
         }
         _ => false,
     }
@@ -246,16 +274,38 @@ pub(super) fn match_field_pats(
     env: &mut Env,
     scope: Scope,
 ) -> bool {
+    match_field_pats_with_origin(fps, map, env, scope, None, None, None)
+}
+
+fn match_field_pats_with_origin(
+    fps: &[FieldPat],
+    map: &BTreeMap<String, Val>,
+    env: &mut Env,
+    scope: Scope,
+    node_id: Option<u64>,
+    w: Option<&World<'_>>,
+    struct_name: Option<&str>,
+) -> bool {
     for fp in fps {
         let ok = match fp {
             FieldPat::Rest => true,
-            FieldPat::Named(f, p) => map
-                .get(f)
-                .is_some_and(|v| match_rec(p, v, env, scope, None, None)),
-            FieldPat::Shorthand(f) => map.get(&f.name_hint).is_some_and(|v| {
-                scope.bind(env, f.id, v.clone(), None);
-                true
-            }),
+            FieldPat::Named(f, p) => {
+                let fnid = field_node(w, node_id, f)
+                    .or_else(|| (struct_name == Some("Cst") && f == "ast").then_some(node_id).flatten());
+                map.get(f)
+                    .is_some_and(|v| match_rec(p, v, env, scope, fnid, w))
+            }
+            FieldPat::Shorthand(f) => {
+                let fnid = field_node(w, node_id, &f.name_hint).or_else(|| {
+                    (struct_name == Some("Cst") && f.name_hint == "ast")
+                        .then_some(node_id)
+                        .flatten()
+                });
+                map.get(&f.name_hint).is_some_and(|v| {
+                    scope.bind(env, f.id, v.clone(), fnid);
+                    true
+                })
+            }
         };
         if !ok {
             return false;
@@ -448,5 +498,99 @@ mod tests {
                 EvalOutcome::Finished(Val::Bool(false)),
             ]
         );
+    }
+
+    #[test]
+    fn origin_struct_and_ctor_struct_patterns_lookup_cst_fields() {
+        use super::super::function_world;
+        use crate::lang::core_ir::FieldPat;
+        use crate::lang::cst::{CstSpanNode, NodeSpan};
+        use std::collections::BTreeMap;
+
+        let core = crate::lang::elaborate_spec("test t { 1 }").expect("valid spec");
+        let w = function_world(&core, &BTreeMap::new());
+
+        let left_id = w.alloc_cst_node(CstSpanNode {
+            span: NodeSpan {
+                start: 1,
+                end: 4,
+                line: 1,
+                col: 2,
+            },
+            children: Vec::new(),
+            fields: BTreeMap::new(),
+        });
+        let right_id = w.alloc_cst_node(CstSpanNode {
+            span: NodeSpan {
+                start: 7,
+                end: 11,
+                line: 1,
+                col: 8,
+            },
+            children: Vec::new(),
+            fields: BTreeMap::new(),
+        });
+        let mut fields = BTreeMap::new();
+        fields.insert("left".to_owned(), left_id);
+        fields.insert("right".to_owned(), right_id);
+        let parent_id = w.alloc_cst_node(CstSpanNode {
+            span: NodeSpan {
+                start: 1,
+                end: 11,
+                line: 1,
+                col: 2,
+            },
+            children: vec![left_id, right_id],
+            fields,
+        });
+
+        let mut val_map = BTreeMap::new();
+        val_map.insert("left".to_owned(), Val::Z(10.into()));
+        val_map.insert("right".to_owned(), Val::Z(20.into()));
+
+        let struct_pat = Pat::Struct {
+            name: Some("Pair".to_owned()),
+            fields: vec![
+                FieldPat::Shorthand(VarId {
+                    id: 0,
+                    name_hint: "left".to_owned(),
+                }),
+                FieldPat::Named("right".to_owned(), Pat::Bind(var(1))),
+            ],
+        };
+        let mut env = Env::new();
+        assert!(match_into(
+            &struct_pat,
+            &Val::Struct("Pair".to_owned(), val_map.clone()),
+            &mut env,
+            Scope::All,
+            Some(parent_id),
+            Some(&w),
+        ));
+        assert_eq!(env.get_node_id(0), Some(left_id));
+        assert_eq!(env.get_node_id(1), Some(right_id));
+
+        let ctor_pat = Pat::CtorStruct {
+            enum_name: "E".to_owned(),
+            owner: crate::lang::core_ir::CtorOwner::Enum,
+            variant: "Pair".to_owned(),
+            fields: vec![
+                FieldPat::Named("left".to_owned(), Pat::Bind(var(2))),
+                FieldPat::Shorthand(VarId {
+                    id: 3,
+                    name_hint: "right".to_owned(),
+                }),
+            ],
+        };
+        assert!(match_into(
+            &ctor_pat,
+            &Val::CtorStruct("E".to_owned(), "Pair".to_owned(), val_map),
+            &mut env,
+            Scope::All,
+            Some(parent_id),
+            Some(&w),
+        ));
+        assert_eq!(env.get_node_id(2), Some(left_id));
+        assert_eq!(env.get_node_id(3), Some(right_id));
     }
 }
