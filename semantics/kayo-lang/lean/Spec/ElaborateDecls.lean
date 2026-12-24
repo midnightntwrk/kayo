@@ -38,6 +38,7 @@ structure Elab where
   bounds : (KayoMap String Int)
   uses : (List BoundUse)
   machines : (KayoMap String (List String))
+  «invariant» : Bool
 structure ElabCall where
   decl : String
   callee : String

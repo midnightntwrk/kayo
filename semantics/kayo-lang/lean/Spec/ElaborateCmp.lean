@@ -38,7 +38,7 @@ instance : BEq VarKind := ⟨fun x y => __kayo_cmp_VarKind x y == .eq⟩
 instance : KayoKeyOrd VarKind := ⟨fun x y => __kayo_cmp_VarKind x y == .lt⟩
 def __kayo_cmp_Elab (x y : Elab) : Ordering :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (KayoCmp.kCmp a9 b9) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (KayoCmp.kCmp a10 b10) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
 instance : KayoCmp Elab := ⟨__kayo_cmp_Elab⟩
 instance : BEq Elab := ⟨fun x y => __kayo_cmp_Elab x y == .eq⟩
 instance : KayoKeyOrd Elab := ⟨fun x y => __kayo_cmp_Elab x y == .lt⟩
