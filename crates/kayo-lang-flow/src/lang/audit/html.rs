@@ -3098,8 +3098,16 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
 
     out.push_str("<div class=\"prover-grid\"><section class=\"prover z3\">\n");
     // 1. Explicit Laws (Z3 + Lean 4 kernel discharges)
+    let is_search_bad = |r: &super::ProofLawRow| {
+        let key = format!("{}::{}", r.case_id, r.law_name);
+        matches!(
+            report.proofs.lean_checks.get(&key),
+            Some(Check::Falsified { .. } | Check::Error { .. })
+        )
+    };
     let is_lean_verified = |r: &super::ProofLawRow| {
         r.status == "unknown"
+            && !is_search_bad(r)
             && r.discharge
                 .as_deref()
                 .is_some_and(|d| d.starts_with("verified by "))
@@ -3141,26 +3149,12 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     if report.proofs.laws.is_empty() {
         out.push_str("  <p class=\"muted\">No explicit <code>law</code> declarations in this specification.</p>\n");
     } else {
-        let bad_laws: Vec<_> = report
+        let (ok_laws, bad_laws): (Vec<_>, Vec<_>) = report
             .proofs
             .laws
             .iter()
-            .filter(|r| r.status != "proved" && !is_lean_verified(r))
-            .collect();
-        let ok_laws: Vec<_> = report
-            .proofs
-            .laws
-            .iter()
-            .filter(|r| r.status == "proved" || is_lean_verified(r))
-            .collect();
+            .partition(|r| (r.status == "proved" && !is_search_bad(r)) || is_lean_verified(r));
         if !bad_laws.is_empty() {
-            let is_search_bad = |r: &&super::ProofLawRow| {
-                let key = format!("{}::{}", r.case_id, r.law_name);
-                matches!(
-                    report.proofs.lean_checks.get(&key),
-                    Some(Check::Falsified { .. } | Check::Error { .. })
-                )
-            };
             let has_refuted = bad_laws
                 .iter()
                 .any(|r| r.status == "refuted" || is_search_bad(r));
@@ -3541,7 +3535,9 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
         );
     }
     if report.proofs.lean_theorems.is_empty() {
-        out.push_str("<p class=\"muted\">No generated theorem obligations reported.</p>");
+        if report.proofs.lean_status == LegRunStatus::Ran {
+            out.push_str("<p class=\"muted\">No generated theorem obligations reported.</p>");
+        }
         return;
     }
     let show_case = report.mode == "kayo-corpus";
@@ -3782,6 +3778,8 @@ fn render_waivers_panel(out: &mut String, report: &AuditReport) {
                 ("c-fail", "auto-lapsed")
             } else if w.stale_digest {
                 ("c-fail", "stale-digest")
+            } else if w.is_rejected(&report.gate_failures) {
+                ("c-fail", "rejected")
             } else {
                 ("c-ok", "active")
             };
@@ -4705,5 +4703,176 @@ mod tests {
         assert!(hl.contains("tok-comment"));
         assert!(hl.contains("<span class=\"tok-kw\">transparent</span>"));
         assert!(hl.contains("<span class=\"tok-ty\">F64</span>"));
+    }
+
+    fn empty_report() -> crate::lang::audit::AuditReport {
+        crate::lang::audit::AuditReport {
+            phase_timings_ms: None,
+            plan: None,
+            canonical_legs: Vec::new(),
+            cache_hits: 0,
+            cache_misses: 0,
+            title: "Test Spec".to_owned(),
+            target: "hillclimb.toml".to_owned(),
+            review_ledger_path: "REVIEW.toml".to_owned(),
+            projection_label: "result (end)".to_owned(),
+            mode: "spec-flow".to_owned(),
+            git_head: None,
+            soundness_ok: true,
+            soundness_failures: Vec::new(),
+            gate_ok: true,
+            gate_failures: Vec::new(),
+            subjects: Vec::new(),
+            axes: Vec::new(),
+            gaps: Vec::new(),
+            coverage: crate::lang::audit::SpecCoverageReport::default(),
+            mutations: Box::default(),
+            curated_mutations: None,
+            properties: Vec::new(),
+            spec_properties: Vec::new(),
+            proofs: crate::lang::audit::ProofAuditSummary::default(),
+            cases: Vec::new(),
+            orphan_review_ids: Vec::new(),
+            transforms: None,
+            grammar_fuzz: None,
+            fmt_completeness: None,
+            prune: None,
+            refinement_adequacy: Vec::new(),
+            crash_dst: None,
+            campaigns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn lean_not_run_does_not_report_an_empty_obligation_set() {
+        use crate::lang::audit::LegRunStatus;
+        use crate::lang::compare::NotRunReason;
+
+        const EMPTY: &str = "No generated theorem obligations reported.";
+        let mut report = empty_report();
+        let render = |report: &_| {
+            let mut out = String::new();
+            super::render_lean_proofs_table(&mut out, report);
+            out
+        };
+        assert!(render(&report).contains(EMPTY));
+
+        report.proofs.lean_status = LegRunStatus::NotRun(NotRunReason::FastMode);
+        let html = render(&report);
+        assert!(html.contains("NOT RUN"), "{html}");
+        assert!(!html.contains(EMPTY), "{html}");
+    }
+
+    #[test]
+    fn lean_verified_law_with_a_failed_search_is_not_rendered_as_proved() {
+        use super::Check;
+        use crate::lang::audit::ProofLawRow;
+
+        let mut report = empty_report();
+        report.proofs.laws_total = 3;
+        report.proofs.laws_unknown = 3;
+        report.proofs.laws = ["law_false", "law_error", "law_good"]
+            .map(|name| ProofLawRow {
+                case_id: "spec".to_owned(),
+                law_name: name.to_owned(),
+                discharge: Some(format!("verified by Proofs.{name}")),
+                status: "unknown".to_owned(),
+                detail: String::new(),
+            })
+            .to_vec();
+        report.proofs.lean_checks = BTreeMap::from([
+            (
+                "spec::law_false".to_owned(),
+                Check::Falsified {
+                    witness: "x = 41".to_owned(),
+                    shrink_steps: 0,
+                    seed: "0".to_owned(),
+                },
+            ),
+            (
+                "spec::law_error".to_owned(),
+                Check::Error {
+                    message: "search crashed".to_owned(),
+                },
+            ),
+            ("spec::law_good".to_owned(), Check::Passed { tests: 10 }),
+        ]);
+
+        let mut html = String::new();
+        super::render_proofs_panel(&mut html, &report);
+        let row = |name: &str| {
+            html.lines()
+                .find(|l| l.contains(&format!("<td><code>{name}</code></td>")))
+                .unwrap_or_else(|| panic!("no row for {name}: {html}"))
+        };
+        assert!(row("law_false").contains("c-fail\">falsified (search)"), "{html}");
+        assert!(row("law_false").contains("x = 41"), "{html}");
+        assert!(row("law_error").contains("c-fail\">search-error"), "{html}");
+        assert!(row("law_error").contains("search crashed"), "{html}");
+        assert!(row("law_good").contains("c-ok\">proved (Lean 4)"), "{html}");
+        assert!(html.contains("1 proved (0 Z3 · 1 Lean 4) · 0 refuted · 2 unknown"), "{html}");
+    }
+
+    #[test]
+    fn rejected_waivers_are_not_rendered_as_active() {
+        use crate::lang::audit::patterns::{WaiverScope, WaiverSpec, reconcile_waivers};
+        use crate::lang::core_hash::hub_interface_digest;
+        use std::collections::BTreeSet;
+
+        let core = crate::lang::elaborate_spec(
+            "fn helper(x: Int) -> Int { x }\nfn hub(x: Int) -> Int { helper(x) }\n",
+        )
+        .expect("elaborate");
+        let item = |id: &str, law: Option<&str>| WaiverSpec {
+            item: Some(id.to_owned()),
+            law: law.map(str::to_owned),
+            reason: "r".to_owned(),
+            ..WaiverSpec::default()
+        };
+        let hub = |target: &str, law: Option<&str>, digest: Option<String>| WaiverSpec {
+            scope: WaiverScope::Hub,
+            family: Some("call_edges".to_owned()),
+            target: Some(target.to_owned()),
+            law: law.map(str::to_owned),
+            digest,
+            reason: "r".to_owned(),
+            ..WaiverSpec::default()
+        };
+        let live = |target: &str| Some(hub_interface_digest(&core, "call_edges", target));
+        let waivers = [
+            item("fn::ok", None),
+            item("fn::typo", None),
+            item("fn::bad_law", Some("no_such_law")),
+            item("fn::covered", None),
+            hub("hub", None, live("hub")),
+            hub("helper", Some("no_such_law"), live("helper")),
+            hub("missing", None, live("missing")),
+            hub("stale", None, None),
+        ];
+        let universe = ["fn::ok", "fn::bad_law", "fn::covered"].map(str::to_owned).into();
+        let hits = BTreeSet::from(["fn::covered".to_owned()]);
+        let (_, rows, failures) = reconcile_waivers(&core, &waivers, &universe, &hits, &[], &[]);
+        let mut report = empty_report();
+        report.coverage.waivers = rows;
+        report.gate_ok = false;
+        report.gate_failures = failures;
+
+        let html = super::render_audit_html(&report, false);
+        for (id, state) in [
+            ("fn::ok", "c-ok\">active"),
+            ("fn::typo", "c-fail\">rejected"),
+            ("fn::bad_law", "c-fail\">rejected"),
+            ("fn::covered", "c-fail\">auto-lapsed"),
+            ("hub:call_edges:hub", "c-ok\">active"),
+            ("hub:call_edges:helper", "c-fail\">rejected"),
+            ("hub:call_edges:missing", "c-fail\">rejected"),
+            ("hub:call_edges:stale", "c-fail\">stale-digest"),
+        ] {
+            let row = html
+                .lines()
+                .find(|l| l.contains(&format!("<tr><td><code>{id}</code></td><td class=\"mono\">")))
+                .unwrap_or_else(|| panic!("no waiver row for {id}"));
+            assert!(row.contains(state), "{id}: {row}");
+        }
     }
 }

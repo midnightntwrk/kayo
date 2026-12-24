@@ -114,6 +114,28 @@ pub struct WaiverAuditRow {
     pub detail: String,
 }
 
+impl WaiverAuditRow {
+    /// Whether reconciliation refused this waiver for a reason other than auto-lapse or a stale digest.
+    ///
+    /// A valid hub waiver may match zero obligations, so a hub is rejected only if a gate failure names it.
+    #[must_use]
+    pub fn is_rejected(&self, gate_failures: &[String]) -> bool {
+        if self.matched_obligations > 0 || self.auto_lapsed || self.stale_digest {
+            return false;
+        }
+        match self.scope {
+            WaiverScope::Item => true,
+            WaiverScope::Hub => {
+                let hub = format!("Hub waiver `{}` ", self.id);
+                let law = format!("Waiver `{}` ", self.id);
+                gate_failures
+                    .iter()
+                    .any(|f| f.starts_with(&hub) || f.starts_with(&law))
+            }
+        }
+    }
+}
+
 /// Reconciles all `[[waiver]]` entries against the active obligation universe and hit set.
 ///
 /// Returns `(waived_obligation_ids, audit_rows, gate_failures)`.

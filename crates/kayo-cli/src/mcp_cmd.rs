@@ -287,7 +287,6 @@ impl McpSession<'_> {
         let requested_version = params
             .and_then(|p| p.get("protocolVersion"))
             .and_then(Value::as_str);
-        self.protocol_version = negotiate_protocol_version(requested_version);
 
         let mut meta = JsonMap::new();
 
@@ -319,6 +318,7 @@ impl McpSession<'_> {
             self.loaded_spec = None;
         }
 
+        self.protocol_version = negotiate_protocol_version(requested_version);
         self.initialized = true;
 
         Ok(json!({
@@ -782,7 +782,12 @@ fn read_mcp_message<R: BufRead>(reader: &mut R) -> Result<ReadOutcome, CliError>
                     "Content-Length {len} exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
                 )));
             }
-            HeaderLine::Other | HeaderLine::Invalid => {}
+            HeaderLine::Other => {}
+            HeaderLine::Invalid => {
+                return Ok(ReadOutcome::ParseError(
+                    "malformed MCP header line".to_owned(),
+                ));
+            }
         }
     }
 
@@ -1171,5 +1176,41 @@ mod tests {
         let rejected = run_session(&rejected_wire, &McpArgs::default());
         assert_eq!(rejected.len(), 2, "{rejected:?}");
         assert_eq!(rejected[1]["error"]["code"], JSONRPC_INVALID_REQUEST);
+    }
+
+    #[test]
+    fn malformed_header_line_is_a_parse_error_and_preserves_the_next_request() {
+        let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
+        for stray in ["stray", "Content-Length: nope"] {
+            let wire = format!("Content-Length: 10\r\n{stray}\r\n{ping}\n");
+            let responses = run_session(&wire, &McpArgs::default());
+            assert_eq!(responses.len(), 2, "{stray}: {responses:?}");
+            assert_eq!(responses[0]["error"]["code"], JSONRPC_PARSE_ERROR);
+            assert_eq!(responses[1]["id"], 7);
+            assert_eq!(responses[1]["result"], json!({}));
+        }
+    }
+
+    #[test]
+    fn failed_initialize_leaves_session_state_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let args = McpArgs {
+            spec: Some(dir.path().join("missing.kayo")),
+            ..McpArgs::default()
+        };
+        let mut session = McpSession {
+            args: &args,
+            workspace_root: None,
+            pinned_spec_confined_root: None,
+            initialized: true,
+            protocol_version: "2025-06-18",
+            pinned_digest: Some("pinned".to_owned()),
+            loaded_spec: None,
+        };
+        let params = json!({"protocolVersion": "2024-11-05"});
+        assert!(session.handle_initialize(Some(&params)).is_err());
+        assert_eq!(session.protocol_version, "2025-06-18");
+        assert_eq!(session.pinned_digest.as_deref(), Some("pinned"));
+        assert!(session.initialized);
     }
 }
