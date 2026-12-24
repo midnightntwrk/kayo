@@ -1742,14 +1742,15 @@ fn eval_core_symbolic_with_hooks(
 }
 
 fn symbolic_budget(test: Option<&TestDecl>) -> ExecutionBudget {
-    // Source drivers put an entire program in the test argument. Parsing it
-    // costs simplifier polls proportional to its size, even for a single step.
+    // Source drivers put an entire program in the test argument. Scanning it reads the whole string
+    // once per token, and string hooks charge polls by length, so parsing costs about `n * n / 4`
+    // polls for `n` bytes, even for a single step.
     let input_bytes = test.map_or(0, |test| {
         serde_json::to_vec(test).map_or(0, |bytes| bytes.len().min(16_384) as u64)
     });
     ExecutionBudget::default()
         .with_max_steps(20_000)
-        .with_max_polls(500_000 + 2048 * input_bytes)
+        .with_max_polls(500_000 + 2048 * input_bytes + input_bytes * input_bytes / 2)
         .with_wall_deadline(std::time::Duration::from_secs(30))
 }
 
