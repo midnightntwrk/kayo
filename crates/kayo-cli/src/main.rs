@@ -13,6 +13,7 @@ pub mod contract_diff;
 pub mod diff_cmd;
 pub mod explain_cmd;
 pub mod fmt_cmd;
+pub mod fuzz_cmd;
 pub mod kore_corpus_cmd;
 pub mod lean_cmd;
 pub mod lsp_cmd;
@@ -844,6 +845,8 @@ pub enum Command {
     Resolve(resolve_cmd::ResolveArgs),
     /// Tree-shake, pin, emit `kayo2lean v2`, and run a 6-kernel comparator gate.
     Refine(Box<refine_cmd::RefineArgs>),
+    /// Stateful differential fuzzer (`kayo fuzz`) with key-reuse pools, complexity cliffs, and promotion.
+    Fuzz(Box<fuzz_cmd::FuzzArgs>),
     /// Write `trust-ledger.toml`, `contract-diff.kayo`, `chain.html`, and a CRDT sign-off.
     #[command(name = "sign-off")]
     SignOff(Box<signoff_cmd::SignOffArgs>),
@@ -1126,6 +1129,7 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
         Command::Selftest(_)
         | Command::Resolve(_)
         | Command::Refine(_)
+        | Command::Fuzz(_)
         | Command::SignOff(_)
         | Command::Revoke(_) => {
             let (clean, rendered) = dispatch_v2(&cli.command, cli.json)?;
@@ -1141,6 +1145,7 @@ fn dispatch_v2(command: &Command, json: bool) -> Result<(bool, String), CliError
         Command::Selftest(cmd) => selftest_cmd::run(cmd, json),
         Command::Resolve(args) => resolve_cmd::run(args, json),
         Command::Refine(args) => refine_cmd::run(args, json),
+        Command::Fuzz(args) => fuzz_cmd::run(args, json),
         Command::SignOff(args) => signoff_cmd::run(args, json),
         Command::Revoke(args) => revoke_cmd::run(args, json),
         _ => Err(CliError::InvalidArgument("not a v2 subcommand".to_owned())),

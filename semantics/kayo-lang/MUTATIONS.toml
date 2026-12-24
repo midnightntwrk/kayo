@@ -652,7 +652,7 @@ misunderstanding = "a const-`Nat` machine may be named as a refinement subject w
 
 [[mutation]]
 id = "transparent-partial-accepted"
-misunderstanding = "`transparent partial fn` is accepted although a transparent body must terminate"
+misunderstanding = "`transparent partial fn` is accepted although proofs may unfold a transparent body"
   [[mutation.edit]]
   file = "check.kayo"
   find = "KTopItem::Fn(KFnDecl::TransparentPartialFn(_, _, _, _, _, _, _)) => Result::Err(\"transparent-partial-fn\"),"

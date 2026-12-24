@@ -1,5 +1,5 @@
 name = "«kore-in-kayo-spec»"
-defaultTargets = ["Spec"]
+defaultTargets = ["Spec", "Proofs"]
 
 [[require]]
 name = "«kayo-prelude»"
@@ -7,3 +7,7 @@ path = "../../../lean/kayo-prelude"
 
 [[lean_lib]]
 name = "Spec"
+
+[[lean_lib]]
+name = "Proofs"
+globs = ["Proofs.+"]

@@ -1,4 +1,5 @@
 //! Live tests of the pinned modular and standalone Lean backends.
+use crate::support::cli;
 use kayo_dsl::lang::{
     backend::lean::{LeanBackend, TOOLCHAIN, emit_batch_lean_spec},
     compare::canonicalize_val_for,
@@ -11,7 +12,6 @@ use kayo_process::{ProcessOutput, ProcessSpec};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
     time::Instant,
 };
 
@@ -44,29 +44,6 @@ fn success(o: &ProcessOutput) -> String {
         "{s}"
     );
     s
-}
-
-fn cli() -> &'static Path {
-    static CLI: OnceLock<PathBuf> = OnceLock::new();
-    CLI.get_or_init(|| {
-        let build = kayo_process::run(
-            &ProcessSpec::new(env!("CARGO"))
-                .current_dir(root())
-                .args(["build", "-p", "kayo-cli", "--message-format=json"]),
-        )
-        .expect("build CLI");
-        assert!(build.success(), "{}", log(&build));
-        build
-            .stdout_lossy()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .find_map(|v| {
-                (v["target"]["name"] == "kayo")
-                    .then(|| v["executable"].as_str().map(PathBuf::from))
-                    .flatten()
-            })
-            .expect("CLI executable")
-    })
 }
 
 impl Project {

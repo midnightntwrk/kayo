@@ -1,0 +1,11 @@
+// A grammar guard that parses with the same grammar never finishes, and no function on the cycle could be `partial` (`non-terminating-recursion`).
+enum E {
+    Num(Int),
+}
+
+grammar G: Str <-> E {
+    token Num: Int = "[0-9]+";
+    Num(n) <-> E::Num(n) where { requires G_parse_str("1") is Option::Some(_); };
+}
+
+test t { G_parse_str("1") is Option::Some(_) }

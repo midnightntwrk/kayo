@@ -1,16 +1,11 @@
 #![forbid(unsafe_code)]
-//! External specification canary, tail-call fuel & lazy const evaluation, recursive pattern
-//! disjointness, and emit-payload Z3 bounds regression suite.
-
-use std::path::Path;
+//! Tail-call fuel & lazy const evaluation, recursive pattern disjointness, and emit-payload Z3
+//! bounds regression suite.
 
 use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_core_leg};
 use kayo_dsl::lang::core_eval::{EvalOutcome, eval_program};
-use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::prove::prove_core_laws_with_z3;
-use kayo_dsl::lang::{
-    LangError, elaborate_project_or_path_for_check, elaborate_spec,
-};
+use kayo_dsl::lang::{LangError, elaborate_spec};
 
 #[test]
 fn tail_call_trampoline_evaluates_clz_word_and_refuses_spin_deterministically() {
@@ -167,59 +162,4 @@ machine M {
         1,
         "Or(A | B) vs B must remain unresolved (sound && check)"
     );
-}
-
-#[test]
-fn external_spec_canary_checks_sibling_real_world_specs() {
-    let Some(workspace_parent) = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-    else {
-        return;
-    };
-    let ext_root = workspace_parent.join("semantics");
-    if !ext_root.is_dir() {
-        return;
-    }
-
-    for rel in [
-        "evm/kayo.toml",
-        "wasm/kayo.toml",
-        "mir/kayo.toml",
-        "gameboy-mini/gameboy-mini.kayo",
-        "wire-and-ddg/spec.kayo",
-    ] {
-        let path = ext_root.join(rel);
-        if !path.exists() {
-            continue;
-        }
-        let core = elaborate_project_or_path_for_check(&path)
-            .unwrap_or_else(|e| panic!("external canary `{rel}` failed elaboration: {e}"));
-        let ordered: std::collections::BTreeSet<String> = if path.file_name().is_some_and(|n| n == "kayo.toml") {
-            KayoManifest::load(&path)
-                .map(|m| m.ordered_rules.into_iter().collect())
-                .unwrap_or_default()
-        } else {
-            std::collections::BTreeSet::new()
-        };
-        let remaining: Vec<&String> = core
-            .overlaps
-            .unresolved
-            .iter()
-            .filter(|entry| {
-                let Some((m, pair)) = entry.split_once(": ") else {
-                    return true;
-                };
-                let Some((a, b)) = pair.split_once(" <-> ") else {
-                    return true;
-                };
-                !ordered.contains(&format!("{m}::{a}")) && !ordered.contains(&format!("{m}::{b}"))
-            })
-            .collect();
-        assert!(
-            remaining.is_empty(),
-            "external canary `{rel}` had unexpected unresolved overlaps: {remaining:?}"
-        );
-    }
 }

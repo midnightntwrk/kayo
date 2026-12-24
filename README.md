@@ -26,6 +26,14 @@ cargo build -p kayo-cli
 # Run the full workspace test suite
 cargo test --workspace
 
+# Run the workspace test suite with live WebAssembly guest hooks
+cargo test --workspace --features kayo-cli/wasm-hooks,kayo-cli/flow-adapters,kayo-external-tests/wasm-hooks
+
+# Check the compiler against held-out specifications kept outside this repository
+# (requires Lean 4.37.0 and `rustup target add wasm32-unknown-unknown`; the variable defaults to a sibling `semantics` directory)
+KAYO_EXTERNAL_SEMANTICS_DIR=/path/to/semantics \
+  cargo test -p kayo-external-tests --features kayo-external-tests/wasm-hooks
+
 # Verify wasm32-unknown-unknown (Pulley + browser facade) build
 cargo check --target wasm32-unknown-unknown -p kayo-dsl
 

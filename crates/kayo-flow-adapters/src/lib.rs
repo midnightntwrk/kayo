@@ -14,9 +14,36 @@ use kayo_lang_core::lang::span::LangError;
 use kayo_lang_flow::lang::flow::{
     PreparedVector, VectorDriver, register_vector_driver,
 };
+use kayo_lang_verify::lang::adapter_proto::{ActionPayload, AdapterEndpoint, AdapterServer};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::path::Path;
 use std::sync::{Arc, Once};
+
+fn from_json<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+    T::deserialize(value).map_err(|e| e.to_string())
+}
+
+fn to_json(value: &impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+
+fn unknown_action(action: &ActionPayload) -> String {
+    format!("unknown action `{}` with {} inputs", action.rule, action.inputs.len())
+}
+
+/// Creates the `kayo-adapter/1` endpoint of a built-in adapter (`"wasm"`, `"mir"`, `"evm"`).
+#[must_use]
+pub fn builtin_adapter_endpoint(name: &str) -> Option<Box<dyn AdapterEndpoint>> {
+    Some(match name {
+        "wasm" => Box::new(AdapterServer::new(wasm_driver::WasmStepAdapter)),
+        "mir" => Box::new(AdapterServer::new(mir_driver::MirStepAdapter)),
+        "evm" => Box::new(AdapterServer::new(evm_driver::EvmStepAdapter)),
+        _ => return None,
+    })
+}
 
 struct WasmAdapter;
 
@@ -84,7 +111,6 @@ pub fn register_builtin_adapters() {
 mod tests {
     use super::*;
     use kayo_lang_flow::lang::flow::lookup_vector_driver;
-    use std::path::PathBuf;
 
     #[test]
     fn registers_all_three_independent_adapters() {
@@ -94,7 +120,9 @@ mod tests {
                 lookup_vector_driver(name).is_some(),
                 "adapter `{name}` must be registered"
             );
+            assert!(builtin_adapter_endpoint(name).is_some(), "{name}");
         }
+        assert!(builtin_adapter_endpoint("command").is_none());
     }
 
     #[test]
@@ -117,31 +145,6 @@ mod tests {
                 err.to_string().contains("wasm-hooks"),
                 "expected clear feature error, got: {err}"
             );
-        }
-    }
-
-    #[test]
-    fn external_evm_and_wasm_vectors_decode_independently() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let evm_vec = repo_root.join("semantics/evm/vectors/add_and_sstore.json");
-        if evm_vec.is_file() {
-            let vecs = evm_driver::prepare_evm_json_vectors("evm_canary", &evm_vec)
-                .expect("decode external evm vector");
-            assert!(!vecs.is_empty());
-        }
-        let wasm_vec = repo_root.join("semantics/wasm/vectors");
-        if wasm_vec.is_dir()
-            && let Some(first_wast) = std::fs::read_dir(&wasm_vec)
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("wast"))
-        {
-            let vecs = wasm_driver::prepare_wast_vectors("wasm_canary", &first_wast, false)
-                .expect("decode external wasm vector");
-            assert!(!vecs.is_empty());
         }
     }
 }

@@ -2009,35 +2009,7 @@ fn lower_refinement_map(e: &X) -> Result<Expr, LangError> {
 /// Topologically order `data.consts` by direct and transitive (`fn`) constant dependencies,
 /// rejecting cyclic constant definitions with `cyclic-const`.
 pub(super) fn order_and_check_const_cycles(data: &mut CoreProgramData) -> Result<(), LangError> {
-    if data.consts.len() <= 1 {
-        // Still detect direct self-cycle (`const A: Int = A;`) or single-const cycle through a fn.
-        if let Some(c) = data.consts.first() {
-            let fn_map: BTreeMap<&str, &FnDecl> =
-                data.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-            let mut direct = BTreeSet::new();
-            let mut visited_fns = BTreeSet::new();
-            collect_const_deps_expr(&c.value, &fn_map, &mut visited_fns, &mut direct);
-            if direct.contains(&c.name) {
-                return Err(LangError::refusal(
-                    "cyclic-const",
-                    Span::default(),
-                    format!("cyclic constant definition `{}`", c.name),
-                ));
-            }
-        }
-        return Ok(());
-    }
-
-    let fn_map: BTreeMap<&str, &FnDecl> = data.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-    let const_names: BTreeSet<String> = data.consts.iter().map(|c| c.name.clone()).collect();
-    let mut deps_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for c in &data.consts {
-        let mut deps = BTreeSet::new();
-        let mut visited_fns = BTreeSet::new();
-        collect_const_deps_expr(&c.value, &fn_map, &mut visited_fns, &mut deps);
-        deps.retain(|d| const_names.contains(d));
-        deps_map.insert(c.name.clone(), deps);
-    }
+    let deps_map = super::analyze::const_dependencies(data);
 
     // DFS topological sort preserving source order where independent.
     let mut state: BTreeMap<String, u8> = BTreeMap::new(); // 0=unvisited, 1=visiting, 2=done
@@ -2087,36 +2059,6 @@ fn visit_const_dep(
     state.insert(name.to_owned(), 2);
     order.push(name.to_owned());
     Ok(())
-}
-
-fn collect_const_deps_expr(
-    e: &Expr,
-    fn_map: &BTreeMap<&str, &FnDecl>,
-    visited_fns: &mut BTreeSet<String>,
-    out: &mut BTreeSet<String>,
-) {
-    match e {
-        Expr::Const(c, _) => {
-            out.insert(c.clone());
-        }
-        Expr::Call {
-            target: CalleeTarget::Fn(name),
-            ..
-        } => {
-            if visited_fns.insert(name.clone())
-                && let Some(f) = fn_map.get(name.as_str())
-            {
-                collect_const_deps_expr(&f.body, fn_map, visited_fns, out);
-                if let Some(req) = &f.requires {
-                    collect_const_deps_expr(req, fn_map, visited_fns, out);
-                }
-            }
-        }
-        _ => {}
-    }
-    super::core_ir::for_each_child(e, &mut |child| {
-        collect_const_deps_expr(child, fn_map, visited_fns, out);
-    });
 }
 
 fn note_var_ref(v: &VarId, out: &mut BTreeMap<u32, VarId>) {

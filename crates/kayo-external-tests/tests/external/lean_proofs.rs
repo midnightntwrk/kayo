@@ -10,16 +10,9 @@ use kayo_dsl::lang::project::load_project;
 use kayo_process::ProcessSpec;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn external_semantics_dir(name: &str) -> PathBuf {
-    std::env::var_os("KAYO_EXTERNAL_SEMANTICS_DIR")
-        .map_or_else(
-            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../semantics"),
-            PathBuf::from,
-        )
-        .join(name)
-}
+use crate::external_spec;
 
 fn machine_rule_simp_names(core: &CoreProgram, machine_name: &str) -> String {
     let mach = core
@@ -27,7 +20,7 @@ fn machine_rule_simp_names(core: &CoreProgram, machine_name: &str) -> String {
         .iter()
         .find(|m| m.name == machine_name)
         .unwrap_or_else(|| panic!("missing machine `{machine_name}`"));
-    let mut names = Vec::new();
+    let mut names = vec![format!("{machine_name}_step_from")];
     for (idx, r) in mach.rules.iter().enumerate() {
         if r.input.is_none() {
             names.push(format!("{machine_name}_rule_{}_{idx}", r.name));
@@ -66,17 +59,11 @@ fn check_lean_proof_module(
     build_theorems: impl FnOnce(&CoreProgram) -> String,
     audited_theorems: &[&str],
 ) {
-    if !lean_toolchain_available() {
-        eprintln!("skipping lean proof test for `{spec_name}` (lean toolchain not on PATH)");
-        return;
-    }
-    let dir = external_semantics_dir(spec_name);
-    if !dir.join("kayo.toml").is_file() {
-        eprintln!(
-            "skipping lean proof test for `{spec_name}` (external semantics dir not visible in sandbox)"
-        );
-        return;
-    }
+    assert!(
+        lean_toolchain_available(),
+        "the lean toolchain must be on PATH"
+    );
+    let dir = external_spec(spec_name);
 
     let proj = load_project(&dir).unwrap_or_else(|e| panic!("load `{spec_name}` project: {e}"));
     let emitted = LeanBackend
@@ -89,14 +76,15 @@ fn check_lean_proof_module(
         .expect("LeanBackend must emit Spec.lean");
     let extra_theorems = build_theorems(&proj.core);
 
-    // Audit emitted Spec.lean + proof appendix for forbidden shortcuts!
     for (label, text) in [
         ("Spec.lean", spec_file.contents.as_str()),
         ("proofs", extra_theorems.as_str()),
     ] {
-        for forbidden in ["sorry", "admit", "native_decide", "\naxiom "] {
+        for forbidden in ["sorry", "sorryAx", "admit", "native_decide", "axiom"] {
             assert!(
-                !text.contains(forbidden),
+                !text
+                    .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '.' | '\''))
+                    .any(|token| token == forbidden),
                 "`{spec_name}` {label} contains forbidden token `{forbidden}`"
             );
         }
@@ -156,7 +144,11 @@ fn check_lean_proof_module(
 }
 
 #[test]
-fn lean4_zero_sorry_theorems_on_evm_spec() {
+#[cfg_attr(
+    not(external_semantics),
+    ignore = "requires KAYO_EXTERNAL_SEMANTICS_DIR or a sibling `semantics` directory"
+)]
+fn external_lean4_zero_sorry_theorems_on_evm_spec() {
     check_lean_proof_module(
         "evm",
         |core| {
@@ -180,12 +172,11 @@ theorem evm_step_star_trans (hooks : __KayoHooks) {{a b c : EvmCfg}}
 
 {evm_steps}
 
-theorem evm_halted_no_frames_is_terminal (hooks : __KayoHooks) (c : EvmCfg) (st : StatusCode)
-    (hphase : c.tapes.phase = ExecPhase.Halted st)
-    (hframes : c.tapes.frames = []) :
+theorem evm_halted_is_terminal (hooks : __KayoHooks) (c : EvmCfg) (st : StatusCode)
+    (h : c.state = EvmState.Halted st) :
     Evm_step_fn hooks c = .propNone := by
   unfold Evm_step_fn
-  cases st <;> simp [hphase, hframes, kayoDispatch, {evm_rules}]
+  simp [h, kayoDispatch, {evm_rules}]
 
 end KayoSpec
 "
@@ -197,13 +188,17 @@ end KayoSpec
             "KayoSpec.Evm_step_sound",
             "KayoSpec.evm_step_star_trans",
             "KayoSpec.evm_step_n_sound",
-            "KayoSpec.evm_halted_no_frames_is_terminal",
+            "KayoSpec.evm_halted_is_terminal",
         ],
     );
 }
 
 #[test]
-fn lean4_zero_sorry_theorems_on_wasm_and_component_abi_spec() {
+#[cfg_attr(
+    not(external_semantics),
+    ignore = "requires KAYO_EXTERNAL_SEMANTICS_DIR or a sibling `semantics` directory"
+)]
+fn external_lean4_zero_sorry_theorems_on_wasm_and_component_abi_spec() {
     check_lean_proof_module(
         "wasm",
         |core| {
@@ -218,13 +213,13 @@ namespace KayoSpec
 {wasm_steps}
 
 theorem wasm_trapped_is_terminal (hooks : __KayoHooks) (c : WasmCfg) (r : TrapReason)
-    (h : c.tapes.status = WasmStatus.Trapped r) :
+    (h : c.state = WasmState.Trapped r) :
     Wasm_step_fn hooks c = .propNone := by
   unfold Wasm_step_fn
   simp [h, kayoDispatch, {wasm_rules}]
 
-theorem wasm_finished_is_terminal (hooks : __KayoHooks) (c : WasmCfg)
-    (h : c.tapes.status = WasmStatus.Finished) :
+theorem wasm_halted_is_terminal (hooks : __KayoHooks) (c : WasmCfg)
+    (h : c.state = WasmState.Halted) :
     Wasm_step_fn hooks c = .propNone := by
   unfold Wasm_step_fn
   simp [h, kayoDispatch, {wasm_rules}]
@@ -293,7 +288,7 @@ end KayoSpec
             "KayoSpec.Wasm_step_sound",
             "KayoSpec.wasm_step_n_sound",
             "KayoSpec.wasm_trapped_is_terminal",
-            "KayoSpec.wasm_finished_is_terminal",
+            "KayoSpec.wasm_halted_is_terminal",
             "KayoSpec.ComponentRuntime_step_sound",
             "KayoSpec.component_step_n_sound",
             "KayoSpec.component_trapped_is_terminal",
@@ -306,7 +301,11 @@ end KayoSpec
 }
 
 #[test]
-fn lean4_zero_sorry_theorems_on_mir_spec() {
+#[cfg_attr(
+    not(external_semantics),
+    ignore = "requires KAYO_EXTERNAL_SEMANTICS_DIR or a sibling `semantics` directory"
+)]
+fn external_lean4_zero_sorry_theorems_on_mir_spec() {
     check_lean_proof_module(
         "mir",
         |core| {
@@ -319,13 +318,13 @@ namespace KayoSpec
 {mir_steps}
 
 theorem mir_returned_is_terminal (hooks : __KayoHooks) (c : MirCfg) (v : Value)
-    (h : c.tapes.phase = MirPhase.Returned v) :
+    (h : c.state = MirState.Returned v) :
     Mir_step_fn hooks c = .propNone := by
   unfold Mir_step_fn
   simp [h, kayoDispatch, {mir_rules}]
 
 theorem mir_aborted_is_terminal (hooks : __KayoHooks) (c : MirCfg) (e : MirError)
-    (h : c.tapes.phase = MirPhase.Aborted e) :
+    (h : c.state = MirState.Aborted e) :
     Mir_step_fn hooks c = .propNone := by
   unfold Mir_step_fn
   simp [h, kayoDispatch, {mir_rules}]

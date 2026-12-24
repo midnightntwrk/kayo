@@ -4,6 +4,10 @@ defaultTargets = ["KayoPlausible", "kayo-plausible-check"]
 [leanOptions]
 autoImplicit = false
 
+[[require]]
+name = "«kayo-prelude»"
+path = "../kayo-prelude"
+
 [[lean_lib]]
 name = "KayoPlausible"
 

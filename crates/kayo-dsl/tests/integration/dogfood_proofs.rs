@@ -1,5 +1,6 @@
 //! Regenerate and audit the frozen language and machine proofs with the pinned toolchain.
 
+use crate::support::{self, cli};
 use kayo_process::ProcessSpec;
 use std::{
     fs,
@@ -17,28 +18,6 @@ fn checked(spec: &ProcessSpec) -> String {
         "{spec:?}\n{log}"
     );
     log
-}
-
-fn cli() -> PathBuf {
-    let messages = checked(
-        &ProcessSpec::new(env!("CARGO")).args([
-            "build",
-            "-p",
-            "kayo-cli",
-            "--message-format=json",
-        ]),
-    );
-    messages
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|msg| {
-            if msg["target"]["name"] == "kayo" {
-                msg["executable"].as_str().map(PathBuf::from)
-            } else {
-                None
-            }
-        })
-        .expect("kayo executable")
 }
 
 fn check_imports(dir: &Path) {
@@ -75,7 +54,7 @@ fn dogfood_proofs() {
         ("k-in-kayo/lean", 1),
         ("kayo-lang/examples-lean", 2),
     ] {
-        check_package(&kayo, &package_path(path), specs);
+        check_package(kayo, &package_path(path), specs);
     }
 }
 
@@ -142,7 +121,7 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
 
 #[test]
 fn workspace_clippy() {
-    checked(&ProcessSpec::new(env!("CARGO")).args([
+    checked(&support::cargo().args([
         "clippy",
         "--workspace",
         "--all-targets",

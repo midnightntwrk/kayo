@@ -707,7 +707,7 @@ pub const RESERVED_LEAN_ROOTS: &[&str] = &[
     "Main", "Init", "Lake", "Mathlib", "Batteries", "Aesop", "Qq", "Plausible", "Kayo",
     "KayoPrelude", "KayoLRAT", "Result", "Xor",
     "Acc", "Add", "Alternative", "And", "AndOp", "AndThen", "Append", "Applicative", "Array", "BEq",
-    "BaseIO", "Bind", "BitVec", "Bool", "Break", "BreakT", "ByteArray", "Char", "Classical", "Coe",
+    "BaseIO", "Bind", "BitVec", "Bool", "Break", "BreakT", "ByteArray", "ByteSlice", "Char", "Classical", "Coe",
     "CoeDep", "CoeFun", "CoeHTC", "CoeHTCT", "CoeHead", "CoeOTC", "CoeOut", "CoeSort", "CoeT",
     "CoeTC", "CoeTail", "Complement", "Continue", "ContinueT", "Decidable", "DecidableEq",
     "DecidableLE", "DecidableLT", "DecidablePred", "DecidableRel", "DerivingHelpers", "Div",
@@ -726,7 +726,7 @@ pub const RESERVED_LEAN_ROOTS: &[&str] = &[
     "MonadControl", "MonadControlT", "MonadEval", "MonadEvalT", "MonadExcept", "MonadExceptOf",
     "MonadFinally", "MonadFunctor", "MonadFunctorT", "MonadLift", "MonadLiftT", "MonadReader",
     "MonadReaderOf", "MonadShareCommon", "MonadState", "MonadStateOf", "MonadWithReader",
-    "MonadWithReaderOf", "Mul", "Nat", "NatCast", "NatPow", "Ne", "NeZero", "Neg", "NonScalar",
+    "MonadWithReaderOf", "Mul", "Nat", "NatCast", "NatPow", "Ne", "NeZero", "Neg", "NoRepetition", "NonScalar",
     "Nonempty", "NonemptyType", "Not", "OfNat", "OfScientific", "One", "Option", "OptionT", "Or",
     "OrElse", "OrOp", "Ord", "Ordering", "PEmpty", "PLift", "PNonScalar", "PProd", "PSigma", "PSum",
     "PULift", "PUnit", "PartialEquivBEq", "Pi", "Pow", "Prod", "Pure", "Quot", "Quotient",
@@ -2507,6 +2507,16 @@ pub fn pick(x: U16) -> Str { match (x) { 700 => "a", _ => "unguarded" } }
         ] {
             assert!(src.contains(line), "missing {line:?} in\n{src}");
         }
+    }
+
+    #[test]
+    fn a_transparent_body_never_reaches_a_partial_fn() {
+        let core = crate::lang::elaborate_spec(
+            "pub partial fn spin(x: U8) -> U8 { spin(x) }\npub transparent fn view(x: U8) -> U8 { spin(x) }",
+        )
+        .expect("elaborate");
+        let err = V2Package::from_core(&core, "Pkg").expect_err("partial callee in the interface");
+        assert!(err.to_string().contains("does not lower fuel-bounded functions"), "{err}");
     }
 
     #[test]

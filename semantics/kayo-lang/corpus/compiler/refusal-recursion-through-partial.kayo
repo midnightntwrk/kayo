@@ -1,0 +1,15 @@
+// A function on a call cycle through a `partial fn` has no checked decrease, so it must itself be `partial fn` (`non-terminating-recursion`).
+enum Tree {
+    Leaf,
+    Node(Tree, Tree),
+}
+
+fn total(t: Tree) -> Int {
+    loops(t)
+}
+
+partial fn loops(t: Tree) -> Int {
+    total(t)
+}
+
+test t { total(Tree::Leaf) }

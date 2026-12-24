@@ -32,10 +32,9 @@ use crate::guest::{
 };
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
-use crate::tape::{SharedHookTape, TapeEntry, TapeMode, hash_component_args, hash_component_ret};
+use crate::tape::{CallOutcome, HookOp, SharedHookTape, TapeCall, TapeMode};
 use crate::wasm_limits::{ByteBudget, CallAccount, GuestLimits, classify_wasmtime_error};
 use crate::wasm_profile::WasmProfile;
-use crate::HookPurity;
 
 struct ComponentStoreState {
     limits: GuestLimits,
@@ -77,6 +76,21 @@ impl ExportedHookFn {
             |iface| format!("{iface}#{}", self.name),
         )
     }
+}
+
+fn encode_params(target: &ExportedHookFn, args: &[ComponentVal]) -> Result<Vec<Val>, HookError> {
+    if args.len() != target.params.len() {
+        return Err(HookError::DomainError(format!(
+            "`{}` expects {} arguments, got {}",
+            target.label(),
+            target.params.len(),
+            args.len()
+        )));
+    }
+    args.iter()
+        .zip(&target.params)
+        .map(|(arg, ty)| component_val_to_wasmtime(arg, ty))
+        .collect()
 }
 
 fn unique_export<'a>(
@@ -462,11 +476,16 @@ impl WasmComponentDispatcher {
         self.tape = SharedHookTape::new(mode);
     }
 
-    /// Returns this dispatcher recording successful [`Self::invoke_typed`] calls under `mode`.
+    /// Returns this dispatcher recording [`Self::invoke_typed`] calls under `mode`.
     #[must_use]
     pub fn with_tape_mode(mut self, mode: TapeMode) -> Self {
         self.set_tape_mode(mode);
         self
+    }
+
+    /// Replaces the hook tape.
+    pub fn set_hook_tape(&mut self, tape: SharedHookTape) {
+        self.tape = tape;
     }
 
     /// Borrows the hook tape of this dispatcher.
@@ -512,10 +531,12 @@ impl WasmComponentDispatcher {
     /// [`HookError::AckermannViolation`] if the hook tape rejects the call, or
     /// [`HookError::Host`] if the host fails around the call.
     ///
-    /// A taped dispatcher records each successful call as a [`HookPurity::Pure`] [`TapeEntry`]
-    /// keyed by the export's position in [`Self::exported_functions`]. The argument hash covers
-    /// the values the guest received, decoded from their WIT types, so every accepted spelling of
-    /// one argument list has the same hash.
+    /// A recording dispatcher records every call that reaches the guest boundary, including one
+    /// that fails, as a [`TapeCall`] before returning. A call refused for an unknown export or an
+    /// argument that does not fit its WIT type is not recorded. The recorded arguments are the
+    /// values the guest received, decoded from their WIT types, so every accepted spelling of one
+    /// argument list is recorded alike. A replaying dispatcher returns the recorded outcome
+    /// without running the guest, or [`HookError::Host`] on a [`crate::tape::TapeMismatch`].
     pub fn invoke_typed(
         &self,
         interface: Option<&str>,
@@ -523,61 +544,84 @@ impl WasmComponentDispatcher {
         args: &[ComponentVal],
     ) -> Result<ComponentVal, HookError> {
         let target = self.resolve_or_unknown(interface, func_name)?;
-        if args.len() != target.params.len() {
-            return Err(HookError::DomainError(format!(
-                "`{}` expects {} arguments, got {}",
-                target.label(),
-                target.params.len(),
-                args.len()
-            )));
+        let params = encode_params(target, args)?;
+        if !self.tape.is_recording() && !self.tape.is_replaying() {
+            return self.run_typed(target, &params).0;
         }
-        let params = args
+        let op = self.hook_op(target);
+        let received = params
             .iter()
             .zip(&target.params)
-            .map(|(arg, ty)| component_val_to_wasmtime(arg, ty))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut results = vec![Val::Bool(false); target.results.len()];
-        let remaining_fuel = self.invoke_resolved(
-            target,
-            &params,
-            &mut results,
-            self.config.fuel_per_call,
-            self.new_call_account(),
-        )?;
-
-        let values = results
-            .iter()
-            .zip(&target.results)
             .map(|(value, ty)| wasmtime_val_to_component(value, ty))
             .collect::<Result<Vec<_>, _>>()?;
-        let ret = match <[ComponentVal; 1]>::try_from(values) {
-            Ok([single]) => single,
-            Err(values) if values.is_empty() => ComponentVal::Unit,
-            Err(values) => ComponentVal::Tuple(values),
-        };
-        if self.tape.is_recording() {
-            let fn_id = self
+        if let Some(recorded) = self.tape.replay_next(self.module_identity, &op, &received) {
+            return recorded?.into_result();
+        }
+        let (result, fuel_used) = self.run_typed(target, &params);
+        self.tape.record_call(TapeCall {
+            module_digest: self.module_identity,
+            op,
+            args: received,
+            outcome: CallOutcome::from(result.clone()),
+            fuel_used,
+        })?;
+        result
+    }
+
+    fn hook_op(&self, target: &ExportedHookFn) -> HookOp {
+        HookOp::Export {
+            fn_id: self
                 .exports
                 .iter()
                 .position(|export| std::ptr::eq(export, target))
                 .and_then(|position| u32::try_from(position).ok())
-                .unwrap_or(u32::MAX);
-            let received = params
+                .unwrap_or(u32::MAX),
+            interface: target.interface.clone(),
+            name: target.name.clone(),
+        }
+    }
+
+    /// Runs `target` without the hook tape and returns its result and the fuel it used.
+    fn run_typed(
+        &self,
+        target: &ExportedHookFn,
+        params: &[Val],
+    ) -> (Result<ComponentVal, HookError>, u64) {
+        let mut results = vec![Val::Bool(false); target.results.len()];
+        let mut fuel = self.config.fuel_per_call;
+        let called = self.invoke_resolved(
+            target,
+            params,
+            &mut results,
+            &mut fuel,
+            self.new_call_account(),
+        );
+        let result = called.and_then(|()| {
+            let values = results
                 .iter()
-                .zip(&target.params)
+                .zip(&target.results)
                 .map(|(value, ty)| wasmtime_val_to_component(value, ty))
                 .collect::<Result<Vec<_>, _>>()?;
-            self.tape.record(
-                HookPurity::Pure,
-                TapeEntry {
-                    fn_id,
-                    args_hash: hash_component_args(&received),
-                    ret_hash: hash_component_ret(&ret),
-                    fuel_used: self.config.fuel_per_call.saturating_sub(remaining_fuel),
-                },
-            )?;
-        }
-        Ok(ret)
+            Ok(match <[ComponentVal; 1]>::try_from(values) {
+                Ok([single]) => single,
+                Err(values) if values.is_empty() => ComponentVal::Unit,
+                Err(values) => ComponentVal::Tuple(values),
+            })
+        });
+        (result, self.config.fuel_per_call.saturating_sub(fuel))
+    }
+
+    /// Runs a recorded call in a fresh store without the hook tape.
+    pub(crate) fn rerun(&self, call: &TapeCall) -> CallOutcome {
+        let run = || {
+            let target = self
+                .exports
+                .iter()
+                .find(|export| self.hook_op(export) == call.op)
+                .ok_or_else(|| HookError::UnknownHook(call.op.to_string()))?;
+            self.run_typed(target, &encode_params(target, &call.args)?).0
+        };
+        run().into()
     }
 
     fn resolve_or_unknown(
@@ -617,9 +661,10 @@ impl WasmComponentDispatcher {
                 param
             })
             .collect();
-        let remaining = self.invoke_resolved(target, &params, results, fuel_budget, account)?;
+        let mut fuel = fuel_budget;
+        self.invoke_resolved(target, &params, results, &mut fuel, account)?;
         results.iter_mut().for_each(canonicalize_val_nans);
-        Ok(remaining)
+        Ok(fuel)
     }
 
     /// A fresh per-call memory account drawing from this dispatcher's pool budget.
@@ -636,14 +681,16 @@ impl WasmComponentDispatcher {
         self.memory_pool.used()
     }
 
+    /// Runs `target` in a fresh store with a budget of `fuel`, which is left at the unspent
+    /// amount whether or not the call succeeds.
     fn invoke_resolved(
         &self,
         target: &ExportedHookFn,
         params: &[Val],
         results: &mut [Val],
-        fuel_budget: u64,
+        fuel: &mut u64,
         account: Arc<CallAccount>,
-    ) -> Result<u64, HookError> {
+    ) -> Result<(), HookError> {
         let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
         let _guard = ActiveCallGuard {
             counter: &self.active_calls,
@@ -656,27 +703,35 @@ impl WasmComponentDispatcher {
             .map_err(|e| classify_wasmtime_error(&e))?;
         store.limiter(|state| &mut state.limits);
         store
-            .set_fuel(fuel_budget)
+            .set_fuel(*fuel)
             .map_err(|err| HookError::Host(format!("failed to set component fuel: {err}")))?;
 
+        let called = self.call_in_store(&mut store, target, params, results);
+        *fuel = store
+            .get_fuel()
+            .map_err(|err| HookError::Host(format!("failed to read remaining fuel: {err}")))?;
+        called
+    }
+
+    fn call_in_store(
+        &self,
+        store: &mut Store<ComponentStoreState>,
+        target: &ExportedHookFn,
+        params: &[Val],
+        results: &mut [Val],
+    ) -> Result<(), HookError> {
         let instance = self
             .instance_pre
-            .instantiate(&mut store)
+            .instantiate(&mut *store)
             .map_err(|e| classify_wasmtime_error(&e))?;
-
-        let func = instance.get_func(&mut store, target.index).ok_or_else(|| {
+        let func = instance.get_func(&mut *store, target.index).ok_or_else(|| {
             HookError::Host(format!(
                 "resolved export `{}` missing from instantiated component",
                 target.name
             ))
         })?;
-
-        func.call(&mut store, params, results)
-            .map_err(|e| classify_wasmtime_error(&e))?;
-
-        store
-            .get_fuel()
-            .map_err(|err| HookError::Host(format!("failed to read remaining fuel: {err}")))
+        func.call(&mut *store, params, results)
+            .map_err(|e| classify_wasmtime_error(&e))
     }
 
     /// Resolves `func_name`, inside `interface` when one is given.
@@ -1342,7 +1397,10 @@ pub fn run_core_wasm_sequence(
 mod tests {
     use super::{WasmBinaryKind, WasmComponentDispatcher, WasmHookRuntime, interface_matches};
     use crate::HookError;
-    use crate::tape::{TapeMode, hash_component_args, hash_component_ret};
+    use crate::tape::{
+        CallOutcome, HookCallRepro, HookCassette, SharedHookTape, TapeMode, TapeValue,
+        hash_component_args, hash_component_ret,
+    };
     use crate::guest::{
         CANONICAL_NAN32_BITS, CANONICAL_NAN64_BITS, ComponentVal, GuestPoolConfig, to_wit_kebab,
     };
@@ -1762,6 +1820,121 @@ mod tests {
         assert_eq!(snapshot.entries[0].args_hash, hash_component_args(&[ComponentVal::U32(5)]));
         assert_eq!(snapshot.entries[0].ret_hash, hash_component_ret(&ComponentVal::U32(6)));
         assert!(snapshot.entries[0].fuel_used > 0);
+    }
+
+    fn fault_component() -> Vec<u8> {
+        encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "div") (param i32) (result i32)
+                        (i32.div_u (i32.const 12) (local.get 0)))
+                    (func (export "spin") (param i32) (result i32)
+                        (loop $l (br $l)) (unreachable))
+                )
+                (core instance $i (instantiate $m))
+                (func (export "div") (param "x" u32) (result u32) (canon lift (core func $i "div")))
+                (func (export "spin") (param "x" u32) (result u32) (canon lift (core func $i "spin")))
+            )"#,
+        )
+    }
+
+    fn fault_runtime() -> WasmHookRuntime {
+        let config = GuestPoolConfig {
+            fuel_per_call: 10_000,
+            ..GuestPoolConfig::default()
+        };
+        WasmHookRuntime::from_wasm_bytes(&fault_component(), config).expect("component loads")
+    }
+
+    fn call_u32(runtime: &WasmHookRuntime, name: &str, x: u32) -> Result<ComponentVal, HookError> {
+        let WasmHookRuntime::Component(component) = runtime else {
+            panic!("expected component runtime");
+        };
+        component.invoke_typed(None, name, &[ComponentVal::U32(x)])
+    }
+
+    #[test]
+    fn faults_are_recorded_before_the_error_returns_and_replay() {
+        let recorded = fault_runtime().with_tape_mode(TapeMode::FullCassette);
+        let calls = [("div", 4), ("div", 0), ("spin", 1), ("div", 0)];
+        let run = |runtime: &WasmHookRuntime| calls.map(|(name, x)| call_u32(runtime, name, x));
+        let results = run(&recorded);
+        assert_eq!(results[0], Ok(ComponentVal::U32(3)));
+        assert!(matches!(results[1], Err(HookError::GuestTrap(_))));
+        assert!(matches!(results[2], Err(HookError::GuestResourceExhausted(_))));
+
+        assert!(matches!(
+            call_u32(&recorded, "missing", 0),
+            Err(HookError::UnknownHook(_))
+        ));
+        let cassette = recorded.hook_tape().and_then(SharedHookTape::cassette).expect("cassette");
+        assert_eq!(cassette.calls.len(), 4, "a call that never reached the guest is not recorded");
+        for (call, result) in cassette.calls.iter().zip(&results) {
+            assert_eq!(&call.outcome.clone().into_result(), result);
+            assert_eq!(call.module_digest, recorded.module_identity());
+        }
+        assert!(cassette.calls[0].fuel_used > 0 && cassette.calls[2].fuel_used > 0);
+        assert_eq!(cassette.calls[1], cassette.calls[3]);
+        assert_eq!(recorded.tape_snapshot().map(|s| s.total_calls), Some(3));
+        let cassette = HookCassette::decode(&cassette.encode()).expect("round trip");
+
+        let mut replayed = fault_runtime();
+        replayed.set_hook_tape(SharedHookTape::replaying(cassette.clone()));
+        assert_eq!(run(&replayed), results);
+        assert_eq!(replayed.finish_replay(), Ok(()));
+        let WasmHookRuntime::Component(component) = &replayed else {
+            panic!("expected component runtime");
+        };
+        assert_eq!(component.invocation_count(), 0, "a replay does not run the guest");
+
+        replayed.set_hook_tape(SharedHookTape::replaying(cassette));
+        call_u32(&replayed, "div", 4).expect("call 0 matches");
+        assert!(call_u32(&replayed, "div", 1).is_err());
+        let mismatch = replayed.finish_replay().expect_err("call 1 differs");
+        assert_eq!(mismatch.index, 1);
+        assert_eq!(mismatch.expected, TapeValue::Args(vec![ComponentVal::U32(0)]));
+        assert_eq!(mismatch.actual, TapeValue::Args(vec![ComponentVal::U32(1)]));
+    }
+
+    #[test]
+    fn dedup_tape_rejects_a_trap_that_contradicts_an_earlier_value() {
+        let runtime = fault_runtime().with_tape_mode(TapeMode::DedupTable);
+        assert!(call_u32(&runtime, "div", 0).is_err());
+        let recorded = fault_runtime().with_tape_mode(TapeMode::FullCassette);
+        assert!(call_u32(&recorded, "div", 0).is_err());
+        let mut forged = recorded.hook_tape().and_then(SharedHookTape::cassette).expect("cassette").calls.remove(0);
+        forged.outcome = CallOutcome::Ok(ComponentVal::U32(1));
+        let runtime = runtime.with_tape_mode(TapeMode::DedupTable);
+        runtime.hook_tape().expect("tape").record_call(forged).expect("first call");
+        assert!(matches!(call_u32(&runtime, "div", 0), Err(HookError::AckermannViolation(_))));
+    }
+
+    #[test]
+    fn single_call_repro_reruns_in_a_fresh_runtime() {
+        let recorded = fault_runtime().with_tape_mode(TapeMode::FullCassette);
+        for (name, x) in [("div", 4), ("div", 0), ("spin", 1)] {
+            let _ = call_u32(&recorded, name, x);
+        }
+        let repros: Vec<_> = recorded
+            .hook_tape()
+            .and_then(SharedHookTape::cassette)
+            .expect("cassette")
+            .failures()
+            .map(|repro| HookCallRepro::decode(&repro.encode()).expect("round trip"))
+            .collect();
+        assert_eq!(repros.len(), 2);
+        let fresh = fault_runtime();
+        for repro in &repros {
+            assert_eq!(fresh.rerun_call(repro), Ok(()));
+        }
+        let mut wrong = repros[0].clone();
+        wrong.call.args = vec![ComponentVal::U32(4)];
+        let mismatch = fresh.rerun_call(&wrong).expect_err("4 does not trap");
+        assert_eq!(mismatch.index, 1);
+        assert_eq!(
+            mismatch.actual,
+            TapeValue::Outcome(CallOutcome::Ok(ComponentVal::U32(3)))
+        );
     }
 
     #[test]

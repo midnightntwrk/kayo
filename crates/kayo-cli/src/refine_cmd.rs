@@ -4,8 +4,12 @@
 //! The subject is either a `.kayo` package (file, directory, or `kayo.toml`) or a Lean v2
 //! comparator gate JSON such as `lean/kayo-v2-showcase/comparator-showcase.json`; a package can
 //! also attach a gate with `--comparator`.
+//!
+//! Every root refinement with an executable `map` gets a `D0` stutter check: from related
+//! configurations, one abstract step must be matched by one implementation call and up to
+//! `--max-stutter` automatic implementation steps that restore the `map`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -18,13 +22,29 @@ pub use kayo_dsl::lang::backend::lean::v2::{
 use kayo_dsl::lang::backend::lean::v2::{
     V2Options, V2Package, emit_v2_package, write_v2_package,
 };
-use kayo_dsl::lang::core_ir::{DeclKey, DeclNamespace, TypeExpr};
+use kayo_dsl::lang::core_eval::{
+    MachineTraceRecorder, NormativeLimits, TraceAction, TraceEnd, TypeGen, eval_fn_with_coverage,
+    eval_program_all_tests,
+};
+use kayo_dsl::lang::core_ir::{
+    CoreMachine, CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FnDecl, RuleDecl, TestDecl,
+    TypeExpr, VariantKind, WhereClause, for_each_child,
+};
 use kayo_dsl::lang::instantiate::InstantiationSpec;
 use kayo_dsl::lang::slice::SliceProfile;
+use kayo_dsl::lang::val::{CodeInterner, EvalOutcome, STUCK_REFUSAL, Val};
+use kayo_lang_verify::lang::backend::lean::meta::Reachability;
+use kayo_lang_verify::lang::funnel_v2::{
+    BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, StageOutcome,
+    d0_diff_fuzz,
+};
 use serde::Serialize;
 
 use crate::CliError;
-use crate::adequacy_cmd::{AdequacyView, LawQ1View, Q7Source, harness_q7, law_q1, run_adequacy};
+use crate::adequacy_cmd::{
+    AdequacyView, CtInputs, INDUCTIVE_CEX, LawQ1View, Q7Source, REACHABLE, harness_q7, law_q1,
+    machine_of, run_adequacy,
+};
 use crate::chain_html::ChainGraph;
 use crate::comparator_gate::{
     ComparatorRun, RECEIPT_STATUS, SixView, read_v2_manifest, run_gate, sandbox_problem,
@@ -32,6 +52,9 @@ use crate::comparator_gate::{
 };
 use crate::trust_ledger::{LedgerInputs, build_ledger};
 use crate::v2_pkg::{LoadedPackage, PinView, b3, load_package, stage_key};
+
+/// Default of `--max-stutter`.
+pub const DEFAULT_MAX_STUTTER: usize = 8;
 
 /// Subject selection shared by `kayo refine` and `kayo sign-off`.
 #[derive(Debug, Clone, Args)]
@@ -53,6 +76,17 @@ pub struct SubjectArgs {
     /// package's own gate and is accepted in the same run.
     #[arg(long = "discharge", value_name = "PREMISE=THEOREM")]
     pub discharge: Vec<String>,
+    /// Secret tape or field of the implementation machine of every root refinement, checked by
+    /// `Q6` in addition to `secret_tapes` of the `hillclimb.toml` beside the package.
+    #[arg(long = "secret", value_name = "NAME")]
+    pub secret: Vec<String>,
+    /// `pub transparent fn` that states what the secrets may disclose (defaults to the only one).
+    #[arg(long, value_name = "FN")]
+    pub disclosure: Option<String>,
+    /// Automatic implementation steps that may follow one abstract step before the refinement
+    /// `map` must hold again.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_STUTTER)]
+    pub max_stutter: usize,
 }
 
 /// Command-line arguments for `kayo refine`.
@@ -92,7 +126,7 @@ pub struct Subject {
     pub tie: Option<PackageTie>,
     /// Whether all 6 kernels were required.
     pub paranoid: bool,
-    /// Live `Q0`–`Q7` adequacy of every root refinement.
+    /// `D0` stutter check and live `Q0`–`Q7` adequacy of every root refinement.
     pub adequacy: Vec<AdequacyView>,
     /// Z3 law `Q1` of the certified slice (`.kayo` subjects only).
     pub law_q1: Option<LawQ1View>,
@@ -375,6 +409,42 @@ pub fn evaluate(args: &SubjectArgs, default_paranoid: bool) -> Result<Subject, C
     )
 }
 
+/// The subject of a comparator JSON path, which takes no package option.
+fn gate_subject(
+    args: &SubjectArgs,
+    paranoid: bool,
+    ct_requested: bool,
+    discharges: BTreeMap<String, String>,
+) -> Result<Subject, CliError> {
+    if ct_requested {
+        return Err(CliError::InvalidArgument(
+            "--secret and --disclosure need a .kayo package subject".to_owned(),
+        ));
+    }
+    if args.comparator.is_some() {
+        return Err(CliError::InvalidArgument(
+            "a comparator JSON subject cannot take --comparator".to_owned(),
+        ));
+    }
+    if !discharges.is_empty() {
+        return Err(CliError::InvalidArgument(
+            "--discharge upgrades package premises; it needs a .kayo package subject".to_owned(),
+        ));
+    }
+    Ok(Subject {
+        package: None,
+        roots: Vec::new(),
+        pins: Vec::new(),
+        comparator: Some(run_gate(&args.path, paranoid)?),
+        discharges,
+        tie: None,
+        paranoid,
+        adequacy: Vec::new(),
+        law_q1: None,
+        obligation: ObligationKey::Generic,
+    })
+}
+
 /// Evaluates the subject under `opts`.
 ///
 /// # Errors
@@ -390,29 +460,9 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         })?;
         discharges.insert(premise.trim().to_owned(), theorem.trim().to_owned());
     }
+    let ct_requested = !args.secret.is_empty() || args.disclosure.is_some();
     if is_gate(&args.path) {
-        if args.comparator.is_some() {
-            return Err(CliError::InvalidArgument(
-                "a comparator JSON subject cannot take --comparator".to_owned(),
-            ));
-        }
-        if !discharges.is_empty() {
-            return Err(CliError::InvalidArgument(
-                "--discharge upgrades package premises; it needs a .kayo package subject".to_owned(),
-            ));
-        }
-        return Ok(Subject {
-            package: None,
-            roots: Vec::new(),
-            pins: Vec::new(),
-            comparator: Some(run_gate(&args.path, paranoid)?),
-            discharges,
-            tie: None,
-            paranoid,
-            adequacy: Vec::new(),
-            law_q1: None,
-            obligation: ObligationKey::Generic,
-        });
+        return gate_subject(args, paranoid, ct_requested, discharges);
     }
     let package = load_package(&args.path)?;
     let roots = package.roots(args.refinement.as_deref())?;
@@ -435,6 +485,13 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         .filter(|k| k.0 == DeclNamespace::Refinement)
         .map(|k| k.1.clone())
         .collect();
+    if ct_requested && refinements.is_empty() {
+        return Err(CliError::InvalidArgument(
+            "--secret and --disclosure apply to the implementation of a root refinement, and the package has none"
+                .to_owned(),
+        ));
+    }
+    let ct = CtInputs::load(&args.path, &args.secret, args.disclosure.as_ref())?;
     let q7 = match (&args.comparator, comparator.as_deref(), &tie) {
         (Some(gate), Some(run), Some(tie)) if opts.harness_q7 => {
             let dir = gate.parent().unwrap_or_else(|| Path::new("."));
@@ -452,7 +509,11 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         (None, Some(_)) => Q7Source::Deferred,
         (None, None) => Q7Source::NoGate,
     };
-    let adequacy = run_adequacy(&package, &roots, &refinements, &source);
+    let mut adequacy = run_adequacy(&package, &roots, &refinements, &ct, &source);
+    for a in &mut adequacy {
+        let d0 = d0_stutter(&package.core, &a.refinement, args.max_stutter);
+        a.prepend(GateId::D0, &d0);
+    }
     let law_q1 = Some(law_q1(&package, &roots));
     let obligation = obligation_of(&package, &roots);
     Ok(Subject {
@@ -467,6 +528,716 @@ pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subjec
         law_q1,
         obligation,
     })
+}
+
+/// Related pairs whose steps are checked, per reachability class.
+const MAX_PAIRS: usize = 64;
+/// Sampled configurations of one machine per initial typestate.
+const CONFIG_ROWS: usize = 32;
+const MAX_ARG_ROWS: usize = 8;
+const SAMPLES_PER_TYPE: usize = 4;
+const SAMPLE_DEPTH: usize = 3;
+
+type Tapes = BTreeMap<String, Val>;
+type Call = (String, Vec<Val>);
+
+/// A configuration, as the calls that reach it from an initial typestate and tapes.
+#[derive(Clone, Debug)]
+struct Config {
+    start: usize,
+    tapes: Tapes,
+    script: Vec<Call>,
+}
+
+impl Config {
+    fn then(&self, call: Call) -> Self {
+        let mut next = self.clone();
+        next.script.push(call);
+        next
+    }
+}
+
+/// One machine of a refinement, with a program per initial typestate where every rule is callable.
+struct Side<'a> {
+    machine: &'a CoreMachine,
+    programs: Vec<CoreProgram>,
+}
+
+fn is_input_rule(r: &RuleDecl) -> bool {
+    r.has_input_parens || r.input.is_some()
+}
+
+/// Whether the event of `r` can carry its return value.
+fn returns_value(r: &RuleDecl) -> bool {
+    r.ret_expr.is_some()
+        && !r
+            .where_clauses
+            .iter()
+            .any(|w| matches!(w, WhereClause::Emit(_)))
+}
+
+impl<'a> Side<'a> {
+    fn new(core: &CoreProgram, machine: &'a CoreMachine) -> Result<Self, CliError> {
+        let starts = (0..machine.states.len().max(1)).filter(|&i| {
+            i == 0
+                || machine
+                    .states
+                    .get(i)
+                    .is_some_and(|s| matches!(s.kind, VariantKind::Unit))
+        });
+        let programs = starts
+            .map(|start| {
+                Ok(core.try_reseal(|d| {
+                    d.tests.clear();
+                    let Some(m) = d.machines.iter_mut().find(|m| m.name == machine.name) else {
+                        return;
+                    };
+                    for r in &mut m.rules {
+                        if is_input_rule(r) && returns_value(r) {
+                            let value = r.ret_expr.clone();
+                            r.where_clauses.extend(value.map(WhereClause::Emit));
+                        }
+                        r.has_input_parens = true;
+                    }
+                    if start != 0 {
+                        m.states.swap(0, start);
+                    }
+                })?)
+            })
+            .collect::<Result<_, CliError>>()?;
+        Ok(Self { machine, programs })
+    }
+
+    fn rule(&self, name: &str) -> Option<&RuleDecl> {
+        self.machine
+            .rules
+            .iter()
+            .find(|r| r.name == name && is_input_rule(r))
+    }
+
+    fn is_automatic(&self) -> bool {
+        self.machine.rules.iter().any(|r| !is_input_rule(r))
+    }
+
+    /// Steps of `c` from its start, or why its last call has none.
+    fn trace(&self, c: &Config) -> Result<Vec<Val>, EvalOutcome> {
+        let actions: Vec<TraceAction<'_>> = c
+            .script
+            .iter()
+            .map(|(rule, args)| TraceAction::Invoke {
+                rule,
+                args: args.clone(),
+            })
+            .collect();
+        let run = MachineTraceRecorder::record(
+            &self.programs[c.start],
+            &self.machine.name,
+            c.tapes.clone(),
+            &actions,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        match run.end() {
+            TraceEnd::Ok => Ok(run.steps().iter().map(|s| s.state_after.clone()).collect()),
+            TraceEnd::Refused(code) if code == "input-rule-not-enabled" => {
+                Err(EvalOutcome::Refused(STUCK_REFUSAL.to_owned()))
+            }
+            TraceEnd::Refused(code) => Err(EvalOutcome::Refused(code.clone())),
+            TraceEnd::Timeout => Err(EvalOutcome::Incomplete {
+                reason: "timeout".to_owned(),
+            }),
+            TraceEnd::Incomplete(reason) => Err(EvalOutcome::Incomplete {
+                reason: reason.clone(),
+            }),
+        }
+    }
+
+    fn call(&self, c: &Config, call: &Call) -> Result<Config, EvalOutcome> {
+        let next = c.then(call.clone());
+        self.trace(&next).map(|_| next)
+    }
+
+    /// The first enabled automatic rule, in declaration order.
+    fn automatic(&self, c: &Config) -> Result<Config, EvalOutcome> {
+        let stuck = EvalOutcome::Refused(STUCK_REFUSAL.to_owned());
+        for r in self.machine.rules.iter().filter(|r| !is_input_rule(r)) {
+            match self.call(c, &(r.name.clone(), Vec::new())) {
+                Err(e) if e == stuck => {}
+                other => return other,
+            }
+        }
+        Err(stuck)
+    }
+
+    fn event(&self, c: &Config) -> Val {
+        match self.trace(c).ok().and_then(|steps| steps.last().cloned()) {
+            Some(Val::Step { event, .. }) => *event,
+            _ => Val::None,
+        }
+    }
+
+    fn show(&self, c: &Config) -> String {
+        let Some(Val::Step { tapes, state, .. }) =
+            self.trace(c).ok().and_then(|steps| steps.last().cloned())
+        else {
+            return self.machine.name.clone();
+        };
+        let calls: Vec<&str> = c.script.iter().map(|(r, _)| r.as_str()).collect();
+        format!(
+            "{} {tapes:?} in {state:?} after {calls:?}",
+            self.machine.name
+        )
+    }
+
+    /// Argument of the `map` function for `c`: the state, or the whole trace.
+    fn map_argument(&self, c: &Config, ty: &TypeExpr) -> Option<Val> {
+        let steps = self.trace(c).ok()?;
+        if matches!(ty, TypeExpr::Trace(_)) {
+            return Some(Val::List(steps.into_iter().collect()));
+        }
+        let Some(Val::Step { tapes, state, .. }) = steps.last() else {
+            return None;
+        };
+        let mut fields = tapes.clone();
+        if !self.machine.states.is_empty() {
+            fields.insert("__state".to_owned(), (**state).clone());
+        }
+        Some(Val::Struct(format!("{}__Inst", self.machine.name), fields))
+    }
+
+    fn sampled(&self, types: &TypeGen<'_>) -> Vec<Tapes> {
+        let columns: Vec<Vec<Val>> = self
+            .machine
+            .tapes
+            .iter()
+            .map(|t| types.samples(&t.ty, SAMPLE_DEPTH, SAMPLES_PER_TYPE))
+            .collect();
+        rows(&columns, CONFIG_ROWS)
+            .into_iter()
+            .map(|row| {
+                let names = self.machine.tapes.iter().map(|t| t.name.clone());
+                names.zip(row).collect()
+            })
+            .collect()
+    }
+}
+
+/// Up to `cap` rows that take one value of each column: all of them when they fit, else rows that
+/// vary every column.
+fn rows<T: Clone>(columns: &[Vec<T>], cap: usize) -> Vec<Vec<T>> {
+    let total = columns
+        .iter()
+        .try_fold(1usize, |n, c| n.checked_mul(c.len()))
+        .unwrap_or(usize::MAX);
+    (0..total.min(cap))
+        .map(|row| {
+            let mut rest = row;
+            let pick = |(i, column): (usize, &Vec<T>)| {
+                let n = column.len();
+                let at = if total <= cap {
+                    let digit = rest % n;
+                    rest /= n;
+                    digit
+                } else {
+                    (row * (i + 1) + row / n) % n
+                };
+                column[at].clone()
+            };
+            columns.iter().enumerate().map(pick).collect()
+        })
+        .collect()
+}
+
+/// Abstract step whose match is searched.
+#[derive(Clone, Debug)]
+enum Label {
+    Call(Call),
+    Automatic,
+}
+
+/// Result of searching the schedules of one abstract step.
+enum Search {
+    /// The `map` holds again after this many automatic implementation steps.
+    Matched(usize, Config),
+    /// No schedule restores the `map`.
+    Unmatched,
+    /// An implementation step ended without a configuration.
+    Ended(EvalOutcome),
+}
+
+struct Stutter<'a> {
+    core: &'a CoreProgram,
+    map: &'a FnDecl,
+    imp: Side<'a>,
+    spec: Side<'a>,
+    max: usize,
+}
+
+/// Counts and observations of one `D0` run.
+#[derive(Default)]
+struct StutterRun {
+    observations: Vec<DiffObservation>,
+    failures: BTreeMap<String, (Reachability, String)>,
+    interner: CodeInterner,
+    pairs: [usize; 2],
+    refused: usize,
+    schedules: BTreeMap<usize, usize>,
+}
+
+impl Stutter<'_> {
+    fn related(&self, imp: &Config, spec: &Config) -> bool {
+        let [i, s] = self.map.params.as_slice() else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (
+            self.imp.map_argument(imp, &i.ty),
+            self.spec.map_argument(spec, &s.ty),
+        ) else {
+            return false;
+        };
+        let (out, _, _) =
+            eval_fn_with_coverage(self.core, &self.map.name, vec![a, b], &BTreeMap::new());
+        out == EvalOutcome::Finished(Val::Bool(true))
+    }
+
+    /// Looks for a schedule of `first..=max` automatic steps from `imp` that relates it to `spec`.
+    fn search(&self, imp: &Config, spec: &Config, first: usize) -> Search {
+        let mut cur = imp.clone();
+        for taken in 0..=self.max {
+            if taken >= first && self.related(&cur, spec) {
+                return Search::Matched(taken, cur);
+            }
+            if taken == self.max {
+                break;
+            }
+            match self.imp.automatic(&cur) {
+                Ok(next) => cur = next,
+                Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => break,
+                Err(end) => return Search::Ended(end),
+            }
+        }
+        Search::Unmatched
+    }
+
+    /// Checks `label` from a related pair and returns the related pair after it.
+    fn check(
+        &self,
+        run: &mut StutterRun,
+        (imp, spec): &(Config, Config),
+        label: &Label,
+        reachability: Reachability,
+    ) -> Option<(Config, Config)> {
+        let (after_spec, after_imp, name, first) = match label {
+            Label::Call(call) => (
+                self.spec.call(spec, call),
+                self.imp.call(imp, call),
+                call.0.as_str(),
+                0,
+            ),
+            Label::Automatic => match (self.spec.automatic(spec), self.imp.automatic(imp)) {
+                (Err(EvalOutcome::Refused(s)), after_imp) if s == STUCK_REFUSAL => {
+                    after_imp.as_ref().ok()?;
+                    (Ok(spec.clone()), Ok(imp.clone()), "stutter", 1)
+                }
+                (after_spec, _) => (after_spec, Ok(imp.clone()), "automatic step", 0),
+            },
+        };
+        let returns = matches!(label, Label::Call(_))
+            && [&self.spec, &self.imp]
+                .iter()
+                .all(|side| side.rule(name).is_some_and(returns_value));
+        let seen = |related: bool, value: Val| {
+            let value = if returns { value } else { Val::Unit };
+            EvalOutcome::Finished(Val::Tuple(Box::new(Val::Bool(related)), Box::new(value)))
+        };
+        let mut next = None;
+        let (want, have) = match (after_spec, after_imp) {
+            (Ok(s), Ok(i)) => {
+                let want = seen(true, self.spec.event(&s));
+                let returned = self.imp.event(&i);
+                let have = match self.search(&i, &s, first) {
+                    Search::Matched(taken, i) => {
+                        *run.schedules.entry(taken).or_default() += 1;
+                        next = Some((i, s));
+                        seen(true, returned)
+                    }
+                    Search::Unmatched => seen(false, returned),
+                    Search::Ended(end) => end,
+                };
+                (want, have)
+            }
+            (Err(s), Ok(i)) => {
+                let have = match label {
+                    Label::Automatic => self.ending(&i),
+                    Label::Call(_) => seen(true, Val::Unit),
+                };
+                (s, have)
+            }
+            (Ok(_), Err(i)) => (seen(true, Val::Unit), i),
+            (Err(s), Err(i)) => (s, i),
+        };
+        if want == have && matches!(want, EvalOutcome::Refused(_)) {
+            run.refused += 1;
+            return None;
+        }
+        let case = format!("#{} `{name}`", run.observations.len());
+        run.failures.insert(
+            case.clone(),
+            (
+                reachability,
+                format!(
+                    "`{name}` from {} related by `{}` to {}: abstract outcome {want:?}, implementation outcome {have:?}",
+                    self.imp.show(imp),
+                    self.map.name,
+                    self.spec.show(spec)
+                ),
+            ),
+        );
+        run.observations.push(DiffObservation {
+            case,
+            spec: want.to_kayo_run(&mut run.interner),
+            impl_legs: BTreeMap::from([(
+                "CoreEval".to_owned(),
+                have.to_kayo_run(&mut run.interner),
+            )]),
+        });
+        next.filter(|_| want == have)
+    }
+
+    /// Outcome that ends the automatic steps of `imp` within the bound.
+    fn ending(&self, imp: &Config) -> EvalOutcome {
+        let mut cur = imp.clone();
+        for _ in 0..=self.max {
+            match self.imp.automatic(&cur) {
+                Ok(next) => cur = next,
+                Err(end) => return end,
+            }
+        }
+        EvalOutcome::Finished(Val::Unit)
+    }
+
+    fn labels(&self, observes: &[String], types: &TypeGen<'_>, tested: &[Call]) -> Vec<Label> {
+        let mut labels = Vec::new();
+        if self.imp.is_automatic() || self.spec.is_automatic() {
+            labels.push(Label::Automatic);
+        }
+        for name in observes {
+            let (Some(i), Some(s)) = (self.imp.rule(name), self.spec.rule(name)) else {
+                continue;
+            };
+            let params = |r: &RuleDecl| -> Vec<TypeExpr> {
+                r.input
+                    .iter()
+                    .chain(&r.extra_inputs)
+                    .map(|(_, ty)| ty.clone())
+                    .collect()
+            };
+            if params(i) != params(s) {
+                continue;
+            }
+            let columns: Vec<Vec<Val>> = params(s)
+                .iter()
+                .map(|ty| types.samples(ty, SAMPLE_DEPTH, SAMPLES_PER_TYPE))
+                .collect();
+            let mut calls: Vec<Call> = Vec::new();
+            for call in tested.iter().filter(|c| &c.0 == name).cloned().chain(
+                rows(&columns, MAX_ARG_ROWS)
+                    .into_iter()
+                    .map(|args| (name.clone(), args)),
+            ) {
+                if !calls.contains(&call) {
+                    calls.push(call);
+                }
+            }
+            labels.extend(calls.into_iter().map(Label::Call));
+        }
+        labels
+    }
+
+    /// Related start pairs that no run from a test is known to reach. A specification
+    /// configuration also takes the values of the implementation tapes of the same name and type.
+    fn sampled_pairs(&self, types: &TypeGen<'_>) -> Vec<(Config, Config)> {
+        let config = |start: usize, tapes: &Tapes| Config {
+            start,
+            tapes: tapes.clone(),
+            script: Vec::new(),
+        };
+        let spec_rows = self.spec.sampled(types);
+        let mut out = Vec::new();
+        for imp_start in 0..self.imp.programs.len() {
+            for i in self.imp.sampled(types) {
+                let shared: Vec<&str> = self
+                    .spec
+                    .machine
+                    .tapes
+                    .iter()
+                    .filter(|t| {
+                        let mut own = self.imp.machine.tapes.iter();
+                        own.any(|u| u.name == t.name && u.ty == t.ty)
+                    })
+                    .map(|t| t.name.as_str())
+                    .collect();
+                let mut candidates: Vec<Tapes> = Vec::new();
+                for row in &spec_rows {
+                    let mut copied = row.clone();
+                    for name in &shared {
+                        copied.insert((*name).to_owned(), i[*name].clone());
+                    }
+                    for c in [copied, row.clone()] {
+                        if !candidates.contains(&c) {
+                            candidates.push(c);
+                        }
+                    }
+                }
+                let imp = config(imp_start, &i);
+                let mut partners = (0..self.spec.programs.len())
+                    .flat_map(|start| candidates.iter().map(move |c| config(start, c)))
+                    .filter(|spec| self.related(&imp, spec));
+                let nearest = partners.next();
+                let farthest = partners.next_back();
+                for spec in nearest.into_iter().chain(farthest) {
+                    out.push((imp.clone(), spec));
+                    if out.len() == MAX_PAIRS {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// `D0` of `refinement`: every abstract step from a pair of configurations related by the
+/// refinement `map` is matched by `0..=max` automatic implementation steps (after the
+/// implementation's own call, for a callable rule).
+///
+/// Pairs reached from the package's tests are checked before sampled ones, so a counterexample is
+/// `reachable` when a run shows it. An `inductive-cex` starts from a sampled pair that the `map`
+/// relates: the `map` admits a pair it does not preserve, so it is blamed.
+fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
+    let skipped = |reason: String| Ok(StageOutcome::Skipped { reason });
+    let fail = |detail: String| GateFailure::new(GateId::D0, BlameTarget::Toolchain, detail);
+    let Some(r) = core.refinements.iter().find(|r| r.name == refinement) else {
+        return Err(fail(format!("refinement `{refinement}` is not declared")));
+    };
+    let map = match &r.map_expr {
+        Some(Expr::Const(name, _)) => core.fns.iter().find(|f| &f.name == name),
+        _ => None,
+    };
+    let Some(map) = map else {
+        return skipped(format!(
+            "`{refinement}` has no executable `map` fn, so no pair of configurations can be related by execution"
+        ));
+    };
+    let machine =
+        |ty: &TypeExpr| machine_of(ty).and_then(|n| core.machines.iter().find(|m| m.name == n));
+    let (Some(imp), Some(spec)) = (machine(&r.impl_ty), machine(&r.spec_ty)) else {
+        return skipped(format!(
+            "`{refinement}` relates generic instances, which D0 does not run"
+        ));
+    };
+    let side =
+        |m| Side::new(core, m).map_err(|e| fail(format!("D0 probe program does not seal: {e}")));
+    let stutter = Stutter {
+        core,
+        map,
+        imp: side(imp)?,
+        spec: side(spec)?,
+        max,
+    };
+    let types = TypeGen::new(core);
+    let (imp_runs, spec_runs) = (test_runs(core, imp), test_runs(core, spec));
+    let tested: Vec<Call> = imp_runs
+        .iter()
+        .chain(&spec_runs)
+        .flat_map(|c| c.script.iter().cloned())
+        .collect();
+    let labels = stutter.labels(&r.observes, &types, &tested);
+    let start = |c: &Config| Config {
+        script: Vec::new(),
+        ..c.clone()
+    };
+    let mut reached: VecDeque<(Config, Config)> = VecDeque::new();
+    for i in &imp_runs {
+        for s in &spec_runs {
+            let pair = (start(i), start(s));
+            if stutter.related(&pair.0, &pair.1) {
+                reached.push_back(pair);
+            }
+        }
+    }
+    let mut run = StutterRun::default();
+    let mut seen = BTreeSet::new();
+    while let Some(pair) = reached.pop_front() {
+        let key = format!(
+            "{:?}",
+            [
+                stutter
+                    .imp
+                    .trace(&pair.0)
+                    .ok()
+                    .and_then(|t| t.last().cloned()),
+                stutter
+                    .spec
+                    .trace(&pair.1)
+                    .ok()
+                    .and_then(|t| t.last().cloned()),
+            ]
+        );
+        if run.pairs[0] == MAX_PAIRS || !seen.insert(key) {
+            continue;
+        }
+        run.pairs[0] += 1;
+        for label in &labels {
+            reached.extend(stutter.check(&mut run, &pair, label, Reachability::Reached));
+        }
+    }
+    for pair in stutter.sampled_pairs(&types) {
+        run.pairs[1] += 1;
+        for label in &labels {
+            stutter.check(&mut run, &pair, label, Reachability::Unreached);
+        }
+    }
+    grade_stutter(&run, max)
+}
+
+/// [`d0_diff_fuzz`] of the observations, with the reachability of the counterexample.
+fn grade_stutter(run: &StutterRun, max: usize) -> GateResult {
+    let [reached, sampled] = run.pairs;
+    let probes = format!(
+        "{reached} reached and {sampled} sampled related pair(s), {} agreeing refusal(s)",
+        run.refused
+    );
+    match d0_diff_fuzz(&run.observations) {
+        Ok(StageOutcome::Passed { evidence }) => {
+            let schedules: Vec<String> = run
+                .schedules
+                .iter()
+                .map(|(taken, n)| format!("{taken}:{n}"))
+                .collect();
+            Ok(StageOutcome::Passed {
+                evidence: format!(
+                    "{evidence}; {probes}; steps per stutter count {{{}}} of at most {max}",
+                    schedules.join(", ")
+                ),
+            })
+        }
+        Ok(skipped @ StageOutcome::Skipped { .. }) => Ok(skipped),
+        Err(mut f) if f.kind == FailureKind::Inconclusive => {
+            f.detail = format!("{}; {probes}", f.detail);
+            Err(f)
+        }
+        Err(f) => {
+            let Some((reachability, witness)) =
+                f.witness.as_ref().and_then(|case| run.failures.get(case))
+            else {
+                return Err(f);
+            };
+            let (label, blame) = match reachability {
+                Reachability::Reached => (REACHABLE, BlameTarget::ImplCode),
+                Reachability::Unreached => (INDUCTIVE_CEX, BlameTarget::RefinementMap),
+            };
+            Err(GateFailure::new(
+                GateId::D0,
+                blame,
+                format!(
+                    "{label}: an abstract step has no matching schedule of 0..={max} automatic implementation steps ({})",
+                    reachability.describe()
+                ),
+            )
+            .with_witness(witness.clone()))
+        }
+    }
+}
+
+/// Initial tapes and calls of every closed run of `machine` in the tests of `core`.
+fn test_runs(core: &CoreProgram, machine: &CoreMachine) -> Vec<Config> {
+    fn is_closed(e: &Expr) -> bool {
+        match e {
+            Expr::Var(..) => return false,
+            Expr::MachineInit { hook_binds, .. } if !hook_binds.is_empty() => return false,
+            Expr::MachineRun {
+                hook_binds,
+                handle_arms,
+                ..
+            } if !hook_binds.is_empty() || !handle_arms.is_empty() => return false,
+            _ => {}
+        }
+        let mut closed = true;
+        for_each_child(e, &mut |c| closed &= is_closed(c));
+        closed
+    }
+    fn traces(e: &Expr, ty: &CoreTy, out: &mut Vec<Expr>) {
+        if e.ty() == ty && is_closed(e) {
+            out.push(e.clone());
+        } else {
+            for_each_child(e, &mut |c| traces(c, ty, out));
+        }
+    }
+    let trace_ty = CoreTy::Trace(machine.name.clone());
+    let mut bodies = Vec::new();
+    for t in core.tests.iter().filter(|t| t.hook_binds.is_empty()) {
+        traces(&t.body, &trace_ty, &mut bodies);
+    }
+    let evaluate = |body: Expr| -> Option<Val> {
+        let probe = core
+            .with_tests(vec![TestDecl {
+                name: "probe".to_owned(),
+                hook_binds: Vec::new(),
+                body,
+            }])
+            .ok()?;
+        match eval_program_all_tests(&probe).pop() {
+            Some((_, EvalOutcome::Finished(v))) => Some(v),
+            _ => None,
+        }
+    };
+    let mut out = Vec::new();
+    for body in &bodies {
+        let mut calls = Vec::new();
+        let mut cur = body;
+        while let Expr::MethodCall {
+            base, method, args, ..
+        } = cur
+        {
+            calls.push((method, args));
+            cur = base;
+        }
+        let (Expr::MachineInit { fields, .. } | Expr::MachineRun { fields, .. }) = cur else {
+            continue;
+        };
+        let init = Expr::MachineInit {
+            machine: machine.name.clone(),
+            fields: fields.clone(),
+            hook_binds: Vec::new(),
+            result_ty: trace_ty.clone(),
+        };
+        let Some(Val::List(steps)) = evaluate(init) else {
+            continue;
+        };
+        let Some(Val::Step { tapes, .. }) = steps.first() else {
+            continue;
+        };
+        let script = calls
+            .into_iter()
+            .rev()
+            .map_while(|(method, args)| {
+                let known = machine.rules.iter().any(|r| &r.name == method);
+                let args = args
+                    .iter()
+                    .cloned()
+                    .map(evaluate)
+                    .collect::<Option<Vec<_>>>()?;
+                known.then(|| (method.clone(), args))
+            })
+            .collect();
+        out.push(Config {
+            start: 0,
+            tapes: tapes.clone(),
+            script,
+        });
+    }
+    out
 }
 
 fn type_name(ty: &TypeExpr) -> String {
@@ -667,7 +1438,7 @@ pub struct RefineReport {
     pub comparator: Option<Box<ComparatorRun>>,
     /// Premise upgrade status.
     pub premises: Vec<PremiseView>,
-    /// Live `Q0`–`Q7` adequacy of every root refinement.
+    /// `D0` stutter check and live `Q0`–`Q7` adequacy of every root refinement.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adequacy: Vec<AdequacyView>,
 }
@@ -1043,11 +1814,10 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
     }
     for a in &report.adequacy {
         for g in &a.gates {
-            let _ = writeln!(
-                out,
-                "  adequacy {} {}: {} {}",
-                a.refinement, g.gate, g.status, g.detail
-            );
+            let _ = writeln!(out, "  adequacy {} {}", a.refinement, g.line());
+            if let Some(w) = &g.witness {
+                let _ = writeln!(out, "    witness: {w}");
+            }
         }
     }
     for p in &report.premises {
@@ -1060,4 +1830,171 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
         );
     }
     Ok((ok, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Fast::bump` leaves `todo` extra increments to the automatic rule `drain`.
+    fn counter(bump: &str, drain: &str, map: &str, tests: &str) -> CoreProgram {
+        kayo_dsl::lang::elaborate_spec(&format!(
+            "pub abi CounterAbi {{ rule bump(); rule total() -> U64; }}
+pub machine Base : CounterAbi {{
+    tapes {{ n: U64 }}
+    rule bump() {{ n: v => U64::wrapping_add(v, 2) }}
+    rule total() -> U64 {{ n: v }} where {{ v }}
+}}
+pub machine Fast : CounterAbi {{
+    tapes {{ n: U64, todo: U64 }}
+    rule bump() {{ n: v => v, todo: 0 => {bump} }}
+    rule drain {{ n: v => U64::wrapping_add(v, 1), todo: t => t - {drain} }} where {{ requires t > 0; }}
+    rule total() -> U64 {{ n: v, todo: 0 }} where {{ v }}
+}}
+fn agree(i: Trace<Fast>, s: Trace<Base>) -> Bool {{ {map} }}
+refinement FastRefinesBase : Fast => Base {{ map = agree; observes = {{ bump, total }}; }}
+{tests}
+"
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    const EXACT: &str = "i.last.tapes.n == s.last.tapes.n && i.last.tapes.todo == 0";
+    const TESTS: &str = "test s { Base::init({ n: 4 }).bump() }
+test i { Fast::init({ n: 4, todo: 0 }).bump() }";
+
+    fn d0(core: &CoreProgram, max: usize) -> GateResult {
+        d0_stutter(core, "FastRefinesBase", max)
+    }
+
+    #[test]
+    fn d0_matches_one_abstract_step_with_stutter_steps() {
+        let core = counter("2", "1", EXACT, TESTS);
+        let Ok(StageOutcome::Passed { evidence }) = d0(&core, 8) else {
+            panic!("{:?}", d0(&core, 8));
+        };
+        assert!(
+            evidence.contains(", 2:"),
+            "bump needs two steps: {evidence}"
+        );
+        let f = d0(&core, 1).expect_err("one stutter step does not finish the bump");
+        assert!(f.detail.starts_with("reachable: "), "{f}");
+    }
+
+    #[test]
+    fn d0_labels_a_broken_step_reachable_or_inductive_cex() {
+        for (tests, label, blame) in [
+            (TESTS, REACHABLE, BlameTarget::ImplCode),
+            ("", INDUCTIVE_CEX, BlameTarget::RefinementMap),
+        ] {
+            let f = d0(&counter("3", "1", EXACT, tests), 8).expect_err("three increments for two");
+            assert_eq!(
+                (f.gate, f.kind, f.blame),
+                (GateId::D0, FailureKind::Violation, blame)
+            );
+            assert!(f.detail.starts_with(&format!("{label}: ")), "{f}");
+            assert!(
+                f.witness.as_ref().is_some_and(|w| w.contains("`bump`")),
+                "{f}"
+            );
+        }
+    }
+
+    #[test]
+    fn d0_blames_a_map_that_only_fails_off_the_tested_runs() {
+        let weak =
+            "i.last.tapes.n == s.last.tapes.n && (i.last.tapes.todo == 0 || i.last.tapes.n == 0)";
+        let f = d0(&counter("2", "1", weak, TESTS), 8).expect_err("the map relates pending work");
+        assert!(f.detail.starts_with("inductive-cex: "), "{f}");
+        assert_eq!(f.blame, BlameTarget::RefinementMap);
+    }
+
+    #[test]
+    fn d0_compares_returned_values() {
+        let core = counter("2", "1", "i.last.tapes.todo == 0", TESTS);
+        let f = d0(&core, 8).expect_err("unrelated counters return different totals");
+        assert!(
+            f.witness.as_ref().is_some_and(|w| w.contains("`total`")),
+            "{f}"
+        );
+    }
+
+    #[test]
+    fn d0_without_a_compared_step_never_passes() {
+        let f = d0(&counter("2", "1", "false", TESTS), 8).expect_err("no pair is related");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
+    }
+
+    fn refine(source: &str, extra: &[&str], json: bool) -> (bool, String) {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: RefineArgs,
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("pkg.kayo");
+        std::fs::write(&path, source).expect("write");
+        let argv = ["refine", path.to_str().expect("utf-8")];
+        let cli = <Cli as clap::Parser>::parse_from(argv.iter().chain(extra));
+        run(&cli.args, json).expect("refine")
+    }
+
+    fn vault(check: &str) -> String {
+        format!(
+            "pub struct Vault {{ key: U64, nonce: U64 }}
+pub transparent fn disclosed(s: Vault) -> U64 {{ s.nonce }}
+pub abi CheckAbi {{ rule check(); }}
+pub machine Spec : CheckAbi {{
+    tapes {{ key: U64, guess: U64, ok: Bool }}
+    rule check() {{ key: k, guess: g, ok: _ => k == g }}
+}}
+pub machine Impl : CheckAbi {{
+    tapes {{ key: U64, guess: U64, ok: Bool }}
+    rule check() {{ key: k, guess: g, ok: _ => {check} }}
+}}
+fn same(i: Trace<Impl>, s: Trace<Spec>) -> Bool {{
+    let a = i.last.tapes;
+    let b = s.last.tapes;
+    a.key == b.key && a.guess == b.guess && a.ok == b.ok
+}}
+refinement ImplRefinesSpec : Impl => Spec {{ map = same; observes = {{ check }}; }}
+test s {{ Spec::init({{ key: 1, guess: 7, ok: false }}).check() }}
+test i {{ Impl::init({{ key: 1, guess: 7, ok: false }}).check() }}
+"
+        )
+    }
+
+    #[test]
+    fn refine_reports_the_stutter_check_and_the_secret_branch() {
+        if !kayo_dsl::lang::prove::z3_available() {
+            return;
+        }
+        let gate = |report: &serde_json::Value, id: &str| {
+            let gates = report["adequacy"][0]["gates"].as_array().expect("gates");
+            gates
+                .iter()
+                .find(|g| g["gate"] == id)
+                .expect("gate")
+                .clone()
+        };
+        let leaky = vault("if (k == g) { true } else { false }");
+        let (clean, out) = refine(&leaky, &["--secret", "key"], true);
+        let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert!(!clean, "{report:#}");
+        assert_eq!(report["verdict"], "rejected", "{report:#}");
+        assert_eq!(gate(&report, "D0")["status"], "passed", "{report:#}");
+        let q6 = gate(&report, "Q6");
+        assert_eq!(q6["status"], "failed", "{q6:#}");
+        assert_eq!(q6["reachability"], REACHABLE, "{q6:#}");
+        let (_, text) = refine(&leaky, &["--secret", "key"], false);
+        assert!(text.contains("Q6: failed [reachable]"), "{text}");
+
+        let (_, out) = refine(&vault("k == g"), &["--secret", "key"], true);
+        let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(gate(&report, "Q6")["status"], "passed", "{report:#}");
+
+        let (clean, text) = refine(&vault("k != g"), &[], false);
+        assert!(!clean, "{text}");
+        assert!(text.contains("D0: failed [reachable]"), "{text}");
+    }
 }

@@ -14,6 +14,26 @@
 //!
 //! Every taped mode folds the same [`TapeEntry::to_le_bytes`] stream into one BLAKE3 hasher, so
 //! the [`HookTapeRecorder::stream_digest`] of a call sequence is identical across taped modes.
+//!
+//! [`TapeMode::FullCassette`] also retains every call as a [`TapeCall`] in a [`HookCassette`]:
+//! module digest, op, argument values, and [`CallOutcome`].
+//! A [`CallOutcome::Exhausted`] or [`CallOutcome::HostError`] depends on host state, so it is
+//! retained in the cassette but has no [`TapeEntry`] and is exempt from the congruence check.
+//!
+//! # `KAYOTAPE` v2
+//!
+//! All integers are little-endian; `text` is a `u64` byte length followed by UTF-8.
+//!
+//! ```text
+//! tape    = "KAYOTAPE" version:u16 count:u64 frame[count]
+//! frame   = index:u64 len:u64 call[len] digest[32]
+//! call    = module_digest[32] op args:u64 value[args] outcome fuel_used:u64
+//! op      = 0 entry:u32 | 1 fn_id:u32 (0 | 1 interface:text) name:text
+//! outcome = 0 value | 1 text | 2 text | 3 text      (Ok, Trap, Exhausted, HostError)
+//! repro   = "KAYOCALL" version:u16 frame
+//! ```
+//!
+//! `value` is [`encode_component_val`], and `digest` covers `index` and `call`.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -23,7 +43,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::guest::{ComponentVal, canonicalize_nan32, canonicalize_nan64};
+use crate::guest::{ComponentVal, EntryIndex, canonicalize_nan32, canonicalize_nan64};
 use crate::{HookError, HookPurity};
 
 /// BLAKE3 derive-key context of the streaming tape digest (`ArtifactKind` 20, format 1).
@@ -36,14 +56,20 @@ pub const TAPE_RET_CONTEXT: &str = "kayo/v2/HookTape/1/ret";
 pub const TAPE_COMPONENT_ARGS_CONTEXT: &str = "kayo/v2/HookTape/1/component-args";
 /// BLAKE3 derive-key context of [`hash_component_ret`].
 pub const TAPE_COMPONENT_RET_CONTEXT: &str = "kayo/v2/HookTape/1/component-ret";
+/// BLAKE3 derive-key context of the [`TapeEntry::ret_hash`] of a [`CallOutcome::Trap`].
+pub const TAPE_TRAP_CONTEXT: &str = "kayo/v2/HookTape/1/trap";
+/// BLAKE3 derive-key context of the frame digest of `KAYOTAPE` v2.
+pub const TAPE_FRAME_CONTEXT: &str = "kayo/v2/HookTape/2/frame";
 /// Default ring buffer capacity of [`TapeMode::RingStream`] under `kayo test`.
 pub const DEFAULT_RING_CAPACITY: usize = 65_536;
-/// Magic prefix of the deterministic tape encoding.
+/// Magic prefix of an encoded [`HookCassette`].
 pub const TAPE_MAGIC: [u8; 8] = *b"KAYOTAPE";
-/// Format version of the deterministic tape encoding.
-pub const TAPE_FORMAT_VERSION: u16 = 1;
-/// Byte length of the deterministic tape header preceding the entries.
-pub const TAPE_HEADER_LEN: usize = 8 + 2 + 1 + 8 + 8 + 32 + 8;
+/// Magic prefix of an encoded [`HookCallRepro`].
+pub const CALL_REPRO_MAGIC: [u8; 8] = *b"KAYOCALL";
+/// Format version of the [`HookCassette`] and [`HookCallRepro`] encodings.
+pub const TAPE_FORMAT_VERSION: u16 = 2;
+/// Maximum nesting depth of a decoded [`ComponentVal`].
+pub const MAX_VALUE_DEPTH: usize = 64;
 
 /// Recording tier of a [`HookTapeRecorder`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -77,23 +103,12 @@ impl TapeMode {
     pub const fn is_taped(self) -> bool {
         !matches!(self, Self::Untaped)
     }
-
-    /// Returns the stable encoding tag of this mode.
-    #[must_use]
-    pub const fn tag(self) -> u8 {
-        match self {
-            Self::Untaped => 0,
-            Self::RingStream { .. } => 1,
-            Self::DedupTable => 2,
-            Self::FullCassette => 3,
-        }
-    }
 }
 
 /// Encoded byte length of one [`TapeEntry`].
 pub const TAPE_ENTRY_LEN: usize = 4 + 32 + 32 + 8;
 
-/// One recorded pure hook call.
+/// Hash record of one pure hook call with a deterministic outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TapeEntry {
     /// Hook function identifier within its runtime.
@@ -118,35 +133,9 @@ impl TapeEntry {
         out
     }
 
-    /// Decodes the encoding produced by [`TapeEntry::to_le_bytes`].
-    #[must_use]
-    pub fn from_le_bytes(bytes: &[u8; TAPE_ENTRY_LEN]) -> Self {
-        let mut fn_id = [0; 4];
-        let mut args_hash = [0; 32];
-        let mut ret_hash = [0; 32];
-        let mut fuel_used = [0; 8];
-        fn_id.copy_from_slice(&bytes[..4]);
-        args_hash.copy_from_slice(&bytes[4..36]);
-        ret_hash.copy_from_slice(&bytes[36..68]);
-        fuel_used.copy_from_slice(&bytes[68..]);
-        Self {
-            fn_id: u32::from_le_bytes(fn_id),
-            args_hash,
-            ret_hash,
-            fuel_used: u64::from_le_bytes(fuel_used),
-        }
-    }
-
     const fn key(&self) -> (u32, [u8; 32]) {
         (self.fn_id, self.args_hash)
     }
-}
-
-fn split_array<const N: usize>(bytes: &[u8]) -> Result<([u8; N], &[u8]), TapeDecodeError> {
-    bytes
-        .split_first_chunk::<N>()
-        .map(|(head, rest)| (*head, rest))
-        .ok_or(TapeDecodeError::Malformed("truncated header"))
 }
 
 fn context_hasher(cell: &'static OnceLock<blake3::Hasher>, context: &str) -> blake3::Hasher {
@@ -365,10 +354,15 @@ fn hex(bytes: &[u8; 32]) -> String {
 ///
 /// Returns the first [`AckermannViolation`] in slice order.
 pub fn verify_ackermann_congruence(entries: &[TapeEntry]) -> Result<(), AckermannViolation> {
-    let mut seen: HashMap<(u32, [u8; 32]), ([u8; 32], usize)> =
-        HashMap::with_capacity(entries.len());
-    for (index, entry) in entries.iter().enumerate() {
-        match seen.entry(entry.key()) {
+    check_congruence(entries.iter().enumerate().map(|(index, entry)| (index, [0; 32], *entry)))
+}
+
+fn check_congruence(
+    entries: impl Iterator<Item = (usize, [u8; 32], TapeEntry)>,
+) -> Result<(), AckermannViolation> {
+    let mut seen = HashMap::with_capacity(entries.size_hint().0);
+    for (index, module_digest, entry) in entries {
+        match seen.entry((module_digest, entry.key())) {
             Entry::Vacant(slot) => {
                 slot.insert((entry.ret_hash, index));
             }
@@ -512,38 +506,12 @@ impl HookTapeRecorder {
     /// first-call order, or the full cassette in call order.
     #[must_use]
     pub fn entries(&self) -> Vec<TapeEntry> {
-        self.retained().copied().collect()
-    }
-
-    fn retained(&self) -> RetainedIter<'_> {
         match &self.store {
-            TapeStore::Untaped => RetainedIter::Slice([].iter()),
-            TapeStore::Ring { buffer, .. } => RetainedIter::Ring(buffer.iter()),
-            TapeStore::Dedup { unique, .. } => RetainedIter::Slice(unique.iter()),
-            TapeStore::Full(entries) => RetainedIter::Slice(entries.iter()),
+            TapeStore::Untaped => Vec::new(),
+            TapeStore::Ring { buffer, .. } => buffer.iter().copied().collect(),
+            TapeStore::Dedup { unique, .. } => unique.clone(),
+            TapeStore::Full(entries) => entries.clone(),
         }
-    }
-
-    fn retained_len(&self) -> usize {
-        match &self.store {
-            TapeStore::Untaped => 0,
-            TapeStore::Ring { buffer, .. } => buffer.len(),
-            TapeStore::Dedup { unique, .. } => unique.len(),
-            TapeStore::Full(entries) => entries.len(),
-        }
-    }
-
-    /// Returns the deterministic binary encoding of this recorder (see
-    /// [`TapeSnapshot::encode_deterministic`]).
-    #[must_use]
-    pub fn encode_deterministic(&self) -> Vec<u8> {
-        encode_tape(
-            self.mode,
-            self.total_calls,
-            &self.stream_digest(),
-            self.retained_len(),
-            self.retained(),
-        )
     }
 
     /// Returns an owned snapshot of this recorder.
@@ -580,51 +548,10 @@ impl HookTapeRecorder {
     }
 }
 
-enum RetainedIter<'a> {
-    Slice(std::slice::Iter<'a, TapeEntry>),
-    Ring(std::collections::vec_deque::Iter<'a, TapeEntry>),
-}
-
-impl<'a> Iterator for RetainedIter<'a> {
-    type Item = &'a TapeEntry;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Slice(iter) => iter.next(),
-            Self::Ring(iter) => iter.next(),
-        }
-    }
-}
-
-fn encode_tape<'a>(
-    mode: TapeMode,
-    total_calls: u64,
-    stream_digest: &[u8; 32],
-    entry_count: usize,
-    entries: impl Iterator<Item = &'a TapeEntry>,
-) -> Vec<u8> {
-    let mut out = Vec::with_capacity(TAPE_HEADER_LEN + entry_count * TAPE_ENTRY_LEN);
-    out.extend_from_slice(&TAPE_MAGIC);
-    out.extend_from_slice(&TAPE_FORMAT_VERSION.to_le_bytes());
-    out.push(mode.tag());
-    let capacity = match mode {
-        TapeMode::RingStream { capacity } => capacity as u64,
-        _ => 0,
-    };
-    out.extend_from_slice(&capacity.to_le_bytes());
-    out.extend_from_slice(&total_calls.to_le_bytes());
-    out.extend_from_slice(stream_digest);
-    out.extend_from_slice(&(entry_count as u64).to_le_bytes());
-    for entry in entries {
-        out.extend_from_slice(&entry.to_le_bytes());
-    }
-    out
-}
-
-/// Error decoding a deterministic tape encoding.
+/// Error validating a [`TapeSnapshot`] or decoding a [`HookCassette`] or [`HookCallRepro`].
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum TapeDecodeError {
-    /// The encoding is truncated, has trailing bytes, or has a bad magic, version, or mode tag.
+    /// The encoding is truncated, has trailing bytes, or has a bad magic, version, or tag.
     #[error("malformed hook tape encoding: {0}")]
     Malformed(&'static str),
     /// The retained entries contradict the header.
@@ -633,6 +560,9 @@ pub enum TapeDecodeError {
     /// Entries covering every recorded call do not reproduce the stream digest.
     #[error("hook tape stream digest mismatch")]
     DigestMismatch,
+    /// A frame has the wrong index or does not reproduce its digest.
+    #[error(transparent)]
+    Mismatch(#[from] Box<TapeMismatch>),
     /// The retained entries violate Ackermann congruence.
     #[error(transparent)]
     Ackermann(#[from] AckermannViolation),
@@ -669,7 +599,7 @@ impl TryFrom<TapeSnapshotWire> for TapeSnapshot {
 pub struct TapeSnapshot {
     /// Recording mode.
     pub mode: TapeMode,
-    /// Number of recorded calls.
+    /// Number of recorded calls with a deterministic outcome.
     pub total_calls: u64,
     /// Streaming BLAKE3 digest of every recorded entry.
     pub stream_digest: [u8; 32],
@@ -678,74 +608,6 @@ pub struct TapeSnapshot {
 }
 
 impl TapeSnapshot {
-    /// Returns the deterministic little-endian encoding, ready for compression and CAS storage:
-    /// `magic[8] || version:u16 || mode_tag:u8 || ring_capacity:u64 || total_calls:u64 ||
-    /// stream_digest[32] || entry_count:u64 || entries[entry_count; 76]`.
-    #[must_use]
-    pub fn encode_deterministic(&self) -> Vec<u8> {
-        encode_tape(
-            self.mode,
-            self.total_calls,
-            &self.stream_digest,
-            self.entries.len(),
-            self.entries.iter(),
-        )
-    }
-
-    /// Decodes and validates [`TapeSnapshot::encode_deterministic`] output.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TapeDecodeError`] when the encoding is malformed, its entries contradict the
-    /// header, entries covering every call do not reproduce the stream digest, or the entries
-    /// violate Ackermann congruence.
-    pub fn decode_deterministic(bytes: &[u8]) -> Result<Self, TapeDecodeError> {
-        let (magic, rest) = split_array::<8>(bytes)?;
-        let (version, rest) = split_array::<2>(rest)?;
-        let ([tag], rest) = split_array::<1>(rest)?;
-        let (capacity, rest) = split_array::<8>(rest)?;
-        let (total_calls, rest) = split_array::<8>(rest)?;
-        let (stream_digest, rest) = split_array::<32>(rest)?;
-        let (entry_count, body) = split_array::<8>(rest)?;
-        if magic != TAPE_MAGIC {
-            return Err(TapeDecodeError::Malformed("bad magic"));
-        }
-        if u16::from_le_bytes(version) != TAPE_FORMAT_VERSION {
-            return Err(TapeDecodeError::Malformed("unsupported version"));
-        }
-        let capacity = u64::from_le_bytes(capacity);
-        let mode = match tag {
-            0 => TapeMode::Untaped,
-            1 => TapeMode::RingStream {
-                capacity: usize::try_from(capacity)
-                    .map_err(|_| TapeDecodeError::Malformed("ring capacity overflows usize"))?,
-            },
-            2 => TapeMode::DedupTable,
-            3 => TapeMode::FullCassette,
-            _ => return Err(TapeDecodeError::Malformed("unknown mode tag")),
-        };
-        if tag != 1 && capacity != 0 {
-            return Err(TapeDecodeError::Malformed(
-                "non-zero capacity outside ring mode",
-            ));
-        }
-        let total_calls = u64::from_le_bytes(total_calls);
-        let entry_count = u64::from_le_bytes(entry_count);
-        if (body.len() as u64) != entry_count.saturating_mul(TAPE_ENTRY_LEN as u64) {
-            return Err(TapeDecodeError::Malformed("entry section length mismatch"));
-        }
-        let (chunks, _) = body.as_chunks::<TAPE_ENTRY_LEN>();
-        let entries: Vec<TapeEntry> = chunks.iter().map(TapeEntry::from_le_bytes).collect();
-        let snapshot = Self {
-            mode,
-            total_calls,
-            stream_digest,
-            entries,
-        };
-        snapshot.validate()?;
-        Ok(snapshot)
-    }
-
     /// Checks the structural invariants of the snapshot for its mode, the Ackermann congruence
     /// of its retained entries, and, when they cover every call, its stream digest.
     ///
@@ -806,19 +668,688 @@ impl TapeSnapshot {
     }
 }
 
+/// Hook operation named by a [`TapeCall`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HookOp {
+    /// Entry of a Core ABI v1 module, called with one [`ComponentVal::Bytes`] request payload.
+    CoreEntry(EntryIndex),
+    /// Exported WIT function of a component.
+    Export {
+        /// Position of the export in the component.
+        fn_id: u32,
+        /// Exporting interface, or `None` for a top-level export.
+        interface: Option<String>,
+        /// Function name.
+        name: String,
+    },
+}
+
+impl HookOp {
+    /// Returns the [`TapeEntry::fn_id`] of this op.
+    #[must_use]
+    pub const fn fn_id(&self) -> u32 {
+        match self {
+            Self::CoreEntry(entry) => entry.0,
+            Self::Export { fn_id, .. } => *fn_id,
+        }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::CoreEntry(entry) => {
+                out.push(0);
+                out.extend_from_slice(&entry.0.to_le_bytes());
+            }
+            Self::Export {
+                fn_id,
+                interface,
+                name,
+            } => {
+                out.push(1);
+                out.extend_from_slice(&fn_id.to_le_bytes());
+                match interface {
+                    None => out.push(0),
+                    Some(interface) => {
+                        out.push(1);
+                        encode_text(interface, out);
+                    }
+                }
+                encode_text(name, out);
+            }
+        }
+    }
+}
+
+impl fmt::Display for HookOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CoreEntry(entry) => write!(f, "entry {}", entry.0),
+            Self::Export {
+                interface: Some(interface),
+                name,
+                ..
+            } => write!(f, "{interface}#{name}"),
+            Self::Export { name, .. } => f.write_str(name),
+        }
+    }
+}
+
+/// Outcome of one hook call.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallOutcome {
+    /// The guest returned a value.
+    Ok(ComponentVal),
+    /// The guest trapped or reported an error ([`HookError::GuestTrap`]).
+    Trap(String),
+    /// Fuel, memory, or pool capacity ran out ([`HookError::GuestResourceExhausted`]).
+    Exhausted(String),
+    /// The host failed around the call ([`HookError::Host`]).
+    HostError(String),
+}
+
+impl CallOutcome {
+    /// Returns whether equal arguments must reproduce this outcome.
+    #[must_use]
+    pub const fn is_deterministic(&self) -> bool {
+        matches!(self, Self::Ok(_) | Self::Trap(_))
+    }
+
+    /// Returns the call result this outcome records.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`HookError`] of a [`Self::Trap`], [`Self::Exhausted`], or [`Self::HostError`].
+    pub fn into_result(self) -> Result<ComponentVal, HookError> {
+        match self {
+            Self::Ok(value) => Ok(value),
+            Self::Trap(detail) => Err(HookError::GuestTrap(detail)),
+            Self::Exhausted(detail) => Err(HookError::GuestResourceExhausted(detail)),
+            Self::HostError(detail) => Err(HookError::Host(detail)),
+        }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        let (tag, detail) = match self {
+            Self::Ok(value) => {
+                out.push(0);
+                return encode_component_val(value, out);
+            }
+            Self::Trap(detail) => (1, detail),
+            Self::Exhausted(detail) => (2, detail),
+            Self::HostError(detail) => (3, detail),
+        };
+        out.push(tag);
+        encode_text(detail, out);
+    }
+}
+
+impl From<Result<ComponentVal, HookError>> for CallOutcome {
+    fn from(result: Result<ComponentVal, HookError>) -> Self {
+        match result {
+            Ok(value) => Self::Ok(value),
+            Err(HookError::GuestTrap(detail)) => Self::Trap(detail),
+            Err(HookError::GuestResourceExhausted(detail)) => Self::Exhausted(detail),
+            Err(HookError::Host(detail)) => Self::HostError(detail),
+            Err(other) => Self::HostError(other.to_string()),
+        }
+    }
+}
+
+/// One recorded hook call with its full argument and outcome values.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TapeCall {
+    /// [`crate::guest_module_identity`] of the called module.
+    pub module_digest: [u8; 32],
+    /// Called op.
+    pub op: HookOp,
+    /// Arguments the guest received.
+    pub args: Vec<ComponentVal>,
+    /// Outcome of the call.
+    pub outcome: CallOutcome,
+    /// Fuel consumed by the call; Wasmtime can report less than was spent before a trap.
+    pub fuel_used: u64,
+}
+
+impl TapeCall {
+    /// Returns the hash record of this call, or `None` when its outcome is not deterministic.
+    #[must_use]
+    pub fn entry(&self) -> Option<TapeEntry> {
+        let is_core = matches!(self.op, HookOp::CoreEntry(_));
+        let ret_hash = match &self.outcome {
+            CallOutcome::Ok(ComponentVal::Bytes(payload)) if is_core => hash_ret(payload),
+            CallOutcome::Ok(value) => hash_component_ret(value),
+            CallOutcome::Trap(detail) => hash_trap(detail),
+            CallOutcome::Exhausted(_) | CallOutcome::HostError(_) => return None,
+        };
+        let args_hash = match self.args.as_slice() {
+            [ComponentVal::Bytes(payload)] if is_core => hash_args(payload),
+            args => hash_component_args(args),
+        };
+        Some(TapeEntry {
+            fn_id: self.op.fn_id(),
+            args_hash,
+            ret_hash,
+            fuel_used: self.fuel_used,
+        })
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = self.module_digest.to_vec();
+        self.op.encode(&mut out);
+        out.extend_from_slice(&(self.args.len() as u64).to_le_bytes());
+        for arg in &self.args {
+            encode_component_val(arg, &mut out);
+        }
+        self.outcome.encode(&mut out);
+        out.extend_from_slice(&self.fuel_used.to_le_bytes());
+        out
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, TapeDecodeError> {
+        let mut reader = Reader { rest: bytes };
+        let call = Self {
+            module_digest: reader.array()?,
+            op: reader.op()?,
+            args: reader.values(0)?,
+            outcome: reader.outcome()?,
+            fuel_used: reader.u64()?,
+        };
+        reader.finish()?;
+        Ok(call)
+    }
+}
+
+fn hash_trap(detail: &str) -> [u8; 32] {
+    static CELL: OnceLock<blake3::Hasher> = OnceLock::new();
+    *context_hasher(&CELL, TAPE_TRAP_CONTEXT)
+        .update(detail.as_bytes())
+        .finalize()
+        .as_bytes()
+}
+
+fn frame_digest(index: u64, call: &[u8]) -> [u8; 32] {
+    static CELL: OnceLock<blake3::Hasher> = OnceLock::new();
+    *context_hasher(&CELL, TAPE_FRAME_CONTEXT)
+        .update(&index.to_le_bytes())
+        .update(call)
+        .finalize()
+        .as_bytes()
+}
+
+fn encode_text(text: &str, out: &mut Vec<u8>) {
+    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn encode_frame(index: usize, call: &TapeCall, out: &mut Vec<u8>) {
+    let index = index as u64;
+    let body = call.encode();
+    out.extend_from_slice(&index.to_le_bytes());
+    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&frame_digest(index, &body));
+}
+
+struct Reader<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn open(bytes: &'a [u8], magic: [u8; 8]) -> Result<Self, TapeDecodeError> {
+        let mut reader = Self { rest: bytes };
+        if reader.array()? != magic {
+            return Err(TapeDecodeError::Malformed("bad magic"));
+        }
+        if u16::from_le_bytes(reader.array()?) != TAPE_FORMAT_VERSION {
+            return Err(TapeDecodeError::Malformed("unsupported version"));
+        }
+        Ok(reader)
+    }
+
+    const fn finish(&self) -> Result<(), TapeDecodeError> {
+        if self.rest.is_empty() {
+            Ok(())
+        } else {
+            Err(TapeDecodeError::Malformed("trailing bytes"))
+        }
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], TapeDecodeError> {
+        let (head, rest) = self
+            .rest
+            .split_first_chunk::<N>()
+            .ok_or(TapeDecodeError::Malformed("truncated"))?;
+        self.rest = rest;
+        Ok(*head)
+    }
+
+    fn u8(&mut self) -> Result<u8, TapeDecodeError> {
+        self.array::<1>().map(|[byte]| byte)
+    }
+
+    fn flag(&mut self) -> Result<bool, TapeDecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(TapeDecodeError::Malformed("flag is not 0 or 1")),
+        }
+    }
+
+    fn u32(&mut self) -> Result<u32, TapeDecodeError> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    fn u64(&mut self) -> Result<u64, TapeDecodeError> {
+        self.array().map(u64::from_le_bytes)
+    }
+
+    /// Reads the length of a sequence whose items each take at least one byte.
+    fn len(&mut self) -> Result<usize, TapeDecodeError> {
+        usize::try_from(self.u64()?)
+            .ok()
+            .filter(|len| *len <= self.rest.len())
+            .ok_or(TapeDecodeError::Malformed("truncated"))
+    }
+
+    fn bytes(&mut self) -> Result<&'a [u8], TapeDecodeError> {
+        let len = self.len()?;
+        let (head, rest) = self.rest.split_at(len);
+        self.rest = rest;
+        Ok(head)
+    }
+
+    fn text(&mut self) -> Result<String, TapeDecodeError> {
+        std::str::from_utf8(self.bytes()?)
+            .map(str::to_owned)
+            .map_err(|_| TapeDecodeError::Malformed("text is not UTF-8"))
+    }
+
+    fn op(&mut self) -> Result<HookOp, TapeDecodeError> {
+        match self.u8()? {
+            0 => Ok(HookOp::CoreEntry(EntryIndex(self.u32()?))),
+            1 => Ok(HookOp::Export {
+                fn_id: self.u32()?,
+                interface: if self.flag()? { Some(self.text()?) } else { None },
+                name: self.text()?,
+            }),
+            _ => Err(TapeDecodeError::Malformed("unknown op tag")),
+        }
+    }
+
+    fn outcome(&mut self) -> Result<CallOutcome, TapeDecodeError> {
+        match self.u8()? {
+            0 => self.value(0).map(CallOutcome::Ok),
+            1 => self.text().map(CallOutcome::Trap),
+            2 => self.text().map(CallOutcome::Exhausted),
+            3 => self.text().map(CallOutcome::HostError),
+            _ => Err(TapeDecodeError::Malformed("unknown outcome tag")),
+        }
+    }
+
+    fn values(&mut self, depth: usize) -> Result<Vec<ComponentVal>, TapeDecodeError> {
+        (0..self.len()?).map(|_| self.value(depth)).collect()
+    }
+
+    fn boxed(&mut self, depth: usize) -> Result<Box<ComponentVal>, TapeDecodeError> {
+        self.value(depth).map(Box::new)
+    }
+
+    fn value(&mut self, depth: usize) -> Result<ComponentVal, TapeDecodeError> {
+        if depth > MAX_VALUE_DEPTH {
+            return Err(TapeDecodeError::Malformed("value nested too deeply"));
+        }
+        let inner = depth + 1;
+        match self.u8()? {
+            10 => self.values(inner).map(ComponentVal::List),
+            11 => self.optional(inner).map(ComponentVal::Option),
+            12 => Ok(ComponentVal::Result(if self.flag()? {
+                Err(self.boxed(inner)?)
+            } else {
+                Ok(self.boxed(inner)?)
+            })),
+            13 => self.values(inner).map(ComponentVal::Tuple),
+            14 => (0..self.len()?)
+                .map(|_| Ok((self.text()?, self.value(inner)?)))
+                .collect::<Result<_, _>>()
+                .map(ComponentVal::Record),
+            15 => Ok(ComponentVal::Variant(self.text()?, self.optional(inner)?)),
+            tag => self.scalar(tag),
+        }
+    }
+
+    fn optional(&mut self, depth: usize) -> Result<Option<Box<ComponentVal>>, TapeDecodeError> {
+        if self.flag()? {
+            self.boxed(depth).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn scalar(&mut self, tag: u8) -> Result<ComponentVal, TapeDecodeError> {
+        Ok(match tag {
+            0 => ComponentVal::Unit,
+            1 => ComponentVal::Bool(self.flag()?),
+            2 => ComponentVal::U8(self.u8()?),
+            3 => ComponentVal::U16(u16::from_le_bytes(self.array()?)),
+            4 => ComponentVal::U32(self.u32()?),
+            5 => ComponentVal::U64(self.u64()?),
+            6 => ComponentVal::S64(i64::from_le_bytes(self.array()?)),
+            7 => ComponentVal::U256([self.u64()?, self.u64()?, self.u64()?, self.u64()?]),
+            8 => ComponentVal::String(self.text()?),
+            9 => ComponentVal::Bytes(self.bytes()?.to_vec()),
+            16 => ComponentVal::Enum(self.text()?),
+            17 => {
+                let bits = self.u32()?;
+                if bits != canonicalize_nan32(bits) {
+                    return Err(TapeDecodeError::Malformed("non-canonical NaN"));
+                }
+                ComponentVal::F32(bits)
+            }
+            18 => {
+                let bits = self.u64()?;
+                if bits != canonicalize_nan64(bits) {
+                    return Err(TapeDecodeError::Malformed("non-canonical NaN"));
+                }
+                ComponentVal::F64(bits)
+            }
+            _ => return Err(TapeDecodeError::Malformed("unknown value tag")),
+        })
+    }
+
+    /// Reads one frame, which must have index `position` when one is given.
+    fn frame(&mut self, position: Option<usize>) -> Result<(usize, TapeCall), TapeDecodeError> {
+        let found = self.u64()?;
+        let index = usize::try_from(found)
+            .map_err(|_| TapeDecodeError::Malformed("frame index overflows usize"))?;
+        if let Some(position) = position
+            && position != index
+        {
+            return Err(TapeMismatch::boxed(
+                position,
+                TapeValue::Index(position),
+                TapeValue::Index(index),
+            )
+            .into());
+        }
+        let body = self.bytes()?;
+        let expected: [u8; 32] = self.array()?;
+        let actual = frame_digest(found, body);
+        if expected != actual {
+            return Err(TapeMismatch::boxed(
+                index,
+                TapeValue::FrameDigest(expected),
+                TapeValue::FrameDigest(actual),
+            )
+            .into());
+        }
+        Ok((index, TapeCall::decode(body)?))
+    }
+}
+
+/// One side of a [`TapeMismatch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TapeValue {
+    /// Frame index.
+    Index(usize),
+    /// Frame digest.
+    FrameDigest([u8; 32]),
+    /// Module digest.
+    ModuleDigest([u8; 32]),
+    /// Called op.
+    Op(HookOp),
+    /// Call arguments.
+    Args(Vec<ComponentVal>),
+    /// Call outcome.
+    Outcome(CallOutcome),
+    /// No call at this index.
+    EndOfTape,
+}
+
+impl fmt::Display for TapeValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Index(index) => write!(f, "frame index {index}"),
+            Self::FrameDigest(digest) => write!(f, "frame digest {}", hex(digest)),
+            Self::ModuleDigest(digest) => write!(f, "module digest {}", hex(digest)),
+            Self::Op(op) => write!(f, "op `{op}`"),
+            Self::Args(args) => write!(f, "arguments {args:?}"),
+            Self::Outcome(outcome) => write!(f, "outcome {outcome:?}"),
+            Self::EndOfTape => f.write_str("end of tape"),
+        }
+    }
+}
+
+/// First difference between a recorded tape and its frames or its replay.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("hook tape mismatch at call {index}: expected {expected}, got {actual}")]
+pub struct TapeMismatch {
+    /// Call index on the tape.
+    pub index: usize,
+    /// Value on the tape.
+    pub expected: TapeValue,
+    /// Value found instead.
+    pub actual: TapeValue,
+}
+
+impl TapeMismatch {
+    fn boxed(index: usize, expected: TapeValue, actual: TapeValue) -> Box<Self> {
+        Box::new(Self {
+            index,
+            expected,
+            actual,
+        })
+    }
+}
+
+/// Every hook call of a run in call order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HookCassette {
+    /// Recorded calls.
+    pub calls: Vec<TapeCall>,
+}
+
+impl HookCassette {
+    /// Returns the `KAYOTAPE` v2 encoding.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = TAPE_MAGIC.to_vec();
+        out.extend_from_slice(&TAPE_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&(self.calls.len() as u64).to_le_bytes());
+        for (index, call) in self.calls.iter().enumerate() {
+            encode_frame(index, call, &mut out);
+        }
+        out
+    }
+
+    /// Decodes [`Self::encode`] output and checks its congruence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TapeDecodeError::Mismatch`] naming the first frame with a wrong index or digest,
+    /// [`TapeDecodeError::Malformed`] for any other bad encoding, or
+    /// [`TapeDecodeError::Ackermann`] when [`Self::verify_congruence`] fails.
+    pub fn decode(bytes: &[u8]) -> Result<Self, TapeDecodeError> {
+        let mut reader = Reader::open(bytes, TAPE_MAGIC)?;
+        let calls = (0..reader.len()?)
+            .map(|position| reader.frame(Some(position)).map(|(_, call)| call))
+            .collect::<Result<_, _>>()?;
+        reader.finish()?;
+        let cassette = Self { calls };
+        cassette.verify_congruence()?;
+        Ok(cassette)
+    }
+
+    /// Checks that equal calls with an [`CallOutcome::Ok`] or [`CallOutcome::Trap`] outcome have
+    /// equal outcomes; indices of the violation are call indices.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`AckermannViolation`] in call order.
+    pub fn verify_congruence(&self) -> Result<(), AckermannViolation> {
+        check_congruence(self.calls.iter().enumerate().filter_map(|(index, call)| {
+            call.entry().map(|entry| (index, call.module_digest, entry))
+        }))
+    }
+
+    /// Returns a standalone repro of every call whose outcome is not [`CallOutcome::Ok`].
+    pub fn failures(&self) -> impl Iterator<Item = HookCallRepro> + '_ {
+        self.calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| !matches!(call.outcome, CallOutcome::Ok(_)))
+            .map(|(index, call)| HookCallRepro {
+                index,
+                call: call.clone(),
+            })
+    }
+}
+
+/// One hook call that replays without the rest of its tape.
+///
+/// Every call runs in a fresh store, so the call alone determines a deterministic outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookCallRepro {
+    /// Index of the call on the tape it was taken from.
+    pub index: usize,
+    /// Recorded call.
+    pub call: TapeCall,
+}
+
+impl HookCallRepro {
+    /// Returns the `KAYOCALL` encoding.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = CALL_REPRO_MAGIC.to_vec();
+        out.extend_from_slice(&TAPE_FORMAT_VERSION.to_le_bytes());
+        encode_frame(self.index, &self.call, &mut out);
+        out
+    }
+
+    /// Decodes [`Self::encode`] output.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TapeDecodeError::Mismatch`] on a wrong frame digest, or
+    /// [`TapeDecodeError::Malformed`] for any other bad encoding.
+    pub fn decode(bytes: &[u8]) -> Result<Self, TapeDecodeError> {
+        let mut reader = Reader::open(bytes, CALL_REPRO_MAGIC)?;
+        let (index, call) = reader.frame(None)?;
+        reader.finish()?;
+        Ok(Self { index, call })
+    }
+
+    /// Compares a rerun of this call in module `module_digest` with the recording.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`TapeMismatch`] of the module digest or outcome.
+    pub fn check(
+        &self,
+        module_digest: [u8; 32],
+        rerun: impl FnOnce(&TapeCall) -> CallOutcome,
+    ) -> Result<(), Box<TapeMismatch>> {
+        if module_digest != self.call.module_digest {
+            return Err(TapeMismatch::boxed(
+                self.index,
+                TapeValue::ModuleDigest(self.call.module_digest),
+                TapeValue::ModuleDigest(module_digest),
+            ));
+        }
+        let outcome = rerun(&self.call);
+        if outcome != self.call.outcome {
+            return Err(TapeMismatch::boxed(
+                self.index,
+                TapeValue::Outcome(self.call.outcome.clone()),
+                TapeValue::Outcome(outcome),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct TapeReplay {
+    cassette: HookCassette,
+    next: usize,
+    mismatch: Option<Box<TapeMismatch>>,
+}
+
+impl TapeReplay {
+    fn next_outcome(
+        &mut self,
+        module_digest: [u8; 32],
+        op: &HookOp,
+        args: &[ComponentVal],
+    ) -> Result<CallOutcome, Box<TapeMismatch>> {
+        if let Some(mismatch) = &self.mismatch {
+            return Err(mismatch.clone());
+        }
+        let index = self.next;
+        let sides = match self.cassette.calls.get(index) {
+            None => (TapeValue::EndOfTape, TapeValue::Op(op.clone())),
+            Some(call) if call.module_digest != module_digest => (
+                TapeValue::ModuleDigest(call.module_digest),
+                TapeValue::ModuleDigest(module_digest),
+            ),
+            Some(call) if call.op != *op => {
+                (TapeValue::Op(call.op.clone()), TapeValue::Op(op.clone()))
+            }
+            Some(call) if call.args != args => (
+                TapeValue::Args(call.args.clone()),
+                TapeValue::Args(args.to_vec()),
+            ),
+            Some(call) => {
+                self.next += 1;
+                return Ok(call.outcome.clone());
+            }
+        };
+        let mismatch = TapeMismatch::boxed(index, sides.0, sides.1);
+        self.mismatch = Some(mismatch.clone());
+        Err(mismatch)
+    }
+
+    fn finish(&self) -> Result<(), Box<TapeMismatch>> {
+        if let Some(mismatch) = &self.mismatch {
+            return Err(mismatch.clone());
+        }
+        match self.cassette.calls.get(self.next) {
+            None => Ok(()),
+            Some(call) => Err(TapeMismatch::boxed(
+                self.next,
+                TapeValue::Op(call.op.clone()),
+                TapeValue::EndOfTape,
+            )),
+        }
+    }
+}
+
 /// Returns the stream digest of a recorder that has recorded no calls.
 #[must_use]
 pub fn empty_stream_digest() -> [u8; 32] {
     *stream_hasher().finalize().as_bytes()
 }
 
-/// Thread-safe [`HookTapeRecorder`] slot owned by a hook dispatcher.
+#[derive(Debug)]
+struct Recording {
+    recorder: HookTapeRecorder,
+    cassette: Option<HookCassette>,
+}
+
+#[derive(Debug, Default)]
+enum TapeSlot {
+    #[default]
+    Untaped,
+    Recording(Box<Mutex<Recording>>),
+    Replaying(Box<Mutex<TapeReplay>>),
+}
+
+/// Thread-safe tape slot owned by a hook dispatcher: untaped, recording, or replaying.
 ///
-/// [`TapeMode::Untaped`] holds no recorder, so [`SharedHookTape::is_recording`] is a single
-/// branch and callers skip hashing entirely.
+/// Calls are recorded and replayed in call order, so a replayed run must make its calls in the
+/// recorded order.
 #[derive(Debug, Default)]
 pub struct SharedHookTape {
-    recorder: Option<Box<Mutex<HookTapeRecorder>>>,
+    slot: TapeSlot,
 }
 
 impl SharedHookTape {
@@ -826,28 +1357,64 @@ impl SharedHookTape {
     #[must_use]
     pub fn new(mode: TapeMode) -> Self {
         Self {
-            recorder: mode
-                .is_taped()
-                .then(|| Box::new(Mutex::new(HookTapeRecorder::new(mode)))),
+            slot: if mode.is_taped() {
+                TapeSlot::Recording(Box::new(Mutex::new(Recording {
+                    recorder: HookTapeRecorder::new(mode),
+                    cassette: (mode == TapeMode::FullCassette).then(HookCassette::default),
+                })))
+            } else {
+                TapeSlot::Untaped
+            },
+        }
+    }
+
+    /// Creates a slot that answers calls from `cassette` instead of running the guest.
+    #[must_use]
+    pub fn replaying(cassette: HookCassette) -> Self {
+        Self {
+            slot: TapeSlot::Replaying(Box::new(Mutex::new(TapeReplay {
+                cassette,
+                next: 0,
+                mismatch: None,
+            }))),
         }
     }
 
     /// Returns whether calls are being recorded.
     #[must_use]
     pub const fn is_recording(&self) -> bool {
-        self.recorder.is_some()
+        matches!(self.slot, TapeSlot::Recording(_))
     }
 
-    fn with_recorder<T>(&self, f: impl FnOnce(&mut HookTapeRecorder) -> T) -> Option<T> {
-        self.recorder
-            .as_ref()
-            .map(|cell| f(&mut cell.lock().unwrap_or_else(PoisonError::into_inner)))
+    /// Returns whether calls are answered from a cassette.
+    #[must_use]
+    pub const fn is_replaying(&self) -> bool {
+        matches!(self.slot, TapeSlot::Replaying(_))
     }
 
-    /// Returns the recording mode.
+    fn with_recording<T>(&self, f: impl FnOnce(&mut Recording) -> T) -> Option<T> {
+        match &self.slot {
+            TapeSlot::Recording(cell) => {
+                Some(f(&mut cell.lock().unwrap_or_else(PoisonError::into_inner)))
+            }
+            TapeSlot::Untaped | TapeSlot::Replaying(_) => None,
+        }
+    }
+
+    fn with_replay<T>(&self, f: impl FnOnce(&mut TapeReplay) -> T) -> Option<T> {
+        match &self.slot {
+            TapeSlot::Replaying(cell) => {
+                Some(f(&mut cell.lock().unwrap_or_else(PoisonError::into_inner)))
+            }
+            TapeSlot::Untaped | TapeSlot::Recording(_) => None,
+        }
+    }
+
+    /// Returns the recording mode ([`TapeMode::Untaped`] while replaying).
     #[must_use]
     pub fn mode(&self) -> TapeMode {
-        self.with_recorder(|r| r.mode()).unwrap_or_default()
+        self.with_recording(|r| r.recorder.mode())
+            .unwrap_or_default()
     }
 
     /// Records one hook call when `purity` is [`HookPurity::Pure`]; impure calls are not taped.
@@ -859,27 +1426,92 @@ impl SharedHookTape {
         if purity != HookPurity::Pure {
             return Ok(());
         }
-        self.with_recorder(|r| r.record(entry))
+        self.with_recording(|r| r.recorder.record(entry))
             .unwrap_or(Ok(()))
             .map_err(|violation| HookError::AckermannViolation(Box::new(violation)))
     }
 
-    /// Returns the stream digest, or `None` when untaped.
+    /// Records one pure hook call with its full values.
+    ///
+    /// [`TapeMode::FullCassette`] retains the call. Every taped mode records its
+    /// [`TapeCall::entry`], which only [`CallOutcome::Ok`] and [`CallOutcome::Trap`] have.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::AckermannViolation`] when [`HookTapeRecorder::record`] rejects the entry.
+    pub fn record_call(&self, call: TapeCall) -> Result<(), HookError> {
+        let entry = call.entry();
+        self.with_recording(|r| {
+            if let Some(cassette) = &mut r.cassette {
+                cassette.calls.push(call);
+            }
+            entry.map_or(Ok(()), |entry| r.recorder.record(entry))
+        })
+        .unwrap_or(Ok(()))
+        .map_err(|violation| HookError::AckermannViolation(Box::new(violation)))
+    }
+
+    /// Returns the recorded outcome of the next call, or `None` when not replaying.
+    ///
+    /// The first mismatch is final: every later call returns it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::Host`] with the [`TapeMismatch`] text when the call differs from the
+    /// next recorded call; [`Self::replay_mismatch`] returns the structured value.
+    #[must_use]
+    pub fn replay_next(
+        &self,
+        module_digest: [u8; 32],
+        op: &HookOp,
+        args: &[ComponentVal],
+    ) -> Option<Result<CallOutcome, HookError>> {
+        self.with_replay(|r| r.next_outcome(module_digest, op, args))
+            .map(|next| next.map_err(|mismatch| HookError::Host(mismatch.to_string())))
+    }
+
+    /// Returns the mismatch that stopped the replay.
+    #[must_use]
+    pub fn replay_mismatch(&self) -> Option<Box<TapeMismatch>> {
+        self.with_replay(|r| r.mismatch.clone()).flatten()
+    }
+
+    /// Checks that a replay matched every recorded call; a slot that is not replaying passes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the mismatch that stopped the replay, or the first recorded call that was not made.
+    pub fn finish_replay(&self) -> Result<(), Box<TapeMismatch>> {
+        self.with_replay(|r| r.finish()).unwrap_or(Ok(()))
+    }
+
+    /// Returns a copy of the cassette, or `None` when the mode is not [`TapeMode::FullCassette`].
+    #[must_use]
+    pub fn cassette(&self) -> Option<HookCassette> {
+        self.with_recording(|r| r.cassette.clone()).flatten()
+    }
+
+    /// Returns the stream digest, or `None` when not recording.
     #[must_use]
     pub fn digest(&self) -> Option<[u8; 32]> {
-        self.with_recorder(|r| r.stream_digest())
+        self.with_recording(|r| r.recorder.stream_digest())
     }
 
-    /// Returns a snapshot, or `None` when untaped.
+    /// Returns a snapshot, or `None` when not recording.
     #[must_use]
     pub fn snapshot(&self) -> Option<TapeSnapshot> {
-        self.with_recorder(|r| r.snapshot())
+        self.with_recording(|r| r.recorder.snapshot())
     }
 
-    /// Returns a snapshot and resets the recorder, or `None` when untaped.
+    /// Returns a snapshot and resets the recorder and the cassette, or `None` when not recording.
     #[must_use]
     pub fn take_snapshot(&self) -> Option<TapeSnapshot> {
-        self.with_recorder(HookTapeRecorder::take_snapshot)
+        self.with_recording(|r| {
+            if let Some(cassette) = &mut r.cassette {
+                cassette.calls.clear();
+            }
+            r.recorder.take_snapshot()
+        })
     }
 }
 
@@ -888,9 +1520,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        AckermannViolation, HookTapeRecorder, SharedHookTape, TAPE_ENTRY_LEN, TapeDecodeError,
-        TapeEntry, TapeMode, TapeSnapshot, empty_stream_digest, hash_args, hash_component_args,
-        hash_ret, verify_ackermann_congruence,
+        AckermannViolation, CallOutcome, HookCallRepro, HookCassette, HookOp, HookTapeRecorder,
+        SharedHookTape, TAPE_ENTRY_LEN, TapeCall, TapeDecodeError, TapeEntry, TapeMode,
+        TapeSnapshot, TapeValue, empty_stream_digest, hash_args, hash_component_args, hash_ret,
+        verify_ackermann_congruence,
     };
     use crate::guest::ComponentVal;
     use crate::{HookError, HookPurity};
@@ -919,7 +1552,7 @@ mod tests {
     }
 
     #[test]
-    fn entry_encoding_round_trips_little_endian() {
+    fn entry_encoding_is_little_endian() {
         let entry = TapeEntry {
             fn_id: 0x0102_0304,
             args_hash: [0xAA; 32],
@@ -929,8 +1562,9 @@ mod tests {
         let bytes = entry.to_le_bytes();
         assert_eq!(bytes.len(), TAPE_ENTRY_LEN);
         assert_eq!(&bytes[..4], &[0x04, 0x03, 0x02, 0x01]);
+        assert_eq!(&bytes[4..36], &[0xAA; 32]);
+        assert_eq!(&bytes[36..68], &[0xBB; 32]);
         assert_eq!(&bytes[68..], &0x0A0B_0C0D_0E0F_1011_u64.to_le_bytes());
-        assert_eq!(TapeEntry::from_le_bytes(&bytes), entry);
     }
 
     #[test]
@@ -1018,48 +1652,6 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_encoding_round_trips_every_mode() {
-        let entries = workload(500, 40);
-        for mode in [
-            TapeMode::Untaped,
-            TapeMode::RingStream { capacity: 100 },
-            TapeMode::DedupTable,
-            TapeMode::FullCassette,
-        ] {
-            let recorder = record_all(mode, &entries);
-            let encoded = recorder.encode_deterministic();
-            let snapshot = recorder.snapshot();
-            assert_eq!(encoded, snapshot.encode_deterministic());
-            assert_eq!(encoded, record_all(mode, &entries).encode_deterministic());
-            let decoded = TapeSnapshot::decode_deterministic(&encoded).expect("valid tape");
-            assert_eq!(decoded, snapshot);
-        }
-    }
-
-    #[test]
-    fn decoding_rejects_tampered_cassettes() {
-        let recorder = record_all(TapeMode::FullCassette, &workload(20, 5));
-        let encoded = recorder.encode_deterministic();
-        assert!(matches!(
-            TapeSnapshot::decode_deterministic(&encoded[..encoded.len() - 1]),
-            Err(TapeDecodeError::Malformed(_))
-        ));
-        let mut tampered = encoded.clone();
-        let last = tampered.len() - 1;
-        tampered[last] ^= 1;
-        assert_eq!(
-            TapeSnapshot::decode_deterministic(&tampered),
-            Err(TapeDecodeError::DigestMismatch)
-        );
-        let mut bad_magic = encoded;
-        bad_magic[0] = b'X';
-        assert_eq!(
-            TapeSnapshot::decode_deterministic(&bad_magic),
-            Err(TapeDecodeError::Malformed("bad magic"))
-        );
-    }
-
-    #[test]
     fn covering_ring_and_dedup_snapshots_are_rechecked() {
         let entries = workload(20, 20);
         let modes = [TapeMode::RingStream { capacity: 64 }, TapeMode::DedupTable];
@@ -1072,7 +1664,7 @@ mod tests {
             digest_forged.stream_digest[0] ^= 1;
             for forged in [entry_forged, digest_forged] {
                 assert_eq!(
-                    TapeSnapshot::decode_deterministic(&forged.encode_deterministic()),
+                    forged.validate(),
                     Err(TapeDecodeError::DigestMismatch),
                     "{mode:?}"
                 );
@@ -1091,23 +1683,9 @@ mod tests {
         for capacity in [3, 64] {
             let ring = record_all(TapeMode::RingStream { capacity }, &incongruent);
             assert!(matches!(
-                TapeSnapshot::decode_deterministic(&ring.encode_deterministic()),
+                ring.snapshot().validate(),
                 Err(TapeDecodeError::Ackermann(_))
             ));
-        }
-    }
-
-    #[test]
-    fn truncated_headers_are_malformed_at_every_length() {
-        let encoded = record_all(TapeMode::FullCassette, &workload(1, 1)).encode_deterministic();
-        for len in 0..encoded.len() {
-            assert!(
-                matches!(
-                    TapeSnapshot::decode_deterministic(&encoded[..len]),
-                    Err(TapeDecodeError::Malformed(_))
-                ),
-                "length {len}"
-            );
         }
     }
 
@@ -1217,7 +1795,7 @@ mod tests {
 
         let full = record_all(TapeMode::FullCassette, &entries);
         assert_eq!(
-            TapeSnapshot::decode_deterministic(&full.encode_deterministic()),
+            full.snapshot().validate(),
             Err(TapeDecodeError::Ackermann(expected))
         );
 
@@ -1233,5 +1811,309 @@ mod tests {
             Err(HookError::AckermannViolation(v)) if v.conflicting_index == 1 && v.first_index == 0
         ));
         assert_eq!(shared.snapshot().map(|s| s.total_calls), Some(1));
+    }
+
+    fn export(name: &str) -> HookOp {
+        HookOp::Export {
+            fn_id: 3,
+            interface: Some("kayo:test/math@0.1.0".to_owned()),
+            name: name.to_owned(),
+        }
+    }
+
+    fn call(arg: u32, outcome: CallOutcome) -> TapeCall {
+        TapeCall {
+            module_digest: [0xD1; 32],
+            op: export("div"),
+            args: vec![ComponentVal::U32(arg)],
+            outcome,
+            fuel_used: u64::from(arg) + 1,
+        }
+    }
+
+    fn every_value() -> ComponentVal {
+        let some = |v| Some(Box::new(v));
+        ComponentVal::List(vec![
+            ComponentVal::Unit,
+            ComponentVal::Bool(true),
+            ComponentVal::U8(1),
+            ComponentVal::U16(2),
+            ComponentVal::U32(3),
+            ComponentVal::U64(4),
+            ComponentVal::S64(-5),
+            ComponentVal::U256([1, 2, 3, 4]),
+            ComponentVal::String("é".to_owned()),
+            ComponentVal::Bytes(vec![0, 255]),
+            ComponentVal::Option(None),
+            ComponentVal::Option(some(ComponentVal::U8(6))),
+            ComponentVal::Result(Ok(Box::new(ComponentVal::Unit))),
+            ComponentVal::Result(Err(Box::new(ComponentVal::U8(7)))),
+            ComponentVal::Tuple(vec![ComponentVal::U8(8), ComponentVal::Bool(false)]),
+            ComponentVal::Record(vec![("a".to_owned(), ComponentVal::U8(9))]),
+            ComponentVal::Variant("v".to_owned(), None),
+            ComponentVal::Variant("w".to_owned(), some(ComponentVal::U8(10))),
+            ComponentVal::Enum("e".to_owned()),
+            ComponentVal::F32(1.5_f32.to_bits()),
+            ComponentVal::F64(crate::CANONICAL_NAN64_BITS),
+        ])
+    }
+
+    fn mixed_cassette() -> HookCassette {
+        HookCassette {
+            calls: vec![
+                call(1, CallOutcome::Ok(every_value())),
+                call(2, CallOutcome::Trap("unreachable".to_owned())),
+                call(3, CallOutcome::Exhausted("fuel".to_owned())),
+                call(4, CallOutcome::HostError("link".to_owned())),
+                TapeCall {
+                    module_digest: [0xD2; 32],
+                    op: HookOp::CoreEntry(crate::EntryIndex(9)),
+                    args: vec![ComponentVal::Bytes(vec![1, 2])],
+                    outcome: CallOutcome::Ok(ComponentVal::Bytes(vec![3])),
+                    fuel_used: 0,
+                },
+            ],
+        }
+    }
+
+    const HEADER_LEN: usize = 8 + 2 + 8;
+
+    #[test]
+    fn cassette_encoding_round_trips_every_outcome_and_module_digest() {
+        let cassette = mixed_cassette();
+        let encoded = cassette.encode();
+        assert_eq!(&encoded[..10], b"KAYOTAPE\x02\x00");
+        assert_eq!(HookCassette::decode(&encoded), Ok(cassette));
+        let empty = HookCassette::default();
+        assert_eq!(HookCassette::decode(&empty.encode()), Ok(empty));
+    }
+
+    #[test]
+    fn cassette_decoder_rejects_v1_truncation_and_trailing_bytes() {
+        let encoded = mixed_cassette().encode();
+        for len in 0..encoded.len() {
+            assert!(
+                matches!(
+                    HookCassette::decode(&encoded[..len]),
+                    Err(TapeDecodeError::Malformed(_))
+                ),
+                "length {len}"
+            );
+        }
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        assert_eq!(
+            HookCassette::decode(&trailing),
+            Err(TapeDecodeError::Malformed("trailing bytes"))
+        );
+        let mut v1 = encoded.clone();
+        v1[8] = 1;
+        assert_eq!(
+            HookCassette::decode(&v1),
+            Err(TapeDecodeError::Malformed("unsupported version"))
+        );
+        let mut bad_magic = encoded;
+        bad_magic[0] = b'X';
+        assert_eq!(
+            HookCassette::decode(&bad_magic),
+            Err(TapeDecodeError::Malformed("bad magic"))
+        );
+    }
+
+    #[test]
+    fn deeply_nested_values_are_rejected_without_recursing_further() {
+        let mut value = ComponentVal::Unit;
+        for _ in 0..=super::MAX_VALUE_DEPTH {
+            value = ComponentVal::Option(Some(Box::new(value)));
+        }
+        let cassette = HookCassette {
+            calls: vec![call(1, CallOutcome::Ok(value))],
+        };
+        assert_eq!(
+            HookCassette::decode(&cassette.encode()),
+            Err(TapeDecodeError::Malformed("value nested too deeply"))
+        );
+    }
+
+    #[test]
+    fn cassette_decoder_names_the_mismatched_frame() {
+        let cassette = mixed_cassette();
+        let frame_len = |index: usize| {
+            let mut out = Vec::new();
+            super::encode_frame(index, &cassette.calls[index], &mut out);
+            out.len()
+        };
+        let encoded = cassette.encode();
+        let second = HEADER_LEN + frame_len(0);
+        let third = second + frame_len(1);
+
+        let mut corrupted = encoded.clone();
+        corrupted[third - 33] ^= 1;
+        let Err(TapeDecodeError::Mismatch(mismatch)) = HookCassette::decode(&corrupted) else {
+            panic!("a changed byte of call 1 must be a mismatch");
+        };
+        assert_eq!(mismatch.index, 1);
+        assert!(matches!(
+            (&mismatch.expected, &mismatch.actual),
+            (TapeValue::FrameDigest(a), TapeValue::FrameDigest(b)) if a != b
+        ));
+
+        let mut dropped = encoded[..second].to_vec();
+        dropped.extend_from_slice(&encoded[third..]);
+        dropped[10] = 4;
+        let Err(TapeDecodeError::Mismatch(mismatch)) = HookCassette::decode(&dropped) else {
+            panic!("a dropped frame must be a mismatch");
+        };
+        assert_eq!(mismatch.index, 1);
+        assert_eq!(mismatch.expected, TapeValue::Index(1));
+        assert_eq!(mismatch.actual, TapeValue::Index(2));
+    }
+
+    #[test]
+    fn congruence_covers_ok_and_trap_but_not_exhausted_or_host_error() {
+        let ok = |v| CallOutcome::Ok(ComponentVal::U32(v));
+        let trap = |s: &str| CallOutcome::Trap(s.to_owned());
+        let exhausted = CallOutcome::Exhausted("pool".to_owned());
+        let host = CallOutcome::HostError("io".to_owned());
+
+        let tolerated = [exhausted.clone(), ok(1), host.clone(), exhausted, ok(1)];
+        for (first, second) in [(ok(1), ok(2)), (ok(1), trap("a")), (trap("a"), trap("b"))] {
+            let online = SharedHookTape::new(TapeMode::DedupTable);
+            for outcome in &tolerated {
+                online.record_call(call(8, outcome.clone())).expect("faults are exempt");
+            }
+            online.record_call(call(7, first.clone())).expect("first call");
+            assert!(matches!(
+                online.record_call(call(7, second.clone())),
+                Err(HookError::AckermannViolation(_))
+            ));
+
+            let cassette = HookCassette {
+                calls: vec![
+                    call(7, first),
+                    call(7, host.clone()),
+                    call(7, second.clone()),
+                ],
+            };
+            let Err(TapeDecodeError::Ackermann(violation)) =
+                HookCassette::decode(&cassette.encode())
+            else {
+                panic!("incongruent cassette must be rejected");
+            };
+            assert_eq!((violation.first_index, violation.conflicting_index), (0, 2));
+
+            let mut other_module = cassette;
+            other_module.calls[2].module_digest = [0; 32];
+            assert_eq!(other_module.verify_congruence(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn only_a_full_cassette_retains_faults() {
+        for mode in [TapeMode::RING_STREAM_DEFAULT, TapeMode::DedupTable, TapeMode::FullCassette] {
+            let tape = SharedHookTape::new(mode);
+            for call in mixed_cassette().calls {
+                tape.record_call(call).expect("congruent");
+            }
+            assert_eq!(tape.snapshot().map(|s| s.total_calls), Some(3), "{mode:?}");
+            let expected = (mode == TapeMode::FullCassette).then(mixed_cassette);
+            assert_eq!(tape.cassette(), expected, "{mode:?}");
+            let _ = tape.take_snapshot();
+            assert!(tape.cassette().is_none_or(|c| c.calls.is_empty()));
+        }
+    }
+
+    #[test]
+    fn replay_returns_recorded_outcomes_in_order() {
+        let cassette = mixed_cassette();
+        let tape = SharedHookTape::replaying(cassette.clone());
+        assert!(tape.is_replaying() && !tape.is_recording());
+        for call in &cassette.calls {
+            assert_eq!(
+                tape.replay_next(call.module_digest, &call.op, &call.args),
+                Some(Ok(call.outcome.clone()))
+            );
+        }
+        assert_eq!(tape.finish_replay(), Ok(()));
+        let untaped = SharedHookTape::default();
+        assert_eq!(untaped.replay_next([0; 32], &export("div"), &[]), None);
+        assert_eq!(untaped.finish_replay(), Ok(()));
+    }
+
+    #[test]
+    fn replay_mismatch_names_index_expected_and_actual() {
+        let cassette = mixed_cassette();
+        let args = |v| vec![ComponentVal::U32(v)];
+        let digest = [0xD1; 32];
+        let cases = [
+            (
+                (digest, export("div"), args(9)),
+                (TapeValue::Args(args(2)), TapeValue::Args(args(9))),
+            ),
+            (
+                (digest, export("mul"), args(2)),
+                (TapeValue::Op(export("div")), TapeValue::Op(export("mul"))),
+            ),
+            (
+                ([7; 32], export("div"), args(2)),
+                (TapeValue::ModuleDigest(digest), TapeValue::ModuleDigest([7; 32])),
+            ),
+        ];
+        for ((module, op, actual_args), (expected, actual)) in cases {
+            let tape = SharedHookTape::replaying(cassette.clone());
+            assert!(matches!(tape.replay_next(digest, &export("div"), &args(1)), Some(Ok(_))));
+            assert_eq!(tape.replay_mismatch(), None);
+            let error = tape.replay_next(module, &op, &actual_args);
+            let mismatch = tape.replay_mismatch().expect("mismatch");
+            assert_eq!(mismatch.index, 1);
+            assert_eq!(mismatch.expected, expected);
+            assert_eq!(mismatch.actual, actual);
+            assert_eq!(error, Some(Err(HookError::Host(mismatch.to_string()))));
+            assert!(mismatch.to_string().contains("at call 1: expected"));
+            assert!(matches!(tape.replay_next(digest, &export("div"), &args(2)), Some(Err(_))));
+            assert_eq!(tape.finish_replay(), Err(mismatch));
+        }
+    }
+
+    #[test]
+    fn replay_rejects_missing_and_extra_calls() {
+        let cassette = HookCassette {
+            calls: vec![call(1, CallOutcome::Ok(ComponentVal::Unit))],
+        };
+        let tape = SharedHookTape::replaying(cassette);
+        let missing = tape.finish_replay().expect_err("call 0 was not made");
+        assert_eq!(missing.index, 0);
+        assert_eq!(missing.actual, TapeValue::EndOfTape);
+        let next = || tape.replay_next([0xD1; 32], &export("div"), &[ComponentVal::U32(1)]);
+        assert!(matches!(next(), Some(Ok(_))));
+        assert!(matches!(next(), Some(Err(_))));
+        let extra = tape.finish_replay().expect_err("call 1 is not on the tape");
+        assert_eq!(extra.index, 1);
+        assert_eq!(extra.expected, TapeValue::EndOfTape);
+    }
+
+    #[test]
+    fn call_repro_round_trips_and_checks_a_rerun() {
+        let repros: Vec<HookCallRepro> = mixed_cassette().failures().collect();
+        assert_eq!(repros.iter().map(|r| r.index).collect::<Vec<_>>(), [1, 2, 3]);
+        for repro in &repros {
+            let encoded = repro.encode();
+            assert_eq!(HookCallRepro::decode(&encoded).as_ref(), Ok(repro));
+            let mut corrupted = encoded;
+            let last = corrupted.len() - 1;
+            corrupted[last] ^= 1;
+            assert!(matches!(
+                HookCallRepro::decode(&corrupted),
+                Err(TapeDecodeError::Mismatch(m)) if m.index == repro.index
+            ));
+        }
+        let repro = &repros[0];
+        assert_eq!(repro.check([0xD1; 32], |c| c.outcome.clone()), Ok(()));
+        let fixed = CallOutcome::Ok(ComponentVal::Unit);
+        let changed = repro.check([0xD1; 32], |_| fixed.clone()).expect_err("outcome differs");
+        assert_eq!(changed.index, 1);
+        assert_eq!(changed.actual, TapeValue::Outcome(fixed));
+        let other = repro.check([0; 32], |c| c.outcome.clone()).expect_err("module differs");
+        assert_eq!(other.actual, TapeValue::ModuleDigest([0; 32]));
     }
 }

@@ -72,12 +72,47 @@ fn native_coverage_full_corpora() {
 }
 
 #[test]
-fn native_coverage_scanner_and_data_dependent_fallback() {
-    let Some(root) = kayo_process::env_config::external_semantics_dir() else {
-        return;
-    };
-    parity(&root.join("mini-python"), false);
-    parity(&root.join("wire-and-ddg"), false);
+fn scanner_and_data_dependent_grammars_fall_back_to_core_eval_coverage() {
+    for src in [
+        "enum Frame { Data(Bytes) }
+         grammar Wire : Bytes <-> Frame {
+             Frame { len:Bytes::u8 payload:Bytes::take(len) <-> Frame::Data(payload); }
+         }
+         fn payload(b: Bytes) -> U64 {
+             match Wire_parse_bytes(b) {
+                 Option::Some(Frame::Data(p)) => Bytes::len(p),
+                 Option::None => 99,
+             }
+         }
+         test a { payload(Bytes::from_list([2, 7, 8])) }
+         test b { payload(Bytes::from_list([2, 7])) }",
+        "enum Tok { A(U64) }
+         machine Scan {
+             tapes { src: Str, pos: U64, tokens: List<Tok> }
+             states { Scanning, terminal Eof }
+             rule tok: Scanning -> Scanning {
+                 src: src, pos: pos => pos + 1, tokens: ts => List::push(ts, Tok::A(pos)),
+             } where { requires pos < Str::len(src); }
+             rule eof: Scanning -> Eof { src: src, pos: pos }
+                 where { requires pos >= Str::len(src); }
+         }
+         enum Item { One(U64) }
+         enum Prog { Many(List<Item>) }
+         grammar G : Scan <-> Prog {
+             Prog { xs:Item* <-> Prog::Many(xs); }
+             Item { Tok::A(n) <-> Item::One(n); }
+         }
+         fn count(s: Str) -> U64 {
+             match G_parse_str(s) { Option::Some(Prog::Many(xs)) => List::len(xs), Option::None => 99 }
+         }
+         test a { count(\"\") }
+         test b { count(\"xx\") }",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let flow = named_flow(dir.path(), src, &["a", "b"]);
+        fs::rename(flow, dir.path().join("hillclimb.toml")).expect("manifest");
+        parity(dir.path(), false);
+    }
 }
 
 #[test]

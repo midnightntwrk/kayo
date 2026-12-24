@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Differential comparison harness and `kayo-adapter/1`-compatible leg runners for `kayo-lang`.
+//! Differential comparison harness and leg runners for `kayo-lang`.
 //!
 //! Every backend leg (`core-eval`, `symbolic`, `native`, `lean`, `tooling`, `kore-lean`) is evaluated against a
 //! single canonical `kayo-val/1` outcome representation, with explicit anti-shortcut structural gates
@@ -47,8 +47,9 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Default wall-clock limit for vector and object KORE runs.
 pub const KORE_LEAN_TIMEOUT_SECS: u64 = 180;
 
-/// Protocol tag for `kayo-adapter/1` compatibility.
-pub const KAYO_ADAPTER_PROTOCOL: &str = "kayo-adapter/1";
+pub use crate::lang::adapter_proto::{
+    AdapterFrameRequest, AdapterFrameResponse, KAYO_ADAPTER_PROTOCOL, handle_adapter_request,
+};
 
 /// Differential evaluator leg under comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1741,14 +1742,15 @@ fn eval_core_symbolic_with_hooks(
 }
 
 fn symbolic_budget(test: Option<&TestDecl>) -> ExecutionBudget {
-    // Source drivers put an entire program in the test argument. Parsing it
-    // costs simplifier polls proportional to its size, even for a single step.
+    // Source drivers put an entire program in the test argument. Scanning it reads the whole string
+    // once per token, and string hooks charge polls by length, so parsing costs about `n * n / 4`
+    // polls for `n` bytes, even for a single step.
     let input_bytes = test.map_or(0, |test| {
         serde_json::to_vec(test).map_or(0, |bytes| bytes.len().min(16_384) as u64)
     });
     ExecutionBudget::default()
         .with_max_steps(20_000)
-        .with_max_polls(500_000 + 2048 * input_bytes)
+        .with_max_polls(500_000 + 2048 * input_bytes + input_bytes * input_bytes / 2)
         .with_wall_deadline(std::time::Duration::from_secs(30))
 }
 
@@ -3931,115 +3933,6 @@ fn load_manifest_cases(manifest: &Path) -> Result<Vec<(String, PathBuf, String)>
             Ok((id, full, src))
         })
         .collect()
-}
-
-/// Single `kayo-adapter/1` JSONL request frame (wire-compatible with `kayo-check`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdapterFrameRequest {
-    /// Must equal `"kayo-adapter/1"`.
-    pub protocol: String,
-    /// Monotonic request ID.
-    pub id: u64,
-    /// Case identifier.
-    pub case: String,
-    /// `.kayo` source text.
-    pub input: String,
-}
-
-/// Single `kayo-adapter/1` JSONL response frame (wire-compatible with `kayo-check`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdapterFrameResponse {
-    /// Always `"kayo-adapter/1"`.
-    pub protocol: String,
-    /// Echoed request ID.
-    pub id: u64,
-    /// `"ok"`, `"incomplete"`, or `"error"`.
-    pub status: String,
-    /// Projected value (`{"Text": ...}`) when `status == "ok"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub value: Option<serde_json::Value>,
-    /// BLAKE3 hex digest of canonical value.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_digest: Option<String>,
-    /// Diagnostic message on `incomplete` or `error`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-}
-
-/// Handle a single `kayo-adapter/1` request frame using `leg`.
-#[must_use]
-pub fn handle_adapter_request(leg: CompareLeg, req: &AdapterFrameRequest) -> AdapterFrameResponse {
-    if req.protocol != KAYO_ADAPTER_PROTOCOL {
-        return AdapterFrameResponse {
-            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
-            id: req.id,
-            status: "error".to_owned(),
-            value: None,
-            output_digest: None,
-            message: Some(format!(
-                "unsupported protocol `{}` (expected `{KAYO_ADAPTER_PROTOCOL}`)",
-                req.protocol
-            )),
-        };
-    }
-    match evaluate_leg(leg, &req.input) {
-        CanonicalOutcome::Finished { value } => {
-            let text = format!("finished:{value}");
-            let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
-            AdapterFrameResponse {
-                protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
-                id: req.id,
-                status: "ok".to_owned(),
-                value: Some(serde_json::json!({ "Text": text })),
-                output_digest: Some(digest),
-                message: None,
-            }
-        }
-        CanonicalOutcome::Refused { code, .. } => {
-            let text = format!("refused:{code}");
-            let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
-            AdapterFrameResponse {
-                protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
-                id: req.id,
-                status: "ok".to_owned(),
-                value: Some(serde_json::json!({ "Text": text })),
-                output_digest: Some(digest),
-                message: None,
-            }
-        }
-        CanonicalOutcome::NotRun { reason } => AdapterFrameResponse {
-            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
-            id: req.id,
-            status: "incomplete".to_owned(),
-            value: None,
-            output_digest: None,
-            message: Some(format!("NOT RUN: {reason}")),
-        },
-        CanonicalOutcome::Incomplete { reason } => AdapterFrameResponse {
-            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
-            id: req.id,
-            status: "incomplete".to_owned(),
-            value: None,
-            output_digest: None,
-            message: Some(reason),
-        },
-        CanonicalOutcome::NotApplicable => AdapterFrameResponse {
-            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
-            id: req.id,
-            status: "incomplete".to_owned(),
-            value: None,
-            output_digest: None,
-            message: Some("not-applicable".to_owned()),
-        },
-        CanonicalOutcome::Error { message } => AdapterFrameResponse {
-            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
-            id: req.id,
-            status: "error".to_owned(),
-            value: None,
-            output_digest: None,
-            message: Some(message),
-        },
-    }
 }
 
 #[cfg(test)]

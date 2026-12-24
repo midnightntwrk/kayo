@@ -38,10 +38,10 @@ use crate::guest::{
     CORE_ENGINE_PROFILE, EntryIndex, GUEST_ENGINE_ID, GuestAllocationStrategy, GuestCallResponse,
     GuestHookDispatch, GuestPoolConfig, guest_module_identity, guest_runtime_digest,
 };
-use crate::tape::{SharedHookTape, TapeEntry, TapeMode, hash_args, hash_ret};
+use crate::tape::{CallOutcome, HookOp, SharedHookTape, TapeCall, TapeMode};
 use crate::wasm_limits::{ByteBudget, CallAccount, GuestLimits, classify_wasmtime_error};
 use crate::wasm_profile::WasmProfile;
-use crate::{HookError, HookPurity};
+use crate::{ComponentVal, HookError};
 
 /// Required linear memory export name for guest hook modules.
 pub const GUEST_MEMORY_EXPORT: &str = "memory";
@@ -233,12 +233,17 @@ impl WasmGuestDispatcher {
         self.tape = SharedHookTape::new(mode);
     }
 
-    /// Returns this dispatcher recording successful [`GuestHookDispatch::invoke`] calls under
-    /// `mode`.
+    /// Returns this dispatcher recording every [`GuestHookDispatch::invoke`] call of a
+    /// supported entry, including one that fails, under `mode`.
     #[must_use]
     pub fn with_tape_mode(mut self, mode: TapeMode) -> Self {
         self.set_tape_mode(mode);
         self
+    }
+
+    /// Replaces the hook tape.
+    pub fn set_hook_tape(&mut self, tape: SharedHookTape) {
+        self.tape = tape;
     }
 
     /// Borrows the hook tape of this dispatcher.
@@ -288,6 +293,73 @@ impl GuestHookDispatch for WasmGuestDispatcher {
         if !self.supports_entry(entry) {
             return Err(HookError::UnknownHook(format!("guest entry {}", entry.0)));
         }
+        if !self.tape.is_recording() && !self.tape.is_replaying() {
+            return self.run(entry, request_payload).0;
+        }
+        let op = HookOp::CoreEntry(entry);
+        let args = vec![ComponentVal::Bytes(request_payload.to_vec())];
+        if let Some(recorded) = self.tape.replay_next(self.module_identity, &op, &args) {
+            return match recorded?.into_result()? {
+                ComponentVal::Bytes(payload) => Ok(GuestCallResponse {
+                    payload,
+                    strategy_used: GuestAllocationStrategy::Pooled,
+                }),
+                other => Err(HookError::Host(format!(
+                    "recorded result of guest entry {} is not a byte payload: {other:?}",
+                    entry.0
+                ))),
+            };
+        }
+        let (result, fuel_used) = self.run(entry, request_payload);
+        self.tape.record_call(TapeCall {
+            module_digest: self.module_identity,
+            op,
+            args,
+            outcome: call_outcome(result.clone()),
+            fuel_used,
+        })?;
+        result
+    }
+}
+
+fn call_outcome(result: Result<GuestCallResponse, HookError>) -> CallOutcome {
+    result
+        .map(|response| ComponentVal::Bytes(response.payload))
+        .into()
+}
+
+impl WasmGuestDispatcher {
+    /// Runs a recorded call in a fresh store without the hook tape.
+    pub(crate) fn rerun(&self, call: &TapeCall) -> CallOutcome {
+        match (&call.op, call.args.as_slice()) {
+            (HookOp::CoreEntry(entry), [ComponentVal::Bytes(payload)])
+                if self.supports_entry(*entry) =>
+            {
+                call_outcome(self.run(*entry, payload).0)
+            }
+            _ => CallOutcome::HostError(format!("`{}` is not a call of a core module", call.op)),
+        }
+    }
+
+    /// Runs `entry` without the hook tape and returns its result and the fuel it used.
+    fn run(
+        &self,
+        entry: EntryIndex,
+        request_payload: &[u8],
+    ) -> (Result<GuestCallResponse, HookError>, u64) {
+        let mut fuel = self.config.fuel_per_call;
+        let result = self.run_with_fuel(entry, request_payload, &mut fuel);
+        (result, self.config.fuel_per_call.saturating_sub(fuel))
+    }
+
+    /// Runs `entry` in a fresh store with a budget of `fuel`, which is left at the unspent amount
+    /// whether or not the call succeeds.
+    fn run_with_fuel(
+        &self,
+        entry: EntryIndex,
+        request_payload: &[u8],
+        fuel: &mut u64,
+    ) -> Result<GuestCallResponse, HookError> {
         let entry_i32 = i32::try_from(entry.0)
             .map_err(|_| HookError::UnknownHook(format!("guest entry {}", entry.0)))?;
 
@@ -317,71 +389,70 @@ impl GuestHookDispatch for WasmGuestDispatcher {
             .map_err(|e| classify_wasmtime_error(&e))?;
         store.limiter(|state| &mut state.limits);
         store
-            .set_fuel(self.config.fuel_per_call)
+            .set_fuel(*fuel)
             .map_err(|err| classify_wasmtime_error(&err))?;
 
-        let instance = tier
-            .instance_pre
-            .instantiate(&mut store)
+        let called = call_guest(&mut store, tier, (entry_i32, req_len_i32), request_payload, memory_limit);
+        *fuel = store
+            .get_fuel()
             .map_err(|err| classify_wasmtime_error(&err))?;
-
-        let memory = instance
-            .get_memory(&mut store, GUEST_MEMORY_EXPORT)
-            .ok_or_else(|| {
-                HookError::Host(format!(
-                    "wasm guest module missing linear memory export `{GUEST_MEMORY_EXPORT}`"
-                ))
-            })?;
-        let alloc_fn = instance
-            .get_typed_func::<i32, i32>(&mut store, GUEST_ALLOC_EXPORT)
-            .map_err(|err| classify_wasmtime_error(&err))?;
-        let call_fn = instance
-            .get_typed_func::<(i32, i32, i32), i64>(&mut store, GUEST_HOOK_CALL_EXPORT)
-            .map_err(|err| classify_wasmtime_error(&err))?;
-
-        let req_ptr_i32 = alloc_fn
-            .call(&mut store, req_len_i32)
-            .map_err(|err| classify_wasmtime_error(&err))?;
-        let req_ptr = usize::try_from(req_ptr_i32).map_err(|_| {
-            HookError::GuestResourceExhausted(format!(
-                "guest `{GUEST_ALLOC_EXPORT}({req_len_i32})` failed with code {req_ptr_i32}"
-            ))
-        })?;
-
-        if !request_payload.is_empty() {
-            memory
-                .write(&mut store, req_ptr, request_payload)
-                .map_err(|err| {
-                    HookError::GuestTrap(format!(
-                        "failed to write {req_len_i32}-byte request at guest offset {req_ptr}: {err}"
-                    ))
-                })?;
-        }
-
-        let packed = call_fn
-            .call(&mut store, (entry_i32, req_ptr_i32, req_len_i32))
-            .map_err(|err| classify_wasmtime_error(&err))?;
-
-        let payload = read_packed_guest_response(&store, memory, packed, memory_limit)?;
-        if self.tape.is_recording() {
-            let remaining_fuel = store
-                .get_fuel()
-                .map_err(|err| classify_wasmtime_error(&err))?;
-            self.tape.record(
-                HookPurity::Pure,
-                TapeEntry {
-                    fn_id: entry.0,
-                    args_hash: hash_args(request_payload),
-                    ret_hash: hash_ret(&payload),
-                    fuel_used: self.config.fuel_per_call.saturating_sub(remaining_fuel),
-                },
-            )?;
-        }
         Ok(GuestCallResponse {
-            payload,
+            payload: called?,
             strategy_used,
         })
     }
+}
+
+fn call_guest(
+    store: &mut Store<GuestStoreState>,
+    tier: &CoreTier,
+    (entry_i32, req_len_i32): (i32, i32),
+    request_payload: &[u8],
+    memory_limit: usize,
+) -> Result<Vec<u8>, HookError> {
+    let instance = tier
+        .instance_pre
+        .instantiate(&mut *store)
+        .map_err(|err| classify_wasmtime_error(&err))?;
+
+    let memory = instance
+        .get_memory(&mut *store, GUEST_MEMORY_EXPORT)
+        .ok_or_else(|| {
+            HookError::Host(format!(
+                "wasm guest module missing linear memory export `{GUEST_MEMORY_EXPORT}`"
+            ))
+        })?;
+    let alloc_fn = instance
+        .get_typed_func::<i32, i32>(&mut *store, GUEST_ALLOC_EXPORT)
+        .map_err(|err| classify_wasmtime_error(&err))?;
+    let call_fn = instance
+        .get_typed_func::<(i32, i32, i32), i64>(&mut *store, GUEST_HOOK_CALL_EXPORT)
+        .map_err(|err| classify_wasmtime_error(&err))?;
+
+    let req_ptr_i32 = alloc_fn
+        .call(&mut *store, req_len_i32)
+        .map_err(|err| classify_wasmtime_error(&err))?;
+    let req_ptr = usize::try_from(req_ptr_i32).map_err(|_| {
+        HookError::GuestResourceExhausted(format!(
+            "guest `{GUEST_ALLOC_EXPORT}({req_len_i32})` failed with code {req_ptr_i32}"
+        ))
+    })?;
+
+    if !request_payload.is_empty() {
+        memory
+            .write(&mut *store, req_ptr, request_payload)
+            .map_err(|err| {
+                HookError::GuestTrap(format!(
+                    "failed to write {req_len_i32}-byte request at guest offset {req_ptr}: {err}"
+                ))
+            })?;
+    }
+
+    let packed = call_fn
+        .call(&mut *store, (entry_i32, req_ptr_i32, req_len_i32))
+        .map_err(|err| classify_wasmtime_error(&err))?;
+
+    read_packed_guest_response(store, memory, packed, memory_limit)
 }
 
 fn read_packed_guest_response(
@@ -534,8 +605,8 @@ fn compile_primary_tier(
 mod tests {
     use super::{WasmGuestDispatcher, classify_wasmtime_error};
     use crate::tape::{
-        TapeEntry, TapeMode, TapeSnapshot, empty_stream_digest, hash_args, hash_ret,
-        verify_ackermann_congruence,
+        CallOutcome, HookCallRepro, HookCassette, SharedHookTape, TapeCall, TapeEntry, TapeMode,
+        TapeValue, empty_stream_digest, hash_args, hash_ret, verify_ackermann_congruence,
     };
     use crate::{HookError, HookPurity, WasmHookRuntime};
     use crate::guest::{EntryIndex, GuestAllocationStrategy, GuestHookDispatch, GuestPoolConfig, WASM_PAGE_BYTES};
@@ -806,10 +877,9 @@ mod tests {
             1,
             "fuel is deterministic for equal-length requests"
         );
-        assert_eq!(
-            TapeSnapshot::decode_deterministic(&cassette.encode_deterministic()),
-            Ok(cassette.clone())
-        );
+        let calls = full.hook_tape().and_then(SharedHookTape::cassette).expect("cassette");
+        assert_eq!(calls.calls.iter().filter_map(TapeCall::entry).collect::<Vec<_>>(), cassette.entries);
+        assert_eq!(HookCassette::decode(&calls.encode()), Ok(calls));
 
         let digest = full.tape_digest().expect("taped");
         assert_eq!(ring.tape_digest(), Some(digest));
@@ -856,6 +926,33 @@ mod tests {
         assert_eq!(violation.first_ret_hash, hash_ret(b"forged"));
         assert_eq!(violation.conflicting_ret_hash, hash_ret(&request));
         assert_eq!(runtime.tape_snapshot().map(|s| s.total_calls), Some(2));
+    }
+
+    #[test]
+    fn core_guest_faults_are_recorded_replayed_and_rerun() {
+        let load = |bytes: &[u8]| {
+            WasmHookRuntime::from_wasm_bytes(bytes, GuestPoolConfig::default()).expect("loads")
+        };
+        let wasm = build_concrete_dispatch_wasm();
+        let recorded = load(&wasm).with_tape_mode(TapeMode::FullCassette);
+        let results = [0, 2, 3].map(|entry| call_echo(&recorded, entry, &[1]));
+        assert!(results[0].is_ok() && results[2].is_ok());
+        assert!(matches!(results[1], Err(HookError::GuestTrap(_))));
+        let cassette = recorded.hook_tape().and_then(SharedHookTape::cassette).expect("cassette");
+        assert!(matches!(cassette.calls[1].outcome, CallOutcome::Trap(_)));
+
+        let mut replayed = load(&wasm);
+        replayed.set_hook_tape(SharedHookTape::replaying(cassette.clone()));
+        assert_eq!([0, 2, 3].map(|entry| call_echo(&replayed, entry, &[1])), results);
+        assert_eq!(replayed.finish_replay(), Ok(()));
+
+        let repros: Vec<HookCallRepro> = cassette.failures().collect();
+        assert_eq!(repros.len(), 1);
+        assert_eq!(load(&wasm).rerun_call(&repros[0]), Ok(()));
+        let echo = load(&build_echo_wasm());
+        let mismatch = echo.rerun_call(&repros[0]).expect_err("another module");
+        assert_eq!(mismatch.index, 1);
+        assert_eq!(mismatch.actual, TapeValue::ModuleDigest(echo.module_identity()));
     }
 
     #[test]
@@ -913,6 +1010,13 @@ mod tests {
             matches!(err, HookError::GuestResourceExhausted(_)),
             "expected GuestResourceExhausted, got {err:?}"
         );
+
+        let taped = dispatcher.with_tape_mode(TapeMode::FullCassette);
+        assert_eq!(taped.invoke(EntryIndex(0), &[1]).expect_err("exhausts again"), err);
+        let cassette = taped.hook_tape().cassette().expect("cassette");
+        assert!(matches!(cassette.calls[0].outcome, CallOutcome::Exhausted(_)));
+        assert!(cassette.calls[0].fuel_used > 0);
+        assert_eq!(taped.hook_tape().snapshot().map(|s| s.total_calls), Some(0));
     }
 
     #[test]

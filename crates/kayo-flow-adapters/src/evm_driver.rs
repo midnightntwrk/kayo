@@ -9,11 +9,16 @@
 //! The schema is closed: unknown fields, forks, and status codes are rejected, and every numeric
 //! literal is parsed into a canonical 256-bit value before it reaches the generated source.
 
+use super::{from_json, to_json, unknown_action};
 use kayo_lang_core::lang::span::LangError;
 use kayo_lang_flow::lang::core_eval::NormativeLimits;
 use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
+use kayo_lang_verify::lang::adapter_proto::{
+    ActionPayload, StepAdapter, StepEffect, StepOutcome,
+};
 use kayo_lang_verify::lang::compare::CanonicalOutcome;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -21,8 +26,8 @@ use std::path::Path;
 
 /// A 256-bit unsigned integer parsed from a `0x`-prefixed hex or a decimal string; limbs are
 /// most-significant first, so the derived ordering is numeric.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 struct U256([u64; 4]);
 
 impl U256 {
@@ -75,6 +80,12 @@ impl U256 {
         Ok(v)
     }
 
+    /// Whether a fork up to Osaka assigns this address to a precompile, which has no code and may
+    /// have no account.
+    fn is_precompile(self) -> bool {
+        matches!(self.0, [0, 0, 0, 0x1..=0x11 | 0x100])
+    }
+
     /// Canonical `evm.kayo` literal: `0` or minimal lowercase hex.
     fn to_kayo(self) -> String {
         let Some(first) = self.0.iter().position(|&limb| limb != 0) else {
@@ -96,6 +107,12 @@ impl TryFrom<String> for U256 {
     }
 }
 
+impl From<U256> for String {
+    fn from(v: U256) -> Self {
+        v.to_kayo()
+    }
+}
+
 impl std::fmt::Display for U256 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.to_kayo())
@@ -103,7 +120,7 @@ impl std::fmt::Display for U256 {
 }
 
 /// Hard forks defined by `semantics/evm/schedule.kayo`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 enum Fork {
     Frontier,
     Homestead,
@@ -146,7 +163,7 @@ impl Fork {
 }
 
 /// Termination status codes defined by `semantics/evm/state.kayo`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum StatusCode {
     Success,
     Revert,
@@ -155,9 +172,12 @@ enum StatusCode {
     StackOverflow,
     InvalidJumpDest,
     InvalidInstruction,
+    InvalidMemoryAccess,
     StaticModeViolation,
-    CallDepthExceeded,
-    InsufficientBalance,
+    PrecompileFailure,
+    CreateCollision,
+    CodeSizeExceeded,
+    InvalidCodePrefix,
 }
 
 impl StatusCode {
@@ -170,14 +190,17 @@ impl StatusCode {
             Self::StackOverflow => "StackOverflow",
             Self::InvalidJumpDest => "InvalidJumpDest",
             Self::InvalidInstruction => "InvalidInstruction",
+            Self::InvalidMemoryAccess => "InvalidMemoryAccess",
             Self::StaticModeViolation => "StaticModeViolation",
-            Self::CallDepthExceeded => "CallDepthExceeded",
-            Self::InsufficientBalance => "InsufficientBalance",
+            Self::PrecompileFailure => "PrecompileFailure",
+            Self::CreateCollision => "CreateCollision",
+            Self::CodeSizeExceeded => "CodeSizeExceeded",
+            Self::InvalidCodePrefix => "InvalidCodePrefix",
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvmVectorFile {
     #[serde(default)]
@@ -190,7 +213,7 @@ struct EvmVectorFile {
     post: EvmPostJson,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvmEnvJson {
     #[serde(default = "default_chain_id")]
@@ -219,7 +242,7 @@ const fn default_number() -> u64 { 19_000_000 }
 const fn default_timestamp() -> u64 { 1_710_000_000 }
 const fn default_base_fee() -> u64 { 10 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvmAccountJson {
     #[serde(default)]
@@ -232,7 +255,7 @@ struct EvmAccountJson {
     storage: BTreeMap<String, U256>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvmTxJson {
     #[serde(default = "default_caller")]
@@ -251,7 +274,7 @@ struct EvmTxJson {
 fn default_caller() -> String { "0x1111".to_owned() }
 const fn default_gas() -> u64 { 200_000 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvmPostJson {
     /// Expected termination status.
@@ -390,6 +413,7 @@ fn build_evm_test(base_id: &str, vec_file: EvmVectorFile) -> Result<String, Stri
         }
     }
     let target_code_bytes = target_code_bytes
+        .or_else(|| to_addr.is_precompile().then(Vec::new))
         .ok_or_else(|| format!("tx.to {to_addr} has no account in `pre`"))?;
 
     let _ = writeln!(s, "    let entry_code = {};", emit_bytes_expr(&target_code_bytes));
@@ -470,9 +494,94 @@ pub fn project_evm_outcome(out: &CanonicalOutcome) -> String {
     }
 }
 
+/// Transaction pre-state exchanged over `kayo-adapter/1`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvmState {
+    fork: Fork,
+    env: EvmEnvJson,
+    pre: BTreeMap<String, EvmAccountJson>,
+}
+
+/// `transact` action exchanged over `kayo-adapter/1`.
+#[derive(Debug, Clone)]
+pub struct EvmTransact(EvmTxJson);
+
+/// `kayo-adapter/1` adapter of the EVM vector model.
+///
+/// It has no EVM implementation, so `step` checks its inputs and reports
+/// [`StepOutcome::Incomplete`]. Numbers must be canonical (`0` or minimal lowercase hex).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EvmStepAdapter;
+
+impl StepAdapter for EvmStepAdapter {
+    type State = EvmState;
+    type Action = EvmTransact;
+    type Event = std::convert::Infallible;
+
+    fn decode_state(&self, state: &Value) -> Result<EvmState, String> {
+        let state: EvmState = from_json(state)?;
+        for (address, account) in &state.pre {
+            U256::address(address)?;
+            decode_hex_bytes(&account.code)?;
+            for slot in account.storage.keys() {
+                U256::parse(slot)?;
+            }
+        }
+        Ok(state)
+    }
+
+    fn encode_state(&self, state: &EvmState) -> Result<Value, String> {
+        to_json(state)
+    }
+
+    fn decode_action(&self, action: &ActionPayload) -> Result<EvmTransact, String> {
+        let ("transact", [tx]) = (action.rule.as_str(), action.inputs.as_slice()) else {
+            return Err(unknown_action(action));
+        };
+        let tx: EvmTxJson = from_json(tx)?;
+        U256::address(&tx.caller)?;
+        U256::address(&tx.to)?;
+        decode_hex_bytes(&tx.data)?;
+        Ok(EvmTransact(tx))
+    }
+
+    fn encode_action(&self, action: &EvmTransact) -> Result<ActionPayload, String> {
+        Ok(ActionPayload {
+            rule: "transact".to_owned(),
+            inputs: vec![to_json(&action.0)?],
+        })
+    }
+
+    fn decode_event(&self, event: &Value) -> Result<Self::Event, String> {
+        Err(format!("the evm adapter emits no events, got {event}"))
+    }
+
+    fn encode_event(&self, event: &Self::Event) -> Result<Value, String> {
+        match *event {}
+    }
+
+    fn step(
+        &mut self,
+        _state: &mut EvmState,
+        _action: &EvmTransact,
+    ) -> Result<StepEffect<Self::Event>, String> {
+        Ok(StepEffect {
+            events: Vec::new(),
+            outcome: StepOutcome::Incomplete {
+                reason: "the evm adapter has no EVM implementation".to_owned(),
+            },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kayo_lang_verify::lang::adapter_proto::{
+        AdapterEndpoint as _, AdapterOp, AdapterReply, AdapterRequest, AdapterServer, EchoPayload,
+    };
+    use serde_json::json;
 
     const BASE: &str = r#"{
         "fork": "Cancun",
@@ -531,6 +640,17 @@ mod tests {
     }
 
     #[test]
+    fn precompile_callees_need_no_account() {
+        for to in ["0x1", "0x11", "0x100"] {
+            let src = build(&BASE.replace("\"to\": \"0x2222\"", &format!("\"to\": \"{to}\""))).expect(to);
+            assert!(src.contains("let entry_code = Bytes::empty();"), "{src}");
+        }
+        for to in ["0x0", "0x12", "0x101"] {
+            assert!(build(&BASE.replace("\"to\": \"0x2222\"", &format!("\"to\": \"{to}\""))).is_err());
+        }
+    }
+
+    #[test]
     fn colliding_canonical_keys_are_rejected() {
         let json = BASE.replace(
             r#""pre": { "0x2222": { "balance": "0", "nonce": 1, "code": "0x600160005500" } }"#,
@@ -548,5 +668,54 @@ mod tests {
         ))
         .expect("build");
         assert!(src.contains("List::len(tr.last.tapes.stack) > 0 && "), "{src}");
+    }
+
+    #[test]
+    fn echo_keeps_canonical_payloads_and_exposes_changed_ones() {
+        let mut server = AdapterServer::new(EvmStepAdapter);
+        let mut echo = |payload: EchoPayload| {
+            server
+                .handle(&AdapterRequest::new(1, AdapterOp::Echo { payload }))
+                .reply
+        };
+        let state = |balance: &str| EchoPayload::State {
+            state: json!({
+                "fork": "Prague",
+                "env": { "chain_id": 1, "number": 2, "timestamp": 3, "base_fee": 4 },
+                "pre": { "0x2222": {
+                    "balance": balance, "nonce": 1, "code": "0x6001", "storage": { "1": "0xab" },
+                } },
+            }),
+        };
+        let canonical = state("0xff");
+        assert_eq!(echo(canonical.clone()), AdapterReply::Echoed { payload: canonical });
+        let padded = state("0x00ff");
+        assert_ne!(echo(padded.clone()), AdapterReply::Echoed { payload: padded });
+        assert!(matches!(
+            echo(EchoPayload::State { state: json!({ "fork": "Atlantis" }) }),
+            AdapterReply::Error { .. }
+        ));
+        let action = EchoPayload::Action(ActionPayload {
+            rule: "transact".to_owned(),
+            inputs: vec![json!({
+                "caller": "0x1111", "to": "0x2222", "value": "0x1",
+                "gas_limit": 9, "data": "", "is_static": true,
+            })],
+        });
+        assert_eq!(echo(action.clone()), AdapterReply::Echoed { payload: action });
+    }
+
+    #[test]
+    fn step_without_an_implementation_is_incomplete() {
+        let mut state = EvmState {
+            fork: Fork::Cancun,
+            env: EvmEnvJson::default(),
+            pre: BTreeMap::new(),
+        };
+        let tx = serde_json::from_value(json!({ "to": "0x2222" })).expect("tx");
+        let effect = EvmStepAdapter
+            .step(&mut state, &EvmTransact(tx))
+            .expect("step");
+        assert!(matches!(effect.outcome, StepOutcome::Incomplete { .. }));
     }
 }

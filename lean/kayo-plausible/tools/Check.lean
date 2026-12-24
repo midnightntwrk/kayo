@@ -101,6 +101,47 @@ private def countdown : Nat → Option Nat
   let g : StepGen Nat countdown := ⟨pure none, shrink⟩
   (g.paths.run 8 ⟨0⟩).1.isNone && (g.reachable.run 8 ⟨0⟩).1.isNone && (g.adjacent.run 8 ⟨0⟩).1.isNone
 
+private meta def tick (skip : Nat) : ExecSem Nat Nat Bool where
+  step n := if n = 0 then none else some ([n], if n = skip then n - 2 else n - 1)
+  term n := if n = 0 then some ([], true, 0) else none
+
+private meta def up (skip : Nat) : SimUpCheck Nat Nat Nat Bool :=
+  { impl := tick skip, spec := tick 0, rel := (· == ·) }
+
+private meta def down (skip : Nat) : SimDownCheck Nat Nat Nat Bool :=
+  { impl := tick skip, spec := tick 0, rel := (· == ·) }
+
+private meta def stutter : SimUpCheck Nat Nat Nat Bool where
+  impl := { step := fun n => if n = 0 then none else some ([], n - 1) }
+  spec := { step := fun _ => none }
+  rel := fun _ _ => true
+  measure := id
+
+private meta def silent : ExecSem Nat Nat Bool := { step := fun n => some ([], n) }
+
+#guard (up 0).step 8 5 5 == some true
+#guard (up 3).step 8 3 3 == some false
+#guard (up 3).step 8 3 4 == none
+#guard (up 3).step 8 0 0 == none
+#guard (up 0).step 0 5 5 == none
+#guard stutter.step 8 2 7 == some true
+#guard { stutter with measure := fun _ => 0 }.step 8 2 7 == some false
+#guard ({ impl := tick 0, spec := silent, rel := fun _ _ => true } : SimUpCheck Nat Nat Nat Bool).step 8 2 2
+  == none
+#guard (up 0).ends 8 0 0 == some true
+#guard (up 0).ends 8 1 1 == none
+#guard ({ up 0 with relCall := fun _ _ _ => false }).ends 8 0 0 == some false
+#guard (down 0).ends 8 5 5 == some true
+#guard (down 3).ends 8 5 5 == some false
+#guard (down 3).ends 8 2 2 == some true
+#guard (down 0).ends 4 5 5 == none
+#guard (down 0).ends 8 5 4 == none
+#guard ({ impl := { step := fun _ => none }, spec := tick 0, rel := fun _ _ => true }
+  : SimDownCheck Nat Nat Nat Bool).ends 8 2 2 == some false
+#guard (List.range 64).all fun n =>
+  (Witnessed.report (∀ x : Nat, x % 2 = 0 → x = x) (n % 8)).getArgs[0]!.getAtomVal != "passed"
+    || n % 8 != 0
+
 end
 
 private def forbiddenModule := "Kore" ++ "Lean"

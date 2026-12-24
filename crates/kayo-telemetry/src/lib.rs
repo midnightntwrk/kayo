@@ -534,12 +534,12 @@ mod tests {
         let evs = parsed["traceEvents"].as_array().expect("traceEvents");
         assert_eq!(evs.len(), 2);
         assert_eq!(evs[0]["ts"], 100);
+        assert_eq!(evs[0]["dur"], 500);
         assert_eq!(evs[0]["tid"], 2);
         assert_eq!(evs[1]["ts"], 150);
         assert_eq!(evs[1]["tid"], 3);
         assert!(
-            evs[1]["ts"].as_u64().unwrap()
-                < evs[0]["ts"].as_u64().unwrap() + evs[0]["dur"].as_u64().unwrap(),
+            evs[1]["ts"].as_u64() < Some(100 + 500),
             "parallel worker events must overlap rather than serialize cumulatively"
         );
     }

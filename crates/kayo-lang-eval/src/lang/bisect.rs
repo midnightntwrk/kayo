@@ -267,6 +267,18 @@ fn splice_vec<T: Clone>(
     *dst = next;
 }
 
+impl BisectResult {
+    const fn without_culprit(outcome: BisectOutcome, eval_count: usize) -> Self {
+        Self {
+            outcome,
+            culprit_groups: Vec::new(),
+            culprit_decls: BTreeSet::new(),
+            total_changed_decls: 0,
+            eval_count,
+        }
+    }
+}
+
 /// Runs 1-shot in-memory semantic bisection between `good` (passing) and `bad` (failing) under
 /// `is_failing`.
 pub fn bisect_core_regression(
@@ -281,22 +293,10 @@ pub fn bisect_core_regression(
     };
 
     if check(good) {
-        return BisectResult {
-            outcome: BisectOutcome::GoodAlreadyFails,
-            culprit_groups: Vec::new(),
-            culprit_decls: BTreeSet::new(),
-            total_changed_decls: 0,
-            eval_count,
-        };
+        return BisectResult::without_culprit(BisectOutcome::GoodAlreadyFails, eval_count);
     }
     if !check(bad) {
-        return BisectResult {
-            outcome: BisectOutcome::BadDoesNotFail,
-            culprit_groups: Vec::new(),
-            culprit_decls: BTreeSet::new(),
-            total_changed_decls: 0,
-            eval_count,
-        };
+        return BisectResult::without_culprit(BisectOutcome::BadDoesNotFail, eval_count);
     }
 
     let good_table = good.digest_table();
@@ -305,13 +305,7 @@ pub fn bisect_core_regression(
     let total_changed_decls: usize = groups.iter().map(|g| g.decls.len()).sum();
 
     if groups.is_empty() {
-        return BisectResult {
-            outcome: BisectOutcome::NoWorld1Diff,
-            culprit_groups: Vec::new(),
-            culprit_decls: BTreeSet::new(),
-            total_changed_decls: 0,
-            eval_count,
-        };
+        return BisectResult::without_culprit(BisectOutcome::NoWorld1Diff, eval_count);
     }
 
     if groups.len() == 1 {

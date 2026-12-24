@@ -1,5 +1,21 @@
 [[case]]
 expect = "ok"
+source = "enum Tree { Leaf, Node(Tree, Tree) } partial fn loops(t: Tree) -> Int { loops(t) } fn total(t: Tree) -> Int { match t { Tree::Leaf => loops(t), Tree::Node(l, _) => total(l) } }"
+
+[[case]]
+expect = "ok"
+source = "enum Tree { Leaf, Node(Tree, Tree) } fn full(t: Tree) -> Bool requires (match t { Tree::Leaf => true, Tree::Node(l, _) => full(l) }) { true }"
+
+[[case]]
+expect = "ok"
+source = "enum Tree { Leaf, Node(Tree, Tree) } fn size(t: Tree) -> U64 { match t { Tree::Leaf => 0, Tree::Node(l, r) => 1 + size(l) + size(r) } } #[decreases(size(t))] fn spine(t: Tree) -> Tree requires size(t) < 9 { match t { Tree::Leaf => t, Tree::Node(l, _) => spine(l) } }"
+
+[[case]]
+expect = "ok"
+source = "enum E { Num(Int) } grammar G : Str <-> E { token Num : Int = \"[0-9]+\"; Num(n) <-> E::Num(n) where { requires f(n) == 0; }; } fn f(n: Int) -> Int { n } fn parses(s: Str) -> Bool { match G_parse_str(s) { Option::Some(_) => true, Option::None => false } }"
+
+[[case]]
+expect = "ok"
 source = "affine struct Pass { id: Int, }\n        machine Passes { tapes { a: Pass, b: Pass, } rule change(p: Pass) { a: a => p, b: b => b, } where { discard(a); } }"
 
 [[case]]
@@ -1769,6 +1785,14 @@ source = "#[decreases(n)] fn even(n: U64) -> Bool { if n == 0 { true } else { od
 [[case]]
 expect = "ok"
 source = "partial fn even(n: U64) -> Bool { if n == 0 { true } else { odd(n - 1) } }\n            partial fn odd(n: U64) -> Bool { if n == 0 { false } else { even(n - 1) } }"
+
+[[case]]
+expect = "mutual-recursion-measure"
+source = "enum Tree { Leaf, Node(List<Tree>) }\n            #[decreases(ts)] fn sizes(ts: List<Tree>, acc: U64) -> U64 { match ts { [] => acc, [t, rest @ ..] => sizes(rest, acc + size(t)) } }\n            #[decreases([t])] fn size(t: Tree) -> U64 { match t { Tree::Leaf => 1, Tree::Node(ts) => sizes(ts, 1) } }"
+
+[[case]]
+expect = "ok"
+source = "enum Tree { Leaf, Node(List<Tree>) }\n            fn sizes(ts: List<Tree>, acc: U64) -> U64 { match ts { [] => acc, [t, rest @ ..] => sizes(rest, acc + size(t)) } }\n            fn size(t: Tree) -> U64 { match t { Tree::Leaf => 1, Tree::Node(ts) => sizes(ts, 1) } }"
 
 [[case]]
 expect = "multiple-emits-per-rule"

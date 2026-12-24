@@ -1,0 +1,18 @@
+// A grammar guard runs while its grammar parses, so a function that the guard calls and that parses with the grammar is recursive (`non-terminating-recursion`).
+enum E {
+    Num(Int),
+}
+
+grammar G: Str <-> E {
+    token Num: Int = "[0-9]+";
+    Num(n) <-> E::Num(n) where { requires check(n) == 0; };
+}
+
+fn check(n: Int) -> Int {
+    match G_parse_str("1") {
+        Option::Some(_) => 0,
+        Option::None => n,
+    }
+}
+
+test t { check(1) }
