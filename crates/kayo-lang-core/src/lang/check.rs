@@ -22,7 +22,7 @@ use crate::lang::core_ir::{
     CoreFormatDirective, CoreFormatSpec, CoreModule, CoreProgram, CoreTape, CoreTokenSpec,
     GrammarSourceKind, IntWidth,
 };
-use crate::lang::resolve::collect_pat_spans;
+use crate::lang::resolve::{collect_field_pat_spans, collect_pat_spans};
 use crate::lang::span::{LangError, Span};
 use crate::lang::u256::KayoU256;
 use std::collections::{BTreeMap, BTreeSet};
@@ -760,7 +760,37 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     Ok(core)
 }
 
-/// The parameters of one declaration, quantifier or lambda have distinct names.
+/// The state and tape patterns of a rule do not bind the name of a parameter.
+fn check_rule_binders(r: &RuleDecl) -> Result<(), LangError> {
+    let mut binders = BTreeMap::new();
+    match r.state_trans.as_ref().map(|t| &t.from) {
+        None | Some(StatePat::Unit(_)) => {}
+        Some(StatePat::Tuple(_, ps)) => {
+            for p in ps {
+                collect_pat_spans(p, &mut binders);
+            }
+        }
+        Some(StatePat::Struct(_, fields)) => {
+            collect_field_pat_spans(fields, r.span, &mut binders);
+        }
+    }
+    for d in &r.diffs {
+        collect_pat_spans(&d.pat, &mut binders);
+    }
+    for (name, _) in r.input.iter().chain(&r.extra_inputs) {
+        if let Some(span) = binders.get(name) {
+            return Err(LangError::refusal(
+                "duplicate-declaration",
+                *span,
+                format!("a pattern of rule `{}` binds its parameter `{name}`", r.name),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The parameters of one declaration, quantifier or lambda have distinct names, and the patterns
+/// of a rule satisfy [`check_rule_binders`].
 fn check_param_names(program: &Program) -> Result<(), LangError> {
     fn distinct<'p>(
         owner: &str,
@@ -846,6 +876,7 @@ fn check_param_names(program: &Program) -> Result<(), LangError> {
                     if let MachineItem::Rule(r) = mi {
                         let inputs = r.input.iter().chain(&r.extra_inputs);
                         distinct(&r.name, inputs.map(|(n, _)| (n, r.span)))?;
+                        check_rule_binders(r)?;
                     }
                 }
             }
@@ -4908,6 +4939,11 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             "abi A { rule go(x: U8, x: U8); }",
             "machine M { tapes { n: U8 } rule go(x: U8, x: U8) { n: _ => x } }",
             "machine M { tapes { n: U8 } rule go(x: U8, y: U8, y: U8) { n: _ => x } }",
+            "machine M { tapes { n: U8 } rule go(x: U8) { n: x => x } }",
+            "machine M { tapes { n: (U8, U8) } rule go(y: U8, x: U8) { n: (x, _) => (y, y) } }",
+            "machine M { states { A, B(U8) } tapes { n: U8 } rule go(x: U8): B(x) -> A { n: _ => x } }",
+            "machine M { states { A, B((U8, U8)) } tapes { n: U8 } rule go(x: U8): B((x, _)) -> A { n: _ => x } }",
+            "machine M { states { A, B { x: U8 } } tapes { n: U8 } rule go(x: U8): B { x } -> A { n: _ => x } }",
             "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [s, s] in M::steps. true;",
             "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [a, m @ .., a] in M::runs. true;",
             "fn f(xs: List<U8>) -> U8 { List::fold(xs, 0, |x, x| x) }",

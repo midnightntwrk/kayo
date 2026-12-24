@@ -1787,6 +1787,11 @@ file = "corpus/338-refuse-duplicate-lambda-param.kayo"
 expect = "refused:duplicate-declaration"
 
 [[case]]
+id = "339-refuse-rule-param-tape-binder-collision"
+file = "corpus/339-refuse-rule-param-tape-binder-collision.kayo"
+expect = "refused:duplicate-declaration"
+
+[[case]]
 id = "340-refuse-rule-return-without-type"
 file = "corpus/340-refuse-rule-return-without-type.kayo"
 expect = "refused:rule-return-without-type"

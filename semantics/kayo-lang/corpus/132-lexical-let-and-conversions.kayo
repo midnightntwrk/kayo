@@ -3,7 +3,7 @@ const x: Int = 7;
 machine Bindings {
     tapes { x: Int }
     rule keep() { x: _ => x }
-    rule write(v: Int) { x: v => v }
+    rule write(v: Int) { x: _ => v }
 }
 test lexical {
     let y = 2;

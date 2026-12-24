@@ -6985,6 +6985,29 @@ fn param_names_dup(ps: List<KParam>) -> Bool {
     }))
 }
 
+// The state and tape patterns of a rule do not bind the name of a parameter.
+fn rule_param_rebound(r: KRuleDecl) -> Bool {
+    let KRuleDecl::Rule(_, ops, _, body, _) = r;
+    let state = match rule_body_trans(body) {
+        Option::Some((from, _)) => bind_state_pat_names_set(from, Set::empty()),
+        Option::None => Set::empty(),
+    };
+    let binders = bind_diffs_names_set(rule_body_diffs(body), state);
+    List::fold(rule_params_vec(ops), false, |found, p| found || (match p {
+        KParam::Param(n, _) => Set::contains(binders, n),
+    }))
+}
+
+fn item_rule_param_rebound(item: KTopItem) -> Bool {
+    match item {
+        KTopItem::Machine(md) => List::fold(v2_machine_parts(md).1, false, |found, mi| found || (match mi {
+            KMachineItem::Rule(r) => rule_param_rebound(r),
+            _ => false,
+        })),
+        _ => false,
+    }
+}
+
 // The names that `p` binds, in source order.
 partial fn pat_binders(p: KPat) -> List<Str> {
     match p {
@@ -7063,12 +7086,14 @@ fn law_binders(l: KLawDecl) -> List<Str> {
     }
 }
 
-// The parameters of one declaration or quantifier have distinct names.
+// The parameters of one declaration or quantifier have distinct names, and the state and tape
+// patterns of a rule do not bind the name of a parameter.
 fn check_param_names(items: List<KTopItem>) -> Result<Unit, Str> {
     let lists = List::fold(items, [], |acc, it| List::concat(acc, item_param_lists(it)));
     let params_dup = List::fold(lists, false, |dup, ps| dup || param_names_dup(ps));
     let laws_dup = List::fold(v2_all_laws(items), false, |dup, l| dup || has_duplicate_name(law_binders(l)));
-    if params_dup || laws_dup {
+    let rebound = List::fold(items, false, |found, it| found || item_rule_param_rebound(it));
+    if params_dup || laws_dup || rebound {
         Result::Err("duplicate-declaration")
     } else {
         Result::Ok(())

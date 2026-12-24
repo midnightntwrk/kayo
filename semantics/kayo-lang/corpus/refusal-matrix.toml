@@ -2493,3 +2493,39 @@ source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { let 
 [[case]]
 expect = "ok"
 source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { x; requires x > 0; } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: U8 } rule go(x: U8) { n: x => x } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: Str } rule go(x: Str) -> Str { n: x } where { x } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: (U8, U8) } rule go(x: U8) { n: (x, _) => (x, x) } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { a: U8, b: U8 } rule go(p: U8, q: U8) { a: x => x, b: q => p } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { states { A, B(U8) } tapes { n: U8 } rule go(x: U8): B(x) -> A { n: _ => x } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { states { A, B((U8, U8)) } tapes { n: U8 } rule go(x: U8): B((x, _)) -> A { n: _ => x } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { states { A, B { v: U8 } } tapes { n: U8 } rule go(v: U8): B { v } -> A { n: _ => v } }"
+
+[[case]]
+expect = "ok"
+source = "machine M { states { A, B { v: U8 } } tapes { n: U8 } rule go(v: U8): B { v: w } -> A { n: _ => v } }"
+
+[[case]]
+expect = "shadowed-tape"
+source = "machine M { tapes { x: U8 } rule go(x: U8) { x: _ => x } }"

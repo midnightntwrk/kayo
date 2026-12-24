@@ -1753,15 +1753,7 @@ pub(super) fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
             }
         }
         Pat::CtorStruct { fields, span, .. } | Pat::Struct { fields, span, .. } => {
-            for f in fields {
-                match f {
-                    super::ast::FieldPat::Named(_, p) => collect_pat_spans(p, out),
-                    super::ast::FieldPat::Shorthand(n) => {
-                        out.entry(n.clone()).or_insert(*span);
-                    }
-                    super::ast::FieldPat::Rest => {}
-                }
-            }
+            collect_field_pat_spans(fields, *span, out);
         }
         Pat::Bits(bfs, _) => {
             for bf in bfs {
@@ -1778,6 +1770,23 @@ pub(super) fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
         | Pat::Str(..)
         | Pat::None(_)
         | Pat::ListEmpty(_) => {}
+    }
+}
+
+/// Every name that `fields` bind, where a shorthand field takes the span of its enclosing pattern.
+pub(super) fn collect_field_pat_spans(
+    fields: &[super::ast::FieldPat],
+    span: Span,
+    out: &mut BTreeMap<String, Span>,
+) {
+    for f in fields {
+        match f {
+            super::ast::FieldPat::Named(_, p) => collect_pat_spans(p, out),
+            super::ast::FieldPat::Shorthand(n) => {
+                out.entry(n.clone()).or_insert(span);
+            }
+            super::ast::FieldPat::Rest => {}
+        }
     }
 }
 
