@@ -3438,6 +3438,154 @@ file = "corpus/smoke/unsupported-c1286-kreadctor4-t12-ctor-equation-decides-star
 tags = ["core"]
 expect = "ok:unsupported:undecided-match"
 
+[[case]]
+id = "finals-c11201-rat-add-foreign-nonlinear-meet"
+file = "corpus/smoke/finals-c11201-rat-add-foreign-nonlinear-meet.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lbld{}(),\\ceil{SortS{},SortS{}}(\\and{SortS{}}(Lblg{}(Lbladd{}(Lbla{}(),Lblb{}()),Lbladd{}(Lblb{}(),Lbla{}())),\\exists{SortS{}}(VarAlpha0:SortRat{},Lblg{}(VarAlpha0:SortRat{},VarAlpha0:SortRat{}))))), \\and{SortS{}}(Lblg{}(Lbladd{}(Lbla{}(),Lblb{}()),Lbladd{}(Lblb{}(),Lbla{}())),\\not{SortS{}}(\\exists{SortS{}}(VarAlpha0:SortRat{},Lblg{}(VarAlpha0:SortRat{},VarAlpha0:SortRat{}))))]"
+
+[[case]]
+id = "finals-c5974-latent5b-hook-commuted-add-decides"
+file = "corpus/smoke/finals-c5974-latent5b-hook-commuted-add-decides.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbldone{}()]"
+
+[[case]]
+id = "finals-c11200-rat-add-foreign-ground-match"
+file = "corpus/smoke/finals-c11200-rat-add-foreign-ground-match.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(Lbladd{}(Lbla{}(),Lblb{}())),\\not{SortS{}}(Lblc{}(Lbla{}()))), \\and{SortS{}}(Lbld{}(),\\ceil{SortS{},SortS{}}(\\and{SortS{}}(Lblc{}(Lbla{}()),Lblc{}(Lbladd{}(Lbla{}(),Lblb{}())))))]"
+
+[[case]]
+id = "finals-c3486-unnamed-total-int-literal"
+file = "corpus/smoke/finals-c3486-unnamed-total-int-literal.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(Lblf2i{}(\\dv{SortF{}}(\"NaNp53x11\"))),\\not{SortS{}}(Lblc{}(\\dv{SortN{}}(\"0\")))), \\and{SortS{}}(Lble{}(),\\ceil{SortS{},SortS{}}(\\and{SortS{}}(Lblc{}(Lblf2i{}(\\dv{SortF{}}(\"NaNp53x11\"))),Lblc{}(\\dv{SortN{}}(\"0\")))))]"
+
+[[case]]
+id = "finals-c10152-t90-infinity-spelling-sort-variable"
+file = "corpus/smoke/finals-c10152-t90-infinity-spelling-sort-variable.kore"
+tags = ["core"]
+expect = "ok:finals:[\\dv{SortF{}}(\"-Infinity\")]"
+
+[[case]]
+id = "finals-c3634-kdhours3-t405-int-ctor-rhs-named"
+file = "corpus/smoke/finals-c3634-kdhours3-t405-int-ctor-rhs-named.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblk{}(\\dv{SortN{}}(\"6\"))]"
+
+[[case]]
+id = "finals-c8760-host-ite-empty-image"
+file = "corpus/smoke/finals-c8760-host-ite-empty-image.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "finals-c7821-hooks5-empty-set-member"
+file = "corpus/smoke/finals-c7821-hooks5-empty-set-member.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "hook-c6952-mintcensus3-t454-getmint-nested-mint-width"
+file = "corpus/smoke/hook-c6952-mintcensus3-t454-getmint-nested-mint-width.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblk{}(\\dv{SortN{}}(\"2\")))]"
+
+[[case]]
+id = "hook-c9204-r13sound-foreign-unit"
+file = "corpus/smoke/hook-c9204-r13sound-foreign-unit.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "open-c5960-sentclass-attr-inj-bound-decides-explicit"
+file = "corpus/smoke/open-c5960-sentclass-attr-inj-bound-decides-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t396-ctor-attribute-alone]"
+
+[[case]]
+id = "finals-c5973-latent5b-couple-hooked-bound-decides"
+file = "corpus/smoke/finals-c5973-latent5b-couple-hooked-bound-decides.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\not{SortT{}}(Lblst{}(Lbla{}())))]"
+
+[[case]]
+id = "open-c10830-t806-held-dv-key-step-explicit"
+file = "corpus/smoke/open-c10830-t806-held-dv-key-step-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t493-injective-attribute-alone]"
+
+[[case]]
+id = "nomodel-c4247-h2none5-t447-replaceat-negative-start-written-one-value-explicit"
+file = "corpus/smoke/nomodel-c4247-h2none5-t447-replaceat-negative-start-written-one-value-explicit.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 300_000 }
+
+[[case]]
+id = "hook-c4245-h2none4-t541-decode-ill-formed-written-one-value-explicit"
+file = "corpus/smoke/hook-c4245-h2none4-t541-decode-ill-formed-written-one-value-explicit.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 300_000 }
+
+[[case]]
+id = "undetermined-c8664-burn-coll-dv-other-sort"
+file = "corpus/smoke/undetermined-c8664-burn-coll-dv-other-sort.kore"
+tags = ["core"]
+expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)"
+
+[[case]]
+id = "finals-c3640-hours5-t405-int-ctor-ctor-named"
+file = "corpus/smoke/finals-c3640-hours5-t405-int-ctor-ctor-named.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblk{}(\\dv{SortN{}}(\"6\"))]"
+
+[[case]]
+id = "hook-c8662-burn-coll-cut-back-explicit"
+file = "corpus/smoke/hook-c8662-burn-coll-cut-back-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblr{}(\\dv{SortN{}}(\"0\"))]"
+budget = { call_fuel = 300_000 }
+
+[[case]]
+id = "open-c7136-readord3-claim-dv-no-occurrence-explicit"
+file = "corpus/smoke/open-c7136-readord3-claim-dv-no-occurrence-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t815-dv-outside-domain]"
+
+[[case]]
+id = "open-c996-kdworld-t771-remove-unnamed-explicit"
+file = "corpus/smoke/open-c996-kdworld-t771-remove-unnamed-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t207-hook-result-sort]"
+
+[[case]]
+id = "open-c9105-r12fix-single-binder-explicit"
+file = "corpus/smoke/open-c9105-r12fix-single-binder-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alone, kk:t400-ctor-functional]"
+
+[[case]]
+id = "unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-explicit"
+file = "corpus/smoke/unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:overload-unclean"
+budget = { call_fuel = 200_000 }
+
+[[case]]
+id = "hook-c6317-survkill-t30-size-of-make-resid"
+file = "corpus/smoke/hook-c6317-survkill-t30-size-of-make-resid.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblr{}(\\dv{SortN{}}(\"0\")),\\ceil{SortKItem{},SortS{}}(Lblf{}(Lblc{}())))]"
+
+[[case]]
+id = "open-c5972-latent5b-couple-parametric-bound-decides-explicit"
+file = "corpus/smoke/open-c5972-latent5b-couple-parametric-bound-decides-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t396-ctor-attribute-alone]"
+
 [[group]]
 key = "malformed"
 label = "Malformed definitions"
@@ -4002,6 +4150,150 @@ id = "hook:foreign-rat"
 category = "Builtin Hooks"
 description = "`RAT.add` and `RAT.mul` at elements outside their library stay applied, and `KEQUAL.eq` over them ends in conditional finals"
 cases = ["hook-rat-c11202-keq-foreign-rat-pair"]
+
+[[obligation]]
+id = "matching:stuck-hook"
+category = "Matching"
+description = "A hook call that stays applied is matched by its value, and stays undecided until a fact parts the two sides"
+cases = ["finals-c11201-rat-add-foreign-nonlinear-meet"]
+
+[[obligation]]
+id = "matching:commuted-int"
+category = "Matching"
+description = "`INT.add` and the other commutative `INT` hooks have one value at swapped arguments"
+cases = ["finals-c5974-latent5b-hook-commuted-add-decides"]
+
+[[obligation]]
+id = "p2:split-over-residual-hook"
+category = "P2 Rewriting"
+description = "A conditional end splits on a rule whose match at a residual hook call is undecided"
+cases = ["finals-c11200-rat-add-foreign-ground-match"]
+
+[[obligation]]
+id = "end:condition-spelling"
+category = "End Kinds"
+description = "The condition of a final writes its float literals in the normal form of an end"
+cases = ["finals-c3486-unnamed-total-int-literal"]
+
+[[obligation]]
+id = "end:sort-variable-literal"
+category = "End Kinds"
+description = "A literal that a rule writes at a sort variable keeps its text in every instance"
+cases = ["finals-c10152-t90-infinity-spelling-sort-variable"]
+
+[[obligation]]
+id = "theory:literal-equation"
+category = "Theory"
+description = "An equation between a used constant and a literal is read"
+cases = ["finals-c3634-kdhours3-t405-int-ctor-rhs-named"]
+
+[[obligation]]
+id = "theory:empty-image"
+category = "Theory"
+description = "`\\not(f(X))` states that `f` has no value"
+cases = ["finals-c8760-host-ite-empty-image"]
+
+[[obligation]]
+id = "theory:instance-totality"
+category = "Theory"
+description = "A one-value axiom of a parametric symbol makes total only the instances that it states"
+cases = ["finals-c7821-hooks5-empty-set-member"]
+
+[[obligation]]
+id = "hook:mint-nested-width"
+category = "Builtin Hooks"
+description = "A machine-integer sort takes its width through a compound width sort"
+cases = ["hook-c6952-mintcensus3-t454-getmint-nested-mint-width"]
+
+[[obligation]]
+id = "hook:foreign-unit"
+category = "Builtin Hooks"
+description = "A collection unit at a sort of another domain has no value unless the reading is `rest`"
+cases = ["hook-c9204-r13sound-foreign-unit"]
+
+[[obligation]]
+id = "theory:variable-equation"
+category = "Theory"
+description = "`X = Y` for all elements of a sort equates the terms of its constructors"
+cases = ["open-c5960-sentclass-attr-inj-bound-decides-explicit"]
+
+[[obligation]]
+id = "theory:hookless-constructor"
+category = "Theory"
+description = "A `hooked-symbol` constructor without a hook attribute is an ordinary constructor"
+cases = ["finals-c5973-latent5b-couple-hooked-bound-decides"]
+
+[[obligation]]
+id = "p2:held-literal-count"
+category = "P2 Rewriting"
+description = "The value count of a successor bears although the successor holds an undecided literal"
+cases = ["open-c10830-t806-held-dv-key-step-explicit"]
+
+[[obligation]]
+id = "nomodel:hook-gap"
+category = "No-Model Ends"
+description = "A written one-value axiom of a hook symbol fails where the hook has no value under every reading"
+cases = ["nomodel-c4247-h2none5-t447-replaceat-negative-start-written-one-value-explicit"]
+
+[[obligation]]
+id = "hook:unlisted-encoding"
+category = "Builtin Hooks"
+description = "`BYTES.decodeBytes` and `BYTES.encodeBytes` have no value at an unlisted encoding"
+cases = ["hook-c4245-h2none4-t541-decode-ill-formed-written-one-value-explicit"]
+
+[[obligation]]
+id = "p2:literal-sort"
+category = "P2 Rewriting"
+description = "Literals of one text at two sorts are compared together with their sorts"
+cases = ["undetermined-c8664-burn-coll-dv-other-sort"]
+
+[[obligation]]
+id = "theory:cover-literal"
+category = "Theory"
+description = "A no-junk axiom that lists a literal in place of one constant names the constant"
+cases = ["finals-c3640-hours5-t405-int-ctor-ctor-named"]
+
+[[obligation]]
+id = "hook:list-size-unwritten"
+category = "Builtin Hooks"
+description = "`LIST.size` counts a list whose text writes no unit and no concatenation"
+cases = ["hook-c8662-burn-coll-cut-back-explicit"]
+
+[[obligation]]
+id = "open:t815-beside-undetermined"
+category = "P2 Rewriting"
+description = "An undetermined end is open on `t815` where a reading refuses the text"
+cases = ["open-c7136-readord3-claim-dv-no-occurrence-explicit"]
+
+[[obligation]]
+id = "open:t207-refutation"
+category = "P2 Rewriting"
+description = "A refutation that rests on `t207` alone leaves the end open on `t207`"
+cases = ["open-c996-kdworld-t771-remove-unnamed-explicit"]
+
+[[obligation]]
+id = "open:joint-block-and-count"
+category = "P2 Rewriting"
+description = "Two readings that part the ends only together are both open"
+cases = ["open-c9105-r12fix-single-binder-explicit"]
+
+[[obligation]]
+id = "end:unclean-family"
+category = "End Kinds"
+description = "An explicit no-model end over an unclean overload family is unsupported"
+cases = ["unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-explicit"]
+
+[[obligation]]
+id = "hook:list-size-dropped-item"
+category = "Builtin Hooks"
+description = "`LIST.size` drops an item that may have no value and records its definedness"
+cases = ["hook-c6317-survkill-t30-size-of-make-resid"]
+
+[[obligation]]
+id = "open:t396-variable-equation"
+category = "P2 Rewriting"
+description = "`stated-laws-only` bears where an equation identifies all elements of a sort"
+cases = ["open-c5972-latent5b-couple-parametric-bound-decides-explicit"]
 
 [[property]]
 name = "t424-default-explicit-parting"

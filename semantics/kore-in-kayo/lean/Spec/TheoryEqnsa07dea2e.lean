@@ -142,4 +142,48 @@ theorem ctor_term_request_run (__k : Nat) (funcs : (KayoSet String)) (p : KorePa
   cases __kayo_fn_ctor_term_fuel __k funcs p <;> rfl
 
 
+theorem open_literals_in_zero (p : KorePattern) (acc : (KayoSet String)) :
+    __kayo_fn_open_literals_in_fuel 0 p acc = .timeout := rfl
+
+theorem open_literals_in_raw_succ (__k : Nat) (p : KorePattern) (acc : (KayoSet String)) :
+    runFuel kayo_open_literals_in_step (__k + 1) (.call_open_literals_in p acc) =
+      tagOutcome kayo_open_literals_inOut.ret_open_literals_in (KayoProg.run (__kayo_body_open_literals_in p acc) (runFuel kayo_open_literals_in_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_open_literals_in p acc) (runFuel kayo_open_literals_in_step __k) kayo_open_literals_inOut.ret_open_literals_in
+
+theorem open_literals_in_succ (__k : Nat) (p : KorePattern) (acc : (KayoSet String)) :
+    __kayo_fn_open_literals_in_fuel (__k + 1) p acc = KayoProg.run (__kayo_body_open_literals_in p acc) (runFuel kayo_open_literals_in_step __k) := by
+  unfold __kayo_fn_open_literals_in_fuel
+  rw [open_literals_in_raw_succ]
+  cases KayoProg.run (__kayo_body_open_literals_in p acc) (runFuel kayo_open_literals_in_step __k) <;> rfl
+
+theorem open_literals_in_dispatch (__k : Nat) (p : KorePattern) (acc : (KayoSet String)) :
+    runFuel kayo_open_literals_in_step __k (.call_open_literals_in p acc) = tagOutcome kayo_open_literals_inOut.ret_open_literals_in (__kayo_fn_open_literals_in_fuel __k p acc) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [open_literals_in_raw_succ, open_literals_in_succ]
+
+theorem open_literals_in_return_tag (__k : Nat) (p : KorePattern) (acc : (KayoSet String)) (__out : kayo_open_literals_inOut)
+    (__h : runFuel kayo_open_literals_in_step __k (.call_open_literals_in p acc) = .ok __out) :
+    ∃ __v : (KayoSet String), __out = .ret_open_literals_in __v ∧ __kayo_fn_open_literals_in_fuel __k p acc = .ok __v := by
+  rw [open_literals_in_dispatch] at __h
+  cases __r : __kayo_fn_open_literals_in_fuel __k p acc <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem open_literals_in_request_eval {ε : Type} (__k : Nat) (p : KorePattern) (acc : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_open_literals_in (ε := ε) p acc) (runFuel kayo_open_literals_in_step __k) =
+      match __kayo_fn_open_literals_in_fuel __k p acc with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_open_literals_in KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, open_literals_in_dispatch]
+  cases __kayo_fn_open_literals_in_fuel __k p acc <;> rfl
+
+theorem open_literals_in_request_run (__k : Nat) (p : KorePattern) (acc : (KayoSet String)) :
+    KayoProg.run (__kayo_req_open_literals_in (ε := Empty) p acc) (runFuel kayo_open_literals_in_step __k) = __kayo_fn_open_literals_in_fuel __k p acc := by
+  unfold KayoProg.run
+  rw [open_literals_in_request_eval]
+  cases __kayo_fn_open_literals_in_fuel __k p acc <;> rfl
+
+
 end KayoSpec

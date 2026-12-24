@@ -54,6 +54,50 @@ theorem fired_masks_request_run (__k : Nat) (th : Theory) (partials : Bool) (que
   cases __kayo_fn_fired_masks_fuel __k th partials queue seen acc budget <;> rfl
 
 
+theorem every_mask_zero (th : Theory) (p : KorePattern) (acc : (List Int)) :
+    __kayo_fn_every_mask_fuel 0 th p acc = .timeout := rfl
+
+theorem every_mask_raw_succ (__k : Nat) (th : Theory) (p : KorePattern) (acc : (List Int)) :
+    runFuel kayo_every_mask_step (__k + 1) (.call_every_mask th p acc) =
+      tagOutcome kayo_every_maskOut.ret_every_mask (KayoProg.run (__kayo_body_every_mask th p acc) (runFuel kayo_every_mask_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_every_mask th p acc) (runFuel kayo_every_mask_step __k) kayo_every_maskOut.ret_every_mask
+
+theorem every_mask_succ (__k : Nat) (th : Theory) (p : KorePattern) (acc : (List Int)) :
+    __kayo_fn_every_mask_fuel (__k + 1) th p acc = KayoProg.run (__kayo_body_every_mask th p acc) (runFuel kayo_every_mask_step __k) := by
+  unfold __kayo_fn_every_mask_fuel
+  rw [every_mask_raw_succ]
+  cases KayoProg.run (__kayo_body_every_mask th p acc) (runFuel kayo_every_mask_step __k) <;> rfl
+
+theorem every_mask_dispatch (__k : Nat) (th : Theory) (p : KorePattern) (acc : (List Int)) :
+    runFuel kayo_every_mask_step __k (.call_every_mask th p acc) = tagOutcome kayo_every_maskOut.ret_every_mask (__kayo_fn_every_mask_fuel __k th p acc) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [every_mask_raw_succ, every_mask_succ]
+
+theorem every_mask_return_tag (__k : Nat) (th : Theory) (p : KorePattern) (acc : (List Int)) (__out : kayo_every_maskOut)
+    (__h : runFuel kayo_every_mask_step __k (.call_every_mask th p acc) = .ok __out) :
+    ∃ __v : (List Int), __out = .ret_every_mask __v ∧ __kayo_fn_every_mask_fuel __k th p acc = .ok __v := by
+  rw [every_mask_dispatch] at __h
+  cases __r : __kayo_fn_every_mask_fuel __k th p acc <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem every_mask_request_eval {ε : Type} (__k : Nat) (th : Theory) (p : KorePattern) (acc : (List Int)) :
+    KayoProg.eval (__kayo_req_every_mask (ε := ε) th p acc) (runFuel kayo_every_mask_step __k) =
+      match __kayo_fn_every_mask_fuel __k th p acc with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_every_mask KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, every_mask_dispatch]
+  cases __kayo_fn_every_mask_fuel __k th p acc <;> rfl
+
+theorem every_mask_request_run (__k : Nat) (th : Theory) (p : KorePattern) (acc : (List Int)) :
+    KayoProg.run (__kayo_req_every_mask (ε := Empty) th p acc) (runFuel kayo_every_mask_step __k) = __kayo_fn_every_mask_fuel __k th p acc := by
+  unfold KayoProg.run
+  rw [every_mask_request_eval]
+  cases __kayo_fn_every_mask_fuel __k th p acc <;> rfl
+
+
 theorem cn_stuck_total_zero (th : Theory) (p : KorePattern) :
     __kayo_fn_cn_stuck_total_fuel 0 th p = .timeout := rfl
 

@@ -60,7 +60,9 @@ structure Seen where
   «open» : (List String)
 structure Traits where
   ctors : Bool
+  carriers : Bool
   unvalued : (List String)
+  lone_functional : Bool
   bare_total : (List String)
   injective : Bool
   two : Bool

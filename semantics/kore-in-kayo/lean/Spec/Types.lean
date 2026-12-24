@@ -778,6 +778,18 @@ def MAX_MADE : Int :=
   | .ok v => v
   | .refused _ => default
 
+def WIDE_LE : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (0 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def WIDE_BE : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (1 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
 def FLOAT : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "FLOAT.Float") : KayoRes String) with
@@ -913,18 +925,6 @@ def SORT_KITEM : String :=
 def KVAR : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "KVAR.KVar") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def WIDE_LE : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (0 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def WIDE_BE : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (1 : Int)) : KayoRes Int) with
   | .ok v => v
   | .refused _ => default
 

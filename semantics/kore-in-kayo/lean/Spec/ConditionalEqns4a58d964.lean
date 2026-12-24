@@ -10,6 +10,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem cd_needed_zero (th : Theory) (start : KorePattern) (target : KoreEnd) (base : (List (String × (String × String)))) (cands : (List (String × (String × String)))) :
+    __kayo_fn_cd_needed_fuel 0 th start target base cands = .timeout := rfl
+
+theorem cd_needed_raw_succ (__k : Nat) (th : Theory) (start : KorePattern) (target : KoreEnd) (base : (List (String × (String × String)))) (cands : (List (String × (String × String)))) :
+    runFuel kayo_cd_needed_step (__k + 1) (.call_cd_needed th start target base cands) =
+      tagOutcome kayo_cd_neededOut.ret_cd_needed (KayoProg.run (__kayo_body_cd_needed th start target base cands) (runFuel kayo_cd_needed_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_cd_needed th start target base cands) (runFuel kayo_cd_needed_step __k) kayo_cd_neededOut.ret_cd_needed
+
+theorem cd_needed_succ (__k : Nat) (th : Theory) (start : KorePattern) (target : KoreEnd) (base : (List (String × (String × String)))) (cands : (List (String × (String × String)))) :
+    __kayo_fn_cd_needed_fuel (__k + 1) th start target base cands = KayoProg.run (__kayo_body_cd_needed th start target base cands) (runFuel kayo_cd_needed_step __k) := by
+  unfold __kayo_fn_cd_needed_fuel
+  rw [cd_needed_raw_succ]
+  cases KayoProg.run (__kayo_body_cd_needed th start target base cands) (runFuel kayo_cd_needed_step __k) <;> rfl
+
+theorem cd_needed_dispatch (__k : Nat) (th : Theory) (start : KorePattern) (target : KoreEnd) (base : (List (String × (String × String)))) (cands : (List (String × (String × String)))) :
+    runFuel kayo_cd_needed_step __k (.call_cd_needed th start target base cands) = tagOutcome kayo_cd_neededOut.ret_cd_needed (__kayo_fn_cd_needed_fuel __k th start target base cands) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [cd_needed_raw_succ, cd_needed_succ]
+
+theorem cd_needed_return_tag (__k : Nat) (th : Theory) (start : KorePattern) (target : KoreEnd) (base : (List (String × (String × String)))) (cands : (List (String × (String × String)))) (__out : kayo_cd_neededOut)
+    (__h : runFuel kayo_cd_needed_step __k (.call_cd_needed th start target base cands) = .ok __out) :
+    ∃ __v : (List (String × (String × String))), __out = .ret_cd_needed __v ∧ __kayo_fn_cd_needed_fuel __k th start target base cands = .ok __v := by
+  rw [cd_needed_dispatch] at __h
+  cases __r : __kayo_fn_cd_needed_fuel __k th start target base cands <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem cd_needed_request_eval {ε : Type} (__k : Nat) (th : Theory) (start : KorePattern) (target : KoreEnd) (base : (List (String × (String × String)))) (cands : (List (String × (String × String)))) :
+    KayoProg.eval (__kayo_req_cd_needed (ε := ε) th start target base cands) (runFuel kayo_cd_needed_step __k) =
+      match __kayo_fn_cd_needed_fuel __k th start target base cands with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_cd_needed KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, cd_needed_dispatch]
+  cases __kayo_fn_cd_needed_fuel __k th start target base cands <;> rfl
+
+theorem cd_needed_request_run (__k : Nat) (th : Theory) (start : KorePattern) (target : KoreEnd) (base : (List (String × (String × String)))) (cands : (List (String × (String × String)))) :
+    KayoProg.run (__kayo_req_cd_needed (ε := Empty) th start target base cands) (runFuel kayo_cd_needed_step __k) = __kayo_fn_cd_needed_fuel __k th start target base cands := by
+  unfold KayoProg.run
+  rw [cd_needed_request_eval]
+  cases __kayo_fn_cd_needed_fuel __k th start target base cands <;> rfl
+
+
 theorem cd_names_literal_zero (codes : (List Int)) (p : KorePattern) :
     __kayo_fn_cd_names_literal_fuel 0 codes p = .timeout := rfl
 

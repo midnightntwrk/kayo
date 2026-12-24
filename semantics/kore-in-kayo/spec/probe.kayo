@@ -7,7 +7,7 @@ import priority::{mark_digits, marks};
 import signature::{app_name, children, has, has_attr, lit_body, scope_sentences, sig_of_module};
 import validate::{domain_ok, priority_differs};
 import symbolic::{mark_start, unmark_end};
-import theory::{Built, T03, T13, T411, alias_closed, build_theory, has_vars, never_one};
+import theory::{Built, T03, T13, T411, alias_closed, build_theory, equated_carrier, has_vars, never_one};
 import refute_ground::{BRIEF};
 import rulings::{after_search, before_search, told};
 import conditional::{T397, T400, T493, leaves_ticket};
@@ -103,7 +103,9 @@ fn is_given(rs: List<KoreReading>, key: Str) -> Bool {
 
 struct Traits {
     ctors: Bool,
+    carriers: Bool,
     unvalued: List<Str>,
+    lone_functional: Bool,
     bare_total: List<Str>,
     injective: Bool,
     two: Bool,
@@ -144,7 +146,9 @@ partial fn takes_zero(p: KorePattern) -> Bool {
 fn traits_of(ss: List<KoreSentence>, start: KorePattern) -> Traits {
     let none = new Traits {
         ctors: false,
+        carriers: false,
         unvalued: [],
+        lone_functional: false,
         bare_total: [],
         injective: false,
         two: false,
@@ -169,6 +173,7 @@ fn traits_of(ss: List<KoreSentence>, start: KorePattern) -> Traits {
             let ms = marks(attrs);
             new Traits {
                 ..t,
+                carriers: t.carriers || equated_carrier(body) != Option::None,
                 two: t.two || U64::to_int(List::len(ms)) >= 2,
                 odd: t.odd || List::fold(ms, false, |acc, m| acc || (app_name(m) == "priority" && mark_digits(m) == Option::None)),
                 steps: match body {
@@ -200,6 +205,7 @@ fn symbol_traits(t: Traits, name: Str, attrs: List<KoreApp>) -> Traits {
         } else {
             t.unvalued
         },
+        lone_functional: t.lone_functional || (has_attr(attrs, "functional") && List::fold(["constructor", "function", "sortInjection", "hook"], true, |acc, m| acc && !has_attr(attrs, m))),
         bare_total: if has_attr(attrs, "total") && !has_attr(attrs, "functional") {
             List::push(t.bare_total, name)
         } else {
@@ -247,6 +253,8 @@ fn tried(t: Traits, base: KoreEnd, key: Str) -> List<Str> {
         if has_end(base) {
             ["stated-laws-only"]
         } else if dead {
+            ["no-confusion", "stated-laws-only"]
+        } else if t.carriers {
             ["no-confusion", "stated-laws-only"]
         } else {
             ["no-confusion"]
@@ -580,8 +588,20 @@ fn count_points(a: Ask, seen: Seen) -> Seen {
     }
 }
 
+fn joint_block(a: Ask, t: Traits, seen: Seen) -> Seen {
+    let bare = KoreReading::Reading("functional-attribute-meaning", "stated-laws-only");
+    let passes = KoreReading::Reading(BLOCKS, "undefined-rhs-does-not-block");
+    if !t.lone_functional || a.base != KoreEnd::Finals([]) || seen.parts != [] || seen.open != [] || is_given(a.rs, "functional-attribute-meaning") || is_given(a.rs, "constructor-term-value-count") || is_given(a.rs, BLOCKS) {
+        seen
+    } else if parts_end(a, [bare, passes]) && !parts_end(a, [passes]) {
+        new Seen { ..seen, parts: [T03, T397, T400] }
+    } else {
+        seen
+    }
+}
+
 fn sweep(a: Ask, t: Traits, points: List<Point>) -> Seen {
-    count_points(a, sweep_each(a, t, points))
+    joint_block(a, t, count_points(a, sweep_each(a, t, points)))
 }
 
 fn sweep_each(a: Ask, t: Traits, points: List<Point>) -> Seen {
@@ -626,9 +646,18 @@ fn unparted(a: Ask) -> Bool {
     })
 }
 
+fn unclean_family(a: Ask, e: KoreEnd) -> Bool {
+    let key = "overload-uncovered-arguments";
+    has(refuting(e), "kk:t407-overload-uncovered") && !is_given(a.rs, key) && List::fold(others(key), false, |acc, v| acc || end_at(a.nmods, a.root, KoreMode::Default, List::concat(a.rs, [KoreReading::Reading(key, v)]), a.start) == KoreEnd::Unsupported("overload-unclean"))
+}
+
 fn conclude(old: KoreEnd, base: KoreEnd, points: List<Point>, seen: Seen) -> KoreEnd {
     match old {
-        KoreEnd::Undetermined(_) => old,
+        KoreEnd::Undetermined(_) => if has(seen.parts, "kk:t815-dv-outside-domain") {
+            KoreEnd::Open(["kk:t815-dv-outside-domain"])
+        } else {
+            old
+        },
         KoreEnd::Open(ids) => {
             match cite(List::filter(seen.parts, |id| id != T396 || List::fold(refuting(base), false, |acc, x| acc || x == T396)), List::filter(ids, |id| !idle(points, seen, id))) {
                 [] => base,
@@ -638,6 +667,11 @@ fn conclude(old: KoreEnd, base: KoreEnd, points: List<Point>, seen: Seen) -> Kor
         _ => if seen.parts == [] {
             match base {
                 KoreEnd::Undetermined(_) => base,
+                KoreEnd::NoModel(["kk:t207-hook-result-sort"]) => if has_end(old) {
+                    KoreEnd::Open(["kk:t207-hook-result-sort"])
+                } else {
+                    old
+                },
                 _ => old,
             }
         } else {
@@ -1102,6 +1136,8 @@ fn probed_ends(nmods: List<KoreModule>, root: Str, rs: List<KoreReading>, start:
                             (base, base)
                         } else if e == KoreEnd::Open(["kk:t425-eq-owise-beside-another-priority"]) && unparted(a) {
                             (base, KoreEnd::Unsupported("eq-ends-undecided"))
+                        } else if no_model(e) && unclean_family(a, e) {
+                            (base, KoreEnd::Unsupported("overload-unclean"))
                         } else {
                             (base, e)
                         }

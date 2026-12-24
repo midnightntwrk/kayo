@@ -186,7 +186,7 @@ fn codec_text(name: Str, bs: List<Int>) -> Option<List<Int>> {
 
 fn codec_read(name: Str, bs: List<Int>) -> Answer {
     if !listed_codec(name) {
-        Answer::Past
+        Answer::NoValue
     } else if size(bs) % codec_width(name) != 0 {
         Answer::NoValue
     } else {
@@ -198,7 +198,9 @@ fn codec_read(name: Str, bs: List<Int>) -> Answer {
 }
 
 fn codec_write(name: Str, cs: List<Int>) -> Answer {
-    if listed_codec(name) && List::fold(cs, true, |acc, c| acc && scalar_value(c)) {
+    if !listed_codec(name) {
+        Answer::NoValue
+    } else if List::fold(cs, true, |acc, c| acc && scalar_value(c)) {
         Answer::Val(HVal::Y(List::fold(cs, [], |acc, c| List::concat(acc, code_bytes(name, c)))))
     } else {
         Answer::Past
@@ -285,7 +287,7 @@ fn hook_on(th: Theory, p: KorePattern) -> Str {
     }
 }
 
-fn buffer_text(th: Theory, p: KorePattern) -> Option<List<Int>> {
+pub fn buffer_text(th: Theory, p: KorePattern) -> Option<List<Int>> {
     match (hook_on(th, p), p) {
         ("BUFFER.empty", _) => Option::Some([]),
         ("BUFFER.concat", KorePattern::App(KoreApp::App(_, _, [b, t]))) => if hook_on(th, b) == "BUFFER.empty" {

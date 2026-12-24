@@ -782,6 +782,62 @@ fn hk_small_text_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -
     }
 }
 
+fn hk_bytes_of(th: Theory, s: KoreSort, raw: Str) -> List<KorePattern> {
+    match s {
+        KoreSort::App(n, []) => if Map::get(th.sort_hooks, n) == Option::Some("BYTES.Bytes") {
+            [KorePattern::Dv(s, raw)]
+        } else {
+            []
+        },
+        _ => [],
+    }
+}
+
+fn hk_settled_gap(th: Theory, key: Str, args: List<KoreSort>) -> List<KorePattern> {
+    match args {
+        [n] => if key == "STRING.chr" {
+            [hk_int_dv(n, 0 - 1)]
+        } else {
+            []
+        },
+        [t, b] => if key == "BYTES.decodeBytes" {
+            List::concat([KorePattern::Dv(t, "\"Latin-1\"")], hk_bytes_of(th, b, "\"\""))
+        } else {
+            []
+        },
+        [b, n, c] => if key == "BYTES.replaceAt" {
+            List::concat(hk_bytes_of(th, b, "\"a\""), List::concat([hk_int_dv(n, 1)], hk_bytes_of(th, c, "\"a\"")))
+        } else {
+            []
+        },
+        _ => [],
+    }
+}
+
+fn hk_gap_ids(th: Theory, mk: HkMarks) -> List<Str> {
+    List::fold(th.sentences, [], |acc, s| match s {
+        KoreSentence::Axiom(_, p, attrs) => match hk_one_value_of(p, attrs) {
+            Option::Some(f) => match (hook_of(th, f), Map::get(th.syms, f)) {
+                (Option::Some(key), Option::Some(SymInfo::Sym([], sorts, _))) => {
+                    let args = hk_settled_gap(th, key, sorts);
+                    if args != [] && List::len(args) == List::len(sorts) && hk_hval(th, KorePattern::App(KoreApp::App(f, [], args))) == HkHv::NoVal {
+                        hk_union_ids(acc, if Set::contains(mk.total_fn, f) {
+                            [HK_T465, HK_T836]
+                        } else {
+                            [HK_T836]
+                        })
+                    } else {
+                        acc
+                    }
+                },
+                _ => acc,
+            },
+            Option::None => acc,
+        },
+        _ => acc,
+    })
+}
+
 fn hk_value_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
     let mk = hk_marks_of(th, ss);
     let (a0, spare) = hk_hook_eq_ids(th, mk, HK_TEXT_BUDGET);
@@ -795,7 +851,7 @@ fn hk_value_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Opt
     } else {
         a
     };
-    match hk_union_ids(ids, hk_bool_odd_cycle(th, ss)) {
+    match hk_union_ids(hk_union_ids(ids, hk_gap_ids(th, mk)), hk_bool_odd_cycle(th, ss)) {
         [] => Option::None,
         all => Option::Some(KoreEnd::NoModel(all)),
     }

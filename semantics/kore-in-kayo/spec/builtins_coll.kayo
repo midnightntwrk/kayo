@@ -154,7 +154,7 @@ fn settle_partial(th: Theory, key: Str, app: KorePattern, args: List<KorePattern
             CollOut::Val(app)
         } else {
             let atoms = List::fold(args, [], |acc, a| List::concat(acc, doubtful_atoms(th, a)));
-            if List::fold(atoms, true, |acc, x| acc && occurs_in(x, v)) {
+            if List::fold(atoms, true, |acc, x| acc && (occurs_in(x, v) || loose_atoms(th, x) == [x])) {
                 out
             } else {
                 CollOut::Val(app)
@@ -1050,7 +1050,7 @@ fn partial_concat(th: Theory, c: Coll, app: KorePattern, args: List<KorePattern>
 
 fn other_domain(th: Theory, key: Str, r: KoreSort) -> Bool {
     match dv_domain(th, r) {
-        Option::Some(d) => !Str::starts_with(d, "LIST.") && !Str::starts_with(d, "SET.") && !Str::starts_with(d, "MAP.") && Str::ends_with(key, ".unit") && reading(th, "hook-at-declared-sort") == Option::None,
+        Option::Some(d) => !Str::starts_with(d, "LIST.") && !Str::starts_with(d, "SET.") && !Str::starts_with(d, "MAP.") && Str::ends_with(key, ".unit") && reading(th, "hook-at-declared-sort") != Option::Some("rest"),
         Option::None => false,
     }
 }
@@ -1101,7 +1101,7 @@ partial fn coll_ops(th: Theory, key: Str, app: KorePattern, sorts: List<KoreSort
             (Option::None, _) => unwritten_make(th, sorts, r, app, args),
             _ => CollOut::Stuck,
         }
-    } else if th.make_on && on_made(th, key, r, args) != Option::None {
+    } else if (th.make_on || key == "LIST.size") && on_made(th, key, r, args) != Option::None {
         match on_made(th, key, r, args) {
             Option::Some(o) => o,
             Option::None => CollOut::Stuck,

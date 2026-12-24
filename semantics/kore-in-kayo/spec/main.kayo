@@ -5,6 +5,7 @@ import faults::{FAULT_CONTROL, FAULT_NONE, FAULT_NON_ASCII, T492, T807};
 import validate::{Admitted, P1Outcome, admit_request, check_doc};
 import normalize::{norm_pat};
 import endform::{end_list};
+import signature::{bare, has_attr};
 import rulings::{priority_off_form};
 import probe::{end_at, probed};
 import priority::{default_priority, least_candidate, parse_signed};
@@ -52,7 +53,25 @@ fn p1_result(o: P1Outcome) -> Result<Str, Str> {
     }
 }
 
-pub fn run_request(nmods: List<KoreModule>, root: Str, mode: KoreMode, rs: List<KoreReading>, start: KorePattern) -> KoreEnd {
+fn unhooked_constructor(s: KoreSentence) -> KoreSentence {
+    match s {
+        KoreSentence::HookedSymbolDecl(h, args, r, attrs) => if !has_attr(attrs, "hook") && bare(attrs, "constructor") && !has_attr(attrs, "function") {
+            KoreSentence::SymbolDecl(h, args, r, attrs)
+        } else {
+            s
+        },
+        _ => s,
+    }
+}
+
+fn unhooked_constructors(m: KoreModule) -> KoreModule {
+    match m {
+        KoreModule::Module(n, ss, attrs) => KoreModule::Module(n, List::map(ss, |s| unhooked_constructor(s)), attrs),
+    }
+}
+
+pub fn run_request(given: List<KoreModule>, root: Str, mode: KoreMode, rs: List<KoreReading>, start: KorePattern) -> KoreEnd {
+    let nmods = List::map(given, |m| unhooked_constructors(m));
     let e = end_at(nmods, root, mode, rs, start);
     if is_default_mode(mode) {
         e
