@@ -2,6 +2,8 @@
 //! Reference Core-IR evaluator (`core_eval`) for differential oracle verification against the
 //! self-hosted `kayo-lang` specification (`semantics/kayo-lang/spec/kayo.toml`).
 
+pub mod checkpoint;
+pub mod crash_dst;
 mod expr;
 mod grammar;
 mod grammar_codec;
@@ -14,6 +16,15 @@ mod stdlib;
 mod type_gen;
 mod wasm_hooks;
 
+pub use checkpoint::{
+    MachineCheckpoint, MachineSession, RunSuffix, SessionStep, capture_checkpoint,
+    restore_checkpoint, step_from_checkpoint,
+};
+pub use crash_dst::{
+    CrashDstError, CrashFailure, CrashImage, CrashReport, DiskOp, MissingSync, RecoveryTarget,
+    core_eval_check, crash_schedule, diagnose_missing_sync, disk_ops_from_trace,
+    pathfinder_crash_images, run_crash_images, validate_log,
+};
 pub use grammar_codec::{GrammarCodecReport, grammar_codec_laws};
 pub use machine::{
     INIT_RULE_NAME, MachineTraceRecorder, StepTraceEntry, TraceAction, TraceEnd,
