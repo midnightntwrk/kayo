@@ -11,7 +11,8 @@ use super::{
     CallDepthGuard, Env, EvalFlow, StepFlow, Val, World, eval_hook_binds, with_hooks, with_mode,
 };
 use crate::lang::core_ir::{
-    BinOp, Expr, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause, TypeExpr, UnOp, VarId,
+    BinOp, BitField, Expr, FieldPat, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause,
+    StatePat, TypeExpr, UnOp, VarId,
 };
 
 use crate::lang::grammar_lr::lex_grammar_source;
@@ -92,8 +93,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         }
         Expr::Var(x, _) => {
             w.last_node_id.set(env.get_node_id(x.id));
-            env.get(x.id)
-                .cloned()
+            env.read(x.id)
                 .map_or_else(|| EvalFlow::Refused("unbound-var".to_owned()), EvalFlow::Ok)
         }
         Expr::Some(e, _) => {
@@ -877,6 +877,50 @@ pub(super) fn eval_list_cons(head: &Expr, tail: &Expr, w: &World<'_>, env: &mut 
     }
 }
 
+/// The value and CST node of a `Field` chain rooted at a local variable, borrowed from `env`.
+///
+/// `None` when `expr` has another shape or a projection fails;
+/// the caller then evaluates `expr` normally, which reports the refusal.
+fn borrow_chain<'e>(expr: &Expr, w: &World<'_>, env: &'e Env) -> Option<(&'e Val, Option<u64>)> {
+    match expr {
+        Expr::Var(x, _) => Some((env.get(x.id)?, env.get_node_id(x.id))),
+        Expr::Field { base, field, .. } => {
+            let (v, nid) = borrow_chain(base, w, env)?;
+            borrow_field(v, nid, field, w)
+        }
+        _ => None,
+    }
+}
+
+/// Borrowing counterpart of the projections in [`eval_field`] that need no new value.
+fn borrow_field<'e>(
+    base: &'e Val,
+    base_nid: Option<u64>,
+    field: &str,
+    w: &World<'_>,
+) -> Option<(&'e Val, Option<u64>)> {
+    match (base, field) {
+        (Val::Tuple(a, _), "0") => Some((&**a, w.child_node_id(base_nid, 0))),
+        (Val::Tuple(_, b), "1") => Some((&**b, w.child_node_id(base_nid, 1))),
+        (Val::Struct(name, m), _) => {
+            let nid = if name == "Cst" && field == "ast" {
+                base_nid
+            } else {
+                w.field_node_id(base_nid, field)
+            };
+            Some((m.get(field)?, nid))
+        }
+        (Val::CtorStruct(_, _, m), _) => Some((m.get(field)?, w.field_node_id(base_nid, field))),
+        (Val::Step { state, .. }, "state") => Some((&**state, None)),
+        (Val::Step { event, .. }, "event") => Some((&**event, None)),
+        (Val::List(vs), "last") => {
+            Some((vs.last()?, w.child_node_id(base_nid, vs.len() - 1)))
+        }
+        (Val::List(vs), "first") => Some((vs.first()?, w.child_node_id(base_nid, 0))),
+        _ => None,
+    }
+}
+
 pub(super) fn eval_field(base: &Expr, field: &str, w: &World<'_>, env: &mut Env) -> EvalFlow {
     if field == "last"
         && let Expr::MachineRun {
@@ -888,6 +932,12 @@ pub(super) fn eval_field(base: &Expr, field: &str, w: &World<'_>, env: &mut Env)
         } = base
     {
         return eval_machine_run_last(machine, fields, handle_arms, hook_binds, w, env);
+    }
+    if let Some((base_v, base_nid)) = borrow_chain(base, w, env)
+        && let Some((v, nid)) = borrow_field(base_v, base_nid, field, w)
+    {
+        w.last_node_id.set(nid);
+        return EvalFlow::Ok(v.clone());
     }
     w.last_node_id.set(None);
     let base_res = eval_expr(base, w, env);
@@ -1528,6 +1578,274 @@ fn deepest_arg_origin(w: &World<'_>, arg_nids: &[Option<u64>]) -> Option<u64> {
     best.map(|(id, _, _)| id)
 }
 
+/// Syntactic read counts of the enclosing frame's locals in a list of argument expressions.
+///
+/// Reads of a binding made inside the arguments are not reads of the frame's binding with that ID.
+/// A read that may run more than once, or that a machine or temporal scope may observe,
+/// counts as [`Self::REPEATED`], which rules out a move.
+#[derive(Default)]
+struct LocalUses {
+    reads: BTreeMap<u32, u32>,
+    bound: Vec<u32>,
+    repeated: bool,
+}
+
+impl LocalUses {
+    const REPEATED: u32 = 2;
+
+    /// The frame locals that evaluating `args` in order reads at most once.
+    fn single_use_ids(args: &[Expr]) -> impl Iterator<Item = u32> {
+        let mut uses = Self::default();
+        for a in args {
+            uses.expr(a);
+        }
+        uses.reads.into_iter().filter_map(|(id, n)| (n == 1).then_some(id))
+    }
+
+    fn read(&mut self, v: &VarId) {
+        if !self.bound.contains(&v.id) {
+            let n = self.reads.entry(v.id).or_default();
+            *n = n.saturating_add(if self.repeated { Self::REPEATED } else { 1 });
+        }
+    }
+
+    fn bind(&mut self, v: &VarId) {
+        self.bound.push(v.id);
+    }
+
+    fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
+        let depth = self.bound.len();
+        f(self);
+        self.bound.truncate(depth);
+    }
+
+    fn repeated(&mut self, f: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.repeated, true);
+        f(self);
+        self.repeated = outer;
+    }
+
+    fn hook_binds(&mut self, binds: &[crate::lang::core_ir::HookBind]) {
+        for b in binds {
+            for a in &b.args {
+                self.expr(a);
+            }
+            self.expr(&b.result);
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "exhaustive binder-aware expression scan")]
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Var(v, _) => self.read(v),
+            Expr::Let {
+                pat, value, body, ..
+            } => {
+                self.expr(value);
+                self.scoped(|s| {
+                    s.pat(pat);
+                    s.expr(body);
+                });
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for (p, body) in arms {
+                    self.scoped(|s| {
+                        s.pat(p);
+                        s.expr(body);
+                    });
+                }
+            }
+            Expr::IsPat { expr, pat, .. } => {
+                self.expr(expr);
+                self.scoped(|s| s.pat(pat));
+            }
+            Expr::Quantifier {
+                var, list_id, pred, ..
+            } => self.repeated(|s| {
+                s.read(list_id);
+                s.scoped(|s| {
+                    s.bind(var);
+                    s.expr(pred);
+                });
+            }),
+            Expr::ListFold {
+                list,
+                init,
+                acc_var,
+                elem_var,
+                body,
+                ..
+            } => self.repeated(|s| {
+                s.expr(list);
+                s.expr(init);
+                s.scoped(|s| {
+                    s.bind(acc_var);
+                    s.bind(elem_var);
+                    s.expr(body);
+                });
+            }),
+            Expr::TemporalMatch {
+                trace,
+                s1,
+                mid,
+                s2,
+                clauses,
+                then_br,
+                else_br,
+                ..
+            } => self.repeated(|s| {
+                s.expr(trace);
+                s.scoped(|s| {
+                    s.bind(s1);
+                    s.bind(mid);
+                    s.bind(s2);
+                    for c in clauses {
+                        s.clause(c);
+                    }
+                    s.expr(then_br);
+                });
+                s.expr(else_br);
+            }),
+            Expr::MachineInit {
+                fields, hook_binds, ..
+            } => self.repeated(|s| {
+                for (_, x) in fields {
+                    s.expr(x);
+                }
+                s.hook_binds(hook_binds);
+            }),
+            Expr::MachineRun {
+                fields,
+                handle_arms,
+                hook_binds,
+                ..
+            } => self.repeated(|s| {
+                for (_, x) in fields {
+                    s.expr(x);
+                }
+                for arm in handle_arms {
+                    for v in &arm.captures {
+                        s.read(v);
+                    }
+                    s.scoped(|s| {
+                        match &arm.state_pat {
+                            StatePat::Unit(_) => {}
+                            StatePat::Tuple(_, ps) => ps.iter().for_each(|p| s.pat(p)),
+                            StatePat::Struct(_, fs) => s.field_pats(fs),
+                        }
+                        s.expr(&arm.arg);
+                    });
+                }
+                s.hook_binds(hook_binds);
+            }),
+            Expr::Unconstrained(_)
+            | Expr::Unit(_)
+            | Expr::Int(..)
+            | Expr::BigInt(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::Str(..)
+            | Expr::Const(..)
+            | Expr::None(_)
+            | Expr::Coerce { .. }
+            | Expr::Tuple(..)
+            | Expr::Some(..)
+            | Expr::Ok(..)
+            | Expr::Err(..)
+            | Expr::QualCall { .. }
+            | Expr::CtorStruct { .. }
+            | Expr::StructLit { .. }
+            | Expr::List(..)
+            | Expr::ListCons { .. }
+            | Expr::Call { .. }
+            | Expr::MethodCall { .. }
+            | Expr::Field { .. }
+            | Expr::Try(..)
+            | Expr::Assert { .. }
+            | Expr::If { .. }
+            | Expr::Unary { .. }
+            | Expr::Binary { .. } => {
+                crate::lang::core_ir::for_each_child(e, &mut |child| self.expr(child));
+            }
+        }
+    }
+
+    fn clause(&mut self, c: &QueryClause) {
+        match c {
+            QueryClause::Requires(e) => self.expr(e),
+            QueryClause::RequiresForall { var, list_id, pred } => {
+                self.read(list_id);
+                self.scoped(|s| {
+                    s.bind(var);
+                    s.expr(pred);
+                });
+            }
+            QueryClause::Let(p, e) => {
+                self.expr(e);
+                self.pat(p);
+            }
+        }
+    }
+
+    /// An `x @ p` or bit-field occurrence of a name already in scope compares against it,
+    /// so it counts as a read before it binds.
+    fn pat(&mut self, p: &Pat) {
+        match p {
+            Pat::EqVar(v) => self.read(v),
+            Pat::Bind(v) => self.bind(v),
+            Pat::At(v, inner) => {
+                self.read(v);
+                self.bind(v);
+                self.pat(inner);
+            }
+            Pat::Bits(fields) => {
+                for f in fields {
+                    if let BitField::Var { name, .. } = f {
+                        self.read(name);
+                        self.bind(name);
+                    }
+                }
+            }
+            Pat::Or(a, b) => {
+                let depth = self.bound.len();
+                self.pat(a);
+                let left = self.bound.split_off(depth);
+                self.pat(b);
+                self.bound.extend(left);
+            }
+            Pat::Tuple(a, b) | Pat::ListCons { head: a, tail: b } => {
+                self.pat(a);
+                self.pat(b);
+            }
+            Pat::Some(q) | Pat::Ok(q) | Pat::Err(q) | Pat::ListSingle(q) => self.pat(q),
+            Pat::Ctor { args, .. } => args.iter().for_each(|q| self.pat(q)),
+            Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => self.field_pats(fields),
+            Pat::Wild
+            | Pat::Int(_)
+            | Pat::BigZ(_)
+            | Pat::U256(_)
+            | Pat::Float(..)
+            | Pat::Bool(_)
+            | Pat::Str(_)
+            | Pat::None
+            | Pat::ListEmpty => {}
+        }
+    }
+
+    fn field_pats(&mut self, fields: &[FieldPat]) {
+        for f in fields {
+            match f {
+                FieldPat::Named(_, p) => self.pat(p),
+                FieldPat::Shorthand(v) => self.bind(v),
+                FieldPat::Rest => {}
+            }
+        }
+    }
+}
+
 enum TailStep {
     Done(EvalFlow),
     SelfTailCall(Vec<Val>, Vec<Option<u64>>),
@@ -1544,6 +1862,9 @@ fn eval_tail_body(mut expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env
                 args,
                 ..
             } if name == self_name => {
+                for id in LocalUses::single_use_ids(args) {
+                    env.allow_move(id);
+                }
                 let mut vals = Vec::with_capacity(args.len());
                 let mut nids = Vec::with_capacity(args.len());
                 for a in args {
@@ -2114,6 +2435,312 @@ mod tests {
             got,
             [refused("proof-only-relation-in-exec"), refused("proof-only-relation-in-exec")]
         );
+    }
+
+    mod tail_moves {
+        use super::super::super::{Env, function_world};
+        use super::super::{LocalUses, TailStep, eval_tail_body};
+        use super::{EvalOutcome, outcomes};
+        use crate::lang::core_ir::{
+            BuiltinOp, CalleeTarget, CoreProgram, CoreTy, Expr, HandleArm, HookBind, IntWidth, Pat,
+            QualTarget, QueryClause, StatePat, VarId,
+        };
+        use crate::lang::val::{FixedIntTag, ListVal, Val};
+        use std::collections::BTreeMap;
+
+        fn var(id: u32) -> VarId {
+            VarId {
+                id,
+                name_hint: format!("v{id}"),
+            }
+        }
+
+        fn read(id: u32) -> Expr {
+            Expr::Var(var(id), CoreTy::Unit)
+        }
+
+        fn unit() -> Box<Expr> {
+            Box::new(Expr::Unit(CoreTy::Unit))
+        }
+
+        fn single(args: &[Expr]) -> Vec<u32> {
+            LocalUses::single_use_ids(args).collect()
+        }
+
+        fn u8s(ns: impl IntoIterator<Item = i128>) -> Val {
+            Val::List(ns.into_iter().map(|n| Val::Int(IntWidth::U8, n)).collect())
+        }
+
+        fn core(src: &str) -> CoreProgram {
+            crate::lang::elaborate_spec(src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+        }
+
+        fn tail_args(program: &CoreProgram, body: &Expr, env: &mut Env) -> Vec<Val> {
+            let world = function_world(program, &BTreeMap::new());
+            match eval_tail_body(body, "go", &world, env) {
+                TailStep::SelfTailCall(vals, _) => vals,
+                TailStep::Done(_) => panic!("expected a self tail call"),
+            }
+        }
+
+        #[test]
+        fn pushed_accumulator_stays_unique_and_is_not_copied() {
+            let program = core(
+                "partial fn go(n: U64, acc: List<U8>) -> List<U8> { go(n + 1, List::push(acc, 7)) }",
+            );
+            let f = &program.fns[0];
+            let mut args = vec![Val::Int(IntWidth::U64, 0), Val::List(ListVal::new())];
+            let mut buffers = 0;
+            for i in 0..5_000_usize {
+                let mut env = Env::new();
+                let mut before = None;
+                for (p, v) in f.params.iter().zip(args) {
+                    if let Val::List(xs) = &v {
+                        before = Some(xs.as_ptr());
+                    }
+                    env.insert(p.id, v);
+                }
+                args = tail_args(&program, &f.body, &mut env);
+                let Val::List(xs) = &args[1] else {
+                    panic!("expected a list");
+                };
+                assert!(xs.is_unique());
+                assert_eq!(xs.fixed_tag(), Some(FixedIntTag::U8));
+                assert_eq!(xs.len(), i + 1);
+                buffers += usize::from(before != Some(xs.as_ptr()));
+            }
+            assert!(buffers <= 16, "{buffers} buffers for 5000 pushes");
+        }
+
+        #[test]
+        fn long_push_loop_returns_every_element() {
+            let got = outcomes(
+                "partial fn go(n: U64, acc: List<U8>) -> List<U8> {
+                     if n == 20000 { acc } else { go(n + 1, List::push(acc, U64::to_u8(n % 256))) }
+                 }
+                 test t { go(0, []) }",
+            );
+            assert_eq!(got, [EvalOutcome::Finished(u8s((0..20_000).map(|n| n % 256)))]);
+        }
+
+        #[test]
+        fn accumulator_read_again_in_the_arguments_keeps_its_value() {
+            let sum = "List::fold(acc, 0, |s, x| s + x)";
+            for (extra, want) in [
+                (sum, 6),
+                ("if (forall x in acc. x < 9) { 1 } else { 0 }", 1),
+                ("if (exists x in acc. x == 3) { 1 } else { 0 }", 1),
+                ("U64::to_u8(List::len(acc))", 3),
+                ("List::fold([1, 1], 0, |s, _| s + List::fold(acc, 0, |t, x| t + x))", 12),
+            ] {
+                for (args, last, r) in [
+                    (format!("List::push(acc, 4), {extra}"), 4, want),
+                    (format!("List::push(acc, {extra}), 0"), want, 0),
+                ] {
+                    let got = outcomes(&format!(
+                        "partial fn go(stop: Bool, acc: List<U8>, r: U8) -> (List<U8>, U8) {{
+                             if stop {{ (acc, r) }} else {{ go(true, {args}) }}
+                         }}
+                         test t {{ go(false, [1, 2, 3], 0) }}"
+                    ));
+                    assert_eq!(
+                        got,
+                        [EvalOutcome::Finished(Val::Tuple(
+                            Box::new(u8s([1, 2, 3, last])),
+                            Box::new(Val::Int(IntWidth::U8, r)),
+                        ))],
+                        "{args}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn repeated_scopes_disqualify_even_one_read() {
+            let list = |b: Expr| Box::new(b);
+            let quantifier = |list_id: u32, pred: Expr| Expr::Quantifier {
+                universal: true,
+                var: var(9),
+                list_id: var(list_id),
+                pred: Box::new(pred),
+                result_ty: CoreTy::Bool,
+            };
+            let fold = |xs: Expr, init: Expr, body: Expr| Expr::ListFold {
+                list: list(xs),
+                init: list(init),
+                acc_var: var(8),
+                elem_var: var(9),
+                body: list(body),
+                result_ty: CoreTy::Unit,
+            };
+            let temporal = |trace: Expr, clause: QueryClause, then_br: Expr, else_br: Expr| {
+                Expr::TemporalMatch {
+                    trace: Box::new(trace),
+                    s1: var(6),
+                    mid: var(7),
+                    s2: var(8),
+                    clauses: vec![clause],
+                    then_br: Box::new(then_br),
+                    else_br: Box::new(else_br),
+                    result_ty: CoreTy::Unit,
+                }
+            };
+            let ok = || QueryClause::Requires(*unit());
+            let hook = |e: Expr| HookBind {
+                hook: "H".into(),
+                op: "o".into(),
+                args: vec![*unit()],
+                result: e,
+            };
+            let init = |e: Expr, h: Expr| Expr::MachineInit {
+                machine: "M".into(),
+                fields: vec![("f".into(), e)],
+                hook_binds: vec![hook(h)],
+                result_ty: CoreTy::Unit,
+            };
+            let run = |e: Expr, arg: Expr| Expr::MachineRun {
+                machine: "M".into(),
+                fields: vec![("f".into(), e)],
+                handle_arms: vec![HandleArm {
+                    state_pat: StatePat::Tuple("S".into(), vec![Pat::Bind(var(9))]),
+                    rule_name: "r".into(),
+                    arg,
+                    captures: Vec::new(),
+                }],
+                hook_binds: Vec::new(),
+                result_ty: CoreTy::Unit,
+            };
+            for e in [
+                quantifier(1, *unit()),
+                quantifier(5, read(1)),
+                fold(read(1), *unit(), *unit()),
+                fold(*unit(), read(1), *unit()),
+                fold(*unit(), *unit(), read(1)),
+                temporal(read(1), ok(), *unit(), *unit()),
+                temporal(*unit(), ok(), read(1), *unit()),
+                temporal(*unit(), ok(), *unit(), read(1)),
+                temporal(*unit(), QueryClause::Requires(read(1)), *unit(), *unit()),
+                temporal(
+                    *unit(),
+                    QueryClause::RequiresForall {
+                        var: var(9),
+                        list_id: var(1),
+                        pred: *unit(),
+                    },
+                    *unit(),
+                    *unit(),
+                ),
+                temporal(*unit(), QueryClause::Let(Pat::EqVar(var(1)), *unit()), *unit(), *unit()),
+                init(read(1), *unit()),
+                init(*unit(), read(1)),
+                run(read(1), *unit()),
+                run(*unit(), read(1)),
+            ] {
+                assert!(!single(std::slice::from_ref(&e)).contains(&1), "{e:?}");
+                assert_eq!(single(&[read(2), e.clone(), read(1)]), [2], "{e:?}");
+            }
+            assert_eq!(single(&[fold(*unit(), *unit(), read(9)), read(9)]), [9]);
+            assert_eq!(single(&[run(*unit(), read(9)), read(9)]), [9]);
+        }
+
+        #[test]
+        fn pattern_equality_is_a_read_and_inner_binders_are_not() {
+            let is = |pat: Pat| Expr::IsPat {
+                expr: unit(),
+                pat,
+                result_ty: CoreTy::Bool,
+            };
+            assert_eq!(single(&[read(1)]), [1]);
+            assert!(single(&[read(1), read(1)]).is_empty());
+            for pat in [
+                Pat::EqVar(var(1)),
+                Pat::At(var(1), Box::new(Pat::Wild)),
+                Pat::Some(Box::new(Pat::Or(Box::new(Pat::Bind(var(1))), Box::new(Pat::EqVar(var(1)))))),
+            ] {
+                assert!(single(&[read(1), is(pat)]).is_empty());
+            }
+            let shadow = |body: Expr| Expr::Let {
+                pat: Pat::Bind(var(1)),
+                ty: None,
+                value: unit(),
+                body: Box::new(body),
+                result_ty: CoreTy::Unit,
+            };
+            let twice = Expr::Tuple(Box::new(read(1)), Box::new(read(1)), CoreTy::Unit);
+            assert_eq!(single(&[shadow(twice), read(1)]), [1]);
+        }
+
+        #[test]
+        fn shadowed_slot_is_not_moved_in_place_of_the_outer_one() {
+            let program = core("partial fn go(a: (U8, U8), b: List<U8>) -> U8 { go(a, b) }");
+            let inner = Expr::Let {
+                pat: Pat::Bind(var(1)),
+                ty: None,
+                value: Box::new(Expr::Bool(true, CoreTy::Bool)),
+                body: Box::new(Expr::Tuple(
+                    Box::new(read(1)),
+                    Box::new(read(1)),
+                    CoreTy::Unit,
+                )),
+                result_ty: CoreTy::Unit,
+            };
+            let push = Expr::QualCall {
+                ns: "List".into(),
+                owner: None,
+                op: "push".into(),
+                builtin: Some(BuiltinOp::ListPush),
+                target: QualTarget::Builtin(BuiltinOp::ListPush),
+                args: Some(vec![read(1), Expr::Bool(false, CoreTy::Bool)]),
+                result_ty: CoreTy::Unit,
+            };
+            let call = Expr::Call {
+                builtin: None,
+                target: CalleeTarget::Fn("go".into()),
+                callee: "go".into(),
+                args: vec![inner, push],
+                result_ty: CoreTy::Unit,
+            };
+            let mut env = Env::new();
+            env.insert(1, u8s([5]));
+            let got = tail_args(&program, &call, &mut env);
+            let yes = || Box::new(Val::Bool(true));
+            assert_eq!(got[0], Val::Tuple(yes(), yes()));
+            assert_eq!(
+                got[1],
+                Val::List(vec![Val::Int(IntWidth::U8, 5), Val::Bool(false)].into())
+            );
+            assert_eq!(env.get(1), Some(&Val::Unit));
+        }
+
+        #[test]
+        fn field_chains_leave_their_root_intact() {
+            let got = outcomes(
+                "struct In { b: List<U8>, t: (U8, U8) }
+                 struct Out { a: In, c: U8 }
+                 partial fn go(stop: Bool, s: Out, xs: List<U8>) -> (Out, List<U8>) {
+                     if stop { (s, xs) } else { go(true, s, List::push(s.a.b, s.a.t.1)) }
+                 }
+                 fn one(s: Out) -> U8 { s.a.t.0 }
+                 fn ends(s: Out) -> (U8, U8) { (s.a.b.first, s.a.b.last) }
+                 fn mk() -> Out { new Out { a: new In { b: [1, 2], t: (3, 4) }, c: 5 } }
+                 test same { go(false, mk(), []).0 == mk() }
+                 test leaf { go(false, mk(), []).1 }
+                 test tuple { one(mk()) }
+                 test ends { ends(mk()) }
+                 test empty { ends(new Out { a: new In { b: [], t: (3, 4) }, c: 5 }) }",
+            );
+            let int = |n| Val::Int(IntWidth::U8, n);
+            assert_eq!(
+                got,
+                [
+                    EvalOutcome::Finished(Val::Bool(true)),
+                    EvalOutcome::Finished(u8s([1, 2, 4])),
+                    EvalOutcome::Finished(int(3)),
+                    EvalOutcome::Finished(Val::Tuple(Box::new(int(1)), Box::new(int(2)))),
+                    super::refused("missing-field"),
+                ]
+            );
+        }
     }
 
     fn u64_pair(a: u64, b: u64) -> EvalOutcome {

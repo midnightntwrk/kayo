@@ -442,6 +442,53 @@ pub fn ordered_set_elements<'a>(
     elems
 }
 
+/// Fixed-width element class of a list whose every element is a masked `Val::Int` of that width.
+///
+/// `Int` and `U256` are absent because coercion to them changes the `Val` constructor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedIntTag {
+    /// `U8`
+    U8,
+    /// `U16`
+    U16,
+    /// `U32`
+    U32,
+    /// `U64`
+    U64,
+    /// `I64`
+    I64,
+}
+
+impl FixedIntTag {
+    /// The tag of integer width `w`; `None` for `Int` and `U256`.
+    #[must_use]
+    pub const fn from_width(w: IntWidth) -> Option<Self> {
+        match w {
+            IntWidth::U8 => Some(Self::U8),
+            IntWidth::U16 => Some(Self::U16),
+            IntWidth::U32 => Some(Self::U32),
+            IntWidth::U64 => Some(Self::U64),
+            IntWidth::I64 => Some(Self::I64),
+            IntWidth::U256 | IntWidth::Int => None,
+        }
+    }
+
+    /// The tag of element type `ty`; `None` unless `ty` is a fixed-width integer type.
+    #[must_use]
+    pub const fn from_type(ty: &TypeExpr) -> Option<Self> {
+        Self::from_width(IntWidth::from_type(ty))
+    }
+
+    /// The tag of `v`; `None` unless `v` is a `Val::Int` already masked to a fixed width.
+    #[must_use]
+    pub fn of_val(v: &Val) -> Option<Self> {
+        match v {
+            Val::Int(w, n) if mask_width(*w, *n) == *n => Self::from_width(*w),
+            _ => None,
+        }
+    }
+}
+
 /// Shared, sliceable, growable sequence: the window `start..end` of an `Arc<Vec<T>>`.
 ///
 /// Cloning and [`SharedSlice::tail_from`] / [`SharedSlice::slice`] are O(1).
@@ -449,10 +496,15 @@ pub fn ordered_set_elements<'a>(
 /// so repeated pushes stay amortized O(1).
 /// Equality, ordering, hashing, `Debug` and serde all delegate to the visible `&[T]`,
 /// so they agree with `Vec<T>` over the same elements.
+///
+/// A set `tag` guarantees that every visible element has that [`FixedIntTag`].
+/// It is a cache that no observable comparison or encoding includes,
+/// and every mutation that does not re-establish the guarantee clears it.
 pub struct SharedSlice<T> {
     buf: Arc<Vec<T>>,
     start: usize,
     end: usize,
+    tag: Option<FixedIntTag>,
 }
 
 /// `List<T>` / `Trace<M>` runtime payload.
@@ -466,6 +518,7 @@ impl<T> SharedSlice<T> {
             buf: Arc::new(Vec::new()),
             start: 0,
             end: 0,
+            tag: None,
         }
     }
 
@@ -491,6 +544,7 @@ impl<T> SharedSlice<T> {
             buf: Arc::clone(&self.buf),
             start: self.start + from,
             end: self.start + to,
+            tag: self.tag,
         }
     }
 
@@ -514,7 +568,9 @@ impl<T: Clone> SharedSlice<T> {
     /// elements past the window are dropped first,
     /// and a dead prefix at least as long as the window is compacted away.
     /// A shared buffer is copied once, window only.
+    /// The element tag is cleared; [`SharedSlice::push_val`] maintains it.
     pub fn push(&mut self, v: T) {
+        self.tag = None;
         if let Some(b) = Arc::get_mut(&mut self.buf) {
             b.truncate(self.end);
             if self.start > 0 && self.start >= self.end - self.start {
@@ -536,6 +592,7 @@ impl<T: Clone> SharedSlice<T> {
 
     /// Mutable access to a uniquely owned buffer that holds exactly the visible elements.
     fn make_vec_mut(&mut self) -> &mut Vec<T> {
+        self.tag = None;
         if Arc::get_mut(&mut self.buf).is_none() {
             self.buf = Arc::new(self.as_slice().to_vec());
             self.start = 0;
@@ -545,6 +602,7 @@ impl<T: Clone> SharedSlice<T> {
         b.truncate(self.end);
         drop(b.drain(..self.start));
         self.start = 0;
+        self.end = b.len();
         b
     }
 
@@ -571,12 +629,69 @@ impl<T: Clone> SharedSlice<T> {
     }
 }
 
+impl SharedSlice<Val> {
+    /// A list of `vals`, tagged `tag` if every element has that tag.
+    #[must_use]
+    pub fn from_coerced(vals: Vec<Val>, tag: Option<FixedIntTag>) -> Self {
+        let tag = tag.filter(|t| vals.iter().all(|v| FixedIntTag::of_val(v) == Some(*t)));
+        let mut out = Self::from(vals);
+        out.tag = tag;
+        out
+    }
+
+    /// The width that every element is known to have.
+    #[must_use]
+    pub const fn fixed_tag(&self) -> Option<FixedIntTag> {
+        self.tag
+    }
+
+    /// Whether coercing every element to the fixed width `tag` is known to be the identity.
+    #[must_use]
+    pub fn is_coerced_to(&self, tag: FixedIntTag) -> bool {
+        self.is_empty() || self.tag == Some(tag)
+    }
+
+    /// [`SharedSlice::push`] that keeps a tag `v` matches, and starts one when the list is empty.
+    pub fn push_val(&mut self, v: Val) {
+        let elem = FixedIntTag::of_val(&v);
+        let tag = if self.is_empty() || self.tag == elem {
+            elem
+        } else {
+            None
+        };
+        self.push(v);
+        self.tag = tag;
+    }
+
+    /// Appends the elements of `other`, keeping the tag that all nonempty sides share.
+    pub fn concat_val(&mut self, other: &Self) {
+        if other.is_empty() {
+            return;
+        }
+        let tag = if self.is_empty() || self.tag == other.tag {
+            other.tag
+        } else {
+            None
+        };
+        if self.is_unique() {
+            self.with_vec(|b| b.extend_from_slice(other));
+        } else {
+            let mut joined = Vec::with_capacity(self.len() + other.len());
+            joined.extend_from_slice(self);
+            joined.extend_from_slice(other);
+            *self = Self::from(joined);
+        }
+        self.tag = tag;
+    }
+}
+
 impl<T> Clone for SharedSlice<T> {
     fn clone(&self) -> Self {
         Self {
             buf: Arc::clone(&self.buf),
             start: self.start,
             end: self.end,
+            tag: self.tag,
         }
     }
 }
@@ -639,6 +754,7 @@ impl<T> From<Vec<T>> for SharedSlice<T> {
             buf: Arc::new(v),
             start: 0,
             end,
+            tag: None,
         }
     }
 }
@@ -1081,6 +1197,7 @@ pub enum EvalFlow {
 struct Slot {
     val: Option<Val>,
     node: Option<u64>,
+    movable: bool,
 }
 
 #[derive(Clone)]
@@ -1131,6 +1248,27 @@ impl Env {
         self.slots.get(id as usize)?.val.as_ref()
     }
 
+    /// Lets the next [`Env::read`] of the current binding of `id` move its value out.
+    ///
+    /// The permission belongs to the binding, not to the ID:
+    /// a shadowing binding of the same ID does not have it, and undoing that binding restores it.
+    /// The caller must ensure that the binding is read at most once more.
+    pub fn allow_move(&mut self, id: u32) {
+        if let Some(slot) = self.slots.get_mut(id as usize) {
+            slot.movable = slot.val.is_some();
+        }
+    }
+
+    /// The value of `id`, moved out if [`Env::allow_move`] permits it and cloned otherwise.
+    pub fn read(&mut self, id: u32) -> Option<Val> {
+        let slot = self.slots.get_mut(id as usize)?;
+        if std::mem::take(&mut slot.movable) {
+            slot.val.as_mut().map(|v| std::mem::replace(v, Val::Unit))
+        } else {
+            slot.val.clone()
+        }
+    }
+
     /// Looks up the CST provenance node ID associated with `id`.
     #[must_use]
     pub fn get_node_id(&self, id: u32) -> Option<u64> {
@@ -1143,7 +1281,11 @@ impl Env {
         if i >= self.slots.len() {
             self.slots.resize(i + 1, Slot::default());
         }
-        let prev = std::mem::replace(&mut self.slots[i], Slot { val: Some(v), node });
+        let prev = std::mem::replace(&mut self.slots[i], Slot {
+            val: Some(v),
+            node,
+            movable: false,
+        });
         self.trail.push(Undo { slot: id, prev });
     }
 
@@ -1389,6 +1531,140 @@ mod deep_value_tests {
             cmp_val_decl_order(&ctor("Red"), &ctor("Blue"), &core),
             Ordering::Less
         );
+    }
+}
+
+#[cfg(test)]
+mod element_tag_tests {
+    use super::{Env, FixedIntTag, IntWidth, ListVal, Val};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    fn int(w: IntWidth, n: i128) -> Val {
+        Val::Int(w, n)
+    }
+
+    fn tagged(w: IntWidth, ns: &[i128]) -> ListVal {
+        let mut out = ListVal::new();
+        for n in ns {
+            out.push_val(int(w, *n));
+        }
+        out
+    }
+
+    #[test]
+    fn push_val_starts_keeps_and_clears_the_tag() {
+        for w in [IntWidth::U8, IntWidth::U16, IntWidth::U32, IntWidth::U64, IntWidth::I64] {
+            let xs = tagged(w, &[1, 2, 3]);
+            assert_eq!(xs.fixed_tag(), FixedIntTag::from_width(w));
+            assert!(xs.fixed_tag().is_some());
+        }
+        for bad in [
+            int(IntWidth::U16, 4),
+            int(IntWidth::Int, 4),
+            int(IntWidth::U8, 256),
+            Val::Z(4_i128.into()),
+        ] {
+            let mut xs = tagged(IntWidth::U8, &[1]);
+            xs.push_val(bad);
+            assert_eq!(xs.fixed_tag(), None);
+            xs.push_val(int(IntWidth::U8, 5));
+            assert_eq!(xs.fixed_tag(), None);
+        }
+        assert_eq!(tagged(IntWidth::Int, &[1]).fixed_tag(), None);
+        assert_eq!(tagged(IntWidth::U256, &[1]).fixed_tag(), None);
+        let mut xs = tagged(IntWidth::U8, &[1]).slice(0, 0);
+        xs.push_val(int(IntWidth::U16, 300));
+        assert_eq!(xs.fixed_tag(), Some(FixedIntTag::U16));
+    }
+
+    #[test]
+    fn generic_mutation_and_construction_have_no_tag() {
+        let base = tagged(IntWidth::U8, &[1, 2, 3]);
+        let mut pushed = base.clone();
+        pushed.push(int(IntWidth::U8, 4));
+        let mut indexed = base.clone();
+        indexed[0] = Val::Z(9_i128.into());
+        let mut extended = base.clone();
+        extended.extend([int(IntWidth::U8, 4)]);
+        let mut edited = base.clone();
+        edited.with_vec(Vec::clear);
+        let rebuilt: ListVal = base.iter().cloned().collect();
+        for xs in [pushed, indexed, extended, edited, rebuilt, base.to_vec().into()] {
+            assert_eq!(xs.fixed_tag(), None);
+        }
+        assert_eq!(base.fixed_tag(), Some(FixedIntTag::U8));
+        assert_eq!(base.clone().fixed_tag(), Some(FixedIntTag::U8));
+    }
+
+    #[test]
+    fn windows_keep_the_tag_and_concat_requires_agreement() {
+        let a = tagged(IntWidth::U8, &[1, 2, 3]);
+        let b = tagged(IntWidth::U16, &[4]);
+        assert_eq!(a.slice(1, 2).fixed_tag(), Some(FixedIntTag::U8));
+        assert_eq!(a.tail_from(1).fixed_tag(), Some(FixedIntTag::U8));
+        let join = |x: &ListVal, y: &ListVal| {
+            let mut out = x.clone();
+            out.concat_val(y);
+            let mut unique: ListVal = ListVal::from_coerced(x.to_vec(), x.fixed_tag());
+            unique.concat_val(y);
+            assert_eq!(out, unique);
+            assert_eq!(out.fixed_tag(), unique.fixed_tag());
+            assert_eq!(out.to_vec(), [x.to_vec(), y.to_vec()].concat());
+            out.fixed_tag()
+        };
+        let empty = ListVal::new();
+        let untagged: ListVal = vec![Val::Unit].into();
+        assert_eq!(join(&a, &a.tail_from(2)), Some(FixedIntTag::U8));
+        assert_eq!(join(&a, &empty), Some(FixedIntTag::U8));
+        assert_eq!(join(&a.slice(0, 0), &b), Some(FixedIntTag::U16));
+        assert_eq!(join(&empty, &a), Some(FixedIntTag::U8));
+        assert_eq!(join(&a, &b), None);
+        assert_eq!(join(&a, &untagged), None);
+        assert_eq!(join(&untagged, &a), None);
+    }
+
+    #[test]
+    fn comparisons_hash_and_serde_ignore_the_tag() {
+        fn hash(v: &impl Hash) -> u64 {
+            let mut h = DefaultHasher::new();
+            v.hash(&mut h);
+            h.finish()
+        }
+        let a = tagged(IntWidth::U8, &[1, 2]);
+        let b: ListVal = a.to_vec().into();
+        assert_ne!(a.fixed_tag(), b.fixed_tag());
+        assert_eq!(a, b);
+        assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
+        assert_eq!(a.partial_cmp(&b), Some(std::cmp::Ordering::Equal));
+        assert_eq!(hash(&a), hash(&b));
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+    }
+
+    #[test]
+    fn mutating_a_unique_suffix_window_resynchronizes_it() {
+        let mut xs = tagged(IntWidth::U8, &[1, 2, 3]).tail_from(1);
+        assert!(xs.is_unique());
+        xs[0] = Val::Unit;
+        assert_eq!(xs.to_vec(), [Val::Unit, int(IntWidth::U8, 3)]);
+    }
+
+    #[test]
+    fn move_permission_belongs_to_one_binding() {
+        let mut env = Env::new();
+        env.allow_move(0);
+        env.insert_with_node(0, Val::Bool(true), Some(7));
+        assert_eq!(env.read(0), Some(Val::Bool(true)));
+        assert_eq!(env.read(0), Some(Val::Bool(true)));
+        env.allow_move(0);
+        env.scoped(|e| {
+            e.insert(0, Val::None);
+            assert_eq!(e.read(0), Some(Val::None));
+            assert_eq!(e.read(0), Some(Val::None));
+        });
+        assert_eq!(env.read(0), Some(Val::Bool(true)));
+        assert_eq!(env.get(0), Some(&Val::Unit));
+        assert_eq!(env.get_node_id(0), Some(7));
+        assert_eq!(env.read(1), None);
     }
 }
 
