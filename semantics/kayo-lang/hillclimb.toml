@@ -2123,6 +2123,51 @@ file = "corpus/406-bool-list-key-order.kayo"
 expect = "ok:list([tuple(list([bool(false), bool(false)]), int(2)), tuple(list([bool(false), bool(true)]), int(1))])"
 
 [[case]]
+id = "407-const-in-type-linear"
+file = "corpus/407-const-in-type-linear.kayo"
+expect = "ok:tuple(tuple(int(8), int(12)), tuple(tuple(int(8), int(12)), tuple(int(15), tuple(tuple(int(4), int(2)), tuple(int(9), tuple(int(8), int(4)))))))"
+
+[[case]]
+id = "408-const-param-shadows-const-in-type"
+file = "corpus/408-const-param-shadows-const-in-type.kayo"
+expect = "ok:int(4)"
+
+[[case]]
+id = "409-refuse-const-in-type-negative"
+file = "corpus/409-refuse-const-in-type-negative.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "410-refuse-const-in-type-overflow"
+file = "corpus/410-refuse-const-in-type-overflow.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "411-refuse-const-in-type-nonlinear"
+file = "corpus/411-refuse-const-in-type-nonlinear.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "412-refuse-const-in-type-non-int"
+file = "corpus/412-refuse-const-in-type-non-int.kayo"
+expect = "refused:type-mismatch"
+
+[[case]]
+id = "413-refuse-const-in-type-cycle"
+file = "corpus/413-refuse-const-in-type-cycle.kayo"
+expect = "refused:cyclic-const"
+
+[[case]]
+id = "414-refuse-const-in-type-negative-operand"
+file = "corpus/414-refuse-const-in-type-negative-operand.kayo"
+expect = "refused:const-nat-out-of-range"
+
+[[case]]
+id = "415-const-eval-order"
+file = "corpus/415-const-eval-order.kayo"
+expect = "ok:tuple(int(16), tuple(int(-1), tuple(str(\"kx\"), int(7))))"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -2205,6 +2250,18 @@ id = "visibility-tape-type"
 files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/tape-type.kayo"]
 entry = "tape-type.kayo"
 expect = "refused:private-import"
+
+[[case]]
+id = "visibility-const-in-type"
+files = ["corpus/projects/const-in-type/lib.kayo", "corpus/projects/const-in-type/const-in-type.kayo"]
+entry = "const-in-type.kayo"
+expect = "ok:ok"
+
+[[case]]
+id = "visibility-private-const-in-type"
+files = ["corpus/projects/private-const-in-type/lib.kayo", "corpus/projects/private-const-in-type/private-const-in-type.kayo"]
+entry = "private-const-in-type.kayo"
+expect = "refused:private-in-public"
 
 [[case]]
 id = "visibility-const-query"
@@ -4172,6 +4229,22 @@ description = "Every const `Nat` argument without parameters, written or reached
 cases = ["318-refuse-const-nat-negative", "319-refuse-const-nat-negative-instance", "320-refuse-const-nat-overflow-instance", "321-refuse-const-nat-negative-abi-header", "322-refuse-const-nat-negative-annotation", "343-refuse-const-nat-bound-unsatisfied"]
 refusals = ["const-nat-out-of-range"]
 rules = ["fn::v2_nat_value", "fn::v2_check_nats", "fn::v2_walk_instances", "fn::v2_check_nat_ranges"]
+
+[[obligation]]
+id = "consts:linear-const-in-type"
+category = "Differential regression"
+description = "A const `Nat` argument names a linear `Int` `const` by its value; a generic parameter hides the `const`, and the interface of a `pub` declaration names only `pub` `const`s"
+cases = ["407-const-in-type-linear", "408-const-param-shadows-const-in-type", "409-refuse-const-in-type-negative", "410-refuse-const-in-type-overflow", "411-refuse-const-in-type-nonlinear", "412-refuse-const-in-type-non-int", "414-refuse-const-in-type-negative-operand", "visibility-const-in-type", "visibility-private-const-in-type"]
+refusals = ["const-nat-out-of-range", "private-in-public", "type-mismatch"]
+rules = ["fn::linear_value", "fn::resolve_nat", "fn::hide_consts", "fn::check_public_consts"]
+
+[[obligation]]
+id = "consts:evaluation-order"
+category = "Differential regression"
+description = "Each `const` is evaluated after the `const`s that it reads, directly or through a `fn`; a cycle is refused"
+cases = ["413-refuse-const-in-type-cycle", "415-const-eval-order"]
+refusals = ["cyclic-const"]
+rules = ["fn::read_consts", "fn::visit_const", "fn::const_eval_order", "fn::eval_consts"]
 
 [[obligation]]
 id = "refusal:empty-pub-import"

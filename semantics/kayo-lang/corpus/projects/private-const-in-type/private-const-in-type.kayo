@@ -1,0 +1,5 @@
+import lib::{Word, f};
+
+fn g(w: Word<4>) -> U8 {
+    f(w)
+}

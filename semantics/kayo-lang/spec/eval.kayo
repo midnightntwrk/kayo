@@ -117,6 +117,7 @@ import eval_base::{
     wrapping_mul_int,
     width_from_type
 };
+import check::{const_eval_order};
 import limits::{Limits, call_depth_reason, incomplete_code, machine_fuel_reason, normative_limits};
 
 enum EvalFlow {
@@ -205,6 +206,8 @@ struct EvalWorld {
     in_rule_mode: Bool,
     limits: Limits,
     depth: Int,
+    // Calls that remain on the current path of a `const` initializer; `None` outside one.
+    const_steps: Option<Int>,
     ord: DeclOrder,
 }
 
@@ -228,6 +231,7 @@ fn empty_eval_world() -> EvalWorld {
         in_rule_mode: false,
         limits: normative_limits(),
         depth: 0,
+        const_steps: Option::None,
         ord: empty_decl_order(),
     }
 }
@@ -388,19 +392,27 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
     }
 }
 
-fn eval_consts(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, Str> {
+// Calls that one path of the evaluation of a `const` initializer makes at most.
+fn const_steps() -> Int {
+    100000
+}
+
+// `w` after one more call.
+fn const_step(w: EvalWorld) -> EvalWorld {
+    match w.const_steps {
+        Option::Some(n) => new EvalWorld { ..w, const_steps: Option::Some(n - 1) },
+        Option::None => w,
+    }
+}
+
+// Evaluates `items`, the `const`s of a program, each after the `const`s that it reads.
+partial fn eval_consts(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, Str> {
     match items {
-        [] => Result::Ok(w),
-        [KTopItem::Const(n, ty, val_e), rest @ ..] => match eval_expr(resolve_literals(val_e, Option::Some(ty)), w, Map::empty()) {
-            EvalFlow::Ok(v) => {
-                let cv = coerce_val_type(ty, v);
-                eval_consts(rest, new EvalWorld { ..w, consts: Map::insert(w.consts, n, cv) })
-            },
-            EvalFlow::Refused(code) => Result::Err(code),
-            EvalFlow::Incomplete(r) => Result::Err(incomplete_code(r)),
-            _ => Result::Err("const-eval-failed"),
+        [KTopItem::Const(n, ty, val_e), rest @ ..] => match eval_expr(resolve_literals(val_e, Option::Some(ty)), new EvalWorld { ..w, const_steps: Option::Some(const_steps()) }, Map::empty()) {
+            EvalFlow::Ok(v) => eval_consts(rest, new EvalWorld { ..w, consts: Map::insert(w.consts, n, coerce_val_type(ty, v)) }),
+            _ => Result::Err("const-eval-refused"),
         },
-        [_, rest @ ..] => eval_consts(rest, w),
+        _ => Result::Ok(w),
     }
 }
 
@@ -1423,7 +1435,7 @@ partial fn eval_fn_trampoline(sf: SealedFn, args: List<KVal>, caller_m: Option<F
         Option::None => match enter_fn_measure(sf, caller_m, entry, fenv) {
             Result::Err(stop) => stop,
             Result::Ok(w2) => match run_fn_body(sf, w2, fenv) {
-                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, entry),
+                EvalFlow::SelfTail(next_args) => eval_fn_trampoline(sf, next_args, w2.caller_measure, const_step(entry)),
                 other => other,
             },
         },
@@ -1435,7 +1447,7 @@ partial fn eval_fn_call(sf: SealedFn, inst: Map<Str, KType>, args: List<KVal>, w
     if !tail && w.depth >= w.limits.call_depth {
         EvalFlow::Incomplete(call_depth_reason(w.limits))
     } else {
-        let entry = new EvalWorld { ..w, depth: frame_depth(w, tail), caller_measure: Option::None, generic_args: inst };
+        let entry = const_step(new EvalWorld { ..w, depth: frame_depth(w, tail), caller_measure: Option::None, generic_args: inst });
         eval_fn_trampoline(sf, args, w.caller_measure, entry)
     }
 }
@@ -1500,6 +1512,17 @@ partial fn enter_fn_measure(sf: SealedFn, caller: Option<FnMeasure>, w: EvalWorl
 }
 
 partial fn run_fn_body(sf: SealedFn, w: EvalWorld, fenv: Map<Str, KVal>) -> EvalFlow {
+    match w.const_steps {
+        Option::Some(n) => if n < 0 {
+            EvalFlow::Incomplete("const-steps")
+        } else {
+            eval_fn_body(sf, w, fenv)
+        },
+        Option::None => eval_fn_body(sf, w, fenv),
+    }
+}
+
+partial fn eval_fn_body(sf: SealedFn, w: EvalWorld, fenv: Map<Str, KVal>) -> EvalFlow {
     match eval_block(resolve_return(sf.body, sf.ret_ty), w, fenv) {
         EvalFlow::Ok(v) => EvalFlow::Ok(coerce_val_type(sf.ret_ty, v)),
         EvalFlow::PropNone => EvalFlow::Ok(KVal::NoneVal),
@@ -3694,7 +3717,7 @@ pub fn eval_program_ast_ord(prog: KProgram) -> Result<(KVal, DeclOrder), Str> {
     match prog {
         KProgram::Program(items, tests) => {
             let w0 = build_eval_world(items, empty_eval_world())?;
-            let w1 = eval_consts(items, w0)?;
+            let w1 = eval_consts(const_eval_order(items)?, w0)?;
             match tests {
                 [] => Result::Ok((KVal::Unit, w1.ord)),
                 [KTestDecl::Test(_, opt_wh, body), ..] => {

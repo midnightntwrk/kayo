@@ -1,0 +1,13 @@
+const U: U8 = 4;
+
+struct Word<const N: Nat> {
+    v: U8,
+}
+
+fn f(w: Word<U>) -> U8 {
+    0
+}
+
+test t {
+    1
+}

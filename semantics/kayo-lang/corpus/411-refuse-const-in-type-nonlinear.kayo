@@ -1,0 +1,17 @@
+fn h() -> Int {
+    4
+}
+
+const X: Int = h();
+
+struct Word<const N: Nat> {
+    v: U8,
+}
+
+fn f(w: Word<X>) -> U8 {
+    0
+}
+
+test t {
+    1
+}

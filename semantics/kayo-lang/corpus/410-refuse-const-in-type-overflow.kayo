@@ -1,0 +1,13 @@
+const BIG: Int = 9223372036854775807 + 1;
+
+struct Word<const N: Nat> {
+    v: U8,
+}
+
+fn f(w: Word<BIG>) -> U8 {
+    0
+}
+
+test t {
+    1
+}

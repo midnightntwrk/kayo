@@ -1,0 +1,31 @@
+const TOTAL: Int = twice(BASE) + STEP;
+
+const STEP: Int = if BASE > 2 {
+    10
+} else {
+    20
+};
+
+const LOW: Int = -1;
+
+const NAME: Str = PREFIX ++ "x";
+
+const PREFIX: Str = "k";
+
+const BASE: Int = 3;
+
+const LAST: Int = scaled(1);
+
+fn twice(n: Int) -> Int {
+    2 * n
+}
+
+fn scaled(n: Int) -> Int {
+    n * FACTOR
+}
+
+const FACTOR: Int = 7;
+
+test t {
+    (TOTAL, (LOW, (NAME, LAST)))
+}

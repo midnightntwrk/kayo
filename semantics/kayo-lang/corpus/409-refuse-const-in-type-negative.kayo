@@ -1,0 +1,13 @@
+const NEG: Int = -1;
+
+struct Word<const N: Nat> {
+    v: U8,
+}
+
+fn f(w: Word<NEG>) -> U8 {
+    0
+}
+
+test t {
+    1
+}

@@ -1,0 +1,15 @@
+import lib::{W, Word, low};
+
+const P: Int = W + 1;
+
+pub fn f(w: Word<W>) -> Int {
+    low(new Word::<4> { v: 0 })
+}
+
+fn g(w: Word<P>) -> Int {
+    W
+}
+
+test t {
+    (f(new Word::<8> { v: 0 }), g(new Word::<9> { v: 0 }))
+}
