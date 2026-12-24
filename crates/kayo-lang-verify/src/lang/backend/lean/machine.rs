@@ -9,7 +9,9 @@ use crate::lang::backend::lean::expr::{
 use crate::lang::span::LangError;
 use crate::lang::backend::lean::data::mentions_nat;
 use crate::lang::backend::lean::{emit_lean_variant, lean_ident, lean_type};
-use crate::lang::core_ir::{CoreGenericParam, RuleDecl, TypeExpr, VariantKind, WhereClause};
+use crate::lang::core_ir::{
+    CoreGenericParam, LawBody, RuleDecl, TypeExpr, VariantKind, WhereClause,
+};
 
 use crate::lang::core_ir::{CoreMachine, CoreProgram, CoreTape};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +30,7 @@ fn expr_mentions_nat(e: &crate::lang::core_ir::Expr, nats: &BTreeSet<&str>) -> b
             CoreGenericArg::Type(ty) => ty.repr().is_some_and(|ty| mentions_nat(&ty, nats)),
         }),
         Expr::Let { ty: Some(ty), .. } => mentions_nat(ty, nats),
+        Expr::ConstParam { name, .. } => nats.contains(name.as_str()),
         _ => false,
     };
     let mut found = here;
@@ -82,14 +85,63 @@ fn const_nat_use(m: &CoreMachine) -> Option<String> {
     None
 }
 
-/// Refuses a machine that uses one of its const `Nat` parameters.
+/// Whether `e` or one of its subexpressions reads a const parameter.
+fn expr_reads_const_param(e: &crate::lang::core_ir::Expr) -> bool {
+    let mut found = matches!(e, crate::lang::core_ir::Expr::ConstParam { .. });
+    crate::lang::core_ir::for_each_child(e, &mut |child| {
+        found = found || expr_reads_const_param(child);
+    });
+    found
+}
+
+/// Refuses a law over the steps or runs of a machine that reads a const `Nat` parameter of the
+/// machine.
+///
+/// A law is a closed Lean declaration, so the parameter would occur unbound in it, whether or
+/// not a rule of the machine reads the parameter.
+///
+/// # Errors
+/// Returns [`LangError::Backend`] naming the first such law.
+pub(super) fn refuse_const_generic_laws(core: &CoreProgram) -> Result<(), LangError> {
+    let laws = core
+        .laws
+        .iter()
+        .chain(core.law_groups.iter().flat_map(|g| &g.laws));
+    for law in laws {
+        let (LawBody::Steps { machine, body, .. } | LawBody::Runs { machine, body, .. }) =
+            &law.body
+        else {
+            continue;
+        };
+        let nats: BTreeSet<&str> = core
+            .machines
+            .iter()
+            .filter(|m| m.name == *machine)
+            .flat_map(|m| &m.generic_params)
+            .filter(|p| matches!(p, CoreGenericParam::ConstNat { .. }))
+            .map(CoreGenericParam::name)
+            .collect();
+        if expr_reads_const_param(body) || expr_mentions_nat(body, &nats) {
+            return Err(LangError::Backend {
+                backend: "lean",
+                detail: format!(
+                    "const-generic-machine: law `{}` over machine `{machine}` mentions a const `Nat` parameter of the machine, which Lean does not lower",
+                    law.name
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a machine that uses one of its const `Nat` parameters, and a law that does.
 ///
 /// The tapes, states, events and rules of a machine are closed Lean declarations, so a const
 /// `Nat` parameter would occur unbound in them. A machine that only declares the parameter is
 /// lowered as a closed machine.
 ///
 /// # Errors
-/// Returns [`LangError::Backend`] naming the first such machine.
+/// Returns [`LangError::Backend`] naming the first such machine or law.
 pub(super) fn refuse_const_generic(core: &CoreProgram) -> Result<(), LangError> {
     for m in &core.machines {
         if let Some(what) = const_nat_use(m) {
@@ -102,7 +154,7 @@ pub(super) fn refuse_const_generic(core: &CoreProgram) -> Result<(), LangError> 
             });
         }
     }
-    Ok(())
+    refuse_const_generic_laws(core)
 }
 
 pub(super) fn emit_lean_machine(
