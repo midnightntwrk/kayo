@@ -162,6 +162,7 @@ inductive Node where
   | Text : String → Node
   | Var : VarId → Node
   | Const : String → Node
+  | ConstParam : String → Node
   | Coerce : String → CoreExpr → Node
   | Pair : CoreExpr → CoreExpr → Node
   | Some : CoreExpr → Node

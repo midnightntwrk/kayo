@@ -98,6 +98,50 @@ theorem resolve_block_typed_request_run (__k : Nat) (b : KBlock) (expected : (Op
   cases __kayo_fn_resolve_block_typed_fuel __k b expected env <;> rfl
 
 
+theorem resolve_callbacks_zero (ns : String) (op : String) (es : (List KExpr)) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_callbacks_fuel 0 ns op es args tys env = .timeout := rfl
+
+theorem resolve_callbacks_raw_succ (__k : Nat) (ns : String) (op : String) (es : (List KExpr)) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_args_with_types_step (__k + 1) (.call_resolve_callbacks ns op es args tys env) =
+      tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_callbacks (KayoProg.run (__kayo_body_resolve_callbacks ns op es args tys env) (runFuel kayo_resolve_args_with_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_callbacks ns op es args tys env) (runFuel kayo_resolve_args_with_types_step __k) kayo_resolve_args_with_typesOut.ret_resolve_callbacks
+
+theorem resolve_callbacks_succ (__k : Nat) (ns : String) (op : String) (es : (List KExpr)) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_callbacks_fuel (__k + 1) ns op es args tys env = KayoProg.run (__kayo_body_resolve_callbacks ns op es args tys env) (runFuel kayo_resolve_args_with_types_step __k) := by
+  unfold __kayo_fn_resolve_callbacks_fuel
+  rw [resolve_callbacks_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_callbacks ns op es args tys env) (runFuel kayo_resolve_args_with_types_step __k) <;> rfl
+
+theorem resolve_callbacks_dispatch (__k : Nat) (ns : String) (op : String) (es : (List KExpr)) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_args_with_types_step __k (.call_resolve_callbacks ns op es args tys env) = tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_callbacks (__kayo_fn_resolve_callbacks_fuel __k ns op es args tys env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_callbacks_raw_succ, resolve_callbacks_succ]
+
+theorem resolve_callbacks_return_tag (__k : Nat) (ns : String) (op : String) (es : (List KExpr)) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (__out : kayo_resolve_args_with_typesOut)
+    (__h : runFuel kayo_resolve_args_with_types_step __k (.call_resolve_callbacks ns op es args tys env) = .ok __out) :
+    ∃ __v : (List KExpr), __out = .ret_resolve_callbacks __v ∧ __kayo_fn_resolve_callbacks_fuel __k ns op es args tys env = .ok __v := by
+  rw [resolve_callbacks_dispatch] at __h
+  cases __r : __kayo_fn_resolve_callbacks_fuel __k ns op es args tys env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_callbacks_request_eval {ε : Type} (__k : Nat) (ns : String) (op : String) (es : (List KExpr)) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_callbacks (ε := ε) ns op es args tys env) (runFuel kayo_resolve_args_with_types_step __k) =
+      match __kayo_fn_resolve_callbacks_fuel __k ns op es args tys env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_callbacks KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_callbacks_dispatch]
+  cases __kayo_fn_resolve_callbacks_fuel __k ns op es args tys env <;> rfl
+
+theorem resolve_callbacks_request_run (__k : Nat) (ns : String) (op : String) (es : (List KExpr)) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_callbacks (ε := Empty) ns op es args tys env) (runFuel kayo_resolve_args_with_types_step __k) = __kayo_fn_resolve_callbacks_fuel __k ns op es args tys env := by
+  unfold KayoProg.run
+  rw [resolve_callbacks_request_eval]
+  cases __kayo_fn_resolve_callbacks_fuel __k ns op es args tys env <;> rfl
+
+
 theorem resolve_expr_typed_zero (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
     __kayo_fn_resolve_expr_typed_fuel 0 e expected env = .timeout := rfl
 

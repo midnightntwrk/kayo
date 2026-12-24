@@ -98,34 +98,34 @@ theorem check_fn_requires_request_run (__k : Nat) (sf : SealedFn) (w : EvalWorld
   cases __kayo_fn_check_fn_requires_fuel __k sf w fenv <;> rfl
 
 
-theorem enter_fn_measure_zero (sf : SealedFn) (caller : (Option (String × Int))) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
+theorem enter_fn_measure_zero (sf : SealedFn) (caller : (Option FnMeasure)) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
     __kayo_fn_enter_fn_measure_fuel 0 sf caller w fenv = .timeout := rfl
 
-theorem enter_fn_measure_raw_succ (__k : Nat) (sf : SealedFn) (caller : (Option (String × Int))) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
+theorem enter_fn_measure_raw_succ (__k : Nat) (sf : SealedFn) (caller : (Option FnMeasure)) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
     runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_enter_fn_measure sf caller w fenv) =
       tagOutcome kayo_apply_rule_writes_effOut.ret_enter_fn_measure (KayoProg.run (__kayo_body_enter_fn_measure sf caller w fenv) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_enter_fn_measure sf caller w fenv) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_enter_fn_measure
 
-theorem enter_fn_measure_succ (__k : Nat) (sf : SealedFn) (caller : (Option (String × Int))) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
+theorem enter_fn_measure_succ (__k : Nat) (sf : SealedFn) (caller : (Option FnMeasure)) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
     __kayo_fn_enter_fn_measure_fuel (__k + 1) sf caller w fenv = KayoProg.run (__kayo_body_enter_fn_measure sf caller w fenv) (runFuel kayo_apply_rule_writes_eff_step __k) := by
   unfold __kayo_fn_enter_fn_measure_fuel
   rw [enter_fn_measure_raw_succ]
   cases KayoProg.run (__kayo_body_enter_fn_measure sf caller w fenv) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
 
-theorem enter_fn_measure_dispatch (__k : Nat) (sf : SealedFn) (caller : (Option (String × Int))) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
+theorem enter_fn_measure_dispatch (__k : Nat) (sf : SealedFn) (caller : (Option FnMeasure)) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
     runFuel kayo_apply_rule_writes_eff_step __k (.call_enter_fn_measure sf caller w fenv) = tagOutcome kayo_apply_rule_writes_effOut.ret_enter_fn_measure (__kayo_fn_enter_fn_measure_fuel __k sf caller w fenv) := by
   cases __k with
   | zero => rfl
   | succ k => rw [enter_fn_measure_raw_succ, enter_fn_measure_succ]
 
-theorem enter_fn_measure_return_tag (__k : Nat) (sf : SealedFn) (caller : (Option (String × Int))) (w : EvalWorld) (fenv : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
+theorem enter_fn_measure_return_tag (__k : Nat) (sf : SealedFn) (caller : (Option FnMeasure)) (w : EvalWorld) (fenv : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
     (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_enter_fn_measure sf caller w fenv) = .ok __out) :
     ∃ __v : (Except EvalFlow EvalWorld), __out = .ret_enter_fn_measure __v ∧ __kayo_fn_enter_fn_measure_fuel __k sf caller w fenv = .ok __v := by
   rw [enter_fn_measure_dispatch] at __h
   cases __r : __kayo_fn_enter_fn_measure_fuel __k sf caller w fenv <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem enter_fn_measure_request_eval {ε : Type} (__k : Nat) (sf : SealedFn) (caller : (Option (String × Int))) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
+theorem enter_fn_measure_request_eval {ε : Type} (__k : Nat) (sf : SealedFn) (caller : (Option FnMeasure)) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
     KayoProg.eval (__kayo_req_enter_fn_measure (ε := ε) sf caller w fenv) (runFuel kayo_apply_rule_writes_eff_step __k) =
       match __kayo_fn_enter_fn_measure_fuel __k sf caller w fenv with
       | .ok __v => .ok (.ok __v)
@@ -135,7 +135,7 @@ theorem enter_fn_measure_request_eval {ε : Type} (__k : Nat) (sf : SealedFn) (c
   rw [KayoProg.eval_request_bind, enter_fn_measure_dispatch]
   cases __kayo_fn_enter_fn_measure_fuel __k sf caller w fenv <;> rfl
 
-theorem enter_fn_measure_request_run (__k : Nat) (sf : SealedFn) (caller : (Option (String × Int))) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
+theorem enter_fn_measure_request_run (__k : Nat) (sf : SealedFn) (caller : (Option FnMeasure)) (w : EvalWorld) (fenv : (KayoMap String KVal)) :
     KayoProg.run (__kayo_req_enter_fn_measure (ε := Empty) sf caller w fenv) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_enter_fn_measure_fuel __k sf caller w fenv := by
   unfold KayoProg.run
   rw [enter_fn_measure_request_eval]
@@ -714,78 +714,78 @@ theorem eval_field_inits_eff_request_run (__k : Nat) (fs : (List KFieldInit)) (w
   cases __kayo_fn_eval_field_inits_eff_fuel __k fs w env acc effs <;> rfl
 
 
-theorem eval_fn_call_zero (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
-    __kayo_fn_eval_fn_call_fuel 0 sf args w tail = .timeout := rfl
+theorem eval_fn_call_zero (sf : SealedFn) (inst : (KayoMap String KType)) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
+    __kayo_fn_eval_fn_call_fuel 0 sf inst args w tail = .timeout := rfl
 
-theorem eval_fn_call_raw_succ (__k : Nat) (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
-    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_fn_call sf args w tail) =
-      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_fn_call (KayoProg.run (__kayo_body_eval_fn_call sf args w tail) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_eval_fn_call sf args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_fn_call
+theorem eval_fn_call_raw_succ (__k : Nat) (sf : SealedFn) (inst : (KayoMap String KType)) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
+    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_fn_call sf inst args w tail) =
+      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_fn_call (KayoProg.run (__kayo_body_eval_fn_call sf inst args w tail) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_fn_call sf inst args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_fn_call
 
-theorem eval_fn_call_succ (__k : Nat) (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
-    __kayo_fn_eval_fn_call_fuel (__k + 1) sf args w tail = KayoProg.run (__kayo_body_eval_fn_call sf args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) := by
+theorem eval_fn_call_succ (__k : Nat) (sf : SealedFn) (inst : (KayoMap String KType)) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
+    __kayo_fn_eval_fn_call_fuel (__k + 1) sf inst args w tail = KayoProg.run (__kayo_body_eval_fn_call sf inst args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) := by
   unfold __kayo_fn_eval_fn_call_fuel
   rw [eval_fn_call_raw_succ]
-  cases KayoProg.run (__kayo_body_eval_fn_call sf args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_eval_fn_call sf inst args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
 
-theorem eval_fn_call_dispatch (__k : Nat) (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
-    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_fn_call sf args w tail) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_fn_call (__kayo_fn_eval_fn_call_fuel __k sf args w tail) := by
+theorem eval_fn_call_dispatch (__k : Nat) (sf : SealedFn) (inst : (KayoMap String KType)) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
+    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_fn_call sf inst args w tail) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_fn_call (__kayo_fn_eval_fn_call_fuel __k sf inst args w tail) := by
   cases __k with
   | zero => rfl
   | succ k => rw [eval_fn_call_raw_succ, eval_fn_call_succ]
 
-theorem eval_fn_call_return_tag (__k : Nat) (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) (tail : Bool) (__out : kayo_apply_rule_writes_effOut)
-    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_fn_call sf args w tail) = .ok __out) :
-    ∃ __v : EvalFlow, __out = .ret_eval_fn_call __v ∧ __kayo_fn_eval_fn_call_fuel __k sf args w tail = .ok __v := by
+theorem eval_fn_call_return_tag (__k : Nat) (sf : SealedFn) (inst : (KayoMap String KType)) (args : (List KVal)) (w : EvalWorld) (tail : Bool) (__out : kayo_apply_rule_writes_effOut)
+    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_fn_call sf inst args w tail) = .ok __out) :
+    ∃ __v : EvalFlow, __out = .ret_eval_fn_call __v ∧ __kayo_fn_eval_fn_call_fuel __k sf inst args w tail = .ok __v := by
   rw [eval_fn_call_dispatch] at __h
-  cases __r : __kayo_fn_eval_fn_call_fuel __k sf args w tail <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_eval_fn_call_fuel __k sf inst args w tail <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem eval_fn_call_request_eval {ε : Type} (__k : Nat) (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
-    KayoProg.eval (__kayo_req_eval_fn_call (ε := ε) sf args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) =
-      match __kayo_fn_eval_fn_call_fuel __k sf args w tail with
+theorem eval_fn_call_request_eval {ε : Type} (__k : Nat) (sf : SealedFn) (inst : (KayoMap String KType)) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
+    KayoProg.eval (__kayo_req_eval_fn_call (ε := ε) sf inst args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) =
+      match __kayo_fn_eval_fn_call_fuel __k sf inst args w tail with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_eval_fn_call KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, eval_fn_call_dispatch]
-  cases __kayo_fn_eval_fn_call_fuel __k sf args w tail <;> rfl
+  cases __kayo_fn_eval_fn_call_fuel __k sf inst args w tail <;> rfl
 
-theorem eval_fn_call_request_run (__k : Nat) (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
-    KayoProg.run (__kayo_req_eval_fn_call (ε := Empty) sf args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_fn_call_fuel __k sf args w tail := by
+theorem eval_fn_call_request_run (__k : Nat) (sf : SealedFn) (inst : (KayoMap String KType)) (args : (List KVal)) (w : EvalWorld) (tail : Bool) :
+    KayoProg.run (__kayo_req_eval_fn_call (ε := Empty) sf inst args w tail) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_fn_call_fuel __k sf inst args w tail := by
   unfold KayoProg.run
   rw [eval_fn_call_request_eval]
-  cases __kayo_fn_eval_fn_call_fuel __k sf args w tail <;> rfl
+  cases __kayo_fn_eval_fn_call_fuel __k sf inst args w tail <;> rfl
 
 
-theorem eval_fn_trampoline_zero (sf : SealedFn) (args : (List KVal)) (caller_m : (Option (String × Int))) (entry : EvalWorld) :
+theorem eval_fn_trampoline_zero (sf : SealedFn) (args : (List KVal)) (caller_m : (Option FnMeasure)) (entry : EvalWorld) :
     __kayo_fn_eval_fn_trampoline_fuel 0 sf args caller_m entry = .timeout := rfl
 
-theorem eval_fn_trampoline_raw_succ (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option (String × Int))) (entry : EvalWorld) :
+theorem eval_fn_trampoline_raw_succ (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option FnMeasure)) (entry : EvalWorld) :
     runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_fn_trampoline sf args caller_m entry) =
       tagOutcome kayo_apply_rule_writes_effOut.ret_eval_fn_trampoline (KayoProg.run (__kayo_body_eval_fn_trampoline sf args caller_m entry) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_eval_fn_trampoline sf args caller_m entry) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_fn_trampoline
 
-theorem eval_fn_trampoline_succ (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option (String × Int))) (entry : EvalWorld) :
+theorem eval_fn_trampoline_succ (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option FnMeasure)) (entry : EvalWorld) :
     __kayo_fn_eval_fn_trampoline_fuel (__k + 1) sf args caller_m entry = KayoProg.run (__kayo_body_eval_fn_trampoline sf args caller_m entry) (runFuel kayo_apply_rule_writes_eff_step __k) := by
   unfold __kayo_fn_eval_fn_trampoline_fuel
   rw [eval_fn_trampoline_raw_succ]
   cases KayoProg.run (__kayo_body_eval_fn_trampoline sf args caller_m entry) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
 
-theorem eval_fn_trampoline_dispatch (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option (String × Int))) (entry : EvalWorld) :
+theorem eval_fn_trampoline_dispatch (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option FnMeasure)) (entry : EvalWorld) :
     runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_fn_trampoline sf args caller_m entry) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_fn_trampoline (__kayo_fn_eval_fn_trampoline_fuel __k sf args caller_m entry) := by
   cases __k with
   | zero => rfl
   | succ k => rw [eval_fn_trampoline_raw_succ, eval_fn_trampoline_succ]
 
-theorem eval_fn_trampoline_return_tag (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option (String × Int))) (entry : EvalWorld) (__out : kayo_apply_rule_writes_effOut)
+theorem eval_fn_trampoline_return_tag (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option FnMeasure)) (entry : EvalWorld) (__out : kayo_apply_rule_writes_effOut)
     (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_fn_trampoline sf args caller_m entry) = .ok __out) :
     ∃ __v : EvalFlow, __out = .ret_eval_fn_trampoline __v ∧ __kayo_fn_eval_fn_trampoline_fuel __k sf args caller_m entry = .ok __v := by
   rw [eval_fn_trampoline_dispatch] at __h
   cases __r : __kayo_fn_eval_fn_trampoline_fuel __k sf args caller_m entry <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem eval_fn_trampoline_request_eval {ε : Type} (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option (String × Int))) (entry : EvalWorld) :
+theorem eval_fn_trampoline_request_eval {ε : Type} (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option FnMeasure)) (entry : EvalWorld) :
     KayoProg.eval (__kayo_req_eval_fn_trampoline (ε := ε) sf args caller_m entry) (runFuel kayo_apply_rule_writes_eff_step __k) =
       match __kayo_fn_eval_fn_trampoline_fuel __k sf args caller_m entry with
       | .ok __v => .ok (.ok __v)
@@ -795,7 +795,7 @@ theorem eval_fn_trampoline_request_eval {ε : Type} (__k : Nat) (sf : SealedFn) 
   rw [KayoProg.eval_request_bind, eval_fn_trampoline_dispatch]
   cases __kayo_fn_eval_fn_trampoline_fuel __k sf args caller_m entry <;> rfl
 
-theorem eval_fn_trampoline_request_run (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option (String × Int))) (entry : EvalWorld) :
+theorem eval_fn_trampoline_request_run (__k : Nat) (sf : SealedFn) (args : (List KVal)) (caller_m : (Option FnMeasure)) (entry : EvalWorld) :
     KayoProg.run (__kayo_req_eval_fn_trampoline (ε := Empty) sf args caller_m entry) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_fn_trampoline_fuel __k sf args caller_m entry := by
   unfold KayoProg.run
   rw [eval_fn_trampoline_request_eval]
@@ -932,6 +932,50 @@ theorem eval_handle_effect_expr_request_run (__k : Nat) (inner : KExpr) (binds :
   unfold KayoProg.run
   rw [eval_handle_effect_expr_request_eval]
   cases __kayo_fn_eval_handle_effect_expr_fuel __k inner binds w env <;> rfl
+
+
+theorem eval_inst_call_zero (callee : String) (ts : (List KType)) (args : (List KVal)) (w : EvalWorld) :
+    __kayo_fn_eval_inst_call_fuel 0 callee ts args w = .timeout := rfl
+
+theorem eval_inst_call_raw_succ (__k : Nat) (callee : String) (ts : (List KType)) (args : (List KVal)) (w : EvalWorld) :
+    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_inst_call callee ts args w) =
+      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_inst_call (KayoProg.run (__kayo_body_eval_inst_call callee ts args w) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_inst_call callee ts args w) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_inst_call
+
+theorem eval_inst_call_succ (__k : Nat) (callee : String) (ts : (List KType)) (args : (List KVal)) (w : EvalWorld) :
+    __kayo_fn_eval_inst_call_fuel (__k + 1) callee ts args w = KayoProg.run (__kayo_body_eval_inst_call callee ts args w) (runFuel kayo_apply_rule_writes_eff_step __k) := by
+  unfold __kayo_fn_eval_inst_call_fuel
+  rw [eval_inst_call_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_inst_call callee ts args w) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
+
+theorem eval_inst_call_dispatch (__k : Nat) (callee : String) (ts : (List KType)) (args : (List KVal)) (w : EvalWorld) :
+    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_inst_call callee ts args w) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_inst_call (__kayo_fn_eval_inst_call_fuel __k callee ts args w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_inst_call_raw_succ, eval_inst_call_succ]
+
+theorem eval_inst_call_return_tag (__k : Nat) (callee : String) (ts : (List KType)) (args : (List KVal)) (w : EvalWorld) (__out : kayo_apply_rule_writes_effOut)
+    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_inst_call callee ts args w) = .ok __out) :
+    ∃ __v : EvalFlow, __out = .ret_eval_inst_call __v ∧ __kayo_fn_eval_inst_call_fuel __k callee ts args w = .ok __v := by
+  rw [eval_inst_call_dispatch] at __h
+  cases __r : __kayo_fn_eval_inst_call_fuel __k callee ts args w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem eval_inst_call_request_eval {ε : Type} (__k : Nat) (callee : String) (ts : (List KType)) (args : (List KVal)) (w : EvalWorld) :
+    KayoProg.eval (__kayo_req_eval_inst_call (ε := ε) callee ts args w) (runFuel kayo_apply_rule_writes_eff_step __k) =
+      match __kayo_fn_eval_inst_call_fuel __k callee ts args w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval_inst_call KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_inst_call_dispatch]
+  cases __kayo_fn_eval_inst_call_fuel __k callee ts args w <;> rfl
+
+theorem eval_inst_call_request_run (__k : Nat) (callee : String) (ts : (List KType)) (args : (List KVal)) (w : EvalWorld) :
+    KayoProg.run (__kayo_req_eval_inst_call (ε := Empty) callee ts args w) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_inst_call_fuel __k callee ts args w := by
+  unfold KayoProg.run
+  rw [eval_inst_call_request_eval]
+  cases __kayo_fn_eval_inst_call_fuel __k callee ts args w <;> rfl
 
 
 theorem eval_law_call_zero (lb : KLawBody) (args : (List KVal)) (w : EvalWorld) :
@@ -1286,48 +1330,136 @@ theorem eval_list_map_loop_request_run (__k : Nat) (xs : (List KVal)) (cl : KVal
   cases __kayo_fn_eval_list_map_loop_fuel __k xs cl w acc <;> rfl
 
 
-theorem eval_machine_or_compose_run_zero (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    __kayo_fn_eval_machine_or_compose_run_fuel 0 mname fm handle_arms w env = .timeout := rfl
+theorem eval_machine_init_eff_zero (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    __kayo_fn_eval_machine_init_eff_fuel 0 mname ts fs w env effs = .timeout := rfl
 
-theorem eval_machine_or_compose_run_raw_succ (__k : Nat) (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_machine_or_compose_run mname fm handle_arms w env) =
-      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_machine_or_compose_run (KayoProg.run (__kayo_body_eval_machine_or_compose_run mname fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_eval_machine_or_compose_run mname fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_machine_or_compose_run
+theorem eval_machine_init_eff_raw_succ (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_machine_init_eff mname ts fs w env effs) =
+      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_machine_init_eff (KayoProg.run (__kayo_body_eval_machine_init_eff mname ts fs w env effs) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_machine_init_eff mname ts fs w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_machine_init_eff
 
-theorem eval_machine_or_compose_run_succ (__k : Nat) (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    __kayo_fn_eval_machine_or_compose_run_fuel (__k + 1) mname fm handle_arms w env = KayoProg.run (__kayo_body_eval_machine_or_compose_run mname fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) := by
+theorem eval_machine_init_eff_succ (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    __kayo_fn_eval_machine_init_eff_fuel (__k + 1) mname ts fs w env effs = KayoProg.run (__kayo_body_eval_machine_init_eff mname ts fs w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) := by
+  unfold __kayo_fn_eval_machine_init_eff_fuel
+  rw [eval_machine_init_eff_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_machine_init_eff mname ts fs w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
+
+theorem eval_machine_init_eff_dispatch (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_machine_init_eff mname ts fs w env effs) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_machine_init_eff (__kayo_fn_eval_machine_init_eff_fuel __k mname ts fs w env effs) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_machine_init_eff_raw_succ, eval_machine_init_eff_succ]
+
+theorem eval_machine_init_eff_return_tag (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
+    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_machine_init_eff mname ts fs w env effs) = .ok __out) :
+    ∃ __v : (EvalFlow × (KayoMap String KVal)), __out = .ret_eval_machine_init_eff __v ∧ __kayo_fn_eval_machine_init_eff_fuel __k mname ts fs w env effs = .ok __v := by
+  rw [eval_machine_init_eff_dispatch] at __h
+  cases __r : __kayo_fn_eval_machine_init_eff_fuel __k mname ts fs w env effs <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem eval_machine_init_eff_request_eval {ε : Type} (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_eval_machine_init_eff (ε := ε) mname ts fs w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) =
+      match __kayo_fn_eval_machine_init_eff_fuel __k mname ts fs w env effs with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval_machine_init_eff KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_machine_init_eff_dispatch]
+  cases __kayo_fn_eval_machine_init_eff_fuel __k mname ts fs w env effs <;> rfl
+
+theorem eval_machine_init_eff_request_run (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_eval_machine_init_eff (ε := Empty) mname ts fs w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_machine_init_eff_fuel __k mname ts fs w env effs := by
+  unfold KayoProg.run
+  rw [eval_machine_init_eff_request_eval]
+  cases __kayo_fn_eval_machine_init_eff_fuel __k mname ts fs w env effs <;> rfl
+
+
+theorem eval_machine_or_compose_run_zero (mname : String) (ts : (List KType)) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    __kayo_fn_eval_machine_or_compose_run_fuel 0 mname ts fm handle_arms w env = .timeout := rfl
+
+theorem eval_machine_or_compose_run_raw_succ (__k : Nat) (mname : String) (ts : (List KType)) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_machine_or_compose_run mname ts fm handle_arms w env) =
+      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_machine_or_compose_run (KayoProg.run (__kayo_body_eval_machine_or_compose_run mname ts fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_machine_or_compose_run mname ts fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_machine_or_compose_run
+
+theorem eval_machine_or_compose_run_succ (__k : Nat) (mname : String) (ts : (List KType)) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    __kayo_fn_eval_machine_or_compose_run_fuel (__k + 1) mname ts fm handle_arms w env = KayoProg.run (__kayo_body_eval_machine_or_compose_run mname ts fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) := by
   unfold __kayo_fn_eval_machine_or_compose_run_fuel
   rw [eval_machine_or_compose_run_raw_succ]
-  cases KayoProg.run (__kayo_body_eval_machine_or_compose_run mname fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_eval_machine_or_compose_run mname ts fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
 
-theorem eval_machine_or_compose_run_dispatch (__k : Nat) (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_machine_or_compose_run mname fm handle_arms w env) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_machine_or_compose_run (__kayo_fn_eval_machine_or_compose_run_fuel __k mname fm handle_arms w env) := by
+theorem eval_machine_or_compose_run_dispatch (__k : Nat) (mname : String) (ts : (List KType)) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_machine_or_compose_run mname ts fm handle_arms w env) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_machine_or_compose_run (__kayo_fn_eval_machine_or_compose_run_fuel __k mname ts fm handle_arms w env) := by
   cases __k with
   | zero => rfl
   | succ k => rw [eval_machine_or_compose_run_raw_succ, eval_machine_or_compose_run_succ]
 
-theorem eval_machine_or_compose_run_return_tag (__k : Nat) (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
-    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_machine_or_compose_run mname fm handle_arms w env) = .ok __out) :
-    ∃ __v : EvalFlow, __out = .ret_eval_machine_or_compose_run __v ∧ __kayo_fn_eval_machine_or_compose_run_fuel __k mname fm handle_arms w env = .ok __v := by
+theorem eval_machine_or_compose_run_return_tag (__k : Nat) (mname : String) (ts : (List KType)) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
+    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_machine_or_compose_run mname ts fm handle_arms w env) = .ok __out) :
+    ∃ __v : EvalFlow, __out = .ret_eval_machine_or_compose_run __v ∧ __kayo_fn_eval_machine_or_compose_run_fuel __k mname ts fm handle_arms w env = .ok __v := by
   rw [eval_machine_or_compose_run_dispatch] at __h
-  cases __r : __kayo_fn_eval_machine_or_compose_run_fuel __k mname fm handle_arms w env <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_eval_machine_or_compose_run_fuel __k mname ts fm handle_arms w env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem eval_machine_or_compose_run_request_eval {ε : Type} (__k : Nat) (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_eval_machine_or_compose_run (ε := ε) mname fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) =
-      match __kayo_fn_eval_machine_or_compose_run_fuel __k mname fm handle_arms w env with
+theorem eval_machine_or_compose_run_request_eval {ε : Type} (__k : Nat) (mname : String) (ts : (List KType)) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_eval_machine_or_compose_run (ε := ε) mname ts fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) =
+      match __kayo_fn_eval_machine_or_compose_run_fuel __k mname ts fm handle_arms w env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_eval_machine_or_compose_run KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, eval_machine_or_compose_run_dispatch]
-  cases __kayo_fn_eval_machine_or_compose_run_fuel __k mname fm handle_arms w env <;> rfl
+  cases __kayo_fn_eval_machine_or_compose_run_fuel __k mname ts fm handle_arms w env <;> rfl
 
-theorem eval_machine_or_compose_run_request_run (__k : Nat) (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_eval_machine_or_compose_run (ε := Empty) mname fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_machine_or_compose_run_fuel __k mname fm handle_arms w env := by
+theorem eval_machine_or_compose_run_request_run (__k : Nat) (mname : String) (ts : (List KType)) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_eval_machine_or_compose_run (ε := Empty) mname ts fm handle_arms w env) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_machine_or_compose_run_fuel __k mname ts fm handle_arms w env := by
   unfold KayoProg.run
   rw [eval_machine_or_compose_run_request_eval]
-  cases __kayo_fn_eval_machine_or_compose_run_fuel __k mname fm handle_arms w env <;> rfl
+  cases __kayo_fn_eval_machine_or_compose_run_fuel __k mname ts fm handle_arms w env <;> rfl
+
+
+theorem eval_machine_run_eff_zero (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    __kayo_fn_eval_machine_run_eff_fuel 0 mname ts fs arms w env effs = .timeout := rfl
+
+theorem eval_machine_run_eff_raw_succ (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step (__k + 1) (.call_eval_machine_run_eff mname ts fs arms w env effs) =
+      tagOutcome kayo_apply_rule_writes_effOut.ret_eval_machine_run_eff (KayoProg.run (__kayo_body_eval_machine_run_eff mname ts fs arms w env effs) (runFuel kayo_apply_rule_writes_eff_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_machine_run_eff mname ts fs arms w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) kayo_apply_rule_writes_effOut.ret_eval_machine_run_eff
+
+theorem eval_machine_run_eff_succ (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    __kayo_fn_eval_machine_run_eff_fuel (__k + 1) mname ts fs arms w env effs = KayoProg.run (__kayo_body_eval_machine_run_eff mname ts fs arms w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) := by
+  unfold __kayo_fn_eval_machine_run_eff_fuel
+  rw [eval_machine_run_eff_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_machine_run_eff mname ts fs arms w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) <;> rfl
+
+theorem eval_machine_run_eff_dispatch (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_machine_run_eff mname ts fs arms w env effs) = tagOutcome kayo_apply_rule_writes_effOut.ret_eval_machine_run_eff (__kayo_fn_eval_machine_run_eff_fuel __k mname ts fs arms w env effs) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_machine_run_eff_raw_succ, eval_machine_run_eff_succ]
+
+theorem eval_machine_run_eff_return_tag (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) (__out : kayo_apply_rule_writes_effOut)
+    (__h : runFuel kayo_apply_rule_writes_eff_step __k (.call_eval_machine_run_eff mname ts fs arms w env effs) = .ok __out) :
+    ∃ __v : (EvalFlow × (KayoMap String KVal)), __out = .ret_eval_machine_run_eff __v ∧ __kayo_fn_eval_machine_run_eff_fuel __k mname ts fs arms w env effs = .ok __v := by
+  rw [eval_machine_run_eff_dispatch] at __h
+  cases __r : __kayo_fn_eval_machine_run_eff_fuel __k mname ts fs arms w env effs <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem eval_machine_run_eff_request_eval {ε : Type} (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_eval_machine_run_eff (ε := ε) mname ts fs arms w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) =
+      match __kayo_fn_eval_machine_run_eff_fuel __k mname ts fs arms w env effs with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval_machine_run_eff KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_machine_run_eff_dispatch]
+  cases __kayo_fn_eval_machine_run_eff_fuel __k mname ts fs arms w env effs <;> rfl
+
+theorem eval_machine_run_eff_request_run (__k : Nat) (mname : String) (ts : (List KType)) (fs : (List KFieldInit)) (arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_eval_machine_run_eff (ε := Empty) mname ts fs arms w env effs) (runFuel kayo_apply_rule_writes_eff_step __k) = __kayo_fn_eval_machine_run_eff_fuel __k mname ts fs arms w env effs := by
+  unfold KayoProg.run
+  rw [eval_machine_run_eff_request_eval]
+  cases __kayo_fn_eval_machine_run_eff_fuel __k mname ts fs arms w env effs <;> rfl
 
 
 theorem eval_map_map_step_pure_zero (entries : (List (KVal × KVal))) (cl : KVal) (w : EvalWorld) (new_map : (KayoMap KVal KVal)) (outputs : (List KVal)) :

@@ -22,6 +22,10 @@ inductive EvalFlow where
   | SelfTail : (List KVal) → EvalFlow
   | Refused : String → EvalFlow
   | Incomplete : String → EvalFlow
+structure FnMeasure where
+  name : String
+  args : (KayoMap String KType)
+  value : Int
 structure HookEntry where
   hook_ns : String
   op_name : String
@@ -29,6 +33,7 @@ structure HookEntry where
   res : KVal
 structure SealedFn where
   name : String
+  generics : (List KGenericParam)
   params : (List KParam)
   ret_ty : KType
   req : (Option KExpr)
@@ -44,6 +49,7 @@ structure SealedRule where
   wh : (Option KBlock)
 structure SealedMachine where
   name : String
+  generics : (List KGenericParam)
   state_owner : String
   tps : (KayoMap String KType)
   ro_tps : (KayoSet String)
@@ -67,7 +73,8 @@ structure EvalWorld where
   hooks : (KayoSet String)
   enums : (KayoMap String (KayoSet String))
   hook_binds : (List HookEntry)
-  caller_measure : (Option (String × Int))
+  caller_measure : (Option FnMeasure)
+  generic_args : (KayoMap String KType)
   in_rule_mode : Bool
   limits : Limits
   depth : Int

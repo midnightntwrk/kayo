@@ -183,6 +183,7 @@ def node : KayoSpec.Node → KayoSpec.IrSpec.Node
   | .Text a => .Text a
   | .Var a => .Var (varId a)
   | .Const a => .Const a
+  | .ConstParam a => .ConstParam a
   | .Coerce a b => .Coerce a (expr b)
   | .Pair a b => .Pair (expr a) (expr b)
   | .Some a => .Some (expr a)

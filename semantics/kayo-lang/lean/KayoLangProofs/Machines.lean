@@ -222,7 +222,8 @@ theorem machine_budget_exhausted (sm : SealedMachine) (steps : List KVal) (cur :
 theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
     (machine : String) (tps ro params matched bindings effs effs1 : Tapes) (st ev : KVal)
     (w : EvalWorld) (block : KBlock) (n : Nat)
-    (reads : __kayo_fn_bind_readonly_tapes tps.entries sm.ro_tps .empty = .ok ro)
+    (reads : __kayo_fn_bind_readonly_tapes tps.entries sm.ro_tps
+      (__kayo_fn_const_param_values (__kayo_fn_step_const_args tps)) = .ok ro)
     (bound : __kayo_fn_bind_fn_params r.params args ro = .ok params)
     (state : (match r.trans with
       | none => Outcome.ok (some params)
@@ -230,7 +231,8 @@ theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
     (diffs : __kayo_fn_match_rule_diffs r.diffs tps matched = .ok (some bindings))
     (guard : r.wh = some block)
     (failed : __kayo_fn_eval_rule_where_eff_fuel n block
-      (if w.in_rule_mode = true then w else { w with in_rule_mode := true })
+      (if w.in_rule_mode = true then { w with generic_args := __kayo_fn_step_const_args tps }
+        else { w with generic_args := __kayo_fn_step_const_args tps, in_rule_mode := true })
       bindings .NoneVal effs = .ok (.Rollback, effs1)) :
     __kayo_fn_try_fire_rule_eff_fuel (n+1) sm r args (.Step machine tps st ev) w effs =
       .ok (.NotEnabled, effs1) := by

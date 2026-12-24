@@ -98,50 +98,6 @@ theorem lower_pattern_request_run (__k : Nat) (p : KPat) (ty : (Option KType)) (
   cases __kayo_fn_lower_pattern_fuel __k p ty ctx <;> rfl
 
 
-theorem least_nats_zero (ps : (List KGenericParam)) (args : (List KType)) :
-    __kayo_fn_least_nats_fuel 0 ps args = .timeout := rfl
-
-theorem least_nats_raw_succ (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
-    runFuel kayo_least_nats_step (__k + 1) (.call_least_nats ps args) =
-      tagOutcome kayo_least_natsOut.ret_least_nats (KayoProg.run (__kayo_body_least_nats ps args) (runFuel kayo_least_nats_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_least_nats ps args) (runFuel kayo_least_nats_step __k) kayo_least_natsOut.ret_least_nats
-
-theorem least_nats_succ (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
-    __kayo_fn_least_nats_fuel (__k + 1) ps args = KayoProg.run (__kayo_body_least_nats ps args) (runFuel kayo_least_nats_step __k) := by
-  unfold __kayo_fn_least_nats_fuel
-  rw [least_nats_raw_succ]
-  cases KayoProg.run (__kayo_body_least_nats ps args) (runFuel kayo_least_nats_step __k) <;> rfl
-
-theorem least_nats_dispatch (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
-    runFuel kayo_least_nats_step __k (.call_least_nats ps args) = tagOutcome kayo_least_natsOut.ret_least_nats (__kayo_fn_least_nats_fuel __k ps args) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [least_nats_raw_succ, least_nats_succ]
-
-theorem least_nats_return_tag (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) (__out : kayo_least_natsOut)
-    (__h : runFuel kayo_least_nats_step __k (.call_least_nats ps args) = .ok __out) :
-    ∃ __v : (List KType), __out = .ret_least_nats __v ∧ __kayo_fn_least_nats_fuel __k ps args = .ok __v := by
-  rw [least_nats_dispatch] at __h
-  cases __r : __kayo_fn_least_nats_fuel __k ps args <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem least_nats_request_eval {ε : Type} (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
-    KayoProg.eval (__kayo_req_least_nats (ε := ε) ps args) (runFuel kayo_least_nats_step __k) =
-      match __kayo_fn_least_nats_fuel __k ps args with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_least_nats KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, least_nats_dispatch]
-  cases __kayo_fn_least_nats_fuel __k ps args <;> rfl
-
-theorem least_nats_request_run (__k : Nat) (ps : (List KGenericParam)) (args : (List KType)) :
-    KayoProg.run (__kayo_req_least_nats (ε := Empty) ps args) (runFuel kayo_least_nats_step __k) = __kayo_fn_least_nats_fuel __k ps args := by
-  unfold KayoProg.run
-  rw [least_nats_request_eval]
-  cases __kayo_fn_least_nats_fuel __k ps args <;> rfl
-
-
 theorem settled_zero (ts : (List KType)) :
     __kayo_fn_settled_fuel 0 ts = .timeout := rfl
 

@@ -215,6 +215,7 @@ def __kayo_canon_Node (x : Node) : String :=
   | .Text a0 => "ctor(Node::Text(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Var a0 => "ctor(Node::Var(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Const a0 => "ctor(Node::Const(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .ConstParam a0 => "ctor(Node::ConstParam(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Coerce a0 a1 => "ctor(Node::Coerce(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_CoreExpr a1)] ++ "))"
   | .Pair a0 a1 => "ctor(Node::Pair(" ++ String.intercalate ", " [(__kayo_canon_CoreExpr a0), (__kayo_canon_CoreExpr a1)] ++ "))"
   | .Some a0 => "ctor(Node::Some(" ++ String.intercalate ", " [(__kayo_canon_CoreExpr a0)] ++ "))"
