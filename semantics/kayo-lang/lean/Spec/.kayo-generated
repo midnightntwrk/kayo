@@ -25,6 +25,7 @@ Spec/CheckEqns27f5a111.lean
 Spec/CheckEqns2ff9602e.lean
 Spec/CheckEqns3dc733db.lean
 Spec/CheckEqns42e72430.lean
+Spec/CheckEqns4aa001ff.lean
 Spec/CheckEqns4b155c80.lean
 Spec/CheckEqns52f8c3e1.lean
 Spec/CheckEqns589f2888.lean
@@ -41,7 +42,6 @@ Spec/CheckEqns770506cb.lean
 Spec/CheckEqns785295ed.lean
 Spec/CheckEqns78816714.lean
 Spec/CheckEqns7f9a639b.lean
-Spec/CheckEqns82a60bd9.lean
 Spec/CheckEqns84b087e7.lean
 Spec/CheckEqns8b1ceab9.lean
 Spec/CheckEqns8cd30430.lean
@@ -57,6 +57,7 @@ Spec/CheckEqnsb0d7af13.lean
 Spec/CheckEqnsb5cccef4.lean
 Spec/CheckEqnsb6c8aca4.lean
 Spec/CheckEqnsc0adcd4a.lean
+Spec/CheckEqnsc0b7bb1b.lean
 Spec/CheckEqnsc0d553b2.lean
 Spec/CheckEqnsc1dd1097.lean
 Spec/CheckEqnsc783f4ad.lean

@@ -1,0 +1,499 @@
+import kv_disk::{KvDisk, PendingWrite, SyncScope, apply_all, apply_mask, lww_faults};
+
+pub const TORN: U8 = 255;
+
+pub abi KvAbi {
+    rule put(v: U8);
+    rule get() -> U8;
+}
+
+pub machine KvSpec : KvAbi {
+    tapes {
+        val: U8,
+    }
+
+    rule put(v: U8) {
+        val: _ => v,
+    }
+
+    rule get() -> U8 {
+        val: v,
+    } where {
+        v
+    }
+}
+
+pub fn encode(v: U8) -> Bytes {
+    Bytes::from_list([v])
+}
+
+pub fn decode(b: Option<Bytes>) -> U8 {
+    match b {
+        Option::Some(bs) => Bytes::get_or(bs, 0, 0),
+        Option::None => 0,
+    }
+}
+
+pub fn stored(m: Map<Str, Bytes>, k: Str) -> U8 {
+    decode(Map::get(m, k))
+}
+
+pub fn join_halves(a: U8, b: U8) -> U8 {
+    if a == b {
+        a
+    } else {
+        TORN
+    }
+}
+
+pub fn join_delta(m: Map<Str, Bytes>) -> U8 {
+    U8::wrapping_add(stored(m, "bal"), stored(m, "wal"))
+}
+
+pub machine FixedWal : KvAbi {
+    tapes {
+        disk: KvDisk,
+        wal_val: Option<Bytes>,
+    }
+
+    states {
+        Scan,
+        Apply,
+        SyncData,
+        ClearWal,
+        Ready,
+    }
+
+    rule boot_scan: Scan -> if w is Option::None { Ready } else { Apply } {
+        disk: d => d1,
+        wal_val: _ => w,
+    } where {
+        let (d1, w) = d.get("wal");
+    }
+
+    rule boot_apply: Apply -> SyncData {
+        disk: d => d1,
+        wal_val: w => Option::None,
+    } where {
+        let (d1, _) = d.put("data", encode(decode(w)));
+    }
+
+    rule boot_sync: SyncData -> ClearWal {
+        disk: d => d.sync(SyncScope::Key("data")),
+    }
+
+    rule boot_clear: ClearWal -> Ready {
+        disk: d => d1,
+    } where {
+        let (d1, _) = d.del("wal");
+    }
+
+    rule put(v: U8): Ready -> Ready {
+        disk: d => d3,
+    } where {
+        let (d1, _) = d.put("wal", encode(v));
+        let d2 = d1.sync(SyncScope::Key("wal"));
+        let (d3, _) = d2.put("data", encode(v));
+    }
+
+    rule get() -> U8: Ready -> Ready {
+        disk: d => d1,
+    } where {
+        let (d1, res) = d.get("data");
+        decode(res)
+    }
+}
+
+pub fn fixed_wal_abs(i: Trace<FixedWal>, s: Trace<KvSpec>) -> Bool {
+    let m = apply_all(i.last.tapes.disk.durable, i.last.tapes.disk.pending);
+    i.last.state is FixedWal::Ready && stored(m, "data") == s.last.tapes.val
+}
+
+pub refinement FixedWalRefinesKv : FixedWal => KvSpec {
+    map = fixed_wal_abs;
+    observes = { put, get };
+    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+}
+
+pub machine BuggyWalDepth2 : KvAbi {
+    tapes {
+        disk: KvDisk,
+        wal_val: Option<Bytes>,
+    }
+
+    states {
+        Scan,
+        Apply,
+        ClearWal,
+        Ready,
+    }
+
+    rule boot_scan: Scan -> if w is Option::None { Ready } else { Apply } {
+        disk: d => d1,
+        wal_val: _ => w,
+    } where {
+        let (d1, w) = d.get("wal");
+    }
+
+    rule boot_apply: Apply -> ClearWal {
+        disk: d => d1,
+        wal_val: w => Option::None,
+    } where {
+        let (d1, _) = d.put("data", encode(decode(w)));
+    }
+
+    rule boot_clear: ClearWal -> Ready {
+        disk: d => d1,
+    } where {
+        let (d1, _) = d.del("wal");
+    }
+
+    rule put(v: U8): Ready -> Ready {
+        disk: d => d3,
+    } where {
+        let (d1, _) = d.put("wal", encode(v));
+        let d2 = d1.sync(SyncScope::Key("wal"));
+        let (d3, _) = d2.put("data", encode(v));
+    }
+
+    rule get() -> U8: Ready -> Ready {
+        disk: d => d1,
+    } where {
+        let (d1, res) = d.get("data");
+        decode(res)
+    }
+}
+
+pub fn buggy_wal_abs(i: Trace<BuggyWalDepth2>, s: Trace<KvSpec>) -> Bool {
+    let m = apply_all(i.last.tapes.disk.durable, i.last.tapes.disk.pending);
+    i.last.state is BuggyWalDepth2::Ready && stored(m, "data") == s.last.tapes.val
+}
+
+pub refinement BuggyWalDepth2RefinesKv : BuggyWalDepth2 => KvSpec {
+    map = buggy_wal_abs;
+    observes = { put, get };
+    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+}
+
+pub machine NonAtomicTwoWrite : KvAbi {
+    tapes {
+        disk: KvDisk,
+        next_b: U8,
+    }
+
+    states {
+        Ready,
+        SyncA,
+        WriteB,
+        SyncB,
+    }
+
+    rule put(v: U8): Ready -> SyncA {
+        disk: d => d1,
+        next_b: _ => v,
+    } where {
+        let (d1, _) = d.put("a", encode(v));
+    }
+
+    rule sync_a: SyncA -> WriteB {
+        disk: d => d.sync_all(),
+    }
+
+    rule write_b: WriteB -> SyncB {
+        disk: d => d1,
+        next_b: v,
+    } where {
+        let (d1, _) = d.put("b", encode(v));
+    }
+
+    rule sync_b: SyncB -> Ready {
+        disk: d => d.sync_all(),
+    }
+
+    rule get() -> U8: Ready -> Ready {
+        disk: d => d2,
+    } where {
+        let (d1, a) = d.get("a");
+        let (d2, b) = d1.get("b");
+        join_halves(decode(a), decode(b))
+    }
+}
+
+pub fn two_write_abs(i: Trace<NonAtomicTwoWrite>, s: Trace<KvSpec>) -> Bool {
+    let m = apply_all(i.last.tapes.disk.durable, i.last.tapes.disk.pending);
+    i.last.state is NonAtomicTwoWrite::Ready && join_halves(stored(m, "a"), stored(m, "b")) == s.last.tapes.val
+}
+
+pub refinement NonAtomicTwoWriteRefinesKv : NonAtomicTwoWrite => KvSpec {
+    map = two_write_abs;
+    observes = { put, get };
+    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+}
+
+pub machine UnsyncedReadLeak : KvAbi {
+    tapes {
+        disk: KvDisk,
+    }
+
+    states {
+        Ready,
+    }
+
+    rule put(v: U8): Ready -> Ready {
+        disk: d => d1,
+    } where {
+        let (d1, _) = d.put("data", encode(v));
+    }
+
+    rule get() -> U8: Ready -> Ready {
+        disk: d => d1,
+    } where {
+        let (d1, res) = d.get("data");
+        decode(res)
+    }
+}
+
+pub fn read_leak_abs(i: Trace<UnsyncedReadLeak>, s: Trace<KvSpec>) -> Bool {
+    let m = apply_all(i.last.tapes.disk.durable, i.last.tapes.disk.pending);
+    i.last.state is UnsyncedReadLeak::Ready && stored(m, "data") == s.last.tapes.val
+}
+
+pub refinement UnsyncedReadLeakRefinesKv : UnsyncedReadLeak => KvSpec {
+    map = read_leak_abs;
+    observes = { put, get };
+    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+}
+
+pub machine WarDoubleApply : KvAbi {
+    tapes {
+        disk: KvDisk,
+        wal_val: Option<Bytes>,
+    }
+
+    states {
+        Scan,
+        Apply,
+        SyncData,
+        ClearWal,
+        Ready,
+    }
+
+    rule boot_scan: Scan -> if w is Option::None { Ready } else { Apply } {
+        disk: d => d1,
+        wal_val: _ => w,
+    } where {
+        let (d1, w) = d.get("wal");
+    }
+
+    rule boot_apply: Apply -> SyncData {
+        disk: d => d2,
+        wal_val: w => Option::None,
+    } where {
+        let (d1, bal) = d.get("bal");
+        let (d2, _) = d1.put("bal", encode(U8::wrapping_add(decode(bal), decode(w))));
+    }
+
+    rule boot_sync: SyncData -> ClearWal {
+        disk: d => d.sync(SyncScope::Key("bal")),
+    }
+
+    rule boot_clear: ClearWal -> Ready {
+        disk: d => d1,
+    } where {
+        let (d1, _) = d.del("wal");
+    }
+
+    rule put(v: U8): Ready -> Ready {
+        disk: d => d3,
+    } where {
+        let (d1, bal) = d.get("bal");
+        let (d2, _) = d1.put("wal", encode(U8::wrapping_sub(v, decode(bal))));
+        let d3 = d2.sync(SyncScope::Key("wal"));
+    }
+
+    rule get() -> U8: Ready -> Ready {
+        disk: d => d2,
+    } where {
+        let (d1, bal) = d.get("bal");
+        let (d2, delta) = d1.get("wal");
+        U8::wrapping_add(decode(bal), decode(delta))
+    }
+}
+
+pub fn war_abs(i: Trace<WarDoubleApply>, s: Trace<KvSpec>) -> Bool {
+    let m = apply_all(i.last.tapes.disk.durable, i.last.tapes.disk.pending);
+    i.last.state is WarDoubleApply::Ready && join_delta(m) == s.last.tapes.val
+}
+
+pub refinement WarDoubleApplyRefinesKv : WarDoubleApply => KvSpec {
+    map = war_abs;
+    observes = { put, get };
+    crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; };
+}
+
+fn disk_of(entries: List<(Str, U8)>) -> Map<Str, Bytes> {
+    List::fold(entries, Map::empty(), |acc, e| Map::insert(acc, e.0, encode(e.1)))
+}
+
+fn crash_images(durable: Map<Str, Bytes>, pending: List<PendingWrite>) -> List<Map<Str, Bytes>> {
+    List::map(lww_faults(pending), |f| apply_mask(durable, pending, f.keep_mask))
+}
+
+query fixed_wal_boot(d: Map<Str, Bytes>) -> Trace<FixedWal> {
+    FixedWal::init({ disk: KvDisk::init({ durable: d, pending: [], next_id: 0 }), wal_val: Option::None }).resume()
+}
+
+query fixed_wal_crashes(t: Trace<FixedWal>) -> List<Map<Str, Bytes>> {
+    List::fold(t, [], |acc, s| acc ++ crash_images(s.tapes.disk.durable, s.tapes.disk.pending))
+}
+
+query fixed_wal_reads(disks: List<Map<Str, Bytes>>) -> Set<U8> {
+    List::fold(disks, Set::empty(), |acc, d| {
+        let t = fixed_wal_boot(d);
+        let m = apply_all(t.last.tapes.disk.durable, t.last.tapes.disk.pending);
+        Set::insert(acc, stored(m, "data"))
+    })
+}
+
+query fixed_wal_recrash(disks: List<Map<Str, Bytes>>) -> List<Map<Str, Bytes>> {
+    List::fold(disks, [], |acc, d| acc ++ fixed_wal_crashes(fixed_wal_boot(d)))
+}
+
+query buggy_wal_boot(d: Map<Str, Bytes>) -> Trace<BuggyWalDepth2> {
+    BuggyWalDepth2::init({ disk: KvDisk::init({ durable: d, pending: [], next_id: 0 }), wal_val: Option::None }).resume()
+}
+
+query buggy_wal_crashes(t: Trace<BuggyWalDepth2>) -> List<Map<Str, Bytes>> {
+    List::fold(t, [], |acc, s| acc ++ crash_images(s.tapes.disk.durable, s.tapes.disk.pending))
+}
+
+query buggy_wal_reads(disks: List<Map<Str, Bytes>>) -> Set<U8> {
+    List::fold(disks, Set::empty(), |acc, d| {
+        let t = buggy_wal_boot(d);
+        let m = apply_all(t.last.tapes.disk.durable, t.last.tapes.disk.pending);
+        Set::insert(acc, stored(m, "data"))
+    })
+}
+
+query buggy_wal_recrash(disks: List<Map<Str, Bytes>>) -> List<Map<Str, Bytes>> {
+    List::fold(disks, [], |acc, d| acc ++ buggy_wal_crashes(buggy_wal_boot(d)))
+}
+
+query two_write_boot(d: Map<Str, Bytes>) -> Trace<NonAtomicTwoWrite> {
+    NonAtomicTwoWrite::init({ disk: KvDisk::init({ durable: d, pending: [], next_id: 0 }), next_b: 0 }).resume()
+}
+
+query two_write_crashes(t: Trace<NonAtomicTwoWrite>) -> List<Map<Str, Bytes>> {
+    List::fold(t, [], |acc, s| acc ++ crash_images(s.tapes.disk.durable, s.tapes.disk.pending))
+}
+
+query two_write_reads(disks: List<Map<Str, Bytes>>) -> Set<U8> {
+    List::fold(disks, Set::empty(), |acc, d| {
+        let t = two_write_boot(d);
+        let m = apply_all(t.last.tapes.disk.durable, t.last.tapes.disk.pending);
+        Set::insert(acc, join_halves(stored(m, "a"), stored(m, "b")))
+    })
+}
+
+query read_leak_boot(d: Map<Str, Bytes>) -> Trace<UnsyncedReadLeak> {
+    UnsyncedReadLeak::init({ disk: KvDisk::init({ durable: d, pending: [], next_id: 0 }) }).resume()
+}
+
+query read_leak_reads(disks: List<Map<Str, Bytes>>) -> Set<U8> {
+    List::fold(disks, Set::empty(), |acc, d| {
+        let t = read_leak_boot(d);
+        let m = apply_all(t.last.tapes.disk.durable, t.last.tapes.disk.pending);
+        Set::insert(acc, stored(m, "data"))
+    })
+}
+
+query war_boot(d: Map<Str, Bytes>) -> Trace<WarDoubleApply> {
+    WarDoubleApply::init({ disk: KvDisk::init({ durable: d, pending: [], next_id: 0 }), wal_val: Option::None }).resume()
+}
+
+query war_crashes(t: Trace<WarDoubleApply>) -> List<Map<Str, Bytes>> {
+    List::fold(t, [], |acc, s| acc ++ crash_images(s.tapes.disk.durable, s.tapes.disk.pending))
+}
+
+query war_reads(disks: List<Map<Str, Bytes>>) -> Set<U8> {
+    List::fold(disks, Set::empty(), |acc, d| {
+        let t = war_boot(d);
+        let m = apply_all(t.last.tapes.disk.durable, t.last.tapes.disk.pending);
+        Set::insert(acc, join_delta(m))
+    })
+}
+
+query war_recrash(disks: List<Map<Str, Bytes>>) -> List<Map<Str, Bytes>> {
+    List::fold(disks, [], |acc, d| acc ++ war_crashes(war_boot(d)))
+}
+
+fn only(v: U8) -> Set<U8> {
+    Set::insert(Set::empty(), v)
+}
+
+test fixed_wal_survives_repeated_crashes {
+    let acked = fixed_wal_boot(disk_of([("data", 10)])).put(15);
+    let first = crash_images(acked.last.tapes.disk.durable, acked.last.tapes.disk.pending);
+    let second = fixed_wal_recrash(first);
+    assert(fixed_wal_reads(first) == only(15));
+    assert(fixed_wal_reads(second) == only(15));
+    let third = fixed_wal_recrash(second);
+    assert(fixed_wal_reads(third) == only(15));
+    let next_images = List::fold(first, [], |acc, d| {
+        let t = fixed_wal_boot(d).put(20);
+        acc ++ crash_images(t.last.tapes.disk.durable, t.last.tapes.disk.pending)
+    });
+    assert(fixed_wal_reads(next_images) == only(20));
+    assert(fixed_wal_reads(fixed_wal_recrash(next_images)) == only(20));
+    (fixed_wal_reads(first), fixed_wal_reads(second))
+}
+
+test buggy_wal_loses_an_acked_put_at_depth_two {
+    let acked = buggy_wal_boot(disk_of([("data", 10)])).put(15);
+    let first = crash_images(acked.last.tapes.disk.durable, acked.last.tapes.disk.pending);
+    let second = buggy_wal_recrash(first);
+    assert(buggy_wal_reads(first) == only(15));
+    assert(buggy_wal_reads(second) == Set::insert(only(15), 10));
+    (buggy_wal_reads(first), buggy_wal_reads(second))
+}
+
+test war_double_applies_at_depth_two {
+    let acked = war_boot(disk_of([("bal", 10)])).put(15);
+    let first = crash_images(acked.last.tapes.disk.durable, acked.last.tapes.disk.pending);
+    let second = war_recrash(first);
+    assert(war_reads(first) == only(15));
+    assert(war_reads(second) == Set::insert(only(15), 20));
+    (war_reads(first), war_reads(second))
+}
+
+test two_write_tears_although_every_write_is_synced {
+    let acked = two_write_boot(disk_of([("a", 10), ("b", 10)])).put(15).resume();
+    let after_ack = two_write_reads(crash_images(acked.last.tapes.disk.durable, acked.last.tapes.disk.pending));
+    let in_flight = two_write_reads(two_write_crashes(acked));
+    assert(after_ack == only(15));
+    assert(in_flight == Set::insert(Set::insert(only(10), 15), TORN));
+    (after_ack, in_flight)
+}
+
+test read_leak_serves_a_value_that_a_crash_loses {
+    let acked = read_leak_boot(disk_of([("data", 10)])).put(15);
+    let recovered = read_leak_reads(crash_images(acked.last.tapes.disk.durable, acked.last.tapes.disk.pending));
+    assert(read_leak_abs(acked.get(), KvSpec::init({ val: 15 })));
+    assert(recovered == Set::insert(only(10), 15));
+    recovered
+}
+
+test fresh_boots_match_the_initial_spec {
+    let spec = KvSpec::init({ val: 0 });
+    assert(fixed_wal_abs(fixed_wal_boot(Map::empty()), spec));
+    assert(buggy_wal_abs(buggy_wal_boot(Map::empty()), spec));
+    assert(two_write_abs(two_write_boot(Map::empty()), spec));
+    assert(read_leak_abs(read_leak_boot(Map::empty()), spec));
+    assert(war_abs(war_boot(Map::empty()), spec));
+    let next = spec.put(7);
+    assert(fixed_wal_abs(fixed_wal_boot(Map::empty()).put(7), next));
+    assert(buggy_wal_abs(buggy_wal_boot(Map::empty()).put(7), next));
+    assert(two_write_abs(two_write_boot(Map::empty()).put(7).resume(), next));
+    assert(read_leak_abs(read_leak_boot(Map::empty()).put(7), next));
+    assert(war_abs(war_boot(Map::empty()).put(7), next))
+}

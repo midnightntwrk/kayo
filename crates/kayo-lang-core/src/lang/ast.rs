@@ -988,7 +988,33 @@ pub struct RelationDecl {
     pub span: Span,
 }
 
-/// `refinement Name<Generics> : Impl => Spec { map = ...; observes = { ... }; allow_undef = { ... }; } [using ...];`
+/// Tape-qualified rule reference `tape.rule` inside `refinement { crash = { ... }; }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CrashRuleRef {
+    /// Tape of the implementation machine.
+    pub tape: String,
+    /// Rule of the tape's machine.
+    pub rule: String,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Contextual `crash = { ... };` specification inside a `refinement` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CrashClause {
+    /// `persist = tape.rule;` or `persist = { a.rule, b.rule };` crash rule of each persistent medium.
+    pub persist: Vec<CrashRuleRef>,
+    /// Optional `faults = ...;` fault-enumerator rules of persistent media.
+    pub faults: Vec<CrashRuleRef>,
+    /// Optional `barrier = ...;` flush-barrier rules of persistent media.
+    pub barrier: Vec<CrashRuleRef>,
+    /// Optional `reboot = State;` typestate (`None` is the initial state of the implementation).
+    pub reboot: Option<String>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `refinement Name<Generics> : Impl => Spec { map = ...; observes = { ... }; allow_undef = { ... }; crash = { ... }; } [using ...];`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefinementDecl {
     /// Refinement name.
@@ -1005,6 +1031,8 @@ pub struct RefinementDecl {
     pub observes: Vec<String>,
     /// `allow_undef = { ... };` permitted undefined-behavior labels.
     pub allow_undef: Vec<String>,
+    /// `crash = { ... };` crash-recovery specification.
+    pub crash: Option<CrashClause>,
     /// `using G@"ver" [except { L }]` activations.
     pub using_groups: Vec<UsingLawGroup>,
     /// Source span.

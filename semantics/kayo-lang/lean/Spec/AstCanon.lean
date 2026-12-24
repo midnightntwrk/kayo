@@ -630,11 +630,41 @@ def __kayo_canon_KHookItem (x : KHookItem) : String :=
   | .Law a0 => "ctor(KHookItem::Law(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon KHookItem := ⟨__kayo_canon_KHookItem⟩
 instance : Repr KHookItem where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KCrashRef (x : KCrashRef) : String :=
+  match x with
+  | .Ref a0 a1 => "ctor(KCrashRef::Ref(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+instance : KayoCanon KCrashRef := ⟨__kayo_canon_KCrashRef⟩
+instance : Repr KCrashRef where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KCrashRefs (x : KCrashRefs) : String :=
+  match x with
+  | .One a0 => "ctor(KCrashRefs::One(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Set a0 => "ctor(KCrashRefs::Set(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon KCrashRefs := ⟨__kayo_canon_KCrashRefs⟩
+instance : Repr KCrashRefs where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KCrashField (x : KCrashField) : String :=
+  match x with
+  | .Persist a0 => "ctor(KCrashField::Persist(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Faults a0 => "ctor(KCrashField::Faults(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Barrier a0 => "ctor(KCrashField::Barrier(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Reboot a0 => "ctor(KCrashField::Reboot(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon KCrashField := ⟨__kayo_canon_KCrashField⟩
+instance : Repr KCrashField where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_canon_KCrashFields (x : KCrashFields) : String :=
+  match x with
+  | .Nil => "ctor(KCrashFields::Nil" ++ String.intercalate ", " [] ++ ")"
+  | .Single a0 => "ctor(KCrashFields::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Cons a0 a1 => "ctor(KCrashFields::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KCrashFields a1)] ++ "))"
+termination_by structural x
+end
+instance : KayoCanon KCrashFields := ⟨__kayo_canon_KCrashFields⟩
+instance : Repr KCrashFields where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KRefineField (x : KRefineField) : String :=
   match x with
   | .Map a0 => "ctor(KRefineField::Map(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Observes a0 => "ctor(KRefineField::Observes(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .AllowUndef a0 => "ctor(KRefineField::AllowUndef(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Crash a0 => "ctor(KRefineField::Crash(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon KRefineField := ⟨__kayo_canon_KRefineField⟩
 instance : Repr KRefineField where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual

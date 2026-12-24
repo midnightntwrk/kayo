@@ -10,7 +10,7 @@ use super::{
         CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreProgramData,
         CoreTape, CoreTy, CovSite, CtorOwner, ElseOrigin, EnumDecl, Expr, FieldDecl, FieldPat,
         FloatWidth,
-        FnDecl, FnOrigin, CoreAbiRuleSig, CoreGenericParam, CoreLawGroup, CoreRefinement,
+        FnDecl, FnOrigin, CoreAbiRuleSig, CoreCrashClause, CoreGenericParam, CoreLawGroup, CoreRefinement,
         CoreRelation, CoreUseLawGroup, CoreUsingLawGroup,
         GrammarItem, GrammarOp, HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody,
         LawDecl, MappingArm, MappingDecl, MappingDir, OverlapSummary, Param, Pat, QualTarget,
@@ -1847,6 +1847,7 @@ pub(super) fn lower_to_core(
                 map_expr: r.map_expr.as_ref().map(lower_refinement_map).transpose()?,
                 observes: r.observes.clone(),
                 allow_undef: r.allow_undef.clone(),
+                crash: r.crash.as_ref().map(CoreCrashClause::from_ast),
                 using_groups: r
                     .using_groups
                     .iter()

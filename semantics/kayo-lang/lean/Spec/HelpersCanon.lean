@@ -97,6 +97,11 @@ termination_by structural x
 end
 instance : KayoCanon KVal := ⟨__kayo_canon_KVal⟩
 instance : Repr KVal where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_KCrashParts (x : KCrashParts) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(KCrashParts{" ++ String.intercalate ", " [("barrier: " ++ (KayoCanon.kCanon a2)), ("faults: " ++ (KayoCanon.kCanon a1)), ("persist: " ++ (KayoCanon.kCanon a0)), ("reboot: " ++ (KayoCanon.kCanon a3))] ++ "})"
+instance : KayoCanon KCrashParts := ⟨__kayo_canon_KCrashParts⟩
+instance : Repr KCrashParts where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_WidthHint (x : WidthHint) : String :=
   match x with
   | .Unknown => "ctor(WidthHint::Unknown" ++ String.intercalate ", " [] ++ ")"

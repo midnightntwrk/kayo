@@ -1,0 +1,39 @@
+// Refusal: each `crash` field is written once (`parse-error`).
+machine Disk {
+    tapes {
+        n: U8,
+    }
+
+    rule power_loss(keep: U8) {
+        n: _ => keep,
+    }
+
+    rule torn(a: U8, b: U8) {
+        n: _ => U8::wrapping_add(a, b),
+    }
+}
+
+machine Wal {
+    tapes {
+        disk: Disk,
+        cache: U8,
+    }
+
+    states {
+        Scan,
+        Busy(U8),
+    }
+}
+
+machine Kv {
+    tapes {
+        v: U8,
+    }
+}
+
+refinement WalRefinesKv : Wal => Kv {
+    crash = {
+        persist = disk.power_loss;
+        persist = disk.power_loss;
+    };
+}

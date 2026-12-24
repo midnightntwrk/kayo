@@ -603,7 +603,7 @@ pub(super) fn run_kayo_corpus_audit(
             &BTreeSet::new(),
             &mut report,
         );
-        super::connected::attach_crash_dst(core, &target_display, flow_meta, &mut report);
+        super::connected::attach_crash_dst(core, &target_display, &mut report);
         super::connected::attach_campaign_freshness(
             core,
             "corpus",
@@ -1774,7 +1774,7 @@ fn audit_prepared_driver<'scope>(
         &waived_obligation_ids,
         &mut report,
     );
-    super::connected::attach_crash_dst(base_core, &target_display, flow_meta, &mut report);
+    super::connected::attach_crash_dst(base_core, &target_display, &mut report);
     super::connected::attach_campaign_freshness(
         base_core,
         &manifest.spec.driver,

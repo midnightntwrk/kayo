@@ -2685,6 +2685,36 @@ file = "corpus/compiler/refusal-refinement-invalid-allow-undef.kayo"
 expect = "refused:refinement-invalid-allow-undef"
 
 [[case]]
+id = "refusal-crash-empty-persist"
+file = "corpus/compiler/refusal-crash-empty-persist.kayo"
+expect = "refused:crash-empty-persist"
+
+[[case]]
+id = "refusal-crash-invalid-tape"
+file = "corpus/compiler/refusal-crash-invalid-tape.kayo"
+expect = "refused:crash-invalid-tape"
+
+[[case]]
+id = "refusal-crash-invalid-rule"
+file = "corpus/compiler/refusal-crash-invalid-rule.kayo"
+expect = "refused:crash-invalid-rule"
+
+[[case]]
+id = "refusal-crash-invalid-reboot"
+file = "corpus/compiler/refusal-crash-invalid-reboot.kayo"
+expect = "refused:crash-invalid-reboot"
+
+[[case]]
+id = "refusal-crash-missing-persist"
+file = "corpus/compiler/refusal-crash-missing-persist.kayo"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refusal-crash-duplicate-field"
+file = "corpus/compiler/refusal-crash-duplicate-field.kayo"
+expect = "refused:parse-error"
+
+[[case]]
 id = "refusal-tapes-group-cycle"
 file = "corpus/compiler/refusal-tapes-group-cycle.kayo"
 expect = "refused:unknown-tapes-group"
@@ -3557,6 +3587,26 @@ category = "Static Refusals"
 refusals = ["bits-width-mismatch"]
 
 [[obligation]]
+id = "refusal:crash-empty-persist"
+category = "Static Refusals"
+refusals = ["crash-empty-persist"]
+
+[[obligation]]
+id = "refusal:crash-invalid-reboot"
+category = "Static Refusals"
+refusals = ["crash-invalid-reboot"]
+
+[[obligation]]
+id = "refusal:crash-invalid-rule"
+category = "Static Refusals"
+refusals = ["crash-invalid-rule"]
+
+[[obligation]]
+id = "refusal:crash-invalid-tape"
+category = "Static Refusals"
+refusals = ["crash-invalid-tape"]
+
+[[obligation]]
 id = "refusal:duplicate-states-block"
 category = "Static Refusals"
 refusals = ["duplicate-states-block"]
@@ -4014,7 +4064,7 @@ cases = [
 [[obligation]]
 id = "regression:three-pass-checker-and-guard-parity"
 category = "Static Checker Parity"
-description = "Self-hosted 3-pass check.kayo (resolve -> typecheck -> declaration-order structural checks) matches Rust multi-error ordering, token type checks, generic-enum/effect-op arg & return types, v2 `abi` arity, `refinement` `allow_undef`, `law_group` scoping & versions, tapes-group cycles, cross-module `pub abi` + `use law_group`, type-existence/arity validation, and grammar guard syntax & typing"
+description = "Self-hosted 3-pass check.kayo (resolve -> typecheck -> declaration-order structural checks) matches Rust multi-error ordering, token type checks, generic-enum/effect-op arg & return types, v2 `abi` arity, `refinement` `allow_undef` and `crash`, `law_group` scoping & versions, tapes-group cycles, cross-module `pub abi` + `use law_group`, type-existence/arity validation, and grammar guard syntax & typing"
 cases = [
     "refusal-token-regex-after-type-error",
     "refusal-inline-token-regex-after-unknown-nt",
@@ -4034,6 +4084,12 @@ cases = [
     "refusal-grammar-guard-tail-expr",
     "refusal-abi-arity-mismatch",
     "refusal-refinement-invalid-allow-undef",
+    "refusal-crash-empty-persist",
+    "refusal-crash-invalid-tape",
+    "refusal-crash-invalid-rule",
+    "refusal-crash-invalid-reboot",
+    "refusal-crash-missing-persist",
+    "refusal-crash-duplicate-field",
     "refusal-tapes-group-cycle",
     "refusal-unknown-fn-param-type",
     "refusal-generic-arity-mismatch",

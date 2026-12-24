@@ -90,7 +90,7 @@ instance : KayoCanon SubValShape := ⟨__kayo_canon_SubValShape⟩
 instance : Repr SubValShape where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_V2Decls (x : V2Decls) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(V2Decls{" ++ String.intercalate ", " [("abis: " ++ (KayoCanon.kCanon a0)), ("fns: " ++ (KayoCanon.kCanon a6)), ("kinds: " ++ (KayoCanon.kCanon a2)), ("machines: " ++ (KayoCanon.kCanon a1)), ("rel_flags: " ++ (KayoCanon.kCanon a5)), ("relations: " ++ (KayoCanon.kCanon a4)), ("variants: " ++ (KayoCanon.kCanon a3))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 => "struct(V2Decls{" ++ String.intercalate ", " [("abis: " ++ (KayoCanon.kCanon a0)), ("fns: " ++ (KayoCanon.kCanon a6)), ("groups: " ++ (KayoCanon.kCanon a7)), ("kinds: " ++ (KayoCanon.kCanon a2)), ("machines: " ++ (KayoCanon.kCanon a1)), ("rel_flags: " ++ (KayoCanon.kCanon a5)), ("relations: " ++ (KayoCanon.kCanon a4)), ("variants: " ++ (KayoCanon.kCanon a3))] ++ "})"
 instance : KayoCanon V2Decls := ⟨__kayo_canon_V2Decls⟩
 instance : Repr V2Decls where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

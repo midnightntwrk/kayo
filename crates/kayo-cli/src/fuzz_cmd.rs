@@ -6,8 +6,8 @@
 //! Most arguments are values that an earlier step passed or returned, so that sequences such as
 //! `put(k, v); delete(k); get(k)` name one key.
 //!
-//! `--cliffs` measures the cost growth of functions, and `--crash-dst` checks recovery code on the
-//! crash images of a disk log.
+//! `--cliffs` measures the cost growth of functions, and `--crash-dst` checks every
+//! `refinement` with a `crash = { ... }` clause on the states that power losses leave.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -30,6 +30,7 @@ use kayo_dsl::lang::audit::promote::{
     replay_persisted_finding,
 };
 use kayo_dsl::lang::builtin::BuiltinOp;
+use kayo_dsl::lang::canonical::canonicalize_val;
 use kayo_dsl::lang::check::check_and_elaborate;
 use kayo_dsl::lang::compare::{
     CanonicalOutcome, CompareLeg, MutantSchemata, evaluate_core_leg_batch_with_hooks,
@@ -37,14 +38,14 @@ use kayo_dsl::lang::compare::{
 };
 use kayo_dsl::lang::compose::rule_is_guarded;
 use kayo_dsl::lang::core_eval::{
-    CrashReport, CrashStatus, DiskOp, EvalOutcome, MachineTraceRecorder, NormativeLimits,
-    RecoveryTarget, TraceAction, TraceEnd, TypeGen, core_eval_check, disk_ops_from_trace,
-    eval_program_all_tests, run_crash_images, validate_log,
+    CrashCoverageMode, CrashDiagnosis, CrashRefinementConfig, CrashRefinementFailure,
+    CrashRefinementReport, CrashStatus, MachineTraceRecorder, NormativeLimits, TraceAction,
+    TraceEnd, TypeGen, check_all_crash_refinements, check_crash_refinement,
 };
 use kayo_dsl::lang::core_ir::{
-    CalleeTarget, CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl,
-    FnOrigin, IntWidth, RuleDecl, StatePat, TestDecl, TypeExpr, VariantDecl, VariantKind,
-    WhereClause, for_each_child, for_each_child_mut,
+    CoreMachine, CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth, FnDecl, FnOrigin, IntWidth,
+    RuleDecl, StatePat, TestDecl, TypeExpr, VariantDecl, VariantKind, WhereClause,
+    for_each_child_mut,
 };
 use kayo_dsl::lang::flow::{
     KayoFlowManifest, is_kayo_flow_manifest, resolve_hillclimb_manifest, run_kayo_flow,
@@ -62,7 +63,9 @@ use kayo_lang_verify::lang::adapter_proto::{
     InProcessTransport, JsonlTransport, StepAdapter, StepEffect, StepObservation, StepOutcome,
     run_differential,
 };
-use kayo_lang_verify::lang::itf_export::itf_values;
+use kayo_lang_verify::lang::itf_export::{
+    CrashIncarnationInput, CrashItfMeta, export_crash_trace_to_itf_string, itf_values,
+};
 use kayo_process::{ProcessSpec, StreamingChild};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -93,10 +96,9 @@ const EMITTED: &str = "event";
 const STATE_VAR: &str = "kayo::state";
 /// State variable of a leg observation that holds the canonical steps before the last one.
 const EARLIER_VAR: &str = "kayo::earlier";
-/// Event type of a machine that writes a disk log.
-const DISK_OP: &str = "DiskOp";
-/// Failing disk logs listed in text output.
-const MAX_SHOWN_LOGS: usize = 10;
+const NO_CRASH_CLAUSE: &str = "no refinement with a `crash = { ... }` clause found";
+/// Failures of one crash refinement listed in text output.
+const MAX_SHOWN_CRASHES: usize = 10;
 /// Bucket summaries and cliffs that a campaign receipt previews.
 const MAX_PREVIEW: usize = 5;
 /// Longest counterexample in a bucket summary, in characters.
@@ -153,17 +155,21 @@ pub struct FuzzArgs {
     /// the root package.
     #[arg(long, value_name = "FN", requires = "cliffs")]
     pub cliffs_entry: Option<String>,
-    /// Check recovery on every crash image of the disk logs that `DiskOp` machines emit, instead of
-    /// fuzzing.
+    /// Crash every `refinement` that declares `crash = { persist = ...; ... };` at each step, and
+    /// check that the recovered implementation still refines its specification, instead of fuzzing.
+    ///
+    /// Writes one `.itf.json` trace per failure to `.kayo-fuzz` next to the target.
     #[arg(
         long,
         conflicts_with_all = ["adapter", "promote", "replay", "export_debug_rust", "cliffs"]
     )]
     pub crash_dst: bool,
-    /// Recovery code for `--crash-dst`: a function `(Map<Str, Bytes>, List<U64>) -> Bool`, or
-    /// `Machine::AcceptState`. Without it, the only function of that type.
-    #[arg(long, value_name = "FN|MACHINE::STATE", requires = "crash_dst")]
-    pub crash_recovery: Option<String>,
+    /// Most crashes in one run of `--crash-dst`; 2 also crashes the recovery.
+    #[arg(long, value_name = "N", default_value_t = 2, value_parser = positive, requires = "crash_dst")]
+    pub crash_depth: usize,
+    /// Only refinement that `--crash-dst` checks; without it, every one with a `crash` clause.
+    #[arg(long, value_name = "NAME", requires = "crash_dst")]
+    pub refinement: Option<String>,
 }
 
 fn positive(text: &str) -> Result<usize, String> {
@@ -3092,53 +3098,106 @@ impl CliffsSummary {
     }
 }
 
-/// First failing crash image of one disk log.
+/// One failing crash image of a refinement.
 #[derive(Debug, Serialize)]
-struct CrashLogFailure {
-    /// Test, or generated trace, that wrote the log.
-    source: String,
-    /// Operations in the log.
-    operations: usize,
-    /// Failing images of the log.
-    failures: usize,
-    /// Operations before the crash of the first failing image.
-    crash_point: usize,
-    persisted: Vec<u64>,
-    omitted: Vec<u64>,
-    reason: String,
-    /// `Sync` operations that every failure of the log is missing.
-    missing_syncs: BTreeSet<String>,
+struct CrashFailureSummary {
+    depth: usize,
+    crash_step_index: usize,
+    crash_rule: String,
+    /// Canonical fault of the last crash for each persistent tape.
+    faults: BTreeMap<String, String>,
+    observed_mismatch: String,
+    diagnosis: CrashDiagnosisSummary,
+    /// ITF trace of every incarnation of the run.
+    itf: PathBuf,
 }
 
-impl CrashLogFailure {
-    fn first_of(source: String, operations: usize, report: &CrashReport) -> Option<Self> {
-        let first = report.failures.first()?;
-        Some(Self {
-            source,
-            operations,
-            failures: report.failures.len(),
-            crash_point: first.image.crash_point,
-            persisted: first.image.persisted.clone(),
-            omitted: first.image.omitted.clone(),
-            reason: first.reason.clone(),
-            missing_syncs: report
-                .failures
-                .iter()
-                .flat_map(|f| &f.missing_syncs)
-                .map(ToString::to_string)
-                .collect(),
-        })
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum CrashDiagnosisSummary {
+    MissingBarrier {
+        machine: String,
+        before_rule: String,
+        after_rule: Option<String>,
+        barrier_tape: String,
+        barrier_rule: String,
+        verified_images: usize,
+    },
+    AtomicityOrRecovery {
+        detail: String,
+    },
+    RecoveryFailed {
+        detail: String,
+    },
+}
+
+impl From<&CrashDiagnosis> for CrashDiagnosisSummary {
+    fn from(diagnosis: &CrashDiagnosis) -> Self {
+        match diagnosis.clone() {
+            CrashDiagnosis::MissingBarrier {
+                machine,
+                before_rule,
+                after_rule,
+                barrier_tape,
+                barrier_rule,
+                verified_images,
+            } => Self::MissingBarrier {
+                machine,
+                before_rule,
+                after_rule,
+                barrier_tape,
+                barrier_rule,
+                verified_images,
+            },
+            CrashDiagnosis::AtomicityOrRecovery { detail } => Self::AtomicityOrRecovery { detail },
+            CrashDiagnosis::RecoveryFailed { detail } => Self::RecoveryFailed { detail },
+        }
     }
 }
 
-/// Disk log that names a write twice, or a write that is not logged before.
+impl std::fmt::Display for CrashDiagnosisSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingBarrier {
+                machine,
+                before_rule,
+                after_rule,
+                barrier_tape,
+                barrier_rule,
+                verified_images,
+            } => {
+                write!(
+                    f,
+                    "MissingBarrier {{ insert `{barrier_tape}.{barrier_rule}` in `{machine}` after `{before_rule}`"
+                )?;
+                if let Some(rule) = after_rule {
+                    write!(f, " and before `{rule}`")?;
+                }
+                write!(f, "; the repair passes {verified_images} image(s) }}")
+            }
+            Self::AtomicityOrRecovery { detail } => write!(f, "AtomicityOrRecovery {{ {detail} }}"),
+            Self::RecoveryFailed { detail } => write!(f, "RecoveryFailed {{ {detail} }}"),
+        }
+    }
+}
+
+/// Crash check of one refinement.
 #[derive(Debug, Serialize)]
-struct InvalidLog {
-    /// Test, or generated trace, that wrote the log.
-    source: String,
-    /// Operations in the log.
-    operations: usize,
-    reason: String,
+struct CrashRefinementSummary {
+    refinement: String,
+    impl_machine: String,
+    spec_machine: String,
+    /// `passed`, `failed`, or `inconclusive`.
+    status: &'static str,
+    /// `exhaustive` or `sampled`.
+    coverage: &'static str,
+    traces_checked: usize,
+    images_checked: usize,
+    depth1_images: usize,
+    depth2_images: usize,
+    images_pruned_duplicates: usize,
+    failures: Vec<CrashFailureSummary>,
+    skipped_reasons: Vec<String>,
 }
 
 /// Report of `kayo fuzz --crash-dst`.
@@ -3147,442 +3206,293 @@ struct CrashSummary {
     schema: &'static str,
     /// `passed`, `failed`, or `inconclusive`.
     verdict: &'static str,
-    recovery: String,
-    /// Checked logs with a write.
-    logs: usize,
-    images: usize,
-    failures: Vec<CrashLogFailure>,
-    /// Malformed logs, which are failures of their writer.
-    invalid_logs: Vec<InvalidLog>,
-    /// Tests, traces and machines without a checked log, with the reason.
-    skipped: BTreeMap<String, String>,
+    max_depth: usize,
+    refinements: Vec<CrashRefinementSummary>,
+    /// Refinements with a `crash` clause that `--refinement` leaves out.
+    not_selected: Vec<String>,
+    hint: Option<&'static str>,
 }
 
-fn is_recovery_fn(f: &FnDecl) -> bool {
-    let disk = TypeExpr::Map(Box::new(TypeExpr::Str), Box::new(TypeExpr::Bytes));
-    let acked = TypeExpr::List(Box::new(TypeExpr::U64));
-    f.type_params.is_empty()
-        && f.ret_ty == TypeExpr::Bool
-        && matches!(&f.params[..], [a, b] if a.ty == disk && b.ty == acked)
-}
-
-fn recovery_target(core: &CoreProgram, name: Option<&str>) -> Result<RecoveryTarget, CliError> {
-    let invalid = |detail: String| Err(CliError::InvalidArgument(detail));
-    let candidates: Vec<&str> = core
-        .fns
-        .iter()
-        .filter(|f| is_recovery_fn(f))
-        .map(|f| f.name.as_str())
-        .collect();
-    match (name, &candidates[..]) {
-        (Some(name), _) => {
-            if let Some((machine, state)) = name.split_once("::") {
-                return Ok(RecoveryTarget::Machine {
-                    name: machine.to_owned(),
-                    tapes: BTreeMap::new(),
-                    accept_state: state.to_owned(),
-                });
-            }
-            if !candidates.contains(&name) {
-                return invalid(format!(
-                    "--crash-recovery: no function `{name}(Map<Str, Bytes>, List<U64>) -> Bool`"
-                ));
-            }
-            Ok(RecoveryTarget::Function {
-                name: name.to_owned(),
-            })
-        }
-        (None, [only]) => Ok(RecoveryTarget::Function {
-            name: (*only).to_owned(),
-        }),
-        (None, []) => invalid(
-            "--crash-dst needs a function `(Map<Str, Bytes>, List<U64>) -> Bool` or \
-             --crash-recovery <MACHINE::STATE>"
-                .to_owned(),
-        ),
-        (None, many) => invalid(format!(
-            "--crash-dst: select the recovery code with --crash-recovery: {}",
-            many.join(", ")
-        )),
-    }
-}
-
-/// Whether `e`, or a function or query that it calls, runs a machine of `names`.
-fn runs_machine(
-    core: &CoreProgram,
-    e: &Expr,
-    names: &BTreeSet<&str>,
-    visited: &mut BTreeSet<String>,
-) -> bool {
-    let body = match e {
-        Expr::MachineInit { machine, .. } | Expr::MachineRun { machine, .. }
-            if names.contains(machine.as_str()) =>
-        {
-            return true;
-        }
-        Expr::Call {
-            target: CalleeTarget::Fn(name),
-            ..
-        } => core.fns.iter().find(|f| f.name == *name).map(|f| &f.body),
-        Expr::Call {
-            target: CalleeTarget::Query(name),
-            ..
-        } => core
-            .queries
-            .iter()
-            .find(|q| q.name == *name)
-            .map(|q| &q.body),
-        _ => None,
-    };
-    if let (Expr::Call { callee, .. }, Some(body)) = (e, body)
-        && visited.insert(callee.clone())
-        && runs_machine(core, body, names, visited)
-    {
-        return true;
-    }
-    let mut found = false;
-    for_each_child(e, &mut |c| {
-        found = found || runs_machine(core, c, names, visited);
-    });
-    found
-}
-
-/// Steps of every trace of a machine of `names` in `val`, with the name of the machine.
-fn writer_traces<'a>(val: &Val, names: &BTreeSet<&'a str>, out: &mut Vec<(&'a str, Vec<Val>)>) {
-    match val {
-        Val::List(items) => {
-            if let Some(Val::Step(step)) = items.iter().next() {
-                let machine = &step.machine;
-                if let Some(name) = names.get(machine.as_str()) {
-                    out.push((name, items.iter().cloned().collect()));
-                }
-                return;
-            }
-            for item in items {
-                writer_traces(item, names, out);
-            }
-        }
-        Val::Tuple(a, b) => {
-            writer_traces(a, names, out);
-            writer_traces(b, names, out);
-        }
-        Val::Some(v) | Val::Ok(v) | Val::Err(v) => writer_traces(v, names, out),
-        Val::Ctor(cv) => {
-            let args = &cv.args;
-            for v in args {
-                writer_traces(v, names, out);
-            }
-        }
-        Val::Struct(sv) => {
-            for v in sv.fields.values() {
-                writer_traces(v, names, out);
-            }
-        }
-        Val::CtorStruct(csv) => {
-            for v in csv.fields.values() {
-                writer_traces(v, names, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Disk log of one trace of a writer.
-struct WriterLog<'a> {
-    writer: &'a str,
-    /// Test, or generated trace, that wrote the log.
-    source: String,
-    log: Vec<DiskOp>,
-}
-
-/// Disk logs of generated traces, which can be malformed, and the reasons why traces are cut short.
-fn generated_logs<'a>(
-    spec: &Spec,
-    writer: &'a str,
-    args: &FuzzArgs,
-) -> Result<(Vec<WriterLog<'a>>, BTreeMap<String, String>), String> {
-    let generated = Generator::new(spec)?.run(args.seed, args.trials, args.steps);
-    let mut logs = Vec::new();
-    let mut cut = BTreeMap::new();
-    for (i, trace) in generated.traces.iter().enumerate() {
-        let source = format!("machine {writer} trace {i}");
-        let mut actions = trace.actions();
-        actions.push(TraceAction::Resume { handle_arms: &[] });
-        let run = MachineTraceRecorder::record(
-            &spec.core,
-            spec.name(),
-            trace.init.clone(),
-            &actions,
-            &BTreeMap::new(),
-            NormativeLimits::DEFAULT,
-        );
-        match run.end() {
-            TraceEnd::Ok | TraceEnd::Refused(_) => {}
-            end => {
-                cut.insert(source.clone(), format!("the trace is incomplete: {end:?}"));
-            }
-        }
-        let steps: Vec<Val> = run.steps().iter().map(|s| s.state_after.clone()).collect();
-        logs.push(WriterLog {
-            writer,
-            source,
-            log: disk_ops_from_trace(&steps).map_err(|e| e.to_string())?,
-        });
-    }
-    Ok((logs, cut))
-}
-
-/// Disk logs of the tests and generated traces of `writers`.
-fn disk_logs<'a>(
-    args: &FuzzArgs,
-    program: &Program,
-    core: &CoreProgram,
-    writers: &[&'a CoreMachine],
-    skipped: &mut BTreeMap<String, String>,
-) -> Result<Vec<WriterLog<'a>>, CliError> {
-    let mut logs = Vec::new();
-    let names: BTreeSet<&str> = writers.iter().map(|m| m.name.as_str()).collect();
-    for (test, (name, outcome)) in core.tests.iter().zip(eval_program_all_tests(core)) {
-        if !runs_machine(core, &test.body, &names, &mut BTreeSet::new()) {
-            continue;
-        }
-        let source = format!("test {name}");
-        let mut traces = Vec::new();
-        let reason = match &outcome {
-            EvalOutcome::Finished(val) => {
-                writer_traces(val, &names, &mut traces);
-                "the test does not return a trace".to_owned()
-            }
-            EvalOutcome::Refused(why) => format!("the test is refused: {why}"),
-            EvalOutcome::Incomplete { reason } => reason.clone(),
-        };
-        if traces.is_empty() {
-            skipped.insert(source, reason);
-            continue;
-        }
-        for (writer, steps) in traces {
-            match disk_ops_from_trace(&steps) {
-                Ok(log) => logs.push(WriterLog {
-                    writer,
-                    source: source.clone(),
-                    log,
-                }),
-                Err(e) => {
-                    skipped.insert(source.clone(), e.to_string());
-                }
-            }
-        }
-    }
-    for m in writers.iter().filter(|m| m.rules.iter().any(is_input_rule)) {
-        let generated = if m.generic_params.is_empty() {
-            let spec = Spec {
-                program: program.clone(),
-                core: core.clone(),
-                subject: machine_subject(program, core, m)?,
-            };
-            generated_logs(&spec, &m.name, args)
-        } else {
-            Err("the machine is generic".to_owned())
-        };
-        match generated {
-            Ok((generated, cut)) => {
-                logs.extend(generated);
-                skipped.extend(cut);
-            }
-            Err(reason) => {
-                skipped.insert(format!("machine {}", m.name), reason);
-            }
-        }
-    }
-    Ok(logs)
-}
-
-fn check_crashes(args: &FuzzArgs) -> Result<CrashSummary, CliError> {
-    let package = load_package(&resolve_target(&args.target)?.entry)?;
-    let core = &package.core;
-    let disk_op = TypeExpr::Named(DISK_OP.to_owned(), Vec::new());
-    let writers: Vec<&CoreMachine> = core
-        .machines
-        .iter()
-        .filter(|m| m.emits.as_ref() == Some(&disk_op))
-        .collect();
-    if writers.is_empty() {
-        return Err(CliError::InvalidArgument(format!(
-            "--crash-dst: no machine emits `{DISK_OP}`"
-        )));
-    }
-    let target = recovery_target(core, args.crash_recovery.as_deref())?;
-    let invalid =
-        |e: &dyn std::fmt::Display| CliError::InvalidArgument(format!("--crash-dst: {e}"));
-    let _ = core_eval_check(core, &target).map_err(|e| invalid(&e))?;
-
-    let mut out = CrashSummary {
-        schema: "kayo-fuzz-crash/1",
-        verdict: "inconclusive",
-        recovery: match &target {
-            RecoveryTarget::Function { name } => name.clone(),
-            RecoveryTarget::Machine {
-                name, accept_state, ..
-            } => format!("{name}::{accept_state}"),
-        },
-        logs: 0,
-        images: 0,
-        failures: Vec::new(),
-        invalid_logs: Vec::new(),
-        skipped: BTreeMap::new(),
-    };
-    let logs = disk_logs(args, &package.program, core, &writers, &mut out.skipped)?;
-    let mut seen: Vec<(Vec<DiskOp>, CrashStatus)> = Vec::new();
-    let mut covered: BTreeSet<&str> = BTreeSet::new();
-    for WriterLog {
-        writer,
-        source,
-        log,
-    } in logs
-    {
-        if let Err(e) = validate_log(&log) {
-            covered.insert(writer);
-            out.invalid_logs.push(InvalidLog {
-                source,
-                operations: log.len(),
-                reason: e.to_string(),
-            });
-            continue;
-        }
-        let status = if let Some((_, status)) = seen.iter().find(|(old, _)| *old == log) {
-            *status
-        } else {
-            let check = core_eval_check(core, &target).map_err(|e| invalid(&e))?;
-            let report = run_crash_images(&log, check).map_err(|e| invalid(&e))?;
-            let status = report.status();
-            out.logs += usize::from(!report.no_crashable_writes);
-            out.images += report.images;
-            out.failures
-                .extend(CrashLogFailure::first_of(source, log.len(), &report));
-            seen.push((log, status));
-            status
-        };
-        if status != CrashStatus::Inconclusive {
-            covered.insert(writer);
-        }
-    }
-    for m in writers
-        .iter()
-        .filter(|m| !covered.contains(m.name.as_str()))
-    {
-        let reason = if m.rules.iter().any(is_input_rule) {
-            "no test and no generated trace of the machine writes to the disk"
-        } else {
-            "the machine has no input rule, and no test returns a trace of it that writes to the disk"
-        };
-        out.skipped
-            .entry(format!("machine {}", m.name))
-            .or_insert_with(|| reason.to_owned());
-    }
-    out.failures.sort_by_key(|f| f.operations);
-    out.invalid_logs.sort_by_key(|l| l.operations);
-    let status =
-        if !out.invalid_logs.is_empty() || seen.iter().any(|(_, s)| *s == CrashStatus::Failed) {
-            CrashStatus::Failed
-        } else if out.skipped.is_empty() {
-            CrashStatus::Passed
-        } else {
-            CrashStatus::Inconclusive
-        };
-    out.verdict = match status {
+const fn crash_status_text(status: CrashStatus) -> &'static str {
+    match status {
         CrashStatus::Passed => PASSED,
         CrashStatus::Failed => "failed",
         CrashStatus::Inconclusive => "inconclusive",
-    };
-    record_crash_receipt(args, &core.semantic_digest, status, &out);
-    Ok(out)
+    }
 }
 
-fn record_crash_receipt(args: &FuzzArgs, digest: &str, status: CrashStatus, out: &CrashSummary) {
-    let c_status = match status {
-        CrashStatus::Passed => kayo_dsl::lang::campaign::CampaignStatus::Clean,
-        CrashStatus::Failed => kayo_dsl::lang::campaign::CampaignStatus::Findings {
-            count: (out.failures.len() + out.invalid_logs.len()).max(1),
-        },
-        CrashStatus::Inconclusive => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
-    };
-    let mut findings_preview: Vec<String> = out
-        .failures
+const fn crash_diagnosis_kind(diagnosis: &CrashDiagnosis) -> &'static str {
+    match diagnosis {
+        CrashDiagnosis::MissingBarrier { .. } => "missing-barrier",
+        CrashDiagnosis::AtomicityOrRecovery { .. } => "atomicity-or-recovery",
+        CrashDiagnosis::RecoveryFailed { .. } => "recovery-failed",
+    }
+}
+
+fn persist_crash_trace(
+    dir: &Path,
+    index: usize,
+    failure: &CrashRefinementFailure,
+) -> Result<PathBuf, CliError> {
+    let traces: Vec<MachineTraceRecorder> = failure
+        .epochs
         .iter()
-        .take(5)
-        .map(|f| {
-            if let Some(ms) = f.missing_syncs.iter().next() {
-                format!("{}: crash@{} missing Sync ({ms})", f.source, f.crash_point)
+        .map(|e| MachineTraceRecorder::from_parts(e.steps.clone(), e.end.clone()))
+        .collect();
+    let incarnations: Vec<CrashIncarnationInput<'_>> = failure
+        .epochs
+        .iter()
+        .zip(&traces)
+        .map(|(e, trace)| CrashIncarnationInput {
+            incarnation: e.incarnation,
+            crash_faults: &e.crash_faults,
+            trace,
+        })
+        .collect();
+    let mut text = export_crash_trace_to_itf_string(
+        &incarnations,
+        &CrashItfMeta {
+            refinement: &failure.refinement,
+            depth: failure.depth,
+            diagnosis: crash_diagnosis_kind(&failure.diagnosis),
+            observed_mismatch: &failure.observed_mismatch,
+        },
+    )?;
+    text.push('\n');
+    let name: String = failure
+        .refinement
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' {
+                c
             } else {
-                format!("{}: crash@{} {}", f.source, f.crash_point, f.reason)
+                '-'
             }
         })
         .collect();
-    for bad in &out.invalid_logs {
-        if findings_preview.len() >= 5 {
-            break;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("crash-{name}-{index}.itf.json"));
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
+fn summarize_crash_report(
+    dir: &Path,
+    report: CrashRefinementReport,
+) -> Result<CrashRefinementSummary, CliError> {
+    let failures = report
+        .failures
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            Ok(CrashFailureSummary {
+                depth: f.depth,
+                crash_step_index: f.crash_step_index,
+                crash_rule: f.crash_rule_name.clone(),
+                faults: f
+                    .faults
+                    .iter()
+                    .map(|(tape, fault)| (tape.clone(), canonicalize_val(fault)))
+                    .collect(),
+                observed_mismatch: f.observed_mismatch.clone(),
+                diagnosis: (&f.diagnosis).into(),
+                itf: persist_crash_trace(dir, i, f)?,
+            })
+        })
+        .collect::<Result<_, CliError>>()?;
+    Ok(CrashRefinementSummary {
+        refinement: report.refinement,
+        impl_machine: report.impl_machine,
+        spec_machine: report.spec_machine,
+        status: crash_status_text(report.status),
+        coverage: match report.coverage {
+            CrashCoverageMode::Exhaustive => "exhaustive",
+            CrashCoverageMode::Sampled => "sampled",
+        },
+        traces_checked: report.traces_checked,
+        images_checked: report.images_checked,
+        depth1_images: report.depth1_images,
+        depth2_images: report.depth2_images,
+        images_pruned_duplicates: report.images_pruned_duplicates,
+        failures,
+        skipped_reasons: report.skipped_reasons,
+    })
+}
+
+fn check_crashes(args: &FuzzArgs) -> Result<CrashSummary, CliError> {
+    let target = resolve_target(&args.target)?;
+    let package = load_package(&target.entry)?;
+    let core = &package.core;
+    let config = CrashRefinementConfig {
+        max_depth: args.crash_depth,
+        ..CrashRefinementConfig::default()
+    };
+    let mut not_selected = Vec::new();
+    let reports = if let Some(name) = &args.refinement {
+        let Some(selected) = core.refinements.iter().find(|r| r.name == *name) else {
+            return Err(CliError::InvalidArgument(format!(
+                "--refinement: no refinement `{name}`"
+            )));
+        };
+        let others = core.refinements.iter().filter(|r| r.name != *name);
+        not_selected.extend(others.filter(|r| r.crash.is_some()).map(|r| r.name.clone()));
+        if selected.crash.is_some() {
+            vec![check_crash_refinement(core, name, &config)]
+        } else {
+            Vec::new()
         }
-        findings_preview.push(format!("malformed {}: {}", bad.source, bad.reason));
-    }
-    let receipt = kayo_dsl::lang::campaign::CampaignReceipt {
-        schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
-        kind: kayo_dsl::lang::campaign::CampaignKind::CrashDst,
+    } else {
+        check_all_crash_refinements(core, &config)
+    };
+    let status = if reports.iter().any(|r| r.status == CrashStatus::Failed) {
+        CrashStatus::Failed
+    } else if !reports.is_empty() && reports.iter().all(|r| r.status == CrashStatus::Passed) {
+        CrashStatus::Passed
+    } else {
+        CrashStatus::Inconclusive
+    };
+    let dir = target.base.join(".kayo-fuzz");
+    let refinements = reports
+        .into_iter()
+        .map(|r| summarize_crash_report(&dir, r))
+        .collect::<Result<Vec<_>, _>>()?;
+    let out = CrashSummary {
+        schema: "kayo-fuzz-crash/2",
+        verdict: crash_status_text(status),
+        max_depth: args.crash_depth,
+        hint: refinements.is_empty().then_some(NO_CRASH_CLAUSE),
+        refinements,
+        not_selected,
+    };
+    let receipt = crash_receipt(&core.semantic_digest, status, &out);
+    crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
+    Ok(out)
+}
+
+fn crash_receipt(
+    digest: &str,
+    status: CrashStatus,
+    out: &CrashSummary,
+) -> kayo_dsl::lang::campaign::CampaignReceipt {
+    use kayo_dsl::lang::campaign::{
+        CAMPAIGN_RECEIPT_SCHEMA, CampaignKind, CampaignReceipt, CampaignStatus, now_unix_secs,
+    };
+    let failures: usize = out.refinements.iter().map(|r| r.failures.len()).sum();
+    let images: usize = out.refinements.iter().map(|r| r.images_checked).sum();
+    let status = match status {
+        CrashStatus::Failed => CampaignStatus::Findings {
+            count: failures.max(1),
+        },
+        // The receipt speaks for the whole specification.
+        CrashStatus::Passed if out.not_selected.is_empty() => CampaignStatus::Clean,
+        CrashStatus::Passed | CrashStatus::Inconclusive => CampaignStatus::Inconclusive,
+    };
+    let failing = out.refinements.iter().flat_map(|r| {
+        r.failures.iter().map(move |f| {
+            format!(
+                "{}: depth {} crash after `{}`: {}; {}",
+                r.refinement, f.depth, f.crash_rule, f.observed_mismatch, f.diagnosis
+            )
+        })
+    });
+    let undecided = out
+        .refinements
+        .iter()
+        .filter(|r| r.status == "inconclusive")
+        .flat_map(|r| {
+            r.skipped_reasons
+                .iter()
+                .map(move |reason| format!("{}: {reason}", r.refinement))
+        });
+    let not_selected = out
+        .not_selected
+        .iter()
+        .map(|name| format!("not selected: `{name}`"));
+    let findings_preview = failing
+        .chain(undecided)
+        .chain(not_selected)
+        .chain(out.hint.map(str::to_owned))
+        .take(MAX_PREVIEW)
+        .collect();
+    let names: Vec<&str> = out
+        .refinements
+        .iter()
+        .map(|r| r.refinement.as_str())
+        .collect();
+    CampaignReceipt {
+        schema: CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
+        kind: CampaignKind::CrashDst,
         spec_world1_digest: digest.to_owned(),
-        subject_or_adapter: Some(out.recovery.clone()),
-        status: c_status,
-        trials: Some(args.trials),
-        steps: Some(args.steps),
-        seed: Some(args.seed),
+        subject_or_adapter: (!names.is_empty()).then(|| names.join(", ")),
+        status,
+        trials: None,
+        steps: None,
+        seed: None,
         max_exponent_tenths: None,
         summary: format!(
-            "{} log(s), {} image(s), {} failed, {} malformed [{}]",
-            out.logs,
-            out.images,
-            out.failures.len(),
-            out.invalid_logs.len(),
+            "{} refinement(s) to crash depth {}, {images} image(s), {failures} failure(s) [{}]",
+            names.len(),
+            out.max_depth,
             out.verdict
         ),
         findings_preview,
-        recorded_at_unix: kayo_dsl::lang::campaign::now_unix_secs(),
-    };
-    crate::cache_adapter::record_user_campaign_receipt(&args.target, &receipt);
+        recorded_at_unix: now_unix_secs(),
+    }
 }
 
 impl CrashSummary {
     fn render(&self) -> String {
         let mut out = format!(
-            "fuzz crash-dst [{}]: {}\n  {} disk log(s), {} crash image(s), {} log(s) failed, {} malformed\n",
-            self.recovery,
-            self.verdict.to_uppercase(),
-            self.logs,
-            self.images,
-            self.failures.len(),
-            self.invalid_logs.len()
+            "fuzz crash-dst [depth {}]: {}\n",
+            self.max_depth,
+            self.verdict.to_uppercase()
         );
-        for f in self.failures.iter().take(MAX_SHOWN_LOGS) {
+        if let Some(hint) = self.hint {
+            let _ = writeln!(out, "  {hint}");
+        }
+        for r in &self.refinements {
             let _ = writeln!(
                 out,
-                "  {}: {} failing image(s); crash after {} of {} operation(s), persisted {:?}, lost {:?}: {}",
-                f.source, f.failures, f.crash_point, f.operations, f.persisted, f.omitted, f.reason
+                "  {} ({} => {}): {}, {}\n    {} trace(s), {} image(s): {} at depth 1, {} at depth 2+, {} duplicate(s) pruned",
+                r.refinement,
+                r.impl_machine,
+                r.spec_machine,
+                r.status.to_uppercase(),
+                r.coverage.to_uppercase(),
+                r.traces_checked,
+                r.images_checked,
+                r.depth1_images,
+                r.depth2_images,
+                r.images_pruned_duplicates
             );
-            for sync in &f.missing_syncs {
-                let _ = writeln!(out, "    {sync}");
+            for f in r.failures.iter().take(MAX_SHOWN_CRASHES) {
+                let faults: Vec<String> = f
+                    .faults
+                    .iter()
+                    .map(|(tape, fault)| format!("{tape} = {fault}"))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "    depth {}, crash after step {} `{}`, faults [{}]\n      {}\n      {}\n      itf: {}",
+                    f.depth,
+                    f.crash_step_index,
+                    f.crash_rule,
+                    faults.join(", "),
+                    f.observed_mismatch,
+                    f.diagnosis,
+                    f.itf.display()
+                );
+            }
+            let more = r.failures.len().saturating_sub(MAX_SHOWN_CRASHES);
+            if more > 0 {
+                let _ = writeln!(out, "    {more} more failure(s) in the --json report");
+            }
+            for reason in &r.skipped_reasons {
+                let _ = writeln!(out, "    skipped: {reason}");
             }
         }
-        for l in self.invalid_logs.iter().take(MAX_SHOWN_LOGS) {
-            let _ = writeln!(
-                out,
-                "  {}: malformed log of {} operation(s): {}",
-                l.source, l.operations, l.reason
-            );
-        }
-        let more = self.failures.len().saturating_sub(MAX_SHOWN_LOGS)
-            + self.invalid_logs.len().saturating_sub(MAX_SHOWN_LOGS);
-        if more > 0 {
-            let _ = writeln!(out, "  {more} more failing log(s) in the --json report");
-        }
-        for (name, reason) in &self.skipped {
-            let _ = writeln!(out, "  {name}: skipped, {reason}");
+        for name in &self.not_selected {
+            let _ = writeln!(out, "  {name}: not selected");
         }
         out
     }
@@ -4154,7 +4064,8 @@ file = \"empty\"
             all_fns: false,
             cliffs_entry: None,
             crash_dst: false,
-            crash_recovery: None,
+            crash_depth: 2,
+            refinement: None,
         };
         (dir, args)
     }
@@ -5026,215 +4937,239 @@ query eval_query(s: Str) -> Result<Str, Str> { eval_fn(s) }
         assert!(sized_literal(&TypeExpr::Bytes, 1).is_none());
     }
 
-    fn wal(sync: bool) -> String {
-        let (rule, ready) = if sync {
-            (
-                "rule sync_wal: Logged -> Synced { n: v => v } where { emit DiskOp::Sync { up_to_write: 0 }; }",
-                "Synced",
-            )
-        } else {
-            ("", "Logged")
-        };
+    const CRASH_DISK: &str = "abi Kv { rule put(v: U8); rule get() -> U8; }
+machine KvSpec : Kv {
+    tapes { val: U8 }
+    rule put(v: U8) { val: _ => v }
+    rule get() -> U8 { val: v } where { v }
+}
+fn flushed(d: Map<Str, Option<U8>>, p: List<(Str, Option<U8>)>, mask: U64) -> Map<Str, Option<U8>> {
+    let (kept, _) = List::fold(p, (d, 0), |st, w| {
+        let (acc, i) = st;
+        (if ((mask >> i) & 1) == 1 { Map::insert(acc, w.0, w.1) } else { acc }, i + 1)
+    });
+    kept
+}
+fn value(v: Option<U8>) -> U8 { match v { Option::Some(x) => x, Option::None => 0 } }
+fn subsets(p: List<(Str, Option<U8>)>) -> List<U64> {
+    List::fold(p, [0], |acc, _w| {
+        let bit = List::len(acc);
+        acc ++ List::map(acc, |m| m | bit)
+    })
+}
+machine Disk {
+    tapes { durable: Map<Str, Option<U8>>, pending: List<(Str, Option<U8>)> }
+    rule write(k: Str, v: Option<U8>) { pending: p => List::push(p, (k, v)) }
+    rule read(k: Str) -> Option<U8> { durable: d, pending: p }
+        where { Map::get_or(flushed(d, p, 18446744073709551615), k, Option::None) }
+    rule sync() { durable: d => flushed(d, p, 18446744073709551615), pending: p => [] }
+    rule faults() -> List<U64> { pending: p } where { subsets(p) }
+    rule power_loss(mask: U64) { durable: d => flushed(d, p, mask), pending: p => [] }
+}
+";
+
+    fn crash_refinement(machine: &str) -> String {
         format!(
-            "enum DiskOp {{
-    Write {{ id: U64, key: Str, bytes: Bytes }},
-    Sync {{ up_to_write: U64 }},
-    Ack {{ write_id: U64 }},
+            "refinement {machine}RefinesKv : {machine} => KvSpec {{
+    observes = {{ put, get }};
+    crash = {{ persist = disk.power_loss; faults = disk.faults; barrier = disk.sync; }};
 }}
-machine Writer emits DiskOp {{
-    tapes {{ n: U64 }}
-    states {{ Start, Logged, Synced, Written, DataSynced, terminal Done }}
-    rule log: Start -> Logged {{ n: v => v }}
-        where {{ emit DiskOp::Write {{ id: 0, key: \"wal\", bytes: Bytes::from_list([1]) }}; }}
-    {rule}
-    rule write: {ready} -> Written {{ n: v => v }}
-        where {{ emit DiskOp::Write {{ id: 1, key: \"a\", bytes: Bytes::from_list([1]) }}; }}
-    rule sync_data: Written -> DataSynced {{ n: v => v }}
-        where {{ emit DiskOp::Sync {{ up_to_write: 1 }}; }}
-    rule ack: DataSynced -> Done {{ n: v => v }}
-        where {{ emit DiskOp::Ack {{ write_id: 0 }}; }}
-}}
-fn recovers(disk: Map<Str, Bytes>, acked: List<U64>) -> Bool {{
-    match ((Map::get(disk, \"wal\"), Map::get(disk, \"a\"))) {{
-        (Option::None, Option::Some(_)) => false,
-        (Option::None, Option::None) => List::len(acked) == 0,
-        _ => true,
-    }}
-}}
-test writer {{ Writer::run({{ n: 0 }}) }}
 "
         )
     }
 
-    #[test]
-    fn fuzz_crash_dst_finds_a_missing_wal_sync() {
-        for (sync, verdict) in [(true, "PASSED"), (false, "FAILED")] {
-            let (_dir, mut args) = spec_args(&wal(sync));
-            args.crash_dst = true;
-            let (clean, out) = run(&args, false).expect("crash");
-            assert_eq!(clean, sync, "{out}");
-            assert!(out.contains(verdict), "{out}");
-            assert_eq!(out.contains("missing Sync: write 0"), !sync, "{out}");
-        }
-    }
-
-    #[test]
-    fn fuzz_crash_dst_without_a_log_or_recovery_is_not_clean() {
-        let source = wal(true);
-        let (source, _) = source.split_once("test writer").expect("test");
-        let (_dir, mut args) = spec_args(source);
-        args.crash_dst = true;
-        let (clean, out) = run(&args, false).expect("crash");
-        assert!(!clean && out.contains("INCONCLUSIVE"), "{out}");
-
-        let second = source.replace("fn recovers(", "fn also(");
-        let second = &second[second.find("fn also(").expect("fn")..];
-        let (_dir, mut args) = spec_args(&format!("{source}{second}"));
-        args.crash_dst = true;
-        let err = run(&args, false).expect_err("two functions").to_string();
-        assert!(err.contains("--crash-recovery"), "{err}");
-        args.crash_recovery = Some("absent".to_owned());
-        assert!(run(&args, false).is_err());
-
-        let (_dir, mut args) = flow();
-        args.crash_dst = true;
-        assert!(run(&args, false).is_err());
-    }
-
-    #[test]
-    fn fuzz_crash_dst_checks_generated_logs() {
-        let source = "enum DiskOp {
-    Write { id: U64, key: Str, bytes: Bytes },
-    Sync { up_to_write: U64 },
-    Ack { write_id: U64 },
-}
-machine Log emits DiskOp {
-    tapes { next: U64 }
-    rule append(b: U8) { next: n => n + 1 }
-        where { emit DiskOp::Write { id: n, key: \"log\", bytes: Bytes::from_list([b]) }; }
-}
-fn recovers(disk: Map<Str, Bytes>, acked: List<U64>) -> Bool { disk == Map::empty() }
-";
-        let (_dir, mut args) = spec_args(source);
-        args.crash_dst = true;
-        args.trials = 5;
-        args.steps = 4;
-        let report = check_crashes(&args).expect("crash");
-        assert!(report.logs > 0 && report.images > 0, "{}", report.render());
-        assert_eq!(report.verdict, "failed", "{}", report.render());
-        assert!(report.failures[0].source.starts_with("machine Log trace"));
-    }
-
-    /// Specification with writers `machines`, and recovery code that accepts every image.
-    fn writers(machines: &str) -> (tempfile::TempDir, FuzzArgs) {
-        let (dir, mut args) = spec_args(&format!(
-            "enum DiskOp {{
-    Write {{ id: U64, key: Str, bytes: Bytes }},
-    Sync {{ up_to_write: U64 }},
-    Ack {{ write_id: U64 }},
+    /// Write-ahead log whose recovery flushes the data before it clears the log, if `barrier`.
+    fn wal(name: &str, barrier: bool) -> String {
+        let (state, rule, applied) = if barrier {
+            (
+                "Flush, ",
+                "rule flush: Flush -> Clear { disk: d => d.sync() }",
+                "Flush",
+            )
+        } else {
+            ("", "", "Clear")
+        };
+        format!(
+            "machine {name} : Kv {{
+    tapes {{ disk: Disk, log: Option<U8> }}
+    states {{ Scan, Apply, {state}Clear, Ready }}
+    rule scan: Scan -> if w is Option::None {{ Ready }} else {{ Apply }} {{ disk: d => d1, log: _ => w }}
+        where {{ let (d1, w) = d.read(\"wal\"); }}
+    rule apply: Apply -> {applied} {{ disk: d => d.write(\"data\", w), log: w => Option::None }}
+    {rule}
+    rule clear: Clear -> Ready {{ disk: d => d.write(\"wal\", Option::None) }}
+    rule put(v: U8): Ready -> Ready {{ disk: d => d.write(\"wal\", Option::Some(v)).sync().write(\"data\", Option::Some(v)) }}
+    rule get() -> U8: Ready -> Ready {{ disk: d => d1 }}
+        where {{ let (d1, v) = d.read(\"data\"); value(v) }}
 }}
-fn recovers(disk: Map<Str, Bytes>, acked: List<U64>) -> Bool {{ true }}
-{machines}"
-        ));
+test {name}_run {{
+    {name}::init({{ disk: Disk::init({{ durable: Map::empty(), pending: [] }}), log: Option::None }}).resume().put(15)
+}}
+{}",
+            crash_refinement(name)
+        )
+    }
+
+    fn two_writes() -> String {
+        format!(
+            "machine TwoWrites : Kv {{
+    tapes {{ disk: Disk, next: U8 }}
+    states {{ Ready, Second }}
+    rule put(v: U8): Ready -> Second {{ disk: d => d.write(\"a\", Option::Some(v)).sync(), next: _ => v }}
+    rule second: Second -> Ready {{ disk: d => d.write(\"b\", Option::Some(v)).sync(), next: v }}
+    rule get() -> U8: Ready -> Ready {{ disk: d => d2 }}
+        where {{
+            let (d1, a) = d.read(\"a\");
+            let (d2, b) = d1.read(\"b\");
+            if a == b {{ value(a) }} else {{ 255 }}
+        }}
+}}
+test two_writes {{
+    TwoWrites::init({{ disk: Disk::init({{ durable: Map::empty(), pending: [] }}), next: 0 }}).put(15).resume()
+}}
+{}",
+            crash_refinement("TwoWrites")
+        )
+    }
+
+    fn crash_args(machines: &str) -> (tempfile::TempDir, FuzzArgs) {
+        let (dir, mut args) = spec_args(&format!("{CRASH_DISK}{machines}"));
         args.crash_dst = true;
-        args.trials = 10;
-        args.steps = 5;
         (dir, args)
     }
 
-    const GOOD_WRITER: &str = "machine Good emits DiskOp {
-    tapes { next: U64 }
-    rule append(b: U8) { next: n => n + 1 }
-        where { emit DiskOp::Write { id: n, key: \"log\", bytes: Bytes::from_list([b]) }; }
-}
-";
-
-    /// Writer that logs `Write(1), Sync(1), Ack(ack)`; `params` makes its rules input rules.
-    fn acks(params: &str, ack: u8) -> String {
-        format!(
-            "machine Acks emits DiskOp {{
-    tapes {{ n: U64 }}
-    states {{ Start, Written, Synced, terminal Done }}
-    rule write{params}: Start -> Written {{ n: v => v }}
-        where {{ emit DiskOp::Write {{ id: 1, key: \"a\", bytes: Bytes::from_list([1]) }}; }}
-    rule sync{params}: Written -> Synced {{ n: v => v }}
-        where {{ emit DiskOp::Sync {{ up_to_write: 1 }}; }}
-    rule ack{params}: Synced -> Done {{ n: v => v }}
-        where {{ emit DiskOp::Ack {{ write_id: {ack} }}; }}
-}}
-"
-        )
+    fn receipt_status(report: &CrashSummary) -> kayo_dsl::lang::campaign::CampaignStatus {
+        let status = match report.verdict {
+            PASSED => CrashStatus::Passed,
+            "failed" => CrashStatus::Failed,
+            _ => CrashStatus::Inconclusive,
+        };
+        let receipt = crash_receipt("digest", status, report);
+        assert_eq!(receipt.kind.as_str(), "crash-dst");
+        receipt.status
     }
 
     #[test]
-    fn fuzz_crash_dst_reports_a_malformed_log() {
-        let tested = |ack| format!("{}test acks {{ Acks::run({{ n: 0 }}) }}\n", acks("", ack));
-        for (good, bad) in [(acks("()", 1), acks("()", 2)), (tested(1), tested(2))] {
-            let (_dir, args) = writers(&good);
-            let report = check_crashes(&args).expect("crash");
-            assert_eq!(report.verdict, "passed", "{}", report.render());
-
-            let (_dir, args) = writers(&bad);
-            let report = check_crashes(&args).expect("crash");
-            assert_eq!(report.verdict, "failed", "{}", report.render());
-            assert!(!run(&args, false).expect("run").0);
-            let text = report.render();
-            assert!(text.contains("operation 2 names write 2"), "{text}");
-        }
-    }
-
-    #[test]
-    fn fuzz_crash_dst_needs_a_checked_log_of_every_writer() {
-        let (_dir, args) = writers(GOOD_WRITER);
+    fn fuzz_crash_dst_passes_a_wal_with_every_barrier() {
+        let (dir, args) = crash_args(&wal("FixedWal", true));
         let report = check_crashes(&args).expect("crash");
-        assert_eq!(report.verdict, "passed", "{}", report.render());
-
-        let silent = "machine Other emits DiskOp {
-    tapes { n: U64 }
-    rule bump(k: U64) { n: _ => k }
-}
-";
-        for other in [silent.to_owned(), acks("", 1).replace("Acks", "Other")] {
-            let (_dir, args) = writers(&format!("{GOOD_WRITER}{other}"));
-            let report = check_crashes(&args).expect("crash");
-            assert_eq!(report.verdict, "inconclusive", "{}", report.render());
-            assert!(report.logs > 0 && report.failures.is_empty());
-            assert!(
-                report.skipped.contains_key("machine Other"),
-                "{}",
-                report.render()
-            );
-        }
-
-        // Equal logs of two writers cover both.
-        let twin = GOOD_WRITER.replace("Good", "Twin");
-        let (_dir, args) = writers(&format!("{GOOD_WRITER}{twin}"));
-        let report = check_crashes(&args).expect("crash");
-        assert_eq!(report.verdict, "passed", "{}", report.render());
-    }
-
-    #[test]
-    fn fuzz_crash_dst_reads_the_log_of_a_test_that_calls_a_helper() {
-        let helper = "query helped(n: U64) -> Trace<Acks> { Acks::run({ n: n }) }\n";
-        for (ack, verdict) in [(1, "passed"), (2, "failed")] {
-            let (_dir, args) = writers(&format!(
-                "{}{helper}test acks {{ (helped(0), 1) }}\n",
-                acks("", ack)
-            ));
-            let report = check_crashes(&args).expect("crash");
-            assert_eq!(report.verdict, verdict, "{}", report.render());
-        }
-        let (_dir, args) = writers(&format!(
-            "{GOOD_WRITER}{}{helper}test acks {{ helped(0).last.tapes.n }}\n",
-            acks("", 1)
-        ));
-        let report = check_crashes(&args).expect("crash");
-        assert_eq!(report.verdict, "inconclusive", "{}", report.render());
+        let text = report.render();
+        assert_eq!(report.verdict, PASSED, "{text}");
+        let [r] = &report.refinements[..] else {
+            panic!("{text}");
+        };
+        assert!(r.traces_checked > 0 && r.depth1_images > 0 && r.depth2_images > 0);
+        assert_eq!(r.images_checked, r.depth1_images + r.depth2_images);
         assert!(
-            report.skipped.contains_key("test acks"),
-            "{}",
-            report.render()
+            text.contains("FixedWalRefinesKv (FixedWal => KvSpec): PASSED, EXHAUSTIVE"),
+            "{text}"
         );
+        assert!(run(&args, false).expect("run").0);
+        assert!(!dir.path().join(".kayo-fuzz").exists());
+        assert_eq!(
+            receipt_status(&report),
+            kayo_dsl::lang::campaign::CampaignStatus::Clean
+        );
+    }
+
+    #[test]
+    fn fuzz_crash_dst_names_the_missing_barrier_of_a_depth_two_crash() {
+        let (dir, mut args) = crash_args(&wal("BuggyWal", false));
+        args.crash_depth = 1;
+        let report = check_crashes(&args).expect("crash");
+        assert_eq!(report.verdict, PASSED, "{}", report.render());
+
+        args.crash_depth = 2;
+        let (clean, text) = run(&args, false).expect("run");
+        assert!(!clean, "{text}");
+        for part in [
+            "FAILED",
+            "depth 2, crash after step",
+            "MissingBarrier { insert `disk.sync` in `BuggyWal` after `apply` and before `clear`",
+            ".itf.json",
+        ] {
+            assert!(text.contains(part), "no `{part}` in {text}");
+        }
+
+        let (clean, text) = run(&args, true).expect("run");
+        assert!(!clean, "{text}");
+        let report: Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(report["verdict"], "failed");
+        let failures = report["refinements"][0]["failures"]
+            .as_array()
+            .expect("failures");
+        assert!(!failures.is_empty());
+        for failure in failures {
+            assert_eq!(failure["diagnosis"]["kind"], "missing_barrier");
+            assert!(failure["faults"]["disk"].is_string(), "{failure}");
+            let path = Path::new(failure["itf"].as_str().expect("path"));
+            assert!(path.starts_with(dir.path().join(".kayo-fuzz")));
+            let itf: Value =
+                serde_json::from_str(&fs::read_to_string(path).expect("ITF file")).expect("ITF");
+            let crash = &itf["#meta"]["kayo"]["crash"];
+            assert_eq!(crash["refinement"], "BuggyWalRefinesKv");
+            assert_eq!(crash["depth"], 2);
+            assert_eq!(crash["diagnosis"], "missing-barrier");
+            assert_eq!(crash["mismatch"], failure["observed_mismatch"]);
+            let states = itf["states"].as_array().expect("states");
+            let crashes = states.iter().filter(|s| s["kayo::rule"] == "kayo::crash");
+            assert_eq!(crashes.count(), 2, "{itf}");
+        }
+    }
+
+    #[test]
+    fn fuzz_crash_dst_does_not_blame_a_barrier_for_a_torn_write() {
+        let (_dir, args) = crash_args(&two_writes());
+        let report = check_crashes(&args).expect("crash");
+        let text = report.render();
+        assert_eq!(report.verdict, "failed", "{text}");
+        assert!(text.contains("AtomicityOrRecovery {"), "{text}");
+        let failures = &report.refinements[0].failures;
+        assert!(failures.iter().all(|f| f.itf.is_file()));
+        assert_eq!(
+            receipt_status(&report),
+            kayo_dsl::lang::campaign::CampaignStatus::Findings {
+                count: failures.len()
+            }
+        );
+    }
+
+    #[test]
+    fn fuzz_crash_dst_without_a_crash_clause_is_inconclusive() {
+        let (_dir, mut args) = flow();
+        args.crash_dst = true;
+        let (clean, text) = run(&args, false).expect("run");
+        assert!(!clean && text.contains("INCONCLUSIVE"), "{text}");
+        assert!(
+            text.contains("no refinement with a `crash = { ... }` clause found"),
+            "{text}"
+        );
+        let report = check_crashes(&args).expect("crash");
+        assert_eq!(
+            receipt_status(&report),
+            kayo_dsl::lang::campaign::CampaignStatus::Inconclusive
+        );
+    }
+
+    #[test]
+    fn fuzz_crash_dst_checks_only_the_selected_refinement() {
+        let (_dir, mut args) = crash_args(&format!("{}{}", wal("FixedWal", true), two_writes()));
+        let report = check_crashes(&args).expect("crash");
+        assert_eq!(report.verdict, "failed", "{}", report.render());
+        assert_eq!(report.refinements.len(), 2);
+
+        args.refinement = Some("FixedWalRefinesKv".to_owned());
+        let report = check_crashes(&args).expect("crash");
+        assert_eq!(report.verdict, PASSED, "{}", report.render());
+        assert_eq!(report.not_selected, ["TwoWritesRefinesKv"]);
+        assert_eq!(
+            receipt_status(&report),
+            kayo_dsl::lang::campaign::CampaignStatus::Inconclusive
+        );
+
+        args.refinement = Some("Absent".to_owned());
+        let err = run(&args, false).expect_err("absent").to_string();
+        assert!(err.contains("no refinement `Absent`"), "{err}");
     }
 
     fn step_adapter(target: &Path, leg: CompareLeg) -> Adapter {

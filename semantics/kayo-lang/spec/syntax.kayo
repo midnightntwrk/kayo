@@ -50,6 +50,10 @@ import ast::{
     KPrecLevel,
     KProgram,
     KQualCtor,
+    KCrashField,
+    KCrashFields,
+    KCrashRef,
+    KCrashRefs,
     KRefineField,
     KRuleBody,
     KRuleDecl,
@@ -377,11 +381,34 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         l:KLawDecl <-> KAbiItem::Law(l);
     }
 
-    // Standalone `refinement` body fields (`map`, `observes`, `allow_undef` are contextual).
+    // Standalone `refinement` body fields (`map`, `observes`, `allow_undef`, `crash` are contextual).
     KRefineField {
         "map" "=" e:KExpr ";" <-> KRefineField::Map(e);
         "observes" "=" "{" ids:KIdList "}" ";" <-> KRefineField::Observes(ids);
         "allow_undef" "=" "{" ids:KIdList "}" ";" <-> KRefineField::AllowUndef(ids);
+        "crash" "=" "{" fs:KCrashFields "}" ";" <-> KRefineField::Crash(fs);
+    }
+
+    KCrashFields {
+        <-> KCrashFields::Nil;
+        f:KCrashField <-> KCrashFields::Single(f);
+        f:KCrashField ";" rest:KCrashFields <-> KCrashFields::Cons(f, rest);
+    }
+
+    KCrashField {
+        "persist" "=" rs:KCrashRefs <-> KCrashField::Persist(rs);
+        "faults" "=" rs:KCrashRefs <-> KCrashField::Faults(rs);
+        "barrier" "=" rs:KCrashRefs <-> KCrashField::Barrier(rs);
+        "reboot" "=" Ident(s) <-> KCrashField::Reboot(s);
+    }
+
+    KCrashRefs {
+        r:KCrashRef <-> KCrashRefs::One(r);
+        "{" rs:{KCrashRef ","?}* "}" <-> KCrashRefs::Set(rs);
+    }
+
+    KCrashRef {
+        Ident(t) "." Ident(r) <-> KCrashRef::Ref(t, r);
     }
 
     KRefineUsing -> KUsing {
@@ -832,9 +859,9 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         tight_after "#", "..", "bits!";
         tight_around ".", "::";
 
-        block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Abi, KTopItem::LawGroup, KTopItem::Refinement, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KExpr::Match, KExpr::Block, KStateExpr::If;
+        block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Abi, KTopItem::LawGroup, KTopItem::Refinement, KRefineField::Crash, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KExpr::Match, KExpr::Block, KStateExpr::If;
         inline KTopItem::Import, KTopItem::ImportPkg, KTopItem::UseLawGroup, KOptImportList, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule;
-        line KBlock, KRuleBlock, KRuleStmts, KArmExpr, KTopItem::Effect.hs, KTopItem::Abi.items, KTopItem::LawGroup.ls, KTopItem::Refinement.fs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
+        line KCrashFields, KBlock, KRuleBlock, KRuleStmts, KArmExpr, KTopItem::Effect.hs, KTopItem::Abi.items, KTopItem::LawGroup.ls, KTopItem::Refinement.fs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
         soft_line KAttr;
         blank_line KProgram::Program.items, KProgram::Program.tests, KMachineDecl::Machine.items, KMachineDecl::Typed.items, KTopItem::Grammar.ds, KGrammarIdentTail::NonTermBlock.ds, KGrammarIdentTail::NonTermBlockSelf.ds, KGrammarIdentTail::ParamNonTermBlock.ds;
         chain KExpr::Pipe, KExpr::And, KExpr::Or, KExpr::Implies;
@@ -883,7 +910,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         in KUsingGroup, KTopItem::LawGroup, KTopItem::UseLawGroup {
             tight_around "@";
         }
-        in KUsingGroup::Except, KRefineField::Observes, KRefineField::AllowUndef {
+        in KUsingGroup::Except, KRefineField::Observes, KRefineField::AllowUndef, KCrashRefs::Set {
             space_inside "{" "}";
         }
         in KExpr::Lambda {

@@ -691,6 +691,38 @@ misunderstanding = "a refinement may list the same `allow_undef` label twice"
   replace = "} else if false {"
 
 [[mutation]]
+id = "crash-empty-persist-accepted"
+misunderstanding = "a `crash` clause may list no persistent medium"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "    if List::len(c.persist) == 0 {\n        Result::Err(\"crash-empty-persist\")"
+  replace = "    if false {\n        Result::Err(\"crash-empty-persist\")"
+
+[[mutation]]
+id = "crash-scalar-tape-accepted-as-rule-error"
+misunderstanding = "a `crash` medium that is not a machine is a rule error, not a tape error"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "    match v2_type_head(ty) {\n        Option::None => Result::Err(\"crash-invalid-tape\"),"
+  replace = "    match v2_type_head(ty) {\n        Option::None => Result::Err(\"crash-invalid-rule\"),"
+
+[[mutation]]
+id = "crash-persist-arity-unchecked"
+misunderstanding = "a `persist` rule may take any number of parameters"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "                ([choice], KType::Unit) => Result::Ok(Map::insert(acc, r.0, choice)),"
+  replace = "                ([choice, ..], KType::Unit) => Result::Ok(Map::insert(acc, r.0, choice)),"
+
+[[mutation]]
+id = "crash-reboot-state-unchecked"
+misunderstanding = "`reboot` may name a state that carries a payload"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "            KVariantDecl::Unit(n) | KVariantDecl::TermUnit(n) => n == s,\n            _ => false,"
+  replace = "            _ => true,"
+
+[[mutation]]
 id = "bits-width-unchecked-u16"
 misunderstanding = "`U16` mappings skip the `bits!` width-sum check"
   [[mutation.edit]]

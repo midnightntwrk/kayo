@@ -117,7 +117,7 @@ instance : BEq SubValShape := ⟨fun x y => __kayo_cmp_SubValShape x y == .eq⟩
 instance : KayoKeyOrd SubValShape := ⟨fun x y => __kayo_cmp_SubValShape x y == .lt⟩
 def __kayo_cmp_V2Decls (x y : V2Decls) : Ordering :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (KayoCmp.kCmp a6 b6) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (KayoCmp.kCmp a7 b7) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
 instance : KayoCmp V2Decls := ⟨__kayo_cmp_V2Decls⟩
 instance : BEq V2Decls := ⟨fun x y => __kayo_cmp_V2Decls x y == .eq⟩
 instance : KayoKeyOrd V2Decls := ⟨fun x y => __kayo_cmp_V2Decls x y == .lt⟩

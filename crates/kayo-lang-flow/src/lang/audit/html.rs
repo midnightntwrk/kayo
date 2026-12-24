@@ -573,7 +573,7 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
                 | "fmt-lr" => "uncovered",
                 "grammar-gen-parity" => "skipped / unprobed",
                 "campaigns" => "stale / never run",
-                "crash-dst" => "no crashable writes",
+                "crash-dst" => "without a verdict",
                 "z3-laws" | "z3-overlaps" | "fmt-metamorphic" => "inconclusive",
                 "lean-proof-package" => "advisory / unverified",
                 key if key.starts_with("lean-") => "pending kernel audit",
@@ -671,7 +671,7 @@ fn axis_help(key: &str) -> &'static str {
         "properties" => "User-declared cross-case metamorphic `[[property]]` checks from `hillclimb.toml` (`equivalent_outputs`, `distinct_outputs`, or `fixed_point` across a named group of cases under a projection).",
         "grammar-tooling" => "Validates emitted TextMate and Tree-sitter tooling artifacts against Purdom-generated grammar sentences.",
         "grammar-gen-parity" => "Fuzzes generated grammar inputs across CoreEval and compiled subjects (Native/Lean) checking parse, unparse, highlight, and driver evaluation parity.",
-        "crash-dst" => "Runs deterministic disk-log crash-prefix simulation (`[hillclimb] crash_dst`) over every `DiskOp` trace emitted by specification tests, verifying recovery and naming any missing `DiskOp::Sync`.",
+        "crash-dst" => "Crashes the implementation of every `refinement` with a `crash` clause at every step, including during recovery, and checks that the recovered state refines the specification. Counts are crash images; `Sampled` coverage means that a bound left faults out.",
         "campaigns" => "Checks content-addressed CAS receipts for gated exploratory campaigns declared under `[hillclimb.campaigns]` (`fuzz`, `cliffs`, `crash_dst`, `refine`) at the current World-1 semantic digest.",
         "refinement-adequacy" => "Runs in-process refinement adequacy gates (`Q0`, `Q1`, `Q4`, `Q5`, `Q6`) for every `refinement` declared by the specification.",
         "transforms" => "Checks canonical Core-IR content-addressing digest stability and per-case blast-radius dependency witnesses (`CaseDepSet`).",
@@ -1475,58 +1475,8 @@ fn render_worklist_panel(out: &mut String, report: &AuditReport) {
         }
     }
 
-    // Opt-in Crash Recovery DST (`report.crash_dst`)
     if let Some(cd) = &report.crash_dst {
-        let status_cls = match cd.status.as_str() {
-            "passed" => "c-ok",
-            "failed" => "c-fail",
-            _ => "c-warn",
-        };
-        let _ = writeln!(
-            out,
-            "  <h2 id=\"sec-crash-dst\">Crash Recovery DST (<code>{}</code>) — <span class=\"{status_cls}\">{}</span> ({} log(s) · {} crash image(s))</h2>",
-            esc(&cd.recovery),
-            esc(&cd.status),
-            cd.logs_checked,
-            cd.images_checked
-        );
-        if !cd.failures.is_empty() {
-            let _ = writeln!(
-                out,
-                "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Failing Crash Images ({})</div><table class=\"data-tbl tbl-fail\"><thead><tr><th>Source</th><th class=\"num\">Prefix</th><th>Missing Sync Blame</th><th>Detail</th></tr></thead><tbody>",
-                cd.failures.len()
-            );
-            for f in &cd.failures {
-                let _ = writeln!(
-                    out,
-                    "    <tr><td><code>{}</code></td><td class=\"num mono\">{}/{}</td><td class=\"c-fail\">{}</td><td>{}</td></tr>",
-                    esc(&f.source),
-                    f.prefix_len,
-                    f.log_ops,
-                    esc(f.missing_sync.as_deref().unwrap_or("—")),
-                    esc(&f.detail)
-                );
-            }
-            out.push_str("  </tbody></table></div>\n");
-        }
-        if !cd.invalid_logs.is_empty() {
-            let _ = writeln!(
-                out,
-                "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Malformed Disk Logs ({})</div><ul>",
-                cd.invalid_logs.len()
-            );
-            for inv in &cd.invalid_logs {
-                let _ = writeln!(out, "    <li><code>{}</code></li>", esc(inv));
-            }
-            out.push_str("  </ul></div>\n");
-        }
-        if !cd.notes.is_empty() {
-            out.push_str("  <div class=\"warn-box\"><div class=\"warn-hdr\">&#9888; Crash DST Notes</div><ul>\n");
-            for n in &cd.notes {
-                let _ = writeln!(out, "    <li>{}</li>", esc(n));
-            }
-            out.push_str("  </ul></div>\n");
-        }
+        render_crash_dst(out, cd);
     }
 
     // Exploratory Campaigns CAS Freshness (`report.campaigns`)
@@ -1540,6 +1490,75 @@ fn render_worklist_panel(out: &mut String, report: &AuditReport) {
     }
 
     out.push_str("</section>\n");
+}
+
+fn render_crash_dst(out: &mut String, cd: &super::connected::CrashDstAuditSummary) {
+    let status_cls = |status: &str| match status {
+        "passed" => "c-ok",
+        "failed" => "c-fail",
+        _ => "c-warn",
+    };
+    let _ = writeln!(
+        out,
+        "  <h2 id=\"sec-crash-dst\">Crash Refinement DST — <span class=\"{}\">{}</span> ({} / {} crash image(s) passed · {})</h2>",
+        status_cls(&cd.status),
+        esc(&cd.status),
+        cd.passed_images,
+        cd.images_checked,
+        esc(&cd.coverage)
+    );
+    out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Refinement</th><th>Status</th><th>Coverage</th><th class=\"num\">Schedules</th><th class=\"num\">Images passed</th><th class=\"num\">Depth 1</th><th class=\"num\">Depth 2+</th></tr></thead><tbody>\n");
+    for r in &cd.refinements {
+        let _ = writeln!(
+            out,
+            "    <tr><td><code>{}</code> : <code>{}</code> =&gt; <code>{}</code></td><td class=\"{}\">{}</td><td>{}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{} / {}</td><td class=\"num mono\">{}</td><td class=\"num mono\">{}</td></tr>",
+            esc(&r.refinement),
+            esc(&r.impl_machine),
+            esc(&r.spec_machine),
+            status_cls(&r.status),
+            esc(&r.status),
+            esc(&r.coverage),
+            r.traces_checked,
+            r.passed_images,
+            r.images_checked,
+            r.depth1_images,
+            r.depth2_images
+        );
+    }
+    out.push_str("  </tbody></table>\n");
+    if cd.failed_images > 0 {
+        let _ = writeln!(
+            out,
+            "  <div class=\"fail-box\"><div class=\"fail-hdr\">&#10007; Failing Crash Images ({})</div><table class=\"data-tbl tbl-fail\"><thead><tr><th>Refinement</th><th class=\"num\">Depth</th><th>Crash after</th><th>Faults</th><th>Diagnosis</th><th>Observed</th></tr></thead><tbody>",
+            cd.failed_images
+        );
+        for r in &cd.refinements {
+            for f in &r.failures {
+                let _ = writeln!(
+                    out,
+                    "    <tr><td><code>{}</code></td><td class=\"num mono\">{}</td><td><code>{}</code> (step {})</td><td><code>{}</code></td><td><strong class=\"c-fail\">{}</strong>: {}</td><td>{}</td></tr>",
+                    esc(&r.refinement),
+                    f.depth,
+                    esc(&f.crash_rule),
+                    f.crash_step_index,
+                    esc(&f.faults.join(", ")),
+                    esc(&f.diagnosis),
+                    esc(&f.detail),
+                    esc(&f.observed_mismatch)
+                );
+            }
+        }
+        out.push_str("  </tbody></table></div>\n");
+    }
+    if cd.refinements.iter().any(|r| !r.notes.is_empty()) {
+        out.push_str("  <div class=\"warn-box\"><div class=\"warn-hdr\">&#9888; Not Checked</div><ul>\n");
+        for r in &cd.refinements {
+            for n in &r.notes {
+                let _ = writeln!(out, "    <li><code>{}</code>: {}</li>", esc(&r.refinement), esc(n));
+            }
+        }
+        out.push_str("  </ul></div>\n");
+    }
 }
 
 #[derive(Default)]
@@ -4466,13 +4485,25 @@ mod tests {
                 }],
             }],
             crash_dst: Some(Box::new(crate::lang::audit::connected::CrashDstAuditSummary {
-                recovery: "recover".to_owned(),
                 status: "passed".to_owned(),
-                logs_checked: 1,
+                coverage: "Sampled".to_owned(),
                 images_checked: 5,
-                failures: Vec::new(),
-                invalid_logs: Vec::new(),
-                notes: Vec::new(),
+                passed_images: 5,
+                failed_images: 0,
+                refinements: vec![crate::lang::audit::connected::CrashDstRefinementRow {
+                    refinement: "ImplRefinesSpec".to_owned(),
+                    impl_machine: "Impl".to_owned(),
+                    spec_machine: "Spec".to_owned(),
+                    status: "passed".to_owned(),
+                    coverage: "Sampled".to_owned(),
+                    traces_checked: 1,
+                    images_checked: 5,
+                    passed_images: 5,
+                    depth1_images: 3,
+                    depth2_images: 2,
+                    failures: Vec::new(),
+                    notes: Vec::new(),
+                }],
             })),
             campaigns: vec![
                 crate::lang::campaign::CampaignFreshnessRow {
@@ -4554,6 +4585,7 @@ mod tests {
         assert!(html.contains("id=\"sec-refinement-adequacy\""));
         assert!(html.contains("ImplRefinesSpec"));
         assert!(html.contains("id=\"sec-crash-dst\""));
+        assert!(html.contains("(5 / 5 crash image(s) passed · Sampled)"));
         assert!(html.contains("id=\"sec-campaigns\""));
         assert!(html.contains("fresh · clean"));
         assert_eq!(

@@ -114,6 +114,12 @@ impl MachineTraceRecorder {
         }
     }
 
+    /// Constructs a trace recorder from already-recorded steps and termination reason.
+    #[must_use]
+    pub const fn from_parts(steps: Vec<StepTraceEntry>, end: TraceEnd) -> Self {
+        Self { steps, end }
+    }
+
     /// Completed steps, starting with the initial state.
     #[must_use]
     pub fn steps(&self) -> &[StepTraceEntry] {

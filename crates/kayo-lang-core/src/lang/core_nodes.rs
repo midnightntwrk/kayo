@@ -474,6 +474,49 @@ pub struct CoreRelation {
     pub proof_only: bool,
 }
 
+/// Tape-qualified rule reference `tape.rule` of a [`CoreCrashClause`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct CoreCrashRuleRef {
+    /// Tape of the implementation machine.
+    pub tape: String,
+    /// Rule of the tape's machine.
+    pub rule: String,
+}
+
+/// `crash = { ... };` crash-recovery specification of a [`CoreRefinement`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreCrashClause {
+    /// Crash rule of each persistent medium.
+    pub persist: Vec<CoreCrashRuleRef>,
+    /// Fault-enumerator rules of persistent media.
+    pub faults: Vec<CoreCrashRuleRef>,
+    /// Flush-barrier rules of persistent media.
+    pub barrier: Vec<CoreCrashRuleRef>,
+    /// Reboot typestate (`None` is the initial state of the implementation).
+    pub reboot: Option<String>,
+}
+
+impl CoreCrashClause {
+    /// Erases source spans from a surface `crash` clause.
+    #[must_use]
+    pub fn from_ast(c: &super::ast::CrashClause) -> Self {
+        let refs = |rs: &[super::ast::CrashRuleRef]| {
+            rs.iter()
+                .map(|r| CoreCrashRuleRef {
+                    tape: r.tape.clone(),
+                    rule: r.rule.clone(),
+                })
+                .collect()
+        };
+        Self {
+            persist: refs(&c.persist),
+            faults: refs(&c.faults),
+            barrier: refs(&c.barrier),
+            reboot: c.reboot.clone(),
+        }
+    }
+}
+
 /// Standalone `refinement Name<Generics> : Impl => Spec { ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreRefinement {
@@ -491,6 +534,9 @@ pub struct CoreRefinement {
     pub observes: Vec<String>,
     /// Permitted undefined-behavior labels.
     pub allow_undef: Vec<String>,
+    /// Crash-recovery specification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crash: Option<CoreCrashClause>,
     /// `using G@"ver" [except { L }]` activations.
     pub using_groups: Vec<CoreUsingLawGroup>,
 }

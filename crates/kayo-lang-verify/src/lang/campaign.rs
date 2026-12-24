@@ -26,7 +26,7 @@ pub enum CampaignKind {
     Fuzz,
     /// Parametric input-scaling complexity cliff detection (`kayo fuzz --cliffs`).
     Cliffs,
-    /// Disk-log crash-prefix deterministic simulation testing (`kayo fuzz --crash-dst`).
+    /// Crash-Refinement DST (`kayo fuzz --crash-dst`).
     CrashDst,
     /// Refinement adequacy & comparator check (`kayo refine`).
     Refine,
@@ -50,7 +50,7 @@ impl CampaignKind {
         match self {
             Self::Fuzz => "Stateful Fuzzing (kayo fuzz)",
             Self::Cliffs => "Complexity Cliffs (kayo fuzz --cliffs)",
-            Self::CrashDst => "Crash-Prefix DST (kayo fuzz --crash-dst)",
+            Self::CrashDst => "Crash-Refinement DST (kayo fuzz --crash-dst)",
             Self::Refine => "Refinement Verification (kayo refine)",
         }
     }
@@ -486,6 +486,15 @@ mod tests {
             findings_preview: Vec::new(),
             recorded_at_unix: 1_700_000_000,
         }
+    }
+
+    #[test]
+    fn crash_dst_keeps_its_serialized_identity() {
+        let kind = CampaignKind::CrashDst;
+        assert_eq!(kind.as_str(), "crash-dst");
+        assert_eq!(serde_json::to_string(&kind).expect("JSON"), "\"crash-dst\"");
+        assert_eq!(kind.label(), "Crash-Refinement DST (kayo fuzz --crash-dst)");
+        assert_eq!(CAMPAIGN_RECEIPT_SCHEMA, "kayo.campaign.receipt/1");
     }
 
     #[test]

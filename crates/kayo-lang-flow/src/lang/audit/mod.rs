@@ -153,10 +153,6 @@ pub struct AuditSettings {
     /// Pinned refusals at compiler boundaries outside the source evaluator.
     #[serde(default)]
     pub compiler_cases: Vec<CompilerCase>,
-    /// Optional opt-in deterministic disk-log crash-prefix DST recovery target (`fn_name` or
-    /// `Machine::AcceptState`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crash_dst: Option<String>,
     /// Optional CAS-backed freshness gates for exploratory campaigns (`fuzz`, `cliffs`,
     /// `crash_dst`, `refine`).
     #[serde(default)]
@@ -1217,7 +1213,7 @@ pub struct AuditReport {
     /// In-process refinement adequacy (`Q0`–`Q6`) when the specification declares `refinement`s.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refinement_adequacy: Vec<connected::RefinementAdequacyRow>,
-    /// Opt-in deterministic disk-log crash-prefix DST summary (`[hillclimb] crash_dst`).
+    /// Crash checks of every `refinement` with a `crash` clause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash_dst: Option<Box<connected::CrashDstAuditSummary>>,
     /// Read-only CAS freshness attestations for applicable/gated exploratory campaigns.

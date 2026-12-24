@@ -2938,8 +2938,9 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
 mod v2 {
     use crate::lang::ast::DeclNamespace as Ns;
     use crate::lang::ast::{
-        ConstNatExpr, Expr, FnDecl, GenericParam, GrammarItemDecl, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
+        ConstNatExpr, CrashClause, CrashRuleRef, Expr, FnDecl, GenericParam, GrammarItemDecl, HookDecl, LawDecl, LawGroupDecl, MachineDecl, MachineItem, Program,
         RefinementDecl, TapeDecl, TopItem, TypeExpr, UseLawGroupDecl, UsingLawGroup,
+        VariantKind,
     };
     use crate::lang::instantiate::is_closed;
     use crate::lang::resolve::{
@@ -4037,7 +4038,178 @@ mod v2 {
         if let Some(map) = &r.map_expr {
             check_refinement_map(r, map, &imp, &spec, decls)?;
         }
+        if let Some(crash) = &r.crash {
+            check_crash_clause(r, crash, &imp, decls)?;
+        }
         Ok(())
+    }
+
+    /// The tape and rule obligations need the declared tapes of `Impl`, so a generic-parameter
+    /// `Impl` is only checked for well-formed medium lists.
+    fn check_crash_clause(
+        r: &RefinementDecl,
+        crash: &CrashClause,
+        imp: &Subject<'_>,
+        decls: &Declarations<'_>,
+    ) -> Result<(), LangError> {
+        if crash.persist.is_empty() {
+            return Err(refuse(
+                "crash-empty-persist",
+                crash.span,
+                format!("refinement `{}` `persist` lists no `tape.rule`", r.name),
+            ));
+        }
+        let mut persistent = BTreeSet::new();
+        for (field, refs) in [
+            ("persist", &crash.persist),
+            ("faults", &crash.faults),
+            ("barrier", &crash.barrier),
+        ] {
+            let mut seen = BTreeSet::new();
+            for c in refs {
+                if !seen.insert(c.tape.as_str()) {
+                    return Err(refuse(
+                        "crash-invalid-tape",
+                        c.span,
+                        format!("crash `{field}` lists tape `{}` twice", c.tape),
+                    ));
+                }
+                if field != "persist" && !persistent.contains(c.tape.as_str()) {
+                    return Err(refuse(
+                        "crash-invalid-tape",
+                        c.span,
+                        format!("crash `{field}` tape `{}` is not listed in `persist`", c.tape),
+                    ));
+                }
+            }
+            if field == "persist" {
+                persistent = seen;
+            }
+        }
+        let Subject::Machine(name, args) = *imp else {
+            return Ok(());
+        };
+        let mut choices = BTreeMap::new();
+        for c in &crash.persist {
+            let rule = CrashRule::resolve(r, c, name, args, decls)?;
+            if rule.params.len() > 1 || rule.ret != TypeExpr::Unit {
+                return Err(rule.invalid(c, "`persist` requires at most one parameter and no return value"));
+            }
+            choices.insert(c.tape.as_str(), rule.params.into_iter().next());
+        }
+        for c in &crash.faults {
+            let rule = CrashRule::resolve(r, c, name, args, decls)?;
+            let Some(choice) = choices.get(c.tape.as_str()).cloned().flatten() else {
+                return Err(rule.invalid(c, "`faults` requires a `persist` rule with one parameter"));
+            };
+            let want = TypeExpr::List(Box::new(choice));
+            if !rule.params.is_empty() || rule.ret != want {
+                return Err(rule.invalid(
+                    c,
+                    &format!("`faults` requires no parameters and return type `{want:?}`"),
+                ));
+            }
+        }
+        for c in &crash.barrier {
+            let rule = CrashRule::resolve(r, c, name, args, decls)?;
+            if !rule.params.is_empty() || rule.ret != TypeExpr::Unit {
+                return Err(rule.invalid(c, "`barrier` requires no parameters and no return value"));
+            }
+        }
+        if let Some(state) = &crash.reboot
+            && !decls.variants.get(name).is_some_and(|states| {
+                states
+                    .iter()
+                    .any(|s| &s.name == state && matches!(s.kind, VariantKind::Unit))
+            })
+        {
+            return Err(refuse(
+                "crash-invalid-reboot",
+                crash.span,
+                format!("crash `reboot` `{state}` is not a unit state of machine `{name}`"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Signature of the input rule a `crash` clause names, at the generic arguments of its tape.
+    struct CrashRule {
+        machine: String,
+        params: Vec<TypeExpr>,
+        ret: TypeExpr,
+    }
+
+    impl CrashRule {
+        fn resolve(
+            r: &RefinementDecl,
+            c: &CrashRuleRef,
+            imp: &str,
+            imp_args: &[TypeExpr],
+            decls: &Declarations<'_>,
+        ) -> Result<Self, LangError> {
+            let bad_tape = |why: String| refuse("crash-invalid-tape", c.span, why);
+            let bad_rule = |why: String| refuse("crash-invalid-rule", c.span, why);
+            let instantiate = |t: &TypeExpr, machine: &str, args: &[TypeExpr]| {
+                let params: Vec<String> = decls
+                    .machine_generics
+                    .get(machine)
+                    .into_iter()
+                    .flat_map(|ps| ps.iter().map(|p| p.name().to_owned()))
+                    .collect();
+                let mut t = t.clone();
+                substitute(&mut t, &params, args).map_err(|e| e.at(c.span))?;
+                Ok::<_, LangError>(t)
+            };
+            let Some(declared) = decls.tapes.get(&(imp, c.tape.as_str())) else {
+                return Err(bad_tape(format!("machine `{imp}` has no tape `{}`", c.tape)));
+            };
+            let (machine, args) = match instantiate(declared, imp, imp_args)? {
+                TypeExpr::Named(n, args)
+                    if decls.machines.contains(n.as_str())
+                        && !r.generic_params.iter().any(|p| p.name() == n) =>
+                {
+                    (n, args)
+                }
+                other => {
+                    return Err(bad_tape(format!(
+                        "tape `{imp}.{}` has type `{other:?}`, which is not a machine",
+                        c.tape
+                    )));
+                }
+            };
+            let Some(rule) = decls.rules.get(&(machine.as_str(), c.rule.as_str())) else {
+                return Err(bad_rule(format!("machine `{machine}` has no rule `{}`", c.rule)));
+            };
+            if !(rule.has_input_parens || rule.input.is_some()) {
+                return Err(bad_rule(format!(
+                    "rule `{machine}::{0}` is automatic; `crash` requires an input rule `{0}(…)`",
+                    c.rule
+                )));
+            }
+            let params = rule
+                .input
+                .iter()
+                .chain(&rule.extra_inputs)
+                .map(|(_, t)| instantiate(t, &machine, &args))
+                .collect::<Result<_, _>>()?;
+            let ret = instantiate(&unit_if_none(rule.ret_ty.as_ref()), &machine, &args)?;
+            Ok(Self {
+                machine,
+                params,
+                ret,
+            })
+        }
+
+        fn invalid(&self, c: &CrashRuleRef, requires: &str) -> LangError {
+            refuse(
+                "crash-invalid-rule",
+                c.span,
+                format!(
+                    "rule `{}::{}` has signature ({:?}) -> {:?}, but crash {requires}",
+                    self.machine, c.rule, self.params, self.ret
+                ),
+            )
+        }
     }
 
     fn check_refinement_map(
@@ -5217,6 +5389,146 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
         );
         let flipped = with_map.replacen("map = lockstep", "map = flipped", 1);
         assert_eq!(refusal(elaborate(&flipped)), "refinement-invalid-map");
+    }
+
+    const CRASH: &str = r"
+machine Disk {
+    tapes { data: List<U8>, n: U8 }
+    rule power_loss(keep: U8) { n: _ => keep }
+    rule wipe() { n: _ => 0 }
+    rule crash_faults() -> List<U8> { n: a } where { [a, 0] }
+    rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] }
+    rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] }
+    rule sync_all() { n: a => a }
+    rule sync_some(k: U8) { n: _ => k }
+    rule status() -> U8 { n: a } where { a }
+    rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) }
+    rule tick { n: 1 => 2 }
+}
+machine Slot<S> {
+    tapes { v: Option<S> }
+    rule lose(keep: S) { v: _ => Option::Some(keep) }
+    rule faults() -> List<S> { v: a } where { match (a) { Option::Some(x) => [x], Option::None => [] } }
+}
+machine Wal {
+    tapes { disk: Disk, log: Disk, cache: U8 }
+    states { Scan, Ready, Busy(U8) }
+    rule go: Scan -> Ready { cache: _ => 0 }
+}
+machine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }
+machine Holder<T> { tapes { slot: Slot<T>, raw: T } rule nop() { raw: r => r } }
+";
+
+    fn crash(imp: &str, body: &str) -> Result<CoreProgram, LangError> {
+        elaborate(&format!(
+            "{CRASH}refinement R : {imp} => Kv {{ crash = {{ {body} }}; }}\n"
+        ))
+    }
+
+    #[test]
+    fn crash_clauses_over_machine_tapes_elaborate() {
+        for (imp, body) in [
+            ("Wal", "persist = disk.power_loss;"),
+            ("Wal", "persist = disk.wipe; barrier = disk.sync_all;"),
+            (
+                "Wal",
+                "persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; reboot = Scan;",
+            ),
+            (
+                "Wal",
+                "persist = { disk.power_loss, log.wipe }; faults = { disk.crash_faults }; barrier = { log.sync_all, disk.sync_all }; reboot = Ready",
+            ),
+            ("Holder<U8>", "persist = slot.lose; faults = slot.faults;"),
+        ] {
+            let core = crash(imp, body).unwrap_or_else(|e| panic!("{imp} {{ {body} }}: {e}"));
+            let clause = core
+                .refinements
+                .iter()
+                .find(|r| r.name == "R")
+                .and_then(|r| r.crash.as_ref())
+                .expect("lowered crash clause");
+            assert!(!clause.persist.is_empty());
+        }
+        let core = crash("Wal", "persist = log.power_loss; reboot = Ready;").expect("elaborates");
+        let clause = core.refinements[0].crash.as_ref().expect("crash");
+        assert_eq!(
+            (clause.persist[0].tape.as_str(), clause.persist[0].rule.as_str()),
+            ("log", "power_loss")
+        );
+        assert_eq!(clause.reboot.as_deref(), Some("Ready"));
+    }
+
+    #[test]
+    fn crash_clause_refusals() {
+        for (body, want) in [
+            ("persist = {};", "crash-empty-persist"),
+            ("persist = nope.power_loss;", "crash-invalid-tape"),
+            ("persist = cache.power_loss;", "crash-invalid-tape"),
+            ("persist = { disk.power_loss, disk.wipe };", "crash-invalid-tape"),
+            ("persist = disk.power_loss; faults = log.crash_faults;", "crash-invalid-tape"),
+            ("persist = disk.power_loss; barrier = log.sync_all;", "crash-invalid-tape"),
+            (
+                "persist = disk.power_loss; barrier = { disk.sync_all, disk.sync_all };",
+                "crash-invalid-tape",
+            ),
+            (
+                "persist = disk.power_loss; faults = { disk.crash_faults, disk.crash_faults };",
+                "crash-invalid-tape",
+            ),
+            ("persist = disk.nope;", "crash-invalid-rule"),
+            ("persist = disk.tick;", "crash-invalid-rule"),
+            ("persist = disk.torn;", "crash-invalid-rule"),
+            ("persist = disk.status;", "crash-invalid-rule"),
+            ("persist = disk.wipe; faults = disk.crash_faults;", "crash-invalid-rule"),
+            ("persist = disk.power_loss; faults = disk.nope;", "crash-invalid-rule"),
+            ("persist = disk.power_loss; faults = disk.wrong_faults;", "crash-invalid-rule"),
+            ("persist = disk.power_loss; faults = disk.picky_faults;", "crash-invalid-rule"),
+            ("persist = disk.power_loss; faults = disk.sync_all;", "crash-invalid-rule"),
+            ("persist = disk.power_loss; barrier = disk.nope;", "crash-invalid-rule"),
+            ("persist = disk.power_loss; barrier = disk.sync_some;", "crash-invalid-rule"),
+            ("persist = disk.power_loss; barrier = disk.status;", "crash-invalid-rule"),
+            ("persist = disk.power_loss; reboot = Nope;", "crash-invalid-reboot"),
+            ("persist = disk.power_loss; reboot = Busy;", "crash-invalid-reboot"),
+        ] {
+            assert_eq!(refusal(crash("Wal", body)), want, "{body}");
+        }
+        assert_eq!(
+            refusal(crash("Holder<U8>", "persist = raw.lose;")),
+            "crash-invalid-tape"
+        );
+        assert_eq!(
+            refusal(crash("Holder<U8>", "persist = slot.lose; reboot = Scan;")),
+            "crash-invalid-reboot"
+        );
+    }
+
+    #[test]
+    fn crash_clause_is_part_of_the_world1_digest() {
+        let digest = |body: &str| {
+            crash("Wal", body)
+                .unwrap_or_else(|e| panic!("{body}: {e}"))
+                .compute_world1_digest()
+        };
+        let absent = elaborate(&format!("{CRASH}refinement R : Wal => Kv {{ }}\n"))
+            .expect("elaborates")
+            .compute_world1_digest();
+        let bodies = [
+            "persist = disk.power_loss;",
+            "persist = log.power_loss;",
+            "persist = disk.wipe;",
+            "persist = disk.power_loss; faults = disk.crash_faults;",
+            "persist = disk.power_loss; barrier = disk.sync_all;",
+            "persist = disk.power_loss; reboot = Scan;",
+            "persist = disk.power_loss; reboot = Ready;",
+        ];
+        let mut digests: std::collections::BTreeSet<String> =
+            bodies.iter().map(|b| digest(b)).collect();
+        digests.insert(absent);
+        assert_eq!(digests.len(), bodies.len() + 1);
+        assert_eq!(
+            digest("persist = { disk.wipe, log.wipe };"),
+            digest("persist = { log.wipe, disk.wipe }")
+        );
     }
 
     #[test]

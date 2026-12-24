@@ -1030,15 +1030,62 @@ def __kayo_cmp_KHookItem (x y : KHookItem) : Ordering :=
 instance : KayoCmp KHookItem := ⟨__kayo_cmp_KHookItem⟩
 instance : BEq KHookItem := ⟨fun x y => __kayo_cmp_KHookItem x y == .eq⟩
 instance : KayoKeyOrd KHookItem := ⟨fun x y => __kayo_cmp_KHookItem x y == .lt⟩
+def __kayo_cmp_KCrashRef (x y : KCrashRef) : Ordering :=
+  match x with
+  | .Ref a0 a1 => match y with | .Ref b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp KCrashRef := ⟨__kayo_cmp_KCrashRef⟩
+instance : BEq KCrashRef := ⟨fun x y => __kayo_cmp_KCrashRef x y == .eq⟩
+instance : KayoKeyOrd KCrashRef := ⟨fun x y => __kayo_cmp_KCrashRef x y == .lt⟩
+def __kayo_tag_KCrashRefs : KCrashRefs → Nat
+  | .One _ => 0
+  | .Set _ => 1
+def __kayo_cmp_KCrashRefs (x y : KCrashRefs) : Ordering :=
+  match x with
+  | .One a0 => match y with | .One b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_KCrashRefs y)
+  | .Set a0 => match y with | .Set b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KCrashRefs y)
+instance : KayoCmp KCrashRefs := ⟨__kayo_cmp_KCrashRefs⟩
+instance : BEq KCrashRefs := ⟨fun x y => __kayo_cmp_KCrashRefs x y == .eq⟩
+instance : KayoKeyOrd KCrashRefs := ⟨fun x y => __kayo_cmp_KCrashRefs x y == .lt⟩
+def __kayo_tag_KCrashField : KCrashField → Nat
+  | .Persist _ => 0
+  | .Faults _ => 1
+  | .Barrier _ => 2
+  | .Reboot _ => 3
+def __kayo_cmp_KCrashField (x y : KCrashField) : Ordering :=
+  match x with
+  | .Persist a0 => match y with | .Persist b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_KCrashField y)
+  | .Faults a0 => match y with | .Faults b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KCrashField y)
+  | .Barrier a0 => match y with | .Barrier b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_KCrashField y)
+  | .Reboot a0 => match y with | .Reboot b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_KCrashField y)
+instance : KayoCmp KCrashField := ⟨__kayo_cmp_KCrashField⟩
+instance : BEq KCrashField := ⟨fun x y => __kayo_cmp_KCrashField x y == .eq⟩
+instance : KayoKeyOrd KCrashField := ⟨fun x y => __kayo_cmp_KCrashField x y == .lt⟩
+def __kayo_tag_KCrashFields : KCrashFields → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_cmp_KCrashFields (x y : KCrashFields) : Ordering :=
+  match x with
+  | .Nil => match y with | .Nil => Ordering.eq | _ => compare 0 (__kayo_tag_KCrashFields y)
+  | .Single a0 => match y with | .Single b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KCrashFields y)
+  | .Cons a0 a1 => match y with | .Cons b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KCrashFields a1 b1) | o => o) | _ => compare 2 (__kayo_tag_KCrashFields y)
+termination_by structural x
+end
+instance : KayoCmp KCrashFields := ⟨__kayo_cmp_KCrashFields⟩
+instance : BEq KCrashFields := ⟨fun x y => __kayo_cmp_KCrashFields x y == .eq⟩
+instance : KayoKeyOrd KCrashFields := ⟨fun x y => __kayo_cmp_KCrashFields x y == .lt⟩
 def __kayo_tag_KRefineField : KRefineField → Nat
   | .Map _ => 0
   | .Observes _ => 1
   | .AllowUndef _ => 2
+  | .Crash _ => 3
 def __kayo_cmp_KRefineField (x y : KRefineField) : Ordering :=
   match x with
   | .Map a0 => match y with | .Map b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_KRefineField y)
   | .Observes a0 => match y with | .Observes b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KRefineField y)
   | .AllowUndef a0 => match y with | .AllowUndef b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_KRefineField y)
+  | .Crash a0 => match y with | .Crash b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_KRefineField y)
 instance : KayoCmp KRefineField := ⟨__kayo_cmp_KRefineField⟩
 instance : BEq KRefineField := ⟨fun x y => __kayo_cmp_KRefineField x y == .eq⟩
 instance : KayoKeyOrd KRefineField := ⟨fun x y => __kayo_cmp_KRefineField x y == .lt⟩

@@ -57,6 +57,29 @@ pub enum KRefineField {
     Map(KExpr),
     Observes(KIdList),
     AllowUndef(KIdList),
+    Crash(KCrashFields),
+}
+
+pub enum KCrashFields {
+    Nil,
+    Single(KCrashField),
+    Cons(KCrashField, KCrashFields),
+}
+
+pub enum KCrashField {
+    Persist(KCrashRefs),
+    Faults(KCrashRefs),
+    Barrier(KCrashRefs),
+    Reboot(Str),
+}
+
+pub enum KCrashRefs {
+    One(KCrashRef),
+    Set(List<KCrashRef>),
+}
+
+pub enum KCrashRef {
+    Ref(Str, Str),
 }
 
 pub enum KUsing {

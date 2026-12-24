@@ -1,19 +1,17 @@
 #![forbid(unsafe_code)]
 //! Direct connections between `kayo hillclimb` and Kayo's verification subsystems:
 //! - In-process refinement adequacy (`Q0`–`Q6`) when a specification declares `refinement`s;
-//! - Opt-in deterministic disk-log crash-prefix DST (`[hillclimb] crash_dst = "..."`);
+//! - Bounded crash refinement of every `refinement` with a `crash` clause;
 //! - Read-only CAS campaign freshness & optional `[hillclimb.campaigns]` gating (`fuzz`, `cliffs`,
 //!   `crash-dst`, `refine`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use kayo_lang_eval::lang::core_eval::crash_dst::{
-    CrashStatus, DiskOp, RecoveryTarget, core_eval_check, disk_ops_from_trace, run_crash_images,
-    validate_log,
-};
 use kayo_lang_eval::lang::core_eval::{
-    EvalOutcome, eval_program_all_tests, eval_program_all_tests_with_rich_coverage,
+    CrashCoverageMode, CrashDiagnosis, CrashRefinementConfig, CrashRefinementFailure,
+    CrashRefinementReport, CrashStatus, check_all_crash_refinements,
+    eval_program_all_tests_with_rich_coverage,
 };
 use kayo_lang_verify::lang::campaign::{
     CampaignFreshness, CampaignKind, CampaignStatus, canonical_project_id,
@@ -29,10 +27,10 @@ use serde::{Deserialize, Serialize};
 use super::adequacy_v2::{AdequacyAuditInputs, non_vacuity_evidence, run_adequacy_v2};
 use super::{AuditReport, AxisScore, FlowAuditMetadata, GapItem, GapSeverity};
 use crate::lang::cache::{ArtifactCache, ToolchainId};
-use crate::lang::core_ir::{CoreMachine, CoreProgram, DeclNamespace, FnDecl, FnOrigin, TypeExpr};
-use crate::lang::val::{CodeInterner, Val};
+use crate::lang::canonical::canonicalize_val;
+use crate::lang::core_ir::{CoreProgram, DeclNamespace, FnOrigin, TypeExpr};
+use crate::lang::val::CodeInterner;
 
-const DISK_OP_TYPE: &str = "DiskOp";
 const REFINEMENT_MUTANTS_PER_ORIGIN: usize = 8;
 const NO_WAIVERS_DATE: &str = "1970-01-01";
 
@@ -68,42 +66,72 @@ pub struct RefinementAdequacyRow {
     pub gates: Vec<RefinementGateRow>,
 }
 
-/// First failing crash image recorded for one disk log during opt-in `[hillclimb] crash_dst`.
+/// One crash image from which recovery does not refine the specification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrashDstFailureRow {
-    /// Test or trace source that produced the disk log.
-    pub source: String,
-    /// Total `DiskOp` entries in the log.
-    pub log_ops: usize,
-    /// Number of operations present in the failing crash prefix.
-    pub prefix_len: usize,
-    /// Exact unsynced write blamed by missing-sync diagnosis, if identified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub missing_sync: Option<String>,
-    /// Failure diagnostic.
+    /// Number of crashes in the run.
+    pub depth: usize,
+    /// Rule after which the last crash happened.
+    pub crash_rule: String,
+    /// Index of that step in its epoch.
+    pub crash_step_index: usize,
+    /// Fault of the last crash for each persistent tape, as `tape = fault`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<String>,
+    /// What the recovered implementation shows and what the specification allows.
+    pub observed_mismatch: String,
+    /// `"MissingBarrier"`, `"AtomicityOrRecovery"`, or `"RecoveryFailed"`.
+    pub diagnosis: String,
+    /// Explanation of the diagnosis.
     pub detail: String,
 }
 
-/// Summary of opt-in deterministic disk-log crash-prefix DST (`[hillclimb] crash_dst`).
+/// Crash check of one `refinement` with a `crash` clause.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CrashDstAuditSummary {
-    /// Configured recovery function or `Machine::AcceptState`.
-    pub recovery: String,
+pub struct CrashDstRefinementRow {
+    /// Refinement name.
+    pub refinement: String,
+    /// Implementation machine.
+    pub impl_machine: String,
+    /// Specification machine.
+    pub spec_machine: String,
     /// `"passed"`, `"failed"`, or `"inconclusive"`.
     pub status: String,
-    /// Valid disk logs with at least one crashable write checked.
-    pub logs_checked: usize,
-    /// Total crash images executed against recovery.
+    /// `"Exhaustive"` or `"Sampled"`.
+    pub coverage: String,
+    /// Schedules of observed calls that were crashed.
+    pub traces_checked: usize,
+    /// Distinct crash images from which recovery ran.
     pub images_checked: usize,
-    /// First failing crash image per failing log.
+    /// Images without a failure; `0` when the check is inconclusive.
+    pub passed_images: usize,
+    /// Images after one crash.
+    pub depth1_images: usize,
+    /// Images after two or more crashes.
+    pub depth2_images: usize,
+    /// One row per failing image.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<CrashDstFailureRow>,
-    /// Malformed disk logs refused by `validate_log`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub invalid_logs: Vec<String>,
-    /// Advisory diagnostics (e.g. writer machines that emitted no disk writes in tests).
+    /// What was not checked, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+/// Crash checks of every `refinement` with a `crash` clause.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrashDstAuditSummary {
+    /// `"passed"`, `"failed"`, or `"inconclusive"`.
+    pub status: String,
+    /// `"Exhaustive"`, or `"Sampled"` when any refinement was sampled.
+    pub coverage: String,
+    /// Sum of [`CrashDstRefinementRow::images_checked`].
+    pub images_checked: usize,
+    /// Sum of [`CrashDstRefinementRow::passed_images`].
+    pub passed_images: usize,
+    /// Number of failing images.
+    pub failed_images: usize,
+    /// One row per checked refinement, in declaration order.
+    pub refinements: Vec<CrashDstRefinementRow>,
 }
 
 fn type_head_name(ty: &TypeExpr) -> String {
@@ -305,316 +333,245 @@ pub(super) fn attach_refinement_adequacy(
     report.refinement_adequacy = rows;
 }
 
-fn is_recovery_fn(f: &FnDecl) -> bool {
-    if f.origin != FnOrigin::Source || !f.type_params.is_empty() || f.params.len() != 2 {
-        return false;
-    }
-    let map_ty = TypeExpr::Map(Box::new(TypeExpr::Str), Box::new(TypeExpr::Bytes));
-    let list_ty = TypeExpr::List(Box::new(TypeExpr::U64));
-    f.params[0].ty == map_ty && f.params[1].ty == list_ty && f.ret_ty == TypeExpr::Bool
-}
-
-fn resolve_recovery_target(core: &CoreProgram, spec: &str) -> Result<RecoveryTarget, String> {
-    if let Some((machine, state)) = spec.split_once("::") {
-        return Ok(RecoveryTarget::Machine {
-            name: machine.to_owned(),
-            tapes: BTreeMap::new(),
-            accept_state: state.to_owned(),
-        });
-    }
-    if core.fns.iter().any(|f| f.name == spec && is_recovery_fn(f)) {
-        return Ok(RecoveryTarget::Function {
-            name: spec.to_owned(),
-        });
-    }
-    Err(format!(
-        "crash_dst target `{spec}` is neither `Machine::AcceptState` nor a `(Map<Str, Bytes>, List<U64>) -> Bool` function"
-    ))
-}
-
-fn collect_writer_traces<'a>(
-    val: &Val,
-    writers: &BTreeSet<&'a str>,
-    out: &mut Vec<(&'a str, Vec<Val>)>,
-) {
-    match val {
-        Val::List(items) => {
-            if let Some(Val::Step(step)) = items.iter().next()
-                && let Some(name) = writers.get(step.machine.as_str())
-            {
-                out.push((name, items.iter().cloned().collect()));
-                return;
-            }
-            for item in items {
-                collect_writer_traces(item, writers, out);
-            }
-        }
-        Val::Tuple(a, b) => {
-            collect_writer_traces(a, writers, out);
-            collect_writer_traces(b, writers, out);
-        }
-        Val::Some(v) | Val::Ok(v) | Val::Err(v) => {
-            collect_writer_traces(v, writers, out);
-        }
-        Val::Ctor(cv) => {
-            let args = &cv.args;
-            for v in args {
-                collect_writer_traces(v, writers, out);
-            }
-        }
-        Val::Struct(sv) => {
-            for v in sv.fields.values() {
-                collect_writer_traces(v, writers, out);
-            }
-        }
-        Val::CtorStruct(csv) => {
-            for v in csv.fields.values() {
-                collect_writer_traces(v, writers, out);
-            }
-        }
-        _ => {}
+const fn crash_status_label(status: CrashStatus) -> &'static str {
+    match status {
+        CrashStatus::Passed => "passed",
+        CrashStatus::Failed => "failed",
+        CrashStatus::Inconclusive => "inconclusive",
     }
 }
 
-/// Runs opt-in deterministic disk-log crash-prefix DST when `[hillclimb] crash_dst = "..."` is
-/// configured, attaching the `crash-dst` scorecard row, summary, and any soundness failures.
-#[expect(clippy::too_many_lines, reason = "extracts test disk logs, executes crash images, and reconciles scorecard/gaps")]
-pub(super) fn attach_crash_dst(
-    core: &CoreProgram,
+const fn crash_coverage_label(coverage: CrashCoverageMode) -> &'static str {
+    match coverage {
+        CrashCoverageMode::Exhaustive => "Exhaustive",
+        CrashCoverageMode::Sampled => "Sampled",
+    }
+}
+
+const fn crash_diagnosis_kind(diagnosis: &CrashDiagnosis) -> &'static str {
+    match diagnosis {
+        CrashDiagnosis::MissingBarrier { .. } => "MissingBarrier",
+        CrashDiagnosis::AtomicityOrRecovery { .. } => "AtomicityOrRecovery",
+        CrashDiagnosis::RecoveryFailed { .. } => "RecoveryFailed",
+    }
+}
+
+fn crash_diagnosis_detail(diagnosis: &CrashDiagnosis) -> String {
+    match diagnosis {
+        CrashDiagnosis::MissingBarrier {
+            machine,
+            before_rule,
+            after_rule,
+            barrier_tape,
+            barrier_rule,
+            verified_images,
+        } => {
+            let until = after_rule.as_deref().map_or_else(
+                || "before the call or recovery completes".to_owned(),
+                |rule| format!("before rule `{rule}`"),
+            );
+            format!(
+                "`{machine}` needs `{barrier_tape}.{barrier_rule}` after rule `{before_rule}` and {until}; the repaired schedule passes {verified_images} image(s)"
+            )
+        }
+        CrashDiagnosis::AtomicityOrRecovery { detail }
+        | CrashDiagnosis::RecoveryFailed { detail } => detail.clone(),
+    }
+}
+
+fn crash_repair_action(report: &CrashRefinementReport, diagnosis: &CrashDiagnosis) -> String {
+    let machine = &report.impl_machine;
+    match diagnosis {
+        CrashDiagnosis::MissingBarrier {
+            before_rule,
+            barrier_tape,
+            barrier_rule,
+            ..
+        } => format!("Call `{barrier_tape}.{barrier_rule}` after rule `{before_rule}` of `{machine}`"),
+        CrashDiagnosis::AtomicityOrRecovery { .. } => {
+            format!("Make the interrupted update of `{machine}` atomic, or make its recovery idempotent")
+        }
+        CrashDiagnosis::RecoveryFailed { .. } => {
+            format!("Make recovery of `{machine}` reach a state that enables an observed rule")
+        }
+    }
+}
+
+fn crash_failure_row(failure: &CrashRefinementFailure) -> CrashDstFailureRow {
+    CrashDstFailureRow {
+        depth: failure.depth,
+        crash_rule: failure.crash_rule_name.clone(),
+        crash_step_index: failure.crash_step_index,
+        faults: failure
+            .faults
+            .iter()
+            .map(|(tape, fault)| format!("{tape} = {}", canonicalize_val(fault)))
+            .collect(),
+        observed_mismatch: failure.observed_mismatch.clone(),
+        diagnosis: crash_diagnosis_kind(&failure.diagnosis).to_owned(),
+        detail: crash_diagnosis_detail(&failure.diagnosis),
+    }
+}
+
+fn crash_refinement_row(report: &CrashRefinementReport) -> CrashDstRefinementRow {
+    CrashDstRefinementRow {
+        refinement: report.refinement.clone(),
+        impl_machine: report.impl_machine.clone(),
+        spec_machine: report.spec_machine.clone(),
+        status: crash_status_label(report.status).to_owned(),
+        coverage: crash_coverage_label(report.coverage).to_owned(),
+        traces_checked: report.traces_checked,
+        images_checked: report.images_checked,
+        passed_images: match report.status {
+            CrashStatus::Inconclusive => 0,
+            CrashStatus::Passed | CrashStatus::Failed => {
+                report.images_checked.saturating_sub(report.failures.len())
+            }
+        },
+        depth1_images: report.depth1_images,
+        depth2_images: report.depth2_images,
+        failures: report.failures.iter().map(crash_failure_row).collect(),
+        notes: report.skipped_reasons.clone(),
+    }
+}
+
+/// Checks every `refinement` with a `crash` clause and attaches the `crash-dst` scorecard row,
+/// summary, and gaps.
+///
+/// Attaches nothing when no refinement has a `crash` clause.
+pub(super) fn attach_crash_dst(core: &CoreProgram, target_display: &str, report: &mut AuditReport) {
+    if !core.refinements.iter().any(|r| r.crash.is_some()) {
+        return;
+    }
+    let checks = check_all_crash_refinements(core, &CrashRefinementConfig::default());
+    attach_crash_reports(&checks, target_display, report);
+}
+
+fn attach_crash_reports(
+    checks: &[CrashRefinementReport],
     target_display: &str,
-    flow_meta: &FlowAuditMetadata,
     report: &mut AuditReport,
 ) {
-    let Some(recovery_spec) = flow_meta.audit.crash_dst.as_deref() else {
-        return;
-    };
-    let disk_op = TypeExpr::Named(DISK_OP_TYPE.to_owned(), Vec::new());
-    let writers: Vec<&CoreMachine> = core
-        .machines
-        .iter()
-        .filter(|m| m.emits.as_ref() == Some(&disk_op))
-        .collect();
-    let mut summary = CrashDstAuditSummary {
-        recovery: recovery_spec.to_owned(),
-        status: "inconclusive".to_owned(),
-        logs_checked: 0,
-        images_checked: 0,
-        failures: Vec::new(),
-        invalid_logs: Vec::new(),
-        notes: Vec::new(),
-    };
-    if writers.is_empty() {
-        let msg = format!("crash_dst configured (`{recovery_spec}`) but no machine emits `{DISK_OP_TYPE}`");
-        summary.notes.push(msg.clone());
-        report.axes.push(AxisScore::build(
-            "checks",
-            "crash-dst",
-            format!("Crash Recovery DST ({recovery_spec})"),
-            true,
-            0,
-            0,
-            0,
-            1,
-            "gaps",
-        ));
-        report.gate_ok = false;
-        report.gate_failures.push(msg.clone());
-        report.gaps.push(GapItem {
-            severity: GapSeverity::Soundness,
-            axis: "crash-dst".to_owned(),
-            id: "crash-dst::no-writer".to_owned(),
-            file: Some(target_display.to_owned()),
-            summary: msg,
-            action: "Declare a machine with `emits DiskOp` or remove `[hillclimb] crash_dst`".to_owned(),
-        });
-        report.crash_dst = Some(Box::new(summary));
-        return;
-    }
-
-    let target = match resolve_recovery_target(core, recovery_spec) {
-        Ok(t) => t,
-        Err(err) => {
-            "failed".clone_into(&mut summary.status);
-            summary.notes.push(err.clone());
-            report.axes.push(AxisScore::build(
-                "checks",
-                "crash-dst",
-                format!("Crash Recovery DST ({recovery_spec})"),
-                true,
-                0,
-                1,
-                0,
-                0,
-                "gaps",
-            ));
-            report.soundness_ok = false;
-            report.soundness_failures.push(err.clone());
-            report.gate_ok = false;
-            report.gate_failures.push(err.clone());
-            report.gaps.push(GapItem {
-                severity: GapSeverity::Soundness,
-                axis: "crash-dst".to_owned(),
-                id: "crash-dst::invalid-recovery".to_owned(),
-                file: Some(target_display.to_owned()),
-                summary: err,
-                action: "Fix `[hillclimb] crash_dst` to name a valid recovery function or `Machine::State`".to_owned(),
-            });
-            report.crash_dst = Some(Box::new(summary));
-            return;
-        }
-    };
-
-    let writer_names: BTreeSet<&str> = writers.iter().map(|m| m.name.as_str()).collect();
-    let mut logs: Vec<(&str, String, Vec<DiskOp>)> = Vec::new();
-    for (test_name, outcome) in eval_program_all_tests(core) {
-        if let EvalOutcome::Finished(val) = outcome {
-            let mut found = Vec::new();
-            collect_writer_traces(&val, &writer_names, &mut found);
-            for (idx, (writer, trace)) in found.into_iter().enumerate() {
-                let source = if idx == 0 {
-                    format!("test {test_name}")
-                } else {
-                    format!("test {test_name}#{idx}")
-                };
-                match disk_ops_from_trace(&trace) {
-                    Ok(ops) => logs.push((writer, source, ops)),
-                    Err(e) => summary.invalid_logs.push(format!("{source}: {e}")),
-                }
-            }
-        }
-    }
-
-    let mut seen: Vec<Vec<DiskOp>> = Vec::new();
-    let mut covered: BTreeSet<&str> = BTreeSet::new();
-    for (writer, source, log) in logs {
-        if let Err(e) = validate_log(&log) {
-            covered.insert(writer);
-            summary.invalid_logs.push(format!("{source}: {e}"));
-            continue;
-        }
-        if seen.contains(&log) {
-            covered.insert(writer);
-            continue;
-        }
-        match core_eval_check(core, &target).and_then(|check| run_crash_images(&log, check)) {
-            Ok(cr) => {
-                let st = cr.status();
-                if !cr.no_crashable_writes {
-                    summary.logs_checked += 1;
-                }
-                summary.images_checked += cr.images;
-                if let Some(first) = cr.failures.first() {
-                    summary.failures.push(CrashDstFailureRow {
-                        source: source.clone(),
-                        log_ops: log.len(),
-                        prefix_len: first.image.crash_point,
-                        missing_sync: first.missing_syncs.first().map(|ms| {
-                            format!("write #{} (`{}`)", ms.write_id, ms.key)
-                        }),
-                        detail: first.reason.clone(),
-                    });
-                }
-                if st != CrashStatus::Inconclusive {
-                    covered.insert(writer);
-                }
-                seen.push(log);
-            }
-            Err(e) => {
-                summary.invalid_logs.push(format!("{source}: {e}"));
-            }
-        }
-    }
-
-    for w in &writers {
-        if !covered.contains(w.name.as_str()) {
-            summary.notes.push(format!(
-                "writer machine `{}` produced no test trace with crashable DiskOp writes",
-                w.name
-            ));
-        }
-    }
-
-    let fail_cnt = summary.failures.len() + summary.invalid_logs.len();
-    let uncovered = usize::from(summary.logs_checked == 0 && fail_cnt == 0);
-    summary.status = if fail_cnt > 0 {
-        "failed".to_owned()
-    } else if uncovered > 0 || !summary.notes.is_empty() {
-        "inconclusive".to_owned()
+    let any = |status| checks.iter().any(|c| c.status == status);
+    let status = if any(CrashStatus::Failed) {
+        CrashStatus::Failed
+    } else if checks.is_empty() || any(CrashStatus::Inconclusive) {
+        CrashStatus::Inconclusive
     } else {
-        "passed".to_owned()
+        CrashStatus::Passed
     };
-
-    let passed = summary.images_checked.saturating_sub(summary.failures.len());
+    let coverage = if checks.iter().any(|c| c.coverage == CrashCoverageMode::Sampled) {
+        CrashCoverageMode::Sampled
+    } else {
+        CrashCoverageMode::Exhaustive
+    };
+    let refinements: Vec<_> = checks.iter().map(crash_refinement_row).collect();
+    let summary = CrashDstAuditSummary {
+        status: crash_status_label(status).to_owned(),
+        coverage: crash_coverage_label(coverage).to_owned(),
+        images_checked: refinements.iter().map(|r| r.images_checked).sum(),
+        passed_images: refinements.iter().map(|r| r.passed_images).sum(),
+        failed_images: refinements.iter().map(|r| r.failures.len()).sum(),
+        refinements,
+    };
+    let without_verdict = checks
+        .iter()
+        .filter(|c| c.status == CrashStatus::Inconclusive)
+        .map(|c| c.images_checked.max(1))
+        .sum();
     report.axes.push(AxisScore::build(
         "checks",
         "crash-dst",
-        format!("Crash Recovery DST ({recovery_spec})"),
+        format!("Crash Refinement DST ({})", summary.coverage),
         true,
-        passed,
-        fail_cnt,
+        summary.passed_images,
+        summary.failed_images,
         0,
-        uncovered,
+        without_verdict,
         "gaps",
     ));
 
-    for f in &summary.failures {
-        let blame = f
-            .missing_sync
-            .as_deref()
-            .map_or_else(String::new, |m| format!(" (missing sync on {m})"));
+    for check in checks {
+        attach_crash_gaps(check, target_display, report);
+    }
+    report.crash_dst = Some(Box::new(summary));
+}
+
+fn attach_crash_gaps(
+    check: &CrashRefinementReport,
+    target_display: &str,
+    report: &mut AuditReport,
+) {
+    let name = &check.refinement;
+    let mut reported: Vec<&CrashDiagnosis> = Vec::new();
+    for failure in &check.failures {
+        if reported.contains(&&failure.diagnosis) {
+            continue;
+        }
+        reported.push(&failure.diagnosis);
+        let images = check
+            .failures
+            .iter()
+            .filter(|f| f.diagnosis == failure.diagnosis)
+            .count();
+        let kind = crash_diagnosis_kind(&failure.diagnosis);
         let msg = format!(
-            "Crash recovery failed on `{}` at prefix {}/{}{blame}: {}",
-            f.source, f.prefix_len, f.log_ops, f.detail
+            "Crash refinement `{name}` failed on {images} of {} image(s) [{kind}, {}]: at depth {} after rule `{}`, {}; {}",
+            check.images_checked,
+            crash_coverage_label(check.coverage),
+            failure.depth,
+            failure.crash_rule_name,
+            failure.observed_mismatch,
+            crash_diagnosis_detail(&failure.diagnosis),
         );
         report.soundness_ok = false;
         report.soundness_failures.push(msg.clone());
         report.gate_ok = false;
         report.gate_failures.push(msg.clone());
+        let ordinal = if reported.len() == 1 {
+            String::new()
+        } else {
+            format!("#{}", reported.len())
+        };
         report.gaps.push(GapItem {
             severity: GapSeverity::Soundness,
             axis: "crash-dst".to_owned(),
-            id: format!("crash-dst::{}", f.source),
+            id: format!("crash-dst::{name}::{kind}{ordinal}"),
             file: Some(target_display.to_owned()),
             summary: msg,
-            action: format!("Add the missing `DiskOp::Sync` or harden `{recovery_spec}`, then re-run `kayo fuzz {target_display} --crash-dst`"),
+            action: crash_repair_action(check, &failure.diagnosis),
         });
     }
-    for inv in &summary.invalid_logs {
-        let msg = format!("Malformed disk log in crash_dst: {inv}");
-        report.soundness_ok = false;
-        report.soundness_failures.push(msg.clone());
-        report.gate_ok = false;
-        report.gate_failures.push(msg.clone());
-        report.gaps.push(GapItem {
-            severity: GapSeverity::Soundness,
-            axis: "crash-dst".to_owned(),
-            id: "crash-dst::invalid-log".to_owned(),
-            file: Some(target_display.to_owned()),
-            summary: msg,
-            action: "Fix the writer machine's DiskOp log invariants".to_owned(),
-        });
-    }
-    if uncovered > 0 {
-        let msg = format!("crash_dst `{recovery_spec}` checked 0 disk logs with crashable writes");
+    if check.status == CrashStatus::Inconclusive {
+        let why = if check.skipped_reasons.is_empty() {
+            "no image was checked".to_owned()
+        } else {
+            check.skipped_reasons.join("; ")
+        };
+        let msg = format!(
+            "Crash refinement `{name}` has no verdict after {} image(s): {why}",
+            check.images_checked
+        );
         report.gate_ok = false;
         report.gate_failures.push(msg.clone());
         report.gaps.push(GapItem {
             severity: GapSeverity::Coverage,
             axis: "crash-dst".to_owned(),
-            id: "crash-dst::no-writes".to_owned(),
+            id: format!("crash-dst::{name}::inconclusive"),
             file: Some(target_display.to_owned()),
             summary: msg,
-            action: "Add a `test` returning a trace of the `DiskOp` writer machine".to_owned(),
+            action: format!(
+                "Add a `test` that initializes `{}`, or remove the cause that the summary names",
+                check.impl_machine
+            ),
         });
     }
-    report.crash_dst = Some(Box::new(summary));
 }
 
 /// Computes which exploratory campaigns apply to `core` and attaches read-only CAS freshness rows
 /// (plus a strict `campaigns` scorecard row when `[hillclimb.campaigns]` gates any campaign).
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
     reason = "computes IR applicability, queries CAS freshness, and attaches gated scorecard/gaps"
 )]
 pub(super) fn attach_campaign_freshness(
@@ -651,15 +608,11 @@ pub(super) fn attach_campaign_freshness(
             format!("{measurable_fns} parameterized World-1 function(s)"),
         ));
     }
-    let disk_op = TypeExpr::Named(DISK_OP_TYPE.to_owned(), Vec::new());
-    let has_disk_writer = core
-        .machines
-        .iter()
-        .any(|m| m.emits.as_ref() == Some(&disk_op));
-    if has_disk_writer || flow_meta.audit.crash_dst.is_some() {
+    let crash_refinements = core.refinements.iter().filter(|r| r.crash.is_some()).count();
+    if crash_refinements > 0 {
         applicable.push((
             CampaignKind::CrashDst,
-            "machine emits `DiskOp` events".to_owned(),
+            format!("{crash_refinements} refinement(s) with a `crash` clause"),
         ));
     }
     if !core.refinements.is_empty() {
@@ -744,41 +697,117 @@ mod tests {
     use crate::lang::campaign::{CAMPAIGN_RECEIPT_SCHEMA, CampaignReceipt, record_campaign_receipt};
     use crate::lang::compare::CompareLeg;
 
-    const WAL_SPEC_BASE: &str = r#"
-enum DiskOp {
-    Write { id: U64, key: Str, bytes: Bytes },
-    Sync { up_to_write: U64 },
-    Ack { write_id: U64 },
+    const CRASH_BASE: &str = r"
+abi Port { rule set(n: U8); rule get() -> U8; }
+machine Spec : Port {
+    tapes { v: U8, }
+    rule set(n: U8) { v: _ => n, }
+    rule get() -> U8 { v: a, } where { a }
 }
-
-machine Writer emits DiskOp {
-    states { Init, Logged, Synced, DataWritten, DataSynced, terminal Done }
-    tapes { n: U64 }
-    rule write_wal: Init -> Logged { n: v => v } where {
-        emit DiskOp::Write { id: 0, key: "wal", bytes: Bytes::from_list([1]) };
-    }
-    __SYNC_RULE__
-    rule write_data: Synced -> DataWritten { n: v => v + 1 } where {
-        emit DiskOp::Write { id: 1, key: "a", bytes: Bytes::from_list([1]) };
-    }
-    rule sync_data: DataWritten -> DataSynced { n: v => v } where {
-        emit DiskOp::Sync { up_to_write: 1 };
-    }
-    rule ack_wal: DataSynced -> Done { n: v => v } where {
-        emit DiskOp::Ack { write_id: 0 };
+machine Cell {
+    tapes { durable: U8, cached: U8, }
+    rule write(n: U8) { cached: _ => n, }
+    rule read() -> U8 { cached: c, } where { c }
+    rule flush() { durable: _ => c, cached: c, }
+    rule faults() -> List<Bool> { durable: d, cached: c, } where { if d == c { [true] } else { [false, true] } }
+    rule cut(keep: Bool) {
+        durable: d => if keep { c } else { d },
+        cached: c => if keep { c } else { d },
     }
 }
+";
 
-fn recover(files: Map<Str, Bytes>, acked: List<U64>) -> Bool {
-    match ((Map::get(files, "wal"), Map::get(files, "a"))) {
-        (Option::None, Option::Some(_)) => false,
-        (Option::None, Option::None) => List::len(acked) == 0,
-        _ => true,
+    const SYNCED: &str = r"
+machine Synced : Port {
+    tapes { cell: Cell, }
+    rule set(n: U8) { cell: c => c.write(n).flush(), }
+    rule get() -> U8 { cell: c => c1, } where { let (c1, n) = c.read(); n }
+}
+refinement SyncedRefinesSpec : Synced => Spec {
+    observes = { set, get };
+    crash = { persist = cell.cut; faults = cell.faults; barrier = cell.flush; };
+}
+test synced { Synced::init({ cell: Cell::init({ durable: 3, cached: 3 }) }).set(5) }
+";
+
+    const TORN: &str = r"
+machine Torn : Port {
+    tapes { a: Cell, b: Cell, n: U8, }
+    states { Ready, Half, }
+    rule set(v: U8): Ready -> Half { a: c => c.write(v).flush(), n: _ => v, }
+    rule second: Half -> Ready { b: c => c.write(n).flush(), n: n, }
+    rule get() -> U8: Ready -> Ready { a: c => c1, b: d => d1, } where {
+        let (c1, x) = c.read();
+        let (d1, y) = d.read();
+        if x == y { x } else { 255 }
     }
 }
+refinement TornRefinesSpec : Torn => Spec {
+    observes = { set, get };
+    crash = { persist = { a.cut, b.cut }; faults = { a.faults, b.faults }; barrier = { a.flush, b.flush }; };
+}
+test torn {
+    Torn::init({ a: Cell::init({ durable: 3, cached: 3 }), b: Cell::init({ durable: 3, cached: 3 }), n: 0 }).set(5)
+}
+";
 
-test wal_run { Writer::run({ n: 0 }) }
-"#;
+    const WAL: &str = r"
+machine Wal : Port {
+    tapes { log: Cell, data: Cell, n: U8, }
+    states { Scan, Apply, Clear, Ready, }
+    rule scan: Scan -> if v == 0 { Ready } else { Apply } { log: l => l1, n: _ => v, } where {
+        let (l1, v) = l.read();
+    }
+    rule apply: Apply -> Clear { data: d => d.write(n), n: n, }
+    rule clear: Clear -> Ready { log: l => l.write(0), }
+    rule set(v: U8): Ready -> Ready {
+        log: l => l.write(v).flush(),
+        data: d => if v == 0 { d.write(v).flush() } else { d.write(v) },
+    }
+    rule get() -> U8: Ready -> Ready { data: d => d1, } where { let (d1, v) = d.read(); v }
+}
+refinement WalRefinesSpec : Wal => Spec {
+    observes = { set, get };
+    crash = { persist = { log.cut, data.cut }; faults = { log.faults, data.faults }; barrier = data.flush; };
+}
+test wal {
+    Wal::init({ log: Cell::init({ durable: 0, cached: 0 }), data: Cell::init({ durable: 3, cached: 3 }), n: 0 }).resume().set(5)
+}
+";
+
+    fn audit_with(spec: &str, hillclimb: &str) -> AuditReport {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("spec.kayo"), spec).expect("write spec");
+        let manifest = dir.path().join("hillclimb.toml");
+        std::fs::write(
+            &manifest,
+            format!("[spec]\nentry = \"spec.kayo\"\n\n[[subject]]\nkind = \"core-eval\"\n\n{hillclimb}"),
+        )
+        .expect("write manifest");
+        run_audit_with_objects(&manifest, &fast_opts(), &ObjectOptions::default()).expect("audit")
+    }
+
+    fn crash_axis(report: &AuditReport) -> &AxisScore {
+        report.axes.iter().find(|a| a.key == "crash-dst").expect("crash-dst axis")
+    }
+
+    /// Audits `spec`, compares every count with the engine, and returns the report and its summary.
+    fn crash_audit(spec: &str) -> (AuditReport, CrashDstAuditSummary) {
+        let report = audit_with(spec, "");
+        let summary = CrashDstAuditSummary::clone(report.crash_dst.as_ref().expect("crash_dst"));
+        let core = crate::lang::elaborate_spec(spec).expect("elaborate");
+        let engine = check_all_crash_refinements(&core, &CrashRefinementConfig::default());
+        let images: usize = engine.iter().map(|r| r.images_checked).sum();
+        let failed: usize = engine.iter().map(|r| r.failures.len()).sum();
+        assert!(images > 0, "{engine:#?}");
+        assert_eq!(summary.images_checked, images);
+        assert_eq!(summary.failed_images, failed);
+        assert_eq!(summary.passed_images, images - failed);
+        let axis = crash_axis(&report);
+        assert_eq!((axis.passed, axis.failed, axis.uncovered), (images - failed, failed, 0));
+        assert_eq!(axis.total, images);
+        (report, summary)
+    }
 
     fn fast_opts() -> AuditOptions {
         AuditOptions {
@@ -792,55 +821,131 @@ test wal_run { Writer::run({ n: 0 }) }
     }
 
     #[test]
-    fn opt_in_crash_dst_catches_missing_wal_sync_and_passes_when_synced() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let bad_src = WAL_SPEC_BASE.replace(
-            "__SYNC_RULE__",
-            "rule skip_sync: Logged -> Synced { n: v => v }",
-        );
-        std::fs::write(dir.path().join("spec.kayo"), bad_src).expect("write spec");
-        std::fs::write(
-            dir.path().join("hillclimb.toml"),
-            r#"
-[spec]
-entry = "spec.kayo"
+    fn crash_dst_is_not_applicable_without_a_crash_clause() {
+        let plain = "abi Port { rule set(n: U8); rule get() -> U8; }
+machine Spec : Port { tapes { v: U8, } rule set(n: U8) { v: _ => n, } rule get() -> U8 { v: a, } where { a } }
+machine Impl : Port { tapes { v: U8, } rule set(n: U8) { v: _ => n, } rule get() -> U8 { v: a, } where { a } }
+refinement R : Impl => Spec { observes = { set, get }; }
+test t { Impl::init({ v: 3 }).set(5) }";
+        let report = audit_with(plain, "");
+        assert!(report.crash_dst.is_none());
+        assert!(!report.axes.iter().any(|a| a.key == "crash-dst"));
+        assert!(!report.campaigns.iter().any(|c| c.kind == CampaignKind::CrashDst));
 
-[[subject]]
-kind = "core-eval"
+        let gated = audit_with(plain, "[hillclimb.campaigns]\ncrash_dst = {}\n");
+        assert!(gated.crash_dst.is_none());
+        let row = gated
+            .campaigns
+            .iter()
+            .find(|c| c.kind == CampaignKind::CrashDst)
+            .expect("gated campaign");
+        assert!(row.gated && !row.holds);
+        assert_eq!(row.freshness, CampaignFreshness::NeverRun);
+        assert!(!gated.gate_ok);
+    }
 
-[hillclimb]
-crash_dst = "recover"
-"#,
-        )
-        .expect("write manifest");
+    #[test]
+    fn passing_crash_refinement_reports_every_image() {
+        let (report, summary) = crash_audit(&format!("{CRASH_BASE}{SYNCED}"));
+        assert_eq!(summary.status, "passed", "{summary:#?}");
+        assert_eq!(summary.coverage, "Exhaustive");
+        assert_eq!(summary.failed_images, 0);
+        assert!(!report.gate_failures.iter().any(|f| f.starts_with("Crash refinement")));
+        assert!(!report.gaps.iter().any(|g| g.axis == "crash-dst"));
+        let campaign = report
+            .campaigns
+            .iter()
+            .find(|c| c.kind == CampaignKind::CrashDst)
+            .expect("applicable campaign");
+        assert!(!campaign.gated && campaign.holds);
+    }
 
-        let bad = run_audit_with_objects(
-            &dir.path().join("hillclimb.toml"),
-            &fast_opts(),
-            &ObjectOptions::default(),
-        )
-        .expect("audit bad");
-        let cd = bad.crash_dst.as_ref().expect("crash_dst");
-        assert_eq!(cd.status, "failed");
-        assert!(!cd.failures.is_empty());
-        assert!(cd.failures[0].missing_sync.is_some());
-        assert!(!bad.soundness_ok);
+    #[test]
+    fn depth_1_failures_are_diagnosed_and_counted_per_image() {
+        let unsynced = SYNCED.replace(".write(n).flush()", ".write(n)");
+        let (report, summary) = crash_audit(&format!("{CRASH_BASE}{unsynced}"));
+        assert_eq!(summary.status, "failed", "{summary:#?}");
+        let failure = &summary.refinements[0].failures[0];
+        assert_eq!((failure.depth, failure.crash_rule.as_str()), (1, "set"));
+        assert_eq!(failure.diagnosis, "MissingBarrier");
+        assert!(failure.detail.contains("`cell.flush` after rule `set`"), "{}", failure.detail);
+        assert_eq!(failure.faults.len(), 1);
+        assert!(!report.soundness_ok && !report.gate_ok);
+        let gap = report.gaps.iter().find(|g| g.axis == "crash-dst").expect("gap");
+        assert_eq!(gap.id, "crash-dst::SyncedRefinesSpec::MissingBarrier");
+        assert_eq!(gap.severity, GapSeverity::Soundness);
+        let html = crate::lang::audit::html::render_audit_html(&report, false);
+        assert!(html.contains("MissingBarrier"));
 
-        let good_src = WAL_SPEC_BASE.replace(
-            "__SYNC_RULE__",
-            "rule sync_wal: Logged -> Synced { n: v => v } where { emit DiskOp::Sync { up_to_write: 0 }; }",
-        );
-        std::fs::write(dir.path().join("spec.kayo"), good_src).expect("write good spec");
-        let good = run_audit_with_objects(
-            &dir.path().join("hillclimb.toml"),
-            &fast_opts(),
-            &ObjectOptions::default(),
-        )
-        .expect("audit good");
-        let cd = good.crash_dst.as_ref().expect("crash_dst");
-        assert_eq!(cd.status, "passed", "{cd:?}");
-        assert!(cd.failures.is_empty());
-        assert!(good.soundness_ok);
+        let (_, summary) = crash_audit(&format!("{CRASH_BASE}{TORN}"));
+        assert_eq!(summary.status, "failed", "{summary:#?}");
+        let row = &summary.refinements[0];
+        assert!(row.failures.iter().all(|f| f.depth == 1 && f.diagnosis == "AtomicityOrRecovery"));
+        assert!(row.failures[0].observed_mismatch.contains("255"));
+    }
+
+    #[test]
+    fn depth_2_failure_names_the_barrier_that_recovery_misses() {
+        let (report, summary) = crash_audit(&format!("{CRASH_BASE}{WAL}"));
+        assert_eq!(summary.status, "failed", "{summary:#?}");
+        let row = &summary.refinements[0];
+        assert!(row.depth1_images > 0 && row.depth2_images > 0);
+        for failure in &row.failures {
+            assert_eq!(failure.depth, 2);
+            assert_eq!(failure.diagnosis, "MissingBarrier", "{}", failure.detail);
+            assert!(
+                failure.detail.contains("`data.flush` after rule `apply` and before rule `clear`"),
+                "{}",
+                failure.detail
+            );
+        }
+        assert!(report.soundness_failures.iter().any(|f| f.contains("at depth 2")));
+
+        let fixed = WAL.replace("data: d => d.write(n), n: n", "data: d => d.write(n).flush(), n: n");
+        let (report, summary) = crash_audit(&format!("{CRASH_BASE}{fixed}"));
+        assert_eq!(summary.status, "passed", "{summary:#?}");
+        assert!(!report.gate_failures.iter().any(|f| f.starts_with("Crash refinement")));
+    }
+
+    #[test]
+    fn image_counts_add_up_over_refinements() {
+        let unsynced = SYNCED
+            .replace("Synced", "Lazy")
+            .replace("test synced", "test lazy")
+            .replace(".write(n).flush()", ".write(n)");
+        let torn = TORN.replace(".flush(),", ",");
+        let (report, summary) = crash_audit(&format!("{CRASH_BASE}{SYNCED}{unsynced}{torn}"));
+        let statuses: Vec<&str> = summary.refinements.iter().map(|r| r.status.as_str()).collect();
+        assert_eq!(statuses, ["passed", "failed", "failed"]);
+        let counts = |i: usize| {
+            let row = &summary.refinements[i];
+            (row.images_checked, row.passed_images, row.failures.len())
+        };
+        assert_eq!(counts(1), (3, 2, 1));
+        let (images, passed, failed) = counts(2);
+        assert!(failed > 1, "{summary:#?}");
+        assert_eq!(passed, images - failed);
+        let gaps: Vec<_> = report
+            .gaps
+            .iter()
+            .filter(|g| g.id.starts_with("crash-dst::TornRefinesSpec"))
+            .collect();
+        assert_eq!(gaps.len(), 1, "{gaps:#?}");
+        assert!(gaps[0].summary.contains(&format!("failed on {failed} of {images} image(s)")));
+    }
+
+    #[test]
+    fn crash_refinement_without_faults_to_apply_is_inconclusive() {
+        let base = CRASH_BASE.replace("where { if d == c", "where { requires d != d; if d == c");
+        let report = audit_with(&format!("{base}{SYNCED}"), "");
+        let summary = report.crash_dst.as_ref().expect("crash_dst");
+        assert_eq!(summary.status, "inconclusive", "{summary:#?}");
+        assert_eq!((summary.images_checked, summary.passed_images), (0, 0));
+        assert_eq!(crash_axis(&report).uncovered, 1);
+        assert!(!report.gate_ok);
+        let gap = report.gaps.iter().find(|g| g.axis == "crash-dst").expect("gap");
+        assert_eq!(gap.severity, GapSeverity::Coverage);
+        assert!(gap.summary.contains("cell.faults"), "{}", gap.summary);
     }
 
     #[test]

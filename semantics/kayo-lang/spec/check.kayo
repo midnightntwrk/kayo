@@ -11,6 +11,8 @@ import ast::{
     KBitField,
     KBlock,
     KCondExpr,
+    KCrashField,
+    KCrashFields,
     KExpr,
     KFieldDecl,
     KFieldInit,
@@ -70,6 +72,8 @@ import kayo_regex::regex::{re_is_valid_token_regex};
 import helpers::{
     KWidth,
     bit_binder_width,
+    crash_fields_vec,
+    crash_parts,
     effect_binds_vec,
     field_pat_list_unpack,
     hex_integer,
@@ -7887,10 +7891,11 @@ struct V2Decls {
     relations: Map<Str, List<KType>>,
     rel_flags: List<(Str, Bool)>,
     fns: Map<Str, (List<KType>, KType)>,
+    groups: Map<Str, List<KTapeDecl>>,
 }
 
 fn v2_decls(items: List<KTopItem>) -> V2Decls {
-    List::fold(items, new V2Decls { abis: Map::empty(), machines: Map::empty(), kinds: Set::empty(), variants: Map::empty(), relations: Map::empty(), rel_flags: [], fns: Map::empty() }, |d, it| match it {
+    List::fold(items, new V2Decls { abis: Map::empty(), machines: Map::empty(), kinds: Set::empty(), variants: Map::empty(), relations: Map::empty(), rel_flags: [], fns: Map::empty(), groups: v2_tape_groups(items) }, |d, it| match it {
         KTopItem::Abi(n, g, its) => new V2Decls { ..d, abis: Map::insert(d.abis, n, (v2_generic_params(g), its)) },
         KTopItem::Machine(md) => {
             let n = v2_machine_name(md);
@@ -8197,7 +8202,137 @@ fn v2_check_map(e: KExpr, imp: (Bool, Str, List<KType>, Option<KType>), spec: (B
     }
 }
 
+// Type of tape `x`, `..Group` spreads expanded through `groups`; `seen` stops a spread cycle.
+partial fn v2_find_tape(ts: List<KTapeDecl>, x: Str, groups: Map<Str, List<KTapeDecl>>, seen: Set<Str>) -> Option<KType> {
+    match ts {
+        [] => Option::None,
+        [KTapeDecl::Rw(n, ty) | KTapeDecl::Ro(n, ty), rest @ ..] => if n == x {
+            Option::Some(ty)
+        } else {
+            v2_find_tape(rest, x, groups, seen)
+        },
+        [KTapeDecl::Spread(g), rest @ ..] => {
+            let spread = if Set::contains(seen, g) {
+                Option::None
+            } else {
+                v2_find_tape(Map::get_or(groups, g, []), x, groups, Set::insert(seen, g))
+            };
+            match spread {
+                Option::Some(_) => spread,
+                Option::None => v2_find_tape(rest, x, groups, seen),
+            }
+        },
+    }
+}
+
+fn v2_machine_bind(md: KMachineDecl, args: List<KType>) -> Map<Str, KType> {
+    v2_bind(List::map(v2_machine_sig(md).0, |p| v2_param_name(p)), args, Map::empty())
+}
+
+// Parameter types and return type of the input rule that `tape.rule` names on machine `imp<args>`.
+fn v2_crash_rule(c: (Str, Str), imp: Str, args: List<KType>, gps: List<KGenericParam>, d: V2Decls) -> Result<(List<KType>, KType), Str> {
+    let (tape, rule_name) = c;
+    let declared = match Map::get(d.machines, imp) {
+        Option::Some(md) => match v2_find_tape(List::fold(v2_machine_parts(md).1, [], |acc, mi| match mi {
+            KMachineItem::Tapes(ts) => List::concat(acc, ts),
+            _ => acc,
+        }), tape, d.groups, Set::empty()) {
+            Option::Some(t) => Option::Some(v2_normal_type(v2_subst(t, v2_machine_bind(md, args)))),
+            Option::None => Option::None,
+        },
+        Option::None => Option::None,
+    };
+    let ty = (match declared {
+        Option::Some(t) => Result::Ok(t),
+        Option::None => Result::Err("crash-invalid-tape"),
+    })?;
+    let _ = v2_check_nats([ty])?;
+    match v2_type_head(ty) {
+        Option::None => Result::Err("crash-invalid-tape"),
+        Option::Some((m, margs)) => match (v2_find_param(gps, m), Map::get(d.machines, m)) {
+            (Option::None, Option::Some(md)) => match v2_find_rule(v2_machine_parts(md).1, rule_name) {
+                Option::None | Option::Some(KRuleDecl::Rule(_, Option::None, _, _, _)) => Result::Err("crash-invalid-rule"),
+                Option::Some(KRuleDecl::Rule(_, ops, oret, _, _)) => {
+                    let bound = v2_machine_bind(md, margs);
+                    let ps = v2_inst_params(rule_params_vec(ops), bound);
+                    let ret = v2_normal_type(v2_subst(v2_unit_if_none(oret), bound));
+                    let _ = v2_check_nats(List::push(ps, ret))?;
+                    Result::Ok((ps, ret))
+                },
+            },
+            _ => Result::Err("crash-invalid-tape"),
+        },
+    }
+}
+
+fn v2_crash_media_ok(refs: List<(Str, Str)>, persistent: List<Str>) -> Bool {
+    let media = List::map(refs, |c| c.0);
+    !has_dup_str(media, Set::empty()) && List::fold(media, true, |ok, t| ok && list_contains_str(persistent, t))
+}
+
+fn v2_is_unit_state(mitems: List<KMachineItem>, s: Str) -> Bool {
+    List::fold(mitems, false, |found, mi| found || (match mi {
+        KMachineItem::States(vs) => List::fold(vs, false, |hit, v| hit || (match v {
+            KVariantDecl::Unit(n) | KVariantDecl::TermUnit(n) => n == s,
+            _ => false,
+        })),
+        _ => false,
+    }))
+}
+
+// Tape and rule obligations need the declared tapes of the implementation, so a generic-parameter
+// implementation is only checked for well-formed medium lists.
+fn v2_check_crash(fs: KCrashFields, gps: List<KGenericParam>, imp: (Bool, Str, List<KType>, Option<KType>), d: V2Decls) -> Result<Unit, Str> {
+    let c = crash_parts(fs);
+    let (is_param, name, args, _) = imp;
+    let persistent = List::map(c.persist, |r| r.0);
+    if List::len(c.persist) == 0 {
+        Result::Err("crash-empty-persist")
+    } else if !v2_crash_media_ok(c.persist, persistent) || !v2_crash_media_ok(c.faults, persistent) || !v2_crash_media_ok(c.barrier, persistent) {
+        Result::Err("crash-invalid-tape")
+    } else if is_param {
+        Result::Ok(())
+    } else {
+        let choices = List::fold(c.persist, Result::Ok(Map::empty()), |prev, r| {
+            let acc = prev?;
+            match v2_crash_rule(r, name, args, gps, d)? {
+                ([], KType::Unit) => Result::Ok(acc),
+                ([choice], KType::Unit) => Result::Ok(Map::insert(acc, r.0, choice)),
+                _ => Result::Err("crash-invalid-rule"),
+            }
+        })?;
+        let _ = List::fold(c.faults, Result::Ok(()), |prev, r| {
+            let _ = prev?;
+            let (ps, ret) = v2_crash_rule(r, name, args, gps, d)?;
+            match (ps, Map::get(choices, r.0), v2_type_head(ret)) {
+                ([], Option::Some(choice), Option::Some(("List", [elem]))) => if elem == choice {
+                    Result::Ok(())
+                } else {
+                    Result::Err("crash-invalid-rule")
+                },
+                _ => Result::Err("crash-invalid-rule"),
+            }
+        })?;
+        let _ = List::fold(c.barrier, Result::Ok(()), |prev, r| {
+            let _ = prev?;
+            match v2_crash_rule(r, name, args, gps, d)? {
+                ([], KType::Unit) => Result::Ok(()),
+                _ => Result::Err("crash-invalid-rule"),
+            }
+        })?;
+        match (c.reboot, Map::get(d.machines, name)) {
+            (Option::Some(s), Option::Some(md)) => if v2_is_unit_state(v2_machine_parts(md).1, s) {
+                Result::Ok(())
+            } else {
+                Result::Err("crash-invalid-reboot")
+            },
+            _ => Result::Ok(()),
+        }
+    }
+}
+
 fn v2_check_refinement(g: KGenericParams, imp_ty: KType, spec_ty: KType, fs: List<KRefineField>, d: V2Decls) -> Result<Unit, Str> {
+    let _ = check_refine_field_names(fs)?;
     let gps = v2_generic_params(g);
     let _ = List::fold(gps, Result::Ok(()), |prev, p| {
         let _ = prev?;
@@ -8226,10 +8361,17 @@ fn v2_check_refinement(g: KGenericParams, imp_ty: KType, spec_ty: KType, fs: Lis
     } else if has_dup_str(undefs, Set::empty()) {
         Result::Err("refinement-invalid-allow-undef")
     } else {
-        List::fold(fs, Result::Ok(()), |prev, f| {
+        let _ = List::fold(fs, Result::Ok(()), |prev, f| {
             let _ = prev?;
             match f {
                 KRefineField::Map(e) => v2_check_map(e, imp, spec, d),
+                _ => Result::Ok(()),
+            }
+        })?;
+        List::fold(fs, Result::Ok(()), |prev, f| {
+            let _ = prev?;
+            match f {
+                KRefineField::Crash(cs) => v2_check_crash(cs, gps, imp, d),
                 _ => Result::Ok(()),
             }
         })
@@ -11074,6 +11216,33 @@ fn check_abi_items_parity(xs: List<KAbiItem>) -> Result<Unit, Str> {
     }
 }
 
+// Each `refinement` field and each `crash` field is written at most once, and `crash` has `persist`.
+fn check_refine_field_names(fs: List<KRefineField>) -> Result<Unit, Str> {
+    let names = List::map(fs, |f| match f {
+        KRefineField::Map(_) => "map",
+        KRefineField::Observes(_) => "observes",
+        KRefineField::AllowUndef(_) => "allow_undef",
+        KRefineField::Crash(_) => "crash",
+    });
+    let crash_ok = List::fold(fs, true, |ok, f| ok && (match f {
+        KRefineField::Crash(cs) => {
+            let keys = List::map(crash_fields_vec(cs), |c| match c {
+                KCrashField::Persist(_) => "persist",
+                KCrashField::Faults(_) => "faults",
+                KCrashField::Barrier(_) => "barrier",
+                KCrashField::Reboot(_) => "reboot",
+            });
+            list_contains_str(keys, "persist") && !has_dup_str(keys, Set::empty())
+        },
+        _ => true,
+    }));
+    if crash_ok && !has_dup_str(names, Set::empty()) {
+        Result::Ok(())
+    } else {
+        Result::Err("parse-error")
+    }
+}
+
 fn check_refine_fields_parity(fs: List<KRefineField>) -> Result<Unit, Str> {
     match fs {
         [] => Result::Ok(()),
@@ -11118,6 +11287,7 @@ pub fn check_top_items_parity(items: List<KTopItem>) -> Result<Unit, Str> {
                 KTopItem::Relation(_, _, ps) => check_params_arity(ps),
                 KTopItem::Refinement(_, _, impl_ty, spec_ty, fs, _) => {
                     let _ = check_builtin_type_arities([impl_ty, spec_ty])?;
+                    let _ = check_refine_field_names(fs)?;
                     check_refine_fields_parity(fs)
                 },
                 KTopItem::Mapping(_, src_ty, dst_ty, _) => check_builtin_type_arities([src_ty, dst_ty]),

@@ -2553,3 +2553,119 @@ source = "machine C { tapes { v: U8 } rule step() -> U8 { v: x => x } where { x 
 [[case]]
 expect = "type-mismatch"
 source = "machine M { tapes { n: U8 } rule go() { n: x => y } where { let y: U16 = x; } }"
+
+[[case]]
+expect = "ok"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; faults = disk.crash_faults; barrier = disk.sync_all; reboot = Scan; }; }"
+
+[[case]]
+expect = "ok"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { reboot = Ready; persist = { disk.power_loss, log.wipe }; faults = { disk.crash_faults }; barrier = { log.sync_all, disk.sync_all } }; }"
+
+[[case]]
+expect = "crash-empty-persist"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = {}; }; }"
+
+[[case]]
+expect = "crash-invalid-tape"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = nope.power_loss; }; }"
+
+[[case]]
+expect = "crash-invalid-tape"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = cache.power_loss; }; }"
+
+[[case]]
+expect = "crash-invalid-tape"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = { disk.power_loss, disk.wipe }; }; }"
+
+[[case]]
+expect = "crash-invalid-tape"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; faults = log.crash_faults; }; }"
+
+[[case]]
+expect = "crash-invalid-tape"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; barrier = log.sync_all; }; }"
+
+[[case]]
+expect = "crash-invalid-tape"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; barrier = { disk.sync_all, disk.sync_all }; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.nope; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.tick; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.torn; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.status; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.wipe; faults = disk.crash_faults; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; faults = disk.wrong_faults; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; faults = disk.picky_faults; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; faults = disk.sync_all; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; barrier = disk.nope; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; barrier = disk.sync_some; }; }"
+
+[[case]]
+expect = "crash-invalid-rule"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; barrier = disk.status; }; }"
+
+[[case]]
+expect = "crash-invalid-reboot"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; reboot = Nope; }; }"
+
+[[case]]
+expect = "crash-invalid-reboot"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\nmachine Wal { tapes { disk: Disk, log: Disk, cache: U8 } states { Scan, Ready, Busy(U8) } rule go: Scan -> Ready { cache: _ => 0 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; reboot = Busy; }; }"
+
+[[case]]
+expect = "ok"
+source = "machine Slot<S> { tapes { v: Option<S> } rule lose(keep: S) { v: _ => Option::Some(keep) } rule faults() -> List<S> { v: a } where { match (a) { Option::Some(x) => [x], Option::None => [] } } }\nmachine Holder<T> { tapes { slot: Slot<T>, raw: T } rule nop() { raw: r => r } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Holder<U8> => Kv { crash = { persist = slot.lose; faults = slot.faults; }; }"
+
+[[case]]
+expect = "crash-invalid-tape"
+source = "machine Slot<S> { tapes { v: Option<S> } rule lose(keep: S) { v: _ => Option::Some(keep) } rule faults() -> List<S> { v: a } where { match (a) { Option::Some(x) => [x], Option::None => [] } } }\nmachine Holder<T> { tapes { slot: Slot<T>, raw: T } rule nop() { raw: r => r } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Holder<U8> => Kv { crash = { persist = raw.lose; }; }"
+
+[[case]]
+expect = "crash-invalid-reboot"
+source = "machine Slot<S> { tapes { v: Option<S> } rule lose(keep: S) { v: _ => Option::Some(keep) } rule faults() -> List<S> { v: a } where { match (a) { Option::Some(x) => [x], Option::None => [] } } }\nmachine Holder<T> { tapes { slot: Slot<T>, raw: T } rule nop() { raw: r => r } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Holder<U8> => Kv { crash = { persist = slot.lose; reboot = Scan; }; }"
+
+[[case]]
+expect = "ok"
+source = "machine Slot<S> { tapes { v: Option<S> } rule lose(keep: S) { v: _ => Option::Some(keep) } rule faults() -> List<S> { v: a } where { match (a) { Option::Some(x) => [x], Option::None => [] } } }\nmachine Holder<T> { tapes { slot: Slot<T>, raw: T } rule nop() { raw: r => r } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R<T> : Holder<T> => Kv { crash = { persist = slot.lose; faults = slot.faults; }; }"
+
+[[case]]
+expect = "ok"
+source = "machine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R<M> : M => Kv { crash = { persist = any.lose; reboot = Any; }; }"
+
+[[case]]
+expect = "crash-invalid-tape"
+source = "machine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R<M> : M => Kv { crash = { persist = any.lose; faults = other.cuts; }; }"
+
+[[case]]
+expect = "ok"
+source = "machine Disk { tapes { data: List<U8>, n: U8 } rule power_loss(keep: U8) { n: _ => keep } rule wipe() { n: _ => 0 } rule crash_faults() -> List<U8> { n: a } where { [a, 0] } rule wrong_faults() -> List<Bool> { n: a } where { [a == 0] } rule picky_faults(k: U8) -> List<U8> { n: a } where { [a, k] } rule sync_all() { n: a => a } rule sync_some(k: U8) { n: _ => k } rule status() -> U8 { n: a } where { a } rule torn(a: U8, b: U8) { n: _ => U8::wrapping_add(a, b) } rule tick { n: 1 => 2 } }\ntapes Media { disk: Disk }\nmachine Wal { tapes { ..Media, cache: U8 } }\nmachine Kv { tapes { v: U8 } rule put(x: U8) { v: _ => x } }\nrefinement R : Wal => Kv { crash = { persist = disk.power_loss; }; }"

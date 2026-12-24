@@ -45,6 +45,11 @@ inductive KVal where
   | Step : String → (KayoMap String KVal) → KVal → KVal → KVal
   | Pool : String → Int → (KayoMap Int KVal) → KVal
   | Closure : (List KPat) → KExpr → (KayoMap String KVal) → KVal
+structure KCrashParts where
+  persist : (List (String × String))
+  faults : (List (String × String))
+  barrier : (List (String × String))
+  reboot : (Option String)
 inductive WidthHint where
   | Unknown : WidthHint
   | Binding : WidthHint

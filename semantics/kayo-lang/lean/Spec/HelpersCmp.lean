@@ -151,6 +151,12 @@ end
 instance : KayoCmp KVal := ⟨__kayo_cmp_KVal⟩
 instance : BEq KVal := ⟨fun x y => __kayo_cmp_KVal x y == .eq⟩
 instance : KayoKeyOrd KVal := ⟨fun x y => __kayo_cmp_KVal x y == .lt⟩
+def __kayo_cmp_KCrashParts (x y : KCrashParts) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp KCrashParts := ⟨__kayo_cmp_KCrashParts⟩
+instance : BEq KCrashParts := ⟨fun x y => __kayo_cmp_KCrashParts x y == .eq⟩
+instance : KayoKeyOrd KCrashParts := ⟨fun x y => __kayo_cmp_KCrashParts x y == .lt⟩
 def __kayo_tag_WidthHint : WidthHint → Nat
   | .Unknown => 0
   | .Binding => 1
