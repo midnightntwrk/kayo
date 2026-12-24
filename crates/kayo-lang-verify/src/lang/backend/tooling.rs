@@ -1427,6 +1427,26 @@ fn escape_js_regex(s: &str) -> String {
     out
 }
 
+/// Configuration for emitting thin stock LSP 3.17 launcher glue alongside editor syntax bundles.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IdeBundleConfig {
+    /// Spec path (`.kayo` file or `kayo.toml` / project directory) passed to
+    /// `kayo lsp --stdio --spec`.
+    pub spec_arg: Option<String>,
+    /// Optional `grammar <Name>` selector from `[ide] grammar` for targeting a specific grammar.
+    pub grammar_name: Option<String>,
+    /// Target file extensions (with or without leading `.`, e.g. `["toy"]`).
+    pub extensions: Vec<String>,
+}
+
+struct IdeGrammarTarget<'a> {
+    grammar: &'a CoreGrammar,
+    slug: String,
+    lang_id: String,
+    bare_exts: Vec<String>,
+    lsp_args: Vec<String>,
+}
+
 /// Generates ready-to-install VS Code (`vscode/<slug>/`) and Neovim Tree-sitter (`nvim/<slug>/`)
 /// editor extension bundles generically for EVERY `grammar <Name>` declared in `core`.
 ///
@@ -1437,67 +1457,217 @@ pub fn emit_editor_bundles(
     core: &CoreProgram,
     file_ext: Option<&str>,
 ) -> Result<BackendOutput, LangError> {
+    emit_editor_bundles_with_ide(core, file_ext, None)
+}
+
+fn select_bundle_grammars<'a>(
+    core: &'a CoreProgram,
+    ide: Option<&IdeBundleConfig>,
+) -> Result<Vec<&'a CoreGrammar>, LangError> {
+    let Some(target_name) = ide.and_then(|cfg| cfg.grammar_name.as_deref()) else {
+        return Ok(core.grammars.iter().collect());
+    };
+    let matched = core
+        .grammars
+        .iter()
+        .find(|g| g.name == target_name)
+        .ok_or_else(|| {
+            let avail = core
+                .grammars
+                .iter()
+                .map(|g| g.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            LangError::Backend {
+                backend: "tooling-editor",
+                detail: format!(
+                    "grammar `{target_name}` not found in specification (available: {avail})"
+                ),
+            }
+        })?;
+    Ok(vec![matched])
+}
+
+fn push_zed_and_helix_files(files: &mut Vec<EmittedFile>, targets: &[IdeGrammarTarget<'_>]) {
+    let Some(primary) = targets.first() else {
+        return;
+    };
+    files.push(EmittedFile {
+        path: "zed/extension.toml".to_owned(),
+        contents: emit_zed_extension_toml(primary, targets),
+    });
+    for target in targets {
+        files.push(EmittedFile {
+            path: format!("zed/languages/{}/config.toml", target.slug),
+            contents: emit_zed_language_config_toml(target),
+        });
+    }
+    files.push(EmittedFile {
+        path: "zed/src/lib.rs".to_owned(),
+        contents: emit_zed_lib_rs(targets),
+    });
+    files.push(EmittedFile {
+        path: "zed/Cargo.toml".to_owned(),
+        contents: emit_zed_cargo_toml(primary),
+    });
+    files.push(EmittedFile {
+        path: "helix/languages.toml".to_owned(),
+        contents: emit_helix_languages_toml(targets),
+    });
+}
+
+/// Generates editor extension bundles for `grammar` declarations in `core`, optionally adding
+/// thin stock LSP 3.17 launcher glue for VS Code, Neovim 0.11+, Zed, and Helix when `ide` is
+/// `Some`.
+///
+/// # Errors
+///
+/// Returns [`LangError`] if `core` declares no grammars, `ide.grammar_name` does not match any
+/// grammar in `core`, or serialization fails.
+pub fn emit_editor_bundles_with_ide(
+    core: &CoreProgram,
+    file_ext: Option<&str>,
+    ide: Option<&IdeBundleConfig>,
+) -> Result<BackendOutput, LangError> {
     if core.grammars.is_empty() {
         return Err(LangError::Backend {
             backend: "tooling-editor",
             detail: "specification declares no `grammar` blocks to package".to_owned(),
         });
     }
+    let multi_grammar = core.grammars.len() > 1;
+    let selected_grammars = select_bundle_grammars(core, ide)?;
     let mut files = Vec::new();
-    for g in &core.grammars {
+    let mut ide_targets = Vec::new();
+    for g in selected_grammars {
         let slug = editor_slug(g);
-        let ext = file_ext.map_or_else(
-            || format!(".{slug}"),
-            |raw| {
-                if raw.starts_with('.') {
-                    raw.to_owned()
-                } else {
-                    format!(".{raw}")
-                }
-            },
-        );
-        let tm_json = emit_textmate(g)?;
+        let bare_exts = resolve_editor_extensions(&slug, file_ext, ide);
+        let dotted_exts: Vec<String> = bare_exts.iter().map(|e| format!(".{e}")).collect();
+        let lsp_args = ide.map(|cfg| lsp_launch_args(cfg, &g.name, multi_grammar));
         let lang_id = ts_lang_id(&slug);
-        let ts_js = emit_treesitter_grammar(g, &lang_id)?;
-        let ts_hl = emit_treesitter_highlights(g);
-        let pkg_json = emit_vscode_package_json(&g.name, &slug, &ext)?;
-        let lang_cfg = emit_vscode_language_config(g)?;
-        let nvim_lua = emit_nvim_plugin_lua(&slug, &lang_id, &ext);
-
         files.push(EmittedFile {
             path: format!("vscode/{slug}/package.json"),
-            contents: pkg_json,
+            contents: emit_vscode_package_json(&g.name, &slug, &dotted_exts, lsp_args.is_some())?,
         });
         files.push(EmittedFile {
             path: format!("vscode/{slug}/language-configuration.json"),
-            contents: lang_cfg,
+            contents: emit_vscode_language_config(g)?,
         });
         files.push(EmittedFile {
             path: format!("vscode/{slug}/syntaxes/{slug}.tmLanguage.json"),
-            contents: tm_json,
+            contents: emit_textmate(g)?,
         });
+        if let Some(args) = &lsp_args {
+            files.push(EmittedFile {
+                path: format!("vscode/{slug}/extension.js"),
+                contents: emit_vscode_extension_js(&g.name, &slug, args)?,
+            });
+        }
         files.push(EmittedFile {
             path: format!("nvim/{slug}/grammar.js"),
-            contents: ts_js,
+            contents: emit_treesitter_grammar(g, &lang_id)?,
         });
         files.push(EmittedFile {
             path: format!("nvim/{slug}/queries/highlights.scm"),
-            contents: ts_hl,
+            contents: emit_treesitter_highlights(g),
         });
         files.push(EmittedFile {
             path: format!("nvim/{slug}/plugin/{slug}.lua"),
-            contents: nvim_lua,
+            contents: emit_nvim_plugin_lua_with_lsp(
+                &slug,
+                &lang_id,
+                &bare_exts,
+                lsp_args.as_deref(),
+            ),
         });
+        if let Some(args) = lsp_args {
+            ide_targets.push(IdeGrammarTarget {
+                grammar: g,
+                slug,
+                lang_id,
+                bare_exts,
+                lsp_args: args,
+            });
+        }
     }
+    push_zed_and_helix_files(&mut files, &ide_targets);
     Ok(BackendOutput { files })
+}
+
+fn resolve_editor_extensions(
+    slug: &str,
+    file_ext: Option<&str>,
+    ide: Option<&IdeBundleConfig>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |bare: &str| {
+        if !bare.is_empty() && !out.iter().any(|existing: &String| existing == bare) {
+            out.push(bare.to_owned());
+        }
+    };
+    if let Some(raw) = file_ext {
+        push_unique(raw.trim_start_matches('.'));
+    }
+    if let Some(cfg) = ide {
+        for raw in &cfg.extensions {
+            push_unique(raw.trim().trim_start_matches('.'));
+        }
+    }
+    if out.is_empty() {
+        out.push(slug.to_owned());
+    }
+    out
+}
+
+fn lsp_launch_args(
+    ide: &IdeBundleConfig,
+    grammar_name: &str,
+    multi_grammar: bool,
+) -> Vec<String> {
+    let mut args = vec!["lsp".to_owned(), "--stdio".to_owned()];
+    if let Some(spec) = &ide.spec_arg {
+        args.push("--spec".to_owned());
+        args.push(spec.clone());
+        if multi_grammar {
+            args.push("--grammar".to_owned());
+            args.push(grammar_name.to_owned());
+        }
+    }
+    args
+}
+
+fn toml_str(s: &str) -> String {
+    toml::Value::String(s.to_owned()).to_string()
+}
+
+fn toml_str_array(items: &[String]) -> String {
+    toml::Value::Array(
+        items
+            .iter()
+            .map(|s| toml::Value::String(s.clone()))
+            .collect(),
+    )
+    .to_string()
+}
+
+fn toml_key_segment(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        s.to_owned()
+    } else {
+        toml_str(s)
+    }
 }
 
 fn emit_vscode_package_json(
     display_name: &str,
     slug: &str,
-    ext: &str,
+    exts: &[String],
+    with_lsp: bool,
 ) -> Result<String, LangError> {
-    let doc = json!({
+    let mut doc = json!({
         "name": format!("{slug}-syntax"),
         "displayName": format!("{display_name} Language Support"),
         "description": format!("Generated by Kayo ToolingLayer from `grammar {display_name}`"),
@@ -1509,7 +1679,7 @@ fn emit_vscode_package_json(
             "languages": [{
                 "id": slug,
                 "aliases": [display_name, slug],
-                "extensions": [ext],
+                "extensions": exts,
                 "configuration": "./language-configuration.json"
             }],
             "grammars": [{
@@ -1519,10 +1689,231 @@ fn emit_vscode_package_json(
             }]
         }
     });
+    if with_lsp && let Some(obj) = doc.as_object_mut() {
+        obj.insert(
+            "activationEvents".to_owned(),
+            json!([format!("onLanguage:{slug}")]),
+        );
+        obj.insert("main".to_owned(), json!("./extension.js"));
+        obj.insert(
+            "dependencies".to_owned(),
+            json!({ "vscode-languageclient": "^9.0.1" }),
+        );
+    }
     serde_json::to_string_pretty(&doc).map_err(|e| LangError::Backend {
         backend: "tooling-editor",
         detail: e.to_string(),
     })
+}
+
+fn emit_vscode_extension_js(
+    display_name: &str,
+    slug: &str,
+    lsp_args: &[String],
+) -> Result<String, LangError> {
+    let args_json = serde_json::to_string(lsp_args).map_err(|e| LangError::Backend {
+        backend: "tooling-editor",
+        detail: e.to_string(),
+    })?;
+    let slug_json = serde_json::to_string(slug).map_err(|e| LangError::Backend {
+        backend: "tooling-editor",
+        detail: e.to_string(),
+    })?;
+    let server_id_json =
+        serde_json::to_string(&format!("kayo-{slug}")).map_err(|e| LangError::Backend {
+            backend: "tooling-editor",
+            detail: e.to_string(),
+        })?;
+    let server_name_json = serde_json::to_string(&format!("{display_name} Language Server"))
+        .map_err(|e| LangError::Backend {
+            backend: "tooling-editor",
+            detail: e.to_string(),
+        })?;
+    Ok(format!(
+        r#""use strict";
+
+const {{ LanguageClient, TransportKind }} = require("vscode-languageclient/node");
+
+let client;
+
+function activate() {{
+  const serverOptions = {{
+    command: "kayo",
+    args: {args_json},
+    transport: TransportKind.stdio,
+  }};
+  const clientOptions = {{
+    documentSelector: [{{ scheme: "file", language: {slug_json} }}],
+  }};
+  client = new LanguageClient(
+    {server_id_json},
+    {server_name_json},
+    serverOptions,
+    clientOptions
+  );
+  return client.start();
+}}
+
+function deactivate() {{
+  return client ? client.stop() : undefined;
+}}
+
+module.exports = {{ activate, deactivate }};
+"#
+    ))
+}
+
+fn emit_zed_extension_toml(
+    primary: &IdeGrammarTarget<'_>,
+    targets: &[IdeGrammarTarget<'_>],
+) -> String {
+    let id = toml_str(&format!("kayo-{}", primary.slug));
+    let name = toml_str(&format!("{} (Kayo)", primary.grammar.name));
+    let desc = toml_str(&format!(
+        "Generated by Kayo ToolingLayer from `grammar {}`",
+        primary.grammar.name
+    ));
+    let mut out = String::new();
+    let _ = writeln!(out, "id = {id}");
+    let _ = writeln!(out, "name = {name}");
+    let _ = writeln!(out, "version = \"0.1.0\"");
+    let _ = writeln!(out, "schema_version = 1");
+    let _ = writeln!(out, "authors = [\"kayo-generated\"]");
+    let _ = writeln!(out, "description = {desc}");
+    for target in targets {
+        let server_key = toml_key_segment(&format!("kayo-{}", target.slug));
+        let server_name = toml_str(&format!("{} Language Server", target.grammar.name));
+        let langs = toml_str_array(std::slice::from_ref(&target.grammar.name));
+        let _ = writeln!(out);
+        let _ = writeln!(out, "[language_servers.{server_key}]");
+        let _ = writeln!(out, "name = {server_name}");
+        let _ = writeln!(out, "languages = {langs}");
+    }
+    out
+}
+
+fn emit_zed_language_config_toml(target: &IdeGrammarTarget<'_>) -> String {
+    let name = toml_str(&target.grammar.name);
+    let grammar = toml_str(&target.lang_id);
+    let suffixes = toml_str_array(&target.bare_exts);
+    let (line_cmt, block_cmt) = derive_vscode_comments(target.grammar);
+    let mut out = String::new();
+    let _ = writeln!(out, "name = {name}");
+    let _ = writeln!(out, "grammar = {grammar}");
+    let _ = writeln!(out, "path_suffixes = {suffixes}");
+    if let Some(lc) = line_cmt {
+        let _ = writeln!(
+            out,
+            "line_comments = {}",
+            toml_str_array(&[format!("{lc} ")])
+        );
+    }
+    if let Some([open, close]) = block_cmt {
+        let _ = writeln!(
+            out,
+            "block_comment = {}",
+            toml_str_array(&[open.to_owned(), close.to_owned()])
+        );
+    }
+    out
+}
+
+fn emit_zed_lib_rs(targets: &[IdeGrammarTarget<'_>]) -> String {
+    let mut arms = String::new();
+    for target in targets {
+        let server_id = format!("kayo-{}", target.slug);
+        let args_list = target
+            .lsp_args
+            .iter()
+            .map(|a| format!("{a:?}.to_owned()"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(arms, "            {server_id:?} => vec![{args_list}],");
+    }
+    format!(
+        r#"use zed_extension_api as zed;
+
+struct KayoExtension;
+
+impl zed::Extension for KayoExtension {{
+    fn new() -> Self {{
+        Self
+    }}
+
+    fn language_server_command(
+        &mut self,
+        language_server_id: &zed::LanguageServerId,
+        worktree: &zed::Worktree,
+    ) -> zed::Result<zed::Command> {{
+        let command = worktree
+            .which("kayo")
+            .unwrap_or_else(|| "kayo".to_owned());
+        let args = match language_server_id.as_ref() {{
+{arms}            other => return Err(format!("unsupported language server: {{other}}")),
+        }};
+        Ok(zed::Command {{
+            command,
+            args,
+            env: Default::default(),
+        }})
+    }}
+}}
+
+zed::register_extension!(KayoExtension);
+"#
+    )
+}
+
+fn emit_zed_cargo_toml(primary: &IdeGrammarTarget<'_>) -> String {
+    let pkg_name = toml_str(&format!("kayo-{}-zed", primary.slug));
+    format!(
+        r#"[package]
+name = {pkg_name}
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zed_extension_api = "0.7"
+"#
+    )
+}
+
+fn emit_helix_languages_toml(targets: &[IdeGrammarTarget<'_>]) -> String {
+    let mut out = String::new();
+    for (idx, target) in targets.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let server_id = format!("kayo-{}", target.slug);
+        let server_key = toml_key_segment(&server_id);
+        let args = toml_str_array(&target.lsp_args);
+        let lang_name = toml_str(&target.slug);
+        let scope = toml_str(&format!(
+            "source.{}",
+            target.grammar.name.to_ascii_lowercase()
+        ));
+        let file_types = toml_str_array(&target.bare_exts);
+        let servers = toml_str_array(std::slice::from_ref(&server_id));
+        let (line_cmt, _) = derive_vscode_comments(target.grammar);
+
+        let _ = writeln!(out, "[language-server.{server_key}]");
+        let _ = writeln!(out, "command = \"kayo\"");
+        let _ = writeln!(out, "args = {args}");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "[[language]]");
+        let _ = writeln!(out, "name = {lang_name}");
+        let _ = writeln!(out, "scope = {scope}");
+        let _ = writeln!(out, "file-types = {file_types}");
+        if let Some(lc) = line_cmt {
+            let _ = writeln!(out, "comment-token = {}", toml_str(lc));
+        }
+        let _ = writeln!(out, "language-servers = {servers}");
+    }
+    out
 }
 
 fn derive_vscode_comments(g: &CoreGrammar) -> (Option<&'static str>, Option<[&'static str; 2]>) {
@@ -1653,18 +2044,32 @@ fn lua_str(s: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn emit_nvim_plugin_lua(filetype: &str, lang_id: &str, ext: &str) -> String {
+    let bare = ext.trim_start_matches('.').to_owned();
+    emit_nvim_plugin_lua_with_lsp(filetype, lang_id, &[bare], None)
+}
+
+fn emit_nvim_plugin_lua_with_lsp(
+    filetype: &str,
+    lang_id: &str,
+    bare_exts: &[String],
+    lsp_args: Option<&[String]>,
+) -> String {
     let lang = lua_str(lang_id);
     let ft = lua_str(filetype);
-    let bare_ext = lua_str(ext.trim_start_matches('.'));
-    format!(
+    let mut ext_entries = String::new();
+    for ext in bare_exts {
+        let bare_ext = lua_str(ext);
+        let _ = writeln!(ext_entries, "\t\t[{bare_ext}] = {ft},");
+    }
+    let mut out = format!(
         r#"local lang = {lang}
 local filetype = {ft}
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
 vim.filetype.add({{
 	extension = {{
-		[{bare_ext}] = {ft},
-	}},
+{ext_entries}	}},
 }})
 pcall(vim.treesitter.language.register, lang, filetype)
 local highlights = root .. "/queries/highlights.scm"
@@ -1689,12 +2094,35 @@ elseif ok then
 	}})
 end
 "#
-    )
+    );
+    if let Some(args) = lsp_args {
+        let lsp_name = lua_str(&format!("kayo-{filetype}"));
+        let cmd = std::iter::once(lua_str("kayo"))
+            .chain(args.iter().map(|a| lua_str(a)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = write!(
+            out,
+            r"if vim.lsp and vim.lsp.config and vim.lsp.enable then
+	local lsp_name = {lsp_name}
+	vim.lsp.config(lsp_name, {{
+		cmd = {{ {cmd} }},
+		filetypes = {{ filetype }},
+	}})
+	vim.lsp.enable(lsp_name)
+end
+"
+        );
+    }
+    out
 }
 
 #[cfg(test)]
 mod lua_tests {
-    use super::{emit_editor_bundles, emit_nvim_plugin_lua, ts_lang_id};
+    use super::{
+        IdeBundleConfig, emit_editor_bundles, emit_editor_bundles_with_ide, emit_nvim_plugin_lua,
+        ts_lang_id,
+    };
 
     fn strip_lua_strings(src: &str) -> String {
         let mut out = String::with_capacity(src.len());
@@ -1857,6 +2285,344 @@ mod lua_tests {
         assert_eq!(pkg["contributes"]["languages"][0]["id"], lua_ft);
         assert!(lua.contains(r#"["tql"] = "tiny-query""#), "{lua}");
         assert_lua_structurally_sound(lua);
+    }
+
+    fn assert_tiny_query_zed_and_helix(bundle: &crate::lang::backend::BackendOutput) {
+        let file = |path: &str| {
+            bundle
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+                .contents
+                .as_str()
+        };
+        let zed_ext: toml::Value =
+            toml::from_str(file("zed/extension.toml")).expect("valid zed/extension.toml");
+        assert_eq!(zed_ext["id"].as_str(), Some("kayo-tiny-query"));
+        assert_eq!(
+            zed_ext["language_servers"]["kayo-tiny-query"]["languages"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(toml::Value::as_str),
+            Some("TinyQuery")
+        );
+
+        let zed_lang: toml::Value = toml::from_str(file("zed/languages/tiny-query/config.toml"))
+            .expect("valid zed language config.toml");
+        assert_eq!(zed_lang["name"].as_str(), Some("TinyQuery"));
+        assert_eq!(zed_lang["grammar"].as_str(), Some("tiny_query"));
+        let zed_suffixes: Vec<&str> = zed_lang["path_suffixes"]
+            .as_array()
+            .expect("path_suffixes")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(zed_suffixes, vec!["tql", "tq"]);
+
+        let zed_cargo: toml::Value =
+            toml::from_str(file("zed/Cargo.toml")).expect("valid zed/Cargo.toml");
+        assert_eq!(zed_cargo["package"]["name"].as_str(), Some("kayo-tiny-query-zed"));
+        assert_eq!(
+            zed_cargo["lib"]["crate-type"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(toml::Value::as_str),
+            Some("cdylib")
+        );
+        assert!(zed_cargo["dependencies"]["zed_extension_api"].is_str());
+
+        let zed_lib = file("zed/src/lib.rs");
+        assert!(zed_lib.contains("zed_extension_api"), "{zed_lib}");
+        assert!(zed_lib.contains("impl zed::Extension for KayoExtension"), "{zed_lib}");
+        assert!(zed_lib.contains(r#""kayo-tiny-query""#), "{zed_lib}");
+        assert!(
+            zed_lib.contains(
+                r#""lsp".to_owned(), "--stdio".to_owned(), "--spec".to_owned(), "/specs/tiny/kayo.toml".to_owned()"#
+            ),
+            "{zed_lib}"
+        );
+        assert!(zed_lib.contains("zed::register_extension!(KayoExtension);"), "{zed_lib}");
+
+        let helix: toml::Value =
+            toml::from_str(file("helix/languages.toml")).expect("valid helix/languages.toml");
+        let helix_srv = &helix["language-server"]["kayo-tiny-query"];
+        assert_eq!(helix_srv["command"].as_str(), Some("kayo"));
+        let helix_args: Vec<&str> = helix_srv["args"]
+            .as_array()
+            .expect("helix args")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(
+            helix_args,
+            vec!["lsp", "--stdio", "--spec", "/specs/tiny/kayo.toml"]
+        );
+        let helix_lang = &helix["language"].as_array().expect("language array")[0];
+        assert_eq!(helix_lang["name"].as_str(), Some("tiny-query"));
+        let helix_ft: Vec<&str> = helix_lang["file-types"]
+            .as_array()
+            .expect("file-types")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(helix_ft, vec!["tql", "tq"]);
+        let helix_ls: Vec<&str> = helix_lang["language-servers"]
+            .as_array()
+            .expect("language-servers")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(helix_ls, vec!["kayo-tiny-query"]);
+    }
+
+    #[test]
+    fn ide_editor_bundles_emit_all_four_editors_with_lsp_launch_args() {
+        let core = crate::lang::elaborate_spec(
+            r#"
+            tokens QLex {
+                #[skip] Ws = "[ \t\r\n]+",
+                #[skip] #[highlight(comment)] LineCmt = "//[^\n]*",
+                Num : Int = "[0-9]+",
+                Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+            }
+            enum QExpr {
+                Col(Str),
+                Lit(Int),
+                Eq(QExpr, QExpr),
+            }
+            grammar TinyQuery : QLex <-> QExpr {
+                Ident(c) <-> QExpr::Col(c);
+                Num(n) <-> QExpr::Lit(n);
+                a "==" b <-> QExpr::Eq(a, b);
+                precedence {
+                    left QExpr::Eq;
+                }
+            }
+            "#,
+        )
+        .expect("TinyQuery elaborates");
+
+        let legacy = emit_editor_bundles(&core, Some(".tql")).expect("legacy bundles");
+        assert_eq!(legacy.files.len(), 6);
+        assert!(!legacy.files.iter().any(|f| f.path.ends_with("extension.js")));
+        assert!(!legacy.files.iter().any(|f| f.path.starts_with("zed/")));
+        assert!(!legacy.files.iter().any(|f| f.path.starts_with("helix/")));
+
+        let ide_cfg = IdeBundleConfig {
+            spec_arg: Some("/specs/tiny/kayo.toml".to_owned()),
+            grammar_name: None,
+            extensions: vec!["tql".to_owned(), ".tq".to_owned()],
+        };
+        let bundle =
+            emit_editor_bundles_with_ide(&core, None, Some(&ide_cfg)).expect("ide bundles");
+        assert_eq!(bundle.files.len(), 12);
+
+        let file = |path: &str| {
+            bundle
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+                .contents
+                .as_str()
+        };
+
+        let pkg: serde_json::Value =
+            serde_json::from_str(file("vscode/tiny-query/package.json")).expect("package.json");
+        assert_eq!(pkg["main"], "./extension.js");
+        assert_eq!(pkg["activationEvents"][0], "onLanguage:tiny-query");
+        assert!(pkg["dependencies"]["vscode-languageclient"].is_string());
+        assert_eq!(
+            pkg["contributes"]["languages"][0]["extensions"],
+            serde_json::json!([".tql", ".tq"])
+        );
+
+        let ext_js = file("vscode/tiny-query/extension.js");
+        assert!(ext_js.contains("vscode-languageclient/node"), "{ext_js}");
+        assert!(ext_js.contains(r#"command: "kayo""#), "{ext_js}");
+        assert!(
+            ext_js.contains(r#"args: ["lsp","--stdio","--spec","/specs/tiny/kayo.toml"]"#),
+            "{ext_js}"
+        );
+        assert!(ext_js.contains(r#"language: "tiny-query""#), "{ext_js}");
+
+        let lua = file("nvim/tiny-query/plugin/tiny-query.lua");
+        assert!(lua.contains(r#"["tql"] = "tiny-query""#), "{lua}");
+        assert!(lua.contains(r#"["tq"] = "tiny-query""#), "{lua}");
+        assert!(lua.contains("vim.lsp.config(lsp_name,"), "{lua}");
+        assert!(lua.contains("vim.lsp.enable(lsp_name)"), "{lua}");
+        assert!(
+            lua.contains(r#"cmd = { "kayo", "lsp", "--stdio", "--spec", "/specs/tiny/kayo.toml" }"#),
+            "{lua}"
+        );
+        assert!(!lua.lines().any(|l| l.trim_start().starts_with("--")), "{lua}");
+        assert_lua_structurally_sound(lua);
+
+        assert_tiny_query_zed_and_helix(&bundle);
+    }
+
+    #[test]
+    fn ide_editor_bundles_multi_grammar_emits_grammar_flag_and_rejects_unknown() {
+        let core = crate::lang::elaborate_spec(
+            r#"
+            tokens Lex {
+                #[skip] Ws = "[ \t\r\n]+",
+                Num : Int = "[0-9]+",
+            }
+            enum AstA { N(Int) }
+            enum AstB { M(Int) }
+            grammar AlphaLang : Lex <-> AstA {
+                Num(n) <-> AstA::N(n);
+            }
+            grammar BetaLang : Lex <-> AstB {
+                Num(n) <-> AstB::M(n);
+            }
+            "#,
+        )
+        .expect("multi-grammar elaborates");
+
+        let selected_cfg = IdeBundleConfig {
+            spec_arg: Some("multi.kayo".to_owned()),
+            grammar_name: Some("BetaLang".to_owned()),
+            extensions: vec!["beta".to_owned()],
+        };
+        let bundle =
+            emit_editor_bundles_with_ide(&core, None, Some(&selected_cfg)).expect("selected");
+        assert!(
+            !bundle.files.iter().any(|f| f.path.contains("alpha-lang")),
+            "unselected grammar should not be emitted"
+        );
+        let file = |path: &str| {
+            bundle
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+                .contents
+                .as_str()
+        };
+        assert!(
+            file("vscode/beta-lang/extension.js")
+                .contains(r#"args: ["lsp","--stdio","--spec","multi.kayo","--grammar","BetaLang"]"#)
+        );
+        let lua = file("nvim/beta-lang/plugin/beta-lang.lua");
+        assert!(
+            lua.contains(
+                r#"cmd = { "kayo", "lsp", "--stdio", "--spec", "multi.kayo", "--grammar", "BetaLang" }"#
+            ),
+            "{lua}"
+        );
+        assert_lua_structurally_sound(lua);
+        assert!(file("zed/src/lib.rs").contains(r#""--grammar".to_owned(), "BetaLang".to_owned()"#));
+        let helix: toml::Value =
+            toml::from_str(file("helix/languages.toml")).expect("valid helix toml");
+        let helix_args: Vec<&str> = helix["language-server"]["kayo-beta-lang"]["args"]
+            .as_array()
+            .expect("args")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(
+            helix_args,
+            vec!["lsp", "--stdio", "--spec", "multi.kayo", "--grammar", "BetaLang"]
+        );
+
+        let all_cfg = IdeBundleConfig {
+            spec_arg: Some("multi.kayo".to_owned()),
+            grammar_name: None,
+            extensions: Vec::new(),
+        };
+        let all_bundle = emit_editor_bundles_with_ide(&core, None, Some(&all_cfg)).expect("all");
+        let all_helix: toml::Value = toml::from_str(
+            &all_bundle
+                .files
+                .iter()
+                .find(|f| f.path == "helix/languages.toml")
+                .expect("helix")
+                .contents,
+        )
+        .expect("valid multi-grammar helix toml");
+        assert_eq!(
+            all_helix["language"].as_array().expect("languages").len(),
+            2
+        );
+        assert!(all_helix["language-server"]["kayo-alpha-lang"].is_table());
+        assert!(all_helix["language-server"]["kayo-beta-lang"].is_table());
+
+        let bad_cfg = IdeBundleConfig {
+            spec_arg: Some("multi.kayo".to_owned()),
+            grammar_name: Some("MissingLang".to_owned()),
+            extensions: Vec::new(),
+        };
+        assert!(emit_editor_bundles_with_ide(&core, None, Some(&bad_cfg)).is_err());
+    }
+
+    #[test]
+    fn emit_editor_bundles_for_path_reads_ide_manifest_for_all_four_editors() {
+        let fixture_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kayo-lang-eval/tests/fixtures/ide/toy_lang");
+        let out_dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::lang::emit_editor_bundles_for_path(&fixture_dir, out_dir.path(), None)
+            .expect("emit bundles for toy_lang");
+        assert_eq!(paths.len(), 12, "paths: {paths:?}");
+
+        let expected_spec = std::fs::canonicalize(fixture_dir.join("kayo.toml"))
+            .expect("canonical toy_lang/kayo.toml")
+            .display()
+            .to_string();
+
+        let ext_js = std::fs::read_to_string(out_dir.path().join("vscode/toy-lang/extension.js"))
+            .expect("vscode extension.js");
+        assert!(ext_js.contains(&expected_spec), "{ext_js}");
+
+        let lua =
+            std::fs::read_to_string(out_dir.path().join("nvim/toy-lang/plugin/toy-lang.lua"))
+                .expect("nvim lua");
+        assert!(lua.contains(r#"["toy"] = "toy-lang""#), "{lua}");
+        assert!(lua.contains("vim.lsp.config"), "{lua}");
+        assert!(lua.contains("vim.lsp.enable"), "{lua}");
+        assert!(lua.contains(&expected_spec), "{lua}");
+        assert_lua_structurally_sound(&lua);
+
+        let zed_lib =
+            std::fs::read_to_string(out_dir.path().join("zed/src/lib.rs")).expect("zed lib.rs");
+        assert!(zed_lib.contains(&expected_spec), "{zed_lib}");
+        let zed_cfg: toml::Value = toml::from_str(
+            &std::fs::read_to_string(out_dir.path().join("zed/languages/toy-lang/config.toml"))
+                .expect("zed config.toml"),
+        )
+        .expect("valid zed config.toml");
+        assert_eq!(
+            zed_cfg["path_suffixes"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(toml::Value::as_str),
+            Some("toy")
+        );
+
+        let helix: toml::Value = toml::from_str(
+            &std::fs::read_to_string(out_dir.path().join("helix/languages.toml"))
+                .expect("helix languages.toml"),
+        )
+        .expect("valid helix languages.toml");
+        let helix_args: Vec<&str> = helix["language-server"]["kayo-toy-lang"]["args"]
+            .as_array()
+            .expect("args")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(
+            helix_args,
+            vec!["lsp", "--stdio", "--spec", expected_spec.as_str()]
+        );
+        assert_eq!(
+            helix["language"].as_array().expect("languages")[0]["file-types"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(toml::Value::as_str),
+            Some("toy")
+        );
     }
 }
 

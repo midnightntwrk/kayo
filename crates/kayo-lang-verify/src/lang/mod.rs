@@ -176,8 +176,9 @@ pub fn emit_wit_for_path(input: &Path) -> Result<Option<String>, LangError> {
     Ok(backend::tooling::emit_wit_package(&core, stem))
 }
 
-/// Generate generic VS Code + Neovim Tree-sitter editor extension bundles for every `grammar`
-/// declared in `input`, writing them under `out_dir`.
+/// Generate generic editor extension bundles (VS Code + Neovim Tree-sitter, plus thin LSP 3.17
+/// launcher glue for VS Code, Neovim 0.11+, Zed, and Helix when `[ide]` is configured in
+/// `kayo.toml`) for every `grammar` declared in `input`, writing them under `out_dir`.
 ///
 /// # Errors
 ///
@@ -187,6 +188,31 @@ pub fn emit_editor_bundles_for_path(
     out_dir: &Path,
     file_ext: Option<&str>,
 ) -> Result<Vec<String>, LangError> {
+    if (input.is_dir() && input.join("kayo.toml").is_file())
+        || input.file_name().is_some_and(|n| n == "kayo.toml")
+    {
+        let proj = project::load_project(input)?;
+        let manifest_path = if input.is_dir() {
+            input.join("kayo.toml")
+        } else {
+            input.to_path_buf()
+        };
+        let ide_cfg = proj.manifest.ide.as_ref().map(|ide| {
+            let spec_path = std::fs::canonicalize(&manifest_path).unwrap_or(manifest_path);
+            backend::tooling::IdeBundleConfig {
+                spec_arg: Some(spec_path.display().to_string()),
+                grammar_name: ide.grammar.clone(),
+                extensions: ide.extensions.clone(),
+            }
+        });
+        let bundle = backend::tooling::emit_editor_bundles_with_ide(
+            &proj.core,
+            file_ext,
+            ide_cfg.as_ref(),
+        )?;
+        write_backend_files(out_dir, &bundle)?;
+        return Ok(bundle.files.into_iter().map(|f| f.path).collect());
+    }
     let core = elaborate_project_or_path(input)?;
     let bundle = backend::tooling::emit_editor_bundles(&core, file_ext)?;
     write_backend_files(out_dir, &bundle)?;
