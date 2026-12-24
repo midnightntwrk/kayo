@@ -589,7 +589,7 @@ pub machine Gas {
     for id in [
         "prim::fn::safe_div#0::div::ok",
         "prim::fn::safe_div#0::div::trap",
-        "rule::Gas::burn::fire",
+        "rule::Gas::burn",
         "rule::Gas::burn::reject",
     ] {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");

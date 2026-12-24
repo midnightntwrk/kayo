@@ -428,7 +428,7 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
         let open: BTreeSet<&str> = handoff.entries.iter().map(|e| e.branch.as_str()).collect();
         assert!(open.contains("rule::ImplCounter::tick::reject"), "{open:?}");
         assert!(
-            open.contains("rule::SpecCounter::tick::fire"),
+            open.contains("rule::SpecCounter::tick"),
             "caller-supplied coverage is never credited: {open:?}"
         );
 
@@ -446,7 +446,7 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
             "the replayed fuzz input witnesses the branch: {replayed:?}"
         );
         assert!(
-            replayed.contains("rule::SpecCounter::tick::fire"),
+            replayed.contains("rule::SpecCounter::tick"),
             "{replayed:?}"
         );
         assert!(audit.report.results[4].1.is_err());

@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::lang::core_eval::{EvalOutcome, Val, eval_query_by_name};
 use crate::lang::core_hash::hub_interface_digest;
 use crate::lang::core_ir::{CoreProgram, TypeExpr};
-use crate::lang::coverage::{CoverageConfig, CoverageSchema, RichCaseCoverage};
+use crate::lang::coverage::{
+    BranchOwner, CoverageConfig, CoverageSchema, FnBranchMode, RichCaseCoverage, branch_records,
+    guard_mcdc_id,
+};
 use crate::lang::cst::GrammarCstResult;
 use crate::lang::fmt::FmtTriviaShape;
 use crate::lang::fmt::generic::{
@@ -439,6 +442,19 @@ fn parse_obligation_target(item: &str) -> OwnedWaiverTarget {
     match ObligationId::parse(item) {
         Some(
             ObligationId::Rule { machine, .. }
+            | ObligationId::RuleReject { machine, .. }
+            | ObligationId::Arm {
+                owner: BranchOwner::Rule { machine, .. },
+                ..
+            }
+            | ObligationId::If {
+                owner: BranchOwner::Rule { machine, .. },
+                ..
+            }
+            | ObligationId::Prim {
+                owner: BranchOwner::Rule { machine, .. },
+                ..
+            }
             | ObligationId::RuleWindow { machine, .. }
             | ObligationId::EffectEdge { machine, .. }
             | ObligationId::Pool { machine, .. }
@@ -449,6 +465,18 @@ fn parse_obligation_target(item: &str) -> OwnedWaiverTarget {
             ObligationId::Fn { name }
             | ObligationId::FnArm { fn_name: name, .. }
             | ObligationId::FnIf { fn_name: name, .. }
+            | ObligationId::Arm {
+                owner: BranchOwner::Fn { name },
+                ..
+            }
+            | ObligationId::If {
+                owner: BranchOwner::Fn { name },
+                ..
+            }
+            | ObligationId::Prim {
+                owner: BranchOwner::Fn { name },
+                ..
+            }
             | ObligationId::Bits { fn_name: name, .. }
             | ObligationId::CallEdge { caller: name, .. }
             | ObligationId::Effect { effect: name, .. }
@@ -1356,10 +1384,28 @@ pub fn uncovered_obligations_for_fuzzing(
     merged: &RichCaseCoverage,
 ) -> Vec<String> {
     let schema = CoverageSchema::from_program(program);
-    let foreign = super::root_scope::RootScope::new(program).foreign_obligations(&schema);
-    let mut uncovered = merged.uncovered_obligations(&schema, cfg);
-    uncovered.retain(|id| !foreign.contains(id));
-    uncovered
+    let scope = super::root_scope::RootScope::new(program);
+    let foreign = scope.foreign_obligations(&schema);
+    let mut uncovered: BTreeSet<String> = merged
+        .uncovered_obligations(&schema, cfg)
+        .into_iter()
+        .filter(|id| !foreign.contains(id))
+        .collect();
+    if cfg.fn_branches != FnBranchMode::Off {
+        let hits = merged.hit_branch_ids();
+        uncovered.extend(
+            branch_records(program)
+                .into_iter()
+                .map(|b| b.id)
+                .filter(|id| !hits.contains(id))
+                .filter(|id| match parse_obligation_target(id) {
+                    OwnedWaiverTarget::Machine(m) => scope.owns_machine(&m),
+                    OwnedWaiverTarget::Fn(f) => scope.owns_fn(&f),
+                    _ => false,
+                }),
+        );
+    }
+    uncovered.into_iter().collect()
 }
 
 /// One load-bearing corpus case that is the **sole** witness for one or more obligations.
@@ -1552,7 +1598,7 @@ pub fn compute_corpus_minimization(
             continue;
         }
         for atom_idx in 0..atom_count {
-            let mid = format!("mcdc::{gkey}::atom_{atom_idx}");
+            let mid = guard_mcdc_id(gkey, atom_idx);
             if single_case_mcdc.contains(&mid) {
                 continue;
             }
@@ -2275,5 +2321,87 @@ grammar G: GLex <-> Stmt {
             crate::lang::core_hash::hub_interface_digest(&passthrough, "syntax_paths", "G::Expr"),
             "adding a production through BracketVar passthrough must rotate syntax_paths hub digest"
         );
+    }
+}
+
+#[cfg(test)]
+mod branch_id_tests {
+    use super::*;
+    use crate::lang::coverage::ObligationId;
+    use kayo_lang_verify::lang::funnel_v2::{branch_universe, classify_branches};
+
+    const SPEC: &str = r"
+fn pick(a: Option<U8>, b: U8) -> U8 {
+    match a {
+        Option::Some(x) => if (x > b) { x / b } else { x },
+        Option::None => 0,
+    }
+}
+pub machine Gas {
+    tapes { gas: U64 }
+    rule burn(n: U64) {
+        gas: g => if (g > 10) { g % n } else { g },
+    } where {
+        requires g >= n;
+    }
+}
+";
+
+    #[test]
+    fn uncovered_branch_ids_match_the_branch_universe() {
+        let core = crate::lang::elaborate_spec(SPEC).expect("elaborate");
+        let universe = branch_universe(&core, &[]);
+        let floor =
+            classify_branches(&universe, &BTreeSet::new(), &BTreeMap::new(), &[], "2026-12-23");
+        let expected: BTreeSet<String> =
+            floor.uncovered().into_iter().map(str::to_owned).collect();
+        let records: BTreeSet<String> = branch_records(&core).into_iter().map(|b| b.id).collect();
+        assert_eq!(expected, records);
+
+        let mut rich = RichCaseCoverage::default();
+        let uncovered = |rich: &RichCaseCoverage| -> BTreeSet<String> {
+            uncovered_obligations_for_fuzzing(&core, &CoverageConfig::default(), rich)
+                .into_iter()
+                .filter(|id| {
+                    matches!(
+                        ObligationId::parse(id),
+                        Some(
+                            ObligationId::Rule { .. }
+                                | ObligationId::RuleReject { .. }
+                                | ObligationId::FnIf { .. }
+                                | ObligationId::FnArm { .. }
+                                | ObligationId::If { .. }
+                                | ObligationId::Arm { .. }
+                                | ObligationId::Prim { .. }
+                        )
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(uncovered(&rich), expected);
+
+        for id in &expected {
+            let target = parse_obligation_target(id);
+            if id.contains("Gas") {
+                assert!(matches!(target, OwnedWaiverTarget::Machine(m) if m == "Gas"), "{id}");
+            } else {
+                assert!(matches!(target, OwnedWaiverTarget::Fn(f) if f == "pick"), "{id}");
+            }
+        }
+
+        let ok = "prim::fn::pick#0::div::ok".to_owned();
+        assert!(expected.contains(&ok), "{expected:?}");
+        rich.branch_hits.insert(ok.clone(), 1);
+        let mut rest = expected;
+        rest.remove(&ok);
+        assert_eq!(uncovered(&rich), rest);
+    }
+
+    #[test]
+    fn retired_rule_fire_id_is_not_a_machine_obligation() {
+        assert!(matches!(
+            parse_obligation_target("rule::Gas::burn::fire"),
+            OwnedWaiverTarget::Fmt
+        ));
     }
 }

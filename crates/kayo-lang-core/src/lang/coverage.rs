@@ -10,24 +10,115 @@
 //! - Deterministic `BTreeMap`/`BTreeSet` outputs for order-independent parallel merging.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::lang::ast::{BinOp, UnOp};
 use crate::lang::core_ir::{
-    CalleeTarget, CoreMachine, CoreProgram, CovSite, Expr, FnOrigin, GrammarItem, GrammarRhs,
-    MappingDir, Pat, QualTarget, StatePat, TypeExpr, WhereClause,
+    BinaryMode, CalleeTarget, CoreMachine, CoreProgram, CovSite, Expr, FnOrigin, GrammarItem,
+    GrammarRhs, MappingDir, Pat, QualTarget, RuleDecl, StatePat, TypeExpr, WhereClause,
+    for_each_child,
 };
 
+/// Declaration that owns a branch (`fn::<name>` or `rule::<M>::<r>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchOwner<'a> {
+    /// World-1 function.
+    Fn {
+        /// Function name.
+        name: &'a str,
+    },
+    /// Machine rule.
+    Rule {
+        /// Machine name.
+        machine: &'a str,
+        /// Rule name.
+        rule: &'a str,
+    },
+}
+
+impl fmt::Display for BranchOwner<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fn { name } => write!(f, "fn::{name}"),
+            Self::Rule { machine, rule } => write!(f, "rule::{machine}::{rule}"),
+        }
+    }
+}
+
+impl<'a> BranchOwner<'a> {
+    fn parse(owner: &'a str) -> Option<Self> {
+        match ObligationId::parse(owner)? {
+            ObligationId::Fn { name } => Some(Self::Fn { name }),
+            ObligationId::Rule { machine, rule } => Some(Self::Rule { machine, rule }),
+            _ => None,
+        }
+    }
+}
+
+/// Partial primitive whose precondition splits it into an `ok` and a `trap` outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimOp {
+    /// `/`.
+    Div,
+    /// `%`.
+    Rem,
+    /// `<<`.
+    Shl,
+    /// `>>`.
+    Shr,
+}
+
+impl PrimOp {
+    const ALL: [Self; 4] = [Self::Div, Self::Rem, Self::Shl, Self::Shr];
+
+    const fn from_bin_op(op: BinOp) -> Option<Self> {
+        match op {
+            BinOp::Div => Some(Self::Div),
+            BinOp::Rem => Some(Self::Rem),
+            BinOp::Shl => Some(Self::Shl),
+            BinOp::Shr => Some(Self::Shr),
+            _ => None,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Div => "div",
+            Self::Rem => "rem",
+            Self::Shl => "shl",
+            Self::Shr => "shr",
+        }
+    }
+
+    const fn trap_condition(self) -> &'static str {
+        match self {
+            Self::Div | Self::Rem => "divisor == 0 || signed overflow",
+            Self::Shl | Self::Shr => "shift >= width",
+        }
+    }
+}
+
 /// Typed representation of every canonical World-1, grammar, and formatter obligation ID.
+///
+/// [`fmt::Display`] writes the canonical string and [`ObligationId::parse`] reads it back.
+/// The mode prefix of a mode-qualified `fmt_2d` ID is the only part that parsing drops.
 ///
 /// Single source of truth for obligation ID syntax shared by coverage enumeration,
 /// hub-waiver matching, waiver target resolution, and diagnostic BNF enrichment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObligationId<'a> {
-    /// Machine rule (`rule::<M>::<r>`).
+    /// Machine rule that commits (`rule::<M>::<r>`).
     Rule {
+        /// Machine name.
+        machine: &'a str,
+        /// Rule name.
+        rule: &'a str,
+    },
+    /// Machine rule that matches but whose `requires` guard fails (`rule::<M>::<r>::reject`).
+    RuleReject {
         /// Machine name.
         machine: &'a str,
         /// Rule name.
@@ -65,19 +156,54 @@ pub enum ObligationId<'a> {
         /// Function name.
         name: &'a str,
     },
-    /// Function match arm (`fn_arm::<fn>#<rest>`).
+    /// Function match arm (`fn_arm::<fn>#<site>::<arm>_<label>`).
     FnArm {
         /// Function name.
         fn_name: &'a str,
-        /// Match arm identifier suffix.
-        rest: &'a str,
+        /// Coverage pre-order site index within the function.
+        site: u32,
+        /// Arm index.
+        arm: u32,
+        /// Pattern label.
+        label: &'a str,
     },
-    /// Function if branch (`fn_if::<fn>#<rest>`).
+    /// Function if branch (`fn_if::<fn>#<site>::then|else`).
     FnIf {
         /// Function name.
         fn_name: &'a str,
-        /// Branch identifier suffix.
-        rest: &'a str,
+        /// Coverage pre-order site index within the function.
+        site: u32,
+        /// `true` for the then-branch.
+        then: bool,
+    },
+    /// Match arm at a site without a [`CovSite`], such as a rule body (`arm::<owner>#<site>::<arm>`).
+    Arm {
+        /// Owning declaration.
+        owner: BranchOwner<'a>,
+        /// Index among the owner's sites without a [`CovSite`].
+        site: u32,
+        /// Arm index.
+        arm: u32,
+    },
+    /// If branch at a site without a [`CovSite`], such as a rule body (`if::<owner>#<site>::then|else`).
+    If {
+        /// Owning declaration.
+        owner: BranchOwner<'a>,
+        /// Index among the owner's sites without a [`CovSite`].
+        site: u32,
+        /// `true` for the then-branch.
+        then: bool,
+    },
+    /// Partial primitive outcome (`prim::<owner>#<index>::<op>::ok|trap`).
+    Prim {
+        /// Owning declaration.
+        owner: BranchOwner<'a>,
+        /// Index among the owner's partial primitives.
+        index: u32,
+        /// Primitive.
+        op: PrimOp,
+        /// `true` when the precondition fails.
+        trap: bool,
     },
     /// Bit-pattern branch (`bits::<fn>#<rest>`).
     Bits {
@@ -203,12 +329,122 @@ pub enum ObligationId<'a> {
     },
 }
 
+impl fmt::Display for ObligationId<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let polarity = |then: bool| if then { "then" } else { "else" };
+        match *self {
+            Self::Rule { machine, rule } => write!(f, "rule::{machine}::{rule}"),
+            Self::RuleReject { machine, rule } => write!(f, "rule::{machine}::{rule}::reject"),
+            Self::RuleWindow { machine, from, to } => {
+                write!(f, "rule_win::{machine}::{from}->{to}")
+            }
+            Self::EffectEdge {
+                machine,
+                rule,
+                effect,
+                op,
+            } => write!(f, "effect_edge::{machine}::{rule}->{effect}::{op}"),
+            Self::Pool { machine, kind } => write!(f, "pool::{machine}::{kind}"),
+            Self::Fn { name } => write!(f, "fn::{name}"),
+            Self::FnArm {
+                fn_name,
+                site,
+                arm,
+                label,
+            } => write!(f, "fn_arm::{fn_name}#{site}::{arm}_{label}"),
+            Self::FnIf {
+                fn_name,
+                site,
+                then,
+            } => write!(f, "fn_if::{fn_name}#{site}::{}", polarity(then)),
+            Self::Arm { owner, site, arm } => write!(f, "arm::{owner}#{site}::{arm}"),
+            Self::If { owner, site, then } => {
+                write!(f, "if::{owner}#{site}::{}", polarity(then))
+            }
+            Self::Prim {
+                owner,
+                index,
+                op,
+                trap,
+            } => write!(
+                f,
+                "prim::{owner}#{index}::{}::{}",
+                op.name(),
+                if trap { "trap" } else { "ok" }
+            ),
+            Self::Bits { fn_name, rest } => write!(f, "bits::{fn_name}#{rest}"),
+            Self::CallEdge { caller, callee } => write!(f, "call_edge::{caller}->{callee}"),
+            Self::McdcFn { fn_name, rest } => write!(f, "mcdc::fn::{fn_name}::{rest}"),
+            Self::McdcRule { machine, rest } => write!(f, "mcdc::rule::{machine}::{rest}"),
+            Self::NonVacuousFn { fn_name } => write!(f, "non_vacuous::fn::{fn_name}"),
+            Self::NonVacuousRule { machine, rest } => {
+                write!(f, "non_vacuous::rule::{machine}::{rest}")
+            }
+            Self::Effect { effect, op } => write!(f, "effect::{effect}::{op}"),
+            Self::LawAntecedent { law } => write!(f, "law_antecedent::{law}"),
+            Self::GrammarParse { grammar, prod } => {
+                write!(f, "grammar_parse::{grammar}::{prod}")
+            }
+            Self::GrammarUnparse { grammar, prod } => {
+                write!(f, "grammar_unparse::{grammar}::{prod}")
+            }
+            Self::SyntaxPath { parent, child } => write!(f, "syntax_path::{parent}->{child}"),
+            Self::SyntaxSlot {
+                parent,
+                slot,
+                child,
+            } => write!(f, "syntax_slot::{parent}#{slot}->{child}"),
+            Self::LrNonAssoc { grammar, op } => write!(f, "lr_non_assoc::{grammar}::{op}"),
+            Self::LrError { grammar, nonterm } => write!(f, "lr_error::{grammar}::{nonterm}"),
+            Self::LexPrefix { grammar, token } => write!(f, "lex_prefix::{grammar}::{token}"),
+            Self::TokBoundary { grammar, rest } => {
+                write!(f, "tok_boundary::{grammar}::{rest}")
+            }
+            Self::Fmt2d { directive, rest } => write!(f, "fmt_2d::{directive}::{rest}"),
+            Self::FmtLr { key } => write!(f, "fmt-lr:{key}"),
+        }
+    }
+}
+
+/// Non-vacuity obligation ID of a guard key (`non_vacuous::<key>`).
+#[must_use]
+pub fn guard_non_vacuous_id(guard_key: &str) -> String {
+    format!("non_vacuous::{guard_key}")
+}
+
+/// MC/DC obligation ID of one atom of a guard key (`mcdc::<key>::atom_<i>`).
+#[must_use]
+pub fn guard_mcdc_id(guard_key: &str, atom: usize) -> String {
+    format!("mcdc::{guard_key}::atom_{atom}")
+}
+
+/// Parses a decimal index in the only form that formatting produces.
+fn parse_index(s: &str) -> Option<u32> {
+    let canonical = s == "0" || (s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0'));
+    canonical.then(|| s.parse().ok()).flatten()
+}
+
+fn parse_polarity(s: &str) -> Option<bool> {
+    match s {
+        "then" => Some(true),
+        "else" => Some(false),
+        _ => None,
+    }
+}
+
+/// Splits `<head>#<index>::<tail>`.
+fn parse_site(rest: &str) -> Option<(&str, u32, &str)> {
+    let (head, after) = rest.split_once('#')?;
+    let (index, tail) = after.split_once("::")?;
+    (!head.is_empty() && !tail.is_empty()).then_some((head, parse_index(index)?, tail))
+}
+
 impl<'a> ObligationId<'a> {
     /// Parses a canonical obligation ID into its typed representation.
     #[must_use]
     #[expect(
         clippy::too_many_lines,
-        reason = "flat exhaustive dispatch over all 23 canonical obligation ID prefixes"
+        reason = "flat exhaustive dispatch over every canonical obligation ID prefixes"
     )]
     pub fn parse(id: &'a str) -> Option<Self> {
         if let Some(key) = id.strip_prefix("fmt-lr:") {
@@ -220,8 +456,18 @@ impl<'a> ObligationId<'a> {
         }
         match prefix {
             "rule" => {
-                let (machine, rule) = rest.split_once("::")?;
-                (!machine.is_empty() && !rule.is_empty()).then_some(Self::Rule { machine, rule })
+                let (machine, tail) = rest.split_once("::")?;
+                let (rule, outcome) = tail
+                    .split_once("::")
+                    .map_or((tail, None), |(rule, outcome)| (rule, Some(outcome)));
+                if machine.is_empty() || rule.is_empty() {
+                    return None;
+                }
+                match outcome {
+                    None => Some(Self::Rule { machine, rule }),
+                    Some("reject") => Some(Self::RuleReject { machine, rule }),
+                    Some(_) => None,
+                }
             }
             "rule_win" => {
                 let (lhs, to) = rest.split_once("->")?;
@@ -247,14 +493,52 @@ impl<'a> ObligationId<'a> {
             }
             "fn" => Some(Self::Fn { name: rest }),
             "fn_arm" => {
-                let (fn_name, tail) = rest.split_once('#')?;
-                (!fn_name.is_empty() && !tail.is_empty())
-                    .then_some(Self::FnArm { fn_name, rest: tail })
+                let (fn_name, site, tail) = parse_site(rest)?;
+                let (arm, label) = tail.split_once('_')?;
+                (!label.is_empty()).then_some(Self::FnArm {
+                    fn_name,
+                    site,
+                    arm: parse_index(arm)?,
+                    label,
+                })
             }
             "fn_if" => {
-                let (fn_name, tail) = rest.split_once('#')?;
-                (!fn_name.is_empty() && !tail.is_empty())
-                    .then_some(Self::FnIf { fn_name, rest: tail })
+                let (fn_name, site, tail) = parse_site(rest)?;
+                Some(Self::FnIf {
+                    fn_name,
+                    site,
+                    then: parse_polarity(tail)?,
+                })
+            }
+            "arm" => {
+                let (owner, site, tail) = parse_site(rest)?;
+                Some(Self::Arm {
+                    owner: BranchOwner::parse(owner)?,
+                    site,
+                    arm: parse_index(tail)?,
+                })
+            }
+            "if" => {
+                let (owner, site, tail) = parse_site(rest)?;
+                Some(Self::If {
+                    owner: BranchOwner::parse(owner)?,
+                    site,
+                    then: parse_polarity(tail)?,
+                })
+            }
+            "prim" => {
+                let (owner, index, tail) = parse_site(rest)?;
+                let (op, outcome) = tail.split_once("::")?;
+                Some(Self::Prim {
+                    owner: BranchOwner::parse(owner)?,
+                    index,
+                    op: PrimOp::ALL.into_iter().find(|p| p.name() == op)?,
+                    trap: match outcome {
+                        "ok" => false,
+                        "trap" => true,
+                        _ => return None,
+                    },
+                })
             }
             "bits" => {
                 let (fn_name, tail) = rest.split_once('#')?;
@@ -519,15 +803,51 @@ pub struct FnSchemaEntry {
     pub is_mapping_encode: bool,
 }
 
-/// Kind of intra-function branch obligation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Kind of a branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BranchKind {
-    /// `match` arm.
-    MatchArm,
     /// `if` then-branch.
     IfThen,
     /// `if` else-branch.
     IfElse,
+    /// `match` arm.
+    MatchArm,
+    /// A rule commits.
+    RuleFire,
+    /// A rule matches but a `requires` guard rejects it.
+    RuleReject,
+    /// A partial primitive's precondition holds.
+    PrimOk,
+    /// A partial primitive's precondition fails.
+    PrimTrap,
+}
+
+/// Expression-level fact on the path to a branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum PathFact {
+    /// The condition evaluated to the given polarity.
+    Holds(Expr, bool),
+    /// The pattern was bound to the value.
+    Binds(Pat, Expr),
+    /// The scrutinee matched the pattern.
+    Matches(Expr, Pat),
+    /// At least one of the guards evaluated to `false`.
+    Rejects(Vec<Expr>),
+}
+
+/// One branch with the path condition leading to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BranchRecord {
+    /// Canonical [`ObligationId`] string.
+    pub id: String,
+    /// Owning declaration ([`BranchOwner`] string).
+    pub owner: String,
+    /// Kind.
+    pub kind: BranchKind,
+    /// Conjunction of guard literals (Kayo syntax) on the path to this branch.
+    pub path_condition: Vec<String>,
+    /// Expression-level facts on the path, in evaluation order.
+    pub facts: Vec<PathFact>,
 }
 
 /// Dense static entry for one intra-function `match` arm or `if` branch.
@@ -957,9 +1277,7 @@ impl CoverageSchema {
                 continue;
             }
             for r in &m.rules {
-                // Synthesized `__` rules are internal, except else twins (`R__else{k}`), which are
-                // user-visible rule families and get their own `M::<twin>` obligation.
-                if r.name.contains("__") && r.else_of.is_none() {
+                if !rule_has_obligation(r) {
                     continue;
                 }
                 let id = u32::try_from(rules.len()).unwrap_or(u32::MAX);
@@ -970,7 +1288,11 @@ impl CoverageSchema {
                     .map(|st| collect_state_expr_targets(&st.to))
                     .or_else(|| from_state.as_ref().map(|s| vec![s.clone()]));
                 let key = format!("{}::{}", m.name, r.name);
-                let obligation_id = format!("rule::{key}");
+                let obligation_id = ObligationId::Rule {
+                    machine: &m.name,
+                    rule: &r.name,
+                }
+                .to_string();
                 rule_index.insert((m.name.clone(), r.name.clone()), id);
                 rules.push(RuleSchemaEntry {
                     id,
@@ -1016,7 +1338,7 @@ impl CoverageSchema {
             fns.push(FnSchemaEntry {
                 id,
                 name: f.name.clone(),
-                obligation_id: format!("fn::{}", f.name),
+                obligation_id: ObligationId::Fn { name: &f.name }.to_string(),
                 is_mapping_decode,
                 is_mapping_encode,
             });
@@ -1040,7 +1362,11 @@ impl CoverageSchema {
                     id,
                     effect: h.name.clone(),
                     op: op.name.clone(),
-                    obligation_id: format!("effect::{}::{}", h.name, op.name),
+                    obligation_id: ObligationId::Effect {
+                        effect: &h.name,
+                        op: &op.name,
+                    }
+                    .to_string(),
                 });
             }
         }
@@ -1050,10 +1376,9 @@ impl CoverageSchema {
         collect_pool_machines_in_program(program, &mut pool_machines);
         let mut pool_obligations = Vec::new();
         for m in pool_machines {
-            pool_obligations.push(format!("pool::{m}::size_0"));
-            pool_obligations.push(format!("pool::{m}::size_1"));
-            pool_obligations.push(format!("pool::{m}::size_ge2"));
-            pool_obligations.push(format!("pool::{m}::mixed_fate"));
+            for kind in ["size_0", "size_1", "size_ge2", "mixed_fate"] {
+                pool_obligations.push(ObligationId::Pool { machine: &m, kind }.to_string());
+            }
         }
 
         // Static grammar production obligations, depth-2 syntax paths, slot-aware Tribble paths,
@@ -1226,10 +1551,10 @@ impl CoverageSchema {
                 return;
             }
             let id = u32::try_from(guards.len()).unwrap_or(u32::MAX);
-            let non_vacuous_id = format!("non_vacuous::{key}");
+            let non_vacuous_id = guard_non_vacuous_id(&key);
             let mcdc_ids = if atoms.len() >= 2 && atoms.len() <= MAX_MCDC_ATOMS {
                 (0..atoms.len())
-                    .map(|i| format!("mcdc::{key}::atom_{i}"))
+                    .map(|i| guard_mcdc_id(&key, i))
                     .collect()
             } else {
                 Vec::new()
@@ -1248,7 +1573,7 @@ impl CoverageSchema {
                 continue;
             }
             if let Some(req) = &f.requires {
-                push_guard(format!("fn::{}", f.name), req);
+                push_guard(BranchOwner::Fn { name: &f.name }.to_string(), req);
             }
         }
         for m in &program.machines {
@@ -1263,7 +1588,11 @@ impl CoverageSchema {
                 }
                 for (wi, wc) in r.where_clauses.iter().enumerate() {
                     if let WhereClause::Requires(cond) = wc {
-                        push_guard(format!("rule::{}::{}#{wi}", m.name, r.name), cond);
+                        let owner = BranchOwner::Rule {
+                            machine: &m.name,
+                            rule: &r.name,
+                        };
+                        push_guard(format!("{owner}#{wi}"), cond);
                     }
                 }
             }
@@ -1443,16 +1772,22 @@ impl CoverageSchema {
     pub fn rule_window_id(&self, r1: u32, r2: u32) -> String {
         let a = &self.rules[r1 as usize];
         let b = &self.rules[r2 as usize];
-        format!("rule_win::{}::{}->{}", a.machine, a.rule, b.rule)
+        ObligationId::RuleWindow {
+            machine: &a.machine,
+            from: &a.rule,
+            to: &b.rule,
+        }
+        .to_string()
     }
 
     /// Formats a depth-2 call edge obligation ID (`call_edge::caller->callee`).
     #[must_use]
     pub fn call_edge_id(&self, src_fn: u32, dst_fn: u32) -> String {
-        format!(
-            "call_edge::{}->{}",
-            self.fns[src_fn as usize].name, self.fns[dst_fn as usize].name
-        )
+        ObligationId::CallEdge {
+            caller: &self.fns[src_fn as usize].name,
+            callee: &self.fns[dst_fn as usize].name,
+        }
+        .to_string()
     }
 
     /// Formats a depth-2 effect edge obligation ID (`effect_edge::M::r->Eff::op`).
@@ -1460,19 +1795,30 @@ impl CoverageSchema {
     pub fn effect_edge_id(&self, rule_id: u32, effect_op_id: u32) -> String {
         let r = &self.rules[rule_id as usize];
         let e = &self.effect_ops[effect_op_id as usize];
-        format!("effect_edge::{}::{}->{}::{}", r.machine, r.rule, e.effect, e.op)
+        ObligationId::EffectEdge {
+            machine: &r.machine,
+            rule: &r.rule,
+            effect: &e.effect,
+            op: &e.op,
+        }
+        .to_string()
     }
 
     /// Formats a depth-2 syntax path obligation ID (`syntax_path::parent->child`).
     #[must_use]
     pub fn syntax_path_id(parent: &str, child: &str) -> String {
-        format!("syntax_path::{parent}->{child}")
+        ObligationId::SyntaxPath { parent, child }.to_string()
     }
 
     /// Formats a slot-aware Tribble grammar nesting obligation ID (`syntax_slot::parent#slot->child`).
     #[must_use]
     pub fn syntax_slot_id(parent: &str, slot: usize, child: &str) -> String {
-        format!("syntax_slot::{parent}#{slot}->{child}")
+        ObligationId::SyntaxSlot {
+            parent,
+            slot,
+            child,
+        }
+        .to_string()
     }
 
     /// Enumerates all active obligation IDs under `cfg` in deterministic order.
@@ -1842,7 +2188,13 @@ impl RichCoverageCollector {
 
     /// Records a `Pool<M>` cardinality or mixed-fate obligation hit.
     pub fn record_pool_event(&mut self, machine: &str, event: &str) {
-        self.pool_hits.insert(format!("pool::{machine}::{event}"));
+        self.pool_hits.insert(
+            ObligationId::Pool {
+                machine,
+                kind: event,
+            }
+            .to_string(),
+        );
     }
 
     /// Records a grammar production parse hit.
@@ -2124,18 +2476,53 @@ impl RichCaseCoverage {
         }
     }
 
+    /// IDs of the matched rules whose `(fired, matched)` counts satisfy `select`.
+    fn rule_ids<'a>(
+        &'a self,
+        select: impl Fn(u32, u32) -> bool,
+        id: impl Fn(&'a str, &'a str) -> ObligationId<'a>,
+    ) -> BTreeSet<String> {
+        let count = |m: &BTreeMap<String, u32>, k: &str| m.get(k).copied().unwrap_or(0);
+        self.rule_fired
+            .keys()
+            .chain(self.rule_matched.keys())
+            .filter(|k| select(count(&self.rule_fired, k), count(&self.rule_matched, k)))
+            .filter_map(|k| k.split_once("::"))
+            .map(|(machine, rule)| id(machine, rule).to_string())
+            .collect()
+    }
+
+    /// Returns the [`BranchRecord`] IDs hit in this coverage snapshot.
+    ///
+    /// `branch_hits` credits every `if`, `match`, and primitive outcome under its canonical ID.
+    /// A rule reject is a match that did not commit.
+    #[must_use]
+    pub fn hit_branch_ids(&self) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = self
+            .branch_hits
+            .iter()
+            .filter(|&(_, &v)| v > 0)
+            .map(|(k, _)| k.clone())
+            .collect();
+        out.extend(self.rule_ids(|fired, _| fired > 0, |machine, rule| {
+            ObligationId::Rule { machine, rule }
+        }));
+        out.extend(self.rule_ids(|fired, matched| matched > fired, |machine, rule| {
+            ObligationId::RuleReject { machine, rule }
+        }));
+        out
+    }
+
     /// Returns the uniform set of all obligation IDs hit in this coverage snapshot.
     #[must_use]
     pub fn hit_obligation_ids(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for (k, &v) in &self.rule_fired {
-            if v > 0 {
-                out.insert(format!("rule::{k}"));
-            }
-        }
+        out.extend(self.rule_ids(|fired, _| fired > 0, |machine, rule| {
+            ObligationId::Rule { machine, rule }
+        }));
         for (k, &v) in &self.fn_hits {
             if v > 0 {
-                out.insert(format!("fn::{k}"));
+                out.insert(ObligationId::Fn { name: k }.to_string());
             }
         }
         for (k, &v) in &self.branch_hits {
@@ -2169,7 +2556,7 @@ impl RichCaseCoverage {
         out.extend(self.lexer_boundaries_hit.iter().cloned());
         for (gkey, vecs) in &self.guard_mcdc_vectors {
             if guard_decision_true_observed(vecs) {
-                out.insert(format!("non_vacuous::{gkey}"));
+                out.insert(guard_non_vacuous_id(gkey));
             }
             let atom_count = vecs
                 .iter()
@@ -2180,7 +2567,7 @@ impl RichCaseCoverage {
             if atom_count >= 2 {
                 for atom_idx in 0..atom_count {
                     if mcdc_atom_covered(vecs, atom_count, atom_idx) {
-                        out.insert(format!("mcdc::{gkey}::atom_{atom_idx}"));
+                        out.insert(guard_mcdc_id(gkey, atom_idx));
                     }
                 }
             }
@@ -2613,7 +3000,11 @@ fn site_entry(
             if let Pat::Bits(fields) = pat
                 && fields.len() >= 2
             {
-                let bid = format!("bits::{fn_name}#{site}::arm_{idx}");
+                let bid = ObligationId::Bits {
+                    fn_name,
+                    rest: &format!("{site}::arm_{idx}"),
+                }
+                .to_string();
                 bits_pairs.insert(bid.clone());
                 bits_ids.push(Some(bid));
                 any_bits = true;
@@ -2629,7 +3020,13 @@ fn site_entry(
                     id: bid,
                     fn_name: fn_name.to_owned(),
                     kind: BranchKind::MatchArm,
-                    obligation_id: format!("fn_arm::{fn_name}#{site}::{idx}_{lbl}"),
+                    obligation_id: ObligationId::FnArm {
+                        fn_name,
+                        site,
+                        arm: u32::try_from(idx).unwrap_or(u32::MAX),
+                        label: &lbl,
+                    }
+                    .to_string(),
                 });
                 arm_ids.push(Some(bid));
             }
@@ -2644,18 +3041,307 @@ fn site_entry(
             id: then_id,
             fn_name: fn_name.to_owned(),
             kind: BranchKind::IfThen,
-            obligation_id: format!("fn_if::{fn_name}#{site}::then"),
+            obligation_id: ObligationId::FnIf {
+                fn_name,
+                site,
+                then: true,
+            }
+            .to_string(),
         });
         let else_id = u32::try_from(branches.len()).unwrap_or(u32::MAX);
         branches.push(BranchSchemaEntry {
             id: else_id,
             fn_name: fn_name.to_owned(),
             kind: BranchKind::IfElse,
-            obligation_id: format!("fn_if::{fn_name}#{site}::else"),
+            obligation_id: ObligationId::FnIf {
+                fn_name,
+                site,
+                then: false,
+            }
+            .to_string(),
         });
         SiteEntry::If { then_id, else_id }
     }
 }
+
+/// Whether a rule carries its own obligations.
+///
+/// `__` rules are internal, except else twins (`R__else{k}`), which are user-visible.
+fn rule_has_obligation(r: &RuleDecl) -> bool {
+    !r.name.contains("__") || r.else_of.is_some()
+}
+
+fn guard_label(e: &Expr) -> String {
+    extract_guard_atoms(e).join(" && ")
+}
+
+fn pat_label(p: &Pat) -> String {
+    match p {
+        Pat::Wild => "_".to_owned(),
+        Pat::Bind(v) => v.name_hint.clone(),
+        Pat::Bool(b) => b.to_string(),
+        Pat::Int(n) => n.to_string(),
+        Pat::None => "None".to_owned(),
+        Pat::Some(_) => "Some(..)".to_owned(),
+        Pat::Ok(_) => "Ok(..)".to_owned(),
+        Pat::Err(_) => "Err(..)".to_owned(),
+        Pat::Ctor { variant, .. } | Pat::CtorStruct { variant, .. } => variant.clone(),
+        Pat::ListEmpty => "[]".to_owned(),
+        _ => "<pattern>".to_owned(),
+    }
+}
+
+struct BranchWalker<'a> {
+    schema: &'a CoverageSchema,
+    owner: BranchOwner<'a>,
+    prim_index: u32,
+    site_index: u32,
+    path: Vec<String>,
+    facts: Vec<PathFact>,
+    out: Vec<BranchRecord>,
+}
+
+impl<'a> BranchWalker<'a> {
+    fn enter(&mut self, owner: BranchOwner<'a>) {
+        self.owner = owner;
+        self.prim_index = 0;
+        self.site_index = 0;
+        self.path.clear();
+        self.facts.clear();
+    }
+
+    fn push(&mut self, id: String, kind: BranchKind) {
+        self.out.push(BranchRecord {
+            id,
+            owner: self.owner.to_string(),
+            kind,
+            path_condition: self.path.clone(),
+            facts: self.facts.clone(),
+        });
+    }
+
+    fn assume(&mut self, guard: &Expr) {
+        self.path.push(guard_label(guard));
+        self.facts.push(PathFact::Holds(guard.clone(), true));
+    }
+
+    fn next_untracked_site(&mut self) -> u32 {
+        let site = self.site_index;
+        self.site_index += 1;
+        site
+    }
+
+    fn if_expr(&mut self, e: &Expr, cond: &Expr, then_br: &Expr, else_br: &Expr) {
+        self.expr(cond);
+        let label = guard_label(cond);
+        let tracked = self.schema.if_site(e.cov_site());
+        let untracked = tracked.is_none().then(|| self.next_untracked_site());
+        for (then, body) in [(true, then_br), (false, else_br)] {
+            let id = match (tracked, untracked) {
+                (Some((then_id, else_id)), _) => {
+                    let bid = if then { then_id } else { else_id };
+                    self.schema.branches[bid as usize].obligation_id.clone()
+                }
+                (None, site) => ObligationId::If {
+                    owner: self.owner,
+                    site: site.unwrap_or(u32::MAX),
+                    then,
+                }
+                .to_string(),
+            };
+            self.path.push(if then {
+                label.clone()
+            } else {
+                format!("!({label})")
+            });
+            self.facts.push(PathFact::Holds(cond.clone(), then));
+            let kind = if then {
+                BranchKind::IfThen
+            } else {
+                BranchKind::IfElse
+            };
+            self.push(id, kind);
+            self.expr(body);
+            self.facts.pop();
+            self.path.pop();
+        }
+    }
+
+    fn match_expr(&mut self, e: &Expr, scrutinee: &Expr, arms: &[(Pat, Expr)]) {
+        self.expr(scrutinee);
+        let label = guard_label(scrutinee);
+        let untracked = e
+            .cov_site()
+            .index()
+            .is_none()
+            .then(|| self.next_untracked_site());
+        for (idx, (pat, body)) in arms.iter().enumerate() {
+            self.path.push(format!("({label}) is {}", pat_label(pat)));
+            self.facts
+                .push(PathFact::Matches(scrutinee.clone(), pat.clone()));
+            let id = if let Some(site) = untracked {
+                Some(
+                    ObligationId::Arm {
+                        owner: self.owner,
+                        site,
+                        arm: u32::try_from(idx).unwrap_or(u32::MAX),
+                    }
+                    .to_string(),
+                )
+            } else {
+                let (bid, _) = self.schema.match_site(e.cov_site(), idx);
+                bid.map(|b| self.schema.branches[b as usize].obligation_id.clone())
+            };
+            if let Some(id) = id {
+                self.push(id, BranchKind::MatchArm);
+            }
+            self.expr(body);
+            self.facts.pop();
+            self.path.pop();
+        }
+    }
+
+    fn prim(&mut self, op: PrimOp, rhs: &Expr) {
+        let index = self.prim_index;
+        self.prim_index += 1;
+        let condition = op.trap_condition();
+        let operand = guard_label(rhs);
+        for (trap, kind) in [(false, BranchKind::PrimOk), (true, BranchKind::PrimTrap)] {
+            self.path.push(if trap {
+                format!("{condition} [rhs = {operand}]")
+            } else {
+                format!("!({condition}) [rhs = {operand}]")
+            });
+            let id = ObligationId::Prim {
+                owner: self.owner,
+                index,
+                op,
+                trap,
+            };
+            self.push(id.to_string(), kind);
+            self.path.pop();
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Let {
+                pat, value, body, ..
+            } => {
+                self.expr(value);
+                self.facts
+                    .push(PathFact::Binds(pat.clone(), (**value).clone()));
+                self.expr(body);
+                self.facts.pop();
+            }
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => self.if_expr(e, cond, then_br, else_br),
+            Expr::Match {
+                scrutinee, arms, ..
+            } => self.match_expr(e, scrutinee, arms),
+            Expr::Binary {
+                op,
+                mode: BinaryMode::Numeric(_),
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.expr(lhs);
+                self.expr(rhs);
+                if let Some(op) = PrimOp::from_bin_op(*op) {
+                    self.prim(op, rhs);
+                }
+            }
+            _ => for_each_child(e, &mut |c| self.expr(c)),
+        }
+    }
+
+    fn rule(&mut self, machine: &'a str, r: &'a RuleDecl) {
+        let rule = r.name.as_str();
+        self.enter(BranchOwner::Rule { machine, rule });
+        let mut guards = Vec::new();
+        for wc in &r.where_clauses {
+            match wc {
+                WhereClause::Requires(c) => {
+                    guards.push(c.clone());
+                    self.assume(c);
+                }
+                WhereClause::Let(p, e) => self.facts.push(PathFact::Binds(p.clone(), e.clone())),
+                WhereClause::Emit(_) => {}
+            }
+        }
+        self.push(
+            ObligationId::Rule { machine, rule }.to_string(),
+            BranchKind::RuleFire,
+        );
+        if !guards.is_empty() {
+            self.path = vec![format!("!({})", self.path.join(" && "))];
+            self.facts.retain(|f| matches!(f, PathFact::Binds(..)));
+            self.facts.push(PathFact::Rejects(guards));
+            self.push(
+                ObligationId::RuleReject { machine, rule }.to_string(),
+                BranchKind::RuleReject,
+            );
+        }
+        self.path.clear();
+        self.facts.clear();
+        for wc in &r.where_clauses {
+            match wc {
+                WhereClause::Requires(e) => {
+                    self.expr(e);
+                    self.assume(e);
+                }
+                WhereClause::Let(p, e) => {
+                    self.expr(e);
+                    self.facts.push(PathFact::Binds(p.clone(), e.clone()));
+                }
+                WhereClause::Emit(e) => self.expr(e),
+            }
+        }
+        let after = r.diffs.iter().filter_map(|d| d.after.as_ref());
+        let to = r.state_trans.iter().map(|st| &st.to);
+        for e in after.chain(to).chain(&r.ret_expr) {
+            self.expr(e);
+        }
+    }
+}
+
+/// Every branch of `program` with its canonical ID, path condition, and path facts, sorted by ID:
+/// `if` / `match` branches, rule commits and rejects, and partial primitive outcomes.
+#[must_use]
+pub fn branch_records(program: &CoreProgram) -> Vec<BranchRecord> {
+    let schema = CoverageSchema::from_program(program);
+    let mut w = BranchWalker {
+        schema: &schema,
+        owner: BranchOwner::Fn { name: "" },
+        prim_index: 0,
+        site_index: 0,
+        path: Vec::new(),
+        facts: Vec::new(),
+        out: Vec::new(),
+    };
+    for f in program.fns.iter().filter(|f| fn_has_cov_sites(f)) {
+        w.enter(BranchOwner::Fn { name: &f.name });
+        if let Some(req) = &f.requires {
+            w.assume(req);
+        }
+        w.expr(&f.body);
+    }
+    for m in program.machines.iter().filter(|m| !m.name.contains("__")) {
+        for r in m.rules.iter().filter(|r| rule_has_obligation(r)) {
+            w.rule(&m.name, r);
+        }
+    }
+    let mut branches = w.out;
+    branches.sort_by(|a, b| a.id.cmp(&b.id));
+    branches.dedup_by(|a, b| a.id == b.id);
+    branches
+}
+
 
 fn collect_pool_machines_in_program(program: &CoreProgram, out: &mut BTreeSet<String>) {
     for m in &program.machines {
@@ -2751,4 +3437,131 @@ fn collect_expr_hooks(expr: &Expr, out: &mut BTreeSet<(String, String)>) {
 #[must_use]
 pub fn machine_has_rule(m: &CoreMachine, rule_name: &str) -> bool {
     m.rules.iter().any(|r| r.name == rule_name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEC: &str = r"
+enum Op { Inc, Dec, Nop }
+fn apply(op: Op, a: U8, b: U8) -> U8 requires b != 0 {
+    match op {
+        Op::Inc => if (a > b) { a / b } else { a % b },
+        Op::Dec => a >> b,
+        Op::Nop => 0,
+    }
+}
+pub machine Gas {
+    tapes { gas: U64 }
+    rule burn(n: U64) {
+        gas: g => if (g > 10) { g / n } else { g },
+    } where {
+        requires n != 0;
+        requires g >= n;
+    }
+    rule refill() {
+        gas: _ => 100,
+    }
+}
+";
+
+    fn records() -> (CoverageSchema, Vec<BranchRecord>) {
+        let core = crate::lang::elaborate_spec(SPEC).expect("elaborate");
+        (CoverageSchema::from_program(&core), branch_records(&core))
+    }
+
+    #[test]
+    fn branch_ids_round_trip_and_cover_the_schema() {
+        let (schema, records) = records();
+        let ids: BTreeSet<&str> = records.iter().map(|b| b.id.as_str()).collect();
+        for id in [
+            "fn_if::apply#1::then",
+            "fn_arm::apply#0::0_Inc",
+            "prim::fn::apply#0::div::ok",
+            "prim::fn::apply#1::rem::trap",
+            "prim::fn::apply#2::shr::trap",
+            "rule::Gas::burn",
+            "rule::Gas::burn::reject",
+            "rule::Gas::refill",
+            "if::rule::Gas::burn#0::else",
+            "prim::rule::Gas::burn#0::div::ok",
+            "prim::rule::Gas::burn#0::div::trap",
+        ] {
+            assert!(ids.contains(id), "{id} missing from {ids:?}");
+        }
+        assert!(!ids.contains("rule::Gas::refill::reject"));
+        for id in &ids {
+            let parsed = ObligationId::parse(id).unwrap_or_else(|| panic!("{id} does not parse"));
+            assert_eq!(parsed.to_string(), *id);
+        }
+        for b in &schema.branches {
+            assert!(ids.contains(b.obligation_id.as_str()), "{b:?}");
+        }
+        for r in &schema.rules {
+            assert!(ids.contains(r.obligation_id.as_str()), "{r:?}");
+        }
+        for id in schema.obligations_for_config(&CoverageConfig {
+            depth: 2,
+            ..CoverageConfig::default()
+        }) {
+            let parsed = ObligationId::parse(&id).unwrap_or_else(|| panic!("{id} does not parse"));
+            assert_eq!(parsed.to_string(), id);
+        }
+    }
+
+    #[test]
+    fn rule_reject_records_carry_facts() {
+        let (_, records) = records();
+        let reject = records
+            .iter()
+            .find(|b| b.kind == BranchKind::RuleReject)
+            .expect("reject");
+        assert!(
+            matches!(reject.facts.as_slice(), [PathFact::Rejects(guards)] if guards.len() == 2),
+            "{:?}",
+            reject.facts
+        );
+    }
+
+    #[test]
+    fn parse_rejects_non_canonical_branch_ids() {
+        for id in [
+            "rule::Gas::burn::fire",
+            "fn_if::f#0::maybe",
+            "fn_if::f#00::then",
+            "fn_if::f#+1::then",
+            "fn_arm::f#0::Inc",
+            "if::Gas::burn#0::then",
+            "arm::rule::Gas::burn#0::x",
+            "prim::fn::f#0::add::ok",
+            "prim::fn::f#0::div",
+            "prim::fn::f#0::div::fail",
+            "prim::fn_if::f#0::div::ok",
+        ] {
+            assert_eq!(ObligationId::parse(id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn hit_branch_ids_separate_commits_rejects_and_primitive_outcomes() {
+        let ok = "prim::fn::apply#0::div::ok";
+        let rich = RichCaseCoverage {
+            rule_matched: BTreeMap::from([("M::a".to_owned(), 2), ("M::b".to_owned(), 1)]),
+            rule_fired: BTreeMap::from([("M::a".to_owned(), 2)]),
+            branch_hits: BTreeMap::from([
+                (ok.to_owned(), 1),
+                ("prim::fn::apply#0::div::trap".to_owned(), 0),
+            ]),
+            ..RichCaseCoverage::default()
+        };
+        assert_eq!(
+            rich.hit_branch_ids(),
+            BTreeSet::from([
+                ok.to_owned(),
+                "rule::M::a".to_owned(),
+                "rule::M::b::reject".to_owned()
+            ])
+        );
+    }
 }
