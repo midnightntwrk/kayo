@@ -220,11 +220,11 @@ impl World<'_> {
             .get(&child_nid)
             .map(|n| n.span)
             .unwrap_or_default();
-        self.alloc_cst_node(crate::lang::cst::CstSpanNode {
+        self.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
             span,
-            children: vec![child_nid],
-            fields: BTreeMap::new(),
-        })
+            vec![child_nid],
+            BTreeMap::new(),
+        ))
     }
 
     /// Looks up positional child `idx` of `node_id`, filtering out the empty sentinel `0`.
@@ -233,7 +233,7 @@ impl World<'_> {
         self.cst_nodes
             .borrow()
             .get(&nid)
-            .and_then(|n| n.children.get(idx).copied())
+            .and_then(|n| n.child_at(idx))
             .filter(|&id| id != 0)
     }
 

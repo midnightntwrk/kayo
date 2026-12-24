@@ -225,7 +225,7 @@ fn import_target(
 ) -> Result<(String, Option<String>, std::path::PathBuf), LangError> {
     match package {
         Some(alias) => {
-            let (pkg_id, dir) = packages.module_dir(importer, alias, span)?;
+            let (pkg_id, dir) = packages.module_dir(importer, alias, module, span)?;
             let id = resolve::qualified_module_id(importer, Some(&pkg_id), module);
             Ok((id, Some(pkg_id), dir.join(format!("{module}.kayo"))))
         }
@@ -766,6 +766,7 @@ impl PackageLoader {
         &mut self,
         importer: &str,
         pkg: &str,
+        module: &str,
         span: Span,
     ) -> Result<(String, std::path::PathBuf), LangError> {
         if pkg == EMBEDDED_KAYO_IDE_PKG {
@@ -779,6 +780,20 @@ impl PackageLoader {
                 if let Some((id, dep)) = ws.dependency_of(importer_pkg, pkg) {
                     return Ok((id.to_owned(), dep.manifest.module_dir()));
                 }
+                if let Some(dep) = ws.packages.get(EMBEDDED_KAYO_IDE_PKG) {
+                    return Ok((
+                        EMBEDDED_KAYO_IDE_PKG.to_owned(),
+                        dep.manifest.module_dir(),
+                    ));
+                }
+            }
+            if module != EMBEDDED_KAYO_IDE_MODULE {
+                return Err(LangError::Io {
+                    context: format!("{VIRTUAL_KAYO_IDE_DIR}/{module}.kayo"),
+                    detail: format!(
+                        "embedded package `{EMBEDDED_KAYO_IDE_PKG}` only provides module `{EMBEDDED_KAYO_IDE_MODULE}`, not `{module}`"
+                    ),
+                });
             }
             self.used_virtual_kayo_ide = true;
             return Ok((
@@ -1167,5 +1182,60 @@ mod package_tests {
             let ov = BTreeMap::from([(entry.clone(), uncovered.to_owned())]);
             assert!(!sources.covers(&ov), "must not cover: {uncovered}");
         }
+    }
+
+    #[test]
+    fn virtual_kayo_ide_rejects_unknown_modules_and_prefers_workspace_package() {
+        let ws = TempWorkspace::new("kayo-ide-guard");
+        // 1. Unknown module under virtual `kayo_ide` fails cleanly without filesystem fallback.
+        let single = ws.write(
+            "single.kayo",
+            "import kayo_ide::bogus::{IdeDiag};\npub fn f() -> U8 { 0 }\n",
+        );
+        let err = load(&single).expect_err("unknown virtual kayo_ide module must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("only provides module `ide`") && msg.contains("bogus"),
+            "unexpected error: {msg}"
+        );
+
+        // 2. When the workspace already defines `kayo-ide` in `ws.packages`, a dependency module
+        //    that imports `kayo_ide::ide` without declaring `kayo-ide` directly resolves to the
+        //    workspace package instead of dual-loading embedded `<embedded>/kayo_ide`.
+        ws.write(
+            "kayo-ide/kayo.toml",
+            "[package]\nname = \"kayo-ide\"\nversion = \"9.9.9\"\nentry = \"ide.kayo\"\n",
+        );
+        ws.write(
+            "kayo-ide/ide.kayo",
+            "pub fn ws_marker() -> U8 { 77 }\n",
+        );
+        lib(
+            &ws,
+            "helper",
+            &[(
+                "main",
+                "import kayo_ide::ide::{ws_marker};\npub fn from_helper() -> U8 { ws_marker() }\n",
+            )],
+        );
+        let entry = app(
+            &ws,
+            "kayo-ide = { path = \"../kayo-ide\" }\nhelper = { path = \"../helper\" }\n",
+            &format!(
+                "import kayo_ide::ide::{{ws_marker}};\nimport helper::main::{{from_helper}};\n{}",
+                checked("ws_marker() == 77 && from_helper() == 77")
+            ),
+        );
+        let prog = load(&entry).expect("workspace kayo_ide package must be shared without dual-load");
+        let ide_mods: Vec<_> = prog
+            .modules
+            .iter()
+            .filter(|m| m.id.contains("kayo_ide"))
+            .collect();
+        assert_eq!(
+            ide_mods.len(),
+            1,
+            "kayo_ide::ide must be loaded exactly once: {ide_mods:?}"
+        );
     }
 }

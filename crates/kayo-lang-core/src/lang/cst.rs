@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::lang::val::Val;
 use crate::lang::core_ir::{
     Assoc, CoreGrammar, CoreGrammarRule, CoreNonTerm, GrammarItem, GrammarRepeat, GrammarRhs,
-    IntWidth,
+    GrammarSourceKind, IntWidth,
 };
 use crate::lang::cst_runtime::{ArenaTriviaSpan, CompiledGrammarRuntime, PackedAction};
 use crate::lang::grammar_lr::{
@@ -122,10 +122,56 @@ pub struct CstToken {
 pub struct CstSpanNode {
     /// Exact source byte/line/column span of this reduced node.
     pub span: NodeSpan,
-    /// Ordered child CST node IDs matching constructor argument / element positions.
-    pub children: Vec<u64>,
+    /// Shared backing slice of ordered child CST node IDs matching constructor argument /
+    /// element positions (active elements start at [`Self::children_offset`]).
+    pub children: Arc<[u64]>,
+    /// Start index into [`Self::children`] for `O(1)` tail-slice provenance sharing.
+    pub children_offset: usize,
     /// Named child CST node IDs keyed by constructor/struct field binding name.
     pub fields: BTreeMap<String, u64>,
+}
+
+impl CstSpanNode {
+    /// Creates a new [`CstSpanNode`] from owned ordered children and named field bindings.
+    #[must_use]
+    pub fn new(span: NodeSpan, children: Vec<u64>, fields: BTreeMap<String, u64>) -> Self {
+        Self {
+            span,
+            children: Arc::from(children),
+            children_offset: 0,
+            fields,
+        }
+    }
+
+    /// Returns the active slice of ordered child CST node IDs.
+    #[must_use]
+    pub fn child_slice(&self) -> &[u64] {
+        self.children
+            .get(self.children_offset..)
+            .unwrap_or_default()
+    }
+
+    /// Returns the `idx`-th child CST node ID, if present.
+    #[must_use]
+    pub fn child_at(&self, idx: usize) -> Option<u64> {
+        self.child_slice().get(idx).copied()
+    }
+
+    /// Returns an `O(1)` tail view skipping `skip` leading children while sharing the backing
+    /// [`Arc`] allocation with zero element cloning.
+    #[must_use]
+    pub fn tail_view(&self, span: NodeSpan, skip: usize) -> Self {
+        let next_offset = self
+            .children_offset
+            .saturating_add(skip)
+            .min(self.children.len());
+        Self {
+            span,
+            children: Arc::clone(&self.children),
+            children_offset: next_offset,
+            fields: BTreeMap::new(),
+        }
+    }
 }
 
 /// Lossless Concrete Syntax Tree paired with its clean AST and node-ID `Span` provenance tree.
@@ -183,14 +229,7 @@ fn push_cst_node(
 ) -> u64 {
     let id = *next_id;
     *next_id += 1;
-    nodes.insert(
-        id,
-        CstSpanNode {
-            span,
-            children,
-            fields,
-        },
-    );
+    nodes.insert(id, CstSpanNode::new(span, children, fields));
     id
 }
 
@@ -324,7 +363,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                         xs.push(el);
                         let mut cids = nodes
                             .get(&list_id)
-                            .map(|n| n.children.clone())
+                            .map(|n| n.child_slice().to_vec())
                             .unwrap_or_default();
                         cids.push(el_id);
                         let id = push_cst_node(
@@ -346,7 +385,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                         xs.push(el);
                         let mut cids = nodes
                             .get(&list_id)
-                            .map(|n| n.children.clone())
+                            .map(|n| n.child_slice().to_vec())
                             .unwrap_or_default();
                         cids.push(el_id);
                         let id = push_cst_node(
@@ -369,7 +408,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                                 let (v, _, _, cid) = children.get(slot)?.clone();
                                 let (cids, flds) = nodes
                                     .get(&cid)
-                                    .map(|n| (n.children.clone(), n.fields.clone()))
+                                    .map(|n| (n.child_slice().to_vec(), n.fields.clone()))
                                     .unwrap_or_default();
                                 (v, cids, flds)
                             }
@@ -2106,6 +2145,12 @@ pub fn parse_grammar_cst_with_options(
 /// Returns `None` whenever the green parse needed error recovery.
 #[must_use]
 pub fn cst_tree_from_green(g: &CoreGrammar, src: &str) -> Option<CstTree> {
+    if g.scanner_machine().is_some()
+        || g.is_data_dependent()
+        || matches!(g.source_kind, GrammarSourceKind::Bytes)
+    {
+        return None;
+    }
     let rt = g.runtime_cache.runtime(g);
     let parsed = parse_grammar_cst_with_runtime(&rt, src, false);
     if !parsed.is_ok() {
@@ -2199,14 +2244,8 @@ impl GreenCstBuilder<'_> {
     ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.nodes.insert(
-            id,
-            CstSpanNode {
-                span,
-                children,
-                fields,
-            },
-        );
+        self.nodes
+            .insert(id, CstSpanNode::new(span, children, fields));
         id
     }
 
@@ -2283,7 +2322,7 @@ impl GreenCstBuilder<'_> {
                 let mut cids = self
                     .nodes
                     .get(&list_id)
-                    .map(|n| n.children.clone())
+                    .map(|n| n.child_slice().to_vec())
                     .unwrap_or_default();
                 cids.push(el_id);
                 (Val::List(xs), cids, BTreeMap::new())
@@ -2295,7 +2334,7 @@ impl GreenCstBuilder<'_> {
                         let (cids, flds) = self
                             .nodes
                             .get(&cid)
-                            .map(|n| (n.children.clone(), n.fields.clone()))
+                            .map(|n| (n.child_slice().to_vec(), n.fields.clone()))
                             .unwrap_or_default();
                         (v, cids, flds)
                     }
@@ -3319,6 +3358,133 @@ fn find_sync_recovery(
 /// Alias for [`GrammarParseDiagnostic`] exposed by host-side resilient CST views.
 pub type CstDiagnostic = GrammarParseDiagnostic;
 
+/// Contiguous byte range copied verbatim from original source into a CPCT+-repaired document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepairedSegment {
+    /// Starting byte offset inside [`ResilientSourceView::repaired_source`].
+    pub repaired_start: usize,
+    /// Starting byte offset inside the original source text.
+    pub original_start: usize,
+    /// Number of bytes copied verbatim.
+    pub len: usize,
+}
+
+/// Monotonic byte-offset mapping between a CPCT+-repaired source string and its original source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepairedOffsetMap {
+    /// Sorted, non-overlapping verbatim-copied segments.
+    pub segments: Vec<RepairedSegment>,
+    /// Total byte length of the repaired source.
+    pub repaired_len: usize,
+    /// Total byte length of the original source.
+    pub original_len: usize,
+}
+
+impl RepairedOffsetMap {
+    /// Builds an identity mapping for an unmodified source of byte length `len`.
+    #[must_use]
+    pub fn identity(len: usize) -> Self {
+        let segments = if len == 0 {
+            Vec::new()
+        } else {
+            vec![RepairedSegment {
+                repaired_start: 0,
+                original_start: 0,
+                len,
+            }]
+        };
+        Self {
+            segments,
+            repaired_len: len,
+            original_len: len,
+        }
+    }
+
+    /// Returns `true` when every byte offset maps identically between repaired and original text.
+    #[must_use]
+    pub fn is_identity(&self) -> bool {
+        self.repaired_len == self.original_len
+            && (self.repaired_len == 0
+                || self.segments.as_slice()
+                    == [RepairedSegment {
+                        repaired_start: 0,
+                        original_start: 0,
+                        len: self.repaired_len,
+                    }])
+    }
+
+    fn push_copied(&mut self, repaired_start: usize, original_start: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        if let Some(last) = self.segments.last_mut()
+            && last.repaired_start + last.len == repaired_start
+            && last.original_start + last.len == original_start
+        {
+            last.len += len;
+            return;
+        }
+        self.segments.push(RepairedSegment {
+            repaired_start,
+            original_start,
+            len,
+        });
+    }
+
+    /// Maps a byte offset inside the repaired source back to its monotonic original byte offset.
+    #[must_use]
+    pub fn map_repaired_to_original(&self, rep_offset: usize) -> usize {
+        let rep = rep_offset.min(self.repaired_len);
+        let idx = self.segments.partition_point(|s| s.repaired_start <= rep);
+        if idx == 0 {
+            return 0;
+        }
+        let prev = self.segments[idx - 1];
+        let delta = rep.saturating_sub(prev.repaired_start).min(prev.len);
+        prev.original_start.saturating_add(delta).min(self.original_len)
+    }
+
+    fn map_repaired_end_to_original(&self, rep_end: usize) -> usize {
+        let rep = rep_end.min(self.repaired_len);
+        let idx = self.segments.partition_point(|s| s.repaired_start < rep);
+        if idx == 0 {
+            return 0;
+        }
+        let prev = self.segments[idx - 1];
+        let delta = rep.saturating_sub(prev.repaired_start).min(prev.len);
+        prev.original_start.saturating_add(delta).min(self.original_len)
+    }
+
+    /// Maps a half-open byte range `(rep_start, rep_end)` in the repaired source back to the
+    /// corresponding monotonic byte range in the original source.
+    #[must_use]
+    pub fn map_repaired_range_to_original(
+        &self,
+        rep_start: usize,
+        rep_end: usize,
+    ) -> (usize, usize) {
+        let orig_start = self.map_repaired_to_original(rep_start);
+        if rep_end <= rep_start {
+            return (orig_start, orig_start);
+        }
+        let orig_end = self.map_repaired_end_to_original(rep_end).max(orig_start);
+        (orig_start, orig_end)
+    }
+
+    /// Maps a byte offset in the original source forward into the repaired source.
+    #[must_use]
+    pub fn map_original_to_repaired(&self, orig_offset: usize) -> usize {
+        let orig = orig_offset.min(self.original_len);
+        let idx = self.segments.partition_point(|s| s.original_start <= orig);
+        if idx == 0 {
+            return self.segments.first().map_or(0, |s| s.repaired_start);
+        }
+        let prev = self.segments[idx - 1];
+        let delta = orig.saturating_sub(prev.original_start).min(prev.len);
+        prev.repaired_start.saturating_add(delta).min(self.repaired_len)
+    }
+}
+
 /// Host-side resilient source view produced by [`extract_resilient_source_view`].
 ///
 /// Gives IDE engines a syntactically valid repaired document (when CPCT+ error recovery
@@ -3329,10 +3495,43 @@ pub struct ResilientSourceView {
     /// Syntactically valid source accepted by `grammar`, either `src` verbatim on clean parses or
     /// a CPCT+-repaired reconstruction when recovery yields a valid document.
     pub repaired_source: Option<String>,
+    /// Monotonic coordinate map between [`Self::repaired_source`] and the original source text.
+    pub repaired_map: Option<RepairedOffsetMap>,
     /// Healthy (error-free) top-level CST slices as `(start_byte, end_byte, slice_text)`.
     pub healthy_slices: Vec<(usize, usize, String)>,
     /// All syntax diagnostics recorded during resilient parsing.
     pub parse_diagnostics: Vec<CstDiagnostic>,
+}
+
+impl ResilientSourceView {
+    /// Maps a byte offset in [`Self::repaired_source`] back to the original source text.
+    #[must_use]
+    pub fn map_repaired_to_original(&self, rep_offset: usize) -> usize {
+        self.repaired_map
+            .as_ref()
+            .map_or(rep_offset, |m| m.map_repaired_to_original(rep_offset))
+    }
+
+    /// Maps a byte range `(rep_start, rep_end)` in [`Self::repaired_source`] back to original
+    /// source coordinates.
+    #[must_use]
+    pub fn map_repaired_range_to_original(
+        &self,
+        rep_start: usize,
+        rep_end: usize,
+    ) -> (usize, usize) {
+        self.repaired_map.as_ref().map_or((rep_start, rep_end), |m| {
+            m.map_repaired_range_to_original(rep_start, rep_end)
+        })
+    }
+
+    /// Maps a byte offset in the original source text forward into [`Self::repaired_source`].
+    #[must_use]
+    pub fn map_original_to_repaired(&self, orig_offset: usize) -> usize {
+        self.repaired_map
+            .as_ref()
+            .map_or(orig_offset, |m| m.map_original_to_repaired(orig_offset))
+    }
 }
 
 /// Parses `src` with [`parse_grammar_cst_resilient`] and extracts a [`ResilientSourceView`].
@@ -3346,6 +3545,17 @@ pub struct ResilientSourceView {
 pub fn extract_resilient_source_view(grammar: &CoreGrammar, src: &str) -> ResilientSourceView {
     let rt = grammar.runtime_cache.runtime(grammar);
     let parsed = parse_grammar_cst_with_runtime(&rt, src, false);
+    extract_resilient_source_view_from_parsed(grammar, src, &parsed)
+}
+
+/// Extracts a [`ResilientSourceView`] from an already-parsed [`GrammarCstResult`], avoiding a
+/// redundant resilient parse.
+#[must_use]
+pub fn extract_resilient_source_view_from_parsed(
+    grammar: &CoreGrammar,
+    src: &str,
+    parsed: &GrammarCstResult,
+) -> ResilientSourceView {
     if parsed.is_ok() {
         let healthy_slices = if src.is_empty() {
             Vec::new()
@@ -3354,17 +3564,23 @@ pub fn extract_resilient_source_view(grammar: &CoreGrammar, src: &str) -> Resili
         };
         return ResilientSourceView {
             repaired_source: Some(src.to_owned()),
+            repaired_map: Some(RepairedOffsetMap::identity(src.len())),
             healthy_slices,
             parse_diagnostics: Vec::new(),
         };
     }
 
-    let repaired_source = reconstruct_repaired_source(grammar, &rt, &parsed);
+    let rt = grammar.runtime_cache.runtime(grammar);
+    let (repaired_source, repaired_map) = match reconstruct_repaired_source(grammar, &rt, parsed) {
+        Some((src_out, map)) => (Some(src_out), Some(map)),
+        None => (None, None),
+    };
     let healthy_slices = collect_healthy_slices(&rt, &parsed.arena, src);
     ResilientSourceView {
         repaired_source,
+        repaired_map,
         healthy_slices,
-        parse_diagnostics: parsed.diagnostics,
+        parse_diagnostics: parsed.diagnostics.clone(),
     }
 }
 
@@ -3375,6 +3591,7 @@ struct RepairEmitter<'a> {
     sep: &'a str,
     insert_tids: &'a mut VecDeque<usize>,
     out: String,
+    offset_map: RepairedOffsetMap,
     last_tok: String,
     has_gap_since_last: bool,
     failed: bool,
@@ -3398,9 +3615,16 @@ impl RepairEmitter<'_> {
     fn emit_real_token(&mut self, tok_id: TokenId) {
         let t = self.arena.token(tok_id);
         if t.kind == GRAMMAR_EOF_KIND {
+            let (full_start, full_end) = self.arena.token_full_range(tok_id);
             let full = self.arena.token_full_text(tok_id);
             if !full.is_empty() {
+                let rep_start = self.out.len();
                 self.out.push_str(full);
+                self.offset_map.push_copied(
+                    rep_start,
+                    full_start,
+                    full_end.saturating_sub(full_start),
+                );
                 self.has_gap_since_last = true;
             }
             return;
@@ -3425,9 +3649,12 @@ impl RepairEmitter<'_> {
         {
             self.out.push_str(self.sep);
         }
+        let rep_start = self.out.len();
         self.out.push_str(lead_slice);
         self.out.push_str(text);
         self.out.push_str(trail_slice);
+        let copied_len = lead_slice.len() + text.len() + trail_slice.len();
+        self.offset_map.push_copied(rep_start, full_start, copied_len);
         self.last_tok.clear();
         self.last_tok.push_str(text);
         self.has_gap_since_last = trail_has_bytes;
@@ -3449,36 +3676,38 @@ impl RepairEmitter<'_> {
         }
     }
 
-    fn visit(&mut self, child: ArenaChild) {
-        if self.failed {
-            return;
-        }
-        if let Some(tok_id) = child.as_token() {
-            self.emit_real_token(tok_id);
-            return;
-        }
-        let Some(node_id) = child.as_node() else {
-            return;
-        };
-        let n = self.arena.node(node_id);
-        if n.kind == GRAMMAR_ERROR_KIND {
-            if n.child_len == 0 {
-                let Some(tid) = self.insert_tids.pop_front() else {
-                    self.failed = true;
-                    return;
-                };
-                let Some(text) = self.rt.synthesize_terminal_text(tid, self.forbidden_lits) else {
-                    self.failed = true;
-                    return;
-                };
-                self.emit_synthetic(&text);
-            } else {
-                self.consume_ghosts_in_skipped_error(node_id);
+    fn emit_children(&mut self, roots: &[ArenaChild]) {
+        let mut stack: Vec<ArenaChild> = roots.iter().rev().copied().collect();
+        while let Some(child) = stack.pop() {
+            if self.failed {
+                return;
             }
-            return;
-        }
-        for &ch in self.arena.node_children(node_id) {
-            self.visit(ch);
+            if let Some(tok_id) = child.as_token() {
+                self.emit_real_token(tok_id);
+                continue;
+            }
+            let Some(node_id) = child.as_node() else {
+                continue;
+            };
+            let n = self.arena.node(node_id);
+            if n.kind == GRAMMAR_ERROR_KIND {
+                if n.child_len == 0 {
+                    let Some(tid) = self.insert_tids.pop_front() else {
+                        self.failed = true;
+                        return;
+                    };
+                    let Some(text) = self.rt.synthesize_terminal_text(tid, self.forbidden_lits)
+                    else {
+                        self.failed = true;
+                        return;
+                    };
+                    self.emit_synthetic(&text);
+                } else {
+                    self.consume_ghosts_in_skipped_error(node_id);
+                }
+                continue;
+            }
+            stack.extend(self.arena.node_children(node_id).iter().rev().copied());
         }
     }
 }
@@ -3487,7 +3716,7 @@ fn reconstruct_repaired_source(
     grammar: &CoreGrammar,
     rt: &CompiledGrammarRuntime,
     parsed: &GrammarCstResult,
-) -> Option<String> {
+) -> Option<(String, RepairedOffsetMap)> {
     let mut display_to_tid: BTreeMap<String, usize> = BTreeMap::new();
     for (tid, term) in rt.table.cfg.terms.iter().enumerate() {
         display_to_tid.entry(term.display()).or_insert(tid);
@@ -3510,17 +3739,21 @@ fn reconstruct_repaired_source(
         sep,
         insert_tids: &mut insert_tids,
         out: String::with_capacity(arena.source().len() + 16),
+        offset_map: RepairedOffsetMap {
+            segments: Vec::new(),
+            repaired_len: 0,
+            original_len: arena.source().len(),
+        },
         last_tok: String::new(),
         has_gap_since_last: true,
         failed: false,
     };
-    for &ch in arena.node_children(arena.root) {
-        emitter.visit(ch);
-    }
+    emitter.emit_children(arena.node_children(arena.root));
     if emitter.failed {
         return None;
     }
-    accepts_grammar_str(rt, &emitter.out).then_some(emitter.out)
+    emitter.offset_map.repaired_len = emitter.out.len();
+    accepts_grammar_str(rt, &emitter.out).then_some((emitter.out, emitter.offset_map))
 }
 
 fn collect_healthy_slices(
@@ -3528,13 +3761,10 @@ fn collect_healthy_slices(
     arena: &SyntaxArena,
     src: &str,
 ) -> Vec<(usize, usize, String)> {
-    fn walk(
-        arena: &SyntaxArena,
-        src: &str,
-        node_id: NodeId,
-        out: &mut Vec<(usize, usize, String)>,
-    ) {
-        for &ch in arena.node_children(node_id) {
+    let mut maximal = Vec::new();
+    let mut stack = vec![arena.root];
+    while let Some(node_id) = stack.pop() {
+        for &ch in arena.node_children(node_id).iter().rev() {
             let Some(cid) = ch.as_node() else {
                 continue;
             };
@@ -3543,20 +3773,18 @@ fn collect_healthy_slices(
                 continue;
             }
             if n.has_error() {
-                walk(arena, src, cid, out);
+                stack.push(cid);
             } else {
                 let (start, end) = arena.node_trimmed_range(cid);
                 if end > start
                     && let Some(slice) = src.get(start..end)
                 {
-                    out.push((start, end, slice.to_owned()));
+                    maximal.push((start, end, slice.to_owned()));
                 }
             }
         }
     }
 
-    let mut maximal = Vec::new();
-    walk(arena, src, arena.root, &mut maximal);
     let mut accepted: Vec<(usize, usize, String)> = maximal
         .iter()
         .filter(|(_, _, slice)| accepts_grammar_str(rt, slice))
@@ -4917,17 +5145,17 @@ grammar SG: SLex <-> Root {
 
         let root = green.nodes.get(&green.root_id).expect("root node");
         let decls_id = *root.fields.get("decls").expect("MlMod::Mod.decls field");
-        assert_eq!(root.children, vec![decls_id]);
+        assert_eq!(root.child_slice(), &[decls_id]);
 
         let list_node = green.nodes.get(&decls_id).expect("decls list node");
-        assert_eq!(list_node.children.len(), 1);
+        assert_eq!(list_node.child_slice().len(), 1);
         let first_decl = green
             .nodes
-            .get(&list_node.children[0])
+            .get(&list_node.child_slice()[0])
             .expect("MlDecl::Val node");
         let n_id = *first_decl.fields.get("n").expect("MlDecl::Val.n field");
         let body_id = *first_decl.fields.get("body").expect("MlDecl::Val.body field");
-        assert_eq!(first_decl.children, vec![n_id, body_id]);
+        assert_eq!(first_decl.child_slice(), &[n_id, body_id]);
         let n_span = green.nodes.get(&n_id).expect("n node").span;
         assert_eq!(&src[n_span.start..n_span.end], "f");
 
@@ -4935,7 +5163,7 @@ grammar SG: SLex <-> Root {
         let x_id = *let_node.fields.get("x").expect("MlExpr::Let.x field");
         let val_id = *let_node.fields.get("val").expect("MlExpr::Let.val field");
         let let_body_id = *let_node.fields.get("body").expect("MlExpr::Let.body field");
-        assert_eq!(let_node.children, vec![x_id, val_id, let_body_id]);
+        assert_eq!(let_node.child_slice(), &[x_id, val_id, let_body_id]);
         let x_span = green.nodes.get(&x_id).expect("x node").span;
         assert_eq!(&src[x_span.start..x_span.end], "x");
 
@@ -5137,5 +5365,52 @@ grammar TG: TLex <-> Tie {
         let with_prior_err = "val a = @; val b = ";
         let after_err = expected_terminals_at(&ml, with_prior_err, with_prior_err.len());
         assert_eq!(labels(&after_err), vec!["Ident", "Num", "let"]);
+    }
+
+    #[test]
+    fn resilient_source_view_maps_repaired_coordinates_and_handles_deep_lists_iteratively() {
+        let arith = sample_arith_grammar();
+        // Deletion shifts tokens right of `@ ` left by 2 bytes in repaired source.
+        let orig = "1 + @ 2\n";
+        let view = extract_resilient_source_view(&arith, orig);
+        let rep = view
+            .repaired_source
+            .as_deref()
+            .expect("expected repaired_source for stray `@`");
+        let rep_two = rep.find('2').expect("repaired source contains `2`");
+        let orig_two = orig.find('2').expect("original source contains `2`");
+        assert_ne!(rep_two, orig_two, "CPCT+ deletion must shift byte offsets");
+        assert_eq!(
+            view.map_repaired_range_to_original(rep_two, rep_two + 1),
+            (orig_two, orig_two + 1),
+            "repaired range for `2` must map back to original `2`"
+        );
+        assert_eq!(
+            view.map_original_to_repaired(orig_two),
+            rep_two,
+            "original offset for `2` must map forward into repaired `2`"
+        );
+
+        // Deeply nested left-recursive list (2,000+ items with an error) must not overflow the
+        // stack in either `RepairEmitter::emit_children` or `collect_healthy_slices`.
+        let mut deep_broken = String::from("1");
+        for _ in 0..2_000 {
+            deep_broken.push_str(" + 1");
+        }
+        deep_broken.push_str(" + @ 2\n");
+        let deep_view = extract_resilient_source_view(&arith, &deep_broken);
+        assert!(!deep_view.parse_diagnostics.is_empty());
+        assert!(
+            deep_view.repaired_source.is_some() || !deep_view.healthy_slices.is_empty(),
+            "iterative repair/healthy-slice extraction must succeed on 2,000-element expression"
+        );
+        if let Some(deep_rep) = deep_view.repaired_source.as_deref() {
+            let deep_rep_two = deep_rep.rfind('2').expect("repaired contains trailing 2");
+            let deep_orig_two = deep_broken.rfind('2').expect("original contains trailing 2");
+            assert_eq!(
+                deep_view.map_repaired_range_to_original(deep_rep_two, deep_rep_two + 1),
+                (deep_orig_two, deep_orig_two + 1)
+            );
+        }
     }
 }

@@ -304,11 +304,11 @@ pub(super) fn eval_tuple(a: &Expr, b: &Expr, w: &World<'_>, env: &mut Env) -> Ev
     let n2 = w.last_node_id.get();
     if n1.is_some() || n2.is_some() {
         let span = w.merged_span([n1, n2].into_iter().flatten());
-        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode {
+        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
             span,
-            children: vec![n1.unwrap_or(0), n2.unwrap_or(0)],
-            fields: BTreeMap::new(),
-        });
+            vec![n1.unwrap_or(0), n2.unwrap_or(0)],
+            BTreeMap::new(),
+        ));
         w.last_node_id.set(Some(syn_id));
     } else {
         w.last_node_id.set(None);
@@ -349,13 +349,29 @@ pub(super) fn eval_quantifier(
         };
         return EvalFlow::Refused(code.to_owned());
     };
-    for el in &elems {
+    let elem_nids: Vec<Option<u64>> = env
+        .get_node_id(list_id.id)
+        .and_then(|nid| {
+            w.cst_nodes.borrow().get(&nid).map(|n| {
+                n.child_slice()
+                    .iter()
+                    .map(|&id| (id != 0).then_some(id))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    for (idx, el) in elems.iter().enumerate() {
+        let el_nid = elem_nids.get(idx).copied().flatten();
+        w.last_node_id.set(None);
         let res = env.scoped(|env| {
-            env.insert(var.id, el.clone());
+            env.insert_with_node(var.id, el.clone(), el_nid);
             eval_expr(pred, w, env)
         });
         match res {
-            EvalFlow::Ok(Val::Bool(b)) if b != is_forall => return EvalFlow::Ok(Val::Bool(b)),
+            EvalFlow::Ok(Val::Bool(b)) if b != is_forall => {
+                w.last_node_id.set(None);
+                return EvalFlow::Ok(Val::Bool(b));
+            }
             EvalFlow::Ok(Val::Bool(_)) => {}
             EvalFlow::Ok(_) => {
                 let code = if is_forall {
@@ -368,6 +384,7 @@ pub(super) fn eval_quantifier(
             other => return other,
         }
     }
+    w.last_node_id.set(None);
     EvalFlow::Ok(Val::Bool(is_forall))
 }
 
@@ -394,6 +411,7 @@ pub(super) fn eval_machine_init(
         Err(flow) => return flow,
     };
     let init_st = init_machine_state(m, &w.program.machines);
+    w.last_node_id.set(None);
     EvalFlow::Ok(Val::List(
         vec![Val::Step {
             machine: m.name.clone(),
@@ -456,6 +474,7 @@ pub(super) fn eval_machine_run_last(
         cur_st = step.state;
         last_event = step.event;
     }
+    w.last_node_id.set(None);
     EvalFlow::Ok(Val::Step {
         machine: m.name.clone(),
         tapes,
@@ -494,7 +513,9 @@ pub(super) fn eval_machine_run(
         state: Box::new(init_st.clone()),
         event: Box::new(Val::None),
     }]);
-    run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, &w2)
+    let res = run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, &w2);
+    w.last_node_id.set(None);
+    res
 }
 
 pub(super) fn eval_method_call(
@@ -534,7 +555,9 @@ pub(super) fn eval_method_call(
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
     if method == "resume" && arg_vals.is_empty() {
-        return run_machine_loop(m, tapes, *state, &[], env, trace, w);
+        let res = run_machine_loop(m, tapes, *state, &[], env, trace, w);
+        w.last_node_id.set(None);
+        return res;
     }
     match invoke_input_rule(m, method, arg_vals, &tapes, &state, w) {
         StepFlow::Stepped(step) => {
@@ -544,6 +567,7 @@ pub(super) fn eval_method_call(
                 state: Box::new(step.state),
                 event: Box::new(step.event),
             });
+            w.last_node_id.set(None);
             EvalFlow::Ok(Val::List(trace))
         }
         StepFlow::Stuck => EvalFlow::Refused("input-rule-not-enabled".to_owned()),
@@ -571,10 +595,15 @@ pub(super) fn eval_list_fold(
         return EvalFlow::Refused("fold-non-list".to_owned());
     };
     let elem_nids: Vec<Option<u64>> = list_nid
-        .and_then(|nid| w.cst_nodes.borrow().get(&nid).map(|n| n.children.clone()))
-        .map_or_else(Vec::new, |cs| {
-            cs.into_iter().map(|id| (id != 0).then_some(id)).collect()
-        });
+        .and_then(|nid| {
+            w.cst_nodes.borrow().get(&nid).map(|n| {
+                n.child_slice()
+                    .iter()
+                    .map(|&id| (id != 0).then_some(id))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
     w.last_node_id.set(None);
     let mut acc = match eval_expr(init, w, env) {
         EvalFlow::Ok(v) => v,
@@ -676,11 +705,11 @@ pub(super) fn eval_qual_call_expr(
         {
             let children: Vec<u64> = arg_nids.into_iter().map(|n| n.unwrap_or(0)).collect();
             let span = w.merged_span(children.iter().copied());
-            let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode {
+            let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
                 span,
                 children,
-                fields: BTreeMap::new(),
-            });
+                BTreeMap::new(),
+            ));
             w.last_node_id.set(Some(syn_id));
         } else {
             w.last_node_id.set(None);
@@ -727,11 +756,11 @@ pub(super) fn eval_ctor_struct(
         w.last_node_id.set(None);
     } else {
         let span = w.merged_span(field_nids.values().copied());
-        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode {
+        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
             span,
-            children: Vec::new(),
-            fields: field_nids,
-        });
+            Vec::new(),
+            field_nids,
+        ));
         w.last_node_id.set(Some(syn_id));
     }
     EvalFlow::Ok(Val::CtorStruct(
@@ -793,11 +822,11 @@ pub(super) fn eval_struct_lit(
         w.last_node_id.set(None);
     } else {
         let span = w.merged_span(field_nids.values().copied());
-        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode {
+        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
             span,
-            children: Vec::new(),
-            fields: field_nids,
-        });
+            Vec::new(),
+            field_nids,
+        ));
         w.last_node_id.set(Some(syn_id));
     }
     EvalFlow::Ok(Val::Struct(name.to_owned(), map))
@@ -824,11 +853,11 @@ pub(super) fn eval_list_lit(es: &[Expr], w: &World<'_>, env: &mut Env) -> EvalFl
     if has_origin {
         let children: Vec<u64> = nids.into_iter().map(|n| n.unwrap_or(0)).collect();
         let span = w.merged_span(children.iter().copied());
-        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode {
+        let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
             span,
             children,
-            fields: BTreeMap::new(),
-        });
+            BTreeMap::new(),
+        ));
         w.last_node_id.set(Some(syn_id));
     } else {
         w.last_node_id.set(None);
@@ -848,22 +877,27 @@ pub(super) fn eval_list_cons(head: &Expr, tail: &Expr, w: &World<'_>, env: &mut 
         EvalFlow::Ok(Val::List(tl)) => {
             let t_nid = w.last_node_id.get();
             let tl_len = tl.len();
-            let tl_children = t_nid
-                .and_then(|id| w.cst_nodes.borrow().get(&id).map(|n| n.children.clone()))
-                .filter(|cs| cs.iter().any(|&id| id != 0));
+            let tl_children: Option<(std::sync::Arc<[u64]>, usize)> = t_nid.and_then(|id| {
+                let nodes = w.cst_nodes.borrow();
+                let n = nodes.get(&id)?;
+                let sl = n.child_slice();
+                sl.iter()
+                    .any(|&cid| cid != 0)
+                    .then(|| (std::sync::Arc::clone(&n.children), n.children_offset))
+            });
             if h_nid.is_some() || tl_children.is_some() {
                 let mut children = Vec::with_capacity(1 + tl_len);
                 children.push(h_nid.unwrap_or(0));
-                if let Some(cs) = tl_children {
-                    children.extend(cs);
+                if let Some((arc, off)) = tl_children {
+                    children.extend_from_slice(arc.get(off..).unwrap_or_default());
                 }
                 children.resize(1 + tl_len, 0);
                 let span = w.merged_span(children.iter().copied());
-                let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode {
+                let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
                     span,
                     children,
-                    fields: BTreeMap::new(),
-                });
+                    BTreeMap::new(),
+                ));
                 w.last_node_id.set(Some(syn_id));
             } else {
                 w.last_node_id.set(None);
@@ -1207,6 +1241,15 @@ pub(super) fn eval_call_expr(
                 },
                 GrammarOp::ParseCst => match vals.as_slice() {
                     [Val::Str(src)] => {
+                        if g.scanner_machine().is_some()
+                            || g.is_data_dependent()
+                            || matches!(
+                                g.source_kind,
+                                crate::lang::core_ir::GrammarSourceKind::Bytes
+                            )
+                        {
+                            return EvalFlow::Refused("parse-cst-unsupported-grammar".to_owned());
+                        }
                         let Some(tree) = crate::lang::cst::cst_tree_from_green(g, src) else {
                             return EvalFlow::Ok(Val::None);
                         };
@@ -1224,29 +1267,32 @@ pub(super) fn eval_call_expr(
                         {
                             let mut cst_map = w.cst_nodes.borrow_mut();
                             for (local_id, node) in tree.nodes {
-                                let remapped_children =
-                                    node.children.into_iter().map(|c| offset + c).collect();
+                                let remapped_children: Vec<u64> = node
+                                    .child_slice()
+                                    .iter()
+                                    .map(|&c| if c == 0 { 0 } else { offset + c })
+                                    .collect();
                                 let remapped_fields = node
                                     .fields
                                     .into_iter()
-                                    .map(|(k, c)| (k, offset + c))
+                                    .map(|(k, c)| (k, if c == 0 { 0 } else { offset + c }))
                                     .collect();
                                 cst_map.insert(
                                     offset + local_id,
-                                    crate::lang::cst::CstSpanNode {
-                                        span: node.span,
-                                        children: remapped_children,
-                                        fields: remapped_fields,
-                                    },
+                                    crate::lang::cst::CstSpanNode::new(
+                                        node.span,
+                                        remapped_children,
+                                        remapped_fields,
+                                    ),
                                 );
                             }
                             cst_map.insert(
                                 some_id,
-                                crate::lang::cst::CstSpanNode {
-                                    span: tree.root_span,
-                                    children: vec![offset + tree.root_id],
-                                    fields: BTreeMap::new(),
-                                },
+                                crate::lang::cst::CstSpanNode::new(
+                                    tree.root_span,
+                                    vec![offset + tree.root_id],
+                                    BTreeMap::new(),
+                                ),
                             );
                         }
                         w.last_node_id.set(Some(some_id));
@@ -3086,5 +3132,64 @@ mod tests {
                 u64_pair(0, 2),
             ]
         );
+    }
+
+    #[test]
+    fn origin_list_tail_destructuring_is_linear_on_2000_elements() {
+        let mut input = String::new();
+        let mut expected_starts: u64 = 0;
+        let mut expected_ends: u64 = 0;
+        for i in 0..2_000u64 {
+            let item = format!("{i};");
+            let s = u64::try_from(input.len()).expect("len fits u64");
+            let e = s + u64::try_from(item.len()).expect("len fits u64");
+            expected_starts += s;
+            expected_ends += e;
+            input.push_str(&item);
+            input.push(' ');
+        }
+        let spec = format!(
+            "{LIST_GRAMMAR}
+             partial fn walk(xs: List<Item>, acc: (U64, U64)) -> (U64, U64) {{
+                 match xs {{
+                     [] => acc,
+                     [h, tail @ ..] => walk(tail, (acc.0 + span_of(h).start, acc.1 + span_of(h).end)),
+                 }}
+             }}
+             test big_list_tail {{
+                 match ListG_parse_cst(\"{input}\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => walk(xs, (0, 0)),
+                     }},
+                     Option::None => (0, 0),
+                 }}
+             }}"
+        );
+        assert_eq!(
+            outcomes(&spec),
+            vec![u64_pair(expected_starts, expected_ends)]
+        );
+    }
+
+    #[test]
+    fn origin_quantifiers_propagate_element_spans_and_clear_last_node_id() {
+        let spec = format!(
+            "{LIST_GRAMMAR}
+             test forall_exists_span_of {{
+                 match ListG_parse_cst(\"10; 200; 3000;\") {{
+                     Option::Some(cst) => match cst.ast {{
+                         Doc::Items(xs) => {{
+                             let all_pos = (forall it in xs. span_of(it).end > span_of(it).start);
+                             let has_mid = (exists it in xs. span_of(it).start == 4 && span_of(it).end == 8);
+                             let leaked = span_of(all_pos).end;
+                             let ok: U64 = if all_pos && has_mid {{ 1 }} else {{ 0 }};
+                             (ok, leaked)
+                         }},
+                     }},
+                     Option::None => (0, 99),
+                 }}
+             }}"
+        );
+        assert_eq!(outcomes(&spec), vec![u64_pair(1, 0)]);
     }
 }

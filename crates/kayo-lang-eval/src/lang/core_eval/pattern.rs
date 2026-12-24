@@ -76,21 +76,39 @@ fn field_node(w: Option<&World<'_>>, node_id: Option<u64>, field: &str) -> Optio
 
 fn slice_tail_node(w: Option<&World<'_>>, node_id: Option<u64>) -> Option<u64> {
     let (w, nid) = (w?, node_id?);
-    let rem_children = {
+    let (children_arc, next_offset, rem_len, first_nz, last_nz) = {
         let nodes = w.cst_nodes.borrow();
         let node = nodes.get(&nid)?;
-        if node.children.len() <= 1 {
+        let slice = node.child_slice();
+        if slice.len() <= 1 {
             return None;
         }
-        node.children[1..].to_vec()
+        let rem = &slice[1..];
+        let first_nz = rem.iter().copied().find(|&id| id != 0)?;
+        let last_nz = rem
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| id != 0)
+            .unwrap_or(first_nz);
+        (
+            std::sync::Arc::clone(&node.children),
+            node.children_offset + 1,
+            rem.len(),
+            first_nz,
+            last_nz,
+        )
     };
-    if rem_children.iter().all(|&id| id == 0) {
-        return None;
-    }
-    let span = w.merged_span(rem_children.iter().copied());
+    let span = if rem_len <= 8 {
+        let rem = children_arc.get(next_offset..).unwrap_or_default();
+        w.merged_span(rem.iter().copied())
+    } else {
+        w.merged_span([first_nz, last_nz])
+    };
     Some(w.alloc_cst_node(crate::lang::cst::CstSpanNode {
         span,
-        children: rem_children,
+        children: children_arc,
+        children_offset: next_offset,
         fields: BTreeMap::new(),
     }))
 }
@@ -343,9 +361,22 @@ pub(super) fn eval_query_clauses(
                     EvalFlow::Ok(_) => return QueryClauseFlow::Failed,
                     other => return QueryClauseFlow::Abort(other),
                 };
-                for el in &elems {
+                let elem_nids: Vec<Option<u64>> = env
+                    .get_node_id(list_id.id)
+                    .and_then(|nid| {
+                        w.cst_nodes.borrow().get(&nid).map(|n| {
+                            n.child_slice()
+                                .iter()
+                                .map(|&id| (id != 0).then_some(id))
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_default();
+                for (idx, el) in elems.iter().enumerate() {
+                    let el_nid = elem_nids.get(idx).copied().flatten();
+                    w.last_node_id.set(None);
                     let res = env.scoped(|env| {
-                        env.insert(var.id, el.clone());
+                        env.insert_with_node(var.id, el.clone(), el_nid);
                         eval_expr(pred, w, env)
                     });
                     match res {
@@ -355,14 +386,18 @@ pub(super) fn eval_query_clauses(
                     }
                 }
             }
-            QueryClause::Let(p, e) => match eval_expr(e, w, env) {
-                EvalFlow::Ok(v) => {
-                    if !match_into(p, &v, env, Scope::All, None, None) {
-                        return QueryClauseFlow::Failed;
+            QueryClause::Let(p, e) => {
+                w.last_node_id.set(None);
+                match eval_expr(e, w, env) {
+                    EvalFlow::Ok(v) => {
+                        let nid = w.last_node_id.get();
+                        if !match_into(p, &v, env, Scope::All, nid, Some(w)) {
+                            return QueryClauseFlow::Failed;
+                        }
                     }
+                    other => return QueryClauseFlow::Abort(other),
                 }
-                other => return QueryClauseFlow::Abort(other),
-            },
+            }
         }
     }
     QueryClauseFlow::Matched
@@ -510,39 +545,39 @@ mod tests {
         let core = crate::lang::elaborate_spec("test t { 1 }").expect("valid spec");
         let w = function_world(&core, &BTreeMap::new());
 
-        let left_id = w.alloc_cst_node(CstSpanNode {
-            span: NodeSpan {
+        let left_id = w.alloc_cst_node(CstSpanNode::new(
+            NodeSpan {
                 start: 1,
                 end: 4,
                 line: 1,
                 col: 2,
             },
-            children: Vec::new(),
-            fields: BTreeMap::new(),
-        });
-        let right_id = w.alloc_cst_node(CstSpanNode {
-            span: NodeSpan {
+            Vec::new(),
+            BTreeMap::new(),
+        ));
+        let right_id = w.alloc_cst_node(CstSpanNode::new(
+            NodeSpan {
                 start: 7,
                 end: 11,
                 line: 1,
                 col: 8,
             },
-            children: Vec::new(),
-            fields: BTreeMap::new(),
-        });
+            Vec::new(),
+            BTreeMap::new(),
+        ));
         let mut fields = BTreeMap::new();
         fields.insert("left".to_owned(), left_id);
         fields.insert("right".to_owned(), right_id);
-        let parent_id = w.alloc_cst_node(CstSpanNode {
-            span: NodeSpan {
+        let parent_id = w.alloc_cst_node(CstSpanNode::new(
+            NodeSpan {
                 start: 1,
                 end: 11,
                 line: 1,
                 col: 2,
             },
-            children: vec![left_id, right_id],
+            vec![left_id, right_id],
             fields,
-        });
+        ));
 
         let mut val_map = BTreeMap::new();
         val_map.insert("left".to_owned(), Val::Z(10.into()));

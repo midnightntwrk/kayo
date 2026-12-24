@@ -95,6 +95,17 @@ impl DocLineTable {
         default_ide_range()
     }
 
+    /// Returns `true` when this table holds the exact same `(uri, text)` entries as `docs`.
+    #[must_use]
+    pub fn matches_docs(&self, docs: &BTreeMap<String, String>) -> bool {
+        self.entries.len() == docs.len()
+            && self
+                .entries
+                .iter()
+                .zip(docs)
+                .all(|((u1, (t1, _)), (u2, t2))| u1 == u2 && t1 == t2)
+    }
+
     /// Converts a 1-based `(line, col)` position in `uri` to a byte offset.
     #[must_use]
     pub fn byte_offset(&self, uri: &str, line: u32, col: u32) -> Option<usize> {
@@ -890,6 +901,25 @@ fn scan_expr_for_span_of(
     found
 }
 
+#[derive(Debug)]
+struct FilesListCache {
+    table: Arc<DocLineTable>,
+    hook_results: BTreeMap<String, JsonValue>,
+}
+
+fn validate_array_or_null<'a>(
+    value: &'a JsonValue,
+    hook_role: &str,
+) -> Result<Option<&'a [JsonValue]>, IdeProviderError> {
+    match unwrap_opt_value(value) {
+        None => Ok(None),
+        Some(JsonValue::Array(items)) => Ok(Some(items.as_slice())),
+        Some(other) => Err(IdeProviderError::SpecError(format!(
+            "IDE `{hook_role}` hook returned malformed non-array value: {other}"
+        ))),
+    }
+}
+
 /// `CoreEval`-backed implementation of [`IdeSemanticProvider`] supporting grammar-backed
 /// CST (`span_of`-aware) hooks, multi-document `List<(Str, Str)>` hooks, and ad-hoc World-2
 /// query/function evaluation with cooperative [`CancelToken`] preemption.
@@ -905,6 +935,7 @@ pub struct CoreEvalIdeProvider {
     refs_hook: Option<ResolvedHook>,
     hover_hook: Option<ResolvedHook>,
     limits: NormativeLimits,
+    files_cache: Arc<std::sync::Mutex<Option<FilesListCache>>>,
 }
 
 impl CoreEvalIdeProvider {
@@ -934,14 +965,60 @@ impl CoreEvalIdeProvider {
             refs_hook,
             hover_hook,
             limits: NormativeLimits::DEFAULT,
+            files_cache: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
     /// Overrides the [`NormativeLimits`] applied during `core_eval` invocations.
     #[must_use]
-    pub const fn with_limits(mut self, limits: NormativeLimits) -> Self {
+    pub fn with_limits(mut self, limits: NormativeLimits) -> Self {
         self.limits = limits;
+        self.files_cache = Arc::new(std::sync::Mutex::new(None));
         self
+    }
+
+    fn cached_doc_table(&self, docs: &BTreeMap<String, String>) -> Arc<DocLineTable> {
+        if let Ok(mut guard) = self.files_cache.lock() {
+            if let Some(entry) = guard.as_ref()
+                && entry.table.matches_docs(docs)
+            {
+                return Arc::clone(&entry.table);
+            }
+            let table = Arc::new(DocLineTable::from_docs(docs));
+            *guard = Some(FilesListCache {
+                table: Arc::clone(&table),
+                hook_results: BTreeMap::new(),
+            });
+            return table;
+        }
+        Arc::new(DocLineTable::from_docs(docs))
+    }
+
+    fn eval_files_list_hook_cached(
+        &self,
+        hook: &ResolvedHook,
+        docs: &BTreeMap<String, String>,
+        cancel: &CancelToken,
+        expected_gen: u64,
+    ) -> Result<JsonValue, IdeProviderError> {
+        if let Ok(guard) = self.files_cache.lock()
+            && let Some(entry) = guard.as_ref()
+            && entry.table.matches_docs(docs)
+            && let Some(cached) = entry.hook_results.get(&hook.canonical_name)
+        {
+            return Ok(cached.clone());
+        }
+        let val = self.eval_hook_direct(hook, vec![docs_to_val(docs)], cancel, expected_gen)?;
+        let json = val_to_json(&val);
+        if let Ok(mut guard) = self.files_cache.lock()
+            && let Some(entry) = guard.as_mut()
+            && entry.table.matches_docs(docs)
+        {
+            entry
+                .hook_results
+                .insert(hook.canonical_name.clone(), json.clone());
+        }
+        Ok(json)
     }
 
     /// Returns the underlying sealed [`CoreProgram`].
@@ -1123,16 +1200,16 @@ impl CoreEvalIdeProvider {
         focus_uri: Option<&str>,
         cancel: &CancelToken,
         expected_gen: u64,
-    ) -> Result<Vec<(Option<String>, Val)>, IdeProviderError> {
+    ) -> Result<Vec<(Option<String>, JsonValue)>, IdeProviderError> {
         match mode {
             AnalyzeInputMode::FilesList => {
-                let val = self.eval_hook_direct(hook, vec![docs_to_val(docs)], cancel, expected_gen)?;
-                Ok(vec![(focus_uri.map(str::to_owned), val)])
+                let json = self.eval_files_list_hook_cached(hook, docs, cancel, expected_gen)?;
+                Ok(vec![(focus_uri.map(str::to_owned), json)])
             }
             AnalyzeInputMode::DocText => {
                 let mut out = Vec::new();
                 for (uri, text) in target_docs(docs, focus_uri) {
-                    if cancel.is_cancelled() {
+                    if cancel.is_stale(expected_gen) || cancel.is_cancelled() {
                         return Err(IdeProviderError::Cancelled);
                     }
                     let val = self.eval_hook_direct(
@@ -1141,14 +1218,14 @@ impl CoreEvalIdeProvider {
                         cancel,
                         expected_gen,
                     )?;
-                    out.push((Some(uri.to_owned()), val));
+                    out.push((Some(uri.to_owned()), val_to_json(&val)));
                 }
                 Ok(out)
             }
             AnalyzeInputMode::UriAndText => {
                 let mut out = Vec::new();
                 for (uri, text) in target_docs(docs, focus_uri) {
-                    if cancel.is_cancelled() {
+                    if cancel.is_stale(expected_gen) || cancel.is_cancelled() {
                         return Err(IdeProviderError::Cancelled);
                     }
                     let val = self.eval_hook_direct(
@@ -1157,7 +1234,7 @@ impl CoreEvalIdeProvider {
                         cancel,
                         expected_gen,
                     )?;
-                    out.push((Some(uri.to_owned()), val));
+                    out.push((Some(uri.to_owned()), val_to_json(&val)));
                 }
                 Ok(out)
             }
@@ -1480,11 +1557,11 @@ impl IdeSemanticProvider for CoreEvalIdeProvider {
         focus_uri: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<IdeSemanticOutput, IdeProviderError> {
-        if cancel.is_cancelled() {
+        let expected_gen = cancel.snapshot_gen();
+        if expected_gen != 0 || cancel.is_cancelled() {
             return Err(IdeProviderError::Cancelled);
         }
-        let expected_gen = cancel.snapshot_gen();
-        let table = DocLineTable::from_docs(docs);
+        let table = self.cached_doc_table(docs);
         let mut output = IdeSemanticOutput::default();
 
         let diag_mode = self
@@ -1508,7 +1585,7 @@ impl IdeSemanticProvider for CoreEvalIdeProvider {
             && let Some(grammar) = self.active_grammar()
         {
             for (uri, text) in target_docs(docs, focus_uri) {
-                if cancel.is_cancelled() {
+                if cancel.is_stale(expected_gen) || cancel.is_cancelled() {
                     return Err(IdeProviderError::Cancelled);
                 }
                 let slots = AstAnalyzeSlots {
@@ -1521,51 +1598,58 @@ impl IdeSemanticProvider for CoreEvalIdeProvider {
                 {
                     let doc_focus = Some(uri);
                     if let Some(v) = batch.diag {
+                        let json = val_to_json(&v);
+                        let _ = validate_array_or_null(&json, "diag")?;
                         output
                             .diagnostics
-                            .extend(table.project_diagnostics(&val_to_json(&v), doc_focus));
+                            .extend(table.project_diagnostics(&json, doc_focus));
                     }
                     if let Some(v) = batch.symbols {
+                        let json = val_to_json(&v);
+                        let _ = validate_array_or_null(&json, "symbols")?;
                         output
                             .symbols
-                            .extend(table.project_symbols(&val_to_json(&v), doc_focus));
+                            .extend(table.project_symbols(&json, doc_focus));
                     }
                     if let Some(v) = batch.refs {
-                        output
-                            .refs
-                            .extend(table.project_refs(&val_to_json(&v), doc_focus));
+                        let json = val_to_json(&v);
+                        let _ = validate_array_or_null(&json, "refs")?;
+                        output.refs.extend(table.project_refs(&json, doc_focus));
                     }
                 }
             }
         }
 
         if let Some((hook, mode)) = diag_mode.filter(|(_, m)| !m.is_grammar()) {
-            for (proj_focus, val) in
+            for (proj_focus, json) in
                 self.run_direct_hook_for_docs(hook, mode, docs, focus_uri, cancel, expected_gen)?
             {
-                output.diagnostics.extend(
-                    table.project_diagnostics(&val_to_json(&val), proj_focus.as_deref()),
-                );
+                let _ = validate_array_or_null(&json, "diag")?;
+                output
+                    .diagnostics
+                    .extend(table.project_diagnostics(&json, proj_focus.as_deref()));
             }
         }
 
         if let Some((hook, mode)) = sym_mode.filter(|(_, m)| !m.is_grammar()) {
-            for (proj_focus, val) in
+            for (proj_focus, json) in
                 self.run_direct_hook_for_docs(hook, mode, docs, focus_uri, cancel, expected_gen)?
             {
+                let _ = validate_array_or_null(&json, "symbols")?;
                 output
                     .symbols
-                    .extend(table.project_symbols(&val_to_json(&val), proj_focus.as_deref()));
+                    .extend(table.project_symbols(&json, proj_focus.as_deref()));
             }
         }
 
         if let Some((hook, mode)) = ref_mode.filter(|(_, m)| !m.is_grammar()) {
-            for (proj_focus, val) in
+            for (proj_focus, json) in
                 self.run_direct_hook_for_docs(hook, mode, docs, focus_uri, cancel, expected_gen)?
             {
+                let _ = validate_array_or_null(&json, "refs")?;
                 output
                     .refs
-                    .extend(table.project_refs(&val_to_json(&val), proj_focus.as_deref()));
+                    .extend(table.project_refs(&json, proj_focus.as_deref()));
             }
         }
 
@@ -1580,7 +1664,8 @@ impl IdeSemanticProvider for CoreEvalIdeProvider {
         col: u32,
         cancel: &CancelToken,
     ) -> Result<Option<IdeHover>, IdeProviderError> {
-        if cancel.is_cancelled() {
+        let expected_gen = cancel.snapshot_gen();
+        if expected_gen != 0 || cancel.is_cancelled() {
             return Err(IdeProviderError::Cancelled);
         }
         let Some(hook) = &self.hover_hook else {
@@ -1589,9 +1674,10 @@ impl IdeSemanticProvider for CoreEvalIdeProvider {
         let Some(text) = docs.get(uri) else {
             return Ok(None);
         };
-        let expected_gen = cancel.snapshot_gen();
-        let table = DocLineTable::from_docs(docs);
-        let byte_offset = table.byte_offset(uri, line, col).unwrap_or(0);
+        let table = self.cached_doc_table(docs);
+        let Some(byte_offset) = table.byte_offset(uri, line, col) else {
+            return Ok(None);
+        };
         let req = HoverRequest {
             docs,
             uri,
@@ -1610,10 +1696,10 @@ impl IdeSemanticProvider for CoreEvalIdeProvider {
         args: &[JsonValue],
         cancel: &CancelToken,
     ) -> Result<JsonValue, IdeProviderError> {
-        if cancel.is_cancelled() {
+        let expected_gen = cancel.snapshot_gen();
+        if expected_gen != 0 || cancel.is_cancelled() {
             return Err(IdeProviderError::Cancelled);
         }
-        let expected_gen = cancel.snapshot_gen();
         let trimmed = query_name.trim();
 
         // Support inline call notation `fn_name(json_arg1, json_arg2)` when `args` is empty.
@@ -2142,6 +2228,15 @@ pub fn json_to_val_for_type(
             Err(bad("tuple array with matching arity"))
         }
         TypeExpr::Named(name, _) => {
+            if let Some(sd) = core.structs.iter().find(|s| s.name == *name) {
+                let obj = value.as_object().ok_or_else(|| bad("struct JSON object"))?;
+                let mut fields = BTreeMap::new();
+                for f in &sd.fields {
+                    let fv = obj.get(&f.name).unwrap_or(&JsonValue::Null);
+                    fields.insert(f.name.clone(), json_to_val_for_type(core, &f.ty, fv)?);
+                }
+                return Ok(Val::Struct(sd.name.clone(), fields));
+            }
             if name == "Span" {
                 let obj = value.as_object().ok_or_else(|| bad("Span object"))?;
                 let mut fields = BTreeMap::new();
@@ -2153,15 +2248,6 @@ pub fn json_to_val_for_type(
                     fields.insert(field.to_owned(), Val::Int(IntWidth::U64, i128::from(n)));
                 }
                 return Ok(Val::Struct("Span".to_owned(), fields));
-            }
-            if let Some(sd) = core.structs.iter().find(|s| s.name == *name) {
-                let obj = value.as_object().ok_or_else(|| bad("struct JSON object"))?;
-                let mut fields = BTreeMap::new();
-                for f in &sd.fields {
-                    let fv = obj.get(&f.name).unwrap_or(&JsonValue::Null);
-                    fields.insert(f.name.clone(), json_to_val_for_type(core, &f.ty, fv)?);
-                }
-                return Ok(Val::Struct(sd.name.clone(), fields));
             }
             if let Some(ed) = core.enums.iter().find(|e| e.name == *name) {
                 return json_to_enum_val(core, ed, value);
@@ -2979,5 +3065,93 @@ pub fn add(a: Int, b: Int) -> Int {
             provider.eval_query("nonexistent", &[], &cancel),
             Err(IdeProviderError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn hover_oob_returns_none_malformed_hook_returns_spec_error_and_user_span_wins() {
+        let src = r#"
+pub struct Span {
+    tag: Str,
+}
+
+pub fn echo_span(s: Span) -> Str {
+    s.tag
+}
+
+pub fn bad_diag(files: List<(Str, Str)>) -> Int {
+    let _ = files;
+    42
+}
+
+pub struct TinyHover {
+    markdown: Str,
+    span: Span,
+}
+
+pub fn tiny_hover(files: List<(Str, Str)>, uri: Str, offset: Int) -> Option<TinyHover> {
+    let _ = files;
+    let _ = uri;
+    Option::Some(new TinyHover {
+        markdown: "off=" ++ Int::to_str(offset),
+        span: new Span { tag: "t" },
+    })
+}
+"#;
+        let core = Arc::new(elaborate_spec(src).expect("elaborate provider edge-case spec"));
+        let cancel = CancelToken::new();
+
+        // 1. User-defined `struct Span` takes precedence over built-in `Span` in `json_to_val_for_type`.
+        let user_span_val = json_to_val_for_type(
+            &core,
+            &TypeExpr::Named("Span".to_owned(), Vec::new()),
+            &json!({ "tag": "custom-span" }),
+        )
+        .expect("decode user Span struct");
+        assert_eq!(
+            val_to_json(&user_span_val),
+            json!({ "tag": "custom-span" })
+        );
+
+        let ide = IdeManifestSpec {
+            diag: Some("bad_diag".to_owned()),
+            hover: Some("tiny_hover".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+        let provider = CoreEvalIdeProvider::new(core, Some(ide), "edge-spec".to_owned());
+        let docs = BTreeMap::from([("file:///a.txt".to_owned(), "abc\n".to_owned())]);
+
+        // 2. Malformed non-array/non-null diagnostics hook returns `IdeProviderError::SpecError`.
+        assert!(
+            matches!(
+                provider.analyze(&docs, Some("file:///a.txt"), &cancel),
+                Err(IdeProviderError::SpecError(_))
+            ),
+            "non-array diag hook must fail with SpecError"
+        );
+
+        // 3. Out-of-bounds hover positions return `Ok(None)` instead of clamping to offset 0.
+        assert_eq!(
+            provider
+                .hover(&docs, "file:///a.txt", 99, 1, &cancel)
+                .expect("oob line hover"),
+            None
+        );
+        assert_eq!(
+            provider
+                .hover(&docs, "file:///a.txt", 0, 1, &cancel)
+                .expect("zero line hover"),
+            None
+        );
+        assert_eq!(
+            provider
+                .hover(&docs, "file:///a.txt", 1, 0, &cancel)
+                .expect("zero col hover"),
+            None
+        );
+        let valid_hov = provider
+            .hover(&docs, "file:///a.txt", 1, 2, &cancel)
+            .expect("valid hover")
+            .expect("Some hover");
+        assert_eq!(valid_hov.markdown, "off=1");
     }
 }
