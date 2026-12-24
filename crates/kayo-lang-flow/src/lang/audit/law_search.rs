@@ -6,7 +6,7 @@
 //! A search that finds nothing leaves the law open: it is not a proof.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -128,6 +128,7 @@ fn law_program(core: &CoreProgram, law: &LawDecl) -> Result<CoreProgram, LangErr
             params,
             ret_ty: TypeExpr::Bool,
             body,
+            type_refs: BTreeSet::new(),
         });
         // The added query has no source module.
         d.decl_modules = crate::lang::ast::DeclModules::default();

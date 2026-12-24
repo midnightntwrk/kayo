@@ -38,6 +38,9 @@ pub struct StructDecl {
     pub generic_params: Vec<CoreGenericParam>,
     /// Struct fields.
     pub fields: Vec<FieldDecl>,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 impl StructDecl {
@@ -85,6 +88,9 @@ pub struct EnumDecl {
     pub generic_params: Vec<CoreGenericParam>,
     /// Variants.
     pub variants: Vec<VariantDecl>,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 impl EnumDecl {
@@ -332,6 +338,9 @@ pub struct CoreFn {
     pub ret_ty: TypeExpr,
     /// Body expression.
     pub body: Expr,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 impl CoreFn {
@@ -489,6 +498,9 @@ pub struct CoreIface {
     pub rules: Vec<CoreAbiRuleSig>,
     /// Algebraic laws.
     pub laws: Vec<LawDecl>,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 /// `rule name(params) [-> Ret];` signature inside an `abi`.
@@ -526,6 +538,9 @@ pub struct CoreLaw {
     pub body: LawBody,
     /// `using G@"ver" [except { L }]` activations.
     pub using_groups: Vec<CoreUsingLawGroup>,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 /// `using G@"ver" [except { L, ... }]` activation of a law group.
@@ -606,6 +621,9 @@ pub struct CoreRefinement {
     pub allow_undef: Vec<String>,
     /// `using G@"ver" [except { L }]` activations.
     pub using_groups: Vec<CoreUsingLawGroup>,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 /// Uniform `forall` + `==>` law body.
@@ -861,6 +879,9 @@ pub struct CoreQuery {
     pub ret_ty: TypeExpr,
     /// Body expression.
     pub body: Expr,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 /// Mock hook binding `Hook::op(arg1, ...) => res` inside `with { ... }`.

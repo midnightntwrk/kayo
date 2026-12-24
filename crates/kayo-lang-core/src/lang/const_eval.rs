@@ -2,9 +2,10 @@
 //! Hook-free, pure World-1 constant evaluator used by [`crate::lang::core_ir::CoreProgram::seal`]
 //! inside `kayo-lang-core` without depending on `kayo-lang-eval`, `kayo-hooks`, or `wasmtime`.
 
+use crate::lang::ast::{Expr as SurfaceExpr, Program, TopItem};
 use crate::lang::core_ir::{
-    BitField, CalleeTarget, CoreGenericArg, CoreGenericParam, CoreProgram, Expr, FieldPat, FnDecl,
-    IntWidth, Pat, QualTarget, TypeExpr, UnOp,
+    BinOp, BitField, CalleeTarget, CoreGenericArg, CoreGenericParam, CoreProgram, CoreProgramData,
+    DeclKey, Expr, FieldPat, FnDecl, IntWidth, Pat, QualTarget, TypeExpr, UnOp,
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::stdlib_pure::{
@@ -15,7 +16,7 @@ use crate::lang::u256::KayoU256;
 use crate::lang::val::{Env, EvalFlow, Val};
 use kayo_budget::{Budget, HostBudgetLimits};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CONST_CALL_DEPTH: u32 = 256;
 
@@ -608,6 +609,270 @@ fn match_fields_pure(fps: &[FieldPat], map: &BTreeMap<String, Val>, env: &Env) -
         }
     }
     Some(cur)
+}
+
+/// Shape of one node of a linear `Int` initializer, shared by the surface AST and Core-IR so that
+/// both stages compute the same value.
+pub(crate) enum LinearNode<'e, E> {
+    /// Integer literal; `None` when it does not fit `i128`.
+    Lit(Option<i128>),
+    /// `-e`
+    Neg(&'e E),
+    /// `lhs op rhs` for `+`, `-` and `*`.
+    Binary(BinOp, &'e E, &'e E),
+    /// Reference to a name.
+    Name(&'e str),
+    /// Any other expression.
+    Other,
+}
+
+/// Expression whose linear fragment the const pass evaluates.
+pub(crate) trait LinearExpr: Sized {
+    /// Classifies the root node.
+    fn linear_node(&self) -> LinearNode<'_, Self>;
+}
+
+impl LinearExpr for crate::lang::ast::Expr {
+    fn linear_node(&self) -> LinearNode<'_, Self> {
+        match self {
+            Self::Int(n, _) => LinearNode::Lit(Some(*n)),
+            Self::BigInt(n, _) => LinearNode::Lit(n.parse().ok()),
+            Self::Var(n, _) => LinearNode::Name(n),
+            Self::Unary { op: UnOp::Neg, expr, .. } => LinearNode::Neg(expr),
+            Self::Binary { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), lhs, rhs, .. } => {
+                LinearNode::Binary(*op, lhs, rhs)
+            }
+            _ => LinearNode::Other,
+        }
+    }
+}
+
+impl LinearExpr for Expr {
+    fn linear_node(&self) -> LinearNode<'_, Self> {
+        match self {
+            Self::Int(n, _) => LinearNode::Lit(Some(*n)),
+            Self::BigInt(n, _) => LinearNode::Lit(n.parse().ok()),
+            Self::Const(n, _) => LinearNode::Name(n),
+            Self::Unary { op: UnOp::Neg, expr, .. } => LinearNode::Neg(expr),
+            Self::Binary { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), lhs, rhs, .. } => {
+                LinearNode::Binary(*op, lhs, rhs)
+            }
+            _ => LinearNode::Other,
+        }
+    }
+}
+
+/// Result of evaluating a `const` as a linear `Int` expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinearValue {
+    /// Mathematical value.
+    Value(i128),
+    /// The value or an intermediate result does not fit `i128`.
+    Overflow,
+    /// The declaration is not a linear `Int` constant.
+    NonLinear,
+}
+
+/// Memoized linear values of a set of `const` declarations, in any declaration order.
+struct LinearConsts<'e, E> {
+    /// Initializer of every constant; `None` when its declared type is not `Int`.
+    inits: BTreeMap<&'e str, Option<&'e E>>,
+    /// `None` marks a constant under evaluation.
+    memo: BTreeMap<&'e str, Option<LinearValue>>,
+}
+
+impl<'e, E: LinearExpr> LinearConsts<'e, E> {
+    fn new(consts: impl IntoIterator<Item = (&'e str, &'e TypeExpr, &'e E)>) -> Self {
+        Self {
+            inits: consts
+                .into_iter()
+                .map(|(name, ty, value)| (name, (*ty == TypeExpr::Int).then_some(value)))
+                .collect(),
+            memo: BTreeMap::new(),
+        }
+    }
+
+    fn get(&mut self, name: &'e str) -> LinearValue {
+        if let Some(known) = self.memo.get(name) {
+            return known.unwrap_or(LinearValue::NonLinear);
+        }
+        let Some(Some(init)) = self.inits.get(name).copied() else {
+            return LinearValue::NonLinear;
+        };
+        self.memo.insert(name, None);
+        let value = self.eval(init);
+        self.memo.insert(name, Some(value));
+        value
+    }
+
+    fn eval(&mut self, expr: &'e E) -> LinearValue {
+        use LinearValue::{NonLinear, Overflow, Value};
+        kayo_par::with_stack(|| match expr.linear_node() {
+            LinearNode::Lit(n) => n.map_or(Overflow, Value),
+            LinearNode::Name(name) => self.get(name),
+            LinearNode::Neg(inner) => match self.eval(inner) {
+                Value(n) => n.checked_neg().map_or(Overflow, Value),
+                other => other,
+            },
+            LinearNode::Binary(op, lhs, rhs) => match (self.eval(lhs), self.eval(rhs)) {
+                (NonLinear, _) | (_, NonLinear) => NonLinear,
+                (Value(x), Value(y)) => match op {
+                    BinOp::Add => x.checked_add(y),
+                    BinOp::Sub => x.checked_sub(y),
+                    BinOp::Mul => x.checked_mul(y),
+                    _ => return NonLinear,
+                }
+                .map_or(Overflow, Value),
+                _ => Overflow,
+            },
+            LinearNode::Other => NonLinear,
+        })
+    }
+}
+
+/// Top-level constants as the pre-typecheck pass sees them.
+#[derive(Debug, Default)]
+pub(crate) struct ConstTable {
+    /// Value of every linear `Int` constant.
+    pub(crate) values: BTreeMap<String, i128>,
+    /// Linear `Int` constants outside `0..=i64::MAX`, including those without an `i128` value.
+    pub(crate) out_of_range: BTreeSet<String>,
+    /// Constants of another type or with another initializer.
+    pub(crate) non_linear: BTreeSet<String>,
+    /// Constants named by the type indices of each declaration.
+    pub(crate) type_refs: BTreeMap<DeclKey, BTreeSet<String>>,
+}
+
+impl ConstTable {
+    /// Evaluates the constants of a desugared program.
+    ///
+    /// # Errors
+    /// Returns `cyclic-const` when the initializers refer to each other in a cycle. A cycle through
+    /// a function body or a binding expression is refused after type checking.
+    pub(crate) fn new(program: &Program) -> Result<Self, LangError> {
+        let decls: Vec<(&str, &TypeExpr, &SurfaceExpr, Span)> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TopItem::Const { name, ty, value, span } => {
+                    Some((name.as_str(), ty, value, *span))
+                }
+                _ => None,
+            })
+            .collect();
+        refuse_const_cycles(&decls)?;
+        let mut linear = LinearConsts::new(decls.iter().map(|&(n, t, v, _)| (n, t, v)));
+        let mut table = Self::default();
+        for (name, ..) in decls {
+            match linear.get(name) {
+                LinearValue::Value(v) => {
+                    table.values.insert(name.to_owned(), v);
+                    if const_nat(v).is_none() {
+                        table.out_of_range.insert(name.to_owned());
+                    }
+                }
+                LinearValue::Overflow => {
+                    table.out_of_range.insert(name.to_owned());
+                }
+                LinearValue::NonLinear => {
+                    table.non_linear.insert(name.to_owned());
+                }
+            }
+        }
+        Ok(table)
+    }
+}
+
+/// `value` as a const `Nat`, which ranges over `0..=i64::MAX`.
+fn const_nat(value: i128) -> Option<u64> {
+    i64::try_from(value).ok().and_then(|v| u64::try_from(v).ok())
+}
+
+/// Names that evaluating `e` reads, without entering an expression that can bind a name.
+fn direct_reads(e: &SurfaceExpr, out: &mut Vec<String>) {
+    use SurfaceExpr as X;
+    match e {
+        X::Var(n, _) => out.push(n.clone()),
+        X::Unary { .. }
+        | X::Binary { .. }
+        | X::Call { .. }
+        | X::QualCall { .. }
+        | X::Tuple(..)
+        | X::List(..)
+        | X::Some(..)
+        | X::Ok(..)
+        | X::Err(..)
+        | X::Field { .. } => {
+            crate::lang::ast::for_each_expr_child(e, &mut |c| direct_reads(c, out));
+        }
+        _ => {}
+    }
+}
+
+fn refuse_const_cycles(
+    decls: &[(&str, &TypeExpr, &SurfaceExpr, Span)],
+) -> Result<(), LangError> {
+    let index: BTreeMap<&str, usize> =
+        decls.iter().enumerate().map(|(i, d)| (d.0, i)).collect();
+    let reads: Vec<Vec<usize>> = decls
+        .iter()
+        .map(|(_, _, value, _)| {
+            let mut names = Vec::new();
+            direct_reads(value, &mut names);
+            names.iter().filter_map(|n| index.get(n.as_str()).copied()).collect()
+        })
+        .collect();
+    // `Some(true)` marks a finished constant, `Some(false)` one on the current path.
+    let mut state: Vec<Option<bool>> = vec![None; decls.len()];
+    for root in 0..decls.len() {
+        if state[root].is_some() {
+            continue;
+        }
+        state[root] = Some(false);
+        let mut path = vec![(root, 0)];
+        while let Some((at, next)) = path.last_mut() {
+            let Some(&dep) = reads[*at].get(*next) else {
+                state[*at] = Some(true);
+                path.pop();
+                continue;
+            };
+            *next += 1;
+            match state[dep] {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(LangError::refusal(
+                        "cyclic-const",
+                        decls[dep].3,
+                        format!("cyclic constant definition involving `{}`", decls[dep].0),
+                    ));
+                }
+                None => {
+                    state[dep] = Some(false);
+                    path.push((dep, 0));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recomputes [`CoreConst::nat_value`](crate::lang::core_ir::CoreConst::nat_value) of every constant
+/// from its initializer.
+pub(crate) fn refresh_nat_values(data: &mut CoreProgramData) {
+    let values: Vec<Option<u64>> = {
+        let mut linear =
+            LinearConsts::new(data.consts.iter().map(|c| (c.name.as_str(), &c.ty, &c.value)));
+        data.consts
+            .iter()
+            .map(|c| match linear.get(&c.name) {
+                LinearValue::Value(v) => const_nat(v),
+                LinearValue::Overflow | LinearValue::NonLinear => None,
+            })
+            .collect()
+    };
+    for (c, value) in data.consts.iter_mut().zip(values) {
+        c.nat_value = value;
+    }
 }
 
 #[cfg(test)]

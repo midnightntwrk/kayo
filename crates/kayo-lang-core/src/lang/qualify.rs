@@ -15,7 +15,9 @@ use super::ast::{
     StateExpr, StatePat, TapeDecl, TestDecl, TokenGroupEntry, TopItem, TypeExpr, UsingLawGroup,
     VariantDecl, VariantKind, WhereClause,
 };
+use super::const_index::nat_positions;
 use super::core_hash::QualKey;
+use super::desugar::Applied;
 use super::resolve::{collect_pat_spans, decl_key, qualified_module_id, with_generated};
 use super::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -132,6 +134,7 @@ pub(super) fn qualify(
     let groups = group_members(items, modules, &scopes, Ns::Tapes, tape_members);
     let token_names = group_members(items, modules, &scopes, Ns::Tokens, token_members);
     let machine_consts = machine_const_params(items, modules, &foreign_types, &canonical);
+    let nat_params = NatPositions::new(items, modules, &canonical);
     let renames_consts = machine_consts.values().flatten().any(|(from, to)| from != to);
 
     for (idx, m) in modules.iter().enumerate() {
@@ -156,6 +159,7 @@ pub(super) fn qualify(
             type_params: BTreeMap::new(),
             const_params: BTreeSet::new(),
             machine_consts: &machine_consts,
+            nat_params: &nat_params,
             effect: None,
         };
         let position = |id: &str| modules.iter().position(|m| m.id == id);
@@ -482,6 +486,47 @@ fn record_owners(
     }
 }
 
+/// For every generic declaration, by canonical name, which of its parameters are const `Nat`s.
+#[derive(Default)]
+struct NatPositions {
+    types: BTreeMap<String, Vec<bool>>,
+    callables: BTreeMap<String, Vec<bool>>,
+}
+
+impl NatPositions {
+    fn new(
+        items: &[TopItem],
+        modules: &[ModuleInfo],
+        canonical: &impl Fn(usize, &str) -> String,
+    ) -> Self {
+        let mut out = Self::default();
+        for (idx, m) in modules.iter().enumerate() {
+            for item in items.get(m.items.clone()).unwrap_or_default() {
+                let (name, params, owners) = match item {
+                    TopItem::Struct(d) => (&d.name, &d.generic_params, &mut out.types),
+                    TopItem::Enum(d) => (&d.name, &d.generic_params, &mut out.types),
+                    TopItem::Machine(d) => (&d.name, &d.generic_params, &mut out.types),
+                    TopItem::Abi(d) => (&d.name, &d.generic_params, &mut out.types),
+                    TopItem::Fn(d) => (&d.name, &d.generic_params, &mut out.callables),
+                    _ => continue,
+                };
+                let positions = nat_positions(params);
+                if positions.contains(&true) {
+                    owners.insert(canonical(idx, name), positions);
+                }
+            }
+        }
+        out
+    }
+
+    fn get(&self, applied: Applied<'_>) -> Option<&Vec<bool>> {
+        match applied {
+            Applied::Type(n) => self.types.get(n),
+            Applied::Callable(n) => self.callables.get(n),
+        }
+    }
+}
+
 /// Source and final names of the const `Nat` parameters of every machine, by canonical name.
 fn machine_const_params(
     items: &[TopItem],
@@ -557,6 +602,7 @@ struct Renamer<'s> {
     const_params: BTreeSet<String>,
     /// Source and final names of the const `Nat` parameters of each canonical machine.
     machine_consts: &'s BTreeMap<String, Vec<(String, String)>>,
+    nat_params: &'s NatPositions,
     /// Canonical name and operations of the `effect` whose laws are being rewritten.
     effect: Option<(String, BTreeSet<String>)>,
 }
@@ -602,9 +648,7 @@ impl Renamer<'_> {
                 } else {
                     self.name(n, TYPE_SPACES);
                 }
-                for a in args {
-                    self.ty(a);
-                }
+                self.type_args(Applied::Type(n), args);
             }
             TypeExpr::Option(x)
             | TypeExpr::List(x)
@@ -619,6 +663,7 @@ impl Renamer<'_> {
                 if let Some(renamed) = e.rename_vars(|v| {
                     self.type_params
                         .get(v)
+                        .or_else(|| self.scope.get(&(Ns::Constant, v.to_owned())))
                         .cloned()
                         .unwrap_or_else(|| v.to_owned())
                 }) {
@@ -641,9 +686,21 @@ impl Renamer<'_> {
         }
     }
 
-    fn type_args(&self, args: &mut [TypeExpr]) {
-        for t in args {
-            self.ty(t);
+    /// Renames the generic arguments of `applied`, whose name is already canonical. A lone name in
+    /// a const `Nat` position denotes a parameter or a constant, never a type.
+    fn type_args(&self, applied: Applied<'_>, args: &mut [TypeExpr]) {
+        let positions = self.nat_params.get(applied);
+        for (i, t) in args.iter_mut().enumerate() {
+            if positions.and_then(|p| p.get(i)) == Some(&true)
+                && let TypeExpr::Named(n, inner) = t
+                && inner.is_empty()
+                && !self.type_params.contains_key(n.as_str())
+                && let Some(to) = self.scope.get(&(Ns::Constant, n.clone()))
+            {
+                n.clone_from(to);
+            } else {
+                self.ty(t);
+            }
         }
     }
 
@@ -873,7 +930,7 @@ impl Renamer<'_> {
                 ..
             } => {
                 self.name(machine, &[Ns::Machine]);
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Type(machine), explicit_type_args);
                 self.enter_machine_consts(machine);
                 self.locals.extend([s1.clone(), s2.clone()]);
                 self.expr(body);
@@ -888,7 +945,7 @@ impl Renamer<'_> {
                 ..
             } => {
                 self.name(machine, &[Ns::Machine]);
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Type(machine), explicit_type_args);
                 self.enter_machine_consts(machine);
                 self.locals.extend([first.clone(), last.clone()]);
                 self.locals.extend(mid.iter().cloned());
@@ -1322,7 +1379,7 @@ impl Renamer<'_> {
                 ..
             } => {
                 self.name(machine, &[Ns::Machine]);
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Type(machine), explicit_type_args);
                 for (_, e) in fields.iter_mut() {
                     self.expr(e);
                 }
@@ -1337,7 +1394,7 @@ impl Renamer<'_> {
                 ..
             } => {
                 self.name(machine, &[Ns::Machine]);
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Type(machine), explicit_type_args);
                 for (_, e) in fields.iter_mut() {
                     self.expr(e);
                 }
@@ -1357,7 +1414,7 @@ impl Renamer<'_> {
                 explicit_type_args,
                 ..
             } => {
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Type("List"), explicit_type_args);
                 self.expr(list);
                 self.expr(init);
                 self.with_locals([acc_var, elem_var]).expr(body);
@@ -1369,7 +1426,7 @@ impl Renamer<'_> {
                 ..
             } => {
                 self.name(ns, &[Ns::Type, Ns::Machine, Ns::Effect]);
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Type(ns), explicit_type_args);
                 for es in args.iter_mut() {
                     self.all(es);
                 }
@@ -1381,7 +1438,7 @@ impl Renamer<'_> {
                 ..
             } => {
                 self.name(enum_name, CTOR_SPACES);
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Type(enum_name), explicit_type_args);
                 for (_, e) in fields.iter_mut() {
                     self.expr(e);
                 }
@@ -1394,7 +1451,7 @@ impl Renamer<'_> {
                 ..
             } => {
                 self.name(name, &[Ns::Type]);
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Type(name), explicit_type_args);
                 for b in base.iter_mut() {
                     self.expr(b);
                 }
@@ -1409,7 +1466,7 @@ impl Renamer<'_> {
                 ..
             } => {
                 self.name(callee, CALL_SPACES);
-                self.type_args(explicit_type_args);
+                self.type_args(Applied::Callable(callee), explicit_type_args);
                 self.all(args);
             }
             Expr::MethodCall { base, args, .. } => {

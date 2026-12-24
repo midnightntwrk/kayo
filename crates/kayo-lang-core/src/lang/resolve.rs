@@ -138,7 +138,7 @@ pub fn qualified_module_id(importer: &str, package: Option<&str>, module: &str) 
 ///
 /// Imports bind names only: a selective import never brings the target module's other `law`s,
 /// `law_group`s or `effect` hooks into scope.
-fn module_imports(program: &Program) -> BTreeMap<String, BTreeSet<DeclKey>> {
+pub(super) fn module_imports(program: &Program) -> BTreeMap<String, BTreeSet<DeclKey>> {
     let mut scopes: BTreeMap<String, BTreeSet<DeclKey>> = BTreeMap::new();
     for m in &program.modules {
         let scope = scopes.entry(m.id.clone()).or_default();
@@ -164,7 +164,7 @@ fn module_imports(program: &Program) -> BTreeMap<String, BTreeSet<DeclKey>> {
     scopes
 }
 
-fn private(name: &str, module: &str, span: Span) -> LangError {
+pub(super) fn private(name: &str, module: &str, span: Span) -> LangError {
     LangError::refusal(
         "private-import",
         span,
@@ -771,7 +771,7 @@ impl<'a> NameTable<'a> {
     }
 }
 
-fn item_span(item: &TopItem) -> Span {
+pub(super) fn item_span(item: &TopItem) -> Span {
     match item {
         TopItem::Import { span, .. }
         | TopItem::Const { span, .. }

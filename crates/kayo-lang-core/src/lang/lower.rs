@@ -1370,6 +1370,7 @@ impl<'a> Lower<'a> {
                 .iter()
                 .map(CoreUsingLawGroup::from_ast)
                 .collect(),
+            type_refs: BTreeSet::new(),
         }
     }
     /// Lower one sealed rule to `[R, twin_0, twin_1, …]` (one twin per else clause).
@@ -1787,6 +1788,7 @@ pub(super) fn lower_to_core(
         modules,
         decl_modules: checked.program.decl_modules.clone(),
         pub_decls: checked.program.pub_decls.clone(),
+        other_type_refs: BTreeSet::new(),
         overlaps: OverlapSummary::default(),
         fn_effects: BTreeMap::new(),
         fn_recursion: BTreeMap::new(),
@@ -1840,6 +1842,7 @@ pub(super) fn lower_to_core(
             decreases_owner: None,
             requires: f.requires.as_ref().map(|x| l.expr(x, &s)),
             body: l.expr(&f.body, &s),
+            type_refs: BTreeSet::new(),
         };
         if let Some(e) = l.error {
             return Err(e);
@@ -1878,11 +1881,13 @@ pub(super) fn lower_to_core(
                 linearity: d.linearity,
                 generic_params: d.generic_params.iter().map(CoreGenericParam::from_ast).collect(),
                 fields: fields(&d.fields),
+                type_refs: BTreeSet::new(),
             }),
             I::Enum(d) => core.enums.push(EnumDecl {
                 name: d.name.clone(),
                 generic_params: d.generic_params.iter().map(CoreGenericParam::from_ast).collect(),
                 variants: variants(&d.variants),
+                type_refs: BTreeSet::new(),
             }),
             I::Const {
                 name, ty, value, ..
@@ -1890,12 +1895,15 @@ pub(super) fn lower_to_core(
                 name: name.clone(),
                 ty: ty.clone(),
                 value: l.expr(value, &s),
+                nat_value: None,
+                type_refs: BTreeSet::new(),
             }),
             I::Query(q) => core.queries.push(QueryDecl {
                 name: q.name.clone(),
                 params: l.params(&q.params, &mut s),
                 ret_ty: q.ret_ty.clone(),
                 body: l.expr(&q.body, &s),
+                type_refs: BTreeSet::new(),
             }),
             I::Law(law) => core.laws.push(l.law(law)),
             I::LawGroup(g) => core.law_groups.push(CoreLawGroup {
@@ -1931,6 +1939,7 @@ pub(super) fn lower_to_core(
                     .iter()
                     .map(CoreUsingLawGroup::from_ast)
                     .collect(),
+                type_refs: BTreeSet::new(),
             }),
             I::Abi(h) => core.abis.push(HookDecl {
                 name: h.name.clone(),
@@ -1959,6 +1968,7 @@ pub(super) fn lower_to_core(
                     })
                     .collect(),
                 laws: h.laws.iter().map(|law| new().law(law)).collect(),
+                type_refs: BTreeSet::new(),
             }),
             I::Effect(h) => {
                 let mut laws = Vec::with_capacity(h.laws.len());
@@ -1989,6 +1999,7 @@ pub(super) fn lower_to_core(
                         })
                         .collect(),
                     laws,
+                    type_refs: BTreeSet::new(),
                 });
             }
             I::Machine(m) => {
@@ -2007,6 +2018,7 @@ pub(super) fn lower_to_core(
                     tapes: vec![],
                     states: vec![],
                     rules: vec![],
+                    type_refs: BTreeSet::new(),
                 };
                 for i in &m.items {
                     match i {

@@ -142,6 +142,7 @@ fn apply(
     edit_variants(&mut m.states, &edit);
     let edits = Edits {
         ty: &edit,
+        args: None,
         // No binder reuses the name of a const parameter, so every such variable reads it.
         variable: &|e| {
             if let Expr::Var(name, span) = e

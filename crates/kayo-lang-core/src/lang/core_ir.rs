@@ -321,6 +321,9 @@ pub struct CoreMachine {
     pub states: Vec<VariantDecl>,
     /// Sealed ordered rules.
     pub rules: Vec<RuleDecl>,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 /// Sealed lexical token specification inside a [`CoreGrammar`].
@@ -710,6 +713,12 @@ pub struct CoreConst {
     pub ty: TypeExpr,
     /// Initializer expression.
     pub value: Expr,
+    /// Value of a linear `Int` initializer in `0..=i64::MAX`, recomputed at every seal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nat_value: Option<u64>,
+    /// Constants named by the type indices of this declaration, which hold their literal values.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_refs: BTreeSet<String>,
 }
 
 /// Structural overlap analysis report for sealed machines.
@@ -856,6 +865,9 @@ pub struct CoreProgramData {
     pub decl_modules: DeclModules,
     /// Declarations explicitly marked `pub` (mapped to Lean `@[expose]`).
     pub pub_decls: BTreeSet<DeclKey>,
+    /// Constants named by the type indices of tests and of declarations without `type_refs`.
+    #[serde(skip)]
+    pub other_type_refs: BTreeSet<String>,
     /// Transitive static effect summary per function.
     pub fn_effects: BTreeMap<String, FnEffects>,
     /// 4-tier SCC recursion classification per function.
@@ -867,6 +879,28 @@ pub struct CoreProgramData {
 }
 
 impl CoreProgramData {
+    /// Constants that the type indices of any declaration or test name.
+    #[must_use]
+    pub fn type_index_consts(&self) -> BTreeSet<&str> {
+        let ifaces = || self.hooks.iter().chain(&self.abis);
+        let laws = (self.laws.iter())
+            .chain(self.law_groups.iter().flat_map(|g| &g.laws))
+            .chain(ifaces().flat_map(|h| &h.laws));
+        (self.structs.iter().map(|d| &d.type_refs))
+            .chain(self.enums.iter().map(|d| &d.type_refs))
+            .chain(self.consts.iter().map(|d| &d.type_refs))
+            .chain(self.fns.iter().map(|d| &d.type_refs))
+            .chain(self.machines.iter().map(|d| &d.type_refs))
+            .chain(self.refinements.iter().map(|d| &d.type_refs))
+            .chain(self.queries.iter().map(|d| &d.type_refs))
+            .chain(ifaces().map(|d| &d.type_refs))
+            .chain(laws.map(|d| &d.type_refs))
+            .chain([&self.other_type_refs])
+            .flatten()
+            .map(String::as_str)
+            .collect()
+    }
+
     /// Visits every root [`Expr`] embedded anywhere in this program (consts, function
     /// preconditions/measures/bodies, hook laws, grammar guards and item expressions, machine
     /// rule diffs/where-clauses/state-transitions/return-expressions, laws, queries, and tests
@@ -904,6 +938,7 @@ impl CoreProgramData {
             modules: _,
             decl_modules: _,
             pub_decls: _,
+            other_type_refs: _,
             fn_effects: _,
             fn_recursion: _,
             cov_site_digest: _,
@@ -1073,6 +1108,7 @@ impl CoreProgram {
         inherited: Option<&BTreeMap<String, RecursionClass>>,
     ) -> Result<Self, super::LangError> {
         super::lower::order_and_check_const_cycles(&mut data)?;
+        super::const_eval::refresh_nat_values(&mut data);
         data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
         let (verify_res, (table, analysis)) = kayo_par::join(
             || -> Result<(), super::LangError> {
@@ -1180,6 +1216,32 @@ impl CoreProgram {
         }
     }
 
+    /// Recomputes the `nat_value` of every constant of the edited `draft`, and refuses an edit that
+    /// changes a value that type indices hold as a literal: the indices would keep the old value.
+    fn refresh_type_index_consts(
+        &self,
+        draft: &mut CoreProgramData,
+    ) -> Result<(), super::LangError> {
+        super::const_eval::refresh_nat_values(draft);
+        if draft.consts == self.data.consts {
+            return Ok(());
+        }
+        let used = draft.type_index_consts();
+        let old: BTreeMap<&str, Option<u64>> =
+            self.data.consts.iter().map(|c| (c.name.as_str(), c.nat_value)).collect();
+        match draft.consts.iter().find(|c| {
+            used.contains(c.name.as_str())
+                && old.get(c.name.as_str()).is_some_and(|value| *value != c.nat_value)
+        }) {
+            None => Ok(()),
+            Some(c) => Err(super::LangError::refusal(
+                "invalid-core",
+                super::Span::default(),
+                format!("the edit changes `const {}`, whose value indexes a type", c.name),
+            )),
+        }
+    }
+
     /// Apply a controlled transformation to a cloned [`CoreProgramData`] and re-seal it,
     /// verifying all Core-IR invariants and recomputing digests, effects, and SMT plans.
     ///
@@ -1192,6 +1254,7 @@ impl CoreProgram {
     ) -> Result<Self, super::LangError> {
         let mut draft = self.data.clone();
         edit(&mut draft);
+        self.refresh_type_index_consts(&mut draft)?;
         Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
         Self::seal(draft)
     }
@@ -1217,6 +1280,7 @@ impl CoreProgram {
     ) -> Result<Self, super::LangError> {
         let mut draft = self.data.clone();
         edit(&mut draft);
+        self.refresh_type_index_consts(&mut draft)?;
         Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
         let delta = self.digests.as_deref().and_then(|old| {
             let changed = super::core_hash::changed_decl_keys(&self.data, &draft);

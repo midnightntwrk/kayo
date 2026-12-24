@@ -47,6 +47,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         modules: _,
         decl_modules: _,
         pub_decls: _,
+        other_type_refs: _,
         fn_effects: _,
         fn_recursion: _,
         cov_site_digest: _,
@@ -75,6 +76,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         modules: _,
         decl_modules: _,
         pub_decls: _,
+        other_type_refs: _,
         fn_effects: _,
         fn_recursion: _,
         cov_site_digest: _,
@@ -112,6 +114,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 params: a_params,
                 ret_ty: a_ret,
                 body: _,
+                type_refs: _,
             } = a;
             let FnDecl {
                 name: b_name,
@@ -125,6 +128,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 params: b_params,
                 ret_ty: b_ret,
                 body: _,
+                type_refs: _,
             } = b;
             a_name == b_name
                 && a_origin == b_origin
@@ -148,6 +152,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 tapes: a_tapes,
                 states: a_states,
                 rules: a_rules,
+                type_refs: _,
             } = a;
             let CoreMachine {
                 name: b_name,
@@ -159,6 +164,7 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
                 tapes: b_tapes,
                 states: b_states,
                 rules: b_rules,
+                type_refs: _,
             } = b;
             a_name == b_name
                 && a_template == b_template

@@ -1952,6 +1952,7 @@ impl<'a> Prober<'a> {
                         params: Vec::new(),
                         ret_ty: TypeExpr::Unit,
                         body: Expr::Unit(CoreTy::Unit),
+                        type_refs: BTreeSet::new(),
                     }));
                 })
                 .map_err(|e| format!("{e:?}"))?;

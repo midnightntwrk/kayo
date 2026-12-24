@@ -305,7 +305,8 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     super::ast::check_ast_depth(program, max_ast_depth)?;
     check_const_nat_bounds_i64(program)?;
     check_param_names(program)?;
-    let desugared = super::desugar::desugar_program(program)?;
+    let mut desugared = super::desugar::desugar_program(program)?;
+    let type_refs = super::const_index::resolve_const_indices(&mut desugared)?;
     let program = &desugared;
     super::ast::check_ast_depth(program, max_ast_depth)?;
     super::boundary::check_program(program)?;
@@ -696,7 +697,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
         && mappings.is_empty()
         && !grammars_have_exprs;
 
-    let draft = if can_reuse_first_typecheck {
+    let mut draft = if can_reuse_first_typecheck {
         super::typecheck::check_sealed_grammars(&typed, &grammars)?;
         super::lower::lower_to_core(
             &typed,
@@ -791,6 +792,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             modules,
         )?
     };
+    type_refs.attach(&mut draft);
     let core = match CoreProgram::seal_with_options(draft, build_smt_plan) {
         Ok(core) => core,
         // Core verification repeats the range checks that are deferred here.

@@ -12,6 +12,7 @@ pub mod canonical;
 pub mod check;
 pub mod compose;
 pub mod const_eval;
+mod const_index;
 pub mod core_hash;
 pub mod core_ir;
 #[doc(hidden)]

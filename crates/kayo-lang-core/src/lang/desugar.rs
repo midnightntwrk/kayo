@@ -1470,9 +1470,23 @@ fn edit_machine_item(item: &mut MachineItem, edit: &TypeEdit<'_>) {
     }
 }
 
+/// Generic declaration that an explicit `::<...>` argument list instantiates.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Applied<'n> {
+    /// `struct`, `enum`, `machine` or builtin type.
+    Type(&'n str),
+    /// `fn`, `query` or `law`.
+    Callable(&'n str),
+}
+
+/// Rewrites one explicit generic argument list in place.
+pub(crate) type ArgsEdit<'a> = dyn Fn(Applied<'_>, &mut [TypeExpr]) + 'a;
+
 /// Rewrites the written types and the variables of an expression in place.
 pub(crate) struct Edits<'a> {
     pub(crate) ty: &'a TypeEdit<'a>,
+    /// Applied to every explicit generic argument list; `None` applies `ty` to each argument.
+    pub(crate) args: Option<&'a ArgsEdit<'a>>,
     pub(crate) variable: &'a dyn Fn(&mut Expr),
 }
 
@@ -1480,6 +1494,7 @@ impl<'a> Edits<'a> {
     fn types(ty: &'a TypeEdit<'a>) -> Self {
         Self {
             ty,
+            args: None,
             variable: &|_| {},
         }
     }
@@ -1495,7 +1510,7 @@ pub(crate) fn edit_rule(r: &mut RuleDecl, edit: &Edits<'_>) {
     edit_rule_exprs(r, edit);
 }
 
-fn edit_rule_exprs(r: &mut RuleDecl, edit: &Edits<'_>) {
+pub(crate) fn edit_rule_exprs(r: &mut RuleDecl, edit: &Edits<'_>) {
     if let Some(st) = &mut r.state_trans {
         edit_state_expr(&mut st.to, edit);
     }
@@ -1554,13 +1569,16 @@ fn edit_exprs<'a>(es: impl IntoIterator<Item = &'a mut Expr>, edit: &Edits<'_>) 
     }
 }
 
-fn edit_types(ts: &mut [TypeExpr], edit: &Edits<'_>) {
+fn edit_args(applied: Applied<'_>, ts: &mut [TypeExpr], edit: &Edits<'_>) {
+    if let Some(args) = edit.args {
+        return args(applied, ts);
+    }
     for t in ts {
         (edit.ty)(t);
     }
 }
 
-fn edit_hook_binds(binds: &mut [HookBind], edit: &Edits<'_>) {
+pub(crate) fn edit_hook_binds(binds: &mut [HookBind], edit: &Edits<'_>) {
     for hb in binds {
         edit_exprs(&mut hb.args, edit);
         edit_expr(&mut hb.result, edit);
@@ -1573,7 +1591,7 @@ fn edit_hook_binds(binds: &mut [HookBind], edit: &Edits<'_>) {
     clippy::too_many_lines,
     reason = "exhaustive traversal over every surface ast::Expr variant without a wildcard arm"
 )]
-fn edit_expr(expr: &mut Expr, edit: &Edits<'_>) {
+pub(crate) fn edit_expr(expr: &mut Expr, edit: &Edits<'_>) {
     match expr {
         Expr::Unit(_)
         | Expr::Int(..)
@@ -1606,19 +1624,21 @@ fn edit_expr(expr: &mut Expr, edit: &Edits<'_>) {
         }
         Expr::TupleList(es, _) | Expr::List(es, _) => edit_exprs(es, edit),
         Expr::Call {
+            callee,
             explicit_type_args,
             args,
             ..
         } => {
-            edit_types(explicit_type_args, edit);
+            edit_args(Applied::Callable(callee), explicit_type_args, edit);
             edit_exprs(args, edit);
         }
         Expr::QualCall {
+            ns,
             explicit_type_args,
             args,
             ..
         } => {
-            edit_types(explicit_type_args, edit);
+            edit_args(Applied::Type(ns), explicit_type_args, edit);
             edit_exprs(args.iter_mut().flatten(), edit);
         }
         Expr::MethodCall { base, args, .. } => {
@@ -1626,43 +1646,47 @@ fn edit_expr(expr: &mut Expr, edit: &Edits<'_>) {
             edit_exprs(args, edit);
         }
         Expr::CtorStruct {
+            enum_name,
             explicit_type_args,
             fields,
             ..
         } => {
-            edit_types(explicit_type_args, edit);
+            edit_args(Applied::Type(enum_name), explicit_type_args, edit);
             edit_exprs(fields.iter_mut().map(|(_, e)| e), edit);
         }
         Expr::StructLit {
+            name,
             explicit_type_args,
             base,
             fields,
             ..
         } => {
-            edit_types(explicit_type_args, edit);
+            edit_args(Applied::Type(name), explicit_type_args, edit);
             if let Some(b) = base {
                 edit_expr(b, edit);
             }
             edit_exprs(fields.iter_mut().map(|(_, e)| e), edit);
         }
         Expr::MachineInit {
+            machine,
             explicit_type_args,
             fields,
             hook_binds,
             ..
         } => {
-            edit_types(explicit_type_args, edit);
+            edit_args(Applied::Type(machine), explicit_type_args, edit);
             edit_exprs(fields.iter_mut().map(|(_, e)| e), edit);
             edit_hook_binds(hook_binds, edit);
         }
         Expr::MachineRun {
+            machine,
             explicit_type_args,
             fields,
             handle_arms,
             hook_binds,
             ..
         } => {
-            edit_types(explicit_type_args, edit);
+            edit_args(Applied::Type(machine), explicit_type_args, edit);
             edit_exprs(fields.iter_mut().map(|(_, e)| e), edit);
             edit_exprs(handle_arms.iter_mut().map(|a| &mut a.arg), edit);
             edit_hook_binds(hook_binds, edit);
@@ -1674,7 +1698,7 @@ fn edit_expr(expr: &mut Expr, edit: &Edits<'_>) {
             body,
             ..
         } => {
-            edit_types(explicit_type_args, edit);
+            edit_args(Applied::Type("List"), explicit_type_args, edit);
             edit_expr(list, edit);
             edit_expr(init, edit);
             edit_expr(body, edit);

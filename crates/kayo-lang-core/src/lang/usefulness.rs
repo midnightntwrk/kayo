@@ -995,7 +995,8 @@ pub fn enum_sigs(
 ///
 /// Returns a refusal for private references, invalid patterns or incomplete coverage.
 pub fn check_program_matches(program: &Program, enums: &EnumSigs) -> Result<(), LangError> {
-    let desugared = super::desugar::desugar_program(program)?;
+    let mut desugared = super::desugar::desugar_program(program)?;
+    super::const_index::resolve_const_indices(&mut desugared)?;
     super::typecheck::check(&desugared)?.check_coverage(enums)
 }
 

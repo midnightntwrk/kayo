@@ -38,7 +38,9 @@ use crate::lang::resolve::{GRAMMAR_SUFFIXES, MAPPING_SUFFIXES};
 /// minimum of const `Nat` parameters, the arguments and states of machine types, structured const
 /// `Nat` type arguments, and the generic arguments of calls.
 /// Version 5 adds reads of const `Nat` parameters as values, by the position of the parameter.
-pub const CANON_CORE_VERSION: u32 = 5;
+/// Version 6 adds the const `Nat` value of a constant to its interface, and binds a dependency that
+/// is reached only through [`EdgeSet::IFACE`] by its interface digest instead of its closure.
+pub const CANON_CORE_VERSION: u32 = 6;
 
 /// `CorePat::U256` tag, distinct from `CorePat::BigZ` (tag 3).
 const PAT_TAG_U256: u8 = 23;
@@ -63,7 +65,8 @@ pub struct DefDigest {
     /// Alpha-invariant local semantic digest (includes full body, excludes transitive callees).
     pub semantic: ContentDigest,
     /// Merkle-SCC transitive closure digest over this declaration's semantic digest and all
-    /// transitively referenced World-1 declarations.
+    /// transitively referenced World-1 declarations. A declaration referenced only through
+    /// [`EdgeSet::IFACE`] contributes its interface digest.
     pub transitive: ContentDigest,
 }
 
@@ -1019,10 +1022,14 @@ fn finish_digest_table(
     let n = keys.len();
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut rev_adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    // An `IFACE`-only dependency contributes its interface digest and never its implementation.
+    let mut iface_deps: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (u, key) in keys.iter().enumerate() {
-        if let Some(deps) = direct_deps.get(&key.key) {
-            for dep in deps {
-                if let Some(&v) = key_to_idx.get(dep) {
+        for (dep, edges) in typed_deps.get(&key.key).into_iter().flatten() {
+            if let Some(&v) = key_to_idx.get(dep) {
+                if *edges == EdgeSet::IFACE {
+                    iface_deps[u].push(v);
+                } else {
                     adj[u].push(v);
                     rev_adj[v].push(u);
                 }
@@ -1053,7 +1060,10 @@ fn finish_digest_table(
             }
         }
 
-        scc_digest[scc_idx] = hash_scc_closure(&members, &keys, local_digests, &child_sccs);
+        let interfaces: BTreeSet<usize> =
+            members.iter().flat_map(|&u| &iface_deps[u]).copied().collect();
+        scc_digest[scc_idx] =
+            hash_scc_closure(&members, &keys, local_digests, &child_sccs, &interfaces);
     }
 
     let mut defs: BTreeMap<DeclKey, DefDigest> = BTreeMap::new();
@@ -1161,6 +1171,7 @@ fn hash_scc_closure(
     keys: &[EncodedKey],
     local_digests: &BTreeMap<DeclKey, (ContentDigest, ContentDigest)>,
     child_sccs: &BTreeMap<&EncodedKey, ContentDigest>,
+    interfaces: &BTreeSet<usize>,
 ) -> ContentDigest {
     let mut sink = CanonSink::with_version(DOMAIN_SCC_CLOSURE, CANON_CORE_VERSION);
     sink.write_usize(members.len());
@@ -1174,6 +1185,13 @@ fn hash_scc_closure(
     for (child_key, child_hash) in child_sccs {
         child_key.encoded.canon_encode(&mut sink);
         sink.write_digest(child_hash);
+    }
+    sink.write_usize(interfaces.len());
+    for &v in interfaces {
+        let key = &keys[v];
+        key.encoded.canon_encode(&mut sink);
+        let (iface, _) = local_digests[&key.key];
+        sink.write_digest(&iface);
     }
     sink.finish()
 }
@@ -1240,6 +1258,7 @@ pub fn canon_core_query(query: &QueryDecl) -> ContentDigest {
         params,
         ret_ty,
         body,
+        type_refs: _,
     } = query;
     let ty_params = TypeParamRenamer::default();
     let mut renamer = AlphaRenamer::default();
@@ -1344,6 +1363,7 @@ pub fn collect_query_direct_refs(
         params,
         ret_ty,
         body,
+        type_refs: _,
     } = query;
     for p in params {
         collect_type_expr_deps(&p.ty, &mut deps);
@@ -2096,6 +2116,7 @@ fn encode_struct_decl(sink: &mut CanonSink, s: &StructDecl) {
         linearity,
         generic_params,
         fields,
+        type_refs: _,
     } = s;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(1);
@@ -2113,6 +2134,7 @@ fn encode_enum_decl(sink: &mut CanonSink, e: &EnumDecl) {
         name,
         generic_params,
         variants,
+        type_refs: _,
     } = e;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(2);
@@ -2125,11 +2147,24 @@ fn encode_enum_decl(sink: &mut CanonSink, e: &EnumDecl) {
 }
 
 fn encode_const_interface(sink: &mut CanonSink, c: &CoreConst) {
-    let CoreConst { name, ty, value: _ } = c;
+    let CoreConst {
+        name,
+        ty,
+        value: _,
+        nat_value,
+        type_refs: _,
+    } = c;
     let ty_params = TypeParamRenamer::default();
     sink.write_tag(3);
     sink.write_decl(name);
     encode_type_expr(sink, ty, &ty_params);
+    match nat_value {
+        None => sink.write_tag(0),
+        Some(value) => {
+            sink.write_tag(1);
+            sink.write_i128((*value).into());
+        }
+    }
 }
 
 fn encode_const_semantic(sink: &mut CanonSink, c: &CoreConst) {
@@ -2266,6 +2301,7 @@ fn encode_hook_interface(sink: &mut CanonSink, h: &HookDecl) {
         fns,
         rules,
         laws: _,
+        type_refs: _,
     } = h;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(4);
@@ -2307,6 +2343,7 @@ fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
         params,
         ret_ty,
         body: _,
+        type_refs: _,
     } = f;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(5);
@@ -2684,6 +2721,7 @@ fn encode_machine_interface(sink: &mut CanonSink, m: &CoreMachine) {
         tapes,
         states,
         rules,
+        type_refs: _,
     } = m;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(8);
@@ -2833,6 +2871,7 @@ fn encode_law_header(sink: &mut CanonSink, l: &LawDecl, declared: bool) {
         inputs: _,
         body: _,
         using_groups: _,
+        type_refs: _,
     } = l;
     sink.write_tag(9);
     if declared {
@@ -2998,6 +3037,7 @@ fn encode_refinement_interface(sink: &mut CanonSink, r: &CoreRefinement) {
         observes,
         allow_undef,
         using_groups: _,
+        type_refs: _,
     } = r;
     let ty_params = generic_param_renamer(generic_params);
     sink.write_tag(13);
@@ -3946,6 +3986,14 @@ impl<'k> DepSink<'k> {
         self.with(self.edge | extra, f)
     }
 
+    /// Records the constants that type indices name. Only their value matters there, so the edge is
+    /// `IFACE` whatever the position of the index.
+    fn record_type_refs(&mut self, type_refs: &BTreeSet<String>) {
+        for name in type_refs {
+            self.record_as(DeclNamespace::Constant, name, EdgeSet::IFACE);
+        }
+    }
+
     fn into_keys(self) -> BTreeSet<DeclKey> {
         self.out.into_keys().collect()
     }
@@ -4071,6 +4119,7 @@ fn collect_variant_deps(v: &VariantDecl, deps: &mut DepSink<'_>) {
 }
 
 fn collect_struct_deps(s: &StructDecl, deps: &mut DepSink<'_>) {
+    deps.record_type_refs(&s.type_refs);
     collect_generic_param_deps(&s.generic_params, deps);
     for f in &s.fields {
         collect_type_expr_deps(&f.ty, deps);
@@ -4078,6 +4127,7 @@ fn collect_struct_deps(s: &StructDecl, deps: &mut DepSink<'_>) {
 }
 
 fn collect_enum_deps(e: &EnumDecl, deps: &mut DepSink<'_>) {
+    deps.record_type_refs(&e.type_refs);
     collect_generic_param_deps(&e.generic_params, deps);
     for v in &e.variants {
         collect_variant_deps(v, deps);
@@ -4085,6 +4135,7 @@ fn collect_enum_deps(e: &EnumDecl, deps: &mut DepSink<'_>) {
 }
 
 fn collect_const_deps(c: &CoreConst, deps: &mut DepSink<'_>) {
+    deps.record_type_refs(&c.type_refs);
     deps.with(EdgeSet::IFACE | EdgeSet::SEM, |deps| {
         collect_type_expr_deps(&c.ty, deps);
     });
@@ -4092,6 +4143,7 @@ fn collect_const_deps(c: &CoreConst, deps: &mut DepSink<'_>) {
 }
 
 fn collect_hook_deps(h: &HookDecl, deps: &mut DepSink<'_>) {
+    deps.record_type_refs(&h.type_refs);
     collect_generic_param_deps(&h.generic_params, deps);
     for f in &h.fns {
         for p in &f.params {
@@ -4166,6 +4218,7 @@ fn collect_relation_deps(r: &CoreRelation, deps: &mut DepSink<'_>) {
 }
 
 fn collect_refinement_deps(r: &CoreRefinement, deps: &mut DepSink<'_>) {
+    deps.record_type_refs(&r.type_refs);
     collect_generic_param_deps(&r.generic_params, deps);
     deps.with(EdgeSet::REF_IMPL, |deps| {
         collect_type_expr_deps(&r.impl_ty, deps);
@@ -4188,6 +4241,7 @@ fn collect_refinement_deps(r: &CoreRefinement, deps: &mut DepSink<'_>) {
 /// Signature and `requires` references are `IFACE | SEM`; `decreases` is `PROOF`; body references
 /// are `SEM`, plus `IFACE` for a `transparent fn` whose body is part of its reviewed interface.
 fn collect_fn_deps(f: &FnDecl, deps: &mut DepSink<'_>) {
+    deps.record_type_refs(&f.type_refs);
     deps.with(EdgeSet::IFACE | EdgeSet::SEM, |deps| {
         collect_generic_param_deps(&f.generic_params, deps);
         for p in &f.params {
@@ -4284,6 +4338,7 @@ fn collect_grammar_rule_deps(rule: &CoreGrammarRule, deps: &mut DepSink<'_>) {
 
 #[deny(clippy::wildcard_enum_match_arm)]
 fn collect_machine_deps(m: &CoreMachine, deps: &mut DepSink<'_>) {
+    deps.record_type_refs(&m.type_refs);
     collect_generic_param_deps(&m.generic_params, deps);
     if let Some(abi) = &m.abi {
         collect_abi_ref_deps(abi, deps);
@@ -4341,6 +4396,7 @@ fn collect_rule_body_deps(r: &RuleDecl, deps: &mut DepSink<'_>) {
 
 #[deny(clippy::wildcard_enum_match_arm)]
 fn collect_law_deps(l: &LawDecl, deps: &mut DepSink<'_>) {
+    deps.record_type_refs(&l.type_refs);
     collect_using_law_group_deps(&l.using_groups, deps);
     match &l.body {
         LawBody::Expr(expr) => collect_expr_deps(expr, deps),

@@ -1211,6 +1211,7 @@ pub fn surface_mutants_with<T>(
 /// Mutants are sampled round-robin across source modules, and across declarations within a module.
 /// Only root-package declarations ([`is_root_package_decl`]) are mutated: an imported dependency
 /// package owns its own mutation gates. Declarations in `excluded` are never mutated.
+/// A constant that a type index names ([`CoreProgramData::type_index_consts`]) is never mutated.
 /// Grammar auto-mutants are produced only by [`generate_grammar_auto_mutants_standalone`].
 #[must_use]
 pub fn generate_core_mutants(
@@ -1260,7 +1261,12 @@ fn core_sites(
     let module_of =
         |ns, name: &str| site_module(&core.decl_modules, excluded, owners, ns, name);
     let mut sites = Vec::new();
+    // Type indices hold the value of a constant as a literal, which a bump would not follow.
+    let type_used = core.type_index_consts();
     for (idx, c) in core.consts.iter().enumerate() {
+        if type_used.contains(c.name.as_str()) {
+            continue;
+        }
         sites.extend(
             module_of(DeclNamespace::Constant, &c.name).map(|m| (m, CoreSite::Const(idx))),
         );
@@ -2719,6 +2725,32 @@ grammar OptG: OptLex <-> OptWrap {
                 let label = format!("fn.f.{tag}");
                 assert!(sealed.iter().any(|(l, _)| *l == label), "{label} must seal");
             }
+        }
+    }
+
+    #[test]
+    fn core_mutator_never_changes_a_const_that_indexes_a_type() {
+        let labels = |src: &str| -> BTreeSet<String> {
+            let core = crate::lang::elaborate_spec(src).expect("elaborate");
+            let generated = generate_core_mutants(&core, usize::MAX, &BTreeSet::new());
+            let scoped =
+                sample_scoped_mutants(&core, MutantOrigin::Spec, usize::MAX, &BTreeSet::new()).0;
+            let labels: BTreeSet<String> = generated.into_iter().map(|(l, _)| l).collect();
+            assert_eq!(labels, scoped.into_iter().map(|(l, _)| l).collect(), "{src}");
+            labels.into_iter().filter(|l| l.starts_with("const.")).collect()
+        };
+        let base = "struct Word<const N: Nat> { v: Int }\nconst B: Int = 4;\nconst W: Int = B + 4;\n\
+                    const V: Int = 8;\nconst FREE: Int = 5;\n";
+        let bumps = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|n| format!("const.{n}.bump")).collect()
+        };
+        assert_eq!(labels(base), bumps(&["B", "V", "FREE"]));
+        for user in [
+            "fn f(w: Word<W>, v: Word<V>) -> Int { FREE }",
+            "fn f<const N: Nat>() -> Int { N }\ntest t { f::<W>() + f::<V>() }",
+            "relation r(w: Word<W>, v: Word<V>);",
+        ] {
+            assert_eq!(labels(&format!("{base}{user}\n")), bumps(&["FREE"]), "{user}");
         }
     }
 

@@ -29,7 +29,7 @@
 //! **Two-Lane Boundary:** Synthetic probes are strictly a Soundness & Cross-Leg Parity oracle and
 //! are NEVER credited toward `[coverage]` corpus scores.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kayo_cas_core::ContentDigest;
@@ -252,7 +252,6 @@ fn tier1_needed_types(
     g: &CoreGrammar,
 ) -> Option<std::collections::BTreeSet<String>> {
     use crate::lang::core_ir::DeclNamespace;
-    use std::collections::BTreeSet;
 
     let mut roots = BTreeSet::new();
     roots.insert((DeclNamespace::Grammar, g.name.clone()));
@@ -565,6 +564,7 @@ fn with_tier1_probe_fns(core: &CoreProgram, g: &CoreGrammar) -> Option<CoreProgr
                 }],
                 ret_ty,
                 body,
+                type_refs: BTreeSet::new(),
             }));
     })
     .ok()
