@@ -1,5 +1,7 @@
 # `kayo-lang` Design Document
 
+IMPORTANT: the following is fully AI-generated, and therefore should not be considered the design of kayo. It should be considered as just an artifacts random LLMs wrote to (or forgot to write/update) at various points which may or may not actually capture the language or design.
+
 > **Naming:** **Kayo** is the verification/execution engine (`kayo-kore`, `kayo-symbolic`, `kayo-check`, `kayo-cli`). **`kayo-lang`** (`.kayo` files) is the standalone executable-specification language.
 
 ---
