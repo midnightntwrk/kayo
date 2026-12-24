@@ -12,6 +12,7 @@ pub mod depset;
 pub mod exploit_fixtures;
 pub mod funnel_v2;
 pub mod hillclimb;
+pub mod itf_export;
 mod native_runner;
 pub mod prove;
 pub mod selftest_prims;
