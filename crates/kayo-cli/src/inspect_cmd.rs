@@ -1,28 +1,64 @@
 #![forbid(unsafe_code)]
-//! `kayo inspect`: 1-shot structured semantic, diagnostic, symbol, hover, blast-radius, and Z3
-//! proof inspection for humans and AI agents.
+//! `kayo inspect`: 1-shot structured semantic, diagnostic, symbol, hover, blast-radius, query,
+//! capabilities, spec-diff, and Z3 proof inspection for humans and AI agents.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Args;
+use kayo_dsl::lang::core_ir::{CoreGrammar, CoreProgram, DeclNamespace, Param, TypeExpr};
 use kayo_dsl::lang::ide::{
-    IdeBlastRadius, IdeDiagnostic, IdeHover, IdeLocation, IdeSymbol, WorkspaceEngine,
+    CancelToken, GenericDslEngine, IdeBlastRadius, IdeCapabilities, IdeDiagnostic, IdeHover,
+    IdeLocation, IdeSemanticProvider, IdeSeverity, IdeSymbol, IdeVerifyOverlayProvider,
+    LawProofEntry, LawProofStatus, TryLawRequest, TryLawVerdict, WorkspaceEngine,
 };
+use kayo_dsl::lang::load_and_elaborate_with_overrides;
+use kayo_dsl::lang::manifest::IdeManifestSpec;
+use kayo_dsl::lang::resolve::ResolvedTarget;
+use kayo_lang_verify::lang::ide_native::NativeIdeProvider;
+use kayo_lang_verify::lang::ide_verify::CachedVerifyOverlayProvider;
 use serde::Serialize;
+use serde_json::{Value as JsonValue, json};
 
 use crate::CliError;
-use crate::lsp_cmd::load_generic_engine;
+use crate::inspect_diff::{self, DiffSpecReport};
 
 /// Command-line arguments for `kayo inspect` (dual human/agent query CLI).
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Default, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "CLI argument struct exposes independent boolean flags for `kayo inspect`"
+)]
 pub struct InspectArgs {
     /// Target `.kayo` (or user-DSL with `--spec`) source file.
-    pub file: PathBuf,
+    pub file: Option<PathBuf>,
     /// Optional 1-based cursor position `LINE:COL` for hover and go-to-definition queries.
     #[arg(long)]
     pub at: Option<String>,
+    /// Symbol-name lookup returning matching symbols, definition, references, and hover without `LINE:COL`.
+    #[arg(long)]
+    pub symbol: Option<String>,
+    /// 1-shot World-2 query or pure function evaluation returning structured JSON.
+    #[arg(long)]
+    pub query: Option<String>,
+    /// Check an ad-hoc `law` expression or declaration via bounded Z3 SMT.
+    #[arg(long)]
+    pub try_law: Option<String>,
+    /// Optional Z3 solver resource limit override for `--prove` and `--try-law`.
+    #[arg(long)]
+    pub rlimit: Option<u32>,
+    /// Return static `IdeCapabilities` JSON for `--spec` (or the built-in `.kayo` engine).
+    #[arg(long)]
+    pub capabilities: bool,
+    /// Baseline specification path to compare against `--spec` across every file in `--corpus`.
+    #[arg(long)]
+    pub diff_spec: Option<PathBuf>,
+    /// Corpus file or directory inspected by `--diff-spec`.
+    #[arg(long)]
+    pub corpus: Option<PathBuf>,
     /// Include CST outline symbols.
     #[arg(long)]
     pub symbols: bool,
@@ -35,7 +71,7 @@ pub struct InspectArgs {
     /// Run cached Z3 law proofs and include proof status overlays.
     #[arg(long)]
     pub prove: bool,
-    /// Optional `.kayo` specification or `kayo.toml` defining a `grammar` to inspect a user DSL file.
+    /// Optional `.kayo` specification or `kayo.toml` to inspect a user DSL file or specification.
     #[arg(long)]
     pub spec: Option<PathBuf>,
     /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
@@ -43,9 +79,28 @@ pub struct InspectArgs {
     pub grammar: Option<String>,
 }
 
+/// Symbol-name addressing result returned by `--symbol <NAME>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IdeSymbolLookup {
+    /// Queried symbol name.
+    pub query: String,
+    /// Matching document symbols.
+    pub matches: Vec<IdeSymbol>,
+    /// Resolved primary definition location, if found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition: Option<IdeLocation>,
+    /// All resolved references to the symbol.
+    pub references: Vec<IdeLocation>,
+    /// Hover documentation at the symbol's definition site, if available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover: Option<IdeHover>,
+}
+
 #[derive(Debug, Serialize)]
 struct InspectReport {
     file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<IdeCapabilities>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostics: Option<Vec<IdeDiagnostic>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,47 +110,310 @@ struct InspectReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     definition: Option<IdeLocation>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    symbol_lookup: Option<IdeSymbolLookup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query_result: Option<JsonValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    try_law: Option<TryLawVerdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     blast_radius: Option<IdeBlastRadius>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    laws: Option<Vec<kayo_dsl::lang::prove::LawProofEntry>>,
+    laws: Option<Vec<LawProofEntry>>,
 }
 
-/// Runs 1-shot `kayo inspect` over a single file and returns `(clean, rendered_output)`.
+enum InspectOutcome {
+    Capabilities(IdeCapabilities),
+    DiffSpec(Box<DiffSpecReport>),
+    Report(Box<InspectReport>),
+}
+
+/// Loaded `--spec` engine bundle combining [`GenericDslEngine`], [`NativeIdeProvider`], and
+/// [`CachedVerifyOverlayProvider`].
+pub(crate) struct LoadedSpecEngine {
+    pub(crate) core: Arc<CoreProgram>,
+    pub(crate) engine: GenericDslEngine,
+    pub(crate) verify: Arc<CachedVerifyOverlayProvider>,
+}
+
+/// Evaluates `kayo inspect` in-process and returns `(clean, structured_json_value)` for
+/// `kayo mcp` (`T2.4`) and programmatic callers.
+///
+/// # Errors
+/// Returns [`CliError`] on invalid arguments, I/O errors, spec loading errors, or JSON failure.
+pub fn inspect_report_json(args: &InspectArgs) -> Result<(bool, JsonValue), CliError> {
+    let (clean, outcome) = execute_inspect(args)?;
+    let value = match outcome {
+        InspectOutcome::Capabilities(caps) => serde_json::to_value(caps),
+        InspectOutcome::DiffSpec(diff) => serde_json::to_value(diff),
+        InspectOutcome::Report(report) => serde_json::to_value(report),
+    }
+    .map_err(|e| CliError::InvalidArgument(format!("inspect JSON: {e}")))?;
+    Ok((clean, value))
+}
+
+/// Runs 1-shot `kayo inspect` and returns `(clean, rendered_output)`.
 ///
 /// # Errors
 /// Returns [`CliError`] on invalid arguments, I/O errors, or JSON serialization failure.
 pub fn run_inspect(args: &InspectArgs, json_output: bool) -> Result<(bool, String), CliError> {
-    let src = fs::read_to_string(&args.file)?;
-    let uri = format!("file://{}", args.file.display());
-    let show_all = !args.symbols
+    let (clean, outcome) = execute_inspect(args)?;
+    match outcome {
+        InspectOutcome::Capabilities(caps) => {
+            render_capabilities(&caps, json_output).map(|s| (clean, s))
+        }
+        InspectOutcome::DiffSpec(diff) => {
+            inspect_diff::render_diff_spec_report(&diff, json_output).map(|s| (clean, s))
+        }
+        InspectOutcome::Report(report) => render_inspect_report(&report, clean, json_output),
+    }
+}
+
+fn execute_inspect(args: &InspectArgs) -> Result<(bool, InspectOutcome), CliError> {
+    kayo_dsl::lang::prove::register_ide_law_prover();
+
+    if args.spec.is_none() && args.grammar.is_some() {
+        return Err(CliError::InvalidArgument(
+            "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
+        ));
+    }
+
+    if let Some(old_spec) = args.diff_spec.as_deref() {
+        let new_spec = args.spec.as_deref().ok_or_else(|| {
+            CliError::InvalidArgument("`--diff-spec` requires `--spec <NEW_SPEC>`".to_owned())
+        })?;
+        let corpus = args.corpus.as_deref().ok_or_else(|| {
+            CliError::InvalidArgument("`--diff-spec` requires `--corpus <DIR_OR_FILE>`".to_owned())
+        })?;
+        let report =
+            inspect_diff::run_diff_spec(old_spec, new_spec, corpus, args.grammar.as_deref())?;
+        return Ok((true, InspectOutcome::DiffSpec(Box::new(report))));
+    }
+
+    if args.corpus.is_some() {
+        return Err(CliError::InvalidArgument(
+            "`--corpus` requires `--diff-spec <OLD_SPEC>`".to_owned(),
+        ));
+    }
+
+    let only_capabilities = args.capabilities
+        && !args.symbols
         && !args.diagnostics
         && args.at.is_none()
+        && args.symbol.is_none()
+        && args.query.is_none()
+        && args.try_law.is_none()
         && args.blast_radius.is_none()
         && !args.prove;
 
-    if let Some(mut generic) = load_generic_engine(args.spec.as_deref(), args.grammar.as_deref())? {
-        let diags = generic.update_document(&uri, src);
-        let syms = generic.document_symbols(&uri);
-        let clean = diags.is_empty();
-        let report = InspectReport {
-            file: args.file.display().to_string(),
-            diagnostics: (args.diagnostics || show_all).then_some(diags),
-            symbols: (args.symbols || show_all).then_some(syms),
-            hover: None,
-            definition: None,
-            blast_radius: None,
-            laws: None,
-        };
-        return render_inspect_report(&report, clean, json_output);
+    if only_capabilities {
+        let caps = compute_capabilities(args)?;
+        return Ok((true, InspectOutcome::Capabilities(caps)));
     }
 
+    if let Some(spec_path) = args.spec.as_deref() {
+        return execute_spec_inspect(args, spec_path);
+    }
+
+    let file = args.file.as_deref().ok_or_else(|| {
+        CliError::InvalidArgument(
+            "missing target file (provide `<FILE>`, or use `--capabilities` / `--diff-spec`)"
+                .to_owned(),
+        )
+    })?;
+    execute_kayo_inspect(args, file)
+}
+
+fn compute_capabilities(args: &InspectArgs) -> Result<IdeCapabilities, CliError> {
+    if let Some(spec_path) = args.spec.as_deref() {
+        let loaded = load_spec_engine(spec_path, args.grammar.as_deref())?;
+        return Ok(loaded.engine.capabilities());
+    }
+    if let Some(file) = args.file.as_deref() {
+        let src = fs::read_to_string(file)?;
+        let uri = format!("file://{}", file.display());
+        let mut engine = WorkspaceEngine::new();
+        let snap = engine.update_document(&uri, src);
+        let spec_name = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("kayo")
+            .to_owned();
+        let (world1_digest, law_count, machine_count) = snap.core.as_ref().map_or_else(
+            || (String::new(), 0, 0),
+            |core| {
+                (
+                    core.compute_world1_digest(),
+                    core.laws.len(),
+                    core.machines.len(),
+                )
+            },
+        );
+        return Ok(IdeCapabilities {
+            spec_name,
+            world1_digest,
+            has_grammar: true,
+            grammar_name: Some("KayoLang".to_owned()),
+            extensions: vec!["kayo".to_owned()],
+            has_diag: true,
+            has_symbols: true,
+            has_refs: true,
+            has_hover: true,
+            law_count,
+            machine_count,
+        });
+    }
+    Ok(IdeCapabilities {
+        spec_name: "kayo".to_owned(),
+        world1_digest: String::new(),
+        has_grammar: true,
+        grammar_name: Some("KayoLang".to_owned()),
+        extensions: vec!["kayo".to_owned()],
+        has_diag: true,
+        has_symbols: true,
+        has_refs: true,
+        has_hover: true,
+        law_count: 0,
+        machine_count: 0,
+    })
+}
+
+fn execute_spec_inspect(
+    args: &InspectArgs,
+    spec_path: &Path,
+) -> Result<(bool, InspectOutcome), CliError> {
+    let has_doc_queries = args.symbols
+        || args.diagnostics
+        || args.at.is_some()
+        || args.symbol.is_some()
+        || args.blast_radius.is_some();
+    let has_spec_queries = args.query.is_some() || args.try_law.is_some() || args.prove;
+
+    if args.file.is_none() && (has_doc_queries || !has_spec_queries) {
+        return Err(CliError::InvalidArgument(
+            "missing target file (provide `<FILE>`, or use `--capabilities` / `--diff-spec`)"
+                .to_owned(),
+        ));
+    }
+
+    let mut loaded = load_spec_engine(spec_path, args.grammar.as_deref())?;
+    let show_all = !args.symbols
+        && !args.diagnostics
+        && args.at.is_none()
+        && args.symbol.is_none()
+        && args.query.is_none()
+        && args.try_law.is_none()
+        && args.blast_radius.is_none()
+        && !args.prove;
+
+    let laws = args
+        .prove
+        .then(|| loaded.verify.warm_prove_laws(args.rlimit));
+
+    let (file_label, doc_ctx, diags, syms) = if let Some(file) = args.file.as_deref() {
+        let src = fs::read_to_string(file)?;
+        let uri = format!("file://{}", file.display());
+        let diags = loaded.engine.update_document(&uri, src.clone());
+        let syms = loaded.engine.document_symbols(&uri);
+        (
+            file.display().to_string(),
+            Some((uri, src)),
+            Some(diags),
+            Some(syms),
+        )
+    } else {
+        (spec_path.display().to_string(), None, None, None)
+    };
+
+    let (hover, definition) = match (&args.at, &doc_ctx) {
+        (Some(at), Some((uri, _))) => {
+            let (line, col) = parse_line_col(at)?;
+            (
+                loaded.engine.hover(uri, line, col),
+                loaded.engine.goto_definition(uri, line, col),
+            )
+        }
+        _ => (None, None),
+    };
+
+    let symbol_lookup = match (args.symbol.as_deref(), &doc_ctx) {
+        (Some(name), Some((uri, _))) => Some(lookup_symbol_generic(&loaded.engine, uri, name)),
+        _ => None,
+    };
+
+    let query_result = match args.query.as_deref() {
+        Some(expr) => {
+            let ctx_ref = doc_ctx
+                .as_ref()
+                .map(|(u, s)| (u.as_str(), s.as_str()));
+            Some(eval_query_expr(&loaded.core, &loaded.engine, expr, ctx_ref)?)
+        }
+        None => None,
+    };
+
+    let try_law = match args.try_law.as_deref() {
+        Some(expr) => Some(
+            loaded
+                .engine
+                .try_law(&TryLawRequest {
+                    law_expr: expr.to_owned(),
+                    rlimit: args.rlimit,
+                })
+                .map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+        ),
+        None => None,
+    };
+
+    let no_diag_errors = diags
+        .as_ref()
+        .is_none_or(|ds| !ds.iter().any(|d| d.severity == IdeSeverity::Error));
+    let try_law_clean = try_law
+        .as_ref()
+        .is_none_or(|verdict| verdict.status == "proved");
+    let laws_clean = laws.as_ref().is_none_or(|entries| {
+        entries
+            .iter()
+            .all(|e| !matches!(e.status, LawProofStatus::Refuted | LawProofStatus::ToolError))
+    });
+    let clean = no_diag_errors && try_law_clean && laws_clean;
+
+    let report = InspectReport {
+        file: file_label,
+        capabilities: args.capabilities.then(|| loaded.engine.capabilities()),
+        diagnostics: (args.diagnostics || show_all).then_some(diags).flatten(),
+        symbols: (args.symbols || show_all).then_some(syms).flatten(),
+        hover,
+        definition,
+        symbol_lookup,
+        query_result,
+        try_law,
+        blast_radius: None,
+        laws,
+    };
+    Ok((clean, InspectOutcome::Report(Box::new(report))))
+}
+
+fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, InspectOutcome), CliError> {
+    let src = fs::read_to_string(file)?;
+    let uri = format!("file://{}", file.display());
+    let show_all = !args.symbols
+        && !args.diagnostics
+        && args.at.is_none()
+        && args.symbol.is_none()
+        && args.query.is_none()
+        && args.try_law.is_none()
+        && args.blast_radius.is_none()
+        && !args.prove;
+
     let mut engine = WorkspaceEngine::new();
-    let snap = engine.update_document(&uri, src);
-    let diags = snap.diagnostics.clone();
-    let syms = snap.symbols.clone();
-    let clean = !diags
-        .iter()
-        .any(|d| d.severity == kayo_dsl::lang::ide::IdeSeverity::Error);
+    let (diags, syms, core_opt) = {
+        let snap = engine.update_document(&uri, src.clone());
+        (
+            snap.diagnostics.clone(),
+            snap.symbols.clone(),
+            snap.core.clone(),
+        )
+    };
+    let no_diag_errors = !diags.iter().any(|d| d.severity == IdeSeverity::Error);
 
     let (hover, definition) = if let Some(at) = &args.at {
         let (line, col) = parse_line_col(at)?;
@@ -106,22 +424,590 @@ pub fn run_inspect(args: &InspectArgs, json_output: bool) -> Result<(bool, Strin
     } else {
         (None, None)
     };
+
+    let symbol_lookup = args
+        .symbol
+        .as_deref()
+        .map(|name| lookup_symbol_workspace(&engine, &uri, name, args.prove));
+
     let blast_radius = args
         .blast_radius
         .as_deref()
         .and_then(|decl| engine.blast_radius_of(&uri, decl));
-    let laws = args.prove.then(|| engine.prove_laws(&uri, None));
+
+    let laws = if args.prove {
+        if let Some(rlimit) = args.rlimit {
+            core_opt.as_ref().map_or_else(
+                || Some(Vec::new()),
+                |core| {
+                    let verify = CachedVerifyOverlayProvider::new(Arc::new(core.clone()));
+                    Some(verify.warm_prove_laws(Some(rlimit)))
+                },
+            )
+        } else {
+            Some(engine.prove_laws(&uri, None))
+        }
+    } else {
+        None
+    };
+
+    let (query_result, try_law) =
+        eval_kayo_query_and_try_law(args, file, &uri, &src, core_opt.as_ref())?;
+
+    let capabilities = args
+        .capabilities
+        .then(|| kayo_file_capabilities(file, core_opt.as_ref()));
+
+    let try_law_clean = try_law
+        .as_ref()
+        .is_none_or(|verdict| verdict.status == "proved");
+    let clean = no_diag_errors && try_law_clean;
 
     let report = InspectReport {
-        file: args.file.display().to_string(),
+        file: file.display().to_string(),
+        capabilities,
         diagnostics: (args.diagnostics || show_all).then_some(diags),
         symbols: (args.symbols || show_all).then_some(syms),
         hover,
         definition,
+        symbol_lookup,
+        query_result,
+        try_law,
         blast_radius,
         laws,
     };
-    render_inspect_report(&report, clean, json_output)
+    Ok((clean, InspectOutcome::Report(Box::new(report))))
+}
+
+fn eval_kayo_query_and_try_law(
+    args: &InspectArgs,
+    file: &Path,
+    uri: &str,
+    src: &str,
+    core_opt: Option<&CoreProgram>,
+) -> Result<(Option<JsonValue>, Option<TryLawVerdict>), CliError> {
+    let query_result = match args.query.as_deref() {
+        Some(expr) => {
+            let core = core_opt.ok_or_else(|| {
+                CliError::InvalidArgument(format!(
+                    "cannot evaluate `--query` because `{}` failed to elaborate",
+                    file.display()
+                ))
+            })?;
+            let core_arc = Arc::new(core.clone());
+            let spec_name = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("kayo")
+                .to_owned();
+            let provider = NativeIdeProvider::new(Arc::clone(&core_arc), None, spec_name);
+            Some(eval_query_on_provider(
+                &core_arc,
+                &provider,
+                expr,
+                Some((uri, src)),
+            )?)
+        }
+        None => None,
+    };
+
+    let try_law = match args.try_law.as_deref() {
+        Some(expr) => {
+            let core = core_opt.ok_or_else(|| {
+                CliError::InvalidArgument(format!(
+                    "cannot run `--try-law` because `{}` failed to elaborate",
+                    file.display()
+                ))
+            })?;
+            let verify = CachedVerifyOverlayProvider::new(Arc::new(core.clone()))
+                .with_spec_source(src.to_owned());
+            Some(
+                verify
+                    .try_law(
+                        &TryLawRequest {
+                            law_expr: expr.to_owned(),
+                            rlimit: args.rlimit,
+                        },
+                        &CancelToken::new(),
+                    )
+                    .map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+            )
+        }
+        None => None,
+    };
+
+    Ok((query_result, try_law))
+}
+
+fn kayo_file_capabilities(file: &Path, core_opt: Option<&CoreProgram>) -> IdeCapabilities {
+    let spec_name = file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("kayo")
+        .to_owned();
+    let (world1_digest, law_count, machine_count) = core_opt.map_or_else(
+        || (String::new(), 0, 0),
+        |c| (c.compute_world1_digest(), c.laws.len(), c.machines.len()),
+    );
+    IdeCapabilities {
+        spec_name,
+        world1_digest,
+        has_grammar: true,
+        grammar_name: Some("KayoLang".to_owned()),
+        extensions: vec!["kayo".to_owned()],
+        has_diag: true,
+        has_symbols: true,
+        has_refs: true,
+        has_hover: true,
+        law_count,
+        machine_count,
+    }
+}
+
+/// Loads a `.kayo` file, `kayo.toml`, or project directory directly into a [`GenericDslEngine`]
+/// wired with [`NativeIdeProvider`] and [`CachedVerifyOverlayProvider`] (supporting grammar-backed
+/// Archetypes 1 & 2, grammarless Archetype 3, and `semantics/kayo-lang/spec/kayo.toml`).
+#[expect(
+    clippy::large_stack_frames,
+    reason = "loads and elaborates a user specification project once per inspect invocation"
+)]
+pub(crate) fn load_spec_engine(
+    spec_path: &Path,
+    grammar_name: Option<&str>,
+) -> Result<LoadedSpecEngine, CliError> {
+    let is_manifest = spec_path.is_dir()
+        || spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
+
+    let (core, mut ide_spec, spec_name, spec_source) = if is_manifest {
+        let manifest_path = if spec_path.is_dir() {
+            spec_path.join("kayo.toml")
+        } else {
+            spec_path.to_path_buf()
+        };
+        let loaded = Box::new(
+            kayo_dsl::lang::project::load_project(&manifest_path).map_err(|e| {
+                CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+            })?,
+        );
+        let name = if loaded.manifest.name.is_empty() {
+            spec_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("spec")
+                .to_owned()
+        } else {
+            loaded.manifest.name.clone()
+        };
+        let entry_src = fs::read_to_string(loaded.manifest.entry_path()).ok();
+        let ide = loaded.manifest.ide.clone();
+        (Arc::new(loaded.core), ide, name, entry_src)
+    } else {
+        let (_, core) =
+            load_and_elaborate_with_overrides(spec_path, &BTreeMap::new()).map_err(|e| {
+                CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+            })?;
+        let name = spec_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spec")
+            .to_owned();
+        let src = fs::read_to_string(spec_path).ok();
+        (Arc::new(core), None, name, src)
+    };
+
+    let selected_grammar = select_spec_grammar(&core, ide_spec.as_ref(), grammar_name, spec_path)?;
+    if let Some(g) = &selected_grammar {
+        let effective = ide_spec.get_or_insert_with(IdeManifestSpec::default);
+        if grammar_name.is_some() || effective.grammar.is_none() {
+            effective.grammar = Some(g.name.clone());
+        }
+    }
+
+    let semantic: Arc<dyn IdeSemanticProvider> = Arc::new(NativeIdeProvider::new(
+        Arc::clone(&core),
+        ide_spec,
+        spec_name,
+    ));
+    let mut verify_provider = CachedVerifyOverlayProvider::new(Arc::clone(&core));
+    if let Some(src) = spec_source {
+        verify_provider = verify_provider.with_spec_source(src);
+    }
+    let verify = Arc::new(verify_provider);
+    let verify_dyn: Arc<dyn IdeVerifyOverlayProvider> =
+        Arc::clone(&verify) as Arc<dyn IdeVerifyOverlayProvider>;
+
+    let engine = GenericDslEngine::with_providers(selected_grammar, Some(semantic), Some(verify_dyn));
+    Ok(LoadedSpecEngine {
+        core,
+        engine,
+        verify,
+    })
+}
+
+fn select_spec_grammar(
+    core: &CoreProgram,
+    ide_spec: Option<&IdeManifestSpec>,
+    grammar_override: Option<&str>,
+    spec_path: &Path,
+) -> Result<Option<CoreGrammar>, CliError> {
+    if let Some(name) = grammar_override {
+        return resolve_grammar_in_core(core, name)
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| {
+                let avail = available_grammar_names(core).join(", ");
+                CliError::InvalidArgument(format!(
+                    "grammar `{name}` not found in `{}` (available: {avail})",
+                    spec_path.display()
+                ))
+            });
+    }
+
+    if let Some(ide) = ide_spec {
+        let Some(ide_grammar) = ide.grammar.as_deref() else {
+            return Ok(None);
+        };
+        return resolve_grammar_in_core(core, ide_grammar)
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| {
+                let avail = available_grammar_names(core).join(", ");
+                CliError::InvalidArgument(format!(
+                    "[ide] grammar `{ide_grammar}` not found in `{}` (available: {avail})",
+                    spec_path.display()
+                ))
+            });
+    }
+
+    match core.grammars.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(only.clone())),
+        _ => {
+            let avail = available_grammar_names(core).join(", ");
+            Err(CliError::InvalidArgument(format!(
+                "spec `{}` defines multiple grammars ({avail}); specify `--grammar <Name>`",
+                spec_path.display()
+            )))
+        }
+    }
+}
+
+fn available_grammar_names(core: &CoreProgram) -> Vec<String> {
+    core.grammars
+        .iter()
+        .map(|g| core.decl_modules.source_name(&g.name).into_owned())
+        .collect()
+}
+
+fn resolve_grammar_in_core<'a>(core: &'a CoreProgram, raw: &str) -> Option<&'a CoreGrammar> {
+    let name = raw.trim();
+    if let Some(g) = core.grammars.iter().find(|g| g.name == name) {
+        return Some(g);
+    }
+    if let Some((mod_prefix, local)) = name.rsplit_once("::") {
+        let mangled = format!("{}__{local}", mod_prefix.replace("::", "__"));
+        if let Some(g) = core.grammars.iter().find(|g| g.name == mangled) {
+            return Some(g);
+        }
+        let suffix = format!("::{mod_prefix}");
+        return core.grammars.iter().find(|g| {
+            core.decl_modules.source_name(&g.name) == local
+                && core
+                    .decl_modules
+                    .get(DeclNamespace::Grammar, &g.name)
+                    .is_some_and(|owner| owner == mod_prefix || owner.ends_with(&suffix))
+        });
+    }
+    core.grammars
+        .iter()
+        .find(|g| core.decl_modules.source_name(&g.name) == name)
+}
+
+fn lookup_symbol_workspace(
+    engine: &WorkspaceEngine,
+    uri: &str,
+    query: &str,
+    prove_laws: bool,
+) -> IdeSymbolLookup {
+    let Some(snap) = engine.snapshot(uri) else {
+        return IdeSymbolLookup {
+            query: query.to_owned(),
+            matches: Vec::new(),
+            definition: None,
+            references: Vec::new(),
+            hover: None,
+        };
+    };
+
+    let matches: Vec<IdeSymbol> = snap
+        .symbols
+        .iter()
+        .filter(|s| s.name == query || format!("{}::{}", s.kind, s.name) == query)
+        .cloned()
+        .collect();
+
+    let anchor = if let Some(first) = matches.first() {
+        Some((first.selection_range.start_line, first.selection_range.start_col))
+    } else {
+        snap.resolved
+            .occurrences
+            .iter()
+            .find(|occ| {
+                occ.module == snap.link.root_module
+                    && match &occ.target {
+                        ResolvedTarget::Local { name, .. } | ResolvedTarget::Decl { name, .. } => {
+                            name == query
+                        }
+                    }
+            })
+            .map(|occ| snap.line_index.line_col(&snap.text, occ.span.start))
+    };
+
+    let Some((line, col)) = anchor else {
+        return IdeSymbolLookup {
+            query: query.to_owned(),
+            matches,
+            definition: None,
+            references: Vec::new(),
+            hover: None,
+        };
+    };
+
+    let definition = engine.goto_definition(uri, line, col).or_else(|| {
+        matches.first().map(|s| IdeLocation {
+            uri: uri.to_owned(),
+            range: s.selection_range,
+            name: s.name.clone(),
+            kind: s.kind.clone(),
+        })
+    });
+    let mut references = engine.references(uri, line, col);
+    sort_and_dedup_locations(&mut references);
+    let hover = engine.hover(uri, line, col, prove_laws, None);
+
+    IdeSymbolLookup {
+        query: query.to_owned(),
+        matches,
+        definition,
+        references,
+        hover,
+    }
+}
+
+fn lookup_symbol_generic(
+    engine: &GenericDslEngine,
+    uri: &str,
+    query: &str,
+) -> IdeSymbolLookup {
+    let snap = engine.snapshot();
+    let matches: Vec<IdeSymbol> = engine
+        .document_symbols(uri)
+        .into_iter()
+        .filter(|s| s.name == query || format!("{}::{}", s.kind, s.name) == query)
+        .collect();
+
+    let mut references = Vec::new();
+    for sym in &matches {
+        references.extend(engine.references(
+            uri,
+            sym.selection_range.start_line,
+            sym.selection_range.start_col,
+            true,
+        ));
+    }
+    let mut ref_def = None;
+    for r in &snap.refs {
+        if r.name.as_deref() == Some(query) {
+            let use_uri = r.use_uri.as_deref().unwrap_or(uri);
+            if ref_def.is_none() {
+                ref_def = engine.goto_definition(use_uri, r.use_range.start_line, r.use_range.start_col);
+            }
+            references.extend(engine.references(
+                use_uri,
+                r.use_range.start_line,
+                r.use_range.start_col,
+                true,
+            ));
+        }
+    }
+    sort_and_dedup_locations(&mut references);
+
+    let definition = ref_def.or_else(|| {
+        matches.first().and_then(|sym| {
+            engine
+                .goto_definition(
+                    uri,
+                    sym.selection_range.start_line,
+                    sym.selection_range.start_col,
+                )
+                .or_else(|| {
+                    Some(IdeLocation {
+                        uri: uri.to_owned(),
+                        range: sym.selection_range,
+                        name: sym.name.clone(),
+                        kind: sym.kind.clone(),
+                    })
+                })
+        })
+    });
+
+    let hover = if let Some(def) = &definition {
+        engine.hover(&def.uri, def.range.start_line, def.range.start_col)
+    } else if let Some(sym) = matches.first() {
+        engine.hover(
+            uri,
+            sym.selection_range.start_line,
+            sym.selection_range.start_col,
+        )
+    } else {
+        None
+    };
+
+    IdeSymbolLookup {
+        query: query.to_owned(),
+        matches,
+        definition,
+        references,
+        hover,
+    }
+}
+
+fn sort_and_dedup_locations(locs: &mut Vec<IdeLocation>) {
+    locs.sort_by(|a, b| {
+        (
+            a.uri.as_str(),
+            a.range.start_line,
+            a.range.start_col,
+            a.range.end_line,
+            a.range.end_col,
+            a.name.as_str(),
+        )
+            .cmp(&(
+                b.uri.as_str(),
+                b.range.start_line,
+                b.range.start_col,
+                b.range.end_line,
+                b.range.end_col,
+                b.name.as_str(),
+            ))
+    });
+    let mut seen = BTreeSet::new();
+    locs.retain(|l| {
+        seen.insert((
+            l.uri.clone(),
+            l.range.start_line,
+            l.range.start_col,
+            l.range.end_line,
+            l.range.end_col,
+        ))
+    });
+}
+
+fn eval_query_expr(
+    core: &CoreProgram,
+    engine: &GenericDslEngine,
+    expr: &str,
+    doc_ctx: Option<(&str, &str)>,
+) -> Result<JsonValue, CliError> {
+    let args = infer_implicit_query_args(core, expr, doc_ctx);
+    engine
+        .eval_query(expr, &args)
+        .map_err(|e| CliError::InvalidArgument(e.to_string()))
+}
+
+fn eval_query_on_provider(
+    core: &CoreProgram,
+    provider: &dyn IdeSemanticProvider,
+    expr: &str,
+    doc_ctx: Option<(&str, &str)>,
+) -> Result<JsonValue, CliError> {
+    let args = infer_implicit_query_args(core, expr, doc_ctx);
+    provider
+        .eval_query(expr, &args, &CancelToken::new())
+        .map_err(|e| CliError::InvalidArgument(e.to_string()))
+}
+
+fn infer_implicit_query_args(
+    core: &CoreProgram,
+    expr: &str,
+    doc_ctx: Option<(&str, &str)>,
+) -> Vec<JsonValue> {
+    let trimmed = expr.trim();
+    if trimmed.contains('(') {
+        return Vec::new();
+    }
+    let Some((uri, text)) = doc_ctx else {
+        return Vec::new();
+    };
+    let Some(params) = resolve_callable_params(core, trimmed) else {
+        return Vec::new();
+    };
+    match params {
+        [p] if is_files_list_type(&p.ty) => vec![json!([[uri, text]])],
+        [p] if matches!(p.ty, TypeExpr::Str) || is_grammar_param(core, &p.ty) => {
+            vec![JsonValue::String(text.to_owned())]
+        }
+        [p0, p1] if matches!((&p0.ty, &p1.ty), (TypeExpr::Str, TypeExpr::Str)) => vec![
+            JsonValue::String(uri.to_owned()),
+            JsonValue::String(text.to_owned()),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn resolve_callable_params<'a>(core: &'a CoreProgram, raw: &str) -> Option<&'a [Param]> {
+    if let Some(q) = core
+        .queries
+        .iter()
+        .find(|q| q.name == raw || core.decl_modules.source_name(&q.name) == raw)
+    {
+        return Some(q.params.as_slice());
+    }
+    if let Some(f) = core
+        .fns
+        .iter()
+        .find(|f| f.name == raw || core.decl_modules.source_name(&f.name) == raw)
+    {
+        return Some(f.params.as_slice());
+    }
+    if let Some((mod_prefix, local)) = raw.rsplit_once("::") {
+        let mangled = format!("{}__{local}", mod_prefix.replace("::", "__"));
+        if let Some(q) = core.queries.iter().find(|q| q.name == mangled) {
+            return Some(q.params.as_slice());
+        }
+        if let Some(f) = core.fns.iter().find(|f| f.name == mangled) {
+            return Some(f.params.as_slice());
+        }
+    }
+    None
+}
+
+fn is_files_list_type(ty: &TypeExpr) -> bool {
+    let TypeExpr::List(inner) = ty else {
+        return false;
+    };
+    matches!(
+        inner.as_ref(),
+        TypeExpr::Tuple(a, b, false)
+            if matches!((a.as_ref(), b.as_ref()), (TypeExpr::Str, TypeExpr::Str))
+    )
+}
+
+fn is_grammar_param(core: &CoreProgram, ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named(name, args) if args.is_empty() => {
+            core.grammars.iter().any(|g| g.ast_ty == *name)
+        }
+        TypeExpr::Named(name, args) if name == "Cst" => matches!(
+            args.as_slice(),
+            [TypeExpr::Named(inner, inner_args)]
+                if inner_args.is_empty() && core.grammars.iter().any(|g| g.ast_ty == *inner)
+        ),
+        _ => false,
+    }
 }
 
 fn parse_line_col(spec: &str) -> Result<(u32, u32), CliError> {
@@ -139,6 +1025,42 @@ fn parse_line_col(spec: &str) -> Result<(u32, u32), CliError> {
     Ok((line, col))
 }
 
+fn render_capabilities(caps: &IdeCapabilities, json_output: bool) -> Result<String, CliError> {
+    if json_output {
+        let mut out = serde_json::to_string_pretty(caps)
+            .map_err(|e| CliError::InvalidArgument(format!("capabilities JSON: {e}")))?;
+        out.push('\n');
+        return Ok(out);
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "capabilities: {}", caps.spec_name);
+    if !caps.world1_digest.is_empty() {
+        let _ = writeln!(
+            out,
+            "  world1_digest: {}",
+            &caps.world1_digest[..12.min(caps.world1_digest.len())]
+        );
+    }
+    let _ = writeln!(
+        out,
+        "  grammar: {} ({})",
+        caps.has_grammar,
+        caps.grammar_name.as_deref().unwrap_or("none")
+    );
+    let _ = writeln!(out, "  extensions: [{}]", caps.extensions.join(", "));
+    let _ = writeln!(
+        out,
+        "  hooks: diag={} symbols={} refs={} hover={}",
+        caps.has_diag, caps.has_symbols, caps.has_refs, caps.has_hover
+    );
+    let _ = writeln!(
+        out,
+        "  counts: laws={} machines={}",
+        caps.law_count, caps.machine_count
+    );
+    Ok(out)
+}
+
 fn render_inspect_report(
     report: &InspectReport,
     clean: bool,
@@ -152,6 +1074,13 @@ fn render_inspect_report(
     }
     let mut out = String::new();
     let _ = writeln!(out, "inspect: {}", report.file);
+    if let Some(caps) = &report.capabilities {
+        let _ = writeln!(
+            out,
+            "capabilities: {} (grammar={}, diag={}, symbols={}, refs={}, hover={})",
+            caps.spec_name, caps.has_grammar, caps.has_diag, caps.has_symbols, caps.has_refs, caps.has_hover
+        );
+    }
     if let Some(diags) = &report.diagnostics {
         let _ = writeln!(out, "diagnostics ({}):", diags.len());
         for d in diags {
@@ -183,6 +1112,38 @@ fn render_inspect_report(
             def.kind, def.name, def.uri, def.range.start_line, def.range.start_col
         );
     }
+    if let Some(lookup) = &report.symbol_lookup {
+        let _ = writeln!(
+            out,
+            "symbol({}): matches={} refs={}",
+            lookup.query,
+            lookup.matches.len(),
+            lookup.references.len()
+        );
+        if let Some(def) = &lookup.definition {
+            let _ = writeln!(
+                out,
+                "  definition: {} {} at {}:{}:{}",
+                def.kind, def.name, def.uri, def.range.start_line, def.range.start_col
+            );
+        }
+        if let Some(hov) = &lookup.hover {
+            let _ = writeln!(out, "  hover:\n{}", hov.markdown);
+        }
+    }
+    if let Some(val) = &report.query_result {
+        let pretty = serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string());
+        let _ = writeln!(out, "query:\n{pretty}");
+    }
+    if let Some(verdict) = &report.try_law {
+        let _ = writeln!(out, "try_law: {}", verdict.status);
+        if let Some(detail) = &verdict.detail {
+            let _ = writeln!(out, "  detail: {detail}");
+        }
+        if let Some(cex) = &verdict.counterexample {
+            let _ = writeln!(out, "  counterexample: {cex}");
+        }
+    }
     if let Some(br) = &report.blast_radius {
         let _ = writeln!(
             out,
@@ -201,4 +1162,418 @@ fn render_inspect_report(
         }
     }
     Ok((clean, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kayo_dsl::lang::prove::z3_available;
+    use tempfile::tempdir;
+
+    fn ide_fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kayo-lang-eval/tests/fixtures/ide")
+            .join(name)
+            .join("kayo.toml")
+    }
+
+    fn kayo_lang_spec_manifest() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-lang/spec/kayo.toml")
+    }
+
+    #[test]
+    fn missing_file_without_capabilities_or_diff_spec_returns_invalid_argument() {
+        let err = run_inspect(&InspectArgs::default(), true).expect_err("must require file");
+        assert!(matches!(err, CliError::InvalidArgument(_)), "{err:?}");
+
+        let err_spec = run_inspect(
+            &InspectArgs {
+                spec: Some(ide_fixture("toy_lang")),
+                ..InspectArgs::default()
+            },
+            true,
+        )
+        .expect_err("spec without file or query/prove/capabilities must fail");
+        assert!(
+            matches!(err_spec, CliError::InvalidArgument(_)),
+            "{err_spec:?}"
+        );
+    }
+
+    #[test]
+    fn capabilities_json_works_for_archetypes_1_2_3_and_kayo_default() {
+        // Default built-in .kayo capabilities without a target file.
+        let (clean, rendered) = run_inspect(
+            &InspectArgs {
+                capabilities: true,
+                ..InspectArgs::default()
+            },
+            true,
+        )
+        .expect("default capabilities");
+        assert!(clean);
+        let default_caps: IdeCapabilities =
+            serde_json::from_str(&rendered).expect("parse default IdeCapabilities");
+        assert_eq!(default_caps.spec_name, "kayo");
+        assert!(default_caps.has_grammar && default_caps.has_diag && default_caps.has_hover);
+
+        // Archetype 1: toy_lang
+        let (_, toy_lang_val) = inspect_report_json(&InspectArgs {
+            spec: Some(ide_fixture("toy_lang")),
+            capabilities: true,
+            ..InspectArgs::default()
+        })
+        .expect("toy_lang capabilities");
+        let toy_lang: IdeCapabilities =
+            serde_json::from_value(toy_lang_val).expect("parse toy_lang IdeCapabilities");
+        assert_eq!(toy_lang.spec_name, "toy-lang");
+        assert!(toy_lang.has_grammar);
+        assert_eq!(toy_lang.grammar_name.as_deref(), Some("ToyLang"));
+        assert_eq!(toy_lang.extensions, vec!["toy"]);
+        assert!(toy_lang.has_diag && toy_lang.has_symbols && toy_lang.has_refs && toy_lang.has_hover);
+
+        // Archetype 2: toy_ir
+        let (_, toy_ir_val) = inspect_report_json(&InspectArgs {
+            spec: Some(ide_fixture("toy_ir")),
+            capabilities: true,
+            ..InspectArgs::default()
+        })
+        .expect("toy_ir capabilities");
+        let toy_ir: IdeCapabilities =
+            serde_json::from_value(toy_ir_val).expect("parse toy_ir IdeCapabilities");
+        assert_eq!(toy_ir.spec_name, "toy-ir");
+        assert!(toy_ir.has_grammar);
+        assert_eq!(toy_ir.grammar_name.as_deref(), Some("ToyIr"));
+        assert_eq!(toy_ir.extensions, vec!["tir"]);
+        assert!(toy_ir.has_diag && toy_ir.has_symbols && toy_ir.has_refs && toy_ir.has_hover);
+
+        // Archetype 3: toy_isa (grammarless!)
+        let (_, toy_isa_val) = inspect_report_json(&InspectArgs {
+            spec: Some(ide_fixture("toy_isa")),
+            capabilities: true,
+            ..InspectArgs::default()
+        })
+        .expect("toy_isa capabilities");
+        let toy_isa: IdeCapabilities =
+            serde_json::from_value(toy_isa_val).expect("parse toy_isa IdeCapabilities");
+        assert_eq!(toy_isa.spec_name, "toy-isa");
+        assert!(!toy_isa.has_grammar);
+        assert!(toy_isa.grammar_name.is_none());
+        assert_eq!(toy_isa.extensions, vec!["isa"]);
+        assert!(toy_isa.has_diag && toy_isa.has_symbols && !toy_isa.has_refs && !toy_isa.has_hover);
+        assert_eq!(toy_isa.law_count, 2);
+        assert_eq!(toy_isa.machine_count, 1);
+
+        // Self-hosted semantics/kayo-lang/spec/kayo.toml
+        let (_, kayo_spec_val) = inspect_report_json(&InspectArgs {
+            spec: Some(kayo_lang_spec_manifest()),
+            capabilities: true,
+            ..InspectArgs::default()
+        })
+        .expect("kayo-lang-spec capabilities");
+        let kayo_spec: IdeCapabilities =
+            serde_json::from_value(kayo_spec_val).expect("parse kayo-lang-spec IdeCapabilities");
+        assert_eq!(kayo_spec.spec_name, "kayo-lang-spec");
+        assert!(kayo_spec.has_grammar);
+        assert_eq!(kayo_spec.extensions, vec!["kayo"]);
+        assert!(kayo_spec.has_diag && kayo_spec.has_symbols && kayo_spec.has_refs && kayo_spec.has_hover);
+    }
+
+    #[test]
+    fn toy_lang_symbol_query_diagnostics_and_hover() {
+        let tmp = tempdir().expect("tempdir");
+        let sample = tmp.path().join("sample.toy");
+        let src = "let x = 1;\nlet x = 2;\neval x + y;\n";
+        fs::write(&sample, src).expect("write sample.toy");
+
+        // --symbol x returns matching symbols, definition, references, and hover without LINE:COL.
+        let (clean, val) = inspect_report_json(&InspectArgs {
+            file: Some(sample.clone()),
+            spec: Some(ide_fixture("toy_lang")),
+            symbol: Some("x".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect("toy_lang --symbol x");
+        assert!(!clean, "undefined var `y` makes file unclean");
+        let lookup = &val["symbol_lookup"];
+        assert_eq!(lookup["query"], "x");
+        assert_eq!(lookup["matches"].as_array().map(Vec::len), Some(2));
+        assert!(lookup["definition"].is_object(), "{lookup}");
+        assert!(
+            lookup["references"].as_array().is_some_and(|r| r.len() >= 2),
+            "expected def + use references: {lookup}"
+        );
+        assert!(
+            lookup["hover"]["markdown"]
+                .as_str()
+                .is_some_and(|m| m.contains("let x")),
+            "{lookup}"
+        );
+
+        // --query with inline call expression.
+        let (_, q_inline) = inspect_report_json(&InspectArgs {
+            file: Some(sample.clone()),
+            spec: Some(ide_fixture("toy_lang")),
+            query: Some("check(\"let x = 1;\\nlet x = 2;\\neval x + y;\\n\")".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect("toy_lang inline --query");
+        assert_eq!(
+            q_inline["query_result"],
+            json!(["duplicate binding: x", "undefined variable: y"])
+        );
+
+        // --query with bare function name fed from target file.
+        let (_, q_bare) = inspect_report_json(&InspectArgs {
+            file: Some(sample),
+            spec: Some(ide_fixture("toy_lang")),
+            query: Some("check".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect("toy_lang bare --query");
+        assert_eq!(
+            q_bare["query_result"],
+            json!(["duplicate binding: x", "undefined variable: y"])
+        );
+    }
+
+    #[test]
+    fn toy_ir_symbol_and_query_inspection() {
+        let tmp = tempdir().expect("tempdir");
+        let sample = tmp.path().join("entry.tir");
+        let src = "block entry {\n  %a = const 1;\n  %b = add %a, %missing;\n  ret %b;\n}\n";
+        fs::write(&sample, src).expect("write entry.tir");
+
+        let (clean, val) = inspect_report_json(&InspectArgs {
+            file: Some(sample.clone()),
+            spec: Some(ide_fixture("toy_ir")),
+            symbol: Some("%a".to_owned()),
+            diagnostics: true,
+            ..InspectArgs::default()
+        })
+        .expect("toy_ir --symbol %a");
+        assert!(!clean);
+        assert_eq!(val["diagnostics"].as_array().map(Vec::len), Some(1));
+        let lookup = &val["symbol_lookup"];
+        assert_eq!(lookup["matches"].as_array().map(Vec::len), Some(1));
+        assert_eq!(lookup["definition"]["range"]["start_line"], 2);
+        assert_eq!(lookup["references"].as_array().map(Vec::len), Some(2));
+        assert!(
+            lookup["hover"]["markdown"]
+                .as_str()
+                .is_some_and(|m| m.contains("%a = const")),
+            "{lookup}"
+        );
+
+        let (_, q_val) = inspect_report_json(&InspectArgs {
+            file: Some(sample),
+            spec: Some(ide_fixture("toy_ir")),
+            query: Some("ir_diag".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect("toy_ir --query ir_diag");
+        assert_eq!(q_val["query_result"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn toy_isa_grammarless_diagnostics_query_prove_and_try_law() {
+        let tmp = tempdir().expect("tempdir");
+        let ok_isa = tmp.path().join("ok.isa");
+        let bad_isa = tmp.path().join("bad.isa");
+        fs::write(&ok_isa, "ISA:0102").expect("write ok.isa");
+        fs::write(&bad_isa, "NOP").expect("write bad.isa");
+
+        let (ok_clean, ok_val) = inspect_report_json(&InspectArgs {
+            file: Some(ok_isa.clone()),
+            spec: Some(ide_fixture("toy_isa")),
+            ..InspectArgs::default()
+        })
+        .expect("toy_isa ok.isa");
+        assert!(ok_clean);
+        assert_eq!(ok_val["diagnostics"].as_array().map(Vec::len), Some(0));
+        assert_eq!(ok_val["symbols"].as_array().map(Vec::len), Some(1));
+
+        let (bad_clean, bad_val) = inspect_report_json(&InspectArgs {
+            file: Some(bad_isa),
+            spec: Some(ide_fixture("toy_isa")),
+            ..InspectArgs::default()
+        })
+        .expect("toy_isa bad.isa");
+        assert!(!bad_clean);
+        assert_eq!(bad_val["diagnostics"].as_array().map(Vec::len), Some(1));
+
+        let (_, q_val) = inspect_report_json(&InspectArgs {
+            spec: Some(ide_fixture("toy_isa")),
+            query: Some("isa_diag([[\"file:///bad.isa\", \"NOP\"]])".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect("toy_isa --query");
+        assert_eq!(q_val["query_result"].as_array().map(Vec::len), Some(1));
+
+        if !z3_available() {
+            return;
+        }
+
+        // --prove on --spec toy_isa via CachedVerifyOverlayProvider::warm_prove_laws
+        let (prove_clean, prove_val) = inspect_report_json(&InspectArgs {
+            file: Some(ok_isa.clone()),
+            spec: Some(ide_fixture("toy_isa")),
+            prove: true,
+            rlimit: Some(250_000),
+            ..InspectArgs::default()
+        })
+        .expect("toy_isa --prove");
+        assert!(prove_clean, "{prove_val}");
+        let laws = prove_val["laws"].as_array().expect("laws array");
+        assert_eq!(laws.len(), 2, "{prove_val}");
+        assert!(
+            laws.iter().all(|l| l["status"] == "proved"),
+            "expected all toy_isa laws proved: {prove_val}"
+        );
+
+        // --try-law proved
+        let (try_ok_clean, try_ok_val) = inspect_report_json(&InspectArgs {
+            file: Some(ok_isa.clone()),
+            spec: Some(ide_fixture("toy_isa")),
+            try_law: Some("forall [s1, s2] in ToyCpu::steps. s2.tapes.acc >= s1.tapes.acc".to_owned()),
+            rlimit: Some(250_000),
+            ..InspectArgs::default()
+        })
+        .expect("toy_isa --try-law proved");
+        assert!(try_ok_clean, "{try_ok_val}");
+        assert_eq!(try_ok_val["try_law"]["status"], "proved");
+
+        // --try-law refuted
+        let (refuted_clean, refuted_val) = inspect_report_json(&InspectArgs {
+            file: Some(ok_isa),
+            spec: Some(ide_fixture("toy_isa")),
+            try_law: Some("forall [s1, s2] in ToyCpu::steps. s2.tapes.pc == s1.tapes.pc".to_owned()),
+            rlimit: Some(250_000),
+            ..InspectArgs::default()
+        })
+        .expect("toy_isa --try-law refuted");
+        assert!(!refuted_clean, "{refuted_val}");
+        assert_eq!(refuted_val["try_law"]["status"], "refuted");
+        assert!(
+            refuted_val["try_law"]["counterexample"]
+                .as_str()
+                .is_some_and(|c| !c.trim().is_empty()),
+            "expected non-empty counterexample: {refuted_val}"
+        );
+    }
+
+    #[test]
+    fn standalone_kayo_in_tempdir_supports_existing_flags_symbol_query_prove_and_try_law() {
+        let tmp = tempdir().expect("tempdir");
+        let file = tmp.path().join("standalone.kayo");
+        let src = "\
+pub fn double(x: Int) -> Int {
+    x + x
+}
+
+pub fn quad(y: Int) -> Int {
+    double(double(y))
+}
+
+law double_eq: forall x: Int . double(x) == x * 2;
+";
+        fs::write(&file, src).expect("write standalone.kayo");
+
+        // Default inspection + --at + --blast-radius intact.
+        let (clean, base) = inspect_report_json(&InspectArgs {
+            file: Some(file.clone()),
+            at: Some("6:6".to_owned()),
+            blast_radius: Some("double".to_owned()),
+            symbols: true,
+            diagnostics: true,
+            ..InspectArgs::default()
+        })
+        .expect("standalone kayo inspect");
+        assert!(clean, "{base}");
+        assert_eq!(base["diagnostics"].as_array().map(Vec::len), Some(0));
+        assert_eq!(base["symbols"].as_array().map(Vec::len), Some(3));
+        assert_eq!(base["definition"]["name"], "double");
+        assert!(
+            base["hover"]["markdown"]
+                .as_str()
+                .is_some_and(|m| m.contains("fn double"))
+        );
+        assert!(
+            base["blast_radius"]["reverse_cone"]
+                .to_string()
+                .contains("quad"),
+            "{base}"
+        );
+
+        // --symbol double without LINE:COL.
+        let (_, sym_val) = inspect_report_json(&InspectArgs {
+            file: Some(file.clone()),
+            symbol: Some("double".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect("standalone --symbol double");
+        let lookup = &sym_val["symbol_lookup"];
+        assert_eq!(lookup["matches"].as_array().map(Vec::len), Some(1));
+        assert_eq!(lookup["definition"]["range"]["start_line"], 1);
+        assert!(
+            lookup["references"].as_array().is_some_and(|r| r.len() >= 2),
+            "expected references to double in quad & law: {lookup}"
+        );
+        assert!(
+            lookup["hover"]["markdown"]
+                .as_str()
+                .is_some_and(|m| m.contains("fn double"))
+        );
+
+        // --query double(21) -> 42.
+        let (_, q_val) = inspect_report_json(&InspectArgs {
+            file: Some(file.clone()),
+            query: Some("double(21)".to_owned()),
+            ..InspectArgs::default()
+        })
+        .expect("standalone --query double(21)");
+        assert_eq!(q_val["query_result"], json!(42));
+
+        if !z3_available() {
+            return;
+        }
+
+        // --prove on standalone .kayo.
+        let (prove_clean, prove_val) = inspect_report_json(&InspectArgs {
+            file: Some(file.clone()),
+            prove: true,
+            rlimit: Some(250_000),
+            ..InspectArgs::default()
+        })
+        .expect("standalone --prove");
+        assert!(prove_clean, "{prove_val}");
+        assert_eq!(prove_val["laws"][0]["name"], "double_eq");
+        assert_eq!(prove_val["laws"][0]["status"], "proved");
+
+        // --try-law proved + refuted on standalone .kayo.
+        let (ok_proved, val_proved) = inspect_report_json(&InspectArgs {
+            file: Some(file.clone()),
+            try_law: Some("forall x: Int . quad(x) == x * 4".to_owned()),
+            rlimit: Some(250_000),
+            ..InspectArgs::default()
+        })
+        .expect("standalone --try-law proved");
+        assert!(ok_proved, "{val_proved}");
+        assert_eq!(val_proved["try_law"]["status"], "proved");
+
+        let (ok_refuted, val_refuted) = inspect_report_json(&InspectArgs {
+            file: Some(file),
+            try_law: Some("forall x: Int . double(x) > 10".to_owned()),
+            rlimit: Some(250_000),
+            ..InspectArgs::default()
+        })
+        .expect("standalone --try-law refuted");
+        assert!(!ok_refuted, "{val_refuted}");
+        assert_eq!(val_refuted["try_law"]["status"], "refuted");
+        assert!(
+            val_refuted["try_law"]["counterexample"]
+                .as_str()
+                .is_some_and(|c| !c.trim().is_empty())
+        );
+    }
 }
