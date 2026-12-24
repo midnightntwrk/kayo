@@ -831,7 +831,8 @@ enum Search {
     Diverged(Config),
     /// No schedule restores the `map`.
     Unmatched,
-    /// An implementation step ended without a configuration.
+    /// An implementation step ended without a configuration, or no schedule
+    /// matched and the `map` ran out of budget on one of them.
     Ended(EvalOutcome),
 }
 
@@ -860,18 +861,18 @@ struct StutterRun {
 
 impl Stutter<'_> {
     fn related(&self, imp: &Config, spec: &Config) -> bool {
+        self.map_outcome(imp, spec) == Some(EvalOutcome::Finished(Val::Bool(true)))
+    }
+
+    fn map_outcome(&self, imp: &Config, spec: &Config) -> Option<EvalOutcome> {
         let [i, s] = self.map.params.as_slice() else {
-            return false;
+            return None;
         };
-        let (Some(a), Some(b)) = (
-            self.imp.map_argument(imp, &i.ty),
-            self.spec.map_argument(spec, &s.ty),
-        ) else {
-            return false;
-        };
+        let a = self.imp.map_argument(imp, &i.ty)?;
+        let b = self.spec.map_argument(spec, &s.ty)?;
         let (out, _, _) =
             eval_fn_with_coverage(self.core, &self.map.name, vec![a, b], &BTreeMap::new());
-        out == EvalOutcome::Finished(Val::Bool(true))
+        Some(out)
     }
 
     /// Looks for a schedule of `first..=max` automatic steps from `imp` that relates it to `spec`
@@ -885,12 +886,21 @@ impl Stutter<'_> {
     ) -> Search {
         let mut cur = imp.clone();
         let mut diverged = None;
+        let mut undecided = None;
         for taken in 0..=self.max {
-            if taken >= first && self.related(&cur, spec) {
-                if agrees(&cur) {
-                    return Search::Matched(taken, cur);
+            if taken >= first {
+                match self.map_outcome(&cur, spec) {
+                    Some(EvalOutcome::Finished(Val::Bool(true))) => {
+                        if agrees(&cur) {
+                            return Search::Matched(taken, cur);
+                        }
+                        diverged.get_or_insert_with(|| cur.clone());
+                    }
+                    Some(end @ EvalOutcome::Incomplete { .. }) => {
+                        undecided.get_or_insert(end);
+                    }
+                    _ => {}
                 }
-                diverged.get_or_insert_with(|| cur.clone());
             }
             if taken == self.max {
                 break;
@@ -898,9 +908,13 @@ impl Stutter<'_> {
             match self.imp.automatic(&cur) {
                 Ok(next) => cur = next,
                 Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => break,
+                Err(end @ EvalOutcome::Incomplete { .. }) => return Search::Ended(end),
                 Err(_) if diverged.is_some() => break,
                 Err(end) => return Search::Ended(end),
             }
+        }
+        if let Some(end) = undecided {
+            return Search::Ended(end);
         }
         diverged.map_or(Search::Unmatched, Search::Diverged)
     }
@@ -2345,6 +2359,50 @@ test i { Fast::init({ n: 4, todo: 0 }).bump() }";
         assert!(
             f.witness.as_ref().is_some_and(|w| w.contains("`total`")),
             "{f}"
+        );
+    }
+
+    #[test]
+    fn d0_budget_exhaustion_is_never_a_violation() {
+        let spin = "partial fn spin(n: U64) -> U64 { spin(U64::wrapping_add(n, 1)) }";
+        let looping_step = r#"
+pub abi TotalAbi { rule total() -> U64; }
+pub machine Base : TotalAbi {
+    tapes { n: U64 }
+    rule total() -> U64 { n: v } where { v }
+}
+pub machine Fast : TotalAbi {
+    tapes { n: U64 }
+    rule drain { n: v => spin(v) }
+    rule total() -> U64 { n: v } where { U64::wrapping_add(v, 1) }
+}
+fn agree(i: Trace<Fast>, s: Trace<Base>) -> Bool { i.last.tapes.n == s.last.tapes.n }
+refinement FastRefinesBase : Fast => Base { map = agree; observes = { total }; }
+test s { Base::init({ n: 4 }).total() }
+test i { Fast::init({ n: 4 }).total() }
+"#;
+        let core = kayo_dsl::lang::elaborate_spec(&format!("{spin}{looping_step}"))
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let f = d0(&core, 8).expect_err("the schedule search runs out of budget");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
+
+        let map = "if (i.last.tapes.todo == 0) { i.last.tapes.n == s.last.tapes.n } else { spin(0) == 0 }";
+        let evidence = |bump: &str| {
+            let core = counter(bump, "1", map, &format!("{TESTS}\n{spin}"));
+            match d0(&core, 8) {
+                Ok(StageOutcome::Passed { evidence }) => evidence,
+                other => panic!("{other:?}"),
+            }
+        };
+        let matched = evidence("2");
+        assert!(
+            matched.contains(" 0 exhausted") && matched.contains(", 2:"),
+            "a later schedule still matches: {matched}"
+        );
+        let unmatched = evidence("1");
+        assert!(
+            !unmatched.contains(" 0 exhausted"),
+            "a map without an outcome is not compared: {unmatched}"
         );
     }
 

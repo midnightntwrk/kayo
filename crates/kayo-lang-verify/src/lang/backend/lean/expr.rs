@@ -907,7 +907,6 @@ impl<'a> LeanEmitCtx<'a> {
             Pat::Bool(b) => b.to_string(),
             Pat::Str(s) => lean_str_lit(s),
             Pat::Int(n) if *n >= 0 => n.to_string(),
-            Pat::Int(n) => format!("({n})"),
             Pat::BigZ(n) => format!("({n})"),
             Pat::None => "Option.none".to_owned(),
             Pat::Some(p) => format!("(Option.some {})", Self::native_pat(types, p, bound)?),
@@ -3264,6 +3263,47 @@ mod tests {
         if lean_toolchain_available() {
             let results = compare_core_all_tests(&core, &[CompareLeg::CoreEval, CompareLeg::Lean]);
             for (test, legs) in results {
+                assert!(
+                    matches!(
+                        legs.get(&CompareLeg::Lean),
+                        Some(crate::lang::compare::CanonicalOutcome::Finished { .. })
+                    ),
+                    "{test}: {legs:?}"
+                );
+                assert_eq!(
+                    legs.get(&CompareLeg::CoreEval),
+                    legs.get(&CompareLeg::Lean),
+                    "{test}: {legs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_sign_i64_patterns_compare_with_literals() {
+        let core = crate::lang::elaborate_spec(
+            "fn sign(x: I64) -> U8 { match x { -1 => 1, 0 => 2, 1 => 3, _ => 4 } }\n\
+             fn nested(x: Option<I64>) -> U8 { match x { Option::Some(-1) => 1, Option::Some(1) => 2, _ => 3 } }\n\
+             machine M {\n    states { A, B }\n    tapes { x: I64 }\n    rule go(): A -> match v { -1 => B, 0 => A, 1 => B, _ => A } { x: v }\n}\n\
+             test minus { sign(-1) }\ntest zero { sign(0) }\ntest one { sign(1) }\ntest other { sign(-7) }\n\
+             test some_minus { nested(Option::Some(-1)) }\ntest some_one { nested(Option::Some(1)) }\n\
+             test step_minus { M::init({ x: -1 }).go() }\ntest step_zero { M::init({ x: 0 }).go() }\n",
+        )
+        .expect("elaborates");
+        let out = LeanBackend.emit(&core).expect("emits");
+        let spec = &out
+            .files
+            .iter()
+            .find(|f| f.path == "Spec.lean")
+            .expect("Spec.lean")
+            .contents;
+        assert!(!spec.contains("| (-1) =>"), "{spec}");
+        assert!(!spec.contains("(Option.some (-1))"), "{spec}");
+        assert!(spec.matches("== (Int64.ofInt (-1))").count() >= 3, "{spec}");
+        if lean_toolchain_available() {
+            for (test, legs) in
+                compare_core_all_tests(&core, &[CompareLeg::CoreEval, CompareLeg::Lean])
+            {
                 assert!(
                     matches!(
                         legs.get(&CompareLeg::Lean),

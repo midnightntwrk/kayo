@@ -1659,6 +1659,7 @@ fn op_expr(op: PrimOp, w: IntWidth) -> String {
 
 /// One law sent through the prover's `QF_LIA` + `int2bv` encoding.
 struct EncoderLaw {
+    width: IntWidth,
     name: String,
     text: String,
     holds: bool,
@@ -1672,6 +1673,7 @@ fn encoder_laws(cases: &[Case]) -> Vec<EncoderLaw> {
         let t = type_name(w);
         for (i, (identity, holds)) in ENCODER_IDENTITIES.iter().enumerate() {
             laws.push(EncoderLaw {
+                width: w,
                 name: format!("enc_sym_{wi}_{i}"),
                 text: format!(
                     "forall a: {t}, b: {t}. {}",
@@ -1712,6 +1714,7 @@ fn encoder_laws(cases: &[Case]) -> Vec<EncoderLaw> {
                 let decidable = !matches!(op, PrimOp::Shl | PrimOp::Shr);
                 for (suffix, value, holds) in [("t", &lr, true), ("f", &lw, false)] {
                     laws.push(EncoderLaw {
+                        width: w,
                         name: format!("enc_pin_{wi}_{}_{k}_{suffix}", op.name()),
                         text: format!(
                             "forall a: {t}, b: {t}. (a == {la} && b == {lb}) ==> {} == {value}",
@@ -1743,11 +1746,10 @@ fn prover_encoding_check(cases: &[Case]) -> Result<usize, String> {
     Ok(laws.len())
 }
 
-/// Compares the prover's `answers` with the truth of `laws`. At least one symbolic law must be
-/// decided, because a prover that decides none of them has checked nothing.
+/// Compares the prover's `answers` with the truth of `laws`. At least one symbolic law of every
+/// width must be decided, because a prover that decides none of them has not checked that width.
 fn check_encoder_answers(laws: &[EncoderLaw], answers: &[LawProofEntry]) -> Result<(), String> {
-    let mut symbolic = 0_usize;
-    let mut decided = 0_usize;
+    let mut undecided = ENCODER_WIDTHS.to_vec();
     for l in laws {
         let Some(entry) = answers.iter().find(|e| e.name == l.name) else {
             return Err(format!("prover encoding skipped law `{}`", l.text));
@@ -1768,13 +1770,16 @@ fn check_encoder_answers(laws: &[EncoderLaw], answers: &[LawProofEntry]) -> Resu
                 entry.detail.as_deref().unwrap_or("")
             ));
         }
-        if l.symbolic {
-            symbolic += 1;
-            decided += usize::from(entry.status != LawProofStatus::Unknown);
+        if l.symbolic && entry.status != LawProofStatus::Unknown {
+            undecided.retain(|w| *w != l.width);
         }
     }
-    if decided == 0 {
-        return Err(format!("prover encoding decides none of {symbolic} symbolic laws"));
+    if !undecided.is_empty() {
+        let widths: Vec<&str> = undecided.into_iter().map(type_name).collect();
+        return Err(format!(
+            "prover encoding decides none of the symbolic laws of {}",
+            widths.join(", ")
+        ));
     }
     Ok(())
 }
@@ -2030,6 +2035,22 @@ mod tests {
             check(|holds| if holds { LawProofStatus::Proved } else { LawProofStatus::Unknown }),
             Ok(())
         );
+        for (wi, w) in super::ENCODER_WIDTHS.into_iter().enumerate() {
+            let mut one_width_unknown = answers(|holds| {
+                if holds { LawProofStatus::Proved } else { LawProofStatus::Refuted }
+            });
+            for entry in &mut one_width_unknown {
+                if entry.name.starts_with(&format!("enc_sym_{wi}_")) {
+                    entry.status = LawProofStatus::Unknown;
+                }
+            }
+            let err = check_encoder_answers(&laws, &one_width_unknown)
+                .expect_err("one width is never decided");
+            assert!(
+                err.contains("decides none") && err.contains(super::type_name(w)),
+                "{err}"
+            );
+        }
         let err = check(|_| LawProofStatus::Proved).expect_err("false law");
         assert!(err.contains("UNSOUND"), "{err}");
         let err = check(|_| LawProofStatus::ToolError).expect_err("tool error");

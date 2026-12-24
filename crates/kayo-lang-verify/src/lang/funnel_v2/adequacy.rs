@@ -1090,7 +1090,8 @@ pub enum CtCanary {
     VacuousDisclosure,
     /// The disclosure's value changes when only secrets change.
     DisclosureSecretSensitivity,
-    /// A guard, `if`, `match`, or short-circuit operator depends on a secret.
+    /// A guard, `if`, `match`, short-circuit operator or quantifier, or an emitted event depends on
+    /// a secret.
     BranchOnSecret,
     /// A variable-time primitive or a lookup is indexed by a secret.
     VariableTimeOnSecret,
@@ -1198,8 +1199,8 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
             claim.disclosure_fn.clone(),
         ));
     }
-    let mut found = BTreeSet::new();
-    let flow = ct::disclosure_flow(core, claim, &mut found)?;
+    let mut disclosure_found = BTreeSet::new();
+    let flow = ct::disclosure_flow(core, claim, &mut disclosure_found)?;
     if let Some(leak) = flow.origins().into_iter().next() {
         return Err(ct_fail(
             CtCanary::VacuousDisclosure,
@@ -1244,20 +1245,31 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
         }
         None => false,
     };
+    let mut machine_found = BTreeSet::new();
     let rules = match &claim.machine {
-        Some(m) => ct::ct_machine(core, m, &claim.secrets, &mut found)?,
+        Some(m) => ct::ct_machine(core, m, &claim.secrets, &mut machine_found)?,
         None => 0,
     };
-    let undeclared: Vec<&String> = claim.secrets.difference(&found).collect();
-    if let Some(first) = undeclared.first() {
-        return Err(ct_fail(
-            CtCanary::VacuousDisclosure,
-            BlameTarget::SpecContract,
-            &format!(
-                "claimed secret(s) {undeclared:?} name no field of the disclosure input nor tape of the claimed machine"
-            ),
-            (*first).clone(),
+    let mut sides = vec![(
+        &disclosure_found,
+        format!("field of the input of disclosure `{}`", claim.disclosure_fn),
+    )];
+    if let Some(m) = &claim.machine {
+        sides.push((
+            &machine_found,
+            format!("tape, rule input or payload field of machine `{m}`"),
         ));
+    }
+    for (found, place) in sides {
+        let undeclared: Vec<&String> = claim.secrets.difference(found).collect();
+        if let Some(first) = undeclared.first() {
+            return Err(ct_fail(
+                CtCanary::VacuousDisclosure,
+                BlameTarget::SpecContract,
+                &format!("claimed secret(s) {undeclared:?} name no {place}"),
+                (*first).clone(),
+            ));
+        }
     }
     if claim.machine.is_none() {
         return Err(ct_fail(
