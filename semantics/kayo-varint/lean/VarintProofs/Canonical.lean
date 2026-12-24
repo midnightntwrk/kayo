@@ -116,6 +116,58 @@ theorem decode_prefix_canonical (bs : List UInt8) (v c : UInt64)
   rw [e, Nat.zero_add] at hc
   exact ⟨encN n, rest, hbs, by rw [encode_u64_eq, hv], hc⟩
 
+theorem decode_loop_never_refuses : ∀ (bs : List UInt8) (acc step mul : UInt64),
+    step.toNat ≤ 9 → mul.toNat = 128 ^ step.toNat → acc.toNat < 128 ^ step.toNat →
+    ∃ r, __kayo_fn_varint_decode_loop bs acc step mul = .ok r
+  | [], acc, step, mul, _, _, _ => ⟨_, decode_loop_nil acc step mul⟩
+  | b :: rest, acc, step, mul, hs, hmul, hacc => by
+    rw [decode_loop_cons _ _ _ _ _ hs]
+    have hb := b.toNat_lt
+    by_cases h9 : step.toNat = 9
+    · rw [h9, pow9] at hacc
+      simp only [h9, ite_true]
+      repeat' split
+      all_goals first
+        | exact ⟨_, rfl⟩
+        | omega
+    · have hP : 128 ^ step.toNat ≤ 128 ^ 8 := Nat.pow_le_pow_right (by decide) (by omega)
+      have hP8 : 128 ^ 8 = 72057594037927936 := by decide
+      have hsucc : 128 ^ (step.toNat + 1) = 128 ^ step.toNat * 128 := Nat.pow_succ _ _
+      have hstep : (UInt64.ofNat (step.toNat + 1)).toNat = step.toNat + 1 :=
+        u64_toNat_ofNat (by omega)
+      have hlo : b.toNat < 128 → b.toNat * mul.toNat ≤ 127 * mul.toNat := fun h =>
+        Nat.mul_le_mul_right _ (by omega)
+      have hhi : (b.toNat - 128) * mul.toNat ≤ 127 * mul.toNat :=
+        Nat.mul_le_mul_right _ (by omega)
+      simp only [h9, ite_false]
+      repeat' split
+      all_goals first
+        | exact ⟨_, rfl⟩
+        | (rename_i ha h8
+           exact decode_loop_never_refuses rest _ _ _ (by rw [hstep]; omega)
+             (by rw [hstep, h8]; exact pow9.symm)
+             (by rw [u64_toNat_ofNat ha, hstep, hsucc]; omega))
+        | (rename_i ha h8 hmu
+           exact decode_loop_never_refuses rest _ _ _ (by rw [hstep]; omega)
+             (by rw [u64_toNat_ofNat hmu, hstep, hsucc, hmul])
+             (by rw [u64_toNat_ofNat ha, hstep, hsucc]; omega))
+        | omega
+
+/--
+`__kayo_fn_varint_decode_prefix` returns `.ok` for every byte sequence.
+A malformed sequence yields `.ok (.error _)` and never `.refused "int-overflow"`.
+-/
+theorem decode_prefix_never_refuses (bs : List UInt8) :
+    ∃ r, __kayo_fn_varint_decode_prefix bs = .ok r :=
+  decode_loop_never_refuses bs 0 0 1 (by decide) (by decide) (by decide)
+
+/--
+An accepted exact decoding is the canonical encoding of its value.
+
+The precondition `bs.length ≤ 18446744073709551615` (`UInt64.size - 1`, that is `2^64 - 1`) is required.
+`__kayo_fn_varint_decode_exact` compares the consumed byte count with `UInt64.ofNat bs.length`, which reduces `bs.length` modulo `2^64`.
+For a longer `bs` the comparison can hold while unconsumed bytes remain, so the theorem does not extend to such a `bs`.
+-/
 theorem decode_exact_canonical (bs : List UInt8) (v : UInt64)
     (hlen : bs.length ≤ 18446744073709551615)
     (h : __kayo_fn_varint_decode_exact bs = .ok (.ok v)) :
@@ -138,6 +190,11 @@ theorem decode_exact_canonical (bs : List UInt8) (v : UInt64)
   · cases h
   · cases h
 
+/--
+Two accepted exact decodings of the same value are the same byte sequence.
+
+Each length precondition is the `2^64 - 1` bound that `decode_exact_canonical` requires, because `UInt64.ofNat bs.length` reduces a longer length modulo `2^64`.
+-/
 theorem decode_exact_unique (bs bs' : List UInt8) (v : UInt64)
     (hlen : bs.length ≤ 18446744073709551615) (hlen' : bs'.length ≤ 18446744073709551615)
     (h : __kayo_fn_varint_decode_exact bs = .ok (.ok v))
@@ -191,6 +248,11 @@ theorem encode_no_trailing_zero (v : UInt64) (pre : List UInt8) (hpre : pre ≠ 
   intro e
   exact encN_no_trailing_zero v.toNat pre hpre (Outcome.ok.inj e)
 
+/--
+Exact decoding does not accept a multi-byte sequence that ends in a zero byte.
+
+The length precondition is the `2^64 - 1` bound that `decode_exact_canonical` requires, because `UInt64.ofNat bs.length` reduces a longer length modulo `2^64`.
+-/
 theorem decode_exact_rejects_trailing_zero (pre : List UInt8) (v : UInt64) (hpre : pre ≠ [])
     (hlen : (pre ++ [0]).length ≤ 18446744073709551615) :
     __kayo_fn_varint_decode_exact (pre ++ [0]) ≠ .ok (.ok v) := fun h =>
@@ -201,6 +263,12 @@ info: 'VarintProofs.decode_prefix_canonical' depends on axioms: [propext, Classi
 -/
 #guard_msgs in
 #print axioms decode_prefix_canonical
+
+/--
+info: 'VarintProofs.decode_prefix_never_refuses' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms decode_prefix_never_refuses
 
 /--
 info: 'VarintProofs.decode_exact_canonical' depends on axioms: [propext, Classical.choice, Quot.sound]

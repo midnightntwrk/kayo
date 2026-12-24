@@ -188,10 +188,30 @@ private meta def uncrashable : CrashSimCheck Nat Nat (Nat × Nat) Nat ((Nat × N
   == none
 #guard ({ replay true with spec := .atomic (fun _ => true) some fun _ => none }).recover 16 [1] (2, 3) 5
   == some false
-#guard kleeneAnd none none == none && kleeneAnd (some true) none == none
-  && kleeneAnd none (some false) == some false && kleeneAnd (some true) (some true) == some true
-#guard kleeneOr none none == none && kleeneOr (some false) none == none
-  && kleeneOr none (some true) == some true && kleeneOr (some false) (some false) == some false
+private meta def verdicts : List Verdict := [.holds, .fails, .vacuous, .unknown]
+
+#guard verdicts.map (Verdict.and .holds) == [.holds, .fails, .holds, .unknown]
+#guard verdicts.map (Verdict.and .fails) == [.fails, .fails, .fails, .fails]
+#guard verdicts.map (Verdict.and .vacuous) == [.holds, .fails, .vacuous, .unknown]
+#guard verdicts.map (Verdict.and .unknown) == [.unknown, .fails, .unknown, .unknown]
+#guard verdicts.map (Verdict.or .holds) == [.holds, .holds, .holds, .holds]
+#guard verdicts.map (Verdict.or .fails) == [.holds, .fails, .vacuous, .unknown]
+#guard verdicts.map (Verdict.or .vacuous) == [.holds, .vacuous, .vacuous, .vacuous]
+#guard verdicts.map (Verdict.or .unknown) == [.holds, .unknown, .vacuous, .unknown]
+#guard verdicts.map Verdict.toCheck == [some true, some false, none, none]
+#guard [some true, some false, none].map Verdict.ofCheck == [.holds, .fails, .unknown]
+#guard (Witnessed.report (∀ x : Nat, (x > 5 → x > 0) ∧ (x ≤ 5 → x ≤ 10)) 100).getArgs.map (·.getAtomVal)
+  == #["passed", "100"]
+#guard (Witnessed.report (∀ _ : Nat, NotFalsified none ∧ True) 100).getArgs.map (·.getAtomVal)
+  == #["gaveUp", "0", "1000"]
+#guard (Witnessed.report (∀ x : Nat, (x < 0 → True) ∧ (x < 0 → True)) 100).getArgs.map (·.getAtomVal)
+  == #["gaveUp", "0", "1000"]
+#guard (Witnessed.report (∀ x : Nat, (x > 5 → x > 0) ∧ (x ≤ 5 → x > 10)) 100).getArgs[0]!.getAtomVal
+  == "falsified"
+#guard
+  match (Testable.property (p := ∀ x : Nat, x % 2 = 0 → x = x)).search { tests := 7 } with
+  | .passed xs => xs.length == 7 && xs.all (·.x % 2 == 0)
+  | _ => false
 #guard (Witnessed.report (∀ _ : Nat, NotFalsified none ∧ NotFalsified none) 100).getArgs[0]!.getAtomVal
   == "gaveUp"
 #guard (Witnessed.report (∀ _ : Nat, NotFalsified none ∨ NotFalsified none) 100).getArgs[0]!.getAtomVal

@@ -107,17 +107,18 @@ def minimize : Nat → p.Failure → Nat → p.Failure × Nat
     | some y => minimize fuel y (n + 1)
 
 inductive SearchResult where
-  | passed (tests : Nat)
+  | passed (accepted : List p.Input)
   | gaveUp (passed discards : Nat)
   | falsified (failure : p.Failure) (steps : Nat) (trial : Nat)
 
-def searchFrom (cfg : Config) : Nat → Nat → Rng → Nat → Nat → p.SearchResult
-  | 0, _, _, passed, discarded => .gaveUp passed discarded
-  | fuel + 1, i, rng, passed, discarded =>
+def searchFrom (cfg : Config) :
+    Nat → Nat → Rng → List p.Input → Nat → Nat → p.SearchResult
+  | 0, _, _, _, passed, discarded => .gaveUp passed discarded
+  | fuel + 1, i, rng, accepted, passed, discarded =>
     let draw := p.generate.run { size := i % (cfg.maxSize + 1), guards := cfg.guards } rng
     let discard : Unit → p.SearchResult := fun _ =>
       if discarded + 1 ≥ cfg.maxDiscards then .gaveUp passed (discarded + 1)
-      else searchFrom cfg fuel (i + 1) draw.2 passed (discarded + 1)
+      else searchFrom cfg fuel (i + 1) draw.2 accepted passed (discarded + 1)
     match draw.1 with
     | none => discard ()
     | some x =>
@@ -126,47 +127,63 @@ def searchFrom (cfg : Config) : Nat → Nat → Rng → Nat → Nat → p.Search
         let (failure, steps) := p.minimize cfg.maxShrinks ⟨x, h⟩ 0
         .falsified failure steps (i + 1)
       | some true =>
-        if passed + 1 = cfg.tests then .passed cfg.tests
-        else searchFrom cfg fuel (i + 1) draw.2 (passed + 1) discarded
+        if passed + 1 = cfg.tests then .passed (x :: accepted)
+        else searchFrom cfg fuel (i + 1) draw.2 (x :: accepted) (passed + 1) discarded
       | none => discard ()
 
 def search (cfg : Config) : p.SearchResult :=
   if cfg.tests = 0 then .gaveUp 0 0
-  else p.searchFrom cfg (cfg.tests + cfg.maxDiscards) 0 ⟨cfg.seed⟩ 0 0
+  else p.searchFrom cfg (cfg.tests + cfg.maxDiscards) 0 ⟨cfg.seed⟩ [] 0 0
 
 theorem searchFrom_passed (cfg : Config) :
-    ∀ fuel i rng passed discarded {n : Nat},
-      p.searchFrom cfg fuel i rng passed discarded = .passed n → n = cfg.tests
-  | 0, _, _, _, _, _, h => by simp [searchFrom] at h
-  | fuel + 1, i, rng, passed, discarded, n, h => by
+    ∀ fuel i rng accepted passed discarded {xs : List p.Input},
+      accepted.length = passed → (∀ x ∈ accepted, p.check x = some true) →
+      p.searchFrom cfg fuel i rng accepted passed discarded = .passed xs →
+      xs.length = cfg.tests ∧ ∀ x ∈ xs, p.check x = some true
+  | 0, _, _, _, _, _, _, _, _, h => by simp [searchFrom] at h
+  | fuel + 1, i, rng, accepted, passed, discarded, xs, hl, hc, h => by
     simp only [searchFrom] at h
     repeat' split at h
     all_goals first
-      | cases h; rfl
-      | cases h
-      | exact searchFrom_passed cfg fuel _ _ _ _ h
+      | (cases h; done)
+      | exact searchFrom_passed cfg fuel _ _ _ _ _ hl hc h
+      | (rename_i x _ hx hn
+         cases h
+         refine ⟨by simp only [List.length_cons]; omega, fun y hy => ?_⟩
+         rcases List.mem_cons.mp hy with rfl | hy
+         · exact hx
+         · exact hc y hy)
+      | (rename_i x _ hx hn
+         refine searchFrom_passed cfg fuel _ _ _ _ _ (by simp only [List.length_cons]; omega)
+           (fun y hy => ?_) h
+         rcases List.mem_cons.mp hy with rfl | hy
+         · exact hx
+         · exact hc y hy)
 
-theorem search_passed (cfg : Config) {n : Nat} (h : p.search cfg = .passed n) :
-    n = cfg.tests ∧ 0 < n := by
+theorem search_passed (cfg : Config) {xs : List p.Input} (h : p.search cfg = .passed xs) :
+    xs.length = cfg.tests ∧ 0 < cfg.tests ∧ ∀ x ∈ xs, p.check x = some true := by
   unfold search at h
   split at h
   · cases h
-  · have := p.searchFrom_passed cfg _ _ _ _ _ h
-    omega
+  · have := p.searchFrom_passed cfg _ _ _ _ _ _ rfl (by simp) h
+    exact ⟨this.1, by omega, this.2⟩
 
 def run (cfg : Config) : CheckResult × Option p.Input :=
   match p.search cfg with
-  | .passed n => (.passed n, none)
+  | .passed xs => (.passed xs.length, none)
   | .gaveUp n d => (.gaveUp n d, none)
   | .falsified x steps _ => (.falsified (p.render x.val) steps cfg.seed, some x.val)
 
 theorem run_passed (cfg : Config) {n : Nat} {x : Option p.Input}
-    (h : p.run cfg = (.passed n, x)) : n = cfg.tests ∧ 0 < n := by
+    (h : p.run cfg = (.passed n, x)) :
+    ∃ xs, p.search cfg = .passed xs ∧ xs.length = cfg.tests ∧ n = cfg.tests ∧ 0 < cfg.tests ∧
+      ∀ x ∈ xs, p.check x = some true := by
   unfold run at h
   split at h
-  · rename_i m hs
+  · rename_i xs hs
     cases h
-    exact p.search_passed cfg hs
+    have := p.search_passed cfg hs
+    exact ⟨xs, hs, this.1, this.1, this.2⟩
   · cases h
   · cases h
 
@@ -199,7 +216,9 @@ def check {P : Sort _} (cfg : Config) (p : P) [h : Testable p] : CheckResult :=
   (h.property.run cfg).1
 
 theorem check_passed {P : Sort _} (cfg : Config) (p : P) [h : Testable p] {n : Nat}
-    (hc : check cfg p = .passed n) : n = cfg.tests ∧ 0 < n :=
+    (hc : check cfg p = .passed n) :
+    ∃ xs, h.property.search cfg = .passed xs ∧ xs.length = cfg.tests ∧ n = cfg.tests ∧
+      0 < cfg.tests ∧ ∀ x ∈ xs, h.property.check x = some true :=
   h.property.run_passed cfg (x := (h.property.run cfg).2) (Prod.ext hc rfl)
 
 /-- info: 'KayoPlausible.check_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/

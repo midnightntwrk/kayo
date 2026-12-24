@@ -26,7 +26,8 @@ open KayoPlausible
 ```
 
 A pass counts exactly `tests` successful trials, with `tests` greater than zero, and gives no proof of the law.
-`check_passed` proves this property of `check`.
+`Property.search` returns the accepted inputs of a pass.
+`check_passed` proves that a pass of `check` comes from a `Property.search` pass whose accepted inputs number exactly `tests`, with `tests` greater than zero, and that the check of each accepted input returns `some true`.
 A run that reaches `maxDiscards` before `tests` successful trials gives up and reports both the successful and the discarded trial counts.
 A run configured with `tests := 0` gives up.
 A false guard discards the trial.
@@ -74,8 +75,16 @@ Its generator returns `none` when it cannot satisfy the precondition.
 ## Three-valued results
 
 `NotFalsified r` holds an `Option Bool` check result, where `none` means that the check ran out of fuel or did not apply.
-`NotFalsified` has no `Decidable` instance, so `kayo_plausible` refuses a goal that places it under a connective other than `∀`, `→`, `∧`, and `∨`.
-`∧` and `∨` combine results with Kleene logic: an unknown operand makes the trial a discard unless the other operand decides the result.
+`NotFalsified` is a one-field structure with no `Decidable` instance, so `unfold` and `simp` cannot reduce it to the decidable proposition `r ≠ some false`.
+`kayo_plausible` refuses a goal that places it under a connective other than `∀`, `→`, `∧`, and `∨`.
+Prove a `NotFalsified` goal with the anonymous constructor.
+
+A trial has one of four verdicts: `holds`, `fails`, `vacuous`, and `unknown`.
+A false premise of `→` gives `vacuous`.
+A `none` check result or a failed draw gives `unknown`.
+`∧` gives `fails` when an operand fails, otherwise `unknown` when an operand is unknown, otherwise `vacuous` when both operands are vacuous, and otherwise `holds`.
+`∨` gives `holds` when an operand holds, otherwise `vacuous` when an operand is vacuous, otherwise `unknown` when an operand is unknown, and otherwise `fails`.
+A trial whose verdict is `vacuous` or `unknown` is discarded.
 
 ## Crash simulation
 
