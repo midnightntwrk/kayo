@@ -1,7 +1,7 @@
 use super::{AuditSettings, BTreeMap, CodecPolicyRequirement as Policy, CoreProgram, SpecProperty};
 use crate::lang::{
-    core_eval::{EvalOutcome, Val, eval_fn_with_coverage, grammar_codec_laws},
-    core_ir::{BitField, IntWidth, MappingDecl, Pat, TypeExpr as T, VariantKind},
+    core_eval::{EvalOutcome, TypeGen, Val, eval_fn_with_coverage, grammar_codec_laws},
+    core_ir::{BitField, IntWidth, MappingDecl, Pat},
 };
 
 pub(super) fn inspect(
@@ -36,10 +36,11 @@ pub(super) fn inspect(
             format!("{mappings} mappings, {grammars} grammar(s)"),
         ));
     }
+    let generator = TypeGen::new(core);
     for mapping in &core.mappings {
         let p = policy(&mapping.name);
         if p != Policy::Any {
-            let failures = check(core, mapping, p).err().into_iter().collect();
+            let failures = check(core, &generator, mapping, p).err().into_iter().collect();
             let mut row = SpecProperty::new(
                 "codec_policy",
                 p,
@@ -83,7 +84,12 @@ pub(super) fn inspect(
     }
 }
 
-fn check(core: &CoreProgram, m: &MappingDecl, p: Policy) -> Result<(), String> {
+fn check(
+    core: &CoreProgram,
+    generator: &TypeGen<'_>,
+    m: &MappingDecl,
+    p: Policy,
+) -> Result<(), String> {
     if m.src_ty == m.dst_ty
         && matches!(m.arms.as_slice(),[a] if matches!((&a.lhs,&a.rhs),(Pat::Bind(x),Pat::Bind(y)) if x.name_hint==y.name_hint))
     {
@@ -101,7 +107,9 @@ fn check(core: &CoreProgram, m: &MappingDecl, p: Policy) -> Result<(), String> {
         EvalOutcome::Refused(e) => Err(format!("{suffix} refused ({e})")),
         EvalOutcome::Incomplete { reason } => Err(format!("{suffix} incomplete ({reason})")),
     };
-    let values = domain(core, &m.dst_ty, 0).ok_or("roundtrip unproved for destination domain")?;
+    let values = generator
+        .exhaustive(&m.dst_ty)
+        .ok_or("roundtrip unproved for destination domain")?;
     for x in values {
         let raw = call("encode", x.clone())?;
         let actual = call("decode", raw.clone())?;
@@ -112,7 +120,8 @@ fn check(core: &CoreProgram, m: &MappingDecl, p: Policy) -> Result<(), String> {
         }
     }
     if p == Policy::Bijective {
-        let raws = domain(core, &m.src_ty, 0)
+        let raws = generator
+            .exhaustive(&m.src_ty)
             .or_else(|| literal_domain(m))
             .ok_or("canonicality unproved for raw domain")?;
         for raw in raws {
@@ -178,100 +187,44 @@ fn literal_domain(m: &MappingDecl) -> Option<Vec<Val>> {
 
 const ENUM_LIMIT: usize = 1 << 16;
 
-fn product(core: &CoreProgram, types: &[T], depth: usize) -> Option<Vec<Vec<Val>>> {
-    let mut out = vec![vec![]];
-    for ty in types {
-        let choices = domain(core, ty, depth + 1)?;
-        if out.len().checked_mul(choices.len())? > ENUM_LIMIT {
-            return None;
-        }
-        let mut next = vec![];
-        for prefix in out {
-            for x in &choices {
-                let mut vals = prefix.clone();
-                vals.push(x.clone());
-                next.push(vals);
-            }
-        }
-        out = next;
-    }
-    Some(out)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn domain(core: &CoreProgram, ty: &T, depth: usize) -> Option<Vec<Val>> {
-    if depth > core.enums.len() + 8 {
-        return None;
+    fn check_first(src: &str, p: Policy) -> Result<(), String> {
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        check(&core, &TypeGen::new(&core), &core.mappings[0], p)
     }
-    Some(match ty {
-        T::Unit => vec![Val::Unit],
-        T::Bool => vec![Val::Bool(false), Val::Bool(true)],
-        T::U8 | T::U16 => {
-            let w = IntWidth::from_type(ty);
-            (0..1_i128 << w.bit_width()?)
-                .map(|n| Val::Int(w, n))
-                .collect()
-        }
-        T::Option(t) => std::iter::once(Val::None)
-            .chain(
-                domain(core, t, depth + 1)?
-                    .into_iter()
-                    .map(|x| Val::Some(x.into())),
-            )
-            .collect(),
-        T::Tuple(left, right, _) => product(core, &[*left.clone(), *right.clone()], depth)?
-            .into_iter()
-            .map(|mut v| {
-                let b = v.pop()?;
-                Some(Val::Tuple(v.pop()?.into(), b.into()))
-            })
-            .collect::<Option<_>>()?,
-        T::Result(ok, err) => domain(core, ok, depth + 1)?
-            .into_iter()
-            .map(|v| Val::Ok(v.into()))
-            .chain(
-                domain(core, err, depth + 1)?
-                    .into_iter()
-                    .map(|v| Val::Err(v.into())),
-            )
-            .collect(),
-        T::Named(name, args) if args.is_empty() && core.structs.iter().any(|d| d.name == *name) => {
-            let decl = core.structs.iter().find(|d| d.name == *name)?;
-            let types = decl.fields.iter().map(|f| f.ty.clone()).collect::<Vec<_>>();
-            product(core, &types, depth)?
-                .into_iter()
-                .map(|vals| {
-                    Val::Struct(
-                        name.clone(),
-                        decl.fields
-                            .iter()
-                            .map(|f| f.name.clone())
-                            .zip(vals)
-                            .collect(),
-                    )
-                })
-                .collect()
-        }
-        T::Named(name, args) if args.is_empty() => {
-            let decl = core.enums.iter().find(|d| d.name == *name)?;
-            let mut out = vec![];
-            for var in &decl.variants {
-                let ctor = |vals| Val::Ctor(name.clone(), var.name.clone(), vals);
-                match &var.kind {
-                    VariantKind::Unit => out.push(ctor(vec![])),
-                    VariantKind::Tuple(ts) => {
-                        out.extend(product(core, ts, depth)?.into_iter().map(ctor));
-                    }
-                    VariantKind::Struct(fields) => {
-                        let types = fields.iter().map(|f| f.ty.clone()).collect::<Vec<_>>();
-                        for vals in product(core, &types, depth)? {
-                            let map = fields.iter().map(|f| f.name.clone()).zip(vals).collect();
-                            out.push(Val::CtorStruct(name.clone(), var.name.clone(), map));
-                        }
-                    }
-                }
-            }
-            out
-        }
-        _ => return None,
-    })
+
+    #[test]
+    fn mapping_domains_are_enumerated_by_the_shared_generator() {
+        let src = "
+enum Op { Nop, Set(Bool) }
+mapping op : U8 <-> Op { 0 <-> Op::Nop, 1 <-> Op::Set(false), 2 <-> Op::Set(true), }
+";
+        assert_eq!(check_first(src, Policy::Bijective), Ok(()));
+    }
+
+    #[test]
+    fn malleable_mapping_is_only_a_roundtrip() {
+        let src = "
+enum Op { Nop, Set(Bool) }
+mapping op : U8 <-> Op {
+    0 <-> Op::Nop, 1 <-> Op::Set(false), 2 <-> Op::Set(true), 3 <-> Op::Nop,
+}
+";
+        assert_eq!(check_first(src, Policy::Roundtrip), Ok(()));
+        let err = check_first(src, Policy::Bijective).expect_err("3 re-encodes to 0");
+        assert!(err.starts_with("malleable witness"), "{err}");
+    }
+
+    #[test]
+    fn sampled_only_domains_stay_unproved() {
+        let src = "
+enum Word { Raw(U32), Zero }
+mapping word : U32 <-> Word { 0 <-> Word::Zero, x <-> Word::Raw(x), }
+";
+        let err = check_first(src, Policy::Roundtrip).expect_err("U32 is not enumerable");
+        assert_eq!(err, "roundtrip unproved for destination domain");
+    }
 }

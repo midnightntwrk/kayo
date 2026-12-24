@@ -1,6 +1,6 @@
 module
 
-public import KayoPlausible
+public import GateGen
 public import BatchedRvPkg.Impl
 public import ZkAirPkg.Air
 
@@ -77,7 +77,7 @@ def forgedRejected : Property :=
   Testable.property (p := ∀ (q : Req) (α : Nat),
     ((honest q).map (fun π => verify toyHash (α % (p - 1) + 1) q (forge π)) == some false) = true)
 
-def laws : List (String × Property) := [
+def laws : List GateLaw := gateLaws { nat := [0, 1, 2, 3, 65535, 65536, 65537] } [
   ("Stage 0 machine matches macSpec and publicTrace", specMatchesMath),
   ("Stage 1 OptIR refines Stage 0 modulo div_zero", irRefinesSpec),
   ("Stage 2 batched emulator matches Stage 1 exactly", emuMatchesIr),
@@ -85,29 +85,20 @@ def laws : List (String × Property) := [
   ("Stage 3 verifier rejects a forged claim for every nonzero challenge", forgedRejected)
 ]
 
-def guards : GuardDict := { nat := [0, 1, 2, 3, 65535, 65536, 65537] }
-
-def runLaws (cfg : Config) : List Diagnostic :=
-  laws.map fun (name, law) => falsifyLaw name { cfg with tests := 2000, guards } law
-
-structure Variant where
-  name : String
-  ok : Bool
-
 def okReq : Req := ⟨⟨2, 3⟩, 4⟩
 
 def undefReq : Req := ⟨⟨1, 0⟩, 4⟩
 
-def variants : List Variant := [
-  ⟨"ok", (spec okReq).out == .ok 16 && emuObs okReq == some (spec okReq)⟩,
-  ⟨"fail msg_zero with event before trap",
+def variants : List GateCheck := [
+  ⟨"Showcase variant ok", (spec okReq).out == .ok 16 && emuObs okReq == some (spec okReq)⟩,
+  ⟨"Showcase variant fail msg_zero with event before trap",
     emuObs trapReq == some ⟨[.cycle, .out (commitDigest toyHash 5)], .fail msgZeroCode⟩ &&
       spec trapReq == ⟨[.cycle, .out (commitDigest toyHash 5)], .fail msgZeroCode⟩⟩,
-  ⟨"undef div_zero absorbed by Stage 1",
+  ⟨"Showcase variant undef div_zero absorbed by Stage 1",
     (spec undefReq).out == .undef divZeroCode && (emuObs undefReq).map (·.out) == some (.ok 2)⟩,
-  ⟨"zero challenge accepts a forged tag",
+  ⟨"Showcase variant zero challenge accepts a forged tag",
     (honest okReq).map (fun π => verify toyHash 0 okReq (forge π)) == some true⟩,
-  ⟨"unit challenge rejects a forged tag",
+  ⟨"Showcase variant unit challenge rejects a forged tag",
     (honest okReq).map (fun π => verify toyHash 1 okReq (forge π)) == some false⟩
 ]
 

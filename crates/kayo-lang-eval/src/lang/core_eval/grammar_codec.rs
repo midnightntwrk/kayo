@@ -5,9 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::lang::core_ir::{CoreGrammar, CoreProgram, GrammarSourceKind, IntWidth, TypeExpr, VariantKind};
+use crate::lang::core_ir::{CoreGrammar, CoreProgram, GrammarSourceKind, TypeExpr};
 
-use super::{Val, function_world, grammar, grammar_ddg, initialize_constants};
+use super::{TypeGen, Val, function_world, grammar, grammar_ddg, initialize_constants};
 
 /// Summary report from automatic Tier A/B/C grammar codec-law verification (`GGEN-2`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,7 +54,8 @@ pub fn grammar_codec_laws(
             tier: "Tier C (Bytes)",
             ..GrammarCodecReport::default()
         };
-        let asts = synth_bounded_asts(program, &g.ast_ty, 3, 64);
+        let ast_ty = TypeExpr::Named(g.ast_ty.clone(), Vec::new());
+        let asts = TypeGen::new(program).samples(&ast_ty, 3, 64);
         for ast in &asts {
             let Some(bytes) = grammar_ddg::unparse_ddg_bytes(g, ast, &world) else {
                 continue;
@@ -124,7 +125,8 @@ pub fn grammar_codec_laws(
                 ));
             }
         }
-        for ast in synth_bounded_asts(program, &g.ast_ty, 2, 32) {
+        let ast_ty = TypeExpr::Named(g.ast_ty.clone(), Vec::new());
+        for ast in TypeGen::new(program).samples(&ast_ty, 2, 32) {
             if let Some(text) = grammar_ddg::unparse_ddg_str(g, &ast, &world) {
                 rep.positive_probes += 1;
                 let decoded = grammar_ddg::parse_ddg_str(g, &text, &world).ok().flatten();
@@ -374,284 +376,6 @@ pub fn grammar_codec_laws(
     }
 
     rep
-}
-
-/// Bounded AST-first value synthesizer over Core-IR enums/structs for Tier C codec laws (`GGEN-2`).
-fn synth_bounded_asts(
-    program: &CoreProgram,
-    ast_ty_name: &str,
-    max_depth: usize,
-    cap: usize,
-) -> Vec<Val> {
-    let mut out = Vec::new();
-    synth_vals_for_type(
-        program,
-        &TypeExpr::Named(ast_ty_name.to_owned(), Vec::new()),
-        max_depth,
-        cap,
-        &mut out,
-    );
-    out
-}
-
-#[deny(clippy::wildcard_enum_match_arm)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "recursive bounded ADT value synthesizer over all Core-IR TypeExpr variants"
-)]
-fn synth_vals_for_type(
-    program: &CoreProgram,
-    ty: &TypeExpr,
-    depth: usize,
-    cap: usize,
-    out: &mut Vec<Val>,
-) {
-    if out.len() >= cap {
-        return;
-    }
-    match ty {
-        TypeExpr::Unit => out.push(Val::Unit),
-        TypeExpr::Bool => {
-            out.push(Val::Bool(false));
-            if out.len() < cap {
-                out.push(Val::Bool(true));
-            }
-        }
-        TypeExpr::Int => {
-            out.push(Val::Z(0.into()));
-            if out.len() < cap {
-                out.push(Val::Z(1.into()));
-            }
-            if out.len() < cap {
-                out.push(Val::Z(2.into()));
-            }
-        }
-        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64 => {
-            let w = IntWidth::from_type(ty);
-            out.push(Val::Int(w, 0));
-            if out.len() < cap {
-                out.push(Val::Int(w, 1));
-            }
-            if out.len() < cap {
-                out.push(Val::Int(w, 2));
-            }
-        }
-        TypeExpr::U256 => {
-            out.push(Val::U256(crate::lang::u256::KayoU256::ZERO));
-            if out.len() < cap {
-                out.push(Val::U256(crate::lang::u256::KayoU256::ONE));
-            }
-        }
-        TypeExpr::F32 => {
-            out.push(Val::F32(kayo_native_rt::KayoF32::from_bits(0)));
-        }
-        TypeExpr::F64 => {
-            out.push(Val::F64(kayo_native_rt::KayoF64::from_bits(0)));
-        }
-        TypeExpr::Result(ok_ty, err_ty) => {
-            if depth > 0 {
-                let mut ok_vals = Vec::new();
-                synth_vals_for_type(program, ok_ty, depth - 1, 1, &mut ok_vals);
-                for v in ok_vals {
-                    if out.len() < cap {
-                        out.push(Val::Ok(Box::new(v)));
-                    }
-                }
-                let mut err_vals = Vec::new();
-                synth_vals_for_type(program, err_ty, depth - 1, 1, &mut err_vals);
-                for v in err_vals {
-                    if out.len() < cap {
-                        out.push(Val::Err(Box::new(v)));
-                    }
-                }
-            }
-        }
-        TypeExpr::Set(_) => {
-            out.push(Val::Set(std::collections::BTreeSet::new()));
-        }
-        TypeExpr::Map(_, _) => {
-            out.push(Val::Map(std::sync::Arc::new(BTreeMap::new())));
-        }
-        TypeExpr::Str => {
-            out.push(Val::Str("a".to_owned()));
-        }
-        TypeExpr::Bytes => {
-            out.push(Val::Bytes(std::sync::Arc::new(vec![])));
-            if out.len() < cap {
-                out.push(Val::Bytes(std::sync::Arc::new(vec![0x41])));
-            }
-            if out.len() < cap {
-                out.push(Val::Bytes(std::sync::Arc::new(vec![0x41, 0x42])));
-            }
-        }
-        TypeExpr::Option(inner) => {
-            out.push(Val::None);
-            if depth > 0 && out.len() < cap {
-                let mut sub = Vec::new();
-                synth_vals_for_type(program, inner, depth - 1, 2, &mut sub);
-                for v in sub {
-                    if out.len() >= cap {
-                        break;
-                    }
-                    out.push(Val::Some(Box::new(v)));
-                }
-            }
-        }
-        TypeExpr::List(inner) => {
-            out.push(Val::List(crate::lang::val::ListVal::default()));
-            if depth > 0 && out.len() < cap {
-                let mut sub = Vec::new();
-                synth_vals_for_type(program, inner, depth - 1, 2, &mut sub);
-                if let Some(first) = sub.first() {
-                    out.push(Val::List(vec![first.clone()].into()));
-                    if out.len() < cap && sub.len() >= 2 {
-                        out.push(Val::List(vec![first.clone(), sub[1].clone()].into()));
-                    }
-                }
-            }
-        }
-        TypeExpr::Tuple(a, b, _) if depth > 0 => {
-            let mut sa = Vec::new();
-            let mut sb = Vec::new();
-            synth_vals_for_type(program, a, depth - 1, 2, &mut sa);
-            synth_vals_for_type(program, b, depth - 1, 2, &mut sb);
-            for va in &sa {
-                for vb in &sb {
-                    if out.len() >= cap {
-                        return;
-                    }
-                    out.push(Val::Tuple(Box::new(va.clone()), Box::new(vb.clone())));
-                }
-            }
-        }
-        TypeExpr::Named(name, args) if args.is_empty() => {
-            if let Some(st) = program.structs.iter().find(|s| s.name == *name) {
-                if depth == 0 && !st.fields.is_empty() {
-                    return;
-                }
-                let mut combos: Vec<Vec<(String, Val)>> = vec![vec![]];
-                for f in &st.fields {
-                    let mut fvals = Vec::new();
-                    synth_vals_for_type(program, &f.ty, depth.saturating_sub(1), 2, &mut fvals);
-                    if fvals.is_empty() {
-                        return;
-                    }
-                    let mut next = Vec::new();
-                    for c in &combos {
-                        for fv in &fvals {
-                            if next.len() >= cap {
-                                break;
-                            }
-                            let mut nc = c.clone();
-                            nc.push((f.name.clone(), fv.clone()));
-                            next.push(nc);
-                        }
-                    }
-                    combos = next;
-                }
-                for fields in combos {
-                    if out.len() >= cap {
-                        break;
-                    }
-                    out.push(Val::Struct(name.clone(), fields.into_iter().collect()));
-                }
-            } else if let Some(en) = program.enums.iter().find(|e| e.name == *name) {
-                for v in &en.variants {
-                    if out.len() >= cap {
-                        return;
-                    }
-                    if matches!(v.kind, VariantKind::Unit) {
-                        out.push(Val::Ctor(name.clone(), v.name.clone(), Vec::new()));
-                    }
-                }
-                if depth == 0 {
-                    return;
-                }
-                for v in &en.variants {
-                    if out.len() >= cap {
-                        return;
-                    }
-                    match &v.kind {
-                        VariantKind::Unit => {}
-                        VariantKind::Tuple(ts) => {
-                            let mut combos: Vec<Vec<Val>> = vec![vec![]];
-                            let mut ok = true;
-                            for t in ts {
-                                let mut tvals = Vec::new();
-                                synth_vals_for_type(program, t, depth - 1, 2, &mut tvals);
-                                if tvals.is_empty() {
-                                    ok = false;
-                                    break;
-                                }
-                                let mut next = Vec::new();
-                                for c in &combos {
-                                    for tv in &tvals {
-                                        if next.len() >= 4 {
-                                            break;
-                                        }
-                                        let mut nc = c.clone();
-                                        nc.push(tv.clone());
-                                        next.push(nc);
-                                    }
-                                }
-                                combos = next;
-                            }
-                            if ok {
-                                for c in combos {
-                                    if out.len() >= cap {
-                                        break;
-                                    }
-                                    out.push(Val::Ctor(name.clone(), v.name.clone(), c));
-                                }
-                            }
-                        }
-                        VariantKind::Struct(fields) => {
-                            let mut combos: Vec<Vec<(String, Val)>> = vec![vec![]];
-                            let mut ok = true;
-                            for f in fields {
-                                let mut fvals = Vec::new();
-                                synth_vals_for_type(program, &f.ty, depth - 1, 2, &mut fvals);
-                                if fvals.is_empty() {
-                                    ok = false;
-                                    break;
-                                }
-                                let mut next = Vec::new();
-                                for c in &combos {
-                                    for fv in &fvals {
-                                        if next.len() >= 4 {
-                                            break;
-                                        }
-                                        let mut nc = c.clone();
-                                        nc.push((f.name.clone(), fv.clone()));
-                                        next.push(nc);
-                                    }
-                                }
-                                combos = next;
-                            }
-                            if ok {
-                                for fields_vec in combos {
-                                    if out.len() >= cap {
-                                        break;
-                                    }
-                                    out.push(Val::CtorStruct(
-                                        name.clone(),
-                                        v.name.clone(),
-                                        fields_vec.into_iter().collect(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // Type-level naturals index types and have no runtime inhabitants.
-        TypeExpr::Trace(_)
-        | TypeExpr::Pool(_)
-        | TypeExpr::Tuple(_, _, _)
-        | TypeExpr::Named(_, _)
-        | TypeExpr::ConstNat(_) => {}
-    }
 }
 
 #[cfg(test)]
