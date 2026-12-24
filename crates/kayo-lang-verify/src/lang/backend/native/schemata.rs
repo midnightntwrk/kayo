@@ -400,4 +400,37 @@ fn run(s: Str) -> Option<Int> { NumG_parse_str(s) }
             "emit_grammar must map primitive ast_ty `Int` to `KayoInt`:\n{code}"
         );
     }
+
+    #[test]
+    fn const_nat_minimum_separates_mutants() {
+        use crate::lang::core_ir::CoreGenericParam;
+
+        let base = elaborate_str(
+            "struct Tag<T> { x: Int }\nenum Opt<T> { One(Int) }\nfn f<T>(x: Int) -> Int { x }",
+        )
+        .expect("base");
+        let nat = |min| {
+            vec![CoreGenericParam::ConstNat {
+                name: "T".into(),
+                min,
+            }]
+        };
+        for slot in 0..3 {
+            let with = |params: Vec<CoreGenericParam>| {
+                base.try_reseal(|data| match slot {
+                    0 => data.fns[0].generic_params = params,
+                    1 => data.structs[0].generic_params = params,
+                    _ => data.enums[0].generic_params = params,
+                })
+                .expect("reseal")
+            };
+            let one = with(nat(1));
+            assert!(compatible(&one, &with(nat(1))));
+            assert!(!compatible(&one, &with(nat(2))));
+            assert!(!compatible(
+                &one,
+                &with(vec![CoreGenericParam::unbounded("T".into())])
+            ));
+        }
+    }
 }

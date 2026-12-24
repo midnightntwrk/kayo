@@ -372,6 +372,45 @@ test generic_param_keeps_width_tag {
     })
 }
 
+test const_nat_params_and_generic_args_parse_and_evaluate {
+    let out = eval_core_dump("core1 struct W [(const N)] [(bits Int)] fn grow false [T (const N >= 1) (const M)] [(0 [Named W (nat 0 (N 1))]) (1 [Named T])] [Named W (nat - 1 (M 2) (N 1))] _ _ ([Struct W (nat - 1 (M 2) (N 1))] record W _ (bits (Int field \"bits\" ([Struct W (nat 0 (N 1))] var 0)))) test t (Int field \"bits\" ([Struct W (nat 11)] call grow [U8 (nat 8) (nat 2)] ([Struct W (nat 8)] record W _ (bits (Int num 7))) (U8 num 1)))");
+    assert(match out {
+        Result::Ok(s) => s == "int(7)",
+        _ => false,
+    })
+}
+
+test instantiated_recursion_checks_its_measure {
+    let out = eval_core_dump("core1 fn down false [(const N)] [(0 Int)] Int _ (Int var 0) (Int if (Bool binary Eq Comparison (Int var 0) (Int num 0)) (Int num 5) (Int call down [(nat 0 (N 1))] (Int binary Sub Int (Int var 0) (Int num 1)))) test t (Int call down [(nat 3)] (Int num 3))");
+    assert(match out {
+        Result::Ok(s) => s == "int(5)",
+        _ => false,
+    })
+}
+
+test generic_spellings_do_not_reserve_names {
+    let out = eval_core_dump("core1 struct nat [] [] fn const false [(const nat)] [(0 [Named nat])] Int _ _ (Int num 3) test t (Int call const [(nat 0 (nat 1))] ([Struct nat] record nat _))");
+    assert(match out {
+        Result::Ok(s) => s == "int(3)",
+        _ => false,
+    })
+}
+
+test malformed_generic_forms_refuse {
+    assert(match eval_core_dump("core1 struct W [(const N >= - 1)] [] test t (Int num 1)") {
+        Result::Err(s) => s == "parse-error",
+        _ => false,
+    });
+    assert(match eval_core_dump("core1 struct W [] [(x (nat))] test t (Int num 1)") {
+        Result::Err(s) => s == "parse-error",
+        _ => false,
+    });
+    assert(match eval_core_dump("core1 fn f false [] [] Int _ _ (Int num 1) test t (Int call f [])") {
+        Result::Err(s) => s == "parse-error",
+        _ => false,
+    })
+}
+
 test saturating_int_is_unbounded {
     let out = eval_core_dump("core1 test t (Int builtin IntSaturatingAdd Int (Int num 5) (Int num 7))");
     assert(match out {
