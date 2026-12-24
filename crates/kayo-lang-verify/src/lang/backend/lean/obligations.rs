@@ -103,10 +103,12 @@ impl Inputs {
         name
     }
 
-    // Generate traces from actual transitions. Shrinking inputs replays the same
-    // program instead of splicing unrelated snapshots into a synthetic trace.
-    fn trace(&mut self, core: &CoreProgram, machine: &str, complete: bool, any_init_event: bool) -> String {
-        let tr = format!("tr{}", self.args.len());
+    fn init_trace(
+        &mut self,
+        core: &CoreProgram,
+        machine: &str,
+        any_init_event: bool,
+    ) -> String {
         let m = core
             .machines
             .iter()
@@ -118,8 +120,7 @@ impl Inputs {
             .map(|t| format!("{} := {}", lean_ident(&t.name), self.add(&t.ty)))
             .collect::<Vec<_>>()
             .join(", ");
-
-        let init = if any_init_event {
+        if any_init_event {
             let owner = m.state_enum(&core.machines);
             let init_st = m
                 .states
@@ -130,7 +131,19 @@ impl Inputs {
             format!("[{{ tapes := {{ {fields} }}, state := {init_st}, event := {ev0} }}]")
         } else {
             format!("{machine}_init_trace {{ {fields} }}")
-        };
+        }
+    }
+
+    // Generate traces from actual transitions. Shrinking inputs replays the same
+    // program instead of splicing unrelated snapshots into a synthetic trace.
+    fn trace(&mut self, core: &CoreProgram, machine: &str, complete: bool, any_init_event: bool) -> String {
+        let tr = format!("tr{}", self.args.len());
+        let m = core
+            .machines
+            .iter()
+            .find(|m| m.name == machine)
+            .expect("validated machine");
+        let init = self.init_trace(core, machine, any_init_event);
         if complete
             && m.rules
                 .iter()

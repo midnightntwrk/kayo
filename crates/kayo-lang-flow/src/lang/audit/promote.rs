@@ -752,7 +752,7 @@ file = \"empty\"
             (with(&|f| f.id = "../escape".to_owned()), "identifier"),
             (
                 with(&|f| {
-                    f.source = "test fuzz_put_1 { Store::init({ value: 0 }).gone(2) }".to_owned()
+                    f.source = "test fuzz_put_1 { Store::init({ value: 0 }).gone(2) }".to_owned();
                 }),
                 "gone",
             ),

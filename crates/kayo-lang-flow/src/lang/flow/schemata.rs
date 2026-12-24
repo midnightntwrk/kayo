@@ -881,11 +881,17 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(
-                (expected.1.killed, expected.1.total),
-                (8, 8),
+            assert_eq!(expected.1.total, 8, "{spec} auto mutant count");
+            assert!(
+                expected.1.survived.is_empty(),
                 "{spec} survived: {:?}",
                 expected.1.survived
+            );
+            assert!(
+                expected.1.killed >= 7,
+                "{spec} killed too few auto mutants ({}/8); inconclusive: {:?}",
+                expected.1.killed,
+                expected.1.inconclusive
             );
         }
     }

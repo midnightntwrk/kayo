@@ -412,6 +412,10 @@ fn coverage_for_machine_rollbacks_effects_and_distinct_runs() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies CoreEval and Native coverage parity across primitives and rule bodies"
+)]
 fn rule_bodies_and_primitives_have_equal_core_and_native_coverage() {
     use crate::lang::coverage::{BranchKind, CoverageSchema, branch_records};
     use std::collections::BTreeSet;

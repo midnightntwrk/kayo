@@ -115,11 +115,8 @@ struct MpmathView {
 impl MpmathView {
     fn new(status: &MpmathStatus) -> Self {
         let (status, compared, detail) = match status {
-            MpmathStatus::Agreed(n) => ("agreed", *n, None),
-            MpmathStatus::Unavailable => {
-                let detail = "`python3` or `mpmath` is not installed";
-                ("skipped", 0, Some(detail.to_owned()))
-            }
+            MpmathStatus::Available(n) => ("agreed", *n, None),
+            MpmathStatus::Unavailable(reason) => ("skipped", 0, Some(reason.clone())),
             MpmathStatus::Failed(e) => ("failed", 0, Some(e.clone())),
         };
         Self {
@@ -173,7 +170,7 @@ fn view(r: &PrimsSelftestReport) -> ReportView {
     let legs_ok = r.legs.iter().filter(|l| leg_status(l) == "ok").count();
     let legs_total = MATRIX_LEGS.max(r.legs.len());
     let passed = r.passed();
-    let mpmath = MpmathView::new(&r.mpmath);
+    let mpmath = MpmathView::new(&r.mpmath_status);
     ReportView {
         schema: "kayo-selftest-prims",
         passed,
@@ -411,13 +408,15 @@ mod tests {
             divergence_count: 0,
             divergences: Vec::new(),
             values: Vec::new(),
-            mpmath,
+            mpmath_status: mpmath,
         }
     }
 
     #[test]
     fn selftest_prims_shows_a_skipped_mpmath_check() {
-        let skipped = view(&prims(MpmathStatus::Unavailable));
+        let skipped = view(&prims(MpmathStatus::Unavailable(
+            "`python3` or `mpmath` is not installed".to_owned(),
+        )));
         assert_eq!(skipped.verdict, "PASS (8/8)");
         let text = render_prims(&skipped);
         assert!(
@@ -428,7 +427,7 @@ mod tests {
         assert_eq!(json["skipped_checks"], serde_json::json!(["mpmath"]));
         assert_eq!(json["mpmath"]["status"], "skipped");
 
-        let agreed = view(&prims(MpmathStatus::Agreed(5)));
+        let agreed = view(&prims(MpmathStatus::Available(5)));
         let text = render_prims(&agreed);
         assert!(text.contains("mpmath: agreed, 5 compared\n"), "{text}");
         assert!(text.contains("verdict: PASS (8/8)\n"), "{text}");

@@ -887,21 +887,24 @@ machine M { tapes { pc: U16, } rule go { pc: 500 => 0, } }
         assert!(d.u8.is_superset(&BTreeSet::from([127, 128, 191, 192])));
     }
 
-    fn inhabits(core: &CoreProgram, v: &Val, ty: &TypeExpr) -> bool {
+    fn inhabits(core: &CoreProgram, val: &Val, ty: &TypeExpr) -> bool {
         let all = |vs: &[Val], tys: &[TypeExpr]| {
             vs.len() == tys.len() && vs.iter().zip(tys).all(|(v, t)| inhabits(core, v, t))
         };
-        let record = |r: &BTreeMap<String, Val>, fields: &[FieldDecl]| {
-            r.len() == fields.len()
+        let record = |rec: &BTreeMap<String, Val>, fields: &[FieldDecl]| {
+            rec.len() == fields.len()
                 && fields
                     .iter()
-                    .all(|f| r.get(&f.name).is_some_and(|v| inhabits(core, v, &f.ty)))
+                    .all(|f| rec.get(&f.name).is_some_and(|v| inhabits(core, v, &f.ty)))
         };
-        let variant = |e: &str, v: &str| {
-            let e = core.enums.iter().find(|d| d.name == e)?;
-            e.variants.iter().find(|d| d.name == v).map(|d| &d.kind)
+        let variant = |enum_name: &str, var_name: &str| {
+            let decl = core.enums.iter().find(|d| d.name == enum_name)?;
+            decl.variants
+                .iter()
+                .find(|d| d.name == var_name)
+                .map(|d| &d.kind)
         };
-        match (v, ty) {
+        match (val, ty) {
             (Val::Unit, TypeExpr::Unit)
             | (Val::Bool(_), TypeExpr::Bool)
             | (Val::Z(_), TypeExpr::Int)

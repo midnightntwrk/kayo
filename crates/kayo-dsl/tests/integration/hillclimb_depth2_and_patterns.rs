@@ -919,7 +919,7 @@ fn z3_rule_window_soundness_state_payloads_callable_self_windows_and_cache() {
     //    - when rule_b requires y == 0: UNREACHABLE (proved Unsat via state payload threading!)
     let stateful_spec = r"
 machine StatePayload {
-    states { S0(Int), S1(Int), S2(Int) }
+    states { Start, S0(Int), S1(Int), S2(Int) }
     tapes { dummy: Int }
     rule step_a: S0(x) -> S1(x + 1) {
         dummy: d => d

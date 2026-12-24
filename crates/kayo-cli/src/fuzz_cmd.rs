@@ -3240,7 +3240,7 @@ file = \"empty\"
             panic!("{}", report.render());
         };
         let meta = load_flow_audit_metadata(&args.target).expect("metadata");
-        assert_eq!(meta.obligation, [promotion.obligation.clone()]);
+        assert_eq!(meta.obligation, std::slice::from_ref(&promotion.obligation));
         assert!(
             promotion.obligation.found_by.is_some() && promotion.obligation.rationale.is_some()
         );
@@ -3444,7 +3444,7 @@ expect = \"ok:put 1\\nget 1\\n\"
             finding.source
         );
         let meta = load_flow_audit_metadata(&args.target).expect("metadata");
-        assert_eq!(meta.obligation, [promotion.obligation.clone()]);
+        assert_eq!(meta.obligation, std::slice::from_ref(&promotion.obligation));
     }
 
     fn package_agrees(name: &str) {

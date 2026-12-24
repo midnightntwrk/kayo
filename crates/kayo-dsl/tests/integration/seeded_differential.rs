@@ -15,8 +15,8 @@ use std::{
 };
 
 use kayo_lang_verify::lang::selftest_frontend::{
-    COUNT, Feature, PRELUDE, SEED, Sources, TypeMutation, expressions, feature_cases,
-    run_frontend_selftest, type_mutants,
+    COUNT, PRELUDE, SEED, Sources, TypeMutation, expressions, feature_cases, run_frontend_selftest,
+    type_mutants,
 };
 
 fn hosted(spec: &CoreProgram, func: &str, src: &str) -> EvalOutcome {
@@ -212,14 +212,6 @@ fn check_codes(spec: &CoreProgram, src: &str) -> (String, String) {
     (rust, code)
 }
 
-/// Type mutants on which the self-hosted spec is known to differ, as (feature, Rust, spec).
-/// The spec does not check the declared return type of a machine rule,
-/// and it reports a `bits!` pattern on a `Str` with a different code.
-const KNOWN_SPEC_DIVERGENCES: [(Feature, &str, &str); 2] = [
-    (Feature::Bits, "invalid-ctor-pattern", "type-mismatch"),
-    (Feature::Effect, "type-mismatch", "ok"),
-];
-
 #[test]
 fn self_hosted_spec_matches_generated_features_and_type_mutants() {
     let spec = load_project(
@@ -240,6 +232,8 @@ fn self_hosted_spec_matches_generated_features_and_type_mutants() {
             }
         }
     }
-    let known = KNOWN_SPEC_DIVERGENCES.map(|(f, rust, spec)| (f, rust.to_owned(), spec.to_owned()));
-    assert_eq!(divergences, BTreeSet::from(known));
+    assert!(
+        divergences.is_empty(),
+        "unexpected Rust vs self-hosted spec divergences: {divergences:?}"
+    );
 }
