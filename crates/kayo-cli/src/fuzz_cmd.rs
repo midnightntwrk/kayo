@@ -50,6 +50,7 @@ use kayo_dsl::lang::hillclimb::is_root_package_decl;
 use kayo_dsl::lang::parser::parse_program;
 use kayo_dsl::lang::resolve::member_type;
 use kayo_dsl::lang::stdlib_pure::eval_float_qual;
+use kayo_dsl::lang::token::{TokenKind, lex};
 use kayo_dsl::lang::u256::KayoU256;
 use kayo_dsl::lang::val::{EvalFlow, Val};
 use kayo_dsl::lang::{LangError, elaborate_spec};
@@ -1124,6 +1125,8 @@ impl Spec {
             .iter()
             .map(|leg| evaluate_core_leg_batch_with_hooks(*leg, &core, &tests, &BTreeMap::new()))
             .collect();
+        #[cfg(test)]
+        tests::inject_fault(legs, &mut outcomes);
         // The trace is evaluated before its observer, so a refusal that the trace alone does not
         // have is one of the observer and would hide the trace.
         for (i, trace) in traces.iter().enumerate() {
@@ -2027,6 +2030,40 @@ struct Campaign {
     findings: Vec<FuzzFinding>,
 }
 
+/// Whether the reference and `leg` agree on each whole trace, or why they cannot be compared.
+///
+/// A refusal has no states, events or returned values, so when both legs refuse a trace, the steps
+/// before its last one are compared too.
+fn compare_whole(
+    spec: &Spec,
+    leg: CompareLeg,
+    traces: &[Trace],
+) -> Result<Vec<Result<bool, String>>, String> {
+    let mut whole = vec![Ok(true); traces.len()];
+    let mut pending: Vec<(usize, Trace)> = traces.iter().cloned().enumerate().collect();
+    while !pending.is_empty() {
+        let (indices, batch): (Vec<usize>, Vec<Trace>) = pending.into_iter().unzip();
+        let outcomes = spec.outcomes(&[CompareLeg::CoreEval, leg], &batch)?;
+        let [reference, other] = &outcomes[..] else {
+            return Err("a leg returned no outcomes".to_owned());
+        };
+        if reference.len() != batch.len() || other.len() != batch.len() {
+            return Err("a leg returned no outcome for a trace".to_owned());
+        }
+        pending = Vec::new();
+        for (((i, trace), a), b) in indices.into_iter().zip(batch).zip(reference).zip(other) {
+            whole[i] = match [a, b].into_iter().find(|o| !o.is_completed()) {
+                Some(outcome) => Err(format!("{outcome:?}")),
+                None => Ok(a == b),
+            };
+            if a == b && matches!(a, CanonicalOutcome::Refused { .. }) && trace.steps.len() > 1 {
+                pending.push((i, trace.prefix(trace.steps.len() - 1)));
+            }
+        }
+    }
+    Ok(whole)
+}
+
 fn fuzz_subject(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campaign, String> {
     let generated = Generator::new(spec)?.run(args.seed, args.trials, args.steps);
     let traces = &generated.traces;
@@ -2055,20 +2092,7 @@ fn fuzz_subject(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campa
     };
     // The outcome of a whole trace contains every state, so one batch finds the traces to step.
     let whole: Vec<Result<bool, String>> = match adapter {
-        Adapter::Leg(leg) => {
-            let outcomes = spec.outcomes(&[CompareLeg::CoreEval, *leg], traces)?;
-            let [reference, other] = &outcomes[..] else {
-                return Err("a leg returned no outcomes".to_owned());
-            };
-            let compare = |(a, b): (&CanonicalOutcome, &CanonicalOutcome)| match [a, b]
-                .into_iter()
-                .find(|o| !o.is_completed())
-            {
-                Some(outcome) => Err(format!("{outcome:?}")),
-                None => Ok(a == b),
-            };
-            reference.iter().zip(other).map(compare).collect()
-        }
+        Adapter::Leg(leg) => compare_whole(spec, *leg, traces)?,
         Adapter::InProcess(..) | Adapter::Command(_) => vec![Ok(false); traces.len()],
     };
     let mut failures: Vec<(BucketKey, &Trace)> = Vec::new();
@@ -2395,6 +2419,71 @@ impl FuzzReport {
     }
 }
 
+/// Why the entry module of `program` cannot name a type or machine that `source` uses, with the
+/// change that lets it.
+fn unnameable(program: &Program, source: &str) -> Result<Option<String>, LangError> {
+    let Some(entry) = program.modules.last() else {
+        return Ok(None);
+    };
+    let imported: BTreeSet<&str> = program.items[entry.items.clone()]
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Import { names, .. } => Some(names),
+            _ => None,
+        })
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let mut missing: BTreeSet<(&str, String)> = BTreeSet::new();
+    let mut fixes = BTreeSet::new();
+    let tokens = lex(source)?;
+    for (i, token) in tokens.iter().enumerate() {
+        let TokenKind::Ident(name) = &token.kind else {
+            continue;
+        };
+        let is_member = i > 0 && matches!(tokens[i - 1].kind, TokenKind::ColonColon);
+        let declared = [DeclNamespace::Type, DeclNamespace::Machine]
+            .into_iter()
+            .find_map(|ns| Some((ns, program.decl_modules.get(ns, name)?)));
+        let Some((ns, owner)) = declared.filter(|(_, owner)| !is_member && **owner != entry.id)
+        else {
+            continue;
+        };
+        let spelling = program.decl_modules.source_name(name);
+        if spelling != name.as_str() {
+            fixes.insert(format!(
+                "rename `{spelling}` of module `{owner}`, because another module declares the same name"
+            ));
+            continue;
+        }
+        if imported.contains(name.as_str()) {
+            continue;
+        }
+        let is_pub = program
+            .modules
+            .iter()
+            .any(|m| m.id == *owner && m.exports.contains(&(ns, name.clone())));
+        if !is_pub {
+            fixes.insert(format!("declare `{name}` as `pub` in module `{owner}`"));
+        }
+        missing.insert((owner, name.clone()));
+    }
+    for (owner, name) in missing {
+        fixes.insert(format!(
+            "add `import {owner}::{{{name}}};` to module `{}`",
+            entry.id
+        ));
+    }
+    let fixes: Vec<String> = fixes.into_iter().collect();
+    Ok((!fixes.is_empty()).then(|| {
+        format!(
+            "module `{}` cannot name every declaration that the promoted case uses; {}",
+            entry.id,
+            fixes.join("; ")
+        )
+    }))
+}
+
 /// Adds a finding that still reproduces to `manifest`.
 fn promote(
     args: &FuzzArgs,
@@ -2407,6 +2496,13 @@ fn promote(
         return Err(reason);
     }
     replay(&args.target, finding, adapter).map_err(|e| e.to_string())?;
+    if finding.kind == FindingKind::KayoTest {
+        let entry = resolve_target(manifest).map_err(|e| e.to_string())?.entry;
+        let program = load_package(&entry).map_err(|e| e.to_string())?.program;
+        if let Some(reason) = unnameable(&program, &finding.source).map_err(|e| e.to_string())? {
+            return Err(reason);
+        }
+    }
     promote_finding(manifest, finding).map_err(|e| e.to_string())
 }
 
@@ -3956,6 +4052,120 @@ machine Vault emits Ev {
                 }
             }
         }
+    }
+
+    thread_local! {
+        /// Leg whose finished outcomes are rewritten, to stand in for a wrong backend.
+        static FAULT: std::cell::Cell<Option<(CompareLeg, fn(&str) -> String)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn inject_fault(legs: &[CompareLeg], outcomes: &mut [Vec<CanonicalOutcome>]) {
+        let Some((faulty, rewrite)) = FAULT.get() else {
+            return;
+        };
+        for (_, outcomes) in legs.iter().zip(outcomes).filter(|(leg, _)| **leg == faulty) {
+            for outcome in outcomes {
+                if let CanonicalOutcome::Finished { value } = outcome {
+                    *value = rewrite(value);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_compares_the_steps_before_a_refusal_on_both_legs() {
+        let source = "machine Once {
+    tapes { n: U64 }
+    states { Start, terminal Done }
+    rule take(k: U64) -> U64: Start -> Done { n: _ => k } where { k }
+}
+";
+        let (_dir, mut args) = spec_args(source);
+        args.trials = 10;
+        let native = Adapter::Leg(CompareLeg::Native);
+        let report = fuzz(&args, &native).expect("fuzz");
+        assert_eq!(report.verdict, "agreed", "{}", report.render());
+
+        let specs = load_specs(&args.target).expect("specs").specs;
+        let generated =
+            Generator::new(&specs[0])
+                .expect("generator")
+                .run(args.seed, args.trials, args.steps);
+        let refused = generated.traces.iter().filter(|t| t.steps.len() == 2);
+        assert!(refused.count() > 0, "no trace ends in a refusal");
+
+        FAULT.set(Some((CompareLeg::Native, |value| {
+            value.replace("returned_take: list([int(", "returned_take: list([int(9")
+        })));
+        let report = fuzz(&args, &native);
+        FAULT.set(None);
+        let report = report.expect("fuzz");
+        let campaign = &report.campaigns[0];
+        assert_eq!(report.verdict, "failed", "{}", report.render());
+        assert_eq!(campaign.agreed, 0, "{}", report.render());
+        let [bucket] = &campaign.buckets[..] else {
+            panic!("{}", report.render());
+        };
+        assert_eq!(bucket.count, campaign.traces, "{}", report.render());
+        assert_eq!(
+            (bucket.key.ast_head.as_str(), bucket.key.error_code.as_str()),
+            ("take", RETURNED)
+        );
+    }
+
+    #[test]
+    fn fuzz_promotion_names_the_missing_import_of_a_returned_type() {
+        const STORE: &str = "pub struct Reply { v: U64 }
+pub machine Store {
+    tapes { n: U64 }
+    rule put(k: U64) { n: _ => k }
+    rule get() -> Reply { n: n => n } where { new Reply { v: n } }
+}
+";
+        let main = |names: &str| {
+            let body = if names == "id" {
+                "id(0)"
+            } else {
+                "Store::init({ n: 0 })"
+            };
+            format!("import store::{{{names}}};\ntest empty {{ {body} }}\n")
+        };
+        let run = |names: &str, store: &str| {
+            let (other_dir, other) = spec_args(&main(names));
+            let wrong = store.replace("v: n }", "v: 7 }");
+            assert_ne!(wrong, store);
+            fs::write(other_dir.path().join("store.kayo"), wrong).expect("store");
+            let (dir, mut args) = spec_args(&main(names));
+            fs::write(dir.path().join("store.kayo"), store).expect("store");
+            args.promote = Some(dir.path().join("hillclimb.toml"));
+            let adapter = step_adapter(&other.target, CompareLeg::CoreEval);
+            let report = fuzz(&args, &adapter).expect("fuzz");
+            assert_eq!(report.verdict, "failed", "{}", report.render());
+            let entry = fs::read_to_string(dir.path().join("main.kayo")).expect("entry");
+            let manifest = fs::read_to_string(dir.path().join("hillclimb.toml")).expect("manifest");
+            (dir, report, entry, manifest)
+        };
+
+        let private = STORE.replace("pub ", "") + "pub fn id(n: U64) -> U64 { n }\n";
+        for (names, store, hint) in [
+            (
+                "Store",
+                STORE,
+                "add `import store::{Reply};` to module `main`",
+            ),
+            ("id", &private, "declare `Reply` as `pub` in module `store`"),
+        ] {
+            let (_dir, report, entry, manifest) = run(names, store);
+            assert!(report.promoted.is_empty(), "{}", report.render());
+            let reason = report.not_promoted.values().next().expect("reason");
+            assert!(reason.contains(hint), "{reason}");
+            assert_eq!((entry, manifest.as_str()), (main(names), MANIFEST));
+        }
+
+        let (_dir, report, ..) = run("Store, Reply", STORE);
+        assert!(report.not_promoted.is_empty(), "{}", report.render());
+        assert!(promoted_case_holds(&report));
     }
 
     #[test]

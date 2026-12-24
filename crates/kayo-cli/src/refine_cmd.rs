@@ -855,6 +855,8 @@ struct StutterRun {
     pairs: [usize; 2],
     /// Why an entry of `observes` was not compared.
     unmatched: Vec<String>,
+    /// Entries of `observes` that an agreeing step shows.
+    compared: BTreeSet<String>,
     refused: usize,
     schedules: BTreeMap<usize, usize>,
 }
@@ -909,7 +911,7 @@ impl Stutter<'_> {
                 Ok(next) => cur = next,
                 Err(EvalOutcome::Refused(code)) if code == STUCK_REFUSAL => break,
                 Err(end @ EvalOutcome::Incomplete { .. }) => return Search::Ended(end),
-                Err(_) if diverged.is_some() => break,
+                Err(_) if diverged.is_some() || undecided.is_some() => break,
                 Err(end) => return Search::Ended(end),
             }
         }
@@ -955,11 +957,22 @@ impl Stutter<'_> {
         let shown_by_imp =
             |c: &Config| self.imp.observed(c, imp.script.len(), returns, &self.events);
         let mut next = None;
+        let mut shown_events = Vec::new();
         let (want, have) = match (after_spec, after_imp) {
             (Ok(s), Ok(i)) => {
                 let shown = self
                     .spec
                     .observed(&s, spec.script.len(), returns, &self.events);
+                shown_events = self
+                    .spec
+                    .observed(&s, spec.script.len(), false, &self.events)
+                    .into_iter()
+                    .filter_map(|event| match event {
+                        Val::Ctor(_, variant, _) | Val::CtorStruct(_, variant, _) => Some(variant),
+                        _ => None,
+                    })
+                    .filter(|variant| self.spec.rule(variant).is_none())
+                    .collect();
                 let have = match self.search(&i, &s, first, |c| shown_by_imp(c) == shown) {
                     Search::Matched(taken, i) => {
                         *run.schedules.entry(taken).or_default() += 1;
@@ -986,6 +999,12 @@ impl Stutter<'_> {
         if want == have && matches!(want, EvalOutcome::Refused(_)) {
             run.refused += 1;
             return None;
+        }
+        if want == have && matches!(want, EvalOutcome::Finished(_)) {
+            if matches!(label, Label::Call(_)) {
+                run.compared.insert(name.to_owned());
+            }
+            run.compared.extend(shown_events);
         }
         let case = format!("#{} `{name}`", run.observations.len());
         run.failures.insert(
@@ -1286,6 +1305,13 @@ fn d0_stutter(core: &CoreProgram, refinement: &str, max: usize) -> GateResult {
         run.pairs[1] += 1;
         for label in &labels {
             stutter.check(&mut run, &pair, label, Reachability::Unreached);
+        }
+    }
+    for name in &r.observes {
+        let quoted = format!("`{name}`");
+        if !run.compared.contains(name) && !run.unmatched.iter().any(|u| u.contains(&quoted)) {
+            run.unmatched
+                .push(format!("no step of {quoted} was compared"));
         }
     }
     grade_stutter(&run, max)
@@ -2430,23 +2456,30 @@ test i { Fast::init({ n: 4 }).total() }
         assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
 
         let map = "if (i.last.tapes.todo == 0) { i.last.tapes.n == s.last.tapes.n } else { spin(0) == 0 }";
-        let evidence = |bump: &str| {
-            let core = counter(bump, "1", map, &format!("{TESTS}\n{spin}"));
-            match d0(&core, 8) {
-                Ok(StageOutcome::Passed { evidence }) => evidence,
-                other => panic!("{other:?}"),
-            }
+        let core = |bump: &str| counter(bump, "1", map, &format!("{TESTS}\n{spin}"));
+        let matched = d0(&core("2"), 8);
+        let Ok(StageOutcome::Passed { evidence }) = &matched else {
+            panic!("{matched:?}");
         };
-        let matched = evidence("2");
         assert!(
-            matched.contains(" 0 exhausted") && matched.contains(", 2:"),
-            "a later schedule still matches: {matched}"
+            evidence.contains(" 0 exhausted") && evidence.contains(", 2:"),
+            "a later schedule still matches: {evidence}"
         );
-        let unmatched = evidence("1");
+        let f = d0(&core("1"), 8).expect_err("only `total` is compared");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
         assert!(
-            !unmatched.contains(" 0 exhausted"),
-            "a map without an outcome is not compared: {unmatched}"
+            f.detail.contains("no step of `bump` was compared"),
+            "a map without an outcome is not compared: {f}"
         );
+    }
+
+    #[test]
+    fn d0_refused_step_after_an_undecided_map_is_inconclusive() {
+        let spin = "partial fn spin(n: U64) -> U64 { spin(U64::wrapping_add(n, 1)) }";
+        let map = "if (i.last.tapes.todo == 1) { spin(0) == 0 } else { i.last.tapes.n == s.last.tapes.n && i.last.tapes.todo == 0 }";
+        let core = counter("1", "2", map, &format!("{TESTS}\n{spin}"));
+        let f = d0(&core, 8).expect_err("`bump` is not compared");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
     }
 
     #[test]
@@ -2630,6 +2663,9 @@ test i {{ FastTill::init({{ n: 4 }}).pay() }}
                 "{imp} {observes}: {same:?}"
             );
         }
+        let f = d0(&till("1", "1", "pay, Idle"), 8).expect_err("`Idle` is never emitted");
+        assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
+        assert!(f.detail.contains("no step of `Idle` was compared"), "{f}");
     }
 
     #[test]
