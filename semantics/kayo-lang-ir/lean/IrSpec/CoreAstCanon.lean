@@ -9,11 +9,23 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec.IrSpec
+def __kayo_canon_Signed (x : Signed) : String :=
+  match x with
+  | .Positive a0 => "ctor(Signed::Positive(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Negative a0 => "ctor(Signed::Negative(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon Signed := ⟨__kayo_canon_Signed⟩
+instance : Repr Signed where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_NatTerm (x : NatTerm) : String :=
+  match x with
+  | .Term a0 a1 => "ctor(NatTerm::Term(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+instance : KayoCanon NatTerm := ⟨__kayo_canon_NatTerm⟩
+instance : Repr NatTerm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual
 def __kayo_canon_CoreTy (x : CoreTy) : String :=
   match x with
   | .Atom a0 => "ctor(CoreTy::Atom(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .App a0 a1 => "ctor(CoreTy::App(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), ("list([" ++ String.intercalate ", " (__kayo_canon_CoreTy_nested0 a1) ++ "])" )] ++ "))"
+  | .Nat a0 a1 => "ctor(CoreTy::Nat(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 termination_by structural x
 def __kayo_canon_CoreTy_nested0 (x : (List CoreTy)) : List String :=
   match x with
@@ -128,12 +140,6 @@ def __kayo_canon_BitPart (x : BitPart) : String :=
   | .Take a0 a1 => "ctor(BitPart::Take(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 instance : KayoCanon BitPart := ⟨__kayo_canon_BitPart⟩
 instance : Repr BitPart where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_Signed (x : Signed) : String :=
-  match x with
-  | .Positive a0 => "ctor(Signed::Positive(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Negative a0 => "ctor(Signed::Negative(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon Signed := ⟨__kayo_canon_Signed⟩
-instance : Repr Signed where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual
 def __kayo_canon_CorePat (x : CorePat) : String :=
   match x with
@@ -221,6 +227,7 @@ def __kayo_canon_Node (x : Node) : String :=
   | .Quant a0 a1 a2 a3 => "ctor(Node::Quant(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (__kayo_canon_CoreExpr a3)] ++ "))"
   | .Builtin a0 a1 => "ctor(Node::Builtin(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), ("list([" ++ String.intercalate ", " (__kayo_canon_Arm_nested0 a1) ++ "])" )] ++ "))"
   | .Call a0 a1 => "ctor(Node::Call(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), ("list([" ++ String.intercalate ", " (__kayo_canon_Arm_nested0 a1) ++ "])" )] ++ "))"
+  | .CallInst a0 a1 a2 a3 => "ctor(Node::CallInst(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), ("list([" ++ String.intercalate ", " (__kayo_canon_Arm_nested0 a3) ++ "])" )] ++ "))"
   | .Ctor a0 a1 a2 => "ctor(Node::Ctor(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), ("list([" ++ String.intercalate ", " (__kayo_canon_Arm_nested0 a2) ++ "])" )] ++ "))"
   | .Variant a0 a1 a2 => "ctor(Node::Variant(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), ("list([" ++ String.intercalate ", " (__kayo_canon_Arm_nested1 a2) ++ "])" )] ++ "))"
   | .Record a0 a1 a2 => "ctor(Node::Record(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_MaybeExpr a1), ("list([" ++ String.intercalate ", " (__kayo_canon_Arm_nested1 a2) ++ "])" )] ++ "))"
@@ -279,7 +286,7 @@ instance : Repr CoreAbiRuleSig where reprPrec v _ := Std.Format.text (KayoCanon.
 def __kayo_canon_CoreGenericParam (x : CoreGenericParam) : String :=
   match x with
   | .Type a0 a1 => "ctor(CoreGenericParam::Type(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .ConstNat a0 => "ctor(CoreGenericParam::ConstNat(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .ConstNat a0 a1 => "ctor(CoreGenericParam::ConstNat(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .RefBound a0 a1 a2 => "ctor(CoreGenericParam::RefBound(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
 instance : KayoCanon CoreGenericParam := ⟨__kayo_canon_CoreGenericParam⟩
 instance : Repr CoreGenericParam where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
@@ -366,6 +373,8 @@ instance : Repr CoreVal where reprPrec v _ := Std.Format.text (KayoCanon.kCanon 
 def __kayo_canon_ParamName (x : ParamName) : String :=
   match x with
   | .Name a0 => "ctor(ParamName::Name(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .ConstNat a0 => "ctor(ParamName::ConstNat(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .ConstNatMin a0 a1 => "ctor(ParamName::ConstNatMin(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 instance : KayoCanon ParamName := ⟨__kayo_canon_ParamName⟩
 instance : Repr ParamName where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_CoreFn (x : CoreFn) : String :=

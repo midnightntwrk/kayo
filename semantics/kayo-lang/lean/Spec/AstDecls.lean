@@ -126,6 +126,8 @@ inductive KExpr where
   | QualStruct : String → String → (List KFieldInit) → KExpr
   | MachineInit : String → (List KFieldInit) → KExpr
   | MachineRun : String → (List KFieldInit) → KExpr
+  | Turbofish : String → KTypeList → KTurbofishTail → KExpr
+  | Inst : (List KType) → KExpr → KExpr
   | Field : KExpr → String → KExpr
   | Index : KExpr → Int → KExpr
   | MethodCall : KExpr → String → (List KExpr) → KExpr
@@ -179,6 +181,14 @@ inductive KStmt where
   | Emit : KExpr → KStmt
   | Discard : KExpr → KStmt
   | Expr : KExpr → KStmt
+inductive KTurbofishTail where
+  | Call : (List KExpr) → KTurbofishTail
+  | QualCall : String → (List KExpr) → KTurbofishTail
+  | QualPath : String → KTurbofishTail
+  | QualStruct : String → (List KFieldInit) → KTurbofishTail
+  | StructLit : (List KFieldInit) → KTurbofishTail
+  | MachineInit : (List KFieldInit) → KTurbofishTail
+  | MachineRun : (List KFieldInit) → KTurbofishTail
 end
 inductive KParam where
   | Param : String → KType → KParam
@@ -215,6 +225,12 @@ inductive KRuleDecl where
   | Rule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
 inductive KFieldDecl where
   | Field : String → KType → KFieldDecl
+inductive KGenericParam where
+  | Type : String → KGenericParam
+  | Bound : String → KType → KGenericParam
+  | RefBound : String → KType → KType → KGenericParam
+  | ConstNat : String → KGenericParam
+  | ConstNatGe : String → Int → KGenericParam
 inductive KAttr where
   | Flag : String → KAttr
   | Arg : String → String → KAttr
@@ -239,14 +255,12 @@ inductive KMachineItem where
   | Tapes : (List KTapeDecl) → KMachineItem
   | States : (List KVariantDecl) → KMachineItem
   | Rule : KRuleDecl → KMachineItem
-inductive KGenericParam where
-  | Type : String → KGenericParam
-  | Bound : String → KType → KGenericParam
-  | RefBound : String → KType → KType → KGenericParam
-  | ConstNat : String → KGenericParam
+inductive KGenericParamList where
+  | Single : KGenericParam → KGenericParamList
+  | Cons : KGenericParam → KGenericParamList → KGenericParamList
 inductive KMachineSig where
-  | Generic : (List KGenericParam) → KMachineSig
-  | GenericAbi : (List KGenericParam) → KType → KMachineSig
+  | Generic : KGenericParamList → KMachineSig
+  | GenericAbi : KGenericParamList → KType → KMachineSig
   | Abi : KType → KMachineSig
 inductive KMachineDecl where
   | Machine : (List KAttr) → String → (Option KIdList) → (Option String) → (List KMachineItem) → KMachineDecl
@@ -257,6 +271,7 @@ inductive KTokenDecl where
 inductive KLawBody where
   | Expr : KExpr → KLawBody
   | ForallSlice : KListPatElemList → String → String → KExpr → KLawBody
+  | ForallSliceInst : KListPatElemList → String → KTypeList → String → KExpr → KLawBody
   | ForallVals : (List KParam) → KExpr → KLawBody
 inductive KMappingArm where
   | Arm : KPat → KPat → KMappingArm
@@ -280,17 +295,14 @@ inductive KOptWith where
   | With : (List KHookBind) → KOptWith
 inductive KTestDecl where
   | Test : String → (Option KOptWith) → KBlock → KTestDecl
-inductive KOptTypeParams where
-  | None : KOptTypeParams
-  | Some : KIdList → KOptTypeParams
-inductive KFnDecl where
-  | Fn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
-  | PartialFn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
-  | TransparentFn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
-  | TransparentPartialFn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
 inductive KGenericParams where
   | None : KGenericParams
-  | Some : (List KGenericParam) → KGenericParams
+  | Some : KGenericParamList → KGenericParams
+inductive KFnDecl where
+  | Fn : (List KAttr) → String → KGenericParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
+  | PartialFn : (List KAttr) → String → KGenericParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
+  | TransparentFn : (List KAttr) → String → KGenericParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
+  | TransparentPartialFn : (List KAttr) → String → KGenericParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
 inductive KFormatTarget where
   | NonTerm : String → KFormatTarget
   | Ctor : String → String → KFormatTarget
@@ -369,10 +381,10 @@ inductive KRefineField where
 inductive KTopItem where
   | Import : String → KIdList → KTopItem
   | Const : String → KType → KExpr → KTopItem
-  | Struct : String → KOptTypeParams → (List KFieldDecl) → KTopItem
-  | LinearStruct : String → KOptTypeParams → (List KFieldDecl) → KTopItem
-  | AffineStruct : String → KOptTypeParams → (List KFieldDecl) → KTopItem
-  | Enum : String → KOptTypeParams → (List KVariantDecl) → KTopItem
+  | Struct : String → KGenericParams → (List KFieldDecl) → KTopItem
+  | LinearStruct : String → KGenericParams → (List KFieldDecl) → KTopItem
+  | AffineStruct : String → KGenericParams → (List KFieldDecl) → KTopItem
+  | Enum : String → KGenericParams → (List KVariantDecl) → KTopItem
   | Fn : KFnDecl → KTopItem
   | TapesGroup : String → (List KTapeDecl) → KTopItem
   | Machine : KMachineDecl → KTopItem

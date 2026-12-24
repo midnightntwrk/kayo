@@ -9,9 +9,15 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec.IrSpec
+inductive Signed where
+  | Positive : Int → Signed
+  | Negative : Int → Signed
+inductive NatTerm where
+  | Term : String → Signed → NatTerm
 inductive CoreTy where
   | Atom : String → CoreTy
   | App : String → (List CoreTy) → CoreTy
+  | Nat : Signed → (List NatTerm) → CoreTy
 inductive BuiltinOp where
   | MapEmpty : BuiltinOp
   | MapInsert : BuiltinOp
@@ -108,9 +114,6 @@ inductive VarId where
 inductive BitPart where
   | Lit : Int → Int → BitPart
   | Take : VarId → Int → BitPart
-inductive Signed where
-  | Positive : Int → Signed
-  | Negative : Int → Signed
 mutual
 inductive CorePat where
   | Wild : CorePat
@@ -171,6 +174,7 @@ inductive Node where
   | Quant : String → VarId → VarId → CoreExpr → Node
   | Builtin : BuiltinOp → (List CoreExpr) → Node
   | Call : String → (List CoreExpr) → Node
+  | CallInst : String → CoreTy → (List CoreTy) → (List CoreExpr) → Node
   | Ctor : String → String → (List CoreExpr) → Node
   | Variant : String → String → (List FieldExpr) → Node
   | Record : String → MaybeExpr → (List FieldExpr) → Node
@@ -197,7 +201,7 @@ structure CoreAbiRuleSig where
   ret_ty : (Option CoreTy)
 inductive CoreGenericParam where
   | Type : String → (Option CoreTy) → CoreGenericParam
-  | ConstNat : String → CoreGenericParam
+  | ConstNat : String → Int → CoreGenericParam
   | RefBound : String → CoreTy → CoreTy → CoreGenericParam
 structure CoreUsingLawGroup where
   group : String
@@ -237,6 +241,8 @@ inductive CoreVal where
   | Variant : String → String → (KayoMap String CoreVal) → CoreVal
 inductive ParamName where
   | Name : String → ParamName
+  | ConstNat : String → ParamName
+  | ConstNatMin : String → Int → ParamName
 inductive CoreFn where
   | Fn : String → String → (List ParamName) → (List Param) → CoreTy → MaybeExpr → MaybeExpr → CoreExpr → CoreFn
 structure CoreGrammarRule where

@@ -9,14 +9,32 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec.IrSpec
+def __kayo_tag_Signed : Signed → Nat
+  | .Positive _ => 0
+  | .Negative _ => 1
+def __kayo_cmp_Signed (x y : Signed) : Ordering :=
+  match x with
+  | .Positive a0 => match y with | .Positive b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_Signed y)
+  | .Negative a0 => match y with | .Negative b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_Signed y)
+instance : KayoCmp Signed := ⟨__kayo_cmp_Signed⟩
+instance : BEq Signed := ⟨fun x y => __kayo_cmp_Signed x y == .eq⟩
+instance : KayoKeyOrd Signed := ⟨fun x y => __kayo_cmp_Signed x y == .lt⟩
+def __kayo_cmp_NatTerm (x y : NatTerm) : Ordering :=
+  match x with
+  | .Term a0 a1 => match y with | .Term b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp NatTerm := ⟨__kayo_cmp_NatTerm⟩
+instance : BEq NatTerm := ⟨fun x y => __kayo_cmp_NatTerm x y == .eq⟩
+instance : KayoKeyOrd NatTerm := ⟨fun x y => __kayo_cmp_NatTerm x y == .lt⟩
 def __kayo_tag_CoreTy : CoreTy → Nat
   | .Atom _ => 0
   | .App _ _ => 1
+  | .Nat _ _ => 2
 mutual
 def __kayo_cmp_CoreTy (x y : CoreTy) : Ordering :=
   match x with
   | .Atom a0 => match y with | .Atom b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_CoreTy y)
   | .App a0 a1 => match y with | .App b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_CoreTy_nested0 a1 b1) | o => o) | _ => compare 1 (__kayo_tag_CoreTy y)
+  | .Nat a0 a1 => match y with | .Nat b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 2 (__kayo_tag_CoreTy y)
 termination_by structural x
 def __kayo_cmp_CoreTy_nested0 (x y : (List CoreTy)) : Ordering :=
   match x, y with
@@ -231,16 +249,6 @@ def __kayo_cmp_BitPart (x y : BitPart) : Ordering :=
 instance : KayoCmp BitPart := ⟨__kayo_cmp_BitPart⟩
 instance : BEq BitPart := ⟨fun x y => __kayo_cmp_BitPart x y == .eq⟩
 instance : KayoKeyOrd BitPart := ⟨fun x y => __kayo_cmp_BitPart x y == .lt⟩
-def __kayo_tag_Signed : Signed → Nat
-  | .Positive _ => 0
-  | .Negative _ => 1
-def __kayo_cmp_Signed (x y : Signed) : Ordering :=
-  match x with
-  | .Positive a0 => match y with | .Positive b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_Signed y)
-  | .Negative a0 => match y with | .Negative b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_Signed y)
-instance : KayoCmp Signed := ⟨__kayo_cmp_Signed⟩
-instance : BEq Signed := ⟨fun x y => __kayo_cmp_Signed x y == .eq⟩
-instance : KayoKeyOrd Signed := ⟨fun x y => __kayo_cmp_Signed x y == .lt⟩
 def __kayo_tag_CorePat : CorePat → Nat
   | .Wild => 0
   | .Num _ => 1
@@ -344,19 +352,20 @@ def __kayo_tag_Node : Node → Nat
   | .Quant _ _ _ _ => 18
   | .Builtin _ _ => 19
   | .Call _ _ => 20
-  | .Ctor _ _ _ => 21
-  | .Variant _ _ _ => 22
-  | .Record _ _ _ => 23
-  | .Field _ _ => 24
-  | .Try _ _ => 25
-  | .Assert _ _ => 26
-  | .Let _ _ _ _ => 27
-  | .If _ _ _ => 28
-  | .Match _ _ => 29
-  | .Unary _ _ => 30
-  | .Binary _ _ _ _ => 31
-  | .Is _ _ => 32
-  | .HookCall _ _ _ => 33
+  | .CallInst _ _ _ _ => 21
+  | .Ctor _ _ _ => 22
+  | .Variant _ _ _ => 23
+  | .Record _ _ _ => 24
+  | .Field _ _ => 25
+  | .Try _ _ => 26
+  | .Assert _ _ => 27
+  | .Let _ _ _ _ => 28
+  | .If _ _ _ => 29
+  | .Match _ _ => 30
+  | .Unary _ _ => 31
+  | .Binary _ _ _ _ => 32
+  | .Is _ _ => 33
+  | .HookCall _ _ _ => 34
 mutual
 def __kayo_cmp_Arm (x y : Arm) : Ordering :=
   match x with
@@ -398,19 +407,20 @@ def __kayo_cmp_Node (x y : Node) : Ordering :=
   | .Quant a0 a1 a2 a3 => match y with | .Quant b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (__kayo_cmp_CoreExpr a3 b3) | o => o) | o => o) | o => o) | _ => compare 18 (__kayo_tag_Node y)
   | .Builtin a0 a1 => match y with | .Builtin b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_Arm_nested0 a1 b1) | o => o) | _ => compare 19 (__kayo_tag_Node y)
   | .Call a0 a1 => match y with | .Call b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_Arm_nested0 a1 b1) | o => o) | _ => compare 20 (__kayo_tag_Node y)
-  | .Ctor a0 a1 a2 => match y with | .Ctor b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_Arm_nested0 a2 b2) | o => o) | o => o) | _ => compare 21 (__kayo_tag_Node y)
-  | .Variant a0 a1 a2 => match y with | .Variant b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_Arm_nested1 a2 b2) | o => o) | o => o) | _ => compare 22 (__kayo_tag_Node y)
-  | .Record a0 a1 a2 => match y with | .Record b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (__kayo_cmp_MaybeExpr a1 b1) with | .eq => (__kayo_cmp_Arm_nested1 a2 b2) | o => o) | o => o) | _ => compare 23 (__kayo_tag_Node y)
-  | .Field a0 a1 => match y with | .Field b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_CoreExpr a1 b1) | o => o) | _ => compare 24 (__kayo_tag_Node y)
-  | .Try a0 a1 => match y with | .Try b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_CoreExpr a1 b1) | o => o) | _ => compare 25 (__kayo_tag_Node y)
-  | .Assert a0 a1 => match y with | .Assert b0 b1 => (match (__kayo_cmp_CoreExpr a0 b0) with | .eq => (__kayo_cmp_MaybeExpr a1 b1) | o => o) | _ => compare 26 (__kayo_tag_Node y)
-  | .Let a0 a1 a2 a3 => match y with | .Let b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (__kayo_cmp_CoreExpr a2 b2) with | .eq => (__kayo_cmp_CoreExpr a3 b3) | o => o) | o => o) | o => o) | _ => compare 27 (__kayo_tag_Node y)
-  | .If a0 a1 a2 => match y with | .If b0 b1 b2 => (match (__kayo_cmp_CoreExpr a0 b0) with | .eq => (match (__kayo_cmp_CoreExpr a1 b1) with | .eq => (__kayo_cmp_CoreExpr a2 b2) | o => o) | o => o) | _ => compare 28 (__kayo_tag_Node y)
-  | .Match a0 a1 => match y with | .Match b0 b1 => (match (__kayo_cmp_CoreExpr a0 b0) with | .eq => (__kayo_cmp_Arm_nested2 a1 b1) | o => o) | _ => compare 29 (__kayo_tag_Node y)
-  | .Unary a0 a1 => match y with | .Unary b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_CoreExpr a1 b1) | o => o) | _ => compare 30 (__kayo_tag_Node y)
-  | .Binary a0 a1 a2 a3 => match y with | .Binary b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (__kayo_cmp_CoreExpr a2 b2) with | .eq => (__kayo_cmp_CoreExpr a3 b3) | o => o) | o => o) | o => o) | _ => compare 31 (__kayo_tag_Node y)
-  | .Is a0 a1 => match y with | .Is b0 b1 => (match (__kayo_cmp_CoreExpr a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 32 (__kayo_tag_Node y)
-  | .HookCall a0 a1 a2 => match y with | .HookCall b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_Arm_nested0 a2 b2) | o => o) | o => o) | _ => compare 33 (__kayo_tag_Node y)
+  | .CallInst a0 a1 a2 a3 => match y with | .CallInst b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (__kayo_cmp_Arm_nested0 a3 b3) | o => o) | o => o) | o => o) | _ => compare 21 (__kayo_tag_Node y)
+  | .Ctor a0 a1 a2 => match y with | .Ctor b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_Arm_nested0 a2 b2) | o => o) | o => o) | _ => compare 22 (__kayo_tag_Node y)
+  | .Variant a0 a1 a2 => match y with | .Variant b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_Arm_nested1 a2 b2) | o => o) | o => o) | _ => compare 23 (__kayo_tag_Node y)
+  | .Record a0 a1 a2 => match y with | .Record b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (__kayo_cmp_MaybeExpr a1 b1) with | .eq => (__kayo_cmp_Arm_nested1 a2 b2) | o => o) | o => o) | _ => compare 24 (__kayo_tag_Node y)
+  | .Field a0 a1 => match y with | .Field b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_CoreExpr a1 b1) | o => o) | _ => compare 25 (__kayo_tag_Node y)
+  | .Try a0 a1 => match y with | .Try b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_CoreExpr a1 b1) | o => o) | _ => compare 26 (__kayo_tag_Node y)
+  | .Assert a0 a1 => match y with | .Assert b0 b1 => (match (__kayo_cmp_CoreExpr a0 b0) with | .eq => (__kayo_cmp_MaybeExpr a1 b1) | o => o) | _ => compare 27 (__kayo_tag_Node y)
+  | .Let a0 a1 a2 a3 => match y with | .Let b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (__kayo_cmp_CoreExpr a2 b2) with | .eq => (__kayo_cmp_CoreExpr a3 b3) | o => o) | o => o) | o => o) | _ => compare 28 (__kayo_tag_Node y)
+  | .If a0 a1 a2 => match y with | .If b0 b1 b2 => (match (__kayo_cmp_CoreExpr a0 b0) with | .eq => (match (__kayo_cmp_CoreExpr a1 b1) with | .eq => (__kayo_cmp_CoreExpr a2 b2) | o => o) | o => o) | _ => compare 29 (__kayo_tag_Node y)
+  | .Match a0 a1 => match y with | .Match b0 b1 => (match (__kayo_cmp_CoreExpr a0 b0) with | .eq => (__kayo_cmp_Arm_nested2 a1 b1) | o => o) | _ => compare 30 (__kayo_tag_Node y)
+  | .Unary a0 a1 => match y with | .Unary b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_CoreExpr a1 b1) | o => o) | _ => compare 31 (__kayo_tag_Node y)
+  | .Binary a0 a1 a2 a3 => match y with | .Binary b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (__kayo_cmp_CoreExpr a2 b2) with | .eq => (__kayo_cmp_CoreExpr a3 b3) | o => o) | o => o) | o => o) | _ => compare 32 (__kayo_tag_Node y)
+  | .Is a0 a1 => match y with | .Is b0 b1 => (match (__kayo_cmp_CoreExpr a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 33 (__kayo_tag_Node y)
+  | .HookCall a0 a1 a2 => match y with | .HookCall b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (__kayo_cmp_Arm_nested0 a2 b2) | o => o) | o => o) | _ => compare 34 (__kayo_tag_Node y)
 termination_by structural x
 def __kayo_cmp_Arm_nested0 (x y : (List CoreExpr)) : Ordering :=
   match x, y with
@@ -469,12 +479,12 @@ instance : BEq CoreAbiRuleSig := ⟨fun x y => __kayo_cmp_CoreAbiRuleSig x y == 
 instance : KayoKeyOrd CoreAbiRuleSig := ⟨fun x y => __kayo_cmp_CoreAbiRuleSig x y == .lt⟩
 def __kayo_tag_CoreGenericParam : CoreGenericParam → Nat
   | .Type _ _ => 0
-  | .ConstNat _ => 1
+  | .ConstNat _ _ => 1
   | .RefBound _ _ _ => 2
 def __kayo_cmp_CoreGenericParam (x y : CoreGenericParam) : Ordering :=
   match x with
   | .Type a0 a1 => match y with | .Type b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 0 (__kayo_tag_CoreGenericParam y)
-  | .ConstNat a0 => match y with | .ConstNat b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_CoreGenericParam y)
+  | .ConstNat a0 a1 => match y with | .ConstNat b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_CoreGenericParam y)
   | .RefBound a0 a1 a2 => match y with | .RefBound b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o) | _ => compare 2 (__kayo_tag_CoreGenericParam y)
 instance : KayoCmp CoreGenericParam := ⟨__kayo_cmp_CoreGenericParam⟩
 instance : BEq CoreGenericParam := ⟨fun x y => __kayo_cmp_CoreGenericParam x y == .eq⟩
@@ -599,9 +609,15 @@ end
 instance : KayoCmp CoreVal := ⟨__kayo_cmp_CoreVal⟩
 instance : BEq CoreVal := ⟨fun x y => __kayo_cmp_CoreVal x y == .eq⟩
 instance : KayoKeyOrd CoreVal := ⟨fun x y => __kayo_cmp_CoreVal x y == .lt⟩
+def __kayo_tag_ParamName : ParamName → Nat
+  | .Name _ => 0
+  | .ConstNat _ => 1
+  | .ConstNatMin _ _ => 2
 def __kayo_cmp_ParamName (x y : ParamName) : Ordering :=
   match x with
-  | .Name a0 => match y with | .Name b0 => (KayoCmp.kCmp a0 b0)
+  | .Name a0 => match y with | .Name b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_ParamName y)
+  | .ConstNat a0 => match y with | .ConstNat b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_ParamName y)
+  | .ConstNatMin a0 a1 => match y with | .ConstNatMin b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 2 (__kayo_tag_ParamName y)
 instance : KayoCmp ParamName := ⟨__kayo_cmp_ParamName⟩
 instance : BEq ParamName := ⟨fun x y => __kayo_cmp_ParamName x y == .eq⟩
 instance : KayoKeyOrd ParamName := ⟨fun x y => __kayo_cmp_ParamName x y == .lt⟩
