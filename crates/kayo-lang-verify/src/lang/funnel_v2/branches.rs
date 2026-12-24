@@ -8,8 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::smt::{Encoder, SatAnswer, check_sat, query_digest};
-use crate::lang::core_ir::{CoreProgram, CoreTy, DeclKey, Pat};
+use super::smt::{Encoder, LengthKind, SatAnswer, check_sat, query_digest};
+use crate::lang::core_ir::{
+    BuiltinOp, CalleeTarget, CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FnOrigin,
+    IntWidth, Pat, QualTarget, TypeExpr, VarId, for_each_child,
+};
 pub use crate::lang::coverage::{BranchKind, BranchRecord, PathFact};
 use crate::lang::coverage::{RichCaseCoverage, branch_records};
 use crate::lang::slice::SliceProfile;
@@ -174,16 +177,50 @@ fn encode_facts(enc: &mut Encoder, facts: &[PathFact]) {
                 }
             }
             PathFact::Matches(scrutinee, pat) => {
-                let lit = match pat {
-                    Pat::Int(n) => Some(super::smt::smt_int(*n)),
-                    Pat::Bool(b) => Some(b.to_string()),
-                    _ => None,
-                };
-                if let (Some(lit), true) =
-                    (lit, matches!(scrutinee.ty(), CoreTy::Int(_) | CoreTy::Bool))
-                    && let Some(t) = enc.expr(scrutinee)
+                if let Some((kind, container, idx)) = Encoder::indexed_get(scrutinee)
+                    && let (Some(len_t), Some(idx_t)) =
+                        (enc.length_of(kind, container), enc.expr(idx))
                 {
-                    enc.assert(format!("(= {t} {lit})"));
+                    match pat {
+                        Pat::None => enc.assert(format!("(>= {idx_t} {len_t})")),
+                        Pat::Some(_) => enc.assert(format!("(< {idx_t} {len_t})")),
+                        _ => {}
+                    }
+                }
+                match pat {
+                    Pat::ListEmpty => {
+                        if let Some(len_t) = enc.length_of(LengthKind::List, scrutinee) {
+                            enc.assert(format!("(= {len_t} 0)"));
+                        }
+                    }
+                    Pat::ListSingle(_) => {
+                        if let Some(len_t) = enc.length_of(LengthKind::List, scrutinee) {
+                            enc.assert(format!("(= {len_t} 1)"));
+                        }
+                    }
+                    Pat::ListCons { tail, .. } => {
+                        if let Some(len_t) = enc.length_of(LengthKind::List, scrutinee) {
+                            let (min_len, exact) = list_pat_len_bound(tail, 1);
+                            if exact {
+                                enc.assert(format!("(= {len_t} {min_len})"));
+                            } else {
+                                enc.assert(format!("(>= {len_t} {min_len})"));
+                            }
+                        }
+                    }
+                    _ => {
+                        let lit = match pat {
+                            Pat::Int(n) => Some(super::smt::smt_int(*n)),
+                            Pat::Bool(b) => Some(b.to_string()),
+                            _ => None,
+                        };
+                        if let (Some(lit), true) =
+                            (lit, matches!(scrutinee.ty(), CoreTy::Int(_) | CoreTy::Bool))
+                            && let Some(t) = enc.expr(scrutinee)
+                        {
+                            enc.assert(format!("(= {t} {lit})"));
+                        }
+                    }
                 }
             }
             PathFact::Binds(..) => {}
@@ -195,6 +232,357 @@ fn encode_facts(enc: &mut Encoder, facts: &[PathFact]) {
             }
         }
     }
+}
+
+fn list_pat_len_bound(pat: &Pat, acc: usize) -> (usize, bool) {
+    match pat {
+        Pat::ListEmpty => (acc, true),
+        Pat::ListSingle(_) => (acc + 1, true),
+        Pat::ListCons { tail, .. } => list_pat_len_bound(tail, acc + 1),
+        _ => (acc, false),
+    }
+}
+
+/// One sound closed-world parameter equality invariant for a private function:
+/// `params[len_idx] == <kind>::len(params[container_idx])` at every call site in the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PrivateLenInvariant {
+    kind: LengthKind,
+    container_param_id: u32,
+    len_param_id: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CallArgKind {
+    Var(u32),
+    LenOfVar(LengthKind, u32),
+    Other,
+}
+
+#[derive(Clone)]
+struct FnCallSite {
+    enclosing_fn: Option<String>,
+    target_fn: String,
+    args: Vec<CallArgKind>,
+    /// Local `let v = <kind>::len(container_var)` bindings in scope at this call site.
+    local_lens: BTreeMap<u32, (LengthKind, u32)>,
+}
+
+fn builtin_len_of_var(expr: &Expr) -> Option<(LengthKind, u32)> {
+    let Expr::QualCall {
+        target: QualTarget::Builtin(op),
+        args: Some(args),
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    let [Expr::Var(v, _)] = args.as_slice() else {
+        return None;
+    };
+    let kind = match op {
+        BuiltinOp::StrLen => LengthKind::Str,
+        BuiltinOp::BytesLen => LengthKind::Bytes,
+        BuiltinOp::ListLen => LengthKind::List,
+        _ => return None,
+    };
+    Some((kind, v.id))
+}
+
+fn summarize_arg(expr: &Expr) -> CallArgKind {
+    if let Expr::Var(v, _) = expr {
+        CallArgKind::Var(v.id)
+    } else if let Some((kind, vid)) = builtin_len_of_var(expr) {
+        CallArgKind::LenOfVar(kind, vid)
+    } else {
+        CallArgKind::Other
+    }
+}
+
+fn collect_call_sites(
+    enclosing_fn: Option<&str>,
+    expr: &Expr,
+    local_lens: &mut BTreeMap<u32, (LengthKind, u32)>,
+    out: &mut Vec<FnCallSite>,
+) {
+    match expr {
+        Expr::Let {
+            pat, value, body, ..
+        } => {
+            collect_call_sites(enclosing_fn, value, local_lens, out);
+            let prev = if let Pat::Bind(v) = pat {
+                if let Some(binding) = builtin_len_of_var(value) {
+                    Some((v.id, local_lens.insert(v.id, binding)))
+                } else {
+                    Some((v.id, local_lens.remove(&v.id)))
+                }
+            } else {
+                None
+            };
+            collect_call_sites(enclosing_fn, body, local_lens, out);
+            if let Some((vid, old)) = prev {
+                match old {
+                    Some(b) => {
+                        local_lens.insert(vid, b);
+                    }
+                    None => {
+                        local_lens.remove(&vid);
+                    }
+                }
+            }
+        }
+        Expr::Call {
+            target: CalleeTarget::Fn(target_fn),
+            args,
+            ..
+        } => {
+            out.push(FnCallSite {
+                enclosing_fn: enclosing_fn.map(str::to_owned),
+                target_fn: target_fn.clone(),
+                args: args.iter().map(summarize_arg).collect(),
+                local_lens: local_lens.clone(),
+            });
+            for a in args {
+                collect_call_sites(enclosing_fn, a, local_lens, out);
+            }
+        }
+        _ => {
+            for_each_child(expr, &mut |child| {
+                collect_call_sites(enclosing_fn, child, local_lens, out);
+            });
+        }
+    }
+}
+
+/// Greatest-fixed-point closed-world inference of `len_param == <kind>::len(container_param)`
+/// for private (non-`pub`) source functions. Sound because external callers can only invoke
+/// `pub` declarations; every call site to a private function is visible inside `core`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "collects closed-world call sites across all CoreProgram decls and computes greatest fixed point"
+)]
+fn infer_private_len_invariants(core: &CoreProgram) -> BTreeMap<String, Vec<PrivateLenInvariant>> {
+    let mut fn_param_ids: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    let mut candidates: BTreeSet<(&str, LengthKind, usize, usize)> = BTreeSet::new();
+    for f in &core.fns {
+        fn_param_ids.insert(f.name.as_str(), f.params.iter().map(|p| p.id).collect());
+        let is_pub = core
+            .pub_decls
+            .contains(&(DeclNamespace::Value, f.name.clone()));
+        if is_pub || f.origin != FnOrigin::Source {
+            continue;
+        }
+        for (ci, cp) in f.params.iter().enumerate() {
+            let kind = match cp.ty {
+                TypeExpr::Str => Some(LengthKind::Str),
+                TypeExpr::Bytes => Some(LengthKind::Bytes),
+                TypeExpr::List(_) => Some(LengthKind::List),
+                _ => None,
+            };
+            let Some(kind) = kind else { continue };
+            for (li, lp) in f.params.iter().enumerate() {
+                if ci != li && lp.ty == TypeExpr::U64 {
+                    candidates.insert((f.name.as_str(), kind, ci, li));
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return BTreeMap::new();
+    }
+
+    let mut sites: Vec<FnCallSite> = Vec::new();
+    let mut local_lens = BTreeMap::new();
+    for f in &core.fns {
+        local_lens.clear();
+        if let Some(req) = &f.requires {
+            collect_call_sites(Some(f.name.as_str()), req, &mut local_lens, &mut sites);
+        }
+        collect_call_sites(Some(f.name.as_str()), &f.body, &mut local_lens, &mut sites);
+    }
+    for m in &core.machines {
+        for r in &m.rules {
+            local_lens.clear();
+            for wc in &r.where_clauses {
+                match wc {
+                    crate::lang::core_ir::WhereClause::Requires(e)
+                    | crate::lang::core_ir::WhereClause::Emit(e)
+                    | crate::lang::core_ir::WhereClause::Let(_, e) => {
+                        collect_call_sites(None, e, &mut local_lens, &mut sites);
+                    }
+                }
+            }
+            for d in &r.diffs {
+                if let Some(a) = &d.after {
+                    collect_call_sites(None, a, &mut local_lens, &mut sites);
+                }
+            }
+            if let Some(st) = &r.state_trans {
+                collect_call_sites(None, &st.to, &mut local_lens, &mut sites);
+            }
+            if let Some(ret) = &r.ret_expr {
+                collect_call_sites(None, ret, &mut local_lens, &mut sites);
+            }
+        }
+    }
+    for l in &core.laws {
+        local_lens.clear();
+        let body = match &l.body {
+            crate::lang::core_ir::LawBody::Expr(e)
+            | crate::lang::core_ir::LawBody::ForallVal { body: e, .. }
+            | crate::lang::core_ir::LawBody::Steps { body: e, .. }
+            | crate::lang::core_ir::LawBody::Runs { body: e, .. } => e,
+        };
+        collect_call_sites(None, body, &mut local_lens, &mut sites);
+    }
+    for t in &core.tests {
+        local_lens.clear();
+        collect_call_sites(None, &t.body, &mut local_lens, &mut sites);
+    }
+    for q in &core.queries {
+        local_lens.clear();
+        collect_call_sites(None, &q.body, &mut local_lens, &mut sites);
+    }
+
+    let mut by_callee: BTreeMap<&str, Vec<&FnCallSite>> = BTreeMap::new();
+    for site in &sites {
+        by_callee
+            .entry(site.target_fn.as_str())
+            .or_default()
+            .push(site);
+    }
+
+    // Require at least one call site so dead/uncalled helpers do not get vacuous invariants.
+    candidates.retain(|(fname, ..)| by_callee.contains_key(fname));
+
+    loop {
+        let before = candidates.len();
+        let snapshot = candidates.clone();
+        candidates.retain(|&(fname, kind, ci, li)| {
+            let Some(call_sites) = by_callee.get(fname) else {
+                return false;
+            };
+            call_sites.iter().all(|site| {
+                let (Some(&c_arg), Some(&l_arg)) = (site.args.get(ci), site.args.get(li)) else {
+                    return false;
+                };
+                // Case 1: direct `len_arg == <kind>::len(c_arg)`
+                if let (CallArgKind::Var(cv), CallArgKind::LenOfVar(lk, lv)) = (c_arg, l_arg)
+                    && lk == kind
+                    && lv == cv
+                {
+                    return true;
+                }
+                // Case 2: local `let l_arg = <kind>::len(c_arg)` in scope
+                if let (CallArgKind::Var(cv), CallArgKind::Var(lv)) = (c_arg, l_arg)
+                    && site.local_lens.get(&lv) == Some(&(kind, cv))
+                {
+                    return true;
+                }
+                // Case 3: propagated from caller parameter invariant
+                if let (Some(caller), CallArgKind::Var(cv), CallArgKind::Var(lv)) =
+                    (site.enclosing_fn.as_deref(), c_arg, l_arg)
+                    && let Some(caller_ids) = fn_param_ids.get(caller)
+                    && let Some(c_pos) = caller_ids.iter().position(|&id| id == cv)
+                    && let Some(l_pos) = caller_ids.iter().position(|&id| id == lv)
+                    && snapshot.contains(&(caller, kind, c_pos, l_pos))
+                {
+                    return true;
+                }
+                false
+            })
+        });
+        if candidates.len() == before {
+            break;
+        }
+    }
+
+    let mut out: BTreeMap<String, Vec<PrivateLenInvariant>> = BTreeMap::new();
+    for (fname, kind, ci, li) in candidates {
+        if let Some(ids) = fn_param_ids.get(fname)
+            && let (Some(&c_id), Some(&l_id)) = (ids.get(ci), ids.get(li))
+        {
+            out.entry(fname.to_owned())
+                .or_default()
+                .push(PrivateLenInvariant {
+                    kind,
+                    container_param_id: c_id,
+                    len_param_id: l_id,
+                });
+        }
+    }
+    out
+}
+
+fn dead_branch_query_with_invariants(
+    branch: &BranchRecord,
+    invariants: &[PrivateLenInvariant],
+) -> String {
+    let mut enc = Encoder::default();
+    for inv in invariants {
+        let len_var = Expr::Var(
+            VarId {
+                name_hint: format!("p{}", inv.len_param_id),
+                id: inv.len_param_id,
+            },
+            CoreTy::Int(IntWidth::U64),
+        );
+        let container_ty = match inv.kind {
+            LengthKind::Str => CoreTy::Str,
+            LengthKind::Bytes => CoreTy::Bytes,
+            LengthKind::List => CoreTy::List(Box::new(CoreTy::Unit)),
+        };
+        let container_var = Expr::Var(
+            VarId {
+                name_hint: format!("p{}", inv.container_param_id),
+                id: inv.container_param_id,
+            },
+            container_ty,
+        );
+        if let (Some(l_term), Some(c_len)) = (
+            enc.expr(&len_var),
+            enc.length_of(inv.kind, &container_var),
+        ) {
+            enc.assert(format!("(= {l_term} {c_len})"));
+        }
+    }
+    encode_facts(&mut enc, &branch.facts);
+    format!("; kayo Q4 dead-branch {}\n{}", branch.id, enc.script())
+}
+
+/// Batch-proves which candidate branch IDs of `core` are unreachable via Z3 (`unsat`),
+/// incorporating sound closed-world `len == <Container>::len(x)` invariants for private helpers.
+#[must_use]
+pub fn verify_dead_branches_with_z3(
+    core: &CoreProgram,
+    candidate_ids: &BTreeSet<String>,
+) -> Vec<DeadBranchProof> {
+    if candidate_ids.is_empty() {
+        return Vec::new();
+    }
+    let universe = branch_universe(core, &[]);
+    let priv_invs = infer_private_len_invariants(core);
+    let mut proofs = Vec::new();
+    for record in &universe.branches {
+        if !candidate_ids.contains(&record.id) {
+            continue;
+        }
+        let invs = record
+            .owner
+            .strip_prefix("fn::")
+            .and_then(|name| priv_invs.get(name))
+            .map_or(&[][..], Vec::as_slice);
+        let query = dead_branch_query_with_invariants(record, invs);
+        if matches!(check_sat(&query), Ok(SatAnswer::Unsat)) {
+            proofs.push(DeadBranchProof {
+                branch: record.id.clone(),
+                query_digest: query_digest(DEAD_BRANCH_CONTEXT, &query),
+                slice_digest: universe.digest.clone(),
+                z3_unsat_verified: true,
+            });
+        }
+    }
+    proofs
 }
 
 /// The path-condition query of `branch`: `unsat` proves the branch unreachable.
@@ -518,5 +906,109 @@ pub machine Gas {
         let (core, _) = universe();
         assert!(verify_dead_branch_with_z3(&core, &[], "rule::Gas::never::reject").is_ok());
         assert!(verify_dead_branch_with_z3(&core, &[], "rule::Gas::burn::reject").is_err());
+    }
+
+    #[test]
+    fn dead_branch_prover_handles_str_byte_at_list_len_and_private_invariants() {
+        if !crate::lang::prove::z3_available() {
+            return;
+        }
+        let src = r#"
+            pub fn direct_guarded(s: Str, i: U64) -> U8 {
+                if i < Str::len(s) {
+                    match Str::byte_at(s, i) {
+                        Option::Some(b) => b,
+                        Option::None => 0,
+                    }
+                } else {
+                    0
+                }
+            }
+
+            pub fn unguarded(s: Str, i: U64) -> U8 {
+                match Str::byte_at(s, i) {
+                    Option::Some(b) => b,
+                    Option::None => 0,
+                }
+            }
+
+            fn private_helper(s: Str, i: U64, len: U64) -> U8 {
+                if i < len {
+                    match Str::byte_at(s, i) {
+                        Option::Some(b) => b,
+                        Option::None => 0,
+                    }
+                } else {
+                    0
+                }
+            }
+
+            pub fn call_private(s: Str, i: U64) -> U8 {
+                let n = Str::len(s);
+                private_helper(s, i, n)
+            }
+
+            pub fn public_with_free_len(s: Str, i: U64, len: U64) -> U8 {
+                if i < len {
+                    match Str::byte_at(s, i) {
+                        Option::Some(b) => b,
+                        Option::None => 0,
+                    }
+                } else {
+                    0
+                }
+            }
+
+            pub fn list_guarded(xs: List<U8>) -> U8 {
+                if List::len(xs) > 0 {
+                    match xs {
+                        [] => 0,
+                        [h, ..] => h,
+                    }
+                } else {
+                    0
+                }
+            }
+
+            pub fn short_circuit_and_guarded(s: Str, i: U64) -> Bool {
+                i + 1 < Str::len(s) && match Str::byte_at(s, i + 1) {
+                    Option::Some(b) => b == 97,
+                    Option::None => false,
+                }
+            }
+        "#;
+        let core = crate::lang::elaborate_spec(src).expect("elaborate");
+        let u = branch_universe(&core, &[]);
+        let all_ids: BTreeSet<String> = u.branches.iter().map(|b| b.id.clone()).collect();
+        let proved: BTreeSet<String> = verify_dead_branches_with_z3(&core, &all_ids)
+            .into_iter()
+            .map(|p| p.branch)
+            .collect();
+        assert!(
+            proved.iter().any(|id| id.starts_with("fn_arm::direct_guarded#") && id.ends_with("_None")),
+            "direct i < Str::len(s) should prove None arm dead; proved={proved:?}"
+        );
+        assert!(
+            !proved.iter().any(|id| id.starts_with("fn_arm::unguarded#")),
+            "unguarded Str::byte_at None arm is reachable; proved={proved:?}"
+        );
+        assert!(
+            proved.iter().any(|id| id.starts_with("fn_arm::private_helper#") && id.ends_with("_None")),
+            "private helper called only with Str::len(s) should prove None arm dead; proved={proved:?}"
+        );
+        assert!(
+            !proved.iter().any(|id| id.starts_with("fn_arm::public_with_free_len#")),
+            "pub fn with free len parameter must NOT assume len == Str::len(s); proved={proved:?}"
+        );
+        assert!(
+            proved.iter().any(|id| id.starts_with("fn_arm::list_guarded#") && id.ends_with("_empty")),
+            "List::len(xs) > 0 should prove [] arm dead; proved={proved:?}"
+        );
+        assert!(
+            proved
+                .iter()
+                .any(|id| id.starts_with("fn_arm::short_circuit_and_guarded#") && id.ends_with("_None")),
+            "short-circuit && should propagate i + 1 < Str::len(s) into RHS match; proved={proved:?}"
+        );
     }
 }

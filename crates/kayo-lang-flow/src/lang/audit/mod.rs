@@ -807,9 +807,12 @@ pub struct SpecCoverageReport {
     /// Zero-cost greedy set-cover corpus minimization & sole-witness attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus_minimization: Option<patterns::CorpusMinimizationSummary>,
-    /// Uncovered semantic obligations from the active `[coverage]` universe (neither hit nor waived).
+    /// Uncovered semantic obligations from the active `[coverage]` universe (neither hit, proved dead, nor waived).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncovered_semantic: Vec<String>,
+    /// Unhit function branches formally proved unreachable (`unsat`) by Z3.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proved_dead_branches: Vec<String>,
 }
 
 pub use crate::lang::prove::{ProofLawRow, ProofLeanRow};

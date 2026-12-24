@@ -584,6 +584,12 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             parts.push(format!("<span class=\"c-warn\">{} {lbl}</span>", ax.uncovered));
         }
     }
+    if ax.key == "semantic-depth-coverage" && !report.coverage.proved_dead_branches.is_empty() {
+        parts.push(format!(
+            "<span class=\"c-ok\">{} proved-dead [Z3]</span>",
+            report.coverage.proved_dead_branches.len()
+        ));
+    }
     let breakdown = if ax.key == "lean-proof-package" && ax.total == 0 {
         "<span class=\"muted\">No package theorems reported</span>".to_owned()
     } else if parts.is_empty() {
@@ -2034,6 +2040,7 @@ fn render_rich_coverage_section(
     out: &mut String,
     rich: &crate::lang::coverage::RichCaseCoverage,
     uncovered: &[String],
+    proved_dead: &[String],
 ) {
     let mut fn_branches = 0usize;
     let mut rule_branches = 0usize;
@@ -2115,6 +2122,26 @@ fn render_rich_coverage_section(
                 by_cat.len()
             ),
             &utbl,
+        );
+    }
+    if !proved_dead.is_empty() {
+        let mut dtbl = String::from(
+            "  <table class=\"data-tbl\"><thead><tr><th>Branch ID</th><th>Evidence</th></tr></thead><tbody>\n",
+        );
+        for bid in proved_dead {
+            let _ = writeln!(
+                dtbl,
+                "    <tr><td><code>{}</code></td><td class=\"mono c-ok\">proved unreachable (Z3 unsat)</td></tr>",
+                esc(bid)
+            );
+        }
+        dtbl.push_str("  </tbody></table>\n");
+        render_fold_bar(
+            out,
+            FoldTone::Ok,
+            proved_dead.len(),
+            &format!("Proved-Dead Branches [Z3 unsat] ({})", proved_dead.len()),
+            &dtbl,
         );
     }
     if !active_rows.is_empty() {
@@ -2522,7 +2549,12 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
 
     // 2a. Semantic Depth, Rule-Body & Primitive Branch Coverage (`RichCaseCoverage`)
     if let Some(rich) = report.coverage.rich.as_deref() {
-        render_rich_coverage_section(out, rich, &report.coverage.uncovered_semantic);
+        render_rich_coverage_section(
+            out,
+            rich,
+            &report.coverage.uncovered_semantic,
+            &report.coverage.proved_dead_branches,
+        );
     }
 
     // 2b. Complete 10-Axis Formatter & Grammar Completeness + LALR(1) Conflict Skeletons

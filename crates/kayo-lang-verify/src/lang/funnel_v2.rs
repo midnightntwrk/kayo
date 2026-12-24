@@ -38,7 +38,7 @@ pub use branches::{
     BranchClass, BranchKind, BranchRecord, BranchUniverse, CoverageFloorReport, DeadBranchProof,
     FuzzHandoffEntry, PathFact, STAGE5_HANDOFF_FORMAT, Stage5Handoff, Waiver, branch_universe,
     classify_branches, dead_branch_query, hits_from_rich_coverage, iso_date,
-    verify_dead_branch_with_z3,
+    verify_dead_branch_with_z3, verify_dead_branches_with_z3,
 };
 pub use tactics::{
     BANNED_PROOF_TACTICS, BV0_MAX_INPUT_BITS, BvProfile, BvTier, TacticViolation,

@@ -548,6 +548,7 @@ pub(super) fn run_kayo_corpus_audit(
             None
         },
         uncovered_semantic: Vec::new(),
+        proved_dead_branches: Vec::new(),
     };
 
     let target_rel = rel_display(target, repo_root);
@@ -1687,6 +1688,7 @@ fn audit_prepared_driver<'scope>(
             None
         },
         uncovered_semantic: Vec::new(),
+        proved_dead_branches: Vec::new(),
     };
 
     clock.record(|t| &mut t.coverage_ms);
@@ -2180,24 +2182,49 @@ impl AuditAxis for SemanticCoverageAxis {
             return Ok(());
         }
         let total = ctx.active_universe.len();
+        let candidate_dead: BTreeSet<String> = ctx
+            .active_universe
+            .iter()
+            .filter(|id| {
+                (id.starts_with("fn_arm::") || id.starts_with("fn_if::")) && ctx.uncovered(id)
+            })
+            .cloned()
+            .collect();
+        let proved_dead: BTreeSet<String> =
+            if ctx.plan.z3_proofs.value && z3_available() && !candidate_dead.is_empty() {
+                kayo_lang_verify::lang::funnel_v2::verify_dead_branches_with_z3(
+                    ctx.base_core,
+                    &candidate_dead,
+                )
+                .into_iter()
+                .map(|p| p.branch().to_owned())
+                .collect()
+            } else {
+                BTreeSet::new()
+            };
         let passed = ctx
             .active_universe
             .iter()
-            .filter(|id| ctx.rich_hits.contains(*id))
+            .filter(|id| ctx.rich_hits.contains(*id) || proved_dead.contains(*id))
             .count();
         let waived = ctx
             .active_universe
             .iter()
-            .filter(|id| !ctx.rich_hits.contains(*id) && ctx.waived.contains(*id))
+            .filter(|id| {
+                !ctx.rich_hits.contains(*id)
+                    && !proved_dead.contains(*id)
+                    && ctx.waived.contains(*id)
+            })
             .count();
         let mut uncovered_semantic: Vec<String> = ctx
             .active_universe
             .iter()
-            .filter(|id| ctx.uncovered(id))
+            .filter(|id| ctx.uncovered(id) && !proved_dead.contains(*id))
             .cloned()
             .collect();
         uncovered_semantic.sort();
         report.coverage.uncovered_semantic = uncovered_semantic;
+        report.coverage.proved_dead_branches = proved_dead.iter().cloned().collect();
         let uncovered = total.saturating_sub(passed + waived);
         report.axes.push(super::AxisScore::build(
             "coverage",
@@ -2215,7 +2242,9 @@ impl AuditAxis for SemanticCoverageAxis {
             .active_universe
             .iter()
             .filter(|id| {
-                (id.starts_with("fn_arm::") || id.starts_with("fn_if::")) && ctx.uncovered(id)
+                (id.starts_with("fn_arm::") || id.starts_with("fn_if::"))
+                    && ctx.uncovered(id)
+                    && !proved_dead.contains(*id)
             })
             .collect();
         if coverage.fn_branches == crate::lang::coverage::FnBranchMode::Strict
