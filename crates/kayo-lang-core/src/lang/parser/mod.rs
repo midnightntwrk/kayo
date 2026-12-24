@@ -11,9 +11,10 @@ mod tests;
 
 pub use crate::lang::fmt::parse_kayo_cst as parse_cst;
 
-use crate::lang::ast::{ConstNatExpr, Program, TopItem, TypeExpr};
+use crate::lang::ast::{Program, TopItem, TypeExpr, WideNat};
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::{Token, TokenKind, lex};
+use kayo_native_rt::KayoInt;
 
 /// Parse a `.kayo` source string into a surface [`Program`].
 ///
@@ -458,10 +459,13 @@ impl Parser {
     /// A bare identifier stays [`TypeExpr::Named`]; resolution decides whether it names a type or a
     /// `const` parameter.
     fn parse_type_arg(&mut self) -> Result<TypeExpr, LangError> {
-        self.with_depth(|p| p.parse_type_arg_bp(0))
+        Ok(match self.with_depth(|p| p.parse_type_arg_bp(0))? {
+            TypeArg::Type(ty) => ty,
+            TypeArg::Nat(e) => TypeExpr::ConstNat(e.into_expr()),
+        })
     }
 
-    fn parse_type_arg_bp(&mut self, min_bp: u8) -> Result<TypeExpr, LangError> {
+    fn parse_type_arg_bp(&mut self, min_bp: u8) -> Result<TypeArg, LangError> {
         let mut lhs = self.parse_type_arg_atom()?;
         loop {
             let (l_bp, r_bp) = match self.peek_kind() {
@@ -476,26 +480,16 @@ impl Parser {
             let rhs = self.with_depth(|p| p.parse_type_arg_bp(r_bp))?;
             let a = const_nat_operand(lhs, op_tok.span)?;
             let b = const_nat_operand(rhs, op_tok.span)?;
-            let combined = match op_tok.kind {
-                TokenKind::Plus => a.add(&b),
-                TokenKind::Minus => a.sub(&b),
-                _ => {
-                    let (k, e) = if a.terms().is_empty() {
-                        (a.constant(), b)
-                    } else if b.terms().is_empty() {
-                        (b.constant(), a)
-                    } else {
-                        return Err(LangError::parse(
-                            op_tok.span,
-                            "const-generic multiplication must have a literal factor",
-                        ));
-                    };
-                    e.scale(k)
-                }
-            };
-            lhs = TypeExpr::ConstNat(combined.ok_or_else(|| {
-                LangError::parse(op_tok.span, "const-generic arithmetic overflows `i64`")
-            })?);
+            lhs = TypeArg::Nat(match op_tok.kind {
+                TokenKind::Plus => a.add(b),
+                TokenKind::Minus => a.sub(b),
+                _ => a.mul(b).ok_or_else(|| {
+                    LangError::parse(
+                        op_tok.span,
+                        "const-generic multiplication must have a literal factor",
+                    )
+                })?,
+            });
         }
         Ok(lhs)
     }
@@ -511,28 +505,33 @@ impl Parser {
         Ok(())
     }
 
-    fn parse_type_arg_atom(&mut self) -> Result<TypeExpr, LangError> {
+    fn parse_type_arg_atom(&mut self) -> Result<TypeArg, LangError> {
         self.expect_decimal()?;
-        if let TokenKind::Int(v) = *self.peek_kind() {
-            let sp = self.bump().span;
-            let lit = u64::try_from(v)
-                .ok()
-                .and_then(ConstNatExpr::lit)
-                .ok_or_else(|| {
-                    LangError::parse(sp, format!("const-generic literal `{v}` exceeds `i64::MAX`"))
-                })?;
-            return Ok(TypeExpr::ConstNat(lit));
+        let literal = match self.peek_kind() {
+            TokenKind::Int(v) => Some(KayoInt::from_i128(*v)),
+            TokenKind::BigInt(v) => v.parse().ok(),
+            _ => None,
+        };
+        if let Some(n) = literal {
+            self.bump();
+            return Ok(TypeArg::Nat(WideNat::lit(n)));
         }
-        self.parse_type()
+        self.parse_type().map(TypeArg::Type)
     }
 }
 
+/// Generic type argument under construction.
+enum TypeArg {
+    Type(TypeExpr),
+    Nat(WideNat),
+}
+
 /// Converts a const-generic arithmetic operand into its linear form.
-fn const_nat_operand(ty: TypeExpr, op_span: Span) -> Result<ConstNatExpr, LangError> {
-    match ty {
-        TypeExpr::ConstNat(e) => Ok(e),
-        TypeExpr::Named(name, args) if args.is_empty() => Ok(ConstNatExpr::var(name)),
-        other => Err(LangError::parse(
+fn const_nat_operand(arg: TypeArg, op_span: Span) -> Result<WideNat, LangError> {
+    match arg {
+        TypeArg::Nat(e) => Ok(e),
+        TypeArg::Type(TypeExpr::Named(name, args)) if args.is_empty() => Ok(WideNat::var(name)),
+        TypeArg::Type(other) => Err(LangError::parse(
             op_span,
             format!(
                 "const-generic arithmetic operand must be an integer literal or a `const` parameter, found `{other:?}`"

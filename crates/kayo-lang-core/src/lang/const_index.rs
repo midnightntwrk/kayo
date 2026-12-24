@@ -12,7 +12,7 @@ use super::ast::{
     MachineDecl, MachineItem, Param, Program, TapeDecl, TestDecl, TokenGroupEntry, TopItem,
     TypeExpr,
 };
-use super::const_eval::ConstTable;
+use super::const_eval::{ConstTable, const_nat};
 use super::core_ir::{CoreProgramData, FnOrigin};
 use super::desugar::{Applied, Edits, edit_expr, edit_hook_binds, edit_rule_exprs, edit_variants};
 use super::resolve::{ConstNatOutOfRange, decl_key, item_span, module_imports, private};
@@ -21,6 +21,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Refs = BTreeSet<String>;
+
+/// Generic parameters by name, and whether each one is a const `Nat`.
+type ParamKinds = BTreeMap<String, bool>;
 
 /// Constants that the type indices of a program name.
 #[derive(Debug, Default)]
@@ -103,9 +106,6 @@ fn member(owner: &str, law: &str) -> String {
 pub(crate) fn resolve_const_indices(program: &mut Program) -> Result<TypeRefs, LangError> {
     let mut table = ConstTable::new(program)?;
     let index = ConstIndex::new(program, &table);
-    if index.decls.is_empty() || !index.has_nat_params {
-        return Ok(TypeRefs::default());
-    }
     let owners: Vec<String> = (0..program.items.len())
         .map(|i| module_of(program, i).to_owned())
         .collect();
@@ -170,8 +170,7 @@ struct ConstIndex {
     imports: BTreeMap<String, BTreeSet<DeclKey>>,
     types: BTreeMap<String, Vec<bool>>,
     callables: BTreeMap<String, Vec<bool>>,
-    machine_params: BTreeMap<String, BTreeSet<String>>,
-    has_nat_params: bool,
+    machine_params: BTreeMap<String, ParamKinds>,
 }
 
 /// For each of `params`, whether it is a const `Nat`.
@@ -179,8 +178,10 @@ pub(super) fn nat_positions(params: &[GenericParam]) -> Vec<bool> {
     params.iter().map(|p| matches!(p, GenericParam::ConstNat { .. })).collect()
 }
 
-fn names(params: &[GenericParam]) -> impl Iterator<Item = String> + '_ {
-    params.iter().map(|p| p.name().to_owned())
+fn kinds(params: &[GenericParam]) -> impl Iterator<Item = (String, bool)> + '_ {
+    params
+        .iter()
+        .map(|p| (p.name().to_owned(), matches!(p, GenericParam::ConstNat { .. })))
 }
 
 impl ConstIndex {
@@ -192,21 +193,13 @@ impl ConstIndex {
             types: BTreeMap::new(),
             callables: BTreeMap::new(),
             machine_params: BTreeMap::new(),
-            has_nat_params: false,
         };
         for (i, item) in program.items.iter().enumerate() {
             let (name, params) = match item {
                 TopItem::Const { name, .. } => {
-                    let atom = if table.non_linear.contains(name) {
-                        Atom::NonLinear
-                    } else if table.out_of_range.contains(name) {
-                        Atom::OutOfRange
-                    } else {
-                        table
-                            .values
-                            .get(name)
-                            .and_then(|v| u64::try_from(*v).ok())
-                            .map_or(Atom::NonLinear, Atom::Nat)
+                    let atom = match table.values.get(name) {
+                        Some(Some(v)) => const_nat(v).map_or(Atom::OutOfRange, Atom::Nat),
+                        Some(None) | None => Atom::NonLinear,
                     };
                     let module = module_of(program, i).to_owned();
                     out.decls.insert(name.clone(), ConstDecl { atom, module });
@@ -216,20 +209,16 @@ impl ConstIndex {
                 TopItem::Enum(d) => (&d.name, &d.generic_params),
                 TopItem::Abi(d) => (&d.name, &d.generic_params),
                 TopItem::Machine(d) => {
-                    out.machine_params.insert(d.name.clone(), names(&d.generic_params).collect());
+                    out.machine_params.insert(d.name.clone(), kinds(&d.generic_params).collect());
                     (&d.name, &d.generic_params)
                 }
                 TopItem::Fn(d) => {
-                    let positions = nat_positions(&d.generic_params);
-                    out.has_nat_params |= positions.contains(&true);
-                    out.callables.insert(d.name.clone(), positions);
+                    out.callables.insert(d.name.clone(), nat_positions(&d.generic_params));
                     continue;
                 }
                 _ => continue,
             };
-            let positions = nat_positions(params);
-            out.has_nat_params |= positions.contains(&true);
-            out.types.insert(name.clone(), positions);
+            out.types.insert(name.clone(), nat_positions(params));
         }
         out
     }
@@ -262,7 +251,7 @@ struct Site<'i> {
     span: Span,
     is_pub: bool,
     shown: Cell<Shown>,
-    params: RefCell<BTreeSet<String>>,
+    params: RefCell<ParamKinds>,
     refs: RefCell<Refs>,
     error: RefCell<Option<LangError>>,
 }
@@ -316,9 +305,10 @@ impl<'i> Site<'i> {
         }
     }
 
-    /// Value of the constant `name`; `None` when `name` is a parameter or no constant.
-    fn constant(&self, name: &str) -> Result<Option<ConstNatExpr>, LangError> {
-        if self.params.borrow().contains(name) {
+    /// The constant `name`, which the readers of this position can name; `None` when `name` is a
+    /// parameter or no constant.
+    fn visible(&self, name: &str) -> Result<Option<Atom>, LangError> {
+        if self.params.borrow().contains_key(name) {
             return Ok(None);
         }
         let Some(c) = self.index.decls.get(name) else {
@@ -328,12 +318,17 @@ impl<'i> Site<'i> {
             return Err(private(name, &c.module, self.span));
         }
         self.check_visible(name)?;
+        Ok(Some(c.atom))
+    }
+
+    /// Value of the constant `name`.
+    fn value(&self, name: &str, atom: Atom) -> Result<ConstNatExpr, LangError> {
         let out_of_range = || ConstNatOutOfRange::value(&format!("`{name}`")).at(self.span);
-        match c.atom {
+        match atom {
             Atom::Nat(n) => {
                 let value = ConstNatExpr::lit(n).ok_or_else(out_of_range)?;
                 self.refs.borrow_mut().insert(name.to_owned());
-                Ok(Some(value))
+                Ok(value)
             }
             Atom::OutOfRange => Err(out_of_range()),
             Atom::NonLinear => Err(LangError::refusal(
@@ -346,21 +341,40 @@ impl<'i> Site<'i> {
         }
     }
 
+    fn constant(&self, name: &str) -> Result<Option<ConstNatExpr>, LangError> {
+        self.visible(name)?.map(|atom| self.value(name, atom)).transpose()
+    }
+
+    /// The value of `e`; `None` when `e` already holds it.
+    ///
+    /// Every constant is checked for visibility before the value of any constant is.
     fn linear(&self, e: &ConstNatExpr) -> Result<Option<ConstNatExpr>, LangError> {
-        let mut values = BTreeMap::new();
-        for name in e.vars().chain(e.differences().iter().flat_map(ConstNatExpr::vars)) {
-            if !values.contains_key(name)
-                && let Some(value) = self.constant(name)?
-            {
-                values.insert(name.to_owned(), value);
-            }
+        let form = e.widen();
+        let mut atoms = Vec::new();
+        for name in form.names() {
+            atoms.extend(self.visible(name)?.map(|atom| (name, atom)));
         }
-        if values.is_empty() {
+        if atoms.is_empty() && e.written().is_none() {
             return Ok(None);
         }
-        e.subst(|name| values.get(name).cloned())
-            .map(Some)
-            .ok_or_else(|| ConstNatOutOfRange::value(&format!("`{e}`")).at(self.span))
+        let mut values = BTreeMap::new();
+        for (name, atom) in atoms {
+            values.insert(name, self.value(name, atom)?.widen());
+        }
+        let value = form
+            .subst(|name| values.get(name).cloned())
+            .narrow()
+            .ok_or_else(|| ConstNatOutOfRange::value(&format!("`{e}`")).at(self.span))?;
+        for name in form.cancelled().filter(|n| !values.contains_key(n)) {
+            if self.params.borrow().get(name) != Some(&true) {
+                return Err(LangError::refusal(
+                    "type-mismatch",
+                    self.span,
+                    format!("unknown const parameter `{name}`"),
+                ));
+            }
+        }
+        Ok(Some(value))
     }
 
     fn ty(&self, t: &mut TypeExpr, is_nat: bool) {
@@ -429,7 +443,7 @@ impl<'i> Site<'i> {
     }
 
     fn generics(&self, params: &mut [GenericParam]) {
-        self.params.borrow_mut().extend(names(params));
+        self.params.borrow_mut().extend(kinds(params));
         for p in params {
             match p {
                 GenericParam::Type { abi_bound, .. } => self.signature(abi_bound),
@@ -476,7 +490,7 @@ impl<'i> Site<'i> {
             | LawBody::Runs { machine, explicit_type_args, body, .. } => {
                 self.args(Applied::Type(machine), explicit_type_args);
                 if let Some(own) = self.index.machine_params.get(machine) {
-                    self.params.borrow_mut().extend(own.iter().cloned());
+                    self.params.borrow_mut().extend(own.clone());
                 }
                 self.exprs([body]);
             }
@@ -923,6 +937,49 @@ mod tests {
         );
         ws.write("mid.kayo", "pub import leak::{g};\n");
         let entry = ws.write("main.kayo", "import mid::{g};\ntest t { 1 }\n");
+        assert_eq!(code(load(&entry)), "private-in-public");
+    }
+
+    #[test]
+    fn an_index_is_exact_and_only_its_value_is_bounded() {
+        const N: &str = "fn n<const N: Nat>() -> Int { N }\n";
+        let max = i64::MAX;
+        let wide = i128::MAX;
+        let consts = format!(
+            "{N}const A: Int = {max};\nconst B: Int = {wide};\nconst C: Int = B * B + 1 - B * B;\nconst NEG: Int = -1;\n"
+        );
+        for (index, want) in [
+            ("A + 1 - 1".to_owned(), "accepted"),
+            (format!("{max} + 1 - 1"), "accepted"),
+            (format!("{wide}0 - {wide}0 + C"), "accepted"),
+            ("2 * A - 1 - A".to_owned(), "accepted"),
+            ("A + 1".to_owned(), "const-nat-out-of-range"),
+            (format!("{max} + 1"), "const-nat-out-of-range"),
+            (format!("{wide}0"), "const-nat-out-of-range"),
+            ("NEG - NEG".to_owned(), "const-nat-out-of-range"),
+            ("Q - Q".to_owned(), "type-mismatch"),
+        ] {
+            let src = format!("{consts}test t {{ n::<{index}>() }}\n");
+            assert_eq!(code(elaborate(&src)), want, "{index}");
+        }
+        let message = elaborate(&format!("{N}test t {{ n::<{max} + 1>() }}\n"))
+            .expect_err("out of range")
+            .to_string();
+        assert!(message.contains("`9223372036854775808` is outside"), "{message}");
+    }
+
+    #[test]
+    fn visibility_is_checked_before_every_value() {
+        refused(&[(
+            "pub const A: Int = -1;\nconst P: Int = 3;\npub fn f(w: Word<A + P>) -> Int { 1 }",
+            "private-in-public",
+        )]);
+        let ws = TempWorkspace::new("const-index-tapes");
+        ws.write("lib.kayo", &format!("{WORD}const P: Int = 3;\npub tapes G {{ w: Word<P> }}\n"));
+        let entry = ws.write(
+            "main.kayo",
+            "import lib::{G, Word};\npub machine M { tapes { ..G } rule go() { w: y => y } }\n",
+        );
         assert_eq!(code(load(&entry)), "private-in-public");
     }
 

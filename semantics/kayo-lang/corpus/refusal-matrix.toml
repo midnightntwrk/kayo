@@ -3101,3 +3101,191 @@ source = "const A: Int = B + 1; const B: Int = A + 1; struct Word<const N: Nat> 
 [[case]]
 expect = "cyclic-const"
 source = "const C: U64 = f(1); fn f(n: U64) -> U64 { if n == 0 { 0 } else { C } }"
+
+[[case]]
+expect = "ok"
+source = "struct Word<const N: Nat> { v: Int } fn n<const N: Nat>() -> Int { N } machine M<const N: Nat> { tapes { w: Word<N> } rule go() { w: y => y } } fn g<const K: Nat>(w: Word<K>) -> Int { w.v } const N: Int = 5; law l: forall [a, b] in M::steps. g::<N>(a.tapes.w) == g::<N>(b.tapes.w);"
+
+[[case]]
+expect = "ok"
+source = "struct Word<const N: Nat> { v: Int } fn n<const N: Nat>() -> Int { N } machine M<const N: Nat> { tapes { w: Word<N> } rule go() { w: y => y } } fn g<const K: Nat>(w: Word<K>) -> Int { w.v } const N: Int = -1; law l: forall [a, b] in M::steps. n::<N>() >= 0;"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct Word<const N: Nat> { v: Int } fn n<const N: Nat>() -> Int { N } machine M<const N: Nat> { tapes { w: Word<N> } rule go() { w: y => y } } fn g<const K: Nat>(w: Word<K>) -> Int { w.v } const N: Str = \"a\"; law l: forall [a, b] in M::<3>::steps. n::<N>() >= 0;"
+
+[[case]]
+expect = "private-in-public"
+source = "pub machine M<const N: Nat> { tapes { n: Int } rule go() { n: y => y } } const W: Int = 8; pub refinement R : M<W> => M<W> { }"
+
+[[case]]
+expect = "ok"
+source = "pub machine M<const N: Nat> { tapes { n: Int } rule go() { n: y => y } } pub const W: Int = 8; pub refinement R : M<W> => M<W> { }"
+
+[[case]]
+expect = "ok"
+source = "machine M<const N: Nat> { tapes { n: Int } rule go() { n: y => y } } pub refinement R : M<8> => M<8> { }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub struct Word<const N: Nat> { v: Int } pub abi A<const N: Nat> { fn w(x: Word<N>) -> Int; } const W: Int = 8; pub fn f<S: A<W>>(x: Int) -> Int { x }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub struct Word<const N: Nat> { v: Int } pub abi A<const N: Nat> { fn w(x: Word<N>) -> Int; } const W: Int = 8; pub machine Q<S: A<W>> { tapes { n: Int } rule go() { n: y => y } }"
+
+[[case]]
+expect = "ok"
+source = "pub struct Word<const N: Nat> { v: Int } pub abi A<const N: Nat> { fn w(x: Word<N>) -> Int; } const W: Int = 8; fn f<S: A<W>>(x: Int) -> Int { x }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub machine M<const N: Nat> { tapes { n: Int } rule go() { n: y => y } } const W: Int = 8; pub refinement L<Q: M<W> => M<W>> : M<1> => M<1> { map = Q; }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub struct Word<const N: Nat> { v: Int } const P: Int = 3; tapes H { w: Word<P> } tapes G { ..H } pub machine M { tapes { ..G } rule go() { w: y => y } }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } const B: Int = 170141183460469231731687303715884105727; const C: Int = B + 1 - B; test t { n::<C>() }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } const B: Int = 170141183460469231731687303715884105727; const C: Int = B * B - B * B + 7; test t { n::<C>() }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } const C: Int = -170141183460469231731687303715884105727 - 5 + 170141183460469231731687303715884105727 + 9; test t { n::<C>() }"
+
+[[case]]
+expect = "parse-error"
+source = "fn n<const N: Nat>() -> Int { N } const W: Int = 4; test t { n::<W * W>() }"
+
+[[case]]
+expect = "parse-error"
+source = "fn n<const N: Nat>() -> Int { N } const W: Int = 4; const V: Int = 5; test t { n::<W * V>() }"
+
+[[case]]
+expect = "parse-error"
+source = "fn n<const N: Nat>() -> Int { N } const W: Int = 4; fn f<const N: Nat>() -> Int { n::<W * N>() }"
+
+[[case]]
+expect = "parse-error"
+source = "struct Word<const N: Nat> { v: Int } const W: Int = 4; abi A<const N: Nat> { rule go(); } machine Q : A<W * W> { tapes { n: Int } rule go() { n: y => y } }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } const W: Int = 4; test t { n::<W * 2>() + n::<2 * W>() }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } const A: Int = 9223372036854775807; test t { n::<A + 1 - 1>() }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } test t { n::<9223372036854775807 + 1 - 1>() }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } const A: Int = 9223372036854775807; test t { n::<2 * A - 1 - A>() }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } test t { n::<9223372036854775807 * 2 - 9223372036854775807 * 2>() }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "fn n<const N: Nat>() -> Int { N } const A: Int = 9223372036854775807; test t { n::<A + 1>() }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "fn n<const N: Nat>() -> Int { N } const A: Int = 9223372036854775807; test t { n::<1 + A>() }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "fn n<const N: Nat>() -> Int { N } const A: Int = 9223372036854775807; test t { n::<A * 2>() }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "fn n<const N: Nat>() -> Int { N } test t { n::<9223372036854775807 + 1>() }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "fn n<const N: Nat>() -> Int { N } test t { n::<9223372036854775808>() }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct Word<const N: Nat> { v: Int } fn f<const N: Nat>(w: Word<9223372036854775807 * N + N>) -> Int { 1 }"
+
+[[case]]
+expect = "parse-error"
+source = "struct Word<const N: Nat> { v: Int } fn f(w: Word<9223372036854775807 + 1>) -> Int { 1 } fn g(x: Option<Int, Int>) -> Int { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn n<const N: Nat>() -> Int { N } test t { n::<Q - Q>() }"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "fn n<const N: Nat>() -> Int { N } const NEG: Int = -1; test t { n::<NEG - NEG>() }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub struct Word<const N: Nat> { v: Int } const P: Int = 3; pub fn f(w: Word<P * 0>) -> Int { 1 }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } const W: Int = { 4 }; test t { n::<W>() }"
+
+[[case]]
+expect = "ok"
+source = "fn n<const N: Nat>() -> Int { N } const V: Int = 3; const W: Int = 1 + { { V } }; test t { n::<W>() }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn n<const N: Nat>() -> Int { N } const W: Int = { let x = 4; x }; test t { n::<W>() }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub struct Word<const N: Nat> { v: Int } const W: Int = -1; pub fn f(w: Word<W>) -> Int { 1 }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub struct Word<const N: Nat> { v: Int } const W: Int = 16 / 2; pub fn f(w: Word<W>) -> Int { 1 }"
+
+[[case]]
+expect = "transparent-private-ref"
+source = "pub fn n<const N: Nat>() -> Int { N } const W: Int = -1; pub transparent fn f() -> Int { n::<W>() }"
+
+[[case]]
+expect = "transparent-private-ref"
+source = "pub fn n<const N: Nat>() -> Int { N } const W: Int = 16 / 2; pub transparent fn f() -> Int { n::<W>() }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub struct Word<const N: Nat> { v: Int } const W: Int = 8; const G: Int = -1; pub fn f(w: Word<W>) -> Int { 1 } fn g(w: Word<G>) -> Int { 1 }"
+
+[[case]]
+expect = "private-in-public"
+source = "pub struct Word<const N: Nat> { v: Int } pub const A: Int = -1; const P: Int = 3; pub fn f(w: Word<A + P>) -> Int { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const A: Int = g(); fn g() -> Int { A } fn h() -> Int { \"x\" }"
+
+[[case]]
+expect = "type-mismatch"
+source = "const A: Int = if true { A } else { 1 }; fn h() -> Int { \"x\" }"
+
+[[case]]
+expect = "cyclic-const"
+source = "const A: Int = if true { A } else { 1 };"
+
+[[case]]
+expect = "const-nat-out-of-range"
+source = "struct Word<const N: Nat> { v: Int } const A: Int = g(); fn g() -> Int { A } const G: Int = -1; fn h(w: Word<G>) -> Int { 1 }"
+
+[[case]]
+expect = "cyclic-const"
+source = "const A: Int = g(A); fn g(x: Int) -> Int { x } fn h() -> Int { \"x\" }"

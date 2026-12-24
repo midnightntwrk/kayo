@@ -15,6 +15,7 @@ use crate::lang::stdlib_pure::{
 use crate::lang::u256::KayoU256;
 use crate::lang::val::{Env, EvalFlow, Val};
 use kayo_budget::{Budget, HostBudgetLimits};
+use kayo_native_rt::KayoInt;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -614,8 +615,8 @@ fn match_fields_pure(fps: &[FieldPat], map: &BTreeMap<String, Val>, env: &Env) -
 /// Shape of one node of a linear `Int` initializer, shared by the surface AST and Core-IR so that
 /// both stages compute the same value.
 pub(crate) enum LinearNode<'e, E> {
-    /// Integer literal; `None` when it does not fit `i128`.
-    Lit(Option<i128>),
+    /// Integer literal.
+    Lit(KayoInt),
     /// `-e`
     Neg(&'e E),
     /// `lhs op rhs` for `+`, `-` and `*`.
@@ -635,8 +636,8 @@ pub(crate) trait LinearExpr: Sized {
 impl LinearExpr for crate::lang::ast::Expr {
     fn linear_node(&self) -> LinearNode<'_, Self> {
         match self {
-            Self::Int(n, _) => LinearNode::Lit(Some(*n)),
-            Self::BigInt(n, _) => LinearNode::Lit(n.parse().ok()),
+            Self::Int(n, _) => LinearNode::Lit(KayoInt::from_i128(*n)),
+            Self::BigInt(n, _) => n.parse().map_or(LinearNode::Other, LinearNode::Lit),
             Self::Var(n, _) => LinearNode::Name(n),
             Self::Unary { op: UnOp::Neg, expr, .. } => LinearNode::Neg(expr),
             Self::Binary { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), lhs, rhs, .. } => {
@@ -650,8 +651,8 @@ impl LinearExpr for crate::lang::ast::Expr {
 impl LinearExpr for Expr {
     fn linear_node(&self) -> LinearNode<'_, Self> {
         match self {
-            Self::Int(n, _) => LinearNode::Lit(Some(*n)),
-            Self::BigInt(n, _) => LinearNode::Lit(n.parse().ok()),
+            Self::Int(n, _) => LinearNode::Lit(KayoInt::from_i128(*n)),
+            Self::BigInt(n, _) => n.parse().map_or(LinearNode::Other, LinearNode::Lit),
             Self::Const(n, _) => LinearNode::Name(n),
             Self::Unary { op: UnOp::Neg, expr, .. } => LinearNode::Neg(expr),
             Self::Binary { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), lhs, rhs, .. } => {
@@ -662,23 +663,12 @@ impl LinearExpr for Expr {
     }
 }
 
-/// Result of evaluating a `const` as a linear `Int` expression.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LinearValue {
-    /// Mathematical value.
-    Value(i128),
-    /// The value or an intermediate result does not fit `i128`.
-    Overflow,
-    /// The declaration is not a linear `Int` constant.
-    NonLinear,
-}
-
 /// Memoized linear values of a set of `const` declarations, in any declaration order.
 struct LinearConsts<'e, E> {
     /// Initializer of every constant; `None` when its declared type is not `Int`.
     inits: BTreeMap<&'e str, Option<&'e E>>,
-    /// `None` marks a constant under evaluation.
-    memo: BTreeMap<&'e str, Option<LinearValue>>,
+    /// `None` marks a constant that is not linear or is under evaluation.
+    memo: BTreeMap<&'e str, Option<KayoInt>>,
 }
 
 impl<'e, E: LinearExpr> LinearConsts<'e, E> {
@@ -692,40 +682,33 @@ impl<'e, E: LinearExpr> LinearConsts<'e, E> {
         }
     }
 
-    fn get(&mut self, name: &'e str) -> LinearValue {
+    /// Mathematical value of `name`; `None` when it is not a linear `Int` constant.
+    fn get(&mut self, name: &'e str) -> Option<KayoInt> {
         if let Some(known) = self.memo.get(name) {
-            return known.unwrap_or(LinearValue::NonLinear);
+            return known.clone();
         }
-        let Some(Some(init)) = self.inits.get(name).copied() else {
-            return LinearValue::NonLinear;
-        };
+        let init = self.inits.get(name).copied()??;
         self.memo.insert(name, None);
         let value = self.eval(init);
-        self.memo.insert(name, Some(value));
+        self.memo.insert(name, value.clone());
         value
     }
 
-    fn eval(&mut self, expr: &'e E) -> LinearValue {
-        use LinearValue::{NonLinear, Overflow, Value};
+    fn eval(&mut self, expr: &'e E) -> Option<KayoInt> {
         kayo_par::with_stack(|| match expr.linear_node() {
-            LinearNode::Lit(n) => n.map_or(Overflow, Value),
+            LinearNode::Lit(n) => Some(n),
             LinearNode::Name(name) => self.get(name),
-            LinearNode::Neg(inner) => match self.eval(inner) {
-                Value(n) => n.checked_neg().map_or(Overflow, Value),
-                other => other,
-            },
-            LinearNode::Binary(op, lhs, rhs) => match (self.eval(lhs), self.eval(rhs)) {
-                (NonLinear, _) | (_, NonLinear) => NonLinear,
-                (Value(x), Value(y)) => match op {
-                    BinOp::Add => x.checked_add(y),
-                    BinOp::Sub => x.checked_sub(y),
-                    BinOp::Mul => x.checked_mul(y),
-                    _ => return NonLinear,
+            LinearNode::Neg(inner) => Some(-self.eval(inner)?),
+            LinearNode::Binary(op, lhs, rhs) => {
+                let (x, y) = (self.eval(lhs)?, self.eval(rhs)?);
+                match op {
+                    BinOp::Add => Some(x + y),
+                    BinOp::Sub => Some(x - y),
+                    BinOp::Mul => Some(x * y),
+                    _ => None,
                 }
-                .map_or(Overflow, Value),
-                _ => Overflow,
-            },
-            LinearNode::Other => NonLinear,
+            }
+            LinearNode::Other => None,
         })
     }
 }
@@ -733,12 +716,9 @@ impl<'e, E: LinearExpr> LinearConsts<'e, E> {
 /// Top-level constants as the pre-typecheck pass sees them.
 #[derive(Debug, Default)]
 pub(crate) struct ConstTable {
-    /// Value of every linear `Int` constant.
-    pub(crate) values: BTreeMap<String, i128>,
-    /// Linear `Int` constants outside `0..=i64::MAX`, including those without an `i128` value.
-    pub(crate) out_of_range: BTreeSet<String>,
-    /// Constants of another type or with another initializer.
-    pub(crate) non_linear: BTreeSet<String>,
+    /// Value of every linear `Int` constant; `None` for a constant of another type or with another
+    /// initializer.
+    pub(crate) values: BTreeMap<String, Option<KayoInt>>,
     /// Constants named by the type indices of each declaration.
     pub(crate) type_refs: BTreeMap<DeclKey, BTreeSet<String>>,
 }
@@ -764,28 +744,15 @@ impl ConstTable {
         let mut linear = LinearConsts::new(decls.iter().map(|&(n, t, v, _)| (n, t, v)));
         let mut table = Self::default();
         for (name, ..) in decls {
-            match linear.get(name) {
-                LinearValue::Value(v) => {
-                    table.values.insert(name.to_owned(), v);
-                    if const_nat(v).is_none() {
-                        table.out_of_range.insert(name.to_owned());
-                    }
-                }
-                LinearValue::Overflow => {
-                    table.out_of_range.insert(name.to_owned());
-                }
-                LinearValue::NonLinear => {
-                    table.non_linear.insert(name.to_owned());
-                }
-            }
+            table.values.insert(name.to_owned(), linear.get(name));
         }
         Ok(table)
     }
 }
 
 /// `value` as a const `Nat`, which ranges over `0..=i64::MAX`.
-fn const_nat(value: i128) -> Option<u64> {
-    i64::try_from(value).ok().and_then(|v| u64::try_from(v).ok())
+pub(crate) fn const_nat(value: &KayoInt) -> Option<u64> {
+    i64::try_from(value.clone()).ok().and_then(|v| u64::try_from(v).ok())
 }
 
 /// Names that evaluating `e` reads, without entering an expression that can bind a name.
@@ -864,10 +831,7 @@ pub(crate) fn refresh_nat_values(data: &mut CoreProgramData) {
             LinearConsts::new(data.consts.iter().map(|c| (c.name.as_str(), &c.ty, &c.value)));
         data.consts
             .iter()
-            .map(|c| match linear.get(&c.name) {
-                LinearValue::Value(v) => const_nat(v),
-                LinearValue::Overflow | LinearValue::NonLinear => None,
-            })
+            .map(|c| linear.get(&c.name).as_ref().and_then(const_nat))
             .collect()
     };
     for (c, value) in data.consts.iter_mut().zip(values) {
