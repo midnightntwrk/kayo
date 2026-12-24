@@ -98,6 +98,50 @@ theorem v2_nat_terms_request_run (__k : Nat) (t : KType) :
   cases __kayo_fn_v2_nat_terms_fuel __k t <;> rfl
 
 
+theorem type_holds_zero (t : KType) (pred : String) :
+    __kayo_fn_type_holds_fuel 0 t pred = .timeout := rfl
+
+theorem type_holds_raw_succ (__k : Nat) (t : KType) (pred : String) :
+    runFuel kayo_type_holds_step (__k + 1) (.call_type_holds t pred) =
+      tagOutcome kayo_type_holdsOut.ret_type_holds (KayoProg.run (__kayo_body_type_holds t pred) (runFuel kayo_type_holds_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_type_holds t pred) (runFuel kayo_type_holds_step __k) kayo_type_holdsOut.ret_type_holds
+
+theorem type_holds_succ (__k : Nat) (t : KType) (pred : String) :
+    __kayo_fn_type_holds_fuel (__k + 1) t pred = KayoProg.run (__kayo_body_type_holds t pred) (runFuel kayo_type_holds_step __k) := by
+  unfold __kayo_fn_type_holds_fuel
+  rw [type_holds_raw_succ]
+  cases KayoProg.run (__kayo_body_type_holds t pred) (runFuel kayo_type_holds_step __k) <;> rfl
+
+theorem type_holds_dispatch (__k : Nat) (t : KType) (pred : String) :
+    runFuel kayo_type_holds_step __k (.call_type_holds t pred) = tagOutcome kayo_type_holdsOut.ret_type_holds (__kayo_fn_type_holds_fuel __k t pred) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [type_holds_raw_succ, type_holds_succ]
+
+theorem type_holds_return_tag (__k : Nat) (t : KType) (pred : String) (__out : kayo_type_holdsOut)
+    (__h : runFuel kayo_type_holds_step __k (.call_type_holds t pred) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_type_holds __v ∧ __kayo_fn_type_holds_fuel __k t pred = .ok __v := by
+  rw [type_holds_dispatch] at __h
+  cases __r : __kayo_fn_type_holds_fuel __k t pred <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem type_holds_request_eval {ε : Type} (__k : Nat) (t : KType) (pred : String) :
+    KayoProg.eval (__kayo_req_type_holds (ε := ε) t pred) (runFuel kayo_type_holds_step __k) =
+      match __kayo_fn_type_holds_fuel __k t pred with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_type_holds KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, type_holds_dispatch]
+  cases __kayo_fn_type_holds_fuel __k t pred <;> rfl
+
+theorem type_holds_request_run (__k : Nat) (t : KType) (pred : String) :
+    KayoProg.run (__kayo_req_type_holds (ε := Empty) t pred) (runFuel kayo_type_holds_step __k) = __kayo_fn_type_holds_fuel __k t pred := by
+  unfold KayoProg.run
+  rw [type_holds_request_eval]
+  cases __kayo_fn_type_holds_fuel __k t pred <;> rfl
+
+
 theorem v2_nat_fits_zero (t : KType) :
     __kayo_fn_v2_nat_fits_fuel 0 t = .timeout := rfl
 

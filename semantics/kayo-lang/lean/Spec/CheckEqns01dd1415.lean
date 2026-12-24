@@ -10,48 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem check_shape_zero (p : KPat) (ty : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
-    __kayo_fn_check_shape_fuel 0 p ty env locals = .timeout := rfl
+theorem check_shape_zero (p : KPat) (whole : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
+    __kayo_fn_check_shape_fuel 0 p whole env locals = .timeout := rfl
 
-theorem check_shape_raw_succ (__k : Nat) (p : KPat) (ty : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
-    runFuel kayo_check_shape_step (__k + 1) (.call_check_shape p ty env locals) =
-      tagOutcome kayo_check_shapeOut.ret_check_shape (KayoProg.run (__kayo_body_check_shape p ty env locals) (runFuel kayo_check_shape_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_shape p ty env locals) (runFuel kayo_check_shape_step __k) kayo_check_shapeOut.ret_check_shape
+theorem check_shape_raw_succ (__k : Nat) (p : KPat) (whole : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
+    runFuel kayo_check_shape_step (__k + 1) (.call_check_shape p whole env locals) =
+      tagOutcome kayo_check_shapeOut.ret_check_shape (KayoProg.run (__kayo_body_check_shape p whole env locals) (runFuel kayo_check_shape_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_shape p whole env locals) (runFuel kayo_check_shape_step __k) kayo_check_shapeOut.ret_check_shape
 
-theorem check_shape_succ (__k : Nat) (p : KPat) (ty : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
-    __kayo_fn_check_shape_fuel (__k + 1) p ty env locals = KayoProg.run (__kayo_body_check_shape p ty env locals) (runFuel kayo_check_shape_step __k) := by
+theorem check_shape_succ (__k : Nat) (p : KPat) (whole : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
+    __kayo_fn_check_shape_fuel (__k + 1) p whole env locals = KayoProg.run (__kayo_body_check_shape p whole env locals) (runFuel kayo_check_shape_step __k) := by
   unfold __kayo_fn_check_shape_fuel
   rw [check_shape_raw_succ]
-  cases KayoProg.run (__kayo_body_check_shape p ty env locals) (runFuel kayo_check_shape_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_check_shape p whole env locals) (runFuel kayo_check_shape_step __k) <;> rfl
 
-theorem check_shape_dispatch (__k : Nat) (p : KPat) (ty : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
-    runFuel kayo_check_shape_step __k (.call_check_shape p ty env locals) = tagOutcome kayo_check_shapeOut.ret_check_shape (__kayo_fn_check_shape_fuel __k p ty env locals) := by
+theorem check_shape_dispatch (__k : Nat) (p : KPat) (whole : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
+    runFuel kayo_check_shape_step __k (.call_check_shape p whole env locals) = tagOutcome kayo_check_shapeOut.ret_check_shape (__kayo_fn_check_shape_fuel __k p whole env locals) := by
   cases __k with
   | zero => rfl
   | succ k => rw [check_shape_raw_succ, check_shape_succ]
 
-theorem check_shape_return_tag (__k : Nat) (p : KPat) (ty : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) (__out : kayo_check_shapeOut)
-    (__h : runFuel kayo_check_shape_step __k (.call_check_shape p ty env locals) = .ok __out) :
-    ∃ __v : (Except String (KayoMap String KType)), __out = .ret_check_shape __v ∧ __kayo_fn_check_shape_fuel __k p ty env locals = .ok __v := by
+theorem check_shape_return_tag (__k : Nat) (p : KPat) (whole : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) (__out : kayo_check_shapeOut)
+    (__h : runFuel kayo_check_shape_step __k (.call_check_shape p whole env locals) = .ok __out) :
+    ∃ __v : (Except String (KayoMap String KType)), __out = .ret_check_shape __v ∧ __kayo_fn_check_shape_fuel __k p whole env locals = .ok __v := by
   rw [check_shape_dispatch] at __h
-  cases __r : __kayo_fn_check_shape_fuel __k p ty env locals <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_check_shape_fuel __k p whole env locals <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_shape_request_eval {ε : Type} (__k : Nat) (p : KPat) (ty : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
-    KayoProg.eval (__kayo_req_check_shape (ε := ε) p ty env locals) (runFuel kayo_check_shape_step __k) =
-      match __kayo_fn_check_shape_fuel __k p ty env locals with
+theorem check_shape_request_eval {ε : Type} (__k : Nat) (p : KPat) (whole : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
+    KayoProg.eval (__kayo_req_check_shape (ε := ε) p whole env locals) (runFuel kayo_check_shape_step __k) =
+      match __kayo_fn_check_shape_fuel __k p whole env locals with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_check_shape KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, check_shape_dispatch]
-  cases __kayo_fn_check_shape_fuel __k p ty env locals <;> rfl
+  cases __kayo_fn_check_shape_fuel __k p whole env locals <;> rfl
 
-theorem check_shape_request_run (__k : Nat) (p : KPat) (ty : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
-    KayoProg.run (__kayo_req_check_shape (ε := Empty) p ty env locals) (runFuel kayo_check_shape_step __k) = __kayo_fn_check_shape_fuel __k p ty env locals := by
+theorem check_shape_request_run (__k : Nat) (p : KPat) (whole : (Option KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :
+    KayoProg.run (__kayo_req_check_shape (ε := Empty) p whole env locals) (runFuel kayo_check_shape_step __k) = __kayo_fn_check_shape_fuel __k p whole env locals := by
   unfold KayoProg.run
   rw [check_shape_request_eval]
-  cases __kayo_fn_check_shape_fuel __k p ty env locals <;> rfl
+  cases __kayo_fn_check_shape_fuel __k p whole env locals <;> rfl
 
 
 theorem check_variant_shape_zero (p : KPat) (name : String) (vs : (List KVariantDecl)) (subst : (KayoMap String KType)) (env : CheckEnv) (locals : (KayoMap String KType)) :

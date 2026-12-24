@@ -54,6 +54,50 @@ theorem try_ok_tests_request_run (__k : Nat) (tests : (List KTestDecl)) :
   cases __kayo_fn_try_ok_tests_fuel __k tests <;> rfl
 
 
+theorem v2_nat_unknowns_zero (t : KType) :
+    __kayo_fn_v2_nat_unknowns_fuel 0 t = .timeout := rfl
+
+theorem v2_nat_unknowns_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_v2_nat_unknowns_step (__k + 1) (.call_v2_nat_unknowns t) =
+      tagOutcome kayo_v2_nat_unknownsOut.ret_v2_nat_unknowns (KayoProg.run (__kayo_body_v2_nat_unknowns t) (runFuel kayo_v2_nat_unknowns_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_v2_nat_unknowns t) (runFuel kayo_v2_nat_unknowns_step __k) kayo_v2_nat_unknownsOut.ret_v2_nat_unknowns
+
+theorem v2_nat_unknowns_succ (__k : Nat) (t : KType) :
+    __kayo_fn_v2_nat_unknowns_fuel (__k + 1) t = KayoProg.run (__kayo_body_v2_nat_unknowns t) (runFuel kayo_v2_nat_unknowns_step __k) := by
+  unfold __kayo_fn_v2_nat_unknowns_fuel
+  rw [v2_nat_unknowns_raw_succ]
+  cases KayoProg.run (__kayo_body_v2_nat_unknowns t) (runFuel kayo_v2_nat_unknowns_step __k) <;> rfl
+
+theorem v2_nat_unknowns_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_v2_nat_unknowns_step __k (.call_v2_nat_unknowns t) = tagOutcome kayo_v2_nat_unknownsOut.ret_v2_nat_unknowns (__kayo_fn_v2_nat_unknowns_fuel __k t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [v2_nat_unknowns_raw_succ, v2_nat_unknowns_succ]
+
+theorem v2_nat_unknowns_return_tag (__k : Nat) (t : KType) (__out : kayo_v2_nat_unknownsOut)
+    (__h : runFuel kayo_v2_nat_unknowns_step __k (.call_v2_nat_unknowns t) = .ok __out) :
+    ∃ __v : Int, __out = .ret_v2_nat_unknowns __v ∧ __kayo_fn_v2_nat_unknowns_fuel __k t = .ok __v := by
+  rw [v2_nat_unknowns_dispatch] at __h
+  cases __r : __kayo_fn_v2_nat_unknowns_fuel __k t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem v2_nat_unknowns_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_v2_nat_unknowns (ε := ε) t) (runFuel kayo_v2_nat_unknowns_step __k) =
+      match __kayo_fn_v2_nat_unknowns_fuel __k t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_v2_nat_unknowns KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, v2_nat_unknowns_dispatch]
+  cases __kayo_fn_v2_nat_unknowns_fuel __k t <;> rfl
+
+theorem v2_nat_unknowns_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_v2_nat_unknowns (ε := Empty) t) (runFuel kayo_v2_nat_unknowns_step __k) = __kayo_fn_v2_nat_unknowns_fuel __k t := by
+  unfold KayoProg.run
+  rw [v2_nat_unknowns_request_eval]
+  cases __kayo_fn_v2_nat_unknowns_fuel __k t <;> rfl
+
+
 theorem desugar_grammar_items_pipes_zero (items : (List KGrammarItemDecl)) :
     __kayo_fn_desugar_grammar_items_pipes_fuel 0 items = .timeout := rfl
 

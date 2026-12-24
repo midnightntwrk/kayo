@@ -186,4 +186,92 @@ theorem resolve_field_inits_typed_request_run (__k : Nat) (fs : (List KFieldInit
   cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rfl
 
 
+theorem resolve_operand_typed_zero (e : KExpr) (t : KType) (env : CheckEnv) :
+    __kayo_fn_resolve_operand_typed_fuel 0 e t env = .timeout := rfl
+
+theorem resolve_operand_typed_raw_succ (__k : Nat) (e : KExpr) (t : KType) (env : CheckEnv) :
+    runFuel kayo_resolve_args_with_types_step (__k + 1) (.call_resolve_operand_typed e t env) =
+      tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_operand_typed (KayoProg.run (__kayo_body_resolve_operand_typed e t env) (runFuel kayo_resolve_args_with_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_operand_typed e t env) (runFuel kayo_resolve_args_with_types_step __k) kayo_resolve_args_with_typesOut.ret_resolve_operand_typed
+
+theorem resolve_operand_typed_succ (__k : Nat) (e : KExpr) (t : KType) (env : CheckEnv) :
+    __kayo_fn_resolve_operand_typed_fuel (__k + 1) e t env = KayoProg.run (__kayo_body_resolve_operand_typed e t env) (runFuel kayo_resolve_args_with_types_step __k) := by
+  unfold __kayo_fn_resolve_operand_typed_fuel
+  rw [resolve_operand_typed_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_operand_typed e t env) (runFuel kayo_resolve_args_with_types_step __k) <;> rfl
+
+theorem resolve_operand_typed_dispatch (__k : Nat) (e : KExpr) (t : KType) (env : CheckEnv) :
+    runFuel kayo_resolve_args_with_types_step __k (.call_resolve_operand_typed e t env) = tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_operand_typed (__kayo_fn_resolve_operand_typed_fuel __k e t env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_operand_typed_raw_succ, resolve_operand_typed_succ]
+
+theorem resolve_operand_typed_return_tag (__k : Nat) (e : KExpr) (t : KType) (env : CheckEnv) (__out : kayo_resolve_args_with_typesOut)
+    (__h : runFuel kayo_resolve_args_with_types_step __k (.call_resolve_operand_typed e t env) = .ok __out) :
+    ∃ __v : KExpr, __out = .ret_resolve_operand_typed __v ∧ __kayo_fn_resolve_operand_typed_fuel __k e t env = .ok __v := by
+  rw [resolve_operand_typed_dispatch] at __h
+  cases __r : __kayo_fn_resolve_operand_typed_fuel __k e t env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_operand_typed_request_eval {ε : Type} (__k : Nat) (e : KExpr) (t : KType) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_operand_typed (ε := ε) e t env) (runFuel kayo_resolve_args_with_types_step __k) =
+      match __kayo_fn_resolve_operand_typed_fuel __k e t env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_operand_typed KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_operand_typed_dispatch]
+  cases __kayo_fn_resolve_operand_typed_fuel __k e t env <;> rfl
+
+theorem resolve_operand_typed_request_run (__k : Nat) (e : KExpr) (t : KType) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_operand_typed (ε := Empty) e t env) (runFuel kayo_resolve_args_with_types_step __k) = __kayo_fn_resolve_operand_typed_fuel __k e t env := by
+  unfold KayoProg.run
+  rw [resolve_operand_typed_request_eval]
+  cases __kayo_fn_resolve_operand_typed_fuel __k e t env <;> rfl
+
+
+theorem resolve_params_typed_zero (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_params_typed_fuel 0 args tys env = .timeout := rfl
+
+theorem resolve_params_typed_raw_succ (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_args_with_types_step (__k + 1) (.call_resolve_params_typed args tys env) =
+      tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_params_typed (KayoProg.run (__kayo_body_resolve_params_typed args tys env) (runFuel kayo_resolve_args_with_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_params_typed args tys env) (runFuel kayo_resolve_args_with_types_step __k) kayo_resolve_args_with_typesOut.ret_resolve_params_typed
+
+theorem resolve_params_typed_succ (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_params_typed_fuel (__k + 1) args tys env = KayoProg.run (__kayo_body_resolve_params_typed args tys env) (runFuel kayo_resolve_args_with_types_step __k) := by
+  unfold __kayo_fn_resolve_params_typed_fuel
+  rw [resolve_params_typed_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_params_typed args tys env) (runFuel kayo_resolve_args_with_types_step __k) <;> rfl
+
+theorem resolve_params_typed_dispatch (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_args_with_types_step __k (.call_resolve_params_typed args tys env) = tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_params_typed (__kayo_fn_resolve_params_typed_fuel __k args tys env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_params_typed_raw_succ, resolve_params_typed_succ]
+
+theorem resolve_params_typed_return_tag (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (__out : kayo_resolve_args_with_typesOut)
+    (__h : runFuel kayo_resolve_args_with_types_step __k (.call_resolve_params_typed args tys env) = .ok __out) :
+    ∃ __v : (List KExpr), __out = .ret_resolve_params_typed __v ∧ __kayo_fn_resolve_params_typed_fuel __k args tys env = .ok __v := by
+  rw [resolve_params_typed_dispatch] at __h
+  cases __r : __kayo_fn_resolve_params_typed_fuel __k args tys env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_params_typed_request_eval {ε : Type} (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_params_typed (ε := ε) args tys env) (runFuel kayo_resolve_args_with_types_step __k) =
+      match __kayo_fn_resolve_params_typed_fuel __k args tys env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_params_typed KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_params_typed_dispatch]
+  cases __kayo_fn_resolve_params_typed_fuel __k args tys env <;> rfl
+
+theorem resolve_params_typed_request_run (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_params_typed (ε := Empty) args tys env) (runFuel kayo_resolve_args_with_types_step __k) = __kayo_fn_resolve_params_typed_fuel __k args tys env := by
+  unfold KayoProg.run
+  rw [resolve_params_typed_request_eval]
+  cases __kayo_fn_resolve_params_typed_fuel __k args tys env <;> rfl
+
+
 end KayoSpec
