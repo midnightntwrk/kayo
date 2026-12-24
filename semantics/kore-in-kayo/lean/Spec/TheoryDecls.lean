@@ -1,0 +1,103 @@
+module
+public import KayoPrelude
+public import Spec.AstDecls
+public import Spec.BuiltinsIntDecls
+public import Spec.HookViewsDecls
+public import Spec.MintWidthDecls
+public import Spec.OverloadDecls
+public import Spec.SignatureDecls
+public import Spec.ValidateDecls
+
+@[expose] public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+
+namespace KayoSpec
+inductive AliasDef where
+  | Alias : (List String) → (List KorePattern) → KorePattern → AliasDef
+inductive Coll where
+  | Coll : String → String → String → String → Coll
+inductive Prio where
+  | Known : Int → Prio
+  | Unknown : String → Prio
+inductive Eqn where
+  | Eqn : Prio → KorePattern → (List KorePattern) → KorePattern → (List KorePattern) → Eqn
+inductive Rule where
+  | Rule : Prio → KorePattern → (List KorePattern) → KorePattern → (List KorePattern) → Bool → Rule
+structure Theory where
+  syms : (KayoMap String SymInfo)
+  funcs : (KayoSet String)
+  hooks : (KayoMap String String)
+  sort_hooks : (KayoMap String String)
+  colls : (KayoMap String Coll)
+  coll_syms : (KayoMap String Coll)
+  apart : (KayoSet String)
+  injective : (KayoSet String)
+  inj_marks : (List String)
+  fn_marks : (List String)
+  cast_scope : (KayoSet String)
+  law_heads : (KayoSet String)
+  manifold : (KayoSet String)
+  comm_heads : (KayoSet String)
+  uncounted_terms : (KayoSet String)
+  uncounted : (KayoMap String Int)
+  shape_clash : Bool
+  units : (KayoMap String String)
+  low_units : (KayoMap String String)
+  unit_void : (List String)
+  unit_read : Bool
+  unit_ctors : (List String)
+  law_bound : Bool
+  idems : (KayoSet String)
+  ctors : (KayoSet String)
+  total : (KayoSet String)
+  subsorts : (List (KoreSort × KoreSort))
+  rules : (List Rule)
+  eqns : (KayoMap String (List Eqn))
+  readings : (KayoMap String String)
+  explicit : Bool
+  claimed : (KayoSet String)
+  facts : (List KorePattern)
+  sentences : (List KoreSentence)
+  words : Words
+  jw : JwView
+  range_decls : (List KoreSentence)
+  float_on : Bool
+  jw_on : Bool
+  range_on : Bool
+  make_on : Bool
+  partial_on : Bool
+  equated : (KayoSet String)
+  equated_on : Bool
+  equated_ctors : (KayoSet String)
+  ctor_equated : Bool
+  plain_terms : (KayoSet String)
+  cast : (Option String)
+  ovl : Overloads
+  stop : (Option KoreEnd)
+inductive Built where
+  | Ready : Theory → (List KoreSentence) → Built
+  | Stop : KoreEnd → Built
+inductive Collected where
+  | Collected : (List Rule) → (KayoMap String (List Eqn)) → Bool → (List String) → (List KoreSentence) → Collected
+structure Reader where
+  sig : Sig
+  funcs : (KayoSet String)
+  ctors : (KayoSet String)
+  hooks : (KayoMap String String)
+  injections : (List String)
+  resolved : (KayoMap String String)
+  start : KorePattern
+  live : (List KorePattern)
+  steps : (List (KorePattern × KorePattern))
+inductive Shape where
+  | RuleShape : Rule → Shape
+  | EqnShape : String → Eqn → Shape
+  | Known : String → Shape
+  | Contradiction : Shape
+  | Unread : String → Shape
+
+end KayoSpec

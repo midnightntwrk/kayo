@@ -30,6 +30,72 @@ tags = ["core"]
 [domain.regression]
 corpora = ["flow", "flow-explicit", "legacy"]
 
+[domain.lean]
+cases = [
+  "def-all-sentences",
+  "finals-alias-applied",
+  "fmt-canonical-comments-and-layout",
+  "m4d-ffi-free-unwritable",
+  "m4d-float-pow-negative-base-half",
+  "m4d-mint-width-two-suffix",
+  "malformed-n20-arity-count",
+  "malformed-n23-dup-module",
+  "malformed-n24-import-after-sentence",
+  "malformed-n25-hooked-out-of-scope",
+  "malformed-n28-sortvar-unlisted",
+  "malformed-n31-sort-undeclared",
+  "malformed-n32-alias-free-variable",
+  "malformed-n33-raw-non-ascii-literal",
+  "malformed-n34-raw-control-literal-explicit",
+  "nomodel-c102-kerr-t35-implies-kept",
+  "nomodel-c1619-hookeqc-t34-list-unit-false-kept",
+  "nomodel-c2193-fincount-mint1-three-nullary-nomodel",
+  "nomodel-c2198-finfollow-no-base-plain-sort",
+  "nomodel-c2251-finfollow-apart-cycle-bool",
+  "nomodel-c3954-hooksup2-t31-div-zero-unapplied",
+  "nomodel-c4024-smalli3-bottom-axiom-no-model",
+  "nomodel-c4110-chrrec-t174-chr-written-one-value",
+  "nomodel-c4140-readand-t493-equated-top-first",
+  "nomodel-c4465-singlesb2-t210-owise-empty-tie",
+  "nomodel-c4691-nextkill-t836-next-into-empty-no-rule",
+  "nomodel-c5006-krustport-comm-attr-ctor-written-noconf-nomodel",
+  "nomodel-c5111-port2-log2-hook-functional-alone",
+  "nomodel-c5316-t842w-bound-and-its-negation-nomodel",
+  "nomodel-c996-kdworld-t771-remove-unnamed",
+  "nomodel-total-list-make-negative",
+  "open-c1020-listoff-t356-make-explicit",
+  "open-c1203-kdparam-t207-free-other-sig-explicit",
+  "open-c1470-kdgaps-t733-count-overlap-explicit",
+  "open-c172-nomodel-t409-pair-explicit",
+  "open-c1755-kdt396-t801-function-unit-explicit",
+  "open-c185-t409-rule-orders-differ-explicit",
+  "open-c2125-kdnomutstruct-t764-maps-array-text-explicit",
+  "open-c38-t424-ends-differ-explicit",
+  "open-c3972-smalli2-t495-i2b-order-agree-explicit",
+  "open-c421-nd-t206-choice-empty-explicit",
+  "open-c80-h1-unhooked-sortint-explicit",
+  "open-t143-round-negative-zero-explicit",
+  "open-t245-rfind-past-explicit",
+  "open-t425-texts-explicit",
+  "open-t728-exponent-explicit",
+  "open-t799-fill-negative-length-explicit",
+  "parse-error-bad-escape",
+  "refuse-c185-t409-rule-orders-differ",
+  "refuse-run-default-t815",
+  "refuse-t462",
+  "refuse-t463-texts-explicit",
+  "refuse-t481",
+  "refuse-t691",
+  "refuse-t751",
+  "run-explicit-texts-t410",
+  "undetermined-c402-setvar-rhs-both-sides",
+  "unsupported-c1286-kreadctor4-t12-ctor-equation-decides-start",
+  "unsupported-c12882-owise-on-implies-top-left",
+  "unsupported-functional-mark-is-total-explicit",
+  "unsupported-start-set-variable",
+  "unwritable-c12915-kept-free-macro-root",
+]
+
 [[subject]]
 kind = "core-eval"
 role = "spec"
@@ -40,6 +106,11 @@ jobs = 6
 kind = "native"
 role = "spec"
 domain = "all"
+
+[[subject]]
+kind = "lean"
+role = "spec"
+domain = "lean"
 
 [[subject]]
 kind = "expected"
