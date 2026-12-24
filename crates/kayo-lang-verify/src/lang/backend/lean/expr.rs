@@ -845,7 +845,7 @@ impl<'a> LeanEmitCtx<'a> {
             let mut tail = fail.to_owned();
             for (p, pattern, body) in branches.into_iter().rev() {
                 if let Some(pat) = pattern {
-                    tail = if matches!(p, Pat::Wild | Pat::Bind(..)) {
+                    tail = if Self::is_irrefutable_pat(p, &self.types.enums) {
                         format!("(match {v} with | {pat} => {body})")
                     } else {
                         format!("(match {v} with | {pat} => {body} | _ => {tail})")
@@ -890,6 +890,45 @@ impl<'a> LeanEmitCtx<'a> {
             }
         } else {
             term
+        }
+    }
+
+    /// Whether `p` matches every value of its type without a fallback branch.
+    pub(super) fn is_irrefutable_pat(
+        p: &Pat,
+        enums: &crate::lang::usefulness::EnumSigs,
+    ) -> bool {
+        let field_ok = |f: &FieldPat| match f {
+            FieldPat::Named(_, sub) => Self::is_irrefutable_pat(sub, enums),
+            FieldPat::Shorthand(_) | FieldPat::Rest => true,
+        };
+        match p {
+            Pat::Wild | Pat::Bind(..) => true,
+            Pat::At(_, inner) => Self::is_irrefutable_pat(inner, enums),
+            Pat::Tuple(a, b) => {
+                Self::is_irrefutable_pat(a, enums) && Self::is_irrefutable_pat(b, enums)
+            }
+            Pat::Struct { fields, .. } => fields.iter().all(field_ok),
+            Pat::Or(l, r) => {
+                Self::is_irrefutable_pat(l, enums) || Self::is_irrefutable_pat(r, enums)
+            }
+            Pat::Ctor {
+                enum_name, args, ..
+            } => {
+                enums
+                    .get(enum_name)
+                    .is_some_and(|variants| variants.len() == 1)
+                    && args.iter().all(|f| Self::is_irrefutable_pat(f, enums))
+            }
+            Pat::CtorStruct {
+                enum_name, fields, ..
+            } => {
+                enums
+                    .get(enum_name)
+                    .is_some_and(|variants| variants.len() == 1)
+                    && fields.iter().all(field_ok)
+            }
+            _ => false,
         }
     }
 
@@ -3161,7 +3200,7 @@ pub(super) fn emit_state_expr_lean(
                 let mut tail = fail.to_owned();
                 for (p, pattern, body) in branches.into_iter().rev() {
                     if let Some(pat) = pattern {
-                        tail = if matches!(p, Pat::Wild | Pat::Bind(..)) {
+                        tail = if LeanEmitCtx::is_irrefutable_pat(p, &ectx.types.enums) {
                             format!("(match {v} with | {pat} => {body})")
                         } else {
                             format!("(match {v} with | {pat} => {body} | _ => {tail})")
@@ -3284,9 +3323,13 @@ mod tests {
         let core = crate::lang::elaborate_spec(
             "fn sign(x: I64) -> U8 { match x { -1 => 1, 0 => 2, 1 => 3, _ => 4 } }\n\
              fn nested(x: Option<I64>) -> U8 { match x { Option::Some(-1) => 1, Option::Some(1) => 2, _ => 3 } }\n\
+             fn tuple_fall(p: (I64, Option<I64>)) -> I64 { match p { (-1, Option::Some(n @ -7)) => n, (a, _) => a } }\n\
+             fn opt_exhaust(x: Option<I64>) -> I64 { match x { Option::Some(-1) => 10, Option::Some(n) => n, Option::None => 0 } }\n\
              machine M {\n    states { A, B }\n    tapes { x: I64 }\n    rule go(): A -> match v { -1 => B, 0 => A, 1 => B, _ => A } { x: v }\n}\n\
              test minus { sign(-1) }\ntest zero { sign(0) }\ntest one { sign(1) }\ntest other { sign(-7) }\n\
              test some_minus { nested(Option::Some(-1)) }\ntest some_one { nested(Option::Some(1)) }\n\
+             test tup_hit { tuple_fall((-1, Option::Some(-7))) }\ntest tup_miss { tuple_fall((-1, Option::Some(7))) }\n\
+             test opt_hit { opt_exhaust(Option::Some(-1)) }\ntest opt_other { opt_exhaust(Option::Some(5)) }\ntest opt_none { opt_exhaust(Option::None) }\n\
              test step_minus { M::init({ x: -1 }).go() }\ntest step_zero { M::init({ x: 0 }).go() }\n",
         )
         .expect("elaborates");

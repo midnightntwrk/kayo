@@ -4,6 +4,8 @@ fn sign(x: I64) -> U8 {
         -1 => 1,
         -0x10 => 2,
         -9223372036854775808 => 3,
+        0 => 4,
+        1 => 5,
         _ => 0,
     }
 }
@@ -33,7 +35,7 @@ fn half(x: F64) -> Bool {
 
 test negative_literal_patterns {
     (
-        [sign(-1), sign(-16), sign(-9223372036854775808), sign(1)],
+        [sign(-1), sign(-16), sign(-9223372036854775808), sign(0), sign(1), sign(2)],
         [wide(-340282366920938463463374607431768211456), wide(-3), wide(0), wide(3)],
         [nested((-1, Option::Some(-7))), nested((-1, Option::Some(7)))],
         [half(-0.5), half(0.5)],

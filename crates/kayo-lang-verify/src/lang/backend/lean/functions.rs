@@ -475,7 +475,19 @@ fn walk_core_purity(
                 needs_res,
                 needs_coercion,
             );
-            if arms.is_empty() {
+            let guarded = arms.iter().any(|(pat, _)| {
+                crate::lang::core_ir::expand_or(pat)
+                    .iter()
+                    .any(|alt| LeanEmitCtx::native_pat(types, alt, &mut BTreeSet::new()).is_none())
+            });
+            let guarded_needs_fail = guarded
+                && !arms
+                    .iter()
+                    .any(|(pat, _)| LeanEmitCtx::is_irrefutable_pat(pat, &types.enums));
+            if arms.is_empty()
+                || guarded_needs_fail
+                || (!guarded && crate::lang::usefulness::core_needs_fallback(arms, &types.enums))
+            {
                 *needs_res = true;
             }
             for (_, body) in arms {

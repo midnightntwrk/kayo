@@ -1769,7 +1769,7 @@ expect = "ok:tuple(int(1), tuple(int(3), int(0)))"
 [[case]]
 id = "335-negative-literal-patterns"
 file = "corpus/335-negative-literal-patterns.kayo"
-expect = "ok:tuple(list([int(1), int(2), int(3), int(0)]), tuple(list([int(1), int(2), int(3), int(0)]), tuple(list([int(-7), int(-1)]), tuple(list([bool(true), bool(false)]), bool(true)))))"
+expect = "ok:tuple(list([int(1), int(2), int(3), int(4), int(5), int(0)]), tuple(list([int(1), int(2), int(3), int(0)]), tuple(list([int(-7), int(-1)]), tuple(list([bool(true), bool(false)]), bool(true)))))"
 
 [[case]]
 id = "336-refuse-negative-pattern-width"
@@ -1797,8 +1797,8 @@ file = "corpus/341-refuse-rule-where-multiple-returns.kayo"
 expect = "refused:parse-error"
 
 [[case]]
-id = "341-rule-where-clauses-after-return"
-file = "corpus/341-rule-where-clauses-after-return.kayo"
+id = "342-rule-where-clauses-after-return"
+file = "corpus/342-rule-where-clauses-after-return.kayo"
 expect = "ok:tuple(int(2), int(1))"
 
 [[case]]
