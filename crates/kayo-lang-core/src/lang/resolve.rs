@@ -213,6 +213,8 @@ pub(crate) struct Declarations<'a> {
     pub(crate) states: BTreeMap<&'a str, BTreeSet<String>>,
     /// Calls of a rule through an `abi` bound, which are not refused for the state of the machine.
     pub(crate) unchecked: BTreeSet<super::typed_ir::NodeId>,
+    /// Copies of generic declarations, whose state sets and bounds were checked in the originals.
+    pub(crate) copies: BTreeSet<String>,
     /// The `abi` in the header of each machine that has one.
     pub(crate) machine_abis: BTreeMap<&'a str, &'a TypeExpr>,
     /// The effect row of each machine.
@@ -698,8 +700,10 @@ impl<'a> Declarations<'a> {
             return false;
         }
         let mut bound = bound.clone();
-        spell_params(&mut declared);
-        spell_params(&mut bound);
+        for t in [&mut declared, &mut bound] {
+            spell_params(t);
+            super::typed_ir::drop_full_sets(t, &|m| self.states.get(m));
+        }
         declared == bound
     }
 

@@ -7,6 +7,7 @@ use super::stage::{
 };
 use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
+    DeclKey, SignatureStateSets, VariantDecl,
     AttrItem, BinOp, BitField, DeclModules, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, FormatDirective,
     FormatTarget, GenericParam,
     GrammarDeclBlock, GrammarItem, GrammarItemDecl, GrammarRhs, HookDecl, LawBody, LawDecl, MachineDecl, MachineItem,
@@ -560,10 +561,179 @@ fn without_state_sets(program: &Program) -> Option<Program> {
     found.get().then_some(out)
 }
 
-/// Puts the proper state sets that the signatures of `written` mention in the lowered signatures of
-/// the same names, so that their digests cover them. Every backend reads such a type as its machine.
-fn attach_state_sets(draft: &mut super::core_ir::CoreProgramData, written: &Program) {
-    fn attach(lowered: &mut TypeExpr, written: &TypeExpr, all: &BTreeMap<&str, BTreeSet<String>>) {
+/// The declared states of each machine of `program` that has any.
+pub(crate) fn declared_states(program: &Program) -> BTreeMap<String, BTreeSet<String>> {
+    let mut all = BTreeMap::new();
+    for item in &program.items {
+        let TopItem::Machine(m) = item else { continue };
+        for item in &m.items {
+            if let MachineItem::States(vs, _) = item {
+                all.insert(m.name.clone(), vs.iter().map(|v| v.name.clone()).collect());
+            }
+        }
+    }
+    all
+}
+
+/// Collects the state sets of one signature.
+struct Places<'a> {
+    all: &'a BTreeMap<String, BTreeSet<String>>,
+    out: SignatureStateSets,
+}
+impl Places<'_> {
+    fn add(&mut self, place: impl Into<String>, t: &TypeExpr) {
+        let mut t = t.clone();
+        super::typed_ir::drop_full_sets(&mut t, &|m| self.all.get(m));
+        let sets = super::typed_ir::state_sets(&t);
+        if !sets.is_empty() {
+            self.out.insert(place.into(), sets);
+        }
+    }
+    fn list<'t>(&mut self, place: &str, ts: impl IntoIterator<Item = &'t TypeExpr>) {
+        for (i, t) in ts.into_iter().enumerate() {
+            self.add(format!("{place}.{i}"), t);
+        }
+    }
+    fn generics(&mut self, params: &[GenericParam]) {
+        for (i, p) in params.iter().enumerate() {
+            match p {
+                GenericParam::Type { abi_bound: Some(bound), .. } => {
+                    self.add(format!("generic.{i}"), bound);
+                }
+                GenericParam::RefBound { impl_ty, spec_ty, .. } => {
+                    self.list(&format!("generic.{i}"), [impl_ty, spec_ty]);
+                }
+                GenericParam::Type { .. } | GenericParam::ConstNat { .. } => {}
+            }
+        }
+    }
+    fn variants(&mut self, variants: &[VariantDecl]) {
+        for v in variants {
+            match &v.kind {
+                VariantKind::Unit => {}
+                VariantKind::Tuple(ts) => self.list(&format!("variant.{}", v.name), &**ts),
+                VariantKind::Struct(fs) => {
+                    for f in fs {
+                        self.add(format!("variant.{}.{}", v.name, f.name), &f.ty);
+                    }
+                }
+            }
+        }
+    }
+    fn tapes(&mut self, tapes: &[TapeDecl], groups: &BTreeMap<&str, &[TapeDecl]>) {
+        for t in tapes {
+            match t {
+                TapeDecl::Field { name, ty, .. } => self.add(format!("tape.{name}"), ty),
+                TapeDecl::Spread { group, .. } => {
+                    // The checker already refused a cyclic spread.
+                    if let Some(tapes) = groups.get(group.as_str()) {
+                        self.tapes(tapes, groups);
+                    }
+                }
+            }
+        }
+    }
+    fn law(&mut self, l: &LawDecl) {
+        if let LawBody::ForallVal { params, .. } = &l.body {
+            self.list(&format!("law.{}", l.name), params.iter().map(|p| &p.ty));
+        }
+    }
+    fn iface(&mut self, h: &HookDecl) {
+        self.generics(&h.generic_params);
+        for f in &h.fns {
+            self.list(&format!("fn.{}", f.name), f.params.iter().map(|p| &p.ty));
+            self.add(format!("fn.{}.return", f.name), &f.ret_ty);
+        }
+        for r in &h.rules {
+            self.list(&format!("rule.{}", r.name), r.params.iter().map(|p| &p.ty));
+            if let Some(t) = &r.ret_ty {
+                self.add(format!("rule.{}.return", r.name), t);
+            }
+        }
+        h.laws.iter().for_each(|l| self.law(l));
+    }
+}
+
+/// The proper state sets in the signature of each declaration of `written`, except in the types of
+/// a `fn` or `query` that [`attach_state_sets`] changes.
+fn signature_state_sets(
+    written: &Program,
+    all: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeMap<DeclKey, SignatureStateSets> {
+    let groups: BTreeMap<&str, &[TapeDecl]> = written
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::TapesGroup { name, decls, .. } => Some((name.as_str(), decls.as_slice())),
+            _ => None,
+        })
+        .collect();
+    let mut sets = BTreeMap::new();
+    for item in &written.items {
+        let mut at = Places { all, out: BTreeMap::new() };
+        match item {
+            TopItem::Struct(s) => {
+                s.fields.iter().for_each(|f| at.add(format!("field.{}", f.name), &f.ty));
+            }
+            TopItem::Enum(e) => at.variants(&e.variants),
+            TopItem::Fn(f) => at.generics(&f.generic_params),
+            TopItem::Machine(m) => {
+                at.generics(&m.generic_params);
+                m.abi.iter().for_each(|t| at.add("abi", t));
+                m.emits.iter().for_each(|t| at.add("emits", t));
+                for item in &m.items {
+                    match item {
+                        MachineItem::Tapes(ts, _) => at.tapes(ts, &groups),
+                        MachineItem::States(vs, _) => at.variants(vs),
+                        MachineItem::Rule(r) => {
+                            let inputs = r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t);
+                            at.list(&format!("rule.{}", r.name), inputs);
+                            if let Some(t) = &r.ret_ty {
+                                at.add(format!("rule.{}.return", r.name), t);
+                            }
+                        }
+                    }
+                }
+            }
+            TopItem::Effect(h) | TopItem::Abi(h) => at.iface(h),
+            TopItem::Law(l) => at.law(l),
+            TopItem::LawGroup(g) => g.laws.iter().for_each(|l| at.law(l)),
+            TopItem::Relation(r) => at.list("param", r.params.iter().map(|p| &p.ty)),
+            TopItem::Refinement(r) => {
+                at.generics(&r.generic_params);
+                at.list("subject", [&r.impl_ty, &r.spec_ty]);
+            }
+            TopItem::Const { ty, .. } => at.add("type", ty),
+            TopItem::Mapping(m) => at.list("type", [&m.src_ty, &m.dst_ty]),
+            TopItem::Query(_)
+            | TopItem::Grammar(_)
+            | TopItem::TapesGroup { .. }
+            | TopItem::TokensGroup { .. }
+            | TopItem::Import { .. }
+            | TopItem::UseLawGroup(_) => {}
+        }
+        if !at.out.is_empty()
+            && let Some(key) = super::resolve::decl_key(item)
+        {
+            sets.insert(key, at.out);
+        }
+    }
+    sets
+}
+
+/// Makes the digests of `draft` cover the proper state sets in the signatures of `written`, whose
+/// lowered types omit them.
+///
+/// The lowered types of a `fn` or `query` get their state sets back: every backend reads such a type
+/// as its machine. The other signatures only extend the digests, because the generators and decoders
+/// of values need the lowered type of each component. `instances` has the machine that each
+/// representation `struct` stands for; the `struct` changes with it.
+fn attach_state_sets(
+    draft: &mut super::core_ir::CoreProgramData,
+    written: &Program,
+    instances: &[(String, String)],
+) {
+    fn attach(lowered: &mut TypeExpr, written: &TypeExpr, all: &BTreeMap<String, BTreeSet<String>>) {
         if let TypeExpr::MachineStates(m, states) = written {
             if let TypeExpr::Named(n, _) = &**m
                 && all.get(n.as_str()) != Some(states)
@@ -578,15 +748,14 @@ fn attach_state_sets(draft: &mut super::core_ir::CoreProgramData, written: &Prog
             attach(l, w, all);
         }
     }
-    let mut all = BTreeMap::new();
-    for item in &written.items {
-        let TopItem::Machine(m) = item else { continue };
-        for item in &m.items {
-            if let MachineItem::States(vs, _) = item {
-                all.insert(m.name.as_str(), vs.iter().map(|v| v.name.clone()).collect());
-            }
+    let all = declared_states(written);
+    let mut sets = signature_state_sets(written, &all);
+    for (repr, machine) in instances {
+        if let Some(of_machine) = sets.get(&(Ns::Machine, machine.clone())).cloned() {
+            sets.insert((Ns::Type, repr.clone()), of_machine);
         }
     }
+    draft.decl_modules.set_state_sets(sets);
     let mut signatures: BTreeMap<&str, (&[Param], &TypeExpr)> = BTreeMap::new();
     for item in &written.items {
         match item {
@@ -655,7 +824,11 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             copies = s.copies;
             specialized = s.program;
             program = &specialized;
-            let (again, error) = super::typecheck::check_specialized(program, s.unchecked.clone())?;
+            let (again, error) = super::typecheck::check_specialized(
+                program,
+                s.unchecked.clone(),
+                copies.clone(),
+            )?;
             if let Some(error) = error {
                 return Err(error);
             }
@@ -1032,6 +1205,16 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     }
     let open_fns = templates.quantify(&mut structs, &mut enums, &mut fns);
     let reprs = templates.reprs(&synthesized_machines, &synthesized_pools, open_fns);
+    let instances: Vec<(String, String)> = reprs
+        .types
+        .iter()
+        .filter_map(|(repr, r)| match &r.source {
+            TypeExpr::Named(machine, _) if with_sets.is_some() => {
+                Some((repr.clone(), machine.clone()))
+            }
+            _ => None,
+        })
+        .collect();
 
     if !deferred_fns.is_empty() {
         let check_one = |f: &FnDecl| -> Result<(), LangError> {
@@ -1244,7 +1427,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     };
     type_refs.attach(&mut draft);
     if let Some(written) = with_sets {
-        attach_state_sets(&mut draft, written);
+        attach_state_sets(&mut draft, written, &instances);
     }
     let core = match CoreProgram::seal_with_options(draft, build_smt_plan) {
         Ok(core) => core,
@@ -7104,6 +7287,223 @@ machine Slot<T> { tapes { t: T } rule put(x: Int) { t: v => v } }\n";
                 ("test t { Box::<Tok>::init({ t: Option::None, k: 0 }).last.tapes.k }", "linear-generic-violation"),
             ],
         );
+    }
+
+    /// The variable of a branch, such as the element of an accumulator that starts as `[]`, may
+    /// stand for a machine in any state.
+    #[test]
+    fn an_unsolved_branch_admits_every_state() {
+        let life = "machine Conn { tapes { n: U8 } states { Closed, Open, terminal Dead }
+            rule open(): Closed -> Open { n: x => x + 1 }
+            rule kill(): Open -> Dead { n: x => x } }
+struct Box<T> { v: T }
+fn isopen(c: Conn::Open) -> Bool { c is Conn::Open }
+fn any(c: Conn) -> Bool { true }\n";
+        let fold = |start: &str, step: &str| {
+            format!(
+                "test t {{ let c: Conn::Closed = Conn::init({{ n: 1 }}); let o = c.open();
+                 List::fold([1, 2], {start}, |acc, x| {step}).1 }}"
+            )
+        };
+        let concat = |list: &str, f: &str| {
+            let step = format!("match {list} {{ [h, r @ ..] => ([c], {f}(h)), [] => ([c], true) }}");
+            fold("([], true)", &step)
+        };
+        let elem = |e: &str| {
+            fold("([], true)", &format!("match acc.0 {{ [y, r @ ..] => ([c], {e}), [] => ([c], true) }}"))
+        };
+        let some = |e: &str| {
+            let step = format!(
+                "match acc.0 {{ Option::Some(y) => (Option::Some(c), {e}), Option::None => (Option::Some(c), true) }}"
+            );
+            fold("(Option::None, true)", &step)
+        };
+        for (src, want) in [
+            (concat("acc.0 ++ [o]", "isopen"), "type-mismatch"),
+            (concat("[o] ++ acc.0", "isopen"), "type-mismatch"),
+            (concat("acc.0 ++ [o]", "any"), "ok"),
+            (elem("match [y, o] { [h, r @ ..] => isopen(h), [] => true }"), "type-mismatch"),
+            (elem("match [o, y] { [h, r @ ..] => isopen(h), [] => true }"), "type-mismatch"),
+            (elem("match [y, o] { [h, r @ ..] => any(h), [] => true }"), "ok"),
+            (elem("(if x == 2 { y } else { o }).kill().n == 1"), "wrong-submachine-state"),
+            (elem("(if x == 2 { o } else { y }).kill().n == 1"), "wrong-submachine-state"),
+            (elem("(match x { 2 => y, _ => o }).kill().n == 1"), "wrong-submachine-state"),
+            (some("(if x == 2 { y } else { o }).kill().n == 1"), "wrong-submachine-state"),
+            (some("isopen(if x == 2 { y } else { o })"), "type-mismatch"),
+            (some("any(if x == 2 { y } else { o })"), "ok"),
+        ] {
+            assert_eq!(outcome(&format!("{life}{src}")), want, "{src}");
+        }
+        outcomes(
+            life,
+            &[
+                ("fn f(x: Conn::Open) -> Option<Conn::Open> { let z = Option::Some(x); z }", "ok"),
+                ("fn f(b: Bool, x: Conn::Open) -> Option<Conn::Open> { if b { Option::Some(x) } else { Option::None } }", "ok"),
+                ("fn f(b: Bool, x: Conn::Open) -> Option<Conn::Open> { if b { Option::None } else { Option::Some(x) } }", "ok"),
+                ("fn f(b: Bool, x: Conn::Open) -> Option<Conn::Open> { let z: Option<Conn::Open> = if b { Option::None } else { Option::Some(x) }; z }", "ok"),
+                // Without a written type, the order of the branches does not matter.
+                ("fn f(b: Bool, x: Conn::Open) -> Option<Conn> { let z = if b { Option::None } else { Option::Some(x) }; z }", "ok"),
+                ("fn f(b: Bool, x: Conn::Open) -> Option<Conn> { let z = if b { Option::Some(x) } else { Option::None }; z }", "ok"),
+                ("fn f(b: Bool, x: Conn::Open) -> Option<Conn::Open> { let z = if b { Option::None } else { Option::Some(x) }; z }", "type-mismatch"),
+                ("fn f(b: Bool, x: Conn::Open) -> Option<Conn::Open> { let z = if b { Option::Some(x) } else { Option::None }; z }", "type-mismatch"),
+                // An invariant position keeps its states.
+                ("fn f(b: Bool, x: Box<Conn::Open>) -> Option<Box<Conn::Open>> { let z = if b { Option::None } else { Option::Some(x) }; z }", "ok"),
+                ("fn f(b: Bool, x: Set<Conn::Open>) -> Option<Set<Conn::Open>> { let z = if b { Option::None } else { Option::Some(x) }; z }", "ok"),
+                ("fn f(b: Bool, x: Map<Conn::Open, U8>) -> Option<Map<Conn::Open, U8>> { let z = if b { Option::None } else { Option::Some(x) }; z }", "ok"),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_accumulator_that_starts_as_an_init_admits_every_state() {
+        outcomes(
+            "machine Loop { tapes { n: U8 } states { Run, Idle, terminal Halt }
+                rule tick(k: U8): Run -> if k == 9 { Halt } else { Run } { n: x => x + k }
+                rule wake(): Idle -> Run { n: x => x } }\n",
+            &[
+                ("test t { List::fold([1, 2], Loop::init({ n: 1 }), |t, x| t.tick(x)).last.tapes.n }", "ok"),
+                ("test t { let i = Loop::init({ n: 1 }); List::fold([1, 2], i, |t, x| t.tick(x)).last.tapes.n }", "ok"),
+                ("test t { List::fold([1, 2], Loop::init({ n: 1 }), |t, x| if x == 1 { t } else { t.tick(x) }).tick(1).last.tapes.n }", "ok"),
+                // The states of the accumulator are only known when the test runs.
+                ("test t { List::fold([1, 2], Loop::init({ n: 1 }), |t, x| t.wake()).last.tapes.n }", "ok"),
+                ("test t { let m: Loop = Loop::init({ n: 1 }); List::fold([1, 2], m, |t, x| if t is Loop::Run { t.tick(x) } else { t }).n }", "ok"),
+                ("fn f(m: Loop::Run) -> U8 { m.n }\ntest t { let i = Loop::init({ n: 1 }); f(i) }", "ok"),
+                ("test t { Loop::init({ n: 1 }).wake().last.tapes.n }", "wrong-submachine-state"),
+                ("test t { let i = Loop::init({ n: 1 }); i.wake().last.tapes.n }", "wrong-submachine-state"),
+                ("test t { let i = if 1 == 2 { Loop::init({ n: 1 }) } else { Loop::init({ n: 2 }) }; i.wake().last.tapes.n }", "wrong-submachine-state"),
+            ],
+        );
+    }
+
+    const HOLD: &str = "machine Conn { tapes { n: U8 } states { Closed, Open, terminal Dead }
+        rule open(): Closed -> Open { n: x => x + 1 }
+        rule kill(): Open -> Dead { n: x => x } }
+abi Hold<T> { rule put(x: T); }
+machine Cell<T> : Hold<T> { tapes { v: T } rule put(x: T) { v: _ => x } }
+abi Swap<T> { rule swap(x: T) -> T; }
+machine Sw<T> : Swap<T> { tapes { v: T } rule swap(x: T) -> T { v: old => x } where { old } }
+fn sw<T, H: Swap<T>>(h: H, x: T) -> (H, T) { h.swap(x) }
+fn ws<T, H: Swap<T>>(x: T, h: H) -> (H, T) { h.swap(x) }
+fn same<T>(x: T) -> T { x }
+fn thru<T, H: Swap<T>>(h: H, x: T) -> (H, T) { let y = same(x); let p = sw(h, y); (p.0, List::fold([1], p.1, |a, i| a)) }
+";
+
+    #[test]
+    fn an_abi_bound_is_invariant_in_state_sets() {
+        for (bound, arg, want) in [
+            ("Conn::Open", "Conn::Open", "ok"),
+            ("Conn", "Conn", "ok"),
+            ("Conn", "Conn::{Closed, Open, Dead}", "ok"),
+            ("Conn::{Closed, Open, Dead}", "Conn", "ok"),
+            ("Conn::{Open, Closed}", "Conn::{Closed, Open}", "ok"),
+            ("Conn", "Conn::Open", "abi-bound-unsatisfied"),
+            ("Conn::Open", "Conn", "abi-bound-unsatisfied"),
+            ("Conn::Open", "Conn::Closed", "abi-bound-unsatisfied"),
+        ] {
+            for body in ["h", "h.put(x)"] {
+                let src = format!(
+                    "{HOLD}fn put<H: Hold<{bound}>>(h: H, x: {bound}) -> H {{ {body} }}
+                     fn f(c: Cell<{arg}>, x: {bound}) -> Cell<{arg}> {{ put(c, x) }}
+                     fn g(c: Cell<{arg}>, x: {bound}) -> Cell<{arg}> {{ put::<Cell<{arg}>>(c, x) }}"
+                );
+                assert_eq!(outcome(&src), want, "{bound} given {arg}: {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bounded_call_infers_the_state_sets_of_the_abi() {
+        outcomes(
+            HOLD,
+            &[
+                ("fn f(r: Sw<Conn::Open>, c: Conn::Open) -> (Sw<Conn::Open>, Conn::Open) { sw::<Conn::Open, Sw<Conn::Open>>(r, c) }", "ok"),
+                ("fn f(r: Sw<Conn::Open>, c: Conn::Open) -> (Sw<Conn::Open>, Conn::Open) { sw(r, c) }", "ok"),
+                ("fn f(r: Sw<Conn::Open>, c: Conn::Open) -> (Sw<Conn::Open>, Conn::Open) { ws(c, r) }", "ok"),
+                ("fn f(r: Sw<Conn::Open>, c: Conn::Open) -> Conn { let p = sw(r, c); p.1.kill() }", "ok"),
+                ("fn f(r: Sw<Conn::{Open, Closed}>, c: Conn::Open) -> Conn::{Open, Closed} { sw(r, c).1 }", "ok"),
+                ("fn f(r: Sw<Conn>, c: Conn::Open) -> Conn { sw(r, c).1 }", "ok"),
+                ("fn f(r: Sw<Conn>, c: Conn::Open) -> Conn::Open { sw(r, c).1 }", "type-mismatch"),
+                ("fn f(r: Sw<Conn::Open>, c: Conn::Closed) -> Conn { sw(r, c).1 }", "abi-bound-unsatisfied"),
+                ("fn f(r: Sw<Conn::Open>, c: Conn) -> Conn { sw(r, c).1 }", "abi-bound-unsatisfied"),
+                ("fn f(r: Sw<Conn::Open>, c: Conn::Closed) -> Conn { sw::<Conn::Open, Sw<Conn::Open>>(r, c).1 }", "type-mismatch"),
+                ("fn g<Q: Swap<Conn::Open>>(q: Q, c: Conn::Open) -> Conn::Open { sw(q, c).1 }\nfn f(r: Sw<Conn::Open>, c: Conn::Open) -> Conn::Open { g(r, c) }", "ok"),
+                // The body of a copy may infer a larger set for a value of a parameter.
+                ("fn f(r: Sw<Conn::Open>, c: Conn::Open) -> Conn::Open { thru(r, c).1 }", "ok"),
+            ],
+        );
+    }
+
+    #[test]
+    fn copies_for_different_state_sets_are_distinct() {
+        let src = format!(
+            "{HOLD}machine Box<H: Swap<Conn::Open>> {{ tapes {{ h: H }} rule go(c: Conn::Open) {{ h: x => x.swap(c).0 }} }}
+             fn f(r: Sw<Conn::Open>, c: Conn::Open) -> Conn::Open {{ sw(r, c).1 }}
+             fn g(r: Sw<Conn>, c: Conn) -> Conn {{ sw(r, c).1 }}
+             fn h(r: Sw<Conn::{{Closed, Open, Dead}}>, c: Conn) -> Conn {{ sw(r, c).1 }}
+             test t {{
+                let c: Conn::Closed = Conn::init({{ n: 1 }}); let o = c.open();
+                let a: Sw<Conn::Open> = Sw::<Conn::Open>::init({{ v: o }});
+                let b: Sw<Conn> = Sw::<Conn>::init({{ v: c }});
+                (f(a, o).n, g(b, o).n, h(b, c).n)
+             }}"
+        );
+        let core = elaborate_spec(&src).expect("elaborates");
+        let copies: Vec<_> = core.fns.iter().filter(|f| f.name.starts_with("sw__")).collect();
+        assert_eq!(copies.len(), 2, "{:?}", copies.iter().map(|f| &f.name).collect::<Vec<_>>());
+        let reprs = core.structs.iter().filter(|s| s.name.starts_with("Sw__")).count();
+        assert_eq!(reprs, 1, "a machine has one representation for all state sets");
+    }
+
+    #[test]
+    fn every_signature_state_set_changes_the_digest() {
+        let digest = |decl: &str, ty: &str| {
+            let src = format!("{CONN}{}", decl.replace('$', ty));
+            elaborate_spec(&src).unwrap_or_else(|e| panic!("{e}: {src}")).semantic_digest.clone()
+        };
+        for decl in [
+            "fn f(c: $) -> U8 { c.n }",
+            "fn f(c: Option<$>) -> Option<$> { c }",
+            "struct S { c: $ }",
+            "struct S { a: U8, c: List<$> }",
+            "enum E { A($), B }",
+            "enum E { A { c: $ }, B }",
+            "machine M { tapes { c: $ } }",
+            "tapes G { c: $ }\nmachine M { tapes { ..G } }",
+            "machine M { tapes { n: U8 } states { T, S($) } }",
+            "machine M { tapes { n: U8 } rule r(c: $) { n: x => x } }",
+            "machine M { tapes { n: U8 } rule r(k: U8, c: $) { n: x => x } }",
+            "machine M<T> { tapes { v: T } rule r(c: $) { v: x => x } }",
+            "machine M { tapes { c: Option<$>, n: U8 } rule r() -> Option<$> { n: x => x, c: o => o } where { o } }",
+            "abi A { rule r(c: $); }",
+            "abi A { rule r() -> $; }",
+            "abi A { fn r(c: $) -> U8; }",
+            "abi H<T> { rule r(c: T); }\nmachine M : H<$> { tapes { n: U8 } rule r(c: $) { n: x => x } }",
+            "abi H<T> { rule r(c: T); }\nfn f<M: H<$>>(m: M) -> M { m }",
+            "law l: forall c: $. c.n == c.n;",
+        ] {
+            let (any, open, closed) =
+                (digest(decl, "Conn"), digest(decl, "Conn::Open"), digest(decl, "Conn::Closed"));
+            assert_ne!(open, closed, "{decl}");
+            assert_ne!(open, any, "{decl}");
+            assert_eq!(any, digest(decl, "Conn::{Closed, Open, Half, Dead}"), "{decl}");
+        }
+        // The result of a rule alone.
+        let rule = |ty: &str| {
+            digest("machine M { tapes { c: Conn::Open, n: U8 } rule r() -> $ { n: x => x, c: o => o } where { o } }", ty)
+        };
+        assert_ne!(rule("Conn::Open"), rule("Conn::{Open, Closed}"));
+        // A declaration that uses the machine or the type changes with it.
+        for decl in [
+            "struct S { c: $ }\nfn f(s: S) -> U8 { s.c.n }",
+            "machine M { tapes { n: U8 } rule r(c: $) { n: x => x } }\nfn f(m: M) -> U8 { m.n }",
+        ] {
+            let transitive = |ty: &str| {
+                let src = format!("{CONN}{}", decl.replace('$', ty));
+                let table = elaborate_spec(&src).expect("elaborates").digest_table();
+                table.defs[&(crate::lang::ast::DeclNamespace::Value, "f".to_owned())].transitive
+            };
+            assert_ne!(transitive("Conn::Open"), transitive("Conn::Closed"), "{decl}");
+        }
     }
 
     #[test]

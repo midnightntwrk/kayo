@@ -313,6 +313,9 @@ struct Unifier {
     bounds: Rc<NatBounds>,
     /// Set in an invariant position, where the two state sets must be equal.
     invariant: bool,
+    /// Set in a copy of a generic declaration, whose state sets were checked in the original.
+    /// An argument in place of a parameter can get a larger set there, which the original excludes.
+    copy: bool,
 }
 
 /// A machine `init` whose variable `var` becomes a trace unless its context wants the machine.
@@ -321,6 +324,8 @@ struct Initializer {
     machine: String,
     args: Vec<Ty>,
     /// The initial state.
+    initial: StateSet,
+    /// The states of the values that `var` stands for.
     states: StateSet,
     span: Span,
 }
@@ -343,6 +348,7 @@ impl Unifier {
             nat_equations: Vec::new(),
             bounds: Rc::default(),
             invariant: false,
+            copy: false,
         }
     }
 
@@ -363,10 +369,26 @@ impl Unifier {
             var: self.vars.len(),
             machine: machine.into(),
             args,
+            initial: states.clone(),
             states,
             span,
         });
         self.fresh()
+    }
+    /// Admits every state of a machine `init` whose variable `a` is about to solve the variable `b`
+    /// of a context, such as the accumulator of a fold, that may supply other values of the machine.
+    fn widen_initializers(&mut self, a: &Ty, b: &Ty) {
+        let of = |t: &Ty| -> Vec<usize> {
+            let same = |i: &Initializer| self.resolve(Ty::Var(i.var)) == *t;
+            (0..self.initializers.len()).filter(|i| same(&self.initializers[*i])).collect()
+        };
+        let (given, wanted) = (of(a), of(b));
+        let any = |i: &usize| self.initializers[*i].states == StateSet::Any;
+        if wanted.is_empty() || given.iter().chain(&wanted).any(any) {
+            for i in given.into_iter().chain(wanted) {
+                self.initializers[i].states = StateSet::Any;
+            }
+        }
     }
     /// The machine `init` that the unsolved variable `r` stands for.
     fn initializer(&self, r: &Ty) -> Option<&Initializer> {
@@ -546,6 +568,9 @@ impl Unifier {
                 if Self::occurs(*i, &mut v.clone()) {
                     return Err(mismatch());
                 }
+                if matches!((&a, &b), (Ty::Var(_), Ty::Var(_))) {
+                    self.widen_initializers(&a, &b);
+                }
                 let supplied = matches!(b, Ty::Var(_)) && !self.invariant;
                 self.bind(*i, if supplied { widened(v.clone()) } else { v.clone() })?;
                 return Ok(v.clone());
@@ -583,7 +608,8 @@ impl Unifier {
                 if x == y => {}
             (Ty::Machine(x, _, s), Ty::Machine(y, _, t))
             | (Ty::Trace(x, _, s), Ty::Trace(y, _, t))
-                if x == y && if self.invariant { s == t } else { s.is_subset(t) } => {}
+                if x == y
+                    && (self.copy || if self.invariant { s == t } else { s.is_subset(t) }) => {}
             (Ty::Tuple(_), Ty::Tuple(_))
             | (Ty::List(_), Ty::List(_))
             | (Ty::Set(_), Ty::Set(_))
@@ -644,13 +670,16 @@ pub(super) fn check_recovering(
     check_declarations(program, &[], Declarations::new(program))
 }
 
-/// [`check_recovering`] without the state check of the rule calls `unchecked`.
+/// [`check_recovering`] for a program with `copies` of generic declarations that this module already
+/// checked, without the state check of the rule calls `unchecked`.
 pub(super) fn check_specialized(
     program: &Program,
     unchecked: BTreeSet<NodeId>,
+    copies: BTreeSet<String>,
 ) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
     decls.unchecked = unchecked;
+    decls.copies = copies;
     check_declarations(program, &[], decls)
 }
 
@@ -869,15 +898,17 @@ fn finish_typechecker<'a>(mut cx: TypeChecker<'a, '_>) -> Checked<Solved<'a>> {
             ));
         }
     }
-    for Initializer { var, machine: m, args, states, span } in std::mem::take(&mut u.initializers) {
+    for Initializer { var, machine: m, args, initial, states, span } in
+        std::mem::take(&mut u.initializers)
+    {
         let t = u.resolve(Ty::Var(var));
         let instance = match t {
             Ty::Var(j) => {
                 u.vars[j] = Some(Ty::Trace(m, args, states));
                 continue;
             }
-            Ty::Machine(..) => Ty::Machine(m.clone(), args, states),
-            _ => Ty::Trace(m.clone(), args, states),
+            Ty::Machine(..) => Ty::Machine(m.clone(), args, initial),
+            _ => Ty::Trace(m.clone(), args, initial),
         };
         if matches!(t, Ty::List(_))
             || u.unify(instance, t.clone(), span, "type-mismatch").is_err()
@@ -1765,8 +1796,11 @@ impl<'a> TypeChecker<'a, '_> {
         host: Option<&str>,
         sp: Span,
     ) -> Checked<()> {
+        if self.u.copy {
+            return Ok(());
+        }
         let names = GenericParam::names(params);
-        let surface: Vec<_> = args.iter().map(Ty::surface).collect();
+        let written: Vec<_> = args.iter().map(Ty::written).collect();
         for (p, arg) in params.iter().zip(args) {
             let GenericParam::Type { name, abi_bound: Some(bound), .. } = p else {
                 continue;
@@ -1776,10 +1810,10 @@ impl<'a> TypeChecker<'a, '_> {
             }
             let mut bound = bound.clone();
             // An argument out of range is refused as such.
-            if resolve::substitute(&mut bound, &names, &surface).is_err() {
+            if resolve::substitute(&mut bound, &names, &written).is_err() {
                 continue;
             }
-            let reason = if self.d.implements(&arg.surface(), &bound, scope) {
+            let reason = if self.d.implements(&arg.written(), &bound, scope) {
                 self.bounded_use_error(arg, &bound, host)
             } else {
                 let abi = abi_name(&bound).unwrap_or("?");
@@ -1791,7 +1825,7 @@ impl<'a> TypeChecker<'a, '_> {
                     sp,
                     format!(
                         "argument `{:?}` of `{n}` does not satisfy the bound of `{name}`: {reason}",
-                        arg.surface()
+                        arg.written()
                     ),
                 ));
             }
@@ -1870,7 +1904,8 @@ impl<'a> TypeChecker<'a, '_> {
                 (Some(i), Ty::Trace(n, args, s)) => {
                     Ty::Trace(n.clone(), args.clone(), s.join(&i.states, &all(n)))
                 }
-                _ => t,
+                // The variable may stand for a value in any state.
+                _ => widened(t),
             },
             (Ty::Machine(n, args, s), Ty::Machine(_, _, t)) => {
                 let states = s.join(&t, &all(&n));
@@ -2300,8 +2335,15 @@ impl<'a> TypeChecker<'a, '_> {
         res.map(|_| ())
     }
 
-    #[expect(clippy::too_many_lines, reason = "exhaustive TopItem checking")]
     fn item(&mut self, item: &'a TopItem) -> Checked<()> {
+        self.u.copy = !self.d.copies.is_empty()
+            && resolve::decl_key(item).is_some_and(|(_, name)| self.d.copies.contains(&name));
+        let result = self.item_types(item);
+        self.u.copy = false;
+        result
+    }
+    #[expect(clippy::too_many_lines, reason = "exhaustive TopItem checking")]
+    fn item_types(&mut self, item: &'a TopItem) -> Checked<()> {
         let empty = Scope::new();
         match item {
             TopItem::Struct(s) => {
@@ -3780,7 +3822,7 @@ impl<'a> TypeChecker<'a, '_> {
         self.seed(&f.name, &f.generic_params, &vars, explicit, sp)?;
         if !f.generic_params.is_empty() {
             let args: Vec<_> = f.generic_params.iter().map(|p| vars[p.name()].clone()).collect();
-            if has_abi_bound(&f.generic_params) {
+            if has_abi_bound(&f.generic_params) && !self.u.copy {
                 self.bounded_calls.push(BoundedCall {
                     callee: &f.name,
                     params: &f.generic_params,
@@ -3821,6 +3863,72 @@ impl<'a> TypeChecker<'a, '_> {
             }
         }
         Ok(())
+    }
+    /// Arguments of the `abi` `name` that values of type `t` declare.
+    fn declared_abi_args(&self, t: &Ty, name: &str) -> Option<Vec<Ty>> {
+        let (abi, vars) = match t {
+            Ty::Machine(m, args, _) => {
+                (*self.d.machine_abis.get(m.as_str())?, self.machine_vars(m, args))
+            }
+            Ty::Param(p) => (self.abi_bounds.get(p)?, self.param_scope()),
+            _ => return None,
+        };
+        match abi {
+            TypeExpr::Named(n, args) if n == name => {
+                Some(args.iter().map(|a| self.subst(a, &vars)).collect())
+            }
+            _ => None,
+        }
+    }
+    /// Gives the generic arguments that the bounds of the call `id` mention the state sets that the
+    /// `abi` of the bounded argument has. An `abi` is invariant in its arguments, but the values of
+    /// `args`, passed for parameters of the types `params`, solve them to every state.
+    fn fit_bounds(&mut self, id: NodeId, args: &[Expr], params: &[Ty]) {
+        fn holes(pattern: &mut Ty, t: &mut Ty, out: &mut Vec<(usize, Ty)>) {
+            if let Ty::Var(i) = pattern {
+                out.push((*i, t.clone()));
+                return;
+            }
+            let mut parts = Vec::new();
+            t.children(&mut |c| parts.push(c.clone()));
+            let mut parts = parts.into_iter();
+            pattern.children(&mut |p| {
+                if let Some(mut c) = parts.next() {
+                    holes(p, &mut c, out);
+                }
+            });
+        }
+        let Some((_, generics, solved)) = self.generic_calls.iter().rfind(|c| c.0 == id) else {
+            return;
+        };
+        let vars: Scope =
+            generics.iter().map(|p| p.name().to_owned()).zip(solved.iter().cloned()).collect();
+        let mut found = Vec::new();
+        for (p, t) in generics.iter().zip(solved) {
+            if let GenericParam::Type { abi_bound: Some(TypeExpr::Named(abi, wanted)), .. } = p
+                && let Some(declared) = self.declared_abi_args(&self.u.resolve(t.clone()), abi)
+            {
+                for (w, mut t) in wanted.iter().zip(declared) {
+                    holes(&mut self.subst(w, &vars), &mut t, &mut found);
+                }
+            }
+        }
+        for (i, t) in found {
+            let old = self.u.resolve(Ty::Var(i));
+            if old == t || widened(old) != widened(t.clone()) {
+                continue;
+            }
+            let before = self.u.vars.clone();
+            self.u.vars[i] = Some(t);
+            let fits = args.iter().zip(params).all(|(e, p)| {
+                self.table.expressions.get(&expr_id(e)).cloned().is_some_and(|t| {
+                    self.u.unify(t, p.clone(), e.span(), "type-mismatch").is_ok()
+                })
+            });
+            if !fits {
+                self.u.vars = before;
+            }
+        }
     }
     fn call(&mut self, n: &str) -> Option<Ty> {
         if let Some(q) = self.d.queries.get(n) {
@@ -4328,8 +4436,19 @@ impl<'a> TypeChecker<'a, '_> {
                 if sig.is_none() {
                     return Err(mismatch(sp, format!("unknown function {callee}")));
                 }
-                let t = self.apply(sig, args, scope, expected, sp)?;
+                let bounded = self
+                    .d
+                    .functions
+                    .get(callee.as_str())
+                    .is_some_and(|f| has_abi_bound(&f.generic_params))
+                    .then(|| sig.clone())
+                    .flatten();
+                let mut t = self.apply(sig, args, scope, expected, sp)?;
                 self.initialize_bounded(expr_id(e))?;
+                if let Some(Ty::Fn(params, ret)) = bounded {
+                    self.fit_bounds(expr_id(e), args, &params);
+                    t = *ret;
+                }
                 self.u.resolve(t)
             }
             Expr::StructLit {

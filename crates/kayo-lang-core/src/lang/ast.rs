@@ -86,7 +86,13 @@ struct DeclTables {
     /// Identity of each package, by loader package id (`""` is the package being compiled).
     #[serde(skip)]
     packages: BTreeMap<String, PackageId>,
+    /// State sets that the signature of a declaration mentions and its lowered types omit.
+    #[serde(skip)]
+    state_sets: BTreeMap<DeclKey, SignatureStateSets>,
 }
+
+/// The state sets of each type in a signature that has any, by the place of the type.
+pub(crate) type SignatureStateSets = BTreeMap<String, super::typed_ir::StateSetsAt>;
 
 impl DeclModules {
     #[doc(hidden)]
@@ -146,6 +152,15 @@ impl DeclModules {
     #[must_use]
     pub fn source_name<'t>(&self, canonical: &'t str) -> std::borrow::Cow<'t, str> {
         self.respell(canonical, |source, _| source.to_owned())
+    }
+
+    pub(crate) fn set_state_sets(&mut self, sets: BTreeMap<DeclKey, SignatureStateSets>) {
+        self.0.state_sets = sets;
+    }
+
+    /// The state sets that digests of each declaration cover in addition to its lowered types.
+    pub(crate) fn state_sets(&self) -> &BTreeMap<DeclKey, SignatureStateSets> {
+        &self.0.state_sets
     }
 
     pub(crate) fn set_package(&mut self, loader_id: String, id: PackageId) {

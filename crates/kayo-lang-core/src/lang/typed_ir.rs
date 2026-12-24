@@ -371,6 +371,38 @@ impl StateSet {
     }
 }
 
+/// Replaces in `t` every machine type with all the states of the machine, which `all` gives, by the
+/// machine.
+pub(crate) fn drop_full_sets<'s>(
+    t: &mut TypeExpr,
+    all: &impl Fn(&str) -> Option<&'s BTreeSet<String>>,
+) {
+    if let TypeExpr::MachineStates(m, states) = t
+        && let TypeExpr::Named(n, _) = &**m
+        && all(n) == Some(states)
+    {
+        *t = std::mem::replace(&mut **m, TypeExpr::Unit);
+    }
+    t.children_mut().for_each(|t| drop_full_sets(t, all));
+}
+
+/// State sets in a type, by the position of their machine in the type without its state sets.
+pub(crate) type StateSetsAt = BTreeMap<usize, BTreeSet<String>>;
+
+/// The state sets in `t`.
+pub(crate) fn state_sets(t: &TypeExpr) -> StateSetsAt {
+    let mut at = 0_usize;
+    let mut out = BTreeMap::new();
+    super::instantiate::visit_types(t, &mut |t| {
+        if let TypeExpr::MachineStates(_, states) = t {
+            out.insert(at, states.clone());
+        } else {
+            at += 1;
+        }
+    });
+    out
+}
+
 /// A tuple has exactly one entry per source element, including nested tuples.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ty {
@@ -467,10 +499,20 @@ impl Ty {
 
     /// The written form of the type. It omits state sets, which only the checker uses.
     pub(crate) fn surface(&self) -> TypeExpr {
+        self.spelled(false)
+    }
+
+    /// The written form of the type with the state set of each machine value.
+    pub(crate) fn written(&self) -> TypeExpr {
+        self.spelled(true)
+    }
+
+    fn spelled(&self, sets: bool) -> TypeExpr {
         use TypeExpr as T;
-        let bx = |t: &Self| Box::new(t.surface());
+        let spell = |t: &Self| t.spelled(sets);
+        let bx = |t: &Self| Box::new(spell(t));
         let named = |n: &str| T::Named(n.into(), vec![]);
-        let applied = |n: &str, ts: &[Self]| T::Named(n.into(), ts.iter().map(Self::surface).collect());
+        let applied = |n: &str, ts: &[Self]| T::Named(n.into(), ts.iter().map(spell).collect());
         match self {
             Self::Unit => T::Unit,
             Self::Str => T::Str,
@@ -490,16 +532,19 @@ impl Ty {
             Self::Option(t) => T::Option(bx(t)),
             Self::Set(t) => T::Set(bx(t)),
             Self::Pool(t) => T::Pool(bx(t)),
-            Self::Cst(t) => T::Named("Cst".into(), vec![t.surface()]),
+            Self::Cst(t) => T::Named("Cst".into(), vec![spell(t)]),
             Self::Result(a, b) => T::Result(bx(a), bx(b)),
             Self::Update(a, b) => T::pair(bx(a), bx(b)),
             Self::Map(a, b) => T::Map(bx(a), bx(b)),
             Self::Tuple(ts) => {
-                let mut it = ts.iter().rev().map(Self::surface);
+                let mut it = ts.iter().rev().map(spell);
                 let last = it.next().unwrap_or(T::Unit);
                 it.enumerate().fold(last, |tail, (i, t)| {
                     T::Tuple(Box::new(t), Box::new(tail), i > 0)
                 })
+            }
+            Self::Machine(n, ts, StateSet::Exact(states)) if sets => {
+                T::MachineStates(Box::new(applied(n, ts)), states.clone())
             }
             Self::Struct(n, ts) | Self::Enum(n, ts) | Self::Machine(n, ts, _) => applied(n, ts),
             Self::Effect(n) | Self::Param(n) => named(n),
@@ -510,7 +555,7 @@ impl Ty {
             Self::Discarded | Self::Var(_) => named(""),
             Self::Fn(ps, r) => T::Named(
                 "#fn".into(),
-                ps.iter().chain([r.as_ref()]).map(Self::surface).collect(),
+                ps.iter().chain([r.as_ref()]).map(spell).collect(),
             ),
         }
     }

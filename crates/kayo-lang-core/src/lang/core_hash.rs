@@ -14,7 +14,7 @@ use kayo_cas_core::ContentDigest;
 use kayo_cas_core::v2::{EdgeSet, ImportPin};
 use serde::{Deserialize, Serialize};
 
-use crate::lang::ast::ConstNatExpr;
+use crate::lang::ast::{ConstNatExpr, SignatureStateSets};
 use crate::lang::core_ir::{
     BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreGenericArg,
     CoreGenericParam, CoreGrammar, CoreGrammarRule, CoreLawGroup, CoreMachine, CoreNonTerm, CoreProgram,
@@ -541,17 +541,20 @@ impl<T> DeclHashers<T> {
         let mut deps = sink.out;
         deps.remove(&key);
         let spelling = known.spelling_for(&key, &deps).map(std::sync::Arc::new);
+        let sets = known.program.decl_modules.state_sets().get(&key);
         let iface = hash_interface(|sink| {
             if let Some(spelling) = &spelling {
                 sink.spell_decls(std::sync::Arc::clone(spelling));
             }
             (self.interface)(sink, decl);
+            encode_state_sets(sink, sets);
         });
         let sem = hash_semantic(|sink| {
             if let Some(spelling) = spelling {
                 sink.spell_decls(spelling);
             }
             (self.semantic)(sink, decl);
+            encode_state_sets(sink, sets);
         });
         (key, (iface, sem, deps))
     }
@@ -884,6 +887,9 @@ pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeS
         |d| &d.name,
         &mut out,
     );
+    let (old, new) = (old.decl_modules.state_sets(), new.decl_modules.state_sets());
+    let moved = old.keys().chain(new.keys()).filter(|key| old.get(key) != new.get(key));
+    out.extend(moved.cloned());
     out
 }
 
@@ -2076,6 +2082,24 @@ fn encode_generic_args(sink: &mut CanonSink, args: &[CoreGenericArg], ty_params:
             CoreGenericArg::Nat(expr) => {
                 sink.write_tag(1);
                 encode_const_nat_expr(sink, expr, ty_params);
+            }
+        }
+    }
+}
+
+/// Appended only for signatures with state sets, so other declarations keep their digests.
+fn encode_state_sets(sink: &mut CanonSink, sets: Option<&SignatureStateSets>) {
+    let Some(sets) = sets else { return };
+    sink.write_tag(25);
+    sink.write_usize(sets.len());
+    for (place, sets) in sets {
+        sink.write_str(place);
+        sink.write_usize(sets.len());
+        for (position, states) in sets {
+            sink.write_usize(*position);
+            sink.write_usize(states.len());
+            for state in states {
+                sink.write_str(state);
             }
         }
     }

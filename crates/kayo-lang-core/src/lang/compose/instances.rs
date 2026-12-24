@@ -815,12 +815,14 @@ pub(crate) mod bounded {
         HookBind, LawBody, LawDecl, MachineItem, Pat, Program, QueryClause, RuleDecl, StateExpr,
         StatePat, TopItem, TypeExpr, WhereClause, expr_any,
     };
-    use crate::lang::check::law_body_mut;
+    use crate::lang::check::{declared_states, law_body_mut};
     use crate::lang::desugar::edit_program_types;
     use crate::lang::instantiate::{InstantiationSpec, MAX_INSTANCES, is_closed, visit_named};
     use crate::lang::resolve::substitute;
     use crate::lang::span::{LangError, Span};
-    use crate::lang::typed_ir::{NodeId, Ty, TypeTable, expr_id};
+    use crate::lang::typed_ir::{
+        NodeId, StateSetsAt, Ty, TypeTable, drop_full_sets, expr_id, state_sets,
+    };
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -896,8 +898,8 @@ pub(crate) mod bounded {
         args.retain(|_| !fixed.next().unwrap_or(false));
     }
 
-    fn surface(args: Option<&[Ty]>) -> Vec<TypeExpr> {
-        args.unwrap_or_default().iter().map(Ty::surface).collect()
+    fn written(args: Option<&[Ty]>) -> Vec<TypeExpr> {
+        args.unwrap_or_default().iter().map(Ty::written).collect()
     }
 
     type Templates<'p> = BTreeMap<&'p str, &'p TopItem>;
@@ -941,10 +943,10 @@ pub(crate) mod bounded {
                         found.set(found.get() || own.contains(p));
                     }
                 }
-                Expr::Call { callee, .. } => applied(callee, &surface(types.arguments(e))),
+                Expr::Call { callee, .. } => applied(callee, &written(types.arguments(e))),
                 _ => {}
             }
-            if let Some(t) = types.surface(e) {
+            if let Some(t) = types.expr(e).map(Ty::written) {
                 visit_named(&t, &mut |n, args| applied(n, args));
             }
         });
@@ -980,12 +982,18 @@ pub(crate) mod bounded {
         span: Span,
     }
 
+    type CopyKey<'p> = (&'p str, String, Vec<StateSetsAt>);
+
     struct Specializer<'p, 't> {
         templates: Templates<'p>,
         types: &'t TypeTable,
         /// Names of the declared values and types and of the copies.
         names: BTreeSet<String>,
-        copies: BTreeMap<(&'p str, String), String>,
+        /// By the template, the name that its arguments give, and the state sets in each of them,
+        /// which that name omits.
+        copies: BTreeMap<CopyKey<'p>, String>,
+        /// The declared states of each machine and copy that has any.
+        states: BTreeMap<String, BTreeSet<String>>,
         /// Copies that are not made yet.
         waiting: VecDeque<(&'p TopItem, Vec<TypeExpr>, String)>,
         /// Whether each rule call in a copy goes through a bound, in the order of
@@ -1019,7 +1027,11 @@ pub(crate) mod bounded {
                 }
             }
             let mut copy = InstantiationSpec::function(name, args.clone()).mangled_name();
-            let key = (name, copy.clone());
+            let sets = args.iter_mut().map(|t| {
+                drop_full_sets(t, &|m| self.states.get(m));
+                state_sets(t)
+            });
+            let key = (name, copy.clone(), sets.collect());
             if let Some(copy) = self.copies.get(&key) {
                 return Some(copy.clone());
             }
@@ -1035,6 +1047,9 @@ pub(crate) mod bounded {
                 copy.push('_');
             }
             self.copies.insert(key, copy.clone());
+            if let Some(states) = self.states.get(name).cloned() {
+                self.states.insert(copy.clone(), states);
+            }
             self.waiting.push_back((item, args, copy.clone()));
             Some(copy)
         }
@@ -1076,7 +1091,7 @@ pub(crate) mod bounded {
         }
 
         fn rewrite_pat(&mut self, p: &mut Pat, scope: &Scope<'_>) {
-            let t = self.types.pat(p).map(Ty::surface);
+            let t = self.types.pat(p).map(Ty::written);
             if let Pat::Ctor { enum_name, .. } | Pat::CtorStruct { enum_name, .. } = p
                 && let Some(copy) = self.copy_in(enum_name, t, scope)
             {
@@ -1113,8 +1128,8 @@ pub(crate) mod bounded {
         /// Names the copies in `e` itself, but not in its subexpressions or written types.
         fn rewrite_expr(&mut self, e: &mut Expr, scope: &Scope<'_>) {
             let scope = &Scope { span: e.span(), ..*scope };
-            let args = surface(self.types.arguments(e));
-            let t = self.types.surface(e);
+            let args = written(self.types.arguments(e));
+            let t = self.types.expr(e).map(Ty::written);
             match e {
                 Expr::Call { callee: name, explicit_type_args, .. }
                 | Expr::MachineInit { machine: name, explicit_type_args, .. }
@@ -1252,6 +1267,7 @@ pub(crate) mod bounded {
             templates,
             types,
             copies: BTreeMap::new(),
+            states: declared_states(program),
             waiting: VecDeque::new(),
             through_bound: Vec::new(),
             error: None,
