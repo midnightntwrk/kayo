@@ -1,0 +1,69 @@
+package kayo:ide-provider@0.1.0;
+
+interface provider {
+  record byte-span {
+    start: u32,
+    end: u32,
+  }
+
+  record related-info {
+    uri: option<string>,
+    span: byte-span,
+    message: string,
+  }
+
+  record diag {
+    uri: option<string>,
+    span: byte-span,
+    severity: string,
+    code: option<string>,
+    message: string,
+    hint: option<string>,
+    related: list<related-info>,
+  }
+
+  record symbol {
+    uri: option<string>,
+    name: string,
+    kind: string,
+    span: byte-span,
+    selection-span: option<byte-span>,
+    detail: option<string>,
+    container: option<string>,
+  }
+
+  record sym-ref {
+    use-uri: option<string>,
+    use-span: byte-span,
+    def-uri: option<string>,
+    def-span: byte-span,
+    name: option<string>,
+    kind: option<string>,
+  }
+
+  record hover {
+    uri: option<string>,
+    span: option<byte-span>,
+    markdown: string,
+  }
+
+  record doc-input {
+    uri: string,
+    text: string,
+  }
+
+  record semantic-output {
+    diagnostics: list<diag>,
+    symbols: list<symbol>,
+    refs: list<sym-ref>,
+    interface-digests: list<tuple<string, string>>,
+  }
+
+  analyze: func(docs: list<doc-input>) -> result<semantic-output, string>;
+  hover-at: func(docs: list<doc-input>, uri: string, byte-offset: u32) -> result<option<hover>, string>;
+  eval-query: func(expr-src: string, docs: list<doc-input>) -> result<string, string>;
+}
+
+world ide-provider {
+  export provider;
+}
