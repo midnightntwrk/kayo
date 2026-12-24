@@ -115,9 +115,12 @@ impl DocLineTable {
 
     fn lookup(&self, uri: Option<&str>, fallback_uri: Option<&str>) -> Option<(&str, &LineIndex)> {
         if let Some(u) = uri
-            && let Some((text, index)) = self.entries.get(u)
+            && !u.is_empty()
         {
-            return Some((text.as_str(), index));
+            return self
+                .entries
+                .get(u)
+                .map(|(text, index)| (text.as_str(), index));
         }
         if let Some(u) = fallback_uri
             && let Some((text, index)) = self.entries.get(u)
@@ -3153,5 +3156,75 @@ pub fn tiny_hover(files: List<(Str, Str)>, uri: Str, offset: Int) -> Option<Tiny
             .expect("valid hover")
             .expect("Some hover");
         assert_eq!(valid_hov.markdown, "off=1");
+    }
+
+    #[test]
+    fn doc_line_table_does_not_fall_back_to_focused_doc_for_unopened_uri() {
+        let docs = BTreeMap::from([
+            (
+                "file:///focused.dsl".to_owned(),
+                "line1\nline2\nline3\n".to_owned(),
+            ),
+            (
+                "file:///second.dsl".to_owned(),
+                "alpha\nbeta_target\n".to_owned(),
+            ),
+        ]);
+        let table = DocLineTable::from_docs(&docs);
+
+        // Explicit URI present in `docs` resolves against that document's text.
+        let second_range = table.resolve_bytes(
+            6,
+            17,
+            Some("file:///second.dsl"),
+            Some("file:///focused.dsl"),
+            None,
+        );
+        assert_eq!(second_range.start_line, 2);
+        assert_eq!(second_range.start_col, 1);
+        assert_eq!(second_range.end_line, 2);
+        assert_eq!(second_range.end_col, 12);
+
+        // Explicit unopened URI NEVER indexes the focused document's text!
+        let unopened_no_lc = table.resolve_bytes(
+            6,
+            11,
+            Some("file:///unopened.dsl"),
+            Some("file:///focused.dsl"),
+            None,
+        );
+        assert_eq!(
+            unopened_no_lc,
+            IdeRange {
+                start_line: 1,
+                start_col: 1,
+                end_line: 1,
+                end_col: 1,
+            }
+        );
+
+        // Unopened URI with explicit `(line, col)` metadata uses that fallback instead of focused text.
+        let unopened_with_lc = table.resolve_bytes(
+            6,
+            11,
+            Some("file:///unopened.dsl"),
+            Some("file:///focused.dsl"),
+            Some((4, 7)),
+        );
+        assert_eq!(
+            unopened_with_lc,
+            IdeRange {
+                start_line: 4,
+                start_col: 7,
+                end_line: 4,
+                end_col: 7,
+            }
+        );
+
+        // `None` URI falls back cleanly to `focus_uri`.
+        let implicit_focused =
+            table.resolve_bytes(6, 11, None, Some("file:///focused.dsl"), None);
+        assert_eq!(implicit_focused.start_line, 2);
+        assert_eq!(implicit_focused.start_col, 1);
     }
 }

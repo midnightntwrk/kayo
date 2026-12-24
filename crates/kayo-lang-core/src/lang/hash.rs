@@ -2005,7 +2005,9 @@ impl CanonEncode for Expr {
                 list,
                 init,
                 acc_var,
+                acc_span: _,
                 elem_var,
+                elem_span: _,
                 body,
                 span: _,
             } => {

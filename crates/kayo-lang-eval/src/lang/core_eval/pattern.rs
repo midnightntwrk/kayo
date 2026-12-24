@@ -77,7 +77,7 @@ fn field_node(w: Option<&World<'_>>, node_id: Option<u64>, field: &str) -> Optio
 
 fn slice_tail_node(w: Option<&World<'_>>, node_id: Option<u64>) -> Option<u64> {
     let (w, nid) = (w?, node_id?);
-    let (children_arc, next_offset, rem_len, first_nz, last_nz) = {
+    let (children_arc, next_offset, first_nz, last_nz) = {
         let nodes = w.cst_nodes.borrow();
         let node = nodes.get(&nid)?;
         let slice = node.child_slice();
@@ -95,17 +95,11 @@ fn slice_tail_node(w: Option<&World<'_>>, node_id: Option<u64>) -> Option<u64> {
         (
             std::sync::Arc::clone(&node.children),
             node.children_offset + 1,
-            rem.len(),
             first_nz,
             last_nz,
         )
     };
-    let span = if rem_len <= 8 {
-        let rem = children_arc.get(next_offset..).unwrap_or_default();
-        w.merged_span(rem.iter().copied())
-    } else {
-        w.merged_span([first_nz, last_nz])
-    };
+    let span = w.merged_span([first_nz, last_nz]);
     Some(w.alloc_cst_node(crate::lang::cst::CstSpanNode {
         span,
         children: children_arc,
@@ -633,5 +627,66 @@ mod tests {
         ));
         assert_eq!(env.get_node_id(2), Some(left_id));
         assert_eq!(env.get_node_id(3), Some(right_id));
+    }
+
+    #[test]
+    fn list_tail_span_rule_is_consistent_above_and_below_eight_elements() {
+        use super::super::function_world;
+        use super::slice_tail_node;
+        use crate::lang::cst::{CstSpanNode, NodeSpan};
+        use std::collections::BTreeMap;
+
+        let core = crate::lang::elaborate_spec("test t { 1 }").expect("valid spec");
+        let w = function_world(&core, &BTreeMap::new());
+
+        let mk_span = |start: usize, end: usize| NodeSpan {
+            start,
+            end,
+            line: 1,
+            col: start + 1,
+        };
+
+        // Helper that builds a list whose middle element has an out-of-order span `[0..100]`,
+        // while the first tail element is `[10..15]` and the last tail element is `[20..25]`.
+        let run_case = |middle_count: usize| -> (usize, usize) {
+            let head = w.alloc_cst_node(CstSpanNode::new(
+                mk_span(0, 5),
+                Vec::new(),
+                BTreeMap::new(),
+            ));
+            let first_tail = w.alloc_cst_node(CstSpanNode::new(
+                mk_span(10, 15),
+                Vec::new(),
+                BTreeMap::new(),
+            ));
+            let mut kids = vec![head, first_tail];
+            for _ in 0..middle_count {
+                kids.push(w.alloc_cst_node(CstSpanNode::new(
+                    mk_span(0, 100),
+                    Vec::new(),
+                    BTreeMap::new(),
+                )));
+            }
+            let last_tail = w.alloc_cst_node(CstSpanNode::new(
+                mk_span(20, 25),
+                Vec::new(),
+                BTreeMap::new(),
+            ));
+            kids.push(last_tail);
+            let list_nid = w.alloc_cst_node(CstSpanNode::new(
+                mk_span(0, 100),
+                kids,
+                BTreeMap::new(),
+            ));
+            let tail_nid = slice_tail_node(Some(&w), Some(list_nid)).expect("tail node");
+            let nodes = w.cst_nodes.borrow();
+            let sp = nodes[&tail_nid].span;
+            (sp.start, sp.end)
+        };
+
+        // Both short tail (rem_len = 3 <= 8) and long tail (rem_len = 12 > 8) must agree.
+        assert_eq!(run_case(1), (10, 25));
+        assert_eq!(run_case(10), (10, 25));
+        assert_eq!(run_case(1), run_case(10));
     }
 }

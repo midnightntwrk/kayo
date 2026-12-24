@@ -20,6 +20,7 @@ use crate::lang::core_ir::{CoreGrammar, CoreProgram, DeclKey, DeclNamespace};
 use crate::lang::cst::{
     GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GRAMMAR_ROOT_KIND, GrammarCstResult, RepairedOffsetMap,
     expected_terminals_at, extract_resilient_source_view_from_parsed, parse_grammar_cst_resilient,
+    parse_grammar_cst_with_options,
 };
 pub use crate::lang::cst::CompletionCandidate;
 pub use crate::lang::ide_contract::{
@@ -33,9 +34,13 @@ use crate::lang::fmt::{
     lint_kayo_smashed_lines, parse_kayo_cst, sort_imports,
 };
 use crate::lang::parser::parse_program;
-use crate::lang::resolve::{ResolvedIndex, ResolvedTarget, resolve_program_index};
+use crate::lang::resolve::{
+    LocalBinderSite, OccurrenceKind, ResolvedIndex, ResolvedOccurrence, ResolvedTarget,
+    resolve_program_index,
+};
 use crate::lang::span::{LangError, Span};
 use crate::lang::syntax_tree::NodeId;
+use crate::lang::token::{TokenKind, lex as lex_kayo};
 use crate::lang::transform::{BlastRadiusReport, measure_blast_radius, reverse_cone};
 
 /// Verdict for a single `law` obligation discharged by Z3.
@@ -900,8 +905,9 @@ impl WorkspaceEngine {
                 let mut cache = BTreeMap::new();
                 self.cache_site(&site, &mut cache);
                 let view = self.site_view(&site, &cache)?;
-                let (s, e) =
-                    ident_span(view.text, def_span, &name).unwrap_or((def_span.start, def_span.end));
+                let (s, e) = decl_name_span(view.text, def_span, namespace, &name)
+                    .or_else(|| ident_span(view.text, def_span, &name))
+                    .unwrap_or((def_span.start, def_span.end));
                 let range = view.range(s, e);
                 let kind = view
                     .symbols
@@ -1016,37 +1022,84 @@ impl WorkspaceEngine {
         let Some(doc) = self.docs.get(uri) else {
             return Err(format!("document not open: {uri}"));
         };
+        if doc_has_blocking_errors(doc) {
+            return Err(format!(
+                "cannot safely rename: document `{uri}` has parse, link, or resolution errors"
+            ));
+        }
         let Some((_, target)) = doc.offset(line, col).and_then(|o| target_at(doc, o)) else {
             return Err("no renameable symbol at position".to_owned());
         };
 
-        let mut raw_edits: BTreeMap<String, BTreeSet<(usize, usize)>> = BTreeMap::new();
+        let mut raw_edits: BTreeMap<String, BTreeMap<(usize, usize), String>> = BTreeMap::new();
         let mut cache = BTreeMap::new();
 
         match &target {
             ResolvedTarget::Local { name, def_span } => {
-                let Some((ds, de)) = ident_span(&doc.text, *def_span, name) else {
-                    return Err(format!(
-                        "cannot safely rename local `{name}`: definition span does not contain an exact `{name}` identifier"
-                    ));
-                };
-                raw_edits
-                    .entry(doc.uri.clone())
-                    .or_default()
-                    .insert((ds, de));
-                for occ in doc.resolved.references_to(&target) {
-                    if occ.module != doc.link.root_module {
-                        continue;
-                    }
-                    let Some((s, e)) = ident_span(&doc.text, occ.span, name) else {
+                let mut seen_narrowed = BTreeSet::new();
+                let binder_key = (
+                    doc.link.root_module.clone(),
+                    name.clone(),
+                    def_span.start,
+                    def_span.end,
+                );
+                let default_sites = [LocalBinderSite {
+                    span: *def_span,
+                    is_field_shorthand: false,
+                }];
+                let sites: &[LocalBinderSite] = doc
+                    .resolved
+                    .local_binders
+                    .get(&binder_key)
+                    .map_or(&default_sites, |(_, s)| s.as_slice());
+                for &site in sites {
+                    let Some(((ds, de), expand_shorthand)) =
+                        narrow_local_binder(&doc.text, site, name)
+                    else {
                         return Err(format!(
-                            "cannot safely rename local `{name}`: occurrence span does not contain an exact `{name}` identifier"
+                            "cannot safely rename local `{name}`: definition span cannot be narrowed uniquely to `{name}`"
                         ));
+                    };
+                    if !seen_narrowed.insert((ds, de)) {
+                        return Err(format!(
+                            "cannot safely rename local `{name}`: multiple binder sites narrow to the same span"
+                        ));
+                    }
+                    let replacement = if expand_shorthand {
+                        format!("{name}: {new_name}")
+                    } else {
+                        new_name.to_owned()
                     };
                     raw_edits
                         .entry(doc.uri.clone())
                         .or_default()
-                        .insert((s, e));
+                        .insert((ds, de), replacement);
+                }
+                for occ in doc.resolved.references_to(&target) {
+                    if occ.module != doc.link.root_module {
+                        continue;
+                    }
+                    let Some(((s, e), expand_shorthand)) =
+                        narrow_occurrence(&doc.text, occ, name)
+                    else {
+                        return Err(format!(
+                            "cannot safely rename local `{name}`: occurrence span cannot be narrowed uniquely to `{name}`"
+                        ));
+                    };
+                    if !seen_narrowed.insert((s, e)) {
+                        return Err(format!(
+                            "cannot safely rename local `{name}`: distinct occurrences narrow to the same span"
+                        ));
+                    }
+                    let replacement = if expand_shorthand {
+                        format!("{name}: {new_name}")
+                    } else {
+                        new_name.to_owned()
+                    };
+                    raw_edits
+                        .entry(doc.uri.clone())
+                        .or_default()
+                        .insert((s, e), replacement);
                 }
             }
             ResolvedTarget::Decl {
@@ -1058,22 +1111,71 @@ impl WorkspaceEngine {
                 let Some(site) = def_site(doc, module) else {
                     return Err(format!("cannot locate definition site for `{name}`"));
                 };
+                if let DefSite::File(site_path) = &site {
+                    if let Some(def_doc) = self.open_doc_at(site_path)
+                        && doc_has_blocking_errors(def_doc)
+                    {
+                        return Err(format!(
+                            "cannot safely rename `{name}`: defining document `{}` has parse, link, or resolution errors",
+                            def_doc.uri
+                        ));
+                    }
+                    let site_parent = site_path.parent();
+                    let module_stem = site_path
+                        .file_stem()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .unwrap_or("");
+                    for other in self.docs.values() {
+                        let is_dependent = other
+                            .link
+                            .module_files
+                            .values()
+                            .any(|p| p == site_path)
+                            || other.resolved.occurrences.iter().any(|occ| {
+                                matches!(
+                                    &occ.target,
+                                    ResolvedTarget::Decl {
+                                        module: m,
+                                        namespace: ns,
+                                        name: n,
+                                        ..
+                                    } if ns == namespace
+                                        && n == name
+                                        && def_site(other, m).as_ref() == Some(&site)
+                                )
+                            })
+                            || (!other.cst.is_ok()
+                                && other.link.path.as_deref() != Some(site_path.as_path())
+                                && other.link.path.as_deref().and_then(Path::parent) == site_parent
+                                && !module_stem.is_empty()
+                                && other.text.contains("import")
+                                && other.text.contains(module_stem));
+                        if is_dependent && doc_has_blocking_errors(other) {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: open dependent `{}` has parse, link, or resolution errors",
+                                other.uri
+                            ));
+                        }
+                    }
+                }
                 self.cache_site(&site, &mut cache);
                 let Some(def_view) = self.site_view(&site, &cache) else {
                     return Err(format!("cannot read defining document for `{name}`"));
                 };
-                let Some((ds, de)) = ident_span(def_view.text, *def_span, name) else {
+                let Some((ds, de)) = decl_name_span(def_view.text, *def_span, *namespace, name)
+                else {
                     return Err(format!(
-                        "cannot safely rename `{name}`: definition span does not contain an exact `{name}` identifier"
+                        "cannot safely rename `{name}`: definition span does not contain an exact `{name}` declaration header"
                     ));
                 };
                 raw_edits
                     .entry(def_view.uri.to_owned())
                     .or_default()
-                    .insert((ds, de));
+                    .insert((ds, de), new_name.to_owned());
 
                 let others = self.docs.values().filter(|d| d.uri != doc.uri);
                 for holder in std::iter::once(doc).chain(others) {
+                    let mut holder_seen = BTreeSet::new();
                     for occ in &holder.resolved.occurrences {
                         let ResolvedTarget::Decl {
                             module: m,
@@ -1103,16 +1205,35 @@ impl WorkspaceEngine {
                                 occ.module
                             ));
                         };
-                        let Some((s, e)) = ident_span(view.text, occ.span, name) else {
+                        let Some(((s, e), expand_shorthand)) =
+                            narrow_occurrence(view.text, occ, name)
+                        else {
                             return Err(format!(
-                                "cannot safely rename `{name}`: occurrence in `{}` cannot be narrowed to an exact `{name}` identifier",
+                                "cannot safely rename `{name}`: occurrence in `{}` cannot be narrowed uniquely to `{name}`",
                                 view.uri
                             ));
                         };
-                        raw_edits
-                            .entry(view.uri.to_owned())
-                            .or_default()
-                            .insert((s, e));
+                        if !holder_seen.insert((view.uri.to_owned(), s, e)) {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: multiple occurrences in `{}` narrow to the same token",
+                                view.uri
+                            ));
+                        }
+                        let replacement = if expand_shorthand {
+                            format!("{name}: {new_name}")
+                        } else {
+                            new_name.to_owned()
+                        };
+                        let entry = raw_edits.entry(view.uri.to_owned()).or_default();
+                        if let Some(prev) = entry.get(&(s, e))
+                            && prev != &replacement
+                        {
+                            return Err(format!(
+                                "cannot safely rename `{name}`: conflicting edits at the same span in `{}`",
+                                view.uri
+                            ));
+                        }
+                        entry.insert((s, e), replacement);
                     }
                 }
             }
@@ -1121,7 +1242,7 @@ impl WorkspaceEngine {
         let mut edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
         for (edit_uri, spans) in raw_edits {
             let mut prev_end: Option<usize> = None;
-            for &(s, e) in &spans {
+            for &(s, e) in spans.keys() {
                 if let Some(pe) = prev_end
                     && s < pe
                 {
@@ -1149,9 +1270,15 @@ impl WorkspaceEngine {
                     })
                 })
                 .ok_or_else(|| format!("missing source view for `{edit_uri}`"))?;
+            let edited = apply_byte_edits(view.text, &spans);
+            if let Err(err) = parse_program(&edited) {
+                return Err(format!(
+                    "cannot safely rename: edited `{edit_uri}` fails to parse: {err}"
+                ));
+            }
             let list = spans
                 .into_iter()
-                .map(|(s, e)| (view.range(s, e), new_name.to_owned()))
+                .map(|((s, e), rep)| (view.range(s, e), rep))
                 .collect();
             edits_by_uri.insert(edit_uri, list);
         }
@@ -1326,21 +1453,77 @@ fn target_at(doc: &DocumentSnapshot, offset: usize) -> Option<((usize, usize), R
             },
         ));
     }
-    if let Some(occ) = doc
-        .resolved
-        .occurrences
-        .iter()
-        .filter(|o| o.module == root && o.span.start <= offset && offset <= o.span.end)
-        .min_by_key(|o| {
-            (
-                o.span.start < offset && offset == o.span.end,
-                o.span.end.saturating_sub(o.span.start),
-            )
-        })
-    {
-        return Some(((occ.span.start, occ.span.end), occ.target.clone()));
+    let mut best: Option<((usize, usize), ResolvedTarget)> = None;
+    let mut consider = |span_pair: (usize, usize), target: ResolvedTarget| {
+        let (s, e) = span_pair;
+        if !(s <= offset && offset <= e) {
+            return;
+        }
+        let rank = (s < offset && offset == e, e.saturating_sub(s));
+        let replace = best.as_ref().is_none_or(|((bs, be), _)| {
+            let best_rank = (*bs < offset && offset == *be, be.saturating_sub(*bs));
+            rank < best_rank
+        });
+        if replace {
+            best = Some((span_pair, target));
+        }
+    };
+    for occ in &doc.resolved.occurrences {
+        if occ.module != root {
+            continue;
+        }
+        let (s, e) = match occ.kind {
+            OccurrenceKind::ImportItem | OccurrenceKind::AmbiguousImportItem => {
+                let target_name = match &occ.target {
+                    ResolvedTarget::Decl { name, .. } | ResolvedTarget::Local { name, .. } => {
+                        name.as_str()
+                    }
+                };
+                let Some(narrowed) = narrow_import_item_span(&doc.text, occ.span, target_name)
+                else {
+                    continue;
+                };
+                narrowed
+            }
+            _ => (occ.span.start, occ.span.end),
+        };
+        consider((s, e), occ.target.clone());
     }
-    None
+    for ((module, name, _, _), (def_span, sites)) in &doc.resolved.local_binders {
+        if module != root {
+            continue;
+        }
+        for &site in sites {
+            if let Some(((s, e), _)) = narrow_local_binder(&doc.text, site, name) {
+                consider(
+                    (s, e),
+                    ResolvedTarget::Local {
+                        name: name.clone(),
+                        def_span: *def_span,
+                    },
+                );
+            }
+        }
+    }
+    best
+}
+
+fn doc_has_blocking_errors(doc: &DocumentSnapshot) -> bool {
+    !doc.cst.is_ok()
+        || doc
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == IdeSeverity::Error)
+        || (doc.core.is_none()
+            && (!doc.partial_program.items.is_empty() || !doc.partial_program.tests.is_empty()))
+}
+
+fn apply_byte_edits(text: &str, spans: &BTreeMap<(usize, usize), String>) -> String {
+    let mut out = text.to_owned();
+    for (&(s, e), rep) in spans.iter().rev() {
+        out.replace_range(s..e, rep);
+    }
+    out
 }
 
 const fn is_ident_byte(b: u8) -> bool {
@@ -1349,10 +1532,305 @@ const fn is_ident_byte(b: u8) -> bool {
 
 fn is_valid_ident(s: &str) -> bool {
     let bytes = s.as_bytes();
-    bytes
+    if !bytes
         .first()
         .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-        && bytes.iter().all(|b| is_ident_byte(*b))
+        || !bytes.iter().all(|b| is_ident_byte(*b))
+    {
+        return false;
+    }
+    matches!(
+        lex_kayo(s).as_deref(),
+        Ok([
+            crate::lang::token::Token {
+                kind: TokenKind::Ident(ident),
+                ..
+            },
+            crate::lang::token::Token {
+                kind: TokenKind::Eof,
+                ..
+            }
+        ]) if ident == s
+    )
+}
+
+fn decl_name_span(
+    text: &str,
+    def_span: Span,
+    namespace: DeclNamespace,
+    name: &str,
+) -> Option<(usize, usize)> {
+    let slice = text.get(def_span.start..def_span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut i = 0usize;
+    while i < toks.len() {
+        match &toks[i].kind {
+            TokenKind::Hash => {
+                i += 1;
+                if toks.get(i).is_some_and(|t| t.kind == TokenKind::LBracket) {
+                    let mut depth = 0usize;
+                    while i < toks.len() {
+                        match toks[i].kind {
+                            TokenKind::LBracket => depth += 1,
+                            TokenKind::RBracket => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    i += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            TokenKind::KwPub
+            | TokenKind::KwPartial
+            | TokenKind::KwLinear
+            | TokenKind::KwAffine => i += 1,
+            TokenKind::Ident(s) if s == "transparent" => i += 1,
+            _ => break,
+        }
+    }
+    let kw_tok = toks.get(i)?;
+    let matches_kw = match namespace {
+        DeclNamespace::Value => kw_tok.kind == TokenKind::KwFn,
+        DeclNamespace::Type => matches!(kw_tok.kind, TokenKind::KwStruct | TokenKind::KwEnum),
+        DeclNamespace::Constant => kw_tok.kind == TokenKind::KwConst,
+        DeclNamespace::Query => kw_tok.kind == TokenKind::KwQuery,
+        DeclNamespace::Machine => kw_tok.kind == TokenKind::KwMachine,
+        DeclNamespace::Grammar => kw_tok.kind == TokenKind::KwGrammar,
+        DeclNamespace::Mapping => kw_tok.kind == TokenKind::KwMapping,
+        DeclNamespace::Law => kw_tok.kind == TokenKind::KwLaw,
+        DeclNamespace::Effect => kw_tok.kind == TokenKind::KwEffect,
+        DeclNamespace::Tapes => kw_tok.kind == TokenKind::KwTapes,
+        DeclNamespace::Tokens => kw_tok.kind == TokenKind::KwTokens,
+        DeclNamespace::Abi => matches!(&kw_tok.kind, TokenKind::Ident(s) if s == "abi"),
+        DeclNamespace::Refinement => {
+            matches!(&kw_tok.kind, TokenKind::Ident(s) if s == "refinement")
+        }
+        DeclNamespace::LawGroup => matches!(&kw_tok.kind, TokenKind::Ident(s) if s == "law_group"),
+        DeclNamespace::Relation => matches!(&kw_tok.kind, TokenKind::Ident(s) if s == "relation"),
+    };
+    if !matches_kw {
+        return None;
+    }
+    let name_tok = toks.get(i + 1)?;
+    if matches!(&name_tok.kind, TokenKind::Ident(id) if id == name) {
+        Some((
+            def_span.start + name_tok.span.start,
+            def_span.start + name_tok.span.end,
+        ))
+    } else {
+        None
+    }
+}
+
+fn ident_span_unique_lexed(text: &str, span: Span, name: &str) -> Option<(usize, usize)> {
+    let slice = text.get(span.start..span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut found: Option<(usize, usize)> = None;
+    for tok in &toks {
+        if matches!(&tok.kind, TokenKind::Ident(id) if id == name) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some((span.start + tok.span.start, span.start + tok.span.end));
+        }
+    }
+    found
+}
+
+fn narrow_import_item_span(text: &str, span: Span, name: &str) -> Option<(usize, usize)> {
+    let slice = text.get(span.start..span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut in_braces = false;
+    let mut found: Option<(usize, usize)> = None;
+    for tok in &toks {
+        match &tok.kind {
+            TokenKind::LBrace => in_braces = true,
+            TokenKind::RBrace => in_braces = false,
+            TokenKind::Ident(id) if in_braces && id == name => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((span.start + tok.span.start, span.start + tok.span.end));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn narrow_tuple_variant_payload_span(text: &str, span: Span, name: &str) -> Option<(usize, usize)> {
+    let slice = text.get(span.start..span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut depth = 0usize;
+    let mut seen_paren = false;
+    let mut found: Option<(usize, usize)> = None;
+    for tok in &toks {
+        match &tok.kind {
+            TokenKind::LParen => {
+                depth += 1;
+                seen_paren = true;
+            }
+            TokenKind::RParen => {
+                depth = depth.saturating_sub(1);
+                if seen_paren && depth == 0 {
+                    break;
+                }
+            }
+            TokenKind::Ident(id) if depth >= 1 && id == name => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((span.start + tok.span.start, span.start + tok.span.end));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn narrow_shorthand_field_pat_span(text: &str, span: Span, name: &str) -> Option<(usize, usize)> {
+    let slice = text.get(span.start..span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut found: Option<(usize, usize)> = None;
+    for (idx, tok) in toks.iter().enumerate() {
+        match &tok.kind {
+            TokenKind::LBrace => brace_depth += 1,
+            TokenKind::RBrace => {
+                brace_depth = brace_depth.saturating_sub(1);
+                if brace_depth == 0 {
+                    break;
+                }
+            }
+            TokenKind::LParen => paren_depth += 1,
+            TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+            TokenKind::LBracket => bracket_depth += 1,
+            TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+            TokenKind::Ident(id)
+                if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 && id == name =>
+            {
+                let prev_ok = idx > 0
+                    && matches!(
+                        toks[idx - 1].kind,
+                        TokenKind::LBrace | TokenKind::Comma
+                    );
+                let next_ok = toks.get(idx + 1).is_some_and(|next| {
+                    matches!(next.kind, TokenKind::Comma | TokenKind::RBrace)
+                });
+                if prev_ok && next_ok {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some((span.start + tok.span.start, span.start + tok.span.end));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn is_expr_field_shorthand(text: &str, token_start: usize) -> bool {
+    let Some(prefix) = text.get(..token_start) else {
+        return false;
+    };
+    let Ok(toks) = lex_kayo(prefix) else {
+        return false;
+    };
+    let last_non_eof = toks
+        .iter()
+        .rev()
+        .find(|t| t.kind != TokenKind::Eof);
+    matches!(
+        last_non_eof.map(|t| &t.kind),
+        Some(TokenKind::LBrace | TokenKind::Comma)
+    )
+}
+
+fn narrow_local_binder(
+    text: &str,
+    site: LocalBinderSite,
+    name: &str,
+) -> Option<((usize, usize), bool)> {
+    if site.is_field_shorthand {
+        return narrow_shorthand_field_pat_span(text, site.span, name).map(|r| (r, true));
+    }
+    let slice = text.get(site.span.start..site.span.end.min(text.len()))?;
+    let toks = lex_kayo(slice).ok()?;
+    if let [t0, t1, ..] = toks.as_slice()
+        && matches!(&t0.kind, TokenKind::Ident(id) if id == name)
+        && t1.kind == TokenKind::At
+    {
+        return Some((
+            (site.span.start + t0.span.start, site.span.start + t0.span.end),
+            false,
+        ));
+    }
+    ident_span_unique_lexed(text, site.span, name).map(|r| (r, false))
+}
+
+fn narrow_occurrence(
+    text: &str,
+    occ: &ResolvedOccurrence,
+    name: &str,
+) -> Option<((usize, usize), bool)> {
+    match occ.kind {
+        OccurrenceKind::TypeOnBinderSpan | OccurrenceKind::AmbiguousImportItem => None,
+        OccurrenceKind::ImportItem => {
+            narrow_import_item_span(text, occ.span, name).map(|r| (r, false))
+        }
+        OccurrenceKind::TupleVariantPayload => {
+            narrow_tuple_variant_payload_span(text, occ.span, name).map(|r| (r, false))
+        }
+        OccurrenceKind::FieldInitSameName => {
+            let (s, e) = ident_span_unique_lexed(text, occ.span, name)?;
+            let shorthand = is_expr_field_shorthand(text, s);
+            Some(((s, e), shorthand))
+        }
+        OccurrenceKind::CallCallee => {
+            let slice = text.get(occ.span.start..occ.span.end.min(text.len()))?;
+            let toks = lex_kayo(slice).ok()?;
+            if let Some(tok) = toks.first()
+                && matches!(&tok.kind, TokenKind::Ident(id) if id == name)
+            {
+                return Some((
+                    (occ.span.start + tok.span.start, occ.span.start + tok.span.end),
+                    false,
+                ));
+            }
+            ident_span_unique_lexed(text, occ.span, name).map(|r| (r, false))
+        }
+        OccurrenceKind::LeadingTypeOrNs => {
+            let slice = text.get(occ.span.start..occ.span.end.min(text.len()))?;
+            let toks = lex_kayo(slice).ok()?;
+            match toks.as_slice() {
+                [tok, ..] if matches!(&tok.kind, TokenKind::Ident(id) if id == name) => Some((
+                    (occ.span.start + tok.span.start, occ.span.start + tok.span.end),
+                    false,
+                )),
+                [t0, tok, ..]
+                    if t0.kind == TokenKind::KwNew
+                        && matches!(&tok.kind, TokenKind::Ident(id) if id == name) =>
+                {
+                    Some((
+                        (occ.span.start + tok.span.start, occ.span.start + tok.span.end),
+                        false,
+                    ))
+                }
+                _ => ident_span_unique_lexed(text, occ.span, name).map(|r| (r, false)),
+            }
+        }
+        OccurrenceKind::General => {
+            ident_span_unique_lexed(text, occ.span, name).map(|r| (r, false))
+        }
+    }
 }
 
 /// Exact byte span of the first identifier token spelled `name` inside `span` (whole tokens
@@ -1939,6 +2417,7 @@ struct CachedCstParse {
     repaired_line_index: Option<LineIndex>,
     repaired_map: Option<RepairedOffsetMap>,
     blanked_healthy_source: Option<String>,
+    blanked_line_index: Option<LineIndex>,
     healthy_slices: Vec<(usize, usize, String)>,
     has_parse_errors: bool,
 }
@@ -1976,6 +2455,7 @@ pub struct GenericDocSnapshot {
     repaired_line_index: Option<LineIndex>,
     repaired_map: Option<RepairedOffsetMap>,
     blanked_healthy_source: Option<String>,
+    blanked_line_index: Option<LineIndex>,
     healthy_slices: Vec<(usize, usize, String)>,
     tier0_diagnostics: Vec<IdeDiagnostic>,
     cst_symbols: Vec<IdeSymbol>,
@@ -2010,38 +2490,57 @@ impl GenericDocSnapshot {
         if !self.has_parse_errors {
             return range;
         }
-        let (Some(rep_src), Some(rep_idx), Some(map)) = (
+        if let (Some(rep_src), Some(rep_idx), Some(map)) = (
             self.repaired_source.as_deref(),
             self.repaired_line_index.as_ref(),
             self.repaired_map.as_ref(),
-        ) else {
-            return range;
-        };
-        if map.is_identity() {
-            return range;
+        ) {
+            if map.is_identity() {
+                return range;
+            }
+            let Some(rs) = rep_idx.offset(rep_src, range.start_line, range.start_col) else {
+                return range;
+            };
+            let re = rep_idx
+                .offset(rep_src, range.end_line, range.end_col)
+                .unwrap_or(rs);
+            let (os, oe) = map.map_repaired_range_to_original(rs, re);
+            return self.range(os, oe);
         }
-        let Some(rs) = rep_idx.offset(rep_src, range.start_line, range.start_col) else {
-            return range;
-        };
-        let re = rep_idx
-            .offset(rep_src, range.end_line, range.end_col)
-            .unwrap_or(rs);
-        let (os, oe) = map.map_repaired_range_to_original(rs, re);
-        self.range(os, oe)
+        if let (Some(blanked_src), Some(blanked_idx)) = (
+            self.blanked_healthy_source.as_deref(),
+            self.blanked_line_index.as_ref(),
+        ) {
+            let Some(bs) = blanked_idx.offset(blanked_src, range.start_line, range.start_col)
+            else {
+                return range;
+            };
+            let be = blanked_idx
+                .offset(blanked_src, range.end_line, range.end_col)
+                .unwrap_or(bs);
+            return self.range(bs, be);
+        }
+        range
     }
 
     fn map_original_pos_to_semantic(&self, line: u32, col: u32) -> Option<(u32, u32)> {
         let orig_offset = self.line_index.offset(&self.text, line, col)?;
-        if self.has_parse_errors
-            && let (Some(rep_src), Some(rep_idx), Some(map)) = (
+        if self.has_parse_errors {
+            if let (Some(rep_src), Some(rep_idx), Some(map)) = (
                 self.repaired_source.as_deref(),
                 self.repaired_line_index.as_ref(),
                 self.repaired_map.as_ref(),
-            )
-            && !map.is_identity()
-        {
-            let rep_offset = map.map_original_to_repaired(orig_offset);
-            return Some(rep_idx.line_col(rep_src, rep_offset));
+            ) && !map.is_identity()
+            {
+                let rep_offset = map.map_original_to_repaired(orig_offset);
+                return Some(rep_idx.line_col(rep_src, rep_offset));
+            }
+            if let (Some(blanked_src), Some(blanked_idx)) = (
+                self.blanked_healthy_source.as_deref(),
+                self.blanked_line_index.as_ref(),
+            ) {
+                return Some(blanked_idx.line_col(blanked_src, orig_offset));
+            }
         }
         Some(self.line_index.line_col(&self.text, orig_offset))
     }
@@ -2198,10 +2697,146 @@ impl GenericWorkspaceSnapshot {
         out
     }
 
-    /// Computes workspace-wide rename edits for the symbol at 1-based `(line, col)` in `uri`.
+    /// Computes validated, identifier-narrowed workspace-wide rename edits for the symbol at
+    /// 1-based `(line, col)` in `uri`.
     ///
-    /// Returns an empty map whenever the origin document or any referenced document has syntax
-    /// errors / CPCT+ repairs, so rename never edits shifted bytes.
+    /// # Errors
+    /// Returns an error and emits no edits if `new_name` is invalid, no renameable symbol exists
+    /// at `(line, col)`, any affected document is unopened or has parse errors / CPCT+ repairs,
+    /// any edit span fails to narrow to a unique whole-token match of the target symbol name,
+    /// any narrowed ranges overlap, or (when `grammar` is `Some`) any edited document fails to
+    /// parse cleanly.
+    #[expect(clippy::too_many_lines, reason = "validates generic rename narrowing, overlaps, and grammar re-parse")]
+    pub fn try_rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+        grammar: Option<&CoreGrammar>,
+    ) -> Result<BTreeMap<String, Vec<(IdeRange, String)>>, String> {
+        if !is_valid_generic_rename_target(new_name) {
+            return Err(format!("invalid rename target name `{new_name}`"));
+        }
+        let Some(origin_doc) = self.docs.get(uri) else {
+            return Err(format!("document not open: {uri}"));
+        };
+        if origin_doc.has_parse_errors || origin_doc.repaired_map.is_some() {
+            return Err(format!(
+                "cannot safely rename: document `{uri}` has syntax errors or repairs"
+            ));
+        }
+        let Some((def_uri, def_range, raw_name, _kind)) = self.target_def_at(uri, line, col) else {
+            return Err("no renameable symbol at position".to_owned());
+        };
+        let old_name = if !raw_name.is_empty() {
+            raw_name
+        } else if let Some(sym_name) = self.docs.get(&def_uri).and_then(|d| {
+            d.symbols
+                .iter()
+                .find(|s| {
+                    s.kind != "nonterminal"
+                        && !s.name.is_empty()
+                        && (s.selection_range == def_range || s.range == def_range)
+                })
+                .map(|s| s.name.clone())
+        }) {
+            sym_name
+        } else if let Some(tok) =
+            extract_generic_token_at(&origin_doc.text, &origin_doc.line_index, line, col)
+        {
+            tok
+        } else {
+            return Err("cannot safely rename: unable to determine target symbol name".to_owned());
+        };
+
+        let locs = self.references(uri, line, col, true);
+        if locs.is_empty() {
+            return Err("no renameable symbol locations found".to_owned());
+        }
+
+        let mut raw_edits: BTreeMap<String, BTreeSet<(usize, usize)>> = BTreeMap::new();
+        for loc in locs {
+            let Some(target_doc) = self.docs.get(&loc.uri) else {
+                return Err(format!(
+                    "cannot safely rename `{old_name}`: referenced document `{}` is not open",
+                    loc.uri
+                ));
+            };
+            if target_doc.has_parse_errors || target_doc.repaired_map.is_some() {
+                return Err(format!(
+                    "cannot safely rename `{old_name}`: document `{}` has syntax errors or repairs",
+                    loc.uri
+                ));
+            }
+            let Some(rs) = target_doc
+                .line_index
+                .offset(&target_doc.text, loc.range.start_line, loc.range.start_col)
+            else {
+                return Err(format!(
+                    "cannot safely rename `{old_name}`: invalid range start in `{}`",
+                    loc.uri
+                ));
+            };
+            let Some(re) = target_doc
+                .line_index
+                .offset(&target_doc.text, loc.range.end_line, loc.range.end_col)
+            else {
+                return Err(format!(
+                    "cannot safely rename `{old_name}`: invalid range end in `{}`",
+                    loc.uri
+                ));
+            };
+            let (ns, ne) = find_unique_generic_token(&target_doc.text, rs, re, &old_name)
+                .map_err(|reason| {
+                    format!(
+                        "cannot safely rename `{old_name}` in `{}`: {reason}",
+                        loc.uri
+                    )
+                })?;
+            raw_edits.entry(loc.uri).or_default().insert((ns, ne));
+        }
+
+        let mut edits_by_uri: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
+        for (edit_uri, spans) in raw_edits {
+            let mut prev_end: Option<usize> = None;
+            for &(s, e) in &spans {
+                if let Some(pe) = prev_end
+                    && s < pe
+                {
+                    return Err(format!(
+                        "cannot safely rename `{old_name}`: overlapping edit spans in `{edit_uri}`"
+                    ));
+                }
+                prev_end = Some(e);
+            }
+            let target_doc = self
+                .docs
+                .get(&edit_uri)
+                .ok_or_else(|| format!("document not open: {edit_uri}"))?;
+            if let Some(g) = grammar {
+                let mut candidate = target_doc.text.clone();
+                for &(s, e) in spans.iter().rev() {
+                    candidate.replace_range(s..e, new_name);
+                }
+                if !parse_grammar_cst_with_options(g, &candidate, false).is_ok() {
+                    return Err(format!(
+                        "cannot safely rename `{old_name}` to `{new_name}`: edited `{edit_uri}` fails grammar parse"
+                    ));
+                }
+            }
+            let list = spans
+                .into_iter()
+                .map(|(s, e)| (target_doc.range(s, e), new_name.to_owned()))
+                .collect();
+            edits_by_uri.insert(edit_uri, list);
+        }
+        Ok(edits_by_uri)
+    }
+
+    /// Computes workspace-wide rename edits for the symbol at 1-based `(line, col)` in `uri`,
+    /// delegating to [`Self::try_rename_edits`] and returning an empty map on any refusal so no
+    /// caller can ever corrupt code.
     #[must_use]
     pub fn rename_edits(
         &self,
@@ -2210,24 +2845,8 @@ impl GenericWorkspaceSnapshot {
         col: u32,
         new_name: &str,
     ) -> BTreeMap<String, Vec<(IdeRange, String)>> {
-        if self.docs.get(uri).is_none_or(|doc| doc.has_parse_errors) {
-            return BTreeMap::new();
-        }
-        let locs = self.references(uri, line, col, true);
-        if locs
-            .iter()
-            .any(|loc| self.docs.get(&loc.uri).is_some_and(|d| d.has_parse_errors))
-        {
-            return BTreeMap::new();
-        }
-        let mut edits: BTreeMap<String, Vec<(IdeRange, String)>> = BTreeMap::new();
-        for loc in locs {
-            edits
-                .entry(loc.uri)
-                .or_default()
-                .push((loc.range, new_name.to_owned()));
-        }
-        edits
+        self.try_rename_edits(uri, line, col, new_name, None)
+            .unwrap_or_default()
     }
 
     /// Returns cached verification code lenses for `uri` (empty if cancelled or closed).
@@ -2294,6 +2913,128 @@ impl GenericWorkspaceSnapshot {
             sym.name.clone(),
             sym.kind.clone(),
         ))
+    }
+}
+
+const fn is_generic_sigil_char(c: char) -> bool {
+    matches!(c, '%' | '$' | '@' | '#')
+}
+
+const fn is_generic_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_valid_generic_rename_target(new_name: &str) -> bool {
+    if new_name.is_empty()
+        || new_name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let mut chars = new_name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first.is_ascii_alphabetic() || first == '_' {
+        chars.all(is_generic_ident_char)
+    } else if is_generic_sigil_char(first) {
+        let rest: &str = chars.as_str();
+        !rest.is_empty() && rest.chars().all(is_generic_ident_char)
+    } else {
+        new_name.chars().all(|c| c.is_alphanumeric() || c == '_')
+    }
+}
+
+fn extract_generic_token_at(text: &str, index: &LineIndex, line: u32, col: u32) -> Option<String> {
+    let offset = index.offset(text, line, col)?;
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut pos = offset.min(bytes.len());
+    if pos == bytes.len() || !(is_ident_byte(bytes[pos]) || is_generic_sigil_char(bytes[pos] as char))
+    {
+        if pos == 0 {
+            return None;
+        }
+        pos -= 1;
+    }
+    if !(is_ident_byte(bytes[pos]) || is_generic_sigil_char(bytes[pos] as char)) {
+        return None;
+    }
+    let mut start = pos;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start > 0 && is_generic_sigil_char(bytes[start - 1] as char) {
+        start -= 1;
+    }
+    let mut end = pos + 1;
+    while end < bytes.len() && is_ident_byte(bytes[end]) {
+        end += 1;
+    }
+    let tok = text.get(start..end)?;
+    (!tok.is_empty()).then(|| tok.to_owned())
+}
+
+fn find_unique_generic_token(
+    text: &str,
+    range_start: usize,
+    range_end: usize,
+    old_name: &str,
+) -> Result<(usize, usize), String> {
+    if old_name.is_empty() {
+        return Err("empty target symbol name".to_owned());
+    }
+    if range_start >= range_end
+        || range_end > text.len()
+        || !text.is_char_boundary(range_start)
+        || !text.is_char_boundary(range_end)
+    {
+        return Err("invalid byte range".to_owned());
+    }
+    let slice = &text[range_start..range_end];
+    let starts_ident_or_sigil = old_name
+        .chars()
+        .next()
+        .is_some_and(|c| is_generic_ident_char(c) || is_generic_sigil_char(c));
+    let ends_ident = old_name.chars().next_back().is_some_and(is_generic_ident_char);
+
+    let mut matched: Option<(usize, usize)> = None;
+    let mut count = 0usize;
+    for (rel_start, _) in slice.match_indices(old_name) {
+        let abs_start = range_start + rel_start;
+        let abs_end = abs_start + old_name.len();
+        let left_ok = if starts_ident_or_sigil {
+            text[..abs_start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(is_generic_ident_char(c) || is_generic_sigil_char(c)))
+        } else {
+            true
+        };
+        let right_ok = if ends_ident {
+            text[abs_end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !is_generic_ident_char(c))
+        } else {
+            true
+        };
+        if left_ok && right_ok {
+            count += 1;
+            if count == 1 {
+                matched = Some((abs_start, abs_end));
+            }
+        }
+    }
+    match count {
+        1 => Ok(matched.expect("count == 1")),
+        0 => Err(format!("no whole-token occurrence of `{old_name}` inside range")),
+        n => Err(format!(
+            "ambiguous range contains {n} whole-token occurrences of `{old_name}`"
+        )),
     }
 }
 
@@ -2410,6 +3151,30 @@ fn build_blanked_healthy_source(
     String::from_utf8(buf).ok()
 }
 
+fn map_cross_doc_ranges_to_original(
+    output: &mut IdeSemanticOutput,
+    focused_uri: &str,
+    all_docs: &BTreeMap<String, GenericDocSnapshot>,
+) {
+    let map_other = |target_uri: Option<&str>, range: IdeRange| -> IdeRange {
+        match target_uri {
+            Some(u) if u != focused_uri => all_docs
+                .get(u)
+                .map_or(range, |d| d.map_semantic_range_to_original(range)),
+            _ => range,
+        }
+    };
+    for diag in &mut output.diagnostics {
+        for rel in &mut diag.related {
+            rel.range = map_other(rel.uri.as_deref(), rel.range);
+        }
+    }
+    for r in &mut output.refs {
+        r.use_range = map_other(r.use_uri.as_deref(), r.use_range);
+        r.def_range = map_other(r.def_uri.as_deref(), r.def_range);
+    }
+}
+
 fn map_semantic_output_to_original(
     mut output: IdeSemanticOutput,
     doc: &GenericDocSnapshot,
@@ -2469,6 +3234,7 @@ fn parse_tier0(grammar: &CoreGrammar, text: &str, index: &LineIndex) -> CachedCs
             repaired_line_index: None,
             repaired_map: None,
             blanked_healthy_source: None,
+            blanked_line_index: None,
             healthy_slices: if text.is_empty() {
                 Vec::new()
             } else {
@@ -2499,6 +3265,7 @@ fn parse_tier0(grammar: &CoreGrammar, text: &str, index: &LineIndex) -> CachedCs
     } else {
         None
     };
+    let blanked_line_index = blanked_healthy_source.as_deref().map(LineIndex::new);
     CachedCstParse {
         cst: Arc::new(parsed),
         tier0_diagnostics,
@@ -2507,6 +3274,7 @@ fn parse_tier0(grammar: &CoreGrammar, text: &str, index: &LineIndex) -> CachedCs
         repaired_line_index,
         repaired_map: view.repaired_map,
         blanked_healthy_source,
+        blanked_line_index,
         healthy_slices: view.healthy_slices,
         has_parse_errors: true,
     }
@@ -2660,6 +3428,7 @@ impl GenericDslEngine {
             repaired_line_index,
             repaired_map,
             blanked_healthy_source,
+            blanked_line_index,
             healthy_slices,
             has_parse_errors,
         ) = if let Some(grammar) = &self.grammar {
@@ -2692,6 +3461,7 @@ impl GenericDslEngine {
                 cached.repaired_line_index,
                 cached.repaired_map,
                 cached.blanked_healthy_source,
+                cached.blanked_line_index,
                 cached.healthy_slices,
                 cached.has_parse_errors,
             )
@@ -2701,6 +3471,7 @@ impl GenericDslEngine {
                 Vec::new(),
                 Vec::new(),
                 Some(text.clone()),
+                None,
                 None,
                 None,
                 None,
@@ -2729,6 +3500,7 @@ impl GenericDslEngine {
             repaired_line_index,
             repaired_map,
             blanked_healthy_source,
+            blanked_line_index,
             healthy_slices,
             tier0_diagnostics,
             cst_symbols,
@@ -2966,7 +3738,28 @@ impl GenericDslEngine {
             .references(uri, line, col, include_declaration)
     }
 
-    /// Computes workspace-wide rename edits for the symbol at 1-based `(line, col)` in `uri`.
+    /// Computes validated, identifier-narrowed workspace-wide rename edits for the symbol at
+    /// 1-based `(line, col)` in `uri`, including in-memory grammar re-parse validation when a
+    /// target grammar is configured.
+    ///
+    /// # Errors
+    /// Returns an error and emits no edits if `new_name` is invalid, any affected document is
+    /// unopened or has parse errors / repairs, any edit span fails unique whole-token narrowing,
+    /// any narrowed ranges overlap, or any edited document fails grammar re-parsing.
+    pub fn try_rename_edits(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        new_name: &str,
+    ) -> Result<BTreeMap<String, Vec<(IdeRange, String)>>, String> {
+        self.snapshot
+            .try_rename_edits(uri, line, col, new_name, self.grammar.as_ref())
+    }
+
+    /// Computes workspace-wide rename edits for the symbol at 1-based `(line, col)` in `uri`,
+    /// delegating to [`Self::try_rename_edits`] and returning an empty map on any refusal so no
+    /// caller can ever corrupt code.
     #[must_use]
     pub fn rename_edits(
         &self,
@@ -2975,7 +3768,8 @@ impl GenericDslEngine {
         col: u32,
         new_name: &str,
     ) -> BTreeMap<String, Vec<(IdeRange, String)>> {
-        self.snapshot.rename_edits(uri, line, col, new_name)
+        self.try_rename_edits(uri, line, col, new_name)
+            .unwrap_or_default()
     }
 
     /// Computes completion candidates at 1-based `(line, col)` in `uri`, merging LR-state-valid
@@ -3162,7 +3956,7 @@ impl GenericDslEngine {
                     refs = output.refs;
                     interface_digests = output.interface_digests;
                 }
-                Err(IdeProviderError::Cancelled | IdeProviderError::Unsupported(_)) => {}
+                Err(IdeProviderError::Cancelled) => {}
                 Err(IdeProviderError::BudgetExceeded(msg)) => {
                     merged_diags.push(IdeDiagnostic {
                         range: IdeRange {
@@ -3179,7 +3973,7 @@ impl GenericDslEngine {
                         related: Vec::new(),
                     });
                 }
-                Err(IdeProviderError::SpecError(msg)) => {
+                Err(IdeProviderError::SpecError(msg) | IdeProviderError::Unsupported(msg)) => {
                     merged_diags.push(IdeDiagnostic {
                         range: IdeRange {
                             start_line: 1,
@@ -3254,6 +4048,7 @@ impl GenericDslEngine {
                 Ok(out) => {
                     let (base_line, base_col) = doc.line_index.line_col(&doc.text, *start_byte);
                     let mut rebased = rebase_semantic_output(out, &doc.uri, base_line, base_col);
+                    map_cross_doc_ranges_to_original(&mut rebased, &doc.uri, all_docs);
                     // Suppress invented undefined-name errors emitted solely because an isolated
                     // healthy slice cannot see declarations from sibling slices.
                     rebased
@@ -3265,13 +4060,29 @@ impl GenericDslEngine {
                     combined.interface_digests.extend(rebased.interface_digests);
                 }
                 Err(IdeProviderError::Cancelled) => return Err(IdeProviderError::Cancelled),
+                Err(IdeProviderError::Unsupported(msg)) => {
+                    return Err(IdeProviderError::Unsupported(msg));
+                }
                 Err(_) => {}
             }
         }
         Ok(combined)
     }
 
-    fn publish_snapshot(&mut self, docs: BTreeMap<String, GenericDocSnapshot>, cancel: CancelToken) {
+    fn publish_snapshot(
+        &mut self,
+        mut docs: BTreeMap<String, GenericDocSnapshot>,
+        cancel: CancelToken,
+    ) {
+        let cancel = if cancel.is_cancelled() {
+            for doc in docs.values_mut() {
+                doc.interface_digests.clear();
+                doc.early_cutoff_hit = false;
+            }
+            CancelToken::new()
+        } else {
+            cancel
+        };
         let mut diagnostics = BTreeMap::new();
         let mut symbols = BTreeMap::new();
         let mut refs = Vec::new();
@@ -3314,9 +4125,18 @@ impl GenericDslEngine {
 
         let next_revision = self.snapshot.revision.saturating_add(1);
         let capabilities = self.snapshot.capabilities.clone();
+        let (final_cancel, final_digests) = if cancel.is_cancelled() {
+            for doc in docs.values_mut() {
+                doc.interface_digests.clear();
+                doc.early_cutoff_hit = false;
+            }
+            (CancelToken::new(), BTreeMap::new())
+        } else {
+            (cancel, interface_digests)
+        };
         self.snapshot = Arc::new(GenericWorkspaceSnapshot {
             revision: next_revision,
-            cancel,
+            cancel: final_cancel,
             capabilities,
             docs,
             uri_to_id: self.uri_to_id.clone(),
@@ -3324,7 +4144,7 @@ impl GenericDslEngine {
             diagnostics,
             symbols,
             refs,
-            interface_digests,
+            interface_digests: final_digests,
         });
     }
 }
@@ -5065,5 +5885,732 @@ fn use_foo(x: Foo) -> Int {
             has_error(&engine, &user_uri),
             "breaking laws.kayo must refresh lg_user.kayo"
         );
+    }
+
+    fn toy_stmt_grammar() -> CoreGrammar {
+        let src = r#"
+pub enum ToyStmt {
+    Let(Str, Int),
+    Eval(Str),
+}
+pub enum ToyProg {
+    Seq(List<ToyStmt>),
+}
+tokens ToyStmtLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+pub grammar ToyStmtLang: ToyStmtLex <-> ToyProg {
+    ToyProg {
+        stmts:ToyStmt* <-> ToyProg::Seq(stmts);
+    }
+    ToyStmt {
+        "let" Ident(n) "=" Num(v) ";" <-> ToyStmt::Let(n, v);
+        "eval" Ident(n) ";" <-> ToyStmt::Eval(n);
+    }
+}
+"#;
+        let prog = parse_program(src).expect("parse toy_stmt grammar");
+        let core = check_and_elaborate(&prog).expect("elaborate toy_stmt grammar");
+        core.grammars[0].clone()
+    }
+
+    fn toy_ir_grammar() -> CoreGrammar {
+        let src = r#"
+pub enum IrInst {
+    Const(Str, Int),
+    Add(Str, Str, Str),
+    Ret(Str),
+}
+pub enum IrBlock {
+    Block(Str, List<IrInst>),
+}
+tokens IrLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Reg: Str = "%[a-zA-Z_][a-zA-Z0-9_]*",
+    Label: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+pub grammar ToyIr: IrLex <-> IrBlock {
+    IrBlock {
+        "block" Label(name) "{" insts:IrInst* "}" <-> IrBlock::Block(name, insts);
+    }
+    IrInst {
+        Reg(d) "=" "const" Num(n) ";" <-> IrInst::Const(d, n);
+        Reg(d) "=" "add" Reg(a) "," Reg(b) ";" <-> IrInst::Add(d, a, b);
+        "ret" Reg(v) ";" <-> IrInst::Ret(v);
+    }
+}
+"#;
+        let prog = parse_program(src).expect("parse toy_ir grammar");
+        let core = check_and_elaborate(&prog).expect("elaborate toy_ir grammar");
+        core.grammars[0].clone()
+    }
+
+    struct StatementSpanRefProvider {
+        refs: Vec<IdeRef>,
+    }
+
+    impl IdeSemanticProvider for StatementSpanRefProvider {
+        fn capabilities(&self) -> IdeCapabilities {
+            IdeCapabilities {
+                spec_name: "stmt-span-refs".to_owned(),
+                world1_digest: "stmt01".to_owned(),
+                has_grammar: true,
+                grammar_name: Some("Stmt".to_owned()),
+                extensions: vec!["toy".to_owned()],
+                has_diag: true,
+                has_symbols: false,
+                has_refs: true,
+                has_hover: false,
+                law_count: 0,
+                machine_count: 0,
+            }
+        }
+
+        fn analyze(
+            &self,
+            _docs: &BTreeMap<String, String>,
+            _focus_uri: Option<&str>,
+            _cancel: &CancelToken,
+        ) -> Result<IdeSemanticOutput, IdeProviderError> {
+            Ok(IdeSemanticOutput {
+                refs: self.refs.clone(),
+                ..IdeSemanticOutput::default()
+            })
+        }
+
+        fn hover(
+            &self,
+            _docs: &BTreeMap<String, String>,
+            _uri: &str,
+            _line: u32,
+            _col: u32,
+            _cancel: &CancelToken,
+        ) -> Result<Option<IdeHover>, IdeProviderError> {
+            Ok(None)
+        }
+
+        fn eval_query(
+            &self,
+            _query_name: &str,
+            _args: &[serde_json::Value],
+            _cancel: &CancelToken,
+        ) -> Result<serde_json::Value, IdeProviderError> {
+            Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+        }
+    }
+
+    #[test]
+    fn generic_rename_narrows_statement_spans_handles_sigils_and_refuses_unsafe_cases() {
+        // 1. Ordinary identifier with statement-level `def_range` / `use_range` (`let x = 1; eval x;`).
+        let uri = "file:///prog.toy";
+        let src = "let x = 1;\neval x;\n";
+        let provider = Arc::new(StatementSpanRefProvider {
+            refs: vec![IdeRef {
+                use_uri: Some(uri.to_owned()),
+                use_range: range_1(2, 1, 2, 8),
+                def_uri: Some(uri.to_owned()),
+                def_range: range_1(1, 1, 1, 11),
+                name: Some("x".to_owned()),
+                kind: Some("var".to_owned()),
+            }],
+        });
+        let mut engine = GenericDslEngine::with_providers(
+            Some(toy_stmt_grammar()),
+            Some(provider),
+            None,
+        );
+        engine.update_document(uri, src.to_owned());
+
+        let edits = engine
+            .try_rename_edits(uri, 2, 6, "y")
+            .expect("statement-level rename narrows to identifier x");
+        let rewritten = apply_edits(src, &edits[uri]);
+        assert_eq!(rewritten, "let y = 1;\neval y;\n");
+
+        // Sigil token `%bad` passes generic token syntax check, but fails ToyStmt grammar re-parse -> refused!
+        assert!(
+            engine.try_rename_edits(uri, 2, 6, "%bad").is_err(),
+            "new_name violating ToyStmt grammar must refuse rename via re-parse validation"
+        );
+        assert!(
+            engine.rename_edits(uri, 2, 6, "%bad").is_empty(),
+            "non-Result rename_edits must return empty on refusal"
+        );
+        // Whitespace / empty / invalid token -> refused!
+        assert!(engine.try_rename_edits(uri, 2, 6, "").is_err());
+        assert!(engine.try_rename_edits(uri, 2, 6, "a b").is_err());
+        assert!(engine.try_rename_edits(uri, 2, 6, "a;eval a").is_err());
+
+        // 2. Sigil-prefixed register names (`%b = add %a, %c; ret %b;`) with whole-instruction spans!
+        let ir_uri = "file:///prog.tir";
+        let ir_src = "block entry {\n  %a = const 1;\n  %b = add %a, %c;\n  ret %b;\n}\n";
+        let ir_provider = Arc::new(StatementSpanRefProvider {
+            refs: vec![IdeRef {
+                use_uri: Some(ir_uri.to_owned()),
+                use_range: range_1(4, 3, 4, 10),
+                def_uri: Some(ir_uri.to_owned()),
+                def_range: range_1(3, 3, 3, 19),
+                name: Some("%b".to_owned()),
+                kind: Some("reg".to_owned()),
+            }],
+        });
+        let mut ir_engine = GenericDslEngine::with_providers(
+            Some(toy_ir_grammar()),
+            Some(ir_provider),
+            None,
+        );
+        ir_engine.update_document(ir_uri, ir_src.to_owned());
+
+        let ir_edits = ir_engine
+            .try_rename_edits(ir_uri, 4, 7, "%res")
+            .expect("sigil register rename narrows cleanly");
+        let ir_rewritten = apply_edits(ir_src, &ir_edits[ir_uri]);
+        assert_eq!(
+            ir_rewritten,
+            "block entry {\n  %a = const 1;\n  %res = add %a, %c;\n  ret %res;\n}\n"
+        );
+
+        // Renaming `%b` to `res` (missing `%` sigil) fails grammar re-parse -> refused!
+        assert!(
+            ir_engine.try_rename_edits(ir_uri, 4, 7, "res").is_err(),
+            "new_name violating REG token grammar must be refused by re-parse validation"
+        );
+
+        // 3. Ambiguous range (`%a` appears TWICE inside `%b = add %a, %a;`) -> refused!
+        let amb_uri = "file:///amb.tir";
+        let amb_src = "block entry {\n  %a = const 1;\n  %b = add %a, %a;\n  ret %b;\n}\n";
+        let amb_provider = Arc::new(StatementSpanRefProvider {
+            refs: vec![IdeRef {
+                use_uri: Some(amb_uri.to_owned()),
+                use_range: range_1(3, 3, 3, 19),
+                def_uri: Some(amb_uri.to_owned()),
+                def_range: range_1(2, 3, 2, 16),
+                name: Some("%a".to_owned()),
+                kind: Some("reg".to_owned()),
+            }],
+        });
+        let mut amb_engine = GenericDslEngine::with_providers(
+            Some(toy_ir_grammar()),
+            Some(amb_provider),
+            None,
+        );
+        amb_engine.update_document(amb_uri, amb_src.to_owned());
+        assert!(
+            amb_engine.try_rename_edits(amb_uri, 3, 12, "%x").is_err(),
+            "ambiguous range containing target name twice must refuse rename"
+        );
+        assert!(amb_engine.rename_edits(amb_uri, 3, 12, "%x").is_empty());
+
+        // 4. Unopened target document (`def_uri` not open in engine) -> refused!
+        let unopened_provider = Arc::new(StatementSpanRefProvider {
+            refs: vec![IdeRef {
+                use_uri: Some(uri.to_owned()),
+                use_range: range_1(2, 1, 2, 8),
+                def_uri: Some("file:///not_open.toy".to_owned()),
+                def_range: range_1(1, 1, 1, 11),
+                name: Some("x".to_owned()),
+                kind: Some("var".to_owned()),
+            }],
+        });
+        let mut unopened_engine = GenericDslEngine::with_providers(
+            Some(toy_stmt_grammar()),
+            Some(unopened_provider),
+            None,
+        );
+        unopened_engine.update_document(uri, src.to_owned());
+        assert!(
+            unopened_engine.try_rename_edits(uri, 2, 6, "y").is_err(),
+            "rename referencing an unopened document must refuse"
+        );
+    }
+
+    #[test]
+    fn workspace_engine_rename_edits_handles_shorthand_imports_or_pats_fold_variants_and_refusals() {
+        // (a) Field shorthand in struct literals AND struct patterns (`new P { x }` and `P { x }`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///shorthand.kayo";
+            let src = "\
+struct P {
+    x: Int,
+}
+
+fn roundtrip(p: P) -> P {
+    let P { x } = p;
+    let q = new P { x };
+    let r = new P { x: x };
+    match q {
+        P { x } => new P { x },
+    }
+}
+";
+            engine.update_document(uri, src.to_owned());
+            // Rename first `x` (bound by `let P { x } = p;`, used in `new P { x }` and `new P { x: x }`)
+            let edits1 = engine
+                .rename_edits(uri, 7, 21, "a")
+                .expect("field shorthand rename in let + struct lit");
+            let rewritten1 = apply_edits(src, &edits1[uri]);
+            assert!(
+                rewritten1.contains("let P { x: a } = p;"),
+                "pattern shorthand must expand to `x: a`: {rewritten1}"
+            );
+            assert!(
+                rewritten1.contains("let q = new P { x: a };"),
+                "struct lit shorthand must expand to `x: a`: {rewritten1}"
+            );
+            assert!(
+                rewritten1.contains("let r = new P { x: a };"),
+                "explicit `x: x` must rename value only to `x: a`: {rewritten1}"
+            );
+            assert!(
+                parse_program(&rewritten1).is_ok(),
+                "rewritten shorthand program must parse: {rewritten1}"
+            );
+
+            // Rename inner match arm's `x` (line 10 `P { x } => new P { x }`).
+            let edits2 = engine
+                .rename_edits(uri, 10, 28, "b")
+                .expect("match pattern + lit shorthand rename");
+            let rewritten2 = apply_edits(src, &edits2[uri]);
+            assert!(
+                rewritten2.contains("P { x: b } => new P { x: b },"),
+                "match shorthand must expand both binder and literal: {rewritten2}"
+            );
+            assert!(parse_program(&rewritten2).is_ok());
+        }
+
+        // (b) Imports (`import a::{helper};` AND `import helper::{helper};`).
+        {
+            let ws = TempWorkspace::new("rename_import");
+            let a_src = "pub fn helper(x: Int) -> Int {\n    x + 1\n}\n";
+            let b_src = "import a::{helper};\n\npub fn caller(y: Int) -> Int {\n    helper(y)\n}\n";
+            let a_path = ws.write("a.kayo", a_src);
+            let b_path = ws.write("b.kayo", b_src);
+            let a_uri = file_uri_from_path(&a_path);
+            let b_uri = file_uri_from_path(&b_path);
+
+            let mut engine = WorkspaceEngine::new();
+            engine.update_document(&a_uri, a_src.to_owned());
+            engine.update_document(&b_uri, b_src.to_owned());
+
+            let edits = engine
+                .rename_edits(&a_uri, 1, 9, "bump")
+                .expect("cross-file rename updates import");
+            let a_new = apply_edits(a_src, &edits[&a_uri]);
+            let b_new = apply_edits(b_src, &edits[&b_uri]);
+            assert_eq!(a_new, "pub fn bump(x: Int) -> Int {\n    x + 1\n}\n");
+            assert_eq!(
+                b_new,
+                "import a::{bump};\n\npub fn caller(y: Int) -> Int {\n    bump(y)\n}\n"
+            );
+
+            // Module name identical to item name (`import helper::{helper};`).
+            let m_src = "pub fn helper(x: Int) -> Int {\n    x + 1\n}\n";
+            let u_src = "import helper::{helper};\n\npub fn run(y: Int) -> Int {\n    helper(y)\n}\n";
+            let m_path = ws.write("helper.kayo", m_src);
+            let u_path = ws.write("use_helper.kayo", u_src);
+            let m_uri = file_uri_from_path(&m_path);
+            let u_uri = file_uri_from_path(&u_path);
+            let mut eng2 = WorkspaceEngine::new();
+            eng2.update_document(&m_uri, m_src.to_owned());
+            eng2.update_document(&u_uri, u_src.to_owned());
+            let edits_same = eng2
+                .rename_edits(&u_uri, 1, 18, "bump")
+                .expect("import with same module & item name");
+            let u_new = apply_edits(u_src, &edits_same[&u_uri]);
+            assert_eq!(
+                u_new,
+                "import helper::{bump};\n\npub fn run(y: Int) -> Int {\n    bump(y)\n}\n"
+            );
+        }
+
+        // (c) Or-patterns (`E::A(x) | E::B(x) => x`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///orpat.kayo";
+            let src = "\
+enum E {
+    A(Int),
+    B(Int),
+}
+
+fn unwrap_e(e: E) -> Int {
+    match e {
+        E::A(x) | E::B(x) => x,
+    }
+}
+";
+            engine.update_document(uri, src.to_owned());
+            let edits = engine
+                .rename_edits(uri, 8, 30, "v")
+                .expect("or-pattern rename updates all branches");
+            let rewritten = apply_edits(src, &edits[uri]);
+            assert!(
+                rewritten.contains("E::A(v) | E::B(v) => v,"),
+                "all or-pattern binders and body must rename: {rewritten}"
+            );
+            assert!(parse_program(&rewritten).is_ok());
+        }
+
+        // (d) Fold accumulator (`List::fold(xs, acc, |acc, x| acc + x)`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///fold.kayo";
+            let src = "\
+fn total(xs: List<Int>, acc: Int) -> Int {
+    List::fold(xs, acc, |acc, x| acc + x)
+}
+";
+            engine.update_document(uri, src.to_owned());
+            // Cursor on inner `acc` inside body (`acc + x` at col 34).
+            let inner_edits = engine
+                .rename_edits(uri, 2, 34, "sum")
+                .expect("rename inner fold accumulator");
+            let inner_rewritten = apply_edits(src, &inner_edits[uri]);
+            assert!(
+                inner_rewritten.contains("List::fold(xs, acc, |sum, x| sum + x)"),
+                "inner fold acc rename must NOT touch init arg `acc`: {inner_rewritten}"
+            );
+
+            // Cursor on outer `acc` (init arg at col 20).
+            let outer_edits = engine
+                .rename_edits(uri, 2, 20, "init")
+                .expect("rename outer acc parameter");
+            let outer_rewritten = apply_edits(src, &outer_edits[uri]);
+            assert!(
+                outer_rewritten.contains("fn total(xs: List<Int>, init: Int) -> Int {\n    List::fold(xs, init, |acc, x| acc + x)\n}"),
+                "outer acc rename must NOT touch inner lambda param `acc`: {outer_rewritten}"
+            );
+        }
+
+        // (e) Repeated return type (`fn mk() -> (Foo, Foo)`) refuses instead of partial rename!
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///ret_dup.kayo";
+            let src = "\
+struct Foo {
+    a: Int,
+}
+
+fn mk() -> (Foo, Foo) {
+    (new Foo { a: 1 }, new Foo { a: 2 })
+}
+";
+            engine.update_document(uri, src.to_owned());
+            assert!(
+                engine.rename_edits(uri, 1, 8, "Bar").is_err(),
+                "repeated return type with whole-fn span must strictly refuse rename"
+            );
+        }
+
+        // (f) Variant named like its payload (`enum Shape { Circle(Circle) }`).
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///variant_payload.kayo";
+            let src = "\
+struct Circle {
+    r: Int,
+}
+
+enum Shape {
+    Circle(Circle),
+}
+";
+            engine.update_document(uri, src.to_owned());
+            let edits = engine
+                .rename_edits(uri, 1, 8, "Ball")
+                .expect("rename struct Circle without touching variant name Circle");
+            let rewritten = apply_edits(src, &edits[uri]);
+            assert!(
+                rewritten.contains("struct Ball {\n    r: Int,\n}"),
+                "struct renamed: {rewritten}"
+            );
+            assert!(
+                rewritten.contains("Circle(Ball),"),
+                "variant name must stay `Circle` while payload type becomes `Ball`: {rewritten}"
+            );
+            assert!(parse_program(&rewritten).is_ok());
+
+            // Ambiguous repeated payload (`Pair(Circle, Circle)`) refuses cleanly!
+            let dup_uri = "file:///variant_dup_payload.kayo";
+            let dup_src = "\
+struct Circle {
+    r: Int,
+}
+
+enum Shape {
+    Pair(Circle, Circle),
+}
+";
+            engine.update_document(dup_uri, dup_src.to_owned());
+            assert!(
+                engine.rename_edits(dup_uri, 1, 8, "Ball").is_err(),
+                "repeated payload type inside tuple variant must refuse"
+            );
+        }
+
+        // (g) Broken documents (origin file OR open dependent with syntax error) refuse!
+        {
+            let mut engine = WorkspaceEngine::new();
+            let broken_uri = "file:///broken_origin.kayo";
+            let broken_src = "\
+fn helper(x: Int) -> Int {
+    x + 1
+}
+
+fn broken() -> Int {
+    helper(
+}
+";
+            engine.update_document(broken_uri, broken_src.to_owned());
+            assert!(
+                engine.rename_edits(broken_uri, 1, 5, "bump").is_err(),
+                "broken origin document must refuse rename"
+            );
+
+            let ws = TempWorkspace::new("broken_dep");
+            let a_src = "pub fn helper(x: Int) -> Int {\n    x + 1\n}\n";
+            let b_broken = "import a::{helper};\n\npub fn caller() -> Int {\n    helper(\n}\n";
+            let a_path = ws.write("a.kayo", a_src);
+            let b_path = ws.write("b.kayo", b_broken);
+            let a_uri = file_uri_from_path(&a_path);
+            let b_uri = file_uri_from_path(&b_path);
+            let mut dep_engine = WorkspaceEngine::new();
+            dep_engine.update_document(&a_uri, a_src.to_owned());
+            dep_engine.update_document(&b_uri, b_broken.to_owned());
+            assert!(
+                dep_engine.rename_edits(&a_uri, 1, 9, "bump").is_err(),
+                "broken open dependent must refuse cross-file rename"
+            );
+        }
+
+        // Keyword `new_name` refusal.
+        {
+            let mut engine = WorkspaceEngine::new();
+            let uri = "file:///kw_refusal.kayo";
+            let src = "fn helper(x: Int) -> Int {\n    x + 1\n}\n";
+            engine.update_document(uri, src.to_owned());
+            for kw in ["fn", "let", "struct", "enum", "true", "false", "_", "match", "new"] {
+                assert!(
+                    engine.rename_edits(uri, 1, 5, kw).is_err(),
+                    "keyword `{kw}` must be rejected as rename target"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn generic_engine_surfaces_unsupported_hook_error_while_keeping_unconfigured_clean() {
+        struct UnsupportedHookProvider {
+            unsupported_msg: Option<&'static str>,
+        }
+
+        impl IdeSemanticProvider for UnsupportedHookProvider {
+            fn capabilities(&self) -> IdeCapabilities {
+                IdeCapabilities {
+                    spec_name: "hook-sig-test".to_owned(),
+                    world1_digest: "hk01".to_owned(),
+                    has_grammar: false,
+                    grammar_name: None,
+                    extensions: vec!["dsl".to_owned()],
+                    has_diag: self.unsupported_msg.is_some(),
+                    has_symbols: false,
+                    has_refs: false,
+                    has_hover: false,
+                    law_count: 0,
+                    machine_count: 0,
+                }
+            }
+
+            fn analyze(
+                &self,
+                _docs: &BTreeMap<String, String>,
+                _focus_uri: Option<&str>,
+                _cancel: &CancelToken,
+            ) -> Result<IdeSemanticOutput, IdeProviderError> {
+                if let Some(msg) = self.unsupported_msg {
+                    return Err(IdeProviderError::Unsupported(msg.to_owned()));
+                }
+                Ok(IdeSemanticOutput::default())
+            }
+
+            fn hover(
+                &self,
+                _docs: &BTreeMap<String, String>,
+                _uri: &str,
+                _line: u32,
+                _col: u32,
+                _cancel: &CancelToken,
+            ) -> Result<Option<IdeHover>, IdeProviderError> {
+                Ok(None)
+            }
+
+            fn eval_query(
+                &self,
+                _query_name: &str,
+                _args: &[serde_json::Value],
+                _cancel: &CancelToken,
+            ) -> Result<serde_json::Value, IdeProviderError> {
+                Err(IdeProviderError::Unsupported("eval_query".to_owned()))
+            }
+        }
+
+        // Misconfigured hook returning `Unsupported` surfaces as an error diagnostic!
+        let mut bad_engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::new(UnsupportedHookProvider {
+                unsupported_msg: Some("unsupported parameter signature for IDE hook `bad_diag`"),
+            })),
+            None,
+        );
+        let diags = bad_engine.update_document("mem://a.dsl", "hello".to_owned());
+        assert!(
+            diags.iter().any(|d| d.severity == IdeSeverity::Error
+                && d.code.as_deref() == Some("ide-spec-error")
+                && d.message.contains("bad_diag")),
+            "Unsupported hook signature must surface as error diagnostic: {diags:?}"
+        );
+
+        // Unconfigured hook slot returns `Ok(default)` cleanly with zero diagnostics.
+        let mut clean_engine = GenericDslEngine::with_providers(
+            None,
+            Some(Arc::new(UnsupportedHookProvider {
+                unsupported_msg: None,
+            })),
+            None,
+        );
+        let clean_diags = clean_engine.update_document("mem://b.dsl", "hello".to_owned());
+        assert!(clean_diags.is_empty(), "unconfigured hook must remain clean: {clean_diags:?}");
+    }
+
+    #[test]
+    fn blanked_source_utf8_preserves_original_columns_and_healthy_slice_maps_cross_doc_repaired_ranges() {
+        // 1. Blanked-source UTF-8 column preservation: `λ` (2 UTF-8 bytes, 1 char) in blanked
+        // region on the same line before healthy slice `1 + 2` must NOT shift columns!
+        let orig_text = "λ! 1 + 2";
+        let healthy_start = orig_text.find("1 + 2").expect("slice start");
+        let healthy_end = orig_text.len();
+        let blanked = build_blanked_healthy_source(
+            orig_text,
+            &[(healthy_start, healthy_end, "1 + 2".to_owned())],
+        )
+        .expect("blanked source");
+        assert_eq!(blanked, "    1 + 2");
+
+        let doc = GenericDocSnapshot {
+            doc_id: 0,
+            uri: "mem://utf8.arith".to_owned(),
+            text: orig_text.to_owned(),
+            text_hash: [0u8; 32],
+            line_index: LineIndex::new(orig_text),
+            cst: None,
+            diagnostics: Vec::new(),
+            symbols: Vec::new(),
+            refs: Vec::new(),
+            interface_digests: BTreeMap::new(),
+            code_lenses: Vec::new(),
+            inlay_hints: Vec::new(),
+            early_cutoff_hit: false,
+            repaired_source: None,
+            repaired_line_index: None,
+            repaired_map: None,
+            blanked_healthy_source: Some(blanked.clone()),
+            blanked_line_index: Some(LineIndex::new(&blanked)),
+            healthy_slices: vec![(healthy_start, healthy_end, "1 + 2".to_owned())],
+            tier0_diagnostics: Vec::new(),
+            cst_symbols: Vec::new(),
+            has_parse_errors: true,
+        };
+
+        // In `blanked` (`"    1 + 2"`), `"1 + 2"` is at cols 5..10 (1-based).
+        // In `orig_text` (`"λ! 1 + 2"`), `"1 + 2"` is at cols 4..9 (1-based)!
+        let mapped = doc.map_semantic_range_to_original(range_1(1, 5, 1, 10));
+        assert_eq!(
+            mapped,
+            range_1(1, 4, 1, 9),
+            "multi-byte UTF-8 char in blanked prefix must not shift columns"
+        );
+        // Hover position mapping in reverse direction: original col 4 (`'1'`) -> blanked col 5!
+        assert_eq!(doc.map_original_pos_to_semantic(1, 4), Some((1, 5)));
+
+        // 2. Cross-document repaired ranges in healthy-slice path (`map_cross_doc_ranges_to_original`).
+        let mut all_docs = BTreeMap::new();
+        all_docs.insert(doc.uri.clone(), doc);
+        let mut out = IdeSemanticOutput {
+            diagnostics: vec![IdeDiagnostic {
+                range: range_1(1, 1, 1, 2),
+                severity: IdeSeverity::Warning,
+                code: None,
+                message: "warn".to_owned(),
+                hint: None,
+                fix: None,
+                related: vec![IdeRelatedInfo {
+                    uri: Some("mem://utf8.arith".to_owned()),
+                    range: range_1(1, 5, 1, 10),
+                    message: "related in other repaired doc".to_owned(),
+                }],
+            }],
+            refs: vec![IdeRef {
+                use_uri: Some("mem://slice.arith".to_owned()),
+                use_range: range_1(1, 1, 1, 2),
+                def_uri: Some("mem://utf8.arith".to_owned()),
+                def_range: range_1(1, 5, 1, 10),
+                name: Some("x".to_owned()),
+                kind: None,
+            }],
+            ..IdeSemanticOutput::default()
+        };
+        map_cross_doc_ranges_to_original(&mut out, "mem://slice.arith", &all_docs);
+        assert_eq!(out.diagnostics[0].related[0].range, range_1(1, 4, 1, 9));
+        assert_eq!(out.refs[0].def_range, range_1(1, 4, 1, 9));
+        // Focused doc's own range is untouched by cross-doc mapper.
+        assert_eq!(out.refs[0].use_range, range_1(1, 1, 1, 2));
+
+        // 3. Late cancel guard in `publish_snapshot`: a cancelled token is never published and
+        // `interface_digests` are cleared.
+        let mut engine = GenericDslEngine::new_grammarless();
+        let late_cancel = CancelToken::new();
+        late_cancel.cancel();
+        let mut docs_map = BTreeMap::new();
+        let mut d = GenericDocSnapshot {
+            doc_id: 0,
+            uri: "mem://c.dsl".to_owned(),
+            text: "x".to_owned(),
+            text_hash: [0u8; 32],
+            line_index: LineIndex::new("x"),
+            cst: None,
+            diagnostics: Vec::new(),
+            symbols: Vec::new(),
+            refs: Vec::new(),
+            interface_digests: BTreeMap::from([("f".to_owned(), "deadbeef".to_owned())]),
+            code_lenses: Vec::new(),
+            inlay_hints: Vec::new(),
+            early_cutoff_hit: true,
+            repaired_source: None,
+            repaired_line_index: None,
+            repaired_map: None,
+            blanked_healthy_source: None,
+            blanked_line_index: None,
+            healthy_slices: Vec::new(),
+            tier0_diagnostics: Vec::new(),
+            cst_symbols: Vec::new(),
+            has_parse_errors: false,
+        };
+        d.early_cutoff_hit = true;
+        docs_map.insert(d.uri.clone(), d);
+        engine.publish_snapshot(docs_map, late_cancel);
+        let snap = engine.snapshot();
+        assert!(
+            !snap.cancel.is_cancelled(),
+            "published snapshot must never hold a cancelled token"
+        );
+        assert!(
+            snap.interface_digests.is_empty(),
+            "late cancel must clear interface_digests to prevent stale early cutoff"
+        );
+        assert!(!snap.docs["mem://c.dsl"].early_cutoff_hit);
     }
 }

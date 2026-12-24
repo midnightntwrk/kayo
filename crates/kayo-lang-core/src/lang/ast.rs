@@ -1971,8 +1971,12 @@ pub enum Expr {
         init: Box<Expr>,
         /// Accumulator variable name.
         acc_var: String,
+        /// Source span of the accumulator binder.
+        acc_span: Span,
         /// Element variable name.
         elem_var: String,
+        /// Source span of the element binder.
+        elem_span: Span,
         /// Step expression.
         body: Box<Expr>,
         /// Source span.

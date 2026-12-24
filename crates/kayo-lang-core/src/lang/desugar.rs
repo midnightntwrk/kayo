@@ -754,8 +754,10 @@ fn try_lower_list_fold(ns: String, op: String, args: Vec<Expr>, sp: Span) -> Exp
         let mut pit = params.into_iter();
         let p0 = pit.next().expect("p0");
         let p1 = pit.next().expect("p1");
-        let (acc_var, elem_var, body) = match (&p0, &p1) {
-            (Pat::Var(a, _), Pat::Var(b, _)) if a != b => (a.clone(), b.clone(), *body),
+        let (acc_var, acc_span, elem_var, elem_span, body) = match (&p0, &p1) {
+            (Pat::Var(a, a_sp), Pat::Var(b, b_sp)) if a != b => {
+                (a.clone(), *a_sp, b.clone(), *b_sp, *body)
+            }
             _ => {
                 let mut used = std::collections::BTreeSet::new();
                 collect_pat_idents(&p0, &mut used);
@@ -764,14 +766,16 @@ fn try_lower_list_fold(ns: String, op: String, args: Vec<Expr>, sp: Span) -> Exp
                 let acc_var = fresh_fold_ident("__fold_acc", &mut used);
                 let elem_var = fresh_fold_ident("__fold_elem", &mut used);
                 let wrapped = wrap_pat_let(p0, &acc_var, wrap_pat_let(p1, &elem_var, *body));
-                (acc_var, elem_var, wrapped)
+                (acc_var, sp, elem_var, sp, wrapped)
             }
         };
         return Expr::ListFold {
             list: Box::new(list),
             init: Box::new(init),
             acc_var,
+            acc_span,
             elem_var,
+            elem_span,
             body: Box::new(body),
             span: sp,
         };
@@ -1075,14 +1079,18 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
             list,
             init,
             acc_var,
+            acc_span,
             elem_var,
+            elem_span,
             body,
             span,
         } => Expr::ListFold {
             list: Box::new(desugar_expr(list)?),
             init: Box::new(desugar_expr(init)?),
             acc_var: acc_var.clone(),
+            acc_span: *acc_span,
             elem_var: elem_var.clone(),
+            elem_span: *elem_span,
             body: Box::new(desugar_expr(body)?),
             span: *span,
         },

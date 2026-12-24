@@ -153,7 +153,7 @@ impl Parser {
                 self.bump();
             }
             let (name, sp) = self.expect_ident()?;
-            let kind = if self.eat(&TokenKind::LParen) {
+            let (kind, end_sp) = if self.eat(&TokenKind::LParen) {
                 let mut tys = Vec::new();
                 while *self.peek_kind() != TokenKind::RParen {
                     tys.push(self.parse_type()?);
@@ -161,20 +161,20 @@ impl Parser {
                         break;
                     }
                 }
-                self.expect(&TokenKind::RParen, "`)`")?;
-                VariantKind::Tuple(tys)
+                let rp = self.expect(&TokenKind::RParen, "`)`")?;
+                (VariantKind::Tuple(tys), rp)
             } else if self.eat(&TokenKind::LBrace) {
                 let fields = self.parse_field_decls()?;
-                self.expect(&TokenKind::RBrace, "`}`")?;
-                VariantKind::Struct(fields)
+                let rb = self.expect(&TokenKind::RBrace, "`}`")?;
+                (VariantKind::Struct(fields), rb)
             } else {
-                VariantKind::Unit
+                (VariantKind::Unit, sp)
             };
             variants.push(VariantDecl {
                 name,
                 is_terminal,
                 kind,
-                span: sp,
+                span: sp.merge(end_sp),
             });
             if !self.eat(&TokenKind::Comma) {
                 break;

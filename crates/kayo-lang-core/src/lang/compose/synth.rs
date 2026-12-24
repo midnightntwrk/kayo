@@ -1272,7 +1272,9 @@ fn thread_effects_expr(
             list,
             init,
             acc_var,
+            acc_span,
             elem_var,
+            elem_span,
             body,
             span,
         } => {
@@ -1291,7 +1293,9 @@ fn thread_effects_expr(
                         list: Box::new(nl),
                         init: Box::new(ni),
                         acc_var: acc_var.clone(),
+                        acc_span: *acc_span,
                         elem_var: elem_var.clone(),
+                        elem_span: *elem_span,
                         body: Box::new(nb),
                         span: *span,
                     },
@@ -1304,7 +1308,7 @@ fn thread_effects_expr(
                     .collect(),
                 *span,
             );
-            let unpack_pats: Vec<Pat> = std::iter::once(Pat::Var(acc_var.clone(), *span))
+            let unpack_pats: Vec<Pat> = std::iter::once(Pat::Var(acc_var.clone(), *acc_span))
                 .chain(init_body_h.iter().map(|h| Pat::Var(h.clone(), *span)))
                 .collect();
             let packed_out = make_nary_tuple_expr(
@@ -1324,7 +1328,9 @@ fn thread_effects_expr(
                 list: Box::new(nl),
                 init: Box::new(packed_init),
                 acc_var: packed_acc,
+                acc_span: *span,
                 elem_var: elem_var.clone(),
+                elem_span: *elem_span,
                 body: Box::new(wrapped_body),
                 span: *span,
             };
@@ -1727,7 +1733,9 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
             span: sp,
         }),
         acc_var: "__p_acc".to_owned(),
+        acc_span: sp,
         elem_var: "__p_kv".to_owned(),
+        elem_span: sp,
         body: Box::new(Expr::Let {
             pat: Pat::Tuple(
                 Box::new(Pat::Var("__p_k".to_owned(), sp)),

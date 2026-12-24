@@ -1390,6 +1390,7 @@ pub(super) fn check_expr_lin(
             elem_var,
             body,
             span,
+            ..
         } => {
             use crate::lang::typed_ir::Ty;
             check_expr_lin(list, env, lctx)?;
