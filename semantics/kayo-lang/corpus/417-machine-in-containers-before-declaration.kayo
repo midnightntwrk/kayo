@@ -1,0 +1,98 @@
+struct Slot {
+    lamp: Lamp,
+    id: U8,
+}
+
+enum Holder {
+    Held(Lamp),
+    Named { lamp: Lamp },
+    Empty,
+}
+
+machine Room {
+    tapes {
+        slot: Slot,
+        held: Holder,
+        spare: Option<Lamp>,
+        row: List<Lamp>,
+        by_id: Map<U8, Lamp>,
+        total: U8,
+    }
+
+    states {
+        Dark,
+        Lit,
+    }
+
+    rule add: Dark -> Lit {
+        by_id: m => Map::insert(m, 7, Lamp::init({ watts: 9 })),
+        total: t => t + of_slot(slot) + of_holder(held) + of_spare(spare) + of_row(row),
+    }
+}
+
+fn of_slot(s: Slot) -> U8 {
+    s.lamp.watts
+}
+
+fn of_holder(h: Holder) -> U8 {
+    match h {
+        Holder::Held(Lamp::Off) => 10,
+        Holder::Held(l) => l.watts,
+        Holder::Named { lamp } => lamp.watts,
+        Holder::Empty => 0,
+    }
+}
+
+fn of_row(ls: List<Lamp>) -> U8 {
+    List::fold(ls, 0, |acc, l| acc + l.watts)
+}
+
+fn of_map(ls: Map<U8, Lamp>) -> U8 {
+    match Map::get(ls, 7) {
+        Option::Some(l) => l.watts,
+        Option::None => 0,
+    }
+}
+
+machine Lamp {
+    tapes {
+        watts: U8,
+    }
+
+    states {
+        Off,
+        On,
+    }
+
+    rule switch(): Off -> On {
+        watts: w => w + 1,
+    }
+}
+
+fn of_spare(l: Option<Lamp>) -> U8 {
+    match l {
+        Option::Some(Lamp::Off) => 20,
+        Option::Some(Lamp::On) => 30,
+        Option::None => 0,
+    }
+}
+
+fn lit(l: Lamp) -> Lamp {
+    match l {
+        Lamp::Off => l.switch(),
+        Lamp::On => l,
+    }
+}
+
+test t {
+    let lamp = Lamp::init({ watts: 1 });
+    let end = Room::run({
+        slot: new Slot { lamp: lamp, id: 3 },
+        held: Holder::Held(lamp),
+        spare: Option::Some(lit(lamp)),
+        row: [lamp, lit(lamp)],
+        by_id: Map::empty(),
+        total: 0,
+    }).last.tapes;
+    (end.total, (of_map(end.by_id), (of_holder(Holder::Named { lamp: lamp }), end.slot)))
+}

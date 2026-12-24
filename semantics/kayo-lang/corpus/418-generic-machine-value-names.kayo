@@ -1,0 +1,59 @@
+machine Fifo<const N: Nat> {
+    tapes {
+        len: U8,
+    }
+
+    states {
+        Shut,
+        Open(U8),
+    }
+
+    rule open(x: U8): Shut -> Open(x) {
+        len: n => n + 1,
+    }
+}
+
+machine Cell_box<T> {
+    tapes {
+        v: T,
+    }
+}
+
+machine Pair<const A: Nat, const B: Nat> {
+    tapes {
+        n: U8,
+    }
+}
+
+machine Desk {
+    tapes {
+        f: Fifo<4>,
+        c: Cell_box<Option<U8>>,
+        p: Pair<2, 3>,
+        k: U8,
+    }
+
+    states {
+        A,
+        B,
+    }
+
+    rule go: A -> B {
+        f: v => v.open(k),
+        k: x => x + 1,
+    }
+}
+
+fn same<const N: Nat>(f: Fifo<N>) -> Fifo<N> {
+    f
+}
+
+test t {
+    let end = Desk::run({
+        f: Fifo::<4>::init({ len: 3 }),
+        c: Cell_box::<Option<U8>>::init({ v: Option::Some(5) }),
+        p: Pair::<2, 3>::init({ n: 6 }),
+        k: 1,
+    }).last.tapes;
+    (end, same(Fifo::<7>::init({ len: 8 })))
+}

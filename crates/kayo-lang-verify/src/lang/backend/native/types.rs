@@ -4,6 +4,8 @@
 
 use crate::lang::core_ir::{CoreMachine, CoreProgram};
 use crate::lang::core_ir::{CalleeTarget, Expr, FieldPat, Pat, TypeExpr, VarId, VariantKind};
+use crate::lang::instantiate::InstantiationSpec;
+use crate::lang::typed_ir::pool_repr_name;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Type lookup table built once from a sealed [`CoreProgram`].
@@ -545,8 +547,8 @@ pub fn rust_type(ty: &TypeExpr) -> String {
             }
         }
         TypeExpr::Pool(m) => {
-            if let TypeExpr::Named(mn, _) = m.as_ref() {
-                format!("Pool__{mn}")
+            if let TypeExpr::Named(mn, args) = m.as_ref() {
+                pool_repr_name(&InstantiationSpec::machine(mn, args.clone()).mangled_name())
             } else {
                 format!("BTreeMap<u64, {}>", rust_type(m))
             }

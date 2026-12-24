@@ -13,14 +13,15 @@ pub use synth::specialization_name;
 
 mod typestate;
 
-pub(crate) use instances::Templates;
+pub(crate) use instances::{Held, InstanceArgs, InstanceScope, Templates};
 pub(crate) use linearity::{
     check_body_linearity, check_fn_linearity, check_machine_linearity, check_pool_members,
     check_test_linearity, data_linearities,
 };
 pub use linearity::{compute_struct_linearities, type_linearity};
-pub(crate) use rewrite::rewrite_submachine_inits;
+pub(crate) use rewrite::{operates_on_machines, rewrite_submachine_inits};
 
+pub(crate) use synth::{ensure_machine_synthesized, ensure_pool_synthesized};
 pub(crate) use typestate::elaborate_hierarchical_machine;
 
 use crate::lang::ast::{
@@ -75,13 +76,23 @@ pub(crate) struct SubmachineContext<'a> {
     pub fresh_counter: &'a mut usize,
     /// Checked types of the source expressions.
     pub types: &'a crate::lang::typed_ir::TypeTable,
+    /// Arguments of the instance being elaborated, whose expressions have the types of its
+    /// template.
+    pub own_args: InstanceArgs,
 }
 
 /// Name of the synthesized state enum of sub-machine `mname`: `{mname}__State`.
 ///
 /// Every machine owns its state enum; `machines` is accepted for call-site stability.
 pub(crate) fn state_enum_name(mname: &str, _machines: &BTreeMap<String, CoreMachine>) -> String {
-    format!("{mname}__State")
+    format!("{mname}{STATE_ENUM_SUFFIX}")
+}
+
+const STATE_ENUM_SUFFIX: &str = "__State";
+
+/// Inverse of [`state_enum_name`].
+pub(super) fn machine_of_state_enum(name: &str) -> Option<&str> {
+    name.strip_suffix(STATE_ENUM_SUFFIX)
 }
 
 /// Effects each `fn` performs directly or through any `fn` it calls, closed over the call graph

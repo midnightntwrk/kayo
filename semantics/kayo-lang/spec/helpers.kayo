@@ -509,7 +509,10 @@ pub partial fn format_val(ord: DeclOrder, v: KVal) -> Str {
         KVal::ErrVal(inner) => "err(" ++ format_val(ord, inner) ++ ")",
         KVal::Tuple(a, b) => "tuple(" ++ format_val(ord, a) ++ ", " ++ format_val(ord, b) ++ ")",
         KVal::NTuple(xs) => format_ntuple(ord, xs),
-        KVal::List(xs) => "list([" ++ format_val_list(ord, xs) ++ "])",
+        KVal::List(xs) => match held_instance(v) {
+            Option::Some(_) => format_val(ord, instance_struct(v)),
+            Option::None => "list([" ++ format_val_list(ord, xs) ++ "])",
+        },
         KVal::Map(m) => "map({" ++ format_map_entries(ord, ordered_entries(ord, m)) ++ "})",
         KVal::Set(s) => "set({" ++ format_set_entries(ord, ordered_entries(ord, s)) ++ "})",
         KVal::Struct(name, fs) => "struct(" ++ name ++ "{" ++ format_struct_fields(ord, Map::entries(fs)) ++ "})",
@@ -525,26 +528,9 @@ pub partial fn format_val(ord: DeclOrder, v: KVal) -> Str {
     }
 }
 
-partial fn format_pool_item(ord: DeclOrder, v: KVal) -> Str {
-    match v {
-        KVal::List(steps) => match List::reverse(steps) {
-            [KVal::Step(mname, tps, st, _), ..] => match st {
-                KVal::Unit => "struct(" ++ mname ++ "__Inst{" ++ format_struct_fields(ord, Map::entries(tps)) ++ "})",
-                KVal::Ctor(en, vn, _) => {
-                    let with_st = Map::insert(tps, "__state", KVal::Ctor(en ++ "__State", vn, []));
-                    "struct(" ++ mname ++ "__Inst{" ++ format_struct_fields(ord, Map::entries(with_st)) ++ "})"
-                },
-                _ => format_val(ord, v),
-            },
-            _ => format_val(ord, v),
-        },
-        _ => format_val(ord, v),
-    }
-}
-
 partial fn format_pool_entries(ord: DeclOrder, entries: List<(Int, KVal)>) -> Str {
     join_strs(List::map(entries, |p| match p {
-        (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(ord, v),
+        (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_val(ord, instance_struct(v)),
     }), ", ")
 }
 
@@ -1041,6 +1027,56 @@ pub fn v2_param_min(p: KGenericParam) -> Option<Int> {
         KGenericParam::ConstNat(_) => Option::Some(0),
         KGenericParam::ConstNatGe(_, min) => Option::Some(min),
         KGenericParam::Type(_) | KGenericParam::Bound(_, _) | KGenericParam::RefBound(_, _, _) => Option::None,
+    }
+}
+
+// The last step of a trace holds the name of the instance under this name, which no tape has, when
+// the trace is a value of a machine type.
+pub fn instance_key() -> Str {
+    "#inst"
+}
+
+pub fn last_val(xs: List<KVal>) -> Option<KVal> {
+    match List::len(xs) {
+        0 => Option::None,
+        n => List::get(xs, n - 1),
+    }
+}
+
+// The name of the instance that `v` is a value of; `Option::None` for a trace.
+pub fn held_instance(v: KVal) -> Option<Str> {
+    match v {
+        KVal::List(steps) => match last_val(steps) {
+            Option::Some(KVal::Step(_, tps, _, _)) => match Map::get(tps, instance_key()) {
+                Option::Some(KVal::Str(inst)) => Option::Some(inst),
+                _ => Option::None,
+            },
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+// The `M__Inst` struct that represents the machine value `v`.
+pub fn instance_struct(v: KVal) -> KVal {
+    match v {
+        KVal::List(steps) => match last_val(steps) {
+            Option::Some(KVal::Step(m, tps, st, _)) => {
+                let inst = match held_instance(v) {
+                    Option::Some(n) => n,
+                    Option::None => m,
+                };
+                let fields = declared_tapes(tps);
+                match st {
+                    KVal::Unit => KVal::Struct(inst ++ "__Inst", fields),
+                    KVal::Ctor(_, vn, args) => KVal::Struct(inst ++ "__Inst", Map::insert(fields, "__state", KVal::Ctor(inst ++ "__State", vn, args))),
+                    KVal::CtorStruct(_, vn, fs) => KVal::Struct(inst ++ "__Inst", Map::insert(fields, "__state", KVal::CtorStruct(inst ++ "__State", vn, fs))),
+                    _ => v,
+                }
+            },
+            _ => v,
+        },
+        _ => v,
     }
 }
 

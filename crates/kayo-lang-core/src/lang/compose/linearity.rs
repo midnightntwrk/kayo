@@ -7,6 +7,7 @@ use crate::lang::ast::{
 };
 use crate::lang::resolve::{Declarations, unknown_type};
 use crate::lang::span::{LangError, Span};
+use crate::lang::typed_ir::{machine_repr_name, pool_repr_name};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -105,7 +106,10 @@ pub(crate) fn data_linearities(
                 map.insert(mname.to_owned(), lin);
                 changed = true;
             }
-            for derived in [format!("{mname}__Inst"), format!("Pool__{mname}")] {
+        }
+        for &mname in &decls.machines {
+            let lin = map.get(mname).copied().unwrap_or(Linearity::Copyable);
+            for derived in [machine_repr_name(mname), pool_repr_name(mname)] {
                 let dprev = map.get(&derived).copied().unwrap_or(Linearity::Copyable);
                 let dlin = max_linearity(dprev, lin);
                 if dlin != dprev {

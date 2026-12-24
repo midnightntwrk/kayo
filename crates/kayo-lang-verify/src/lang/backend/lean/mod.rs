@@ -12,10 +12,10 @@ pub mod stmt_digest;
 pub mod trace_val;
 pub mod v2;
 pub use certify::certify;
+pub use meta::{MetaConfig, MetaKind, MetaModule, MetaVerdict, emit_meta, emit_meta_module};
 pub use stmt_digest::{
     ExportDigests, ExportIndex, claim_digest, compute_claim_digests, compute_export_digests,
 };
-pub use meta::{MetaConfig, MetaKind, MetaModule, MetaVerdict, emit_meta, emit_meta_module};
 pub use trace_val::{
     TraceValidationReport, assert_false_law_unprovable_in_lean, emit_trace_validation_module,
     validate_core_eval_trace_in_lean,
@@ -45,7 +45,9 @@ use crate::lang::core_ir::{CoreConst, CoreGenericParam, CoreMachine, CoreProgram
 use crate::lang::core_ir::{
     EnumDecl, FnDecl, LawBody, LawDecl, QueryDecl, StructDecl, TypeExpr, VariantDecl, VariantKind,
 };
+use crate::lang::instantiate::InstantiationSpec;
 use crate::lang::span::LangError;
+use crate::lang::typed_ir::{machine_repr_name, pool_repr_name};
 use functions::{TypeCtx, emit_lean_fns_topo};
 use project::Project;
 use std::collections::{BTreeMap, BTreeSet};
@@ -267,14 +269,16 @@ pub(crate) fn batch_source(
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> Result<(String, usize), LangError> {
     let with_tests;
-    let (core, batch_tests): (&CoreProgram, Vec<&crate::lang::core_ir::TestDecl>) =
-        if core.executable().is_ok_and(|closed| std::ptr::eq(closed, core)) {
-            (core, tests.to_vec())
-        } else {
-            with_tests = core.with_tests(tests.iter().copied().cloned().collect())?;
-            let closed = with_tests.executable()?;
-            (closed, closed.tests.iter().collect())
-        };
+    let (core, batch_tests): (&CoreProgram, Vec<&crate::lang::core_ir::TestDecl>) = if core
+        .executable()
+        .is_ok_and(|closed| std::ptr::eq(closed, core))
+    {
+        (core, tests.to_vec())
+    } else {
+        with_tests = core.with_tests(tests.iter().copied().cloned().collect())?;
+        let closed = with_tests.executable()?;
+        (closed, closed.tests.iter().collect())
+    };
     let types = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);
     emit_lean_spec_world1(&mut out, core, &types)?;
@@ -638,10 +642,8 @@ fn collect_named_types(ty: &TypeExpr, out: &mut BTreeSet<String>) {
 
 fn lean_tape_group_type(ty: &TypeExpr, core: &CoreProgram) -> String {
     match ty {
-        TypeExpr::Named(n, args)
-            if args.is_empty() && core.machines.iter().any(|m| m.name == *n) =>
-        {
-            format!("{n}__Inst")
+        TypeExpr::Named(n, args) if core.machines.iter().any(|m| m.name == *n) => {
+            machine_repr_name(&InstantiationSpec::machine(n, args.clone()).mangled_name())
         }
         TypeExpr::Map(k, v) => format!(
             "(KayoMap {} {})",
@@ -887,7 +889,11 @@ impl<'a> TopoValueCtx<'a> {
         let dep_consts: Vec<&'a str> = vars
             .iter()
             .filter(|v| v.as_str() != cname)
-            .filter_map(|v| self.const_by_name.get_key_value(v.as_str()).map(|(&k, _)| k))
+            .filter_map(|v| {
+                self.const_by_name
+                    .get_key_value(v.as_str())
+                    .map(|(&k, _)| k)
+            })
             .collect();
         for j in dep_groups {
             self.visit_group(j);
@@ -1324,8 +1330,14 @@ fn lean_type_params(ps: &[CoreGenericParam]) -> String {
     let mut i = 0;
     while i < ps.len() {
         let nat = is_const_nat(&ps[i]);
-        let run = ps[i..].iter().take_while(|p| is_const_nat(p) == nat).count();
-        let names: Vec<String> = ps[i..i + run].iter().map(|p| lean_ident(p.name())).collect();
+        let run = ps[i..]
+            .iter()
+            .take_while(|p| is_const_nat(p) == nat)
+            .count();
+        let names: Vec<String> = ps[i..i + run]
+            .iter()
+            .map(|p| lean_ident(p.name()))
+            .collect();
         let sort = if nat { "Nat" } else { "Type" };
         let _ = write!(out, " ({} : {sort})", names.join(" "));
         i += run;
@@ -1336,7 +1348,11 @@ fn lean_type_params(ps: &[CoreGenericParam]) -> String {
 /// Binders that only close over the parameters of a type: implicit `{T : Type}` with one
 /// instance binder per class in `classes`, and implicit `{N : Nat}` without any instance binder.
 fn lean_implicit_binders(ps: &[CoreGenericParam], classes: &[&str]) -> String {
-    let tps: Vec<&str> = ps.iter().filter(|p| !is_const_nat(p)).map(CoreGenericParam::name).collect();
+    let tps: Vec<&str> = ps
+        .iter()
+        .filter(|p| !is_const_nat(p))
+        .map(CoreGenericParam::name)
+        .collect();
     let mut s = String::new();
     if !tps.is_empty() {
         let _ = write!(s, " {{{} : Type}}", tps.join(" "));
@@ -1357,12 +1373,19 @@ fn lean_implicit_binders(ps: &[CoreGenericParam], classes: &[&str]) -> String {
 /// `(N : Nat)` per const `Nat` parameter, followed by `(__kayo_h_N : min ≤ N)` when its bound is
 /// positive.
 fn lean_fn_type_params(ps: &[CoreGenericParam]) -> String {
-    let tps: Vec<&str> = ps.iter().filter(|p| !is_const_nat(p)).map(CoreGenericParam::name).collect();
+    let tps: Vec<&str> = ps
+        .iter()
+        .filter(|p| !is_const_nat(p))
+        .map(CoreGenericParam::name)
+        .collect();
     let mut s = String::new();
     if !tps.is_empty() {
         let _ = write!(s, " {{{} : Type}}", tps.join(" "));
         for tp in &tps {
-            let _ = write!(s, " [BEq {tp}] [KayoCanon {tp}] [KayoKeyOrd {tp}] [KayoCmp {tp}]");
+            let _ = write!(
+                s,
+                " [BEq {tp}] [KayoCanon {tp}] [KayoKeyOrd {tp}] [KayoCmp {tp}]"
+            );
         }
     }
     for p in ps {
@@ -1428,7 +1451,9 @@ pub(super) fn lean_type_subst(ty: &TypeExpr, atoms: &NatAtoms) -> String {
             other => format!("(List {})", go(other)),
         },
         TypeExpr::Pool(m) => match m.as_ref() {
-            TypeExpr::Named(mn, _) => format!("Pool__{mn}"),
+            TypeExpr::Named(mn, args) => {
+                pool_repr_name(&InstantiationSpec::machine(mn, args.clone()).mangled_name())
+            }
             other => format!("(KayoMap UInt64 {})", go(other)),
         },
         TypeExpr::Set(t) => format!("(KayoSet {})", go(t)),
@@ -1564,7 +1589,10 @@ pub(super) fn match_nat_type(
         {
             let solved = ConstNatExpr::from_parts(
                 constant / coeff,
-                a.terms().iter().map(|(n, c)| (n.clone(), c / coeff)).collect(),
+                a.terms()
+                    .iter()
+                    .map(|(n, c)| (n.clone(), c / coeff))
+                    .collect(),
             );
             solution.insert(name.clone(), solved);
         }
@@ -1697,7 +1725,8 @@ pub(super) fn lean_index_cast(
         );
     }
     if let (TypeExpr::List(f), TypeExpr::List(t)) = (from.0, to.0)
-        && let Some((name, pairs)) = data_index_pairs(core, (f.as_ref(), from.1), (t.as_ref(), to.1))
+        && let Some((name, pairs)) =
+            data_index_pairs(core, (f.as_ref(), from.1), (t.as_ref(), to.1))
     {
         return v2::index_cast(
             &format!("{name}.{}", data::CAST_LIST),
@@ -1726,7 +1755,10 @@ fn differs_in_closed_indices(from: (&TypeExpr, &NatAtoms), to: (&TypeExpr, &NatA
     let both = |f: &TypeExpr, t: &TypeExpr| differs_in_closed_indices((f, from.1), (t, to.1));
     match (from.0, to.0) {
         (TypeExpr::Named(f, fs), TypeExpr::Named(t, ts)) => {
-            f == t && !fs.is_empty() && fs.len() == ts.len() && fs.iter().zip(ts).all(|(f, t)| both(f, t))
+            f == t
+                && !fs.is_empty()
+                && fs.len() == ts.len()
+                && fs.iter().zip(ts).all(|(f, t)| both(f, t))
         }
         (TypeExpr::Option(f), TypeExpr::Option(t))
         | (TypeExpr::List(f), TypeExpr::List(t))
@@ -1779,7 +1811,10 @@ pub(super) fn lean_ident(raw: &str) -> String {
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "test fixtures assert expected success directly")]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test fixtures assert expected success directly"
+)]
 mod correspondence {
     use super::*;
     use crate::lang::{

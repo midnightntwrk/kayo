@@ -20,7 +20,10 @@ use super::{
     },
     stage::StageGrammar,
     resolve::{NatBounds, nat_at_least},
-    typed_ir::{Ty, TypeTable, TypedProgram, expr_id, instance_name},
+    typed_ir::{
+        Ty, TypeTable, TypedProgram, expr_id, instance_name, machine_of_pool_repr, machine_repr,
+        machine_repr_name, mentioned_params, pool_repr_name,
+    },
     usefulness::EnumSigs,
 };
 use CoreTy as T;
@@ -58,10 +61,13 @@ impl CoreTy {
             Ty::Trace(n, ts) => Self::Trace(machine_ref(n, ts)),
             Ty::Step(n, ts) => Self::Step(machine_ref(n, ts)),
             Ty::Tapes(n, ts) => Self::Tapes(machine_ref(n, ts)),
-            Ty::Machine(n, ts) => Self::Struct(format!("{}__Inst", instance_name(n, ts)), vec![]),
+            Ty::Machine(n, ts) => Self::Struct(
+                machine_repr(n, ts),
+                mentioned_params(ts).iter().map(Self::from_ty).collect(),
+            ),
             Ty::Pool(x) => {
                 if let Ty::Machine(n, ts) = x.as_ref() {
-                    Self::Struct(format!("Pool__{}", instance_name(n, ts)), vec![])
+                    Self::Struct(pool_repr_name(&instance_name(n, ts)), vec![])
                 } else {
                     Self::Unit
                 }
@@ -1138,9 +1144,8 @@ impl<'a> Lower<'a> {
         if ns == "Pool" && matches!(op, "entries" | "len") {
             let base = self.expr(xs, s);
             let elem_ty = match base.ty() {
-                T::Struct(pool_name, _) => pool_name
-                    .strip_prefix("Pool__")
-                    .map_or(T::Unit, |m| T::Struct(format!("{m}__Inst"), vec![])),
+                T::Struct(pool_name, _) => machine_of_pool_repr(pool_name)
+                    .map_or(T::Unit, |m| T::Struct(machine_repr_name(m), vec![])),
                 _ => T::Unit,
             };
             let pair_ty = T::Pair(T::Int(IntWidth::U64).into(), elem_ty.clone().into());

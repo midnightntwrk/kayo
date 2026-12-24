@@ -14,6 +14,7 @@ use crate::lang::core_ir::{
 };
 
 use crate::lang::core_ir::{CoreMachine, CoreProgram, CoreTape};
+use crate::lang::typed_ir::machine_repr_name;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -167,10 +168,8 @@ pub(super) fn emit_lean_machine(
     if !types_emitted {
         emit_machine_types(out, m, m.state_enum(&core.machines), &core.tape_groups);
     }
-    let has_inst = core
-        .structs
-        .iter()
-        .any(|s| s.name == format!("{}__Inst", m.name));
+    let repr = machine_repr_name(&m.name);
+    let has_inst = core.structs.iter().any(|s| s.name == repr);
     if has_inst {
         emit_instance_bridge(out, m);
     }
@@ -184,6 +183,7 @@ pub(super) fn emit_lean_machine(
 
 fn emit_instance_bridge(out: &mut String, m: &CoreMachine) {
     let n = &m.name;
+    let inst = machine_repr_name(n);
     let mut cfg_state = "()".to_owned();
     let mut inst_fields = vec![];
     let mut proof = "rfl".to_owned();
@@ -217,14 +217,14 @@ fn emit_instance_bridge(out: &mut String, m: &CoreMachine) {
     let _ = writeln!(
         out,
         r"
-def {n}__Inst.toCfg (i : {n}__Inst) : {n}Cfg := ⟨⟨{}⟩, {cfg_state}⟩
-def {n}Cfg.toInst (c : {n}Cfg) : {n}__Inst := ⟨{}⟩
+def {inst}.toCfg (i : {inst}) : {n}Cfg := ⟨⟨{}⟩, {cfg_state}⟩
+def {n}Cfg.toInst (c : {n}Cfg) : {inst} := ⟨{}⟩
 
 @[simp] theorem {n}Cfg.toCfg_toInst (c : {n}Cfg) : c.toInst.toCfg = c := by
   rcases c with ⟨_, s⟩
   cases s <;> rfl
 
-@[simp] theorem {n}__Inst.toInst_toCfg (i : {n}__Inst) : i.toCfg.toInst = i := {proof}
+@[simp] theorem {inst}.toInst_toCfg (i : {inst}) : i.toCfg.toInst = i := {proof}
 ",
         tapes.join(", "),
         inst_fields.join(", ")
@@ -242,6 +242,7 @@ fn emit_instance_step_bridge(
     m: &CoreMachine,
 ) {
     let n = &m.name;
+    let inst = machine_repr_name(n);
     let field_count = m.tapes.len() + usize::from(!m.states.is_empty());
     let (destruct_inst, close_inst) = if m.states.is_empty() {
         let binders: Vec<String> = (0..m.tapes.len()).map(|k| format!("__f{k}")).collect();
@@ -351,19 +352,19 @@ fn emit_instance_step_bridge(
         let _ = writeln!(
             out,
             r"set_option linter.unusedSimpArgs false in
-theorem {n}__call_{}_sound (hooks : __KayoHooks) (i i' : {n}__Inst){arg_params}{ret_param}
+theorem {n}__call_{}_sound (hooks : __KayoHooks) (i i' : {inst}){arg_params}{ret_param}
     (h : {fn_id} i{arg_names} = {rhs_ok}) :
     {target_stmt} := by
 {suffices_line}{destruct_inst}  all_goals
-    simp only [{fn_id}, {n}_rule_{rn}, {n}__Inst.toCfg, Bind.bind, Pure.pure, Id.run,
+    simp only [{fn_id}, {n}_rule_{rn}, {inst}.toCfg, Bind.bind, Pure.pure, Id.run,
       KayoLift.kLift, kayoRes_bind_ok, kayoRes_bind_refused, kayoRes_bind_assoc,
       kayoRes_bind_ite, outcome_bind_ok, outcome_bind_refused, outcome_bind_timeout,
       outcome_bind_assoc, outcome_bind_ite, kayoRule_bind_ite, kayoLift_kayoRule_ite,
       Option.bind] at h ⊢
     try simp only [kayoRes_bind_eq, outcome_bind_eq, kayoLift_kayoRule_eq,
       kayoLift_outcome_eq, kayoRule_lift_eq, kayoRule_unwrap_eq] at h ⊢
-    repeat' (split at * <;> try simp_all [{n}__Inst.toCfg])
-    all_goals try ({close_inst}simp_all [{n}__Inst.toCfg])
+    repeat' (split at * <;> try simp_all [{inst}.toCfg])
+    all_goals try ({close_inst}simp_all [{inst}.toCfg])
     all_goals try grind
 ",
             r.name
@@ -389,22 +390,22 @@ theorem {n}__call_{}_sound (hooks : __KayoHooks) (i i' : {n}__Inst){arg_params}{
         let _ = writeln!(
             out,
             r"set_option linter.unusedSimpArgs false in
-theorem {n}__step_once_sound (hooks : __KayoHooks) (i i' : {n}__Inst)
+theorem {n}__step_once_sound (hooks : __KayoHooks) (i i' : {inst})
     (h : {step_fn_id} i = {rhs_ok}) :
     ∃ ev, {n}Step hooks i.toCfg .auto (.ok i'.toCfg ev) := by
   suffices ∃ ev, {n}_step_fn hooks i.toCfg = .ok (i'.toCfg, ev) by
     rcases this with ⟨ev, hit⟩
     exact ⟨ev, {n}_step_sound hit⟩
 {destruct_inst}  all_goals
-    simp only [{step_fn_id}, {n}_step_fn, {n}_step_from{rule_unfolds}, {n}__Inst.toCfg, kayoDispatch,
+    simp only [{step_fn_id}, {n}_step_fn, {n}_step_from{rule_unfolds}, {inst}.toCfg, kayoDispatch,
       Bind.bind, Pure.pure, Id.run, KayoLift.kLift, kayoRes_bind_ok, kayoRes_bind_refused,
       kayoRes_bind_assoc, kayoRes_bind_ite, outcome_bind_ok, outcome_bind_refused,
       outcome_bind_timeout, outcome_bind_assoc, outcome_bind_ite, kayoRule_bind_ite,
       kayoLift_kayoRule_ite, Option.bind] at h ⊢
     try simp only [kayoRes_bind_eq, outcome_bind_eq, kayoLift_kayoRule_eq,
       kayoLift_outcome_eq, kayoRule_lift_eq, kayoRule_unwrap_eq] at h ⊢
-    repeat' (split at * <;> try simp_all [{n}__Inst.toCfg, kayoDispatch])
-    all_goals try ({close_inst}simp_all [{n}__Inst.toCfg, kayoDispatch])
+    repeat' (split at * <;> try simp_all [{inst}.toCfg, kayoDispatch])
+    all_goals try ({close_inst}simp_all [{inst}.toCfg, kayoDispatch])
     all_goals try grind
 "
         );

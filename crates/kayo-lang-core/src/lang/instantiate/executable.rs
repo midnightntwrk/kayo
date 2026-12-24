@@ -1,12 +1,12 @@
 //! Closes a whole program, so that no backend that executes it meets a const parameter.
 
 use super::{
-    CalleeTarget, CoreGenericArg, CoreGenericParam, CoreLaw, CoreMachine, CoreProgram,
+    CalleeTarget, ClosedParts, CoreGenericArg, CoreGenericParam, CoreLaw, CoreMachine, CoreProgram,
     CoreProgramData, CoreTy, DeclNamespace, Erasure, Expr, FnDecl, Instances, InstantiationSpec,
-    LangError, LawBody, MAX_INSTANCES, Naming, Rewriter, Span, SpecializedFns, Templates, TypeExpr,
-    VariantKind, collision, declared_types_mut, declares, erase_indices, filler, inherit_ownership,
-    instance_name, instantiate_fn, instantiate_machine, is_closed, malformed, over_limit, redirect,
-    rewrite_exprs, specialize_all_laws, unknown, visit_exprs, visit_named,
+    LangError, LawBody, MAX_INSTANCES, Naming, OpenParts, Rewriter, Span, SpecializedFns,
+    Templates, TypeExpr, VariantKind, collision, declared_types_mut, declares, erase_indices,
+    filler, inherit_ownership, instance_name, instantiate_fn, instantiate_machine, is_closed,
+    malformed, over_limit, rewrite_exprs, specialize_all_laws, unknown, visit_exprs, visit_named,
 };
 use crate::lang::core_ir::RecursionClass;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,10 +46,12 @@ impl Templates {
             .collect();
         let naming = Some(Naming::of(data));
         let filler = filler(data);
+        let open = OpenParts::of(data);
         if machines.is_empty() && fns.is_empty() {
             return Self {
                 machines,
                 fns,
+                open,
                 naming,
                 filler,
             };
@@ -57,7 +59,7 @@ impl Templates {
         loop {
             let known = fns.len();
             for f in data.fns.iter().filter(|f| !f.generic_params.is_empty()) {
-                if !fns.contains_key(&f.name) && applies_open(f, &machines, &fns) {
+                if !fns.contains_key(&f.name) && applies_open(f, &machines, &open, &fns) {
                     fns.insert(f.name.clone(), f.generic_params.clone());
                 }
             }
@@ -65,6 +67,7 @@ impl Templates {
                 return Self {
                     machines,
                     fns,
+                    open,
                     naming,
                     filler,
                 };
@@ -81,26 +84,49 @@ impl Templates {
     }
 }
 
-/// `true` when `f` applies a specialized function or a generic machine to its own parameters.
-fn applies_open(f: &FnDecl, machines: &BTreeSet<String>, fns: &SpecializedFns) -> bool {
+/// Every function that applies the representation of a machine to its own parameters, and every
+/// function that calls one with them.
+pub(super) fn fns_over_open_parts(data: &CoreProgramData, open: &OpenParts) -> SpecializedFns {
+    let mut fns = SpecializedFns::new();
+    loop {
+        let known = fns.len();
+        for f in data.fns.iter().filter(|f| !f.generic_params.is_empty()) {
+            if !fns.contains_key(&f.name) && applies_open(f, &BTreeSet::new(), open, &fns) {
+                fns.insert(f.name.clone(), f.generic_params.clone());
+            }
+        }
+        if fns.len() == known {
+            return fns;
+        }
+    }
+}
+
+/// `true` when `f` applies a specialized function, a generic machine or the representation of one
+/// to its own parameters.
+fn applies_open(
+    f: &FnDecl,
+    machines: &BTreeSet<String>,
+    parts: &OpenParts,
+    fns: &SpecializedFns,
+) -> bool {
+    let generic = |n: &str| machines.contains(n) || parts.contains(n);
     let params = CoreGenericParam::names(&f.generic_params);
     let mut open = false;
     for t in f.params.iter().map(|p| &p.ty).chain([&f.ret_ty]) {
         visit_named(t, &mut |n, args| {
-            open |= machines.contains(n) && !args.iter().all(|a| is_closed(a, &params));
+            open |= generic(n) && !args.iter().all(|a| is_closed(a, &params));
         });
     }
     for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
         visit_exprs(e, &mut |e| {
             open |= any_type(e.ty(), &mut |t| {
-                machine_name(t).is_some_and(|m| machines.contains(m)) && is_open(t)
+                machine_name(t).is_some_and(&generic) && is_open(t)
             });
             open |= match e {
                 Expr::Let { ty: Some(t), .. } => {
                     let mut applied = false;
                     visit_named(t, &mut |n, args| {
-                        applied |=
-                            machines.contains(n) && !args.iter().all(|a| is_closed(a, &params));
+                        applied |= generic(n) && !args.iter().all(|a| is_closed(a, &params));
                     });
                     applied
                 }
@@ -126,13 +152,13 @@ fn applies_open(f: &FnDecl, machines: &BTreeSet<String>, fns: &SpecializedFns) -
     open
 }
 
-/// The machine that a type of its runs, steps, tapes or states names.
+/// The declaration that a type of data, or of the runs, steps, tapes or states of a machine, names.
 fn machine_name(t: &CoreTy) -> Option<&str> {
     match t {
         CoreTy::MachineState(m) | CoreTy::Trace(m) | CoreTy::Step(m) | CoreTy::Tapes(m) => {
             Some(&m.name)
         }
-        CoreTy::Enum(n, _) => Some(n),
+        CoreTy::Enum(n, _) | CoreTy::Struct(n, _) => Some(n),
         _ => None,
     }
 }
@@ -190,6 +216,7 @@ struct Reached {
     machines: BTreeMap<String, CoreMachine>,
     /// Instances of each function, by name.
     fns: BTreeMap<String, BTreeMap<String, FnDecl>>,
+    parts: ClosedParts,
 }
 
 impl Reached {
@@ -201,6 +228,10 @@ impl Reached {
     ) -> Result<Self, LangError> {
         let mut out = Self::default();
         while let Some(spec) = queue.pop() {
+            if spec.ns == DeclNamespace::Type {
+                out.parts.declare(&spec, data, templates, &mut queue)?;
+                continue;
+            }
             let mangled = instance_name(templates.naming.as_ref(), &spec);
             if let Some(first) = out.specs.get(&mangled) {
                 if *first != spec {
@@ -251,17 +282,12 @@ fn monomorphize(data: &CoreProgramData) -> Result<Option<Closed>, LangError> {
     let mut queue = InstantiationSpec::held(data, &generic);
     for (t, params) in declared_types_mut(&mut draft) {
         let params = CoreGenericParam::names(params);
-        redirect(
-            t,
-            &params,
-            &templates.machines,
-            templates.naming.as_ref(),
-            &mut queue,
-        );
+        templates.redirect(t, &params, &mut queue);
     }
     let mut roots = Rewriter {
         generic: templates.machines.clone(),
         fns: templates.fns.clone(),
+        open: Some(&templates.open),
         naming: templates.naming.as_ref(),
         data: Some(data),
         ..Rewriter::default()
@@ -272,6 +298,7 @@ fn monomorphize(data: &CoreProgramData) -> Result<Option<Closed>, LangError> {
         specs,
         machines,
         fns,
+        parts,
     } = Reached::from(data, &templates, queue)?;
 
     let mut recursion = data.fn_recursion.clone();
@@ -285,6 +312,9 @@ fn monomorphize(data: &CoreProgramData) -> Result<Option<Closed>, LangError> {
             recursion.insert(mangled.clone(), class.clone());
         }
     }
+    draft.structs.retain(|s| !templates.open.contains(&s.name));
+    draft.enums.retain(|e| !templates.open.contains(&e.name));
+    parts.add_to(&mut draft, &templates);
     draft.machines.extend(machines.into_values());
     draft.fns = in_declaration_order(data, &templates, std::mem::take(&mut draft.fns), fns);
     drop_unreached_laws(&mut draft, &templates, &instances);
@@ -435,12 +465,7 @@ fn refuse_open(
     draft.for_each_expr(|e| {
         visit_exprs(e, &mut |e| {
             any_type(e.ty(), &mut |t| {
-                let name = if let CoreTy::Struct(n, _) = t {
-                    Some(n.as_str())
-                } else {
-                    machine_name(t)
-                };
-                if let Some(n) = name.filter(|n| open.contains(*n)) {
+                if let Some(n) = machine_name(t).filter(|n| open.contains(*n)) {
                     found.get_or_insert_with(|| format!("`{n}` with the arguments of {t:?}"));
                 }
                 false

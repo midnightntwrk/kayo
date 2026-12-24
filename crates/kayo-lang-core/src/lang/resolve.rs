@@ -226,6 +226,8 @@ pub(crate) struct Declarations<'a> {
     pub(crate) token_groups: BTreeMap<&'a str, &'a [super::ast::TokenGroupEntry]>,
     /// Generic calls with an argument that neither the call nor its context determines.
     pub(crate) ambiguous_calls: BTreeSet<super::typed_ir::NodeId>,
+    /// Source types of the synthesized declarations; empty before composition.
+    pub(crate) reprs: super::typed_ir::MachineReprs,
 }
 
 pub(crate) fn unknown_type() -> TypeExpr {

@@ -1,0 +1,38 @@
+linear struct Permit {
+    id: U8,
+}
+
+machine Vault {
+    tapes {
+        door: Door,
+        k: U8,
+    }
+
+    states {
+        Shut,
+        Ajar,
+    }
+
+    rule take(p: Permit): Shut -> Ajar {
+        door: d => d.hold(p),
+        k: x => x + 1,
+    }
+
+    rule lose: Ajar -> Shut {
+        door: _ => Door::init({}),
+        k: x => x,
+    }
+}
+
+machine Door {
+    states {
+        Free,
+        Held(Permit),
+    }
+
+    rule hold(p: Permit): Free -> Held(p) {}
+}
+
+test t {
+    1
+}

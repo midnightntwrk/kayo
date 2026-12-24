@@ -11,7 +11,10 @@ use super::ast::{
 };
 use super::core_ir::IntWidth as W;
 use super::resolve::{self, ConstNatOutOfRange, Declarations, NatBounds};
-use super::typed_ir::{NatSolution, NatTerm, NodeId, Ty, TypeTable, TypedProgram, expr_id, pat_id};
+use super::typed_ir::{
+    MachineReprs, NatSolution, NatTerm, NodeId, Ty, TypeTable, TypedProgram, expr_id,
+    instance_name, machine_repr, param_arg, pat_id, pool_repr_name,
+};
 use super::{LangError, Span};
 use super::ast::ConstNatExpr;
 use std::collections::{BTreeMap, BTreeSet};
@@ -551,7 +554,7 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
 pub(super) fn check_recovering(
     program: &Program,
 ) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
-    check_with_grammars(program, &[])
+    check_with_grammars(program, &[], MachineReprs::default())
 }
 
 /// Type the sealed productions of `grammars` against the declarations of an already checked
@@ -576,8 +579,10 @@ pub(super) fn check_sealed_grammars<'g>(
 pub(super) fn check_with_grammars<'a>(
     program: &'a Program,
     grammars: &'a [super::stage::StageGrammar],
+    reprs: MachineReprs,
 ) -> Checked<(TypedProgram<'a>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
+    decls.reprs = reprs;
     let names = resolve::resolve(program, &decls)?;
     let structs: Vec<_> = program
         .items
@@ -1370,6 +1375,9 @@ impl<'a> TypeChecker<'a, '_> {
                     v.clone()
                 } else if n == "Cst" && ts.len() == 1 {
                     Ty::Cst(Box::new(sub(&ts[0])))
+                } else if let Some(r) = self.d.reprs.types.get(n) {
+                    let own = r.params.iter().cloned().zip(ts.iter().map(sub)).collect();
+                    self.subst(&r.source, &own)
                 } else if self.d.records.contains_key(n.as_str()) || n == "Span" {
                     Ty::Struct(n.clone(), args())
                 } else if self.d.params.contains_key(n.as_str()) {
@@ -1450,7 +1458,12 @@ impl<'a> TypeChecker<'a, '_> {
         }
         Ok(())
     }
+    /// The `struct` or `enum` type that `n` declares, with a variable for each parameter. The
+    /// representation of a machine is only built and matched at the parameters it is declared with.
     fn owner(&mut self, n: &str, sp: Span) -> (Ty, Scope) {
+        if let Some(r) = self.d.reprs.types.get(n) {
+            return (self.ty(&r.source), Scope::new());
+        }
         let ps = self.d.params.get(n).or_else(|| self.d.machine_generics.get(n));
         let ps = ps.copied().unwrap_or_default();
         let vs = self.variables(ps, sp);
@@ -1598,7 +1611,7 @@ impl<'a> TypeChecker<'a, '_> {
                 if let T::Named(m, args) = a.as_ref()
                     && args.is_empty()
                     && (self.d.methods.contains_key(&(m.as_str(), "run"))
-                        || self.d.records.contains_key(format!("Pool__{m}").as_str()))
+                        || self.d.records.contains_key(pool_repr_name(m).as_str()))
                 {
                     self.unapplied_generic(m, sp)
                 } else {
@@ -2860,10 +2873,14 @@ impl<'a> TypeChecker<'a, '_> {
                     }
                     return Ok(());
                 }
-                let n = name.as_deref().or(if let Ty::Struct(n, _) = &t {
-                    Some(n.as_str())
-                } else {
-                    None
+                let repr;
+                let n = name.as_deref().or(match &t {
+                    Ty::Struct(n, _) => Some(n.as_str()),
+                    Ty::Machine(m, args) => {
+                        repr = machine_repr(m, args);
+                        Some(repr.as_str())
+                    }
+                    _ => None,
                 });
                 let invalid = || {
                     LangError::refusal("unknown-struct-pattern", *span, "invalid record pattern")
@@ -2978,6 +2995,15 @@ impl<'a> TypeChecker<'a, '_> {
                 Some(t) => self.machine_ty(t, &m, &args),
                 None => self.u.fresh(),
             }),
+            // The members of a representation that are not tapes.
+            Ty::Machine(m, args) if !self.d.tapes.contains_key(&(m.as_str(), n)) => {
+                self.repr_field(&machine_repr(&m, &args), n).ok_or_else(unknown)?
+            }
+            Ty::Pool(x) => {
+                let Ty::Machine(m, args) = *x else { return Err(unknown()) };
+                let repr = pool_repr_name(&instance_name(&m, &args));
+                self.repr_field(&repr, n).ok_or_else(unknown)?
+            }
             Ty::Tapes(m, args) | Ty::Machine(m, args) => {
                 let t = self
                     .d
@@ -3000,6 +3026,12 @@ impl<'a> TypeChecker<'a, '_> {
             }
             _ => return Err(unknown()),
         })
+    }
+    /// Type of the field `n` of the representation `repr`.
+    fn repr_field(&self, repr: &str, n: &str) -> Option<Ty> {
+        self.d.reprs.types.get(repr)?;
+        let ds = self.d.records.get(repr)?;
+        ds.iter().find(|d| d.name == n).map(|d| self.ty(&d.ty))
     }
     fn effect(&self, n: &str, op: &str) -> Option<Ty> {
         let f = self.d.effects.get(n)?.fns.iter().find(|f| f.name == op)?;
@@ -3582,7 +3614,14 @@ impl<'a> TypeChecker<'a, '_> {
                     return Err(relation_in_exec(r, callee, sp));
                 }
                 let sig = if let Some(f) = self.d.functions.get(callee.as_str()).copied() {
-                    Some(self.generic_call(f, expr_id(e), explicit_type_args, sp)?)
+                    let own;
+                    let explicit = if self.d.reprs.open_fns.contains(callee) {
+                        own = f.generic_params.iter().map(param_arg).collect();
+                        &own
+                    } else {
+                        explicit_type_args
+                    };
+                    Some(self.generic_call(f, expr_id(e), explicit, sp)?)
                 } else {
                     generic_arity(callee, 0, explicit_type_args.len(), sp)?;
                     self.call(callee)
@@ -3638,6 +3677,7 @@ impl<'a> TypeChecker<'a, '_> {
                 let t = self.expr(base, scope, None)?;
                 let b = self.u.default_trace(t);
                 if self.context == BodyContext::Rule
+                    && self.d.reprs.types.is_empty()
                     && let Ty::Machine(m, _) = &b
                 {
                     return Err(LangError::refusal(
@@ -3927,6 +3967,10 @@ impl<'a> TypeChecker<'a, '_> {
                     None
                 };
                 let builtin = match &base {
+                    // Composition replaces every call of a rule on a machine value.
+                    Ty::Machine(..) if !self.d.reprs.types.is_empty() => {
+                        return Err(mismatch(sp, format!("unknown method {method} on {base:?}")));
+                    }
                     Ty::Machine(..) => method == "run",
                     Ty::Trace(..) => method == "resume",
                     _ => false,

@@ -28,10 +28,15 @@ import helpers::{
     KVal,
     KWidth,
     bit_binder_width,
+    declared_tapes,
     empty_decl_order,
     field_pat_list_unpack,
+    held_instance,
     hex_integer,
     id_list_vec,
+    instance_key,
+    instance_struct,
+    last_val,
     list_pat_elem_list_vec,
     ordered_entries,
     parse_float_lit_bits,
@@ -443,6 +448,8 @@ pub partial fn coerce_val_type(ty: KType, v: KVal) -> KVal {
             [et] => KVal::List(List::map(xs, |x| coerce_val_type(et, x))),
             _ => KVal::List(xs),
         },
+        (KType::Named(m), KVal::List(steps)) => name_instance(m, [], steps),
+        (KType::Generic(m, ts), KVal::List(steps)) => name_instance(m, type_list_vec(ts), steps),
         (KType::Tuple(t1, trest), KVal::Tuple(a, b)) => match type_list_vec(trest) {
             [t2] => KVal::Tuple(coerce_val_type(t1, a), coerce_val_type(t2, b)),
             [t2, more @ ..] => KVal::Tuple(coerce_val_type(t1, a), coerce_val_type(KType::Tuple(t2, vec_to_type_list(more)), b)),
@@ -457,6 +464,144 @@ partial fn coerce_val_list(ts: List<KType>, vs: List<KVal>) -> List<KVal> {
     match (ts, vs) {
         ([t, tr @ ..], [v, vr @ ..]) => List::concat([coerce_val_type(t, v)], coerce_val_list(tr, vr)),
         _ => vs,
+    }
+}
+
+// --- Names of machine instances (`Fifo<4>` is `Fifo__4`) ---
+
+// `steps` as a value of the machine type `m<args>`.
+fn name_instance(m: Str, args: List<KType>, steps: List<KVal>) -> KVal {
+    match (last_val(steps), held_instance(KVal::List(steps))) {
+        (Option::Some(KVal::Step(sm, tps, st, ev)), Option::None) => if sm == m {
+            match instance_name(m, args, step_const_values(tps)) {
+                Option::Some(inst) => {
+                    let named = KVal::Step(sm, Map::insert(tps, instance_key(), KVal::Str(inst)), st, ev);
+                    KVal::List(List::concat(List::take(steps, List::len(steps) - 1), [named]))
+                },
+                Option::None => KVal::List(steps),
+            }
+        } else {
+            KVal::List(steps)
+        },
+        _ => KVal::List(steps),
+    }
+}
+
+fn step_const_values(tps: Map<Str, KVal>) -> List<Int> {
+    List::filter_map(Map::entries(tps), |e| if Str::starts_with(e.0, "#const:") {
+        val_to_int(e.1)
+    } else {
+        Option::None
+    })
+}
+
+// The name of the instance `m<args>`, whose const `Nat` arguments have the values `nats` in some
+// order.
+// The arguments may mention parameters of the enclosing declaration: `Option::None` when `nats`
+// does not determine their values.
+fn instance_name(m: Str, args: List<KType>, nats: List<Int>) -> Option<Str> {
+    if List::len(args) == 0 {
+        Option::Some(m)
+    } else {
+        let free = List::fold(args, nats, |acc, a| match a {
+            KType::NatLit(n) => remove_one(acc, n),
+            _ => acc,
+        });
+        let forms = List::len(List::filter(args, |a| is_nat_form(a)));
+        let names = List::len(List::filter(args, |a| match a {
+            KType::Named(_) => true,
+            _ => false,
+        }));
+        let named_nats = List::len(free) - forms;
+        let known = match free {
+            [] => true,
+            [n, rest @ ..] => List::len(List::filter(rest, |k| k != n)) == 0,
+        };
+        if known && (named_nats == 0 || named_nats == names) {
+            let parts = List::map(args, |a| match a {
+                KType::Named(x) => if named_nats == 0 {
+                    mangle_name(x)
+                } else {
+                    mangle_nats(free)
+                },
+                _ => if is_nat_form(a) {
+                    mangle_nats(free)
+                } else {
+                    mangle_type(a)
+                },
+            });
+            Option::Some(List::fold(parts, mangle_name(m), |acc, p| acc ++ "__" ++ p))
+        } else {
+            Option::None
+        }
+    }
+}
+
+fn is_nat_form(t: KType) -> Bool {
+    match t {
+        KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => true,
+        _ => false,
+    }
+}
+
+partial fn remove_one(xs: List<Int>, n: Int) -> List<Int> {
+    match xs {
+        [] => [],
+        [x, rest @ ..] => if x == n {
+            rest
+        } else {
+            List::concat([x], remove_one(rest, n))
+        },
+    }
+}
+
+fn mangle_nats(nats: List<Int>) -> Str {
+    match nats {
+        [n, ..] => Int::to_str(n),
+        [] => "",
+    }
+}
+
+fn mangle_name(x: Str) -> Str {
+    mangle_name_from(x, 0, 0)
+}
+
+// Every `_` of a declared name is `_u`.
+partial fn mangle_name_from(x: Str, start: U64, pos: U64) -> Str {
+    match Str::byte_at(x, pos) {
+        Option::None => Str::slice(x, start, pos),
+        Option::Some(95) => Str::slice(x, start, pos) ++ "_u" ++ mangle_name_from(x, pos + 1, pos + 1),
+        Option::Some(_) => mangle_name_from(x, start, pos + 1),
+    }
+}
+
+partial fn mangle_type(t: KType) -> Str {
+    match t {
+        KType::Unit => "Unit",
+        KType::Bool => "Bool",
+        KType::U8 => "U8",
+        KType::U16 => "U16",
+        KType::U32 => "U32",
+        KType::U64 => "U64",
+        KType::I64 => "I64",
+        KType::U256 => "U256",
+        KType::F32 => "F32",
+        KType::F64 => "F64",
+        KType::Int => "Int",
+        KType::Str => "Str",
+        KType::Bytes => "Bytes",
+        KType::NatLit(n) => Int::to_str(n),
+        KType::Named(x) => mangle_name(x),
+        KType::Generic(x, ts) => mangle_applied(mangle_name(x), type_list_vec(ts)),
+        KType::Tuple(t1, ts) => mangle_applied("Tuple", List::concat([t1], type_list_vec(ts))),
+        _ => "Any",
+    }
+}
+
+partial fn mangle_applied(head: Str, args: List<KType>) -> Str {
+    match args {
+        [] => head,
+        [a, rest @ ..] => List::fold(rest, head ++ "_o" ++ mangle_type(a), |acc, t| acc ++ "_c" ++ mangle_type(t)) ++ "_e",
     }
 }
 
@@ -516,13 +661,17 @@ pub partial fn vals_eq(a: KVal, b: KVal) -> Bool {
         (KVal::ErrVal(x), KVal::ErrVal(y)) => vals_eq(x, y),
         (KVal::Tuple(a1, a2), KVal::Tuple(b1, b2)) => vals_eq(a1, b1) && vals_eq(a2, b2),
         (KVal::NTuple(xs), KVal::NTuple(ys)) => val_lists_eq(xs, ys),
-        (KVal::List(xs), KVal::List(ys)) => val_lists_eq(xs, ys),
+        (KVal::List(xs), KVal::List(ys)) => match (held_instance(a), held_instance(b), last_val(xs), last_val(ys)) {
+            (Option::None, Option::None, _, _) => val_lists_eq(xs, ys),
+            (_, _, Option::Some(KVal::Step(m1, t1, s1, _)), Option::Some(KVal::Step(m2, t2, s2, _))) => same_config(m1, t1, s1, m2, t2, s2),
+            _ => false,
+        },
         (KVal::Ctor(e1, v1, a1), KVal::Ctor(e2, v2, a2)) => e1 == e2 && v1 == v2 && val_lists_eq(a1, a2),
         (KVal::CtorStruct(e1, v1, f1), KVal::CtorStruct(e2, v2, f2)) => e1 == e2 && v1 == v2 && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2),
         (KVal::Struct(s1, f1), KVal::Struct(s2, f2)) => s1 == s2 && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2),
         (KVal::Map(m1), KVal::Map(m2)) => val_lists_eq(List::map(ordered_entries(empty_decl_order(), m1), |p| KVal::Tuple(p.0, p.1)), List::map(ordered_entries(empty_decl_order(), m2), |p| KVal::Tuple(p.0, p.1))),
         (KVal::Set(s1), KVal::Set(s2)) => val_lists_eq(List::map(ordered_entries(empty_decl_order(), s1), |p| p.0), List::map(ordered_entries(empty_decl_order(), s2), |p| p.0)),
-        (KVal::Step(m1, t1, s1, e1), KVal::Step(m2, t2, s2, e2)) => m1 == m2 && vals_eq(s1, s2) && same_field_count(t1, t2) && val_field_maps_eq(Map::entries(t1), t2) && vals_eq(e1, e2),
+        (KVal::Step(m1, t1, s1, e1), KVal::Step(m2, t2, s2, e2)) => same_config(m1, t1, s1, m2, t2, s2) && vals_eq(e1, e2),
         (KVal::Closure(_, _, _), KVal::Closure(_, _, _)) => true,
         (KVal::NTuple(xs), y) => vals_eq(ntuple_pair(xs), y),
         (x, KVal::NTuple(ys)) => vals_eq(x, ntuple_pair(ys)),
@@ -530,6 +679,12 @@ pub partial fn vals_eq(a: KVal, b: KVal) -> Bool {
         (x, KVal::Pool(m, n, items)) => vals_eq(x, pool_struct(m, n, items)),
         _ => false,
     }
+}
+
+partial fn same_config(m1: Str, t1: Map<Str, KVal>, s1: KVal, m2: Str, t2: Map<Str, KVal>, s2: KVal) -> Bool {
+    let f1 = declared_tapes(t1);
+    let f2 = declared_tapes(t2);
+    m1 == m2 && vals_eq(s1, s2) && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2)
 }
 
 fn same_field_count(f1: Map<Str, KVal>, f2: Map<Str, KVal>) -> Bool {
@@ -544,19 +699,8 @@ fn ntuple_pair(xs: List<KVal>) -> KVal {
     }
 }
 
-fn pool_item(v: KVal) -> KVal {
-    match v {
-        KVal::List(steps) => match List::reverse(steps) {
-            [KVal::Step(mname, tps, KVal::Unit, _), ..] => KVal::Struct(mname ++ "__Inst", tps),
-            [KVal::Step(mname, tps, KVal::Ctor(en, vn, _), _), ..] => KVal::Struct(mname ++ "__Inst", Map::insert(tps, "__state", KVal::Ctor(en ++ "__State", vn, []))),
-            _ => v,
-        },
-        _ => v,
-    }
-}
-
 fn pool_struct(m: Str, n: Int, items: Map<Int, KVal>) -> KVal {
-    let entries = List::fold(Map::entries(items), Map::empty(), |acc, p| Map::insert(acc, KVal::Int(KWidth::Int, p.0), pool_item(p.1)));
+    let entries = List::fold(Map::entries(items), Map::empty(), |acc, p| Map::insert(acc, KVal::Int(KWidth::Int, p.0), instance_struct(p.1)));
     KVal::Struct("Pool__" ++ m, Map::insert(Map::insert(Map::empty(), "items", KVal::Map(entries)), "next_id", KVal::Int(KWidth::Int, n)))
 }
 
@@ -579,6 +723,21 @@ partial fn val_field_maps_eq(es: List<(Str, KVal)>, other: Map<Str, KVal>) -> Bo
 }
 
 // --- Pattern Matching (non-linear, or, `@`, tuple, multi-head list, struct, ctor, `bits!`) ---
+
+// A pattern of the states of the machine `m` matches the state of a value of `m`.
+fn matched_state(m: Str, val: KVal) -> KVal {
+    match val {
+        KVal::List(steps) => match last_val(steps) {
+            Option::Some(KVal::Step(sm, _, st, _)) => if sm == m {
+                st
+            } else {
+                val
+            },
+            _ => val,
+        },
+        _ => val,
+    }
+}
 
 pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match pat {
@@ -663,7 +822,7 @@ pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Ma
             KVal::List(vs) => match_list_pat_elems(list_pat_elem_list_vec(es), vs, env),
             _ => Option::None,
         },
-        KPat::CtorUnit(en, vn) => match (en, vn, val) {
+        KPat::CtorUnit(en, vn) => match (en, vn, matched_state(en, val)) {
             ("Option", "None", KVal::NoneVal) => Option::Some(env),
             (e1, v1, KVal::Ctor(e2, v2, args)) => if e1 == e2 && v1 == v2 && List::len(args) == 0 {
                 Option::Some(env)
@@ -674,7 +833,7 @@ pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Ma
         },
         KPat::CtorTuple(en, vn, ps_l) => {
             let ps = pat_list_vec(ps_l);
-            match (en, vn, ps, val) {
+            match (en, vn, ps, matched_state(en, val)) {
                 ("Option", "Some", [p0], KVal::SomeVal(inner)) => match_pat(p0, inner, env),
                 ("Result", "Ok", [p0], KVal::OkVal(inner)) => match_pat(p0, inner, env),
                 ("Result", "Err", [p0], KVal::ErrVal(inner)) => match_pat(p0, inner, env),
@@ -686,7 +845,7 @@ pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Ma
                 _ => Option::None,
             }
         },
-        KPat::CtorStruct(en, vn, fps) => match val {
+        KPat::CtorStruct(en, vn, fps) => match matched_state(en, val) {
             KVal::CtorStruct(e2, v2, fs) => if en == e2 && vn == v2 {
                 let (fp_vec, _) = field_pat_list_unpack(fps);
                 match_field_pats(fp_vec, fs, env)

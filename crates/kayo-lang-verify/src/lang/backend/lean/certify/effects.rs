@@ -4,6 +4,7 @@ use super::{CoreMachine, CoreProgram, Expr, TypeExpr, WhereClause, lean_ident, l
 use crate::lang::{
     compose::specialization_name,
     core_ir::{Pat, RuleDecl, VarId},
+    typed_ir::{machine_of_repr, machine_repr_name},
 };
 
 pub(super) fn certificate(core: &CoreProgram, m: &CoreMachine) -> Option<String> {
@@ -20,7 +21,7 @@ pub(super) fn certificate(core: &CoreProgram, m: &CoreMachine) -> Option<String>
         let TypeExpr::Named(t, _) = ty else {
             return None;
         };
-        let n = t.strip_suffix("__Inst")?;
+        let n = machine_of_repr(t)?;
         core.machines
             .iter()
             .find(|c| c.name == n && c.states.is_empty())
@@ -28,6 +29,7 @@ pub(super) fn certificate(core: &CoreProgram, m: &CoreMachine) -> Option<String>
     let caller = instance(&client_tape.ty)?;
     let provider = instance(&handler_tape.ty)?;
     let (name, client, server) = (&m.name, &caller.name, &provider.name);
+    let server_inst = machine_repr_name(server);
     let cycle = lean_ident(&rule.name);
     let client_field = lean_ident(&client_tape.name);
     let handler_field = lean_ident(&handler_tape.name);
@@ -66,8 +68,8 @@ pub(super) fn certificate(core: &CoreProgram, m: &CoreMachine) -> Option<String>
     let swap = swap(name, client, server, effect, &op);
     Some(format!(
         r"{components}
-def splitCfg (s : {name}Cfg) : ClientState × {server}__Inst := ((s.tapes.{client_field}, s.tapes.{fuel_field}), s.tapes.{handler_field})
-def pack (s : ClientState × {server}__Inst) : {name}Cfg := ⟨⟨s.1.1, s.2, s.1.2⟩, ()⟩
+def splitCfg (s : {name}Cfg) : ClientState × {server_inst} := ((s.tapes.{client_field}, s.tapes.{fuel_field}), s.tapes.{handler_field})
+def pack (s : ClientState × {server_inst}) : {name}Cfg := ⟨⟨s.1.1, s.2, s.1.2⟩, ()⟩
 
 theorem cycle_iff (h : __KayoHooks) (s u : {name}Cfg) :
     {name}StepRel h s u ↔ HandledStep child handler (splitCfg s) (splitCfg u) := by
@@ -98,6 +100,7 @@ theorem cycle_iff (h : __KayoHooks) (s u : {name}Cfg) :
 }
 
 fn swap(name: &str, client: &str, server: &str, effect: &str, op: &str) -> String {
+    let server_inst = machine_repr_name(server);
     format!(
         r#"def hostHandler (w : {effect}Hooks) : EffectHandler interface Nat :=
   .host (fun _ => w.{op}) (fun n q => (w.{op} q, n + 1)) (fun _ _ => ⟨rfl, rfl⟩)
@@ -106,7 +109,7 @@ def external (w : {effect}Hooks) : HandledMachine child (hostHandler w) :=
   ⟨clientSim, component "Wasm{effect}" (hostHandler w).step
     (fun q r n v => (w.{op} q, n + 1) = (r, v)) (fun _ _ _ _ => Iff.rfl)⟩
 
-def paired (w : {effect}Hooks) (b : {server}__Inst) (_ : Nat) := read b = w.{op}
+def paired (w : {effect}Hooks) (b : {server_inst}) (_ : Nat) := read b = w.{op}
 
 theorem equivalent (w : {effect}Hooks) : HandlerEquiv handler (hostHandler w) (paired w) where
   same := fun _ _ h => h
@@ -121,7 +124,7 @@ theorem equivalent (w : {effect}Hooks) : HandlerEquiv handler (hostHandler w) (p
     cases hit
     exact ⟨b, Prod.ext rfl (congrFun eq q), eq⟩
 
-theorem effect_swap_equiv (w : {effect}Hooks) (c : ClientState) (b : {server}__Inst) (n : Nat)
+theorem effect_swap_equiv (w : {effect}Hooks) (c : ClientState) (b : {server_inst}) (n : Nat)
     (same : ∀ q, read b q = w.{op} q) : SwapEquiv internal (external w) (paired w) c b n :=
   KayoBridge.effect_swap_equiv internal (external w) (equivalent w)
     (internal.injective (component_injective "{client}") (component_injective "{server}"))
@@ -163,6 +166,7 @@ impl Operation<'_> {
             op,
             idx,
         } = self;
+        let (client_inst, server_inst) = (machine_repr_name(client), machine_repr_name(server));
         format!(
             r#"import Bridge.{name}
 import KayoBridge.EffectSim
@@ -176,13 +180,13 @@ def interface : EffectSpec where
   View := {req} → {resp}
   EffectLaw := fun read q r next => read q = r ∧ next = read
 
-abbrev ClientState := {client}__Inst × UInt64
-def resume (c : {client}__Inst) (response : {resp}) : {client}__Inst :=
+abbrev ClientState := {client_inst} × UInt64
+def resume (c : {client_inst}) (response : {resp}) : {client_inst} :=
   match __kayo_fn_{client}__call_{method} {{ {hook_field} := [(c.{request_field}, response)] }} c with
   | .ok d => d
   | .refused _ => c
 
-theorem resume_ok (c : {client}__Inst) (response : {resp}) :
+theorem resume_ok (c : {client_inst}) (response : {resp}) :
     __kayo_fn_{client}__call_{method} {{ {hook_field} := [(c.{request_field}, response)] }} c = .ok (resume c response) := by
   simp [resume, __kayo_fn_{client}__call_{method}, __kayo_hook_{hook_field}, Bind.bind,
     Pure.pure, KayoRes.bind, KayoLift.kLift]
@@ -190,9 +194,9 @@ theorem resume_ok (c : {client}__Inst) (response : {resp}) :
 def child : EffStep interface ClientState := fun s q r u =>
   s.2 > 0 ∧ q = s.1.{request_field} ∧ u = (resume s.1 r, .ofNat (s.2.toNat - 1))
 
-def read (b : {server}__Inst) (q : {req}) := (__kayo_fn_{server}__call_{op} b q).2
+def read (b : {server_inst}) (q : {req}) := (__kayo_fn_{server}__call_{op} b q).2
 
-def handler : EffectHandler interface {server}__Inst where
+def handler : EffectHandler interface {server_inst} where
   observe := read
   step := fun b q r u => __kayo_fn_{server}__call_{op} b q = (u, r)
   lawful := by
@@ -211,7 +215,7 @@ def clientSim : ComponentSim child :=
       subst q
       change {resp} at r
       simp [{client}_rule_{method}_{idx}, resume, __kayo_fn_{client}__call_{method}, Bind.bind, Pure.pure, KayoRes.bind, KayoLift.kLift,
-        __kayo_hook_{hook_field}, {client}__Inst.toCfg, Prod.mk.injEq]
+        __kayo_hook_{hook_field}, {client_inst}.toCfg, Prod.mk.injEq]
       cases d
       simp [eq_comm])
 

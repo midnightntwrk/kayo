@@ -2168,6 +2168,31 @@ file = "corpus/415-const-eval-order.kayo"
 expect = "ok:tuple(int(16), tuple(int(-1), tuple(str(\"kx\"), int(7))))"
 
 [[case]]
+id = "416-submachine-tape-passed-to-fn"
+file = "corpus/416-submachine-tape-passed-to-fn.kayo"
+expect = "ok:tuple(int(17), tuple(int(12), int(6)))"
+
+[[case]]
+id = "417-machine-in-containers-before-declaration"
+file = "corpus/417-machine-in-containers-before-declaration.kayo"
+expect = "ok:tuple(int(44), tuple(int(9), tuple(int(1), struct(Slot{id: int(3), lamp: struct(Lamp__Inst{__state: ctor(Lamp__State::Off), watts: int(1)})}))))"
+
+[[case]]
+id = "418-generic-machine-value-names"
+file = "corpus/418-generic-machine-value-names.kayo"
+expect = "ok:tuple(struct(Tapes{c: struct(Cell_ubox__Option_oU8_e__Inst{v: some(int(5))}), f: struct(Fifo__4__Inst{__state: ctor(Fifo__4__State::Open(int(1))), len: int(4)}), k: int(2), p: struct(Pair__2__3__Inst{n: int(6)})}), struct(Fifo__7__Inst{__state: ctor(Fifo__7__State::Shut), len: int(8)}))"
+
+[[case]]
+id = "419-open-generic-submachine"
+file = "corpus/419-open-generic-submachine.kayo"
+expect = "ok:tuple(tuple(int(9), tuple(int(4), int(7))), tuple(bool(true), tuple(int(12), int(7))))"
+
+[[case]]
+id = "420-refuse-tapeless-linear-submachine"
+file = "corpus/420-refuse-tapeless-linear-submachine.kayo"
+expect = "refused:linear-unconsumed"
+
+[[case]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -4245,6 +4270,14 @@ description = "Each `const` is evaluated after the `const`s that it reads, direc
 cases = ["413-refuse-const-in-type-cycle", "415-const-eval-order"]
 refusals = ["cyclic-const"]
 rules = ["fn::read_consts", "fn::visit_const", "fn::const_eval_order", "fn::eval_consts"]
+
+[[obligation]]
+id = "machines:value-of-an-instance"
+category = "Differential regression"
+description = "A machine value has the type of its machine wherever it is held, whatever the declaration order; an instance `M<args>` is represented by one `struct` that is named after `M` and `args`"
+cases = ["416-submachine-tape-passed-to-fn", "417-machine-in-containers-before-declaration", "418-generic-machine-value-names", "419-open-generic-submachine", "420-refuse-tapeless-linear-submachine"]
+refusals = ["linear-unconsumed"]
+rules = ["fn::held_instance", "fn::instance_struct", "fn::name_instance", "fn::instance_name", "fn::mangle_type", "fn::matched_state"]
 
 [[obligation]]
 id = "refusal:empty-pub-import"

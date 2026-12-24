@@ -7,23 +7,26 @@ use super::stage::{
 };
 use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
-    AttrItem, BinOp, BitField, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, FormatDirective,
-    FormatTarget,
-    GrammarDeclBlock, GrammarItem, GrammarItemDecl, GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem,
+    AttrItem, BinOp, BitField, DeclModules, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, FormatDirective,
+    FormatTarget, GenericParam,
+    GrammarDeclBlock, GrammarItem, GrammarItemDecl, GrammarRhs, HookDecl, LawBody, LawDecl, MachineDecl, MachineItem,
     MappingArm, MappingDecl, Param, Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat,
     StructDecl, TapeDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, VariantKind,
     WhereClause, for_each_expr_child,
 };
 use crate::lang::compose::{
-    SubmachineContext, check_fn_linearity, check_test_linearity, elaborate_hierarchical_machine,
-    rewrite_submachine_inits,
+    Held, InstanceArgs, InstanceScope, SubmachineContext, Templates, check_fn_linearity,
+    check_test_linearity, elaborate_hierarchical_machine, ensure_machine_synthesized,
+    ensure_pool_synthesized, operates_on_machines, rewrite_submachine_inits,
 };
 use crate::lang::core_ir::{
     CoreFormatDirective, CoreFormatSpec, CoreModule, CoreProgram, CoreTape, CoreTokenSpec,
     GrammarSourceKind, IntWidth,
 };
+use crate::lang::desugar::{Edits, edit_expr, edit_hook_binds, edit_rule, edit_variants};
 use crate::lang::resolve::collect_pat_spans;
 use crate::lang::span::{LangError, Span};
+use crate::lang::typed_ir::{TypeTable, TypedProgram};
 use crate::lang::u256::KayoU256;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -200,14 +203,19 @@ struct PendingMachine<'p> {
 struct SubmachineDeps {
     /// Held by a tape or initialized in a rule body: `m` cannot be elaborated before them.
     held: BTreeSet<String>,
-    /// `held` and every machine named by a type of a tape, rule signature or `let`. These order
-    /// the elaboration only where no cycle results.
+    /// `held` and every machine named by a type of a tape, rule signature or `let`, directly or
+    /// in a member of a `struct` or `enum`, or whose value a rule computes. These order the
+    /// elaboration only where no cycle results.
     named: BTreeSet<String>,
 }
 
-fn submachine_deps(m: &CoreMachine, machines: &BTreeSet<String>) -> SubmachineDeps {
-    let mut types: Vec<&TypeExpr> = m.tapes.iter().map(|t| &t.ty).collect();
-    let mut held: BTreeSet<String> = types
+fn submachine_deps(
+    m: &CoreMachine,
+    machines: &BTreeSet<String>,
+    typed: &TypedProgram<'_>,
+) -> SubmachineDeps {
+    let mut spelled: Vec<&TypeExpr> = m.tapes.iter().map(|t| &t.ty).collect();
+    let mut held: BTreeSet<String> = spelled
         .iter()
         .map(|t| match t {
             TypeExpr::Map(_, x) | TypeExpr::Pool(x) => &**x,
@@ -221,8 +229,8 @@ fn submachine_deps(m: &CoreMachine, machines: &BTreeSet<String>) -> SubmachineDe
     let inits = std::cell::RefCell::new(BTreeSet::new());
     let found = std::cell::RefCell::new(BTreeSet::new());
     for r in &m.rules {
-        types.extend(r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t));
-        types.extend(&r.ret_ty);
+        spelled.extend(r.input.iter().chain(&r.extra_inputs).map(|(_, t)| t));
+        spelled.extend(&r.ret_ty);
         super::compose::rule_any_expr(r, &|e| {
             match e {
                 Expr::MachineInit { machine, .. } => {
@@ -240,16 +248,252 @@ fn submachine_deps(m: &CoreMachine, machines: &BTreeSet<String>) -> SubmachineDe
     }
     held.append(&mut inits.into_inner());
     let mut named = found.into_inner();
-    for t in types {
+    for t in spelled {
         v2::visit_named(t, &mut |n, _| {
             named.insert(n.to_owned());
         });
     }
+    let mut computed = Held::default();
+    computed.machine(m, typed.types(), &InstanceArgs::default());
+    named.extend(computed.machines.into_iter().map(|(n, _)| n));
     named.extend(held.iter().cloned());
+    let mut waiting: Vec<String> = named.iter().cloned().collect();
+    while let Some(n) = waiting.pop() {
+        let mut members = Held::default();
+        if machines.contains(&n) {
+            continue;
+        }
+        if let Some(fields) = typed.decls.records.get(n.as_str()) {
+            for f in *fields {
+                members.declared(&f.ty);
+            }
+        } else if let Some(variants) = typed.decls.variants.get(n.as_str()) {
+            members.variants(variants);
+        }
+        for (n, _) in members.machines {
+            if named.insert(n.clone()) {
+                waiting.push(n);
+            }
+        }
+    }
     for names in [&mut held, &mut named] {
         names.retain(|n| *n != m.name && machines.contains(n));
     }
     SubmachineDeps { held, named }
+}
+
+/// What the values of each declaration of `program` hold, with the parameters in its scope and
+/// `machines` elaborated.
+fn held_values<'p>(
+    program: &'p Program,
+    machines: &[CoreMachine],
+    types: &TypeTable,
+) -> Vec<(&'p [GenericParam], Span, Held)> {
+    let own = InstanceArgs::default();
+    let generics: BTreeMap<&str, &MachineDecl> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Machine(m) => Some((m.name.as_str(), m)),
+            _ => None,
+        })
+        .collect();
+    let law_scope = |l: &LawDecl| match &l.body {
+        LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
+            generics.get(machine.as_str()).map_or(&[][..], |m| &m.generic_params)
+        }
+        LawBody::Expr(_) | LawBody::ForallVal { .. } => &[],
+    };
+    let law = |l: &LawDecl| {
+        let mut held = Held::default();
+        let (LawBody::Expr(body)
+        | LawBody::ForallVal { body, .. }
+        | LawBody::Steps { body, .. }
+        | LawBody::Runs { body, .. }) = &l.body;
+        if let LawBody::ForallVal { params, .. } = &l.body {
+            for p in params {
+                held.declared(&p.ty);
+            }
+        }
+        held.expr(body, types, &own);
+        (law_scope(l), l.span, held)
+    };
+    let mut out: Vec<(&[GenericParam], Span, Held)> = Vec::new();
+    for item in &program.items {
+        let mut held = Held::default();
+        match item {
+            TopItem::Const { ty, value, span, .. } => {
+                held.declared(ty);
+                held.expr(value, types, &own);
+                out.push((&[], *span, held));
+            }
+            TopItem::Struct(s) => {
+                s.fields.iter().for_each(|f| held.declared(&f.ty));
+                held.retain_closed(&s.generic_params);
+                out.push((&[], s.span, held));
+            }
+            TopItem::Enum(e) => {
+                held.variants(&e.variants);
+                held.retain_closed(&e.generic_params);
+                out.push((&[], e.span, held));
+            }
+            TopItem::Fn(f) => {
+                f.params.iter().for_each(|p| held.declared(&p.ty));
+                held.declared(&f.ret_ty);
+                for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
+                    held.expr(e, types, &own);
+                }
+                out.push((&f.generic_params, f.span, held));
+            }
+            TopItem::Effect(h) => {
+                for f in &h.fns {
+                    f.params.iter().for_each(|p| held.declared(&p.ty));
+                    held.declared(&f.ret_ty);
+                }
+                out.push((&[], h.span, held));
+                out.extend(h.laws.iter().map(law));
+            }
+            TopItem::Query(q) => {
+                q.params.iter().for_each(|p| held.declared(&p.ty));
+                held.declared(&q.ret_ty);
+                // An instance without a value declares nothing: a `query` that only names one
+                // leaves the semantic digest unchanged.
+                held.machines.retain(|(_, args)| args.is_empty());
+                held.pools.retain(|(_, args)| args.is_empty());
+                held.expr(&q.body, types, &own);
+                out.push((&[], q.span, held));
+            }
+            TopItem::Law(l) => out.push(law(l)),
+            TopItem::LawGroup(g) => out.extend(g.laws.iter().map(law)),
+            TopItem::Machine(m) => {
+                if let Some(elaborated) = machines.iter().find(|e| e.name == m.name) {
+                    held.machine(elaborated, types, &own);
+                }
+                out.push((&m.generic_params, m.span, held));
+            }
+            _ => {}
+        }
+    }
+    for t in &program.tests {
+        let mut held = Held::default();
+        for h in &t.hook_binds {
+            h.args.iter().chain([&h.result]).for_each(|e| held.expr(e, types, &own));
+        }
+        held.expr(&t.body, types, &own);
+        out.push((&[], t.span, held));
+    }
+    out
+}
+
+/// Makes the module of the machine `owner` the owner of declarations synthesized for it.
+fn own_synthesized(
+    modules: &mut DeclModules,
+    owner: &str,
+    structs: &[StructDecl],
+    enums: &[EnumDecl],
+    fns: &[FnDecl],
+) {
+    let Some(owner) = modules.get(Ns::Machine, owner).cloned() else {
+        return;
+    };
+    let types = structs.iter().map(|s| &s.name).chain(enums.iter().map(|e| &e.name));
+    let types = types.map(|n| (Ns::Type, n.clone()));
+    for key in types.chain(fns.iter().map(|f| (Ns::Value, f.name.clone()))) {
+        modules.insert(key, owner.clone());
+    }
+}
+
+/// Applies `edit` to every type of data written in `item`, with the parameters in its scope.
+///
+/// A `relation`, `refinement` and `abi` name the machines themselves.
+fn edit_data_types(
+    item: &mut TopItem,
+    generics: &BTreeMap<&str, &[GenericParam]>,
+    edit: &dyn Fn(&mut TypeExpr, &[GenericParam]),
+) {
+    fn body(e: &mut Expr, edit: &dyn Fn(&mut TypeExpr)) {
+        edit_expr(e, &Edits { ty: &edit, args: None, variable: &|_| {} });
+    }
+    let law = |l: &mut LawDecl| {
+        let scope = match &mut l.body {
+            LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
+                generics.get(machine.as_str()).copied().unwrap_or_default()
+            }
+            LawBody::ForallVal { params, .. } => {
+                for p in params {
+                    edit(&mut p.ty, &[]);
+                }
+                &[]
+            }
+            LawBody::Expr(_) => &[],
+        };
+        body(law_body_mut(l), &|t| edit(t, scope));
+    };
+    match item {
+        TopItem::Const { ty, value, .. } => {
+            edit(ty, &[]);
+            body(value, &|t| edit(t, &[]));
+        }
+        TopItem::Struct(s) => {
+            let scope = &s.generic_params;
+            s.fields.iter_mut().for_each(|f| edit(&mut f.ty, scope));
+        }
+        TopItem::Enum(e) => {
+            let scope = &e.generic_params;
+            edit_variants(&mut e.variants, &|t| edit(t, scope));
+        }
+        TopItem::Fn(f) => {
+            let scope = &f.generic_params;
+            f.params.iter_mut().for_each(|p| edit(&mut p.ty, scope));
+            edit(&mut f.ret_ty, scope);
+            for e in f.requires.iter_mut().chain(&mut f.decreases).chain([&mut f.body]) {
+                body(e, &|t| edit(t, scope));
+            }
+        }
+        TopItem::Effect(h) => {
+            for f in &mut h.fns {
+                f.params.iter_mut().for_each(|p| edit(&mut p.ty, &[]));
+                edit(&mut f.ret_ty, &[]);
+            }
+            h.laws.iter_mut().for_each(law);
+        }
+        TopItem::Query(q) => {
+            q.params.iter_mut().for_each(|p| edit(&mut p.ty, &[]));
+            edit(&mut q.ret_ty, &[]);
+            body(&mut q.body, &|t| edit(t, &[]));
+        }
+        TopItem::Law(l) => law(l),
+        TopItem::LawGroup(g) => g.laws.iter_mut().for_each(law),
+        TopItem::Machine(m) => {
+            let scope = &m.generic_params;
+            let ty = |t: &mut TypeExpr| edit(t, scope);
+            m.emits.iter_mut().for_each(&ty);
+            for item in &mut m.items {
+                match item {
+                    MachineItem::Tapes(ts, _) => {
+                        for t in ts {
+                            if let TapeDecl::Field { ty: t, .. } = t {
+                                ty(t);
+                            }
+                        }
+                    }
+                    MachineItem::States(vs, _) => edit_variants(vs, &ty),
+                    MachineItem::Rule(r) => {
+                        edit_rule(r, &Edits { ty: &ty, args: None, variable: &|_| {} });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn law_body_mut(l: &mut LawDecl) -> &mut Expr {
+    let (LawBody::Expr(body)
+    | LawBody::ForallVal { body, .. }
+    | LawBody::Steps { body, .. }
+    | LawBody::Runs { body, .. }) = &mut l.body;
+    body
 }
 
 /// Validate and elaborate a parsed [`Program`] into a sealed [`CoreProgram`].
@@ -375,6 +619,29 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
         super::compose::fn_effect_summaries(user_fns.iter().copied(), &effect_names)
     };
 
+    // Runs `$body` with the context `$ctx` of a machine with the effects `$hooks`.
+    macro_rules! compose_with {
+        ($hooks:expr, $own:expr, |$ctx:ident| $body:block) => {{
+            let mut fresh_counter = 0;
+            let $ctx = &mut SubmachineContext {
+                structs: &mut structs,
+                enums: &mut enums,
+                fns: &mut fns,
+                machines: &machine_map,
+                effects: &effect_map,
+                parent_hooks: $hooks,
+                fn_effects: &fn_effects,
+                synthesized_machines: &mut synthesized_machines,
+                synthesized_pools: &mut synthesized_pools,
+                synthesized_handlers: &mut synthesized_handlers,
+                fresh_counter: &mut fresh_counter,
+                types: typed.types(),
+                own_args: $own,
+            };
+            $body
+        }};
+    }
+
     // Elaborates every pending machine whose named machines are elaborated, and with `true` first
     // the oldest pending one whose held machines are, or else the oldest pending one. A machine may
     // be declared before its sub-machines.
@@ -393,46 +660,30 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             {
                 let PendingMachine { index, decl, sealed, .. } = pending.remove(at);
                 templates.record(decl, &sealed);
-                let mut held = templates.held_by(
-                    decl,
-                    &sealed,
-                    typed.types(),
-                    &pre.machine_names,
-                    &machine_map,
-                )?;
+                let scope = InstanceScope {
+                    params: &decl.generic_params,
+                    span: decl.span,
+                    types: typed.types(),
+                    declared: &pre.machine_names,
+                };
+                let mut held = templates.held_by(&sealed, scope, &machine_map)?;
                 held.push(sealed);
                 for mut sealed in held {
                     let prev_structs = structs.len();
                     let prev_enums = enums.len();
                     let prev_fns = fns.len();
-                    let mut fresh_counter = 0;
                     let parent_hooks: BTreeSet<String> = sealed.hooks.iter().cloned().collect();
-                    let mut sctx = SubmachineContext {
-                        structs: &mut structs,
-                        enums: &mut enums,
-                        fns: &mut fns,
-                        machines: &machine_map,
-                        effects: &effect_map,
-                        parent_hooks: &parent_hooks,
-                        fn_effects: &fn_effects,
-                        synthesized_machines: &mut synthesized_machines,
-                        synthesized_pools: &mut synthesized_pools,
-                        synthesized_handlers: &mut synthesized_handlers,
-                        fresh_counter: &mut fresh_counter,
-                        types: typed.types(),
-                    };
-                    elaborate_hierarchical_machine(&mut sealed, decl.span, &mut sctx)?;
-                    if let Some(owner) = decl_modules.get(Ns::Machine, &decl.name).cloned() {
-                        for s in &structs[prev_structs..] {
-                            decl_modules.insert((Ns::Type, s.name.clone()), owner.clone());
-                        }
-                        for e in &enums[prev_enums..] {
-                            decl_modules.insert((Ns::Type, e.name.clone()), owner.clone());
-                        }
-                        for f in &fns[prev_fns..] {
-                            decl_modules.insert((Ns::Value, f.name.clone()), owner.clone());
-                        }
-                    }
+                    let own_args = templates.args_of(&sealed.name);
+                    compose_with!(&parent_hooks, own_args, |sctx| {
+                        elaborate_hierarchical_machine(&mut sealed, decl.span, sctx)?;
+                    });
+                    own_synthesized(
+                        &mut decl_modules,
+                        &decl.name,
+                        &structs[prev_structs..],
+                        &enums[prev_enums..],
+                        &fns[prev_fns..],
+                    );
                     machine_map.insert(sealed.name.clone(), sealed.clone());
                     if sealed.name == decl.name {
                         elaborated.push((index, sealed));
@@ -572,7 +823,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             TopItem::Machine(m) => {
                 let sealed = seal_machine(m, &tape_groups, &pre)?;
                 super::compose::check_machine_linearity(&sealed, m, struct_linearity, decls)?;
-                let deps = submachine_deps(&sealed, &pre.machine_names);
+                let deps = submachine_deps(&sealed, &pre.machine_names, &typed);
                 pending.push(PendingMachine { index: idx, decl: m, sealed, deps });
                 elaborate_ready!(false);
             }
@@ -597,9 +848,72 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     }
     elaborated.sort_by_key(|(idx, _)| *idx);
     let machines: Vec<CoreMachine> = elaborated.into_iter().map(|(_, m)| m).collect();
+    // Synthesizes the representation of every other machine whose values a declaration holds.
+    let mut visited = BTreeSet::new();
+    for (scope_params, span, held) in held_values(program, &machines, typed.types()) {
+        let scope = InstanceScope {
+            params: scope_params,
+            span,
+            types: typed.types(),
+            declared: &pre.machine_names,
+        };
+        let mut waiting = vec![held];
+        while let Some(held) = waiting.pop() {
+            let pools: BTreeSet<_> = held.pools.iter().map(Templates::instance_of).collect();
+            for applied in held.machines {
+                let instance = Templates::instance_of(&applied);
+                let (prev_structs, prev_enums, prev_fns) = (structs.len(), enums.len(), fns.len());
+                for mut m in templates.missing(vec![applied], scope, &machine_map)? {
+                    let parent_hooks: BTreeSet<String> = m.hooks.iter().cloned().collect();
+                    let own_args = templates.args_of(&m.name);
+                    compose_with!(&parent_hooks, own_args, |sctx| {
+                        elaborate_hierarchical_machine(&mut m, span, sctx)?;
+                    });
+                    machine_map.insert(m.name.clone(), m);
+                }
+                let Some(m) = machine_map.get(&instance) else {
+                    continue;
+                };
+                let own_args = templates.args_of(&instance);
+                compose_with!(&BTreeSet::new(), own_args.clone(), |sctx| {
+                    ensure_machine_synthesized(&instance, sctx);
+                    if pools.contains(&instance) {
+                        ensure_pool_synthesized(&instance, sctx);
+                    }
+                });
+                own_synthesized(
+                    &mut decl_modules,
+                    templates.source_name(&instance),
+                    &structs[prev_structs..],
+                    &enums[prev_enums..],
+                    &fns[prev_fns..],
+                );
+                if visited.insert(instance) {
+                    let mut inner = Held::default();
+                    inner.machine(m, typed.types(), &own_args);
+                    waiting.push(inner);
+                }
+            }
+        }
+    }
     for q in &mut queries {
         q.body = rewrite_submachine_inits(&q.body, &machine_map, typed.types());
     }
+    let rewrite = |e: &mut Expr| {
+        if operates_on_machines(e, &machine_map, typed.types()) {
+            *e = rewrite_submachine_inits(e, &machine_map, typed.types());
+        }
+    };
+    if !machine_map.is_empty() {
+        for f in fns.iter_mut().filter(|f| decls.functions.contains_key(f.name.as_str())) {
+            f.requires.iter_mut().chain([&mut f.body]).for_each(&rewrite);
+        }
+        for l in laws.iter_mut().chain(hooks.iter_mut().flat_map(|h: &mut HookDecl| &mut h.laws)) {
+            rewrite(law_body_mut(l));
+        }
+    }
+    let open_fns = templates.quantify(&mut structs, &mut enums, &mut fns);
+    let reprs = templates.reprs(&synthesized_machines, &synthesized_pools, open_fns);
 
     if !deferred_fns.is_empty() {
         let check_one = |f: &FnDecl| -> Result<(), LangError> {
@@ -768,6 +1082,24 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
         }));
         items.extend(laws.into_iter().map(TopItem::Law));
         items.extend(queries.into_iter().map(TopItem::Query));
+        if !reprs.types.is_empty() {
+            for item in &mut items {
+                match item {
+                    TopItem::Const { value, .. } => rewrite(value),
+                    TopItem::LawGroup(g) => g.laws.iter_mut().map(law_body_mut).for_each(&rewrite),
+                    _ => {}
+                }
+                edit_data_types(item, &decls.machine_generics, &|t, scope| {
+                    templates.lower_type(t, scope, &reprs);
+                });
+            }
+            for t in &mut tests {
+                let lower = |t: &mut TypeExpr| templates.lower_type(t, &[], &reprs);
+                let edits = Edits { ty: &lower, args: None, variable: &|_| {} };
+                edit_expr(&mut t.body, &edits);
+                edit_hook_binds(&mut t.hook_binds, &edits);
+            }
+        }
         let mut stage = Program {
             items,
             tests,
@@ -778,7 +1110,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
         // Stamp fresh unique NodeIds well above existing parsed IDs so cloned/composed subtrees
         // inside `stage` never alias each other or `grammars` in `check_with_grammars`.
         crate::lang::ast::assign_node_ids_from(&mut stage, 0x4000_0000);
-        let (checked, error) = super::typecheck::check_with_grammars(&stage, &grammars)?;
+        let (checked, error) = super::typecheck::check_with_grammars(&stage, &grammars, reprs)?;
         if let Some(e) = error {
             return Err(e);
         }
@@ -6152,6 +6484,106 @@ machine P { tapes { d: D<4>, k: U8 } }";
             assert_eq!(outcome(&twin), expected, "{twin}");
             assert_eq!(outcome(&format!("{generic}{src}")), expected, "{src}");
         }
+    }
+
+    const HELD: &str = "machine Conn { tapes { n: U8 } states { Closed, Open } rule open(): Closed -> Open { n: x => x + 1 } }
+machine Fifo<const N: Nat> { tapes { len: U8 } rule push(x: U8) { len: n => n + x } }
+machine C<T> { tapes { v: T } rule set(x: T) { v: _ => x } }
+";
+
+    #[test]
+    fn a_machine_value_has_the_type_of_its_machine_in_every_position() {
+        for src in [
+            "fn w(c: Conn) -> U8 { c.n }
+machine P { tapes { c: Conn, k: U8 } rule go { c: c => c, k: _ => w(c) } }",
+            "fn w(q: Fifo<4>) -> U8 { q.len }
+fn g<const N: Nat>(q: Fifo<N>) -> U8 { q.len }
+machine P { tapes { q: Fifo<4>, k: U8 } rule go { q: f => f.push(g(q)), k: _ => w(q) } }",
+            "fn w(c: Conn) -> Conn { match c { Conn::Closed => c.open(), Conn::Open => c } }",
+            "fn w(o: Option<Conn>) -> U8 { match o { Option::Some(Conn::Open) => 1, Option::Some(c) => c.n, Option::None => 0 } }",
+            "fn w(o: List<Conn>) -> U8 { List::fold(o, 0, |a, c| a + c.n) }",
+            "fn w(m: Map<U8, Conn>) -> U8 { match Map::get(m, 1) { Option::Some(c) => c.n, Option::None => 0 } }",
+            "fn w(p: Pool<Conn>) -> Pool<Conn> { p }",
+            "struct S { c: Conn }
+fn w(s: S) -> U8 { s.c.n }",
+            "enum E { X(Conn), Y { c: Fifo<4> }, Z }
+fn w(e: E) -> U8 { match e { E::X(c) => c.n, E::Y { c } => c.len, E::Z => 0 } }",
+            "machine P<T> { tapes { m: C<T>, put: T } rule go { m: c => c.set(put), put: x => x } }",
+            "machine P<T> { tapes { m: C<T>, put: T } rule go { m: c => c.set(put), put: x => x } }
+machine Q { tapes { p: P<U8>, k: U8 } }",
+            "machine P<const N: Nat> { tapes { q: Fifo<2 * N + 1>, k: U8 } rule go { q: f => f.push(k), k: x => x } }",
+        ] {
+            assert_eq!(outcome(&format!("{HELD}{src}")), "ok", "{src}");
+            assert_eq!(outcome(&format!("{src}\n{HELD}")), "ok", "{src}");
+        }
+    }
+
+    #[test]
+    fn instances_of_one_machine_are_distinct_types() {
+        outcomes(
+            HELD,
+            &[
+                ("fn w(q: Fifo<4>) -> Fifo<5> { q }", "type-mismatch"),
+                ("fn w(q: Fifo<5>) -> U8 { q.len } machine P { tapes { q: Fifo<4>, k: U8 } rule go { q: f => f, k: _ => w(q) } }", "type-mismatch"),
+                ("fn w(c: Conn) -> U8 { 1 } machine P { tapes { q: Fifo<4>, k: U8 } rule go { q: f => f, k: _ => w(q) } }", "type-mismatch"),
+            ],
+        );
+    }
+
+    #[test]
+    fn calls_on_a_sub_machine_in_an_unknown_state_are_refused() {
+        outcomes(
+            HELD,
+            &[
+                ("machine P { tapes { c: Conn } rule go { c: c => c.open() } }", "wrong-submachine-state"),
+                ("struct S { c: Conn } machine P { tapes { s: S } rule go { s: s => new S { c: s.c.open() } } }", "wrong-submachine-state"),
+                ("struct S { c: Conn } machine P { tapes { s: S } rule go { s: s => match (s.c) { Conn::Closed => s, Conn::Open => s } } }", "ok"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_linear_machine_without_tapes_is_consumed_once() {
+        outcomes(
+            "linear struct Permit { id: U8 }
+machine Door { states { Free, Held(Permit) } rule hold(p: Permit): Free -> Held(p) {} }
+",
+            &[
+                ("fn w(d: Door) -> Door { d }", "ok"),
+                ("fn w(d: Door) -> U8 { 1 }", "linear-unconsumed"),
+                ("fn w(d: Door) -> (Door, Door) { (d, d) }", "linear-already-consumed"),
+                ("machine P { tapes { d: Door, k: U8 } rule go { d: _ => Door::init({}), k: x => x } }", "linear-unconsumed"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_query_that_names_an_instance_keeps_the_semantic_digest() {
+        let digest = |src: &str| elaborate_spec(&format!("{HELD}{src}")).expect(src).semantic_digest.clone();
+        assert_eq!(digest(""), digest("query seen(q: Fifo<8>, o: Option<Fifo<9>>) -> U8 { 0 }"));
+        for src in [
+            "query seen(q: Fifo<8>) -> U8 { q.len } test t { seen(Fifo::<8>::init({ len: 1 })) }",
+            "query seen(q: Fifo<8>) -> U8 { 0 } test t { seen(Fifo::<8>::init({ len: 1 })) }",
+            "query seen(c: Conn) -> U8 { 0 }",
+        ] {
+            assert_eq!(outcome(&format!("{HELD}{src}")), "ok", "{src}");
+        }
+    }
+
+    #[test]
+    fn synthesized_parts_are_declared_once_per_instance() {
+        let src = format!(
+            "machine P {{ tapes {{ a: Option<Fifo<4>>, b: Fifo<4>, c: Fifo<5>, d: List<Conn> }} }}\n{HELD}"
+        );
+        let core = elaborate_spec(&src).expect("elaborates");
+        let mut reprs: Vec<_> = core
+            .structs
+            .iter()
+            .map(|s| s.name.as_str())
+            .filter(|n| n.ends_with("__Inst"))
+            .collect();
+        reprs.sort_unstable();
+        assert_eq!(reprs, ["Conn__Inst", "Fifo__4__Inst", "Fifo__5__Inst"]);
     }
 
     #[test]

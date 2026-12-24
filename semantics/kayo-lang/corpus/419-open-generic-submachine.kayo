@@ -1,0 +1,49 @@
+machine Outer<T, const N: Nat> {
+    tapes {
+        m: Cell<T>,
+        q: Ring<N + 1>,
+        put: T,
+        k: U8,
+    }
+
+    states {
+        A,
+        B,
+    }
+
+    rule go: A -> B {
+        m: c => c.set(put),
+        q: r => r.turn(size(q)),
+        k: x => x + size(q),
+    }
+}
+
+machine Cell<T> {
+    tapes {
+        v: T,
+    }
+
+    rule set(x: T) {
+        v: _ => x,
+    }
+}
+
+machine Ring<const N: Nat> {
+    tapes {
+        at: U8,
+    }
+
+    rule turn(by: U8) {
+        at: a => a + by,
+    }
+}
+
+fn size<const N: Nat>(r: Ring<N>) -> U8 {
+    r.at
+}
+
+test t {
+    let a = Outer::<U8, 3>::run({ m: Cell::<U8>::init({ v: 1 }), q: Ring::<4>::init({ at: 2 }), put: 9, k: 5 }).last.tapes;
+    let b = Outer::<Bool, 0>::run({ m: Cell::<Bool>::init({ v: false }), q: Ring::<1>::init({ at: 6 }), put: true, k: 1 }).last.tapes;
+    ((a.m.v, (a.q.at, a.k)), (b.m.v, (b.q.at, b.k)))
+}

@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
-//! World-2 (`test`, `query`, `law`) sub-machine & `Pool<M>` expression rewriting.
+//! Sub-machine & `Pool<M>` expression rewriting outside rules.
 
-use super::instances::initialized;
-use crate::lang::ast::{Expr, TypeExpr, VariantKind};
-use crate::lang::stage::StageMachine as CoreMachine;
+use super::instances::{InstanceArgs, initialized, lower_pat};
+use super::synth::quiesce_fn_name;
+use crate::lang::ast::{Expr, Pat, VariantKind, expr_any};
 use crate::lang::span::Span;
-use crate::lang::typed_ir::TypeTable;
+use crate::lang::stage::StageMachine as CoreMachine;
+use crate::lang::typed_ir::{Ty, TypeTable, machine_repr_name, pool_repr_name};
 use std::collections::BTreeMap;
 
 struct Rewrite<'a> {
@@ -13,8 +14,54 @@ struct Rewrite<'a> {
     types: &'a TypeTable,
 }
 
-/// Rewrite sub-machine `M::init({ ... })`, `Pool::empty()`, `Pool::len(...)`, and
-/// `Pool::entries(...)` inside World-2 `test`, `query`, and `law` expressions.
+impl Rewrite<'_> {
+    /// Name of the machine that `e` evaluates to a value of, if it does.
+    fn machine(&self, e: &Expr) -> Option<String> {
+        InstanceArgs::default().machine(e, self.types, self.machines)
+    }
+
+    /// Name of the representation of the pool that `e` evaluates to, if it does.
+    fn pool(&self, e: &Expr) -> Option<String> {
+        let Ty::Pool(member) = self.types.expr(e)? else {
+            return None;
+        };
+        let m = InstanceArgs::default().machine_of(member, self.machines)?;
+        Some(pool_repr_name(&m))
+    }
+
+    fn pat(&self, pat: &Pat) -> Pat {
+        let mut out = pat.clone();
+        lower_pat(
+            &mut out,
+            self.types,
+            &InstanceArgs::default(),
+            self.machines,
+        );
+        out
+    }
+}
+
+/// `true` when `e` initializes, calls, matches or pools machine values.
+pub(crate) fn operates_on_machines(
+    e: &Expr,
+    machines: &BTreeMap<String, CoreMachine>,
+    types: &TypeTable,
+) -> bool {
+    let rewrite = Rewrite { machines, types };
+    let matches_state = |p: &Pat| rewrite.pat(p) != *p;
+    let is_machine = |e: &Expr| matches!(types.expr(e), Some(Ty::Machine(..)));
+    expr_any(e, &|e| match e {
+        Expr::MachineInit { .. } => is_machine(e),
+        Expr::MethodCall { base, .. } => is_machine(base),
+        Expr::QualCall { ns, .. } => ns == "Pool",
+        Expr::Match { arms, .. } => arms.iter().any(|(p, _)| matches_state(p)),
+        Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => matches_state(pat),
+        _ => false,
+    })
+}
+
+/// Rewrite the operations on sub-machine and `Pool` values in an expression outside a rule into
+/// operations on their representation: initializers, rule calls, state patterns and `Pool::*`.
 /// The expression must belong to the source program checked to produce `types`.
 #[must_use]
 pub(crate) fn rewrite_submachine_inits(
@@ -22,7 +69,7 @@ pub(crate) fn rewrite_submachine_inits(
     machines: &BTreeMap<String, CoreMachine>,
     types: &TypeTable,
 ) -> Expr {
-    rewrite_expr(expr, None, &Rewrite { machines, types })
+    rewrite_expr(expr, &Rewrite { machines, types })
 }
 
 #[expect(
@@ -30,15 +77,15 @@ pub(crate) fn rewrite_submachine_inits(
     clippy::large_stack_frames,
     reason = "exhaustive AST expression rewriter for submachine initializers"
 )]
-fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<'_>) -> Expr {
+fn rewrite_expr(expr: &Expr, machines: &Rewrite<'_>) -> Expr {
     match expr {
         Expr::Pipe { lhs, rhs, span } => Expr::Pipe {
-            lhs: Box::new(rewrite_expr(lhs, None, machines)),
-            rhs: Box::new(rewrite_expr(rhs, None, machines)),
+            lhs: Box::new(rewrite_expr(lhs, machines)),
+            rhs: Box::new(rewrite_expr(rhs, machines)),
             span: *span,
         },
         Expr::TupleList(es, span) => Expr::TupleList(
-            es.iter().map(|e| rewrite_expr(e, None, machines)).collect(),
+            es.iter().map(|e| rewrite_expr(e, machines)).collect(),
             *span,
         ),
         Expr::MachineInit {
@@ -48,13 +95,17 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             hook_binds,
             span,
         } => {
-            let instance = initialized(expr, machine, machines.types, machines.machines);
-            if let Some(TypeExpr::Named(inst_name, _)) = expected_ty
-                && inst_name == &format!("{instance}__Inst")
-            {
+            if matches!(machines.types.expr(expr), Some(Ty::Machine(..))) {
+                let instance = initialized(
+                    expr,
+                    machine,
+                    machines.types,
+                    &InstanceArgs::default(),
+                    machines.machines,
+                );
                 return build_submachine_inst_lit(&instance, fields, *span, machines);
             }
-            let new_fields = rewrite_machine_init_fields(machine, fields, machines);
+            let new_fields = rewrite_machine_init_fields(fields, machines);
             Expr::MachineInit {
                 explicit_type_args: explicit_type_args.clone(),
                 machine: machine.clone(),
@@ -71,7 +122,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             hook_binds,
             span,
         } => {
-            let new_fields = rewrite_machine_init_fields(machine, fields, machines);
+            let new_fields = rewrite_machine_init_fields(fields, machines);
             Expr::MachineRun {
                 explicit_type_args: explicit_type_args.clone(),
                 machine: machine.clone(),
@@ -89,9 +140,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             span,
         } => match (ns.as_str(), op.as_str()) {
             ("Pool", "empty") if args.is_empty() => {
-                if let Some(TypeExpr::Named(pname, _)) = expected_ty
-                    && pname.starts_with("Pool__")
-                {
+                if let Some(pname) = machines.pool(expr) {
                     return Expr::Call {
                         explicit_type_args: Vec::new(),
                         callee: format!("{pname}__empty"),
@@ -110,7 +159,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                     ns: "Map".to_owned(),
                     op: "entries".to_owned(),
                     args: Some(vec![Expr::Field {
-                        base: Box::new(rewrite_expr(&args[0], None, machines)),
+                        base: Box::new(rewrite_expr(&args[0], machines)),
                         field: "items".to_owned(),
                         span: *span,
                     }]),
@@ -123,40 +172,31 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                 ns: "Map".to_owned(),
                 op: "entries".to_owned(),
                 args: Some(vec![Expr::Field {
-                    base: Box::new(rewrite_expr(&args[0], None, machines)),
+                    base: Box::new(rewrite_expr(&args[0], machines)),
                     field: "items".to_owned(),
                     span: *span,
                 }]),
                 span: *span,
             },
-            ("Map", "insert") if args.len() == 3 => {
-                let val_ty = match expected_ty {
-                    Some(TypeExpr::Map(_, v)) => Some(v.as_ref()),
-                    _ => None,
-                };
-                Expr::QualCall {
-                    explicit_type_args: explicit_type_args.clone(),
-                    ns: "Map".to_owned(),
-                    op: "insert".to_owned(),
-                    args: Some(vec![
-                        rewrite_expr(&args[0], expected_ty, machines),
-                        rewrite_expr(&args[1], None, machines),
-                        rewrite_expr(&args[2], val_ty, machines),
-                    ]),
-                    span: *span,
-                }
-            }
+            ("Map", "insert") if args.len() == 3 => Expr::QualCall {
+                explicit_type_args: explicit_type_args.clone(),
+                ns: "Map".to_owned(),
+                op: "insert".to_owned(),
+                args: Some(vec![
+                    rewrite_expr(&args[0], machines),
+                    rewrite_expr(&args[1], machines),
+                    rewrite_expr(&args[2], machines),
+                ]),
+                span: *span,
+            },
             ("Pool", "spawn") if args.len() == 2 => {
-                if let Some(TypeExpr::Named(pname, _)) = expected_ty
-                    && let Some(mname) = pname.strip_prefix("Pool__")
-                {
-                    let inst_ty = TypeExpr::Named(format!("{mname}__Inst"), Vec::new());
+                if let Some(pname) = machines.pool(expr) {
                     return Expr::Call {
                         explicit_type_args: Vec::new(),
                         callee: format!("{pname}__spawn"),
                         args: vec![
-                            rewrite_expr(&args[0], expected_ty, machines),
-                            rewrite_expr(&args[1], Some(&inst_ty), machines),
+                            rewrite_expr(&args[0], machines),
+                            rewrite_expr(&args[1], machines),
                         ],
                         span: *span,
                     };
@@ -165,11 +205,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                     explicit_type_args: explicit_type_args.clone(),
                     ns: ns.clone(),
                     op: op.clone(),
-                    args: Some(
-                        args.iter()
-                            .map(|a| rewrite_expr(a, None, machines))
-                            .collect(),
-                    ),
+                    args: Some(args.iter().map(|a| rewrite_expr(a, machines)).collect()),
                     span: *span,
                 }
             }
@@ -177,11 +213,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                 explicit_type_args: explicit_type_args.clone(),
                 ns: ns.clone(),
                 op: op.clone(),
-                args: Some(
-                    args.iter()
-                        .map(|a| rewrite_expr(a, None, machines))
-                        .collect(),
-                ),
+                args: Some(args.iter().map(|a| rewrite_expr(a, machines)).collect()),
                 span: *span,
             },
         },
@@ -192,7 +224,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             body,
             span,
         } => {
-            let new_body = rewrite_expr(body, expected_ty, machines);
+            let new_body = rewrite_expr(body, machines);
             let inferred_ty = machines.types.expr(value).and_then(|t| {
                 if matches!(value.as_ref(), Expr::None(_))
                     && matches!(pat, crate::lang::ast::Pat::Some(..))
@@ -208,9 +240,9 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                     t.lowered()
                 }
             });
-            let new_val = rewrite_expr(value, inferred_ty.as_ref().or(ty.as_deref()), machines);
+            let new_val = rewrite_expr(value, machines);
             Expr::Let {
-                pat: pat.clone(),
+                pat: machines.pat(pat),
                 ty: ty.clone().or_else(|| inferred_ty.map(Box::new)),
                 value: Box::new(new_val),
                 body: Box::new(new_body),
@@ -223,9 +255,9 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             else_br,
             span,
         } => Expr::If {
-            cond: Box::new(rewrite_expr(cond, None, machines)),
-            then_br: Box::new(rewrite_expr(then_br, expected_ty, machines)),
-            else_br: Box::new(rewrite_expr(else_br, expected_ty, machines)),
+            cond: Box::new(rewrite_expr(cond, machines)),
+            then_br: Box::new(rewrite_expr(then_br, machines)),
+            else_br: Box::new(rewrite_expr(else_br, machines)),
             span: *span,
         },
         Expr::Match {
@@ -233,10 +265,10 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             arms,
             span,
         } => Expr::Match {
-            scrutinee: Box::new(rewrite_expr(scrutinee, None, machines)),
+            scrutinee: Box::new(rewrite_expr(scrutinee, machines)),
             arms: arms
                 .iter()
-                .map(|(p, b)| (p.clone(), rewrite_expr(b, expected_ty, machines)))
+                .map(|(p, b)| (machines.pat(p), rewrite_expr(b, machines)))
                 .collect(),
             span: *span,
         },
@@ -250,53 +282,53 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             else_br,
             span,
         } => Expr::TemporalMatch {
-            trace: Box::new(rewrite_expr(trace, None, machines)),
+            trace: Box::new(rewrite_expr(trace, machines)),
             s1: s1.clone(),
             mid: mid.clone(),
             s2: s2.clone(),
             clauses: clauses.clone(),
-            then_br: Box::new(rewrite_expr(then_br, expected_ty, machines)),
-            else_br: Box::new(rewrite_expr(else_br, expected_ty, machines)),
+            then_br: Box::new(rewrite_expr(then_br, machines)),
+            else_br: Box::new(rewrite_expr(else_br, machines)),
             span: *span,
         },
         Expr::Tuple(a, b, flat, span) => Expr::Tuple(
-            Box::new(rewrite_expr(a, None, machines)),
-            Box::new(rewrite_expr(b, None, machines)), *flat,
+            Box::new(rewrite_expr(a, machines)),
+            Box::new(rewrite_expr(b, machines)),
+            *flat,
             *span,
         ),
         Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
             op: *op,
-            lhs: Box::new(rewrite_expr(lhs, None, machines)),
-            rhs: Box::new(rewrite_expr(rhs, None, machines)),
+            lhs: Box::new(rewrite_expr(lhs, machines)),
+            rhs: Box::new(rewrite_expr(rhs, machines)),
             span: *span,
         },
         Expr::Unary { op, expr: x, span } => Expr::Unary {
             op: *op,
-            expr: Box::new(rewrite_expr(x, None, machines)),
+            expr: Box::new(rewrite_expr(x, machines)),
             span: *span,
         },
-        Expr::Some(x, sp) => Expr::Some(Box::new(rewrite_expr(x, None, machines)), *sp),
-        Expr::Ok(x, sp) => Expr::Ok(Box::new(rewrite_expr(x, None, machines)), *sp),
-        Expr::Err(x, sp) => Expr::Err(Box::new(rewrite_expr(x, None, machines)), *sp),
-        Expr::Try(x, sp) => Expr::Try(Box::new(rewrite_expr(x, None, machines)), *sp),
-        Expr::Discard(x, sp) => Expr::Discard(Box::new(rewrite_expr(x, None, machines)), *sp),
+        Expr::Some(x, sp) => Expr::Some(Box::new(rewrite_expr(x, machines)), *sp),
+        Expr::Ok(x, sp) => Expr::Ok(Box::new(rewrite_expr(x, machines)), *sp),
+        Expr::Err(x, sp) => Expr::Err(Box::new(rewrite_expr(x, machines)), *sp),
+        Expr::Try(x, sp) => Expr::Try(Box::new(rewrite_expr(x, machines)), *sp),
+        Expr::Discard(x, sp) => Expr::Discard(Box::new(rewrite_expr(x, machines)), *sp),
         Expr::Field { base, field, span } => Expr::Field {
-            base: Box::new(rewrite_expr(base, None, machines)),
+            base: Box::new(rewrite_expr(base, machines)),
             field: field.clone(),
             span: *span,
         },
         Expr::IsPat { expr: x, pat, span } => Expr::IsPat {
-            expr: Box::new(rewrite_expr(x, None, machines)),
-            pat: pat.clone(),
+            expr: Box::new(rewrite_expr(x, machines)),
+            pat: machines.pat(pat),
             span: *span,
         },
-        Expr::List(es, sp) => Expr::List(
-            es.iter().map(|e| rewrite_expr(e, None, machines)).collect(),
-            *sp,
-        ),
+        Expr::List(es, sp) => {
+            Expr::List(es.iter().map(|e| rewrite_expr(e, machines)).collect(), *sp)
+        }
         Expr::ListCons { head, tail, span } => Expr::ListCons {
-            head: Box::new(rewrite_expr(head, None, machines)),
-            tail: Box::new(rewrite_expr(tail, None, machines)),
+            head: Box::new(rewrite_expr(head, machines)),
+            tail: Box::new(rewrite_expr(tail, machines)),
             span: *span,
         },
         Expr::Call {
@@ -307,10 +339,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
         } => Expr::Call {
             explicit_type_args: explicit_type_args.clone(),
             callee: callee.clone(),
-            args: args
-                .iter()
-                .map(|a| rewrite_expr(a, None, machines))
-                .collect(),
+            args: args.iter().map(|a| rewrite_expr(a, machines)).collect(),
             span: *span,
         },
         Expr::MethodCall {
@@ -318,20 +347,35 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             method,
             args,
             span,
-        } => Expr::MethodCall {
-            base: Box::new(rewrite_expr(base, None, machines)),
-            method: method.clone(),
-            args: args
-                .iter()
-                .map(|a| rewrite_expr(a, None, machines))
-                .collect(),
-            span: *span,
-        },
+        } => {
+            let base_expr = rewrite_expr(base, machines);
+            let args = args.iter().map(|a| rewrite_expr(a, machines));
+            let Some(m) = machines
+                .machine(base)
+                .and_then(|m| machines.machines.get(&m))
+            else {
+                return Expr::MethodCall {
+                    base: Box::new(base_expr),
+                    method: method.clone(),
+                    args: args.collect(),
+                    span: *span,
+                };
+            };
+            let is_rule = m.rules.iter().any(|r| r.name == *method);
+            Expr::Call {
+                explicit_type_args: Vec::new(),
+                callee: if is_rule {
+                    format!("{}__call_{method}", m.name)
+                } else {
+                    quiesce_fn_name(&m.name)
+                },
+                args: std::iter::once(base_expr).chain(args).collect(),
+                span: *span,
+            }
+        }
         Expr::Assert { cond, rest, span } => Expr::Assert {
-            cond: Box::new(rewrite_expr(cond, None, machines)),
-            rest: rest
-                .as_ref()
-                .map(|r| Box::new(rewrite_expr(r, expected_ty, machines))),
+            cond: Box::new(rewrite_expr(cond, machines)),
+            rest: rest.as_ref().map(|r| Box::new(rewrite_expr(r, machines))),
             span: *span,
         },
         Expr::ListFold {
@@ -344,11 +388,11 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             span,
         } => Expr::ListFold {
             explicit_type_args: explicit_type_args.clone(),
-            list: Box::new(rewrite_expr(list, None, machines)),
-            init: Box::new(rewrite_expr(init, None, machines)),
+            list: Box::new(rewrite_expr(list, machines)),
+            init: Box::new(rewrite_expr(init, machines)),
             acc_var: acc_var.clone(),
             elem_var: elem_var.clone(),
-            body: Box::new(rewrite_expr(body, None, machines)),
+            body: Box::new(rewrite_expr(body, machines)),
             span: *span,
         },
         Expr::StructLit {
@@ -360,12 +404,10 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
         } => Expr::StructLit {
             explicit_type_args: explicit_type_args.clone(),
             name: name.clone(),
-            base: base
-                .as_ref()
-                .map(|b| Box::new(rewrite_expr(b, None, machines))),
+            base: base.as_ref().map(|b| Box::new(rewrite_expr(b, machines))),
             fields: fields
                 .iter()
-                .map(|(k, v)| (k.clone(), rewrite_expr(v, None, machines)))
+                .map(|(k, v)| (k.clone(), rewrite_expr(v, machines)))
                 .collect(),
             span: *span,
         },
@@ -381,7 +423,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             explicit_type_args: explicit_type_args.clone(),
             fields: fields
                 .iter()
-                .map(|(k, v)| (k.clone(), rewrite_expr(v, None, machines)))
+                .map(|(k, v)| (k.clone(), rewrite_expr(v, machines)))
                 .collect(),
             span: *span,
         },
@@ -393,7 +435,7 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
         } => Expr::Forall {
             var: var.clone(),
             list_id: list_id.clone(),
-            pred: Box::new(rewrite_expr(pred, None, machines)),
+            pred: Box::new(rewrite_expr(pred, machines)),
             span: *span,
         },
         Expr::Exists {
@@ -404,12 +446,12 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
         } => Expr::Exists {
             var: var.clone(),
             list_id: list_id.clone(),
-            pred: Box::new(rewrite_expr(pred, None, machines)),
+            pred: Box::new(rewrite_expr(pred, machines)),
             span: *span,
         },
         Expr::Lambda { params, body, span } => Expr::Lambda {
             params: params.clone(),
-            body: Box::new(rewrite_expr(body, None, machines)),
+            body: Box::new(rewrite_expr(body, machines)),
             span: *span,
         },
         Expr::HandleEffect {
@@ -417,10 +459,10 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             handlers,
             span,
         } => Expr::HandleEffect {
-            expr: Box::new(rewrite_expr(call, None, machines)),
+            expr: Box::new(rewrite_expr(call, machines)),
             handlers: handlers
                 .iter()
-                .map(|(effect, handler)| (effect.clone(), rewrite_expr(handler, None, machines)))
+                .map(|(effect, handler)| (effect.clone(), rewrite_expr(handler, machines)))
                 .collect(),
             span: *span,
         },
@@ -438,17 +480,12 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
 }
 
 fn rewrite_machine_init_fields(
-    machine: &str,
     fields: &[(String, Expr)],
     machines: &Rewrite<'_>,
 ) -> Vec<(String, Expr)> {
-    let m = machines.machines.get(machine);
     fields
         .iter()
-        .map(|(fname, fexpr)| {
-            let exp_ty = m.and_then(|cm| cm.tapes.iter().find(|t| t.name == *fname).map(|t| &t.ty));
-            (fname.clone(), rewrite_expr(fexpr, exp_ty, machines))
-        })
+        .map(|(fname, fexpr)| (fname.clone(), rewrite_expr(fexpr, machines)))
         .collect()
 }
 
@@ -481,11 +518,11 @@ fn build_submachine_inst_lit(
         };
         out.push(("__state".to_owned(), st_expr));
     }
-    let rewritten = rewrite_machine_init_fields(machine, fields, machines);
+    let rewritten = rewrite_machine_init_fields(fields, machines);
     out.extend(rewritten);
     Expr::StructLit {
         explicit_type_args: Vec::new(),
-        name: format!("{machine}__Inst"),
+        name: machine_repr_name(machine),
         base: None,
         fields: out,
         span,

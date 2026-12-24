@@ -13,7 +13,7 @@ use crate::lang::ast::{
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::stage::StageMachine as CoreMachine;
-use crate::lang::typed_ir::TypeTable;
+use crate::lang::typed_ir::{TypeTable, machine_of_pool_repr, machine_repr_name, pool_repr_name};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Build a right-nested N-ary `TypeExpr::Tuple` from 2+ element types (preserving `is_tail`).
@@ -61,17 +61,17 @@ pub(crate) fn classify_and_synthesize_tape(
         TypeExpr::Named(mname, args) => {
             if let Some(m) = submachine(mname, args, ctx.machines) {
                 ensure_machine_synthesized(&m, ctx);
-                let inst = TypeExpr::Named(format!("{m}__Inst"), Vec::new());
+                let inst = TypeExpr::Named(machine_repr_name(&m), Vec::new());
                 return Ok((TapeKind::SubMachine(m), inst));
             }
-            if let Some(pool_m) = mname.strip_prefix("Pool__")
+            if let Some(pool_m) = machine_of_pool_repr(mname)
                 && ctx.machines.contains_key(pool_m)
             {
                 ensure_machine_synthesized(pool_m, ctx);
                 ensure_pool_synthesized(pool_m, ctx);
                 return Ok((
                     TapeKind::PoolSubMachine(pool_m.to_owned()),
-                    TypeExpr::Named(format!("Pool__{pool_m}"), Vec::new()),
+                    TypeExpr::Named(pool_repr_name(pool_m), Vec::new()),
                 ));
             }
             Ok((TapeKind::Plain(ty.clone()), ty.clone()))
@@ -81,7 +81,7 @@ pub(crate) fn classify_and_synthesize_tape(
                 && let Some(m) = submachine(mname, args, ctx.machines)
             {
                 ensure_machine_synthesized(&m, ctx);
-                let inst = TypeExpr::Named(format!("{m}__Inst"), Vec::new());
+                let inst = TypeExpr::Named(machine_repr_name(&m), Vec::new());
                 return Ok((
                     TapeKind::MapSubMachine((**k).clone(), m),
                     TypeExpr::Map(k.clone(), Box::new(inst)),
@@ -95,7 +95,7 @@ pub(crate) fn classify_and_synthesize_tape(
             {
                 ensure_machine_synthesized(&m, ctx);
                 ensure_pool_synthesized(&m, ctx);
-                let pool = TypeExpr::Named(format!("Pool__{m}"), Vec::new());
+                let pool = TypeExpr::Named(pool_repr_name(&m), Vec::new());
                 return Ok((TapeKind::PoolSubMachine(m), pool));
             }
             Err(LangError::refusal(
@@ -123,7 +123,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         return;
     };
     let sp = Span::default();
-    let inst_name = format!("{mname}__Inst");
+    let inst_name = machine_repr_name(mname);
     let state_enum_name = state_enum_name(mname, ctx.machines);
     let inst_ty = TypeExpr::Named(inst_name.clone(), Vec::new());
 
@@ -481,7 +481,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
 
     let saved = std::mem::take(ctx.fresh_counter);
     let sp = Span::default();
-    let inst_name = format!("{sub_mname}__Inst");
+    let inst_name = machine_repr_name(sub_mname);
     let state_enum_name = state_enum_name(sub_mname, ctx.machines);
     let inst_ty = TypeExpr::Named(inst_name.clone(), Vec::new());
 
@@ -494,7 +494,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     let mut ret_tys: Vec<TypeExpr> = vec![inst_ty.clone()];
     for (idx, (_, h_mname)) in handlers.iter().enumerate() {
         let hv = format!("__eff_h{idx}");
-        let hty = TypeExpr::Named(format!("{h_mname}__Inst"), Vec::new());
+        let hty = TypeExpr::Named(machine_repr_name(h_mname), Vec::new());
         params.push(Param {
             name: hv.clone(),
             ty: hty.clone(),
@@ -1604,8 +1604,8 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
         return;
     }
     let sp = Span::default();
-    let pool_name = format!("Pool__{mname}");
-    let inst_ty = TypeExpr::Named(format!("{mname}__Inst"), Vec::new());
+    let pool_name = pool_repr_name(mname);
+    let inst_ty = TypeExpr::Named(machine_repr_name(mname), Vec::new());
     let pool_ty = TypeExpr::Named(pool_name.clone(), Vec::new());
     ctx.structs.push(StructDecl {
         name: pool_name.clone(),
@@ -2524,6 +2524,7 @@ mod effect_scope_tests {
             synthesized_handlers: &mut synth_h,
             fresh_counter: &mut counter,
             types: &types,
+            own_args: crate::lang::compose::InstanceArgs::default(),
         };
         let mut cur_h = vec![H0.to_owned()];
         let (binds, out) = thread_effects_expr(&body, &map, &mut cur_h, &mut ctx)?;

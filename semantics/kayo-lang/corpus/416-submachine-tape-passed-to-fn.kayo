@@ -1,0 +1,63 @@
+machine Session {
+    tapes {
+        c: Conn,
+        q: Fifo<4>,
+        seen: U8,
+    }
+
+    states {
+        Idle,
+        Live,
+    }
+
+    rule connect: Idle -> Live {
+        c: v => v.open(),
+        q: f => f.push(weight(c)),
+        seen: x => x + weight(c) + load(q) + room(q),
+    }
+}
+
+machine Conn {
+    tapes {
+        n: U8,
+    }
+
+    states {
+        Closed,
+        Open,
+    }
+
+    rule open(): Closed -> Open {
+        n: x => x + 1,
+    }
+}
+
+machine Fifo<const N: Nat> {
+    tapes {
+        len: U8,
+    }
+
+    rule push(x: U8) {
+        len: n => n + x,
+    }
+}
+
+fn weight(c: Conn) -> U8 {
+    match c {
+        Conn::Closed => c.n,
+        Conn::Open => c.n * 2,
+    }
+}
+
+fn load(q: Fifo<4>) -> U8 {
+    q.len
+}
+
+fn room<const N: Nat>(q: Fifo<N>) -> U8 {
+    10 - q.len
+}
+
+test t {
+    let end = Session::run({ c: Conn::init({ n: 5 }), q: Fifo::<4>::init({ len: 1 }), seen: 2 }).last.tapes;
+    (end.seen, (weight(end.c), load(end.q)))
+}

@@ -1,13 +1,13 @@
 #![forbid(unsafe_code)]
 //! Types attached to nodes of an immutable, resolved program.
 
-use super::ast::{ConstNatExpr, Expr, Pat, Program, TypeExpr, fmt_linear};
+use super::ast::{ConstNatExpr, Expr, GenericParam, Pat, Program, TypeExpr, fmt_linear};
 use super::core_ir::{FloatWidth, IntWidth};
 use super::resolve::{Declarations, NameTable, NatBounds};
 use super::usefulness::{EnumSigs, analyze_typed_pats};
 use super::{LangError, Span};
 use kayo_native_rt::KayoInt;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Default)]
@@ -430,10 +430,10 @@ impl Ty {
     pub(crate) fn lowered(&self) -> Option<TypeExpr> {
         let name = |n| TypeExpr::Named(n, vec![]);
         match self {
-            Self::Machine(m, args) => Some(name(format!("{}__Inst", instance_name(m, args)))),
+            Self::Machine(m, args) => Some(name(machine_repr(m, args))),
             Self::Pool(t) => {
                 if let Self::Machine(m, args) = t.as_ref() {
-                    Some(name(format!("Pool__{}", instance_name(m, args))))
+                    Some(name(pool_repr_name(&instance_name(m, args))))
                 } else {
                     None
                 }
@@ -448,6 +448,96 @@ impl Ty {
 pub(crate) fn instance_name(m: &str, args: &[Ty]) -> String {
     super::instantiate::InstantiationSpec::machine(m, args.iter().map(Ty::surface).collect())
         .mangled_name()
+}
+
+const MACHINE_REPR_SUFFIX: &str = "__Inst";
+const POOL_REPR_PREFIX: &str = "Pool__";
+
+/// Name of the `struct` that represents a value of the machine instance `instance`.
+#[must_use]
+pub fn machine_repr_name(instance: &str) -> String {
+    format!("{instance}{MACHINE_REPR_SUFFIX}")
+}
+
+/// Name of the `struct` that represents a value of the machine `name` applied to `args`.
+#[must_use]
+pub fn machine_repr(name: &str, args: &[Ty]) -> String {
+    machine_repr_name(&instance_name(name, args))
+}
+
+/// Name of the `struct` that represents a pool of the machine instance `instance`.
+#[must_use]
+pub fn pool_repr_name(instance: &str) -> String {
+    format!("{POOL_REPR_PREFIX}{instance}")
+}
+
+/// Inverse of [`machine_repr_name`].
+#[must_use]
+pub fn machine_of_repr(repr: &str) -> Option<&str> {
+    repr.strip_suffix(MACHINE_REPR_SUFFIX)
+}
+
+/// Inverse of [`pool_repr_name`].
+#[must_use]
+pub fn machine_of_pool_repr(repr: &str) -> Option<&str> {
+    repr.strip_prefix(POOL_REPR_PREFIX)
+}
+
+/// The generic parameters that `args` mention, in order of their first mention: the generic
+/// arguments of the `struct` that represents a machine applied to `args`.
+pub(crate) fn mentioned_params(args: &[Ty]) -> Vec<Ty> {
+    fn collect(t: &Ty, out: &mut Vec<Ty>) {
+        let mut add = |p: Ty| {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        };
+        match t {
+            Ty::Param(_) => add(t.clone()),
+            Ty::Nat(n) => {
+                for atom in n.terms.keys() {
+                    if let NatAtom::Param(_) = atom {
+                        add(Ty::Nat(NatTerm::atom(atom.clone())));
+                    }
+                }
+            }
+            _ => t.clone().children(&mut |c| collect(c, out)),
+        }
+    }
+    let mut out = Vec::new();
+    for a in args {
+        collect(a, &mut out);
+    }
+    out
+}
+
+/// What a synthesized representation `struct` stands for in source types.
+#[derive(Debug, Clone)]
+pub(crate) struct MachineRepr {
+    /// Generic parameters of the `struct`.
+    pub(crate) params: Vec<String>,
+    /// The machine applied to its arguments, or a pool of it.
+    pub(crate) source: TypeExpr,
+}
+
+/// The generic argument that names the parameter `p` itself.
+pub(crate) fn param_arg(p: &GenericParam) -> TypeExpr {
+    match p {
+        GenericParam::ConstNat { name, .. } => TypeExpr::ConstNat(ConstNatExpr::var(name.clone())),
+        GenericParam::Type { name, .. } | GenericParam::RefBound { name, .. } => {
+            TypeExpr::Named(name.clone(), Vec::new())
+        }
+    }
+}
+
+/// What the declarations that composition synthesizes stand for in source types.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MachineReprs {
+    /// Every representation `struct` by name.
+    pub(crate) types: BTreeMap<String, MachineRepr>,
+    /// Functions quantified over the parameters of the declarations that call them. A call names
+    /// no generic argument and means the parameters of the same names.
+    pub(crate) open_fns: BTreeSet<String>,
 }
 
 /// Stable dense AST node identifier surviving clones and reordering across elaboration.
