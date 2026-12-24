@@ -4,18 +4,25 @@
 //! so that destructuring, nested fields, and interprocedural calls keep their precision. In
 //! [`FlowMode::ConstantTime`] every secret-dependent branch or variable-time primitive is a
 //! violation; in [`FlowMode::Disclosure`] control dependence flows into the result instead.
+//!
+//! [`two_run`] complements the static analysis with executions: runs that share every public input
+//! and differ only in secrets must take the same branches and end in the same public outcome.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use super::super::smt::{Encoder, SatAnswer, check_sat_values};
 use super::{BlameTarget, CtCanary, CtClaim, GateFailure, ct_fail};
-use crate::lang::ast::{BinOp, UnOp};
+use crate::lang::ast::{BinOp, DeclModules, UnOp};
+use crate::lang::backend::lean::meta::Reachability;
 use crate::lang::builtin::BuiltinOp;
-use crate::lang::core_eval::eval_fn_with_coverage;
+use crate::lang::core_eval::{TypeGen, eval_fn_with_coverage, eval_test_with_shared_schema};
 use crate::lang::core_ir::{
-    BinaryMode, BitField, CalleeTarget, CoreProgram, CoreTy, Expr, FieldPat, IntWidth, Pat,
-    QualTarget, StatePat, TypeExpr, VariantKind, WhereClause, for_each_child,
+    BinaryMode, BitField, CalleeTarget, CoreMachine, CoreProgram, CoreTy, CtorOwner, Expr,
+    FieldPat, FnDecl, FnOrigin, IntWidth, Pat, QualTarget, RuleDecl, StatePat, TestDecl, TypeExpr,
+    VariantKind, WhereClause, for_each_child, for_each_child_mut,
 };
+use crate::lang::coverage::{CoverageSchema, RichCaseCoverage};
 use crate::lang::val::{EvalOutcome, Val};
 
 const MAX_STRUCT_DEPTH: usize = 8;
@@ -999,11 +1006,17 @@ fn bind_state_pat(
     Ok(())
 }
 
-/// Constant-time analysis of every rule of `machine`.
+/// Final shapes of a machine: per tape, and of every typestate payload.
+struct MachineShapes {
+    tapes: BTreeMap<String, Shape>,
+    payload: Shape,
+}
+
+/// Constant-time check of every rule of `machine`: the shape analysis of [`machine_flow`], then
+/// [`two_run`] on configurations that differ only in `secrets`.
 ///
-/// Tape and typestate-payload shapes start from the claim (a tape or payload field named by a
-/// secret is secret) and grow with every value a rule writes into them, until no rule changes
-/// them; every rule is checked under the final shapes.
+/// A violation of the shape analysis is reported with the two runs that show it, when they exist.
+/// Names in `secrets` that no declaration carries are left to the caller, which rejects them.
 pub(super) fn ct_machine(
     core: &CoreProgram,
     machine: &str,
@@ -1017,6 +1030,47 @@ pub(super) fn ct_machine(
             format!("CT claim names unknown machine `{machine}`"),
         ));
     };
+    let shapes = match machine_flow(core, m, secrets, found) {
+        Ok(shapes) => shapes,
+        Err(mut f) => {
+            if f.blame == BlameTarget::ImplCode {
+                f.detail = match two_run(core, m, secrets, None) {
+                    Ok(TwoRun {
+                        leak: Some(leak), ..
+                    }) => format!("{}; {leak}", f.detail),
+                    Ok(runs) => format!(
+                        "{}; no diverging pair of runs in {} compared",
+                        f.detail, runs.compared
+                    ),
+                    Err(e) => format!("{}; the two-run probe does not seal: {e}", f.detail),
+                };
+            }
+            return Err(f);
+        }
+    };
+    if !secrets.is_subset(found) {
+        return Ok(m.rules.len());
+    }
+    let runs = two_run(core, m, secrets, Some(&shapes)).map_err(|e| {
+        GateFailure::new(
+            super::GateId::Q6,
+            BlameTarget::Toolchain,
+            format!("two-run probe program of `{machine}` does not seal: {e}"),
+        )
+    })?;
+    runs.grade(machine)?;
+    Ok(m.rules.len())
+}
+
+/// Tape and typestate-payload shapes start from the claim (a tape or payload field named by a
+/// secret is secret) and grow with every value a rule writes into them, until no rule changes
+/// them; every rule is checked under the final shapes.
+fn machine_flow(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    secrets: &BTreeSet<String>,
+    found: &mut BTreeSet<String>,
+) -> Result<MachineShapes, GateFailure> {
     let mut tapes: BTreeMap<&str, Shape> = m
         .tapes
         .iter()
@@ -1091,7 +1145,10 @@ pub(super) fn ct_machine(
             }
         }
         if next_tapes == tapes && next_payload == payload {
-            return Ok(m.rules.len());
+            return Ok(MachineShapes {
+                tapes: tapes.into_iter().map(|(k, s)| (k.to_owned(), s)).collect(),
+                payload,
+            });
         }
         tapes = next_tapes;
         payload = next_payload;
@@ -1100,9 +1157,902 @@ pub(super) fn ct_machine(
         super::GateId::Q6,
         BlameTarget::Toolchain,
         format!(
-            "secret flow through the tapes of `{machine}` did not reach a fixed point (fail closed)"
+            "secret flow through the tapes of `{}` did not reach a fixed point (fail closed)",
+            m.name
         ),
     ))
+}
+
+/// Prefix of the counter functions inserted at every branch of the probe program.
+const SITE: &str = "kayo_ct_site_";
+/// Sampled assignments of the tapes per initial typestate.
+const PUBLIC_ROWS: usize = 32;
+/// Assignments of the secrets compared for one public configuration.
+const SECRET_VARIANTS: usize = 8;
+/// Configurations probed per machine.
+const MAX_FAMILIES: usize = 256;
+const SAMPLES_PER_TYPE: usize = 4;
+const SAMPLE_DEPTH: usize = 3;
+const MAX_ARG_ROWS: usize = 8;
+
+/// Runs that share the initial typestate, the public tapes and the rule calls, and differ only in
+/// the secrets.
+struct Family {
+    core: usize,
+    runs: Vec<BTreeMap<String, Val>>,
+    script: Vec<(String, Vec<Expr>)>,
+    reachability: Reachability,
+}
+
+/// What one step shows to an observer who does not know the secrets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Public part of the configuration after the step, with the fired rule.
+    Step(String),
+    /// Refusal code.
+    Refused(String),
+    /// No rule is enabled.
+    Disabled,
+    /// An evaluation bound ran out, so the step has no outcome.
+    Incomplete,
+}
+
+/// One step of one run: its outcome and the executed rules, functions, branches and hooks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Observed {
+    outcome: Outcome,
+    hits: BTreeMap<String, u32>,
+}
+
+impl Observed {
+    /// Whether an observer sees equal steps, or `None` when either step has no outcome.
+    fn agrees(&self, other: &Self) -> Option<bool> {
+        (self.outcome != Outcome::Incomplete && other.outcome != Outcome::Incomplete)
+            .then(|| self == other)
+    }
+}
+
+/// Two runs with equal public inputs that an observer tells apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RunLeak {
+    reachability: Reachability,
+    detail: String,
+}
+
+impl std::fmt::Display for RunLeak {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self.reachability {
+            Reachability::Reached => "reachable",
+            Reachability::Unreached => "inductive-cex",
+        };
+        write!(
+            f,
+            "{label}: {} ({})",
+            self.detail,
+            self.reachability.describe()
+        )
+    }
+}
+
+/// Counts of [`two_run`]. Only pairs of completed steps are `compared`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TwoRun {
+    compared: usize,
+    refused: usize,
+    disabled: usize,
+    incomplete: usize,
+    leak: Option<RunLeak>,
+}
+
+impl TwoRun {
+    /// Counts one pair of steps and returns whether the observer tells them apart.
+    fn record(&mut self, a: &Observed, b: &Observed) -> bool {
+        match a.agrees(b) {
+            None => self.incomplete += 1,
+            Some(false) => return true,
+            Some(true) => match a.outcome {
+                Outcome::Step(_) => self.compared += 1,
+                Outcome::Refused(_) => self.refused += 1,
+                Outcome::Disabled => self.disabled += 1,
+                Outcome::Incomplete => self.incomplete += 1,
+            },
+        }
+        false
+    }
+
+    /// Fails on a leak, and is inconclusive when no pair of completed steps was compared.
+    fn grade(&self, machine: &str) -> Result<(), GateFailure> {
+        if let Some(leak) = &self.leak {
+            return Err(ct_fail(
+                CtCanary::BranchOnSecret,
+                BlameTarget::ImplCode,
+                &format!("two runs of `{machine}` that differ only in secrets diverge: {leak}"),
+                leak.detail.clone(),
+            ));
+        }
+        if self.compared == 0 {
+            return Err(GateFailure::inconclusive(
+                super::GateId::Q6,
+                format!(
+                    "0 two-run probes compared on `{machine}`: {} refused, {} disabled, {} incomplete",
+                    self.refused, self.disabled, self.incomplete
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Executes `m` on families of configurations with equal public inputs and distinct secrets.
+///
+/// A family is [`Reachability::Reached`] when its public inputs and rule calls come from a run of
+/// a `test`: the claim quantifies over the secrets, so every value of a secret is an input of that
+/// run. Reached families are probed first. With `shapes`, the public part of the final
+/// configuration is compared too; without them, only the executed branches and the outcome are.
+fn two_run(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    secrets: &BTreeSet<String>,
+    shapes: Option<&MachineShapes>,
+) -> Result<TwoRun, String> {
+    let prober = Prober::new(core, m, shapes)?;
+    let types = TypeGen::new(core);
+    let labels = rule_labels(m, &types);
+    let mut queue: VecDeque<Family> = VecDeque::new();
+    for (tapes, script) in test_runs(core, m) {
+        let runs = secret_variants(core, m, secrets, &types, &tapes);
+        queue.extend((0..=script.len()).map(|n| Family {
+            core: 0,
+            runs: runs.clone(),
+            script: script[..n].to_vec(),
+            reachability: Reachability::Reached,
+        }));
+    }
+    let rows = public_rows(m, &types);
+    let sampled: VecDeque<Family> = (0..prober.cores.len())
+        .flat_map(|core| rows.iter().map(move |row| (core, row)))
+        .map(|(index, row)| Family {
+            core: index,
+            runs: secret_variants(core, m, secrets, &types, row),
+            script: Vec::new(),
+            reachability: Reachability::Unreached,
+        })
+        .collect();
+    let mut report = TwoRun::default();
+    for mut queue in [queue, sampled] {
+        let mut seen = BTreeSet::new();
+        let mut families = 0;
+        while let Some(family) = queue.pop_front() {
+            if family.runs.len() < 2 || families >= MAX_FAMILIES {
+                continue;
+            }
+            families += 1;
+            for label in &labels {
+                let steps: Vec<(Observed, Option<(String, String)>)> = family
+                    .runs
+                    .iter()
+                    .map(|tapes| prober.step(&family, tapes, label.as_ref()))
+                    .collect();
+                let mut first = 0;
+                for (i, (b, _)) in steps.iter().enumerate().skip(1) {
+                    let (a, _) = &steps[first];
+                    if a.outcome == Outcome::Incomplete {
+                        first = i;
+                    }
+                    if report.record(a, b) {
+                        report.leak = Some(RunLeak {
+                            reachability: family.reachability,
+                            detail: prober.describe(&family, label.as_ref(), (first, a), (i, b)),
+                        });
+                        return Ok(report);
+                    }
+                }
+                let Some((_, Some((fired, end)))) = steps.first() else {
+                    continue;
+                };
+                if seen.insert((family.core, end.clone())) {
+                    let mut script = family.script.clone();
+                    let args = label
+                        .as_ref()
+                        .map_or_else(Vec::new, |(_, args)| args.clone());
+                    script.push((fired.clone(), args));
+                    queue.push_back(Family {
+                        core: family.core,
+                        runs: family.runs.clone(),
+                        script,
+                        reachability: family.reachability,
+                    });
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// Instrumented copies of a program, one per initial typestate, where every rule is callable.
+struct Prober<'a> {
+    cores: Vec<(CoreProgram, Arc<CoverageSchema>)>,
+    machine: &'a CoreMachine,
+    shapes: Option<&'a MachineShapes>,
+    sites: Vec<String>,
+}
+
+impl<'a> Prober<'a> {
+    fn new(
+        core: &CoreProgram,
+        m: &'a CoreMachine,
+        shapes: Option<&'a MachineShapes>,
+    ) -> Result<Self, String> {
+        let states = (0..m.states.len().max(1)).filter(|&i| {
+            i == 0
+                || m.states
+                    .get(i)
+                    .is_some_and(|s| matches!(s.kind, VariantKind::Unit))
+        });
+        let mut sites = Vec::new();
+        let mut cores = Vec::new();
+        for state in states {
+            sites.clear();
+            let sealed = core
+                .try_reseal(|d| {
+                    d.tests.clear();
+                    d.queries.clear();
+                    d.decl_modules = DeclModules::default();
+                    for f in &mut d.fns {
+                        mark_branches(&mut f.body, &format!("fn::{}", f.name), &mut sites);
+                    }
+                    if let Some(m) = d.machines.iter_mut().find(|x| x.name == m.name) {
+                        for r in &mut m.rules {
+                            r.has_input_parens = true;
+                            let owner = format!("rule::{}::{}", m.name, r.name);
+                            rule_exprs(r, &mut |e| mark_branches(e, &owner, &mut sites));
+                        }
+                        if state != 0 {
+                            m.states.swap(0, state);
+                        }
+                    }
+                    d.fns.extend((0..sites.len()).map(|i| FnDecl {
+                        name: format!("{SITE}{i}"),
+                        origin: FnOrigin::Source,
+                        type_params: Vec::new(),
+                        is_transparent: false,
+                        is_partial: false,
+                        decreases: None,
+                        requires: None,
+                        params: Vec::new(),
+                        ret_ty: TypeExpr::Unit,
+                        body: Expr::Unit(CoreTy::Unit),
+                    }));
+                })
+                .map_err(|e| format!("{e:?}"))?;
+            let schema = Arc::new(CoverageSchema::from_program(&sealed));
+            cores.push((sealed, schema));
+        }
+        Ok(Self {
+            cores,
+            machine: m,
+            shapes,
+            sites,
+        })
+    }
+
+    /// Runs `family`'s calls and then `label` (`None` = the first enabled automatic rule) on
+    /// `tapes`. A completed step also returns the fired rule and its full configuration.
+    fn step(
+        &self,
+        family: &Family,
+        tapes: &BTreeMap<String, Val>,
+        label: Option<&(String, Vec<Expr>)>,
+    ) -> (Observed, Option<(String, String)>) {
+        let mut hits = BTreeMap::new();
+        let automatic: Vec<(String, Vec<Expr>)>;
+        let candidates = if let Some(l) = label {
+            std::slice::from_ref(l)
+        } else {
+            automatic = self
+                .machine
+                .rules
+                .iter()
+                .filter(|r| !is_input_rule(r))
+                .map(|r| (r.name.clone(), Vec::new()))
+                .collect();
+            &automatic
+        };
+        for (rule, args) in candidates {
+            let (outcome, coverage) = self.run(family, tapes, rule, args);
+            count_hits(&coverage, &mut hits);
+            let outcome = match outcome {
+                EvalOutcome::Finished(end) => {
+                    let seen = Outcome::Step(format!("`{rule}` to {}", self.public_view(&end)));
+                    let fired = Some((rule.clone(), format!("{end:?}")));
+                    return (
+                        Observed {
+                            outcome: seen,
+                            hits,
+                        },
+                        fired,
+                    );
+                }
+                EvalOutcome::Refused(code) if code == "input-rule-not-enabled" => continue,
+                EvalOutcome::Refused(code) => Outcome::Refused(code),
+                EvalOutcome::Incomplete { .. } => Outcome::Incomplete,
+            };
+            return (Observed { outcome, hits }, None);
+        }
+        let outcome = Outcome::Disabled;
+        (Observed { outcome, hits }, None)
+    }
+
+    fn run(
+        &self,
+        family: &Family,
+        tapes: &BTreeMap<String, Val>,
+        rule: &str,
+        args: &[Expr],
+    ) -> (EvalOutcome, RichCaseCoverage) {
+        let name = &self.machine.name;
+        let trace = CoreTy::Trace(name.clone());
+        let fields = tapes
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), literal(v)?)))
+            .collect();
+        let init = Expr::MachineInit {
+            machine: name.clone(),
+            fields,
+            hook_binds: Vec::new(),
+            result_ty: trace.clone(),
+        };
+        let last = (rule.to_owned(), args.to_vec());
+        let body = family.script.iter().chain(std::iter::once(&last)).fold(
+            init,
+            |base, (method, args)| Expr::MethodCall {
+                base: Box::new(base),
+                method: method.clone(),
+                args: args.clone(),
+                result_ty: trace.clone(),
+            },
+        );
+        let (core, schema) = &self.cores[family.core];
+        eval_test_with_shared_schema(core, &last_step(name, body), schema, &BTreeMap::new())
+    }
+
+    /// Rendering of the parts of a configuration whose shape is clean.
+    fn public_view(&self, end: &Val) -> String {
+        let (
+            Some(shapes),
+            Val::Step {
+                tapes,
+                state,
+                event,
+                ..
+            },
+        ) = (self.shapes, end)
+        else {
+            return "a configuration".to_owned();
+        };
+        let tapes: Vec<String> = tapes
+            .iter()
+            .filter_map(|(k, v)| {
+                let shape = shapes.tapes.get(k).cloned().unwrap_or_default();
+                Some(format!("{k}: {}", clean_part(v, &shape)?))
+            })
+            .collect();
+        let state = match &**state {
+            Val::Ctor(_, name, _) | Val::CtorStruct(_, name, _) if shapes.payload.is_secret() => {
+                name.clone()
+            }
+            other => format!("{other:?}"),
+        };
+        format!("{{{}}} in {state} emitting {event:?}", tapes.join(", "))
+    }
+
+    fn describe(
+        &self,
+        family: &Family,
+        label: Option<&(String, Vec<Expr>)>,
+        (first, a): (usize, &Observed),
+        (second, b): (usize, &Observed),
+    ) -> String {
+        let calls: Vec<&str> = family.script.iter().map(|(r, _)| r.as_str()).collect();
+        let step = label.map_or("the automatic step", |(r, _)| r.as_str());
+        let why = if a.outcome == b.outcome {
+            a.hits
+                .keys()
+                .chain(b.hits.keys())
+                .find(|k| a.hits.get(*k) != b.hits.get(*k))
+                .map_or_else(String::new, |k| {
+                    let count = |o: &Observed| o.hits.get(k).copied().unwrap_or(0);
+                    let site = k
+                        .strip_prefix("fn ")
+                        .and_then(|n| n.strip_prefix(SITE))
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .and_then(|n| self.sites.get(n))
+                        .unwrap_or(k);
+                    format!("{site} executes {} vs {} time(s)", count(a), count(b))
+                })
+        } else {
+            format!("{:?} vs {:?}", a.outcome, b.outcome)
+        };
+        format!(
+            "after {calls:?}, `{step}` from {:?} vs {:?}: {why}",
+            family.runs[first], family.runs[second]
+        )
+    }
+}
+
+fn is_input_rule(r: &RuleDecl) -> bool {
+    r.has_input_parens || r.input.is_some()
+}
+
+fn last_step(machine: &str, trace: Expr) -> TestDecl {
+    TestDecl {
+        name: "probe".to_owned(),
+        hook_binds: Vec::new(),
+        body: Expr::Field {
+            base: Box::new(trace),
+            field: "last".to_owned(),
+            result_ty: CoreTy::Step(machine.to_owned()),
+        },
+    }
+}
+
+fn count_hits(coverage: &RichCaseCoverage, hits: &mut BTreeMap<String, u32>) {
+    for (kind, counts) in [
+        ("rule matched", &coverage.rule_matched),
+        ("rule fired", &coverage.rule_fired),
+        ("fn", &coverage.fn_hits),
+        ("hook", &coverage.effect_op_hits),
+    ] {
+        for (k, n) in counts {
+            let slot = hits.entry(format!("{kind} {k}")).or_default();
+            *slot = slot.saturating_add(*n);
+        }
+    }
+}
+
+fn rule_exprs(r: &mut RuleDecl, f: &mut dyn FnMut(&mut Expr)) {
+    for wc in &mut r.where_clauses {
+        match wc {
+            WhereClause::Requires(e) | WhereClause::Let(_, e) | WhereClause::Emit(e) => f(e),
+        }
+    }
+    if let Some(trans) = &mut r.state_trans {
+        f(&mut trans.to);
+    }
+    r.diffs
+        .iter_mut()
+        .filter_map(|d| d.after.as_mut())
+        .for_each(&mut *f);
+    r.ret_expr.iter_mut().for_each(f);
+}
+
+/// Inserts a call of a fresh counter function at every conditionally executed subexpression.
+fn mark_branches(e: &mut Expr, owner: &str, sites: &mut Vec<String>) {
+    for_each_child_mut(e, &mut |c| mark_branches(c, owner, sites));
+    let mut mark = |what: &str, branch: &mut Expr| {
+        let site = format!("{SITE}{}", sites.len());
+        sites.push(format!("{what} of `{owner}`"));
+        let result_ty = branch.ty().clone();
+        let body = std::mem::replace(branch, Expr::Unit(CoreTy::Unit));
+        *branch = Expr::Let {
+            pat: Pat::Wild,
+            ty: None,
+            value: Box::new(Expr::Call {
+                builtin: None,
+                target: CalleeTarget::Fn(site.clone()),
+                callee: site,
+                args: Vec::new(),
+                result_ty: CoreTy::Unit,
+            }),
+            body: Box::new(body),
+            result_ty,
+        };
+    };
+    match e {
+        Expr::If {
+            then_br, else_br, ..
+        } => {
+            mark("`if` then-branch", then_br);
+            mark("`if` else-branch", else_br);
+        }
+        Expr::Match { arms, .. } if arms.len() > 1 => {
+            for (i, (_, body)) in arms.iter_mut().enumerate() {
+                mark(&format!("`match` arm {i}"), body);
+            }
+        }
+        Expr::Binary {
+            mode: BinaryMode::Logical,
+            rhs,
+            ..
+        } => mark("short-circuit operand", rhs),
+        Expr::ListFold { body, .. } => mark("fold body", body),
+        Expr::Quantifier { pred, .. } => mark("quantifier body", pred),
+        Expr::Let { body, .. } => mark("`let` body", body),
+        _ => {}
+    }
+}
+
+/// Expression that evaluates to `v`, or `None` for a value without a literal form.
+fn literal(v: &Val) -> Option<Expr> {
+    let boxed = |v: &Val| literal(v).map(Box::new);
+    let all = |vs: &mut dyn Iterator<Item = &Val>| vs.map(literal).collect::<Option<Vec<_>>>();
+    let builtin =
+        |ns: &str, op: &str, b: BuiltinOp, args: Vec<Expr>, result_ty: CoreTy| Expr::QualCall {
+            ns: ns.to_owned(),
+            owner: None,
+            op: op.to_owned(),
+            builtin: Some(b),
+            target: QualTarget::Builtin(b),
+            args: Some(args),
+            result_ty,
+        };
+    let element = |e: Option<&Expr>| Box::new(e.map_or(CoreTy::Unit, |e| e.ty().clone()));
+    Some(match v {
+        Val::Unit => Expr::Unit(CoreTy::Unit),
+        Val::Bool(b) => Expr::Bool(*b, CoreTy::Bool),
+        Val::Int(w, n) => Expr::Int(*n, CoreTy::Int(*w)),
+        Val::Z(n) => Expr::BigInt(n.to_string(), CoreTy::Int(IntWidth::Int)),
+        Val::U256(n) => Expr::BigInt(
+            kayo_native_rt::KayoInt::from_words(n.0).to_string(),
+            CoreTy::Int(IntWidth::U256),
+        ),
+        Val::Str(s) => Expr::Str(s.clone(), CoreTy::Str),
+        Val::Some(x) => {
+            let x = boxed(x)?;
+            let ty = CoreTy::Option(element(Some(&x)));
+            Expr::Some(x, ty)
+        }
+        Val::None => Expr::None(CoreTy::Option(element(None))),
+        Val::Ok(x) => {
+            let x = boxed(x)?;
+            let ty = CoreTy::Result(element(Some(&x)), element(None));
+            Expr::Ok(x, ty)
+        }
+        Val::Err(x) => {
+            let x = boxed(x)?;
+            let ty = CoreTy::Result(element(None), element(Some(&x)));
+            Expr::Err(x, ty)
+        }
+        Val::Tuple(a, b) => {
+            let (a, b) = (boxed(a)?, boxed(b)?);
+            let ty = CoreTy::Pair(element(Some(&a)), element(Some(&b)));
+            Expr::Tuple(a, b, ty)
+        }
+        Val::List(xs) => {
+            let xs = all(&mut xs.iter())?;
+            let ty = CoreTy::List(element(xs.first()));
+            Expr::List(xs, ty)
+        }
+        Val::Bytes(bytes) => {
+            let u8_ty = CoreTy::Int(IntWidth::U8);
+            let items = bytes
+                .iter()
+                .map(|b| Expr::Int(i128::from(*b), u8_ty.clone()))
+                .collect();
+            let list = Expr::List(items, CoreTy::List(Box::new(u8_ty)));
+            builtin(
+                "Bytes",
+                "from_list",
+                BuiltinOp::BytesFromList,
+                vec![list],
+                CoreTy::Bytes,
+            )
+        }
+        Val::Map(entries) => {
+            let keys = all(&mut entries.keys())?;
+            let values = all(&mut entries.values())?;
+            let ty = CoreTy::Map(element(keys.first()), element(values.first()));
+            let empty = builtin("Map", "empty", BuiltinOp::MapEmpty, Vec::new(), ty.clone());
+            keys.into_iter().zip(values).fold(empty, |map, (k, v)| {
+                builtin(
+                    "Map",
+                    "insert",
+                    BuiltinOp::MapInsert,
+                    vec![map, k, v],
+                    ty.clone(),
+                )
+            })
+        }
+        _ => return declared_literal(v),
+    })
+}
+
+/// [`literal`] of a struct or enum value.
+fn declared_literal(v: &Val) -> Option<Expr> {
+    let named = |fields: &BTreeMap<String, Val>| {
+        fields
+            .iter()
+            .map(|(k, v)| Some((k.clone(), literal(v)?)))
+            .collect::<Option<Vec<_>>>()
+    };
+    Some(match v {
+        Val::Struct(name, fields) => Expr::StructLit {
+            name: name.clone(),
+            base: None,
+            fields: named(fields)?,
+            result_ty: CoreTy::Struct(name.clone(), Vec::new()),
+        },
+        Val::Ctor(name, variant, args) => Expr::QualCall {
+            ns: name.clone(),
+            owner: Some(CtorOwner::Enum),
+            op: variant.clone(),
+            builtin: None,
+            target: QualTarget::Ctor {
+                enum_name: name.clone(),
+                owner: CtorOwner::Enum,
+                variant: variant.clone(),
+            },
+            args: if args.is_empty() {
+                None
+            } else {
+                Some(args.iter().map(literal).collect::<Option<Vec<_>>>()?)
+            },
+            result_ty: CoreTy::Enum(name.clone(), Vec::new()),
+        },
+        Val::CtorStruct(name, variant, fields) => Expr::CtorStruct {
+            enum_name: name.clone(),
+            owner: CtorOwner::Enum,
+            variant: variant.clone(),
+            fields: named(fields)?,
+            result_ty: CoreTy::Enum(name.clone(), Vec::new()),
+        },
+        _ => return None,
+    })
+}
+
+/// Rendering of the clean parts of `v`, or `None` when all of it is secret.
+fn clean_part(v: &Val, shape: &Shape) -> Option<String> {
+    match (shape, v) {
+        (Shape::Clean, _) => Some(format!("{v:?}")),
+        (Shape::Struct(shapes), Val::Struct(_, fields)) => {
+            let parts: Vec<String> = fields
+                .iter()
+                .filter_map(|(k, v)| {
+                    let shape = shapes.get(k).cloned().unwrap_or_default();
+                    Some(format!("{k}: {}", clean_part(v, &shape)?))
+                })
+                .collect();
+            Some(format!("{{{}}}", parts.join(", ")))
+        }
+        (Shape::Secret(_) | Shape::Struct(_), _) => None,
+    }
+}
+
+/// `None` for the automatic step, then every callable rule with sampled public arguments.
+fn rule_labels(m: &CoreMachine, types: &TypeGen<'_>) -> Vec<Option<(String, Vec<Expr>)>> {
+    let mut labels = Vec::new();
+    if m.rules.iter().any(|r| !is_input_rule(r)) {
+        labels.push(None);
+    }
+    for r in m.rules.iter().filter(|r| is_input_rule(r)) {
+        let columns: Vec<Vec<Expr>> = r
+            .input
+            .iter()
+            .chain(&r.extra_inputs)
+            .map(|(_, ty)| {
+                types
+                    .samples(ty, SAMPLE_DEPTH, SAMPLES_PER_TYPE)
+                    .iter()
+                    .filter_map(literal)
+                    .collect()
+            })
+            .collect();
+        for args in rows(&columns, MAX_ARG_ROWS) {
+            labels.push(Some((r.name.clone(), args)));
+        }
+    }
+    labels
+}
+
+/// Up to `cap` rows that take one value of each column: all of them when they fit, else rows that
+/// vary every column.
+fn rows<T: Clone>(columns: &[Vec<T>], cap: usize) -> Vec<Vec<T>> {
+    let total = columns
+        .iter()
+        .try_fold(1usize, |n, c| n.checked_mul(c.len()))
+        .unwrap_or(usize::MAX);
+    (0..total.min(cap))
+        .map(|row| {
+            let mut rest = row;
+            columns
+                .iter()
+                .enumerate()
+                .map(|(i, column)| {
+                    let n = column.len();
+                    let at = if total <= cap {
+                        let digit = rest % n;
+                        rest /= n;
+                        digit
+                    } else {
+                        (row * (i + 1) + row / n) % n
+                    };
+                    column[at].clone()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn public_rows(m: &CoreMachine, types: &TypeGen<'_>) -> Vec<BTreeMap<String, Val>> {
+    let columns: Vec<Vec<Val>> = m
+        .tapes
+        .iter()
+        .map(|t| {
+            let mut values = types.samples(&t.ty, SAMPLE_DEPTH, SAMPLES_PER_TYPE);
+            values.retain(|v| literal(v).is_some());
+            values
+        })
+        .collect();
+    rows(&columns, PUBLIC_ROWS)
+        .into_iter()
+        .map(|row| m.tapes.iter().map(|t| t.name.clone()).zip(row).collect())
+        .collect()
+}
+
+/// Copies of `tapes` with distinct secrets and equal public inputs. A secret takes the sampled
+/// values of its type and the public values it can be compared with.
+fn secret_variants(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    secrets: &BTreeSet<String>,
+    types: &TypeGen<'_>,
+    row: &BTreeMap<String, Val>,
+) -> Vec<BTreeMap<String, Val>> {
+    let mut public: Vec<(TypeExpr, Val)> = Vec::new();
+    let mut leaves = 0;
+    for t in &m.tapes {
+        if let Some(v) = row.get(&t.name) {
+            let mut v = v.clone();
+            for_each_leaf(
+                core,
+                &t.ty,
+                &t.name,
+                &mut v,
+                secrets,
+                &mut |ty, v, secret| {
+                    if secret {
+                        leaves += 1;
+                    } else {
+                        public.push((ty.clone(), v.clone()));
+                    }
+                },
+            );
+        }
+    }
+    let mut out = vec![row.clone()];
+    if leaves == 0 {
+        return out;
+    }
+    for spread in 0..leaves.min(2) {
+        for pick in 0..SECRET_VARIANTS {
+            let mut variant = row.clone();
+            let mut leaf = 0;
+            for t in &m.tapes {
+                let Some(v) = variant.get_mut(&t.name) else {
+                    continue;
+                };
+                for_each_leaf(core, &t.ty, &t.name, v, secrets, &mut |ty, v, secret| {
+                    if !secret {
+                        return;
+                    }
+                    let mut values: Vec<Val> = public
+                        .iter()
+                        .filter(|(other, _)| other == ty)
+                        .map(|(_, v)| v.clone())
+                        .collect();
+                    values.extend(types.samples(ty, SAMPLE_DEPTH, SECRET_VARIANTS));
+                    values.retain(|v| literal(v).is_some());
+                    if !values.is_empty() {
+                        *v = values[(pick + leaf * spread) % values.len()].clone();
+                    }
+                    leaf += 1;
+                });
+            }
+            if !out.contains(&variant) {
+                out.push(variant);
+            }
+        }
+    }
+    out
+}
+
+/// Visits the outermost secret values and the remaining public leaves of `v`, with the same naming
+/// of secrets as [`initial_shape`].
+fn for_each_leaf(
+    core: &CoreProgram,
+    ty: &TypeExpr,
+    path: &str,
+    v: &mut Val,
+    secrets: &BTreeSet<String>,
+    f: &mut dyn FnMut(&TypeExpr, &mut Val, bool),
+) {
+    let name = path.rsplit('.').next().unwrap_or(path);
+    if secrets.contains(path) || secrets.contains(name) {
+        f(ty, v, true);
+        return;
+    }
+    if let (TypeExpr::Named(sname, _), Val::Struct(_, fields)) = (ty, &mut *v)
+        && let Some(s) = core.structs.iter().find(|s| &s.name == sname)
+    {
+        for fd in &s.fields {
+            if let Some(field) = fields.get_mut(&fd.name) {
+                let path = format!("{path}.{}", fd.name);
+                for_each_leaf(core, &fd.ty, &path, field, secrets, f);
+            }
+        }
+        return;
+    }
+    f(ty, v, false);
+}
+
+fn is_closed(e: &Expr) -> bool {
+    match e {
+        Expr::Var(..) => return false,
+        Expr::MachineInit { hook_binds, .. } if !hook_binds.is_empty() => return false,
+        Expr::MachineRun {
+            hook_binds,
+            handle_arms,
+            ..
+        } if !hook_binds.is_empty() || !handle_arms.is_empty() => return false,
+        _ => {}
+    }
+    let mut closed = true;
+    for_each_child(e, &mut |c| closed &= is_closed(c));
+    closed
+}
+
+/// Initial tapes and rule calls of one run.
+type TestRun = (BTreeMap<String, Val>, Vec<(String, Vec<Expr>)>);
+
+/// The [`TestRun`] of every closed run of `m` in the tests of `core`.
+fn test_runs(core: &CoreProgram, m: &CoreMachine) -> Vec<TestRun> {
+    fn traces(e: &Expr, ty: &CoreTy, out: &mut Vec<Expr>) {
+        if e.ty() == ty && is_closed(e) {
+            out.push(e.clone());
+        } else {
+            for_each_child(e, &mut |c| traces(c, ty, out));
+        }
+    }
+    let trace_ty = CoreTy::Trace(m.name.clone());
+    let mut bodies = Vec::new();
+    for t in core.tests.iter().filter(|t| t.hook_binds.is_empty()) {
+        traces(&t.body, &trace_ty, &mut bodies);
+    }
+    let schema = Arc::new(CoverageSchema::from_program(core));
+    let mut out = Vec::new();
+    for body in bodies {
+        let mut script = Vec::new();
+        let mut cur = &body;
+        while let Expr::MethodCall {
+            base, method, args, ..
+        } = cur
+        {
+            script.push((method.clone(), args.clone()));
+            cur = base;
+        }
+        script.reverse();
+        let calls = script
+            .iter()
+            .take_while(|(name, _)| m.rules.iter().any(|r| &r.name == name))
+            .count();
+        script.truncate(calls);
+        let (Expr::MachineInit { fields, .. } | Expr::MachineRun { fields, .. }) = cur else {
+            continue;
+        };
+        let init = Expr::MachineInit {
+            machine: m.name.clone(),
+            fields: fields.clone(),
+            hook_binds: Vec::new(),
+            result_ty: trace_ty.clone(),
+        };
+        let test = last_step(&m.name, init);
+        if let (EvalOutcome::Finished(Val::Step { tapes, .. }), _) =
+            eval_test_with_shared_schema(core, &test, &schema, &BTreeMap::new())
+        {
+            out.push((tapes, script));
+        }
+    }
+    out
 }
 
 /// Field sort inside the `QF_LIA` fragment.
@@ -1234,6 +2184,7 @@ pub(super) fn disclosure_sensitivity_smt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::funnel_v2::FailureKind;
 
     fn claim() -> CtClaim {
         CtClaim {
@@ -1411,6 +2362,126 @@ mod tests {
         .expect("source");
         let f = q6_failure(&outside, &machine_claim());
         assert!(f.detail.contains("did not prove"), "{f}");
+    }
+
+    fn two_run_of(core: &CoreProgram, shapes: Option<&MachineShapes>) -> TwoRun {
+        let m = core.machines.iter().find(|m| m.name == "Checker");
+        two_run(core, m.expect("Checker"), &claim().secrets, shapes).expect("probe program")
+    }
+
+    const BRANCH: &str = "    rule check() {\n        key: k,\n        guess: g,\n        ok: _ => if (k == g) { true } else { false },\n    }";
+    const EQUALITY: &str =
+        "    rule check() {\n        key: k,\n        guess: g,\n        ok: _ => k == g,\n    }";
+    const TAPES: &str = "key: U64, guess: U64, ok: Bool";
+
+    #[test]
+    fn two_runs_catch_a_secret_dependent_branch_and_label_its_reachability() {
+        let unreached = checker("", TAPES, BRANCH);
+        let reached = checker(
+            "test t { Checker::init({ key: 1, guess: 77, ok: false }).check() }",
+            TAPES,
+            BRANCH,
+        );
+        for (core, reachability, label) in [
+            (unreached, Reachability::Unreached, "inductive-cex: "),
+            (reached, Reachability::Reached, "reachable: "),
+        ] {
+            let report = two_run_of(&core, None);
+            let leak = report
+                .leak
+                .clone()
+                .expect("the runs take different branches");
+            assert_eq!(leak.reachability, reachability, "{leak}");
+            assert!(
+                leak.detail.contains("-branch of `rule::Checker::check`"),
+                "{leak}"
+            );
+            assert!(leak.to_string().starts_with(label), "{leak}");
+            let graded = report.grade("Checker").expect_err("a leak fails");
+            assert_eq!(graded.kind, FailureKind::Violation, "{graded}");
+            assert!(graded.detail.contains(label), "{graded}");
+            if crate::lang::prove::z3_available() {
+                let f = q6_failure(&core, &machine_claim());
+                assert!(f.detail.contains(label), "{f}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_runs_catch_leaks_through_automatic_dispatch_and_loops() {
+        for (what, tapes, body) in [
+            (
+                "dispatch",
+                TAPES,
+                "    rule hit { key: k, guess: g, ok: _ => true } where { requires k == g; }\n    rule miss { key: k, ok: _ => false }",
+            ),
+            (
+                "fold length",
+                "key: List<U64>, ok: Bool",
+                "    rule check() {\n        key: k,\n        ok: _ => List::fold(k, true, |acc, x| x == 0),\n    }",
+            ),
+        ] {
+            let report = two_run_of(&checker("", tapes, body), None);
+            assert!(report.leak.is_some(), "{what}: {report:?}");
+        }
+    }
+
+    #[test]
+    fn two_runs_of_a_constant_time_rule_agree() {
+        let core = checker("", TAPES, EQUALITY);
+        let m = &core.machines[0];
+        let shapes =
+            machine_flow(&core, m, &claim().secrets, &mut BTreeSet::new()).expect("shapes");
+        let report = two_run_of(&core, Some(&shapes));
+        assert_eq!(report.leak, None);
+        assert!(report.compared > 0, "{report:?}");
+        assert!(report.grade("Checker").is_ok());
+    }
+
+    #[test]
+    fn steps_without_an_outcome_are_never_compared() {
+        let step = |outcome| Observed {
+            outcome,
+            hits: BTreeMap::new(),
+        };
+        let done = step(Outcome::Step("s".to_owned()));
+        let incomplete = step(Outcome::Incomplete);
+        assert_eq!(incomplete.agrees(&incomplete), None);
+        assert_eq!(done.agrees(&incomplete), None);
+        assert_eq!(done.agrees(&done), Some(true));
+        let refused = step(Outcome::Refused("trap".to_owned()));
+        let disabled = step(Outcome::Disabled);
+        let mut report = TwoRun::default();
+        for o in [&incomplete, &refused, &disabled] {
+            assert!(!report.record(o, o));
+        }
+        for r in [TwoRun::default(), report] {
+            let f = r.grade("M").expect_err("nothing was compared");
+            assert_eq!(f.kind, FailureKind::Inconclusive, "{f}");
+            assert!(f.detail.contains("0 two-run probes compared"), "{f}");
+        }
+    }
+
+    #[test]
+    fn q6_is_inconclusive_when_no_pair_of_runs_is_compared() {
+        if !crate::lang::prove::z3_available() {
+            return;
+        }
+        for (what, tapes, body) in [
+            (
+                "no secret input",
+                "guess: U64, ok: Bool",
+                "    rule check() {\n        guess: g,\n        ok: _ => g == 0,\n    }",
+            ),
+            (
+                "no enabled rule",
+                TAPES,
+                "    rule check() {\n        key: k,\n        guess: g,\n        ok: _ => k == g,\n    } where {\n        requires false;\n    }",
+            ),
+        ] {
+            let f = q6_failure(&checker("", tapes, body), &machine_claim());
+            assert_eq!(f.kind, FailureKind::Inconclusive, "{what}: {f}");
+        }
     }
 
     #[test]

@@ -16,10 +16,14 @@
 //!   [`RelationMutants`](kayo_lang_verify::lang::funnel_v2::RelationMutants) policy: the relation
 //!   population of a refinement without a `map` is exempt, and the specification (100%) and
 //!   implementation floors always apply;
+//! - `Q6` checks the constant-time claim of the refinement's implementation machine
+//!   ([`CtInputs`]): the shape analysis plus two runs that differ only in secrets;
 //! - `Q7` runs only for `kayo sign-off --crdt-dir` on the package's own gate: a second paranoid
 //!   trusted-harness run ([`harness_submission`]) diffs the gate against the fresh emission the
 //!   gate is tied to, must recompute the 6-tuple of the judged run, and must be the emission of
 //!   the package's Lean slice ([`HarnessSubmission::tie_to_core`]).
+//!
+//! `kayo refine` puts the `D0` stutter check of the refinement `map` before these gates.
 //!
 //! Gates without evidence report `missing` and fail closed for a CRDT sign-off. A failure routed
 //! to [`RepairLane::ContractEdit`] (the `.kayo` contract, implementation, or refinement map is
@@ -32,12 +36,14 @@ use kayo_cas_core::v2::EdgeSet;
 use kayo_dsl::lang::audit::adequacy_v2::{
     AdequacyAuditInputs, non_vacuity_evidence, run_adequacy_v2,
 };
+use kayo_dsl::lang::audit::load_flow_audit_metadata;
 use kayo_dsl::lang::backend::lean::audit::PremiseStatus;
 use kayo_dsl::lang::cache::FrozenSixTuple;
 use kayo_dsl::lang::core_eval::{
     eval_program_all_tests, eval_program_all_tests_with_rich_coverage,
 };
 use kayo_dsl::lang::core_ir::{CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, TypeExpr};
+use kayo_dsl::lang::flow::resolve_hillclimb_manifest;
 use kayo_dsl::lang::hillclimb::{MutationScope, run_scoped_mutation_kills};
 use kayo_dsl::lang::prove::{
     LawProofStatus, entry_non_vacuous, law_needs_non_vacuity, prove_core_laws_with_z3,
@@ -46,12 +52,14 @@ use kayo_dsl::lang::prove::{
 use kayo_dsl::lang::slice::SliceProfile;
 use kayo_dsl::lang::val::{CodeInterner, EvalOutcome};
 use kayo_lang_verify::lang::funnel_v2::{
-    BlameTarget, GateFailure, GateId, GateResult, HarnessSubmission, PackageSnapshot,
-    ProofLaneSubmission, RepairLane, SidecarDischarge, StageOutcome, SubmissionLane,
-    UbObservation, collect_q0_observations, harness_submission, q7_six_tuple_discipline,
+    BlameTarget, CtClaim, FailureKind, GateFailure, GateId, GateResult, HarnessSubmission,
+    PackageSnapshot, ProofLaneSubmission, RepairLane, SidecarDischarge, StageOutcome,
+    SubmissionLane, UbObservation, collect_q0_observations, harness_submission,
+    q7_six_tuple_discipline,
 };
 use serde::Serialize;
 
+use crate::CliError;
 use crate::comparator_gate::ComparatorRun;
 use crate::refine_cmd::PackageTie;
 use crate::v2_pkg::LoadedPackage;
@@ -65,10 +73,116 @@ const MUTANTS_PER_ORIGIN: usize = 16;
 /// Waiver reference date: no waivers are accepted by the CLI harness.
 const NO_WAIVERS_DATE: &str = "1970-01-01";
 
+/// Label of a counterexample that a run from a `test` reaches.
+pub const REACHABLE: &str = "reachable";
+/// Label of a counterexample whose start no explored run reaches.
+pub const INDUCTIVE_CEX: &str = "inductive-cex";
+
+/// Constant-time inputs of a run: `--secret`, `--disclosure`, and the `secret_tapes` of the
+/// `hillclimb.toml` beside the package.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CtInputs {
+    /// Secrets of every root refinement's implementation machine.
+    pub secrets: BTreeSet<String>,
+    /// Disclosure function; defaults to the only `transparent fn` of the package.
+    pub disclosure: Option<String>,
+    /// Configured secrets per machine.
+    pub secret_tapes: BTreeMap<String, Vec<String>>,
+}
+
+impl CtInputs {
+    /// Inputs of the package at `path`.
+    ///
+    /// # Errors
+    /// Returns [`CliError`] when the `hillclimb.toml` beside the package does not parse.
+    pub fn load(
+        path: &Path,
+        secrets: &[String],
+        disclosure: Option<&String>,
+    ) -> Result<Self, CliError> {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+        };
+        let manifest = resolve_hillclimb_manifest(dir);
+        let secret_tapes = if manifest.is_file() {
+            load_flow_audit_metadata(&manifest)?.audit.secret_tapes
+        } else {
+            BTreeMap::new()
+        };
+        Ok(Self {
+            secrets: secrets.iter().cloned().collect(),
+            disclosure: disclosure.cloned(),
+            secret_tapes,
+        })
+    }
+
+    /// Whether the command line makes a constant-time claim.
+    #[must_use]
+    pub fn is_requested(&self) -> bool {
+        !self.secrets.is_empty() || self.disclosure.is_some()
+    }
+
+    /// Claim on the implementation machine of `refinement`, `Ok(None)` when no input names a
+    /// secret or a disclosure for it.
+    ///
+    /// # Errors
+    /// Returns the `Q6` failure of a claim without a machine or a disclosure function.
+    fn claim(&self, core: &CoreProgram, refinement: &str) -> Result<Option<CtClaim>, GateFailure> {
+        let machine = core
+            .refinements
+            .iter()
+            .find(|r| r.name == refinement)
+            .and_then(|r| machine_of(&r.impl_ty));
+        let configured = machine.and_then(|m| self.secret_tapes.get(m));
+        if !self.is_requested() && configured.is_none() {
+            return Ok(None);
+        }
+        let absent = |why: &str| {
+            GateFailure::new(
+                GateId::Q6,
+                BlameTarget::SpecContract,
+                format!("{MISSING}: {why}"),
+            )
+        };
+        let Some(machine) = machine else {
+            return Err(absent(&format!(
+                "the implementation of `{refinement}` is a generic instance, which Q6 cannot run"
+            )));
+        };
+        let disclosure_fn = if let Some(name) = &self.disclosure {
+            name.clone()
+        } else {
+            let mut transparent = core.fns.iter().filter(|f| f.is_transparent);
+            match (transparent.next(), transparent.next()) {
+                (Some(f), None) => f.name.clone(),
+                _ => {
+                    return Err(absent(&format!(
+                        "secrets of `{machine}` are declared, but no single `transparent fn` gives the disclosure; pass --disclosure <fn>"
+                    )));
+                }
+            }
+        };
+        Ok(Some(CtClaim {
+            disclosure_fn,
+            machine: Some(machine.to_owned()),
+            secrets: self
+                .secrets
+                .iter()
+                .chain(configured.into_iter().flatten())
+                .cloned()
+                .collect(),
+        }))
+    }
+}
+
 /// Outcome of one adequacy gate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GateView {
-    /// `Q0` … `Q7`.
+    /// `D0`, or `Q0` … `Q7`.
     pub gate: String,
     /// `passed`, `skipped`, `failed`, or `missing`.
     pub status: &'static str,
@@ -78,6 +192,9 @@ pub struct GateView {
     /// Blamed artifact of a failure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blame: Option<String>,
+    /// `reachable` or `inductive-cex` for a counterexample found by execution.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reachability: Option<&'static str>,
     /// Evidence summary or diagnostic.
     pub detail: String,
     /// Witness of a failure.
@@ -85,17 +202,37 @@ pub struct GateView {
     pub witness: Option<String>,
 }
 
+impl GateView {
+    /// One report line without the refinement name.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let label = self
+            .reachability
+            .map_or_else(String::new, |r| format!(" [{r}]"));
+        format!("{}: {}{label} {}", self.gate, self.status, self.detail)
+    }
+}
+
 /// Adequacy outcome of one refinement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdequacyView {
     /// Refinement name.
     pub refinement: String,
-    /// Gates in `Q0`…`Q7` order.
+    /// Gates in order: `D0` when the stutter check ran, then `Q0`…`Q7`.
     pub gates: Vec<GateView>,
     /// Whether every gate passed (or was skipped because nothing is claimed).
     pub complete: bool,
     /// Whether some gate failed in the contract-edit lane.
     pub contract_violation: bool,
+}
+
+impl AdequacyView {
+    /// Puts the outcome of `gate` before the others.
+    pub fn prepend(&mut self, gate: GateId, result: &GateResult) {
+        self.gates.insert(0, view(gate, result));
+        self.complete &= result.is_ok();
+        self.contract_violation |= is_contract_violation(result);
+    }
 }
 
 /// `Q7` evidence of the package's own gate: the second trusted-harness run and the 6-tuple of
@@ -118,7 +255,7 @@ pub enum Q7Source<'a> {
 }
 
 fn is_missing(f: &GateFailure) -> bool {
-    f.detail.starts_with(MISSING)
+    f.detail.starts_with(MISSING) || f.kind == FailureKind::Inconclusive
 }
 
 fn missing(gate: GateId, why: &str) -> GateResult {
@@ -129,6 +266,19 @@ fn missing(gate: GateId, why: &str) -> GateResult {
     ))
 }
 
+/// Reachability label that `D0` and `Q6` write before a counterexample.
+fn reachability(detail: &str) -> Option<&'static str> {
+    [REACHABLE, INDUCTIVE_CEX]
+        .into_iter()
+        .find(|label| detail.contains(&format!("{label}: ")))
+}
+
+fn strip_label(detail: &str) -> &str {
+    reachability(detail)
+        .and_then(|label| detail.strip_prefix(label)?.strip_prefix(": "))
+        .unwrap_or(detail)
+}
+
 fn view(gate: GateId, result: &GateResult) -> GateView {
     match result {
         Ok(StageOutcome::Passed { evidence }) => GateView {
@@ -136,6 +286,7 @@ fn view(gate: GateId, result: &GateResult) -> GateView {
             status: "passed",
             lane: None,
             blame: None,
+            reachability: None,
             detail: evidence.clone(),
             witness: None,
         },
@@ -144,6 +295,7 @@ fn view(gate: GateId, result: &GateResult) -> GateView {
             status: "skipped",
             lane: None,
             blame: None,
+            reachability: None,
             detail: reason.clone(),
             witness: None,
         },
@@ -152,7 +304,12 @@ fn view(gate: GateId, result: &GateResult) -> GateView {
             status: if is_missing(f) { "missing" } else { "failed" },
             lane: Some(format!("{:?}", f.route())),
             blame: Some(format!("{:?}", f.blame)),
-            detail: f.detail.clone(),
+            reachability: reachability(&f.detail),
+            detail: if f.kind == FailureKind::Inconclusive {
+                format!("inconclusive: {}", f.detail)
+            } else {
+                strip_label(&f.detail).to_owned()
+            },
             witness: f.witness.clone(),
         },
     }
@@ -294,7 +451,7 @@ fn q2_result(pkg: &LoadedPackage, refinement: &str) -> GateResult {
     )
 }
 
-fn machine_of(ty: &TypeExpr) -> Option<&str> {
+pub(crate) fn machine_of(ty: &TypeExpr) -> Option<&str> {
     match ty {
         TypeExpr::Named(n, args) if args.is_empty() => Some(n),
         _ => None,
@@ -378,6 +535,7 @@ pub fn run_adequacy(
     pkg: &LoadedPackage,
     roots: &[DeclKey],
     refinements: &[String],
+    ct: &CtInputs,
     q7: &Q7Source<'_>,
 ) -> Vec<AdequacyView> {
     if refinements.is_empty() {
@@ -412,6 +570,10 @@ pub fn run_adequacy(
                 .map(|scope| run_scoped_mutation_kills(core, &scope, MUTANTS_PER_ORIGIN));
             let mut interner = CodeInterner::new();
             let ub = ub_observations(core, name, &mut interner);
+            let (ct, q6_failure) = match ct.claim(core, name) {
+                Ok(claim) => (claim, None),
+                Err(f) => (None, Some(f)),
+            };
             let audit = run_adequacy_v2(&AdequacyAuditInputs {
                 core,
                 refinement: name.clone(),
@@ -426,7 +588,7 @@ pub fn run_adequacy(
                 waivers: Vec::new(),
                 today: NO_WAIVERS_DATE.to_owned(),
                 mutation,
-                ct: None,
+                ct,
                 submission: None,
             });
             let mut results = audit.report.results;
@@ -443,6 +605,11 @@ pub fn run_adequacy(
                         }
                     }
                     GateId::Q2 => *slot = q2_result(pkg, name),
+                    GateId::Q6 => {
+                        if let Some(f) = &q6_failure {
+                            *slot = Err(f.clone());
+                        }
+                    }
                     GateId::Q7 => *slot = q7_result(lean_slice.as_ref(), q7),
                     _ => {}
                 }
@@ -574,5 +741,82 @@ test n0 { Neg::init({ y: 0 }).total() }
             "n0 has no spec witness of its script"
         );
         assert!(ub_observations(&core, "Missing", &mut interner).is_empty());
+    }
+
+    const VAULT: &str = "pub struct Vault { key: U64, nonce: U64 }
+pub transparent fn disclosed(s: Vault) -> U64 { s.nonce }
+pub abi CheckAbi { rule check(); }
+pub machine Spec : CheckAbi {
+    tapes { key: U64, guess: U64, ok: Bool }
+    rule check() { key: k, guess: g, ok: _ => k == g }
+}
+pub machine Impl : CheckAbi {
+    tapes { key: U64, guess: U64, ok: Bool }
+    rule check() { key: k, guess: g, ok: _ => if (k == g) { true } else { false } }
+}
+refinement ImplRefinesSpec : Impl => Spec { observes = { check }; }
+test s { Spec::init({ key: 1, guess: 7, ok: false }).check() }
+test i { Impl::init({ key: 1, guess: 7, ok: false }).check() }
+";
+
+    fn q6(source: &str, manifest: Option<&str>, secrets: &[String]) -> GateView {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("pkg.kayo");
+        std::fs::write(&path, source).expect("write");
+        if let Some(text) = manifest {
+            std::fs::write(tmp.path().join("hillclimb.toml"), text).expect("write");
+        }
+        let pkg = crate::v2_pkg::load_package(&path).expect("package");
+        let name = "ImplRefinesSpec".to_owned();
+        let roots = pkg.roots(Some(&name)).expect("roots");
+        let ct = CtInputs::load(&path, secrets, None).expect("inputs");
+        let views = run_adequacy(&pkg, &roots, &[name], &ct, &Q7Source::NoGate);
+        let gate = views[0].gates.iter().find(|g| g.gate == "Q6");
+        gate.expect("Q6").clone()
+    }
+
+    #[test]
+    fn q6_runs_the_constant_time_claim_of_the_command_line_and_the_manifest() {
+        if !z3_available() {
+            return;
+        }
+        let config = "[hillclimb]\nsecret_tapes = { Impl = ['key'] }\n";
+        for (manifest, secrets) in [(Some(config), vec![]), (None, vec!["key".to_owned()])] {
+            let g = q6(VAULT, manifest, &secrets);
+            assert_eq!(g.status, "failed", "{g:?}");
+            assert_eq!(g.reachability, Some(REACHABLE), "{g:?}");
+            assert!(g.detail.contains("BranchOnSecret"), "{g:?}");
+        }
+        let unclaimed = q6(VAULT, None, &[]);
+        assert_eq!(unclaimed.detail, "constant time not claimed");
+        let other = "[hillclimb]\nsecret_tapes = { Spec = ['key'] }\n";
+        assert_eq!(
+            q6(VAULT, Some(other), &[]).detail,
+            "constant time not claimed"
+        );
+    }
+
+    #[test]
+    fn q6_without_a_disclosure_or_a_compared_run_is_missing() {
+        if !z3_available() {
+            return;
+        }
+        let secrets = ["key".to_owned()];
+        let undisclosed = q6(&VAULT.replace("transparent ", ""), None, &secrets);
+        assert_eq!(undisclosed.status, "missing", "{undisclosed:?}");
+        assert!(
+            undisclosed.detail.contains("--disclosure"),
+            "{undisclosed:?}"
+        );
+        let disabled = VAULT.replace(
+            "ok: _ => if (k == g) { true } else { false } }",
+            "ok: _ => k == g } where { requires false; }",
+        );
+        let g = q6(&disabled, None, &secrets);
+        assert_eq!(g.status, "missing", "{g:?}");
+        assert!(
+            g.detail.starts_with("inconclusive: 0 two-run probes"),
+            "{g:?}"
+        );
     }
 }
