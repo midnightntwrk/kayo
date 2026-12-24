@@ -43,7 +43,10 @@ pub fn register_fmt_corpus_resolver() {
 }
 
 use crate::lang::ast::{DeclKey, Program};
-use crate::lang::cache::{ArtifactCache, OutcomeBatchKey, SpecOutcomeKey, ToolchainId};
+use crate::lang::cache::{
+    ArtifactCache, AutoNonKillKey, CacheKey, OutcomeBatchKey, SpecOutcomeKey, ToolchainId,
+    load_outcome_record, store_outcome_record,
+};
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, KORE_LEAN_BUDGET, KORE_LEAN_TIMEOUT_SECS, LegVerdict,
@@ -54,7 +57,7 @@ use crate::lang::core_eval::{NormativeLimits, eval_program};
 use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::depset::{
-    CaseDepSet, CuratedMutantCacheEntry, MutantFingerprint, MutantKillWitness,
+    AutoNonKill, CaseDepSet, CuratedMutantCacheEntry, MutantFingerprint, MutantKillWitness,
 };
 use crate::lang::hillclimb::{
     InspectedMutants, MutationKillReport, core_mutants_with, grammar_mutants_with,
@@ -64,6 +67,7 @@ use crate::lang::module_sources::ModuleSources;
 use crate::lang::parser::parse_program;
 use crate::lang::project::{KayoManifest, load_project_with_overrides};
 use crate::lang::span::LangError;
+use crate::lang::val::ExhaustReason;
 use crate::lang::{load_and_elaborate_with_overrides, load_program_with_overrides};
 use kayo_cas_core::ContentDigest;
 use kayo_hooks::WasmHookRuntime;
@@ -4250,10 +4254,51 @@ pub(crate) struct AutoWitnesses<'a> {
     pub toolchain: &'a ToolchainId,
     pub base: &'a CoreDigestTable,
     pub manifest: Option<&'a KayoFlowManifest>,
+    /// `false` under `--paranoid`: every mutant is re-verified on `CoreEval`.
+    pub reuse: bool,
 }
 
 impl AutoWitnesses<'_> {
     fn witness(
+        &self,
+        mutant: &MutantFingerprint,
+        corpus_digest: ContentDigest,
+    ) -> Option<MutantKillWitness> {
+        self.reuse.then(|| self.stored_witness(mutant, corpus_digest))?
+    }
+
+    /// Key of the non-kill outcome of `mutant` on exactly the cases in `replayed`.
+    ///
+    /// Absent with live hooks, which can exhaust limits shared with concurrent calls, so their
+    /// outcomes are not a function of the key.
+    fn non_kill_key(
+        &self,
+        loaded: &LoadedFlowSpec,
+        mutant: &MutantFingerprint,
+        corpus_digest: ContentDigest,
+        replayed: &[(usize, usize)],
+    ) -> Option<CacheKey> {
+        if !loaded.wasm_hooks.is_empty() {
+            return None;
+        }
+        let mut h = blake3::Hasher::new();
+        for &(si, vi) in replayed {
+            let id = loaded.vectors[si].1[vi].id.as_bytes();
+            h.update(&(id.len() as u64).to_le_bytes());
+            h.update(id);
+        }
+        let key = AutoNonKillKey {
+            baseline_world1: self.base.world1_digest,
+            mutant_world1: mutant.world1_digest,
+            mutant_world2: mutant.world2_digest,
+            leg: CompareLeg::CoreEval.as_str(),
+            corpus_digest,
+            replayed_digest: ContentDigest::from_bytes(*h.finalize().as_bytes()),
+        };
+        Some(key.to_cache_key(self.toolchain.clone()))
+    }
+
+    fn stored_witness(
         &self,
         mutant: &MutantFingerprint,
         corpus_digest: ContentDigest,
@@ -4292,6 +4337,15 @@ impl AutoWitnesses<'_> {
         ) else {
             return;
         };
+        // A run that ignores stored witnesses must not replace a complete matrix with a partial one.
+        if !self.reuse
+            && !kill_matrix_complete
+            && self
+                .stored_witness(mutant, corpus_digest)
+                .is_some_and(|stored| stored.kill_matrix_complete)
+        {
+            return;
+        }
         let witness = MutantKillWitness {
             mutant_id: tag.to_owned(),
             baseline_world1_digest: self.base.world1_digest,
@@ -4335,6 +4389,43 @@ fn auto_candidates(
     candidates
 }
 
+/// Candidates whose dependencies `mutant` changes, and whether it changes a declaration that one
+/// of them executed. A transitive dependency alone justifies replay, not a coverage hit.
+fn mutant_cone(
+    loaded: &LoadedFlowSpec,
+    spec_cov: Option<&FlowSpecCoverage>,
+    candidates: &[(usize, usize)],
+    mutant: &MutantFingerprint,
+) -> (Vec<(usize, usize)>, bool) {
+    let mut reached = false;
+    let mut cone = Vec::with_capacity(candidates.len());
+    for &(si, vi) in candidates {
+        let id = &loaded.vectors[si].1[vi].id;
+        if let Some(dep_set) = spec_cov.and_then(|sc| sc.case_dep_sets.get(id)) {
+            if !dep_set.is_affected_by_fingerprint(mutant) {
+                continue;
+            }
+            reached = reached
+                || dep_set
+                    .semantic_deps
+                    .iter()
+                    .any(|(key, digest)| mutant.semantic_digest(key) != Some(*digest));
+        }
+        cone.push((si, vi));
+    }
+    (cone, reached)
+}
+
+/// Whether an undecided hook-free `CoreEval` run stops identically on every rerun: it exhausted
+/// steps or depth, never wall-clock time or memory.
+fn stops_reproducibly(status: &str, mutant: &KayoFlowCaseReport) -> bool {
+    status == "incomplete"
+        && mutant
+            .legs
+            .get(CompareLeg::CoreEval.as_str())
+            .is_some_and(|text| ExhaustReason::classify(text) == ExhaustReason::Fuel)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "grades automatic mutants with witness caching, CoreEval verification of secondary killers, and reachability attribution"
@@ -4370,6 +4461,23 @@ pub(crate) fn grade_auto(
             tag, fingerprint, ..
         } = &campaign.auto[index];
         let full_tag = format!("{spec_label}::{tag}");
+        let (in_cone, any_reached) = mutant_cone(loaded, spec_cov, &candidates, fingerprint);
+        let any_replayed = !in_cone.is_empty();
+        let cached_witness = witnesses.and_then(|store| store.witness(fingerprint, corpus_digest));
+        let non_kill = witnesses.and_then(|store| {
+            Some((store, store.non_kill_key(loaded, fingerprint, corpus_digest, &in_cone)?))
+        });
+        if cached_witness.is_none()
+            && let Some((store, key)) = &non_kill
+            && store.reuse
+            && let Some(outcome) = load_outcome_record(store.cache, key)
+        {
+            let issue = match outcome {
+                AutoNonKill::Survived => None,
+                AutoNonKill::Incomplete { detail } => Some(detail),
+            };
+            return (full_tag, None, Vec::new(), false, any_replayed, any_reached, issue);
+        }
         let mutated_core = match campaign.elaborate_auto(index) {
             Ok(core) => core,
             Err(err) => {
@@ -4379,9 +4487,7 @@ pub(crate) fn grade_auto(
         };
         let mut killed_by_case: Option<String> = None;
         let mut issue = None;
-        let mut any_replayed = false;
-        let mut any_reached = false;
-        let cached_witness = witnesses.and_then(|store| store.witness(fingerprint, corpus_digest));
+        let mut reproducible = true;
         let cached = cached_witness.as_ref().map(|w| w.killer_case_id.clone());
         let cached_extras: &[String] = cached_witness
             .as_ref()
@@ -4402,29 +4508,18 @@ pub(crate) fn grade_auto(
             cached_candidate.or(campaign.killers[campaign.curated.len() + index])
         } else {
             campaign.killers[campaign.curated.len() + index].or(cached_candidate)
-        };
+        }
+        .filter(|c| in_cone.contains(c));
         let mut primary_pair: Option<(&KayoFlowCaseReport, KayoFlowCaseReport)> = None;
         for (si, vi) in first
             .into_iter()
-            .chain(candidates.iter().copied().filter(|c| Some(*c) != first))
+            .chain(in_cone.iter().copied().filter(|c| Some(*c) != first))
         {
             let (_, vecs) = &loaded.vectors[si];
             let v = &vecs[vi];
             let Some(bc) = baseline_by_id.get(v.id.as_str()) else {
                 continue;
             };
-            if let Some(dep_set) = spec_cov.and_then(|sc| sc.case_dep_sets.get(&v.id)) {
-                if !dep_set.is_affected_by_fingerprint(fingerprint) {
-                    continue;
-                }
-                // A transitive dependency alone justifies replay, not a coverage hit.
-                any_reached = any_reached
-                    || dep_set
-                        .semantic_deps
-                        .iter()
-                        .any(|(key, digest)| fingerprint.semantic_digest(key) != Some(*digest));
-            }
-            any_replayed = true;
             let res = eval_single_vector(
                 loaded,
                 &mutated_core,
@@ -4441,9 +4536,19 @@ pub(crate) fn grade_auto(
                 }
                 Ok(false) => {}
                 Err(status) => {
+                    reproducible &= stops_reproducibly(status, &res);
                     issue.get_or_insert_with(|| format!("{status} on {}: {:?}", v.id, res.detail));
                 }
             }
+        }
+        if killed_by_case.is_none()
+            && reproducible
+            && let Some((store, key)) = &non_kill
+        {
+            let outcome = issue.clone().map_or(AutoNonKill::Survived, |detail| {
+                AutoNonKill::Incomplete { detail }
+            });
+            store_outcome_record(store.cache, key, &outcome);
         }
         let mut all_killers: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let suggested_complete = campaign

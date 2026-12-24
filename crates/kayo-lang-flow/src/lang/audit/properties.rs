@@ -240,12 +240,40 @@ pub(super) fn live_audit(
     dir: &Path,
     core: &CoreProgram,
     paranoid: bool,
+    cache: Option<&dyn ArtifactCache>,
+) -> Result<LiveAudit, String> {
+    live_audit_with(dir, core, ProofPolicy::requested(paranoid), cache, || {
+        audit_package(dir, paranoid, cache)
+    })
+}
+
+fn live_audit_with(
+    dir: &Path,
+    core: &CoreProgram,
+    policy: ProofPolicy,
+    cache: Option<&dyn ArtifactCache>,
+    run_audit: impl FnOnce() -> Result<audit::AuditSummary, String>,
 ) -> Result<LiveAudit, String> {
     let digest = audit::package_digest(dir).map_err(|e| e.to_string())?;
     let generated = generated_package(core)?;
     check_sources(dir, &generated)?;
-    let result = audit_package(dir, paranoid, None);
+    // The empty statement set claims no discharged law, so `Assertions::verify` still has to
+    // discharge every pending one.
+    let cache = cache.map(|c| ProofCache::new(c, &digest, &BTreeMap::new(), policy));
+    if let Some((summary, _)) = cache.as_ref().and_then(ProofCache::load) {
+        return Ok(LiveAudit {
+            digest,
+            result: Ok(summary),
+        });
+    }
+    let result = run_audit();
     check_sources(dir, &generated)?;
+    if let (Some(cache), Ok(summary)) = (&cache, &result)
+        && policy.evidence_gap(summary).is_none()
+        && audit::package_digest(dir).is_ok_and(|now| now == digest)
+    {
+        cache.store(summary, &BTreeMap::new());
+    }
     Ok(LiveAudit { digest, result })
 }
 
@@ -839,10 +867,7 @@ impl Assertions {
                 target_leaves.insert(format!("law_{law}"));
             }
         }
-        let policy = ProofPolicy {
-            sandboxed: audit::sandbox_required(),
-            paranoid: self.paranoid,
-        };
+        let policy = ProofPolicy::requested(self.paranoid);
         let cache = cache.map(|c| ProofCache::new(c, &pkg_digest, &self.statements, policy));
         if let Some(hit) = cache.as_ref().and_then(ProofCache::load) {
             return Ok(hit);
@@ -976,6 +1001,13 @@ struct ProofPolicy {
 }
 
 impl ProofPolicy {
+    fn requested(paranoid: bool) -> Self {
+        Self {
+            sandboxed: audit::sandbox_required(),
+            paranoid,
+        }
+    }
+
     /// Why `summary` does not carry the kernel evidence this policy demands, if it does not.
     ///
     /// A bare `paranoid`/`sandboxed` flag is never trusted on its own: the summary must name
@@ -1334,6 +1366,91 @@ mod tests {
         summary.axioms = vec!["sorryAx".into()];
         paranoid.store(&summary, &BTreeMap::new());
         assert!(paranoid.load().is_none());
+    }
+
+    fn accepted(policy: ProofPolicy) -> audit::AuditSummary {
+        audit::AuditSummary {
+            judgement: "accepted".into(),
+            sandboxed: policy.sandboxed,
+            paranoid: policy.paranoid,
+            axioms: vec![],
+            kernels: vec!["Lean default".into()],
+            modules: 1,
+            theorems: 1,
+            theorem_names: vec!["Proof".into()],
+            summary_line: String::new(),
+        }
+    }
+
+    fn lean_package(core: &CoreProgram) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prelude =
+            kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+                .expect("prelude");
+        LeanBackend::write_modular_project(core, dir.path(), &prelude).expect("emit package");
+        std::fs::write(dir.path().join("lake-manifest.json"), "{}").expect("manifest");
+        dir
+    }
+
+    #[test]
+    fn live_audit_probes_then_stores_the_empty_statement_record() {
+        let core = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("core");
+        let package = lean_package(&core);
+        let dir = package.path();
+        let cache = crate::lang::cache::MemoryCache::new();
+        let policy = ProofPolicy::requested(false);
+        let runs = std::cell::Cell::new(0);
+        let live = |cache: Option<&dyn ArtifactCache>, result: Result<audit::AuditSummary, String>| {
+            live_audit_with(dir, &core, policy, cache, || {
+                runs.set(runs.get() + 1);
+                result
+            })
+            .expect("sources match")
+        };
+
+        assert!(live(Some(&cache), Err("lake failed".into())).result.is_err());
+        let mut rejected = accepted(policy);
+        rejected.judgement = "rejected".into();
+        assert!(live(Some(&cache), Ok(rejected)).result.is_ok());
+        assert_eq!(cache.blob_count(), 0, "only accepted evidence is stored");
+
+        assert!(live(Some(&cache), Ok(accepted(policy))).result.is_ok());
+        assert_eq!(runs.get(), 3);
+        let warm = live(Some(&cache), Err("the audit must not run".into()));
+        assert_eq!(warm.result.expect("cached summary").theorems, 1);
+        assert_eq!(runs.get(), 3);
+
+        let digest = audit::package_digest(dir).expect("digest");
+        let empty = ProofCache::new(&cache, &digest, &BTreeMap::new(), policy);
+        assert!(empty.load().expect("stored record").1.is_empty());
+        let statements = BTreeMap::from([("spec::pending".to_owned(), "True".to_owned())]);
+        assert!(
+            ProofCache::new(&cache, &digest, &statements, policy).load().is_none(),
+            "a pending law must still be discharged"
+        );
+
+        live(None, Ok(accepted(policy)));
+        assert_eq!(runs.get(), 4, "no cache always audits");
+        std::fs::write(dir.join("Extra.lean"), "theorem extra : True := trivial\n").expect("edit");
+        live(Some(&cache), Ok(accepted(policy)));
+        assert_eq!(runs.get(), 5, "a changed package misses");
+    }
+
+    #[test]
+    fn live_audit_never_stores_a_package_that_changed_during_the_audit() {
+        let core = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("core");
+        let package = lean_package(&core);
+        let dir = package.path();
+        let cache = crate::lang::cache::MemoryCache::new();
+        let policy = ProofPolicy::requested(false);
+        let live = live_audit_with(dir, &core, policy, Some(&cache), || {
+            std::fs::write(dir.join("Extra.lean"), "theorem extra : True := trivial\n")
+                .expect("concurrent edit");
+            Ok(accepted(policy))
+        })
+        .expect("generated sources are unchanged");
+        assert_ne!(live.digest, audit::package_digest(dir).expect("digest"));
+        assert_eq!(cache.blob_count(), 0);
     }
 
     #[test]

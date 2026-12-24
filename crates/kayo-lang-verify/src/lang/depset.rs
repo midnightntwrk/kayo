@@ -804,6 +804,21 @@ impl CuratedMutantRecord {
     }
 }
 
+/// Reproducible outcome of an automatic mutant that no replayed corpus case killed, stored as an
+/// outcome record under [`AutoNonKillKey`](crate::lang::cache::AutoNonKillKey).
+///
+/// Reachability (`unreached`, `coverage_lies`) is never stored, so a reader must recompute it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoNonKill {
+    /// Every replayed case completed with its baseline outcome.
+    Survived,
+    /// Every undecided case exhausted a normative evaluation limit.
+    Incomplete {
+        /// Diagnostic detail of the first undecided case.
+        detail: String,
+    },
+}
+
 /// Persisted evaluation outcome witness linked to its [`CaseDepSet`] blob via CAS `refs`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseOutcomeWitness {
@@ -2289,5 +2304,41 @@ test t_run { last(Counter::run({ x: 0 })) }
             },
         };
         assert!(foreign.store(&cache, &tc, &key).is_err());
+    }
+
+    #[test]
+    fn auto_non_kill_records_round_trip_and_bind_every_key_field() {
+        use crate::lang::cache::{AutoNonKillKey, load_outcome_record, store_outcome_record};
+        let digest = |byte| ContentDigest::from_bytes([byte; 32]);
+        let cache = MemoryCache::new();
+        let key = AutoNonKillKey {
+            baseline_world1: digest(1),
+            mutant_world1: digest(2),
+            mutant_world2: digest(3),
+            leg: "core-eval",
+            corpus_digest: digest(4),
+            replayed_digest: digest(5),
+        };
+        let encode = |key: AutoNonKillKey<'_>| key.to_cache_key(ToolchainId::ephemeral());
+        for outcome in [
+            AutoNonKill::Survived,
+            AutoNonKill::Incomplete {
+                detail: "call-fuel-exhausted".to_owned(),
+            },
+        ] {
+            store_outcome_record(&cache, &encode(key), &outcome);
+            assert_eq!(load_outcome_record(&cache, &encode(key)), Some(outcome));
+        }
+        let other = digest(9);
+        for moved in [
+            AutoNonKillKey { baseline_world1: other, ..key },
+            AutoNonKillKey { mutant_world1: other, ..key },
+            AutoNonKillKey { mutant_world2: other, ..key },
+            AutoNonKillKey { leg: "native", ..key },
+            AutoNonKillKey { corpus_digest: other, ..key },
+            AutoNonKillKey { replayed_digest: other, ..key },
+        ] {
+            assert_eq!(load_outcome_record::<AutoNonKill>(&cache, &encode(moved)), None);
+        }
     }
 }

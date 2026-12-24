@@ -129,6 +129,7 @@ tool_deps! {
     LeanObligationsKey<'_> => |_| ToolDeps::LEAN.union(ToolDeps::KORE_LEAN);
     MutantKillWitnessKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
     CuratedMutantCacheKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
+    AutoNonKillKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
     SchemataHuntReceiptKey => |_| ToolDeps::RUSTC;
     CaseOutcomeWitnessKey<'_> => |_| ToolDeps::NONE;
     CaseRichCoverageKey<'_> => |_| ToolDeps::NONE;
@@ -189,6 +190,7 @@ typed_cache_keys! {
     LeanObligationsKey<'_>,
     MutantKillWitnessKey<'_>,
     CuratedMutantCacheKey<'_>,
+    AutoNonKillKey<'_>,
     SchemataHuntReceiptKey,
     CaseOutcomeWitnessKey<'_>,
     CaseRichCoverageKey<'_>,
@@ -1053,6 +1055,54 @@ impl CuratedMutantCacheKey<'_> {
                 baseline_world1.as_bytes(),
                 corpus_digest.as_bytes(),
                 leg.as_bytes(),
+            ],
+        )
+    }
+}
+
+/// Automatic mutant that no replayed corpus case killed.
+#[derive(Clone, Copy)]
+pub struct AutoNonKillKey<'a> {
+    /// Original World-1 digest.
+    pub baseline_world1: ContentDigest,
+    /// Mutated World-1 digest.
+    pub mutant_world1: ContentDigest,
+    /// Mutated World-2 (`query`/`test`) digest.
+    pub mutant_world2: ContentDigest,
+    /// Grading leg identifier.
+    pub leg: &'a str,
+    /// Content digest of the `Holds` baseline corpus.
+    pub corpus_digest: ContentDigest,
+    /// Digest of the ordered IDs of the cases replayed on the mutant.
+    pub replayed_digest: ContentDigest,
+}
+
+impl AutoNonKillKey<'_> {
+    namespace!("auto-mutant-non-kill", 1);
+
+    /// Encode the ordered baseline, mutant (World-1 + World-2), leg, corpus and replayed cases.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let Self {
+            baseline_world1,
+            mutant_world1,
+            mutant_world2,
+            leg,
+            corpus_digest,
+            replayed_digest,
+        } = *self;
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &[
+                b"kayo-dsl:v1:auto-mutant-non-kill\0",
+                baseline_world1.as_bytes(),
+                mutant_world1.as_bytes(),
+                mutant_world2.as_bytes(),
+                leg.as_bytes(),
+                corpus_digest.as_bytes(),
+                replayed_digest.as_bytes(),
             ],
         )
     }

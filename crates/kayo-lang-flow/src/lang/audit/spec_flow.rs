@@ -747,6 +747,16 @@ pub(super) fn run_external_driver_audit(
     })
 }
 
+fn audits_lean_concurrently(
+    dir: &Path,
+    lean_proofs: super::LeanProofsRequirement,
+    prove: bool,
+) -> bool {
+    prove
+        && lean_proofs == super::LeanProofsRequirement::Verified
+        && dir.join("lake-manifest.json").is_file()
+}
+
 fn curated_kills(curated: Option<&CuratedMutationSummary>) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
     for e in curated.into_iter().flat_map(|c| &c.entries) {
@@ -797,7 +807,7 @@ fn audit_prepared_driver<'scope>(
     repo_root: Option<&'scope Path>,
     git_head: Option<String>,
     opts: &'scope AuditOptions,
-    objects: &super::ObjectOptions<'_>,
+    objects: &super::ObjectOptions<'scope>,
 ) -> Result<AuditReport, LangError> {
     let PreparedDriver {
         cache,
@@ -836,16 +846,16 @@ fn audit_prepared_driver<'scope>(
     let eff = plan.subject_legs.value.clone();
     let disabled = plan.subject_not_run_reason();
     let run_mutations = plan.mutations.value;
+    let lean_cache = objects.cache;
     let live = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref())
         .filter(|dir| {
-            dir.join("lake-manifest.json").is_file()
-                && objects.cache.is_none()
-                && flow_meta.audit.lean_proofs == super::LeanProofsRequirement::Verified
+            audits_lean_concurrently(dir, flow_meta.audit.lean_proofs, plan.z3_proofs.value)
         })
         .map(|dir| {
             scope.spawn(move || {
                 let start = std::time::Instant::now();
-                let result = super::properties::live_audit(&dir, base_core, opts.paranoid);
+                let result =
+                    super::properties::live_audit(&dir, base_core, opts.paranoid, lean_cache);
                 (result, start.elapsed())
             })
         });
@@ -1223,7 +1233,9 @@ fn audit_prepared_driver<'scope>(
     let need_hunt = run_mutations
         && !campaign.hunted
         && entries.is_none_or(|e| {
-            campaign.needs_matrix_hunt(e.cache, e.toolchain, e.baseline_world1, e.corpus_digest)
+            // Without stored witnesses, only a new hunt can propose complete kill matrices.
+            !e.reuse
+                || campaign.needs_matrix_hunt(e.cache, e.toolchain, e.baseline_world1, e.corpus_digest)
         });
     let guide = CandidateGuide::new(loaded, Some(&spec_cov.case_dep_sets));
     if need_hunt {
@@ -1288,6 +1300,7 @@ fn audit_prepared_driver<'scope>(
             toolchain: &cov_toolchain,
             base,
             manifest: Some(manifest),
+            reuse: !opts.paranoid,
         });
     let mutations = grade_auto(
         loaded,
@@ -5503,6 +5516,72 @@ expect = "ok:int(1)"
         assert_eq!(timings["proofs_ms"], 2);
         assert_eq!(timings["flow_ms"], 90);
         assert_eq!(timings["total_ms"], 92);
+    }
+
+    #[test]
+    fn concurrent_lean_audit_requires_verified_proofs_a_manifest_and_proving() {
+        use crate::lang::audit::LeanProofsRequirement::{Advisory, Verified};
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!audits_lean_concurrently(dir.path(), Verified, true));
+        std::fs::write(dir.path().join("lake-manifest.json"), "{}").expect("manifest");
+        assert!(audits_lean_concurrently(dir.path(), Verified, true));
+        assert!(!audits_lean_concurrently(dir.path(), Verified, false), "--no-prove");
+        assert!(!audits_lean_concurrently(dir.path(), Advisory, true));
+    }
+
+    #[test]
+    fn no_prove_skips_the_live_lean_audit_with_and_without_a_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("hillclimb.toml");
+        std::fs::write(dir.path().join("main.kayo"), "fn f() -> Int { 1 } test t { f() }")
+            .expect("spec");
+        std::fs::write(
+            &target,
+            "[spec]\nentry = \"main.kayo\"\ndriver = \"kayo-tests\"\n[hillclimb]\nlean_proofs = \"verified\"\n[[case]]\nid = \"t\"\nfile = \"t\"\n",
+        )
+        .expect("manifest");
+        let lean = dir.path().join("lean");
+        std::fs::create_dir(&lean).expect("lean");
+        std::fs::write(lean.join("lakefile.toml"), "name = \"p\"\n").expect("lakefile");
+        std::fs::write(lean.join("lake-manifest.json"), "{}").expect("manifest");
+        let opts = AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            legs_source: crate::lang::audit::LegsSource::Cli,
+            run_mutations: false,
+            run_prove: false,
+            ..AuditOptions::default()
+        };
+        let store = crate::lang::cache::MemoryCache::new();
+        for cache in [None, Some(&store as &dyn crate::lang::cache::ArtifactCache)] {
+            let report = run_external_driver_audit(
+                &target,
+                &dir.path().join("REVIEW.toml"),
+                &mut PhaseClock::new(),
+                &ReviewLedger::default(),
+                None,
+                None,
+                None,
+                &opts,
+                &crate::lang::audit::ObjectOptions {
+                    cache,
+                    ..Default::default()
+                },
+            )
+            .expect("audit");
+            let times = report.phase_timings_ms.as_ref();
+            assert!(times.is_none_or(|t| t.proof_worker_ms == 0));
+            if z3_available() {
+                assert!(
+                    report
+                        .spec_properties
+                        .iter()
+                        .any(|row| row.policy == "lean_proofs"
+                            && row.failures.iter().any(|f| f.contains("--no-prove"))),
+                    "{:?}",
+                    report.spec_properties
+                );
+            }
+        }
     }
 
     #[test]
