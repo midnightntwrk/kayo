@@ -416,7 +416,8 @@ pub fn law_group_member_name(group: &str, law: &str) -> String {
     format!("{group}::{law}")
 }
 
-/// The program Z3 lowers for `core`: every closed use of a generic machine monomorphized,
+/// The program Z3 lowers for `core`: every closed use of a generic machine monomorphized, and
+/// every `fn` with const parameters kept open, so its bounds hold for every accepted argument,
 /// every non-premise `law_group` member hoisted to a top-level obligation named
 /// [`law_group_member_name`], and every non-premise `abi` law hoisted once per implementing
 /// machine as [`abi_law_name`] (the checker keeps the `abi`'s generic parameters out of its
@@ -428,16 +429,21 @@ pub fn law_group_member_name(group: &str, law: &str) -> String {
 /// failures.
 pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError> {
     let uses = InstantiationSpec::closed_uses(core);
-    let program = if uses.is_empty() && !has_index_params(core) {
-        Cow::Borrowed(core)
+    let generic =
+        |p: &CoreProgram| p.machines.iter().find(|m| !m.generic_params.is_empty()).cloned();
+    let instantiated = if uses.is_empty() && !has_index_params(core) {
+        Ok(Cow::Borrowed(core))
     } else {
-        Cow::Owned(core.instantiate(&uses)?)
+        core.instantiate(&uses).map(Cow::Owned)
     };
-    if let Some(m) = program
-        .machines
-        .iter()
-        .find(|m| !m.generic_params.is_empty())
-    {
+    let program = match instantiated {
+        Ok(program) if generic(&program).is_none() => program,
+        other => match closed_with_plan(core) {
+            Some(closed) => Cow::Owned(closed),
+            None => other?,
+        },
+    };
+    if let Some(m) = generic(&program) {
         return Err(LangError::Backend {
             backend: "z3-prove",
             detail: format!(
@@ -472,6 +478,23 @@ pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError>
         });
     }
     reseal_scratch(&program, |d| d.laws.extend(members)).map(Cow::Owned)
+}
+
+/// The closed form of `core` with an SMT plan, when it has an instance of every generic machine.
+///
+/// [`CoreProgram::instantiate`] does not follow the arguments of a `fn` with const parameters, so
+/// an instance that only such a function names exists only here.
+fn closed_with_plan(core: &CoreProgram) -> Option<CoreProgram> {
+    let closed = core.executable().ok()?;
+    let has_instance = |name: &str| {
+        let mut templates = closed.machines.iter().filter_map(|m| m.template.as_deref());
+        templates.any(|t| t == name)
+    };
+    let mut templates = core.machines.iter().filter(|m| !m.generic_params.is_empty());
+    if !templates.all(|m| has_instance(&m.name)) {
+        return None;
+    }
+    reseal_scratch(closed, |_| {}).ok()
 }
 
 /// `program` with `edit` applied, resealed as a module-free scratch program: hoisted and
@@ -1816,13 +1839,16 @@ struct WitnessPlan {
 }
 
 impl WitnessPlan {
-    fn new(core: &CoreProgram, assumed: &BTreeSet<String>) -> Self {
+    /// Mutants of the laws of `core`, the closed form of the program with the SMT laws
+    /// `discharged`: a mutant inlines the functions that its law calls, and the body of a `fn` with
+    /// const parameters has a meaning in a law only after its arguments are substituted.
+    fn new(core: &CoreProgram, discharged: &[Law], assumed: &BTreeSet<String>) -> Self {
         let decls = core.laws.iter().map(|l| (l.name.clone(), l)).chain(
             core.hooks
                 .iter()
                 .flat_map(|h| h.laws.iter().map(|l| (format!("{}::{}", h.name, l.name), l))),
         );
-        let discharged: BTreeSet<&str> = core.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        let discharged: BTreeSet<&str> = discharged.iter().map(|l| l.name.as_str()).collect();
         let mut plan = Self::default();
         for (name, law) in decls {
             if assumed.contains(&name) || !discharged.contains(name.as_str()) {
@@ -1911,16 +1937,17 @@ fn non_vacuity(
     core: &CoreProgram,
     assumed: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, NonVacuity>, LangError> {
+    let closed = core.executable()?;
     let WitnessPlan {
         synthetic,
         owners,
         counts,
         mut settled,
-    } = WitnessPlan::new(core, assumed);
+    } = WitnessPlan::new(closed, &core.smt.laws, assumed);
     if synthetic.is_empty() {
         return Ok(settled);
     }
-    let program = match reseal_scratch(core, |d| d.laws.extend(synthetic)) {
+    let program = match reseal_scratch(closed, |d| d.laws.extend(synthetic)) {
         Ok(program) => program,
         Err(e) => {
             for name in counts.into_keys() {
@@ -4186,6 +4213,55 @@ law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
             let report = prove_core_laws_with_z3(&core).expect("z3");
             assert_eq!(report.proved, 2, "{:?}", report.laws);
         }
+    }
+
+    #[test]
+    fn open_const_functions_are_proved_from_the_minimum_of_their_parameter() {
+        let core = |bound: u8| {
+            elaborate_spec(&format!(
+                "fn f<const N: Nat >= 2>() -> Int {{ N }}
+fn g<const N: Nat >= 2>() -> Int {{ 6 / (if (f::<N>() >= {bound}) {{ 1 }} else {{ 0 }}) }}
+"
+            ))
+            .expect("open functions")
+        };
+        for bound in [2, 3] {
+            let program = core(bound);
+            assert!(program.smt.unsupported_bounds.is_empty());
+            let lowered = z3_program(&program).expect("open functions stay open");
+            assert!(lowered.smt.bounds.iter().any(|(location, _)| location == "fn g"));
+            if z3_available() {
+                let report = prove_core_laws_with_z3(&program).expect("z3");
+                assert_eq!(report.bounds_warnings.is_empty(), bound == 2, "{report:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn laws_over_const_functions_use_the_values_of_their_arguments() {
+        let core = elaborate_spec(
+            "fn f<const N: Nat >= 2>() -> Int { N }
+fn at_least<const N: Nat >= 2>(x: Int) -> Bool { x >= N }
+law lower: forall x: U8. f::<2>() >= 2;
+law upper: forall x: U8. f::<2>() >= 3;
+law distinct: forall x: U8. f::<2>() == f::<3>();
+law implied: forall x: Int. at_least::<3>(x) ==> at_least::<2>(x);
+",
+        )
+        .expect("laws");
+        if !z3_available() {
+            return;
+        }
+        let report = prove_core_laws_with_z3(&core).expect("z3");
+        let status: std::collections::BTreeMap<_, _> = report
+            .laws
+            .iter()
+            .map(|l| (l.name.as_str(), l.status.clone()))
+            .collect();
+        assert_eq!(status["lower"], LawProofStatus::Proved, "{report:?}");
+        assert_eq!(status["upper"], LawProofStatus::Refuted, "{report:?}");
+        assert_eq!(status["distinct"], LawProofStatus::Refuted, "{report:?}");
+        assert_eq!(status["implied"], LawProofStatus::Proved, "{report:?}");
     }
 
     const ABI_LAWS: &str = "pub abi A<T> {

@@ -9,7 +9,8 @@ use super::core_ir::{
     BinOp, Expr, FieldPat, LawBody, Param, Pat, RuleDecl, StatePat, TypeExpr, UnOp, WhereClause,
 };
 use super::core_ir::{
-    CoreGenericParam, CoreMachine, CoreProgram, FloatWidth, FnEffects, IntWidth, OverlapSummary,
+    ConstNatExpr, CoreGenericArg, CoreGenericParam, CoreMachine, CoreProgram, FloatWidth, FnEffects,
+    IntWidth, OverlapSummary,
 };
 use std::collections::BTreeMap;
 
@@ -465,6 +466,8 @@ struct Lower<'a> {
     ignore_emit: bool,
     abstract_non_scalar: bool,
     observations: Option<Observations<'a>>,
+    /// Value of every const parameter in scope.
+    nats: BTreeMap<String, E>,
 }
 
 impl<'a> Lower<'a> {
@@ -480,6 +483,7 @@ impl<'a> Lower<'a> {
             projected_pattern: false,
             ignore_emit: false,
             abstract_non_scalar: false,
+            nats: BTreeMap::new(),
         }
     }
 
@@ -508,6 +512,54 @@ impl<'a> Lower<'a> {
         params
             .iter()
             .map(|p| Some((p.id, Binding::Scalar(self.input(&p.ty)?))))
+            .collect()
+    }
+
+    /// Declares every const parameter of `params` as an input of at least its minimum.
+    fn const_params(&mut self, params: &[CoreGenericParam]) -> Option<()> {
+        for p in params {
+            if let CoreGenericParam::ConstNat { name, min } = p {
+                let n = self.input(&TypeExpr::Int)?;
+                let min = E::IntLit(min.to_string(), W::Int);
+                self.query
+                    .guards
+                    .push(E::Cmp(SmtCmpOp::Ge, n.clone().into(), min.into()));
+                self.nats.insert(name.clone(), n);
+            }
+        }
+        Some(())
+    }
+
+    /// The linear form `e` over the const parameters in scope.
+    fn const_nat(&self, e: &ConstNatExpr) -> Option<E> {
+        let lit = |n: i64| E::IntLit(n.to_string(), W::Int);
+        let mut sum = lit(e.constant());
+        for (name, coeff) in e.terms() {
+            let n = self.nats.get(name)?.clone();
+            sum = E::binary(BinOp::Add, sum, E::binary(BinOp::Mul, lit(*coeff), n)?)?;
+        }
+        Some(sum)
+    }
+
+    /// Values of the const parameters of `f` applied to `args`; `None` when `args` does not have
+    /// one argument of the declared kind for every const parameter.
+    fn const_args(
+        &self,
+        f: &super::core_ir::FnDecl,
+        args: &[CoreGenericArg],
+    ) -> Option<BTreeMap<String, E>> {
+        if !f.generic_params.iter().any(CoreGenericParam::is_const_nat) {
+            return Some(BTreeMap::new());
+        }
+        if args.len() != f.generic_params.len() {
+            return None;
+        }
+        let consts = f.generic_params.iter().zip(args).filter(|(p, _)| p.is_const_nat());
+        consts
+            .map(|(p, arg)| match arg {
+                CoreGenericArg::Nat(e) => Some((p.name().to_owned(), self.const_nat(e)?)),
+                CoreGenericArg::Type(_) => None,
+            })
             .collect()
     }
 
@@ -547,6 +599,7 @@ impl<'a> Lower<'a> {
         &mut self,
         f: &super::core_ir::FnDecl,
         result: &Ty,
+        nats: BTreeMap<String, E>,
         args: &[Expr],
         env: &Scope,
         depth: usize,
@@ -586,7 +639,10 @@ impl<'a> Lower<'a> {
             scope.insert(p.id, Binding::Scalar(E::variable(id, val.sort())));
             bindings.push((id, val));
         }
-        let raw = self.lower_to_smt_ir(&f.body, &scope, depth)?;
+        let caller = std::mem::replace(&mut self.nats, nats);
+        let raw = self.lower_to_smt_ir(&f.body, &scope, depth);
+        self.nats = caller;
+        let raw = raw?;
         if generic && raw.sort() != scalar(ret).ok()? {
             return None;
         }
@@ -915,14 +971,20 @@ impl<'a> Lower<'a> {
                 }
                 val.bind(id, self.lower_to_smt_ir(body, &scope, depth)?)
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee,
+                generic_args,
+                args,
+                ..
+            } => {
                 let f = self.core.fns.iter().find(|f| &f.name == callee)?;
                 if f.params.len() != args.len() {
                     return None;
                 }
                 if !f.is_partial
                     && !self.abstract_non_scalar
-                    && let Some(body) = self.inline(f, ty, args, env, depth)
+                    && let Some(nats) = self.const_args(f, generic_args)
+                    && let Some(body) = self.inline(f, ty, nats, args, env, depth)
                 {
                     return Some(body);
                 }
@@ -1056,8 +1118,8 @@ impl<'a> Lower<'a> {
                 let lb = self.lower_to_smt_ir(b, env, depth)?;
                 return self.application("tuple2".to_owned(), vec![la, lb], SmtSort::Int(W::Int));
             }
+            Expr::ConstParam { name, .. } => self.nats.get(name)?.clone(),
             Expr::Unconstrained(_)
-            | Expr::ConstParam { .. }
             | Expr::Unit(..)
             | Expr::Tuple(..)
             | Expr::Quantifier { .. }
@@ -2590,6 +2652,7 @@ impl Plan {
             let location = format!("fn {}", f.name);
             let mut c = Lower::new(core);
             let lowered = (|| {
+                c.const_params(&f.generic_params)?;
                 let env = c.params(&f.params)?;
                 if let Some(req) = &f.requires {
                     let g = c.lower_to_smt_ir(req, &env, 0)?;
@@ -3154,6 +3217,30 @@ mod tests {
             id,
             name_hint: name.into(),
         }
+    }
+
+    #[test]
+    fn a_const_generic_call_without_its_arguments_is_unsupported() {
+        fn erase(e: &mut Expr) {
+            if let Expr::Call { generic_args, .. } = e {
+                generic_args.clear();
+            }
+            crate::lang::core_ir::for_each_child_mut(e, &mut erase);
+        }
+        let core = elaborate(
+            "fn f<const N: Nat >= 2>() -> Int { N }\n\
+             fn g<const N: Nat >= 2>() -> Int { 6 / f::<N>() }",
+        );
+        let g = core.fns.iter().find(|f| f.name == "g").expect("g");
+        let lower = |body: &Expr| {
+            let mut c = Lower::new(&core);
+            c.const_params(&g.generic_params)?;
+            c.lower_to_smt_ir(body, &Scope::new(), 0)
+        };
+        assert!(lower(&g.body).is_some());
+        let mut erased = g.body.clone();
+        erase(&mut erased);
+        assert!(lower(&erased).is_none());
     }
 
     #[test]

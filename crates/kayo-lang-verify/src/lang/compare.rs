@@ -1234,6 +1234,17 @@ fn evaluate_core_leg_with_timeout(
         })
     };
     let core = executable.as_ref().unwrap_or(core);
+    // Canonical values name the declarations of the source program, as its types do.
+    let source_test = core.tests.first();
+    // The Lean backend closes its own input, and tooling reads only grammars and hooks.
+    let core = if matches!(leg, CompareLeg::Lean | CompareLeg::Tooling) {
+        core
+    } else {
+        match core.executable() {
+            Ok(closed) => closed,
+            Err(e) => return no_closed_program(&e),
+        }
+    };
     let outcome = match leg {
         CompareLeg::CoreEval => core_outcome(
             core,
@@ -1259,7 +1270,13 @@ fn evaluate_core_leg_with_timeout(
             limits.call_fuel,
         ),
     };
-    validate_leg_outcome(leg, outcome, core.tests.first())
+    validate_leg_outcome(leg, outcome, source_test)
+}
+
+fn no_closed_program(error: &LangError) -> CanonicalOutcome {
+    CanonicalOutcome::Error {
+        message: format!("closed program: {error}"),
+    }
 }
 
 // Full backend exports must support every grammar. A comparison only needs
@@ -1463,6 +1480,24 @@ pub fn evaluate_batch_with_limits(
     if let Some(reason) = unavailable_reason(leg) {
         return vec![CanonicalOutcome::NotRun { reason }; tests.len()];
     }
+    let closed = match leg {
+        CompareLeg::CoreEval | CompareLeg::KoreLean => {
+            match super::backend::native::native_batch(base_core, tests) {
+                Ok(closed) => closed,
+                Err(e) => return vec![no_closed_program(&e); tests.len()],
+            }
+        }
+        CompareLeg::Native | CompareLeg::Lean | CompareLeg::Symbolic | CompareLeg::Tooling => None,
+    };
+    let source_tests = tests;
+    let closed_tests: Vec<&TestDecl>;
+    let (base_core, tests) = match &closed {
+        Some(program) => {
+            closed_tests = program.tests.iter().collect();
+            (program, closed_tests.as_slice())
+        }
+        None => (base_core, tests),
+    };
     let outcomes = match leg {
         CompareLeg::CoreEval => core_batch(base_core, tests, wasm_hooks, limits)
             .into_iter()
@@ -1496,7 +1531,7 @@ pub fn evaluate_batch_with_limits(
     };
     outcomes
         .into_iter()
-        .zip(tests.iter())
+        .zip(source_tests)
         .map(|(out, test)| validate_leg_outcome(leg, out, Some(test)))
         .collect()
 }
@@ -1579,8 +1614,10 @@ pub fn evaluate_core_test_with_limits(
     limits: NormativeLimits,
 ) -> Result<CanonicalOutcome, LangError> {
     crate::lang::lower::verify_core_with_tests(program, std::slice::from_ref(test))?;
-    let result = eval_test_with_limits(program, test, hooks, limits);
-    let outcome = core_outcome(program, Some(test), result);
+    let closed = super::backend::native::native_batch(program, &[test])?;
+    let (program, closed_test) = closed.as_ref().map_or((program, test), |p| (p, &p.tests[0]));
+    let result = eval_test_with_limits(program, closed_test, hooks, limits);
+    let outcome = core_outcome(program, Some(closed_test), result);
     Ok(validate_leg_outcome(
         CompareLeg::CoreEval,
         outcome,
@@ -1621,22 +1658,24 @@ fn symbolic_batch(base: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutco
             .map_err(|e| e.to_string())?;
         let reduced = comparison_program(&all, None).map_err(|e| e.to_string())?;
         let core = reduced.as_ref().unwrap_or(&all);
-        let text = super::backend::symbolic::validated_text(core, KoreProfile::Default, true)
+        let core = core.executable().map_err(|e| e.to_string())?.clone();
+        let text = super::backend::symbolic::validated_text(&core, KoreProfile::Default, true)
             .map_err(|e| e.to_string())?;
         let def = parse_definition(&text).map_err(|e| e.to_string())?;
         validate_definition(&def).map_err(|e| e.to_string())?;
-        NativeSymbolicEngine::from_kore_definition(
+        let engine = NativeSymbolicEngine::from_kore_definition(
             &def,
             "KAYO-SPEC",
             RuntimeConfig::new().into_arc(),
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        Ok((engine, core))
     };
     let compiled = prepare().inspect_err(|err| {
         eprintln!("symbolic batch preparation failed, falling back to individual tests: {err}");
     });
     ordered_workers(tests.len(), batch_jobs(), |i| {
-        let Ok(engine) = &compiled else {
+        let Ok((engine, closed)) = &compiled else {
             return match base.with_tests(vec![tests[i].clone()]) {
                 Ok(single) => evaluate_core_leg(CompareLeg::Symbolic, &single),
                 Err(e) => CanonicalOutcome::Error {
@@ -1656,7 +1695,7 @@ fn symbolic_batch(base: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutco
         }
         let budget = symbolic_budget(Some(tests[i]));
         let isolated = engine.isolated(RuntimeConfig::new().with_budget(budget).into_arc());
-        run_symbolic(&isolated, base, start, budget)
+        run_symbolic(&isolated, closed, start, budget)
     })
 }
 
@@ -2075,8 +2114,8 @@ fn eval_core_native_with_hooks(
 ) -> CanonicalOutcome {
     let emitted = NativeBackend
         .emit(core)
-        .and_then(|output| Ok((output, super::backend::native::native_program(core)?)));
-    let (output, program) = match emitted {
+        .and_then(|output| Ok((output, core.executable()?)));
+    let (output, core) = match emitted {
         Ok(emitted) => emitted,
         Err(e) => {
             return CanonicalOutcome::Error {
@@ -2084,7 +2123,6 @@ fn eval_core_native_with_hooks(
             };
         }
     };
-    let core = program.as_ref();
     let Some(lib_rs) = output.files.iter().find(|f| f.path == "src/lib.rs") else {
         return CanonicalOutcome::Error {
             message: "NativeBackend omitted src/lib.rs".to_owned(),

@@ -42,6 +42,8 @@ pub use crate::lang::val::{
     ordered_set_elements,
 };
 use crate::lang::boundary::{self, Boundary};
+use crate::lang::core_ir::TestDecl;
+use crate::lang::coverage::{CoverageSchema, InstanceNames, RichCaseCoverage, RichCoverageCollector};
 use crate::lang::val::{Env, EvalFlow};
 use expr::{eval_call_fn, eval_expr};
 pub use kayo_budget::NormativeLimits;
@@ -267,6 +269,50 @@ impl Drop for CallDepthGuard {
     }
 }
 
+/// The closed form of `program`, which is what evaluation runs.
+///
+/// A program without a closed form has the refusal of [`CoreProgram::executable`] as its outcome.
+pub(super) fn closed_program(program: &CoreProgram) -> Result<&CoreProgram, EvalOutcome> {
+    program.executable().map_err(|e| {
+        let reason = e.refusal_code().map_or_else(|| e.to_string(), str::to_owned);
+        EvalOutcome::Refused(reason)
+    })
+}
+
+/// Runs `run` on the closed form of `program` and of `test`, which need not be a test of `program`
+/// and may reach instances that no declaration of `program` reaches.
+fn with_closed_test<T>(
+    program: &CoreProgram,
+    test: &TestDecl,
+    run: impl FnOnce(&CoreProgram, &TestDecl) -> T,
+) -> Result<T, EvalOutcome> {
+    let closed = closed_program(program)?;
+    if std::ptr::eq(closed, program) {
+        return Ok(run(program, test));
+    }
+    let own = program.tests.iter().position(|t| std::ptr::eq(t, test) || t == test);
+    if let Some(test) = own.and_then(|i| closed.tests.get(i)) {
+        return Ok(run(closed, test));
+    }
+    let single = program
+        .with_tests(vec![test.clone()])
+        .map_err(|e| EvalOutcome::Refused(e.to_string()))?;
+    let closed = closed_program(&single)?;
+    Ok(run(closed, &closed.tests[0]))
+}
+
+/// `hits` of a closed program, counted for the declarations of its source.
+fn source_hits(
+    names: &InstanceNames,
+    hits: &RefCell<BTreeMap<String, usize>>,
+) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for (key, count) in hits.borrow().iter() {
+        *out.entry(names.source_path(key).into_owned()).or_default() += count;
+    }
+    out
+}
+
 /// Evaluate the last (or sole) `test` block in a sealed [`CoreProgram`].
 #[must_use]
 pub fn eval_program(program: &CoreProgram) -> EvalOutcome {
@@ -347,11 +393,23 @@ pub fn eval_all_tests_with_coverage_and_limits(
     let mut functions = BTreeMap::new();
     let mut grammars = BTreeMap::new();
     let mut outcomes = Vec::with_capacity(program.tests.len());
+    let closed = match closed_program(program) {
+        Ok(closed) => closed,
+        Err(refused) => {
+            if program.tests.is_empty() {
+                outcomes.push((String::new(), refused));
+            } else {
+                outcomes.extend(program.tests.iter().map(|t| (t.name.clone(), refused.clone())));
+            }
+            return (outcomes, rules, functions, grammars);
+        }
+    };
+    let names = InstanceNames::new(program, closed);
     if program.tests.is_empty() {
         outcomes.push((String::new(), EvalOutcome::Finished(Val::Unit)));
     }
-    for test in &program.tests {
-        let mut world = function_world_with_limits(program, wasm_hooks, limits);
+    for test in &closed.tests {
+        let mut world = function_world_with_limits(closed, wasm_hooks, limits);
         let outcome = eval_test_in_world(test, &mut world);
         outcomes.push((test.name.clone(), outcome));
         for (total, hits) in [
@@ -359,8 +417,8 @@ pub fn eval_all_tests_with_coverage_and_limits(
             (&mut functions, &world.fn_hits),
             (&mut grammars, &world.grammar_hits),
         ] {
-            for (key, count) in hits.borrow().iter() {
-                *total.entry(key.clone()).or_default() += count;
+            for (key, count) in source_hits(&names, hits) {
+                *total.entry(key).or_default() += count;
             }
         }
     }
@@ -380,11 +438,18 @@ pub fn eval_program_all_tests_with_limits(
     program: &CoreProgram,
     limits: NormativeLimits,
 ) -> Vec<(String, EvalOutcome)> {
-    program
+    let closed = match closed_program(program) {
+        Ok(closed) => closed,
+        Err(refused) => {
+            let refused = |t: &TestDecl| (t.name.clone(), refused.clone());
+            return program.tests.iter().map(refused).collect();
+        }
+    };
+    closed
         .tests
         .iter()
         .map(|test| {
-            let mut world = function_world_with_limits(program, &BTreeMap::new(), limits);
+            let mut world = function_world_with_limits(closed, &BTreeMap::new(), limits);
             (test.name.clone(), eval_test_in_world(test, &mut world))
         })
         .collect()
@@ -397,29 +462,30 @@ pub fn eval_program_with_grammar_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> EvalCoverageResult {
-    let mut world = function_world(program, wasm_hooks);
-
-    let Some(test) = program.tests.first() else {
-        return (
-            EvalOutcome::Finished(Val::Unit),
-            world.rule_hits.borrow().clone(),
-            world.fn_hits.borrow().clone(),
-            world.grammar_hits.borrow().clone(),
-        );
+    let stopped = |outcome| (outcome, BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let closed = match closed_program(program) {
+        Ok(closed) => closed,
+        Err(refused) => return stopped(refused),
     };
-
+    let Some(test) = closed.tests.first() else {
+        return stopped(EvalOutcome::Finished(Val::Unit));
+    };
+    let mut world = function_world(closed, wasm_hooks);
     let outcome = eval_test_in_world(test, &mut world);
-    let hits = world.rule_hits.borrow().clone();
-    let fn_hits = world.fn_hits.borrow().clone();
-    let grammar_hits = world.grammar_hits.borrow().clone();
-    (outcome, hits, fn_hits, grammar_hits)
+    let names = InstanceNames::new(program, closed);
+    (
+        outcome,
+        source_hits(&names, &world.rule_hits),
+        source_hits(&names, &world.fn_hits),
+        world.grammar_hits.take(),
+    )
 }
 
 /// Evaluate each test in an independent world against the same sealed program.
 #[must_use]
 pub fn eval_tests_batch_with_wasm_hooks(
     program: &CoreProgram,
-    tests: &[&crate::lang::core_ir::TestDecl],
+    tests: &[&TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<EvalOutcome> {
     tests
@@ -432,11 +498,14 @@ pub fn eval_tests_batch_with_wasm_hooks(
 #[must_use]
 pub fn eval_test_with_limits(
     program: &CoreProgram,
-    test: &crate::lang::core_ir::TestDecl,
+    test: &TestDecl,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
 ) -> EvalOutcome {
-    eval_test_in_world(test, &mut function_world_with_limits(program, wasm_hooks, limits))
+    with_closed_test(program, test, |closed, test| {
+        eval_test_in_world(test, &mut function_world_with_limits(closed, wasm_hooks, limits))
+    })
+    .unwrap_or_else(|refused| refused)
 }
 
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] under explicit normative `limits`.
@@ -451,7 +520,7 @@ pub fn eval_program_with_limits(
     })
 }
 
-fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'_>) -> EvalOutcome {
+fn eval_test_in_world(test: &TestDecl, world: &mut World<'_>) -> EvalOutcome {
     world.mode = 2;
     let mut env = Env::new();
     let result = match eval_hook_binds(&test.hook_binds, world, &mut env) {
@@ -506,20 +575,24 @@ pub fn eval_fn_with_coverage(
     BTreeMap<String, usize>,
     BTreeMap<String, usize>,
 ) {
-    let world = function_world(program, wasm_hooks);
-
+    let closed = match closed_program(program) {
+        Ok(closed) => closed,
+        Err(refused) => return (refused, BTreeMap::new(), BTreeMap::new()),
+    };
+    let world = function_world(closed, wasm_hooks);
     let Some(&func) = world.fns.get(fn_name) else {
         return (
             EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}")),
-            world.rule_hits.borrow().clone(),
-            world.fn_hits.borrow().clone(),
+            BTreeMap::new(),
+            BTreeMap::new(),
         );
     };
     let outcome = outcome_at(Boundary::Fn, eval_call_fn(func, args, &Env::new(), &world));
+    let names = InstanceNames::new(program, closed);
     (
         outcome,
-        world.rule_hits.borrow().clone(),
-        world.fn_hits.borrow().clone(),
+        source_hits(&names, &world.rule_hits),
+        source_hits(&names, &world.fn_hits),
     )
 }
 
@@ -654,7 +727,7 @@ fn function_world_with_limits<'a>(
     }
 }
 
-/// Evaluate a single [`crate::lang::core_ir::TestDecl`] against a pinned `base_program` using
+/// Evaluate a single [`TestDecl`] against a pinned `base_program` using
 /// a prebuilt `Arc<CoverageSchema>` (no World-1 cloning and no `CoverageSchema` rebuild per
 /// corpus vector).
 ///
@@ -664,10 +737,10 @@ fn function_world_with_limits<'a>(
 #[must_use]
 pub fn eval_test_with_shared_schema(
     base_program: &CoreProgram,
-    test: &crate::lang::core_ir::TestDecl,
-    schema: &Arc<crate::lang::coverage::CoverageSchema>,
+    test: &TestDecl,
+    schema: &Arc<CoverageSchema>,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
+) -> (EvalOutcome, RichCaseCoverage) {
     eval_test_with_schema_and_limits(
         base_program,
         test,
@@ -681,20 +754,46 @@ pub fn eval_test_with_shared_schema(
 #[must_use]
 pub fn eval_test_with_schema_and_limits(
     base_program: &CoreProgram,
-    test: &crate::lang::core_ir::TestDecl,
-    schema: &Arc<crate::lang::coverage::CoverageSchema>,
+    test: &TestDecl,
+    schema: &Arc<CoverageSchema>,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
-) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
+) -> (EvalOutcome, RichCaseCoverage) {
     let schema = if schema.matches_program(base_program) {
         Arc::clone(schema)
     } else {
-        Arc::new(crate::lang::coverage::CoverageSchema::from_program(base_program))
+        Arc::new(CoverageSchema::from_program(base_program))
     };
-    let collector = Rc::new(RefCell::new(
-        crate::lang::coverage::RichCoverageCollector::from_shared(schema),
-    ));
-    let mut world = function_world_with_limits(base_program, wasm_hooks, limits);
+    with_closed_test(base_program, test, |closed, test| {
+        let schema = closed_schema(schema, base_program, closed);
+        eval_closed_test_with_schema(closed, test, schema, wasm_hooks, limits)
+    })
+    .unwrap_or_else(|refused| (refused, RichCaseCoverage::default()))
+}
+
+/// `schema` of `program`, recording the evaluation of `closed`.
+fn closed_schema(
+    schema: Arc<CoverageSchema>,
+    program: &CoreProgram,
+    closed: &CoreProgram,
+) -> Arc<CoverageSchema> {
+    if std::ptr::eq(program, closed) {
+        schema
+    } else {
+        Arc::new(schema.for_closed(program, closed))
+    }
+}
+
+/// `schema` must be the [`closed_schema`] of `closed`.
+fn eval_closed_test_with_schema(
+    closed: &CoreProgram,
+    test: &TestDecl,
+    schema: Arc<CoverageSchema>,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    limits: NormativeLimits,
+) -> (EvalOutcome, RichCaseCoverage) {
+    let collector = Rc::new(RefCell::new(RichCoverageCollector::from_shared(schema)));
+    let mut world = function_world_with_limits(closed, wasm_hooks, limits);
     world.rich_cov = Some(Rc::clone(&collector));
     let outcome = eval_test_in_world(test, &mut world);
     let mut cov = collector.borrow().into_summary();
@@ -706,52 +805,65 @@ pub fn eval_test_with_schema_and_limits(
 }
 
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] with dense opt-in
-/// [`crate::lang::coverage::RichCaseCoverage`] collection (depth-1 + depth-2).
+/// [`RichCaseCoverage`] collection (depth-1 + depth-2).
 #[must_use]
 pub fn eval_program_with_rich_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
-    let schema = Arc::new(crate::lang::coverage::CoverageSchema::from_program(program));
+) -> (EvalOutcome, RichCaseCoverage) {
+    let schema = Arc::new(CoverageSchema::from_program(program));
     let Some(test) = program.tests.first() else {
         return (
             EvalOutcome::Finished(Val::Unit),
-            crate::lang::coverage::RichCaseCoverage::default(),
+            RichCaseCoverage::default(),
         );
     };
     eval_test_with_shared_schema(program, test, &schema, wasm_hooks)
 }
 
 /// Evaluate ALL `test` blocks in a sealed [`CoreProgram`] reusing ONE `CoverageSchema` and
-/// returning the merged [`crate::lang::coverage::RichCaseCoverage`].
+/// returning the merged [`RichCaseCoverage`].
 #[must_use]
 pub fn eval_program_all_tests_with_rich_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-) -> crate::lang::coverage::RichCaseCoverage {
-    let schema = Arc::new(crate::lang::coverage::CoverageSchema::from_program(program));
-    let mut merged = crate::lang::coverage::RichCaseCoverage::default();
-    for test in &program.tests {
-        let (_, cov) = eval_test_with_shared_schema(program, test, &schema, wasm_hooks);
+) -> RichCaseCoverage {
+    let mut merged = RichCaseCoverage::default();
+    let Ok(closed) = closed_program(program) else {
+        return merged;
+    };
+    let schema = Arc::new(CoverageSchema::from_program(program));
+    let schema = closed_schema(schema, program, closed);
+    for test in &closed.tests {
+        let (_, cov) = eval_closed_test_with_schema(
+            closed,
+            test,
+            Arc::clone(&schema),
+            wasm_hooks,
+            NormativeLimits::DEFAULT,
+        );
         merged.merge(&cov);
     }
     merged
 }
 
 /// Evaluate a named World-1 function `fn_name(args...)` with dense opt-in
-/// [`crate::lang::coverage::RichCaseCoverage`] collection.
+/// [`RichCaseCoverage`] collection.
 #[must_use]
 pub fn eval_fn_with_rich_coverage(
     program: &CoreProgram,
     fn_name: &str,
     args: Vec<Val>,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
-    let schema = crate::lang::coverage::CoverageSchema::from_program(program);
-    let collector = Rc::new(RefCell::new(
-        crate::lang::coverage::RichCoverageCollector::new(schema),
-    ));
-    let mut world = function_world(program, wasm_hooks);
+) -> (EvalOutcome, RichCaseCoverage) {
+    let closed = match closed_program(program) {
+        Ok(closed) => closed,
+        Err(refused) => return (refused, RichCaseCoverage::default()),
+    };
+    let schema = Arc::new(CoverageSchema::from_program(program));
+    let schema = closed_schema(schema, program, closed);
+    let collector = Rc::new(RefCell::new(RichCoverageCollector::from_shared(schema)));
+    let mut world = function_world(closed, wasm_hooks);
     world.rich_cov = Some(Rc::clone(&collector));
     let Some(&func) = world.fns.get(fn_name) else {
         let cov = collector.borrow().into_summary();
@@ -775,7 +887,11 @@ pub fn eval_query_by_name(
     args: Vec<Val>,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> EvalOutcome {
-    let mut world = function_world(program, wasm_hooks);
+    let closed = match closed_program(program) {
+        Ok(closed) => closed,
+        Err(refused) => return refused,
+    };
+    let mut world = function_world(closed, wasm_hooks);
     world.mode = 2;
     let Some(&q) = world.queries.get(query_name) else {
         return EvalOutcome::Refused(format!("unknown-query:{query_name}"));
@@ -812,7 +928,8 @@ fn initialize_constants(world: &World<'_>) -> Result<(), String> {
 
 #[doc(hidden)]
 pub fn check_constants(program: &CoreProgram) -> Result<(), String> {
-    initialize_constants(&function_world(program, &BTreeMap::new()))
+    let closed = program.executable().map_err(|e| e.to_string())?;
+    initialize_constants(&function_world(closed, &BTreeMap::new()))
 }
 
 #[cfg(test)]

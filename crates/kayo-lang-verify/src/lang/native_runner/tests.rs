@@ -198,7 +198,7 @@ fn coverage_cache_reuses_binary_and_invalidates_world_and_slot_changes() {
         assert!(!production.contains("__cov"));
         assert!(!production.contains("extern crate std"));
         validate_native_lib(&core, &production).expect("production hygiene");
-        let (lib, slots) = emit_coverage_lib(&core);
+        let (lib, slots) = emit_coverage_lib(&core, &core);
         let driver = driver_source(&core, COVERAGE_RESPONSE);
         let key = coverage_key(&core, &lib, &driver, &slots.digest()).expect("rustc");
         assert!(key.ends_with("-cov"));
@@ -381,7 +381,7 @@ fn coverage_for_machine_rollbacks_effects_and_distinct_runs() {
     assert_eq!(expected.rule_windows_hit.len(), 1);
     // Inline World-2 bodies are outside the JSONL protocol. Drive the generated
     // machine directly to check the same hook bindings and run boundaries.
-    let (lib, slots) = emit_coverage_lib(&core);
+    let (lib, slots) = emit_coverage_lib(&core, &core);
     let root = scratch();
     compile(root.path(), &lib, r#"
         fn main() {
@@ -468,7 +468,7 @@ fn rule_bodies_and_primitives_have_equal_core_and_native_coverage() {
         })
         .collect();
 
-    let (lib, slots) = emit_coverage_lib(&core);
+    let (lib, slots) = emit_coverage_lib(&core, &core);
     let root = scratch();
     let driver = format!(
         r#"
@@ -563,7 +563,7 @@ fn nested_trace_input_rule_preserves_enclosing_run_handled_rule_windows() {
         "expected rule_win::M1::r1->step in CoreEval: {:?}",
         expected.rule_windows_hit
     );
-    let (lib, slots) = emit_coverage_lib(&core);
+    let (lib, slots) = emit_coverage_lib(&core, &core);
     let root = scratch();
     compile(
         root.path(),
@@ -634,7 +634,7 @@ fn nested_trace_input_rule_preserves_enclosing_run_handled_rule_windows() {
     ",
     )
     .expect("ts_core");
-    let (ts_lib, ts_slots) = emit_coverage_lib(&ts_core);
+    let (ts_lib, ts_slots) = emit_coverage_lib(&ts_core, &ts_core);
     let ts_root = scratch();
     compile(
         ts_root.path(),
@@ -1062,19 +1062,94 @@ fn native_runs_const_nat_generic_machine_instances_like_core_eval() {
 
     let template = elaborate_spec(&LANES.replace("relation wider(a: Lanes<2>, b: Lanes<4>);\n", ""))
         .expect("unused template");
-    let err = crate::lang::backend::Backend::emit(&crate::lang::backend::native::NativeBackend, &template)
-        .expect_err("an uninstantiated template is refused");
-    assert!(err.to_string().contains("no closed instance"), "{err}");
-    let err = crate::lang::backend::native::emit_component_crate(&template, None)
-        .expect_err("a component refuses the same template");
-    assert!(err.to_string().contains("no closed instance"), "{err}");
-    let tests: Vec<_> = template.tests.iter().collect();
-    let native =
-        evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &template, &tests, &BTreeMap::new());
-    assert!(
-        matches!(&native[0], CanonicalOutcome::Error { message } if message.contains("no closed instance")),
-        "{native:?}"
+    let out = crate::lang::backend::Backend::emit(&crate::lang::backend::native::NativeBackend, &template)
+        .expect("an unused template is dropped");
+    let lib = out
+        .files
+        .iter()
+        .find(|f| f.path.ends_with("lib.rs"))
+        .expect("lib.rs");
+    assert!(!lib.contents.contains("Lanes"), "{}", lib.contents);
+    crate::lang::backend::native::emit_component_crate(&template, None)
+        .expect("a component drops the same template");
+    assert_eq!(native_parity(&template)[0].0, finished("int(3)"));
+}
+
+#[test]
+fn const_generic_functions_run_like_core_eval() {
+    let core = elaborate_spec(
+        "fn width<const N: Nat>() -> Int { N }
+        #[decreases(k)]
+        fn swap<const A: Nat, const B: Nat>(k: U8) -> Int { if (k == 0) { A } else { swap::<B, A>(k - 1) } }
+        fn unused<const N: Nat>() -> Int { N + 1 }
+        machine Idle<const N: Nat> { tapes { n: Int } rule step() { n: x => x + N } }
+        test eight { width::<8>() }
+        fn sum(x: Int) -> Int { width::<8>() + width::<3>() + x }
+        test two_instances { sum(0) }
+        test even { swap::<2, 5>(4) }
+        test odd { swap::<2, 5>(3) }",
+    )
+    .expect("const functions");
+    let values: Vec<_> = native_parity(&core).into_iter().map(|row| row.0).collect();
+    assert_eq!(values, ["int(8)", "int(11)", "int(2)", "int(5)"].map(finished));
+}
+
+#[test]
+fn shrinking_const_recursion_runs_like_core_eval() {
+    let core = elaborate_spec(
+        "partial fn countdown<const A: Nat, const B: Nat, const C: Nat, const D: Nat>() -> Int {
+            if (A == 0) { 0 } else { A + countdown::<B, C, D, 0>() }
+        }
+        test four { countdown::<4, 3, 2, 1>() }
+        test zero { countdown::<0, 0, 0, 0>() }",
+    )
+    .expect("recursion");
+    assert_eq!(core.executable().expect("closes").fns.len(), 5);
+    let values: Vec<_> = native_parity(&core).into_iter().map(|row| row.0).collect();
+    assert_eq!(values, ["int(10)", "int(0)"].map(finished));
+}
+
+#[test]
+fn const_parameters_are_readable_in_machine_rules_on_both_legs() {
+    let src = "machine M<const N: Nat> { tapes { n: Int } rule tick { n: x => x + N } where { requires x < N; } }
+        test moves { M::<3>::run({ n: 1 }).last.tapes.n }
+        test further { M::<5>::run({ n: 1 }).last.tapes.n }
+        test stuck { M::<3>::run({ n: 3 }).last.tapes.n }";
+    assert_eq!(agreed(src), ["int(4)", "int(6)", "int(3)"].map(finished));
+
+    let core = elaborate_spec(src).expect("machine");
+    let expected = crate::lang::core_eval::eval_program_all_tests_with_rich_coverage(
+        &core,
+        &BTreeMap::new(),
     );
+    assert_eq!(expected.rule_fired["M::tick"], 2);
+    let (lib, slots) = emit_coverage_lib(&core, core.executable().expect("closes"));
+    let root = scratch();
+    compile(root.path(), &lib, r#"
+        fn main() {
+            let n = |n: i128| std::sync::Arc::new(spec::KayoInt::from(n));
+            let hooks = spec::__KayoHooks::default;
+            spec::M__3Trace::run_auto(spec::M__3Tapes { n: n(1) }, hooks()).unwrap();
+            spec::M__5Trace::run_auto(spec::M__5Tapes { n: n(1) }, hooks()).unwrap();
+            spec::M__3Trace::run_auto(spec::M__3Tapes { n: n(3) }, hooks()).unwrap();
+            for (i,n) in spec::__cov::take() { println!("H:[{i},{n}]"); }
+            for (g,v) in spec::__cov::take_mcdc() { println!("M:[{g},{v}]"); }
+        }
+    "#).expect("compile generated instances");
+    let out = ProcessSpec::new(root.path().join("runner"))
+        .run()
+        .expect("machine driver");
+    assert!(out.success(), "{}", out.stderr_lossy());
+    let mut hits = Vec::new();
+    let mut mcdc = Vec::new();
+    for line in out.stdout_lossy().lines() {
+        if let Some(rest) = line.strip_prefix("H:") {
+            hits.push(serde_json::from_str(rest).expect("hit"));
+        } else if let Some(rest) = line.strip_prefix("M:") {
+            mcdc.push(serde_json::from_str(rest).expect("mcdc"));
+        }
+    }
+    assert_eq!(slots.decode(hits, mcdc).expect("slots"), expected);
 }
 
 #[test]
@@ -1186,7 +1261,7 @@ test t { Host::init({ c: Conn::init({ n: 4 }) }).go() }
 
 #[test]
 fn native_artifacts_identify_the_source_of_a_generic_machine_program() {
-    use crate::lang::backend::native::{NativeBackend, emit_component_crate, native_program};
+    use crate::lang::backend::native::{NativeBackend, emit_component_crate};
     use crate::lang::backend::{Backend as _, BackendOutput};
 
     let observed = format!("{LANES}query seen(a: Lanes<8>) -> U8 {{ 0 }}\n");
@@ -1194,8 +1269,8 @@ fn native_artifacts_identify_the_source_of_a_generic_machine_program() {
     let observed = elaborate_spec(&observed).expect("query over a further instance");
     assert_eq!(plain.semantic_digest, observed.semantic_digest);
     assert_ne!(
-        native_program(&plain).expect("instances").semantic_digest,
-        native_program(&observed).expect("instances").semantic_digest,
+        plain.executable().expect("instances").semantic_digest,
+        observed.executable().expect("instances").semantic_digest,
         "a World-2 query selects a further instance"
     );
 
@@ -1412,7 +1487,7 @@ fn one_runner_applies_the_limits_of_each_call() {
         builds += 1;
         compile(dir, lib, driver)
     };
-    let shared = evaluate_calls(&core, &calls, Ok(root.path()), &mut build).expect("shared");
+    let shared = evaluate_calls(&core, &core, &calls, Ok(root.path()), &mut build).expect("shared");
     assert_eq!(shared, expected);
     assert_eq!(builds, 1);
 

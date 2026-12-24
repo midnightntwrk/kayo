@@ -342,12 +342,10 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
         let _ = write!(body, "let {local} = {prefix}{name}.clone(); ");
         ectx.locals.insert(local, ty.clone());
     }
-    let coverage = ctx.coverage.as_ref().filter(|slots| {
-        slots
-            .schema
-            .rule_index
-            .contains_key(&(mn.clone(), rule.name.clone()))
-    });
+    let coverage = ctx
+        .coverage
+        .as_ref()
+        .filter(|slots| slots.schema.rule_id(mn, &rule.name).is_some());
     if let Some(slots) = coverage {
         ectx.local_sites = slots.schema.rule_local_sites(mn, rule);
         let matched = slots.id(&format!("matched::{mn}::{}", rule.name));

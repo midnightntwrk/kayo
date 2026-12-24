@@ -523,6 +523,20 @@ mod tests {
     }
 
     #[test]
+    fn const_parameters_appear_only_in_open_dumps() {
+        let core = elaborate_spec(
+            "fn width<const N: Nat>() -> Int { N }\nfn unused<const N: Nat>() -> Int { N }\n\
+             test t { width::<8>() }",
+        )
+        .expect("const program");
+        let open = dump_pure_core(&core).expect("open dump");
+        assert!(open.contains("const_param N"), "{open}");
+        let closed = dump_pure_core(core.executable().expect("closes")).expect("closed dump");
+        assert!(closed.contains("width__8"), "{closed}");
+        assert!(!closed.contains("const_param") && !closed.contains("unused"), "{closed}");
+    }
+
+    #[test]
     fn generic_params_show_kind_and_minimum() {
         let nat = |min| CoreGenericParam::ConstNat {
             name: "N".into(),

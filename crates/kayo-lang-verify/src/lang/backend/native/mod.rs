@@ -48,55 +48,28 @@ fn resolve_native_rt_path() -> String {
     )
 }
 
-/// The executable program Native compiles: `core` with every closed use of a generic machine
-/// monomorphized and every `struct` and `enum` index erased by [`CoreProgram::instantiate`].
+/// The [`CoreProgram::executable`] of `core` whose tests are exactly `tests`, in order, or `None`
+/// when `core` is closed and runs as it is.
+///
+/// `tests` need not be tests of `core`, and may reach instances that `core` does not reach.
 ///
 /// # Errors
-/// Returns the instantiation refusal, or a Native backend error when a generic machine template
-/// has no closed instance left to compile.
-pub fn native_program(core: &CoreProgram) -> Result<std::borrow::Cow<'_, CoreProgram>, LangError> {
-    use crate::lang::instantiate::{InstantiationSpec, has_index_params};
-    let uses = InstantiationSpec::closed_uses(core);
-    let program = if uses.is_empty() && !has_index_params(core) {
-        std::borrow::Cow::Borrowed(core)
-    } else {
-        std::borrow::Cow::Owned(core.instantiate(&uses)?)
-    };
-    if let Some(m) = program.machines.iter().find(|m| !m.generic_params.is_empty()) {
-        return Err(LangError::Backend {
-            backend: "native",
-            detail: format!(
-                "generic machine `{}` has no closed instance to compile; name it with closed arguments (e.g. `{}<2>`)",
-                m.name, m.name
-            ),
-        });
-    }
-    Ok(program)
-}
-
-/// The [`native_program`] of `core` whose tests are exactly `tests`, in order, or `None` when
-/// `core` declares no generic machine and no index parameter and runs as it is.
-///
-/// # Errors
-/// Returns the errors of [`native_program`] and of resealing `tests` into `core`.
+/// Returns the errors of [`CoreProgram::executable`] and of resealing `tests` into `core`.
 pub fn native_batch(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> Result<Option<CoreProgram>, LangError> {
-    if core.machines.iter().all(|m| m.generic_params.is_empty())
-        && !crate::lang::instantiate::has_index_params(core)
-    {
+    if std::ptr::eq(core.executable()?, core) {
         return Ok(None);
     }
     let batch = core.with_tests(tests.iter().copied().cloned().collect())?;
-    native_program(&batch).map(|p| Some(p.into_owned()))
+    batch.executable().map(|closed| Some(closed.clone()))
 }
 
 impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
         let source = core;
-        let program = native_program(source)?;
-        let core = program.as_ref();
+        let core = source.executable()?;
         crate::lang::backend::check_tier_a_explicit_grammars(core, "native", "NativeBackend")?;
         check_native_idents(core).map_err(|detail| LangError::Backend {
             backend: "native",
@@ -164,14 +137,13 @@ fn emit_native_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
 /// Build for `wasm32-unknown-unknown --release` and wrap with `kayo_hooks::componentize_core_module`.
 ///
 /// # Errors
-/// Returns the errors of [`native_program`].
+/// Returns the errors of [`CoreProgram::executable`].
 pub fn emit_component_crate(
     core: &CoreProgram,
     package_name: Option<&str>,
 ) -> Result<BackendOutput, LangError> {
     let digest = &core.semantic_digest;
-    let program = native_program(core)?;
-    let core = program.as_ref();
+    let core = core.executable()?;
     let pkg_slug = package_name
         .map(kayo_hooks::to_wit_kebab)
         .filter(|s| !s.is_empty())
@@ -467,9 +439,14 @@ fn __kayo_lazy_{0}(__kayo_hooks: &__KayoHooks) -> Result<{ty}, &'static str> {{
     }
 }
 
-pub(crate) fn emit_coverage_lib(core: &CoreProgram) -> (String, coverage::Slots) {
+/// Emits the instrumented library of `core`, the closed form of `source`, whose slots name the
+/// declarations of `source`.
+pub(crate) fn emit_coverage_lib(
+    source: &CoreProgram,
+    core: &CoreProgram,
+) -> (String, coverage::Slots) {
     let mut ctx = native_types(core);
-    ctx.coverage = Some(coverage::Slots::new(core));
+    ctx.coverage = Some(coverage::Slots::new(source, core));
     let mut out = String::new();
     emit_lib_rs_world1(&mut out, core, &core.semantic_digest, &ctx, "pub ");
     export_constants(&mut out, core);
@@ -1871,7 +1848,7 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
     let mut outer_cov = String::new();
     let mut tail_cov = String::new();
     if let Some(slots) = &ctx.coverage
-        && slots.schema.fn_index.contains_key(&f.name)
+        && slots.schema.fn_id(&f.name).is_some()
     {
         ectx.local_sites = slots.schema.fn_local_sites(f);
         let id = slots.id(&format!("fn::{}", f.name));

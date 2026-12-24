@@ -5,7 +5,7 @@
 
 use super::backend::native::schemata::{AlternativeSet, MutantDelta, mutant_delta};
 use super::backend::native::{
-    emit_coverage_lib, emit_runner_lib, native_program, native_types, pass_owned_args,
+    emit_coverage_lib, emit_runner_lib, native_types, pass_owned_args,
     types::{bare_ident, prefixed_ident},
 };
 use super::compare::{CanonicalOutcome, validate_native_lib};
@@ -605,6 +605,7 @@ pub(super) fn evaluate(
     let calls = limited_requests(core, tests, limits)?;
     let root = cache_dir();
     evaluate_calls(
+        &program,
         core,
         &calls,
         root.as_deref().map_err(String::as_str),
@@ -618,14 +619,17 @@ type Build<'a> = dyn FnMut(&Path, &str, &str) -> Result<(), String> + 'a;
 /// Answers literal `calls` from the instrumented coverage runner, so the Native leg, the coverage
 /// witness, and grammar parity probes of one program share a single compile. Uses the uninstrumented runner when the instrumented library is rejected or
 /// cannot be built or run.
+///
+/// `core` is the closed form of `source`.
 fn evaluate_calls(
+    source: &CoreProgram,
     core: &CoreProgram,
     calls: &[Value],
     root: Result<&Path, &str>,
     build: &mut Build<'_>,
 ) -> Option<Vec<CanonicalOutcome>> {
     if let Ok(root) = root
-        && let Some(outcomes) = shared_coverage_outcomes(core, calls, root, build)
+        && let Some(outcomes) = shared_coverage_outcomes(source, core, calls, root, build)
     {
         return Some(outcomes);
     }
@@ -652,12 +656,13 @@ fn evaluate_calls(
 }
 
 fn shared_coverage_outcomes(
+    source: &CoreProgram,
     core: &CoreProgram,
     calls: &[Value],
     root: &Path,
     build: &mut Build<'_>,
 ) -> Option<Vec<CanonicalOutcome>> {
-    let (lib, slots) = emit_coverage_lib(core);
+    let (lib, slots) = emit_coverage_lib(source, core);
     validate_native_lib(core, &lib).ok()?;
     let driver = driver_source(core, COVERAGE_RESPONSE);
     let key = coverage_key(core, &lib, &driver, &slots.digest())?;
@@ -809,7 +814,7 @@ pub fn evaluate_native_coverage_with_limits(
     if calls.is_empty() {
         return Ok(Some(Vec::new()));
     }
-    let (lib, slots) = emit_coverage_lib(core);
+    let (lib, slots) = emit_coverage_lib(&program, core);
     validate_native_lib(core, &lib).map_err(|e| format!("{e:?}"))?;
     let driver = driver_source(core, COVERAGE_RESPONSE);
     let key = coverage_key(core, &lib, &driver, &slots.digest()).ok_or("rustc unavailable")?;
@@ -854,7 +859,7 @@ pub struct LoweredMutant(Option<MutantDelta>);
 
 /// Streams mutants into one [`MutantSchemata`] binary, retaining only their changed declarations.
 pub struct SchemataBuilder<'a> {
-    base: Cow<'a, CoreProgram>,
+    base: &'a CoreProgram,
     mergeable: bool,
     alternatives: AlternativeSet,
 }
@@ -872,10 +877,10 @@ impl<'a> SchemataBuilder<'a> {
     /// # Errors
     /// Returns the native lowering error of `base`.
     pub fn new(base: &'a CoreProgram) -> Result<Self, LangError> {
-        Ok(Self::from_lowered(native_program(base)?))
+        Ok(Self::from_lowered(base.executable()?))
     }
 
-    fn from_lowered(base: Cow<'a, CoreProgram>) -> Self {
+    fn from_lowered(base: &'a CoreProgram) -> Self {
         let mergeable = !base.grammars.iter().any(beyond_tier_a);
         Self {
             base,
@@ -893,8 +898,7 @@ impl<'a> SchemataBuilder<'a> {
         if !self.mergeable {
             return Ok(LoweredMutant(None));
         }
-        let mutant = native_program(mutant)?;
-        Ok(LoweredMutant(mutant_delta(&self.base, &mutant)))
+        Ok(LoweredMutant(mutant_delta(self.base, mutant.executable()?)))
     }
 
     /// Records a mutant lowered by [`Self::lower`] under `mutant_index`.
@@ -933,7 +937,7 @@ impl<'a> SchemataBuilder<'a> {
         root: &Path,
         build: impl FnOnce(&Path, &str, &str) -> Result<(), String>,
     ) -> Result<Option<MutantSchemata>, String> {
-        let base = &*self.base;
+        let base = self.base;
         let Some((lib, ids)) = self.alternatives.emit(base) else {
             return Ok(None);
         };
@@ -990,7 +994,7 @@ impl MutantSchemata {
         root: &Path,
         build: impl FnOnce(&Path, &str, &str) -> Result<(), String>,
     ) -> Result<Option<Self>, String> {
-        let mut builder = SchemataBuilder::from_lowered(Cow::Borrowed(base));
+        let mut builder = SchemataBuilder::from_lowered(base);
         for (index, mutant) in mutants.iter().enumerate() {
             builder
                 .push_mutant(index, mutant)
@@ -1151,14 +1155,14 @@ mod runtime_cache_tests {
             compile(dir, lib, driver)
         };
         let cold =
-            evaluate_calls(&core, &calls, Ok(root.path()), &mut counting).expect("cold runner");
+            evaluate_calls(&core, &core, &calls, Ok(root.path()), &mut counting).expect("cold runner");
         assert_eq!(
             cold,
             [CanonicalOutcome::Finished {
                 value: "int(42)".into()
             }]
         );
-        let (lib, slots) = emit_coverage_lib(&core);
+        let (lib, slots) = emit_coverage_lib(&core, &core);
         let shared = coverage_key(
             &core,
             &lib,
@@ -1171,7 +1175,7 @@ mod runtime_cache_tests {
             panic!("warm shared runner invoked the compiler")
         };
         let warm =
-            evaluate_calls(&core, &calls, Ok(root.path()), &mut forbidden).expect("warm runner");
+            evaluate_calls(&core, &core, &calls, Ok(root.path()), &mut forbidden).expect("warm runner");
         assert_eq!(warm, cold);
         assert_eq!(builds.get(), 1);
     }

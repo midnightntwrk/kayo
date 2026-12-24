@@ -3328,8 +3328,17 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
             );
         }
     };
+    let core = match core.executable() {
+        Ok(closed) => closed,
+        Err(err) => {
+            return (
+                format!("refused:check-error:{err}"),
+                Some(RefusalPhase::Static),
+            );
+        }
+    };
     if core.tests.len() <= 1 {
-        return match eval_program(&core) {
+        return match eval_program(core) {
             crate::lang::core_eval::EvalOutcome::Finished(v) => {
                 if let Some(test) = core.tests.first()
                     && let Err(why) =
@@ -3341,7 +3350,7 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
                     );
                 }
                 (
-                    format!("ok:{}", crate::lang::compare::canonicalize_val_for(&v, Some(&core))),
+                    format!("ok:{}", crate::lang::compare::canonicalize_val_for(&v, Some(core))),
                     None,
                 )
             }
@@ -3354,7 +3363,7 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
             }
         };
     }
-    let results = crate::lang::core_eval::eval_program_all_tests(&core);
+    let results = crate::lang::core_eval::eval_program_all_tests(core);
     let mut rendered = Vec::with_capacity(results.len());
     for ((_, out), test) in results.into_iter().zip(&core.tests) {
         match out {
@@ -3367,7 +3376,7 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
                         Some(RefusalPhase::Runtime),
                     );
                 }
-                rendered.push(crate::lang::compare::canonicalize_val_for(&v, Some(&core)));
+                rendered.push(crate::lang::compare::canonicalize_val_for(&v, Some(core)));
             }
             crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => {
                 return (

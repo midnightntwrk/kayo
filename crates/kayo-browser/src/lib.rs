@@ -152,8 +152,12 @@ pub fn check_kayo_source_json(source: &str) -> String {
         Ok(core) => core,
         Err(err) => return serialize_json(&check_error_report(err.to_string())),
     };
+    let closed = match core.executable() {
+        Ok(closed) => closed,
+        Err(err) => return serialize_json(&check_error_report(err.to_string())),
+    };
 
-    let symbolic = match SymbolicBackend.emit(&core) {
+    let symbolic = match SymbolicBackend.emit(closed) {
         Ok(out) => out,
         Err(err) => return serialize_json(&check_error_report(err.to_string())),
     };
@@ -212,8 +216,12 @@ pub fn run_kayo_snippet_json_with_budget(
         Ok(core) => core,
         Err(err) => return serialize_json(&run_error_report(err.to_string())),
     };
+    let closed = match core.executable() {
+        Ok(closed) => closed,
+        Err(err) => return serialize_json(&run_error_report(err.to_string())),
+    };
 
-    let symbolic = match SymbolicBackend.emit(&core) {
+    let symbolic = match SymbolicBackend.emit(closed) {
         Ok(out) => out,
         Err(err) => return serialize_json(&run_error_report(err.to_string())),
     };
@@ -234,9 +242,9 @@ pub fn run_kayo_snippet_json_with_budget(
     let overlaps_clean = core.overlaps.unresolved.is_empty();
 
     if init_kore.trim().is_empty() {
-        let outcome = eval_program(&core);
+        let outcome = eval_program(closed);
         let rendered = match outcome {
-            EvalOutcome::Finished(val) => format!("finished:{}", canonicalize_val_for(&val, Some(&core))),
+            EvalOutcome::Finished(val) => format!("finished:{}", canonicalize_val_for(&val, Some(closed))),
             EvalOutcome::Refused(reason) => format!("refused:{reason}"),
             EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
         };

@@ -1,7 +1,6 @@
 //! Exercise compiler diagnostics that do not have a source evaluator outcome.
 use crate::lang::{
     LangError,
-    backend::native::native_program,
     check::check_and_elaborate,
     core_ir::{CoreTy, Expr},
     load_program_with_imports,
@@ -77,7 +76,7 @@ fn exercise(path: &Path, action: Action) -> Result<(), LangError> {
             .map_err(|e| error(format!("invalid verifier fixture {}: {e}", path.display())))?,
     };
     if action == Action::Monomorphize {
-        return native_program(&core).map(|_| ());
+        return core.executable().map(|_| ());
     }
     let mut draft = core.into_data();
     let f = draft

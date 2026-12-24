@@ -6,7 +6,7 @@ use super::pattern::{Scope, match_field_pats, match_into};
 use super::stdlib::coerce_type;
 use super::{
     Boundary, Env, EvalFlow, EvalOutcome, NormativeLimits, StepFlow, StepResult, Val,
-    WasmHookRuntime, World, function_world_with_limits, outcome_at, with_mode,
+    WasmHookRuntime, World, closed_program, function_world_with_limits, outcome_at, with_mode,
 };
 use crate::lang::val::ListVal;
 use crate::lang::core_ir::CoreMachine;
@@ -92,6 +92,8 @@ pub struct MachineTraceRecorder {
 
 impl MachineTraceRecorder {
     /// Runs `actions` on `machine` from `tapes`; a refusal or limit keeps the steps before it.
+    ///
+    /// `machine` is the name of an instance, or of a generic machine with exactly one instance.
     #[must_use]
     pub fn record(
         program: &CoreProgram,
@@ -101,6 +103,20 @@ impl MachineTraceRecorder {
         wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
         limits: NormativeLimits,
     ) -> Self {
+        let program = match closed_program(program) {
+            Ok(closed) => closed,
+            Err(refused) => {
+                return Self {
+                    steps: Vec::new(),
+                    end: refused.into(),
+                };
+            }
+        };
+        let mut instances = program.machines.iter().filter(|m| m.source_name() == machine);
+        let machine = match (instances.next(), instances.next()) {
+            (Some(only), None) => only.name.as_str(),
+            _ => machine,
+        };
         let mut world = function_world_with_limits(program, wasm_hooks, limits);
         world.mode = 2;
         let mut steps = Vec::new();

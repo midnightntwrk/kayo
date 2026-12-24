@@ -45,9 +45,18 @@ pub fn canonicalize_val(val: &Val) -> String {
 
 /// Render a [`Val`] into canonical `kayo-val/1` text using declaration-order key/element
 /// ordering for `Map` and `Set` whenever `program` is provided.
+///
+/// Evaluation runs the closed form of a program, so `val` is read against
+/// [`CoreProgram::executable`]. Values of a machine instance print the name of its template.
 #[must_use]
 pub fn canonicalize_val_for(val: &Val, program: Option<&CoreProgram>) -> String {
-    render(val, Flavor::Erased(program))
+    let program = program.map(|p| p.executable().unwrap_or(p));
+    let templates = program
+        .iter()
+        .flat_map(|p| &p.machines)
+        .filter_map(|m| Some((m.name.as_str(), m.template.as_deref()?)))
+        .collect();
+    render(val, Flavor::Erased(program, &templates))
 }
 
 /// Render a [`Val`] into width-preserving canonical text (`u8(...)`, `u16(...)`, `u32(...)`,
@@ -61,7 +70,9 @@ pub fn canonicalize_val_typed(val: &Val) -> String {
 #[derive(Clone, Copy)]
 enum Flavor<'p> {
     /// `kayo-val/1`, with declaration-order `Map`/`Set` ordering when a program is given.
-    Erased(Option<&'p CoreProgram>),
+    ///
+    /// The map has the template of every machine instance.
+    Erased(Option<&'p CoreProgram>, &'p BTreeMap<&'p str, &'p str>),
     /// Width-preserving integers, `Map`/`Set` in value order.
     Typed,
 }
@@ -180,8 +191,12 @@ fn render_node<'v>(
     stack: &mut Vec<Piece<'v>>,
 ) {
     let program = match flavor {
-        Flavor::Erased(program) => program,
+        Flavor::Erased(program, _) => program,
         Flavor::Typed => None,
+    };
+    let source = |name: &'v str| match flavor {
+        Flavor::Erased(_, templates) => templates.get(name).copied().unwrap_or(name).to_owned(),
+        Flavor::Typed => name.to_owned(),
     };
     if write_scalar(v, matches!(flavor, Flavor::Typed), out) {
         return;
@@ -240,7 +255,7 @@ fn render_node<'v>(
             ("", "})")
         }
         Val::Ctor(e, variant, args) => {
-            let _ = write!(out, "ctor({e}::{variant}");
+            let _ = write!(out, "ctor({}::{variant}", source(e));
             if args.is_empty() {
                 ("", ")")
             } else {
@@ -249,7 +264,7 @@ fn render_node<'v>(
             }
         }
         Val::CtorStruct(e, variant, fields) => {
-            let _ = write!(out, "ctor_struct({e}::{variant}{{");
+            let _ = write!(out, "ctor_struct({}::{variant}{{", source(e));
             push_fields(stack, fields);
             ("", "})")
         }
@@ -259,7 +274,7 @@ fn render_node<'v>(
             state,
             event,
         } => {
-            let _ = write!(out, "step({machine}, state=");
+            let _ = write!(out, "step({}, state=", source(machine));
             stack.extend([Piece::Val(state), Piece::Text(", tapes={")]);
             push_fields(stack, tapes);
             stack.extend([Piece::Text("}, event="), Piece::Val(event)]);

@@ -39,13 +39,20 @@ pub fn grammar_codec_laws(
     bijective: bool,
     corpus_sources: &[(String, String)],
 ) -> GrammarCodecReport {
+    let unavailable = |why: String| GrammarCodecReport {
+        tier: "unknown",
+        failures: vec![why],
+        ..GrammarCodecReport::default()
+    };
+    let program = match program.executable() {
+        Ok(closed) => closed,
+        Err(err) => return unavailable(format!("no closed program: {err}")),
+    };
+    // The guards of the closed grammar call instances.
+    let g = program.grammars.iter().find(|c| c.name == g.name).unwrap_or(g);
     let world = function_world(program, &BTreeMap::new());
     if let Err(err) = initialize_constants(&world) {
-        return GrammarCodecReport {
-            tier: "unknown",
-            failures: vec![format!("const init failed: {err}")],
-            ..GrammarCodecReport::default()
-        };
+        return unavailable(format!("const init failed: {err}"));
     }
 
     // Tier C (Bytes): AST-first bounded ADT synthesis -> unparse_ddg_bytes -> parse_ddg_bytes!

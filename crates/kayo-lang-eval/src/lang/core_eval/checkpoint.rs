@@ -10,7 +10,7 @@ use super::pattern::{Scope, match_into};
 use super::stdlib::coerce_type;
 use super::{
     Boundary, Env, EvalFlow, EvalOutcome, HookScope, NormativeLimits, StepResult, Val, World,
-    eval_hook_binds, function_world_with_limits, outcome_at, with_hooks, with_mode,
+    closed_program, eval_hook_binds, function_world_with_limits, outcome_at, with_hooks, with_mode,
 };
 use crate::lang::core_ir::{CoreMachine, CoreProgram, Expr, HandleArm, TestDecl};
 use std::cell::{Cell, RefCell};
@@ -19,6 +19,9 @@ use std::rc::Rc;
 
 /// Refusal of a test that does not run a machine in a `let` or as its result.
 pub const NO_MACHINE_RUN: &str = "checkpoint-needs-machine-run";
+
+/// Refusal of a test outside a program that evaluation has to close first.
+pub const NO_PROGRAM_TEST: &str = "checkpoint-needs-program-test";
 
 /// Result of one [`MachineSession::step`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,12 +74,22 @@ impl<'p> MachineSession<'p> {
     /// # Errors
     ///
     /// Returns the outcome of the test when it ends before the initial state, or a refusal with
-    /// [`NO_MACHINE_RUN`].
+    /// [`NO_MACHINE_RUN`], or with [`NO_PROGRAM_TEST`] when `program` is not closed and `test` is
+    /// not one of its tests.
     pub fn start(
         program: &'p CoreProgram,
         test: &'p TestDecl,
         limits: NormativeLimits,
     ) -> Result<Self, EvalOutcome> {
+        let closed = closed_program(program)?;
+        let (program, test) = if std::ptr::eq(closed, program) {
+            (program, test)
+        } else {
+            let own = program.tests.iter().position(|t| t == test);
+            let test = own.and_then(|i| closed.tests.get(i));
+            let test = test.ok_or_else(|| EvalOutcome::Refused(NO_PROGRAM_TEST.to_owned()))?;
+            (closed, test)
+        };
         kayo_par::with_worker_stack(|| start_session(program, test, limits))
             .map_err(|flow| outcome_at(Boundary::Test, flow))
     }

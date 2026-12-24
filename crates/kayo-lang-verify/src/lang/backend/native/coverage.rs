@@ -16,8 +16,9 @@ pub(crate) struct Slots {
 }
 
 impl Slots {
-    pub fn new(core: &CoreProgram) -> Self {
-        let schema = CoverageSchema::from_program(core);
+    /// Slots of `closed`, the closed form of `core`, named after the declarations of `core`.
+    pub fn new(core: &CoreProgram, closed: &CoreProgram) -> Self {
+        let schema = CoverageSchema::from_program(core).for_closed(core, closed);
         let mut names = Vec::new();
         names.extend(schema.fns.iter().map(|e| e.obligation_id.clone()));
         for r in &schema.rules {
@@ -69,15 +70,19 @@ impl Slots {
     }
 
     pub fn id(&self, name: &str) -> usize {
-        self.index[name]
+        self.index[&*self.schema.instances().source_key(name)]
     }
 
     pub fn try_id(&self, name: &str) -> Option<usize> {
-        self.index.get(name).copied()
+        self.index
+            .get(&*self.schema.instances().source_key(name))
+            .copied()
     }
 
     pub fn guard_id(&self, key: &str) -> Option<usize> {
-        self.guard_index.get(key).copied()
+        self.guard_index
+            .get(&*self.schema.instances().source_key(key))
+            .copied()
     }
 
     pub fn branch(&self, id: u32) -> usize {

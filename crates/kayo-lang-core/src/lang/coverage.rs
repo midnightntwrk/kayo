@@ -9,6 +9,7 @@
 //! - Per-invocation `rule_windows`: tracked via a local variable per machine loop, never by machine name.
 //! - Deterministic `BTreeMap`/`BTreeSet` outputs for order-independent parallel merging.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -21,7 +22,82 @@ use crate::lang::core_ir::{
     GrammarItem, GrammarRhs, MappingDir, Pat, QualTarget, RuleDecl, StatePat, TypeExpr, WhereClause,
     for_each_child,
 };
+use crate::lang::instantiate::InstantiationSpec;
 use crate::lang::val::{EvalFlow, KayoOut, Val, prims};
+
+/// The declaration of a source program behind every instance in its closed form
+/// ([`CoreProgram::executable`]).
+///
+/// Coverage, hit counts and dependencies name declarations of the source program, because only
+/// those have digests and obligations.
+#[derive(Debug, Clone, Default)]
+pub struct InstanceNames(BTreeMap<String, String>);
+
+impl InstanceNames {
+    /// The instances that `closed`, the closed form of `source`, declares.
+    #[must_use]
+    pub fn new(source: &CoreProgram, closed: &CoreProgram) -> Self {
+        if std::ptr::eq(source, closed) {
+            return Self::default();
+        }
+        let mut out: BTreeMap<String, String> = closed
+            .machines
+            .iter()
+            .filter_map(|m| Some((m.name.clone(), m.template.clone()?)))
+            .collect();
+        // The first `__` of an instance name ends the escaped name of its template.
+        let head = |name: &str| name.split_once("__").map(|(head, _)| head.to_owned());
+        let templates: BTreeMap<String, &str> = source
+            .fns
+            .iter()
+            .filter(|f| !f.generic_params.is_empty())
+            .filter_map(|f| {
+                let spec = InstantiationSpec::function(&f.name, vec![TypeExpr::Unit]);
+                Some((head(&spec.mangled_name())?, f.name.as_str()))
+            })
+            .collect();
+        let declared: BTreeSet<&str> = source.fns.iter().map(|f| f.name.as_str()).collect();
+        for f in closed.fns.iter().filter(|f| !declared.contains(f.name.as_str())) {
+            if let Some(template) = head(&f.name).and_then(|h| templates.get(&h)) {
+                out.insert(f.name.clone(), (*template).to_owned());
+            }
+        }
+        Self(out)
+    }
+
+    /// The declaration behind `name`, or `name` when it is not an instance.
+    #[must_use]
+    pub fn source<'n>(&'n self, name: &'n str) -> &'n str {
+        self.0.get(name).map_or(name, String::as_str)
+    }
+
+    /// `path`, a declaration name or `<machine>::<rule>`, with the declaration behind its instance.
+    #[must_use]
+    pub fn source_path<'p>(&self, path: &'p str) -> Cow<'p, str> {
+        if self.0.is_empty() {
+            return Cow::Borrowed(path);
+        }
+        let ends = path.match_indices(['#', ':']).map(|(i, _)| i);
+        ends.chain([path.len()])
+            .find_map(|end| {
+                let source = self.0.get(&path[..end])?;
+                Some(Cow::Owned(format!("{source}{}", &path[end..])))
+            })
+            .unwrap_or(Cow::Borrowed(path))
+    }
+
+    /// `key`, a `<family>::<path>` such as an [`ObligationId`] or a guard key, with
+    /// [`Self::source_path`] applied to its path.
+    #[must_use]
+    pub fn source_key<'k>(&self, key: &'k str) -> Cow<'k, str> {
+        match key.split_once("::") {
+            Some((family, path)) if let Cow::Owned(path) = self.source_path(path) => {
+                Cow::Owned(format!("{family}::{path}"))
+            }
+            _ => Cow::Borrowed(key),
+        }
+    }
+}
 
 /// Declaration that owns a branch (`fn::<name>` or `rule::<M>::<r>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1446,6 +1522,11 @@ pub struct CoverageSchema {
     /// Coverage site layout digest of the source program (`CoreProgramData::cov_site_digest`).
     pub site_digest: [u8; 32],
     dense: std::sync::OnceLock<DenseLayout>,
+    /// Declarations behind the instances of the program that records, see [`Self::for_closed`].
+    instances: InstanceNames,
+    /// Site of the source program behind every site of the program that records; `None` when both
+    /// are the same program.
+    closed_sites: Option<Vec<CovSite>>,
 }
 
 /// Families of [`RichCaseCoverage`], in dense counter order.
@@ -2105,7 +2186,73 @@ impl CoverageSchema {
             sites,
             site_digest,
             dense: std::sync::OnceLock::new(),
+            instances: InstanceNames::default(),
+            closed_sites: None,
         }
+    }
+
+    /// This schema of `source`, recording the evaluation of its closed form `closed`.
+    ///
+    /// The universe is unchanged: a hit in an instance counts for the function or machine that it
+    /// instantiates.
+    #[must_use]
+    pub fn for_closed(&self, source: &CoreProgram, closed: &CoreProgram) -> Self {
+        let mut out = self.clone();
+        if std::ptr::eq(source, closed) {
+            return out;
+        }
+        out.instances = InstanceNames::new(source, closed);
+        let count = |f: &FnDecl| {
+            let mut n = 0u32;
+            walk_cov_sites(&f.body, &mut |_| n = n.saturating_add(1));
+            n
+        };
+        let mut next = 0u32;
+        let mut first = BTreeMap::new();
+        for f in source.fns.iter().filter(|f| fn_has_cov_sites(f)) {
+            let n = count(f);
+            first.insert(f.name.as_str(), (next, n));
+            next = next.saturating_add(n);
+        }
+        let mut sites = Vec::new();
+        for f in closed.fns.iter().filter(|f| fn_has_cov_sites(f)) {
+            let n = count(f);
+            let source = first.get(out.instances.source(&f.name)).filter(|(_, m)| *m == n);
+            debug_assert!(source.is_some(), "`{}` has the sites of its source", f.name);
+            sites.extend((0..n).map(|k| source.map_or(CovSite::UNASSIGNED, |(at, _)| CovSite(at + k))));
+        }
+        out.closed_sites = Some(sites);
+        out
+    }
+
+    /// The site of the source program behind `site`.
+    fn source_site(&self, site: CovSite) -> Option<usize> {
+        let at = site.index()?;
+        match &self.closed_sites {
+            Some(sites) => sites.get(at)?.index(),
+            None => Some(at),
+        }
+    }
+
+    /// Declarations behind the instances of the program that records.
+    #[must_use]
+    pub const fn instances(&self) -> &InstanceNames {
+        &self.instances
+    }
+
+    /// Dense `FnId` of the function `name` of the program that records.
+    #[must_use]
+    pub fn fn_id(&self, name: &str) -> Option<u32> {
+        self.fn_index.get(self.instances.source(name)).copied()
+    }
+
+    /// Dense `RuleId` of a rule of the program that records.
+    #[must_use]
+    pub fn rule_id(&self, machine: &str, rule: &str) -> Option<u32> {
+        let machine = self.instances.source(machine);
+        self.rule_index
+            .get(&(machine.to_owned(), rule.to_owned()))
+            .copied()
     }
 
     fn dense_layout(&self) -> &DenseLayout {
@@ -2129,7 +2276,8 @@ impl CoverageSchema {
 
     fn local_sites(&self, owner: BranchOwner<'_>, roots: &[&Expr]) -> LocalSites {
         let mut out = LocalSites::new();
-        let Some(&first) = self.local_index.get(&owner.to_string()) else {
+        let Some(&first) = self.local_index.get(&*self.instances.source_key(&owner.to_string()))
+        else {
             return out;
         };
         let mut next = first;
@@ -2161,7 +2309,7 @@ impl CoverageSchema {
     /// Returns the then/else branch IDs of an `if` site.
     #[must_use]
     pub fn if_site(&self, site: CovSite) -> Option<(u32, u32)> {
-        match self.sites.get(site.index()?)? {
+        match self.sites.get(self.source_site(site)?)? {
             SiteEntry::If { then_id, else_id } => Some((*then_id, *else_id)),
             SiteEntry::Match { .. } => None,
         }
@@ -2170,7 +2318,7 @@ impl CoverageSchema {
     /// Returns the optional branch and bits obligations for arm `index` of a `match` site.
     #[must_use]
     pub fn match_site(&self, site: CovSite, index: usize) -> (Option<u32>, Option<&str>) {
-        let Some(SiteEntry::Match { arms, bits }) = site.index().and_then(|i| self.sites.get(i))
+        let Some(SiteEntry::Match { arms, bits }) = self.source_site(site).and_then(|i| self.sites.get(i))
         else {
             return (None, None);
         };
@@ -2431,8 +2579,8 @@ pub struct RichCoverageCollector {
     pub(crate) branch_hits: Vec<u32>,
     local_hits: Vec<u32>,
     local_sites: LocalSites,
-    indexed_fns: BTreeSet<u32>,
-    indexed_rules: BTreeSet<u32>,
+    /// Addresses of the functions and rules whose local sites are indexed.
+    indexed: BTreeSet<usize>,
     pub(crate) effect_op_hits: Vec<u32>,
     pub(crate) pool_hits: BTreeSet<String>,
     pub(crate) bits_hits: BTreeSet<String>,
@@ -2474,8 +2622,7 @@ impl RichCoverageCollector {
             branch_hits: vec![0; nb],
             local_hits: vec![0; nl],
             local_sites: LocalSites::new(),
-            indexed_fns: BTreeSet::new(),
-            indexed_rules: BTreeSet::new(),
+            indexed: BTreeSet::new(),
             effect_op_hits: vec![0; ne],
             pool_hits: BTreeSet::new(),
             bits_hits: BTreeSet::new(),
@@ -2497,7 +2644,10 @@ impl RichCoverageCollector {
     /// Looks up the dense `GuardId` for a World-1 guard key (`fn::<name>` or `rule::<M>::<r>#<idx>`).
     #[must_use]
     pub fn guard_id(&self, key: &str) -> Option<u32> {
-        self.schema.guard_index.get(key).copied()
+        self.schema
+            .guard_index
+            .get(&*self.schema.instances.source_key(key))
+            .copied()
     }
 
     /// Records a packed guard evaluation vector (decision bit + 2-bit tri-state per atom + atom count).
@@ -2510,10 +2660,7 @@ impl RichCoverageCollector {
     /// Looks up the dense `RuleId` for `(machine, rule)`.
     #[must_use]
     pub fn rule_id(&self, machine: &str, rule: &str) -> Option<u32> {
-        self.schema
-            .rule_index
-            .get(&(machine.to_owned(), rule.to_owned()))
-            .copied()
+        self.schema.rule_id(machine, rule)
     }
 
     /// Records that `(machine, rule)` matched its state + tape patterns and starts a tentative
@@ -2557,7 +2704,7 @@ impl RichCoverageCollector {
 
     /// Enters a World-1 function call, recording `fn_hits` and `(caller, callee)` call edges.
     pub fn enter_fn(&mut self, name: &str) -> Option<u32> {
-        let fid = self.schema.fn_index.get(name).copied()?;
+        let fid = self.schema.fn_id(name)?;
         self.fn_hits[fid as usize] = self.fn_hits[fid as usize].saturating_add(1);
         if let Some(&caller) = self.fn_stack.last() {
             self.call_edges_hit.insert((caller, fid));
@@ -2579,9 +2726,7 @@ impl RichCoverageCollector {
     ///
     /// `f` must stay borrowed while this collector records.
     pub fn index_fn(&mut self, fid: Option<u32>, f: &FnDecl) {
-        if let Some(fid) = fid
-            && self.indexed_fns.insert(fid)
-        {
+        if fid.is_some() && self.indexed.insert(std::ptr::from_ref(f).addr()) {
             self.local_sites.extend(self.schema.fn_local_sites(f));
         }
     }
@@ -2591,9 +2736,7 @@ impl RichCoverageCollector {
     ///
     /// `rule` must stay borrowed while this collector records.
     pub fn index_rule(&mut self, rid: Option<u32>, machine: &str, rule: &RuleDecl) {
-        if let Some(rid) = rid
-            && self.indexed_rules.insert(rid)
-        {
+        if rid.is_some() && self.indexed.insert(std::ptr::from_ref(rule).addr()) {
             self.local_sites
                 .extend(self.schema.rule_local_sites(machine, rule));
         }
@@ -2666,7 +2809,7 @@ impl RichCoverageCollector {
     pub fn record_pool_event(&mut self, machine: &str, event: &str) {
         self.pool_hits.insert(
             ObligationId::Pool {
-                machine,
+                machine: self.schema.instances.source(machine),
                 kind: event,
             }
             .to_string(),
