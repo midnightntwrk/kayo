@@ -33,20 +33,24 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::ast;
 use super::cache::{
     ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId, Z3LawCaseScripts, Z3LawVerdictKey,
     Z3ObligationClass, Z3QueryOutcomeKey, Z3RuleWindowKey,
 };
+use super::check::check_and_elaborate;
 use super::core_eval::{EvalOutcome, Val, eval_program};
 use super::core_hash::CoreDigestTable;
 use super::core_ir::{
-    CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FloatWidth, IntWidth, LawBody, LawDecl, Pat,
-    TestDecl, TypeExpr, VarId,
+    CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, FloatWidth, FnOrigin, IntWidth, LawBody,
+    LawDecl, Pat, TestDecl, TypeExpr, VarId,
 };
+use super::ide_contract::{CancelToken, IdeProviderError, TryLawRequest, TryLawVerdict};
 use super::instantiate::InstantiationSpec;
+use super::parser::parse_program;
 use super::slice::SliceProfile;
 use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
-use super::span::LangError;
+use super::span::{LangError, Span};
 use super::u256::KayoU256;
 
 /// Named ref-table namespace for cached Z3 law verdicts.
@@ -738,11 +742,101 @@ fn resolved_z3_identity() -> Vec<u8> {
         .map_or_else(|| b"z3:none".to_vec(), kayo_process::tools::ResolvedZ3::identity_bytes)
 }
 
+/// Default bounded Z3 `rlimit` used for ad-hoc `try_law` probes.
+pub const TRY_LAW_DEFAULT_RLIMIT: u32 = 500_000;
+
+/// Maximum bounded Z3 `rlimit` accepted by ad-hoc `try_law` probes and `warm_prove_laws`.
+pub const TRY_LAW_MAX_RLIMIT: u32 = 5_000_000;
+
+/// Pure CAS-read-only lookup of cached Z3 law verdicts for `core`.
+///
+/// Never spawns a Z3 solver process; laws absent from `cache` are omitted from the returned map.
+#[must_use]
+pub fn lookup_cached_law_verdicts(
+    core: &CoreProgram,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+) -> BTreeMap<String, LawProofEntry> {
+    let Ok(program) = z3_program(core) else {
+        return BTreeMap::new();
+    };
+    let mut effective_tc = toolchain.clone();
+    effective_tc.z3_version =
+        kayo_process::tools::resolved_z3().map(kayo_process::tools::ResolvedZ3::cache_label);
+    let ctx = ProveCache {
+        cache,
+        toolchain: &effective_tc,
+        table: program.digest_table(),
+        z3_identity: resolved_z3_identity(),
+    };
+    let assumed = assumed_premises(&program);
+    let mut out = BTreeMap::new();
+    for law in program.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
+        let key = z3_law_cache_key(&ctx, law);
+        if let Ok(Some(entry)) = lookup_cached_law_verdict(cache, &key) {
+            out.insert(entry.name.clone(), entry);
+        }
+    }
+    out
+}
+
+/// Discharges every `law` in `core` using live `z3` under an optional bounded `rlimit` override,
+/// optionally reading and persisting decided verdicts in `cache`.
+///
+/// When `rlimit` is `None` (or equals [`Z3_DEFAULT_RLIMIT`]), this matches
+/// [`prove_core_laws_with_z3_cached`] / [`prove_core_laws_with_z3`] and shares the exact same CAS
+/// keys.
+///
+/// # Errors
+///
+/// Returns [`LangError`] if `core` is unsealed or `z3` fails to spawn.
+pub fn prove_core_laws_with_z3_rlimit(
+    core: &CoreProgram,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+    rlimit: Option<u32>,
+) -> Result<ProveReport, LangError> {
+    let custom_rlimit = rlimit
+        .map(|limit| u64::from(limit.clamp(1, TRY_LAW_MAX_RLIMIT)))
+        .filter(|&limit| limit != Z3_DEFAULT_RLIMIT);
+    if custom_rlimit.is_none() {
+        return match (cache, toolchain) {
+            (Some(c), Some(tc)) => prove_core_laws_with_z3_cached(core, c, tc),
+            _ => prove_core_laws_with_z3(core),
+        };
+    }
+    let effective_tc = toolchain.map(|tc| {
+        let mut copy = tc.clone();
+        copy.z3_version =
+            kayo_process::tools::resolved_z3().map(kayo_process::tools::ResolvedZ3::cache_label);
+        copy
+    });
+    let program = z3_program(core)?;
+    let assumed = assumed_premises(&program);
+    prove_core_laws_impl_rlimit(
+        &program,
+        cache,
+        effective_tc.as_ref(),
+        &assumed,
+        custom_rlimit,
+    )
+}
+
 fn prove_core_laws_impl(
     core: &CoreProgram,
     cache: Option<&dyn ArtifactCache>,
     toolchain: Option<&ToolchainId>,
     assumed: &BTreeSet<String>,
+) -> Result<ProveReport, LangError> {
+    prove_core_laws_impl_rlimit(core, cache, toolchain, assumed, None)
+}
+
+fn prove_core_laws_impl_rlimit(
+    core: &CoreProgram,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+    assumed: &BTreeSet<String>,
+    rlimit: Option<u64>,
 ) -> Result<ProveReport, LangError> {
     if core.semantic_digest != core.smt.digest || core.compute_world1_digest() != core.smt.digest {
         return Err(LangError::Backend {
@@ -760,7 +854,7 @@ fn prove_core_laws_impl(
         _ => None,
     };
     let mut session = Z3Session::new();
-    prove_with_session(core, ctx.as_ref(), &mut session, assumed)
+    prove_with_session(core, ctx.as_ref(), &mut session, assumed, rlimit)
 }
 
 /// Discharges every SMT law of `core` except the `assumed` premises, which are never sent to Z3.
@@ -769,7 +863,9 @@ fn prove_with_session(
     ctx: Option<&ProveCache<'_>>,
     session: &mut Z3Session,
     assumed: &BTreeSet<String>,
+    rlimit: Option<u64>,
 ) -> Result<ProveReport, LangError> {
+    let effective_rlimit = rlimit.unwrap_or(Z3_DEFAULT_RLIMIT);
     let mut report = ProveReport {
         total: core
             .smt
@@ -791,14 +887,14 @@ fn prove_with_session(
     };
 
     for law in core.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
-        let cache_key = ctx.map(|c| z3_law_cache_key(c, law));
+        let cache_key = ctx.map(|c| z3_law_cache_key_with_rlimit(c, law, effective_rlimit));
 
         let (entry, hit) = if let (Some(c), Some(key)) = (ctx, cache_key.as_ref())
             && let Ok(Some(cached)) = lookup_cached_law_verdict(c.cache, key)
         {
             (cached, true)
         } else {
-            let computed = discharge(session, core, law)?;
+            let (computed, _) = discharge_detailed(session, core, law, rlimit)?;
             if let (Some(c), Some(key)) = (ctx, cache_key.as_ref()) {
                 let _ = store_cached_law_verdict(c.cache, key, &computed);
             }
@@ -816,7 +912,7 @@ fn prove_with_session(
         }
         report.laws.push(entry);
     }
-    let verdicts = non_vacuity(session, ctx, core, assumed)?;
+    let verdicts = non_vacuity_with_rlimit(session, ctx, core, assumed, rlimit)?;
     report.fold_non_vacuity(&verdicts);
 
     for pair in &core.smt.pairs {
@@ -996,7 +1092,12 @@ fn cached_query(
 }
 
 fn z3_law_cache_key(ctx: &ProveCache<'_>, law: &Law) -> CacheKey {
-    let deterministic = |script: String| deterministic_script(&script).into_owned();
+    z3_law_cache_key_with_rlimit(ctx, law, Z3_DEFAULT_RLIMIT)
+}
+
+fn z3_law_cache_key_with_rlimit(ctx: &ProveCache<'_>, law: &Law, rlimit: u64) -> CacheKey {
+    let custom = (rlimit != Z3_DEFAULT_RLIMIT).then_some(rlimit);
+    let deterministic = |script: String| apply_rlimit(&script, custom).into_owned();
     let cases: Vec<Z3LawCaseScripts> = law
         .cases
         .as_ref()
@@ -1013,7 +1114,7 @@ fn z3_law_cache_key(ctx: &ProveCache<'_>, law: &Law) -> CacheKey {
         .unwrap_or_default();
     Z3LawVerdictKey {
         encoding_version: Z3_ENC_VERSION,
-        resource_limit: Z3_DEFAULT_RLIMIT,
+        resource_limit: rlimit,
         z3_identity: &ctx.z3_identity,
         law: &law.name,
         law_digest: ctx
@@ -1075,22 +1176,107 @@ fn store_cached_law_verdict(
     Ok(())
 }
 
+#[cfg(test)]
 fn discharge(
     session: &mut Z3Session,
     core: &CoreProgram,
     law: &Law,
 ) -> Result<LawProofEntry, LangError> {
-    let entry = |status, detail| {
-        Ok(LawProofEntry {
-            name: law.name.clone(),
-            status,
-            detail,
-        })
+    discharge_detailed(session, core, law, None).map(|(entry, _)| entry)
+}
+
+fn check_case_premises_vacuous(
+    session: &mut Z3Session,
+    name: &str,
+    query: &super::smt_ir::Query,
+    prem_script: &str,
+    rlimit: Option<u64>,
+    dead_rule_names: &mut Vec<String>,
+) -> Result<Result<bool, (LawProofStatus, String)>, LangError> {
+    let prem_bounded = apply_rlimit(prem_script, rlimit);
+    match session.query(&prem_bounded)? {
+        Z3Outcome::Unsat => {
+            if !name.is_empty()
+                && let Some(rule_only) = query.rule_guards_only_script()
+            {
+                if rule_only == prem_script {
+                    dead_rule_names.push(name.to_owned());
+                } else {
+                    let rule_bounded = apply_rlimit(&rule_only, rlimit);
+                    match session.query(&rule_bounded)? {
+                        Z3Outcome::Unsat => dead_rule_names.push(name.to_owned()),
+                        Z3Outcome::Sat(_) | Z3Outcome::Unknown(_) => {}
+                        Z3Outcome::ToolError(msg) => {
+                            return Ok(Err((LawProofStatus::ToolError, msg)));
+                        }
+                    }
+                }
+            }
+            Ok(Ok(true))
+        }
+        Z3Outcome::Sat(_) => Ok(Ok(false)),
+        Z3Outcome::Unknown(msg) => Ok(Err((
+            LawProofStatus::Unknown,
+            format!("vacuity check inconclusive: {msg}"),
+        ))),
+        Z3Outcome::ToolError(msg) => Ok(Err((LawProofStatus::ToolError, msg))),
+    }
+}
+
+fn confirm_sat_counterexample(
+    core: &CoreProgram,
+    law_name: &str,
+    case_name: &str,
+    query: &super::smt_ir::Query,
+    model: &str,
+) -> (LawProofStatus, String, Option<String>) {
+    let input_names = query.input_names();
+    let replay = replay_counterexample_in_core_eval(core, law_name, &input_names, model);
+    let (status, label, witness) = match &replay {
+        ReplayOutcome::ConfirmedFalse
+        | ReplayOutcome::ConfirmedRefused(_)
+        | ReplayOutcome::MachineStep => (
+            LawProofStatus::Refuted,
+            "counterexample",
+            Some(format_concrete_counterexample(
+                core,
+                law_name,
+                &input_names,
+                model,
+            )),
+        ),
+        ReplayOutcome::SpuriousTrue | ReplayOutcome::Unavailable(_) => {
+            (LawProofStatus::Unknown, "unconfirmed model", None)
+        }
+    };
+    (
+        status,
+        format!("{case_name} {label}: {model} [{replay}]"),
+        witness,
+    )
+}
+
+fn discharge_detailed(
+    session: &mut Z3Session,
+    core: &CoreProgram,
+    law: &Law,
+    rlimit: Option<u64>,
+) -> Result<(LawProofEntry, Option<String>), LangError> {
+    let entry = |status, detail, witness| {
+        Ok((
+            LawProofEntry {
+                name: law.name.clone(),
+                status,
+                detail,
+            },
+            witness,
+        ))
     };
     let Some(cases) = &law.cases else {
         return entry(
             LawProofStatus::Unknown,
             Some("outside typed SMT fragment".into()),
+            None,
         );
     };
     let mut vacuity_checked = 0_usize;
@@ -1098,84 +1284,99 @@ fn discharge(
     let mut dead_rule_names: Vec<String> = Vec::new();
     for (name, query) in cases {
         if let Some(check) = query.intermediate_safety() {
-            match session.query(&check)? {
+            let script = apply_rlimit(&check, rlimit);
+            match session.query(&script)? {
                 Z3Outcome::Unsat => {}
-                Z3Outcome::ToolError(msg) => return entry(LawProofStatus::ToolError, Some(msg)),
+                Z3Outcome::ToolError(msg) => {
+                    return entry(LawProofStatus::ToolError, Some(msg), None);
+                }
                 Z3Outcome::Sat(_) | Z3Outcome::Unknown(_) => {
                     return entry(
                         LawProofStatus::Unknown,
                         Some(format!("{name} may refuse before writing its result")),
+                        None,
                     );
                 }
             }
         }
-        match session.query(&query.script())? {
+        let main_script = query.script();
+        let main_script = apply_rlimit(&main_script, rlimit);
+        match session.query(&main_script)? {
             Z3Outcome::Unsat => {
                 if let Some(prem_script) = query.premises_only_script() {
                     vacuity_checked += 1;
-                    match session.query(&prem_script)? {
-                        Z3Outcome::Unsat => {
-                            vacuous_cases += 1;
-                            if !name.is_empty()
-                                && let Some(rule_only) = query.rule_guards_only_script()
-                            {
-                                if rule_only == prem_script {
-                                    dead_rule_names.push(name.clone());
-                                } else {
-                                    match session.query(&rule_only)? {
-                                        Z3Outcome::Unsat => dead_rule_names.push(name.clone()),
-                                        Z3Outcome::Sat(_) | Z3Outcome::Unknown(_) => {}
-                                        Z3Outcome::ToolError(msg) => {
-                                            return entry(LawProofStatus::ToolError, Some(msg));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Z3Outcome::Sat(_) => {}
-                        Z3Outcome::Unknown(msg) => {
-                            return entry(
-                                LawProofStatus::Unknown,
-                                Some(format!("vacuity check inconclusive: {msg}")),
-                            );
-                        }
-                        Z3Outcome::ToolError(msg) => {
-                            return entry(LawProofStatus::ToolError, Some(msg));
-                        }
+                    match check_case_premises_vacuous(
+                        session,
+                        name,
+                        query,
+                        &prem_script,
+                        rlimit,
+                        &mut dead_rule_names,
+                    )? {
+                        Ok(is_vacuous) => vacuous_cases += usize::from(is_vacuous),
+                        Err((status, msg)) => return entry(status, Some(msg), None),
                     }
                 }
             }
             Z3Outcome::Sat(model) => {
-                let replay = replay_counterexample_in_core_eval(
-                    core,
-                    &law.name,
-                    &query.input_names(),
-                    &model,
-                );
-                let (status, label) = match &replay {
-                    ReplayOutcome::ConfirmedFalse
-                    | ReplayOutcome::ConfirmedRefused(_)
-                    | ReplayOutcome::MachineStep => (LawProofStatus::Refuted, "counterexample"),
-                    ReplayOutcome::SpuriousTrue | ReplayOutcome::Unavailable(_) => {
-                        (LawProofStatus::Unknown, "unconfirmed model")
-                    }
-                };
-                return entry(status, Some(format!("{name} {label}: {model} [{replay}]")));
+                let (status, detail, witness) =
+                    confirm_sat_counterexample(core, &law.name, name, query, &model);
+                return entry(status, Some(detail), witness);
             }
-            Z3Outcome::Unknown(msg) => return entry(LawProofStatus::Unknown, Some(msg)),
-            Z3Outcome::ToolError(msg) => return entry(LawProofStatus::ToolError, Some(msg)),
+            Z3Outcome::Unknown(msg) => return entry(LawProofStatus::Unknown, Some(msg), None),
+            Z3Outcome::ToolError(msg) => return entry(LawProofStatus::ToolError, Some(msg), None),
         }
     }
     if !cases.is_empty() && vacuity_checked == cases.len() && vacuous_cases == cases.len() {
         return entry(
             LawProofStatus::Refuted,
             Some("vacuous law: premises are unsatisfiable across all cases".into()),
+            None,
         );
     }
     let dead_rule_note = (!dead_rule_names.is_empty()).then(|| {
         format!("dead rule case(s): {}", dead_rule_names.join(", "))
     });
-    entry(LawProofStatus::Proved, dead_rule_note)
+    entry(LawProofStatus::Proved, dead_rule_note, None)
+}
+
+fn format_concrete_counterexample(
+    core: &CoreProgram,
+    law_name: &str,
+    input_names: &[String],
+    model: &str,
+) -> String {
+    let values = parse_z3_model(model);
+    if let Some(law_decl) = smt_law_decl(core, law_name)
+        && let LawBody::ForallVal { params, .. } = &law_decl.body
+    {
+        let mut bindings = Vec::new();
+        for (idx, param) in params.iter().enumerate() {
+            if let Some(var) = input_names.get(idx)
+                && let Some(raw) = values.get(var)
+            {
+                let display = if matches!(param.ty, TypeExpr::Bool) {
+                    match raw.as_str() {
+                        "1" | "true" => "true",
+                        "0" | "false" => "false",
+                        other => other,
+                    }
+                } else {
+                    raw.as_str()
+                };
+                bindings.push(format!("{} = {display}", param.name));
+            }
+        }
+        if !bindings.is_empty() {
+            return bindings.join(", ");
+        }
+    }
+    let trimmed = model.trim();
+    if trimmed.is_empty() || trimmed == "()" {
+        "law evaluated to false".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Non-vacuity verdict of one law.
@@ -1866,6 +2067,7 @@ fn premise_verdict(
     ctx: Option<&ProveCache<'_>>,
     law: &Law,
     i: usize,
+    rlimit: Option<u64>,
 ) -> Result<NonVacuity, LangError> {
     let Some(cases) = &law.cases else {
         return Ok(NonVacuity::Unverified(format!(
@@ -1874,7 +2076,14 @@ fn premise_verdict(
     };
     let mut verdict = NonVacuity::Vacuous(i);
     for (_, query) in cases {
-        match cached_query(session, ctx, Z3ObligationClass::Overlap, &query.script())?.0 {
+        let script = query.script();
+        let outcome = if let Some(limit) = rlimit {
+            let bounded = script_with_rlimit(&script, limit);
+            session.query(&bounded)?
+        } else {
+            cached_query(session, ctx, Z3ObligationClass::Overlap, &script)?.0
+        };
+        match outcome {
             Z3Outcome::Sat(_) => return Ok(NonVacuity::Witnessed),
             Z3Outcome::Unsat => {}
             Z3Outcome::Unknown(msg) | Z3Outcome::ToolError(msg) => {
@@ -1904,11 +2113,12 @@ fn law_non_vacuity(premises: Vec<Option<NonVacuity>>) -> NonVacuity {
 
 /// Non-vacuity of every law of `core` Z3 discharges (see [`ProveReport::non_vacuous`]). Laws
 /// without a vacuity mutant are absent from the result.
-fn non_vacuity(
+fn non_vacuity_with_rlimit(
     session: &mut Z3Session,
     ctx: Option<&ProveCache<'_>>,
     core: &CoreProgram,
     assumed: &BTreeSet<String>,
+    rlimit: Option<u64>,
 ) -> Result<BTreeMap<String, NonVacuity>, LangError> {
     let WitnessPlan {
         synthetic,
@@ -1937,7 +2147,7 @@ fn non_vacuity(
         .collect();
     for law in &program.smt.laws {
         if let Some((owner, i)) = owners.get(&law.name) {
-            let verdict = premise_verdict(session, ctx, law, *i)?;
+            let verdict = premise_verdict(session, ctx, law, *i, rlimit)?;
             if let Some(slot) = premises.get_mut(owner).and_then(|v| v.get_mut(*i)) {
                 *slot = Some(verdict);
             }
@@ -2327,6 +2537,42 @@ fn deterministic_script(smt: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Returns `smt` with wall-clock timeout options stripped and `(set-option :rlimit <rlimit>)`
+/// enforced in place (or prepended when absent).
+fn script_with_rlimit(smt: &str, rlimit: u64) -> String {
+    let mut out = String::with_capacity(smt.len() + 40);
+    let mut replaced = false;
+    for line in smt.lines() {
+        let trimmed = line.trim_start();
+        if is_wall_clock_timeout_option(trimmed) {
+            continue;
+        }
+        if trimmed.starts_with("(set-option :rlimit") {
+            if !replaced {
+                let _ = writeln!(out, "(set-option :rlimit {rlimit})");
+                replaced = true;
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !replaced {
+        let mut prefixed = String::with_capacity(out.len() + 40);
+        let _ = writeln!(prefixed, "(set-option :rlimit {rlimit})");
+        prefixed.push_str(&out);
+        return prefixed;
+    }
+    out
+}
+
+fn apply_rlimit(smt: &str, rlimit: Option<u64>) -> Cow<'_, str> {
+    match rlimit {
+        Some(limit) if limit != Z3_DEFAULT_RLIMIT => Cow::Owned(script_with_rlimit(smt, limit)),
+        _ => deterministic_script(smt),
+    }
+}
+
 /// Complete command text submitted for one query: `(reset)`, the deterministic script, and
 /// `(check-sat)`. The caller appends the sync `(echo ...)`.
 fn query_frame(smt: &str) -> String {
@@ -2346,7 +2592,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn z3_spawns_on_this_thread() -> u64 {
+pub(crate) fn z3_spawns_on_this_thread() -> u64 {
     Z3_SPAWNS.with(Cell::get)
 }
 
@@ -3088,6 +3334,578 @@ pub fn is_law_proved_for_waiver_target(
         (None, None) => WaiverTarget::Unscoped,
     };
     is_law_proved_for_waiver_kind(core, law_name, target, z3_laws, lean_theorems)
+}
+
+/// Checks an ad-hoc `law` expression or declaration against `core` using bounded live Z3.
+///
+/// Parses `req.law_expr` (wrapping bare law expressions in `law __kayo_try_law: <law_expr>;`,
+/// or parsing as-is when starting with `law `), lowers the transient `LawDecl` against `core`'s
+/// declarations, and discharges it under a bounded `rlimit`
+/// (`req.rlimit.unwrap_or(500_000).clamp(1, 5_000_000)`).
+///
+/// # Errors
+///
+/// Returns [`IdeProviderError::SpecError`] on malformed syntax or static type/elaboration refusal.
+pub fn try_law_on_core(
+    core: &CoreProgram,
+    req: &TryLawRequest,
+) -> Result<TryLawVerdict, IdeProviderError> {
+    try_law_on_core_with_source(core, None, req, &CancelToken::new())
+}
+
+/// Checks an ad-hoc `law` expression or declaration against `core` (with optional single-file
+/// `spec_source` and cooperative [`CancelToken`]) using bounded live Z3.
+///
+/// # Errors
+///
+/// Returns [`IdeProviderError::Cancelled`] if cancelled or [`IdeProviderError::SpecError`] on
+/// malformed syntax or static type/elaboration refusal.
+pub fn try_law_on_core_with_source(
+    core: &CoreProgram,
+    spec_source: Option<&str>,
+    req: &TryLawRequest,
+    cancel: &CancelToken,
+) -> Result<TryLawVerdict, IdeProviderError> {
+    if cancel.is_cancelled() {
+        return Err(IdeProviderError::Cancelled);
+    }
+    let mut law_decl = parse_transient_law(&req.law_expr)?;
+    let transient_name = fresh_try_law_name(core);
+    law_decl.name.clone_from(&transient_name);
+
+    let combined = elaborate_transient_law(core, spec_source, law_decl)?;
+    if cancel.is_cancelled() {
+        return Err(IdeProviderError::Cancelled);
+    }
+
+    let program = z3_program(&combined).map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
+    let Some(smt_law) = program.smt.laws.iter().find(|l| l.name == transient_name) else {
+        return Ok(TryLawVerdict {
+            status: "unknown".to_owned(),
+            detail: Some("law was not lowered to SMT".to_owned()),
+            counterexample: None,
+        });
+    };
+
+    if !z3_available() {
+        return Ok(TryLawVerdict {
+            status: "error".to_owned(),
+            detail: Some("z3 binary not found on PATH".to_owned()),
+            counterexample: None,
+        });
+    }
+
+    let rlimit = u64::from(
+        req.rlimit
+            .unwrap_or(TRY_LAW_DEFAULT_RLIMIT)
+            .clamp(1, TRY_LAW_MAX_RLIMIT),
+    );
+    let mut session = Z3Session::new();
+    let (mut entry, mut witness) = match discharge_detailed(&mut session, &program, smt_law, Some(rlimit)) {
+        Ok(res) => res,
+        Err(err) => {
+            return Ok(TryLawVerdict {
+                status: "error".to_owned(),
+                detail: Some(err.to_string()),
+                counterexample: None,
+            });
+        }
+    };
+
+    if matches!(entry.status, LawProofStatus::Proved | LawProofStatus::Refuted) {
+        if cancel.is_cancelled() {
+            return Err(IdeProviderError::Cancelled);
+        }
+        let assumed_others: BTreeSet<String> = program
+            .smt
+            .laws
+            .iter()
+            .filter(|l| l.name != transient_name)
+            .map(|l| l.name.clone())
+            .collect();
+        if let Ok(verdicts) =
+            non_vacuity_with_rlimit(&mut session, None, &program, &assumed_others, Some(rlimit))
+            && let Some(verdict) = verdicts.get(&transient_name)
+        {
+            match (verdict, &entry.status) {
+                (
+                    NonVacuity::Vacuous(premise),
+                    LawProofStatus::Proved | LawProofStatus::Refuted,
+                ) => {
+                    let msg = format!(
+                        "vacuous law: it still holds with literal occurrence #{premise} weakened \
+                         (an unsatisfiable guard, an unreachable branch, or a disjunct that \
+                         holds alone)"
+                    );
+                    entry.detail = Some(match entry.detail.take() {
+                        Some(old) if entry.status == LawProofStatus::Refuted => {
+                            format!("{msg}; {old}")
+                        }
+                        _ => msg,
+                    });
+                    entry.status = LawProofStatus::Refuted;
+                    witness = None;
+                }
+                (NonVacuity::Unverified(why), LawProofStatus::Proved) => {
+                    entry.status = LawProofStatus::Unknown;
+                    entry.detail = Some(format!("{NON_VACUITY_UNVERIFIED}: {why}"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let status = match entry.status {
+        LawProofStatus::Proved => "proved",
+        LawProofStatus::Refuted => "refuted",
+        LawProofStatus::Unknown => "unknown",
+        LawProofStatus::ToolError => "error",
+    };
+    let counterexample = if entry.status == LawProofStatus::Refuted {
+        witness.or_else(|| entry.detail.clone())
+    } else {
+        None
+    };
+    Ok(TryLawVerdict {
+        status: status.to_owned(),
+        detail: entry.detail,
+        counterexample,
+    })
+}
+
+fn parse_transient_law(law_expr: &str) -> Result<ast::LawDecl, IdeProviderError> {
+    let trimmed = law_expr.trim();
+    if trimmed.is_empty() {
+        return Err(IdeProviderError::SpecError(
+            "empty law expression".to_owned(),
+        ));
+    }
+    let starts_with_law_kw = trimmed
+        .strip_prefix("law")
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace));
+    let source = if starts_with_law_kw {
+        Cow::Borrowed(trimmed)
+    } else {
+        let body = trimmed.strip_suffix(';').unwrap_or(trimmed).trim();
+        if body.is_empty() {
+            return Err(IdeProviderError::SpecError(
+                "empty law expression".to_owned(),
+            ));
+        }
+        Cow::Owned(format!("law __kayo_try_law: {body};"))
+    };
+    let parsed =
+        parse_program(&source).map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
+    if !parsed.tests.is_empty() || parsed.items.len() != 1 {
+        return Err(IdeProviderError::SpecError(
+            "try_law expects a single `law` declaration or expression".to_owned(),
+        ));
+    }
+    match parsed.items.into_iter().next() {
+        Some(ast::TopItem::Law(law)) if !law.is_premise => Ok(law),
+        Some(ast::TopItem::Law(_)) => Err(IdeProviderError::SpecError(
+            "try_law requires a `law` obligation, not a `premise`".to_owned(),
+        )),
+        _ => Err(IdeProviderError::SpecError(
+            "try_law expects a `law` declaration or expression".to_owned(),
+        )),
+    }
+}
+
+fn fresh_try_law_name(core: &CoreProgram) -> String {
+    let base = "__kayo_try_law";
+    let taken = |name: &str| {
+        core.laws.iter().any(|l| l.name == name) || core.smt.laws.iter().any(|l| l.name == name)
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    let mut idx = 0_u32;
+    loop {
+        let candidate = format!("{base}_{idx}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        idx = idx.saturating_add(1);
+    }
+}
+
+fn elaborate_transient_law(
+    core: &CoreProgram,
+    spec_source: Option<&str>,
+    law_decl: ast::LawDecl,
+) -> Result<CoreProgram, IdeProviderError> {
+    if let Some(source) = spec_source
+        && let Ok(mut prog) = parse_program(source)
+        && !prog
+            .items
+            .iter()
+            .any(|i| matches!(i, ast::TopItem::Import { .. } | ast::TopItem::UseLawGroup(_)))
+    {
+        prog.items.push(ast::TopItem::Law(law_decl));
+        return check_and_elaborate(&prog)
+            .map_err(|e| IdeProviderError::SpecError(e.to_string()));
+    }
+    let transient_name = law_decl.name.clone();
+    let stub = stub_program_from_core(core, law_decl);
+    let stub_core =
+        check_and_elaborate(&stub).map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
+    let lowered = stub_core
+        .laws
+        .iter()
+        .find(|l| l.name == transient_name)
+        .cloned()
+        .ok_or_else(|| {
+            IdeProviderError::SpecError("transient law missing after elaboration".to_owned())
+        })?;
+    reseal_scratch(core, |d| d.laws.push(lowered))
+        .map_err(|e| IdeProviderError::SpecError(e.to_string()))
+}
+
+fn stub_undef_expr() -> ast::Expr {
+    let sp = Span::default();
+    ast::Expr::Call {
+        callee: "undef".to_owned(),
+        args: vec![ast::Expr::Str("stub".to_owned(), sp)],
+        span: sp,
+    }
+}
+
+fn stub_generic_param(p: &super::core_ir::CoreGenericParam) -> ast::GenericParam {
+    let sp = Span::default();
+    match p {
+        super::core_ir::CoreGenericParam::Type { name, abi_bound } => ast::GenericParam::Type {
+            name: name.clone(),
+            abi_bound: abi_bound.clone(),
+            span: sp,
+        },
+        super::core_ir::CoreGenericParam::ConstNat { name } => ast::GenericParam::ConstNat {
+            name: name.clone(),
+            span: sp,
+        },
+        super::core_ir::CoreGenericParam::RefBound {
+            name,
+            impl_ty,
+            spec_ty,
+        } => ast::GenericParam::RefBound {
+            name: name.clone(),
+            impl_ty: impl_ty.clone(),
+            spec_ty: spec_ty.clone(),
+            span: sp,
+        },
+    }
+}
+
+fn stub_named_const_expr(name: &str, core: &CoreProgram, depth: usize) -> Option<ast::Expr> {
+    let sp = Span::default();
+    if let Some(s) = core.structs.iter().find(|s| s.name == name) {
+        let fields = s
+            .fields
+            .iter()
+            .map(|f| {
+                stub_const_expr(&f.ty, core, depth + 1).map(|val| (f.name.clone(), val))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(ast::Expr::StructLit {
+            name: s.name.clone(),
+            base: None,
+            fields,
+            span: sp,
+        });
+    }
+    let e = core.enums.iter().find(|e| e.name == name)?;
+    for v in &e.variants {
+        match &v.kind {
+            super::core_ir::VariantKind::Unit => {
+                return Some(ast::Expr::QualCall {
+                    ns: e.name.clone(),
+                    op: v.name.clone(),
+                    args: None,
+                    span: sp,
+                });
+            }
+            super::core_ir::VariantKind::Tuple(tys) => {
+                if let Some(vals) = tys
+                    .iter()
+                    .map(|t| stub_const_expr(t, core, depth + 1))
+                    .collect::<Option<Vec<_>>>()
+                {
+                    return Some(ast::Expr::QualCall {
+                        ns: e.name.clone(),
+                        op: v.name.clone(),
+                        args: Some(vals),
+                        span: sp,
+                    });
+                }
+            }
+            super::core_ir::VariantKind::Struct(fs) => {
+                if let Some(vals) = fs
+                    .iter()
+                    .map(|f| {
+                        stub_const_expr(&f.ty, core, depth + 1).map(|val| (f.name.clone(), val))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                {
+                    return Some(ast::Expr::CtorStruct {
+                        enum_name: e.name.clone(),
+                        variant: v.name.clone(),
+                        fields: vals,
+                        span: sp,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn stub_const_expr(ty: &TypeExpr, core: &CoreProgram, depth: usize) -> Option<ast::Expr> {
+    let sp = Span::default();
+    if depth > 8 {
+        return None;
+    }
+    match ty {
+        TypeExpr::Unit => Some(ast::Expr::Unit(sp)),
+        TypeExpr::Bool => Some(ast::Expr::Bool(false, sp)),
+        TypeExpr::Int
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::I64
+        | TypeExpr::U256 => Some(ast::Expr::Int(0, sp)),
+        TypeExpr::F32 => Some(ast::Expr::Float("0.0f32".to_owned(), sp)),
+        TypeExpr::F64 => Some(ast::Expr::Float("0.0f64".to_owned(), sp)),
+        TypeExpr::Str => Some(ast::Expr::Str(String::new(), sp)),
+        TypeExpr::Bytes => Some(ast::Expr::QualCall {
+            ns: "Bytes".to_owned(),
+            op: "empty".to_owned(),
+            args: Some(Vec::new()),
+            span: sp,
+        }),
+        TypeExpr::Option(_) => Some(ast::Expr::None(sp)),
+        TypeExpr::List(_) => Some(ast::Expr::List(Vec::new(), sp)),
+        TypeExpr::Map(_, _) => Some(ast::Expr::QualCall {
+            ns: "Map".to_owned(),
+            op: "empty".to_owned(),
+            args: Some(Vec::new()),
+            span: sp,
+        }),
+        TypeExpr::Set(_) => Some(ast::Expr::QualCall {
+            ns: "Set".to_owned(),
+            op: "empty".to_owned(),
+            args: Some(Vec::new()),
+            span: sp,
+        }),
+        TypeExpr::Result(ok_ty, err_ty) => stub_const_expr(ok_ty, core, depth + 1)
+            .map(|v| ast::Expr::Ok(Box::new(v), sp))
+            .or_else(|| {
+                stub_const_expr(err_ty, core, depth + 1).map(|v| ast::Expr::Err(Box::new(v), sp))
+            }),
+        TypeExpr::Tuple(a, b, is_tail) => Some(ast::Expr::Tuple(
+            Box::new(stub_const_expr(a, core, depth + 1)?),
+            Box::new(stub_const_expr(b, core, depth + 1)?),
+            *is_tail,
+            sp,
+        )),
+        TypeExpr::Named(name, args) if args.is_empty() => stub_named_const_expr(name, core, depth),
+        TypeExpr::Trace(_) | TypeExpr::Pool(_) | TypeExpr::Named(..) | TypeExpr::ConstNat(_) => {
+            None
+        }
+    }
+}
+
+fn stub_variant(v: &super::core_ir::VariantDecl) -> ast::VariantDecl {
+    let sp = Span::default();
+    let kind = match &v.kind {
+        super::core_ir::VariantKind::Unit => ast::VariantKind::Unit,
+        super::core_ir::VariantKind::Tuple(ts) => ast::VariantKind::Tuple(ts.clone()),
+        super::core_ir::VariantKind::Struct(fs) => ast::VariantKind::Struct(
+            fs.iter()
+                .map(|f| ast::FieldDecl {
+                    name: f.name.clone(),
+                    ty: f.ty.clone(),
+                    span: sp,
+                })
+                .collect(),
+        ),
+    };
+    ast::VariantDecl {
+        name: v.name.clone(),
+        is_terminal: v.is_terminal,
+        kind,
+        span: sp,
+    }
+}
+
+fn stub_params(params: &[super::core_ir::Param]) -> Vec<ast::Param> {
+    let sp = Span::default();
+    params
+        .iter()
+        .map(|p| ast::Param {
+            name: p.name.clone(),
+            ty: p.ty.clone(),
+            span: sp,
+        })
+        .collect()
+}
+
+fn stub_iface_decl(iface: &super::core_ir::CoreIface, kind: ast::IfaceKind) -> ast::HookDecl {
+    let sp = Span::default();
+    ast::HookDecl {
+        name: iface.name.clone(),
+        kind,
+        generic_params: iface
+            .generic_params
+            .iter()
+            .map(stub_generic_param)
+            .collect(),
+        fns: iface
+            .fns
+            .iter()
+            .map(|f| ast::HookFnSig {
+                name: f.name.clone(),
+                params: stub_params(&f.params),
+                ret_ty: f.ret_ty.clone(),
+                functional: false,
+                span: sp,
+            })
+            .collect(),
+        rules: iface
+            .rules
+            .iter()
+            .map(|r| ast::AbiRuleSig {
+                name: r.name.clone(),
+                params: stub_params(&r.params),
+                ret_ty: r.ret_ty.clone(),
+                span: sp,
+            })
+            .collect(),
+        laws: Vec::new(),
+        span: sp,
+    }
+}
+
+fn stub_machine_decl(m: &super::core_ir::CoreMachine) -> ast::MachineDecl {
+    let sp = Span::default();
+    let mut m_items = Vec::new();
+    if !m.tapes.is_empty() {
+        m_items.push(ast::MachineItem::Tapes(
+            m.tapes
+                .iter()
+                .map(|t| ast::TapeDecl::Field {
+                    name: t.name.clone(),
+                    readonly: t.readonly,
+                    ty: t.ty.clone(),
+                    span: sp,
+                })
+                .collect(),
+            sp,
+        ));
+    }
+    if !m.states.is_empty() {
+        m_items.push(ast::MachineItem::States(
+            m.states.iter().map(stub_variant).collect(),
+            sp,
+        ));
+    }
+    ast::MachineDecl {
+        name: m.name.clone(),
+        generic_params: m.generic_params.iter().map(stub_generic_param).collect(),
+        abi: None,
+        hooks: m.hooks.clone(),
+        emits: m.emits.clone(),
+        items: m_items,
+        stuck: Vec::new(),
+        span: sp,
+    }
+}
+
+fn stub_program_from_core(core: &CoreProgram, law_decl: ast::LawDecl) -> ast::Program {
+    let sp = Span::default();
+    let mut items = Vec::new();
+
+    for s in &core.structs {
+        items.push(ast::TopItem::Struct(ast::StructDecl {
+            name: s.name.clone(),
+            linearity: ast::Linearity::Copyable,
+            type_params: s.type_params.clone(),
+            fields: s
+                .fields
+                .iter()
+                .map(|f| ast::FieldDecl {
+                    name: f.name.clone(),
+                    ty: f.ty.clone(),
+                    span: sp,
+                })
+                .collect(),
+            span: sp,
+        }));
+    }
+    for e in &core.enums {
+        items.push(ast::TopItem::Enum(ast::EnumDecl {
+            name: e.name.clone(),
+            type_params: e.type_params.clone(),
+            variants: e.variants.iter().map(stub_variant).collect(),
+            span: sp,
+        }));
+    }
+    for c in &core.consts {
+        if let Some(value) = stub_const_expr(&c.ty, core, 0) {
+            items.push(ast::TopItem::Const {
+                name: c.name.clone(),
+                ty: c.ty.clone(),
+                value,
+                span: sp,
+            });
+        }
+    }
+    for h in &core.hooks {
+        items.push(ast::TopItem::Effect(stub_iface_decl(
+            h,
+            ast::IfaceKind::Effect,
+        )));
+    }
+    for a in &core.abis {
+        items.push(ast::TopItem::Abi(stub_iface_decl(a, ast::IfaceKind::Abi)));
+    }
+    for r in &core.relations {
+        items.push(ast::TopItem::Relation(ast::RelationDecl {
+            name: r.name.clone(),
+            params: stub_params(&r.params),
+            proof_only: r.proof_only,
+            span: sp,
+        }));
+    }
+    for f in &core.fns {
+        if f.origin == FnOrigin::Synthesized {
+            continue;
+        }
+        items.push(ast::TopItem::Fn(Box::new(ast::FnDecl {
+            name: f.name.clone(),
+            type_params: f.type_params.clone(),
+            is_transparent: f.is_transparent,
+            is_partial: f.is_partial,
+            decreases: None,
+            requires: None,
+            params: stub_params(&f.params),
+            ret_ty: f.ret_ty.clone(),
+            body: stub_undef_expr(),
+            span: sp,
+        })));
+    }
+    for m in &core.machines {
+        items.push(ast::TopItem::Machine(stub_machine_decl(m)));
+    }
+    items.push(ast::TopItem::Law(law_decl));
+
+    ast::Program {
+        items,
+        tests: Vec::new(),
+        modules: Vec::new(),
+        decl_modules: ast::DeclModules::default(),
+        pub_decls: BTreeSet::new(),
+    }
 }
 
 /// Checks whether `law_name` qualifies for `standing = "proved"` on an unscoped `[[waiver]]`
@@ -4399,5 +5217,112 @@ law plain: forall x: U64. x + 0 == x;",
         assert_eq!(report.non_vacuous.get("destructured"), Some(&false));
         let plain = report.laws.iter().find(|l| l.name == "plain").expect("plain");
         assert_eq!(plain.status, LawProofStatus::Proved);
+    }
+
+    #[test]
+    fn try_law_proves_tautology_refutes_false_and_rejects_malformed() {
+        use super::{IdeProviderError, TryLawRequest, try_law_on_core};
+
+        let core = elaborate_spec(
+            "const OFFSET: Int = 2;\nfn double(x: Int) -> Int { x + x }\nfn inc_offset(x: Int) -> Int { x + OFFSET }\n",
+        )
+        .expect("fixture");
+
+        let bad_syntax = try_law_on_core(
+            &core,
+            &TryLawRequest {
+                law_expr: "forall x: Int . ===".to_owned(),
+                rlimit: Some(100_000),
+            },
+        );
+        assert!(
+            matches!(bad_syntax, Err(IdeProviderError::SpecError(_))),
+            "expected SpecError for malformed syntax, got {bad_syntax:?}"
+        );
+
+        let empty = try_law_on_core(
+            &core,
+            &TryLawRequest {
+                law_expr: "   ".to_owned(),
+                rlimit: None,
+            },
+        );
+        assert!(matches!(empty, Err(IdeProviderError::SpecError(_))));
+
+        if !z3_available() {
+            return;
+        }
+
+        let proved = try_law_on_core(
+            &core,
+            &TryLawRequest {
+                law_expr: "forall x: Int . double(x) == x * 2".to_owned(),
+                rlimit: Some(500_000),
+            },
+        )
+        .expect("try_law proved");
+        assert_eq!(proved.status, "proved", "{proved:?}");
+        assert!(proved.counterexample.is_none(), "{proved:?}");
+
+        let proved_full_decl = try_law_on_core(
+            &core,
+            &TryLawRequest {
+                law_expr: "law my_check: forall x: Int . inc_offset(x) == x + 2;".to_owned(),
+                rlimit: None,
+            },
+        )
+        .expect("try_law full decl");
+        assert_eq!(proved_full_decl.status, "proved", "{proved_full_decl:?}");
+
+        let refuted = try_law_on_core(
+            &core,
+            &TryLawRequest {
+                law_expr: "forall x: Int . double(x) > 10".to_owned(),
+                rlimit: Some(500_000),
+            },
+        )
+        .expect("try_law refuted");
+        assert_eq!(refuted.status, "refuted", "{refuted:?}");
+        assert!(
+            refuted
+                .counterexample
+                .as_deref()
+                .is_some_and(|cex| !cex.is_empty() && cex.contains("x =")),
+            "expected concrete counterexample, got {refuted:?}"
+        );
+    }
+
+    #[test]
+    fn try_law_handles_machine_steps_and_vacuous_laws() {
+        use super::{TryLawRequest, try_law_on_core};
+
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(
+            "machine Counter {\n    tapes { n: Int }\n    rule inc { n: v => v + 1 }\n}\n",
+        )
+        .expect("fixture");
+
+        let step_ok = try_law_on_core(
+            &core,
+            &TryLawRequest {
+                law_expr: "forall [s1, s2] in Counter::steps . s2.tapes.n == s1.tapes.n + 1"
+                    .to_owned(),
+                rlimit: Some(500_000),
+            },
+        )
+        .expect("step law");
+        assert_eq!(step_ok.status, "proved", "{step_ok:?}");
+
+        let vacuous = try_law_on_core(
+            &core,
+            &TryLawRequest {
+                law_expr: "forall x: Int . (x > 5 && x < 3) ==> (1 == 2)".to_owned(),
+                rlimit: Some(500_000),
+            },
+        )
+        .expect("vacuous law");
+        assert_eq!(vacuous.status, "refuted", "{vacuous:?}");
     }
 }
