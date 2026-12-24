@@ -725,6 +725,12 @@ pub struct ObligationRow {
     /// `query` with explicit `cases = [...]` or `min_hits >= 2`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pin_all_witnesses: bool,
+    /// Optional tool or campaign identifier that discovered this obligation (e.g. `"kayo fuzz"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_by: Option<String>,
+    /// Optional rationale explaining why this obligation exists so future edits preserve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 
 /// One graded entry from a sibling `MUTATIONS.toml` catalog.
@@ -796,6 +802,9 @@ pub struct SpecCoverageReport {
     /// Zero-cost greedy set-cover corpus minimization & sole-witness attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus_minimization: Option<patterns::CorpusMinimizationSummary>,
+    /// Uncovered semantic obligations from the active `[coverage]` universe (neither hit nor waived).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncovered_semantic: Vec<String>,
 }
 
 pub use crate::lang::prove::{ProofLawRow, ProofLeanRow};
@@ -1187,6 +1196,9 @@ pub struct AuditReport {
     /// Native content-addressing transform and witness invariant summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transforms: Option<TransformAuditSummary>,
+    /// Grammar-driven cross-leg parity summary (`GrammarGenParityAxis`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grammar_fuzz: Option<GrammarFuzzSummary>,
     /// Systematic 5-axis formatter & lint completeness report (`FMT-2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fmt_completeness: Option<Box<FmtCompletenessSummary>>,
@@ -1331,6 +1343,9 @@ pub struct FmtCompletenessSummary {
     /// Failing metamorphic operator diagnostics.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metamorphic_failures: Vec<String>,
+    /// Inconclusive metamorphic operator diagnostics (0 probes evaluated).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metamorphic_inconclusive: Vec<String>,
 }
 
 /// Run a complete zero-lies hillclimb check on any `hillclimb.toml`, `FLOW.toml`, project

@@ -993,6 +993,7 @@ fn run_fmt_audit(
         metamorphic_passed: meta_suite.passed(),
         metamorphic_total: meta_suite.total(),
         metamorphic_failures: meta_suite.failures(),
+        metamorphic_inconclusive: meta_suite.inconclusive(),
     })
 }
 
@@ -1191,6 +1192,8 @@ pub(crate) fn merge_fmt_completeness(
     into.metamorphic_passed += other.metamorphic_passed;
     into.metamorphic_total += other.metamorphic_total;
     into.metamorphic_failures.extend(other.metamorphic_failures);
+    into.metamorphic_inconclusive
+        .extend(other.metamorphic_inconclusive);
 }
 
 /// Extracts the unified formatter obligation `(universe, hits)` from [`FmtCompletenessSummary`]

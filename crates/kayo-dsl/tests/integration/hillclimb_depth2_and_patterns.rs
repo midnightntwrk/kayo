@@ -799,6 +799,8 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
             missing: Vec::new(),
             witness_cases: vec!["c1".to_owned()],
             pin_all_witnesses: false,
+            found_by: None,
+            rationale: None,
         },
         ObligationRow {
             id: "ob-c2".to_owned(),
@@ -809,6 +811,8 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
             missing: Vec::new(),
             witness_cases: vec!["c2".to_owned()],
             pin_all_witnesses: false,
+            found_by: None,
+            rationale: None,
         },
     ];
     let matrix = build_obligation_leg_matrix(
@@ -1780,6 +1784,8 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             missing: Vec::new(),
             witness_cases: vec!["refusal-case".to_owned()],
             pin_all_witnesses: false,
+            found_by: None,
+            rationale: None,
         },
         ObligationRow {
             id: "ob-refusal-legacy".to_owned(),
@@ -1790,6 +1796,8 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             missing: Vec::new(),
             witness_cases: Vec::new(),
             pin_all_witnesses: false,
+            found_by: None,
+            rationale: None,
         },
         // Non-corpus `spec:*` witness (e.g. `[[fmt_pattern]] include_spec = true`) MUST NOT
         // produce a false-positive differential blind spot when no corpus leg is `true`!
@@ -1802,6 +1810,8 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             missing: Vec::new(),
             witness_cases: vec!["spec:syntax.kayo".to_owned()],
             pin_all_witnesses: false,
+            found_by: None,
+            rationale: None,
         },
     ];
     let matrix = build_obligation_leg_matrix(
@@ -4123,6 +4133,8 @@ grammar G: Lex <-> Root {
         missing: Vec::new(),
         witness_cases: vec!["o1".to_owned(), "o2".to_owned()],
         pin_all_witnesses: false,
+        found_by: None,
+        rationale: None,
     }];
     let min = compute_corpus_minimization(
         &cases,
@@ -4763,6 +4775,8 @@ law other_m_law: forall x: Int . { x == x };
         missing: Vec::new(),
         witness_cases: vec!["f1".to_owned(), "r1".to_owned()],
         pin_all_witnesses: false,
+        found_by: None,
+        rationale: None,
     }];
     let mix_min = compute_corpus_minimization(
         &mix_cases,

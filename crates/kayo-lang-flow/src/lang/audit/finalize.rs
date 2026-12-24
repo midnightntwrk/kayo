@@ -621,7 +621,7 @@ pub(super) fn finalize_audit_report(
             prop_fail,
             prop_waived,
             0,
-            "all-cases",
+            "mutations",
         ));
         for p in &properties {
             if !p.holds && !p.waived {
@@ -1088,6 +1088,7 @@ pub(super) fn finalize_audit_report(
         cases,
         orphan_review_ids: Vec::new(),
         transforms: None,
+        grammar_fuzz: None,
         fmt_completeness: None,
         prune: None,
     }

@@ -543,6 +543,7 @@ pub(super) fn run_kayo_corpus_audit(
         } else {
             None
         },
+        uncovered_semantic: Vec::new(),
     };
 
     let target_rel = rel_display(target, repo_root);
@@ -1466,6 +1467,8 @@ fn audit_prepared_driver<'scope>(
             },
             witness_cases: hits,
             pin_all_witnesses: min_req > 1,
+            found_by: None,
+            rationale: None,
         });
     }
 
@@ -1641,6 +1644,7 @@ fn audit_prepared_driver<'scope>(
         } else {
             None
         },
+        uncovered_semantic: Vec::new(),
     };
 
     clock.record(|t| &mut t.coverage_ms);
@@ -2122,6 +2126,14 @@ impl AuditAxis for SemanticCoverageAxis {
             .iter()
             .filter(|id| !ctx.rich_hits.contains(*id) && ctx.waived.contains(*id))
             .count();
+        let mut uncovered_semantic: Vec<String> = ctx
+            .active_universe
+            .iter()
+            .filter(|id| ctx.uncovered(id))
+            .cloned()
+            .collect();
+        uncovered_semantic.sort();
+        report.coverage.uncovered_semantic = uncovered_semantic;
         let uncovered = total.saturating_sub(passed + waived);
         report.axes.push(super::AxisScore::build(
             "coverage",
@@ -2692,7 +2704,7 @@ impl AuditAxis for GrammarToolingAxis {
             tooling_fail,
             0,
             0,
-            "overview",
+            "gaps",
         ));
         for fail in &tooling_errs {
             ctx.soundness_failure(
@@ -2754,6 +2766,7 @@ impl AuditAxis for GrammarGenParityAxis {
                     .to_owned(),
             ));
         }
+        report.grammar_fuzz = Some(gf_summary);
         Ok(())
     }
 }
@@ -2783,7 +2796,7 @@ fn grammar_parity_axis(summary: &GrammarFuzzSummary) -> super::AxisScore {
         summary.failed,
         0,
         summary.skipped_probes + usize::from(summary.total_probes == 0),
-        "overview",
+        "gaps",
     )
 }
 
@@ -2843,7 +2856,7 @@ impl AuditAxis for TransformAxis {
             tf_failed,
             0,
             0,
-            "overview",
+            "gaps",
         ));
         for fail in &transform_summary.failures {
             ctx.soundness_failure(
@@ -3171,17 +3184,20 @@ fn fmt_metamorphic_row(
     if fc.metamorphic_total == 0 {
         return;
     }
-    let meta_failed = fc.metamorphic_total.saturating_sub(fc.metamorphic_passed);
+    let meta_failed = fc.metamorphic_failures.len();
+    let meta_inconclusive = fc
+        .metamorphic_total
+        .saturating_sub(fc.metamorphic_passed + meta_failed);
     report.axes.push(super::AxisScore::build(
         "checks",
         "fmt-metamorphic",
         format!("Universal Metamorphic Formatter Operators ({})", fc.mode),
-        true,
+        false,
         fc.metamorphic_passed,
         meta_failed,
         0,
-        0,
-        "overview",
+        meta_inconclusive,
+        "coverage",
     ));
     for fail in &fc.metamorphic_failures {
         ctx.soundness_failure(
@@ -4379,6 +4395,8 @@ pub(super) fn evaluate_obligations_extended(
             missing,
             witness_cases: witness_set.into_iter().collect(),
             pin_all_witnesses,
+            found_by: spec.found_by.clone(),
+            rationale: spec.rationale.clone(),
         });
     }
     out
@@ -4447,6 +4465,8 @@ pub(super) fn evaluate_obligations(
             missing,
             witness_cases: witness_set.into_iter().collect(),
             pin_all_witnesses,
+            found_by: spec.found_by.clone(),
+            rationale: spec.rationale.clone(),
         });
     }
     out
