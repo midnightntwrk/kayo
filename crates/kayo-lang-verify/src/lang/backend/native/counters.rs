@@ -222,3 +222,31 @@ pub fn pool<K: Ord, V: PartialEq>(
         mark(ids[3]);
     }
 }
+
+fn prim<R>(ids: [usize; 2], trap: bool, out: R) -> R {
+    hit(ids[usize::from(trap)]);
+    out
+}
+
+pub fn fallible<T, E>(ids: [usize; 2], out: Result<T, E>) -> Result<T, E> {
+    prim(ids, out.is_err(), out)
+}
+
+pub fn optional<T>(ids: [usize; 2], out: Option<T>) -> Option<T> {
+    prim(ids, out.is_none(), out)
+}
+
+pub fn shift<T, S: super::KayoShiftCount>(ids: [usize; 2], a: T, b: S, op: fn(T, S) -> T) -> T {
+    let trap = b.k_shift_u32() as usize >= core::mem::size_of::<T>() * 8;
+    prim(ids, trap, op(a, b))
+}
+
+pub fn saturating<T: Copy>(
+    ids: [usize; 2],
+    a: T,
+    b: T,
+    exact: fn(T, T) -> Result<T, &'static str>,
+    op: fn(T, T) -> T,
+) -> T {
+    prim(ids, exact(a, b).is_err(), op(a, b))
+}

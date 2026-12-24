@@ -347,6 +347,7 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
             .contains_key(&(mn.clone(), rule.name.clone()))
     });
     if let Some(slots) = coverage {
+        ectx.local_sites = slots.schema.rule_local_sites(mn, rule);
         let matched = slots.id(&format!("matched::{mn}::{}", rule.name));
         let _ = write!(body, "let __cov_rule = __cov::matched(\"{mn}\", {matched}); ");
     }
@@ -529,7 +530,8 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &Expr, ectx: &mut EmitCtx<'_>)
             let c = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
             let t = emit_state_expr(mn, m, then_st, ectx);
             let e = emit_state_expr(mn, m, else_st, ectx);
-            format!("if {c} {{ {t} }} else {{ {e} }}")
+            let [then_hit, else_hit] = ectx.if_hits(se);
+            format!("if {c} {{ {then_hit}{t} }} else {{ {else_hit}{e} }}")
         }
         Expr::Match {
             scrutinee, arms, ..
@@ -554,6 +556,7 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &Expr, ectx: &mut EmitCtx<'_>)
                     &mut bound,
                     &format!("break '{a_lbl}"),
                 );
+                pat_code.push_str(&ectx.arm_hits(se, i));
                 let arm_code = emit_state_expr(mn, m, arm_st, ectx);
                 ectx.locals = saved;
                 let _ = write!(

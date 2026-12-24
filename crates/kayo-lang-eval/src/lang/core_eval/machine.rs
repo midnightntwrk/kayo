@@ -678,8 +678,12 @@ pub(super) fn eval_state_expr(
             else_br: else_st,
             ..
         } => match eval_expr(cond, w, env) {
-            EvalFlow::Ok(Val::Bool(true)) => eval_state_expr(then_st, machine, w, env),
-            EvalFlow::Ok(Val::Bool(false)) => eval_state_expr(else_st, machine, w, env),
+            EvalFlow::Ok(Val::Bool(taken)) => {
+                if let Some(rc) = &w.rich_cov {
+                    rc.borrow_mut().record_if_branch(se, taken);
+                }
+                eval_state_expr(if taken { then_st } else { else_st }, machine, w, env)
+            }
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool".to_owned()),
             other => other,
         },
@@ -690,10 +694,13 @@ pub(super) fn eval_state_expr(
                 EvalFlow::Ok(v) => v,
                 other => return other,
             };
-            for (pat, st) in arms {
+            for (arm_idx, (pat, st)) in arms.iter().enumerate() {
                 let m = env.mark();
                 let scope = Scope::fresh(env);
                 if match_into(pat, &sv, env, scope, None, None) {
+                    if let Some(rc) = &w.rich_cov {
+                        rc.borrow_mut().record_match_arm(se, arm_idx);
+                    }
                     let res = eval_state_expr(st, machine, w, env);
                     env.undo_to(m);
                     return res;
@@ -783,7 +790,12 @@ pub(super) fn try_one_rule(
     let frame_rid = world
         .rich_cov
         .as_ref()
-        .and_then(|rc| rc.borrow_mut().begin_rule_match(&machine.name, &rule.name));
+        .and_then(|rc| {
+            let mut cov = rc.borrow_mut();
+            let rid = cov.begin_rule_match(&machine.name, &rule.name);
+            cov.index_rule(rid, &machine.name, rule);
+            rid
+        });
     let frame_guard = RuleFrameGuard {
         cov: world.rich_cov.as_ref(),
         rid: frame_rid,
@@ -979,6 +991,44 @@ mod tests {
             "{:?}",
             got[2]
         );
+    }
+
+    #[test]
+    fn rule_bodies_record_local_branches_and_primitive_outcomes() {
+        let core = core(
+            "machine M {
+                 tapes { x: U8, }
+                 states { Idle, Busy, }
+                 rule step(d: U8): Idle -> if d > 1 { Busy } else { Idle } {
+                     x: n => match d { 0 => n / d, _ => n % d, },
+                 }
+             }
+             test ok { M::init({ x: 7 }).step(2).last.tapes.x }
+             test low { M::init({ x: 7 }).step(1).last.tapes.x }
+             test trap { M::init({ x: 7 }).step(0).last.tapes.x }",
+        );
+        let records: std::collections::BTreeSet<String> =
+            crate::lang::coverage::branch_records(&core)
+                .into_iter()
+                .map(|b| b.id)
+                .collect();
+        let schema = Arc::new(crate::lang::coverage::CoverageSchema::from_program(&core));
+        let want: [&[&str]; 3] = [
+            &["arm::rule::M::step#0::1", "if::rule::M::step#1::then", "prim::rule::M::step#1::rem::ok"],
+            &["arm::rule::M::step#0::1", "if::rule::M::step#1::else", "prim::rule::M::step#1::rem::ok"],
+            &["arm::rule::M::step#0::0", "if::rule::M::step#1::else", "prim::rule::M::step#0::div::trap"],
+        ];
+        for (test, want) in core.tests.iter().zip(want) {
+            let (_, cov) = super::super::eval_test_with_shared_schema(
+                &core,
+                test,
+                &schema,
+                &BTreeMap::new(),
+            );
+            let hits: Vec<&str> = cov.branch_hits.keys().map(String::as_str).collect();
+            assert_eq!(hits, want, "{}", test.name);
+            assert!(hits.iter().all(|id| records.contains(*id)));
+        }
     }
 
     const COUNTER: &str = "machine M emits U8 {

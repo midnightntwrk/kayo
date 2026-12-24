@@ -60,7 +60,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
             let target = crate::lang::core_ir::QualTarget::Builtin(
                 crate::lang::core_ir::BuiltinOp::IntCast(*src, *dst),
             );
-            eval_qual_call_expr(&target, Some(std::slice::from_ref(value.as_ref())), w, env)
+            eval_qual_call_expr(expr, &target, Some(std::slice::from_ref(value.as_ref())), w, env)
         }
         Expr::Var(x, _) => {
             w.last_node_id.set(env.get_node_id(x.id));
@@ -116,7 +116,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
             target,
             args,
             ..
-        } => eval_qual_call_expr(target, args.as_deref(), w, env),
+        } => eval_qual_call_expr(expr, target, args.as_deref(), w, env),
         Expr::CtorStruct {
             enum_name,
             variant,
@@ -145,13 +145,13 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         } => match eval_expr(cond, w, env) {
             EvalFlow::Ok(Val::Bool(true)) => {
                 if let Some(rc) = &w.rich_cov {
-                    rc.borrow_mut().record_if_branch(expr.cov_site(), true);
+                    rc.borrow_mut().record_if_branch(expr, true);
                 }
                 eval_expr(then_br, w, env)
             }
             EvalFlow::Ok(Val::Bool(false)) => {
                 if let Some(rc) = &w.rich_cov {
-                    rc.borrow_mut().record_if_branch(expr.cov_site(), false);
+                    rc.borrow_mut().record_if_branch(expr, false);
                 }
                 eval_expr(else_br, w, env)
             }
@@ -190,7 +190,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
             (UnOp::Neg, EvalFlow::Ok(_)) => EvalFlow::Refused("neg-non-int".to_owned()),
             (_, other) => other,
         },
-        Expr::Binary { op, lhs, rhs, .. } => eval_binary(*op, lhs, rhs, w, env),
+        Expr::Binary { op, lhs, rhs, .. } => eval_binary(expr, *op, lhs, rhs, w, env),
         Expr::IsPat { expr, pat, .. } => match eval_expr(expr, w, env) {
             EvalFlow::Ok(v) => EvalFlow::Ok(Val::Bool(match_into(
                 pat,
@@ -500,7 +500,30 @@ pub(super) fn eval_assert(cond: &Expr, rest: Option<&Expr>, w: &World<'_>, env: 
     }
 }
 
+/// The guarded primitive that `expr` applies, when coverage records it.
+fn covered_prim(expr: &Expr, w: &World<'_>) -> Option<crate::lang::coverage::PrimOp> {
+    w.rich_cov.as_ref()?.borrow().prim_at(expr)
+}
+
+/// Records the `ok` or `trap` outcome of the guarded primitive `expr` and returns its result `out`.
+///
+/// `decided` is [`PrimOp::operands_trap`](crate::lang::coverage::PrimOp::operands_trap).
+fn record_prim_outcome(
+    expr: &Expr,
+    prim: crate::lang::coverage::PrimOp,
+    decided: Option<bool>,
+    out: EvalFlow,
+    w: &World<'_>,
+) -> EvalFlow {
+    let trap = decided.unwrap_or_else(|| prim.result_traps(&out));
+    if let Some(rc) = &w.rich_cov {
+        rc.borrow_mut().record_prim(expr, trap);
+    }
+    out
+}
+
 pub(super) fn eval_qual_call_expr(
+    expr: &Expr,
     target: &crate::lang::core_ir::QualTarget,
     args: Option<&[Expr]>,
     w: &World<'_>,
@@ -524,7 +547,11 @@ pub(super) fn eval_qual_call_expr(
             other => return other,
         }
     }
-    eval_qual_call(target, vals, w)
+    let Some(prim) = covered_prim(expr, w) else {
+        return eval_qual_call(target, vals, w);
+    };
+    let decided = prim.operands_trap(&vals);
+    record_prim_outcome(expr, prim, decided, eval_qual_call(target, vals, w), w)
 }
 
 pub(super) fn eval_ctor_struct(
@@ -778,7 +805,7 @@ pub(super) fn eval_match(
         let scope = Scope::fresh(env);
         if match_into(p, &v, env, scope, nid, Some(w)) {
             if let Some(rc) = &w.rich_cov {
-                rc.borrow_mut().record_match_arm(match_expr.cov_site(), arm_idx);
+                rc.borrow_mut().record_match_arm(match_expr, arm_idx);
             }
             let res = eval_expr(b, w, env);
             env.undo_to(m);
@@ -1060,7 +1087,14 @@ pub(super) fn eval_call_expr(
     }
 }
 
-pub(super) fn eval_binary(op: BinOp, lhs: &Expr, rhs: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
+pub(super) fn eval_binary(
+    expr: &Expr,
+    op: BinOp,
+    lhs: &Expr,
+    rhs: &Expr,
+    w: &World<'_>,
+    env: &mut Env,
+) -> EvalFlow {
     match op {
         BinOp::And => match eval_expr(lhs, w, env) {
             EvalFlow::Ok(Val::Bool(false)) => EvalFlow::Ok(Val::Bool(false)),
@@ -1089,10 +1123,17 @@ pub(super) fn eval_binary(op: BinOp, lhs: &Expr, rhs: &Expr, w: &World<'_>, env:
                 EvalFlow::Ok(v) => v,
                 other => return other,
             };
-            match crate::lang::val::prims::eval_binop(op, &v1, &v2) {
+            let apply = |v1: Val, v2: Val| match crate::lang::val::prims::eval_binop(op, &v1, &v2) {
                 Some(out) => crate::lang::val::prims::into_flow(out),
                 None => apply_binop(op, v1, v2),
-            }
+            };
+            let Some(prim) = covered_prim(expr, w) else {
+                return apply(v1, v2);
+            };
+            let args = [v1, v2];
+            let decided = prim.operands_trap(&args);
+            let [v1, v2] = args;
+            record_prim_outcome(expr, prim, decided, apply(v1, v2), w)
         }
     }
 }
@@ -1180,13 +1221,13 @@ fn eval_tail_body(mut expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env
             } => match eval_expr(cond, w, env) {
                 EvalFlow::Ok(Val::Bool(true)) => {
                     if let Some(rc) = &w.rich_cov {
-                        rc.borrow_mut().record_if_branch(expr.cov_site(), true);
+                        rc.borrow_mut().record_if_branch(expr, true);
                     }
                     expr = then_br;
                 }
                 EvalFlow::Ok(Val::Bool(false)) => {
                     if let Some(rc) = &w.rich_cov {
-                        rc.borrow_mut().record_if_branch(expr.cov_site(), false);
+                        rc.borrow_mut().record_if_branch(expr, false);
                     }
                     expr = else_br;
                 }
@@ -1228,7 +1269,7 @@ fn eval_tail_body(mut expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env
                 for (arm_idx, (pat, arm)) in arms.iter().enumerate() {
                     if match_into(pat, &sv, env, Scope::All, src_node_id, Some(w)) {
                         if let Some(rc) = &w.rich_cov {
-                            rc.borrow_mut().record_match_arm(expr.cov_site(), arm_idx);
+                            rc.borrow_mut().record_match_arm(expr, arm_idx);
                         }
                         expr = arm;
                         continue 'tail;
@@ -1401,7 +1442,12 @@ fn eval_call_fn_body(
     let fid = w
         .rich_cov
         .as_ref()
-        .and_then(|rc| rc.borrow_mut().enter_fn(&f.name));
+        .and_then(|rc| {
+            let mut cov = rc.borrow_mut();
+            let fid = cov.enter_fn(&f.name);
+            cov.index_fn(fid, f);
+            fid
+        });
     let _fn_guard = FnFrameGuard {
         cov: w.rich_cov.as_ref(),
         fid,
