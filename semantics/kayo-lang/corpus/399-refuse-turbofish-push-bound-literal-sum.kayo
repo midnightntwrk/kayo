@@ -1,0 +1,5 @@
+// 399: a variable bound to a literal keeps the width that an explicit generic argument of a builtin gives it.
+test t {
+    let n = 200;
+    List::map(List::<U8>::push([], n), |x| x + x)
+}

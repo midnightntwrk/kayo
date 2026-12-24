@@ -111,8 +111,8 @@ id = "decreases-allows-equal"
 misunderstanding = "`#[decreases(expr)]` allows non-decreasing recursive call (`m >= prev`)"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "Option::Some((caller_n, prev)) => if caller_n == sf.name && m >= prev {"
-  replace = "Option::Some((caller_n, prev)) => if caller_n == sf.name && m > prev {"
+  find = "if prev.name == sf.name && prev.args == inst && m >= prev.value {"
+  replace = "if prev.name == sf.name && prev.args == inst && m > prev.value {"
 
 [[mutation]]
 id = "fn-requires-ignored"
@@ -863,7 +863,7 @@ id = "sh-law-runs-wild-mid-vacuous"
 misunderstanding = "a `runs` law without a mid binder holds vacuously"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "KListPatElem::RestWild, KListPatElem::Elem(KPat::Var(last_n))] => eval_expr(pred, w, Map::insert(Map::insert(Map::empty(), first_n, f), last_n, l)),"
+  find = "KListPatElem::RestWild, KListPatElem::Elem(KPat::Var(last_n))] => eval_expr(pred, w, Map::insert(Map::insert(consts, first_n, f), last_n, l)),"
   replace = "KListPatElem::RestWild, KListPatElem::Elem(KPat::Var(last_n))] => EvalFlow::Ok(KVal::Bool(true)),"
 
 [[mutation]]
@@ -1041,3 +1041,27 @@ misunderstanding = "a bound list of literals keeps no width when it is passed at
   file = "check.kayo"
   find = "        KExpr::Let(KPat::Var(\"#operand\"), target, x, KExpr::Var(\"#operand\"))"
   replace = "        x"
+
+[[mutation]]
+id = "sh-check-const-param-shadowed"
+misunderstanding = "a binder hides the const `Nat` parameter of its name"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "    if List::fold(Map::entries(env.nat_bounds), false, |hidden, e| hidden || Set::contains(names, e.0)) {"
+  replace = "    if false && List::fold(Map::entries(env.nat_bounds), false, |hidden, e| hidden || Set::contains(names, e.0)) {"
+
+[[mutation]]
+id = "sh-eval-const-param-least-value"
+misunderstanding = "a const `Nat` parameter always has its least value in the body of its `fn`"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "        KType::NatLit(n) => Map::insert(acc, e.0, decimal_value(n, KWidth::Int)),"
+  replace = "        KType::NatLit(_) => Map::insert(acc, e.0, decimal_value(0, KWidth::Int)),"
+
+[[mutation]]
+id = "sh-eval-self-tail-ignores-const-args"
+misunderstanding = "a self-call in tail position keeps the const arguments of its caller"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if tail && (!takes_const_nat(sf.generics) || inst == w.generic_args) {"
+  replace = "if tail {"

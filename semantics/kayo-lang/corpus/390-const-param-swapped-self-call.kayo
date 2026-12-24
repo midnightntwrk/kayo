@@ -1,0 +1,22 @@
+// 390: a self-call at other const arguments runs the other instance, which has its own measure.
+#[decreases(k)]
+fn swap_sum<const A: Nat, const B: Nat>(k: Int) -> Int {
+    if k <= 0 {
+        A * 10 + B
+    } else {
+        swap_sum::<B, A>(k - 1)
+    }
+}
+
+#[decreases(m)]
+fn swap_once<const A: Nat, const B: Nat>(k: Int, m: Int) -> Int {
+    if k <= 0 {
+        A * 10 + B
+    } else {
+        swap_once::<B, A>(k - 1, m)
+    }
+}
+
+test t {
+    (swap_sum::<2, 3>(0), swap_sum::<2, 3>(1), swap_sum::<2, 3>(3), swap_once::<2, 3>(1, 5))
+}

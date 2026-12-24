@@ -77,6 +77,7 @@ pub enum Node {
     Text(Str),
     Var(VarId),
     Const(Str),
+    ConstParam(Str),
     Coerce(Str, CoreExpr),
     Pair(CoreExpr, CoreExpr),
     Some(CoreExpr),

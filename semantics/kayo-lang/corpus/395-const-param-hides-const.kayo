@@ -1,0 +1,10 @@
+// 395: a const `Nat` parameter hides a `const` of its name.
+const N: Bool = true;
+
+fn width<const N: Nat>() -> Int {
+    N
+}
+
+test t {
+    (width::<4>(), N)
+}

@@ -1,0 +1,22 @@
+// 386: a const `Nat` parameter that a call infers has the inferred value.
+struct Word<const N: Nat> {
+    bits: List<Bool>,
+}
+
+fn word_len<const N: Nat>(w: Word<N>) -> Int {
+    N
+}
+
+fn join<const A: Nat, const B: Nat>(a: Word<A>, b: Word<B>) -> Word<A + B> {
+    new Word { bits: List::concat(a.bits, b.bits) }
+}
+
+fn lens<const A: Nat, const B: Nat>(whole: Word<A + B>, a: Word<A>) -> Int {
+    word_len(whole) * 100 + word_len(a)
+}
+
+test t {
+    let a: Word<5> = new Word { bits: [] };
+    let b: Word<7> = new Word { bits: [] };
+    (word_len(a), word_len(join(a, b)), lens(b, a))
+}

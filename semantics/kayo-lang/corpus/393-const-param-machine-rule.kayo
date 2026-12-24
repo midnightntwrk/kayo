@@ -1,0 +1,28 @@
+// 393: the rules of a generic machine read the const argument of the instance that runs.
+machine Counter<const N: Nat> {
+    tapes {
+        x: Int,
+    }
+
+    rule add {
+        x: v => v + N,
+    } where {
+        requires v < 10;
+    }
+}
+
+machine Scaled<const N: Nat> {
+    tapes {
+        x: Int,
+    }
+
+    rule scale(k: Int) {
+        x: v => v + N * k,
+    }
+}
+
+test t {
+    let fours = Counter::<4>::run({ x: 0 });
+    let fives = Counter::<5>::run({ x: 0 });
+    (fours.last.tapes.x, fives.last.tapes.x, Scaled::<4>::init({ x: 1 }).scale(2).scale(3).last.tapes.x)
+}

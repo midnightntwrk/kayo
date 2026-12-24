@@ -1,0 +1,17 @@
+// 391: `requires` and `decreases` read a const `Nat` parameter.
+fn below<const N: Nat>(k: Int) -> Int requires k < N {
+    k + N
+}
+
+#[decreases(N - k)]
+fn sum_from<const N: Nat>(k: Int) -> Int {
+    if k >= N {
+        N
+    } else {
+        k + sum_from::<N>(k + 1)
+    }
+}
+
+test t {
+    (below::<3>(2), sum_from::<4>(1))
+}

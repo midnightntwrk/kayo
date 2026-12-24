@@ -1,0 +1,20 @@
+// 389: each call at a smaller const argument reads its own value of the parameter.
+fn from_four<const N: Nat >= 4>() -> Int {
+    N + from_three::<N - 1>()
+}
+
+fn from_three<const N: Nat >= 3>() -> Int {
+    N + from_two::<N - 1>()
+}
+
+fn from_two<const N: Nat >= 2>() -> Int {
+    N + from_one::<N - 1>()
+}
+
+fn from_one<const N: Nat >= 1>() -> Int {
+    N
+}
+
+test t {
+    from_four::<4>()
+}
