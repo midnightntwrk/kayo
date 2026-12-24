@@ -10,6 +10,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem mentions_open_zero (t : KType) :
+    __kayo_fn_mentions_open_fuel 0 t = .timeout := rfl
+
+theorem mentions_open_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_mentions_open_step (__k + 1) (.call_mentions_open t) =
+      tagOutcome kayo_mentions_openOut.ret_mentions_open (KayoProg.run (__kayo_body_mentions_open t) (runFuel kayo_mentions_open_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_mentions_open t) (runFuel kayo_mentions_open_step __k) kayo_mentions_openOut.ret_mentions_open
+
+theorem mentions_open_succ (__k : Nat) (t : KType) :
+    __kayo_fn_mentions_open_fuel (__k + 1) t = KayoProg.run (__kayo_body_mentions_open t) (runFuel kayo_mentions_open_step __k) := by
+  unfold __kayo_fn_mentions_open_fuel
+  rw [mentions_open_raw_succ]
+  cases KayoProg.run (__kayo_body_mentions_open t) (runFuel kayo_mentions_open_step __k) <;> rfl
+
+theorem mentions_open_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_mentions_open_step __k (.call_mentions_open t) = tagOutcome kayo_mentions_openOut.ret_mentions_open (__kayo_fn_mentions_open_fuel __k t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [mentions_open_raw_succ, mentions_open_succ]
+
+theorem mentions_open_return_tag (__k : Nat) (t : KType) (__out : kayo_mentions_openOut)
+    (__h : runFuel kayo_mentions_open_step __k (.call_mentions_open t) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_mentions_open __v ∧ __kayo_fn_mentions_open_fuel __k t = .ok __v := by
+  rw [mentions_open_dispatch] at __h
+  cases __r : __kayo_fn_mentions_open_fuel __k t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem mentions_open_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_mentions_open (ε := ε) t) (runFuel kayo_mentions_open_step __k) =
+      match __kayo_fn_mentions_open_fuel __k t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_mentions_open KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, mentions_open_dispatch]
+  cases __kayo_fn_mentions_open_fuel __k t <;> rfl
+
+theorem mentions_open_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_mentions_open (ε := Empty) t) (runFuel kayo_mentions_open_step __k) = __kayo_fn_mentions_open_fuel __k t := by
+  unfold KayoProg.run
+  rw [mentions_open_request_eval]
+  cases __kayo_fn_mentions_open_fuel __k t <;> rfl
+
+
 theorem merge_components_zero (a : KType) (b : KType) :
     __kayo_fn_merge_components_fuel 0 a b = .timeout := rfl
 

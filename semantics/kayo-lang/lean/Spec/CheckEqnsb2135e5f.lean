@@ -54,4 +54,48 @@ theorem bind_grammar_vars_zip_request_run (__k : Nat) (vs : (List String)) (ts :
   cases __kayo_fn_bind_grammar_vars_zip_fuel __k vs ts env untyped <;> rfl
 
 
+theorem state_uses_zero (s : KStateExpr) (vs : (List KVariantDecl)) :
+    __kayo_fn_state_uses_fuel 0 s vs = .timeout := rfl
+
+theorem state_uses_raw_succ (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) :
+    runFuel kayo_state_uses_step (__k + 1) (.call_state_uses s vs) =
+      tagOutcome kayo_state_usesOut.ret_state_uses (KayoProg.run (__kayo_body_state_uses s vs) (runFuel kayo_state_uses_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_state_uses s vs) (runFuel kayo_state_uses_step __k) kayo_state_usesOut.ret_state_uses
+
+theorem state_uses_succ (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) :
+    __kayo_fn_state_uses_fuel (__k + 1) s vs = KayoProg.run (__kayo_body_state_uses s vs) (runFuel kayo_state_uses_step __k) := by
+  unfold __kayo_fn_state_uses_fuel
+  rw [state_uses_raw_succ]
+  cases KayoProg.run (__kayo_body_state_uses s vs) (runFuel kayo_state_uses_step __k) <;> rfl
+
+theorem state_uses_dispatch (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) :
+    runFuel kayo_state_uses_step __k (.call_state_uses s vs) = tagOutcome kayo_state_usesOut.ret_state_uses (__kayo_fn_state_uses_fuel __k s vs) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [state_uses_raw_succ, state_uses_succ]
+
+theorem state_uses_return_tag (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) (__out : kayo_state_usesOut)
+    (__h : runFuel kayo_state_uses_step __k (.call_state_uses s vs) = .ok __out) :
+    ∃ __v : (List KStmt), __out = .ret_state_uses __v ∧ __kayo_fn_state_uses_fuel __k s vs = .ok __v := by
+  rw [state_uses_dispatch] at __h
+  cases __r : __kayo_fn_state_uses_fuel __k s vs <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem state_uses_request_eval {ε : Type} (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) :
+    KayoProg.eval (__kayo_req_state_uses (ε := ε) s vs) (runFuel kayo_state_uses_step __k) =
+      match __kayo_fn_state_uses_fuel __k s vs with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_state_uses KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, state_uses_dispatch]
+  cases __kayo_fn_state_uses_fuel __k s vs <;> rfl
+
+theorem state_uses_request_run (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) :
+    KayoProg.run (__kayo_req_state_uses (ε := Empty) s vs) (runFuel kayo_state_uses_step __k) = __kayo_fn_state_uses_fuel __k s vs := by
+  unfold KayoProg.run
+  rw [state_uses_request_eval]
+  cases __kayo_fn_state_uses_fuel __k s vs <;> rfl
+
+
 end KayoSpec

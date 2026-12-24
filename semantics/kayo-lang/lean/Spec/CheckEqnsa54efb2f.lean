@@ -98,6 +98,50 @@ theorem v2_walk_instances_request_run (__k : Nat) (todo : (List (String × (List
   cases __kayo_fn_v2_walk_instances_fuel __k todo g seen <;> rfl
 
 
+theorem mentions_name_zero (t : KType) (n : String) :
+    __kayo_fn_mentions_name_fuel 0 t n = .timeout := rfl
+
+theorem mentions_name_raw_succ (__k : Nat) (t : KType) (n : String) :
+    runFuel kayo_mentions_name_step (__k + 1) (.call_mentions_name t n) =
+      tagOutcome kayo_mentions_nameOut.ret_mentions_name (KayoProg.run (__kayo_body_mentions_name t n) (runFuel kayo_mentions_name_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_mentions_name t n) (runFuel kayo_mentions_name_step __k) kayo_mentions_nameOut.ret_mentions_name
+
+theorem mentions_name_succ (__k : Nat) (t : KType) (n : String) :
+    __kayo_fn_mentions_name_fuel (__k + 1) t n = KayoProg.run (__kayo_body_mentions_name t n) (runFuel kayo_mentions_name_step __k) := by
+  unfold __kayo_fn_mentions_name_fuel
+  rw [mentions_name_raw_succ]
+  cases KayoProg.run (__kayo_body_mentions_name t n) (runFuel kayo_mentions_name_step __k) <;> rfl
+
+theorem mentions_name_dispatch (__k : Nat) (t : KType) (n : String) :
+    runFuel kayo_mentions_name_step __k (.call_mentions_name t n) = tagOutcome kayo_mentions_nameOut.ret_mentions_name (__kayo_fn_mentions_name_fuel __k t n) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [mentions_name_raw_succ, mentions_name_succ]
+
+theorem mentions_name_return_tag (__k : Nat) (t : KType) (n : String) (__out : kayo_mentions_nameOut)
+    (__h : runFuel kayo_mentions_name_step __k (.call_mentions_name t n) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_mentions_name __v ∧ __kayo_fn_mentions_name_fuel __k t n = .ok __v := by
+  rw [mentions_name_dispatch] at __h
+  cases __r : __kayo_fn_mentions_name_fuel __k t n <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem mentions_name_request_eval {ε : Type} (__k : Nat) (t : KType) (n : String) :
+    KayoProg.eval (__kayo_req_mentions_name (ε := ε) t n) (runFuel kayo_mentions_name_step __k) =
+      match __kayo_fn_mentions_name_fuel __k t n with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_mentions_name KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, mentions_name_dispatch]
+  cases __kayo_fn_mentions_name_fuel __k t n <;> rfl
+
+theorem mentions_name_request_run (__k : Nat) (t : KType) (n : String) :
+    KayoProg.run (__kayo_req_mentions_name (ε := Empty) t n) (runFuel kayo_mentions_name_step __k) = __kayo_fn_mentions_name_fuel __k t n := by
+  unfold KayoProg.run
+  rw [mentions_name_request_eval]
+  cases __kayo_fn_mentions_name_fuel __k t n <;> rfl
+
+
 theorem desugar_hook_items_pipes_zero (hs : (List KHookItem)) :
     __kayo_fn_desugar_hook_items_pipes_fuel 0 hs = .timeout := rfl
 

@@ -40,10 +40,8 @@ const LEAN_NAMES: &[&str] = &[
     "compare",
     "decide",
     "ite",
-    "none",
     "pure",
     "rfl",
-    "some",
 ];
 
 /// Local binders that the emitted code introduces with a fixed spelling.

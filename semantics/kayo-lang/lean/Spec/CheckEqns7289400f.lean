@@ -54,6 +54,50 @@ theorem without_generic_traces_request_run (__k : Nat) (t : KType) :
   cases __kayo_fn_without_generic_traces_fuel __k t <;> rfl
 
 
+theorem resolve_state_typed_zero (s : KStateExpr) (vs : (List KVariantDecl)) (env : CheckEnv) :
+    __kayo_fn_resolve_state_typed_fuel 0 s vs env = .timeout := rfl
+
+theorem resolve_state_typed_raw_succ (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) (env : CheckEnv) :
+    runFuel kayo_resolve_state_typed_step (__k + 1) (.call_resolve_state_typed s vs env) =
+      tagOutcome kayo_resolve_state_typedOut.ret_resolve_state_typed (KayoProg.run (__kayo_body_resolve_state_typed s vs env) (runFuel kayo_resolve_state_typed_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_state_typed s vs env) (runFuel kayo_resolve_state_typed_step __k) kayo_resolve_state_typedOut.ret_resolve_state_typed
+
+theorem resolve_state_typed_succ (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) (env : CheckEnv) :
+    __kayo_fn_resolve_state_typed_fuel (__k + 1) s vs env = KayoProg.run (__kayo_body_resolve_state_typed s vs env) (runFuel kayo_resolve_state_typed_step __k) := by
+  unfold __kayo_fn_resolve_state_typed_fuel
+  rw [resolve_state_typed_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_state_typed s vs env) (runFuel kayo_resolve_state_typed_step __k) <;> rfl
+
+theorem resolve_state_typed_dispatch (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) (env : CheckEnv) :
+    runFuel kayo_resolve_state_typed_step __k (.call_resolve_state_typed s vs env) = tagOutcome kayo_resolve_state_typedOut.ret_resolve_state_typed (__kayo_fn_resolve_state_typed_fuel __k s vs env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_state_typed_raw_succ, resolve_state_typed_succ]
+
+theorem resolve_state_typed_return_tag (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) (env : CheckEnv) (__out : kayo_resolve_state_typedOut)
+    (__h : runFuel kayo_resolve_state_typed_step __k (.call_resolve_state_typed s vs env) = .ok __out) :
+    ∃ __v : KStateExpr, __out = .ret_resolve_state_typed __v ∧ __kayo_fn_resolve_state_typed_fuel __k s vs env = .ok __v := by
+  rw [resolve_state_typed_dispatch] at __h
+  cases __r : __kayo_fn_resolve_state_typed_fuel __k s vs env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_state_typed_request_eval {ε : Type} (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_state_typed (ε := ε) s vs env) (runFuel kayo_resolve_state_typed_step __k) =
+      match __kayo_fn_resolve_state_typed_fuel __k s vs env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_state_typed KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_state_typed_dispatch]
+  cases __kayo_fn_resolve_state_typed_fuel __k s vs env <;> rfl
+
+theorem resolve_state_typed_request_run (__k : Nat) (s : KStateExpr) (vs : (List KVariantDecl)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_state_typed (ε := Empty) s vs env) (runFuel kayo_resolve_state_typed_step __k) = __kayo_fn_resolve_state_typed_fuel __k s vs env := by
+  unfold KayoProg.run
+  rw [resolve_state_typed_request_eval]
+  cases __kayo_fn_resolve_state_typed_fuel __k s vs env <;> rfl
+
+
 theorem v2_is_nat_form_zero (t : KType) (consts : (KayoMap String Int)) :
     __kayo_fn_v2_is_nat_form_fuel 0 t consts = .timeout := rfl
 

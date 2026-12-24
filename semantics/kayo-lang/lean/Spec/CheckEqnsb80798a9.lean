@@ -10,50 +10,6 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem try_ok_tape_diffs_zero (ds : (List KTapeDiff)) :
-    __kayo_fn_try_ok_tape_diffs_fuel 0 ds = .timeout := rfl
-
-theorem try_ok_tape_diffs_raw_succ (__k : Nat) (ds : (List KTapeDiff)) :
-    runFuel kayo_try_ok_tape_diffs_step (__k + 1) (.call_try_ok_tape_diffs ds) =
-      tagOutcome kayo_try_ok_tape_diffsOut.ret_try_ok_tape_diffs (KayoProg.run (__kayo_body_try_ok_tape_diffs ds) (runFuel kayo_try_ok_tape_diffs_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_try_ok_tape_diffs ds) (runFuel kayo_try_ok_tape_diffs_step __k) kayo_try_ok_tape_diffsOut.ret_try_ok_tape_diffs
-
-theorem try_ok_tape_diffs_succ (__k : Nat) (ds : (List KTapeDiff)) :
-    __kayo_fn_try_ok_tape_diffs_fuel (__k + 1) ds = KayoProg.run (__kayo_body_try_ok_tape_diffs ds) (runFuel kayo_try_ok_tape_diffs_step __k) := by
-  unfold __kayo_fn_try_ok_tape_diffs_fuel
-  rw [try_ok_tape_diffs_raw_succ]
-  cases KayoProg.run (__kayo_body_try_ok_tape_diffs ds) (runFuel kayo_try_ok_tape_diffs_step __k) <;> rfl
-
-theorem try_ok_tape_diffs_dispatch (__k : Nat) (ds : (List KTapeDiff)) :
-    runFuel kayo_try_ok_tape_diffs_step __k (.call_try_ok_tape_diffs ds) = tagOutcome kayo_try_ok_tape_diffsOut.ret_try_ok_tape_diffs (__kayo_fn_try_ok_tape_diffs_fuel __k ds) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [try_ok_tape_diffs_raw_succ, try_ok_tape_diffs_succ]
-
-theorem try_ok_tape_diffs_return_tag (__k : Nat) (ds : (List KTapeDiff)) (__out : kayo_try_ok_tape_diffsOut)
-    (__h : runFuel kayo_try_ok_tape_diffs_step __k (.call_try_ok_tape_diffs ds) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_try_ok_tape_diffs __v ∧ __kayo_fn_try_ok_tape_diffs_fuel __k ds = .ok __v := by
-  rw [try_ok_tape_diffs_dispatch] at __h
-  cases __r : __kayo_fn_try_ok_tape_diffs_fuel __k ds <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem try_ok_tape_diffs_request_eval {ε : Type} (__k : Nat) (ds : (List KTapeDiff)) :
-    KayoProg.eval (__kayo_req_try_ok_tape_diffs (ε := ε) ds) (runFuel kayo_try_ok_tape_diffs_step __k) =
-      match __kayo_fn_try_ok_tape_diffs_fuel __k ds with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_try_ok_tape_diffs KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, try_ok_tape_diffs_dispatch]
-  cases __kayo_fn_try_ok_tape_diffs_fuel __k ds <;> rfl
-
-theorem try_ok_tape_diffs_request_run (__k : Nat) (ds : (List KTapeDiff)) :
-    KayoProg.run (__kayo_req_try_ok_tape_diffs (ε := Empty) ds) (runFuel kayo_try_ok_tape_diffs_step __k) = __kayo_fn_try_ok_tape_diffs_fuel __k ds := by
-  unfold KayoProg.run
-  rw [try_ok_tape_diffs_request_eval]
-  cases __kayo_fn_try_ok_tape_diffs_fuel __k ds <;> rfl
-
-
 theorem substitute_type_zero (t : KType) (subst : (KayoMap String KType)) :
     __kayo_fn_substitute_type_fuel 0 t subst = .timeout := rfl
 

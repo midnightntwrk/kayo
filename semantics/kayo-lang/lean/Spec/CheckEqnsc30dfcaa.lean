@@ -186,48 +186,48 @@ theorem resolve_expr_typed_request_run (__k : Nat) (e : KExpr) (expected : (Opti
   cases __kayo_fn_resolve_expr_typed_fuel __k e expected env <;> rfl
 
 
-theorem resolve_field_inits_typed_zero (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_field_inits_typed_fuel 0 fs ftys env = .timeout := rfl
+theorem resolve_field_inits_typed_zero (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (whole : (Option KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_field_inits_typed_fuel 0 fs ftys whole env = .timeout := rfl
 
-theorem resolve_field_inits_typed_raw_succ (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_args_with_types_step (__k + 1) (.call_resolve_field_inits_typed fs ftys env) =
-      tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_field_inits_typed (KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_args_with_types_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_args_with_types_step __k) kayo_resolve_args_with_typesOut.ret_resolve_field_inits_typed
+theorem resolve_field_inits_typed_raw_succ (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (whole : (Option KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_args_with_types_step (__k + 1) (.call_resolve_field_inits_typed fs ftys whole env) =
+      tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_field_inits_typed (KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys whole env) (runFuel kayo_resolve_args_with_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_field_inits_typed fs ftys whole env) (runFuel kayo_resolve_args_with_types_step __k) kayo_resolve_args_with_typesOut.ret_resolve_field_inits_typed
 
-theorem resolve_field_inits_typed_succ (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_field_inits_typed_fuel (__k + 1) fs ftys env = KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_args_with_types_step __k) := by
+theorem resolve_field_inits_typed_succ (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (whole : (Option KType)) (env : CheckEnv) :
+    __kayo_fn_resolve_field_inits_typed_fuel (__k + 1) fs ftys whole env = KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys whole env) (runFuel kayo_resolve_args_with_types_step __k) := by
   unfold __kayo_fn_resolve_field_inits_typed_fuel
   rw [resolve_field_inits_typed_raw_succ]
-  cases KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_args_with_types_step __k) <;> rfl
+  cases KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys whole env) (runFuel kayo_resolve_args_with_types_step __k) <;> rfl
 
-theorem resolve_field_inits_typed_dispatch (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_args_with_types_step __k (.call_resolve_field_inits_typed fs ftys env) = tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_field_inits_typed (__kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env) := by
+theorem resolve_field_inits_typed_dispatch (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (whole : (Option KType)) (env : CheckEnv) :
+    runFuel kayo_resolve_args_with_types_step __k (.call_resolve_field_inits_typed fs ftys whole env) = tagOutcome kayo_resolve_args_with_typesOut.ret_resolve_field_inits_typed (__kayo_fn_resolve_field_inits_typed_fuel __k fs ftys whole env) := by
   cases __k with
   | zero => rfl
   | succ k => rw [resolve_field_inits_typed_raw_succ, resolve_field_inits_typed_succ]
 
-theorem resolve_field_inits_typed_return_tag (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) (__out : kayo_resolve_args_with_typesOut)
-    (__h : runFuel kayo_resolve_args_with_types_step __k (.call_resolve_field_inits_typed fs ftys env) = .ok __out) :
-    ∃ __v : (List KFieldInit), __out = .ret_resolve_field_inits_typed __v ∧ __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env = .ok __v := by
+theorem resolve_field_inits_typed_return_tag (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (whole : (Option KType)) (env : CheckEnv) (__out : kayo_resolve_args_with_typesOut)
+    (__h : runFuel kayo_resolve_args_with_types_step __k (.call_resolve_field_inits_typed fs ftys whole env) = .ok __out) :
+    ∃ __v : (List KFieldInit), __out = .ret_resolve_field_inits_typed __v ∧ __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys whole env = .ok __v := by
   rw [resolve_field_inits_typed_dispatch] at __h
-  cases __r : __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rw [__r] at __h <;> cases __h
+  cases __r : __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys whole env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem resolve_field_inits_typed_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_resolve_field_inits_typed (ε := ε) fs ftys env) (runFuel kayo_resolve_args_with_types_step __k) =
-      match __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env with
+theorem resolve_field_inits_typed_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (whole : (Option KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_field_inits_typed (ε := ε) fs ftys whole env) (runFuel kayo_resolve_args_with_types_step __k) =
+      match __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys whole env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
   unfold __kayo_req_resolve_field_inits_typed KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, resolve_field_inits_typed_dispatch]
-  cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rfl
+  cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys whole env <;> rfl
 
-theorem resolve_field_inits_typed_request_run (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_resolve_field_inits_typed (ε := Empty) fs ftys env) (runFuel kayo_resolve_args_with_types_step __k) = __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env := by
+theorem resolve_field_inits_typed_request_run (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (whole : (Option KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_field_inits_typed (ε := Empty) fs ftys whole env) (runFuel kayo_resolve_args_with_types_step __k) = __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys whole env := by
   unfold KayoProg.run
   rw [resolve_field_inits_typed_request_eval]
-  cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rfl
+  cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys whole env <;> rfl
 
 
 theorem resolve_operand_typed_zero (e : KExpr) (t : KType) (env : CheckEnv) :

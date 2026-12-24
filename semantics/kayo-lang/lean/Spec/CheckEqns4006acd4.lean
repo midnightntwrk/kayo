@@ -54,6 +54,50 @@ theorem try_ok_fn_request_run (__k : Nat) (attrs : (List KAttr)) (req : (Option 
   cases __kayo_fn_try_ok_fn_fuel __k attrs req body <;> rfl
 
 
+theorem unsettled_zero (t : KType) :
+    __kayo_fn_unsettled_fuel 0 t = .timeout := rfl
+
+theorem unsettled_raw_succ (__k : Nat) (t : KType) :
+    runFuel kayo_unsettled_step (__k + 1) (.call_unsettled t) =
+      tagOutcome kayo_unsettledOut.ret_unsettled (KayoProg.run (__kayo_body_unsettled t) (runFuel kayo_unsettled_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unsettled t) (runFuel kayo_unsettled_step __k) kayo_unsettledOut.ret_unsettled
+
+theorem unsettled_succ (__k : Nat) (t : KType) :
+    __kayo_fn_unsettled_fuel (__k + 1) t = KayoProg.run (__kayo_body_unsettled t) (runFuel kayo_unsettled_step __k) := by
+  unfold __kayo_fn_unsettled_fuel
+  rw [unsettled_raw_succ]
+  cases KayoProg.run (__kayo_body_unsettled t) (runFuel kayo_unsettled_step __k) <;> rfl
+
+theorem unsettled_dispatch (__k : Nat) (t : KType) :
+    runFuel kayo_unsettled_step __k (.call_unsettled t) = tagOutcome kayo_unsettledOut.ret_unsettled (__kayo_fn_unsettled_fuel __k t) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [unsettled_raw_succ, unsettled_succ]
+
+theorem unsettled_return_tag (__k : Nat) (t : KType) (__out : kayo_unsettledOut)
+    (__h : runFuel kayo_unsettled_step __k (.call_unsettled t) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_unsettled __v ∧ __kayo_fn_unsettled_fuel __k t = .ok __v := by
+  rw [unsettled_dispatch] at __h
+  cases __r : __kayo_fn_unsettled_fuel __k t <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem unsettled_request_eval {ε : Type} (__k : Nat) (t : KType) :
+    KayoProg.eval (__kayo_req_unsettled (ε := ε) t) (runFuel kayo_unsettled_step __k) =
+      match __kayo_fn_unsettled_fuel __k t with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_unsettled KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unsettled_dispatch]
+  cases __kayo_fn_unsettled_fuel __k t <;> rfl
+
+theorem unsettled_request_run (__k : Nat) (t : KType) :
+    KayoProg.run (__kayo_req_unsettled (ε := Empty) t) (runFuel kayo_unsettled_step __k) = __kayo_fn_unsettled_fuel __k t := by
+  unfold KayoProg.run
+  rw [unsettled_request_eval]
+  cases __kayo_fn_unsettled_fuel __k t <;> rfl
+
+
 theorem resolve_grammar_items_names_zero (ds : (List KGrammarItemDecl)) (locals : (KayoSet String)) (env : CheckEnv) :
     __kayo_fn_resolve_grammar_items_names_fuel 0 ds locals env = .timeout := rfl
 

@@ -54,6 +54,50 @@ theorem expand_tapes_guarded_request_run (__k : Nat) (ts : (List KTapeDecl)) (en
   cases __kayo_fn_expand_tapes_guarded_fuel __k ts env acc check_pools visiting <;> rfl
 
 
+theorem typed_probes_zero (es : (List KExpr)) (want : (List KType)) (env : CheckEnv) :
+    __kayo_fn_typed_probes_fuel 0 es want env = .timeout := rfl
+
+theorem typed_probes_raw_succ (__k : Nat) (es : (List KExpr)) (want : (List KType)) (env : CheckEnv) :
+    runFuel kayo_typed_probes_step (__k + 1) (.call_typed_probes es want env) =
+      tagOutcome kayo_typed_probesOut.ret_typed_probes (KayoProg.run (__kayo_body_typed_probes es want env) (runFuel kayo_typed_probes_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_typed_probes es want env) (runFuel kayo_typed_probes_step __k) kayo_typed_probesOut.ret_typed_probes
+
+theorem typed_probes_succ (__k : Nat) (es : (List KExpr)) (want : (List KType)) (env : CheckEnv) :
+    __kayo_fn_typed_probes_fuel (__k + 1) es want env = KayoProg.run (__kayo_body_typed_probes es want env) (runFuel kayo_typed_probes_step __k) := by
+  unfold __kayo_fn_typed_probes_fuel
+  rw [typed_probes_raw_succ]
+  cases KayoProg.run (__kayo_body_typed_probes es want env) (runFuel kayo_typed_probes_step __k) <;> rfl
+
+theorem typed_probes_dispatch (__k : Nat) (es : (List KExpr)) (want : (List KType)) (env : CheckEnv) :
+    runFuel kayo_typed_probes_step __k (.call_typed_probes es want env) = tagOutcome kayo_typed_probesOut.ret_typed_probes (__kayo_fn_typed_probes_fuel __k es want env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [typed_probes_raw_succ, typed_probes_succ]
+
+theorem typed_probes_return_tag (__k : Nat) (es : (List KExpr)) (want : (List KType)) (env : CheckEnv) (__out : kayo_typed_probesOut)
+    (__h : runFuel kayo_typed_probes_step __k (.call_typed_probes es want env) = .ok __out) :
+    ∃ __v : (List KExpr), __out = .ret_typed_probes __v ∧ __kayo_fn_typed_probes_fuel __k es want env = .ok __v := by
+  rw [typed_probes_dispatch] at __h
+  cases __r : __kayo_fn_typed_probes_fuel __k es want env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem typed_probes_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (want : (List KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_typed_probes (ε := ε) es want env) (runFuel kayo_typed_probes_step __k) =
+      match __kayo_fn_typed_probes_fuel __k es want env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_typed_probes KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, typed_probes_dispatch]
+  cases __kayo_fn_typed_probes_fuel __k es want env <;> rfl
+
+theorem typed_probes_request_run (__k : Nat) (es : (List KExpr)) (want : (List KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_typed_probes (ε := Empty) es want env) (runFuel kayo_typed_probes_step __k) = __kayo_fn_typed_probes_fuel __k es want env := by
+  unfold KayoProg.run
+  rw [typed_probes_request_eval]
+  cases __kayo_fn_typed_probes_fuel __k es want env <;> rfl
+
+
 theorem qualify_import_zero («prefix» : String) (it : KTopItem) :
     __kayo_fn_qualify_import_fuel 0 «prefix» it = .timeout := rfl
 

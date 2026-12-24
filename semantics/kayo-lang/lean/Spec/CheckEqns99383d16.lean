@@ -54,6 +54,50 @@ theorem v2_bind_request_run (__k : Nat) (names : (List String)) (args : (List KT
   cases __kayo_fn_v2_bind_fuel __k names args acc <;> rfl
 
 
+theorem outer_name_zero (x : String) (y : String) :
+    __kayo_fn_outer_name_fuel 0 x y = .timeout := rfl
+
+theorem outer_name_raw_succ (__k : Nat) (x : String) (y : String) :
+    runFuel kayo_outer_name_step (__k + 1) (.call_outer_name x y) =
+      tagOutcome kayo_outer_nameOut.ret_outer_name (KayoProg.run (__kayo_body_outer_name x y) (runFuel kayo_outer_name_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_outer_name x y) (runFuel kayo_outer_name_step __k) kayo_outer_nameOut.ret_outer_name
+
+theorem outer_name_succ (__k : Nat) (x : String) (y : String) :
+    __kayo_fn_outer_name_fuel (__k + 1) x y = KayoProg.run (__kayo_body_outer_name x y) (runFuel kayo_outer_name_step __k) := by
+  unfold __kayo_fn_outer_name_fuel
+  rw [outer_name_raw_succ]
+  cases KayoProg.run (__kayo_body_outer_name x y) (runFuel kayo_outer_name_step __k) <;> rfl
+
+theorem outer_name_dispatch (__k : Nat) (x : String) (y : String) :
+    runFuel kayo_outer_name_step __k (.call_outer_name x y) = tagOutcome kayo_outer_nameOut.ret_outer_name (__kayo_fn_outer_name_fuel __k x y) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [outer_name_raw_succ, outer_name_succ]
+
+theorem outer_name_return_tag (__k : Nat) (x : String) (y : String) (__out : kayo_outer_nameOut)
+    (__h : runFuel kayo_outer_name_step __k (.call_outer_name x y) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_outer_name __v ∧ __kayo_fn_outer_name_fuel __k x y = .ok __v := by
+  rw [outer_name_dispatch] at __h
+  cases __r : __kayo_fn_outer_name_fuel __k x y <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem outer_name_request_eval {ε : Type} (__k : Nat) (x : String) (y : String) :
+    KayoProg.eval (__kayo_req_outer_name (ε := ε) x y) (runFuel kayo_outer_name_step __k) =
+      match __kayo_fn_outer_name_fuel __k x y with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_outer_name KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, outer_name_dispatch]
+  cases __kayo_fn_outer_name_fuel __k x y <;> rfl
+
+theorem outer_name_request_run (__k : Nat) (x : String) (y : String) :
+    KayoProg.run (__kayo_req_outer_name (ε := Empty) x y) (runFuel kayo_outer_name_step __k) = __kayo_fn_outer_name_fuel __k x y := by
+  unfold KayoProg.run
+  rw [outer_name_request_eval]
+  cases __kayo_fn_outer_name_fuel __k x y <;> rfl
+
+
 theorem type_lists_compatible_zero (xs : (List KType)) (ys : (List KType)) (env : CheckEnv) :
     __kayo_fn_type_lists_compatible_fuel 0 xs ys env = .timeout := rfl
 

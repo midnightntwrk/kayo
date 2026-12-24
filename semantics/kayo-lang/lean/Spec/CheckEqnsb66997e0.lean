@@ -54,6 +54,50 @@ theorem check_grammar_rhs_types_request_run (__k : Nat) (rhs : KGrammarRhs) (cap
   cases __kayo_fn_check_grammar_rhs_types_fuel __k rhs caps env <;> rfl
 
 
+theorem with_uses_zero (b : KBlock) (rt : (Option KType)) (us : (List KStmt)) :
+    __kayo_fn_with_uses_fuel 0 b rt us = .timeout := rfl
+
+theorem with_uses_raw_succ (__k : Nat) (b : KBlock) (rt : (Option KType)) (us : (List KStmt)) :
+    runFuel kayo_with_uses_step (__k + 1) (.call_with_uses b rt us) =
+      tagOutcome kayo_with_usesOut.ret_with_uses (KayoProg.run (__kayo_body_with_uses b rt us) (runFuel kayo_with_uses_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_with_uses b rt us) (runFuel kayo_with_uses_step __k) kayo_with_usesOut.ret_with_uses
+
+theorem with_uses_succ (__k : Nat) (b : KBlock) (rt : (Option KType)) (us : (List KStmt)) :
+    __kayo_fn_with_uses_fuel (__k + 1) b rt us = KayoProg.run (__kayo_body_with_uses b rt us) (runFuel kayo_with_uses_step __k) := by
+  unfold __kayo_fn_with_uses_fuel
+  rw [with_uses_raw_succ]
+  cases KayoProg.run (__kayo_body_with_uses b rt us) (runFuel kayo_with_uses_step __k) <;> rfl
+
+theorem with_uses_dispatch (__k : Nat) (b : KBlock) (rt : (Option KType)) (us : (List KStmt)) :
+    runFuel kayo_with_uses_step __k (.call_with_uses b rt us) = tagOutcome kayo_with_usesOut.ret_with_uses (__kayo_fn_with_uses_fuel __k b rt us) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [with_uses_raw_succ, with_uses_succ]
+
+theorem with_uses_return_tag (__k : Nat) (b : KBlock) (rt : (Option KType)) (us : (List KStmt)) (__out : kayo_with_usesOut)
+    (__h : runFuel kayo_with_uses_step __k (.call_with_uses b rt us) = .ok __out) :
+    ∃ __v : KBlock, __out = .ret_with_uses __v ∧ __kayo_fn_with_uses_fuel __k b rt us = .ok __v := by
+  rw [with_uses_dispatch] at __h
+  cases __r : __kayo_fn_with_uses_fuel __k b rt us <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem with_uses_request_eval {ε : Type} (__k : Nat) (b : KBlock) (rt : (Option KType)) (us : (List KStmt)) :
+    KayoProg.eval (__kayo_req_with_uses (ε := ε) b rt us) (runFuel kayo_with_uses_step __k) =
+      match __kayo_fn_with_uses_fuel __k b rt us with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_with_uses KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, with_uses_dispatch]
+  cases __kayo_fn_with_uses_fuel __k b rt us <;> rfl
+
+theorem with_uses_request_run (__k : Nat) (b : KBlock) (rt : (Option KType)) (us : (List KStmt)) :
+    KayoProg.run (__kayo_req_with_uses (ε := Empty) b rt us) (runFuel kayo_with_uses_step __k) = __kayo_fn_with_uses_fuel __k b rt us := by
+  unfold KayoProg.run
+  rw [with_uses_request_eval]
+  cases __kayo_fn_with_uses_fuel __k b rt us <;> rfl
+
+
 theorem find_variant_tuple_types_zero (vs : (List KVariantDecl)) (vn : String) :
     __kayo_fn_find_variant_tuple_types_fuel 0 vs vn = .timeout := rfl
 
@@ -140,50 +184,6 @@ theorem lambda_params_dup_request_run (__k : Nat) (ps : (List KPat)) (seen : (Ka
   unfold KayoProg.run
   rw [lambda_params_dup_request_eval]
   cases __kayo_fn_lambda_params_dup_fuel __k ps seen <;> rfl
-
-
-theorem v2_type_names_zero (t : KType) (acc : (KayoSet String)) :
-    __kayo_fn_v2_type_names_fuel 0 t acc = .timeout := rfl
-
-theorem v2_type_names_raw_succ (__k : Nat) (t : KType) (acc : (KayoSet String)) :
-    runFuel kayo_v2_type_names_step (__k + 1) (.call_v2_type_names t acc) =
-      tagOutcome kayo_v2_type_namesOut.ret_v2_type_names (KayoProg.run (__kayo_body_v2_type_names t acc) (runFuel kayo_v2_type_names_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_v2_type_names t acc) (runFuel kayo_v2_type_names_step __k) kayo_v2_type_namesOut.ret_v2_type_names
-
-theorem v2_type_names_succ (__k : Nat) (t : KType) (acc : (KayoSet String)) :
-    __kayo_fn_v2_type_names_fuel (__k + 1) t acc = KayoProg.run (__kayo_body_v2_type_names t acc) (runFuel kayo_v2_type_names_step __k) := by
-  unfold __kayo_fn_v2_type_names_fuel
-  rw [v2_type_names_raw_succ]
-  cases KayoProg.run (__kayo_body_v2_type_names t acc) (runFuel kayo_v2_type_names_step __k) <;> rfl
-
-theorem v2_type_names_dispatch (__k : Nat) (t : KType) (acc : (KayoSet String)) :
-    runFuel kayo_v2_type_names_step __k (.call_v2_type_names t acc) = tagOutcome kayo_v2_type_namesOut.ret_v2_type_names (__kayo_fn_v2_type_names_fuel __k t acc) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [v2_type_names_raw_succ, v2_type_names_succ]
-
-theorem v2_type_names_return_tag (__k : Nat) (t : KType) (acc : (KayoSet String)) (__out : kayo_v2_type_namesOut)
-    (__h : runFuel kayo_v2_type_names_step __k (.call_v2_type_names t acc) = .ok __out) :
-    ∃ __v : (KayoSet String), __out = .ret_v2_type_names __v ∧ __kayo_fn_v2_type_names_fuel __k t acc = .ok __v := by
-  rw [v2_type_names_dispatch] at __h
-  cases __r : __kayo_fn_v2_type_names_fuel __k t acc <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem v2_type_names_request_eval {ε : Type} (__k : Nat) (t : KType) (acc : (KayoSet String)) :
-    KayoProg.eval (__kayo_req_v2_type_names (ε := ε) t acc) (runFuel kayo_v2_type_names_step __k) =
-      match __kayo_fn_v2_type_names_fuel __k t acc with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_v2_type_names KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, v2_type_names_dispatch]
-  cases __kayo_fn_v2_type_names_fuel __k t acc <;> rfl
-
-theorem v2_type_names_request_run (__k : Nat) (t : KType) (acc : (KayoSet String)) :
-    KayoProg.run (__kayo_req_v2_type_names (ε := Empty) t acc) (runFuel kayo_v2_type_names_step __k) = __kayo_fn_v2_type_names_fuel __k t acc := by
-  unfold KayoProg.run
-  rw [v2_type_names_request_eval]
-  cases __kayo_fn_v2_type_names_fuel __k t acc <;> rfl
 
 
 end KayoSpec

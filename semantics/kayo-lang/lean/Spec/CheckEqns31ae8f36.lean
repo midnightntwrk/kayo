@@ -54,6 +54,50 @@ theorem desugar_grammar_rhs_pipes_request_run (__k : Nat) (rhs : KGrammarRhs) :
   cases __kayo_fn_desugar_grammar_rhs_pipes_fuel __k rhs <;> rfl
 
 
+theorem without_uses_zero (b : KBlock) (x : KBlock) :
+    __kayo_fn_without_uses_fuel 0 b x = .timeout := rfl
+
+theorem without_uses_raw_succ (__k : Nat) (b : KBlock) (x : KBlock) :
+    runFuel kayo_without_uses_step (__k + 1) (.call_without_uses b x) =
+      tagOutcome kayo_without_usesOut.ret_without_uses (KayoProg.run (__kayo_body_without_uses b x) (runFuel kayo_without_uses_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_without_uses b x) (runFuel kayo_without_uses_step __k) kayo_without_usesOut.ret_without_uses
+
+theorem without_uses_succ (__k : Nat) (b : KBlock) (x : KBlock) :
+    __kayo_fn_without_uses_fuel (__k + 1) b x = KayoProg.run (__kayo_body_without_uses b x) (runFuel kayo_without_uses_step __k) := by
+  unfold __kayo_fn_without_uses_fuel
+  rw [without_uses_raw_succ]
+  cases KayoProg.run (__kayo_body_without_uses b x) (runFuel kayo_without_uses_step __k) <;> rfl
+
+theorem without_uses_dispatch (__k : Nat) (b : KBlock) (x : KBlock) :
+    runFuel kayo_without_uses_step __k (.call_without_uses b x) = tagOutcome kayo_without_usesOut.ret_without_uses (__kayo_fn_without_uses_fuel __k b x) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [without_uses_raw_succ, without_uses_succ]
+
+theorem without_uses_return_tag (__k : Nat) (b : KBlock) (x : KBlock) (__out : kayo_without_usesOut)
+    (__h : runFuel kayo_without_uses_step __k (.call_without_uses b x) = .ok __out) :
+    ∃ __v : KBlock, __out = .ret_without_uses __v ∧ __kayo_fn_without_uses_fuel __k b x = .ok __v := by
+  rw [without_uses_dispatch] at __h
+  cases __r : __kayo_fn_without_uses_fuel __k b x <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem without_uses_request_eval {ε : Type} (__k : Nat) (b : KBlock) (x : KBlock) :
+    KayoProg.eval (__kayo_req_without_uses (ε := ε) b x) (runFuel kayo_without_uses_step __k) =
+      match __kayo_fn_without_uses_fuel __k b x with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_without_uses KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, without_uses_dispatch]
+  cases __kayo_fn_without_uses_fuel __k b x <;> rfl
+
+theorem without_uses_request_run (__k : Nat) (b : KBlock) (x : KBlock) :
+    KayoProg.run (__kayo_req_without_uses (ε := Empty) b x) (runFuel kayo_without_uses_step __k) = __kayo_fn_without_uses_fuel __k b x := by
+  unfold KayoProg.run
+  rw [without_uses_request_eval]
+  cases __kayo_fn_without_uses_fuel __k b x <;> rfl
+
+
 theorem v2_nat_terms_zero (t : KType) :
     __kayo_fn_v2_nat_terms_fuel 0 t = .timeout := rfl
 

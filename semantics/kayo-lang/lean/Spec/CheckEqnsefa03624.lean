@@ -54,6 +54,50 @@ theorem desugar_law_body_pipes_request_run (__k : Nat) (body : KLawBody) :
   cases __kayo_fn_desugar_law_body_pipes_fuel __k body <;> rfl
 
 
+theorem open_equations_zero (e : KExpr) :
+    __kayo_fn_open_equations_fuel 0 e = .timeout := rfl
+
+theorem open_equations_raw_succ (__k : Nat) (e : KExpr) :
+    runFuel kayo_open_equations_step (__k + 1) (.call_open_equations e) =
+      tagOutcome kayo_open_equationsOut.ret_open_equations (KayoProg.run (__kayo_body_open_equations e) (runFuel kayo_open_equations_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_open_equations e) (runFuel kayo_open_equations_step __k) kayo_open_equationsOut.ret_open_equations
+
+theorem open_equations_succ (__k : Nat) (e : KExpr) :
+    __kayo_fn_open_equations_fuel (__k + 1) e = KayoProg.run (__kayo_body_open_equations e) (runFuel kayo_open_equations_step __k) := by
+  unfold __kayo_fn_open_equations_fuel
+  rw [open_equations_raw_succ]
+  cases KayoProg.run (__kayo_body_open_equations e) (runFuel kayo_open_equations_step __k) <;> rfl
+
+theorem open_equations_dispatch (__k : Nat) (e : KExpr) :
+    runFuel kayo_open_equations_step __k (.call_open_equations e) = tagOutcome kayo_open_equationsOut.ret_open_equations (__kayo_fn_open_equations_fuel __k e) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [open_equations_raw_succ, open_equations_succ]
+
+theorem open_equations_return_tag (__k : Nat) (e : KExpr) (__out : kayo_open_equationsOut)
+    (__h : runFuel kayo_open_equations_step __k (.call_open_equations e) = .ok __out) :
+    ∃ __v : (List (KType × KType)), __out = .ret_open_equations __v ∧ __kayo_fn_open_equations_fuel __k e = .ok __v := by
+  rw [open_equations_dispatch] at __h
+  cases __r : __kayo_fn_open_equations_fuel __k e <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem open_equations_request_eval {ε : Type} (__k : Nat) (e : KExpr) :
+    KayoProg.eval (__kayo_req_open_equations (ε := ε) e) (runFuel kayo_open_equations_step __k) =
+      match __kayo_fn_open_equations_fuel __k e with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_open_equations KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, open_equations_dispatch]
+  cases __kayo_fn_open_equations_fuel __k e <;> rfl
+
+theorem open_equations_request_run (__k : Nat) (e : KExpr) :
+    KayoProg.run (__kayo_req_open_equations (ε := Empty) e) (runFuel kayo_open_equations_step __k) = __kayo_fn_open_equations_fuel __k e := by
+  unfold KayoProg.run
+  rw [open_equations_request_eval]
+  cases __kayo_fn_open_equations_fuel __k e <;> rfl
+
+
 theorem narrow_shape_zero (pat : KPat) (sh : SubValShape) :
     __kayo_fn_narrow_shape_fuel 0 pat sh = .timeout := rfl
 
