@@ -1392,6 +1392,7 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             T::Tuple(a, b, flat) => tuple(sub(a), sub(b), *flat),
+            T::MachineStates(m, _) => sub(m),
             T::ConstNat(expr) => {
                 let t = match expr.terms().first_key_value() {
                     Some((v, 1)) if expr.constant() == 0 && expr.terms().len() == 1 => {
@@ -1616,6 +1617,36 @@ impl<'a> TypeChecker<'a, '_> {
         }
     }
 
+    /// Checks the machine type `base` restricted to `states`.
+    fn validate_state_set(
+        &self,
+        base: &TypeExpr,
+        states: &BTreeSet<String>,
+        sp: Span,
+    ) -> Checked<()> {
+        let machine = match base {
+            TypeExpr::Named(n, _)
+                if !self.active_type_params.contains(n) && self.d.machines.contains(n.as_str()) =>
+            {
+                n
+            }
+            _ => {
+                return Err(mismatch(
+                    sp,
+                    format!("a state set restricts a machine type, found `{base:?}`"),
+                ));
+            }
+        };
+        match states.iter().find(|s| self.d.variant(machine, s).is_none()) {
+            Some(state) => Err(LangError::refusal(
+                "unknown-machine-state",
+                sp,
+                format!("machine `{machine}` declares no state `{state}`"),
+            )),
+            None => self.validate_type_expr(base, sp),
+        }
+    }
+
     #[expect(clippy::too_many_lines, reason = "exhaustive TypeExpr validation")]
     fn validate_type_expr(&self, t: &TypeExpr, sp: Span) -> Checked<()> {
         use TypeExpr as T;
@@ -1637,6 +1668,7 @@ impl<'a> TypeChecker<'a, '_> {
                 sp,
                 format!("const `Nat` `{expr}` is used where a type is expected"),
             )),
+            T::MachineStates(m, states) => self.validate_state_set(m, states, sp),
             T::List(a) | T::Set(a) | T::Option(a) => self.validate_type_expr(a, sp),
             T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
                 self.validate_type_expr(a, sp)?;

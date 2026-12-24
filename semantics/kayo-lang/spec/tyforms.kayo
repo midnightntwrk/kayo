@@ -3,7 +3,7 @@
 // Every recursive `fn` here recurses on a component of its first argument, so that the Lean emitter gives it
 // structural recursion.
 
-import ast::{KGenericParam, KType, KTypeList};
+import ast::{KGenericParam, KIdList, KType, KTypeList};
 
 // ----- Linear const `Nat` forms -----
 
@@ -169,6 +169,19 @@ pub fn state_set(ns: List<Str>) -> StateSet {
     new StateSet { names: state_keys(Map::entries(state_marks(ns, Map::empty()))) }
 }
 
+fn state_names(ss: KIdList) -> List<Str> {
+    match ss {
+        KIdList::Nil => [],
+        KIdList::Single(s) => [s],
+        KIdList::Cons(s, rest) => [s] ++ state_names(rest),
+    }
+}
+
+// The set that the states `ss` of a machine type denote, whatever their order and repetitions.
+pub fn written_states(ss: KIdList) -> StateSet {
+    state_set(state_names(ss))
+}
+
 // ----- Types -----
 
 pub fn ty_list(ts: List<KType>) -> KTypeList {
@@ -230,6 +243,10 @@ pub fn ty_eq(a: KType, b: KType) -> Bool {
             KType::MachineTapes(y) => ty_eq(x, y),
             _ => false,
         },
+        KType::MachineStates(x, ss) => match b {
+            KType::MachineStates(y, ts) => ty_eq(x, y) && written_states(ss) == written_states(ts),
+            _ => false,
+        },
         KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => nat_eq(a, b),
         KType::Named(_) => a == b || is_nat_type(b) && nat_eq(a, b),
         _ => a == b,
@@ -268,6 +285,7 @@ pub fn ty_subst(t: KType, subst: Map<Str, KType>) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(ty_subst(a, subst), ty_list_subst(ts, subst)),
         KType::MachineStep(a) => KType::MachineStep(ty_subst(a, subst)),
         KType::MachineTapes(a) => KType::MachineTapes(ty_subst(a, subst)),
+        KType::MachineStates(a, ss) => KType::MachineStates(ty_subst(a, subst), ss),
         KType::NatAdd(a, b) => KType::NatAdd(ty_subst(a, subst), ty_subst(b, subst)),
         KType::NatSub(a, b) => KType::NatSub(ty_subst(a, subst), ty_subst(b, subst)),
         KType::NatMul(a, b) => KType::NatMul(ty_subst(a, subst), ty_subst(b, subst)),

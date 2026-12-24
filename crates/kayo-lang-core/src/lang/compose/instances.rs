@@ -313,6 +313,10 @@ impl Templates {
                     self.lower_type(x, scope, reprs);
                 }
             }
+            TypeExpr::MachineStates(x, _) => {
+                self.lower_type(x, scope, reprs);
+                *t = std::mem::replace(&mut **x, TypeExpr::Unit);
+            }
             TypeExpr::Option(x) | TypeExpr::List(x) | TypeExpr::Set(x) => {
                 self.lower_type(x, scope, reprs);
             }
@@ -542,9 +546,11 @@ pub(crate) fn visit_held(t: &TypeExpr, f: &mut dyn FnMut(&str, &[TypeExpr])) {
                 visit_held(a, f);
             }
         }
-        TypeExpr::Option(x) | TypeExpr::List(x) | TypeExpr::Set(x) | TypeExpr::Pool(x) => {
-            visit_held(x, f);
-        }
+        TypeExpr::Option(x)
+        | TypeExpr::List(x)
+        | TypeExpr::Set(x)
+        | TypeExpr::Pool(x)
+        | TypeExpr::MachineStates(x, _) => visit_held(x, f),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             visit_held(a, f);
             visit_held(b, f);

@@ -1389,7 +1389,8 @@ fn for_each_subtype<'a>(ty: &'a TypeExpr, f: &mut impl FnMut(&'a TypeExpr)) {
         | TypeExpr::List(t)
         | TypeExpr::Trace(t)
         | TypeExpr::Set(t)
-        | TypeExpr::Pool(t) => for_each_subtype(t, f),
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => for_each_subtype(t, f),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             for_each_subtype(a, f);
             for_each_subtype(b, f);

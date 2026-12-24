@@ -453,6 +453,7 @@ pub partial fn coerce_val_type(ty: KType, v: KVal) -> KVal {
             [t2, more @ ..] => KVal::Tuple(coerce_val_type(t1, a), coerce_val_type(KType::Tuple(t2, vec_to_type_list(more)), b)),
             _ => KVal::Tuple(a, b),
         },
+        (KType::MachineStates(m, _), _) => coerce_val_type(m, v),
         (KType::Tuple(t1, trest), KVal::NTuple(vs)) => KVal::NTuple(coerce_val_list(List::concat([t1], type_list_vec(trest)), vs)),
         (_, other) => other,
     }
@@ -471,8 +472,8 @@ partial fn coerce_val_list(ts: List<KType>, vs: List<KVal>) -> List<KVal> {
 // trace do not.
 pub fn name_instance(t: KType, v: KVal) -> KVal {
     let (m, args) = match t {
-        KType::Named(n) => (n, []),
-        KType::Generic(n, ts) => (n, type_list_vec(ts)),
+        KType::Named(n) | KType::MachineStates(KType::Named(n), _) => (n, []),
+        KType::Generic(n, ts) | KType::MachineStates(KType::Generic(n, ts), _) => (n, type_list_vec(ts)),
         _ => ("", []),
     };
     match v {
@@ -530,6 +531,7 @@ pub partial fn mangle_type(t: KType) -> Str {
         },
         KType::Generic(x, ts) => mangle_applied(mangle_name(x), type_list_vec(ts)),
         KType::Tuple(t1, ts) => mangle_applied("Tuple", List::concat([t1], type_list_vec(ts))),
+        KType::MachineStates(m, _) => mangle_type(m),
         _ => "Any",
     }
 }

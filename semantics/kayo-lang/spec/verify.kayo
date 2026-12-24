@@ -689,8 +689,8 @@ pub fn verify_env(items: List<KTopItem>) -> VerifyEnv {
 // The declaration that `t` applies, and its arguments.
 pub fn ty_head(t: KType) -> (Str, List<KType>) {
     match t {
-        KType::Named(n) => (n, []),
-        KType::Generic(n, ts) => (n, type_list_vec(ts)),
+        KType::Named(n) | KType::MachineStates(KType::Named(n), _) => (n, []),
+        KType::Generic(n, ts) | KType::MachineStates(KType::Generic(n, ts), _) => (n, type_list_vec(ts)),
         _ => ("", []),
     }
 }

@@ -398,7 +398,8 @@ impl<'i> Site<'i> {
             | TypeExpr::List(x)
             | TypeExpr::Set(x)
             | TypeExpr::Pool(x)
-            | TypeExpr::Trace(x) => self.ty(x, false),
+            | TypeExpr::Trace(x)
+            | TypeExpr::MachineStates(x, _) => self.ty(x, false),
             TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
                 self.ty(a, false);
                 self.ty(b, false);

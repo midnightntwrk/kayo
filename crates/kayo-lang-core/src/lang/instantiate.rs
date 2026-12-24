@@ -272,6 +272,7 @@ fn escape(name: &str) -> String {
 fn mangle_ty(t: &TypeExpr, out: &mut String) {
     match t {
         TypeExpr::ConstNat(e) => mangle_nat(e, out),
+        TypeExpr::MachineStates(m, _) => mangle_ty(m, out),
         TypeExpr::Named(n, args) => {
             let head = escape(n);
             if args.is_empty() {
@@ -475,7 +476,8 @@ pub(super) fn is_closed(t: &TypeExpr, params: &[String]) -> bool {
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => is_closed(x, params),
+        | TypeExpr::Trace(x)
+        | TypeExpr::MachineStates(x, _) => is_closed(x, params),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             is_closed(a, params) && is_closed(b, params)
         }
@@ -504,7 +506,8 @@ pub(super) fn visit_types(t: &TypeExpr, f: &mut dyn FnMut(&TypeExpr)) {
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => visit_types(x, f),
+        | TypeExpr::Trace(x)
+        | TypeExpr::MachineStates(x, _) => visit_types(x, f),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             visit_types(a, f);
             visit_types(b, f);
@@ -609,7 +612,8 @@ impl Subst {
             | TypeExpr::List(x)
             | TypeExpr::Set(x)
             | TypeExpr::Pool(x)
-            | TypeExpr::Trace(x) => self.ty_or(x, filler),
+            | TypeExpr::Trace(x)
+            | TypeExpr::MachineStates(x, _) => self.ty_or(x, filler),
             TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
                 self.ty_or(a, filler);
                 self.ty_or(b, filler);
@@ -684,6 +688,7 @@ fn core_ty(t: &TypeExpr, data: &CoreProgramData) -> CoreTy {
             other => core_ty(other, data),
         },
         TypeExpr::ConstNat(e) => CoreTy::Nat(e.clone()),
+        TypeExpr::MachineStates(m, _) => core_ty(m, data),
         TypeExpr::Named(n, args) => {
             let instance = InstantiationSpec::machine(n.clone(), args.clone());
             let args = args.iter().map(|a| core_ty(a, data)).collect();
@@ -934,7 +939,10 @@ fn edit_values(t: &mut TypeExpr, f: &dyn Fn(&str, &[TypeExpr]) -> Option<TypeExp
                 }
             }
         }
-        TypeExpr::Option(x) | TypeExpr::List(x) | TypeExpr::Set(x) => edit_values(x, f),
+        TypeExpr::Option(x)
+        | TypeExpr::List(x)
+        | TypeExpr::Set(x)
+        | TypeExpr::MachineStates(x, _) => edit_values(x, f),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             edit_values(a, f);
             edit_values(b, f);
@@ -2158,7 +2166,8 @@ fn redirect(
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => redirect(x, params, names, queue),
+        | TypeExpr::Trace(x)
+        | TypeExpr::MachineStates(x, _) => redirect(x, params, names, queue),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             redirect(a, params, names, queue);
             redirect(b, params, names, queue);
@@ -2982,7 +2991,8 @@ fn replace_params_with_unit(t: &mut TypeExpr, params: &[String]) {
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => replace_params_with_unit(x, params),
+        | TypeExpr::Trace(x)
+        | TypeExpr::MachineStates(x, _) => replace_params_with_unit(x, params),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             replace_params_with_unit(a, params);
             replace_params_with_unit(b, params);
@@ -3003,7 +3013,8 @@ fn erase_type(t: &mut TypeExpr, kept: &Kept) {
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => erase_type(x, kept),
+        | TypeExpr::Trace(x)
+        | TypeExpr::MachineStates(x, _) => erase_type(x, kept),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             erase_type(a, kept);
             erase_type(b, kept);

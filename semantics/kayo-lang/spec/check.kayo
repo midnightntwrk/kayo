@@ -377,6 +377,7 @@ partial fn type_resource_kind_inner(ty: KType, env: CheckEnv, seen: Set<Str>) ->
         KType::Generic("Trace", _) => "copy",
         KType::Generic(n, args) => combine_resource_kind(type_resource_kind_inner(KType::Named(n), env, seen), types_resource_kind(type_list_vec(args), env, seen)),
         KType::Tuple(a, rest) => types_resource_kind(List::concat([a], type_list_vec(rest)), env, seen),
+        KType::MachineStates(m, _) => type_resource_kind_inner(m, env, seen),
         _ => "copy",
     }
 }
@@ -1546,6 +1547,7 @@ pub partial fn substitute_type(t: KType, subst: Map<Str, KType>) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(substitute_type(a, subst), inferred_types(substitute_types(ts, subst))),
         KType::MachineStep(inner) => KType::MachineStep(substitute_type(inner, subst)),
         KType::MachineTapes(inner) => KType::MachineTapes(substitute_type(inner, subst)),
+        KType::MachineStates(inner, ss) => KType::MachineStates(substitute_type(inner, subst), ss),
         KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => {
             let value = v2_subst(v2_normal_type(t), subst);
             match v2_nat_form(value) {
@@ -1944,6 +1946,7 @@ partial fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
                     }
                 },
                 KType::Tuple(a, args) => visible_types(List::concat([a], type_list_vec(args)), env),
+                KType::MachineStates(m, _) => visible_types([m], env),
                 KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => Result::Err("type-mismatch"),
                 _ => Result::Ok(()),
             })?;
@@ -2067,6 +2070,7 @@ partial fn without_generic_traces(t: KType) -> KType {
         KType::Generic("#state", KTypeList::Single(m)) => m,
         KType::Generic(n, ts) => KType::Generic(n, inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x)))),
         KType::Tuple(a, ts) => KType::Tuple(without_generic_traces(a), inferred_types(List::map(type_list_vec(ts), |x| without_generic_traces(x)))),
+        KType::MachineStates(m, ss) => KType::MachineStates(without_generic_traces(m), ss),
         _ => t,
     }
 }
@@ -2090,7 +2094,7 @@ partial fn conflicting_type(t: KType) -> Bool {
         KType::Conflict => true,
         KType::Tuple(head, ts) => List::fold(type_list_vec(ts), conflicting_type(head), |bad, x| bad || conflicting_type(x)),
         KType::Generic(_, ts) => List::fold(type_list_vec(ts), false, |bad, x| bad || conflicting_type(x)),
-        KType::MachineStep(inner) | KType::MachineTapes(inner) => conflicting_type(inner),
+        KType::MachineStep(inner) | KType::MachineTapes(inner) | KType::MachineStates(inner, _) => conflicting_type(inner),
         _ => false,
     }
 }
@@ -2272,6 +2276,7 @@ partial fn replace_any_with_conflict(t: KType) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(replace_any_with_conflict(a), inferred_types(List::map(type_list_vec(ts), |x| replace_any_with_conflict(x)))),
         KType::MachineStep(inner) => KType::MachineStep(replace_any_with_conflict(inner)),
         KType::MachineTapes(inner) => KType::MachineTapes(replace_any_with_conflict(inner)),
+        KType::MachineStates(inner, ss) => KType::MachineStates(replace_any_with_conflict(inner), ss),
         _ => t,
     }
 }
@@ -2623,7 +2628,7 @@ fn method_params(name: Str, method: Str, env: CheckEnv) -> Option<(Bool, List<KT
 // The name that the machine type `m` applies, or an empty name.
 fn machine_name(m: KType) -> Str {
     match m {
-        KType::Named(n) | KType::Generic(n, _) => n,
+        KType::Named(n) | KType::Generic(n, _) | KType::MachineStates(KType::Named(n) | KType::Generic(n, _), _) => n,
         _ => "",
     }
 }
@@ -3585,6 +3590,7 @@ pub partial fn merge_components(a: KType, b: KType) -> KType {
     match open_first(a, b) {
         (KType::Conflict, _) | (_, KType::Conflict) => KType::Conflict,
         (KType::Any, t) | (t, KType::Any) => t,
+        (KType::MachineStates(m, _), t) | (t, KType::MachineStates(m, _)) => merge_components(m, t),
         (KType::Named(x), KType::Named(y)) => if x == y || open_name(y) && (!open_name(x) || outer_name(x, y)) {
             a
         } else if open_name(x) {
@@ -3746,6 +3752,8 @@ partial fn unify_type(formal: KType, actual: KType, inferred: Map<Str, KType>, b
         } else {
             inferred
         },
+        (KType::MachineStates(m, _), t) => unify_type(m, t, inferred, bounds),
+        (t, KType::MachineStates(m, _)) => unify_type(t, m, inferred, bounds),
         (KType::Tuple(a, xs), KType::Tuple(b, ys)) => unify_types(type_list_vec(xs), type_list_vec(ys), unify_type(a, b, inferred, bounds), bounds),
         (KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _), _) => unify_nat(formal, actual, inferred, bounds),
         _ => inferred,
@@ -3804,6 +3812,7 @@ partial fn nat_equations(formals: List<KType>, actuals: List<KType>) -> List<(KT
                     _ => [],
                 }),
                 KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => [(formal, actual)],
+                KType::MachineStates(m, _) => nat_equations([m], [actual]),
                 _ => [],
             };
             List::concat(here, nat_equations(more, rest))
@@ -3936,6 +3945,7 @@ partial fn check_types_least(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str
         match t {
             KType::Generic(n, args) => check_params_least(Map::get_or(env.generics, n, []), type_list_vec(args), env),
             KType::Tuple(a, rest) => check_types_least(List::push(type_list_vec(rest), a), env),
+            KType::MachineStates(m, _) => check_types_least([m], env),
             _ => Result::Ok(()),
         }
     })
@@ -5736,6 +5746,7 @@ partial fn tape_sub_shape(ty: KType, env: CheckEnv) -> SubValShape {
             _ => SubValShape::Plain,
         },
         KType::Generic(n, _) => machine_sub_shape(n, env),
+        KType::MachineStates(m, _) => tape_sub_shape(m, env),
         KType::Tuple(first, rest) => {
             let shs = List::map(List::concat([first], type_list_vec(rest)), |t| tape_sub_shape(t, env));
             if List::fold(shs, false, |tracked, sh| tracked || sh != SubValShape::Plain) {
@@ -6492,6 +6503,7 @@ partial fn holds_submachine(t: KType, env: CheckEnv) -> Bool {
         KType::Named(n) => Map::contains(env.machines, n),
         KType::Generic(_, ts) => List::fold(type_list_vec(ts), false, |held, x| held || holds_submachine(x, env)),
         KType::Tuple(a, ts) => List::fold(type_list_vec(ts), holds_submachine(a, env), |held, x| held || holds_submachine(x, env)),
+        KType::MachineStates(m, _) => holds_submachine(m, env),
         _ => false,
     }
 }
@@ -7736,6 +7748,7 @@ partial fn v2_requal_type(t: KType, ren: Map<Str, Str>) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(v2_requal_type(a, ren), v2_requal_types(ts, ren)),
         KType::MachineStep(a) => KType::MachineStep(v2_requal_type(a, ren)),
         KType::MachineTapes(a) => KType::MachineTapes(v2_requal_type(a, ren)),
+        KType::MachineStates(a, ss) => KType::MachineStates(v2_requal_type(a, ren), ss),
         _ => v2_normal_type(t),
     }
 }
@@ -8108,7 +8121,7 @@ partial fn v2_type_names(t: KType, acc: Set<Str>) -> Set<Str> {
         KType::Named(n) => Set::insert(acc, n),
         KType::Generic(n, ts) => List::fold(type_list_vec(ts), Set::insert(acc, n), |s, x| v2_type_names(x, s)),
         KType::Tuple(a, ts) => List::fold(type_list_vec(ts), v2_type_names(a, acc), |s, x| v2_type_names(x, s)),
-        KType::MachineStep(a) | KType::MachineTapes(a) => v2_type_names(a, acc),
+        KType::MachineStep(a) | KType::MachineTapes(a) | KType::MachineStates(a, _) => v2_type_names(a, acc),
         KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => v2_type_names(b, v2_type_names(a, acc)),
         _ => acc,
     }
@@ -8582,6 +8595,7 @@ partial fn v2_subst(t: KType, m: Map<Str, KType>) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(v2_subst(a, m), v2_subst_list(ts, m)),
         KType::MachineStep(a) => KType::MachineStep(v2_subst(a, m)),
         KType::MachineTapes(a) => KType::MachineTapes(v2_subst(a, m)),
+        KType::MachineStates(a, ss) => KType::MachineStates(v2_subst(a, m), ss),
         KType::NatAdd(a, b) => KType::NatAdd(v2_subst(a, m), v2_subst(b, m)),
         KType::NatSub(a, b) => KType::NatSub(v2_subst(a, m), v2_subst(b, m)),
         KType::NatMul(a, b) => KType::NatMul(v2_subst(a, m), v2_subst(b, m)),
@@ -9076,6 +9090,7 @@ partial fn v2_type_apps(t: KType, acc: List<(Str, List<KType>)>) -> List<(Str, L
         KType::Named(n) => List::push(acc, (n, [])),
         KType::Generic(n, ts) => List::fold(type_list_vec(ts), List::push(acc, (n, type_list_vec(ts))), |s, x| v2_type_apps(x, s)),
         KType::Tuple(a, ts) => List::fold(type_list_vec(ts), v2_type_apps(a, acc), |s, x| v2_type_apps(x, s)),
+        KType::MachineStates(m, _) => v2_type_apps(m, acc),
         _ => acc,
     }
 }
@@ -9387,6 +9402,7 @@ partial fn v2_check_written_nats(ts: List<KType>, bounds: Map<Str, Int>) -> Resu
         match t {
             KType::Generic(_, args) => v2_check_written_nats(type_list_vec(args), bounds),
             KType::Tuple(a, rest) => v2_check_written_nats(List::push(type_list_vec(rest), a), bounds),
+            KType::MachineStates(m, _) => v2_check_written_nats([m], bounds),
             KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => if v2_nat_in_range(t, 0, bounds) {
                 Result::Ok(())
             } else {
@@ -9404,6 +9420,7 @@ partial fn v2_check_nats(ts: List<KType>) -> Result<Unit, Str> {
         match t {
             KType::Generic(_, args) => v2_check_nats(type_list_vec(args)),
             KType::Tuple(a, rest) => v2_check_nats(List::push(type_list_vec(rest), a)),
+            KType::MachineStates(m, _) => v2_check_nats([m]),
             _ => match v2_nat_value(t) {
                 Option::Some(n) => if n < 0 || n > 9223372036854775807 {
                     Result::Err("const-nat-out-of-range")
@@ -9421,6 +9438,7 @@ partial fn v2_normal_type(t: KType) -> KType {
     match t {
         KType::Generic(n, args) => KType::Generic(n, v2_normal_types(args)),
         KType::Tuple(a, rest) => KType::Tuple(v2_normal_type(a), v2_normal_types(rest)),
+        KType::MachineStates(m, ss) => KType::MachineStates(v2_normal_type(m), ss),
         KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => match v2_nat_form(t) {
             Option::Some(form) => v2_nat_type(form),
             Option::None => t,
@@ -9619,19 +9637,25 @@ struct NamedConst {
     foreign: Bool,
 }
 
-// What the names in the types of one module denote. A generic parameter in scope hides its entry of `consts`.
+// What the names in the types of one module denote. A generic parameter in scope hides its entries of `consts`
+// and `machine_states`.
 // `private_ref` is the refusal of a private `const` where an importer can read the type, and `leaky` holds
 // the `tapes` groups whose types name a private `const`.
 struct NatScope {
     consts: Map<Str, NamedConst>,
     types: Map<Str, List<KGenericParam>>,
+    machine_states: Map<Str, List<Str>>,
     fns: Map<Str, List<KGenericParam>>,
     private_ref: Option<Str>,
     leaky: Set<Str>,
 }
 
 fn hide_consts(cs: NatScope, names: List<Str>) -> NatScope {
-    new NatScope { ..cs, consts: List::fold(names, cs.consts, |acc, n| Map::remove(acc, n)) }
+    new NatScope {
+        ..cs,
+        consts: List::fold(names, cs.consts, |acc, n| Map::remove(acc, n)),
+        machine_states: List::fold(names, cs.machine_states, |acc, n| Map::remove(acc, n)),
+    }
 }
 
 fn shown_as(cs: NatScope, private_ref: Option<Str>) -> NatScope {
@@ -9703,12 +9727,41 @@ partial fn resolve_nat(t: KType, cs: NatScope) -> Result<KType, Str> {
     }
 }
 
+// The machine type `m` restricted to the states `ss`, as `m` itself: no later check tracks the states of a
+// written type.
+partial fn resolve_state_set(m: KType, ss: List<Str>, cs: NatScope) -> Result<KType, Str> {
+    let n = machine_name(m);
+    match Map::get(cs.machine_states, n) {
+        Option::Some(declared) => if List::fold(ss, true, |known, s| known && list_contains_str(declared, s)) {
+            resolve_type(m, cs)
+        } else {
+            Result::Err("unknown-machine-state")
+        },
+        Option::None => if m == KType::Named(n) && list_contains_str(["Option", "Result", "List", "Trace", "Map", "Set", "Pool"], n) {
+            Result::Err("parse-error")
+        } else {
+            Result::Err("type-mismatch")
+        },
+    }
+}
+
+// `t` as an `abi` reference or a refinement subject, neither of which has a state set.
+partial fn resolve_head(t: KType, cs: NatScope) -> Result<KType, Str> {
+    match t {
+        KType::MachineStates(_, _) => Result::Ok(t),
+        _ => resolve_type(t, cs),
+    }
+}
+
 partial fn resolve_type(t: KType, cs: NatScope) -> Result<KType, Str> {
     match t {
+        KType::Generic("Pool", KTypeList::Single(KType::MachineStates(_, _))) => Result::Err("unknown-pool-machine"),
+        KType::Generic("Trace", KTypeList::Single(KType::MachineStates(_, _))) => Result::Err("type-mismatch"),
         KType::Generic(n, ts) => Result::Ok(KType::Generic(n, resolve_type_args(ts, Map::get_or(cs.types, n, []), cs)?)),
         KType::Tuple(a, ts) => Result::Ok(KType::Tuple(resolve_type(a, cs)?, resolve_type_args(ts, [], cs)?)),
         KType::MachineStep(a) => Result::Ok(KType::MachineStep(resolve_type(a, cs)?)),
         KType::MachineTapes(a) => Result::Ok(KType::MachineTapes(resolve_type(a, cs)?)),
+        KType::MachineStates(m, ss) => resolve_state_set(m, id_list_vec(ss), cs),
         KType::NatLit(_) | KType::NatAdd(_, _) | KType::NatSub(_, _) | KType::NatMul(_, _) => resolve_nat(t, cs),
         _ => Result::Ok(t),
     }
@@ -9830,8 +9883,8 @@ partial fn resolve_param_list(ps: KGenericParamList, cs: NatScope) -> Result<KGe
 
 partial fn resolve_bound(p: KGenericParam, cs: NatScope) -> Result<KGenericParam, Str> {
     match p {
-        KGenericParam::Bound(n, b) => Result::Ok(KGenericParam::Bound(n, resolve_type(b, cs)?)),
-        KGenericParam::RefBound(n, i, s) => Result::Ok(KGenericParam::RefBound(n, resolve_type(i, cs)?, resolve_type(s, cs)?)),
+        KGenericParam::Bound(n, b) => Result::Ok(KGenericParam::Bound(n, resolve_head(b, cs)?)),
+        KGenericParam::RefBound(n, i, s) => Result::Ok(KGenericParam::RefBound(n, resolve_head(i, cs)?, resolve_head(s, cs)?)),
         KGenericParam::Type(_) | KGenericParam::ConstNat(_) | KGenericParam::ConstNatGe(_, _) => Result::Ok(p),
     }
 }
@@ -9878,8 +9931,8 @@ partial fn resolve_item_types(it: KTopItem, cs: NatScope) -> Result<KTopItem, St
         KTopItem::Machine(KMachineDecl::Typed(a, n, sig, h, e, mitems)) => {
             let sig2 = match sig {
                 KMachineSig::Generic(ps) => KMachineSig::Generic(resolve_param_list(ps, cs)?),
-                KMachineSig::GenericAbi(ps, t) => KMachineSig::GenericAbi(resolve_param_list(ps, cs)?, resolve_type(t, cs)?),
-                KMachineSig::Abi(t) => KMachineSig::Abi(resolve_type(t, cs)?),
+                KMachineSig::GenericAbi(ps, t) => KMachineSig::GenericAbi(resolve_param_list(ps, cs)?, resolve_head(t, cs)?),
+                KMachineSig::Abi(t) => KMachineSig::Abi(resolve_head(t, cs)?),
             };
             Result::Ok(KTopItem::Machine(KMachineDecl::Typed(a, n, sig2, h, e, resolve_machine_types(mitems, cs)?)))
         },
@@ -9899,7 +9952,7 @@ partial fn resolve_item_types(it: KTopItem, cs: NatScope) -> Result<KTopItem, St
             KAbiItem::RuleSig(r, ps, rt) => KAbiItem::RuleSig(r, resolve_params(ps, cs)?, resolve_opt_type(rt, cs)?),
             KAbiItem::Law(_) => ai,
         })))?)),
-        KTopItem::Refinement(n, g, imp, spec, fs, us) => Result::Ok(KTopItem::Refinement(n, resolve_header(g, cs)?, resolve_type(imp, cs)?, resolve_type(spec, cs)?, fs, us)),
+        KTopItem::Refinement(n, g, imp, spec, fs, us) => Result::Ok(KTopItem::Refinement(n, resolve_header(g, cs)?, resolve_head(imp, cs)?, resolve_head(spec, cs)?, fs, us)),
         KTopItem::Relation(a, n, ps) => Result::Ok(KTopItem::Relation(a, n, resolve_params(ps, cs)?)),
         KTopItem::Import(_, _) | KTopItem::ImportPkg(_, _, _) | KTopItem::UseLawGroup(_, _) | KTopItem::Law(_) | KTopItem::LawGroup(_, _, _) => Result::Ok(it),
     }
@@ -10071,9 +10124,23 @@ partial fn linear_consts(mods: List<(Str, List<KTopItem>)>) -> Result<Map<Str, I
     }))
 }
 
+fn declared_states(md: KMachineDecl) -> List<Str> {
+    List::fold(v2_machine_parts(md).1, [], |acc, mi| match mi {
+        KMachineItem::States(vs) => List::map(vs, |v| variant_name(v)),
+        _ => acc,
+    })
+}
+
 fn declared_generics(items: List<KTopItem>, cs: NatScope) -> NatScope {
     List::fold(items, cs, |acc, it| match (it, v2_inst_node(it), top_item_name(it)) {
-        (_, Option::Some((n, _)), _) => new NatScope { ..acc, types: Map::insert(acc.types, n, top_item_generics(it)) },
+        (_, Option::Some((n, _)), _) => new NatScope {
+            ..acc,
+            types: Map::insert(acc.types, n, top_item_generics(it)),
+            machine_states: match it {
+                KTopItem::Machine(md) => Map::insert(acc.machine_states, n, declared_states(md)),
+                _ => Map::remove(acc.machine_states, n),
+            },
+        },
         (KTopItem::Fn(_), _, Option::Some(n)) => new NatScope { ..acc, fns: Map::insert(acc.fns, n, top_item_generics(it)) },
         _ => acc,
     })
@@ -10103,7 +10170,7 @@ fn nat_scope(name: Str, pub_items: List<KTopItem>, mods: List<(Str, List<KTopIte
         Option::Some(n) => Map::insert(acc, n, new NamedConst { value: Map::get(values, e.1), private: list_contains_str(private, n), foreign: false }),
         Option::None => acc,
     });
-    let others = List::fold(mods, new NatScope { consts: consts, types: Map::empty(), fns: Map::empty(), private_ref: Option::None, leaky: Set::empty() }, |acc, m| declared_generics(m.1, acc));
+    let others = List::fold(mods, new NatScope { consts: consts, types: Map::empty(), machine_states: Map::empty(), fns: Map::empty(), private_ref: Option::None, leaky: Set::empty() }, |acc, m| declared_generics(m.1, acc));
     declared_generics(own, declared_generics(v2_imported(own, mods), others))
 }
 
@@ -11066,6 +11133,7 @@ fn check_in_scope(prog: KProgram, initial: CheckEnv) -> Result<KChecked, Str> {
 partial fn type_holds(t: KType, pred: Str) -> Bool {
     match t {
         KType::Tuple(a, ts) => List::fold(type_list_vec(ts), type_holds(a, pred), |found, x| found || type_holds(x, pred)),
+        KType::MachineStates(m, _) => type_holds(m, pred),
         KType::Generic(_, ts) => List::fold(type_list_vec(ts), false, |found, x| found || type_holds(x, pred)),
         KType::LiteralRange(_, _) => pred == "literal",
         _ => pred == "width" && (fixed_integer(t) || t == KType::F32),
@@ -11169,7 +11237,7 @@ fn type_children(t: KType) -> List<KType> {
     match t {
         KType::Generic(_, ts) => type_list_vec(ts),
         KType::Tuple(a, ts) => [a] ++ type_list_vec(ts),
-        KType::MachineStep(a) | KType::MachineTapes(a) => [a],
+        KType::MachineStep(a) | KType::MachineTapes(a) | KType::MachineStates(a, _) => [a],
         KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => [a, b],
         _ => [],
     }
@@ -11206,6 +11274,7 @@ partial fn open_type(t: KType, name: Str) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(open_type(a, name ++ ".t"), inferred_types(open_types(type_list_vec(ts), name, 0))),
         KType::MachineStep(a) => KType::MachineStep(open_type(a, name)),
         KType::MachineTapes(a) => KType::MachineTapes(open_type(a, name)),
+        KType::MachineStates(a, ss) => KType::MachineStates(open_type(a, name), ss),
         KType::NatAdd(a, b) => KType::NatAdd(open_type(a, name ++ ".l"), open_type(b, name ++ ".r")),
         KType::NatSub(a, b) => KType::NatSub(open_type(a, name ++ ".l"), open_type(b, name ++ ".r")),
         KType::NatMul(a, b) => KType::NatMul(open_type(a, name ++ ".l"), open_type(b, name ++ ".r")),
@@ -11232,6 +11301,7 @@ partial fn closed_type(t: KType, level: Str) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(closed_type(a, level), inferred_types(List::map(type_list_vec(ts), |x| closed_type(x, level)))),
         KType::MachineStep(a) => KType::MachineStep(closed_type(a, level)),
         KType::MachineTapes(a) => KType::MachineTapes(closed_type(a, level)),
+        KType::MachineStates(a, ss) => KType::MachineStates(closed_type(a, level), ss),
         KType::NatAdd(a, b) => KType::NatAdd(closed_type(a, level), closed_type(b, level)),
         KType::NatSub(a, b) => KType::NatSub(closed_type(a, level), closed_type(b, level)),
         KType::NatMul(a, b) => KType::NatMul(closed_type(a, level), closed_type(b, level)),
@@ -11420,6 +11490,8 @@ partial fn equate(a: KType, b: KType, solved: Map<Str, KType>, least: Bool) -> M
         },
         (KType::Tuple(x, xs), KType::Tuple(y, ys)) => equate_all([x] ++ type_list_vec(xs), [y] ++ type_list_vec(ys), solved, least),
         (KType::MachineStep(x), KType::MachineStep(y)) | (KType::MachineTapes(x), KType::MachineTapes(y)) => equate(x, y, solved, least),
+        (KType::MachineStates(m, _), t) => equate(m, t, solved, least),
+        (t, KType::MachineStates(m, _)) => equate(t, m, solved, least),
         (KType::Named(x), t) | (t, KType::Named(x)) => if open_name(x) {
             solve_name(x, t, solved, least)
         } else {

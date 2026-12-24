@@ -848,7 +848,8 @@ impl<'a> Lowerer<'a> {
             | TypeExpr::Map(..)
             | TypeExpr::Set(_)
             | TypeExpr::Pool(_)
-            | TypeExpr::ConstNat(_) => false,
+            | TypeExpr::ConstNat(_)
+            | TypeExpr::MachineStates(..) => false,
         }
     }
 

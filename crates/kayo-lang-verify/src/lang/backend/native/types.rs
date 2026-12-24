@@ -508,7 +508,8 @@ fn ty_references_named(ty: &TypeExpr, target: &str) -> bool {
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => ty_references_named(t, target),
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => ty_references_named(t, target),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
             ty_references_named(a, target) || ty_references_named(b, target)
         }
@@ -564,6 +565,7 @@ pub fn rust_type(ty: &TypeExpr) -> String {
                 format!("{n}<{}>", mapped.join(", "))
             }
         }
+        TypeExpr::MachineStates(m, _) => rust_type(m),
         // Rust const-generic argument: literals and lone parameters are bare, compound linear
         // forms use a braced const expression.
         TypeExpr::ConstNat(expr) => match expr.is_lit() {

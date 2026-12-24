@@ -22,9 +22,11 @@ pub fn type_linearity(ty: &TypeExpr, struct_lin: &BTreeMap<String, Linearity>) -
                 max_linearity(acc, type_linearity(a, struct_lin))
             })
         }
-        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Pool(t) => {
-            type_linearity(t, struct_lin)
-        }
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => type_linearity(t, struct_lin),
         TypeExpr::Map(a, b) | TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
             max_linearity(type_linearity(a, struct_lin), type_linearity(b, struct_lin))
         }
@@ -225,9 +227,11 @@ fn refuse_resource_pool(
             }
             refuse_resource_pool(member, struct_lin, span)
         }
-        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Trace(t) => {
-            refuse_resource_pool(t, struct_lin, span)
-        }
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Trace(t)
+        | TypeExpr::MachineStates(t, _) => refuse_resource_pool(t, struct_lin, span),
         TypeExpr::Map(a, b) | TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
             refuse_resource_pool(a, struct_lin, span)?;
             refuse_resource_pool(b, struct_lin, span)
@@ -1970,6 +1974,8 @@ fn match_type_params(
     subst: &mut BTreeMap<String, TypeExpr>,
 ) {
     match (pattern, actual) {
+        (TypeExpr::MachineStates(p, _), a) => match_type_params(p, a, type_params, subst),
+        (p, TypeExpr::MachineStates(a, _)) => match_type_params(p, a, type_params, subst),
         (TypeExpr::Named(name, args), act)
             if args.is_empty() && type_params.iter().any(|tp| tp == name) =>
         {

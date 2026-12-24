@@ -610,8 +610,8 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         code: "unknown-machine-state",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,
-        summary: "A rule or transition references a state not declared in the machine's `states { ... }` block",
-        explanation: "Every source and target state name in a rule must match a state declared in the machine's `states` block.",
+        summary: "A rule, transition, or state-set type references a state not declared in the machine's `states { ... }` block",
+        explanation: "Every source and target state name in a rule, and every state in a type such as `Conn::Open` or `Conn::{Open, Closed}`, must match a state declared in the machine's `states` block.",
         how_to_fix: "Add the missing state to `states { ... }` or fix the state name spelling.",
     },
     DiagnosticDoc {

@@ -1803,7 +1803,8 @@ fn mentions_type_param(ty: &TypeExpr, params: &[String]) -> bool {
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => mentions_type_param(t, params),
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => mentions_type_param(t, params),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             mentions_type_param(a, params) || mentions_type_param(b, params)
         }

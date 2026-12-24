@@ -843,3 +843,58 @@ fn trailing_comma_in_generic_params_and_turbofish_formats_inline() {
     assert_eq!(crate::lang::fmt::format_source(&messy).expect("formats"), src);
     assert_eq!(crate::lang::fmt::format_source(src).expect("reformats"), src);
 }
+
+#[test]
+fn machine_state_types_parse_and_format_canonically() {
+    let states = |base: TypeExpr, names: &[&str]| {
+        TypeExpr::MachineStates(Box::new(base), names.iter().map(|&n| n.to_owned()).collect())
+    };
+    let conn = || TypeExpr::Named("Conn".to_owned(), Vec::new());
+    let fifo = || {
+        TypeExpr::Named(
+            "Fifo".to_owned(),
+            vec![TypeExpr::ConstNat(ConstNatExpr::lit(4).expect("in range"))],
+        )
+    };
+    for (messy, canonical, ty) in [
+        ("Conn :: Open", "Conn::Open", states(conn(), &["Open"])),
+        ("Conn::{ A,B }", "Conn::{A, B}", states(conn(), &["A", "B"])),
+        (
+            "Conn::{B,A,}",
+            "Conn::{\n    B,\n    A,\n}",
+            states(conn(), &["A", "B"]),
+        ),
+        ("Fifo<4> ::Ready", "Fifo<4>::Ready", states(fifo(), &["Ready"])),
+        (
+            "Fifo<4>::{Ready,Full}",
+            "Fifo<4>::{Ready, Full}",
+            states(fifo(), &["Ready", "Full"]),
+        ),
+        (
+            "Option<Conn::{A,B}>",
+            "Option<Conn::{A, B}>",
+            TypeExpr::Option(Box::new(states(conn(), &["A", "B"]))),
+        ),
+    ] {
+        let source = |ty: &str| format!("fn f(c: {ty}) -> {ty} {{\n    c\n}}\n");
+        let formatted = crate::lang::fmt::format_source(&source(messy)).expect("formats");
+        assert_eq!(formatted, source(canonical));
+        assert_eq!(
+            crate::lang::fmt::format_source(&formatted).expect("reformats"),
+            formatted
+        );
+        for src in [source(messy), formatted] {
+            let TopItem::Fn(f) = &parse(&src).items[0] else {
+                panic!("expected a fn");
+            };
+            assert_eq!((&f.params[0].ty, &f.ret_ty), (&ty, &ty), "{src}");
+        }
+    }
+    let commented = "fn f(c: Conn::{\n    A, // first\n    B,\n}) -> Int {\n    1\n}\n";
+    let once = crate::lang::fmt::format_source(commented).expect("formats");
+    assert!(once.contains("A, // first"), "{once}");
+    assert_eq!(crate::lang::fmt::format_source(&once).expect("reformats"), once);
+    for ty in ["Conn::{}", "Conn::{,}", "Conn::A::B", "U8::A", "Conn::"] {
+        assert!(parse_program(&format!("fn f(c: {ty}) -> Int {{ 1 }}")).is_err(), "{ty}");
+    }
+}

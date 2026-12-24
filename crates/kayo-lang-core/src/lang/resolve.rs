@@ -377,7 +377,8 @@ pub fn substitute(
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => return substitute(x, params, args),
+        | TypeExpr::Trace(x)
+        | TypeExpr::MachineStates(x, _) => return substitute(x, params, args),
         TypeExpr::Result(x, y) | TypeExpr::Map(x, y) | TypeExpr::Tuple(x, y, ..) => {
             let first = substitute(x, params, args);
             return first.and(substitute(y, params, args));
@@ -1412,7 +1413,10 @@ impl NameResolver<'_, '_> {
                 )?;
                 args.iter().try_for_each(|a| self.ty(a, span))
             }
-            TypeExpr::List(t) | TypeExpr::Option(t) | TypeExpr::Set(t) => self.ty(t, span),
+            TypeExpr::List(t)
+            | TypeExpr::Option(t)
+            | TypeExpr::Set(t)
+            | TypeExpr::MachineStates(t, _) => self.ty(t, span),
             TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) | TypeExpr::Map(a, b) => {
                 self.ty(a, span)?;
                 self.ty(b, span)

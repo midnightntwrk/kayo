@@ -224,6 +224,7 @@ partial fn resolve_in(t: KType, solved: Map<Str, KType>) -> KType {
         KType::Tuple(a, ts) => KType::Tuple(resolve_in(a, solved), ty_list(List::map(type_list_vec(ts), |b| resolve_in(b, solved)))),
         KType::MachineStep(m) => KType::MachineStep(resolve_in(m, solved)),
         KType::MachineTapes(m) => KType::MachineTapes(resolve_in(m, solved)),
+        KType::MachineStates(m, ss) => KType::MachineStates(resolve_in(m, solved), ss),
         KType::NatAdd(a, b) => normal_nat(KType::NatAdd(resolve_in(a, solved), resolve_in(b, solved))),
         KType::NatSub(a, b) => normal_nat(KType::NatSub(resolve_in(a, solved), resolve_in(b, solved))),
         KType::NatMul(a, b) => normal_nat(KType::NatMul(resolve_in(a, solved), resolve_in(b, solved))),
@@ -247,7 +248,7 @@ partial fn occurs(n: Str, t: KType) -> Bool {
         KType::Named(m) => m == n,
         KType::Generic(_, ts) => List::fold(type_list_vec(ts), false, |acc, a| acc || occurs(n, a)),
         KType::Tuple(a, ts) => occurs(n, a) || List::fold(type_list_vec(ts), false, |acc, b| acc || occurs(n, b)),
-        KType::MachineStep(m) | KType::MachineTapes(m) => occurs(n, m),
+        KType::MachineStep(m) | KType::MachineTapes(m) | KType::MachineStates(m, _) => occurs(n, m),
         KType::NatAdd(a, b) | KType::NatSub(a, b) | KType::NatMul(a, b) => occurs(n, a) || occurs(n, b),
         _ => false,
     }
@@ -456,6 +457,8 @@ partial fn unify_formers(a: KType, b: KType, s: Elab) -> Result<(KType, Elab), S
             let (t, s1) = unify(m, n, s)?;
             Result::Ok((KType::MachineTapes(t), s1))
         },
+        (KType::MachineStates(m, _), _) => unify(m, b, s),
+        (_, KType::MachineStates(m, _)) => unify(a, m, s),
         _ => mismatch(),
     }
 }
@@ -2273,6 +2276,7 @@ partial fn type_text(t: KType) -> Str {
         KType::Tuple(a, ts) => "(" ++ types_text([a] ++ type_list_vec(ts)) ++ ")",
         KType::MachineStep(m) => "Step<" ++ type_text(m) ++ ">",
         KType::MachineTapes(m) => "Tapes<" ++ type_text(m) ++ ">",
+        KType::MachineStates(m, _) => type_text(m),
         _ => match nat_form(t) {
             Option::Some(form) => nat_text(form),
             Option::None => "?",

@@ -11,6 +11,8 @@ mod tests;
 
 pub use crate::lang::fmt::parse_kayo_cst as parse_cst;
 
+use std::collections::BTreeSet;
+
 use crate::lang::ast::{Program, TopItem, TypeExpr, WideNat};
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::{Token, TokenKind, lex};
@@ -355,6 +357,30 @@ impl Parser {
             }
             return Ok(acc);
         }
+        let ty = self.parse_named_type()?;
+        let applied = !matches!(
+            ty,
+            TypeExpr::Unit
+                | TypeExpr::Bool
+                | TypeExpr::U8
+                | TypeExpr::U16
+                | TypeExpr::U32
+                | TypeExpr::U64
+                | TypeExpr::I64
+                | TypeExpr::U256
+                | TypeExpr::F32
+                | TypeExpr::F64
+                | TypeExpr::Int
+                | TypeExpr::Str
+                | TypeExpr::Bytes
+        );
+        if applied && self.eat(&TokenKind::ColonColon) {
+            return Ok(TypeExpr::MachineStates(Box::new(ty), self.parse_state_set()?));
+        }
+        Ok(ty)
+    }
+
+    fn parse_named_type(&mut self) -> Result<TypeExpr, LangError> {
         let (name, _) = self.expect_ident()?;
         match name.as_str() {
             "Unit" => Ok(TypeExpr::Unit),
@@ -430,6 +456,19 @@ impl Parser {
                 Ok(TypeExpr::Named(name, args))
             }
         }
+    }
+
+    /// State set of a machine type after `::`: `Open` or `{Open, Closed}`; never empty.
+    fn parse_state_set(&mut self) -> Result<BTreeSet<String>, LangError> {
+        if !self.eat(&TokenKind::LBrace) {
+            return Ok(BTreeSet::from([self.expect_ident()?.0]));
+        }
+        let mut states = BTreeSet::from([self.expect_ident()?.0]);
+        while self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::RBrace {
+            states.insert(self.expect_ident()?.0);
+        }
+        self.expect(&TokenKind::RBrace, "`}`")?;
+        Ok(states)
     }
 
     /// Optional explicit generic arguments `::<T, 3, N + 1>` (empty when absent).

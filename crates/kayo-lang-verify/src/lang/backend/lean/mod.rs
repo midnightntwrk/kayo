@@ -1471,6 +1471,7 @@ pub(super) fn lean_type_subst(ty: &TypeExpr, atoms: &NatAtoms) -> String {
             }
         }
         TypeExpr::ConstNat(expr) => lean_const_nat_subst(expr, atoms),
+        TypeExpr::MachineStates(m, _) => go(m),
     }
 }
 
@@ -1781,7 +1782,8 @@ pub(super) fn mentions_indexed_data(core: &CoreProgram, ty: &TypeExpr) -> bool {
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => go(t),
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => go(t),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => go(a) || go(b),
         _ => false,
     }

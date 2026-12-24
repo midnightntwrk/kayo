@@ -300,6 +300,10 @@ pub enum TypeExpr {
     Named(String, Vec<TypeExpr>),
     /// Type-level natural number argument (e.g. `32` in `ChipAbi<32>`, `N + 1` in `BitVec<N + 1>`).
     ConstNat(ConstNatExpr),
+    /// Machine type restricted to the named states: `Conn::Open`, `Fifo<4>::{Ready, Full}`.
+    ///
+    /// `Conn::Open` and `Conn::{Open}` are one type, and so are two spellings of one set.
+    MachineStates(Box<TypeExpr>, BTreeSet<String>),
 }
 
 /// Canonical linear Presburger expression over `const N: Nat` generic parameters.
@@ -743,6 +747,37 @@ pub(crate) fn fmt_linear(
 }
 
 impl TypeExpr {
+    /// Direct components of the type, in source order.
+    pub(crate) fn children_mut(&mut self) -> impl Iterator<Item = &mut Self> {
+        let (first, second, rest): (_, _, &mut [Self]) = match self {
+            Self::Option(a)
+            | Self::List(a)
+            | Self::Trace(a)
+            | Self::Set(a)
+            | Self::Pool(a)
+            | Self::MachineStates(a, _) => (Some(&mut **a), None, &mut []),
+            Self::Result(a, b) | Self::Map(a, b) | Self::Tuple(a, b, _) => {
+                (Some(&mut **a), Some(&mut **b), &mut [])
+            }
+            Self::Named(_, args) => (None, None, args),
+            Self::Unit
+            | Self::Bool
+            | Self::U8
+            | Self::U16
+            | Self::U32
+            | Self::U64
+            | Self::I64
+            | Self::U256
+            | Self::F32
+            | Self::F64
+            | Self::Int
+            | Self::Str
+            | Self::Bytes
+            | Self::ConstNat(_) => (None, None, &mut []),
+        };
+        first.into_iter().chain(second).chain(rest)
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn pair(left: Box<Self>, right: Box<Self>) -> Self {
@@ -3733,7 +3768,8 @@ impl<'a> DepthWalk<'a> {
             | TypeExpr::List(x)
             | TypeExpr::Trace(x)
             | TypeExpr::Set(x)
-            | TypeExpr::Pool(x) => self.ty(x, next, anchor),
+            | TypeExpr::Pool(x)
+            | TypeExpr::MachineStates(x, _) => self.ty(x, next, anchor),
             TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
                 self.ty(a, next, anchor);
                 self.ty(b, next, anchor);

@@ -1392,6 +1392,7 @@ partial fn closed_arg(t: KType, args: Map<Str, KType>) -> KType {
         KType::NatMul(a, b) => nat_result(t, closed_arg(a, args), closed_arg(b, args), "*"),
         KType::Generic(n, ts) => KType::Generic(n, closed_args(ts, args)),
         KType::Tuple(a, ts) => KType::Tuple(closed_arg(a, args), closed_args(ts, args)),
+        KType::MachineStates(m, ss) => KType::MachineStates(closed_arg(m, args), ss),
         _ => t,
     }
 }

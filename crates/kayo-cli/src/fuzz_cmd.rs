@@ -786,7 +786,7 @@ fn type_text(ty: &TypeExpr) -> Option<String> {
         }
         TypeExpr::Named(name, args) if args.is_empty() => name.clone(),
         TypeExpr::Named(name, args) => generic(name, &args.iter().collect::<Vec<_>>())?,
-        TypeExpr::ConstNat(_) => return None,
+        TypeExpr::ConstNat(_) | TypeExpr::MachineStates(..) => return None,
         TypeExpr::Unit
         | TypeExpr::Bool
         | TypeExpr::U8

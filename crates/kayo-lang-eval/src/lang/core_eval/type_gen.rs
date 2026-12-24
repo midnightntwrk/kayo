@@ -594,9 +594,13 @@ impl<'a> TypeGen<'a> {
                     Val::Map(Arc::new(xs.iter().cloned().collect()))
                 })
             }
-            (TypeExpr::Trace(_) | TypeExpr::Pool(_) | TypeExpr::ConstNat(_), Mode::Sample(_)) => {
-                vec![]
-            }
+            (
+                TypeExpr::Trace(_)
+                | TypeExpr::Pool(_)
+                | TypeExpr::ConstNat(_)
+                | TypeExpr::MachineStates(..),
+                Mode::Sample(_),
+            ) => vec![],
         };
         Some(match mode {
             Mode::Exhaustive => groups.concat(),

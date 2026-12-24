@@ -40,7 +40,8 @@ use crate::lang::resolve::{GRAMMAR_SUFFIXES, MAPPING_SUFFIXES};
 /// Version 5 adds reads of const `Nat` parameters as values, by the position of the parameter.
 /// Version 6 adds the const `Nat` value of a constant to its interface, and binds a dependency that
 /// is reached only through [`EdgeSet::IFACE`] by its interface digest instead of its closure.
-pub const CANON_CORE_VERSION: u32 = 6;
+/// Version 7 adds the machine state-set type to written types.
+pub const CANON_CORE_VERSION: u32 = 7;
 
 /// `CorePat::U256` tag, distinct from `CorePat::BigZ` (tag 3).
 const PAT_TAG_U256: u8 = 23;
@@ -1919,6 +1920,14 @@ fn encode_type_expr(sink: &mut CanonSink, ty: &TypeExpr, ty_params: &TypeParamRe
             }
         }
         TypeExpr::ConstNat(expr) => encode_const_nat_expr(sink, expr, ty_params),
+        TypeExpr::MachineStates(machine, states) => {
+            sink.write_tag(25);
+            encode_type_expr(sink, machine, ty_params);
+            sink.write_usize(states.len());
+            for state in states {
+                sink.write_str(state);
+            }
+        }
     }
 }
 
@@ -4020,7 +4029,8 @@ fn collect_type_expr_deps(ty: &TypeExpr, deps: &mut DepSink<'_>) {
         | TypeExpr::List(a)
         | TypeExpr::Trace(a)
         | TypeExpr::Set(a)
-        | TypeExpr::Pool(a) => collect_type_expr_deps(a, deps),
+        | TypeExpr::Pool(a)
+        | TypeExpr::MachineStates(a, _) => collect_type_expr_deps(a, deps),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             collect_type_expr_deps(a, deps);
             collect_type_expr_deps(b, deps);

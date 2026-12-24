@@ -12,7 +12,7 @@ use crate::lang::ast::{
     Pat, Program, QueryClause, QueryDecl, RefinementDecl, RuleDecl, StateExpr, StatePat, StructDecl,
     TestDecl, TopItem, UnOp, WhereClause,
 };
-use crate::lang::ast::{ConstNatExpr, ElseItem, GenericParam, HookBind, TapeDecl, TypeExpr, VariantKind};
+use crate::lang::ast::{ConstNatExpr, ElseItem, GenericParam, HookBind, TapeDecl, TokenGroupEntry, TypeExpr, VariantKind};
 use crate::lang::span::{LangError, Span};
 use std::collections::BTreeSet;
 
@@ -1387,7 +1387,8 @@ pub(crate) fn normalize_const_nat(ty: &mut TypeExpr, consts: &BTreeSet<String>) 
         | TypeExpr::List(x)
         | TypeExpr::Set(x)
         | TypeExpr::Pool(x)
-        | TypeExpr::Trace(x) => normalize_const_nat(x, consts),
+        | TypeExpr::Trace(x)
+        | TypeExpr::MachineStates(x, _) => normalize_const_nat(x, consts),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             normalize_const_nat(a, consts);
             normalize_const_nat(b, consts);
@@ -1467,6 +1468,172 @@ fn edit_machine_item(item: &mut MachineItem, edit: &TypeEdit<'_>) {
         }
         MachineItem::States(vs, _) => edit_variants(vs, edit),
         MachineItem::Rule(r) => edit_rule(r, &Edits::types(edit)),
+    }
+}
+
+/// Applies `edit` to every type of data written in `program`.
+///
+/// The head of an `abi` reference and of a refinement subject is not a type of data; only its
+/// arguments are.
+pub(crate) fn edit_program_types(program: &mut Program, edit: &TypeEdit<'_>) {
+    for item in &mut program.items {
+        edit_item_types(item, edit);
+    }
+    let edits = Edits::types(edit);
+    for t in &mut program.tests {
+        edit_hook_binds(&mut t.hook_binds, &edits);
+        edit_expr(&mut t.body, &edits);
+    }
+}
+
+fn edit_applied(t: &mut TypeExpr, edit: &TypeEdit<'_>) {
+    if let TypeExpr::Named(_, args) = t {
+        args.iter_mut().for_each(edit);
+    }
+}
+
+fn edit_generics(params: &mut [GenericParam], edit: &TypeEdit<'_>) {
+    for p in params {
+        match p {
+            GenericParam::Type { abi_bound, .. } => {
+                if let Some(t) = abi_bound {
+                    edit_applied(t, edit);
+                }
+            }
+            GenericParam::RefBound { impl_ty, spec_ty, .. } => {
+                edit_applied(impl_ty, edit);
+                edit_applied(spec_ty, edit);
+            }
+            GenericParam::ConstNat { .. } => {}
+        }
+    }
+}
+
+fn edit_law(l: &mut LawDecl, edit: &TypeEdit<'_>) {
+    let body = match &mut l.body {
+        LawBody::Expr(body) => body,
+        LawBody::ForallVal { params, body } => {
+            for p in params {
+                edit(&mut p.ty);
+            }
+            body
+        }
+        LawBody::Steps { explicit_type_args, body, .. }
+        | LawBody::Runs { explicit_type_args, body, .. } => {
+            explicit_type_args.iter_mut().for_each(edit);
+            body
+        }
+    };
+    edit_expr(body, &Edits::types(edit));
+}
+
+fn edit_grammar_items(items: &mut [GrammarItemDecl], edit: &TypeEdit<'_>) {
+    let edits = Edits::types(edit);
+    for item in items {
+        match item {
+            GrammarItemDecl::InlineToken(t) => t.ty.iter_mut().for_each(edit),
+            GrammarItemDecl::NonTermBlock { params, items, .. } => {
+                for p in params {
+                    edit(&mut p.ty);
+                }
+                edit_grammar_items(items, edit);
+            }
+            GrammarItemDecl::Rule { items, guard, .. } => {
+                for i in items {
+                    match i {
+                        GrammarItem::ByteRead { len_expr, .. } => {
+                            edit_exprs(len_expr.as_deref_mut(), &edits);
+                        }
+                        GrammarItem::TypedNonTerm { args, .. } => edit_exprs(args, &edits),
+                        GrammarItem::Lit(_)
+                        | GrammarItem::TokCap { .. }
+                        | GrammarItem::TokVariant { .. }
+                        | GrammarItem::NonTerm(_) => {}
+                    }
+                }
+                edit_exprs(guard.as_deref_mut(), &edits);
+            }
+            GrammarItemDecl::Precedence { .. } | GrammarItemDecl::Format { .. } => {}
+        }
+    }
+}
+
+fn edit_item_types(item: &mut TopItem, edit: &TypeEdit<'_>) {
+    let edits = Edits::types(edit);
+    match item {
+        TopItem::Import { .. } | TopItem::UseLawGroup(_) => {}
+        TopItem::Const { ty, value, .. } => {
+            edit(ty);
+            edit_expr(value, &edits);
+        }
+        TopItem::Struct(s) => {
+            edit_generics(&mut s.generic_params, edit);
+            s.fields.iter_mut().for_each(|f| edit(&mut f.ty));
+        }
+        TopItem::Enum(e) => {
+            edit_generics(&mut e.generic_params, edit);
+            edit_variants(&mut e.variants, edit);
+        }
+        TopItem::Fn(f) => {
+            edit_generics(&mut f.generic_params, edit);
+            f.params.iter_mut().for_each(|p| edit(&mut p.ty));
+            edit(&mut f.ret_ty);
+            edit_exprs(
+                f.requires.iter_mut().chain(&mut f.decreases).chain([&mut f.body]),
+                &edits,
+            );
+        }
+        TopItem::TapesGroup { decls, .. } => {
+            for d in decls {
+                if let TapeDecl::Field { ty, .. } = d {
+                    edit(ty);
+                }
+            }
+        }
+        TopItem::TokensGroup { entries, .. } => {
+            for e in entries {
+                if let TokenGroupEntry::Token(t) = e {
+                    t.ty.iter_mut().for_each(edit);
+                }
+            }
+        }
+        TopItem::Effect(h) | TopItem::Abi(h) => {
+            edit_generics(&mut h.generic_params, edit);
+            for f in &mut h.fns {
+                f.params.iter_mut().for_each(|p| edit(&mut p.ty));
+                edit(&mut f.ret_ty);
+            }
+            for r in &mut h.rules {
+                r.params.iter_mut().for_each(|p| edit(&mut p.ty));
+                r.ret_ty.iter_mut().for_each(edit);
+            }
+            h.laws.iter_mut().for_each(|l| edit_law(l, edit));
+        }
+        TopItem::Law(l) => edit_law(l, edit),
+        TopItem::LawGroup(g) => g.laws.iter_mut().for_each(|l| edit_law(l, edit)),
+        TopItem::Relation(r) => r.params.iter_mut().for_each(|p| edit(&mut p.ty)),
+        TopItem::Refinement(r) => {
+            edit_generics(&mut r.generic_params, edit);
+            edit_applied(&mut r.impl_ty, edit);
+            edit_applied(&mut r.spec_ty, edit);
+            edit_exprs(&mut r.map_expr, &edits);
+        }
+        TopItem::Mapping(m) => {
+            edit(&mut m.src_ty);
+            edit(&mut m.dst_ty);
+        }
+        TopItem::Grammar(g) => edit_grammar_items(&mut g.items, edit),
+        TopItem::Machine(m) => {
+            edit_generics(&mut m.generic_params, edit);
+            m.abi.iter_mut().for_each(|t| edit_applied(t, edit));
+            m.emits.iter_mut().for_each(edit);
+            m.items.iter_mut().for_each(|i| edit_machine_item(i, edit));
+        }
+        TopItem::Query(q) => {
+            q.params.iter_mut().for_each(|p| edit(&mut p.ty));
+            edit(&mut q.ret_ty);
+            edit_expr(&mut q.body, &edits);
+        }
     }
 }
 

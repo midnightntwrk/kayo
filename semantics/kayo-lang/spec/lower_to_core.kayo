@@ -310,6 +310,7 @@ partial fn sig_ty(t: KType, nats: Map<Str, Int>) -> CoreTy {
                 }
             },
             KType::Tuple(first, rest) => pair_ty(List::map([first] ++ type_list_vec(rest), |x| sig_ty(x, nats))),
+            KType::MachineStates(m, _) => sig_ty(m, nats),
             _ => CoreTy::Atom("Unknown"),
         },
     }
@@ -344,6 +345,7 @@ partial fn expr_ty(t: Option<KType>, ctx: LowerCtx) -> CoreTy {
                     data_ty(n, List::map(least_nats(Map::get_or(ctx.env.generics, n, []), type_list_vec(args)), |a| expr_ty(Option::Some(a), ctx)), ctx)
                 },
                 KType::Tuple(first, rest) => pair_ty(List::map([first] ++ type_list_vec(rest), |x| expr_ty(Option::Some(x), ctx))),
+                KType::MachineStates(m, _) => expr_ty(Option::Some(m), ctx),
                 _ => CoreTy::Atom("Unknown"),
             },
         },
@@ -358,6 +360,7 @@ partial fn defaulted(ps: List<KGenericParam>, args: List<KType>, env: CheckEnv) 
         KType::Any | KType::Conflict => KType::Unit,
         KType::Generic(n, ts) => KType::Generic(n, inferred_types(defaulted(Map::get_or(env.generics, n, []), type_list_vec(ts), env))),
         KType::Tuple(a, rest) => KType::Tuple(component_type(head_ty(defaulted([], [a], env))), inferred_types(defaulted([], type_list_vec(rest), env))),
+        KType::MachineStates(m, _) => component_type(head_ty(defaulted([], [m], env))),
         _ => t,
     })
 }
@@ -368,6 +371,7 @@ partial fn settled(ts: List<KType>) -> List<KType> {
         KType::LiteralRange(_, _) => KType::Int,
         KType::Generic(n, args) => KType::Generic(n, inferred_types(settled(type_list_vec(args)))),
         KType::Tuple(a, rest) => KType::Tuple(List::get_or(settled([a]), 0, a), inferred_types(settled(type_list_vec(rest)))),
+        KType::MachineStates(m, _) => List::get_or(settled([m]), 0, m),
         _ => t,
     })
 }
@@ -1940,6 +1944,7 @@ partial fn lv2_ty(t: KType) -> Str {
         KType::NatAdd(a, b) => "(+ " ++ lv2_ty(a) ++ " " ++ lv2_ty(b) ++ ")",
         KType::NatSub(a, b) => "(- " ++ lv2_ty(a) ++ " " ++ lv2_ty(b) ++ ")",
         KType::NatMul(a, b) => "(* " ++ lv2_ty(a) ++ " " ++ lv2_ty(b) ++ ")",
+        KType::MachineStates(m, _) => lv2_ty(m),
         KType::Generic(n, args) => "[" ++ join_space([if is_container(n) {
             n
         } else {

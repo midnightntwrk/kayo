@@ -180,9 +180,26 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         "Int" <-> KType::Int;
         "Str" <-> KType::Str;
         "Bytes" <-> KType::Bytes;
+        t:KDeclaredType <-> t;
+        m:KDeclaredType "::" ss:KStateSet <-> KType::MachineStates(m, ss);
+        "(" a:KType "," rest:KTypeList ")" <-> KType::Tuple(a, rest);
+    }
+
+    KDeclaredType -> KType {
         Ident(n) <-> KType::Named(n);
         Ident(n) "<" ts:KTypeArgList ">" <-> KType::Generic(n, ts);
-        "(" a:KType "," rest:KTypeList ")" <-> KType::Tuple(a, rest);
+    }
+
+    // States that a machine type admits: `Conn::Open`, `Conn::{Open, Closed}`; never empty.
+    KStateSet -> KIdList {
+        Ident(s) <-> KIdList::Single(s);
+        "{" ss:KStateNames "}" <-> ss;
+    }
+
+    KStateNames -> KIdList {
+        Ident(s) <-> KIdList::Single(s);
+        Ident(s) "," <-> KIdList::Single(s);
+        Ident(s) "," rest:KStateNames <-> KIdList::Cons(s, rest);
     }
 
     // Generic type argument: a type or linear const-`Nat` arithmetic (`32`, `N + 1`, `2 * N - 1`).
@@ -871,7 +888,7 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         tight_around ".", "::";
 
         block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Abi, KTopItem::LawGroup, KTopItem::Refinement, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KExpr::Match, KExpr::Block, KStateExpr::If;
-        inline KTopItem::Import, KTopItem::ImportPkg, KTopItem::UseLawGroup, KOptImportList, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::StructLit, KTurbofishTail::QualStruct, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule;
+        inline KTopItem::Import, KTopItem::ImportPkg, KTopItem::UseLawGroup, KOptImportList, KStateSet, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::StructLit, KTurbofishTail::QualStruct, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedSep0Trailing, KGrammarSym::TypedSep1Trailing, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedSep0TrailingRule, KGrammarIdentTail::TypedSep1TrailingRule;
         line KBlock, KRuleBlock, KRuleStmts, KArmExpr, KTopItem::Effect.hs, KTopItem::Abi.items, KTopItem::LawGroup.ls, KTopItem::Refinement.fs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
         soft_line KAttr;
         blank_line KProgram::Program.items, KProgram::Program.tests, KMachineDecl::Machine.items, KMachineDecl::Typed.items, KTopItem::Grammar.ds, KGrammarIdentTail::NonTermBlock.ds, KGrammarIdentTail::NonTermBlockSelf.ds, KGrammarIdentTail::ParamNonTermBlock.ds;
@@ -932,6 +949,11 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         }
         in KLawBody::ForallSlice, KLawBody::ForallSliceInst {
             steerable(no_trailing_sep) KListPatElemList;
+        }
+        in KStateSet {
+            tight_before "{";
+            tight_inside "{" "}";
+            steerable(no_trailing_sep) KStateNames;
         }
         in KOptImportList {
             tight_before "{";

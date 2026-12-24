@@ -353,7 +353,8 @@ fn type_uses_u256(ty: &TypeExpr) -> bool {
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => type_uses_u256(t),
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => type_uses_u256(t),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
             type_uses_u256(a) || type_uses_u256(b)
         }
@@ -394,6 +395,7 @@ fn wit_type(ty: &TypeExpr) -> String {
             format!("tuple<{}>", elems.join(", "))
         }
         TypeExpr::Named(n, _) => wit_ident(n),
+        TypeExpr::MachineStates(m, _) => wit_type(m),
     }
 }
 

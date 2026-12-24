@@ -111,6 +111,7 @@ fn substitute_named(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeEx
         TypeExpr::List(t) => TypeExpr::List(bx(t)),
         TypeExpr::Set(t) => TypeExpr::Set(bx(t)),
         TypeExpr::Pool(t) => TypeExpr::Pool(bx(t)),
+        TypeExpr::MachineStates(t, states) => TypeExpr::MachineStates(bx(t), states.clone()),
         TypeExpr::Result(a, b) => TypeExpr::Result(bx(a), bx(b)),
         TypeExpr::Map(a, b) => TypeExpr::Map(bx(a), bx(b)),
         TypeExpr::Tuple(a, b, nested) => TypeExpr::Tuple(bx(a), bx(b), *nested),

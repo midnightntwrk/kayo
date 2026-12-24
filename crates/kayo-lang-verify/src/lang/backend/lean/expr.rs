@@ -3395,7 +3395,8 @@ fn type_mentions_any_param(ty: &TypeExpr, params: &[String]) -> bool {
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => type_mentions_any_param(t, params),
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => type_mentions_any_param(t, params),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             type_mentions_any_param(a, params) || type_mentions_any_param(b, params)
         }
@@ -3503,7 +3504,7 @@ pub(super) fn lean_str_lit(s: &str) -> String {
 fn type_has_int(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Named(_, args) => args.iter().any(type_has_int),
-        TypeExpr::Trace(a) | TypeExpr::Pool(a) => type_has_int(a),
+        TypeExpr::Trace(a) | TypeExpr::Pool(a) | TypeExpr::MachineStates(a, _) => type_has_int(a),
         _ => type_has_placeholder_int(ty),
     }
 }

@@ -211,7 +211,8 @@ fn reachable_secrets(
             | TypeExpr::List(t)
             | TypeExpr::Set(t)
             | TypeExpr::Trace(t)
-            | TypeExpr::Pool(t) => stack.push(t),
+            | TypeExpr::Pool(t)
+            | TypeExpr::MachineStates(t, _) => stack.push(t),
             TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
                 stack.extend([&**a, &**b]);
             }

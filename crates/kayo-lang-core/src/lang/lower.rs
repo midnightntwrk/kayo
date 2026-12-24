@@ -2838,7 +2838,8 @@ fn verify_type_expr(
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => verify_type_expr(t, params, ctx),
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => verify_type_expr(t, params, ctx),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
             verify_type_expr(a, params, ctx)?;
             verify_type_expr(b, params, ctx)

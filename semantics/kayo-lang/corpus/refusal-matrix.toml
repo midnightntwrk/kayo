@@ -3373,3 +3373,123 @@ source = "machine C { tapes { n: Int } } fn f() -> C { C::init({ n: 1 }) }"
 [[case]]
 expect = "pool-member-not-copyable"
 source = "linear struct K { id: Int } machine C { tapes { k: K } } struct S { p: Pool<C> }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(c: Conn::Open) -> U8 { c.n }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(c: Conn::{Open, Closed}) -> Conn::{Closed, Open,} { c }"
+
+[[case]]
+expect = "ok"
+source = "machine Fifo<const N: Nat> { states { Ready, Full } tapes { n: U8 } rule fill(): Ready -> Full { n: x => x } } fn f(c: Fifo<4>::Ready) -> Fifo<4>::{Ready, Full} { c }"
+
+[[case]]
+expect = "ok"
+source = "machine Fifo<const N: Nat> { states { Ready, Full } tapes { n: U8 } rule fill(): Ready -> Full { n: x => x } } fn f<const N: Nat>(c: Fifo<N>::Ready) -> Fifo<N> { c } fn g(c: Fifo<4>) -> Fifo<4>::Full { f(c) }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } struct S { c: Option<Conn::Open>, d: List<Conn::{Open, Closed}> } fn f(s: S) -> Option<Conn> { s.c }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } machine Host { tapes { c: Conn::Open, z: U8 } rule r() { z: x => x } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } enum W { X(Conn::Open), Y } fn f(w: W) -> U8 { match w { W::X(c) => c.n, W::Y => 0 } }"
+
+[[case]]
+expect = "ok"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(c: Conn) -> U8 { let d: Conn::Open = c; d.n }"
+
+[[case]]
+expect = "type-mismatch"
+source = "enum E { A, B } fn f(e: E::A) -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "enum E { A, B } fn f(e: List<E::{A, B}>) -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "struct S { a: U8 } fn f(e: S::A) -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f<T>(e: T::A) -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(e: Option<U8>::Some) -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(e: Missing::A) -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f<Conn>(e: Conn::Open) -> U8 { 1 }"
+
+[[case]]
+expect = "unknown-machine-state"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(c: Conn::Gone) -> U8 { 1 }"
+
+[[case]]
+expect = "unknown-machine-state"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(c: Conn::{Open, Gone}) -> U8 { 1 }"
+
+[[case]]
+expect = "unknown-machine-state"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(c: Conn) -> U8 { let d: Conn::Gone = c; 1 }"
+
+[[case]]
+expect = "unknown-machine-state"
+source = "machine M { tapes { n: U8 } } fn f(c: M::Open) -> U8 { 1 }"
+
+[[case]]
+expect = "unknown-machine-state"
+source = "machine Fifo<const N: Nat> { states { Ready, Full } tapes { n: U8 } rule fill(): Ready -> Full { n: x => x } } fn f(c: Fifo::Gone) -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine Fifo<const N: Nat> { states { Ready, Full } tapes { n: U8 } rule fill(): Ready -> Full { n: x => x } } fn f(c: Fifo::Ready) -> U8 { 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine Fifo<const N: Nat> { states { Ready, Full } tapes { n: U8 } rule fill(): Ready -> Full { n: x => x } } fn f(c: Fifo<U8>::Ready) -> U8 { 1 }"
+
+[[case]]
+expect = "unknown-pool-machine"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } struct S { p: Pool<Conn::Open> }"
+
+[[case]]
+expect = "type-mismatch"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(t: Trace<Conn::Open>) -> U8 { 1 }"
+
+[[case]]
+expect = "abi-not-an-abi"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } machine M : Conn::Open { tapes { n: U8 } }"
+
+[[case]]
+expect = "refinement-invalid-subject"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } refinement R : Conn::Open => Conn { }"
+
+[[case]]
+expect = "parse-error"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(c: Conn::{}) -> U8 { 1 }"
+
+[[case]]
+expect = "parse-error"
+source = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } rule close(): Open -> Closed { n: x => x } } fn f(c: Conn::Open::Closed) -> U8 { 1 }"
+
+[[case]]
+expect = "parse-error"
+source = "fn f(c: U8::Open) -> U8 { 1 }"
+
+[[case]]
+expect = "parse-error"
+source = "fn f(c: Option::Some) -> U8 { 1 }"

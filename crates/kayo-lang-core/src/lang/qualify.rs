@@ -654,7 +654,8 @@ impl Renamer<'_> {
             | TypeExpr::List(x)
             | TypeExpr::Set(x)
             | TypeExpr::Pool(x)
-            | TypeExpr::Trace(x) => self.ty(x),
+            | TypeExpr::Trace(x)
+            | TypeExpr::MachineStates(x, _) => self.ty(x),
             TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
                 self.ty(a);
                 self.ty(b);

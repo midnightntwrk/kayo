@@ -236,7 +236,8 @@ fn scalar(ty: &TypeExpr) -> Result<SmtSort, ()> {
         | T::Pool(..)
         | T::Tuple(..)
         | T::Named(..)
-        | T::ConstNat(..) => Err(()),
+        | T::ConstNat(..)
+        | T::MachineStates(..) => Err(()),
     }
 }
 

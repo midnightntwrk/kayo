@@ -23,7 +23,9 @@ use crate::lang::core_ir::{
     CoreFormatDirective, CoreFormatSpec, CoreModule, CoreProgram, CoreTape, CoreTokenSpec,
     GrammarSourceKind, IntWidth,
 };
-use crate::lang::desugar::{Edits, edit_expr, edit_hook_binds, edit_rule, edit_variants};
+use crate::lang::desugar::{
+    Edits, edit_expr, edit_hook_binds, edit_program_types, edit_rule, edit_variants,
+};
 use crate::lang::resolve::collect_pat_spans;
 use crate::lang::span::{LangError, Span};
 use crate::lang::typed_ir::{TypeTable, TypedProgram};
@@ -539,6 +541,27 @@ fn check_const_nat_bounds_i64(program: &Program) -> Result<(), LangError> {
     Ok(())
 }
 
+/// Checks every machine state set written in `program`, then replaces it by its machine.
+fn erase_state_sets(program: &mut Program) -> Result<(), LangError> {
+    fn erase(t: &mut TypeExpr) {
+        if let TypeExpr::MachineStates(m, _) = t {
+            *t = std::mem::replace(&mut **m, TypeExpr::Unit);
+        }
+        t.children_mut().for_each(erase);
+    }
+    let found = std::cell::Cell::new(false);
+    edit_program_types(program, &|t| {
+        super::instantiate::visit_types(t, &mut |t| {
+            found.set(found.get() || matches!(t, TypeExpr::MachineStates(..)));
+        });
+    });
+    if found.get() {
+        super::typecheck::check_recovering(program)?;
+        edit_program_types(program, &erase);
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
@@ -551,8 +574,9 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     check_param_names(program)?;
     let mut desugared = super::desugar::desugar_program(program)?;
     let type_refs = super::const_index::resolve_const_indices(&mut desugared)?;
+    super::ast::check_ast_depth(&desugared, max_ast_depth)?;
+    erase_state_sets(&mut desugared)?;
     let program = &desugared;
-    super::ast::check_ast_depth(program, max_ast_depth)?;
     super::boundary::check_program(program)?;
     let pre = collect_prepass(program);
     let (mut typed, unresolved) = super::typecheck::check_recovering(program)?;
@@ -3699,7 +3723,8 @@ mod v2 {
             | TypeExpr::List(x)
             | TypeExpr::Set(x)
             | TypeExpr::Pool(x)
-            | TypeExpr::Trace(x) => visit_named(x, f),
+            | TypeExpr::Trace(x)
+            | TypeExpr::MachineStates(x, _) => visit_named(x, f),
             TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
                 visit_named(a, f);
                 visit_named(b, f);
@@ -3896,7 +3921,8 @@ mod v2 {
             | TypeExpr::List(x)
             | TypeExpr::Set(x)
             | TypeExpr::Pool(x)
-            | TypeExpr::Trace(x) => closed_or_lone(x, params, false),
+            | TypeExpr::Trace(x)
+            | TypeExpr::MachineStates(x, _) => closed_or_lone(x, params, false),
             TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
                 closed_or_lone(a, params, false) && closed_or_lone(b, params, false)
             }
@@ -6189,6 +6215,23 @@ mod elaboration_tests {
             Some("mutual-recursion-measure")
         );
         assert_eq!(code(&alternating("partial")), None);
+    }
+
+    #[test]
+    fn state_set_restricts_a_machine_to_declared_states() {
+        let conn = "machine Conn { states { Open, terminal Closed } tapes { n: U8 } }\n\
+            machine Fifo<const N: Nat> { states { Ready, Full } tapes { n: U8 } }\n\
+            enum E { A, B }\n";
+        let ty = |ty: &str| code(&format!("{conn}fn f(c: {ty}) -> Int {{ 1 }}"));
+        for accepted in ["Conn::Open", "Conn::{Open, Closed,}", "Option<Fifo<4>::{Ready, Full}>"] {
+            assert_eq!(ty(accepted), None, "{accepted}");
+        }
+        for refused in ["E::A", "E::{A, B}", "Fifo::Ready", "Option<Int>::Some", "Missing::A"] {
+            assert_eq!(ty(refused), Some("type-mismatch"), "{refused}");
+        }
+        for refused in ["Conn::Gone", "Conn::{Open, Gone}"] {
+            assert_eq!(ty(refused), Some("unknown-machine-state"), "{refused}");
+        }
     }
 
     #[test]

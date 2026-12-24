@@ -229,7 +229,7 @@ fn collect(
         T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
             collect(core, a, params, names) && collect(core, b, params, names)
         }
-        T::Trace(_) | T::Pool(_) | T::ConstNat(_) => false,
+        T::Trace(_) | T::Pool(_) | T::ConstNat(_) | T::MachineStates(..) => false,
         T::Named(name, args) => {
             if args.is_empty() && params.contains(name) {
                 return true;

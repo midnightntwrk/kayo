@@ -107,7 +107,8 @@ pub(super) fn mentions_nat(ty: &TypeExpr, nats: &BTreeSet<&str>) -> bool {
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => mentions_nat(t, nats),
+        | TypeExpr::Pool(t)
+        | TypeExpr::MachineStates(t, _) => mentions_nat(t, nats),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
             mentions_nat(a, nats) || mentions_nat(b, nats)
         }

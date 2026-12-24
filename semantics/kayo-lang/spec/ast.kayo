@@ -97,6 +97,7 @@ pub enum KType {
     Conflict,
     MachineStep(KType),
     MachineTapes(KType),
+    MachineStates(KType, KIdList),
     Generic(Str, KTypeList),
     Tuple(KType, KTypeList),
     NatLit(Int),

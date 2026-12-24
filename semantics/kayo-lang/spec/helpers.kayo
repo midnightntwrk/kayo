@@ -952,6 +952,7 @@ pub partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
                 (KType::Tuple(at, ts), KExpr::Tuple(a, rest)) => KExpr::Tuple(resolve_literals(a, Option::Some(at)), resolve_operands(rest, type_list_vec(ts))),
                 _ => match t {
                     KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => fixed_literals(e, t),
+                    KType::MachineStates(m, _) => resolve_literals(e, Option::Some(m)),
                     _ => e,
                 },
             },

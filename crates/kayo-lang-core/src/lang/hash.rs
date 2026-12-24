@@ -28,7 +28,9 @@ use crate::lang::parser::parse_program;
 use crate::lang::span::LangError;
 
 /// Schema version of [`canon_surface`] framing.
-pub const CANON_SURFACE_VERSION: u32 = 2;
+///
+/// Version 3 adds the machine state-set type.
+pub const CANON_SURFACE_VERSION: u32 = 3;
 
 const CANON_SURFACE_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-surface\0";
 const CANON_ITEM_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-top-item\0";
@@ -688,6 +690,14 @@ impl CanonEncode for TypeExpr {
                 for (name, coeff) in expr.terms() {
                     sink.write_str(name);
                     sink.write_i128(i128::from(*coeff));
+                }
+            }
+            Self::MachineStates(machine, states) => {
+                sink.write_tag(23);
+                machine.canon_encode(sink);
+                sink.write_usize(states.len());
+                for state in states {
+                    sink.write_str(state);
                 }
             }
         }
@@ -2310,5 +2320,17 @@ mod tests {
             canon_surface_source(nested_pat).expect("nested pat"),
             "(a, b, c) and (a, (b, c)) patterns must never collide in canon_surface"
         );
+    }
+
+    #[test]
+    fn canon_surface_hashes_machine_states_as_a_set() {
+        let hash = |ty: &str| {
+            canon_surface_source(&format!("fn f(c: {ty}) -> Int {{ 1 }}\n")).expect("hashes")
+        };
+        assert_eq!(hash("Conn::{A, B}"), hash("Conn::{B, A, B,}"));
+        assert_eq!(hash("Conn::Open"), hash("Conn::{Open}"));
+        for other in ["Conn", "Conn::A", "Conn::{A, C}", "Conn<4>::{A, B}", "Other::{A, B}"] {
+            assert_ne!(hash("Conn::{A, B}"), hash(other), "{other}");
+        }
     }
 }
