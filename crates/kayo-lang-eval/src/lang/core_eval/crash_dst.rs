@@ -737,12 +737,7 @@ impl<'a> Mutations<'a> {
                     lost,
                 } if Some(tape) == index(&diff.tape) => {
                     if lost && self.is_machine_tape(machine, &diff.tape) {
-                        let c = fallback();
-                        if c > 0 {
-                            mutations.max(c).max(2)
-                        } else {
-                            mutations
-                        }
+                        mutations.max(fallback())
                     } else {
                         mutations
                     }
@@ -754,47 +749,74 @@ impl<'a> Mutations<'a> {
         out
     }
 
-    /// Mutations of all calls of the tape machine `ty` anywhere in `rule`.
-    /// Calls inside a `ListFold` body count as at least two mutations.
+    /// Mutations of all calls of the tape machine `ty` reachable from `rule` (including callee fns).
+    /// Calls inside a `ListFold` body or recursive cycle count as at least two mutations.
     fn calls_on(&self, ty: &TypeExpr, rule: &RuleDecl) -> usize {
-        fn go(e: &Expr, in_loop: bool, visit: &mut dyn FnMut(&Expr, bool)) {
-            visit(e, in_loop);
-            if let Expr::ListFold {
-                list, init, body, ..
-            } = e
-            {
-                go(list, in_loop, visit);
-                go(init, in_loop, visit);
-                go(body, true, visit);
-                return;
+        fn visit_expr(
+            this: &Mutations<'_>,
+            of: &str,
+            e: &Expr,
+            in_loop: bool,
+            visiting_fns: &mut Vec<String>,
+            calls: &mut usize,
+        ) {
+            match e {
+                Expr::ListFold {
+                    list, init, body, ..
+                } => {
+                    visit_expr(this, of, list, in_loop, visiting_fns, calls);
+                    visit_expr(this, of, init, in_loop, visiting_fns, calls);
+                    visit_expr(this, of, body, true, visiting_fns, calls);
+                    return;
+                }
+                Expr::Call { callee, args, .. } => {
+                    for arg in args {
+                        visit_expr(this, of, arg, in_loop, visiting_fns, calls);
+                    }
+                    if let Some((machine, name)) = callee.split_once("__call_") {
+                        if machine == of {
+                            let n = this.changes(machine, name);
+                            *calls += if in_loop && n > 0 { n.max(2) } else { n };
+                        }
+                        return;
+                    }
+                    if let Some((machine, name)) = parse_handle_specialization(callee)
+                        && machine == of
+                    {
+                        let n = this.changes(machine, name);
+                        *calls += if in_loop && n > 0 { n.max(2) } else { n };
+                        return;
+                    }
+                    if let Some(f) = this.program.fns.iter().find(|f| f.name == *callee) {
+                        if visiting_fns.iter().any(|name| name == callee) {
+                            *calls += 2;
+                        } else {
+                            visiting_fns.push(callee.clone());
+                            visit_expr(this, of, &f.body, in_loop, visiting_fns, calls);
+                            visiting_fns.pop();
+                        }
+                    }
+                    return;
+                }
+                _ => {}
             }
-            for_each_child(e, &mut |c| go(c, in_loop, visit));
+            for_each_child(e, &mut |c| {
+                visit_expr(this, of, c, in_loop, visiting_fns, calls);
+            });
         }
         let Some(of) = instance_machine(ty) else {
             return 0;
         };
         let mut calls = 0;
+        let mut visiting_fns = Vec::new();
         rule.for_each_expr(|e| {
-            go(e, false, &mut |e, in_loop| {
-                if let Expr::Call { callee, .. } = e {
-                    let target = callee
-                        .split_once("__call_")
-                        .or_else(|| parse_handle_specialization(callee));
-                    if let Some((machine, name)) = target
-                        && machine == of
-                    {
-                        let n = self.changes(machine, name);
-                        calls += if in_loop && n > 0 { n.max(2) } else { n };
-                    }
-                }
-            });
+            visit_expr(self, of, e, false, &mut visiting_fns, &mut calls);
         });
         calls
     }
 
     fn origin(&self, e: &Expr, env: &mut Origins) -> Origin {
         match e {
-            Expr::None(_) => Origin::Bottom,
             Expr::Var(v, _) => env.get(&v.id).cloned().unwrap_or(Origin::Other),
             Expr::Some(e, _) | Expr::Ok(e, _) | Expr::Try(e, ..) => self.origin(e, env),
             Expr::Tuple(a, b, _) => Origin::pair(self.origin(a, env), self.origin(b, env)),
@@ -1115,16 +1137,34 @@ struct Tally {
     skipped: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admit {
+    Admitted,
+    Duplicate,
+    Exhausted,
+}
+
 impl Tally {
     /// Counts an image unless recovery from it was explored with at least as many crashes left.
     ///
     /// `next` holds up to `lookahead` calls that follow recovery.
-    fn admit(&mut self, key: ImageKey, next: Vec<Call>, lookahead: usize, depth: usize) -> bool {
+    fn admit(
+        &mut self,
+        key: ImageKey,
+        next: Vec<Call>,
+        lookahead: usize,
+        depth: usize,
+        max_total_images: usize,
+    ) -> Admit {
         let known = self.seen.entry(key).or_default();
         let same = |calls: &[Call]| calls[..calls.len().min(lookahead)] == next[..];
         if known.iter().any(|(calls, at)| *at <= depth && same(calls)) {
             self.pruned += 1;
-            return false;
+            return Admit::Duplicate;
+        }
+        if self.images >= max_total_images {
+            self.exhausted = true;
+            return Admit::Exhausted;
         }
         known.push((next, depth));
         self.images += 1;
@@ -1133,7 +1173,7 @@ impl Tally {
         } else {
             self.deeper += 1;
         }
-        true
+        Admit::Admitted
     }
 
     /// Records that an image, or the faults of a crash point, have no verdict.
@@ -1718,12 +1758,11 @@ impl Engine<'_> {
                         let next = schedule.calls.iter().skip(point.next_call);
                         let next = next.take(lookahead).cloned().collect();
                         let key = (image.config.clone(), Rc::clone(&point.allowed));
-                        if !tally.admit(key, next, lookahead, depth) {
-                            continue;
-                        }
-                        if tally.images >= self.config.max_total_images {
-                            tally.exhausted = true;
-                            return found;
+                        match tally.admit(key, next, lookahead, depth, self.config.max_total_images)
+                        {
+                            Admit::Duplicate => continue,
+                            Admit::Exhausted => return found,
+                            Admit::Admitted => {}
                         }
                         match self.recover(schedule, repair, segment, point, image, depth, tally) {
                             Ok(segments) => deeper.extend(segments),
@@ -3968,5 +4007,75 @@ mod tests {
         let program = crate::lang::elaborate_spec(effnest).expect("effnest spec");
         let report = check(&program, "R", 1);
         assert_eq!(report.status, CrashStatus::Inconclusive, "{report:#?}");
+
+        // Conditional write of `Option::None` on an Option tape counts as a mutation.
+        let opt_none = "abi Port { rule put(v: U8); rule get() -> U8; }
+            machine Two {
+                tapes { a: Option<U8>, b: Option<U8>, }
+                rule wa(n: U8) { a: x => if n == 0 { Option::None } else { x }, }
+                rule wb(n: U8) { b: x => if n == 0 { Option::None } else { x }, }
+                rule read() -> U8 { a: x, b: y, } where {
+                    match (x, y) {
+                        (Option::Some(u), Option::Some(v)) => if u == v { u } else { 255 },
+                        (Option::None, Option::None) => 0,
+                        _ => 255,
+                    }
+                }
+                rule cut() { a: x => x, }
+            }
+            machine Spec : Port {
+                tapes { v: U8, }
+                rule put(n: U8) { v: old => if n == 0 { 0 } else { old }, }
+                rule get() -> U8 { v: a, } where { a }
+            }
+            machine Imp : Port {
+                tapes { disk: Two, }
+                rule put(v: U8) { disk: d => d.wa(v).wb(v), }
+                rule get() -> U8 { disk: d => d1, } where { let (d1, r) = d.read(); r }
+            }
+            refinement R : Imp => Spec { observes = { put, get }; crash = { persist = disk.cut; }; }
+            test boot { Imp::init({ disk: Two::init({ a: Option::Some(3), b: Option::Some(3) }) }) }";
+        let program = crate::lang::elaborate_spec(opt_none).expect("opt_none spec");
+        let report = check(&program, "R", 1);
+        assert_eq!(report.status, CrashStatus::Inconclusive, "{report:#?}");
+
+        // Single fallible write wrapped in Result::Ok/Err stays 1 mutation (not false-positive 2).
+        let fallible_single = "abi Port { rule put(v: U8); rule get() -> U8; }
+            machine One {
+                tapes { a: U8, }
+                rule wa(n: U8) { a: _ => n, }
+                rule read() -> U8 { a: x, } where { x }
+                rule cut() { a: x => x, }
+            }
+            machine Spec : Port {
+                tapes { v: U8, }
+                rule put(n: U8) { v: old => if n == 0 { old } else { n }, }
+                rule get() -> U8 { v: a, } where { a }
+            }
+            machine Imp : Port {
+                tapes { disk: One, }
+                rule put(v: U8) { disk: d => match r { Result::Ok(e) => e, Result::Err(_) => d }, } where {
+                    let r = if v == 0 { Result::Err(1) } else { Result::Ok(d.wa(v)) };
+                }
+                rule get() -> U8 { disk: d => d1, } where { let (d1, r) = d.read(); r }
+            }
+            refinement R : Imp => Spec { observes = { put, get }; crash = { persist = disk.cut; }; }
+            test boot { Imp::init({ disk: One::init({ a: 3 }) }) }";
+        let program = crate::lang::elaborate_spec(fallible_single).expect("fallible_single spec");
+        let report = check(&program, "R", 1);
+        assert_passed(&report);
+
+        // Exact budget N checks all N distinct images without false exhaustion.
+        let exact_budget = check_crash_refinement(
+            &program,
+            "R",
+            &CrashRefinementConfig {
+                max_depth: 1,
+                max_total_images: report.images_checked,
+                ..Default::default()
+            },
+        );
+        assert_passed(&exact_budget);
+        assert_eq!(exact_budget.images_checked, report.images_checked);
     }
 }
