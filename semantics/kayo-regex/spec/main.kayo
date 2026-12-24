@@ -14,6 +14,7 @@ import regex::{
     re_hex_nibble,
     re_class_match,
     re_mk_star,
+    re_mk_plus,
     re_mk_seq,
     re_mk_alt,
 };
@@ -38,6 +39,25 @@ fn eval_stmts(ss: List<RegexStmt>, acc: Str) -> Result<Str, Str> {
             let n = re_longest_prefix(pat, src)?;
             eval_stmts(rest, acc ++ U64::to_str(n) ++ ";")
         },
+        [RegexStmt::Valid(pat_lit), rest @ ..] => {
+            let pat = Str::unescape_lit(pat_lit);
+            let ch = if re_is_valid_token_regex(pat) {
+                "T"
+            } else {
+                "F"
+            };
+            eval_stmts(rest, acc ++ ch)
+        },
+        [RegexStmt::Exact(pat_lit, tok_lit), rest @ ..] => {
+            let pat = Str::unescape_lit(pat_lit);
+            let tok = Str::unescape_lit(tok_lit);
+            let ch = if re_matches_exact(pat, tok) {
+                "T"
+            } else {
+                "F"
+            };
+            eval_stmts(rest, acc ++ ch)
+        },
     }
 }
 
@@ -58,6 +78,42 @@ law hex_nibble_in_range: forall b: U8. match re_hex_nibble(b) {
 };
 
 law escapeable_rejects_angle_brackets: forall b: U8. re_is_escapeable_ascii(b) ==> b != 60 && b != 62;
+
+law escapeable_is_ascii: forall b: U8. re_is_escapeable_ascii(b) ==> b < 128;
+
+law word_byte_escapeable_iff_underscore: forall b: U8. (re_is_word_byte(b) && re_is_escapeable_ascii(b)) == (b == 95);
+
+law hex_nibble_upper_lower_eq: forall b: U8. (b >= 65 && b <= 70) ==> re_hex_nibble(b) == re_hex_nibble(b + 32);
+
+law hex_nibble_digit_exact: forall b: U8. (b >= 48 && b <= 57) ==> re_hex_nibble(b) == Option::Some(b - 48);
+
+law hex_nibble_rejects_non_ascii: forall b: U8. b >= 128 ==> re_hex_nibble(b) == Option::None;
+
+law class_match_empty_neg: forall neg: Bool, b: U8. re_class_match(neg, [], b) == neg;
+
+law class_match_single_range_complement: forall b: U8, lo: U8, hi: U8. re_class_match(true, [(lo, hi)], b) == !re_class_match(false, [(lo, hi)], b);
+
+law star_idempotent: forall r: Re. re_mk_star(re_mk_star(r)) == re_mk_star(r);
+
+law plus_idempotent: forall r: Re. re_mk_plus(re_mk_plus(r)) == re_mk_plus(r);
+
+law star_plus_absorbs: forall r: Re. re_mk_star(re_mk_plus(r)) == re_mk_star(r);
+
+law plus_star_absorbs: forall r: Re. re_mk_plus(re_mk_star(r)) == re_mk_star(r);
+
+law seq_eps_left: forall r: Re. re_mk_seq(Re::Eps, r) == r;
+
+law seq_eps_right: forall r: Re. re_mk_seq(r, Re::Eps) == r;
+
+law seq_empty_left: forall r: Re. re_mk_seq(Re::Empty, r) == Re::Empty;
+
+law seq_empty_right: forall r: Re. re_mk_seq(r, Re::Empty) == Re::Empty;
+
+law alt_empty_left: forall r: Re. re_mk_alt(Re::Empty, r) == r;
+
+law alt_empty_right: forall r: Re. re_mk_alt(r, Re::Empty) == r;
+
+law alt_idempotent: forall r: Re. re_mk_alt(r, r) == r;
 
 test smoke_match {
     assert(eval_regex_case("check \"(?i)[^k]\" \"K\"") == Result::Ok("F"));

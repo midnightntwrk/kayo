@@ -1,0 +1,2 @@
+// `re_longest_prefix` fails closed with `invalid-regex` on malformed patterns.
+prefix "[unclosed" "abc"

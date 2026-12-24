@@ -11,6 +11,9 @@ jobs = 6
 kind = "native"
 
 [[subject]]
+kind = "symbolic"
+
+[[subject]]
 kind = "lean"
 
 [[subject]]
@@ -84,6 +87,36 @@ expect = "ok:TFTTTTTFTTTTTTFTTTTFTTTF"
 id = "09-longest-prefix-scan"
 file = "corpus/09-longest-prefix-scan.rxcase"
 expect = "ok:7;5;0;3;1;0;11;5;3;0;2;0;1;"
+
+[[case]]
+id = "10-api-and-open-quants"
+file = "corpus/10-api-and-open-quants.rxcase"
+expect = "ok:TFTFFTFTTTFTFTTTFTFTTTTF"
+
+[[case]]
+id = "11-fmt-trivia-eof-comment"
+file = "corpus/11-fmt-trivia-eof-comment.rxcase"
+expect = "ok:TTTTTTT"
+
+[[case]]
+id = "12-fmt-eof-blank"
+file = "corpus/12-fmt-eof-blank.rxcase"
+expect = "ok:TTTTT"
+
+[[case]]
+id = "13-fmt-on-eof"
+file = "corpus/13-fmt-on-eof.rxcase"
+expect = "ok:T"
+
+[[case]]
+id = "14-utf8-ws-and-ci-edge-cases"
+file = "corpus/14-utf8-ws-and-ci-edge-cases.rxcase"
+expect = "ok:TTTFTTTFTFTFTTTTTTTTTTFTFTTTTTFTTTTTTTTTTTTTTTTTTTTTTTTTTTTTFTFTTFFFF"
+
+[[case]]
+id = "15-parser-edge-refusals"
+file = "corpus/15-parser-edge-refusals.rxcase"
+expect = "ok:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
 
 # --- Negative / Fail-Closed Non-Portable Regex & Syntax Refusals ---
 
@@ -193,6 +226,16 @@ file = "corpus/refuse-octal-escape.rxcase"
 expect = "refused:invalid-regex"
 
 [[case]]
+id = "refuse-open-quant-expansion-limit"
+file = "corpus/refuse-open-quant-expansion-limit.rxcase"
+expect = "refused:invalid-regex"
+
+[[case]]
+id = "refuse-prefix-invalid-regex"
+file = "corpus/refuse-prefix-invalid-regex.rxcase"
+expect = "refused:invalid-regex"
+
+[[case]]
 id = "refuse-syntax-bad-stmt"
 file = "corpus/refuse-syntax-bad-stmt.rxcase"
 expect = "refused:parse-error"
@@ -284,7 +327,27 @@ cases = [
     "refuse-bad-named-group",
     "refuse-bad-hex-escape",
     "refuse-octal-escape",
+    "refuse-open-quant-expansion-limit",
+    "refuse-prefix-invalid-regex",
 ]
+
+[[obligation]]
+id = "public-api-and-open-ended-quantifiers"
+category = "Portable Regex Dialect"
+description = "Public API entrypoints (re_is_valid_token_regex, re_matches_exact) and open-ended / degenerate brace quantifiers ({0}, {0,1}, {1}, {0,}, {1,}, {2,}) enforce expansion budgets"
+cases = ["10-api-and-open-quants", "refuse-open-quant-expansion-limit", "refuse-prefix-invalid-regex"]
+
+[[obligation]]
+id = "regexcase-formatter-trivia-and-directives"
+category = "Formatter 2D"
+description = "RegexCase formatter preserves comments, blank lines, smashed lines, and kayo-fmt: off/on directives"
+cases = ["11-fmt-trivia-eof-comment", "12-fmt-eof-blank", "13-fmt-on-eof"]
+
+[[obligation]]
+id = "utf8-ws-ci-folding-and-parser-edge-refusals"
+category = "Portable Regex Dialect"
+description = "All 11 UTF-8 White_Space/non-WS lead classes, 3/4-byte Utf8MbExcept exclusions, partial-overlap ASCII CI range folding, empty groups/alts, and parser refusal paths"
+cases = ["14-utf8-ws-and-ci-edge-cases", "15-parser-edge-refusals"]
 
 [[obligation]]
 id = "refuse-malformed-rxcase-syntax"

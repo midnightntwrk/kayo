@@ -13,9 +13,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-def __kayo_fn_re_has_word_boundary (r : Re) : Bool :=
-  Id.run ((match r with | (Re.WordBoundary _) => (pure true) | (Re.Seq a b) => (if (__kayo_fn_re_has_word_boundary a) then pure true else (pure (__kayo_fn_re_has_word_boundary b))) | (Re.Alt a b) => (if (__kayo_fn_re_has_word_boundary a) then pure true else (pure (__kayo_fn_re_has_word_boundary b))) | (Re.Star a) => (pure (__kayo_fn_re_has_word_boundary a)) | (Re.Plus a) => (pure (__kayo_fn_re_has_word_boundary a)) | (Re.Rep a _ _) => (pure (__kayo_fn_re_has_word_boundary a)) | _ => (pure false)) : Id Bool)
-termination_by structural r
 def __kayo_fn_re_add_nodes (a : UInt64) (b : UInt64) : KayoRes (Option UInt64) :=
   (do let __k_if_2 ← (do let __k_sc_0 ← (if (decide (a > (2048 : UInt64))) then pure true else (pure (decide (b > (2048 : UInt64))))); if __k_sc_0 then pure true else (do let __k_cmp_1 ← (KayoLift.kLift (KayoInt.kAdd a b)); pure (decide (__k_cmp_1 > (2048 : UInt64))))); if __k_if_2 then (pure Option.none) else (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd a b)); pure (Option.some __k_arg_3)))
 @[expose] def __kayo_fn_re_mk_alt (a : Re) (b : Re) : Re :=
@@ -251,6 +248,11 @@ def __kayo_fn_re_parse_drive (pat : String) (len : UInt64) (st : ReParseState) (
 end
 @[expose] def __kayo_fn_re_parse (pat : String) : Outcome (Option Re) :=
   ((let len := (UInt64.ofNat (pat).utf8ByteSize); (if (len == (0 : UInt64)) then (pure Option.none) else (let init := ({ idx := (0 : UInt64), alts := ([] : List Re), «prefix» := ([] : List Re), last := Option.none, ci := false, dot_nl := false, group_nodes := (0 : UInt64), last_nodes := (0 : UInt64), group_max_depth := (0 : UInt64), last_depth := (0 : UInt64), stack_len := (0 : UInt64), stack := ([] : List ReParseFrame) } : ReParseState); (do let __k_scrut_3 ← (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd len (1 : UInt64))); KayoBody.lift (__kayo_fn_re_parse_drive pat len init __k_arg_2)); (match __k_scrut_3 with | (ReParseStep.Done res) => (pure res) | (ReParseStep.More _) => (pure Option.none)))))) : KayoBody Unit Unit Empty (Option Re)).run (fun _ => .timeout)
+@[expose] def __kayo_fn_re_is_valid_token_regex (pat : String) : Outcome Bool :=
+  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_re_parse pat)); (match __k_scrut_0 with | (Option.some _) => (pure true) | Option.none => (pure false))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+def __kayo_fn_re_has_word_boundary (r : Re) : Bool :=
+  Id.run ((match r with | (Re.WordBoundary _) => (pure true) | (Re.Seq a b) => (if (__kayo_fn_re_has_word_boundary a) then pure true else (pure (__kayo_fn_re_has_word_boundary b))) | (Re.Alt a b) => (if (__kayo_fn_re_has_word_boundary a) then pure true else (pure (__kayo_fn_re_has_word_boundary b))) | (Re.Star a) => (pure (__kayo_fn_re_has_word_boundary a)) | (Re.Plus a) => (pure (__kayo_fn_re_has_word_boundary a)) | (Re.Rep a _ _) => (pure (__kayo_fn_re_has_word_boundary a)) | _ => (pure false)) : Id Bool)
+termination_by structural r
 @[expose] def __kayo_fn_re_compile (pat : String) : Outcome (Option (Re × Bool)) :=
   ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_re_parse pat)); (match __k_scrut_0 with | (Option.some r) => (pure (Option.some (r, (__kayo_fn_re_has_word_boundary r)))) | Option.none => (pure Option.none))) : KayoBody Unit Unit Empty (Option (Re × Bool))).run (fun _ => .timeout)
 def __kayo_fn_re_boundary_ok (pos_wb : Bool) (prev_non_ascii : Bool) (next_non_ascii : Bool) (prev_w : Bool) (next_w : Bool) : Bool :=
@@ -339,11 +341,9 @@ def __kayo_fn_re_step_drive (has_wb : Bool) (s : String) (len : UInt64) (st : Re
 end
 @[expose] def __kayo_fn_re_matches_compiled (compiled : (Option (Re × Bool))) (tok : String) : Outcome Bool :=
   ((match compiled with | (Option.some (r, has_wb)) => (let len := (UInt64.ofNat (tok).utf8ByteSize); (let init := ({ rs := [r], prev_non_ascii := false, prev_w := false, idx := (0 : UInt64) } : ReStepState); (do let __k_scrut_3 ← (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd len (1 : UInt64))); KayoBody.lift (__kayo_fn_re_step_drive has_wb tok len init __k_arg_2)); (match __k_scrut_3 with | (ReStepRes.Done b) => (pure b) | (ReStepRes.More _) => (pure false))))) | Option.none => (pure false)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] def __kayo_fn_re_parse_and_match (pat : String) (tok : String) : Outcome (Except String Bool) :=
-  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_re_compile pat)); (match __k_scrut_0 with | Option.none => (pure (Except.error "invalid-regex")) | (Option.some c) => (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_re_matches_compiled (Option.some c) tok)); pure (Except.ok __k_arg_1)))) : KayoBody Unit Unit Empty (Except String Bool)).run (fun _ => .timeout)
-@[expose] def __kayo_fn_re_is_valid_token_regex (pat : String) : Outcome Bool :=
-  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_re_parse pat)); (match __k_scrut_0 with | (Option.some _) => (pure true) | Option.none => (pure false))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_re_matches_exact (pat : String) (tok : String) : Outcome Bool :=
   ((do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_re_compile pat)); KayoBody.lift (__kayo_fn_re_matches_compiled __k_arg_0 tok)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] def __kayo_fn_re_parse_and_match (pat : String) (tok : String) : Outcome (Except String Bool) :=
+  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_re_compile pat)); (match __k_scrut_0 with | Option.none => (pure (Except.error "invalid-regex")) | (Option.some c) => (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_re_matches_compiled (Option.some c) tok)); pure (Except.ok __k_arg_1)))) : KayoBody Unit Unit Empty (Except String Bool)).run (fun _ => .timeout)
 
 end KayoSpec

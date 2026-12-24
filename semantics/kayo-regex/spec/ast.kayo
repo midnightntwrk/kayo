@@ -21,6 +21,8 @@ pub enum Re {
 pub enum RegexStmt {
     Check(Str, Str),
     Prefix(Str, Str),
+    Valid(Str),
+    Exact(Str, Str),
 }
 
 pub enum RegexDoc {
