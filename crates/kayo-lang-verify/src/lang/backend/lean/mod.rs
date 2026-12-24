@@ -768,6 +768,7 @@ fn emit_lean_consts(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
     for c in &core.consts {
         visit_const_topo(c.name.as_str(), &by_name, &mut visited, &mut sorted);
     }
+    let type_used = core.type_index_consts();
     for c in sorted {
         let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
         let ty_s = lean_type(&c.ty);
@@ -777,6 +778,14 @@ fn emit_lean_consts(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
             "def {} : {ty_s} :=\n  let __kayo_hooks := __KayoHooks.empty\n  match ({rhs} : KayoRes {ty_s}) with\n  | .ok v => v\n  | .refused _ => default\n",
             lean_ident(&c.name)
         );
+        if let Some(k) = c.nat_value.filter(|_| type_used.contains(c.name.as_str())) {
+            let _ = writeln!(
+                out,
+                "theorem __kayo_const_{}_eq : {} = ({k} : {ty_s}) := by first | decide +kernel | rfl\n",
+                c.name,
+                lean_ident(&c.name)
+            );
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use crate::lang::backend::Backend;
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
 const WORD: &str = "pub struct Word<const N: Nat> { bits: List<Bool> }
@@ -183,7 +184,7 @@ fn build_v1(core: &CoreProgram) {
     built(&result, &source);
 }
 
-fn build_v2(core: &CoreProgram, proofs: &str) {
+fn build_v2(core: &CoreProgram, proofs: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut sources = String::new();
     for (path, contents) in v2(core) {
@@ -211,6 +212,7 @@ fn build_v2(core: &CoreProgram, proofs: &str) {
         .expect("lake");
     let stdout = built(&result, &sources);
     assert!(!stdout.contains("warning:"), "{stdout}");
+    dir
 }
 
 #[test]
@@ -674,4 +676,201 @@ fn unreserved_binders_build_in_lean_v2() {
         return;
     }
     build_v2(&core(&[UNRESERVED]), UNRESERVED_PROOFS);
+}
+
+/// Named constants in type indices, and one that no type index names.
+const CONSTS: &str = "pub const W: Int = 2 * 4;
+pub const A: Int = B + 1;
+pub const B: Int = 3;
+pub const R: Int = 10;
+pub fn fw(w: Word<W>) -> Word<W> { w }
+pub fn gw<const N: Nat>(w: Word<W + N>) -> Word<W + N> { w }
+pub fn hw(w: Word<2 * W - 1>) -> Word<2 * W - 1> { w }
+pub fn aw(w: Word<A>) -> Word<A> { w }
+pub fn wide() -> Int { width::<W>() }
+pub fn get_w() -> Int { W }
+pub fn get_r() -> Int { R }
+";
+
+const CONST_PROOFS: &str = "
+open KayoSpec Fix
+
+public theorem below_w (n : Int) (h : n < W) : n < 8 := by
+  rw [__kayo_const_W_eq] at h
+  omega
+
+public theorem get_w_plus_a : __kayo_fn_get_w + A = 12 := by
+  simp only [__kayo_fn_get_w]
+  have hw := __kayo_const_W_eq
+  have ha := __kayo_const_A_eq
+  omega
+
+public theorem wide_is_w : __kayo_fn_wide = W := by
+  simp only [__kayo_fn_wide, __kayo_fn_width, __kayo_const_W_eq, Id.run, pure]
+  omega
+";
+
+const BRIDGES: [&str; 2] = ["__kayo_const_W_eq", "__kayo_const_A_eq"];
+
+fn const_program(w: &str) -> CoreProgram {
+    core(&[WORD, READABLE, &CONSTS.replace("2 * 4", w)])
+}
+
+/// Asserts that `output` of `#print axioms` reports each of `count` theorems, none of which
+/// depends on an axiom outside the standard three.
+fn assert_standard_axioms(output: &str, count: usize) {
+    let reports: Vec<&str> = output.lines().filter(|l| l.contains("depend")).collect();
+    assert_eq!(reports.len(), count, "{output}");
+    for report in reports {
+        let axioms = report
+            .split_once('[')
+            .map_or("", |(_, list)| list.trim_end_matches(']'));
+        for axiom in axioms.split(',').map(str::trim).filter(|a| !a.is_empty()) {
+            assert!(
+                ["propext", "Classical.choice", "Quot.sound"].contains(&axiom),
+                "{report}"
+            );
+        }
+    }
+}
+
+#[test]
+fn type_used_const_is_a_literal_index_with_a_bridge_theorem() {
+    let program = const_program("2 * 4");
+    let sources: Vec<String> = std::iter::once(v1(&program))
+        .chain(
+            v2(&program)
+                .into_iter()
+                .filter(|(path, _)| is_lean(path))
+                .map(|(path, src)| {
+                    assert_eq!(lint_v2_source(&path, &src), Vec::<String>::new());
+                    src
+                }),
+        )
+        .collect();
+    let spec = |s: &&String| s.contains("def W : Int :=");
+    assert_eq!(sources.iter().filter(spec).count(), 2);
+    for source in sources.iter().filter(spec) {
+        for theorem in [
+            "theorem __kayo_const_W_eq : W = (8 : Int) := by first | decide +kernel | rfl\n",
+            "theorem __kayo_const_A_eq : A = (4 : Int) := by first | decide +kernel | rfl\n",
+        ] {
+            assert_eq!(source.matches(theorem).count(), 1, "{source}");
+        }
+        assert_eq!(
+            source.matches("theorem __kayo_const_").count(),
+            2,
+            "{source}"
+        );
+        assert!(source.contains("def R : Int :=") && source.contains("def B : Int :="));
+    }
+    let fns: Vec<&String> = sources
+        .iter()
+        .filter(|s| s.contains("def __kayo_fn_fw "))
+        .collect();
+    assert_eq!(fns.len(), 2);
+    for source in fns {
+        for signature in [
+            "def __kayo_fn_fw (w : (Word 8)) : (Word 8) :=",
+            "def __kayo_fn_gw (N : Nat) (w : (Word (N + 8))) : (Word (N + 8)) :=",
+            "def __kayo_fn_hw (w : (Word 15)) : (Word 15) :=",
+            "def __kayo_fn_aw (w : (Word 4)) : (Word 4) :=",
+        ] {
+            assert!(source.contains(signature), "{signature}\n{source}");
+        }
+        assert!(
+            definition(source, "wide").contains("__kayo_fn_width 8 "),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn program_without_a_type_used_const_has_no_bridge_theorem() {
+    let program = core(&[
+        WORD,
+        "pub const R: Int = 10;\npub fn get_r() -> Int { R }\n",
+    ]);
+    assert!(!v1(&program).contains("__kayo_const_"));
+    for (path, src) in v2(&program) {
+        assert!(!src.contains("__kayo_const_"), "{path}\n{src}");
+    }
+}
+
+#[test]
+fn downstream_v2_declaration_follows_the_value_of_a_type_used_const() {
+    let decls = |w: &str| {
+        let pkg = V2Package::from_core(&const_program(w), "Fix").expect("lower");
+        let downstream: Vec<_> = (pkg
+            .spec
+            .iter()
+            .chain(&pkg.impl_reviewed)
+            .chain(&pkg.impl_subject))
+        .filter(|d| d.name != "__types")
+        .cloned()
+        .collect();
+        assert!(downstream.iter().any(|d| d.name == "__kayo_fn_fw"));
+        downstream
+    };
+    assert_eq!(decls("2 * 4"), decls("8"));
+    let (eight, sixteen) = (decls("8"), decls("16"));
+    let changed: Vec<&str> = (eight.iter().zip(&sixteen))
+        .filter(|(a, b)| a != b)
+        .map(|(a, _)| a.name.as_str())
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            "__kayo_fn_fw",
+            "__kayo_fn_gw",
+            "__kayo_fn_hw",
+            "__kayo_fn_wide"
+        ]
+    );
+}
+
+#[test]
+fn bridge_theorems_build_in_lean_v1() {
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    let mut source = v1(&const_program("2 * 4"));
+    for theorem in BRIDGES {
+        let _ = writeln!(source, "#print axioms KayoSpec.{theorem}");
+    }
+    assert!(!source.contains("sorry"));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("Probe.lean");
+    std::fs::write(&path, &source).expect("write");
+    let result = kayo_process::ProcessSpec::new("lean")
+        .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+        .env("LEAN_NUM_THREADS", "1")
+        .arg(path)
+        .run()
+        .expect("lean");
+    assert_standard_axioms(&built(&result, &source), BRIDGES.len());
+}
+
+#[test]
+fn bridge_theorems_rewrite_a_proof_in_lean_v2() {
+    if !crate::lang::compare::lean_toolchain_available() {
+        return;
+    }
+    let dir = build_v2(&const_program("2 * 4"), CONST_PROOFS);
+    let mut probe = "import Fix.Proofs\n".to_owned();
+    for theorem in BRIDGES {
+        let _ = writeln!(probe, "#print axioms Fix.{theorem}");
+    }
+    for theorem in ["below_w", "get_w_plus_a", "wide_is_w"] {
+        let _ = writeln!(probe, "#print axioms Fix.Challenge.{theorem}");
+    }
+    std::fs::write(dir.path().join("Axioms.lean"), &probe).expect("write");
+    let result = kayo_process::ProcessSpec::new("lake")
+        .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+        .env("LEAN_NUM_THREADS", "1")
+        .current_dir(dir.path())
+        .args(["env", "lean", "Axioms.lean"])
+        .run()
+        .expect("lake");
+    assert_standard_axioms(&built(&result, &probe), BRIDGES.len() + 3);
 }
