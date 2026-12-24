@@ -2401,3 +2401,95 @@ source = "fn f(x: I64) -> U8 { match x { -1 => 1 } }"
 [[case]]
 expect = "ok"
 source = "fn f(x: List<I64>) -> Bool { match x { [-1, ..] => true, [y] => y is -2, _ => false } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [s, s] in M::steps. true;"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [s, t] in M::steps. true;"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [a, .., a] in M::runs. true;"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [a, m @ .., a] in M::runs. true;"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [a, a @ .., b] in M::runs. true;"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [a, b @ .., b] in M::runs. true;"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [a, m @ .., b] in M::runs. true;"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } } law_group g@\"1.0.0\" { law l: forall [s, s] in M::steps. true; }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f(xs: List<Int>) -> List<Int> { List::map(xs, |x, x| x + 1) }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f(xs: List<(Int, Int)>) -> Int { List::fold(xs, 0, |a, (a, b)| b) }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f(xs: List<Int>) -> Int { xs |> List::fold(0, |x, x| x + 1) }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f(xs: List<Int>) -> Int { if true { 0 } else { match xs { [] => 0, _ => List::fold(xs, 0, |x, x| x) } } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f(xs: List<Int>) -> Int requires List::fold(xs, 0, |x, x| x) == 0 { 0 }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "fn f() -> Int { 0 } test t { List::fold([1], 0, |x, x| x) }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "law l: forall a: Int. List::fold([a], a, |x, x| x) == a;"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: Int } rule go { n: x => List::fold([x], 0, |y, y| y) } }"
+
+[[case]]
+expect = "duplicate-declaration"
+source = "machine M { tapes { n: Int } rule go { n: x => z } where { let z = List::fold([x], 0, |y, y| y); } }"
+
+[[case]]
+expect = "ok"
+source = "fn f(xs: List<Int>) -> Int { List::fold(xs, 0, |_, _| 1) }"
+
+[[case]]
+expect = "ok"
+source = "fn f(xs: List<Int>) -> Int { List::fold(xs, 0, |x, y| List::fold(xs, x, |x, y| x + y)) }"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { a: U8, b: U8 } rule go(p: U8) { a: x => p, b: x => x } }"
+
+[[case]]
+expect = "rule-return-without-type"
+source = "machine M { tapes { n: U8 } rule go { n: x => x } where { let y = x; y } }"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { let y = x; y; } }"
+
+[[case]]
+expect = "ok"
+source = "machine M { tapes { n: U8 } rule go() -> U8 { n: x => x } where { x; requires x > 0; } }"

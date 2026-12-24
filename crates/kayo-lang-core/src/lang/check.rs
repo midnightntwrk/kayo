@@ -9,10 +9,10 @@ use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
     AttrItem, BinOp, BitField, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, FormatDirective,
     FormatTarget,
-    GrammarDeclBlock, GrammarItemDecl, GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem,
+    GrammarDeclBlock, GrammarItem, GrammarItemDecl, GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem,
     MappingArm, MappingDecl, Param, Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat,
     StructDecl, TapeDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, VariantKind,
-    WhereClause,
+    WhereClause, for_each_expr_child,
 };
 use crate::lang::compose::{
     SubmachineContext, check_fn_linearity, check_test_linearity, elaborate_hierarchical_machine,
@@ -22,6 +22,7 @@ use crate::lang::core_ir::{
     CoreFormatDirective, CoreFormatSpec, CoreModule, CoreProgram, CoreTape, CoreTokenSpec,
     GrammarSourceKind, IntWidth,
 };
+use crate::lang::resolve::collect_pat_spans;
 use crate::lang::span::{LangError, Span};
 use crate::lang::u256::KayoU256;
 use std::collections::{BTreeMap, BTreeSet};
@@ -759,7 +760,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     Ok(core)
 }
 
-/// The parameters of one declaration have distinct names.
+/// The parameters of one declaration, quantifier or lambda have distinct names.
 fn check_param_names(program: &Program) -> Result<(), LangError> {
     fn distinct<'p>(
         owner: &str,
@@ -783,8 +784,38 @@ fn check_param_names(program: &Program) -> Result<(), LangError> {
     fn law(l: &LawDecl) -> Result<(), LangError> {
         match &l.body {
             LawBody::ForallVal { params: ps, .. } => params(&l.name, ps),
-            LawBody::Expr(_) | LawBody::Steps { .. } | LawBody::Runs { .. } => Ok(()),
+            LawBody::Expr(_) => Ok(()),
+            LawBody::Steps { s1, s2, .. } => distinct(&l.name, [(s1, l.span), (s2, l.span)]),
+            LawBody::Runs {
+                first, mid, last, ..
+            } => distinct(
+                &l.name,
+                std::iter::once(first)
+                    .chain(mid)
+                    .chain([last])
+                    .map(|n| (n, l.span)),
+            ),
         }
+    }
+    fn lambdas(e: &Expr) -> Result<(), LangError> {
+        if let Expr::Lambda { params, .. } = e {
+            let binders: Vec<BTreeMap<String, Span>> = params
+                .iter()
+                .map(|p| {
+                    let mut names = BTreeMap::new();
+                    collect_pat_spans(p, &mut names);
+                    names
+                })
+                .collect();
+            distinct("lambda", binders.iter().flatten().map(|(n, span)| (n, *span)))?;
+        }
+        let mut result = Ok(());
+        for_each_expr_child(e, &mut |child| {
+            if result.is_ok() {
+                result = lambdas(child);
+            }
+        });
+        result
     }
     for item in &program.items {
         match item {
@@ -821,7 +852,135 @@ fn check_param_names(program: &Program) -> Result<(), LangError> {
             _ => {}
         }
     }
-    Ok(())
+    let mut result = Ok(());
+    for_each_root_expr(program, &mut |e| {
+        if result.is_ok() {
+            result = lambdas(e);
+        }
+    });
+    result
+}
+
+/// Visits every expression of `program` that is not a subexpression of another expression.
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive traversal over every top-level declaration"
+)]
+fn for_each_root_expr(program: &Program, f: &mut dyn FnMut(&Expr)) {
+    fn state(st: &StateExpr, f: &mut dyn FnMut(&Expr)) {
+        match st {
+            StateExpr::Unit(_) => {}
+            StateExpr::Tuple(_, es) => es.iter().for_each(f),
+            StateExpr::Struct(_, fs) => fs.iter().for_each(|(_, e)| f(e)),
+            StateExpr::If {
+                cond,
+                then_st,
+                else_st,
+            } => {
+                f(cond);
+                state(then_st, f);
+                state(else_st, f);
+            }
+            StateExpr::Match { scrutinee, arms } => {
+                f(scrutinee);
+                for (_, st) in arms {
+                    state(st, f);
+                }
+            }
+        }
+    }
+    fn else_arm(items: &[ElseItem], f: &mut dyn FnMut(&Expr)) {
+        for item in items {
+            match item {
+                ElseItem::Let(_, e, _) | ElseItem::Emit(e, _) | ElseItem::Update(_, e, _) => f(e),
+                ElseItem::Goto(st, _) => state(st, f),
+            }
+        }
+    }
+    fn rule(r: &RuleDecl, f: &mut dyn FnMut(&Expr)) {
+        if let Some(t) = &r.state_trans {
+            state(&t.to, f);
+        }
+        r.diffs.iter().filter_map(|d| d.after.as_ref()).for_each(&mut *f);
+        for wc in &r.where_clauses {
+            match wc {
+                WhereClause::Requires(e, _)
+                | WhereClause::Emit(e, _)
+                | WhereClause::Let(_, e, _) => f(e),
+                WhereClause::RequiresElse(e, arm, _) | WhereClause::LetElse(_, e, arm, _) => {
+                    f(e);
+                    else_arm(&arm.items, f);
+                }
+            }
+        }
+        r.ret_expr.iter().for_each(f);
+    }
+    fn grammar(items: &[GrammarItemDecl], f: &mut dyn FnMut(&Expr)) {
+        for item in items {
+            match item {
+                GrammarItemDecl::InlineToken(_)
+                | GrammarItemDecl::Precedence { .. }
+                | GrammarItemDecl::Format { .. } => {}
+                GrammarItemDecl::Rule { items, guard, .. } => {
+                    for gi in items {
+                        match gi {
+                            GrammarItem::ByteRead { len_expr, .. } => {
+                                len_expr.as_deref().into_iter().for_each(&mut *f);
+                            }
+                            GrammarItem::TypedNonTerm { args, .. } => {
+                                args.iter().for_each(&mut *f);
+                            }
+                            GrammarItem::Lit(_)
+                            | GrammarItem::TokCap { .. }
+                            | GrammarItem::TokVariant { .. }
+                            | GrammarItem::NonTerm(_) => {}
+                        }
+                    }
+                    guard.as_deref().into_iter().for_each(&mut *f);
+                }
+                GrammarItemDecl::NonTermBlock { items, .. } => grammar(items, f),
+            }
+        }
+    }
+    for item in &program.items {
+        match item {
+            TopItem::Const { value, .. } => f(value),
+            TopItem::Fn(d) => {
+                d.decreases.iter().chain(&d.requires).for_each(&mut *f);
+                f(&d.body);
+            }
+            TopItem::Query(q) => f(&q.body),
+            TopItem::Law(l) => f(l.body.predicate()),
+            TopItem::LawGroup(g) => g.laws.iter().for_each(|l| f(l.body.predicate())),
+            TopItem::Effect(h) | TopItem::Abi(h) => {
+                h.laws.iter().for_each(|l| f(l.body.predicate()));
+            }
+            TopItem::Refinement(r) => r.map_expr.iter().for_each(&mut *f),
+            TopItem::Grammar(g) => grammar(&g.items, f),
+            TopItem::Machine(m) => {
+                for mi in &m.items {
+                    if let MachineItem::Rule(r) = mi {
+                        rule(r, f);
+                    }
+                }
+            }
+            TopItem::Import { .. }
+            | TopItem::Struct(_)
+            | TopItem::Enum(_)
+            | TopItem::TapesGroup { .. }
+            | TopItem::UseLawGroup(_)
+            | TopItem::Relation(_)
+            | TopItem::Mapping(_)
+            | TopItem::TokensGroup { .. } => {}
+        }
+    }
+    for t in &program.tests {
+        for hb in &t.hook_binds {
+            hb.args.iter().for_each(&mut *f);
+            f(&hb.result);
+        }
+        f(&t.body);
+    }
 }
 
 /// `init` builds the first state of a machine, so that state has no payload.
@@ -4749,6 +4908,11 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
             "abi A { rule go(x: U8, x: U8); }",
             "machine M { tapes { n: U8 } rule go(x: U8, x: U8) { n: _ => x } }",
             "machine M { tapes { n: U8 } rule go(x: U8, y: U8, y: U8) { n: _ => x } }",
+            "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [s, s] in M::steps. true;",
+            "machine M { tapes { n: U8 } rule go { n: x => x } } law l: forall [a, m @ .., a] in M::runs. true;",
+            "fn f(xs: List<U8>) -> U8 { List::fold(xs, 0, |x, x| x) }",
+            "fn f(xs: List<(U8, U8)>) -> U8 { List::fold(xs, 0, |a, (a, b)| b) }",
+            "fn f() -> U8 { 0 } test t { List::map([1], |x, x| x) }",
         ] {
             assert_eq!(refusal(elaborate(src)), "duplicate-declaration", "{src}");
         }

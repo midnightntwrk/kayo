@@ -1,0 +1,15 @@
+// 341: `let` and `requires` clauses follow the return expression of a rule.
+machine M {
+    tapes { n: U8, m: U8 }
+
+    rule go() -> U8 {
+        n: x => y,
+        m: _ => x,
+    } where { x;   let y = x + 1;
+        requires   x < 5; }
+}
+
+test rule_where_clauses_after_return {
+    let t = M::init({ n: 1, m: 0 }).go().last.tapes;
+    (t.n, t.m)
+}

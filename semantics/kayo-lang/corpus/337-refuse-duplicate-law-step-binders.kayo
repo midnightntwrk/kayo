@@ -1,0 +1,16 @@
+// 337 (Refusal): A `steps` law binds two steps with one name (`duplicate-declaration`).
+machine M {
+    tapes {
+        n: U8,
+    }
+
+    rule go() {
+        n: x => x,
+    }
+}
+
+law same_step: forall [s, s] in M::steps. s.tapes.n == s.tapes.n;
+
+test refuse_duplicate_law_step_binders {
+    M::init({ n: 1 }).go().last.tapes.n
+}

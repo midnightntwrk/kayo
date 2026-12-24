@@ -1,0 +1,8 @@
+// 338 (Refusal): A lambda declares two parameters with one name (`duplicate-declaration`).
+fn total(xs: List<Int>) -> Int {
+    List::fold(xs, 0, |x, x| x + 1)
+}
+
+test refuse_duplicate_lambda_param {
+    total([1, 2])
+}
