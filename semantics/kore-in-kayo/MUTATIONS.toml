@@ -1877,3 +1877,91 @@ misunderstanding = "an equation of all elements of a sort leaves the constructor
   file = "probe.kayo"
   find = "        } else if t.carriers {"
   replace = "        } else if false {"
+
+[[mutation]]
+id = "right-assoc-groups-left"
+misunderstanding = "`\\right-assoc` groups its operands from the left"
+  [[mutation.edit]]
+  file = "normalize.kayo"
+  find = "KorePattern::RightAssoc(KoreApp::App(f, ss, ps)) => assoc(false, f"
+  replace = "KorePattern::RightAssoc(KoreApp::App(f, ss, ps)) => assoc(true, f"
+
+[[mutation]]
+id = "condition-mint-family-unhooked"
+misunderstanding = "a condition at a parametric machine-integer sort has no literal domain"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "KoreSort::App(n, _) => if Set::contains(th.words.families, n) {"
+  replace = "KoreSort::App(n, _) => if false {"
+
+[[mutation]]
+id = "grammar-line-comment-needs-newline"
+misunderstanding = "a line comment must end in a line feed"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "\"//[^\\\\n]*\""
+  replace = "\"//[^\\\\n]*\\\\n\""
+
+[[mutation]]
+id = "grammar-comment-one-closing-star"
+misunderstanding = "`/***/` and `**/` close no block comment"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "\"/\\\\*(?:[^*]|\\\\*+[^*/])*\\\\*+/\""
+  replace = "\"/\\\\*(?:[^*]|\\\\*[^*/])*\\\\*/\""
+
+[[mutation]]
+id = "grammar-vertical-tab-not-skipped"
+misunderstanding = "vertical tab and form feed are not whitespace"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "\"[ \\\\t\\\\n\\\\x0B\\\\x0C\\\\r]+\""
+  replace = "\"[ \\\\t\\\\n\\\\r]+\""
+
+[[mutation]]
+id = "grammar-empty-string-refused"
+misunderstanding = "a string literal holds at least one character"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "[eEfF][0-9a-fA-F]{3})))*\\\""
+  replace = "[eEfF][0-9a-fA-F]{3})))+\\\""
+
+[[mutation]]
+id = "grammar-escape-above-maximum"
+misunderstanding = "`\\U00110000` is a character"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "00(?:10[0-9a-fA-F]{4}"
+  replace = "00(?:1[0-9a-fA-F]{5}"
+
+[[mutation]]
+id = "grammar-escape-one-hex-digit"
+misunderstanding = "`\\x` takes one or two digits"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "x[0-9a-fA-F]{2}|"
+  replace = "x[0-9a-fA-F]{1,2}|"
+
+[[mutation]]
+id = "grammar-identifier-leading-digit"
+misunderstanding = "an identifier may start with a digit"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "KoreId: Str = \"[A-Za-z][A-Za-z0-9'-]*\""
+  replace = "KoreId: Str = \"[A-Za-z0-9][A-Za-z0-9'-]*\""
+
+[[mutation]]
+id = "grammar-identifier-without-prime"
+misunderstanding = "an identifier holds no `'`"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "KoreId: Str = \"[A-Za-z][A-Za-z0-9'-]*\""
+  replace = "KoreId: Str = \"[A-Za-z][A-Za-z0-9-]*\""
+
+[[mutation]]
+id = "grammar-definition-text-without-modules"
+misunderstanding = "a definition may hold no module"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "mods:KoreModule+ <-> KoreDoc::Def"
+  replace = "mods:KoreModule* <-> KoreDoc::Def"

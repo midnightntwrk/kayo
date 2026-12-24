@@ -1,0 +1,18 @@
+#run M #default () { inj{B{},T{}}(inj{P{T{},B{}},B{}}(p{}())) }
+[]
+module M
+  sort P{Z,W} []
+  sort A{} []
+  sort B{} []
+  sort T{} []
+  symbol inj{U,V}(U) : V [sortInjection{}()]
+  symbol p{}() : P{T{},B{}} [functional{}()]
+  axiom{R} \exists{R}(V:T{},\equals{T{},R}(V:T{},inj{A{},T{}}(X:A{}))) [subsort{A{},T{}}()]
+  axiom{R} \exists{R}(V:T{},\equals{T{},R}(V:T{},inj{B{},T{}}(X:B{}))) [subsort{B{},T{}}()]
+  axiom{R} \exists{R}(V:A{},\equals{A{},R}(V:A{},inj{P{R,A{}},A{}}(X:P{R,A{}}))) [subsort{P{R,A{}},A{}}()]
+  axiom{R} \exists{R}(V:B{},\equals{B{},R}(V:B{},inj{P{R,B{}},B{}}(X:P{R,B{}}))) [subsort{P{R,B{}},B{}}()]
+  symbol u{}() : T{} [constructor{}(), functional{}()]
+  symbol t{}() : T{} [constructor{}(), functional{}()]
+  axiom{} \rewrites{T{}}(inj{A{},T{}}(X:A{}), u{}()) []
+  axiom{} \rewrites{T{}}(inj{B{},T{}}(X:B{}), t{}()) []
+endmodule []

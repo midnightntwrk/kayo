@@ -1218,7 +1218,7 @@ pub fn leaves_ticket(e: KoreEnd) -> Bool {
 }
 
 fn cd_witnessed(th: Theory, lenient: Bool, start: KorePattern, l: KorePattern, x: KorePattern) -> Bool {
-    cd_loose(th, start, l, x) || cd_unbounded_step(th, start, l, x) || (Map::entries(th.eqns) == [] && (cd_split(th, lenient, start, l, x) || cd_branch(th, start, l, x) || cd_unfixed(th, lenient, start, l, x) || cd_held(th, start, l, x) || cd_word_rule(th, start, l, x)))
+    cd_loose(th, start, l, x) || cd_unbounded_step(th, start, l, x) || (Map::entries(th.eqns) == [] && (cd_split(th, lenient, start, l, x) || cd_branch(th, start, l, x) || cd_unfixed(th, lenient, start, l, x) || cd_held(th, start, l, x)))
 }
 
 fn cd_const(p: KorePattern) -> Option<Str> {
@@ -1230,7 +1230,11 @@ fn cd_const(p: KorePattern) -> Option<Str> {
 
 fn cd_sort_hook(th: Theory, s: KoreSort) -> Option<Str> {
     match s {
-        KoreSort::App(n, _) => Map::get(th.sort_hooks, n),
+        KoreSort::App(n, _) => if Set::contains(th.words.families, n) {
+            Option::Some("MINT.MInt")
+        } else {
+            Map::get(th.sort_hooks, n)
+        },
         _ => Option::None,
     }
 }
@@ -1373,41 +1377,6 @@ fn cd_unfixed(th: Theory, lenient: Bool, start: KorePattern, l: KorePattern, x: 
 fn cd_held(th: Theory, start: KorePattern, l: KorePattern, x: KorePattern) -> Bool {
     cd_const(l) != Option::None && start == l && cd_constructed(th) && reading_is(th, "list-off-range", "no-value") && match x {
         KorePattern::App(KoreApp::App(_, [], [KorePattern::App(KoreApp::App(m, [], [KorePattern::Dv(_, n), KorePattern::App(KoreApp::App(k, [], [KorePattern::Dv(_, v)]))])), KorePattern::Dv(s, t)])) => Map::get(th.hooks, m) == Option::Some("LIST.make") && Map::get(th.hooks, k) == Option::Some("LIST.element") && cd_int(n) == Option::Some(0) && cd_int(v) != Option::None && cd_sort_hook(th, s) == Option::Some("INT.Int") && cd_int(t) == Option::None,
-        _ => false,
-    }
-}
-
-fn cd_name_width(n: Str) -> Option<Int> {
-    match Str::strip_prefix(n, "Sort") {
-        Option::Some(digits) => if Str::starts_with(digits, "+") || Str::starts_with(digits, "-") {
-            Option::None
-        } else {
-            match int_literal(digits) {
-                Option::Some(w) => if w > 0 {
-                    Option::Some(w)
-                } else {
-                    Option::None
-                },
-                Option::None => Option::None,
-            }
-        },
-        Option::None => Option::None,
-    }
-}
-
-fn cd_outside(t: Str, w: Int) -> Bool {
-    match word_parts(lit_body(t)) {
-        Option::Some((_, v)) => v != w,
-        Option::None => false,
-    }
-}
-
-fn cd_word_rule(th: Theory, start: KorePattern, l: KorePattern, x: KorePattern) -> Bool {
-    reading_is(th, "mint-kore-width", "by-name") && reading_is(th, "mint-literal-suffix-against-marks", "marks-width") && reading_is(th, "dv-outside-domain", "no-sentence") && Map::entries(th.hooks) == [] && match (start, l, x) {
-        (KorePattern::Dv(KoreSort::App(m, [KoreSort::App(n, [])]), t), KorePattern::Dv(KoreSort::App(m2, [KoreSort::Var(_)]), a), KorePattern::Dv(_, b)) => m == m2 && Map::get(th.sort_hooks, m) == Option::Some("MINT.MInt") && match cd_name_width(n) {
-            Option::Some(w) => w >= 2 && w <= 4096 && t != b && a != b && cd_outside(t, w) && cd_outside(a, w) && cd_outside(b, w),
-            Option::None => false,
-        },
         _ => false,
     }
 }

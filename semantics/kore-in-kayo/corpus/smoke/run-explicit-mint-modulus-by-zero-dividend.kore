@@ -1,0 +1,20 @@
+#run M #explicit ("mint-kore-width" = "by-name", "mint-literal-suffix-against-marks" = "marks-width", "mint-literal-out-of-range" = "residue", "mint-division-by-zero" = "modulus-dividend") { Lblgo{}() }
+[]
+module M
+  sort SortS{} []
+  // M is MInt by its sort hook, at one parameter; the names say nothing
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort Sort8{} [nat{}("8")]
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblc{}(SortM{Sort8{}}, SortM{Sort8{}}) : SortS{} []
+  // urem and srem are MINT.urem and MINT.srem by their hooks; both are declared function, not total
+  hooked-symbol Lblurem{}(SortM{Sort8{}}, SortM{Sort8{}}) : SortM{Sort8{}} [function{}(), hook{}("MINT.urem")]
+  hooked-symbol Lblsrem{}(SortM{Sort8{}}, SortM{Sort8{}}) : SortM{Sort8{}} [function{}(), hook{}("MINT.srem")]
+  // go and every c-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortM{Sort8{}}, K1:SortM{Sort8{}}))) []
+  // no element is both go and a c-term
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortM{Sort8{}}, X1:SortM{Sort8{}}))) []
+  // go steps to c(7p8 %uMInt 0p8, 7p8 %sMInt 0p8): kk:t441-mint-division-by-zero's point at the moduli
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblurem{}(\dv{SortM{Sort8{}}}("7p8"), \dv{SortM{Sort8{}}}("0p8")), Lblsrem{}(\dv{SortM{Sort8{}}}("7p8"), \dv{SortM{Sort8{}}}("0p8")))) []
+endmodule []

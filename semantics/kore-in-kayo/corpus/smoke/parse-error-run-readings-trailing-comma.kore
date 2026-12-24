@@ -1,4 +1,0 @@
-#run M #default ("a" = "b",) { c{}() }
-[]
-module M
-endmodule []

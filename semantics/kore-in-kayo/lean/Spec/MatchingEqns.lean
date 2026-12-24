@@ -24,8 +24,7 @@ public import Spec.ValuesEqns
 public import Spec.MatchingEqns10bf8331
 public import Spec.MatchingEqnsa16cb82a
 public import Spec.MatchingEqns7a04c983
-public import Spec.MatchingEqnse3a87282
-public import Spec.MatchingEqnsab7c8c08
+public import Spec.MatchingEqns641fa268
 public import Spec.MatchingEqnsb15d3f80
 public import Spec.MatchingEqnsb1007a3d
 public import Spec.MatchingEqnse7413d97

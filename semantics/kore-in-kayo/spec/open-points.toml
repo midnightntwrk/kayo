@@ -1,0 +1,1061 @@
+[[parameter]]
+name = "rule-blocks-with-undefined-result"
+entry = "kk:t03-applied-rule-blocks"
+alternatives = ["applied-blocks", "undefined-rhs-does-not-block"]
+default = "applied-blocks"
+
+[[parameter]]
+name = "hook-at-declared-sort"
+entry = "kk:t207-hook-result-sort"
+alternatives = ["hook-carries", "dedup", "rest"]
+default = "hook-carries"
+
+[[parameter]]
+name = "constructor-attribute-meaning"
+entry = "kk:t396-ctor-attribute-alone"
+alternatives = ["stated-laws-only", "no-confusion", "constructors-for-sort", "constructors-unless-equated"]
+default = "constructors-unless-equated"
+
+[[parameter]]
+name = "functional-attribute-meaning"
+entry = "kk:t397-functional-attribute-alone"
+alternatives = ["stated-laws-only", "functional-axiom"]
+default = "functional-axiom"
+
+[[parameter]]
+name = "function-attribute-with-arguments"
+entry = "kk:t811-function-attribute-arguments"
+alternatives = ["by-name", "exact-pattern"]
+default = "by-name"
+
+[[parameter]]
+name = "constructor-term-value-count"
+entry = "kk:t400-ctor-functional"
+alternatives = ["one-value", "at-least-one"]
+default = "one-value"
+
+[[parameter]]
+name = "rule-with-two-priorities"
+entry = "kk:t410-two-priority-attributes"
+alternatives = ["priority-smaller", "priority-larger"]
+default = "priority-smaller"
+
+[[parameter]]
+name = "rule-owise-beside-priority"
+entry = "kk:t424-rewrite-owise-beside-another-priority"
+alternatives = ["priority-attribute", "priority-owise"]
+policy = "least-candidate"
+picks = ["priority-attribute", "priority-owise"]
+
+[[parameter]]
+name = "equation-owise-beside-priority"
+entry = "kk:t425-eq-owise-beside-another-priority"
+alternatives = ["priority-attribute", "priority-owise"]
+policy = "least-candidate"
+picks = ["priority-attribute", "priority-owise"]
+
+[[parameter]]
+name = "mint-literal-out-of-range"
+entry = "kk:t427-mint-literal-width"
+alternatives = ["residue", "no-value", "rest"]
+default = "residue"
+
+[[parameter]]
+name = "overload-uncovered-arguments"
+entry = "kk:t407-overload-uncovered"
+alternatives = ["overload-equal", "overload-equal-covered-only", "distinct", "as-written"]
+policy = "meet-closed-family"
+picks = ["overload-equal", "overload-equal-covered-only"]
+
+[[parameter]]
+name = "priority-not-a-numeral"
+entry = "kk:t409-priority-not-numeral"
+alternatives = ["unread-is-50", "unstated", "as-integer"]
+policy = "nonnegative-numeral-else-unstated"
+picks = ["as-integer", "unstated"]
+
+[[parameter]]
+name = "rewrite-free-set-variable"
+entry = "kk:t411-rewrite-free-set-variable"
+alternatives = ["model-condition", "outside-step"]
+default = "model-condition"
+
+[[parameter]]
+name = "cell-below-its-collection"
+entry = "kk:t260-cell-collection-subsort"
+alternatives = ["apart", "one-cell-collection"]
+default = "one-cell-collection"
+
+[[parameter]]
+name = "equation-nonexecutable-beside-owise"
+entry = "kk:t214-eq-nonexec-owise"
+alternatives = ["in-order", "outside-order"]
+default = "in-order"
+
+[[parameter]]
+name = "function-application-without-equation"
+entry = "kk:t13-fn-no-equation"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "start-counter"
+entry = "kk:t439-kompiled-start"
+alternatives = ["initializer-value", "counter-unstated"]
+default = "initializer-value"
+
+[[parameter]]
+name = "int-pow-negative"
+entry = "kk:t202-int-pow-negative"
+alternatives = ["rest", "integer-power", "no-value"]
+policy = "stated-value-else-none"
+picks = ["integer-power", "no-value"]
+
+[[parameter]]
+name = "int-powmod-negative"
+entry = "kk:t208-int-powmod-negative"
+alternatives = ["rest", "integer-power", "no-value"]
+policy = "stated-value-else-none"
+picks = ["integer-power", "no-value"]
+
+[[parameter]]
+name = "replace-negative-count"
+entry = "kk:t175-replace-negative-count"
+alternatives = ["no-value", "some-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "memset-bounds"
+entry = "kk:t179-memset-bounds"
+alternatives = ["no-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "memset-value-range"
+entry = "kk:t450-memset-value-range"
+alternatives = ["letter", "description", "rest"]
+default = "letter"
+
+[[parameter]]
+name = "bytes-negative-start"
+entry = "kk:t447-replaceat-memset-negative-start"
+alternatives = ["no-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "replaceat-empty-off-range"
+entry = "kk:t448-replaceat-empty-off-range"
+alternatives = ["letter", "description", "rest"]
+default = "description"
+
+[[parameter]]
+name = "rangemap-off-domain"
+entry = "kk:t355-rangemap-off-domain"
+alternatives = ["no-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "list-off-range"
+entry = "kk:t356-list-off-range"
+alternatives = ["no-value", "from-back-update", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "base2string-letter-case"
+entry = "kk:t466-string-int-conversions-off-syntax"
+point = "base2string-letter-case"
+alternatives = ["lowercase", "uppercase"]
+default = "lowercase"
+
+[[parameter]]
+name = "collection-order-and-choice"
+entry = "kk:t206-collection-order-choice"
+alternatives = ["empty-no-value", "empty-some-value", "rest"]
+default = "empty-no-value"
+
+[[parameter]]
+name = "collection-member-order"
+entry = "kk:t451-collection-member-order"
+alternatives = ["value-order", "least-first", "greatest-first", "rest"]
+default = "value-order"
+
+[[parameter]]
+name = "mint-division-by-zero"
+entry = "kk:t441-mint-division-by-zero"
+alternatives = ["no-value", "modulus-dividend", "some-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "float-format-nonpositive-field"
+entry = "kk:t442-float-nonpositive-format-field"
+alternatives = ["productions", "prose-form", "no-value", "some-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "int-to-bytes-unsigned-negative"
+entry = "kk:t444-int2bytes-nolen-unsigned-negative"
+alternatives = ["length-bound", "rest"]
+default = "length-bound"
+
+[[parameter]]
+name = "bytes-to-int-empty"
+entry = "kk:t445-bytes2int-empty"
+alternatives = ["zero", "rest"]
+default = "zero"
+
+[[parameter]]
+name = "hookless-token-literal"
+entry = "kk:t440-hookless-token-dv"
+alternatives = ["unconstrained", "distinct-texts", "every-string-one-element", "distinct-elements"]
+default = "distinct-elements"
+
+[[parameter]]
+name = "dv-outside-domain"
+entry = "kk:t815-dv-outside-domain"
+alternatives = ["not-valid", "no-sentence"]
+default = "no-sentence"
+
+[[parameter]]
+name = "replaceat-end-bound"
+entry = "kk:t178-replaceat-end-bound"
+alternatives = ["letter", "description", "rest"]
+default = "description"
+
+[[parameter]]
+name = "total-attribute-meaning"
+entry = "kk:t464-total-attribute-alone"
+alternatives = ["at-least-one", "states-nothing"]
+default = "at-least-one"
+
+[[parameter]]
+name = "injective-attribute-meaning"
+entry = "kk:t493-injective-attribute-alone"
+alternatives = ["attribute-only", "injectivity-axiom", "unique-output", "injectivity-unless-equated"]
+default = "injectivity-unless-equated"
+
+[[parameter]]
+name = "anywhere-production-value"
+entry = "kk:t491-anywhere-production-value"
+alternatives = ["is-value", "may-denote-nothing"]
+default = "is-value"
+
+[[parameter]]
+name = "kore-anywhere-apart"
+entry = "kk:t818-kore-anywhere-apart"
+alternatives = ["congruence-apart", "written-only"]
+default = "congruence-apart"
+
+[[parameter]]
+name = "float-abs-zero"
+entry = "kk:t143-float-special-operands"
+point = "abs-zero"
+alternatives = ["rest", "abs-positive-zero", "keeps-zero"]
+default = "abs-positive-zero"
+
+[[parameter]]
+name = "float-abs-infinity"
+entry = "kk:t143-float-special-operands"
+point = "abs-infinity"
+alternatives = ["rest", "abs-infinity"]
+default = "abs-infinity"
+
+[[parameter]]
+name = "float-abs-nan"
+entry = "kk:t143-float-special-operands"
+point = "abs-nan"
+alternatives = ["rest", "abs-nan"]
+default = "abs-nan"
+
+[[parameter]]
+name = "float-neg-zero"
+entry = "kk:t143-float-special-operands"
+point = "neg-zero"
+alternatives = ["rest", "neg-flip-zero", "neg-keeps-zero"]
+default = "neg-flip-zero"
+
+[[parameter]]
+name = "float-neg-infinity"
+entry = "kk:t143-float-special-operands"
+point = "neg-infinity"
+alternatives = ["rest", "neg-infinity"]
+default = "neg-infinity"
+
+[[parameter]]
+name = "float-neg-nan"
+entry = "kk:t143-float-special-operands"
+point = "neg-nan"
+alternatives = ["rest", "neg-nan"]
+default = "neg-nan"
+
+[[parameter]]
+name = "float-zero-result-sign"
+entry = "kk:t143-float-special-operands"
+point = "zero-result-sign"
+alternatives = ["signed-limits", "nan-and-negative-zero", "rest"]
+policy = "per-case"
+picks = ["signed-limits", "nan-and-negative-zero"]
+
+[[parameter]]
+name = "float-zero-divisor"
+entry = "kk:t143-float-special-operands"
+point = "zero-divisor"
+alternatives = ["signed-limits", "nan-and-negative-zero", "rest"]
+policy = "per-case"
+picks = ["signed-limits", "nan-and-negative-zero"]
+
+[[parameter]]
+name = "float-floor-infinity"
+entry = "kk:t143-float-special-operands"
+point = "floor-infinity"
+alternatives = ["signed-limits", "nan-and-negative-zero", "rest"]
+default = "signed-limits"
+
+[[parameter]]
+name = "float-zero-product-sign"
+entry = "kk:t143-float-special-operands"
+point = "zero-product-sign"
+alternatives = ["exact-value-sign", "operand-signs"]
+default = "operand-signs"
+
+[[parameter]]
+name = "float-round-zero-sign"
+entry = "kk:t143-float-special-operands"
+point = "round-zero"
+alternatives = ["exact-value-sign", "round-keeps-zero"]
+default = "round-keeps-zero"
+
+[[parameter]]
+name = "float-round-nan-operand"
+entry = "kk:t847-float-round-special-operands"
+point = "nan-operand"
+alternatives = ["nan-propagates", "nan-no-value"]
+default = "nan-propagates"
+
+[[parameter]]
+name = "float-round-infinite-operand"
+entry = "kk:t847-float-round-special-operands"
+point = "infinite-operand"
+alternatives = ["infinity-kept", "unnamed-or-none"]
+default = "infinity-kept"
+
+[[parameter]]
+name = "float-root-zero-sign"
+entry = "kk:t819-float-root-off-domain"
+alternatives = ["operand-sign", "exact-value-sign"]
+default = "operand-sign"
+
+[[parameter]]
+name = "substr-start-after-end"
+entry = "kk:t170-substr-invalid-indices"
+alternatives = ["empty-string", "rest"]
+default = "empty-string"
+
+[[parameter]]
+name = "substr-empty-range-inside"
+entry = "kk:t171-substr-empty-range"
+alternatives = ["empty-range", "prose-holds", "rest"]
+default = "empty-range"
+
+[[parameter]]
+name = "substr-end-past-length"
+entry = "kk:t182-substr-past-length"
+alternatives = ["characters-in-range", "rest"]
+default = "characters-in-range"
+
+[[parameter]]
+name = "substr-negative-start"
+entry = "kk:t183-substr-negative-start"
+alternatives = ["characters-in-range", "rest"]
+default = "characters-in-range"
+
+[[parameter]]
+name = "count-empty-needle"
+entry = "kk:t176-count-empty-needle"
+alternatives = ["description", "1898-holds", "rest"]
+default = "description"
+
+[[parameter]]
+name = "replace-empty-needle"
+entry = "kk:t186-replace-empty-needle"
+alternatives = ["description", "equation"]
+default = "description"
+
+[[parameter]]
+name = "rfind-direction"
+entry = "kk:t245-rfind-direction"
+point = "direction"
+alternatives = ["at-or-before", "at-or-after"]
+default = "at-or-before"
+
+[[parameter]]
+name = "search-at-length"
+entry = "kk:t245-rfind-direction"
+point = "length"
+alternatives = ["occurs-at-length"]
+default = "occurs-at-length"
+
+[[parameter]]
+name = "rfind-below-zero"
+entry = "kk:t494-rfind-out-of-range"
+point = "below-zero"
+alternatives = ["bound-at-or-before", "bound-at-or-after"]
+default = "bound-at-or-before"
+
+[[parameter]]
+name = "literal-equal-prec-regex"
+entry = "kk:t434-literal-equal-prec-regex"
+alternatives = ["literal-first", "prec-order"]
+default = "literal-first"
+
+[[parameter]]
+name = "float-infinity-token-order"
+entry = "kk:t144-float-comparisons"
+alternatives = ["ends", "rest"]
+default = "ends"
+
+[[parameter]]
+name = "float-arith-mixed-formats"
+entry = "kk:t145-float-arith-two-formats"
+alternatives = ["some-value", "no-value", "rest"]
+default = "some-value"
+
+[[parameter]]
+name = "float-rem-zero-result-sign"
+entry = "kk:t809-float-rem-special-operands"
+point = "zero-result-sign"
+alternatives = ["positive-zero", "dividend-sign"]
+default = "dividend-sign"
+
+[[parameter]]
+name = "float-rem-zero-divisor"
+entry = "kk:t809-float-rem-special-operands"
+point = "zero-divisor"
+alternatives = ["zero-divisor-no-value", "zero-divisor-nan"]
+default = "zero-divisor-nan"
+
+[[parameter]]
+name = "float-rem-infinite-dividend"
+entry = "kk:t809-float-rem-special-operands"
+point = "infinite-dividend"
+alternatives = ["infinite-dividend-no-value", "infinite-dividend-nan"]
+default = "infinite-dividend-nan"
+
+[[parameter]]
+name = "float-rem-infinite-divisor"
+entry = "kk:t809-float-rem-special-operands"
+point = "infinite-divisor"
+alternatives = ["infinite-divisor-no-value", "infinite-divisor-dividend"]
+default = "infinite-divisor-dividend"
+
+[[parameter]]
+name = "float-rem-nan-operand"
+entry = "kk:t809-float-rem-special-operands"
+point = "nan-operand"
+alternatives = ["nan-operand-no-value", "nan-operand-nan"]
+default = "nan-operand-nan"
+
+[[parameter]]
+name = "float-arith-nan-operand"
+entry = "kk:t837-float-arith-nan-operand"
+alternatives = ["nan-propagates", "nan-no-value", "unit-power-one"]
+default = "nan-propagates"
+
+[[parameter]]
+name = "float-arith-infinite-operand"
+entry = "kk:t849-float-arith-infinite-operand"
+point = "infinite-operand"
+alternatives = ["infinity-limit", "unnamed-or-none"]
+default = "infinity-limit"
+
+[[parameter]]
+name = "float-arith-infinite-divisor"
+entry = "kk:t849-float-arith-infinite-operand"
+point = "infinite-divisor"
+alternatives = ["limit-signed-zero", "limit-positive-zero", "unnamed-or-none"]
+default = "limit-signed-zero"
+
+[[parameter]]
+name = "float-zero-times-infinity"
+entry = "kk:t849-float-arith-infinite-operand"
+point = "zero-times-infinity"
+alternatives = ["held-signed-zero", "held-positive-zero", "indeterminate-nan", "unnamed-or-none"]
+default = "indeterminate-nan"
+
+[[parameter]]
+name = "float-arith-indeterminate"
+entry = "kk:t849-float-arith-infinite-operand"
+point = "indeterminate"
+alternatives = ["indeterminate-nan", "unnamed-or-none"]
+default = "indeterminate-nan"
+
+[[parameter]]
+name = "float-root-nan-operand"
+entry = "kk:t844-float-root-special-operands"
+point = "nan-operand"
+alternatives = ["nan-propagates", "nan-no-value"]
+default = "nan-propagates"
+
+[[parameter]]
+name = "float-root-infinite-operand"
+entry = "kk:t844-float-root-special-operands"
+point = "infinite-operand"
+alternatives = ["infinity-limit", "unnamed-or-none"]
+default = "infinity-limit"
+
+[[parameter]]
+name = "float-max-min-nan-operand"
+entry = "kk:t846-float-max-min-special-operands"
+point = "nan-operand"
+alternatives = ["nan-propagates", "nan-no-value", "number-operand"]
+default = "nan-propagates"
+
+[[parameter]]
+name = "float-max-min-infinite-operand"
+entry = "kk:t846-float-max-min-special-operands"
+point = "infinite-operand"
+alternatives = ["order-extends", "unnamed-or-none"]
+default = "order-extends"
+
+[[parameter]]
+name = "float-isinfinite-at-infinity-tokens"
+entry = "kk:t147-float-defined-ops"
+alternatives = ["ends", "rest"]
+default = "ends"
+
+[[parameter]]
+name = "float-zero-literal-sign"
+entry = "kk:t290-float-literal-neg-zero"
+alternatives = ["written-sign", "rest"]
+default = "written-sign"
+
+[[parameter]]
+name = "list-mint-variants-off-range"
+entry = "kk:t456-list-mint-variants-off-range"
+alternatives = ["no-value", "unsigned-index", "rest"]
+policy = "unsigned-index-else-none"
+picks = ["unsigned-index", "no-value"]
+
+[[parameter]]
+name = "memset-empty-off-range"
+entry = "kk:t459-memset-empty-off-range"
+alternatives = ["description", "no-value", "rest"]
+default = "description"
+
+[[parameter]]
+name = "memset-negative-count"
+entry = "kk:t460-memset-negative-count"
+alternatives = ["no-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "memset-empty-value-range"
+entry = "kk:t478-memset-empty-in-range"
+alternatives = ["letter", "description", "rest"]
+default = "letter"
+
+[[parameter]]
+name = "k-sequence-freeness"
+entry = "kk:t104-kseq-attributes"
+alternatives = ["free-sequences", "stated-laws-only"]
+default = "free-sequences"
+
+[[parameter]]
+name = "literal-two-token-productions"
+entry = "kk:t430-literal-two-prec"
+alternatives = ["per-production", "one-terminal", "rest"]
+default = "per-production"
+
+[[parameter]]
+name = "literal-keyword-and-token-production"
+entry = "kk:t431-literal-keyword-and-token"
+alternatives = ["per-production-keyword", "per-production-token", "per-production-arbitrary", "one-terminal", "rest"]
+default = "per-production-token"
+
+[[parameter]]
+name = "literal-own-prec-below-regex"
+entry = "kk:t433-literal-own-prec-before-regex"
+alternatives = ["literal-first", "prec-order", "rest"]
+default = "literal-first"
+
+[[parameter]]
+name = "literal-own-prec-in-rule-view"
+entry = "kk:t435-literal-rule-view"
+alternatives = ["literal-first", "prec-order", "rest"]
+default = "literal-first"
+
+[[parameter]]
+name = "hookless-token-beyond-regex"
+entry = "kk:t443-hookless-token-beyond-regex"
+alternatives = ["element", "no-value", "rest"]
+default = "element"
+
+[[parameter]]
+name = "overload-covered-arguments"
+entry = "kk:t197-overload-ctor"
+alternatives = ["overload-equal", "distinct", "as-written"]
+default = "overload-equal"
+
+[[parameter]]
+name = "constructor-overloading-function"
+entry = "kk:t330-ovl-fun-ctor"
+alternatives = ["overload-equal", "distinct"]
+default = "overload-equal"
+
+[[parameter]]
+name = "overloading-constructor-in-left-side"
+entry = "kk:t332-ovl-fun-lhs-int"
+alternatives = ["terms-only", "rest"]
+default = "terms-only"
+
+[[parameter]]
+name = "bytes-pad-added-length"
+entry = "kk:t181-pad-at-least"
+alternatives = ["fewest", "at-least", "rest"]
+default = "fewest"
+
+[[parameter]]
+name = "bytes-conversion-added-enum-constructor"
+entry = "kk:t495-bytes-foreign-enum-value"
+alternatives = ["rest", "closed-sort", "described"]
+default = "described"
+
+[[parameter]]
+name = "floatformat-input-precision"
+entry = "kk:t472-floatformat-mpfr-precision"
+point = "input-precision"
+alternatives = ["own-precision", "rest"]
+default = "own-precision"
+
+[[parameter]]
+name = "floatformat-exponent-digits"
+entry = "kk:t472-floatformat-mpfr-precision"
+point = "exponent-digits"
+alternatives = ["two-digit", "minimal"]
+default = "two-digit"
+
+[[parameter]]
+name = "floatformat-negative-zero-sign"
+entry = "kk:t472-floatformat-mpfr-precision"
+point = "zero-sign"
+alternatives = ["negative-sign", "negative-value"]
+default = "negative-sign"
+
+[[parameter]]
+name = "substitution-variable-position"
+entry = "kk:t476-substitution-capture-aware"
+point = "kvar-position"
+alternatives = ["variable-last", "variable-first", "position-rest"]
+default = "variable-last"
+
+[[parameter]]
+name = "substitution-uncovered-argument"
+entry = "kk:t476-substitution-capture-aware"
+point = "uncovered-argument"
+alternatives = ["uncovered-no-value", "uncovered-rest"]
+default = "uncovered-no-value"
+
+[[parameter]]
+name = "claim-without-path-attribute"
+entry = "kk:t230-claim-reading"
+point = "claim-modality"
+alternatives = ["claim-all-path", "claim-one-path"]
+default = "claim-all-path"
+
+[[parameter]]
+name = "claim-unmentioned-counter"
+entry = "kk:t230-claim-reading"
+point = "unmentioned-counter"
+alternatives = ["counter-unchanged", "counter-any"]
+default = "counter-any"
+
+[[parameter]]
+name = "recursive-alias-application"
+entry = "kk:t481-recursive-alias"
+alternatives = ["undefined", "least-fixpoint"]
+default = "undefined"
+
+[[parameter]]
+name = "requires-of-several-values-or"
+entry = "kk:t125-req-or"
+alternatives = ["evaluates-to-true", "can-evaluate-to-true"]
+default = "can-evaluate-to-true"
+
+[[parameter]]
+name = "float-inexact-conversion"
+entry = "kk:t142-float-inexact-rounding"
+alternatives = ["nearest-even", "down", "up", "rest"]
+default = "nearest-even"
+
+[[parameter]]
+name = "requires-predicate-at-bool"
+entry = "kk:t307-req-predicate-at-bool"
+alternatives = ["evaluates-to-true", "can-evaluate-to-true"]
+default = "can-evaluate-to-true"
+
+[[parameter]]
+name = "random-and-uuid-results"
+entry = "kk:t468-rand-uuid-results"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "rangemap-empty-range-element"
+entry = "kk:t469-rangemap-element-choice-writings"
+point = "empty-range-element"
+alternatives = ["empty-range-unit", "empty-range-no-value", "rest"]
+default = "empty-range-no-value"
+
+[[parameter]]
+name = "rangemap-element-injective"
+entry = "kk:t469-rangemap-element-choice-writings"
+point = "injective-attribute"
+alternatives = ["injective-word", "injective-gloss", "injectivity-unless-equated", "rest"]
+default = "injectivity-unless-equated"
+
+[[parameter]]
+name = "rangemap-choice-key-or-range"
+entry = "kk:t469-rangemap-element-choice-writings"
+point = "choice-key-or-range"
+alternatives = ["choice-range", "choice-key", "rest"]
+default = "choice-key"
+
+[[parameter]]
+name = "rangemap-choice-empty"
+entry = "kk:t469-rangemap-element-choice-writings"
+point = "choice-empty"
+alternatives = ["empty-no-value", "empty-some-value", "rest"]
+default = "empty-no-value"
+
+[[parameter]]
+name = "rangemap-contiguous-split-writing"
+entry = "kk:t469-rangemap-element-choice-writings"
+point = "contiguous-split-writing"
+alternatives = ["merged", "as-written", "rest"]
+default = "merged"
+
+[[parameter]]
+name = "rangemap-foreign-range-results"
+entry = "kk:t850-rangemap-foreign-range-results"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "log-string-not-total-results"
+entry = "kk:t851-io-log-string-not-total"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "float-literal-forms"
+entry = "kk:t90-float-literal-forms"
+point = "literal-forms"
+alternatives = ["productions", "prose-form"]
+policy = "either-form-value"
+picks = ["productions", "prose-form"]
+
+[[parameter]]
+name = "float-literal-above-range"
+entry = "kk:t90-float-literal-forms"
+point = "out-of-range-literal"
+alternatives = ["rest", "overflow-to-infinity"]
+default = "overflow-to-infinity"
+
+[[parameter]]
+name = "rat2float-above-range"
+entry = "kk:t537-rat2float-nearest"
+point = "above-range"
+alternatives = ["overflow-to-infinity", "nearest-finite"]
+default = "overflow-to-infinity"
+
+[[parameter]]
+name = "float-inexact-arithmetic-rounding"
+entry = "kk:t804-float-inexact-arithmetic"
+alternatives = ["nearest-even", "rest"]
+default = "nearest-even"
+
+[[parameter]]
+name = "float-transcendental-rounding"
+entry = "kk:t824-float-log-tan-asin-acos-operands"
+alternatives = ["nearest-even", "unnamed-or-none"]
+default = "nearest-even"
+
+[[parameter]]
+name = "float-transcendental-nan-operand"
+entry = "kk:t848-float-log-tan-asin-acos-special-operands"
+point = "nan-operand"
+alternatives = ["nan-propagates", "nan-no-value"]
+default = "nan-propagates"
+
+[[parameter]]
+name = "float-log-infinity"
+entry = "kk:t848-float-log-tan-asin-acos-special-operands"
+point = "log-infinity"
+alternatives = ["infinity-limit", "unnamed-or-none"]
+default = "infinity-limit"
+
+[[parameter]]
+name = "float-exp-sin-cos-atan-rounding"
+entry = "kk:t725-float-exp-sin-cos-atan"
+alternatives = ["nearest-even", "unnamed"]
+default = "nearest-even"
+
+[[parameter]]
+name = "float-root-inexact-rounding"
+entry = "kk:t843-float-root-inexact"
+alternatives = ["nearest-even", "unnamed-or-none"]
+default = "nearest-even"
+
+[[parameter]]
+name = "float-pow-inexact-rounding"
+entry = "kk:t845-float-pow-inexact"
+alternatives = ["nearest-even", "unnamed-or-none"]
+default = "nearest-even"
+
+[[parameter]]
+name = "float-to-int-non-finite"
+entry = "kk:t143-float-special-operands"
+point = "float2int-non-finite"
+alternatives = ["rest"]
+default = "rest"
+
+[[parameter]]
+name = "float-min-value-off-domain"
+entry = "kk:t525-float-bounds-no-positive-datum"
+point = "min-no-positive-datum"
+alternatives = ["no-value", "some-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "float-thin-format-finite-data"
+entry = "kk:t525-float-bounds-no-positive-datum"
+point = "thin-format-finite-data"
+alternatives = ["ieee-encoding", "rest"]
+default = "ieee-encoding"
+
+[[parameter]]
+name = "atan2-argument-order"
+entry = "kk:t532-float-atan2"
+point = "argument-order"
+alternatives = ["ordinate-first", "abscissa-first"]
+default = "ordinate-first"
+
+[[parameter]]
+name = "float-atan2-irrational-rounding"
+entry = "kk:t532-float-atan2"
+point = "irrational-angle"
+alternatives = ["nearest-even", "rest"]
+default = "nearest-even"
+
+[[parameter]]
+name = "constructor-terms-finite"
+entry = "kk:t710-ctor-terms-finite"
+alternatives = ["one-step", "generated"]
+default = "generated"
+
+[[parameter]]
+name = "bytes-mint-argument-signedness"
+entry = "kk:t538-bytes-mint-signedness"
+alternatives = ["unsigned", "signed"]
+default = "unsigned"
+
+[[parameter]]
+name = "decodebytes-ill-formed-input"
+entry = "kk:t541-decodebytes-ill-formed"
+alternatives = ["no-value", "maximal-subparts", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "string-surrogate-code-points"
+entry = "kk:t802-string-surrogate-characters"
+alternatives = ["scalar-values-only", "surrogates-are-characters", "rest"]
+default = "scalar-values-only"
+
+[[parameter]]
+name = "constructor-cycle-through-injection"
+entry = "kk:t711-ctor-cycle-through-inj"
+alternatives = ["injection-leaf", "injection-inclusion"]
+default = "injection-inclusion"
+
+[[parameter]]
+name = "float-nan-literal-identity"
+entry = "kk:t90-float-literal-forms"
+point = "nan-literal-sign"
+alternatives = ["rest", "one-positive-nan"]
+default = "one-positive-nan"
+
+[[parameter]]
+name = "float-nan-sign-after-negation"
+entry = "kk:t143-float-special-operands"
+point = "nan-sign-after-negation"
+alternatives = ["rest"]
+default = "rest"
+
+[[parameter]]
+name = "rangemap-choice-which-key"
+entry = "kk:t716-rangemap-choice-which-key"
+alternatives = ["value-order", "least-first", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "rangemap-update-improper-range"
+entry = "kk:t717-rangemap-update-improper-range"
+point = "update-improper-range"
+alternatives = ["update-unchanged", "update-no-value", "rest"]
+default = "update-no-value"
+
+[[parameter]]
+name = "float-exponent-value"
+entry = "kk:t728-float-exponent"
+alternatives = ["field", "exponent"]
+default = "exponent"
+
+[[parameter]]
+name = "float-exponent-subnormal"
+entry = "kk:t825-float-exponent-subnormal"
+alternatives = ["field", "exponent-emin", "exponent-leading-bit"]
+default = "exponent-emin"
+
+[[parameter]]
+name = "string-count-overlapping-occurrences"
+entry = "kk:t733-string-count-overlap"
+alternatives = ["every-index", "left-to-right"]
+default = "left-to-right"
+
+[[parameter]]
+name = "rangemap-adjacent-keys-and-size"
+entry = "kk:t736-rangemap-keys-size"
+alternatives = ["merged", "as-written", "rest"]
+default = "merged"
+
+[[parameter]]
+name = "array-value-identity"
+entry = "kk:t764-array-sort"
+alternatives = ["maps", "representations", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "hookless-token-sort-inhabitants"
+entry = "kk:t766-token-sort-only-tokens"
+alternatives = ["inhabited-includes-dvs", "only-dvs"]
+default = "inhabited-includes-dvs"
+
+[[parameter]]
+name = "string-to-token-no-element"
+entry = "kk:t529-string2token-hooked-sort"
+alternatives = ["unnamed-element", "no-model", "rest"]
+default = "unnamed-element"
+
+[[parameter]]
+name = "io-result-sort-membership"
+entry = "kk:t770-io-result-error-sorts"
+alternatives = ["inclusive", "exhaustive"]
+default = "inclusive"
+
+[[parameter]]
+name = "hook-constant-recognition"
+entry = "kk:t790-hook-constant-recognition"
+alternatives = ["by-kywd", "by-id", "rest"]
+default = "by-id"
+
+[[parameter]]
+name = "json2string-non-json-term"
+entry = "kk:t795-json2string-non-json-term"
+alternatives = ["converted", "syntax", "rest"]
+default = "converted"
+
+[[parameter]]
+name = "floatformat-hex-leading-digit"
+entry = "kk:t797-floatformat-hex-binary"
+alternatives = ["digit-1", "digit-2", "digit-4", "digit-8", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "binder-middle-variable-position"
+entry = "kk:t796-binder-middle-nonterminals"
+point = "kvar-position"
+alternatives = ["variable-last", "variable-first", "position-rest"]
+default = "variable-last"
+
+[[parameter]]
+name = "unparsekore-results"
+entry = "kk:t741-kreflection-unparsekore"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "any-member"
+
+[[parameter]]
+name = "kreflection-world-results"
+entry = "kk:t775-kreflection-world"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "timer-results"
+entry = "kk:t781-timer-world"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "io-world-results"
+entry = "kk:t787-io-world-results"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "ffi-world-results"
+entry = "kk:t788-ffi-world-results"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "unification-world-results"
+entry = "kk:t789-unification-world-results"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "kreflection-sort-getsymbol-results"
+entry = "kk:t792-kreflection-sort-getsymbol"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "string-category-results"
+entry = "kk:t793-string-category-results"
+alternatives = ["closure-none", "any-member", "rest"]
+default = "rest"
+
+[[parameter]]
+name = "injective-function-symbol-meaning"
+entry = "kk:t801-injective-function-symbol"
+alternatives = ["injective-word", "injective-gloss", "unique-output", "injectivity-unless-equated", "rest"]
+default = "injectivity-unless-equated"
+
+[[parameter]]
+name = "list-fill-negative-length"
+entry = "kk:t799-list-fill-negative-length"
+alternatives = ["no-value", "rest"]
+default = "no-value"
+
+[[parameter]]
+name = "mint-kore-width"
+entry = "kk:t800-mint-kore-width"
+alternatives = ["by-name", "by-nat", "rest"]
+default = "by-name"
+
+[[parameter]]
+name = "mint-literal-suffix-against-marks"
+entry = "kk:t829-mint-literal-suffix-against-marks"
+alternatives = ["marks-width", "literal-width"]
+default = "marks-width"
+
+[[parameter]]
+name = "json-subsort-extension"
+entry = "kk:t803-json-sort-subsort-only"
+alternatives = ["own-sort-productions", "inherited-constructors", "rest"]
+default = "own-sort-productions"
+
+[[parameter]]
+name = "json2string-object-non-entry"
+entry = "kk:t834-json2string-object-non-entry"
+alternatives = ["converted", "syntax"]
+default = "converted"

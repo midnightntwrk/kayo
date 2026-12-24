@@ -2571,8 +2571,8 @@
 "c930-kdnank-nan-spelling-keq" = { expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"))]" }
 "c9300-r13det-held" = { expect = "ok:finals:[]" }
 "c9301-r13det-held-reprint" = { expect = "ok:finals:[]" }
-"c9302-r13det-image" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)", gap = "ok:unsupported:undecided-match" }
-"c9303-r13det-image-reprint" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)", gap = "ok:unsupported:undecided-match" }
+"c9302-r13det-image" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)" }
+"c9303-r13det-image-reprint" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)" }
 "c9304-r13det-ite" = { expect = "ok:finals:[\\dv{SortN{}}(\"1\")]" }
 "c9305-r13det-ite-reprint" = { expect = "ok:finals:[\\dv{SortN{}}(\"1\")]" }
 "c9306-r13det-width" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)" }
@@ -2582,7 +2582,7 @@
 "c931-kdnank-nan-spelling-set" = { expect = "ok:finals:[]", gap = "ok:unsupported:coll-key" }
 "c9310-r13det-divide" = { expect = "ok:finals:[]" }
 "c9311-r13det-held-start" = { expect = "ok:finals:[]" }
-"c9312-r13det-image-source" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)", gap = "ok:unsupported:undecided-match" }
+"c9312-r13det-image-source" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)" }
 "c9313-r13det-ite-else" = { expect = "ok:finals:[\\dv{SortN{}}(\"1\")]" }
 "c9314-r13det-width-metadata" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)" }
 "c9315-r13det-float-three" = { expect = "ok:finals:[Lblb{}()]" }
