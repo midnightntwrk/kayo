@@ -1,0 +1,6 @@
+// 406: equal leading Bool elements compare subsequent elements rather than ordering before themselves.
+test bool_list_key_order {
+    let m0 = Map::insert(Map::empty(), [false, true], 1);
+    let m1 = Map::insert(m0, [false, false], 2);
+    Map::entries(m1)
+}

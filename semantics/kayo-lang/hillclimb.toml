@@ -2059,6 +2059,7 @@ expect = "ok:tuple(int(12), tuple(int(10), int(21)))"
 [[case]]
 id = "394-const-param-machine-law"
 file = "corpus/394-const-param-machine-law.kayo"
+expected_laws = { adds = "proved", stops_at_first = "unknown" }
 expect = "ok:tuple(bool(true), bool(false))"
 
 [[case]]
@@ -2115,6 +2116,11 @@ expect = "ok:tuple(int(7), int(7))"
 id = "405-const-param-mangled-name-coexist"
 file = "corpus/405-const-param-mangled-name-coexist.kayo"
 expect = "ok:tuple(int(8), int(77))"
+
+[[case]]
+id = "406-bool-list-key-order"
+file = "corpus/406-bool-list-key-order.kayo"
+expect = "ok:list([tuple(list([bool(false), bool(false)]), int(2)), tuple(list([bool(false), bool(true)]), int(1))])"
 
 [[case]]
 id = "visibility-machine-init"
@@ -4163,7 +4169,7 @@ refusals = ["tuple-arity-mismatch"]
 id = "refusal:const-nat-out-of-range"
 category = "Static Refusals"
 description = "Every const `Nat` argument without parameters, written or reached by instantiation, has a value in `0..=i64::MAX`"
-cases = ["318-refuse-const-nat-negative", "319-refuse-const-nat-negative-instance", "320-refuse-const-nat-overflow-instance", "321-refuse-const-nat-negative-abi-header", "322-refuse-const-nat-negative-annotation", "337-refuse-const-nat-bound-unsatisfied"]
+cases = ["318-refuse-const-nat-negative", "319-refuse-const-nat-negative-instance", "320-refuse-const-nat-overflow-instance", "321-refuse-const-nat-negative-abi-header", "322-refuse-const-nat-negative-annotation", "343-refuse-const-nat-bound-unsatisfied"]
 refusals = ["const-nat-out-of-range"]
 rules = ["fn::v2_nat_value", "fn::v2_check_nats", "fn::v2_walk_instances", "fn::v2_check_nat_ranges"]
 
