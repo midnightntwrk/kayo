@@ -490,7 +490,7 @@ fn edit_data_types(
     }
 }
 
-fn law_body_mut(l: &mut LawDecl) -> &mut Expr {
+pub(crate) fn law_body_mut(l: &mut LawDecl) -> &mut Expr {
     let (LawBody::Expr(body)
     | LawBody::ForallVal { body, .. }
     | LawBody::Steps { body, .. }
@@ -541,8 +541,8 @@ fn check_const_nat_bounds_i64(program: &Program) -> Result<(), LangError> {
     Ok(())
 }
 
-/// Checks every machine state set written in `program`, then replaces it by its machine.
-fn erase_state_sets(program: &mut Program) -> Result<(), LangError> {
+/// `program` with every machine state set replaced by its machine, or `None` when it has none.
+fn without_state_sets(program: &Program) -> Option<Program> {
     fn erase(t: &mut TypeExpr) {
         if let TypeExpr::MachineStates(m, _) = t {
             *t = std::mem::replace(&mut **m, TypeExpr::Unit);
@@ -550,16 +550,70 @@ fn erase_state_sets(program: &mut Program) -> Result<(), LangError> {
         t.children_mut().for_each(erase);
     }
     let found = std::cell::Cell::new(false);
-    edit_program_types(program, &|t| {
+    let mut out = program.clone();
+    edit_program_types(&mut out, &|t| {
         super::instantiate::visit_types(t, &mut |t| {
             found.set(found.get() || matches!(t, TypeExpr::MachineStates(..)));
         });
+        erase(t);
     });
-    if found.get() {
-        super::typecheck::check_recovering(program)?;
-        edit_program_types(program, &erase);
+    found.get().then_some(out)
+}
+
+/// Puts the proper state sets that the signatures of `written` mention in the lowered signatures of
+/// the same names, so that their digests cover them. Every backend reads such a type as its machine.
+fn attach_state_sets(draft: &mut super::core_ir::CoreProgramData, written: &Program) {
+    fn attach(lowered: &mut TypeExpr, written: &TypeExpr, all: &BTreeMap<&str, BTreeSet<String>>) {
+        if let TypeExpr::MachineStates(m, states) = written {
+            if let TypeExpr::Named(n, _) = &**m
+                && all.get(n.as_str()) != Some(states)
+            {
+                let machine = std::mem::replace(lowered, TypeExpr::Unit);
+                *lowered = TypeExpr::MachineStates(Box::new(machine), states.clone());
+            }
+            return;
+        }
+        let mut written = written.clone();
+        for (l, w) in lowered.children_mut().zip(written.children_mut()) {
+            attach(l, w, all);
+        }
     }
-    Ok(())
+    let mut all = BTreeMap::new();
+    for item in &written.items {
+        let TopItem::Machine(m) = item else { continue };
+        for item in &m.items {
+            if let MachineItem::States(vs, _) = item {
+                all.insert(m.name.as_str(), vs.iter().map(|v| v.name.clone()).collect());
+            }
+        }
+    }
+    let mut signatures: BTreeMap<&str, (&[Param], &TypeExpr)> = BTreeMap::new();
+    for item in &written.items {
+        match item {
+            TopItem::Fn(f) => signatures.insert(&f.name, (&f.params, &f.ret_ty)),
+            TopItem::Query(q) => signatures.insert(&q.name, (&q.params, &q.ret_ty)),
+            _ => None,
+        };
+    }
+    let fns = draft.fns.iter_mut().map(|f| (&f.name, &mut f.params, &mut f.ret_ty));
+    let queries = draft.queries.iter_mut().map(|q| (&q.name, &mut q.params, &mut q.ret_ty));
+    for (name, params, ret_ty) in fns.chain(queries) {
+        if let Some((written, ret)) = signatures.get(name.as_str()) {
+            params.iter_mut().zip(*written).for_each(|(p, w)| attach(&mut p.ty, &w.ty, &all));
+            attach(ret_ty, ret, &all);
+        }
+    }
+}
+
+/// Types `program`, which replaces the program that `checked` types. The nodes that both have keep
+/// the state sets found by the first check.
+fn retype<'p>(
+    program: &'p Program,
+    checked: super::typed_ir::TypedProgram<'_>,
+) -> Result<super::typed_ir::TypedProgram<'p>, LangError> {
+    let (mut typed, unresolved) = super::typecheck::check_erased(program)?;
+    typed.decls.types.refine(checked.decls.types);
+    unresolved.map_or(Ok(typed), Err)
 }
 
 #[expect(
@@ -575,16 +629,53 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     let mut desugared = super::desugar::desugar_program(program)?;
     let type_refs = super::const_index::resolve_const_indices(&mut desugared)?;
     super::ast::check_ast_depth(&desugared, max_ast_depth)?;
-    erase_state_sets(&mut desugared)?;
-    let program = &desugared;
-    super::boundary::check_program(program)?;
-    let pre = collect_prepass(program);
+    super::boundary::check_program(&desugared)?;
+    let (specialized, stateless);
+    let mut program = &desugared;
     let (mut typed, unresolved) = super::typecheck::check_recovering(program)?;
     let out_of_range = typed.out_of_range.take();
-    let decls = &typed.decls;
+    let mut copies = BTreeSet::new();
+    let mut with_sets = None;
     if unresolved.is_none() {
-        v2::check(program, decls)?;
+        v2::check(program, &typed.decls)?;
+        if let Some(s) = super::compose::specialize_bounded(program, typed.types())? {
+            for item in &program.items {
+                if let TopItem::Fn(f) = item
+                    && s.templates.contains(&f.name)
+                {
+                    super::compose::check_body_linearity(
+                        &f.params,
+                        f.decreases.iter().chain(&f.requires),
+                        &f.body,
+                        &typed.resources,
+                        &typed.decls,
+                    )?;
+                }
+            }
+            copies = s.copies;
+            specialized = s.program;
+            program = &specialized;
+            let (again, error) = super::typecheck::check_specialized(program, s.unchecked.clone())?;
+            if let Some(error) = error {
+                return Err(error);
+            }
+            typed = again;
+            typed.decls.types.unchecked = s.unchecked;
+        }
+        if let Some(p) = without_state_sets(program) {
+            stateless = p;
+            with_sets = Some(program);
+            program = &stateless;
+            typed = retype(program, typed)?;
+        }
+    } else if let Some(error) = unresolved.as_ref().filter(|_| without_state_sets(program).is_some()) {
+        return Err(error.clone());
     }
+    let of_copy = |name: &str, e: LangError| {
+        if copies.contains(name) { super::compose::in_instance(name, e) } else { e }
+    };
+    let pre = collect_prepass(program);
+    let decls = &typed.decls;
     let struct_linearity = &typed.resources;
     super::compose::check_pool_members(program, struct_linearity)?;
     let check_law_resources = |law: &LawDecl| match &law.body {
@@ -783,7 +874,8 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
                         &f.body,
                         struct_linearity,
                         decls,
-                    )?;
+                    )
+                    .map_err(|e| of_copy(&f.name, e))?;
                     fns.push(f.as_ref().clone());
                 } else {
                     deferred_fns.push(f.as_ref());
@@ -846,7 +938,9 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             }
             TopItem::Machine(m) => {
                 let sealed = seal_machine(m, &tape_groups, &pre)?;
-                super::compose::check_machine_linearity(&sealed, m, struct_linearity, decls)?;
+                super::compose::check_machine_linearity(&sealed, m, struct_linearity, decls)
+                    .map_err(|e| of_copy(&m.name, e))?;
+                super::compose::check_machine_instances(&sealed, m, struct_linearity, decls)?;
                 let deps = submachine_deps(&sealed, &pre.machine_names, &typed);
                 pending.push(PendingMachine { index: idx, decl: m, sealed, deps });
                 elaborate_ready!(false);
@@ -988,7 +1082,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     if let Some(error) = unresolved {
         return Err(error);
     }
-    let modules = if program.modules.is_empty() {
+    let modules = if desugared.modules.is_empty() {
         vec![CoreModule {
             id: "main".to_owned(),
             rel_path: "main.kayo".to_owned(),
@@ -996,7 +1090,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
             digest: String::new(),
         }]
     } else {
-        program
+        desugared
             .modules
             .iter()
             .map(|m| CoreModule {
@@ -1149,6 +1243,9 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
         )?
     };
     type_refs.attach(&mut draft);
+    if let Some(written) = with_sets {
+        attach_state_sets(&mut draft, written);
+    }
     let core = match CoreProgram::seal_with_options(draft, build_smt_plan) {
         Ok(core) => core,
         // Core verification repeats the range checks that are deferred here.
@@ -5517,9 +5614,11 @@ refinement ChipRunsRv32 : Rv32Chip => Rv32Core {
         for (arms, want) in [
             ("q @ Conn::Closed => q.open(), q @ Conn::Open => q", None),
             ("q @ Conn::Closed => c.open(), Conn::Open => c", None),
-            ("Conn::Closed => c.open(), q => q", Some("wrong-submachine-state")),
-            ("Conn::Closed => c.open(), q @ _ => q", Some("wrong-submachine-state")),
-            ("p @ (q @ Conn::Closed) => if (k) { p.open() } else { q.open() }, _ => c", Some("wrong-submachine-state")),
+            ("Conn::Closed => c.open(), q => q", None),
+            ("Conn::Closed => c.open(), q @ _ => q", None),
+            ("Conn::Closed => c.open(), q => q.open()", Some("wrong-submachine-state")),
+            ("Conn::Closed => c, q => q", Some("wrong-submachine-state")),
+            ("p @ (q @ Conn::Closed) => if (k) { p.open() } else { q.open() }, _ => c", None),
             ("p @ (q @ Conn::Closed) => if (k) { p.open() } else { q.open() }, q @ Conn::Open => q", None),
             ("q @ Conn::Closed => q.close(), q @ Conn::Open => q", Some("wrong-submachine-state")),
             ("q @ Conn::Closed => q, q @ Conn::Open => q", Some("wrong-submachine-state")),
@@ -6682,5 +6781,344 @@ fn outer<const M: Nat>(w: W<M>) -> U8 { rd(mk()) }
                 ("law l: forall [s, t] in G::steps. s.tapes.v == 1;", "type-mismatch"),
             ],
         );
+    }
+}
+
+#[cfg(test)]
+mod state_set_tests {
+    use crate::lang::ast::TypeExpr;
+    use crate::lang::{LangError, elaborate_spec};
+
+    /// Payload states test refutable patterns; `next` is guarded.
+    const CONN: &str = "machine Conn { tapes { n: U8 } states { Closed, Open, Half(U8), terminal Dead }
+        rule open(): Closed -> Open { n: x => x + 1 }
+        rule close(): Open -> Closed { n: x => x }
+        rule halve(k: U8): Open -> Half(k) { n: x => x }
+        rule kill(): Half(_) -> Dead { n: x => x }
+        rule next(k: U8): Closed -> Open { n: x => x } where { requires k > 0; } }
+fn shut(c: Conn::Open) -> Conn::Closed { c.close() }
+";
+    const STEPPER: &str = "abi Stepper { rule step(); }
+machine Counter : Stepper { tapes { n: Int } rule step() { n: v => v + 1 } }
+fn twice<S: Stepper>(s: S) -> S { s.step().step() }
+";
+
+    fn outcome(src: &str) -> &'static str {
+        match elaborate_spec(src) {
+            Ok(_) => "ok",
+            Err(LangError::Parse { message, .. }) => panic!("{message}: {src}"),
+            Err(e) => e.refusal_code().unwrap_or("error"),
+        }
+    }
+
+    #[track_caller]
+    fn outcomes(prelude: &str, cases: &[(&str, &str)]) {
+        for (src, expected) in cases {
+            assert_eq!(outcome(&format!("{prelude}{src}")), *expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_state_set_is_a_subtype() {
+        for (from, to, want) in [
+            ("Conn::Open", "Conn", "ok"),
+            ("Conn::Open", "Conn::{Open, Closed}", "ok"),
+            ("Conn::{Closed, Open, Half, Dead}", "Conn", "ok"),
+            ("Conn", "Conn::{Closed, Open, Half, Dead}", "ok"),
+            ("Conn", "Conn::Open", "type-mismatch"),
+            ("Conn::Closed", "Conn::Open", "type-mismatch"),
+            ("Conn::{Open, Closed}", "Conn::Open", "type-mismatch"),
+            ("Option<Conn::Open>", "Option<Conn>", "ok"),
+            ("Option<Conn>", "Option<Conn::Open>", "type-mismatch"),
+            ("List<Conn::Open>", "List<Conn>", "ok"),
+            ("List<Conn>", "List<Conn::Open>", "type-mismatch"),
+            ("(Conn::Open, U8)", "(Conn, U8)", "ok"),
+            ("(Conn, U8)", "(Conn::Open, U8)", "type-mismatch"),
+            ("Result<Conn::Open, Conn::Closed>", "Result<Conn, Conn>", "ok"),
+            ("Result<U8, Conn>", "Result<U8, Conn::Closed>", "type-mismatch"),
+            ("Map<U8, Conn::Open>", "Map<U8, Conn>", "ok"),
+            ("Map<U8, Conn>", "Map<U8, Conn::Open>", "type-mismatch"),
+            ("Map<Conn::Open, U8>", "Map<Conn::Open, U8>", "ok"),
+            ("Map<Conn::Open, U8>", "Map<Conn, U8>", "type-mismatch"),
+            ("Map<Conn, U8>", "Map<Conn::Open, U8>", "type-mismatch"),
+        ] {
+            let src = format!("{CONN}fn f(x: {from}) -> {to} {{ x }}");
+            assert_eq!(outcome(&src), want, "{from} <: {to}");
+        }
+    }
+
+    #[test]
+    fn generic_arguments_are_invariant() {
+        outcomes(
+            &format!("{CONN}struct Box<T> {{ v: T }}\nfn same<T>(x: T) -> T {{ x }}\n"),
+            &[
+                ("fn f(x: Box<Conn::Open>) -> Box<Conn> { x }", "type-mismatch"),
+                ("fn f(x: Box<Conn>) -> Box<Conn::Open> { x }", "type-mismatch"),
+                ("fn f(x: Box<Conn::Open>) -> Box<Conn::Open> { x }", "ok"),
+                // A parameter that a machine solves admits each of its states.
+                ("fn f(x: Conn::Open) -> Conn { same(x) }", "ok"),
+                ("fn f(x: Conn::Open) -> Conn::Open { let y = same(x); y }", "type-mismatch"),
+                ("fn f(x: Conn::Open) -> Conn::Open { same::<Conn::Open>(x) }", "ok"),
+                ("fn f(x: Conn) -> Conn::Open { same::<Conn::Open>(x) }", "type-mismatch"),
+            ],
+        );
+    }
+
+    /// A callback has no written type, so it must accept each value that its caller supplies.
+    #[test]
+    fn a_callback_takes_the_states_of_the_elements() {
+        outcomes(
+            &format!("{CONN}fn any(c: Conn) -> U8 {{ c.n }}\nfn opened(c: Conn::Open) -> U8 {{ c.n }}\n"),
+            &[
+                ("fn f(xs: List<Conn::Open>) -> U8 { List::fold(xs, 0, |acc, c| any(c)) }", "ok"),
+                ("fn f(xs: List<Conn::Open>) -> U8 { List::fold(xs, 0, |acc, c| opened(c)) }", "type-mismatch"),
+                ("fn f(xs: List<Conn>) -> U8 { List::fold(xs, 0, |acc, c| opened(c)) }", "type-mismatch"),
+                // An inferred type argument admits each state, and a written one keeps its states.
+                ("fn f(xs: List<Conn::Open>) -> List<U8> { List::<Conn::Open>::map(xs, |c| opened(c)) }", "ok"),
+                ("fn f(xs: List<Conn>) -> List<U8> { List::<Conn::Open>::map(xs, |c| opened(c)) }", "type-mismatch"),
+                ("fn f(xs: List<Conn::Open>) -> List<U8> { List::map(xs, |c| opened(c)) }", "type-mismatch"),
+                ("fn f(xs: List<Conn::Open>) -> List<U8> { List::map(xs, |c| any(c)) }", "ok"),
+            ],
+        );
+    }
+
+    #[test]
+    fn branches_join_their_state_sets() {
+        outcomes(
+            CONN,
+            &[
+                ("fn f(b: Bool, x: Conn::Open, y: Conn::Closed) -> Conn::{Open, Closed} { if b { x } else { y } }", "ok"),
+                ("fn f(b: Bool, x: Conn::Open, y: Conn::Closed) -> Conn::Open { if b { x } else { y } }", "type-mismatch"),
+                ("fn f(b: Bool, x: Conn::Open, y: Conn::Closed) -> Conn { let z = match b { true => y, false => x }; z }", "ok"),
+                ("fn f(b: Bool, x: Conn::Open, y: Conn::Closed) -> Conn { let z = if b { x } else { y }; z.close() }", "wrong-submachine-state"),
+                ("fn f(x: Conn::Open, y: Conn::Closed) -> List<Conn::{Open, Closed}> { [x, y] }", "ok"),
+                ("fn f(x: Conn::Open, y: Conn::Closed) -> List<Conn::Closed> { [y, x] }", "type-mismatch"),
+            ],
+        );
+    }
+
+    #[test]
+    fn conditions_narrow_a_machine_variable() {
+        outcomes(
+            CONN,
+            &[
+                ("fn f(c: Conn) -> Conn { if c is Conn::Open { c.close() } else { c } }", "ok"),
+                ("fn f(c: Conn) -> Conn { if c is Conn::Open { c } else { c.close() } }", "wrong-submachine-state"),
+                ("fn f(c: Conn::{Open, Closed}) -> Conn { if c is Conn::Open { c } else { c.open() } }", "ok"),
+                ("fn f(c: Conn) -> Conn { if !(c is Conn::Open) { c } else { c.close() } }", "ok"),
+                ("fn f(c: Conn, k: Bool) -> Conn { if (k && c is Conn::Open) { c.close() } else { c } }", "ok"),
+                ("fn f(c: Conn, k: Bool) -> Conn { if (k || c is Conn::Open) { c.close() } else { c } }", "wrong-submachine-state"),
+                ("fn f(c: Conn::{Open, Closed}, k: Bool) -> Conn { if (k || c is Conn::Open) { c } else { c.open() } }", "ok"),
+                ("fn f(c: Conn::{Open, Closed}, k: Bool) -> Conn { if (k && c is Conn::Open) { c } else { c.open() } }", "wrong-submachine-state"),
+                ("fn f(c: Conn) -> Bool { c is Conn::Open && c.close().n == 1 }", "ok"),
+                ("fn f(c: Conn) -> Bool { !(c is Conn::Open) || c.close().n == 1 }", "ok"),
+                ("fn f(c: Conn) -> Bool { c is Conn::Open || c.close().n == 1 }", "wrong-submachine-state"),
+                ("fn f(c: Conn) -> Conn requires (c is Conn::Open) { c.close() }", "ok"),
+                ("fn f(c: Conn) -> Conn requires (c is Conn::Closed) { c.close() }", "wrong-submachine-state"),
+                // A payload pattern may fail in its state, so the state remains where it is false.
+                ("fn f(c: Conn::{Half, Closed}) -> Conn { if c is Conn::Half(3) { c } else { c.open() } }", "wrong-submachine-state"),
+                ("fn f(c: Conn::{Half, Closed}) -> Conn { if c is Conn::Half(_) { c } else { c.open() } }", "ok"),
+                ("fn f(c: Conn) -> Conn { if c is Conn::Half(3) { c.kill() } else { c } }", "ok"),
+            ],
+        );
+    }
+
+    #[test]
+    fn match_arms_narrow_the_scrutinee_and_its_binders() {
+        for (ty, arms, want) in [
+            ("Conn::{Open, Closed}", "Conn::Open => c.close(), Conn::Closed => c.open(), _ => c", "ok"),
+            // Coverage considers every declared state.
+            ("Conn::{Open, Closed}", "Conn::Open => c.close(), Conn::Closed => c.open()", "non-exhaustive-match"),
+            ("Conn::{Open, Closed}", "Conn::Open => c.close(), q => q.open()", "ok"),
+            ("Conn::{Open, Closed}", "Conn::Open => c.close(), _ => c.open()", "ok"),
+            ("Conn::{Open, Closed}", "Conn::Open => c.close(), q @ _ => q.open()", "ok"),
+            ("Conn::{Open, Closed}", "q => q.open()", "wrong-submachine-state"),
+            ("Conn", "Conn::Open => c, q => q.open()", "wrong-submachine-state"),
+            ("Conn", "q @ (Conn::Open | Conn::Closed) => shut(q), q => q", "type-mismatch"),
+            ("Conn", "q @ Conn::Open => shut(q), q => q", "ok"),
+            ("Conn::{Half, Closed}", "Conn::Half(0) => c.kill(), q => q.open()", "wrong-submachine-state"),
+            ("Conn::{Half, Closed}", "Conn::Half(0) => c.kill(), Conn::Half(_) => c.kill(), q => q.open()", "ok"),
+        ] {
+            let src = format!("{CONN}fn f(c: {ty}) -> Conn {{ match c {{ {arms} }} }}");
+            assert_eq!(outcome(&src), want, "{ty}: {arms}");
+        }
+    }
+
+    #[test]
+    fn a_rule_call_leaves_its_target_state() {
+        outcomes(
+            CONN,
+            &[
+                ("fn f(c: Conn::Closed) -> Conn::Closed { c.open().close() }", "ok"),
+                ("fn f(c: Conn::Closed) -> Conn { c.open().open() }", "wrong-submachine-state"),
+                ("fn f(c: Conn::Closed) -> Option<Conn::Open> { c.next(1) }", "ok"),
+                ("fn f(c: Conn::Closed) -> Conn { match c.next(1) { Option::Some(d) => d.close(), Option::None => c.open() } }", "ok"),
+                ("fn f(c: Conn::Closed) -> Conn { match c.next(1) { Option::Some(d) => d.open(), Option::None => c } }", "wrong-submachine-state"),
+            ],
+        );
+        // The `else` arm of a rule also fires when the rule is called by name.
+        let branch = "machine M { tapes { n: U8 } states { A, B, C }
+            rule go: A -> B { n: x => x } where { requires n > 5 else { -> C; }; } }\n";
+        outcomes(
+            branch,
+            &[
+                ("fn f(m: M::A) -> Option<M::B> { m.go() }", "type-mismatch"),
+                ("fn f(m: M::A) -> Option<M::{B, C}> { m.go() }", "ok"),
+            ],
+        );
+    }
+
+    #[test]
+    fn rules_narrow_the_tapes_of_their_machine() {
+        for (after, want) in [
+            ("q => if (q is Conn::Closed) { q.open() } else { q }", "ok"),
+            ("q => match q { Conn::Closed => q.open(), o => o }", "ok"),
+            ("q => q.close()", "wrong-submachine-state"),
+            ("q => shut(q)", "type-mismatch"),
+            ("q => if (q is Conn::Open) { shut(q) } else { q }", "ok"),
+        ] {
+            let src = format!(
+                "{CONN}machine Host {{ tapes {{ c: Conn }} states {{ Idle, Live }}
+                 rule go(): Idle -> Live {{ c: {after} }} }}"
+            );
+            assert_eq!(outcome(&src), want, "{after}");
+        }
+    }
+
+    #[test]
+    fn a_trace_knows_the_state_of_its_last_step() {
+        outcomes(
+            CONN,
+            &[
+                ("test t { let a = Conn::init({ n: 1 }).open().close(); a.last.tapes.n }", "ok"),
+                ("test t { let a = Conn::init({ n: 1 }).close(); a.last.tapes.n }", "wrong-submachine-state"),
+                ("test t { let a = Conn::init({ n: 1 }).open().open(); a.last.tapes.n }", "wrong-submachine-state"),
+                // The guard fails when the test runs.
+                ("test t { let a = Conn::init({ n: 1 }).next(0); a.last.tapes.n }", "ok"),
+                ("test t { let a = Conn::init({ n: 1 }).open().resume().open(); a.last.tapes.n }", "ok"),
+                ("test t { let a = Conn::run({ n: 1 }).close(); a.last.tapes.n }", "ok"),
+                ("query q(t: Trace<Conn>) -> U8 { t.last.tapes.n }\ntest t { q(Conn::init({ n: 1 }).open()) }", "ok"),
+                ("test t { let a = Conn::run({ n: 1 }) handle { Open => halve(3) }; a.last.tapes.n }", "ok"),
+                ("test t { let a = Conn::run({ n: 1 }) handle { Dead => halve(3) }; a.last.tapes.n }", "wrong-submachine-state"),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_argument_declares_the_abi_of_its_bound() {
+        outcomes(
+            STEPPER,
+            &[
+                ("fn f(c: Counter) -> Counter { twice(c) }", "ok"),
+                ("fn g<Q: Stepper>(q: Q) -> Q { twice(twice(q)) }\nfn f(c: Counter) -> Counter { g(c) }", "ok"),
+                ("fn g<Q>(q: Q) -> Q { twice(q) }", "abi-bound-unsatisfied"),
+                ("fn f(c: Int) -> Int { twice(c) }", "abi-bound-unsatisfied"),
+                ("machine Bare { tapes { n: Int } rule step() { n: v => v } }\nfn f(c: Bare) -> Bare { twice(c) }", "abi-bound-unsatisfied"),
+                ("machine Box<S: Stepper> { tapes { s: S } rule go() { s: x => x.step() } }\nfn f(b: Box<Counter>) -> Box<Counter> { b.go() }", "ok"),
+                ("machine Bare { tapes { n: Int } rule step() { n: v => v } }\nmachine Box<S: Stepper> { tapes { s: S } }\nfn f(b: Box<Bare>) -> Int { 1 }", "abi-bound-unsatisfied"),
+                ("fn g<Q: Stepper>(q: Q) -> Q { q.stop() }", "unknown-submachine-rule"),
+            ],
+        );
+        let indexed = "abi Holder<T> { rule swap(x: T) -> T; }
+machine Cell : Holder<U8> { tapes { v: U8 } rule swap(x: U8) -> U8 { v: old => x, } where { old } }
+fn swap<T, H: Holder<T>>(h: H, x: T) -> (H, T) { h.swap(x) }
+fn bits<H: Holder<U16>>(h: H) -> H { h.swap(1).0 }\n";
+        outcomes(
+            indexed,
+            &[
+                ("fn f(c: Cell) -> U8 { swap(c, 3).1 }", "ok"),
+                ("fn f(c: Cell) -> Cell { bits(c) }", "abi-bound-unsatisfied"),
+                ("fn f(c: Cell) -> Bool { swap(c, true).1 }", "abi-bound-unsatisfied"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_bounded_use_can_call_every_rule_in_every_live_state() {
+        let machine = |rule: &str| {
+            format!(
+                "machine Pump : Stepper {{ tapes {{ n: Int }} states {{ Idle, Full, terminal Off }}
+                 rule step(): Idle -> {rule} rule stop(): Full -> Off {{ n: v => v }} }}\n"
+            )
+        };
+        let part = machine("Full { n: v => v }");
+        outcomes(
+            &format!("{STEPPER}{part}"),
+            &[
+                ("fn f(p: Pump) -> Pump { twice(p) }", "abi-bound-unsatisfied"),
+                // Declaring the `abi` is enough where nothing calls the rule through the bound.
+                ("fn f(p: Pump::Idle) -> Pump { p.step() }", "ok"),
+            ],
+        );
+        outcomes(
+            STEPPER,
+            &[
+                (
+                    "machine Down : Stepper { tapes { n: Int } states { Live, terminal Off } rule step(): Live -> Off { n: v => v } }\n\
+                     machine Box<S: Stepper> { tapes { s: S } rule go() { s: x => x.step() } }\n\
+                     machine Host { tapes { b: Box<Down> } rule go() { b: x => x.go() } }\n\
+                     fn f(p: Down) -> Down { twice(p) }",
+                    "ok",
+                ),
+                (
+                    "machine Maybe : Stepper { tapes { n: Int } rule step() { n: v => v } where { requires n > 0; } }\n\
+                     fn f(p: Maybe) -> Maybe { twice(p) }",
+                    "abi-bound-unsatisfied",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_host_declares_the_effects_of_its_argument() {
+        let io = "effect Bus { fn rd(a: U8) -> U8; }
+machine Io : Stepper [Bus] { tapes { n: U8 } rule step() { n: v => Bus::rd(v) } }\n";
+        outcomes(
+            &format!("{STEPPER}{io}"),
+            &[
+                ("machine Box<S: Stepper> { tapes { s: S } rule go() { s: x => x.step() } }\nfn f(b: Box<Io>) -> Int { 1 }", "abi-bound-unsatisfied"),
+                ("machine Box<S: Stepper> [Bus] { tapes { s: S } rule go() { s: x => x.step() } }\nfn f(b: Box<Io>) -> Int { 1 }", "ok"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_refinement_subject_only_declares_its_abi() {
+        let src = "abi Op { rule open(); }
+machine A : Op { tapes { n: Int } states { Shut, Open } rule open(): Shut -> Open { n: v => v } }
+machine B : Op { tapes { n: Int } states { Shut, Open } rule open(): Shut -> Open { n: v => v } }
+fn same(a: A, b: B) -> Bool { a.n == b.n }
+refinement R<G: Op> : A => B { map = same; observes = { open }; }\n";
+        assert_eq!(outcome(src), "ok");
+    }
+
+    #[test]
+    fn an_instance_keeps_the_ownership_rules_of_its_arguments() {
+        let prelude = "linear struct Tok { v: U8 }
+machine Box<T> { tapes { t: Option<T>, k: Int } rule put(x: T) { t: _ => Option::None, k: v => v } }
+machine Slot<T> { tapes { t: T } rule put(x: Int) { t: v => v } }\n";
+        outcomes(
+            prelude,
+            &[
+                ("test t { Box::<U8>::init({ t: Option::None, k: 0 }).last.tapes.k }", "ok"),
+                ("test t { Box::<Tok>::init({ t: Option::None, k: 0 }).last.tapes.k }", "linear-generic-violation"),
+            ],
+        );
+    }
+
+    #[test]
+    fn signature_state_sets_change_the_digest_only() {
+        let digest = |ty: &str| {
+            let src = format!("{CONN}fn f(c: {ty}) -> U8 {{ c.n }}");
+            let core = elaborate_spec(&src).expect("elaborates");
+            let f = core.fns.iter().find(|f| f.name == "f").expect("f");
+            (f.params[0].ty.clone(), core.semantic_digest.clone())
+        };
+        let (any, plain) = digest("Conn");
+        let (all, full) = digest("Conn::{Closed, Open, Half, Dead}");
+        let (open, narrow) = digest("Conn::Open");
+        assert_eq!((&any, &plain), (&all, &full));
+        assert_ne!(plain, narrow);
+        assert!(matches!(open, TypeExpr::MachineStates(m, s) if *m == any && s.len() == 1));
     }
 }

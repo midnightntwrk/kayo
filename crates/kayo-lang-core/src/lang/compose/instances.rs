@@ -421,7 +421,7 @@ impl InstanceArgs {
         t: &Ty,
         machines: &BTreeMap<String, CoreMachine>,
     ) -> Option<String> {
-        let Ty::Machine(m, args) = t else { return None };
+        let Ty::Machine(m, args, _) = t else { return None };
         let args: Vec<_> = args.iter().map(|a| self.surface(a)).collect();
         submachine(m, &args, machines)
     }
@@ -435,9 +435,9 @@ fn parameter_names(params: &[GenericParam]) -> Vec<String> {
 /// members of a pool.
 fn visit_machines(t: &Ty, f: &mut dyn FnMut(bool, &str, &[Ty])) {
     match t {
-        Ty::Machine(n, args) => f(false, n, args),
+        Ty::Machine(n, args, _) => f(false, n, args),
         Ty::Pool(x) => {
-            if let Ty::Machine(n, args) = &**x {
+            if let Ty::Machine(n, args, _) = &**x {
                 f(true, n, args);
             }
         }
@@ -800,4 +800,823 @@ pub(super) fn initialized(
     own.arguments(init, types)
         .and_then(|args| submachine(machine, &args, machines))
         .unwrap_or_else(|| machine.to_owned())
+}
+
+pub(crate) mod bounded {
+    //! Copies of generic declarations that call rules through an `abi` bound.
+    //!
+    //! Core has no call of a rule on a value of a type parameter.
+    //! `fn drive<S: Stepper>(s: S) -> S { s.step() }` therefore lowers as one copy per machine that
+    //! its calls supply, in which `s.step()` is a call of the rule of that machine.
+    //! A machine with such a rule lowers as one copy per machine that its uses supply.
+
+    use crate::lang::ast::{
+        DeclNamespace as Ns, ElseItem, Expr, FieldPat, GenericParam, GrammarItem, GrammarItemDecl,
+        HookBind, LawBody, LawDecl, MachineItem, Pat, Program, QueryClause, RuleDecl, StateExpr,
+        StatePat, TopItem, TypeExpr, WhereClause, expr_any,
+    };
+    use crate::lang::check::law_body_mut;
+    use crate::lang::desugar::edit_program_types;
+    use crate::lang::instantiate::{InstantiationSpec, MAX_INSTANCES, is_closed, visit_named};
+    use crate::lang::resolve::substitute;
+    use crate::lang::span::{LangError, Span};
+    use crate::lang::typed_ir::{NodeId, Ty, TypeTable, expr_id};
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    /// First node of a copy, above every parsed node and below every staged one.
+    const FIRST_NODE: u32 = 0x2000_0000;
+
+    /// A program without the generic declarations that call rules through a bound.
+    pub(crate) struct Specialized {
+        pub(crate) program: Program,
+        /// Names of the replaced `fn`s.
+        pub(crate) templates: BTreeSet<String>,
+        /// Names of the copies.
+        pub(crate) copies: BTreeSet<String>,
+        /// Calls of a rule through a bound. The bound allows them in every state that is not
+        /// terminal, and they refuse at run time in a terminal one.
+        pub(crate) unchecked: BTreeSet<NodeId>,
+    }
+
+    fn is_bounded(p: &GenericParam) -> bool {
+        matches!(p, GenericParam::Type { abi_bound: Some(_), .. })
+    }
+
+    /// Name and parameters of a declaration that may be a template.
+    fn header(item: &TopItem) -> Option<(&str, &[GenericParam])> {
+        let (name, params) = match item {
+            TopItem::Fn(f) => (&f.name, &f.generic_params),
+            TopItem::Machine(m) => (&m.name, &m.generic_params),
+            _ => return None,
+        };
+        params.iter().any(is_bounded).then_some((name, params))
+    }
+
+    fn params_mut(item: &mut TopItem) -> Option<(&mut String, &mut Vec<GenericParam>)> {
+        match item {
+            TopItem::Fn(f) => Some((&mut f.name, &mut f.generic_params)),
+            TopItem::Machine(m) => Some((&mut m.name, &mut m.generic_params)),
+            _ => None,
+        }
+    }
+
+    /// Whether a copy fixes each parameter: a bounded one, or one that a bound mentions, whose value
+    /// the `abi` of the machine determines.
+    fn fixed(params: &[GenericParam]) -> Vec<bool> {
+        let mut bounds = params.iter().filter_map(|p| match p {
+            GenericParam::Type { abi_bound, .. } => abi_bound.clone(),
+            _ => None,
+        });
+        let bounds: Vec<TypeExpr> = bounds.by_ref().collect();
+        let mentioned = |name: &str| {
+            let name = [name.to_owned()];
+            bounds.iter().any(|b| {
+                let mut filled = b.clone();
+                substitute(&mut filled, &name, &[TypeExpr::Unit]).is_err() || filled != *b
+            })
+        };
+        params.iter().map(|p| is_bounded(p) || mentioned(p.name())).collect()
+    }
+
+    /// Names of the parameters that a copy fixes, or of the others.
+    fn names(params: &[GenericParam], fix: bool) -> Vec<String> {
+        let of = params.iter().zip(fixed(params)).filter(|(_, fixed)| *fixed == fix);
+        of.map(|(p, _)| p.name().to_owned()).collect()
+    }
+
+    /// The values that `args` gives to the parameters that a copy fixes.
+    fn fixed_args(params: &[GenericParam], args: &[TypeExpr]) -> Vec<TypeExpr> {
+        let given = args.iter().zip(fixed(params)).filter(|(_, fixed)| *fixed);
+        given.map(|(t, _)| t.clone()).collect()
+    }
+
+    fn drop_fixed<T>(params: &[GenericParam], args: &mut Vec<T>) {
+        let mut fixed = fixed(params).into_iter();
+        args.retain(|_| !fixed.next().unwrap_or(false));
+    }
+
+    fn surface(args: Option<&[Ty]>) -> Vec<TypeExpr> {
+        args.unwrap_or_default().iter().map(Ty::surface).collect()
+    }
+
+    type Templates<'p> = BTreeMap<&'p str, &'p TopItem>;
+
+    fn single(item: TopItem, of: &Program) -> Program {
+        Program {
+            items: vec![item],
+            tests: Vec::new(),
+            modules: Vec::new(),
+            decl_modules: of.decl_modules.clone(),
+            pub_decls: BTreeSet::new(),
+        }
+    }
+
+    /// `true` when `item` calls a rule on a value of a bounded parameter, or gives one to a member
+    /// of `known`.
+    fn calls_through_bound(
+        program: &Program,
+        item: &TopItem,
+        known: &Templates<'_>,
+        types: &TypeTable,
+    ) -> bool {
+        let Some((_, params)) = header(item) else {
+            return false;
+        };
+        let own = names(params, true);
+        let found = std::cell::Cell::new(false);
+        let mentions = |t: &TypeExpr| {
+            visit_named(t, &mut |n, _| found.set(found.get() || own.iter().any(|x| x == n)));
+        };
+        let applied = |n: &str, args: &[TypeExpr]| {
+            if let Some((_, params)) = known.get(n).and_then(|t| header(t)) {
+                fixed_args(params, args).iter().for_each(&mentions);
+            }
+        };
+        let mut body = single(item.clone(), program);
+        for_each_expr_mut(&mut body, &mut |e| {
+            match &*e {
+                Expr::MethodCall { base, .. } => {
+                    if let Some(Ty::Param(p)) = types.expr(base) {
+                        found.set(found.get() || own.contains(p));
+                    }
+                }
+                Expr::Call { callee, .. } => applied(callee, &surface(types.arguments(e))),
+                _ => {}
+            }
+            if let Some(t) = types.surface(e) {
+                visit_named(&t, &mut |n, args| applied(n, args));
+            }
+        });
+        edit_program_types(&mut body, &|t| visit_named(t, &mut |n, args| applied(n, args)));
+        found.get()
+    }
+
+    fn templates<'p>(program: &'p Program, types: &TypeTable) -> Templates<'p> {
+        let mut out = Templates::new();
+        loop {
+            let before = out.len();
+            for item in &program.items {
+                if let Some((name, _)) = header(item)
+                    && !out.contains_key(name)
+                    && calls_through_bound(program, item, &out, types)
+                {
+                    out.insert(name, item);
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
+    }
+
+    /// The parameters of the declaration being rewritten.
+    struct Scope<'a> {
+        /// The replaced parameters and their values.
+        params: &'a [String],
+        args: &'a [TypeExpr],
+        /// The parameters that remain.
+        open: &'a [String],
+        span: Span,
+    }
+
+    struct Specializer<'p, 't> {
+        templates: Templates<'p>,
+        types: &'t TypeTable,
+        /// Names of the declared values and types and of the copies.
+        names: BTreeSet<String>,
+        copies: BTreeMap<(&'p str, String), String>,
+        /// Copies that are not made yet.
+        waiting: VecDeque<(&'p TopItem, Vec<TypeExpr>, String)>,
+        /// Whether each rule call in a copy goes through a bound, in the order of
+        /// [`for_each_expr_mut`].
+        through_bound: Vec<bool>,
+        error: Option<LangError>,
+    }
+
+    impl<'p> Specializer<'p, '_> {
+        fn fail(&mut self, error: LangError) {
+            self.error.get_or_insert(error);
+        }
+
+        /// The copy of the template `name` for the generic arguments `args`, written in `scope`.
+        fn copy(&mut self, name: &str, args: &[TypeExpr], scope: &Scope<'_>) -> Option<String> {
+            let (&name, &item) = self.templates.get_key_value(name)?;
+            let (_, params) = header(item)?;
+            let mut args = fixed_args(params, args);
+            for t in &mut args {
+                self.rewrite_type(t, scope);
+                if !is_closed(t, scope.open) {
+                    self.fail(LangError::refusal(
+                        "abi-bound-unsatisfied",
+                        scope.span,
+                        format!(
+                            "`{name}` calls rules of its argument, so its machine must be known \
+                             here, but `{t:?}` depends on a parameter of the enclosing declaration"
+                        ),
+                    ));
+                    return None;
+                }
+            }
+            let mut copy = InstantiationSpec::function(name, args.clone()).mangled_name();
+            let key = (name, copy.clone());
+            if let Some(copy) = self.copies.get(&key) {
+                return Some(copy.clone());
+            }
+            if self.copies.len() >= MAX_INSTANCES {
+                self.fail(LangError::refusal(
+                    "instantiation-limit",
+                    scope.span,
+                    format!("the uses of `{name}` need more than {MAX_INSTANCES} copies"),
+                ));
+                return None;
+            }
+            while !self.names.insert(copy.clone()) {
+                copy.push('_');
+            }
+            self.copies.insert(key, copy.clone());
+            self.waiting.push_back((item, args, copy.clone()));
+            Some(copy)
+        }
+
+        fn bounds_of(&self, name: &str) -> &'p [GenericParam] {
+            self.templates.get(name).and_then(|t| header(t)).map_or(&[], |(_, params)| params)
+        }
+
+        /// Puts the arguments of `scope` in `t`, and copies in place of the templates it names.
+        fn rewrite_type(&mut self, t: &mut TypeExpr, scope: &Scope<'_>) {
+            // The checker already refused an argument that is out of range.
+            let _ = substitute(t, scope.params, scope.args);
+            self.rename_type(t, scope);
+        }
+
+        fn rename_type(&mut self, t: &mut TypeExpr, scope: &Scope<'_>) {
+            t.children_mut().for_each(|t| self.rename_type(t, scope));
+            if let TypeExpr::Named(n, args) = t {
+                let closed = Scope { params: &[], args: &[], ..*scope };
+                if let Some(copy) = self.copy(n, args, &closed) {
+                    drop_fixed(self.bounds_of(n), args);
+                    *n = copy;
+                }
+            }
+        }
+
+        /// The copy of the machine template `name` that the type `t` applies.
+        fn copy_in(&mut self, name: &str, t: Option<TypeExpr>, scope: &Scope<'_>) -> Option<String> {
+            if !self.templates.contains_key(name) {
+                return None;
+            }
+            let mut applied = None;
+            visit_named(&t?, &mut |n, args| {
+                if n == name && applied.is_none() {
+                    applied = Some(args.to_vec());
+                }
+            });
+            self.copy(name, &applied?, scope)
+        }
+
+        fn rewrite_pat(&mut self, p: &mut Pat, scope: &Scope<'_>) {
+            let t = self.types.pat(p).map(Ty::surface);
+            if let Pat::Ctor { enum_name, .. } | Pat::CtorStruct { enum_name, .. } = p
+                && let Some(copy) = self.copy_in(enum_name, t, scope)
+            {
+                *enum_name = copy;
+            }
+            match p {
+                Pat::At(_, p, _)
+                | Pat::Some(p, _)
+                | Pat::Ok(p, _)
+                | Pat::Err(p, _)
+                | Pat::ListSingle(p, _) => self.rewrite_pat(p, scope),
+                Pat::Or(a, b, _)
+                | Pat::Tuple(a, b, _, _)
+                | Pat::ListCons { head: a, tail: b, .. } => {
+                    self.rewrite_pat(a, scope);
+                    self.rewrite_pat(b, scope);
+                }
+                Pat::TupleList(ps, _) | Pat::Ctor { args: ps, .. } => {
+                    for p in ps {
+                        self.rewrite_pat(p, scope);
+                    }
+                }
+                Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+                    for f in fields {
+                        if let FieldPat::Named(_, p) = f {
+                            self.rewrite_pat(p, scope);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        /// Names the copies in `e` itself, but not in its subexpressions or written types.
+        fn rewrite_expr(&mut self, e: &mut Expr, scope: &Scope<'_>) {
+            let scope = &Scope { span: e.span(), ..*scope };
+            let args = surface(self.types.arguments(e));
+            let t = self.types.surface(e);
+            match e {
+                Expr::Call { callee: name, explicit_type_args, .. }
+                | Expr::MachineInit { machine: name, explicit_type_args, .. }
+                | Expr::MachineRun { machine: name, explicit_type_args, .. } => {
+                    if let Some(copy) = self.copy(name, &args, scope) {
+                        drop_fixed(self.bounds_of(name), explicit_type_args);
+                        *name = copy;
+                    }
+                }
+                Expr::QualCall { ns: name, explicit_type_args, .. }
+                | Expr::CtorStruct { enum_name: name, explicit_type_args, .. } => {
+                    if let Some(copy) = self.copy_in(name, t, scope) {
+                        drop_fixed(self.bounds_of(name), explicit_type_args);
+                        *name = copy;
+                    }
+                }
+                Expr::MethodCall { base, .. } => {
+                    self.through_bound.push(matches!(
+                        self.types.expr(base),
+                        Some(Ty::Param(p)) if scope.params.contains(p)
+                    ));
+                }
+                Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => self.rewrite_pat(pat, scope),
+                Expr::Lambda { params, .. } => {
+                    for p in params {
+                        self.rewrite_pat(p, scope);
+                    }
+                }
+                Expr::Match { arms, .. } => {
+                    for (p, _) in arms {
+                        self.rewrite_pat(p, scope);
+                    }
+                }
+                Expr::TemporalMatch { clauses, .. } => {
+                    for c in clauses {
+                        if let QueryClause::Let(p, ..) = c {
+                            self.rewrite_pat(p, scope);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        /// Refuses a law over the steps or runs of a template: it holds for each argument, and Core
+        /// has no rule that covers them all.
+        fn check_law(&mut self, l: &LawDecl) {
+            if let LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } = &l.body
+                && self.templates.contains_key(machine.as_str())
+            {
+                self.fail(LangError::refusal(
+                    "abi-bound-unsatisfied",
+                    l.span,
+                    format!(
+                        "law `{}` ranges over every argument of `{machine}`, which calls rules of \
+                         its argument, so the machine of the argument must be known",
+                        l.name
+                    ),
+                ));
+            }
+        }
+
+        /// Rewrites the only item of `p`, or its tests.
+        fn rewrite(&mut self, p: &mut Program, scope: &Scope<'_>) {
+            for_each_expr_mut(p, &mut |e| self.rewrite_expr(e, scope));
+            for_each_pat_mut(p, &mut |pat| self.rewrite_pat(pat, scope));
+            for_each_root_mut(p, &mut |e| bind_consts(e, scope));
+            for item in &mut p.items {
+                match item {
+                    TopItem::Law(l) => self.check_law(l),
+                    TopItem::LawGroup(g) => {
+                        for l in &g.laws {
+                            self.check_law(l);
+                        }
+                    }
+                    TopItem::Effect(h) | TopItem::Abi(h) => {
+                        for l in &h.laws {
+                            self.check_law(l);
+                        }
+                    }
+                    TopItem::Refinement(r) => {
+                        self.rename_type(&mut r.impl_ty, scope);
+                        self.rename_type(&mut r.spec_ty, scope);
+                        for p in &mut r.generic_params {
+                            if let GenericParam::RefBound { impl_ty, spec_ty, .. } = p {
+                                self.rename_type(impl_ty, scope);
+                                self.rename_type(spec_ty, scope);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let cx = RefCell::new(self);
+            edit_program_types(p, &|t| cx.borrow_mut().rewrite_type(t, scope));
+        }
+    }
+
+    /// Binds in `e` the const parameters that `scope` fixes and `e` reads as values.
+    fn bind_consts(e: &mut Expr, scope: &Scope<'_>) {
+        for (name, arg) in scope.params.iter().zip(scope.args) {
+            let TypeExpr::ConstNat(n) = arg else { continue };
+            if !expr_any(e, &|x| matches!(x, Expr::Var(v, _) if v == name)) {
+                continue;
+            }
+            let span = e.span();
+            let body = std::mem::replace(e, Expr::Unit(span));
+            *e = Expr::Let {
+                pat: Pat::Var(name.clone(), span),
+                ty: Some(Box::new(TypeExpr::Int)),
+                value: Box::new(Expr::Int(i128::from(n.constant()), span)),
+                body: Box::new(body),
+                span,
+            };
+        }
+    }
+
+    /// `program` with a copy of each generic declaration that calls rules through a bound for every
+    /// machine that a use supplies, or `None` when there is no such declaration.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a use whose machine depends on a parameter of the declaration that contains it.
+    pub(crate) fn specialize_bounded(
+        program: &Program,
+        types: &TypeTable,
+    ) -> Result<Option<Specialized>, LangError> {
+        let templates = templates(program, types);
+        if templates.is_empty() {
+            return Ok(None);
+        }
+        let declared = program.items.iter().filter_map(crate::lang::resolve::decl_key);
+        let mut cx = Specializer {
+            names: declared.map(|(_, name)| name).collect(),
+            templates,
+            types,
+            copies: BTreeMap::new(),
+            waiting: VecDeque::new(),
+            through_bound: Vec::new(),
+            error: None,
+        };
+        // The first check resolved every import, and no module contains the copies.
+        let mut out = Program { modules: Vec::new(), items: Vec::new(), ..program.clone() };
+        for item in &program.items {
+            if header(item).is_some_and(|(name, _)| cx.templates.contains_key(name)) {
+                continue;
+            }
+            let params = match item {
+                TopItem::Fn(f) => f.generic_params.as_slice(),
+                TopItem::Struct(d) => &d.generic_params,
+                TopItem::Enum(d) => &d.generic_params,
+                TopItem::Machine(d) => &d.generic_params,
+                TopItem::Abi(d) => &d.generic_params,
+                TopItem::Refinement(d) => &d.generic_params,
+                _ => &[],
+            };
+            let open = GenericParam::names(params);
+            let mut p = single(item.clone(), program);
+            let span = crate::lang::resolve::item_span(item);
+            cx.rewrite(&mut p, &Scope { params: &[], args: &[], open: &open, span });
+            out.items.append(&mut p.items);
+        }
+        let mut tests = Program { items: Vec::new(), ..out.clone() };
+        let scope = Scope { params: &[], args: &[], open: &[], span: Span::default() };
+        cx.rewrite(&mut tests, &scope);
+        out.tests = tests.tests;
+
+        let mut made = Program { items: Vec::new(), tests: Vec::new(), ..out.clone() };
+        cx.through_bound.clear();
+        while let Some((item, args, name)) = cx.waiting.pop_front() {
+            if cx.error.is_some() {
+                break;
+            }
+            let Some((source, params)) = header(item) else {
+                continue;
+            };
+            let (bounded, open) = (names(params, true), names(params, false));
+            let scope = Scope {
+                params: &bounded,
+                args: &args,
+                open: &open,
+                span: crate::lang::resolve::item_span(item),
+            };
+            let mut p = single(item.clone(), program);
+            if let Some((copy, params)) = p.items.first_mut().and_then(params_mut) {
+                copy.clone_from(&name);
+                let declared = params.clone();
+                drop_fixed(&declared, params);
+            }
+            cx.rewrite(&mut p, &scope);
+            made.items.append(&mut p.items);
+            for ns in [Ns::Value, Ns::Type, Ns::Machine] {
+                if let Some(owner) = program.decl_modules.get(ns, source).cloned() {
+                    out.decl_modules.insert((ns, name.clone()), owner);
+                }
+            }
+        }
+        if let Some(error) = cx.error {
+            return Err(error);
+        }
+        crate::lang::ast::assign_node_ids_from(&mut made, FIRST_NODE);
+        let mut through_bound = cx.through_bound.into_iter();
+        let mut unchecked = BTreeSet::new();
+        for_each_expr_mut(&mut made, &mut |e| {
+            if matches!(e, Expr::MethodCall { .. }) && through_bound.next() == Some(true) {
+                unchecked.insert(expr_id(e));
+            }
+        });
+        out.items.append(&mut made.items);
+        let fns = cx.templates.into_iter().filter(|(_, t)| matches!(t, TopItem::Fn(_)));
+        Ok(Some(Specialized {
+            program: out,
+            templates: fns.map(|(name, _)| name.to_owned()).collect(),
+            copies: cx.copies.into_values().collect(),
+            unchecked,
+        }))
+    }
+
+    /// Applies `f` to every expression of `program`, before its subexpressions.
+    fn for_each_expr_mut(program: &mut Program, f: &mut dyn FnMut(&mut Expr)) {
+        fn visit(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+            f(e);
+            for_each_child_mut(e, &mut |child| visit(child, f));
+        }
+        for_each_root_mut(program, &mut |e| visit(e, f));
+    }
+
+    /// Applies `f` to every pattern of a rule in `program` that is not inside an expression.
+    fn for_each_pat_mut(program: &mut Program, f: &mut dyn FnMut(&mut Pat)) {
+        fn state(st: &mut StateExpr, f: &mut dyn FnMut(&mut Pat)) {
+            match st {
+                StateExpr::If { then_st, else_st, .. } => {
+                    state(then_st, f);
+                    state(else_st, f);
+                }
+                StateExpr::Match { arms, .. } => {
+                    for (p, st) in arms {
+                        f(p);
+                        state(st, f);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for item in &mut program.items {
+            let TopItem::Machine(m) = item else { continue };
+            for item in &mut m.items {
+                let MachineItem::Rule(r) = item else { continue };
+                if let Some(t) = &mut r.state_trans {
+                    match &mut t.from {
+                        StatePat::Unit(_) => {}
+                        StatePat::Tuple(_, ps) => ps.iter_mut().for_each(&mut *f),
+                        StatePat::Struct(_, fs) => {
+                            for field in fs {
+                                if let FieldPat::Named(_, p) = field {
+                                    f(p);
+                                }
+                            }
+                        }
+                    }
+                    state(&mut t.to, f);
+                }
+                for d in &mut r.diffs {
+                    f(&mut d.pat);
+                }
+                for clause in &mut r.where_clauses {
+                    if let WhereClause::Let(p, ..) | WhereClause::LetElse(p, ..) = clause {
+                        f(p);
+                    }
+                    let (WhereClause::RequiresElse(_, arm, _) | WhereClause::LetElse(_, _, arm, _)) =
+                        clause
+                    else {
+                        continue;
+                    };
+                    for item in &mut arm.items {
+                        match item {
+                            ElseItem::Let(p, ..) => f(p),
+                            ElseItem::Goto(st, _) => state(st, f),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Applies `f` to every direct subexpression of `e`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive traversal over every surface ast::Expr variant without a wildcard arm"
+    )]
+    fn for_each_child_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+        fn binds(binds: &mut [HookBind], f: &mut dyn FnMut(&mut Expr)) {
+            for b in binds {
+                b.args.iter_mut().for_each(&mut *f);
+                f(&mut b.result);
+            }
+        }
+        match e {
+            Expr::Unit(_)
+            | Expr::Int(..)
+            | Expr::BigInt(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::Str(..)
+            | Expr::None(_)
+            | Expr::Var(..)
+            | Expr::Unconstrained(..) => {}
+            Expr::Some(e, _)
+            | Expr::Ok(e, _)
+            | Expr::Err(e, _)
+            | Expr::Try(e, _)
+            | Expr::Discard(e, _)
+            | Expr::Unary { expr: e, .. }
+            | Expr::Field { base: e, .. }
+            | Expr::IsPat { expr: e, .. }
+            | Expr::Lambda { body: e, .. }
+            | Expr::Forall { pred: e, .. }
+            | Expr::Exists { pred: e, .. } => f(e),
+            Expr::Tuple(a, b, _, _)
+            | Expr::Pipe { lhs: a, rhs: b, .. }
+            | Expr::Binary { lhs: a, rhs: b, .. }
+            | Expr::ListCons { head: a, tail: b, .. } => {
+                f(a);
+                f(b);
+            }
+            Expr::TupleList(es, _) | Expr::List(es, _) | Expr::Call { args: es, .. } => {
+                es.iter_mut().for_each(f);
+            }
+            Expr::QualCall { args, .. } => args.iter_mut().flatten().for_each(f),
+            Expr::MethodCall { base, args, .. } => {
+                f(base);
+                args.iter_mut().for_each(f);
+            }
+            Expr::CtorStruct { fields, .. } => fields.iter_mut().for_each(|(_, e)| f(e)),
+            Expr::StructLit { base, fields, .. } => {
+                if let Some(b) = base {
+                    f(b);
+                }
+                for (_, e) in fields {
+                    f(e);
+                }
+            }
+            Expr::MachineInit { fields, hook_binds, .. } => {
+                for (_, e) in fields {
+                    f(e);
+                }
+                binds(hook_binds, f);
+            }
+            Expr::MachineRun { fields, handle_arms, hook_binds, .. } => {
+                for (_, e) in fields {
+                    f(e);
+                }
+                for a in handle_arms {
+                    f(&mut a.arg);
+                }
+                binds(hook_binds, f);
+            }
+            Expr::ListFold { list, init, body, .. } => {
+                f(list);
+                f(init);
+                f(body);
+            }
+            Expr::Assert { cond, rest, .. } => {
+                f(cond);
+                if let Some(r) = rest {
+                    f(r);
+                }
+            }
+            Expr::Let { value, body, .. } => {
+                f(value);
+                f(body);
+            }
+            Expr::If { cond, then_br, else_br, .. } => {
+                f(cond);
+                f(then_br);
+                f(else_br);
+            }
+            Expr::Match { scrutinee, arms, .. } => {
+                f(scrutinee);
+                for (_, e) in arms {
+                    f(e);
+                }
+            }
+            Expr::TemporalMatch { trace, clauses, then_br, else_br, .. } => {
+                f(trace);
+                for c in clauses {
+                    match c {
+                        QueryClause::Requires(e, _)
+                        | QueryClause::RequiresForall { pred: e, .. }
+                        | QueryClause::Let(_, e, _) => f(e),
+                    }
+                }
+                f(then_br);
+                f(else_br);
+            }
+            Expr::HandleEffect { expr, handlers, .. } => {
+                f(expr);
+                for (_, h) in handlers {
+                    f(h);
+                }
+            }
+        }
+    }
+
+    /// Applies `f` to every expression of `program` that is not a subexpression.
+    fn for_each_root_mut(program: &mut Program, f: &mut dyn FnMut(&mut Expr)) {
+        fn state(st: &mut StateExpr, f: &mut dyn FnMut(&mut Expr)) {
+            match st {
+                StateExpr::Unit(_) => {}
+                StateExpr::Tuple(_, es) => es.iter_mut().for_each(f),
+                StateExpr::Struct(_, fs) => fs.iter_mut().for_each(|(_, e)| f(e)),
+                StateExpr::If { cond, then_st, else_st } => {
+                    f(cond);
+                    state(then_st, f);
+                    state(else_st, f);
+                }
+                StateExpr::Match { scrutinee, arms } => {
+                    f(scrutinee);
+                    for (_, st) in arms {
+                        state(st, f);
+                    }
+                }
+            }
+        }
+        fn rule(r: &mut RuleDecl, f: &mut dyn FnMut(&mut Expr)) {
+            if let Some(t) = &mut r.state_trans {
+                state(&mut t.to, f);
+            }
+            r.diffs.iter_mut().filter_map(|d| d.after.as_mut()).for_each(&mut *f);
+            for clause in &mut r.where_clauses {
+                match clause {
+                    WhereClause::Requires(e, _)
+                    | WhereClause::Emit(e, _)
+                    | WhereClause::Let(_, e, _) => f(e),
+                    WhereClause::RequiresElse(e, arm, _) | WhereClause::LetElse(_, e, arm, _) => {
+                        f(e);
+                        for item in &mut arm.items {
+                            match item {
+                                ElseItem::Let(_, e, _)
+                                | ElseItem::Emit(e, _)
+                                | ElseItem::Update(_, e, _) => f(e),
+                                ElseItem::Goto(st, _) => state(st, f),
+                            }
+                        }
+                    }
+                }
+            }
+            r.ret_expr.iter_mut().for_each(f);
+        }
+        fn grammar(items: &mut [GrammarItemDecl], f: &mut dyn FnMut(&mut Expr)) {
+            for item in items {
+                match item {
+                    GrammarItemDecl::Rule { items, guard, .. } => {
+                        for i in items {
+                            match i {
+                                GrammarItem::ByteRead { len_expr: Some(e), .. } => f(e),
+                                GrammarItem::TypedNonTerm { args, .. } => {
+                                    args.iter_mut().for_each(&mut *f);
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(e) = guard {
+                            f(e);
+                        }
+                    }
+                    GrammarItemDecl::NonTermBlock { items, .. } => grammar(items, f),
+                    _ => {}
+                }
+            }
+        }
+        let law = |l: &mut LawDecl, f: &mut dyn FnMut(&mut Expr)| f(law_body_mut(l));
+        for item in &mut program.items {
+            match item {
+                TopItem::Const { value, .. } => f(value),
+                TopItem::Fn(d) => {
+                    d.decreases.iter_mut().chain(&mut d.requires).for_each(&mut *f);
+                    f(&mut d.body);
+                }
+                TopItem::Query(q) => f(&mut q.body),
+                TopItem::Law(l) => law(l, f),
+                TopItem::LawGroup(g) => g.laws.iter_mut().for_each(|l| law(l, f)),
+                TopItem::Effect(h) | TopItem::Abi(h) => h.laws.iter_mut().for_each(|l| law(l, f)),
+                TopItem::Refinement(r) => r.map_expr.iter_mut().for_each(&mut *f),
+                TopItem::Grammar(g) => grammar(&mut g.items, f),
+                TopItem::Machine(m) => {
+                    for item in &mut m.items {
+                        if let MachineItem::Rule(r) = item {
+                            rule(r, f);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for t in &mut program.tests {
+            for b in &mut t.hook_binds {
+                b.args.iter_mut().for_each(&mut *f);
+                f(&mut b.result);
+            }
+            f(&mut t.body);
+        }
+    }
 }

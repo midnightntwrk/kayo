@@ -12,16 +12,79 @@ use super::ast::{
 use super::core_ir::IntWidth as W;
 use super::resolve::{self, ConstNatOutOfRange, Declarations, NatBounds};
 use super::typed_ir::{
-    MachineReprs, NatSolution, NatTerm, NodeId, Ty, TypeTable, TypedProgram, expr_id,
+    MachineReprs, NatSolution, NatTerm, NodeId, StateSet, Ty, TypeTable, TypedProgram, expr_id,
     instance_name, machine_repr, param_arg, pat_id, pool_repr_name,
 };
 use super::{LangError, Span};
 use super::ast::ConstNatExpr;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 type Checked<T> = Result<T, LangError>;
 type Scope = BTreeMap<String, Ty>;
+/// The states that conditions leave to the machine variables they test.
+type Facts = BTreeMap<String, StateSet>;
+
+/// `true` when a value of type `t` may hold a machine value or a trace.
+fn holds_machine(t: &Ty) -> bool {
+    match t {
+        Ty::Machine(..) | Ty::Trace(..) => true,
+        Ty::List(x) | Ty::Option(x) | Ty::Map(_, x) => holds_machine(x),
+        Ty::Result(a, b) | Ty::Update(a, b) => holds_machine(a) || holds_machine(b),
+        Ty::Tuple(ts) => ts.iter().any(holds_machine),
+        _ => false,
+    }
+}
+
+/// `t` with the state sets of `outer` in its covariant positions, and every state where `outer` has
+/// no such position.
+fn bounded(t: Ty, outer: Option<&Ty>) -> Ty {
+    let one = |x: Box<Ty>, o: Option<&Ty>| Box::new(bounded(*x, o));
+    match (t, outer) {
+        (Ty::Machine(n, args, _), Some(Ty::Machine(_, _, s))) => Ty::Machine(n, args, s.clone()),
+        (t @ Ty::Machine(..), Some(Ty::Update(value, _))) => bounded(t, Some(value)),
+        (Ty::Machine(n, args, _), _) => Ty::Machine(n, args, StateSet::Any),
+        (Ty::Trace(n, args, _), Some(Ty::Trace(_, _, s))) => Ty::Trace(n, args, s.clone()),
+        (Ty::Trace(n, args, _), _) => Ty::Trace(n, args, StateSet::Any),
+        (Ty::List(x), o) => {
+            let o = if let Some(Ty::List(o)) = o { Some(&**o) } else { None };
+            Ty::List(one(x, o))
+        }
+        (Ty::Option(x), o) => {
+            let o = if let Some(Ty::Option(o)) = o { Some(&**o) } else { None };
+            Ty::Option(one(x, o))
+        }
+        (Ty::Map(k, v), o) => {
+            let o = if let Some(Ty::Map(_, o)) = o { Some(&**o) } else { None };
+            Ty::Map(k, one(v, o))
+        }
+        (Ty::Result(a, b), o) => {
+            let (oa, ob) = if let Some(Ty::Result(oa, ob)) = o {
+                (Some(&**oa), Some(&**ob))
+            } else {
+                (None, None)
+            };
+            Ty::Result(one(a, oa), one(b, ob))
+        }
+        (Ty::Tuple(ts), o) => {
+            let outer: Vec<Option<&Ty>> = match o {
+                Some(Ty::Tuple(os)) if os.len() == ts.len() => os.iter().map(Some).collect(),
+                Some(Ty::Update(a, b)) if ts.len() == 2 => vec![Some(a), Some(b)],
+                _ => vec![None; ts.len()],
+            };
+            Ty::Tuple(ts.into_iter().zip(outer).map(|(t, o)| bounded(t, o)).collect())
+        }
+        (Ty::Fn(ps, r), _) => Ty::Fn(ps, one(r, None)),
+        (Ty::Update(a, b), _) => Ty::Update(one(a, None), one(b, None)),
+        (t, _) => t,
+    }
+}
+
+/// `t` with every state in its covariant positions.
+fn widened(t: Ty) -> Ty {
+    bounded(t, None)
+}
 
 fn list(a: Ty) -> Ty {
     Ty::List(Box::new(a))
@@ -248,6 +311,8 @@ struct Unifier {
     nat_equations: Vec<NatEquation>,
     /// Least values of the const parameters of the declaration being typed.
     bounds: Rc<NatBounds>,
+    /// Set in an invariant position, where the two state sets must be equal.
+    invariant: bool,
 }
 
 /// A machine `init` whose variable `var` becomes a trace unless its context wants the machine.
@@ -255,6 +320,8 @@ struct Initializer {
     var: usize,
     machine: String,
     args: Vec<Ty>,
+    /// The initial state.
+    states: StateSet,
     span: Span,
 }
 
@@ -275,6 +342,7 @@ impl Unifier {
             initializers: Vec::new(),
             nat_equations: Vec::new(),
             bounds: Rc::default(),
+            invariant: false,
         }
     }
 
@@ -290,24 +358,27 @@ impl Unifier {
         self.scalars.insert(self.vars.len());
         self.fresh()
     }
-    fn initial(&mut self, machine: &str, args: Vec<Ty>, span: Span) -> Ty {
+    fn initial(&mut self, machine: &str, args: Vec<Ty>, states: StateSet, span: Span) -> Ty {
         self.initializers.push(Initializer {
             var: self.vars.len(),
             machine: machine.into(),
             args,
+            states,
             span,
         });
         self.fresh()
     }
+    /// The machine `init` that the unsolved variable `r` stands for.
+    fn initializer(&self, r: &Ty) -> Option<&Initializer> {
+        matches!(r, Ty::Var(_))
+            .then(|| self.initializers.iter().find(|init| self.resolve(Ty::Var(init.var)) == *r))?
+    }
     fn default_trace(&mut self, t: Ty) -> Ty {
         let r = self.resolve(t);
         if let Ty::Var(i) = r
-            && let Some(init) = self
-                .initializers
-                .iter()
-                .find(|init| self.resolve(Ty::Var(init.var)) == r)
+            && let Some(init) = self.initializer(&r)
         {
-            let t = Ty::Trace(init.machine.clone(), init.args.clone());
+            let t = Ty::Trace(init.machine.clone(), init.args.clone(), init.states.clone());
             self.vars[i] = Some(t.clone());
             return t;
         }
@@ -422,7 +493,11 @@ impl Unifier {
         Some(NatTerm::from_ty(a)?.minus(&NatTerm::from_ty(b)?))
     }
     /// Constrain `a` (the actual type) to be a subtype of `b` (the expected type) and return
-    /// the expected-side type.
+    /// the expected-side type with the state sets of `a`.
+    ///
+    /// A variable that a value of a machine type solves admits every state of the machine, so that
+    /// its other uses may supply another state. A type written by the user or required by the
+    /// context keeps its states.
     #[expect(clippy::too_many_lines, reason = "one unification rule per type former")]
     fn unify(&mut self, a: Ty, b: Ty, sp: Span, code: &'static str) -> Checked<Ty> {
         let a = self.resolve(a);
@@ -471,11 +546,12 @@ impl Unifier {
                 if Self::occurs(*i, &mut v.clone()) {
                     return Err(mismatch());
                 }
-                self.bind(*i, v.clone())?;
+                let supplied = matches!(b, Ty::Var(_)) && !self.invariant;
+                self.bind(*i, if supplied { widened(v.clone()) } else { v.clone() })?;
                 return Ok(v.clone());
             }
             (Ty::Discarded, _) | (_, Ty::Discarded) => return Ok(Ty::Discarded),
-            (Ty::Trace(m, args), Ty::List(elem)) => {
+            (Ty::Trace(m, args, _), Ty::List(elem)) => {
                 let step = Ty::Step(m.clone(), args.clone());
                 let elem = self.unify(step, *elem.clone(), sp, code)?;
                 return Ok(list(elem));
@@ -502,11 +578,12 @@ impl Unifier {
             }
             (Ty::Struct(x, _), Ty::Struct(y, _))
             | (Ty::Enum(x, _), Ty::Enum(y, _))
-            | (Ty::Machine(x, _), Ty::Machine(y, _))
-            | (Ty::Trace(x, _), Ty::Trace(y, _))
             | (Ty::Step(x, _), Ty::Step(y, _))
             | (Ty::Tapes(x, _), Ty::Tapes(y, _))
                 if x == y => {}
+            (Ty::Machine(x, _, s), Ty::Machine(y, _, t))
+            | (Ty::Trace(x, _, s), Ty::Trace(y, _, t))
+                if x == y && if self.invariant { s == t } else { s.is_subset(t) } => {}
             (Ty::Tuple(_), Ty::Tuple(_))
             | (Ty::List(_), Ty::List(_))
             | (Ty::Set(_), Ty::Set(_))
@@ -522,8 +599,17 @@ impl Unifier {
         let mut rest = args.into_iter();
         let mut out = a.clone();
         let mut status = Ok(());
+        let outer = self.invariant;
+        // The value of a map and the parts of the other covariant types may be in fewer states.
+        let covariant = matches!(
+            a,
+            Ty::Tuple(_) | Ty::List(_) | Ty::Option(_) | Ty::Result(..) | Ty::Update(..)
+        );
+        let mut key = matches!(a, Ty::Map(..));
         out.children(&mut |t| {
             if status.is_ok() {
+                self.invariant = outer || !(covariant || matches!(a, Ty::Map(..))) || key;
+                key = false;
                 match rest
                     .next()
                     .ok_or_else(mismatch)
@@ -534,6 +620,7 @@ impl Unifier {
                 }
             }
         });
+        self.invariant = outer;
         status?;
         if rest.next().is_some() {
             return Err(mismatch());
@@ -554,6 +641,22 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
 pub(super) fn check_recovering(
     program: &Program,
 ) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
+    check_declarations(program, &[], Declarations::new(program))
+}
+
+/// [`check_recovering`] without the state check of the rule calls `unchecked`.
+pub(super) fn check_specialized(
+    program: &Program,
+    unchecked: BTreeSet<NodeId>,
+) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
+    let mut decls = Declarations::new(program);
+    decls.unchecked = unchecked;
+    check_declarations(program, &[], decls)
+}
+
+/// [`check_recovering`] for a program that this module already checked and whose state sets were
+/// erased: every machine value may be in any state, and no rule call is refused for its state.
+pub(super) fn check_erased(program: &Program) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
     check_with_grammars(program, &[], MachineReprs::default())
 }
 
@@ -583,6 +686,16 @@ pub(super) fn check_with_grammars<'a>(
 ) -> Checked<(TypedProgram<'a>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
     decls.reprs = reprs;
+    decls.states.clear();
+    check_declarations(program, grammars, decls)
+}
+
+#[expect(clippy::large_stack_frames, reason = "holds the declarations and the typed program")]
+fn check_declarations<'a>(
+    program: &'a Program,
+    grammars: &'a [super::stage::StageGrammar],
+    mut decls: Declarations<'a>,
+) -> Checked<(TypedProgram<'a>, Option<LangError>)> {
     let names = resolve::resolve(program, &decls)?;
     let structs: Vec<_> = program
         .items
@@ -724,7 +837,10 @@ fn default_numbers(u: &mut Unifier) {
 }
 
 #[expect(clippy::too_many_lines, reason = "finalizes typechecker tables, obligations, and ambiguity checks")]
-fn finish_typechecker<'a>(cx: TypeChecker<'a, '_>) -> Checked<Solved<'a>> {
+fn finish_typechecker<'a>(mut cx: TypeChecker<'a, '_>) -> Checked<Solved<'a>> {
+    for call in std::mem::take(&mut cx.bounded_calls) {
+        cx.check_bounded_call(call)?;
+    }
     let TypeChecker {
         d,
         mut table,
@@ -753,17 +869,19 @@ fn finish_typechecker<'a>(cx: TypeChecker<'a, '_>) -> Checked<Solved<'a>> {
             ));
         }
     }
-    for Initializer { var, machine: m, args, span } in std::mem::take(&mut u.initializers) {
+    for Initializer { var, machine: m, args, states, span } in std::mem::take(&mut u.initializers) {
         let t = u.resolve(Ty::Var(var));
         let instance = match t {
             Ty::Var(j) => {
-                u.vars[j] = Some(Ty::Trace(m, args));
+                u.vars[j] = Some(Ty::Trace(m, args, states));
                 continue;
             }
-            Ty::Machine(..) => Ty::Machine(m.clone(), args),
-            _ => Ty::Trace(m.clone(), args),
+            Ty::Machine(..) => Ty::Machine(m.clone(), args, states),
+            _ => Ty::Trace(m.clone(), args, states),
         };
-        if u.unify(t.clone(), instance, span, "type-mismatch").is_err() {
+        if matches!(t, Ty::List(_))
+            || u.unify(instance, t.clone(), span, "type-mismatch").is_err()
+        {
             return Err(mismatch(
                 span,
                 format!("invalid initializer for {m}: {t:?}"),
@@ -942,8 +1060,8 @@ fn tag_index(p: &GenericParam, t: &mut Ty) {
 fn tag_indices(t: &mut Ty, d: &Declarations<'_>) {
     if let Ty::Struct(n, args)
     | Ty::Enum(n, args)
-    | Ty::Machine(n, args)
-    | Ty::Trace(n, args)
+    | Ty::Machine(n, args, _)
+    | Ty::Trace(n, args, _)
     | Ty::Step(n, args)
     | Ty::Tapes(n, args) = t
         && let Some(params) = d.params.get(n.as_str()).or_else(|| d.machine_generics.get(n.as_str()))
@@ -1119,6 +1237,12 @@ struct TypeChecker<'a, 'd> {
     out_of_range: std::cell::OnceCell<LangError>,
     effect_scope: Option<&'a str>,
     active_type_params: BTreeSet<String>,
+    /// The `abi` bound of each bounded parameter in `active_type_params`.
+    abi_bounds: Rc<BTreeMap<String, TypeExpr>>,
+    /// Calls whose inferred arguments must satisfy an `abi` bound.
+    bounded_calls: Vec<BoundedCall<'a>>,
+    /// The machine whose rule is being typed.
+    host: Option<&'a str>,
     current_ret_ty: Option<Ty>,
     context: BodyContext,
     /// Laws whose body calls a `relation`, directly or through another law.
@@ -1131,6 +1255,18 @@ struct TypeChecker<'a, 'd> {
     /// enclosing propagation target, because core inlines the callback into a fold step.
     closure_tries: Option<Vec<(Span, Ty)>>,
     uncertain: bool,
+}
+
+/// A call of a generic `fn` with an `abi` bound.
+struct BoundedCall<'a> {
+    callee: &'a str,
+    params: &'a [GenericParam],
+    args: Vec<Ty>,
+    /// Bounds of the parameters in scope at the call.
+    scope: Rc<BTreeMap<String, TypeExpr>>,
+    /// The machine whose rule contains the call.
+    host: Option<&'a str>,
+    span: Span,
 }
 
 impl<'a, 'd> TypeChecker<'a, 'd> {
@@ -1156,6 +1292,9 @@ impl<'a, 'd> TypeChecker<'a, 'd> {
             out_of_range: std::cell::OnceCell::new(),
             effect_scope: None,
             active_type_params: BTreeSet::new(),
+            abi_bounds: Rc::default(),
+            bounded_calls: vec![],
+            host: None,
             current_ret_ty: None,
             context: BodyContext::Exec,
             relational_laws,
@@ -1166,8 +1305,28 @@ impl<'a, 'd> TypeChecker<'a, 'd> {
     }
 }
 
+fn abi_name(bound: &TypeExpr) -> Option<&str> {
+    if let TypeExpr::Named(n, _) = bound { Some(n) } else { None }
+}
+
+fn has_abi_bound(params: &[GenericParam]) -> bool {
+    params.iter().any(|p| matches!(p, GenericParam::Type { abi_bound: Some(_), .. }))
+}
+
 fn mismatch(sp: Span, why: impl Into<String>) -> LangError {
     LangError::refusal("type-mismatch", sp, why.into())
+}
+fn wrong_state(m: &str, rule: &RuleDecl, states: &StateSet, sp: Span) -> LangError {
+    let from = rule.state_trans.as_ref().map_or("", |t| super::check::state_pat_name(&t.from));
+    let found = match states {
+        StateSet::Any => "any state".to_owned(),
+        StateSet::Exact(states) => format!("{states:?}"),
+    };
+    LangError::refusal(
+        "wrong-submachine-state",
+        sp,
+        format!("rule `{m}::{}` requires state `{from}`, but the machine may be in {found}", rule.name),
+    )
 }
 fn relation_in_exec(r: &RelationDecl, callee: &str, sp: Span) -> LangError {
     let (code, what) = if r.proof_only {
@@ -1306,10 +1465,10 @@ impl<'a> TypeChecker<'a, '_> {
         params.iter().map(|p| p.name().to_owned()).zip(args.iter().cloned()).collect()
     }
     /// Type of the method result `t` of `machine<args>`, whose declared form names the machine
-    /// without its arguments.
-    fn method_ty(&self, t: &TypeExpr, machine: &str, args: &[Ty]) -> Ty {
+    /// without its arguments. The machine it returns is in `states`.
+    fn method_ty(&self, t: &TypeExpr, machine: &str, args: &[Ty], states: StateSet) -> Ty {
         fn apply(t: &mut Ty, machine: &str, args: &[Ty]) {
-            if let Ty::Machine(n, own) = t
+            if let Ty::Machine(n, own, _) = t
                 && n == machine
                 && own.is_empty()
             {
@@ -1320,6 +1479,14 @@ impl<'a> TypeChecker<'a, '_> {
         }
         let mut t = self.machine_ty(t, machine, args);
         apply(&mut t, machine, args);
+        let result = if let Ty::Option(x) = &mut t { x } else { &mut t };
+        let next = match result {
+            Ty::Tuple(ts) => ts.first_mut(),
+            other => Some(other),
+        };
+        if let Some(Ty::Machine(_, _, s)) = next {
+            *s = states;
+        }
         t
     }
     fn sig_ty(&self, t: &TypeExpr) -> Ty {
@@ -1327,6 +1494,11 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn enter_type_params(&mut self, params: &[GenericParam], sp: Span) -> Checked<()> {
         self.leave_type_params();
+        let bounds = params.iter().filter_map(|p| match p {
+            GenericParam::Type { name, abi_bound: Some(b), .. } => Some((name.clone(), b.clone())),
+            _ => None,
+        });
+        self.abi_bounds = Rc::new(bounds.collect());
         for p in params {
             if p.name() == resolve::NAT {
                 return Err(resolve::reserved_nat(p.span()));
@@ -1340,10 +1512,42 @@ impl<'a> TypeChecker<'a, '_> {
             }
         }
         self.u.bounds = Rc::new(resolve::nat_bounds(params));
+        self.abi_bounds.values().try_for_each(|b| self.check_abi_ref(b, sp))
+    }
+    /// Refuses the arguments of the written `abi` that do not satisfy its own bounds.
+    fn check_abi_ref(&self, abi: &TypeExpr, sp: Span) -> Checked<()> {
+        let TypeExpr::Named(n, args) = abi else { return Ok(()) };
+        let params = self.d.abis.get(n.as_str()).map_or(&[][..], |h| &h.generic_params);
+        if params.len() != args.len() || !has_abi_bound(params) {
+            return Ok(());
+        }
+        let args: Vec<_> = args.iter().map(|a| self.ty(a)).collect();
+        self.check_abi_bounds(n, params, &args, &self.abi_bounds, None, sp)
+    }
+    /// Refuses the arguments of a refinement subject that do not declare the `abi` of a bound. A
+    /// refinement calls no rule, so they need not be able to take each call.
+    fn check_subject(&self, subject: &TypeExpr, sp: Span) -> Checked<()> {
+        let TypeExpr::Named(n, args) = subject else { return Ok(()) };
+        let params = self.d.machine_generics.get(n.as_str()).copied().unwrap_or_default();
+        let names = GenericParam::names(params);
+        for (p, arg) in params.iter().zip(args) {
+            let GenericParam::Type { name, abi_bound: Some(bound), .. } = p else { continue };
+            let mut bound = bound.clone();
+            if resolve::substitute(&mut bound, &names, args).is_ok()
+                && !self.d.implements(arg, &bound, &self.abi_bounds)
+            {
+                return Err(LangError::refusal(
+                    "abi-bound-unsatisfied",
+                    sp,
+                    format!("argument `{arg:?}` of `{n}` does not satisfy the bound of `{name}`"),
+                ));
+            }
+        }
         Ok(())
     }
     fn leave_type_params(&mut self) {
         self.active_type_params.clear();
+        self.abi_bounds = Rc::default();
         self.u.bounds = Rc::default();
     }
     /// Refuses the parameter bounds that a `struct`, `enum` or `fn` cannot declare.
@@ -1380,19 +1584,25 @@ impl<'a> TypeChecker<'a, '_> {
             T::Result(a, b) => res(sub(a), sub(b)),
             T::Map(a, b) => map(sub(a), sub(b)),
             T::Pool(a) => pool(if let T::Named(n, ts) = &**a {
-                Ty::Machine(n.clone(), ts.iter().map(sub).collect())
+                Ty::Machine(n.clone(), ts.iter().map(sub).collect(), StateSet::Any)
             } else {
                 sub(a)
             }),
             T::Trace(a) => {
                 if let T::Named(n, ts) = &**a {
-                    Ty::Trace(n.clone(), ts.iter().map(sub).collect())
+                    Ty::Trace(n.clone(), ts.iter().map(sub).collect(), StateSet::Any)
                 } else {
                     list(sub(a))
                 }
             }
             T::Tuple(a, b, flat) => tuple(sub(a), sub(b), *flat),
-            T::MachineStates(m, _) => sub(m),
+            T::MachineStates(m, states) => match sub(m) {
+                Ty::Machine(n, args, _) => {
+                    let states = self.state_set(&n, states.iter().cloned());
+                    Ty::Machine(n, args, states)
+                }
+                t => t,
+            },
             T::ConstNat(expr) => {
                 let t = match expr.terms().first_key_value() {
                     Some((v, 1)) if expr.constant() == 0 && expr.terms().len() == 1 => {
@@ -1421,7 +1631,7 @@ impl<'a> TypeChecker<'a, '_> {
                 } else if self.d.effects.contains_key(n.as_str()) {
                     Ty::Effect(n.clone())
                 } else if self.d.methods.contains_key(&(n, "run")) {
-                    Ty::Machine(n.clone(), args())
+                    Ty::Machine(n.clone(), args(), StateSet::Any)
                 } else {
                     Ty::Param(n.clone())
                 }
@@ -1534,7 +1744,316 @@ impl<'a> TypeChecker<'a, '_> {
         params
             .iter()
             .zip(args)
-            .try_for_each(|(p, a)| self.validate_generic_arg(n, p, a, sp))
+            .try_for_each(|(p, a)| self.validate_generic_arg(n, p, a, sp))?;
+        if has_abi_bound(params) {
+            let args: Vec<_> = args.iter().map(|a| self.ty(a)).collect();
+            let host = if self.d.machines.contains(n) { Some(n) } else { self.host };
+            self.check_abi_bounds(n, params, &args, &self.abi_bounds, host, sp)?;
+        }
+        Ok(())
+    }
+    /// Refuses the arguments `args` of `n` that do not satisfy the `abi` bounds of `params`.
+    ///
+    /// `scope` has the bounds of the parameters that `args` may mention. A `host` calls the rules
+    /// of its arguments, so its effects must include theirs.
+    fn check_abi_bounds(
+        &self,
+        n: &str,
+        params: &[GenericParam],
+        args: &[Ty],
+        scope: &BTreeMap<String, TypeExpr>,
+        host: Option<&str>,
+        sp: Span,
+    ) -> Checked<()> {
+        let names = GenericParam::names(params);
+        let surface: Vec<_> = args.iter().map(Ty::surface).collect();
+        for (p, arg) in params.iter().zip(args) {
+            let GenericParam::Type { name, abi_bound: Some(bound), .. } = p else {
+                continue;
+            };
+            if has_var(arg) || *arg == Ty::Discarded {
+                continue;
+            }
+            let mut bound = bound.clone();
+            // An argument out of range is refused as such.
+            if resolve::substitute(&mut bound, &names, &surface).is_err() {
+                continue;
+            }
+            let reason = if self.d.implements(&arg.surface(), &bound, scope) {
+                self.bounded_use_error(arg, &bound, host)
+            } else {
+                let abi = abi_name(&bound).unwrap_or("?");
+                Some(format!("it does not declare `: {abi}` with the same arguments"))
+            };
+            if let Some(reason) = reason {
+                return Err(LangError::refusal(
+                    "abi-bound-unsatisfied",
+                    sp,
+                    format!(
+                        "argument `{:?}` of `{n}` does not satisfy the bound of `{name}`: {reason}",
+                        arg.surface()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+    /// Why code that only knows the `abi` `bound` may not call its rules on a value of type `arg`,
+    /// whose machine declares it.
+    fn bounded_use_error(&self, arg: &Ty, bound: &TypeExpr, host: Option<&str>) -> Option<String> {
+        let Ty::Machine(m, _, states) = arg else {
+            return None;
+        };
+        if *states != StateSet::Any {
+            return Some("an `abi` rule may leave the state set of the argument".into());
+        }
+        if let Some(host) = host
+            && let Some(missing) = self.d.hooks_of(m).iter().find(|h| !self.d.hooks_of(host).contains(h))
+        {
+            return Some(format!("`{host}` does not declare its effect `[{missing}]`"));
+        }
+        let abi = self.d.abis.get(abi_name(bound)?)?;
+        let members = abi.rules.iter().map(|r| &r.name).chain(abi.fns.iter().map(|f| &f.name));
+        for member in members {
+            // A missing member is refused where the machine is declared.
+            let Some(rule) = self.d.rules.get(&(m.as_str(), member.as_str())) else {
+                continue;
+            };
+            if super::compose::rule_is_guarded(rule) {
+                return Some(format!("rule `{m}::{member}` may not fire"));
+            }
+            let from = rule.state_trans.as_ref().map(|t| super::check::state_pat_name(&t.from));
+            let live = self.d.variants.get(m.as_str()).copied().unwrap_or_default();
+            if let Some(from) = from
+                && let Some(other) = live.iter().find(|v| !v.is_terminal && v.name != from)
+            {
+                return Some(format!(
+                    "rule `{m}::{member}` requires state `{from}`, but the machine may be in `{}`",
+                    other.name
+                ));
+            }
+        }
+        None
+    }
+    fn check_bounded_call(&self, call: BoundedCall<'_>) -> Checked<()> {
+        let BoundedCall { callee, params, args, scope, host, span } = call;
+        let args: Vec<_> = args.into_iter().map(|t| self.u.resolve(t)).collect();
+        self.check_abi_bounds(callee, params, &args, &scope, host, span)
+    }
+    /// The set `states` of the machine `m`.
+    fn state_set(&self, m: &str, states: impl IntoIterator<Item = String>) -> StateSet {
+        match self.d.states.get(m) {
+            Some(all) => StateSet::new(states.into_iter().collect(), all),
+            None => StateSet::Any,
+        }
+    }
+    /// The state in which `init` leaves the machine `m`.
+    fn initial_states(&self, m: &str) -> StateSet {
+        let first = self.d.variants.get(m).and_then(|vs| vs.first());
+        first.map_or(StateSet::Any, |v| self.state_set(m, [v.name.clone()]))
+    }
+    /// The states of a machine `m` in `states` after the rule `r` is called on it by name.
+    fn states_after(&self, m: &str, r: &RuleDecl, states: &StateSet) -> StateSet {
+        super::compose::call_targets(r)
+            .map_or_else(|| states.clone(), |targets| self.state_set(m, targets))
+    }
+    /// The type of a value that has the type `a` or the type `b`, which unify up to state sets.
+    /// `a` was resolved before the other value was typed.
+    fn join(&self, a: Ty, b: Ty) -> Ty {
+        let all = |n: &str| self.d.states.get(n).cloned().unwrap_or_default();
+        match (a, b) {
+            (Ty::Discarded, _) | (_, Ty::Discarded) => Ty::Discarded,
+            (v @ Ty::Var(_), t) | (t, v @ Ty::Var(_)) => match (self.u.initializer(&v), &t) {
+                (Some(i), Ty::Machine(n, args, s)) => {
+                    Ty::Machine(n.clone(), args.clone(), s.join(&i.states, &all(n)))
+                }
+                (Some(i), Ty::Trace(n, args, s)) => {
+                    Ty::Trace(n.clone(), args.clone(), s.join(&i.states, &all(n)))
+                }
+                _ => t,
+            },
+            (Ty::Machine(n, args, s), Ty::Machine(_, _, t)) => {
+                let states = s.join(&t, &all(&n));
+                Ty::Machine(n, args, states)
+            }
+            (Ty::Trace(n, args, s), Ty::Trace(_, _, t)) => {
+                let states = s.join(&t, &all(&n));
+                Ty::Trace(n, args, states)
+            }
+            (Ty::Trace(..), t @ Ty::List(_)) | (t @ Ty::List(_), Ty::Trace(..)) => t,
+            (Ty::List(a), Ty::List(b)) => list(self.join(*a, *b)),
+            (Ty::Option(a), Ty::Option(b)) => opt(self.join(*a, *b)),
+            (Ty::Map(k, a), Ty::Map(_, b)) => map(*k, self.join(*a, *b)),
+            (Ty::Result(a, x), Ty::Result(b, y)) => res(self.join(*a, *b), self.join(*x, *y)),
+            (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => {
+                Ty::Tuple(xs.into_iter().zip(ys).map(|(x, y)| self.join(x, y)).collect())
+            }
+            (a, _) => a,
+        }
+    }
+    /// The machine type of the variable `v`.
+    fn machine_var(&self, v: &str, scope: &Scope) -> Option<(String, Vec<Ty>, StateSet)> {
+        if let Ty::Machine(n, args, s) = self.u.resolve(scope.get(v)?.clone()) {
+            Some((n, args, s))
+        } else {
+            None
+        }
+    }
+    /// The states in which a value of the machine `m` may match `p`, and those in which it
+    /// certainly does.
+    fn pat_states(&self, m: &str, p: &Pat) -> (StateSet, StateSet) {
+        let all = self.d.states.get(m).cloned().unwrap_or_default();
+        let none = || StateSet::new(BTreeSet::new(), &all);
+        match p {
+            Pat::Wild(_) | Pat::Var(..) => (StateSet::Any, StateSet::Any),
+            Pat::At(_, q, _) => self.pat_states(m, q),
+            Pat::Or(a, b, _) => {
+                let (a, b) = (self.pat_states(m, a), self.pat_states(m, b));
+                (a.0.join(&b.0, &all), a.1.join(&b.1, &all))
+            }
+            Pat::Ctor { variant, args, .. } => {
+                let states = self.state_set(m, [variant.clone()]);
+                let total = StatePat::Tuple(variant.clone(), args.clone());
+                let total = super::compose::state_pat_payload_is_irrefutable(&total);
+                (states.clone(), if total { states } else { none() })
+            }
+            Pat::CtorStruct { variant, fields, .. } => {
+                let states = self.state_set(m, [variant.clone()]);
+                let total = StatePat::Struct(variant.clone(), fields.clone());
+                let total = super::compose::state_pat_payload_is_irrefutable(&total);
+                (states.clone(), if total { states } else { none() })
+            }
+            _ => (StateSet::Any, none()),
+        }
+    }
+    /// The states that machine variables may be in where `cond` is `true`, and where it is
+    /// `false`. `facts` holds before `cond` is evaluated, and the types in `scope` elsewhere.
+    fn narrow(&self, cond: &Expr, scope: &Scope, facts: &Facts) -> (Facts, Facts) {
+        let both = || (facts.clone(), facts.clone());
+        match cond {
+            Expr::IsPat { expr, pat, .. } => {
+                let Expr::Var(v, _) = &**expr else { return both() };
+                let Some((m, _, states)) = self.machine_var(v, scope) else { return both() };
+                let Some(all) = self.d.states.get(m.as_str()) else { return both() };
+                let states = facts.get(v).unwrap_or(&states);
+                let (may, must) = self.pat_states(&m, pat);
+                let (mut yes, mut no) = both();
+                yes.insert(v.clone(), states.intersect(&may));
+                no.insert(v.clone(), states.subtract(&must, all));
+                (yes, no)
+            }
+            Expr::Unary { op: UnOp::Not, expr, .. } => {
+                let (yes, no) = self.narrow(expr, scope, facts);
+                (no, yes)
+            }
+            Expr::Binary { op: BinOp::And, lhs, rhs, .. } => {
+                let (left, no) = self.narrow(lhs, scope, facts);
+                let (yes, right_no) = self.narrow(rhs, scope, &left);
+                (yes, self.join_facts(&no, &right_no, scope))
+            }
+            Expr::Binary { op: BinOp::Or, lhs, rhs, .. } => {
+                let (yes, left) = self.narrow(lhs, scope, facts);
+                let (right_yes, no) = self.narrow(rhs, scope, &left);
+                (self.join_facts(&yes, &right_yes, scope), no)
+            }
+            _ => both(),
+        }
+    }
+    fn join_facts(&self, a: &Facts, b: &Facts, scope: &Scope) -> Facts {
+        let mut out = Facts::new();
+        for v in a.keys().chain(b.keys()) {
+            if let Some((m, _, declared)) = self.machine_var(v, scope)
+                && let Some(all) = self.d.states.get(m.as_str())
+            {
+                let of = |f: &Facts| f.get(v).unwrap_or(&declared).clone();
+                out.insert(v.clone(), of(a).join(&of(b), all));
+            }
+        }
+        out
+    }
+    /// The scopes where the typed condition `cond` is `true` and where it is `false`.
+    fn branches<'s>(&self, cond: &Expr, scope: &'s Scope) -> (Cow<'s, Scope>, Cow<'s, Scope>) {
+        if self.d.states.is_empty() {
+            return (Cow::Borrowed(scope), Cow::Borrowed(scope));
+        }
+        let apply = |facts: Facts| {
+            if facts.is_empty() {
+                return Cow::Borrowed(scope);
+            }
+            let mut out = scope.clone();
+            for (v, states) in facts {
+                if let Some((n, args, _)) = self.machine_var(&v, scope) {
+                    out.insert(v, Ty::Machine(n, args, states));
+                }
+            }
+            Cow::Owned(out)
+        };
+        let (yes, no) = self.narrow(cond, scope, &Facts::new());
+        (apply(yes), apply(no))
+    }
+    /// The scope of the arm `p` of a `match` on `scrutinee`, whose type is `t`. A machine loses the
+    /// states that `p` matches with every payload, so the next arm has the type left in `t`.
+    fn arm_scope(&mut self, scrutinee: &Expr, t: &mut Ty, p: &Pat, scope: &Scope) -> Checked<Scope> {
+        let mut inner = scope.clone();
+        let arm = self.u.resolve(t.clone());
+        if let Ty::Machine(m, args, states) = &arm
+            && let Some(all) = self.d.states.get(m.as_str())
+        {
+            let (may, must) = self.pat_states(m, p);
+            if let Expr::Var(v, _) = scrutinee {
+                let states = states.intersect(&may);
+                inner.insert(v.clone(), Ty::Machine(m.clone(), args.clone(), states));
+            }
+            *t = Ty::Machine(m.clone(), args.clone(), states.subtract(&must, all));
+        }
+        self.bind(p, arm, &mut inner)?;
+        Ok(inner)
+    }
+    /// Types `e`, a branch beside branches of type `prior`, where the context wants `outer`.
+    /// Returns the type of the value of any of them.
+    fn branch(
+        &mut self,
+        e: &'a Expr,
+        scope: &Scope,
+        outer: Option<&Ty>,
+        prior: Option<Ty>,
+    ) -> Checked<Ty> {
+        let Some(prior) = prior else {
+            return self.expr(e, scope, outer.cloned());
+        };
+        let prior = self.u.resolve(prior);
+        let outer = outer.map(|t| self.u.resolve(t.clone()));
+        let t = self.expr(e, scope, Some(bounded(prior.clone(), outer.as_ref())))?;
+        let t = self.u.resolve(t);
+        Ok(if holds_machine(&t) { self.join(prior, t) } else { t })
+    }
+    /// The generic parameter `p` of a bounded receiver, the result of calling the member `method`
+    /// of its `abi` on it, and the parameter types of that member.
+    fn abi_method(&self, p: &str, method: &str) -> Option<(Vec<Ty>, Ty)> {
+        let TypeExpr::Named(n, args) = self.abi_bounds.get(p)? else {
+            return None;
+        };
+        let abi = self.d.abis.get(n.as_str())?;
+        let vars: Scope = abi
+            .generic_params
+            .iter()
+            .map(|p| p.name().to_owned())
+            .zip(args.iter().map(|a| self.ty(a)))
+            .collect();
+        let rule = abi.rules.iter().find(|r| r.name == method);
+        let (params, ret) = if let Some(r) = rule {
+            (&r.params, r.ret_ty.as_ref())
+        } else {
+            let f = abi.fns.iter().find(|f| f.name == method)?;
+            (&f.params, Some(&f.ret_ty))
+        };
+        let params = params.iter().map(|p| self.subst(&p.ty, &vars)).collect();
+        let next = Ty::Param(p.to_owned());
+        let ret = match ret {
+            None | Some(TypeExpr::Unit) => next,
+            Some(t) => pair(next, self.subst(t, &vars)),
+        };
+        Some((params, ret))
     }
     /// `true` when `p` is a const parameter that types written here may name.
     fn const_param(&self, p: &str) -> bool {
@@ -1764,9 +2283,10 @@ impl<'a> TypeChecker<'a, '_> {
             self.validate_type_expr(&p.ty, p.span)?;
         }
         self.validate_type_expr(&f.ret_ty, f.span)?;
-        let scope = self.params(&f.params);
+        let mut scope = self.params(&f.params);
         if let Some(r) = &f.requires {
             self.expr(r, &scope, Some(Ty::Bool))?;
+            scope = self.branches(r, &scope).0.into_owned();
         }
         if let Some(d) = &f.decreases {
             let measure = self.expr(d, &scope, None)?;
@@ -1866,6 +2386,9 @@ impl<'a> TypeChecker<'a, '_> {
             }
             TopItem::Machine(m) => {
                 self.enter_type_params(&m.generic_params, m.span)?;
+                if let Some(abi) = &m.abi {
+                    self.check_abi_ref(abi, m.span)?;
+                }
                 let res = self.machine(m);
                 self.leave_type_params();
                 res?;
@@ -1912,6 +2435,8 @@ impl<'a> TypeChecker<'a, '_> {
             }
             TopItem::Refinement(r) => {
                 self.enter_type_params(&r.generic_params, r.span)?;
+                self.check_subject(&r.impl_ty, r.span)?;
+                self.check_subject(&r.spec_ty, r.span)?;
                 let res = [&r.impl_ty, &r.spec_ty].into_iter().try_for_each(|t| {
                     // A machine subject's generic arity is a `refinement-invalid-subject`
                     // refusal of the v2 checker; only its arguments are validated here.
@@ -1976,6 +2501,7 @@ impl<'a> TypeChecker<'a, '_> {
             .map(|((_, k), t)| ((*k).into(), self.ty(t)))
             .collect();
         self.context = BodyContext::Rule;
+        self.host = Some(&m.name);
         for mi in &m.items {
             if let MachineItem::Rule(r) = mi {
                 for (_, ty) in r.input.iter().chain(&r.extra_inputs) {
@@ -1987,6 +2513,7 @@ impl<'a> TypeChecker<'a, '_> {
                 self.rule(&m.name, r, &tapes)?;
             }
         }
+        self.host = None;
         self.context = BodyContext::Exec;
         Ok(())
     }
@@ -2433,7 +2960,7 @@ impl<'a> TypeChecker<'a, '_> {
                     scope.insert(n.clone(), Ty::Step(machine.clone(), args.clone()));
                 }
                 if let Some(n) = mid {
-                    scope.insert(n.clone(), Ty::Trace(machine.clone(), args));
+                    scope.insert(n.clone(), Ty::Trace(machine.clone(), args, StateSet::Any));
                 }
                 body
             }
@@ -2536,13 +3063,16 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 WhereClause::Requires(e, _) => {
                     self.expr(e, &scope, Some(Ty::Bool))?;
+                    scope = self.branches(e, &scope).0.into_owned();
                 }
                 WhereClause::Emit(e, _) => {
                     self.expr(e, &scope, self.d.events.get(m).map(|t| self.ty(t)))?;
                 }
                 WhereClause::RequiresElse(e, arm, _) => {
                     self.expr(e, &scope, Some(Ty::Bool))?;
-                    self.else_arm(m, arm, &scope, tapes, r.state_trans.is_some())?;
+                    let (yes, no) = self.branches(e, &scope);
+                    self.else_arm(m, arm, &no, tapes, r.state_trans.is_some())?;
+                    scope = yes.into_owned();
                 }
                 WhereClause::LetElse(p, e, arm, span) => {
                     self.let_else_top_try = matches!(e, Expr::Try(..));
@@ -2625,7 +3155,7 @@ impl<'a> TypeChecker<'a, '_> {
     fn join_head(&mut self, head: &mut Scope, bound: Scope, sp: Span) -> Checked<()> {
         for (n, t) in bound {
             if let Some(prev) = head.get(&n).cloned() {
-                self.u.unify(prev, t, sp, "type-mismatch")?;
+                self.u.unify(widened(prev), widened(t), sp, "type-mismatch")?;
             } else {
                 head.insert(n, t);
             }
@@ -2697,12 +3227,11 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             StateExpr::Match { scrutinee, arms } => {
-                let t = self.expr(scrutinee, scope, None)?;
+                let mut t = self.expr(scrutinee, scope, None)?;
                 let mut rows = vec![];
                 for (p, st) in arms {
-                    let mut inner = scope.clone();
                     self.uncertain = false;
-                    self.bind(p, t.clone(), &mut inner)?;
+                    let inner = self.arm_scope(scrutinee, &mut t, p, scope)?;
                     if !self.uncertain {
                         rows.push(p);
                     }
@@ -2716,8 +3245,9 @@ impl<'a> TypeChecker<'a, '_> {
                 else_st,
             } => {
                 self.expr(cond, scope, Some(Ty::Bool))?;
-                self.state(m, then_st, scope, sp)?;
-                self.state(m, else_st, scope, sp)?;
+                let (yes, no) = self.branches(cond, scope);
+                self.state(m, then_st, &yes, sp)?;
+                self.state(m, else_st, &no, sp)?;
             }
         }
         Ok(())
@@ -2737,7 +3267,7 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn name(&mut self, scope: &mut Scope, n: &str, t: Ty, sp: Span) -> Checked<()> {
         if let Some(prev) = scope.insert(n.into(), t.clone()) {
-            self.u.unify(prev, t, sp, "invalid-ctor-pattern")?;
+            self.u.unify(widened(prev), widened(t), sp, "invalid-ctor-pattern")?;
         }
         Ok(())
     }
@@ -2806,7 +3336,13 @@ impl<'a> TypeChecker<'a, '_> {
                         format!("cannot alias resource as {n}"),
                     ));
                 }
-                self.name(out, n, t.clone(), *sp)?;
+                let whole = match &t {
+                    Ty::Machine(m, args, s) => {
+                        Ty::Machine(m.clone(), args.clone(), s.intersect(&self.pat_states(m, q).0))
+                    }
+                    _ => t.clone(),
+                };
+                self.name(out, n, whole, *sp)?;
                 self.pat(q, t, out)?;
             }
             Pat::Or(a, b, span) => {
@@ -2821,7 +3357,9 @@ impl<'a> TypeChecker<'a, '_> {
                         "both alternatives must bind the same names",
                     ));
                 }
-                for (n, ty) in left.into_iter().chain(right) {
+                for ((n, a), b) in left.into_iter().zip(right.into_values()) {
+                    self.u.unify(widened(a.clone()), widened(b.clone()), *span, code)?;
+                    let ty = self.join(self.u.resolve(a), self.u.resolve(b));
                     self.name(out, &n, ty, *span)?;
                 }
             }
@@ -2865,16 +3403,25 @@ impl<'a> TypeChecker<'a, '_> {
                 self.u.unify(t, Ty::Bool, *sp, code)?;
             }
             Pat::None(sp) | Pat::Some(_, sp) => {
-                let a = self.u.fresh();
-                self.u.unify(t, opt(a.clone()), *sp, code)?;
+                let a = if let Ty::Option(a) = t {
+                    *a
+                } else {
+                    let a = self.u.fresh();
+                    self.u.unify(t, opt(a.clone()), *sp, code)?;
+                    a
+                };
                 if let Pat::Some(q, _) = p {
                     self.pat(q, a, out)?;
                 }
             }
             Pat::Ok(q, sp) | Pat::Err(q, sp) => {
-                let a = self.u.fresh();
-                let b = self.u.fresh();
-                self.u.unify(t, res(a.clone(), b.clone()), *sp, code)?;
+                let (a, b) = if let Ty::Result(a, b) = t {
+                    (*a, *b)
+                } else {
+                    let (a, b) = (self.u.fresh(), self.u.fresh());
+                    self.u.unify(t, res(a.clone(), b.clone()), *sp, code)?;
+                    (a, b)
+                };
                 self.pat(q, if matches!(p, Pat::Ok(..)) { a } else { b }, out)?;
             }
             Pat::Tuple(a, b, flat, sp) => {
@@ -2902,12 +3449,14 @@ impl<'a> TypeChecker<'a, '_> {
                 self.pat(b, y, out)?;
             }
             Pat::ListEmpty(sp) | Pat::ListSingle(_, sp) | Pat::ListCons { span: sp, .. } => {
-                let elem = if let Ty::Trace(n, args) = &t {
-                    Ty::Step(n.clone(), args.clone())
-                } else {
-                    let a = self.u.fresh();
-                    self.u.unify(t.clone(), list(a.clone()), *sp, code)?;
-                    a
+                let elem = match &t {
+                    Ty::Trace(n, args, _) => Ty::Step(n.clone(), args.clone()),
+                    Ty::List(a) => (**a).clone(),
+                    _ => {
+                        let a = self.u.fresh();
+                        self.u.unify(t.clone(), list(a.clone()), *sp, code)?;
+                        a
+                    }
                 };
                 if let Pat::ListSingle(q, _) = p {
                     self.pat(q, elem, out)?;
@@ -2943,7 +3492,7 @@ impl<'a> TypeChecker<'a, '_> {
                 let repr;
                 let n = name.as_deref().or(match &t {
                     Ty::Struct(n, _) => Some(n.as_str()),
-                    Ty::Machine(m, args) => {
+                    Ty::Machine(m, args, _) => {
                         repr = machine_repr(m, args);
                         Some(repr.as_str())
                     }
@@ -2971,7 +3520,7 @@ impl<'a> TypeChecker<'a, '_> {
                 ..
             } => {
                 let vars = match &t {
-                    Ty::Machine(m, args) if m == n => self.machine_vars(n, args),
+                    Ty::Machine(m, args, _) if m == n => self.machine_vars(n, args),
                     _ => {
                         let (owner, vars) = self.owner(n, *sp);
                         self.u.unify(t, owner, *sp, code)?;
@@ -3048,7 +3597,7 @@ impl<'a> TypeChecker<'a, '_> {
                 .ok_or_else(|| {
                     LangError::refusal("tuple-index-out-of-bounds", sp, "invalid tuple field")
                 })?,
-            Ty::Trace(m, args) if matches!(n, "first" | "last") => Ty::Step(m, args),
+            Ty::Trace(m, args, _) if matches!(n, "first" | "last") => Ty::Step(m, args),
             Ty::List(x) if matches!(n, "first" | "last") => *x,
             Ty::Step(m, args) if n == "tapes" => Ty::Tapes(m, args),
             Ty::Step(m, args) if n == "state" => {
@@ -3063,15 +3612,15 @@ impl<'a> TypeChecker<'a, '_> {
                 None => self.u.fresh(),
             }),
             // The members of a representation that are not tapes.
-            Ty::Machine(m, args) if !self.d.tapes.contains_key(&(m.as_str(), n)) => {
+            Ty::Machine(m, args, _) if !self.d.tapes.contains_key(&(m.as_str(), n)) => {
                 self.repr_field(&machine_repr(&m, &args), n).ok_or_else(unknown)?
             }
             Ty::Pool(x) => {
-                let Ty::Machine(m, args) = *x else { return Err(unknown()) };
+                let Ty::Machine(m, args, _) = *x else { return Err(unknown()) };
                 let repr = pool_repr_name(&instance_name(&m, &args));
                 self.repr_field(&repr, n).ok_or_else(unknown)?
             }
-            Ty::Tapes(m, args) | Ty::Machine(m, args) => {
+            Ty::Tapes(m, args) | Ty::Machine(m, args, _) => {
                 let t = self
                     .d
                     .tapes
@@ -3230,13 +3779,48 @@ impl<'a> TypeChecker<'a, '_> {
         let vars = self.variables(&f.generic_params, sp);
         self.seed(&f.name, &f.generic_params, &vars, explicit, sp)?;
         if !f.generic_params.is_empty() {
-            let args = f.generic_params.iter().map(|p| vars[p.name()].clone()).collect();
+            let args: Vec<_> = f.generic_params.iter().map(|p| vars[p.name()].clone()).collect();
+            if has_abi_bound(&f.generic_params) {
+                self.bounded_calls.push(BoundedCall {
+                    callee: &f.name,
+                    params: &f.generic_params,
+                    args: args.clone(),
+                    scope: Rc::clone(&self.abi_bounds),
+                    host: self.host,
+                    span: sp,
+                });
+            }
             self.generic_calls.push((id, &f.generic_params, args));
         }
         Ok(fun(
             f.params.iter().map(|p| self.subst(&p.ty, &vars)).collect(),
             self.subst(&f.ret_ty, &vars),
         ))
+    }
+    /// Makes a machine of every `init` that the call `id` passes for a parameter with an `abi`
+    /// bound: a trace has no `abi`.
+    fn initialize_bounded(&mut self, id: NodeId) -> Checked<()> {
+        let Some((call, params, args)) = self.generic_calls.last() else {
+            return Ok(());
+        };
+        if *call != id || !has_abi_bound(params) {
+            return Ok(());
+        }
+        let args: Vec<_> = params
+            .iter()
+            .zip(args)
+            .filter(|(p, _)| matches!(p, GenericParam::Type { abi_bound: Some(_), .. }))
+            .map(|(_, t)| self.u.resolve(t.clone()))
+            .collect();
+        for t in args {
+            if let Ty::Var(i) = t
+                && let Some(init) = self.u.initializer(&t)
+            {
+                let machine = Ty::Machine(init.machine.clone(), init.args.clone(), StateSet::Any);
+                self.u.bind(i, machine)?;
+            }
+        }
+        Ok(())
     }
     fn call(&mut self, n: &str) -> Option<Ty> {
         if let Some(q) = self.d.queries.get(n) {
@@ -3260,7 +3844,7 @@ impl<'a> TypeChecker<'a, '_> {
                 LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
                     let params = self.d.machine_generics.get(machine.as_str()).copied();
                     let args = params.unwrap_or_default().iter().map(|_| self.u.fresh()).collect();
-                    vec![Ty::Trace(machine.clone(), args)]
+                    vec![Ty::Trace(machine.clone(), args, StateSet::Any)]
                 }
             };
             return Some(fun(args, Ty::Bool));
@@ -3272,7 +3856,8 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn element(&mut self, t: Ty, sp: Span) -> Checked<Ty> {
         match self.u.resolve(t) {
-            Ty::Trace(m, args) => Ok(Ty::Step(m, args)),
+            Ty::Trace(m, args, _) => Ok(Ty::Step(m, args)),
+            Ty::List(x) => Ok(*x),
             t => {
                 let a = self.u.fresh();
                 self.u.unify(t, list(a.clone()), sp, "type-mismatch")?;
@@ -3299,7 +3884,7 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn trace_as_list(&self, t: Ty) -> Ty {
         match self.u.resolve(t) {
-            Ty::Trace(m, args) => list(Ty::Step(m, args)),
+            Ty::Trace(m, args, _) => list(Ty::Step(m, args)),
             t => t,
         }
     }
@@ -3327,14 +3912,23 @@ impl<'a> TypeChecker<'a, '_> {
             B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr => Some(self.u.literal()),
         };
         let x = self.expr(a, scope, want.clone())?;
-        let y = self.expr(b, scope, want)?;
+        let rhs_scope = match op {
+            B::And => self.branches(a, scope).0,
+            B::Or => self.branches(a, scope).1,
+            _ => Cow::Borrowed(scope),
+        };
+        let y = self.expr(b, &rhs_scope, want)?;
         let (x, y) = if op == B::Concat {
             (self.trace_as_list(x), self.trace_as_list(y))
         } else {
             (x, y)
         };
 
-        let t = self.u.unify(x, y, sp, "type-mismatch")?;
+        let (x, y) = (self.u.resolve(x), self.u.resolve(y));
+        let mut t = self.u.unify(widened(x.clone()), widened(y.clone()), sp, "type-mismatch")?;
+        if op == B::Concat && holds_machine(&t) {
+            t = self.join(x, self.u.resolve(y));
+        }
         if op == B::Concat {
             self.concat_exprs.push((sp, t.clone()));
         }
@@ -3345,10 +3939,6 @@ impl<'a> TypeChecker<'a, '_> {
                 t
             },
         )
-    }
-    // Check every sibling branch against the shared type.
-    fn sibling(&mut self, e: &'a Expr, scope: &Scope, prior: Option<Ty>) -> Checked<Ty> {
-        self.expr(e, scope, prior)
     }
     /// Check a `?` operand of type `t` against the enclosing `fn`, `query` or rule target and
     /// return the unwrapped success type.
@@ -3365,6 +3955,9 @@ impl<'a> TypeChecker<'a, '_> {
                     sp,
                     "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
                 ));
+            }
+            if let Ty::Option(ok) = t {
+                return Ok(*ok);
             }
             let ok = self.u.fresh();
             self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
@@ -3431,6 +4024,32 @@ impl<'a> TypeChecker<'a, '_> {
             self.try_target(t, false, sp)?;
         }
         Ok(())
+    }
+    /// Refuses a call of `rule` on `base` where its source state is not certain, or on a trace
+    /// where it is impossible: a trace that may be in several states is checked when it runs.
+    /// Composition checks the calls in rules, because it knows the states of the tapes.
+    fn check_enabled(&self, call: &Expr, base: &Ty, rule: Option<&RuleDecl>) -> Checked<()> {
+        if self.d.unchecked.contains(&expr_id(call)) {
+            return Ok(());
+        }
+        let (Ty::Machine(m, _, states) | Ty::Trace(m, _, states)) = base else {
+            return Ok(());
+        };
+        let Some(rule) = rule else { return Ok(()) };
+        let Some(from) = rule.state_trans.as_ref().map(|t| super::check::state_pat_name(&t.from))
+        else {
+            return Ok(());
+        };
+        let Some(all) = self.d.states.get(m.as_str()) else {
+            return Ok(());
+        };
+        let enabled = match base {
+            Ty::Machine(..) => {
+                self.context == BodyContext::Rule || states.is_only(from, all)
+            }
+            _ => states.contains(from),
+        };
+        if enabled { Ok(()) } else { Err(wrong_state(m, rule, states, call.span())) }
     }
     fn expr(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
         let expected = expected.map(|t| self.u.resolve(t));
@@ -3549,19 +4168,25 @@ impl<'a> TypeChecker<'a, '_> {
                 )?,
             ),
             Expr::List(es, _) => {
-                let mut t = if let Some(Ty::List(a)) = expected {
+                let elem = if let Some(Ty::List(a)) = expected {
                     *a
                 } else {
                     self.u.fresh()
                 };
+                let mut joined = None;
                 for x in es {
-                    t = self.sibling(x, scope, Some(t))?;
+                    let t = self.expr(x, scope, Some(elem.clone()))?;
+                    let t = self.u.resolve(t);
+                    joined = Some(match joined {
+                        Some(prior) if holds_machine(&t) => self.join(prior, t),
+                        _ => t,
+                    });
                 }
-                list(t)
+                list(joined.unwrap_or(elem))
             }
             Expr::ListCons { head, tail, .. } => {
                 let h = self.expr(head, scope, None)?;
-                self.expr(tail, scope, Some(list(h)))?
+                self.branch(tail, scope, expected.as_ref(), Some(list(h)))?
             }
             Expr::ListFold {
                 list: xs,
@@ -3597,7 +4222,13 @@ impl<'a> TypeChecker<'a, '_> {
                 let outer = self.closure_tries.replace(Vec::new());
                 let step = self.expr(body, &inner, Some(*result.clone()));
                 let tries = std::mem::replace(&mut self.closure_tries, outer);
-                let step = self.u.unify(*ret, step?, sp, "type-mismatch")?;
+                let step = step?;
+                let step = if step == Ty::Discarded {
+                    step
+                } else {
+                    self.u.unify(step, *ret.clone(), sp, "type-mismatch")?;
+                    self.u.resolve(*ret)
+                };
                 self.closure_try_targets(tries.unwrap_or_default(), &step)?;
                 step
             }
@@ -3697,7 +4328,9 @@ impl<'a> TypeChecker<'a, '_> {
                 if sig.is_none() {
                     return Err(mismatch(sp, format!("unknown function {callee}")));
                 }
-                self.apply(sig, args, scope, expected, sp)?
+                let t = self.apply(sig, args, scope, expected, sp)?;
+                self.initialize_bounded(expr_id(e))?;
+                self.u.resolve(t)
             }
             Expr::StructLit {
                 name,
@@ -3745,7 +4378,7 @@ impl<'a> TypeChecker<'a, '_> {
                 let b = self.u.default_trace(t);
                 if self.context == BodyContext::Rule
                     && self.d.reprs.types.is_empty()
-                    && let Ty::Machine(m, _) = &b
+                    && let Ty::Machine(m, ..) = &b
                 {
                     return Err(LangError::refusal(
                         "private-submachine-tape",
@@ -3765,7 +4398,13 @@ impl<'a> TypeChecker<'a, '_> {
                 if let Some(t) = ty {
                     self.validate_type_expr(t, sp)?;
                 }
-                let v = self.expr(value, scope, ty.as_ref().map(|t| self.ty(t)))?;
+                let written = ty.as_ref().map(|t| self.ty(t));
+                let mut v = self.expr(value, scope, written.clone())?;
+                if let Some(t) = written
+                    && holds_machine(&t)
+                {
+                    v = t;
+                }
                 let mut inner = scope.clone();
                 self.bind(pat, v, &mut inner)?;
                 self.expr(body, &inner, expected)?
@@ -3777,26 +4416,26 @@ impl<'a> TypeChecker<'a, '_> {
                 ..
             } => {
                 self.expr(cond, scope, Some(Ty::Bool))?;
-                let t = self.expr(then_br, scope, expected)?;
-                self.sibling(else_br, scope, Some(t))?
+                let (yes, no) = self.branches(cond, scope);
+                let t = self.branch(then_br, &yes, expected.as_ref(), None)?;
+                self.branch(else_br, &no, expected.as_ref(), Some(t))?
             }
             Expr::Match {
                 scrutinee, arms, ..
             } => {
-                let t = self.expr(scrutinee, scope, None)?;
-                let mut out = expected;
+                let mut t = self.expr(scrutinee, scope, None)?;
+                let mut out = None;
                 let mut rows = vec![];
                 for (p, x) in arms {
-                    let mut inner = scope.clone();
                     self.uncertain = false;
-                    self.bind(p, t.clone(), &mut inner)?;
+                    let inner = self.arm_scope(scrutinee, &mut t, p, scope)?;
                     if !self.uncertain {
                         rows.push(p);
                     }
-                    out = Some(self.sibling(x, &inner, out)?);
+                    out = Some(self.branch(x, &inner, expected.as_ref(), out)?);
                 }
                 self.matches.push((sp, scrutinee, rows));
-                out.unwrap_or_else(|| self.u.fresh())
+                out.or(expected).unwrap_or_else(|| self.u.fresh())
             }
             Expr::IsPat { expr, pat, .. } => {
                 let t = self.expr(expr, scope, None)?;
@@ -3875,6 +4514,7 @@ impl<'a> TypeChecker<'a, '_> {
                         }
                         QueryClause::Requires(x, _) => {
                             self.expr(x, &inner, Some(Ty::Bool))?;
+                            inner = self.branches(x, &inner).0.into_owned();
                         }
                         QueryClause::RequiresForall {
                             var, list_id, pred, ..
@@ -3886,8 +4526,8 @@ impl<'a> TypeChecker<'a, '_> {
                         }
                     }
                 }
-                let y = self.expr(then_br, &inner, expected)?;
-                self.expr(else_br, scope, Some(y))?
+                let y = self.branch(then_br, &inner, expected.as_ref(), None)?;
+                self.branch(else_br, scope, expected.as_ref(), Some(y))?
             }
             Expr::MachineInit {
                 machine,
@@ -3994,15 +4634,30 @@ impl<'a> TypeChecker<'a, '_> {
                                 ),
                             ));
                         }
+                        if let Some(t) = &rule.state_trans
+                            && super::check::state_pat_name(&t.from) != state
+                        {
+                            return Err(wrong_state(
+                                machine,
+                                rule,
+                                &self.state_set(machine, [state.to_owned()]),
+                                arm.span,
+                            ));
+                        }
                         self.expr(&arm.arg, &inner, arg_ty)?;
                     }
                 }
-                if self.context == BodyContext::Rule || matches!(expected, Some(Ty::Machine(..))) {
-                    Ty::Machine(machine.clone(), machine_args)
-                } else if matches!(e, Expr::MachineInit { .. }) {
-                    self.u.initial(machine, machine_args, sp)
+                let states = if matches!(e, Expr::MachineInit { .. }) {
+                    self.initial_states(machine)
                 } else {
-                    Ty::Trace(machine.clone(), machine_args)
+                    StateSet::Any
+                };
+                if self.context == BodyContext::Rule || matches!(expected, Some(Ty::Machine(..))) {
+                    Ty::Machine(machine.clone(), machine_args, states)
+                } else if matches!(e, Expr::MachineInit { .. }) {
+                    self.u.initial(machine, machine_args, states, sp)
+                } else {
+                    Ty::Trace(machine.clone(), machine_args, states)
                 }
             }
             Expr::MethodCall {
@@ -4010,11 +4665,27 @@ impl<'a> TypeChecker<'a, '_> {
             } => {
                 let t = self.expr(base, scope, None)?;
                 let base = self.u.default_trace(t);
+                if let Ty::Param(p) = &base
+                    && self.abi_bounds.contains_key(p)
+                {
+                    let Some((params, ret)) = self.abi_method(p, method) else {
+                        return Err(LangError::refusal(
+                            "unknown-submachine-rule",
+                            sp,
+                            format!("the `abi` bound of `{p}` has no member `{method}`"),
+                        ));
+                    };
+                    arity(params.len(), args.len(), sp, "ctor-arity-mismatch")?;
+                    for (a, t) in args.iter().zip(params) {
+                        self.expr(a, scope, Some(t))?;
+                    }
+                    return Ok(ret);
+                }
                 let trace_builtin_resume =
                     matches!(&base, Ty::Trace(..)) && method == "resume" && args.is_empty();
                 let params = if trace_builtin_resume {
                     None
-                } else if let Ty::Machine(m, margs) | Ty::Trace(m, margs) = &base {
+                } else if let Ty::Machine(m, margs, _) | Ty::Trace(m, margs, _) = &base {
                     self.d
                         .rules
                         .get(&(m.as_str(), method))
@@ -4059,16 +4730,32 @@ impl<'a> TypeChecker<'a, '_> {
                 for (a, t) in args.iter().zip(ts) {
                     self.expr(a, scope, Some(t))?;
                 }
+                // A state set of a machine value never covers a user rule named `run`.
+                let rule = if trace_builtin_resume {
+                    None
+                } else if let Ty::Machine(m, ..) | Ty::Trace(m, ..) = &base {
+                    self.d.rules.get(&(m.as_str(), method)).copied()
+                } else {
+                    None
+                };
+                self.check_enabled(e, &base, rule)?;
+                let after = |m: &str, states: &StateSet| {
+                    rule.map_or(StateSet::Any, |r| self.states_after(m, r, states))
+                };
                 match base {
-                    Ty::Machine(n, margs) => {
+                    Ty::Machine(n, margs, states) => {
+                        let states = after(&n, &states);
                         let t = self
                             .d
                             .methods
                             .get(&(n.as_str(), method))
                             .ok_or_else(|| mismatch(sp, format!("unknown method {method}")))?;
-                        self.method_ty(t, &n, &margs)
+                        self.method_ty(t, &n, &margs, states)
                     }
-                    Ty::Trace(n, margs) => Ty::Trace(n, margs),
+                    Ty::Trace(n, margs, states) => {
+                        let states = after(&n, &states);
+                        Ty::Trace(n, margs, states)
+                    }
                     _ => return Err(mismatch(sp, format!("invalid receiver for {method}"))),
                 }
             }

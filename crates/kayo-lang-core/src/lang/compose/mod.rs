@@ -13,16 +13,17 @@ pub use synth::specialization_name;
 
 mod typestate;
 
+pub(crate) use instances::bounded::specialize_bounded;
 pub(crate) use instances::{Held, InstanceArgs, InstanceScope, Templates};
 pub(crate) use linearity::{
-    check_body_linearity, check_fn_linearity, check_machine_linearity, check_pool_members,
-    check_test_linearity, data_linearities,
+    check_body_linearity, check_fn_linearity, check_machine_instances, check_machine_linearity, check_pool_members,
+    check_test_linearity, data_linearities, in_instance,
 };
 pub use linearity::{compute_struct_linearities, type_linearity};
 pub(crate) use rewrite::{operates_on_machines, rewrite_submachine_inits};
 
 pub(crate) use synth::{ensure_machine_synthesized, ensure_pool_synthesized};
-pub(crate) use typestate::elaborate_hierarchical_machine;
+pub(crate) use typestate::{call_targets, elaborate_hierarchical_machine};
 
 use crate::lang::ast::{
     BitField, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, HookDecl, Pat, RuleDecl, StateExpr,
@@ -340,7 +341,7 @@ pub(super) fn pat_vars_linear(p: &Pat, seen: &mut BTreeSet<String>) -> bool {
     }
 }
 
-pub(super) fn state_pat_payload_is_irrefutable(sp: &StatePat) -> bool {
+pub(crate) fn state_pat_payload_is_irrefutable(sp: &StatePat) -> bool {
     let mut seen = BTreeSet::new();
     match sp {
         StatePat::Unit(_) => true,

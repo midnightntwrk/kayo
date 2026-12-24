@@ -2,12 +2,13 @@
 //! Static `linear`/`affine` type checker for `fn`, `rule`, `test`, and `compose`.
 
 use crate::lang::ast::{
-    BinOp, BitField, Expr, FieldDecl, FieldPat, HookBind, Linearity, Param, Pat, StructDecl,
+    BinOp, BitField, Expr, FieldDecl, FieldPat, GenericParam, HookBind, Linearity, Param, Pat, StructDecl,
     TypeExpr, VariantKind,
 };
-use crate::lang::resolve::{Declarations, unknown_type};
+use crate::lang::instantiate::{MAX_INSTANCES, visit_named};
+use crate::lang::resolve::{Declarations, substitute, unknown_type};
 use crate::lang::span::{LangError, Span};
-use crate::lang::typed_ir::{machine_repr_name, pool_repr_name};
+use crate::lang::typed_ir::{Ty, machine_repr_name, pool_repr_name};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -848,6 +849,82 @@ fn check_else_twin_lin(
         }
     }
     env.ensure_all_consumed_since(&BTreeSet::new(), arm.span)
+}
+
+/// `error`, found in a generic declaration for the arguments of its instance `instance`.
+pub(crate) fn in_instance(instance: &str, error: LangError) -> LangError {
+    if error.refusal_code() == Some("linear-generic-violation") {
+        return error;
+    }
+    let message = format!("cannot instantiate `{instance}`: {error}");
+    LangError::refusal("linear-generic-violation", error.span().unwrap_or_default(), message)
+}
+
+/// Linearities of the arguments of every instance of the machine `name` that a value of the
+/// program holds, without those whose arguments are all copyable.
+fn instance_linearities(
+    name: &str,
+    struct_lin: &BTreeMap<String, Linearity>,
+    decls: &Declarations<'_>,
+) -> Vec<Vec<Linearity>> {
+    let mut out: Vec<Vec<Linearity>> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut waiting: Vec<TypeExpr> = decls.types.expression_types().map(Ty::surface).collect();
+    while let Some(t) = waiting.pop() {
+        let mut held = Vec::new();
+        visit_named(&t, &mut |n, args| {
+            if !args.is_empty() && decls.machines.contains(n) && seen.len() < MAX_INSTANCES {
+                held.push((n.to_owned(), args.to_vec()));
+            }
+        });
+        for (n, args) in held {
+            if !seen.insert(format!("{n}{args:?}")) {
+                continue;
+            }
+            let lins: Vec<_> = args.iter().map(|a| type_linearity(a, struct_lin)).collect();
+            if lins.iter().all(|&l| l == Linearity::Copyable) {
+                continue;
+            }
+            let params = decls.machine_generics.get(n.as_str()).copied().unwrap_or_default();
+            let params = GenericParam::names(params);
+            for (_, tape) in decls.tapes.range((n.as_str(), "")..).take_while(|((m, _), _)| *m == n) {
+                let mut tape = (*tape).clone();
+                if substitute(&mut tape, &params, &args).is_ok() {
+                    waiting.push(tape);
+                }
+            }
+            if n == name && !out.contains(&lins) {
+                out.push(lins);
+            }
+        }
+    }
+    // Expression types come in no fixed order.
+    out.sort_by_key(|lins| lins.iter().map(|l| lin_rank(*l)).collect::<Vec<_>>());
+    out
+}
+
+/// Checks the rules of a generic machine again for the linear and affine arguments that the
+/// program gives it.
+///
+/// # Errors
+///
+/// Returns `linear-generic-violation` when a rule duplicates or drops such a value.
+pub(crate) fn check_machine_instances(
+    machine: &crate::lang::stage::StageMachine,
+    source: &crate::lang::ast::MachineDecl,
+    struct_lin: &BTreeMap<String, Linearity>,
+    decls: &Declarations<'_>,
+) -> Result<(), LangError> {
+    if source.generic_params.is_empty() || struct_lin.values().all(|&l| l == Linearity::Copyable) {
+        return Ok(());
+    }
+    for lins in instance_linearities(&source.name, struct_lin, decls) {
+        let mut lin = struct_lin.clone();
+        lin.extend(source.generic_params.iter().map(|p| p.name().to_owned()).zip(lins));
+        check_machine_linearity(machine, source, &lin, decls)
+            .map_err(|e| in_instance(&source.name, e))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn check_machine_linearity(

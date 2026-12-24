@@ -285,6 +285,92 @@ impl std::fmt::Display for NatTerm {
     }
 }
 
+/// The states that a machine value, or the last step of a trace, may be in.
+///
+/// The set of every declared state is always [`StateSet::Any`], so equal sets are structurally
+/// equal. A machine without states only has [`StateSet::Any`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum StateSet {
+    /// Every state.
+    #[default]
+    Any,
+    /// Exactly these states, a proper subset of the declared ones. The empty set types a value
+    /// that cannot exist.
+    Exact(BTreeSet<String>),
+}
+
+impl StateSet {
+    /// The set `states` of a machine that declares `all`.
+    #[must_use]
+    pub fn new(states: BTreeSet<String>, all: &BTreeSet<String>) -> Self {
+        if all.is_subset(&states) {
+            Self::Any
+        } else {
+            Self::Exact(states)
+        }
+    }
+
+    /// `true` when every state of `self` is in `other`.
+    #[must_use]
+    pub fn is_subset(&self, other: &Self) -> bool {
+        match (self, other) {
+            (_, Self::Any) => true,
+            (Self::Any, Self::Exact(_)) => false,
+            (Self::Exact(a), Self::Exact(b)) => a.is_subset(b),
+        }
+    }
+
+    /// The states in `self` or `other`.
+    #[must_use]
+    pub fn join(&self, other: &Self, all: &BTreeSet<String>) -> Self {
+        match (self, other) {
+            (Self::Any, _) | (_, Self::Any) => Self::Any,
+            (Self::Exact(a), Self::Exact(b)) => Self::new(a | b, all),
+        }
+    }
+
+    /// The states in both `self` and `other`.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Any, s) | (s, Self::Any) => s.clone(),
+            (Self::Exact(a), Self::Exact(b)) => Self::Exact(a & b),
+        }
+    }
+
+    /// The states in `self` that are not in `other`.
+    #[must_use]
+    pub fn subtract(&self, other: &Self, all: &BTreeSet<String>) -> Self {
+        match (self, other) {
+            (_, Self::Any) => Self::new(BTreeSet::new(), all),
+            (Self::Any, Self::Exact(b)) => Self::new(all - b, all),
+            (Self::Exact(a), Self::Exact(b)) => Self::Exact(a - b),
+        }
+    }
+
+    /// `true` when `self` is exactly the state `state`, of a machine that declares `all`.
+    pub(crate) fn is_only(&self, state: &str, all: &BTreeSet<String>) -> bool {
+        let states = self.states(all);
+        states.len() == 1 && states.contains(state)
+    }
+
+    /// `true` when `state` is in the set.
+    pub(crate) fn contains(&self, state: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(states) => states.contains(state),
+        }
+    }
+
+    /// The members of `self`, a set of states of a machine that declares `all`.
+    pub(crate) fn states<'s>(&'s self, all: &'s BTreeSet<String>) -> &'s BTreeSet<String> {
+        match self {
+            Self::Any => all,
+            Self::Exact(states) => states,
+        }
+    }
+}
+
 /// A tuple has exactly one entry per source element, including nested tuples.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ty {
@@ -316,12 +402,13 @@ pub enum Ty {
     Struct(String, Vec<Ty>),
     /// Sum and instantiated parameters.
     Enum(String, Vec<Ty>),
-    /// Embedded machine and its generic arguments.
-    Machine(String, Vec<Ty>),
+    /// Embedded machine, its generic arguments and the states it may be in.
+    Machine(String, Vec<Ty>, StateSet),
     /// Effect interface.
     Effect(String),
-    /// Execution history of a machine applied to generic arguments.
-    Trace(String, Vec<Ty>),
+    /// Execution history of a machine applied to generic arguments, and the states its last step
+    /// may be in.
+    Trace(String, Vec<Ty>, StateSet),
     /// A trace element.
     Step(String, Vec<Ty>),
     /// A snapshot of machine tapes.
@@ -351,8 +438,8 @@ impl Ty {
             Self::Tuple(ts)
             | Self::Struct(_, ts)
             | Self::Enum(_, ts)
-            | Self::Machine(_, ts)
-            | Self::Trace(_, ts)
+            | Self::Machine(_, ts, _)
+            | Self::Trace(_, ts, _)
             | Self::Step(_, ts)
             | Self::Tapes(_, ts) => ts.iter_mut().for_each(f),
             Self::List(t) | Self::Set(t) | Self::Pool(t) | Self::Option(t) | Self::Cst(t) => f(t),
@@ -378,6 +465,7 @@ impl Ty {
         }
     }
 
+    /// The written form of the type. It omits state sets, which only the checker uses.
     pub(crate) fn surface(&self) -> TypeExpr {
         use TypeExpr as T;
         let bx = |t: &Self| Box::new(t.surface());
@@ -413,10 +501,10 @@ impl Ty {
                     T::Tuple(Box::new(t), Box::new(tail), i > 0)
                 })
             }
-            Self::Struct(n, ts) | Self::Enum(n, ts) | Self::Machine(n, ts) => applied(n, ts),
+            Self::Struct(n, ts) | Self::Enum(n, ts) | Self::Machine(n, ts, _) => applied(n, ts),
             Self::Effect(n) | Self::Param(n) => named(n),
             Self::Nat(n) => n.to_expr().map_or_else(|| named(""), T::ConstNat),
-            Self::Trace(n, ts) => T::Trace(Box::new(applied(n, ts))),
+            Self::Trace(n, ts, _) => T::Trace(Box::new(applied(n, ts))),
             Self::Step(n, ts) => T::Named("#step".into(), vec![applied(n, ts)]),
             Self::Tapes(n, ts) => T::Named("#tapes".into(), vec![applied(n, ts)]),
             Self::Discarded | Self::Var(_) => named(""),
@@ -430,9 +518,9 @@ impl Ty {
     pub(crate) fn lowered(&self) -> Option<TypeExpr> {
         let name = |n| TypeExpr::Named(n, vec![]);
         match self {
-            Self::Machine(m, args) => Some(name(machine_repr(m, args))),
+            Self::Machine(m, args, _) => Some(name(machine_repr(m, args))),
             Self::Pool(t) => {
-                if let Self::Machine(m, args) = t.as_ref() {
+                if let Self::Machine(m, args, _) = t.as_ref() {
                     Some(name(pool_repr_name(&instance_name(m, args))))
                 } else {
                     None
@@ -554,6 +642,9 @@ pub struct TypeTable {
     /// Solved generic arguments of each generic call, machine `init` and machine `run`, in
     /// declaration order.
     pub(crate) call_args: NodeMap<Vec<Ty>>,
+    /// Calls of a rule through an `abi` bound, which composition does not refuse for the state of
+    /// the machine.
+    pub(crate) unchecked: std::collections::BTreeSet<NodeId>,
 }
 
 pub(crate) const fn expr_id(node: &Expr) -> NodeId {
@@ -573,12 +664,30 @@ impl TypeTable {
             patterns,
             bindings,
             call_args,
+            unchecked,
         } = part;
         self.callbacks.extend(callbacks);
         self.expressions.extend(expressions);
         self.patterns.extend(patterns);
         self.bindings.extend(bindings);
         self.call_args.extend(call_args);
+        self.unchecked.extend(unchecked);
+    }
+    pub(crate) fn expression_types(&self) -> impl Iterator<Item = &Ty> {
+        self.expressions.values()
+    }
+    /// Takes the types in `precise` of the nodes that `self` types.
+    pub(crate) fn refine(&mut self, precise: Self) {
+        for (id, t) in precise.expressions {
+            self.expressions.entry(id).and_modify(|old| *old = t);
+        }
+        for (id, t) in precise.patterns {
+            self.patterns.entry(id).and_modify(|old| *old = t);
+        }
+        for (id, t) in precise.bindings {
+            self.bindings.entry(id).and_modify(|old| *old = t);
+        }
+        self.unchecked = precise.unchecked;
     }
     /// Type at a source expression.
     #[must_use]
@@ -646,5 +755,32 @@ impl TypedProgram<'_> {
             Ok(())
         });
         results.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod state_set_tests {
+    use super::StateSet;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn state_sets_form_a_lattice() {
+        let names = |s: &str| s.split_whitespace().map(str::to_owned).collect::<BTreeSet<_>>();
+        let all = names("A B C");
+        let set = |s: &str| StateSet::new(names(s), &all);
+        let (a, ab, bc, none, any) = (set("A"), set("A B"), set("B C"), set(""), StateSet::Any);
+        assert_eq!(set("A B C"), any);
+        assert_eq!(StateSet::new(BTreeSet::new(), &BTreeSet::new()), any);
+        for s in [&a, &ab, &bc, &none, &any] {
+            assert!(none.is_subset(s) && s.is_subset(s) && s.is_subset(&any));
+            assert_eq!(s.join(&none, &all), *s);
+            assert_eq!(s.intersect(&any), *s);
+            assert_eq!(s.join(&any, &all), any);
+            assert_eq!(s.subtract(s, &all), none);
+        }
+        assert!(a.is_subset(&ab) && !ab.is_subset(&a) && !any.is_subset(&ab));
+        assert_eq!(a.join(&bc, &all), any);
+        assert_eq!(ab.intersect(&bc), set("B"));
+        assert_eq!(any.subtract(&a, &all), bc);
     }
 }

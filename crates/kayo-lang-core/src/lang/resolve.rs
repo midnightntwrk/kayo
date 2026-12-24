@@ -208,6 +208,15 @@ pub(crate) struct Declarations<'a> {
     pub(crate) params: BTreeMap<&'a str, &'a [GenericParam]>,
     pub(crate) laws: BTreeMap<&'a str, &'a super::ast::LawBody>,
     pub(crate) machines: BTreeSet<&'a str>,
+    /// The declared states of every machine that has any; empty when the checker does not track
+    /// state sets.
+    pub(crate) states: BTreeMap<&'a str, BTreeSet<String>>,
+    /// Calls of a rule through an `abi` bound, which are not refused for the state of the machine.
+    pub(crate) unchecked: BTreeSet<super::typed_ir::NodeId>,
+    /// The `abi` in the header of each machine that has one.
+    pub(crate) machine_abis: BTreeMap<&'a str, &'a TypeExpr>,
+    /// The effect row of each machine.
+    pub(crate) machine_hooks: BTreeMap<&'a str, &'a [String]>,
     pub(crate) rules: BTreeMap<(&'a str, &'a str), &'a RuleDecl>,
     pub(crate) functions: BTreeMap<&'a str, &'a super::ast::FnDecl>,
     pub(crate) generated: BTreeMap<String, (TypeExpr, TypeExpr)>,
@@ -228,6 +237,18 @@ pub(crate) struct Declarations<'a> {
     pub(crate) ambiguous_calls: BTreeSet<super::typed_ir::NodeId>,
     /// Source types of the synthesized declarations; empty before composition.
     pub(crate) reprs: super::typed_ir::MachineReprs,
+}
+
+/// Spells every lone const parameter in `t` as a name, the form of a type parameter.
+fn spell_params(t: &mut TypeExpr) {
+    if let TypeExpr::ConstNat(e) = t
+        && e.constant() == 0
+        && e.terms().len() == 1
+        && let Some((name, 1)) = e.terms().first_key_value()
+    {
+        *t = TypeExpr::Named(name.clone(), Vec::new());
+    }
+    t.children_mut().for_each(spell_params);
 }
 
 pub(crate) fn unknown_type() -> TypeExpr {
@@ -483,6 +504,10 @@ impl<'a> Declarations<'a> {
                 }
                 TopItem::Machine(m) => {
                     this.machines.insert(&m.name);
+                    this.machine_hooks.insert(&m.name, &m.hooks);
+                    if let Some(abi) = &m.abi {
+                        this.machine_abis.insert(&m.name, abi);
+                    }
                     if !m.generic_params.is_empty() {
                         this.machine_generics.insert(&m.name, &m.generic_params);
                     }
@@ -493,6 +518,8 @@ impl<'a> Declarations<'a> {
                         match item {
                             MachineItem::States(vs, _) => {
                                 this.variants.insert(&m.name, vs);
+                                let names = vs.iter().map(|v| v.name.clone()).collect();
+                                this.states.insert(&m.name, names);
                             }
                             MachineItem::Rule(r) => {
                                 this.rules.insert((&m.name, &r.name), r);
@@ -639,6 +666,41 @@ impl<'a> Declarations<'a> {
                 }
             }
         }
+    }
+
+    pub(crate) fn hooks_of(&self, machine: &str) -> &'a [String] {
+        self.machine_hooks.get(machine).copied().unwrap_or_default()
+    }
+
+    /// `true` when `arg` is a machine that declares the `abi` `bound`, or a parameter in `scope`
+    /// that has this bound.
+    pub(crate) fn implements(
+        &self,
+        arg: &TypeExpr,
+        bound: &TypeExpr,
+        scope: &BTreeMap<String, TypeExpr>,
+    ) -> bool {
+        let arg = if let TypeExpr::MachineStates(m, _) = arg { m } else { arg };
+        let TypeExpr::Named(n, args) = arg else {
+            return false;
+        };
+        let mut declared = if let Some(own) = scope.get(n) {
+            own.clone()
+        } else if let Some(abi) = self.machine_abis.get(n.as_str()) {
+            (*abi).clone()
+        } else {
+            return false;
+        };
+        let params = self.machine_generics.get(n.as_str()).copied().unwrap_or_default();
+        if !scope.contains_key(n)
+            && substitute(&mut declared, &GenericParam::names(params), args).is_err()
+        {
+            return false;
+        }
+        let mut bound = bound.clone();
+        spell_params(&mut declared);
+        spell_params(&mut bound);
+        declared == bound
     }
 
     pub(crate) fn variant(&self, name: &str, v: &str) -> Option<&VariantKind> {

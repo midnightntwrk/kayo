@@ -688,6 +688,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Match the arguments to the `abi`'s generic parameter list, or declare the missing const parameter on the machine.",
     },
     DiagnosticDoc {
+        code: "abi-bound-unsatisfied",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A generic argument does not satisfy the `abi` bound of its parameter",
+        explanation: "The argument for `S: Abi<...>` must be a machine that declares `: Abi<...>` with the same arguments, or a parameter with the same bound. Code that takes such a parameter may call every member of the `abi` on it at any time, so each implementing rule must also fire in every non-terminal state without a guard, and the machine that makes the calls must declare every effect of the argument. A `refinement` subject only needs the declaration.",
+        how_to_fix: "Declare the `abi` in the machine header, supply a machine whose implementing rules are enabled in every non-terminal state, or add the missing effect to the enclosing machine.",
+    },
+    DiagnosticDoc {
         code: "abi-missing-member",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,

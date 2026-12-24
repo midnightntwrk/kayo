@@ -18,7 +18,7 @@ use crate::lang::core_ir::CoreTape;
 use crate::lang::span::{LangError, Span};
 use crate::lang::stage::StageMachine as CoreMachine;
 use crate::lang::typed_ir::{
-    Ty, TypeTable, machine_of_pool_repr, machine_repr_name, pool_repr_name,
+    StateSet, Ty, TypeTable, expr_id, machine_of_pool_repr, machine_repr_name, pool_repr_name,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -86,10 +86,28 @@ impl LoweredExpr {
             && let Some(kind) = checked_kind(source, ctx)
         {
             self.kind = kind;
-            self.state = None;
+            self.state = checked_states(source, ctx).cloned();
             self.elem_states = Vec::new();
         }
         self
+    }
+
+    /// `self`, the lowered `source`, without the states that the checked type of `source` excludes.
+    ///
+    /// This pass knows the states in which a rule finds its tapes, and the checker knows what the
+    /// conditions, patterns and signatures around `source` leave. Where the two exclude each other,
+    /// `source` is never evaluated, and it has the states of its type.
+    fn narrowed(self, source: &Expr, ctx: &SubmachineContext<'_>) -> Self {
+        let Some(checked) = checked_states(source, ctx) else {
+            return self;
+        };
+        let mut out = self.tracked(source, ctx);
+        if matches!(out.kind, TapeKind::SubMachine(_)) {
+            let known = out.state.as_ref().map(|s| s & checked);
+            let known = known.filter(|s| !s.is_empty());
+            out.state = Some(known.unwrap_or_else(|| checked.clone()));
+        }
+        out
     }
 
     /// Result of an operation this pass does not model: `Plain` only when the checked type of
@@ -104,6 +122,17 @@ impl LoweredExpr {
         } else {
             Self::unknown(expr)
         }
+    }
+}
+
+/// The states that the checked type of `source` admits, when it is a machine and they are not all.
+fn checked_states<'t>(
+    source: &Expr,
+    ctx: &SubmachineContext<'t>,
+) -> Option<&'t BTreeSet<String>> {
+    match ctx.types.expr(source)? {
+        Ty::Machine(_, _, StateSet::Exact(states)) => Some(states),
+        _ => None,
     }
 }
 
@@ -151,6 +180,36 @@ pub(crate) fn state_expr_targets(se: &StateExpr, out: &mut BTreeSet<String>) {
             }
         }
     }
+}
+
+/// States of a machine after its rule `r` is called by name on a machine value, or `None` when `r`
+/// keeps the state.
+///
+/// The call also takes the `else` arm of a failing clause, except in a rule that returns a value.
+pub(crate) fn call_targets(r: &RuleDecl) -> Option<BTreeSet<String>> {
+    let trans = r.state_trans.as_ref()?;
+    let mut targets = BTreeSet::new();
+    state_expr_targets(&trans.to, &mut targets);
+    if r.ret_ty.as_ref().is_some_and(|t| !matches!(t, TypeExpr::Unit)) {
+        return Some(targets);
+    }
+    for clause in &r.where_clauses {
+        let (WhereClause::RequiresElse(_, arm, _) | WhereClause::LetElse(_, _, arm, _)) = clause
+        else {
+            continue;
+        };
+        let mut goto = false;
+        for item in &arm.items {
+            if let crate::lang::ast::ElseItem::Goto(to, _) = item {
+                goto = true;
+                state_expr_targets(to, &mut targets);
+            }
+        }
+        if !goto {
+            targets.insert(state_pat_name(&trans.from).to_owned());
+        }
+    }
+    Some(targets)
 }
 
 fn all_machine_states(m: &CoreMachine) -> BTreeSet<String> {
@@ -896,12 +955,21 @@ fn lower_state_expr(
     }
 }
 
+fn lower_expr(
+    expr: &Expr,
+    expected: Option<&TapeKind>,
+    env: &RuleEnv,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<LoweredExpr, LangError> {
+    Ok(lower_untyped(expr, expected, env, ctx)?.narrowed(expr, ctx))
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
     reason = "checks typestate/encapsulation and lowers pure sub-machine expressions"
 )]
-fn lower_expr(
+fn lower_untyped(
     expr: &Expr,
     expected: Option<&TapeKind>,
     env: &RuleEnv,
@@ -1034,6 +1102,7 @@ fn lower_expr(
                     &lb.expr,
                     mname,
                     lb.state.as_ref(),
+                    ctx.types.unchecked.contains(&expr_id(expr)),
                     method,
                     args,
                     None,
@@ -1096,6 +1165,7 @@ fn lower_expr(
                 &lb.expr,
                 mname,
                 lb.state.as_ref(),
+                ctx.types.unchecked.contains(&expr_id(inner)),
                 method,
                 args,
                 Some(&lowered_handlers),
@@ -1570,6 +1640,7 @@ fn lower_submachine_call(
     base_expr: &Expr,
     mname: &str,
     cur_state: Option<&BTreeSet<String>>,
+    through_bound: bool,
     method: &str,
     args: &[Expr],
     handlers: Option<&[(String, String, LoweredExpr)]>,
@@ -1632,7 +1703,7 @@ fn lower_submachine_call(
             fallback_all = all_machine_states(&m);
             &fallback_all
         };
-        if poss.len() != 1 || !poss.contains(req_from) {
+        if !through_bound && (poss.len() != 1 || !poss.contains(req_from)) {
             return Err(LangError::refusal(
                 "wrong-submachine-state",
                 span,
@@ -1641,10 +1712,9 @@ fn lower_submachine_call(
                 ),
             ));
         }
-        // Calling a rule by name runs that rule only; its else twins never fire here.
-        let mut targets = BTreeSet::new();
-        state_expr_targets(&st.to, &mut targets);
-        next_sub_state = Some(targets);
+        next_sub_state = call_targets(&rule);
+    } else if !m.states.is_empty() {
+        next_sub_state = cur_state.cloned();
     }
 
     let mut lowered_args = Vec::with_capacity(args.len() + 4);

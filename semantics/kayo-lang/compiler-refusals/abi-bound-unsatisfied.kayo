@@ -1,0 +1,16 @@
+abi Stepper {
+    rule step();
+}
+
+machine Counter {
+    tapes { n: Int }
+    rule step() { n: v => v + 1 }
+}
+
+fn twice<S: Stepper>(s: S) -> S {
+    s.step().step()
+}
+
+fn run(c: Counter) -> Counter {
+    twice(c)
+}

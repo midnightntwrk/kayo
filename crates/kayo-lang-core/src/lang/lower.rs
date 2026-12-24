@@ -58,15 +58,15 @@ impl CoreTy {
             Ty::Result(k, v) => Self::Result(bx(k), bx(v)),
             Ty::Struct(n, ts) => Self::Struct(n.clone(), ts.iter().map(Self::from_ty).collect()),
             Ty::Enum(n, ts) => Self::Enum(n.clone(), ts.iter().map(Self::from_ty).collect()),
-            Ty::Trace(n, ts) => Self::Trace(machine_ref(n, ts)),
+            Ty::Trace(n, ts, _) => Self::Trace(machine_ref(n, ts)),
             Ty::Step(n, ts) => Self::Step(machine_ref(n, ts)),
             Ty::Tapes(n, ts) => Self::Tapes(machine_ref(n, ts)),
-            Ty::Machine(n, ts) => Self::Struct(
+            Ty::Machine(n, ts, _) => Self::Struct(
                 machine_repr(n, ts),
                 mentioned_params(ts).iter().map(Self::from_ty).collect(),
             ),
             Ty::Pool(x) => {
-                if let Ty::Machine(n, ts) = x.as_ref() {
+                if let Ty::Machine(n, ts, _) = x.as_ref() {
                     Self::Struct(pool_repr_name(&instance_name(n, ts)), vec![])
                 } else {
                     Self::Unit
