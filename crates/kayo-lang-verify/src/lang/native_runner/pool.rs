@@ -23,13 +23,14 @@ use std::time::{Duration, Instant};
 /// before it. Host time spent on hook calls does not count; the hook fuel limit bounds it.
 const CASE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_WORKERS: usize = 8;
-const HOOK_UNBOUND: &str = "hook-unbound";
+pub(super) const HOOK_UNBOUND: &str = "hook-unbound";
 
 /// Result of one case as answered by a worker.
 pub(super) trait Reply: DeserializeOwned + Send {
     /// The result of a case that ended without an answer.
     fn failed(message: String) -> Self;
-    fn outcome_mut(&mut self) -> &mut CanonicalOutcome;
+    /// Replaces a `hook-unbound` refusal by what the host hook call actually did.
+    fn settle_hooks(&mut self, hooks: Hooks<'_>, called: bool, failure: Option<EvalFlow>);
 }
 
 impl Reply for CanonicalOutcome {
@@ -37,8 +38,8 @@ impl Reply for CanonicalOutcome {
         Self::Error { message }
     }
 
-    fn outcome_mut(&mut self) -> &mut CanonicalOutcome {
-        self
+    fn settle_hooks(&mut self, hooks: Hooks<'_>, called: bool, failure: Option<EvalFlow>) {
+        settle_canonical_hooks(self, hooks, called, failure);
     }
 }
 
@@ -133,7 +134,7 @@ impl Worker {
         let answer = |request: &[String]| hooks.map_or(HookReply::Unbound, |h| h.answer(request));
         let (mut body, called_hook, hook_failure) = self.exchange::<T>(call, answer, timeout)?;
         if let Some(hooks) = hooks {
-            settle_hooks(body.outcome_mut(), hooks, called_hook, hook_failure);
+            body.settle_hooks(hooks, called_hook, hook_failure);
         }
         Ok(body)
     }
@@ -207,7 +208,7 @@ impl Worker {
 }
 
 /// Replaces the worker's `hook-unbound` refusal by what the hook call actually did.
-fn settle_hooks(
+pub(super) fn settle_canonical_hooks(
     outcome: &mut CanonicalOutcome,
     hooks: Hooks<'_>,
     called: bool,

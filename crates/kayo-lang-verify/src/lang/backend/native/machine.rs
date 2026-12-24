@@ -55,7 +55,23 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         "        format!(\"struct(Tapes{{{{{{}}}}}})\", [{}].join(\", \"))",
         parts.join(", ")
     );
-    out.push_str("    }\n}\n\n");
+    out.push_str("    }\n}\n");
+    let _ = writeln!(
+        out,
+        "impl KayoJson for {mn}Tapes {{\n    fn kayo_json(&self, out: &mut alloc::string::String) {{\n        out.push('{{');"
+    );
+    for (i, t) in sorted_tapes.iter().enumerate() {
+        if i != 0 {
+            out.push_str("        out.push(',');\n");
+        }
+        let _ = writeln!(
+            out,
+            "        __kayo_json_escape_str({:?}, out);\n        out.push(':');\n        (*self.{}).kayo_json(out);",
+            t.name,
+            rust_ident(&t.name)
+        );
+    }
+    out.push_str("        out.push('}');\n    }\n}\n\n");
 
     let owner = ctx.state_owner(mn);
     if owner != mn.as_str() {
@@ -68,6 +84,7 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         }
         out.push_str("}\n");
         emit_state_canon(out, mn, &m.states);
+        emit_state_json(out, mn, &m.states);
     }
 }
 
@@ -149,6 +166,70 @@ fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
     out.push_str("        }\n    }\n}\n\n");
 }
 
+fn emit_state_json(out: &mut String, mn: &str, states: &[VariantDecl]) {
+    let _ = writeln!(
+        out,
+        "impl KayoJson for {mn}State {{\n    fn kayo_json(&self, out: &mut alloc::string::String) {{\n        match self {{"
+    );
+    for s in states {
+        match &s.kind {
+            VariantKind::Unit => {
+                let _ = writeln!(
+                    out,
+                    "            Self::{} => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push('}}');\n            }}",
+                    s.name, s.name
+                );
+            }
+            VariantKind::Tuple(ts) => {
+                let vars: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
+                let _ = writeln!(
+                    out,
+                    "            Self::{}({}) => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);",
+                    s.name,
+                    vars.join(", "),
+                    s.name
+                );
+                if !vars.is_empty() {
+                    out.push_str("                out.push_str(\",\\\"args\\\":[\");\n");
+                    for (i, var) in vars.iter().enumerate() {
+                        if i != 0 {
+                            out.push_str("                out.push(',');\n");
+                        }
+                        let _ = writeln!(out, "                {var}.kayo_json(out);");
+                    }
+                    out.push_str("                out.push(']');\n");
+                }
+                out.push_str("                out.push('}');\n            }\n");
+            }
+            VariantKind::Struct(fs) => {
+                let mut sorted: Vec<&crate::lang::core_ir::FieldDecl> = fs.iter().collect();
+                sorted.sort_by(|a, b| a.name.cmp(&b.name));
+                let pats: Vec<String> = sorted.iter().map(|f| rust_ident(&f.name)).collect();
+                let _ = writeln!(
+                    out,
+                    "            Self::{} {{ {} }} => {{\n                out.push_str(\"{{\\\"enum\\\":\");\n                __kayo_json_escape_str({mn:?}, out);\n                out.push_str(\",\\\"variant\\\":\");\n                __kayo_json_escape_str({:?}, out);\n                out.push_str(\",\\\"fields\\\":{{\");",
+                    s.name,
+                    pats.join(", "),
+                    s.name
+                );
+                for (i, f) in sorted.iter().enumerate() {
+                    if i != 0 {
+                        out.push_str("                out.push(',');\n");
+                    }
+                    let _ = writeln!(
+                        out,
+                        "                __kayo_json_escape_str({:?}, out);\n                out.push(':');\n                {}.kayo_json(out);",
+                        f.name,
+                        rust_ident(&f.name)
+                    );
+                }
+                out.push_str("                out.push_str(\"}}\");\n            }\n");
+            }
+        }
+    }
+    out.push_str("        }\n    }\n}\n\n");
+}
+
 fn emit_step_struct(out: &mut String, m: &CoreMachine) {
     let mn = &m.name;
     let st_ty = if m.states.is_empty() {
@@ -186,7 +267,11 @@ fn emit_step_struct(out: &mut String, m: &CoreMachine) {
         "        format!(\"step({mn}, state={{}}, tapes={{{{{{}}}}}}, event={{}})\", self.state.kayo_canon(), [{}].join(\", \"), self.event.kayo_canon())",
         parts.join(", ")
     );
-    out.push_str("    }\n}\n\n");
+    out.push_str("    }\n}\n");
+    let _ = writeln!(
+        out,
+        "impl KayoJson for {mn}Step {{\n    fn kayo_json(&self, out: &mut alloc::string::String) {{\n        out.push_str(\"{{\\\"machine\\\":\");\n        __kayo_json_escape_str({mn:?}, out);\n        out.push_str(\",\\\"tapes\\\":\");\n        self.tapes.kayo_json(out);\n        out.push_str(\",\\\"state\\\":\");\n        self.state.kayo_json(out);\n        out.push_str(\",\\\"event\\\":\");\n        self.event.kayo_json(out);\n        out.push('}}');\n    }}\n}}\n"
+    );
 }
 
 fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
@@ -592,6 +677,10 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let _ = writeln!(out, "impl KayoCanon for {mn}Trace {{");
     super::emit_field_order(out, std::iter::once("steps".to_owned()));
     out.push_str("    fn kayo_canon(&self) -> String { self.steps.kayo_canon() }\n}\n");
+    let _ = writeln!(
+        out,
+        "impl KayoJson for {mn}Trace {{\n    fn kayo_json(&self, out: &mut alloc::string::String) {{ self.steps.kayo_json(out); }}\n}}\n"
+    );
 
     let _ = writeln!(out, "impl {mn}Trace {{");
     let _ = writeln!(
