@@ -223,14 +223,16 @@ pub(super) struct LiveAudit {
 
 fn audit_package(
     dir: &Path,
-    paranoid: bool,
+    policy: ProofPolicy<'_>,
     cache: Option<&dyn ArtifactCache>,
 ) -> Result<audit::AuditSummary, String> {
     let _timer = crate::lang::Profile::start("proof.audit");
     audit::run_with_cache(
         dir,
-        audit::Mode::Audit { paranoid },
-        audit::AuditPolicy::default(),
+        audit::Mode::Audit {
+            paranoid: policy.paranoid,
+        },
+        &policy.audit_policy(),
         cache,
     )
     .map_err(|e| e.to_string())
@@ -240,17 +242,19 @@ pub(super) fn live_audit(
     dir: &Path,
     core: &CoreProgram,
     paranoid: bool,
+    kore_lean_roots: &[String],
     cache: Option<&dyn ArtifactCache>,
 ) -> Result<LiveAudit, String> {
-    live_audit_with(dir, core, ProofPolicy::requested(paranoid), cache, || {
-        audit_package(dir, paranoid, cache)
+    let policy = ProofPolicy::requested(paranoid, kore_lean_roots);
+    live_audit_with(dir, core, policy, cache, || {
+        audit_package(dir, policy, cache)
     })
 }
 
 fn live_audit_with(
     dir: &Path,
     core: &CoreProgram,
-    policy: ProofPolicy,
+    policy: ProofPolicy<'_>,
     cache: Option<&dyn ArtifactCache>,
     run_audit: impl FnOnce() -> Result<audit::AuditSummary, String>,
 ) -> Result<LiveAudit, String> {
@@ -743,16 +747,19 @@ impl Assertions {
         let all = s.laws == LawsRequirement::AllProved;
         let mut roots = BTreeMap::new();
         let mut lean_row = SpecProperty::new("lean_proofs", s.lean_proofs, "spec", vec![]);
+        let refused_root = refused_kore_lean_root(s, dir);
         let wants_audit = verified || (all && proofs.laws_unknown > 0 && dir.is_some());
-        if wants_audit
-            && self.live.is_none()
-            && !self.packages.is_empty()
-            && solver_proofs_disabled(proofs)
-        {
-            let detail = "Lean proof package audit not run: proofs disabled by --no-prove";
+        let not_run = refused_root.clone().or_else(|| {
+            (wants_audit
+                && self.live.is_none()
+                && !self.packages.is_empty()
+                && solver_proofs_disabled(proofs))
+            .then(|| "Lean proof package audit not run: proofs disabled by --no-prove".to_owned())
+        });
+        if let Some(detail) = not_run {
             if let Some(pkg) = &mut proofs.lean_proof_package {
-                pkg.audit_passed = None;
-                pkg.audit_detail = Some(detail.into());
+                pkg.audit_passed = refused_root.as_ref().map(|_| false);
+                pkg.audit_detail = Some(detail.clone());
                 pkg.verified_theorems = None;
                 pkg.sandboxed = None;
                 pkg.axioms.clear();
@@ -762,9 +769,9 @@ impl Assertions {
                 theorem.status = "unverified".into();
             }
             lean_row.holds = false;
-            lean_row.failures.push(detail.into());
+            lean_row.failures.push(detail);
         } else if wants_audit {
-            let result = self.verify(dir, cache);
+            let result = self.verify(dir, &s.lean_kore_equiv_roots, cache);
             let spec_ns = dir.map_or_else(
                 || "KayoSpec".to_owned(),
                 |d| audit::detect_spec_root(d).1,
@@ -820,7 +827,7 @@ impl Assertions {
                     |pkg| format!("found {} (advisory, not gated)", pkg.path),
                 ));
         }
-        self.rows.push(if verified {
+        self.rows.push(if verified || refused_root.is_some() {
             lean_row
         } else {
             lean_row.advisory()
@@ -847,6 +854,7 @@ impl Assertions {
     fn verify(
         &self,
         dir: Option<&Path>,
+        kore_lean_roots: &[String],
         cache: Option<&dyn ArtifactCache>,
     ) -> Result<(audit::AuditSummary, BTreeMap<String, String>), String> {
         let dir = dir.ok_or("missing Lean proof package (lean/)")?;
@@ -867,7 +875,7 @@ impl Assertions {
                 target_leaves.insert(format!("law_{law}"));
             }
         }
-        let policy = ProofPolicy::requested(self.paranoid);
+        let policy = ProofPolicy::requested(self.paranoid, kore_lean_roots);
         let cache = cache.map(|c| ProofCache::new(c, &pkg_digest, &self.statements, policy));
         if let Some(hit) = cache.as_ref().and_then(ProofCache::load) {
             return Ok(hit);
@@ -880,7 +888,7 @@ impl Assertions {
             }
             checked.result.clone()?
         } else {
-            audit_package(dir, self.paranoid, cache.as_ref().map(|c| c.cache))?
+            audit_package(dir, policy, cache.as_ref().map(|c| c.cache))?
         };
         if let Some(gap) = policy.evidence_gap(&summary) {
             return Err(gap);
@@ -888,7 +896,8 @@ impl Assertions {
 
         let timer = crate::lang::Profile::start("proof.discover");
         let discovered =
-            audit::discover_law_theorems(dir, &target_leaves).map_err(|e| e.to_string())?;
+            audit::discover_law_theorems(dir, &target_leaves, &policy.audit_policy())
+                .map_err(|e| e.to_string())?;
         drop(timer);
         let mut obligations_to_check = Vec::new();
         let mut discharged = BTreeMap::new();
@@ -905,8 +914,13 @@ impl Assertions {
         }
         if !obligations_to_check.is_empty() {
             let timer = crate::lang::Profile::start("proof.statements");
-            audit::verify_law_statements(dir, &obligations_to_check, self.paranoid)
-                .map_err(|e| e.to_string())?;
+            audit::verify_law_statements(
+                dir,
+                &obligations_to_check,
+                self.paranoid,
+                &policy.audit_policy(),
+            )
+            .map_err(|e| e.to_string())?;
             drop(timer);
         }
         check_sources(dir, generated)?;
@@ -995,16 +1009,25 @@ fn machine_determinism(
 
 /// Evidence requirements a cached Lean package audit must meet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct ProofPolicy {
+struct ProofPolicy<'a> {
     sandboxed: bool,
     paranoid: bool,
+    kore_lean_roots: &'a [String],
 }
 
-impl ProofPolicy {
-    fn requested(paranoid: bool) -> Self {
+impl<'a> ProofPolicy<'a> {
+    fn requested(paranoid: bool, kore_lean_roots: &'a [String]) -> Self {
         Self {
             sandboxed: audit::sandbox_required(),
             paranoid,
+            kore_lean_roots,
+        }
+    }
+
+    fn audit_policy(self) -> audit::AuditPolicy {
+        audit::AuditPolicy {
+            allow_kore_lean: false,
+            allow_kore_lean_roots: self.kore_lean_roots.to_vec(),
         }
     }
 
@@ -1061,7 +1084,7 @@ impl ProofPolicy {
 struct ProofCache<'a> {
     cache: &'a dyn ArtifactCache,
     key: CacheKey,
-    policy: ProofPolicy,
+    policy: ProofPolicy<'a>,
 }
 
 impl<'a> ProofCache<'a> {
@@ -1069,12 +1092,13 @@ impl<'a> ProofCache<'a> {
         cache: &'a dyn ArtifactCache,
         digest: &kayo_cas_core::ContentDigest,
         statements: &BTreeMap<String, String>,
-        policy: ProofPolicy,
+        policy: ProofPolicy<'a>,
     ) -> Self {
         let key = LeanPackageAuditKey {
             package_digest: *digest,
             sandboxed: policy.sandboxed,
             paranoid: policy.paranoid,
+            kore_lean_roots: policy.kore_lean_roots,
             statements,
         }
         .to_cache_key(crate::lang::cache::detect_external_tools());
@@ -1093,6 +1117,16 @@ impl<'a> ProofCache<'a> {
     fn store(&self, summary: &audit::AuditSummary, discharged: &BTreeMap<String, String>) {
         store_outcome_record(self.cache, &self.key, &(summary, discharged));
     }
+}
+
+/// Why the package in `dir` cannot grant `lean_kore_equiv_roots`, whatever proofs the audit runs.
+fn refused_kore_lean_root(s: &AuditSettings, dir: Option<&Path>) -> Option<String> {
+    let dir = dir.filter(|_| !s.lean_kore_equiv_roots.is_empty())?;
+    ProofPolicy::requested(false, &s.lean_kore_equiv_roots)
+        .audit_policy()
+        .validate_for(dir)
+        .err()
+        .map(|e| format!("lean_kore_equiv_roots: {e}"))
 }
 
 /// Whether the solver pass was switched off (`--no-prove`): Z3 is installed, yet no inspected
@@ -1277,7 +1311,7 @@ mod tests {
             &statements,
             ProofPolicy {
                 sandboxed: true,
-                paranoid: false,
+                ..ProofPolicy::default()
             },
         );
         let mut summary = audit::AuditSummary {
@@ -1317,8 +1351,8 @@ mod tests {
             &digest,
             &statements,
             ProofPolicy {
-                sandboxed: false,
                 paranoid: true,
+                ..ProofPolicy::default()
             },
         );
         assert_ne!(default_kernels.key.digest(), paranoid.key.digest());
@@ -1368,7 +1402,82 @@ mod tests {
         assert!(paranoid.load().is_none());
     }
 
-    fn accepted(policy: ProofPolicy) -> audit::AuditSummary {
+    #[test]
+    fn manifest_refuses_an_isolated_kore_lean_root() {
+        let parse = |roots: &str| {
+            toml::from_str::<AuditSettings>(&format!("lean_kore_equiv_roots = [{roots}]"))
+        };
+        assert_eq!(parse("'Equiv'").expect("settings").lean_kore_equiv_roots, ["Equiv"]);
+        for root in [
+            "Spec", "Proofs", "KayoSpec", "Spec.Ast", "KoreLean", "KayoPrelude", "Init", "Std",
+            "Lean", "",
+        ] {
+            let error = parse(&format!("'Equiv', '{root}'")).expect_err(root).to_string();
+            assert!(error.contains("lean_kore_equiv_roots"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_relocated_generated_root_is_refused_in_every_proof_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("IrSpec")).expect("generated root");
+        std::fs::write(dir.path().join("IrSpec/.kayo-generated"), "").expect("marker");
+        let no_prove = ProofAuditSummary {
+            z3_available: true,
+            ..ProofAuditSummary::default()
+        };
+        assert!(solver_proofs_disabled(&no_prove));
+        let lean_row = |lean_proofs, roots: &[&str]| {
+            let settings = AuditSettings {
+                lean_proofs,
+                lean_kore_equiv_roots: roots.iter().map(|root| (*root).to_owned()).collect(),
+                ..AuditSettings::default()
+            };
+            let mut assertions = Assertions::default();
+            assertions
+                .packages
+                .push(("spec".into(), String::new(), Err("not generated".into())));
+            assertions
+                .finish(
+                    &settings,
+                    &mut no_prove.clone(),
+                    &ReviewLedger::default(),
+                    Some(dir.path()),
+                    None,
+                )
+                .into_iter()
+                .find(|row| row.policy == "lean_proofs")
+                .expect("lean row")
+        };
+        for mode in [LeanProofsRequirement::Advisory, LeanProofsRequirement::Verified] {
+            for root in ["IrSpec", "IrSpec.Ast"] {
+                let row = lean_row(mode, &[root]);
+                assert!(row.gated && !row.holds, "{row:?}");
+                assert!(row.failures[0].contains("holds generated modules"), "{row:?}");
+            }
+        }
+        let row = lean_row(LeanProofsRequirement::Advisory, &["Equiv"]);
+        assert!(!row.gated && row.holds, "{row:?}");
+        let row = lean_row(LeanProofsRequirement::Verified, &["Equiv"]);
+        assert!(row.failures[0].contains("--no-prove"), "{row:?}");
+    }
+
+    #[test]
+    fn evidence_for_a_kore_lean_root_cannot_satisfy_an_isolated_request() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let digest = kayo_cas_core::ContentDigest::from_bytes([3; 32]);
+        let statements = BTreeMap::new();
+        let roots = ["Equiv".to_owned()];
+        let exempt = ProofPolicy::requested(false, &roots);
+        let isolated = ProofPolicy::requested(false, &[]);
+        ProofCache::new(&cache, &digest, &statements, exempt)
+            .store(&accepted(exempt), &BTreeMap::new());
+        let load = |policy| ProofCache::new(&cache, &digest, &statements, policy).load();
+        assert!(load(exempt).is_some());
+        assert!(load(isolated).is_none());
+    }
+
+    fn accepted(policy: ProofPolicy<'_>) -> audit::AuditSummary {
         audit::AuditSummary {
             judgement: "accepted".into(),
             sandboxed: policy.sandboxed,
@@ -1398,7 +1507,7 @@ mod tests {
         let package = lean_package(&core);
         let dir = package.path();
         let cache = crate::lang::cache::MemoryCache::new();
-        let policy = ProofPolicy::requested(false);
+        let policy = ProofPolicy::requested(false, &[]);
         let runs = std::cell::Cell::new(0);
         let live = |cache: Option<&dyn ArtifactCache>, result: Result<audit::AuditSummary, String>| {
             live_audit_with(dir, &core, policy, cache, || {
@@ -1442,7 +1551,7 @@ mod tests {
         let package = lean_package(&core);
         let dir = package.path();
         let cache = crate::lang::cache::MemoryCache::new();
-        let policy = ProofPolicy::requested(false);
+        let policy = ProofPolicy::requested(false, &[]);
         let live = live_audit_with(dir, &core, policy, Some(&cache), || {
             std::fs::write(dir.join("Extra.lean"), "theorem extra : True := trivial\n")
                 .expect("concurrent edit");

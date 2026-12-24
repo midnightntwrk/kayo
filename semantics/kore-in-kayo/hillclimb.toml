@@ -151,6 +151,8 @@ domain = "core"
 title = "KORE in Kayo"
 grammar_class = "lr1"
 allowed_effects = []
+lean_proofs = "verified"
+lean_kore_equiv_roots = ["Equiv"]
 laws = "all_proved"
 require_signed_off = false
 

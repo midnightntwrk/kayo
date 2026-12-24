@@ -105,6 +105,10 @@ pub struct AuditSettings {
     /// Required Lean proof policy.
     #[serde(default)]
     pub lean_proofs: LeanProofsRequirement,
+    /// Library roots of the Lean package whose modules may import `KoreLean`.
+    /// The specification and proof roots are refused.
+    #[serde(default, deserialize_with = "kore_equiv_roots")]
+    pub lean_kore_equiv_roots: Vec<String>,
     /// Required laws policy.
     #[serde(default)]
     pub laws: LawsRequirement,
@@ -157,6 +161,13 @@ pub struct AuditSettings {
     /// `crash_dst`, `refine`).
     #[serde(default)]
     pub campaigns: crate::lang::campaign::CampaignRequirements,
+}
+
+fn kore_equiv_roots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let roots = Vec::deserialize(d)?;
+    crate::lang::backend::lean::audit::validate_kore_lean_roots(&roots)
+        .map_err(|e| serde::de::Error::custom(format!("lean_kore_equiv_roots: {e}")))?;
+    Ok(roots)
 }
 
 /// Metamorphic relation for user-declared `[[property]]` entries in `FLOW.toml`.

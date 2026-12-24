@@ -119,11 +119,132 @@ pub enum Mode<'a> {
     },
 }
 
-/// Package-level audit policy flags.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Package-level audit policy.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuditPolicy {
     /// Allow `KoreLean.*` imports (true for `kayo-bridge` and `kore-in-lean`, false for user specs).
     pub allow_kore_lean: bool,
+    /// Module roots of the package whose modules may reach `KoreLean.*` through their imports.
+    /// Every other module of the package stays isolated, also through these roots.
+    pub allow_kore_lean_roots: Vec<String>,
+}
+
+/// Roots that can never reach `KoreLean` by exemption: the emitted specification, the internal
+/// proofs, and the libraries that every package shares.
+const ISOLATED_ROOTS: [&str; 8] = [
+    "Spec",
+    "Proofs",
+    "KayoSpec",
+    "KoreLean",
+    PRELUDE_MODULE,
+    "Init",
+    "Std",
+    "Lean",
+];
+
+/// Whether `module` is `root` or a submodule of it.
+fn module_in_root(module: &str, root: &str) -> bool {
+    module
+        .strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Check that every one of `roots` is a plain Lean module name outside the emitted specification,
+/// the internal proofs and the reserved library roots.
+///
+/// # Errors
+/// Returns the first root that is malformed, isolated or reserved.
+pub fn validate_kore_lean_roots(roots: &[String]) -> Result<(), String> {
+    for root in roots {
+        let well_formed = root.split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '\''))
+        });
+        if !well_formed {
+            return Err(format!("invalid KoreLean module root `{root}`"));
+        }
+        if ISOLATED_ROOTS.iter().any(|isolated| module_in_root(root, isolated)) {
+            return Err(format!(
+                "`{root}` is an isolated or reserved root and cannot be an allowed KoreLean root"
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl AuditPolicy {
+    /// Whether an export may contain `KoreLean.*` constants.
+    #[must_use]
+    pub fn permits_kore_lean_records(&self) -> bool {
+        self.allow_kore_lean || !self.allow_kore_lean_roots.is_empty()
+    }
+
+    /// Whether `module` may reach `KoreLean.*` through its imports.
+    #[must_use]
+    pub fn module_allowed_kore_lean(&self, module: &str) -> bool {
+        self.allow_kore_lean || self.in_kore_lean_root(module)
+    }
+
+    fn in_kore_lean_root(&self, module: &str) -> bool {
+        self.allow_kore_lean_roots
+            .iter()
+            .any(|root| module_in_root(module, root))
+    }
+
+    /// Validate the roots for the package in `dir`, whose generated modules can be relocated.
+    ///
+    /// # Errors
+    /// Returns the first root that [`validate_kore_lean_roots`] refuses or that holds generated
+    /// modules.
+    pub fn validate_for(&self, dir: &Path) -> io::Result<()> {
+        validate_kore_lean_roots(&self.allow_kore_lean_roots).map_err(Error::other)?;
+        let (spec_root, _) = detect_spec_root(dir);
+        for root in &self.allow_kore_lean_roots {
+            let first = root.split('.').next().unwrap_or(root);
+            if first == spec_root || dir.join(first).join(".kayo-generated").is_file() {
+                return Err(Error::other(format!(
+                    "`{root}` holds generated modules and cannot be an allowed KoreLean root"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn kore_lean_violations(&self, constants: &PackageConstants) -> Vec<String> {
+        if self.allow_kore_lean {
+            return Vec::new();
+        }
+        if self.allow_kore_lean_roots.is_empty() {
+            return constants
+                .kore_lean
+                .iter()
+                .map(|module| format!("forbidden KoreLean import `{module}`"))
+                .collect();
+        }
+        let mut violations: Vec<String> = constants
+            .kore_lean_importers
+            .iter()
+            .filter(|module| !self.module_allowed_kore_lean(module))
+            .map(|module| {
+                format!(
+                    "forbidden KoreLean import in `{module}` (only [{}] may import KoreLean)",
+                    self.allow_kore_lean_roots.join(", ")
+                )
+            })
+            .collect();
+        if !constants.kore_lean.is_empty() && constants.kore_lean_importers.is_empty() {
+            violations.push("the Lean export lists KoreLean modules but no importer".to_owned());
+        }
+        violations
+    }
+
+    /// Whether the opaque constant `name` is permitted as one of `kore_lean_reprs`, the derived
+    /// `Repr` definitions that modules of the external `KoreLean` library declare.
+    fn permits_opaque(&self, name: &str, kore_lean_reprs: &BTreeSet<String>) -> bool {
+        self.permits_kore_lean_records() && kore_lean_reprs.contains(name)
+    }
 }
 
 /// Structured outcome from a `lake check` / `lake comparator` + `leanexport` audit.
@@ -572,7 +693,7 @@ fn check_export_record(
     val: &serde_json::Value,
     names: &BTreeMap<u64, String>,
     mut check_opaque: impl FnMut(&str, &mut Vec<String>),
-    policy: AuditPolicy,
+    policy: &AuditPolicy,
     violations: &mut Vec<String>,
     mut record_theorem: impl FnMut(&str),
 ) {
@@ -584,7 +705,7 @@ fn check_export_record(
     };
     if let Some(def) = val.get("def") {
         let name = resolve(def);
-        if !policy.allow_kore_lean && name.starts_with("KoreLean.") {
+        if !policy.permits_kore_lean_records() && name.starts_with("KoreLean.") {
             violations.push(format!("forbidden KoreLean import `{name}`"));
         }
         if def.get("safety").and_then(serde_json::Value::as_str) != Some("safe") {
@@ -595,13 +716,10 @@ fn check_export_record(
         }
     } else if let Some(op) = val.get("opaque") {
         let name = resolve(op);
-        if !policy.allow_kore_lean && name.starts_with("KoreLean.") {
+        if !policy.permits_kore_lean_records() && name.starts_with("KoreLean.") {
             violations.push(format!("forbidden KoreLean import `{name}`"));
         }
-        let allowed_kore_repr = policy.allow_kore_lean && name.starts_with("KoreLean.instRepr");
-        if !allowed_kore_repr {
-            check_opaque(name, violations);
-        }
+        check_opaque(name, violations);
     } else if let Some(ind) = val.get("inductive") {
         for field in ["types", "ctors", "recs"] {
             for item in ind
@@ -611,7 +729,7 @@ fn check_export_record(
                 .flatten()
             {
                 let name = resolve(item);
-                if !policy.allow_kore_lean && name.starts_with("KoreLean.") {
+                if !policy.permits_kore_lean_records() && name.starts_with("KoreLean.") {
                     violations.push(format!("forbidden KoreLean import `{name}`"));
                 }
                 if item
@@ -625,7 +743,7 @@ fn check_export_record(
         }
     } else if let Some(thm) = val.get("thm") {
         let name = resolve(thm);
-        if !policy.allow_kore_lean && name.starts_with("KoreLean.") {
+        if !policy.permits_kore_lean_records() && name.starts_with("KoreLean.") {
             violations.push(format!("forbidden KoreLean import `{name}`"));
         }
         if !is_stdlib_namespace(name) && !name.contains("._") {
@@ -641,16 +759,23 @@ fn check_export_record(
 /// - Any `inductive` / `ctor` / `rec` with `isUnsafe == true`
 /// - Any `opaque` whose exact name is not exported by the pinned `Init`/`Std`/`Lean` libraries
 ///   (catches `opaque` and `partial def`, even when named `Std.*` or generated by `macro_rules`)
-/// - Any `KoreLean.*` declaration when `policy.allow_kore_lean == false`
+/// - Any `KoreLean.*` declaration when `policy` permits none
+///
+/// A policy that permits `KoreLean.*` needs the module that declares each constant, so
+/// [`export_package`] enforces it.
 ///
 /// Returns the declared package theorems found in the export.
 fn verify_leanexport_policy(
     dir: &Path,
     modules: &[String],
-    policy: AuditPolicy,
+    policy: &AuditPolicy,
 ) -> io::Result<Vec<String>> {
     if modules.is_empty() {
         return Err(Error::other("no Lean modules found to audit"));
+    }
+    if policy.permits_kore_lean_records() {
+        let export = tempfile::NamedTempFile::new()?;
+        return export_package(dir, modules, policy, export.path());
     }
     let stdlib = stdlib_opaques(dir)?;
     let theorems = discover_package_theorems(dir)?;
@@ -661,8 +786,16 @@ fn verify_leanexport_policy(
         .stderr_mode(kayo_process::StderrMode::Piped);
     read_export(&spec, |export| {
         let violations = Vec::new();
-        verify_export(export.lines(), stdlib, violations, &theorems, policy, io::sink())
-            .map(|(theorems, _)| theorems)
+        verify_export(
+            export.lines(),
+            stdlib,
+            violations,
+            &theorems,
+            &BTreeSet::new(),
+            policy,
+            io::sink(),
+        )
+        .map(|(theorems, _)| theorems)
     })
 }
 
@@ -701,6 +834,7 @@ fn read_export<T>(
 
 /// Copy the NDJSON `lines` of an export to `out`, enforce `policy` on them, and return those of
 /// `theorems` that they declare and every constant that they declare.
+/// `kore_lean_reprs` holds the opaque constants that [`AuditPolicy::permits_opaque`] can permit.
 ///
 /// # Errors
 /// Fails when `violations` is not empty or an exported declaration violates `policy`.
@@ -709,7 +843,8 @@ fn verify_export(
     stdlib_opaques: &BTreeSet<String>,
     mut violations: Vec<String>,
     theorems: &BTreeSet<String>,
-    policy: AuditPolicy,
+    kore_lean_reprs: &BTreeSet<String>,
+    policy: &AuditPolicy,
     out: impl io::Write,
 ) -> io::Result<(Vec<String>, BTreeSet<String>)> {
     use std::io::Write as _;
@@ -732,7 +867,8 @@ fn verify_export(
             &val,
             &names,
             |name, violations| {
-                if !stdlib_opaques.contains(name) {
+                if !stdlib_opaques.contains(name) && !policy.permits_opaque(name, kore_lean_reprs)
+                {
                     violations.push(format!("non-total opaque/partial declaration `{name}`"));
                 }
             },
@@ -1181,6 +1317,8 @@ fn lakefile_toml_covers_root(src: &str, root: &str) -> bool {
 /// A module belongs to a standard library only if its artifact is in the toolchain, so a
 /// dependency module of that name does not.
 /// The modules are imported without environment extensions, so no code of the package runs.
+/// The environment lists every module after its imports, so one pass finds the modules that reach
+/// `KoreLean`.
 const PACKAGE_EXPORT_PROGRAM: &str = r#"
 def main (args : List String) : IO Unit := do
   let path :: dir :: fetched :: modules := args
@@ -1199,9 +1337,20 @@ def main (args : List String) : IO Unit := do
   let env ← importModules (audited.map ({ module := · })) {} (loadExts := false)
   let mut constants := #[]
   let mut opaques := #[]
+  let mut koreReprs := #[]
+  let mut reachesKore : Std.HashMap Name Bool := {}
+  let mut koreImporters := #[]
   for m in env.header.moduleNames, data in env.header.moduleData do
+    let mut reaches := m.getRoot == `KoreLean
+    for imp in data.imports do
+      let some importReaches := reachesKore[imp.module]?
+        | throw <| IO.userError s!"import {imp.module} of {m} does not precede it"
+      reaches := reaches || importReaches
+    reachesKore := reachesKore.insert m reaches
     let olean ← findOLean m
     if own.any (inside · olean) then
+      if reaches then
+        koreImporters := koreImporters.push m
       for name in data.constNames do
         let some info := env.find? name
           | throw <| IO.userError s!"{name} is not in the environment"
@@ -1211,9 +1360,15 @@ def main (args : List String) : IO Unit := do
       for info in data.constants do
         if info matches .opaqueInfo _ then
           opaques := opaques.push info.name
+    else if m.getRoot == `KoreLean then
+      for info in data.constants do
+        if info matches .opaqueInfo _ && info.name.toString.startsWith "KoreLean.instRepr" then
+          koreReprs := koreReprs.push info.name
   IO.println (Json.mkObj [("own", toJson (constants.map kayoNameParts)),
     ("stdlib_opaques", toJson (opaques.map kayoNameParts)),
-    ("kore_lean", toJson (env.header.moduleNames.filter (·.getRoot == `KoreLean)))]).compress
+    ("kore_lean_repr_opaques", toJson (koreReprs.map kayoNameParts)),
+    ("kore_lean", toJson (env.header.moduleNames.filter (·.getRoot == `KoreLean))),
+    ("kore_lean_importers", toJson koreImporters)]).compress
   LeanExport.dumpEnv env (some constants.toList)
 "#;
 
@@ -1224,8 +1379,15 @@ struct PackageConstants {
     own: Vec<LeanName>,
     /// The `opaque` constants of the imported `Init`, `Std` and `Lean` modules of the toolchain.
     stdlib_opaques: Vec<LeanName>,
+    /// The `opaque` constants under `KoreLean.instRepr` that `KoreLean` modules outside the
+    /// package declare.
+    #[serde(default)]
+    kore_lean_repr_opaques: Vec<LeanName>,
     /// Imported modules of the `KoreLean` library.
     kore_lean: Vec<String>,
+    /// Modules of the package that are in `KoreLean` or import it, directly or transitively.
+    #[serde(default)]
+    kore_lean_importers: Vec<String>,
 }
 
 /// `LEAN_PATH` that Lake gives the package in `dir`, with the library directory of every package
@@ -1250,7 +1412,7 @@ fn lake_lean_path(dir: &Path) -> io::Result<String> {
 fn export_package(
     dir: &Path,
     modules: &[String],
-    policy: AuditPolicy,
+    policy: &AuditPolicy,
     export_out: &Path,
 ) -> io::Result<Vec<String>> {
     let dir = dir.canonicalize()?;
@@ -1294,35 +1456,25 @@ fn export_package(
 fn read_package_export(
     export: impl BufRead,
     theorems: &BTreeSet<String>,
-    policy: AuditPolicy,
+    policy: &AuditPolicy,
     out: impl io::Write,
 ) -> io::Result<Vec<String>> {
+    validate_kore_lean_roots(&policy.allow_kore_lean_roots).map_err(Error::other)?;
     let mut lines = export.lines();
     let first = lines
         .next()
         .ok_or_else(|| Error::other("the Lean export is empty"))??;
     let constants: PackageConstants = serde_json::from_str(&first).map_err(malformed_export)?;
-    let opaques = constants
-        .stdlib_opaques
-        .iter()
-        .map(LeanName::to_string)
-        .collect();
-    let mut violations = Vec::new();
-    if !policy.allow_kore_lean {
-        violations.extend(
-            constants
-                .kore_lean
-                .iter()
-                .map(|module| format!("forbidden KoreLean import `{module}`")),
-        );
-    }
+    let rendered = |names: &[LeanName]| -> BTreeSet<String> {
+        names.iter().map(LeanName::to_string).collect()
+    };
+    let opaques = rendered(&constants.stdlib_opaques);
+    let kore_lean_reprs = rendered(&constants.kore_lean_repr_opaques);
+    let own = rendered(&constants.own);
+    let violations = policy.kore_lean_violations(&constants);
     let (theorems, declared) =
-        verify_export(lines, &opaques, violations, theorems, policy, out)?;
-    let mut missing = constants
-        .own
-        .iter()
-        .map(LeanName::to_string)
-        .filter(|name| !declared.contains(name));
+        verify_export(lines, &opaques, violations, theorems, &kore_lean_reprs, policy, out)?;
+    let mut missing = own.iter().filter(|name| !declared.contains(*name));
     if let Some(name) = missing.next() {
         return Err(Error::other(format!(
             "the Lean export lacks {} constant(s) of the package, among them `{name}`",
@@ -2075,7 +2227,7 @@ fn run_lake_check(
     dir: &Path,
     modules: &[String],
     paranoid: bool,
-    policy: AuditPolicy,
+    policy: &AuditPolicy,
     cache: Option<&dyn ArtifactCache>,
 ) -> io::Result<AuditSummary> {
     verify_all_modules_are_default_targets(dir, modules)?;
@@ -2199,7 +2351,7 @@ fn run_lake_comparator(
     config: &Path,
     modules: &[String],
     paranoid: bool,
-    policy: AuditPolicy,
+    policy: &AuditPolicy,
 ) -> io::Result<AuditSummary> {
     let config_path = if config.is_absolute() {
         config.to_owned()
@@ -2258,7 +2410,7 @@ fn run_lake_comparator(
 /// # Errors
 /// Returns diagnostics from the build, `lake check`, `lake comparator`, or `leanexport` policy pass.
 pub fn run(dir: &Path, mode: Mode<'_>) -> io::Result<String> {
-    let summary = run_with_policy(dir, mode, AuditPolicy::default())?;
+    let summary = run_with_policy(dir, mode, &AuditPolicy::default())?;
     Ok(summary.summary_line)
 }
 
@@ -2269,7 +2421,7 @@ pub fn run(dir: &Path, mode: Mode<'_>) -> io::Result<String> {
 pub fn run_with_policy(
     dir: &Path,
     mode: Mode<'_>,
-    policy: AuditPolicy,
+    policy: &AuditPolicy,
 ) -> io::Result<AuditSummary> {
     run_with_cache(dir, mode, policy, None)
 }
@@ -2286,9 +2438,10 @@ pub fn run_with_policy(
 pub fn run_with_cache(
     dir: &Path,
     mode: Mode<'_>,
-    policy: AuditPolicy,
+    policy: &AuditPolicy,
     cache: Option<&dyn ArtifactCache>,
 ) -> io::Result<AuditSummary> {
+    policy.validate_for(dir)?;
     check_toolchain(dir)?;
     let mut modules = Vec::new();
     collect_modules(dir, "", &mut modules)?;
@@ -2543,9 +2696,27 @@ fn write_comparator_workspace(
     Ok(cfg_path)
 }
 
+/// Modules that can discharge a law of the package in `dir`: neither generated nor under
+/// `policy.allow_kore_lean_roots`.
+fn law_solution_imports<'m>(
+    dir: &Path,
+    modules: &'m [String],
+    policy: &AuditPolicy,
+) -> Vec<&'m str> {
+    let (spec_root, _) = detect_spec_root(dir);
+    modules
+        .iter()
+        .map(String::as_str)
+        .filter(|m| !module_in_root(m, &spec_root) && !policy.in_kore_lean_root(m))
+        .collect()
+}
+
 /// Verify that handwritten theorems in `dir` prove the exact statements of generated `KayoSpec`
 /// laws by synthesizing an out-of-tree `lake comparator` challenge workspace (leaving `dir`
 /// untouched).
+///
+/// Modules under `policy.allow_kore_lean_roots` cannot discharge a law, and no module that does
+/// may reach `KoreLean` through them.
 ///
 /// # Errors
 /// Returns an error if `lake comparator` rejects statement equality, axioms, or kernel replay.
@@ -2553,10 +2724,12 @@ pub fn verify_law_statements(
     dir: &Path,
     obligations: &[(String, String)],
     paranoid: bool,
+    policy: &AuditPolicy,
 ) -> io::Result<AuditSummary> {
+    policy.validate_for(dir)?;
     check_toolchain(dir)?;
     if obligations.is_empty() {
-        return run_with_policy(dir, Mode::Audit { paranoid }, AuditPolicy::default());
+        return run_with_policy(dir, Mode::Audit { paranoid }, policy);
     }
     let pkg_abs = dir.canonicalize()?;
     let prelude = trusted_prelude()?;
@@ -2572,11 +2745,8 @@ pub fn verify_law_statements(
         "lake build (law proof modules)",
     )?;
 
-    let solution_imports: Vec<&str> = modules
-        .iter()
-        .map(String::as_str)
-        .filter(|m| !m.starts_with("Spec.") && *m != "Spec")
-        .collect();
+    modules.retain(|m| !policy.in_kore_lean_root(m));
+    let solution_imports = law_solution_imports(&pkg_abs, &modules, policy);
     if solution_imports.is_empty() {
         return Err(Error::other(
             "no handwritten proof modules found in Lean package to discharge laws",
@@ -2609,7 +2779,11 @@ pub fn verify_law_statements(
             "lake comparator echoed different law obligations",
         ));
     }
-    let theorem_names = verify_leanexport_policy(&pkg_abs, &modules, AuditPolicy::default())?;
+    let law_policy = AuditPolicy {
+        allow_kore_lean: policy.allow_kore_lean,
+        allow_kore_lean_roots: Vec::new(),
+    };
+    let theorem_names = verify_leanexport_policy(&pkg_abs, &modules, &law_policy)?;
     for (theorem, _) in obligations {
         if theorem_names.binary_search(theorem).is_err() {
             return Err(Error::other(format!(
@@ -2637,13 +2811,17 @@ pub fn verify_law_statements(
 }
 
 /// Find theorem declarations in non-`Spec` `.lean` files whose name ends with `target_leaf`.
+///
+/// Modules under `policy.allow_kore_lean_roots` cannot discharge a law, so their theorems are not
+/// candidates.
 #[doc(hidden)]
 pub fn discover_law_theorems(
     dir: &Path,
     target_leaves: &BTreeSet<String>,
+    policy: &AuditPolicy,
 ) -> io::Result<BTreeMap<String, String>> {
     let mut candidates = BTreeMap::<String, BTreeSet<String>>::new();
-    visit_theorems(dir, false, |leaf, fq| {
+    visit_theorems(dir, Some(policy), |leaf, fq| {
         if target_leaves.contains(leaf) {
             candidates.entry(leaf.to_owned()).or_default().insert(fq);
         }
@@ -2665,7 +2843,7 @@ pub fn discover_law_theorems(
 #[doc(hidden)]
 pub fn discover_package_theorems(dir: &Path) -> io::Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    visit_theorems(dir, true, |_, fq| {
+    visit_theorems(dir, None, |_, fq| {
         names.insert(fq);
     })?;
     Ok(names)
@@ -2705,11 +2883,35 @@ pub fn detect_spec_root(dir: &Path) -> (String, String) {
     ("Spec".to_owned(), "KayoSpec".to_owned())
 }
 
+/// Name of the module that the source `path` holds, relative to the innermost of `roots`.
+fn module_of_source(roots: &BTreeSet<PathBuf>, path: &Path) -> io::Result<String> {
+    let path = path.canonicalize()?;
+    let relative = roots
+        .iter()
+        .filter_map(|root| path.strip_prefix(root).ok())
+        .min_by_key(|relative| relative.components().count())
+        .unwrap_or(&path)
+        .with_extension("");
+    let parts: Vec<_> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    Ok(parts.join("."))
+}
+
+/// Visit the theorems of the package in `dir`, or with `law_policy` only those of the modules
+/// that can discharge a law under it.
 fn visit_theorems(
     dir: &Path,
-    include_generated: bool,
+    law_policy: Option<&AuditPolicy>,
     mut visit: impl FnMut(&str, String),
 ) -> io::Result<()> {
+    let exempt = law_policy.filter(|policy| !policy.allow_kore_lean_roots.is_empty());
+    let mut roots = BTreeSet::new();
+    if exempt.is_some() {
+        roots = inputs::extra_source_roots(dir)?;
+        roots.insert(dir.canonicalize()?);
+    }
     let (spec_mod, _) = detect_spec_root(dir);
     let spec_root_file = format!("{spec_mod}.lean");
     let mut files = Vec::new();
@@ -2717,11 +2919,16 @@ fn visit_theorems(
     files.sort();
     for path in files {
         let rel = path.strip_prefix(dir).unwrap_or(&path);
-        if !include_generated
+        if law_policy.is_some()
             && (rel.starts_with(&spec_mod)
                 || rel == Path::new(&spec_root_file)
                 || rel.starts_with("Spec")
                 || rel == Path::new("Spec.lean"))
+        {
+            continue;
+        }
+        if let Some(policy) = exempt
+            && policy.in_kore_lean_root(&module_of_source(&roots, &path)?)
         {
             continue;
         }
@@ -2825,7 +3032,7 @@ def s : String := "implemented_by"
                         violations.push(name.to_owned());
                     }
                 },
-                AuditPolicy::default(),
+                &AuditPolicy::default(),
                 &mut violations,
                 |_| {},
             );
@@ -2916,7 +3123,7 @@ def s : String := "implemented_by"
     }
 
     fn audit(dir: &Path, paranoid: bool) -> io::Result<AuditSummary> {
-        run_with_policy(dir, Mode::Audit { paranoid }, AuditPolicy::default())
+        run_with_policy(dir, Mode::Audit { paranoid }, &AuditPolicy::default())
     }
 
     #[test]
@@ -2933,7 +3140,7 @@ def s : String := "implemented_by"
 
         let out = dir.path().join("export.ndjson");
         let modules = ["Proof".to_owned()];
-        export_package(dir.path(), &modules, AuditPolicy::default(), &out).unwrap();
+        export_package(dir.path(), &modules, &AuditPolicy::default(), &out).unwrap();
         let mut names = BTreeMap::from([(0, String::new())]);
         let mut declared = BTreeSet::new();
         for line in fs::read_to_string(&out).unwrap().lines() {
@@ -2962,7 +3169,7 @@ def s : String := "implemented_by"
             read_package_export(
                 export.as_bytes(),
                 &BTreeSet::from(["Own.kept".to_owned()]),
-                AuditPolicy::default(),
+                &AuditPolicy::default(),
                 io::sink(),
             )
         };
@@ -3050,8 +3257,210 @@ def s : String := "implemented_by"
         assert!(error.contains("import `KoreLean.Logic`"), "{error}");
         let policy = AuditPolicy {
             allow_kore_lean: true,
+            ..AuditPolicy::default()
         };
-        run_with_policy(&proof, Mode::Audit { paranoid: false }, policy).unwrap();
+        run_with_policy(&proof, Mode::Audit { paranoid: false }, &policy).unwrap();
+    }
+
+    fn equiv_policy() -> AuditPolicy {
+        AuditPolicy {
+            allow_kore_lean: false,
+            allow_kore_lean_roots: vec!["Equiv".to_owned()],
+        }
+    }
+
+    /// Package `proof` with the libraries `Spec`, `Proofs` and `Equiv`, and a `KoreLean` at `dep`.
+    fn equivalence_package(
+        dep: &str,
+        spec: &str,
+        proofs: &str,
+        equiv: &str,
+    ) -> tempfile::TempDir {
+        let dir = dependent_package("", dep, "KoreLean.Logic", "def KoreLean.one : Nat := 1\n");
+        let proof = dir.path().join("proof");
+        fs::remove_file(proof.join("Proof.lean")).unwrap();
+        let libs = ["Spec", "Proofs", "Equiv"];
+        let mut lakefile = format!("name = \"proof\"\ndefaultTargets = {libs:?}\n");
+        for lib in libs {
+            let _ = writeln!(lakefile, "[[lean_lib]]\nname = \"{lib}\"");
+        }
+        let _ = writeln!(lakefile, "[[require]]\nname = \"dep\"\npath = \"{dep}\"");
+        write_files(
+            &proof,
+            &[
+                ("lakefile.toml", &lakefile),
+                ("Spec.lean", spec),
+                ("Proofs.lean", proofs),
+                ("Equiv.lean", equiv),
+            ],
+        );
+        dir
+    }
+
+    const SPEC: &str = "def KayoSpec.law_x : Prop := ∀ n : Nat, n = n\n";
+    const PROOFS: &str = "import Spec\ntheorem Proofs.law_x : KayoSpec.law_x := fun _ => rfl\n";
+    const EQUIV: &str =
+        "import Proofs\nimport KoreLean.Logic\ntheorem Equiv.one : KoreLean.one = 1 := rfl\n";
+
+    #[test]
+    fn kore_lean_is_permitted_in_an_allowed_root_only() {
+        let audit = |spec: &str, proofs: &str, equiv: &str| {
+            let dir = equivalence_package("../dep", spec, proofs, equiv);
+            let mode = Mode::Audit { paranoid: false };
+            run_with_policy(&dir.path().join("proof"), mode, &equiv_policy())
+        };
+        let summary = audit(SPEC, PROOFS, EQUIV).unwrap();
+        assert_eq!(summary.theorem_names, ["Equiv.one", "Proofs.law_x"]);
+
+        let equiv = "import KoreLean.Logic\ntheorem Equiv.one : KoreLean.one = 1 := rfl\n";
+        for via in ["KoreLean.Logic", "Equiv"] {
+            let error = audit(&format!("import {via}\n{SPEC}"), PROOFS, equiv)
+                .unwrap_err()
+                .to_string();
+            for module in ["Spec", "Proofs"] {
+                let expected = format!(
+                    "forbidden KoreLean import in `{module}` (only [Equiv] may import KoreLean)"
+                );
+                assert!(error.contains(&expected), "{via}: {error}");
+            }
+            let error = audit(SPEC, &format!("import {via}\n{PROOFS}"), equiv)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("import in `Proofs`") && !error.contains("import in `Spec`"),
+                "{via}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn opaque_in_the_repr_namespace_of_kore_lean_is_rejected() {
+        let equiv = format!("{EQUIV}opaque KoreLean.instReprHidden : Nat\n");
+        let dir = equivalence_package("../dep", SPEC, PROOFS, &equiv);
+        let mode = Mode::Audit { paranoid: false };
+        let error = run_with_policy(&dir.path().join("proof"), mode, &equiv_policy())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`KoreLean.instReprHidden`"), "{error}");
+    }
+
+    #[test]
+    fn repr_opaques_are_permitted_only_from_the_exported_kore_lean_set() {
+        let read = |listed: &str, policy: &AuditPolicy| {
+            let export = format!(
+                "{{\"own\":[],\"stdlib_opaques\":[],{listed}\"kore_lean\":[]}}\n\
+                 {{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"KoreLean\"}}}}\n\
+                 {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"instReprFoo\"}}}}\n\
+                 {{\"opaque\":{{\"name\":2}}}}\n"
+            );
+            read_package_export(export.as_bytes(), &BTreeSet::new(), policy, io::sink())
+        };
+        let listed = r#""kore_lean_repr_opaques":[["KoreLean","instReprFoo"]],"#;
+        let other = r#""kore_lean_repr_opaques":[["KoreLean","instReprBar"]],"#;
+        let whole = AuditPolicy {
+            allow_kore_lean: true,
+            ..AuditPolicy::default()
+        };
+        for policy in [&equiv_policy(), &whole] {
+            read(listed, policy).unwrap();
+            for header in ["", other] {
+                let error = read(header, policy).unwrap_err().to_string();
+                assert!(
+                    error.contains("non-total opaque/partial declaration `KoreLean.instReprFoo`"),
+                    "{error}"
+                );
+            }
+        }
+        read(listed, &AuditPolicy::default()).unwrap_err();
+    }
+
+    #[test]
+    fn repr_opaque_of_an_external_module_needs_a_kore_lean_module() {
+        let looping = |name: &str| {
+            format!("partial def KoreLean.{name} (n : Nat) : Nat := KoreLean.{name} n\n")
+        };
+        let equiv = "import KoreLean.Logic\nimport Evil\n\
+                     theorem Equiv.genuine : KoreLean.instReprFoo = KoreLean.instReprFoo := rfl\n";
+        let evil_use =
+            "theorem Equiv.evil : KoreLean.instReprEvil = KoreLean.instReprEvil := rfl\n";
+        let audit = |equiv: &str| {
+            let dir = equivalence_package("../dep", SPEC, PROOFS, equiv);
+            let dep = dir.path().join("dep");
+            let lakefile = fs::read_to_string(dep.join("lakefile.toml")).unwrap();
+            write_files(
+                &dep,
+                &[
+                    ("lakefile.toml", &format!("{lakefile}[[lean_lib]]\nname = \"Evil\"\n")),
+                    ("KoreLean/Logic.lean", &looping("instReprFoo")),
+                    ("Evil.lean", &looping("instReprEvil")),
+                ],
+            );
+            let mode = Mode::Audit { paranoid: false };
+            run_with_policy(&dir.path().join("proof"), mode, &equiv_policy())
+        };
+        let summary = audit(equiv).unwrap();
+        assert_eq!(summary.theorem_names, ["Equiv.genuine", "Proofs.law_x"]);
+        let error = audit(&format!("{equiv}{evil_use}")).unwrap_err().to_string();
+        assert!(
+            error.contains("`KoreLean.instReprEvil`") && !error.contains("instReprFoo"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_kore_lean_root_cannot_discharge_a_law() {
+        let verify = |proofs: &str, equiv: &str, theorem: &str| {
+            let dir = equivalence_package("dep", SPEC, proofs, equiv);
+            let obligations = [(theorem.to_owned(), "law_x".to_owned())];
+            verify_law_statements(&dir.path().join("proof"), &obligations, false, &equiv_policy())
+        };
+        let report = verify(PROOFS, EQUIV, "Proofs.law_x").unwrap();
+        assert_eq!(report.theorem_names, ["Proofs.law_x"]);
+        let equiv = format!("{EQUIV}theorem Equiv.law_x : KayoSpec.law_x := fun _ => rfl\n");
+        verify(PROOFS, &equiv, "Equiv.law_x").unwrap_err();
+    }
+
+    #[test]
+    fn kore_lean_roots_of_the_spec_and_proofs_are_refused() {
+        for root in [
+            "Spec", "Spec.Ast", "Proofs", "Proofs.Fold", "KayoSpec", "KayoSpec.X", "KoreLean",
+            "KoreLean.Logic", "KayoPrelude", "Init", "Std", "Std.Data", "Lean", "", "Equiv.",
+            "Equiv/Ast", "1Equiv", "Equiv Ast",
+        ] {
+            let policy = AuditPolicy {
+                allow_kore_lean: false,
+                allow_kore_lean_roots: vec![root.to_owned()],
+            };
+            let header = r#"{"own":[],"stdlib_opaques":[],"kore_lean":[]}"#;
+            let read = read_package_export(
+                header.as_bytes(),
+                &BTreeSet::new(),
+                &policy,
+                io::sink(),
+            );
+            assert!(read.is_err(), "{root}");
+            assert!(validate_kore_lean_roots(&policy.allow_kore_lean_roots).is_err(), "{root}");
+        }
+        let policy = equiv_policy();
+        assert!(policy.module_allowed_kore_lean("Equiv.Ast"));
+        assert!(!policy.module_allowed_kore_lean("Equivalent"));
+
+        let relocated = tempfile::tempdir().unwrap();
+        write_files(relocated.path(), &[("Equiv/.kayo-generated", "")]);
+        let error = policy.validate_for(relocated.path()).unwrap_err().to_string();
+        assert!(error.contains("generated modules"), "{error}");
+    }
+
+    #[test]
+    fn kore_lean_modules_without_an_importer_are_rejected() {
+        let header = r#"{"own":[],"stdlib_opaques":[],"kore_lean":["KoreLean.Logic"]}"#;
+        let read = read_package_export(
+            header.as_bytes(),
+            &BTreeSet::new(),
+            &equiv_policy(),
+            io::sink(),
+        );
+        assert!(read.unwrap_err().to_string().contains("no importer"));
     }
 
     #[test]
@@ -3123,7 +3532,7 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
         .into_iter()
         .map(str::to_owned)
         .collect();
-        let discovered = discover_law_theorems(&pkg, &targets).expect("discover CoreIrProofs laws");
+        let discovered = discover_law_theorems(&pkg, &targets, &AuditPolicy::default()).expect("discover CoreIrProofs laws");
         for leaf in &targets {
             assert_eq!(
                 discovered.get(leaf).map(String::as_str),
@@ -3136,7 +3545,8 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
             .map(|leaf| (discovered[leaf].clone(), leaf.clone()))
             .collect();
         let summary =
-            verify_law_statements(&pkg, &obligations, true).expect("lake comparator on CoreIrProofs");
+            verify_law_statements(&pkg, &obligations, true, &AuditPolicy::default())
+                .expect("lake comparator on CoreIrProofs");
         assert_eq!(summary.judgement, "accepted");
     }
 
@@ -3145,9 +3555,20 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-lang/lean");
         let law = "law_kayo_u256_wrapping_add_sub_inverse".to_owned();
         let name = format!("KayoLangProofs.{law}");
-        let aliases = discover_law_theorems(&dir, &BTreeSet::from([law.clone()])).unwrap();
+        let aliases = discover_law_theorems(
+            &dir,
+            &BTreeSet::from([law.clone()]),
+            &AuditPolicy::default(),
+        )
+        .unwrap();
         assert_eq!(aliases[&law], name);
-        let report = verify_law_statements(&dir, &[(name.clone(), law)], true).unwrap();
+        let report = verify_law_statements(
+            &dir,
+            &[(name.clone(), law)],
+            true,
+            &AuditPolicy::default(),
+        )
+        .unwrap();
         assert!(report.theorem_names.contains(&name));
         for kernel in PARANOID_CHECKERS {
             assert!(report.kernels.iter().any(|name| name == kernel));
@@ -3264,7 +3685,12 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
             )
             .unwrap();
             let result =
-                verify_law_statements(dir, &[("Proofs.law_x".into(), "law_x".into())], false);
+                verify_law_statements(
+                dir,
+                &[("Proofs.law_x".into(), "law_x".into())],
+                false,
+                &AuditPolicy::default(),
+            );
             if valid {
                 assert!(
                     result
@@ -3401,7 +3827,61 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
             "theorem A.law_x : True := trivial\ntheorem B.law_x : True := trivial\n",
         )
         .unwrap();
-        assert!(discover_law_theorems(temp.path(), &BTreeSet::from(["law_x".into()])).is_err());
+        let targets = BTreeSet::from(["law_x".into()]);
+        assert!(discover_law_theorems(temp.path(), &targets, &AuditPolicy::default()).is_err());
+    }
+
+    #[test]
+    fn law_discovery_ignores_theorems_under_a_kore_lean_root() {
+        let shared = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let lakefile = format!(
+            "name = \"p\"\n[[lean_lib]]\nname = \"Equiv\"\nsrcDir = {:?}\n",
+            shared.path()
+        );
+        let helper = "theorem Equiv.law_x : True := trivial\n";
+        let only_helper = "theorem Equiv.law_y : True := trivial\n";
+        write_files(
+            temp.path(),
+            &[
+                ("lakefile.toml", &lakefile),
+                ("Proofs/Laws.lean", "theorem Proofs.law_x : True := trivial\n"),
+                ("Equiv/Laws.lean", helper),
+                ("Equiv.lean", only_helper),
+            ],
+        );
+        write_files(
+            shared.path(),
+            &[("Equiv/Shared.lean", "theorem Shared.law_x : True := trivial\n")],
+        );
+        let targets = BTreeSet::from(["law_x".to_owned(), "law_y".to_owned()]);
+        let discovered = discover_law_theorems(temp.path(), &targets, &equiv_policy()).unwrap();
+        assert_eq!(
+            discovered,
+            BTreeMap::from([("law_x".to_owned(), "Proofs.law_x".to_owned())])
+        );
+        let error = discover_law_theorems(temp.path(), &targets, &AuditPolicy::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ambiguous law theorem law_x"), "{error}");
+
+        write_files(
+            temp.path(),
+            &[("Equivalent.lean", "theorem Equivalent.law_x : True := trivial\n")],
+        );
+        discover_law_theorems(temp.path(), &targets, &equiv_policy()).unwrap_err();
+    }
+
+    #[test]
+    fn law_solutions_exclude_the_detected_specification_root() {
+        let modules = ["Equiv.A", "IrSpec", "IrSpec.Ast", "IrSpecial", "Proofs.Laws"]
+            .map(str::to_owned);
+        let temp = tempfile::tempdir().unwrap();
+        write_files(temp.path(), &[("IrSpec/.kayo-generated", "")]);
+        assert_eq!(
+            law_solution_imports(temp.path(), &modules, &equiv_policy()),
+            ["IrSpecial", "Proofs.Laws"]
+        );
     }
 
     #[test]
